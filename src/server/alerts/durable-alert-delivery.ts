@@ -41,7 +41,7 @@ type IntentCancellationReason =
 /** Identifies a cancelled intent without its recipient or payload contents. */
 export interface InvalidIntentPayloadReport {
   intentId: string;
-  channel: string;
+  channel: "email" | "discord";
   /** Rejected schema paths and issue codes, from notificationIntentPayloadIssues. */
   issues: readonly string[];
 }
