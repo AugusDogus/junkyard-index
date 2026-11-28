@@ -8,6 +8,7 @@ import {
   type SearchAlertData,
 } from "~/lib/search-alert-data";
 import type { searchNotificationIntent } from "~/schema";
+import { notificationIntentPayloadIssues } from "./notification-intent-payload";
 import { evaluateNotificationIntent } from "./notification-intent-policy";
 
 export type ClaimedNotificationIntent =
@@ -37,6 +38,14 @@ type IntentCancellationReason =
   | "invalid_intent_payload"
   | "alert_entitlement_missing";
 
+/** Identifies a cancelled intent without its recipient or payload contents. */
+export interface InvalidIntentPayloadReport {
+  intentId: string;
+  channel: string;
+  /** Rejected schema paths and issue codes, from notificationIntentPayloadIssues. */
+  issues: readonly string[];
+}
+
 export interface DurableAlertDeliveryOperations {
   /** Whether saved-search alerts are switched on (fails closed). */
   alertsEnabled(): Promise<boolean>;
@@ -46,6 +55,8 @@ export interface DurableAlertDeliveryOperations {
     savedSearchIds: readonly string[],
   ): Promise<readonly NotificationIntentTarget[]>;
   parsePayload(payload: string): SearchAlertData;
+  /** Raises an error for an intent cancelled because its payload is unreadable. Never throws. */
+  reportInvalidPayload(report: InvalidIntentPayloadReport): void;
   hasAlertEntitlement(userId: string): Promise<boolean>;
   sendEmailDigest(
     recipient: { userId: string; email: string },
@@ -141,8 +152,13 @@ async function revalidateIntent(
       target,
       payload: operations.parsePayload(intent.payload),
     };
-  } catch {
+  } catch (error) {
     await operations.cancelIntents([intent], "invalid_intent_payload");
+    operations.reportInvalidPayload({
+      intentId: intent.id,
+      channel: intent.channel,
+      issues: notificationIntentPayloadIssues(error),
+    });
     return null;
   }
 }

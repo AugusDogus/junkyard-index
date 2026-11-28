@@ -7,6 +7,7 @@ import {
   deliverDurableAlertIntentBatch,
   type ClaimedNotificationIntent,
   type DurableAlertDeliveryOperations,
+  type InvalidIntentPayloadReport,
   type NotificationIntentTarget,
 } from "./durable-alert-delivery";
 import { parseNotificationIntentPayload } from "./notification-intent-payload";
@@ -86,6 +87,7 @@ function createOperations(params: {
   const cancellationReasons: string[] = [];
   const retried: string[] = [];
   const delivered: string[] = [];
+  const invalidPayloadReports: InvalidIntentPayloadReport[] = [];
   const sentDigests: Array<{
     digest: SearchAlertDigest;
     idempotencyKey: string;
@@ -122,6 +124,9 @@ function createOperations(params: {
       });
     },
     parsePayload: parseNotificationIntentPayload,
+    reportInvalidPayload: (report) => {
+      invalidPayloadReports.push(report);
+    },
     hasAlertEntitlement: async () => {
       alertEntitlementChecks += 1;
       return params.hasAlertEntitlement ?? true;
@@ -166,6 +171,7 @@ function createOperations(params: {
     cancellationReasons,
     retried,
     delivered,
+    invalidPayloadReports,
     sentDigests,
     sentDiscordAlerts,
     targetLoads,
@@ -439,5 +445,48 @@ describe("durable alert delivery", () => {
     expect(harness.cancelled).toEqual(["email-1"]);
     expect(harness.cancellationReasons).toEqual(["alert_entitlement_missing"]);
     expect(harness.sentDigests).toEqual([]);
+  });
+
+  test("reports an intent cancelled for an unreadable payload without its recipient or contents", async () => {
+    const body = JSON.stringify({
+      searchName: "Private search name",
+      query: "private query",
+      searchUrl: "https://example.com/search?q=private",
+      searchId: "search-1",
+      match: { count: 1, previewVehicles: [{ id: "x", futureField: 1 }] },
+    });
+    const harness = createOperations({
+      emailIntents: [
+        intent("email-1", "search-1", { payload: body }),
+        intent("email-2", "search-2"),
+      ],
+      targets: [target("search-1"), target("search-2")],
+    });
+
+    await deliverDurableAlertIntentBatch(harness.operations);
+
+    expect(harness.cancelled).toEqual(["email-1"]);
+    expect(harness.cancellationReasons).toEqual(["invalid_intent_payload"]);
+    expect(harness.delivered).toEqual(["email-2"]);
+    expect(harness.invalidPayloadReports).toHaveLength(1);
+    const [report] = harness.invalidPayloadReports;
+    expect(report?.intentId).toBe("email-1");
+    expect(report?.channel).toBe("email");
+    expect(report?.issues).toContain("match.previewVehicles.0 invalid_union");
+    const reported = JSON.stringify(report);
+    for (const secret of ["driver@example.com", "user-1", "private"]) {
+      expect(reported).not.toContain(secret);
+    }
+  });
+
+  test("reports nothing when every payload parses", async () => {
+    const harness = createOperations({
+      emailIntents: [intent("email-1", "search-1")],
+      targets: [target("search-1")],
+    });
+
+    await deliverDurableAlertIntentBatch(harness.operations);
+
+    expect(harness.invalidPayloadReports).toEqual([]);
   });
 });

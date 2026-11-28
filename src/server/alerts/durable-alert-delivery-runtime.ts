@@ -1,3 +1,4 @@
+import * as Sentry from "@sentry/nextjs";
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "~/lib/db";
 import { sendDiscordAlerts } from "~/lib/discord";
@@ -9,6 +10,7 @@ import {
   deliverDurableAlertIntentBatch,
   type ClaimedNotificationIntent,
   type DurableAlertDeliveryOperations,
+  type InvalidIntentPayloadReport,
 } from "./durable-alert-delivery";
 import {
   cancelClaimedNotificationIntents,
@@ -64,6 +66,31 @@ function claimedGroup(intents: readonly ClaimedNotificationIntent[]) {
   } as const;
 }
 
+const INVALID_PAYLOAD_CATEGORY = "alert-intent-invalid-payload";
+
+// The intent ID names the alert check and saved search, never the recipient.
+function reportInvalidIntentPayload(report: InvalidIntentPayloadReport) {
+  try {
+    Sentry.captureMessage(
+      `Cancelled ${report.channel} alert intent ${report.intentId}: its stored payload failed the delivery schema (${report.issues.join("; ")}). The alert was not sent, and the saved search's window has already moved past these vehicles, so no later check re-creates it. Make the payload schema in src/server/alerts/notification-intent-payload.ts accept what the alert check writes, deploy, then re-queue intents with last_error = 'invalid_intent_payload'`,
+      {
+        level: "error",
+        fingerprint: [INVALID_PAYLOAD_CATEGORY],
+        tags: {
+          failure_category: INVALID_PAYLOAD_CATEGORY,
+          alert_channel: report.channel,
+        },
+        extra: { ...report },
+      },
+    );
+  } catch (error) {
+    console.error(
+      `Could not report cancelled alert intent ${report.intentId} to Sentry`,
+      error,
+    );
+  }
+}
+
 const operations: DurableAlertDeliveryOperations = {
   alertsEnabled: async () => {
     const [consumer, alerts] = await Promise.all([
@@ -114,6 +141,7 @@ const operations: DurableAlertDeliveryOperations = {
       .where(inArray(savedSearch.id, savedSearchIds));
   },
   parsePayload: parseNotificationIntentPayload,
+  reportInvalidPayload: reportInvalidIntentPayload,
   hasAlertEntitlement: async (userId) => {
     const tier = await getAuthoritativePlanTier(userId);
     return hasPlanFeature(tier, "alerts");
