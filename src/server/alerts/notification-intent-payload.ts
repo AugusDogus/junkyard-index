@@ -63,18 +63,39 @@ const SearchVehicleSchema = z.union([
   ),
 ]);
 
-const IntentPayloadSchema = z
-  .object({
-    searchName: z.string(),
-    query: z.string(),
-    searchUrl: z.string(),
-    searchId: z.string(),
-    match: z.object({
-      count: z.number().int().positive(),
-      previewVehicles: z.array(SearchVehicleSchema),
-    }),
-  } satisfies Record<keyof SearchAlertData, z.ZodTypeAny>)
-  .strict();
+/**
+ * Returns the schema unchanged, and fails typecheck at the call unless the
+ * schema accepts every value of Written. z.ZodType<T> and the satisfies
+ * checks bound only what a schema returns, so a schema narrower than the
+ * producer (z.number() for number | null, or a required key the producer may
+ * omit) would otherwise typecheck and reject stored payloads at delivery.
+ */
+function acceptingEvery<Written>() {
+  return <Schema extends z.ZodTypeAny>(
+    schema: Schema &
+      ([Written] extends [z.input<Schema>]
+        ? unknown
+        : { schemaRejectsAValueTheProducerWrites: never }),
+  ): Schema => schema;
+}
+
+const IntentPayloadSchema = acceptingEvery<SearchAlertData>()(
+  z
+    .object({
+      searchName: z.string(),
+      query: z.string(),
+      searchUrl: z.string(),
+      searchId: z.string(),
+      match: z.object({
+        count: z.number().int().positive(),
+        previewVehicles: z.array(SearchVehicleSchema).readonly(),
+      } satisfies Record<
+        Exclude<keyof SearchAlertMatch, symbol>,
+        z.ZodTypeAny
+      >),
+    } satisfies Record<keyof SearchAlertData, z.ZodTypeAny>)
+    .strict(),
+);
 
 // A payload holds up to 10 vehicles; enough lines to name the failing fields.
 const MAX_REPORTED_ISSUES = 20;
@@ -115,9 +136,8 @@ export function parseNotificationIntentPayload(value: string): SearchAlertData {
     query: parsed.query,
     searchUrl: parsed.searchUrl,
     searchId: parsed.searchId,
-    match: SearchAlertMatch.create(
-      parsed.match.count,
-      parsed.match.previewVehicles,
-    ),
+    match: SearchAlertMatch.create(parsed.match.count, [
+      ...parsed.match.previewVehicles,
+    ]),
   };
 }

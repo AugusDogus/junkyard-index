@@ -124,12 +124,16 @@ describe("parseNotificationIntentPayload", () => {
       source: "row52",
       year: 1999,
       isMissing: true,
-      missingSinceAt: "2026-11-26T07:00:00.000Z",
+      // Algolia stores missingSinceAt as epoch seconds.
+      missingSinceAt: 1795676400,
       missingRunCount: 2,
       arrivalDate: "2026-11-27",
       _geoloc: { lat: 30.1, lng: -97.7 },
+      _rankingInfo: { geoDistance: 100, geoPrecision: 10 },
     });
     if (!vehicle) throw new Error("Expected the hit to map to a vehicle");
+    expect(vehicle.missingSinceAt).toBe("2026-11-26T07:00:00.000Z");
+    expect(vehicle.distance).toBeGreaterThan(0);
 
     const parsed = parseNotificationIntentPayload(payload([vehicle]));
 
