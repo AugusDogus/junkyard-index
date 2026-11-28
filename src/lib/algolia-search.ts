@@ -64,7 +64,10 @@ async function liteSearchClient(): Promise<{
       env.NEXT_PUBLIC_ALGOLIA_APP_ID,
       apiKey,
       {
-        requester: SearchRequestMemo.create(metered.requester),
+        // Reading `window.localStorage` can throw; the memo catches it.
+        requester: SearchRequestMemo.create(metered.requester, {
+          storage: () => window.localStorage,
+        }),
       },
     );
     for (const [segment, version] of algoliaAgents)

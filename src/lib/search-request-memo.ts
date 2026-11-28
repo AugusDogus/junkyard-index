@@ -9,9 +9,30 @@ import { z } from "zod";
  * body, because `withSearchCountsCache` leaves out counts it already has
  * (after Back, a plan or capability remount, or a mode switch). This sits
  * below that cache, at the requester, where the bodies are plain JSON.
+ *
+ * Answers also go to `localStorage` for the same five minutes, so a reload
+ * or a new tab repeating a search does not call Algolia again (sessionStorage
+ * would miss new tabs). Stored entries hold only search results, which are
+ * public inventory, keyed by the search and the secured key's restrictions;
+ * the key itself is never stored. The search text is already in the page URL
+ * and browser history, and entries are dropped once five minutes old.
  */
 const LIFETIME_MS = 5 * 60_000;
 const MAX_ENTRIES = 100;
+const STORAGE_KEY = "junkyard-index:search-answers:v1";
+const MAX_STORED_ENTRIES = 40;
+/** In UTF-16 code units, as browsers count a storage quota. */
+const MAX_STORED_BYTES = 1_000_000;
+
+export type SearchAnswerStorage = Pick<
+  globalThis.Storage,
+  "getItem" | "setItem"
+>;
+
+const storedSchema = z.array(
+  z.tuple([z.string(), z.object({ savedAt: z.number(), result: z.unknown() })]),
+);
+type Stored = { savedAt: number; result: unknown };
 
 const multiQueryBody = z
   .object({ requests: z.array(z.record(z.string(), z.unknown())) })
@@ -43,16 +64,100 @@ function parseJson(text: string): unknown {
 }
 
 /**
- * The call's path, query string (which carries the browser's API key) and
- * API key header. Retries go to other hosts, so the host is left out.
+ * What a secured key limits (indices, filters such as hidden sources, the
+ * free plan's page cap, the visitor's token), without its signature or
+ * `validUntil`, so keys renewed with the same limits share answers. Null for
+ * a key that is not secured.
  */
-function scopeOf(request: EndRequest): string {
+function restrictionsOf(apiKey: string): string | null {
+  let decoded: string;
+  try {
+    decoded = atob(apiKey);
+  } catch {
+    return null;
+  }
+  if (!/^[0-9a-f]{64}./.test(decoded)) return null;
+  const params = new URLSearchParams(decoded.slice(64));
+  params.delete("validUntil");
+  params.sort();
+  return params.toString();
+}
+
+/**
+ * The call's path, its query string and API key header with the key replaced
+ * by its restrictions, and whether those restrictions were readable (only
+ * then may the answers be stored). Retries go to other hosts and agent
+ * segments do not change results, so both are left out.
+ */
+function scopeOf(request: EndRequest): { scope: string; storable: boolean } {
   const url = new URL(request.url);
-  return [
-    url.pathname,
-    url.search,
-    request.headers["x-algolia-api-key"] ?? "",
-  ].join("\n");
+  const query = new URLSearchParams(url.search);
+  const apiKey =
+    query.get("x-algolia-api-key") ?? request.headers["x-algolia-api-key"];
+  query.delete("x-algolia-api-key");
+  query.delete("x-algolia-agent");
+  query.sort();
+  const restrictions = apiKey === undefined ? "" : restrictionsOf(apiKey);
+  return {
+    scope: [
+      url.pathname,
+      query.toString(),
+      restrictions ?? `key:${apiKey ?? ""}`,
+    ].join("\n"),
+    storable: restrictions !== null && restrictions !== "",
+  };
+}
+
+/** Reads and writes stored answers; storage failures only lose the cache. */
+function storedAnswers(
+  storage: () => SearchAnswerStorage | undefined,
+  now: () => number,
+) {
+  // One call looks up each of its searches; parse the same text once.
+  let last: { raw: string; entries: z.infer<typeof storedSchema> } | null =
+    null;
+  const read = (): [string, Stored][] => {
+    try {
+      const raw = storage()?.getItem(STORAGE_KEY);
+      if (!raw) return [];
+      if (last?.raw !== raw) {
+        const parsed = storedSchema.safeParse(parseJson(raw));
+        if (!parsed.success) return [];
+        last = { raw, entries: parsed.data };
+      }
+      const nowMs = now();
+      return last.entries.flatMap(([key, entry]): [string, Stored][] =>
+        nowMs - entry.savedAt < LIFETIME_MS && entry.result !== undefined
+          ? [[key, { savedAt: entry.savedAt, result: entry.result }]]
+          : [],
+      );
+    } catch {
+      return [];
+    }
+  };
+  return {
+    get(key: string): Stored | undefined {
+      return read().find(([stored]) => stored === key)?.[1];
+    },
+    put(key: string, entry: Stored): void {
+      const entries = read()
+        .filter(([stored]) => stored !== key)
+        .concat([[key, entry]])
+        .sort(([, a], [, b]) => a.savedAt - b.savedAt)
+        .slice(-MAX_STORED_ENTRIES);
+      let text = JSON.stringify(entries);
+      // Drop the oldest answers until the rest fit.
+      while (entries.length > 0 && text.length > MAX_STORED_BYTES) {
+        entries.shift();
+        text = JSON.stringify(entries);
+      }
+      try {
+        storage()?.setItem(STORAGE_KEY, text);
+      } catch {
+        /* Full or blocked storage keeps the in-memory memo only. */
+      }
+    },
+  };
 }
 
 function isMultiQuery(request: EndRequest): request is EndRequest & {
@@ -79,26 +184,44 @@ function answered(
 
 function create(
   base: Requester,
-  options: { now?: () => number } = {},
+  options: {
+    now?: () => number;
+    /** Browser storage shared across reloads and tabs; may throw. */
+    storage?: () => SearchAnswerStorage | undefined;
+  } = {},
 ): Requester {
   const now = options.now ?? (() => Date.now());
-  const settled = new Map<string, { savedAt: number; result: unknown }>();
+  const stored = storedAnswers(options.storage ?? (() => undefined), now);
+  const settled = new Map<string, Stored>();
   const inFlight = new Map<string, Promise<Outcome>>();
 
-  const remember = (key: string, result: unknown) => {
+  const keep = (key: string, entry: Stored) => {
     settled.delete(key);
-    settled.set(key, { savedAt: now(), result });
+    settled.set(key, entry);
     if (settled.size > MAX_ENTRIES) {
       const oldest = settled.keys().next();
       if (!oldest.done) settled.delete(oldest.value);
     }
   };
-  const known = (key: string): Promise<Outcome> | undefined => {
+  const remember = (key: string, result: unknown, storable: boolean) => {
+    const entry = { savedAt: now(), result };
+    keep(key, entry);
+    if (storable && result !== undefined) stored.put(key, entry);
+  };
+  const known = (
+    key: string,
+    storable: boolean,
+  ): Promise<Outcome> | undefined => {
     const entry = settled.get(key);
     if (entry && now() - entry.savedAt < LIFETIME_MS)
       return Promise.resolve({ kind: "answered", result: entry.result });
     if (entry) settled.delete(key);
-    return inFlight.get(key);
+    const pending = inFlight.get(key);
+    if (pending || !storable) return pending;
+    const saved = stored.get(key);
+    if (!saved) return undefined;
+    keep(key, saved);
+    return Promise.resolve({ kind: "answered", result: saved.result });
   };
 
   return {
@@ -107,10 +230,11 @@ function create(
       const body = multiQueryBody.safeParse(parseJson(request.data));
       if (!body.success) return base.send(request);
       const { requests, ...rest } = body.data;
-      const scope = `${scopeOf(request)}\n${stableJson(rest)}\n`;
+      const { scope: callScope, storable } = scopeOf(request);
+      const scope = `${callScope}\n${stableJson(rest)}\n`;
       const searches = requests.map((inner) => {
         const key = scope + stableJson(inner);
-        return { inner, key, reused: known(key) };
+        return { inner, key, reused: known(key, storable) };
       });
       const reused = searches.map((search) => search.reused);
       const missing = searches.filter((search) => !search.reused);
@@ -142,7 +266,7 @@ function create(
           void outcome.then((settledOutcome) => {
             if (inFlight.get(key) === outcome) inFlight.delete(key);
             if (settledOutcome.kind === "answered")
-              remember(key, settledOutcome.result);
+              remember(key, settledOutcome.result, storable);
           });
         });
       }
@@ -174,4 +298,9 @@ function create(
   };
 }
 
-export const SearchRequestMemo = { create } as const;
+export const SearchRequestMemo = {
+  create,
+  STORAGE_KEY,
+  MAX_STORED_ENTRIES,
+  MAX_STORED_BYTES,
+} as const;
