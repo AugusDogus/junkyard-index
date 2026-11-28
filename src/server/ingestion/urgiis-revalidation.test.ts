@@ -78,6 +78,8 @@ interface Day {
   empty?: readonly string[];
   /** Model paths whose page always fails its request. */
   fail?: readonly string[];
+  /** Model paths whose page never declares its supplier (`var urgid`). */
+  undeclared?: readonly string[];
   /** Fail only this many reads of each `fail` page. */
   failReads?: number;
   /** Failed reads report that their retry could not get a shared host turn. */
@@ -148,6 +150,13 @@ async function run(day: Day = {}) {
               ),
             );
           if (day.empty?.includes(path)) return Effect.succeed(timedOut);
+          if (day.undeclared?.includes(path))
+            return Effect.succeed(
+              (pages.get(url) ?? "").replace(
+                /\bvar\s+urgid\s*=\s*(['"]).*?\1\s*;/g,
+                "",
+              ),
+            );
           if (path === equinox.model.path && day.equinoxCards)
             return Effect.succeed(cards(day.equinoxCards));
           const car = cars.get(url);
@@ -307,6 +316,44 @@ test("a failed model with young evidence is rechecked instead of replaying its l
   expect(next.reads).not.toContain(equinoxUrl());
   expect(next.details).toEqual([]);
   expect(stocks(next.vehicles)).toEqual(stocks(result.vehicles));
+});
+
+test("a model page that never declares its supplier is rechecked car by car, or defers when a car cannot be checked", async () => {
+  // Linder's NISSAN/MURANO on Nov 28 rendered three times without `var urgid`.
+  // Linder's attributes cards like Norb's, so its prior cars can be rechecked.
+  const gone = departing();
+  const rechecked = await run({
+    previous: baseline.cursor,
+    now: start + DAY,
+    undeclared: [equinoxPath()],
+    gone: [gone],
+    badge: { [equinoxPath()]: equinox.model.count - 1 },
+  });
+  expect(rechecked.reads.filter((url) => url === equinoxUrl())).toHaveLength(3);
+  expect(rechecked.details).toHaveLength(equinox.records.length);
+  expect(urgiisYardChecks(rechecked.cursor)).toEqual([
+    { locationCode: tenant.yard.code, outcome: "fetched" },
+  ]);
+  expect(stocks(rechecked.vehicles)).toEqual(
+    stocks(baseline.vehicles.filter((v) => v.stockNumber !== gone)),
+  );
+  expect(rechecked.warnings.join(" ")).toContain(
+    "declared no supplier (var urgid) in 3 reads",
+  );
+  const stuck = equinox.records[3]?.stock;
+  if (!stuck) throw new Error("Missing Equinox stock");
+  const deferred = await run({
+    previous: baseline.cursor,
+    now: start + DAY,
+    undeclared: [equinoxPath()],
+    failDetail: [stuck],
+    badge: { [equinoxPath()]: equinox.model.count + 1 },
+  });
+  expect(deferred.details).toHaveLength(3 + 3);
+  expect(urgiisYardChecks(deferred.cursor)).toEqual([
+    { locationCode: tenant.yard.code, outcome: "replayed" },
+  ]);
+  expect(stocks(deferred.vehicles)).toEqual(stocks(baseline.vehicles));
 });
 
 test("a detail page that keeps failing falls back to deferring young evidence and blocking old evidence", async () => {

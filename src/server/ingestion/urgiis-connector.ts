@@ -859,7 +859,13 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
         // read first has already shown this tenant's identity. Any other
         // page, or one declaring another supplier, blocks the tenant.
         yield* task.kind === "model" && !iisDeclaresSupplier(raw, tenant)
-          ? failRead(parsed.left, Buffer.byteLength(raw))
+          ? failRead(
+              urgiisError(
+                "parse " + task.url,
+                `the page declared no supplier (var urgid) in ${attempt} reads`,
+              ),
+              Buffer.byteLength(raw),
+            )
           : blockTenant(parsed.left.message, Buffer.byteLength(raw));
         break;
       }
