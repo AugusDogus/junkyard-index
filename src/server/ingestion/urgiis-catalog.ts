@@ -78,7 +78,8 @@ function supplierDeclaration(raw: string, site: UrgiisSite) {
 }
 /** False for a page with no supplier declaration at all. Production saw
  * single such pages at Linder's and Chuckran that declared their supplier on
- * the next read, so the connector rereads them before blocking the tenant. */
+ * the next read, so the connector rereads them before treating a model page
+ * as a failed read and blocking the tenant on any other page. */
 export function iisDeclaresSupplier(raw: string, site: UrgiisSite) {
   const { ids, knownSupplierBundle } = supplierDeclaration(raw, site);
   return ids.length > 0 || knownSupplierBundle;

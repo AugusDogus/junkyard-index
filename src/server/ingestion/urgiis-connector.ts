@@ -755,70 +755,69 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
         ),
         ProviderChunkClock.unlessDeferred(cursor !== resumedCursor),
       );
+      // A failed read of this page: it blocks the tenant, is read again in the
+      // next chunk, or (for a model page) rechecks or defers its prior donors.
+      // `bytes` is the failed request's body.
+      const failRead = (error: UrgiisError, bytes: number) =>
+        Effect.gen(function* () {
+          const failedAt = now;
+          if (error.kind === "blocked")
+            return yield* blockTenant(error.message, bytes);
+          if (endsStreak)
+            return yield* blockTenant(
+              `${streakMessage} ${error.message}`,
+              bytes,
+            );
+          const opening = cursor.phase === "opening" ? cursor : undefined;
+          const deferred =
+            opening &&
+            urgiisDefer(task, opening.entries, previousTenant, failedAt, carry);
+          // Evidence too old to defer gets its chunk rereads first: a page that
+          // recovers costs one request, its recheck one per car.
+          if (
+            (deferred || attempt >= URGIIS_PAGE_ATTEMPTS) &&
+            (yield* startRevalidation(
+              `failed after retries (${error.message})`,
+              bytes,
+            ))
+          )
+            return;
+          if (!opening || !deferred)
+            return yield* attempt < URGIIS_PAGE_ATTEMPTS
+              ? readAgain(task.url, attempt, error.message, bytes)
+              : blockTenant(
+                  `${task.url} failed in ${attempt} separate chunks. ${error.message}`,
+                  bytes,
+                );
+          const entries = retrying
+            ? opening.entries.map((e, i) => (i === pendingIndex ? deferred : e))
+            : [...opening.entries, deferred];
+          cursor = yield* boundary("deferred model checkpoint", () =>
+            UrgiisCursor.checkpoint(
+              {
+                ...opening,
+                entries,
+                asOf: failedAt,
+                requests: opening.requests + 1,
+                bytes: opening.bytes + bytes,
+                failedReads: undefined,
+                phase: phaseOf(entries),
+              },
+              tenants,
+            ),
+          );
+          unsealed = false;
+          result.pagesProcessed++;
+          result.warnings.push(
+            `${tenant.code}: ${task.url} failed after retries (${error.message}); retaining model donors read at ${new Date(deferred.freshness.readAt).toISOString()}. Retry next run; publication stops at seven days.`,
+          );
+        });
       if (Option.isNone(read)) break;
       const response = read.value;
       if (response._tag === "Left") {
-        const failedAt = now;
         const paused = yield* pauseFor(response.left);
         if (paused) return paused;
-        if (response.left.kind === "blocked") {
-          yield* blockTenant(response.left.message, 0);
-          break;
-        }
-        if (endsStreak) {
-          yield* blockTenant(`${streakMessage} ${response.left.message}`, 0);
-          break;
-        }
-        const deferred =
-          cursor.phase === "opening"
-            ? urgiisDefer(task, cursor.entries, previousTenant, failedAt, carry)
-            : undefined;
-        // Evidence too old to defer gets its chunk rereads first: a page that
-        // recovers costs one request, its recheck one per car.
-        if (
-          (deferred || attempt >= URGIIS_PAGE_ATTEMPTS) &&
-          (yield* startRevalidation(
-            `failed after retries (${response.left.message})`,
-            0,
-          ))
-        )
-          break;
-        if (!deferred) {
-          yield* attempt < URGIIS_PAGE_ATTEMPTS
-            ? readAgain(task.url, attempt, response.left.message, 0)
-            : blockTenant(
-                `${task.url} failed in ${attempt} separate chunks. ${response.left.message}`,
-                0,
-              );
-          break;
-        }
-        const entries = retrying
-          ? cursor.entries.map((e, i) => (i === pendingIndex ? deferred : e))
-          : [...cursor.entries, deferred];
-        cursor = yield* boundary("deferred model checkpoint", () =>
-          UrgiisCursor.checkpoint(
-            {
-              ...cursor,
-              entries,
-              asOf: failedAt,
-              requests: cursor.requests + 1,
-              failedReads: undefined,
-              phase:
-                entries.length === urgiisTasks(entries, tenant).length &&
-                !entries.some(
-                  (e) => e.kind === "model" && e.freshness.kind === "retry",
-                )
-                  ? "closing"
-                  : "opening",
-            },
-            tenants,
-          ),
-        );
-        unsealed = false;
-        result.pagesProcessed++;
-        result.warnings.push(
-          `${tenant.code}: ${task.url} failed after retries (${response.left.message}); retaining model donors read at ${new Date(deferred.freshness.readAt).toISOString()}. Retry next run; publication stops at seven days.`,
-        );
+        yield* failRead(response.left, 0);
         // Persist this failed-page frontier before any further network work.
         break;
       }
@@ -826,7 +825,8 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
       if (!iisDeclaresSupplier(raw, tenant) && attempt < URGIIS_PAGE_ATTEMPTS) {
         // Production saw one such page each at Linder's and Chuckran; both
         // declared their supplier on the next read. A page that still declares
-        // none on the last attempt fails the supplier check below.
+        // none on the last attempt fails the supplier check below: a model
+        // page then fails like an HTTP error, any other page blocks the tenant.
         yield* readAgain(
           task.url,
           attempt,
@@ -854,7 +854,13 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
         ),
       ).pipe(Effect.either);
       if (parsed._tag === "Left") {
-        yield* blockTenant(parsed.left.message, Buffer.byteLength(raw));
+        // A model page that still declares no supplier is a failed read, as
+        // Linder's NISSAN/MURANO was in three reads on Nov 28; the owner page
+        // read first has already shown this tenant's identity. Any other
+        // page, or one declaring another supplier, blocks the tenant.
+        yield* task.kind === "model" && !iisDeclaresSupplier(raw, tenant)
+          ? failRead(parsed.left, Buffer.byteLength(raw))
+          : blockTenant(parsed.left.message, Buffer.byteLength(raw));
         break;
       }
       let entry = parsed.right;

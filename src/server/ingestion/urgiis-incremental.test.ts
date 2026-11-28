@@ -64,6 +64,8 @@ const cards = (records: UrgiisRecord[]) =>
           .join("")}</div>`,
       )
     : empty;
+const undeclare = (raw: string) =>
+  raw.replace(/\bvar\s+urgid\s*=\s*(['"]).*?\1\s*;/g, "");
 const listed = (paths: string | readonly string[] | undefined, path: string) =>
   typeof paths === "string" ? paths === path : !!paths?.includes(path);
 interface Day {
@@ -89,6 +91,8 @@ interface Day {
   clock?: (chunk: number) => number;
   drift?: string;
   malformed?: string;
+  /** Serves this owner or model page without its supplier declaration. */
+  undeclared?: string;
   remove?: string;
 }
 async function run(day: Day = {}) {
@@ -153,7 +157,10 @@ async function run(day: Day = {}) {
                 }),
               }),
             });
-          if (path === tenant.ownerPath) return Effect.succeed(owner);
+          if (path === tenant.ownerPath)
+            return Effect.succeed(
+              day.undeclared === path ? undeclare(owner) : owner,
+            );
           if (path === tenant.makesPath)
             return Effect.succeed(directory(makes, "makes"));
           if (path === tenant.arrivalsPath)
@@ -196,9 +203,11 @@ async function run(day: Day = {}) {
             return Effect.succeed(
               day.malformed === path
                 ? model.raw.replaceAll(tenant.urgid, "FOREIGN")
-                : day.replace?.path === path
-                  ? cards(day.replace.records)
-                  : model.raw,
+                : day.undeclared === path
+                  ? undeclare(model.raw)
+                  : day.replace?.path === path
+                    ? cards(day.replace.records)
+                    : model.raw,
             );
           return Effect.fail(
             urgiisError("fixture", "Unexpected request " + url),
@@ -531,6 +540,32 @@ test("first-census page failures and parse/structural drift never use a carry", 
   await expectBlocked(
     { previous: baseline.cursor, drift: make.path },
     "paths or labels changed",
+  );
+});
+test("a model page that never declares its supplier carries its donors like a failed read", async () => {
+  // Linder's NISSAN/MURANO on Nov 28: three HTTP 200 reads without `var urgid`
+  // blocked the whole tenant instead of deferring that one page.
+  const path = target().model.path;
+  const result = await run({
+    previous: baseline.cursor,
+    badge: path,
+    undeclared: path,
+  });
+  expect(readModels(result)).toEqual(Array(3).fill(tenant.origin + path));
+  expect(result.vehicles).toEqual(baseline.vehicles);
+  expect(result.cursor.completed).toEqual([
+    { code: tenant.code, accepted: baseline.vehicles.length, deferred: 1 },
+  ]);
+  expect(result.warnings.join(" ")).toContain("Retry next run");
+  // A page declaring another supplier is a real identity change.
+  await expectBlocked(
+    { previous: baseline.cursor, badge: path, malformed: path },
+    "supplier identity changed",
+  );
+  // The owner page establishes the tenant's identity, so it cannot defer.
+  await expectBlocked(
+    { previous: baseline.cursor, undeclared: tenant.ownerPath },
+    "supplier identity changed",
   );
 });
 test("a disappeared control retires its donors only after closing confirms the graph", async () => {
