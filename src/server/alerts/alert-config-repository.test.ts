@@ -139,10 +139,12 @@ describe("alert configuration versions", () => {
       });
       expect(Number(search.rows[0]?.last_checked_at)).toBeGreaterThan(1000);
       const intent = await client.execute(
-        "select status, cancelled_at from search_notification_intent where id = 'email-1'",
+        "select status, cancelled_at, last_error from search_notification_intent where id = 'email-1'",
       );
       expect(intent.rows[0]?.status).toBe("cancelled");
       expect(Number(intent.rows[0]?.cancelled_at)).toBeGreaterThan(1000);
+      // The alert monitor counts a cancel without a known reason as dropped.
+      expect(intent.rows[0]?.last_error).toBe("saved_search_settings_changed");
     } finally {
       client.close();
       rmSync(directory, { recursive: true });
@@ -276,13 +278,14 @@ describe("alert configuration versions", () => {
       expect(search.rows[0]?.email_config_version).toBe(2);
       expect(search.rows[0]?.discord_config_version).toBe(1);
       const intents = await client.execute(
-        "select id, status from search_notification_intent order by id",
+        "select id, status, last_error from search_notification_intent order by id",
       );
       expect(intents.rows).toHaveLength(2);
       expect(intents.rows[0]?.id).toBe("discord-1");
       expect(intents.rows[0]?.status).toBe("pending");
       expect(intents.rows[1]?.id).toBe("email-1");
       expect(intents.rows[1]?.status).toBe("cancelled");
+      expect(intents.rows[1]?.last_error).toBe("alert_channel_disabled");
     } finally {
       client.close();
       rmSync(directory, { recursive: true });
@@ -323,11 +326,13 @@ describe("alert configuration versions", () => {
       expect(search.rows[0]?.email_config_version).toBe(2);
       expect(search.rows[0]?.discord_config_version).toBe(2);
       const intents = await client.execute(
-        "select status from search_notification_intent order by id",
+        "select status, last_error from search_notification_intent order by id",
       );
-      expect(intents.rows.map(({ status }) => status)).toEqual([
-        "cancelled",
-        "cancelled",
+      expect(
+        intents.rows.map(({ status, last_error }) => [status, last_error]),
+      ).toEqual([
+        ["cancelled", "alert_entitlement_ended"],
+        ["cancelled", "alert_entitlement_ended"],
       ]);
     } finally {
       client.close();

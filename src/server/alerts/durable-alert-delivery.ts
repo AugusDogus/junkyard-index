@@ -29,7 +29,7 @@ export interface NotificationIntentTarget {
   discordAppInstalled: boolean;
 }
 
-type IntentCancellationReason =
+export type IntentCancellationReason =
   | "saved_search_deleted"
   | "saved_search_owner_changed"
   | "unknown_channel"

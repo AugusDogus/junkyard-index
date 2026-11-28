@@ -1,0 +1,1 @@
+CREATE INDEX `search_notification_intent_created_idx` ON `search_notification_intent` (`created_at`);
