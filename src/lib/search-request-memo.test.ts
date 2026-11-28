@@ -288,6 +288,49 @@ describe("SearchRequestMemo across page loads", () => {
     expect(other.send).toHaveBeenCalledTimes(1);
   });
 
+  test("searches again once a clock that ran fast is set back", async () => {
+    const storage = memoryStorage();
+    let nowMs = NOW + 24 * 60 * 60_000;
+    const now = () => nowMs;
+    const tab = load({ storage, apiKey: mintKey("full", NOW), now });
+    await tab.client.search({ requests: [hits, count] });
+    nowMs = NOW;
+    // The same tab, past the client's own cache of the whole body.
+    await tab.client.search({ requests: [hits] });
+    expect(tab.send).toHaveBeenCalledTimes(2);
+    const reload = load({ storage, apiKey: mintKey("full", NOW), now });
+    await reload.client.search({ requests: [hits, count] });
+    expect(reload.send).toHaveBeenCalledTimes(1);
+  });
+
+  test("writes storage once per call, however many searches it answers", async () => {
+    const storage = memoryStorage();
+    const setItem = mock(storage.setItem);
+    const { client } = load({
+      storage: { getItem: storage.getItem, setItem },
+      apiKey: mintKey("full", NOW),
+      now: () => NOW,
+    });
+    await client.search({ requests: [hits, count, { ...hits, page: 1 }] });
+    expect(setItem).toHaveBeenCalledTimes(1);
+    const reload = load({
+      storage,
+      apiKey: mintKey("full", NOW),
+      now: () => NOW,
+    });
+    await reload.client.search({
+      requests: [hits, count, { ...hits, page: 1 }],
+    });
+    expect(reload.send).toHaveBeenCalledTimes(0);
+  });
+
+  test("keeps answers for a key that is not secured in memory only", async () => {
+    const storage = memoryStorage();
+    const { client } = load({ storage, apiKey: "key-a", now: () => NOW });
+    await client.search({ requests: [hits] });
+    expect(storage.items.size).toBe(0);
+  });
+
   test("searches normally when storage throws", async () => {
     const throwing = {
       getItem: () => {
