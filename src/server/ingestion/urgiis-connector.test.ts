@@ -1272,7 +1272,9 @@ test("a page that never declares its supplier blocks only its tenant after three
   expect(cursor.completed).toEqual([
     {
       code: tenant.code,
-      blocked: expect.stringContaining("supplier identity changed"),
+      blocked: expect.stringContaining(
+        "declared no supplier (var urgid) in 3 reads",
+      ),
     },
     { code: healthy.code, accepted: 1 },
   ]);

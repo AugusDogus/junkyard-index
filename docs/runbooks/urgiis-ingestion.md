@@ -20,7 +20,7 @@ Only explicitly qualified part-bin stocks may be excluded when native VIN claims
 
 Requests use a current browser User-Agent, normal headers, an explicit public verification cookie where qualified, manual redirects, a combined request/body timeout, a 4 MiB body cap, and a shared serial gate that waits at least two seconds after responses, including failures. HTTP requests percent-encode parentheses in model names while checkpoints and destinations retain the published links. Tenants' Cloudflare cache rule (`x-urg-parts-cache: public-v1`) keeps query-less parts pages for hours, including a render the origin cut off: Norb's served `/parts/ACURA` from cache as 67,462 bytes ending mid-page (a 10.7-second render) on November 25 and 26, 2026, and blocked the tenant. When a page served from that cache (`cf-cache-status` HIT, STALE, UPDATING or REVALIDATED) lacks its closing body and html tags, or ends inside a comment, script or style, a tenant with the verification cookie rereads it once with a unique `cb` query string, which misses the rule and which the plugin does not reflect. The reread must not be served from the cache (a cached reread fails without transport retries), and the parser still rejects a page the origin truncated. There are two paced retries with exponential backoff for ordinary transport failures. HTTP 403/429 stops the tenant immediately without transport retries. A positive Retry-After checkpoints a durable wait on the same frontier; otherwise only that tenant is blocked for the run. Each chunk allows three native pages and eight minutes. Tenants with request timeouts above 60 seconds start model requests in a fresh chunk, and every deferral returns its checkpoint immediately. Incremental runs reserve the last eight minutes of their one-day limit for chunk completion. A cold census with no compatible accepted history has a separate three-day limit and cannot carry or defer old model evidence. Its persistent run-start clock does not move between tenants or retries. Whole runs allow 30,000 successful native requests and 8 GiB of response bodies. Retries are additionally bounded per page. Checkpoints are capped at 16 MiB, bind the complete tenant qualification contract and retain only the current tenant's evidence plus the completed prefix. Completed cursors make no further requests.
 
-Transport/body failures retry the same page twice after four- and eight-second backoffs, with normal response pacing on every attempt. The durable workflow retries a failed chunk twice from its last persisted cursor, allowing up to nine attempts at a failing page within the chunk deadlines. No donor is emitted before closing validation, and exhausted source failures preserve published inventory. For HTTP 403/429 with Retry-After, URG persists `retryAt` in its cursor and uses the existing durable workflow wait before retrying that same page. No other model is requested during the cooldown. Without Retry-After only that tenant is blocked. Ordinary exhausted model failures follow the bounded deferral rules below. A failed page that cannot defer (any page in a cold census, a non-model page, or a model without carryable evidence) is read again in the next chunk, with the failure count in the cursor; after three failed reads in separate chunks only its tenant is blocked. A page that declares no supplier (`var urgid`) is read again the same way; on the third read it fails the supplier check. The scheduler allows three source attempts per ingestion day, at least two hours between their start times, then tries again on a later day. The delay is measured from the prior start, so a long census can become eligible again immediately after failure. This avoids permanent source disablement, but exhausting chunk retries can require an expensive full recrawl. Chunk-budget pauses preserve progress; they are not network-error cooldowns.
+Transport/body failures retry the same page twice after four- and eight-second backoffs, with normal response pacing on every attempt. The durable workflow retries a failed chunk twice from its last persisted cursor, allowing up to nine attempts at a failing page within the chunk deadlines. No donor is emitted before closing validation, and exhausted source failures preserve published inventory. For HTTP 403/429 with Retry-After, URG persists `retryAt` in its cursor and uses the existing durable workflow wait before retrying that same page. No other model is requested during the cooldown. Without Retry-After only that tenant is blocked. Ordinary exhausted model failures follow the bounded deferral rules below. A failed page that cannot defer (any page in a cold census, a non-model page, or a model without carryable evidence) is read again in the next chunk, with the failure count in the cursor; after three failed reads in separate chunks only its tenant is blocked. A page that declares no supplier (`var urgid`) is read again the same way. A model page still undeclared on the third read is handled like an exhausted HTTP failure: its prior cars are rechecked or its prior donors defer, and the tenant blocks only in a cold census or without carryable evidence. Any other page still undeclared on the third read, or any page declaring another supplier, fails the supplier check and blocks the tenant. The scheduler allows three source attempts per ingestion day, at least two hours between their start times, then tries again on a later day. The delay is measured from the prior start, so a long census can become eligible again immediately after failure. This avoids permanent source disablement, but exhausting chunk retries can require an expensive full recrawl. Chunk-budget pauses preserve progress; they are not network-error cooldowns.
 
 Run a count-only soak with:
 
@@ -85,7 +85,9 @@ Raw HTML and headers remain under `.scratchpad/source-failures/` in the worktree
 
 A typed supplier-identity error now blocks the entire affected tenant, whether
 the disagreement occurs in a page declaration during opening/closing or in a
-single-yard supplier photo during snapshot admission. The tenant emits no donors,
+single-yard supplier photo during snapshot admission. Since November 28 a
+model page that declares no supplier at all is not an identity disagreement;
+see the November 19 section below. The tenant emits no donors,
 yard metadata or VIN observations; its previous inventory and missing/delete
 counters remain untouched. Other tenants continue from a checkpointed completed
 prefix. No card is silently reassigned or dropped under an unproven ownership
@@ -119,9 +121,20 @@ each page returned HTTP 200 with two matching declarations (MA09, MA23) and
 normal inventory, as does the saved Chuckran fixture. The plugin prints
 `var urgid` in its head config script, so the failing pages rendered without
 that config. No site change or other supplier was observed. A page that
-declares no supplier is now read again in a later chunk, up to three reads;
-only a page that keeps omitting it, or one that declares another supplier,
-blocks the tenant. The supplier check itself is unchanged.
+declares no supplier is now read again in a later chunk, up to three reads.
+The supplier check itself is unchanged.
+
+On November 28 Linder's `/parts/NISSAN/MURANO/` omitted the declaration on
+all three reads and blocked the tenant. The owner page is always read live
+before any model page, so it has already shown the tenant's identity. A model
+page still undeclared after three reads is now handled like an exhausted HTTP
+failure: its prior cars are rechecked on their detail pages when they have
+standard links, otherwise its prior donors defer under the seven-day limit.
+The warning reads "the page declared no supplier (var urgid) in 3 reads".
+Nothing from the undeclared page is ingested. A cold census or a page without
+carryable evidence still blocks the tenant, as do owner, makes, menu, arrivals
+and seller detail pages that stay undeclared, and any page declaring another
+supplier.
 
 United's transport is handled separately. Until it is fixed, a 403 without
 Retry-After blocks only United and the other tenants publish. The same

@@ -543,8 +543,9 @@ test("first-census page failures and parse/structural drift never use a carry", 
   );
 });
 test("a model page that never declares its supplier carries its donors like a failed read", async () => {
-  // Linder's NISSAN/MURANO on Nov 28: three HTTP 200 reads without `var urgid`
-  // blocked the whole tenant instead of deferring that one page.
+  // Reproduces Linder's NISSAN/MURANO on Nov 28 on the Eagle fixture: three
+  // HTTP 200 reads without `var urgid` blocked the whole tenant instead of
+  // deferring that one page.
   const path = target().model.path;
   const result = await run({
     previous: baseline.cursor,
@@ -556,7 +557,15 @@ test("a model page that never declares its supplier carries its donors like a fa
   expect(result.cursor.completed).toEqual([
     { code: tenant.code, accepted: baseline.vehicles.length, deferred: 1 },
   ]);
-  expect(result.warnings.join(" ")).toContain("Retry next run");
+  const warning = result.warnings.join(" ");
+  expect(warning).toContain("declared no supplier (var urgid) in 3 reads");
+  expect(warning).toContain("Retry next run");
+  expect(warning).not.toContain("supplier identity changed");
+  // Without prior evidence a cold census still blocks the tenant.
+  await expectBlocked(
+    { undeclared: path },
+    `${tenant.origin + path} failed in 3 separate chunks`,
+  );
   // A page declaring another supplier is a real identity change.
   await expectBlocked(
     { previous: baseline.cursor, badge: path, malformed: path },
