@@ -8,6 +8,12 @@ import { ingestionRun, savedSearch, searchNotificationIntent } from "~/schema";
 
 export type AlertChannel = "email" | "discord";
 
+/** The last_error recorded on intents cancelled by an alert settings change. */
+export type ConfigCancelReason =
+  | "saved_search_settings_changed"
+  | "alert_channel_disabled"
+  | "alert_entitlement_ended";
+
 export async function currentSearchPublicationSequence(
   database: LibSQLDatabase,
 ): Promise<number> {
@@ -153,6 +159,8 @@ export async function updateSavedSearch(params: {
           status: "cancelled",
           cancelledAt: now,
           claimToken: null,
+          lastError:
+            "saved_search_settings_changed" satisfies ConfigCancelReason,
         })
         .where(
           and(
@@ -267,6 +275,7 @@ async function setAlertChannel(params: {
         status: "cancelled",
         cancelledAt: new Date(),
         claimToken: null,
+        lastError: "alert_channel_disabled" satisfies ConfigCancelReason,
       })
       .where(
         and(
@@ -337,6 +346,7 @@ export async function disableUserAlertChannels(params: {
         status: "cancelled",
         cancelledAt: new Date(),
         claimToken: null,
+        lastError: "alert_entitlement_ended" satisfies ConfigCancelReason,
       })
       .where(
         and(

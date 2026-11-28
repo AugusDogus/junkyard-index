@@ -115,7 +115,22 @@ returns 503 when:
   dated by its own release: the latest of its creation, retry time, expired
   claim, its owner finishing, today's hold lifting, its recipient's queued
   group or in-flight claim being cancelled or delivered, and the day start for
-  a recipient who already got that day's digest.
+  a recipient who already got that day's digest;
+- an intent created in the last 30 hours ended unsent for a failure: cancelled
+  `invalid_intent_payload` or `unknown_channel`, cancelled with a reason not
+  listed in `src/server/alerts/notification-intent-outcome.ts` (or none), in a
+  status delivery does not write, or still retrying after 3 failed sends.
+  Intended cancels (search edited or deleted, channel turned off, plan without
+  alerts, relaunch) do not count. 30 hours keeps an ongoing failure red across
+  the next day's check; re-queuing the intents clears it at once;
+- intents for 2 or more recipients were created in the last 30 hours and every
+  one was cancelled, none delivered or waiting. This backstop catches a drop
+  recorded under an intended reason.
+
+The JSON reports `recentIntents` counts (created, delivered, outstanding,
+cancelled, failed by reason and channel), never recipients. Better Stack
+monitor "Alert delivery" checks it every 10 minutes from the US region and
+alerts by email after 15 minutes down.
 
 ## Pausing a consumer
 

@@ -919,6 +919,8 @@ export const searchNotificationIntent = sqliteTable(
     ),
     index("search_notification_intent_run_idx").on(table.runId),
     index("search_notification_intent_alert_check_idx").on(table.alertCheckId),
+    // The alert monitor counts intents created in its lookback on every hit.
+    index("search_notification_intent_created_idx").on(table.createdAt),
     index("search_notification_intent_recipient_idx").on(
       table.userId,
       table.channel,
