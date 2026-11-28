@@ -15,14 +15,22 @@ import { z } from "zod";
  * would miss new tabs). Stored entries hold only search results, which are
  * public inventory, keyed by the search and the secured key's restrictions;
  * the key itself is never stored. The search text is already in the page URL
- * and browser history, and entries are dropped once five minutes old.
+ * and browser history. Entries older than five minutes are never served and
+ * are removed at the next stored write.
+ *
+ * Five minutes bounds this memo only: the client's own response cache above
+ * it keeps whole-body answers, including ones restored from storage, until
+ * the tab's key renews.
  */
 const LIFETIME_MS = 5 * 60_000;
 const MAX_ENTRIES = 100;
 const STORAGE_KEY = "junkyard-index:search-answers:v1";
 const MAX_STORED_ENTRIES = 40;
-/** In UTF-16 code units, as browsers count a storage quota. */
-const MAX_STORED_BYTES = 1_000_000;
+/**
+ * In UTF-16 code units. WebKit counts two bytes each against its per-site
+ * quota, so this leaves room for the site's other storage.
+ */
+const MAX_STORED_BYTES = 500_000;
 
 export type SearchAnswerStorage = Pick<
   globalThis.Storage,
@@ -33,6 +41,11 @@ const storedSchema = z.array(
   z.tuple([z.string(), z.object({ savedAt: z.number(), result: z.unknown() })]),
 );
 type Stored = { savedAt: number; result: unknown };
+
+/** Saved within five minutes, and not later than now (a clock set back). */
+function isFresh(entry: { savedAt: number }, nowMs: number): boolean {
+  return entry.savedAt <= nowMs && nowMs - entry.savedAt < LIFETIME_MS;
+}
 
 const multiQueryBody = z
   .object({ requests: z.array(z.record(z.string(), z.unknown())) })
@@ -127,7 +140,7 @@ function storedAnswers(
       }
       const nowMs = now();
       return last.entries.flatMap(([key, entry]): [string, Stored][] =>
-        nowMs - entry.savedAt < LIFETIME_MS && entry.result !== undefined
+        isFresh(entry, nowMs) && entry.result !== undefined
           ? [[key, { savedAt: entry.savedAt, result: entry.result }]]
           : [],
       );
@@ -139,20 +152,35 @@ function storedAnswers(
     get(key: string): Stored | undefined {
       return read().find(([stored]) => stored === key)?.[1];
     },
-    put(key: string, entry: Stored): void {
-      const entries = read()
-        .filter(([stored]) => stored !== key)
-        .concat([[key, entry]])
-        .sort(([, a], [, b]) => a.savedAt - b.savedAt)
-        .slice(-MAX_STORED_ENTRIES);
-      let text = JSON.stringify(entries);
-      // Drop the oldest answers until the rest fit.
-      while (entries.length > 0 && text.length > MAX_STORED_BYTES) {
-        entries.shift();
-        text = JSON.stringify(entries);
+    /** Stores one call's answers in a single write. */
+    put(added: [string, Stored][]): void {
+      if (added.length === 0) return;
+      const replaced = new Set(added.map(([key]) => key));
+      const newestFirst = read()
+        .filter(([key]) => !replaced.has(key))
+        .concat(added)
+        .sort(([, a], [, b]) => b.savedAt - a.savedAt)
+        .slice(0, MAX_STORED_ENTRIES);
+      // Keep the newest answers that fit, serializing each one once.
+      const kept: [string, Stored][] = [];
+      const parts: string[] = [];
+      let length = 2;
+      for (const entry of newestFirst) {
+        const part = JSON.stringify(entry);
+        const grown = length + part.length + (parts.length > 0 ? 1 : 0);
+        if (grown > MAX_STORED_BYTES) break;
+        kept.push(entry);
+        parts.push(part);
+        length = grown;
       }
+      kept.reverse();
+      const text = `[${parts.reverse().join(",")}]`;
       try {
-        storage()?.setItem(STORAGE_KEY, text);
+        const target = storage();
+        if (!target) return;
+        target.setItem(STORAGE_KEY, text);
+        // The next call's lookups read this text back; skip reparsing it.
+        last = { raw: text, entries: kept };
       } catch {
         /* Full or blocked storage keeps the in-memory memo only. */
       }
@@ -203,17 +231,22 @@ function create(
       if (!oldest.done) settled.delete(oldest.value);
     }
   };
-  const remember = (key: string, result: unknown, storable: boolean) => {
-    const entry = { savedAt: now(), result };
-    keep(key, entry);
-    if (storable && result !== undefined) stored.put(key, entry);
+  const remember = (answers: [string, unknown][], storable: boolean) => {
+    const savedAt = now();
+    const entries = answers.map(([key, result]): [string, Stored] => [
+      key,
+      { savedAt, result },
+    ]);
+    for (const [key, entry] of entries) keep(key, entry);
+    if (storable)
+      stored.put(entries.filter(([, entry]) => entry.result !== undefined));
   };
   const known = (
     key: string,
     storable: boolean,
   ): Promise<Outcome> | undefined => {
     const entry = settled.get(key);
-    if (entry && now() - entry.savedAt < LIFETIME_MS)
+    if (entry && isFresh(entry, now()))
       return Promise.resolve({ kind: "answered", result: entry.result });
     if (entry) settled.delete(key);
     const pending = inFlight.get(key);
@@ -263,11 +296,18 @@ function create(
             return answer ? { kind: "answered", result } : { kind: "failed" };
           });
           inFlight.set(key, outcome);
-          void outcome.then((settledOutcome) => {
+          void outcome.then(() => {
             if (inFlight.get(key) === outcome) inFlight.delete(key);
-            if (settledOutcome.kind === "answered")
-              remember(key, settledOutcome.result, storable);
           });
+        });
+        // Runs before the in-flight entries above are cleared, so a lookup
+        // in between finds the answer settled.
+        void outcomes.then((answer) => {
+          if (answer)
+            remember(
+              missing.map(({ key }, index) => [key, answer.results[index]]),
+              storable,
+            );
         });
       }
 
