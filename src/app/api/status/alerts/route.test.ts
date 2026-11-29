@@ -42,7 +42,7 @@ async function check(
             }
             const recent = ${JSON.stringify(recentIntents ?? null)};
             if (recent === null) {
-              return { mode, lastCompletedDay: null, openedChecks: [], oldestDeliverableAt: null, recentIntents: null };
+              return { mode, lastCompletedDay: null, openedChecks: [], oldestDeliverableAt: null, recentIntents: null, failingSends: null };
             }
             const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
             return {
@@ -51,6 +51,7 @@ async function check(
               openedChecks: [],
               oldestDeliverableAt: null,
               recentIntents: { ...recent, since: new Date(recent.since) },
+              failingSends: [],
             };
           },
         },
@@ -90,7 +91,6 @@ test("alerts cancelled for an invalid payload are a 503, intended cancels a 200"
     status: "cancelled",
     channel,
     cancelReason,
-    repeatedFailures: false,
     intents: 2,
   });
   // 2026-11-26: the check completed and every intent was cancelled.

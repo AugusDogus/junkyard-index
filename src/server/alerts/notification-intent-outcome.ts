@@ -12,9 +12,16 @@ export type NotificationCancelReason =
   | "owning_ingestion_run_abandoned";
 
 /**
- * Whether a cancellation was meant: the recipient or the system decided the
- * alert should not go out. A failure means an alert someone was owed was
- * dropped. Adding a cancel reason without classifying it here fails typecheck.
+ * Why an intent was cancelled. Intended: the recipient or the system decided
+ * the alert should not go out. Operator: a relaunch or an abandoned run
+ * cancelled every pending intent on purpose, so the backstop ignores them.
+ * Failure: an alert someone was owed was dropped.
+ *
+ * Adding a reason to the typed writers (IntentCancellationReason,
+ * ConfigCancelReason) without classifying it here fails typecheck. The two
+ * operator reasons are written by raw SQL in resume-search-alerts.ts and
+ * durable-ingestion-repository.ts; a new raw-SQL reason is only caught at
+ * runtime, as an unrecognized cancel reason.
  */
 const CANCEL_REASONS = {
   // The recipient changed or deleted the search, or turned the channel off.
@@ -23,17 +30,24 @@ const CANCEL_REASONS = {
   saved_search_settings_changed: "intended",
   search_match_version_changed: "intended",
   alert_channel_disabled: "intended",
+  // Also returned for an intent the alert check wrote with a stale start
+  // sequence or channel config version (a check bug, not a recipient's
+  // choice). Settings changes cancel those with their own reasons first, so
+  // only the backstop catches it.
   channel_no_longer_eligible: "intended",
   // The recipient's plan no longer includes alerts.
   alert_entitlement_missing: "intended",
   alert_entitlement_ended: "intended",
   // An operator relaunch or an abandoned legacy ingestion run.
-  cancelled_at_search_alert_relaunch: "intended",
-  owning_ingestion_run_abandoned: "intended",
+  cancelled_at_search_alert_relaunch: "operator",
+  owning_ingestion_run_abandoned: "operator",
   // The alert check wrote an intent delivery cannot send.
   invalid_intent_payload: "failure",
   unknown_channel: "failure",
-} as const satisfies Record<NotificationCancelReason, "intended" | "failure">;
+} as const satisfies Record<
+  NotificationCancelReason,
+  "intended" | "operator" | "failure"
+>;
 
 type FailedCancelReason = {
   [Reason in NotificationCancelReason]: (typeof CANCEL_REASONS)[Reason] extends "failure"
@@ -41,17 +55,17 @@ type FailedCancelReason = {
     : never;
 }[NotificationCancelReason];
 
-/** How an intent that did not reach its recipient failed. */
+/** How an intent created in the lookback failed to reach its recipient. */
 export type NotificationIntentFailure =
   | FailedCancelReason
   | "unrecognized_cancel_reason"
-  | "unrecognized_status"
-  | "repeated_send_failure";
+  | "unrecognized_status";
 
 /**
- * A retry that has failed this many sends is treated as a failure while it
- * keeps retrying: retries back off to a day apart and never give up, so a
- * provider that rejects every send never leaves anything deliverable for long.
+ * An intent that has failed this many sends counts as failing while delivery
+ * keeps trying it: retries back off to a day apart and never give up, and a
+ * delivery run that dies after its claim leaves the intent to be re-claimed
+ * when the lease expires. Neither leaves anything deliverable waiting long.
  */
 export const REPEATED_SEND_FAILURES = 3;
 
@@ -63,18 +77,30 @@ export type RecentNotificationIntents = {
     channel: string;
     /** last_error, read only for cancelled intents. */
     cancelReason: string | null;
-    /** A retry that has failed at least REPEATED_SEND_FAILURES sends. */
-    repeatedFailures: boolean;
     intents: number;
   }[];
-  /** Distinct recipients across those intents. */
+  /** Distinct recipients across those intents, except operator cancels. */
   recipients: number;
 };
+
+/**
+ * Intents, created at any time, still retrying or re-claimed after at least
+ * REPEATED_SEND_FAILURES failed sends, by channel.
+ */
+export type FailingNotificationSends = {
+  channel: string;
+  intents: number;
+  recipients: number;
+}[];
 
 export type NotificationIntentOutcome =
   | { kind: "delivered" }
   | { kind: "outstanding" }
-  | { kind: "cancelled"; reason: NotificationCancelReason }
+  | {
+      kind: "cancelled";
+      reason: NotificationCancelReason;
+      by: "intended" | "operator";
+    }
   | {
       kind: "failed";
       failure: NotificationIntentFailure;
@@ -106,13 +132,11 @@ export const NotificationIntentOutcome = {
     switch (group.status) {
       case "delivered":
         return { kind: "delivered" };
+      // Repeated send failures are counted across all intents, not here.
       case "pending":
       case "sending":
-        return { kind: "outstanding" };
       case "retry":
-        return group.repeatedFailures
-          ? { kind: "failed", failure: "repeated_send_failure", recorded: null }
-          : { kind: "outstanding" };
+        return { kind: "outstanding" };
       case "cancelled": {
         const reason = group.cancelReason;
         if (reason === null || !isCancelReason(reason)) {
@@ -122,9 +146,10 @@ export const NotificationIntentOutcome = {
             recorded: codeToken(reason),
           };
         }
-        return isFailedCancelReason(reason)
-          ? { kind: "failed", failure: reason, recorded: null }
-          : { kind: "cancelled", reason };
+        if (isFailedCancelReason(reason)) {
+          return { kind: "failed", failure: reason, recorded: null };
+        }
+        return { kind: "cancelled", reason, by: CANCEL_REASONS[reason] };
       }
       default:
         return {
@@ -133,6 +158,13 @@ export const NotificationIntentOutcome = {
           recorded: codeToken(group.status),
         };
     }
+  },
+
+  /** Reasons an operator action records when it cancels pending intents. */
+  operatorCancelReasons(): NotificationCancelReason[] {
+    return Object.keys(CANCEL_REASONS)
+      .filter(isCancelReason)
+      .filter((reason) => CANCEL_REASONS[reason] === "operator");
   },
 
   /** Keeps a channel name only when it is a code token. */

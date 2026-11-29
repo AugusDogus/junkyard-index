@@ -116,19 +116,33 @@ returns 503 when:
   claim, its owner finishing, today's hold lifting, its recipient's queued
   group or in-flight claim being cancelled or delivered, and the day start for
   a recipient who already got that day's digest;
-- an intent created in the last 30 hours ended unsent for a failure: cancelled
-  `invalid_intent_payload` or `unknown_channel`, cancelled with a reason not
-  listed in `src/server/alerts/notification-intent-outcome.ts` (or none), in a
-  status delivery does not write, or still retrying after 3 failed sends.
-  Intended cancels (search edited or deleted, channel turned off, plan without
-  alerts, relaunch) do not count. 30 hours keeps an ongoing failure red across
-  the next day's check; re-queuing the intents clears it at once;
-- intents for 2 or more recipients were created in the last 30 hours and every
-  one was cancelled, none delivered or waiting. This backstop catches a drop
-  recorded under an intended reason.
+- an intent created since the start of yesterday's ingestion day (07:00 UTC)
+  ended unsent for a failure: cancelled `invalid_intent_payload` or
+  `unknown_channel`, cancelled with a reason not listed in
+  `src/server/alerts/notification-intent-outcome.ts` (or none), or in a status
+  delivery does not write. Intended cancels (search edited or deleted, channel
+  turned off, plan without alerts, relaunch, abandoned run) do not count. The
+  lookback always holds yesterday's and today's checks, which can run 33 hours
+  apart, so an ongoing failure stays red; re-queuing the intents clears it at
+  once, and a fixed one otherwise clears at the second day boundary;
+- intents for 2 or more recipients, created at any time, on one channel have
+  failed 3 or more sends and are still retrying (backoff 2h, 4h, then up to a
+  day apart, forever) or being re-claimed after delivery runs died mid-send.
+  A failing provider pages about 6 hours after its first failed send (plus
+  Better Stack's 15 minutes). One recipient whose sends keep failing (Discord
+  DMs closed, an address Resend rejects) is reported in `failingSends` but
+  does not page, and a provider outage on a day only one recipient uses that
+  channel does not page either;
+- intents for 2 or more recipients were created in the lookback and every one
+  was cancelled, none delivered or waiting. This backstop catches a drop
+  recorded under an intended reason. Intents cancelled by a relaunch
+  (`scripts/resume-search-alerts.ts --cancel-pending`) or an abandoned run are
+  left out.
 
 The JSON reports `recentIntents` counts (created, delivered, outstanding,
-cancelled, failed by reason and channel), never recipients. Better Stack
+cancelled, failed by reason and channel) and `failingSends` (intents and
+recipients by channel), never recipient ids or addresses. Each problem says
+how to re-queue the intents it names, bounded to the lookback. Better Stack
 monitor "Alert delivery" checks it every 10 minutes from the US region and
 alerts by email after 15 minutes down.
 

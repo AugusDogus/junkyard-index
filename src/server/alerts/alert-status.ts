@@ -1,4 +1,17 @@
-import { count, countDistinct, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  countDistinct,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  ne,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import { searchAlertCheck, searchNotificationIntent } from "~/schema";
 import { IngestionDay } from "~/server/ingestion/ingestion-day";
@@ -6,6 +19,7 @@ import { oldestDeliverableNotificationIntentAt } from "./notification-intent-cla
 import {
   NotificationIntentOutcome,
   REPEATED_SEND_FAILURES,
+  type FailingNotificationSends,
   type NotificationIntentFailure,
   type RecentNotificationIntents,
 } from "./notification-intent-outcome";
@@ -18,15 +32,27 @@ import type { SearchAlertsMode } from "./search-alerts-flag";
  */
 export const DELIVERY_STALE_AFTER_MS = 2 * 60 * 60 * 1000;
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /**
- * How far back the monitor reads intents, by creation. Delivery sends or
- * cancels an intent within minutes of its check finishing, so one failed
- * check turns the monitor red. 30 hours still covers a day's intents when the
- * next day's check runs up to 6 hours later (checks open between about 10:00
- * and 19:00 UTC), so an ongoing failure stays red. A fixed one clears once its
- * intents are re-queued, or 30 hours after they were created.
+ * Where the monitor's lookback starts: the start of yesterday's ingestion day
+ * (07:00 UTC). Delivery sends or cancels an intent within minutes of its check
+ * finishing, so one failed check turns the monitor red. Checks run anywhere
+ * from about 10:00 to 19:00 UTC, so consecutive checks can be 33 hours apart;
+ * the lookback always holds yesterday's and today's, and an ongoing failure
+ * stays red from one check to the next. A fixed one clears once its intents
+ * are re-queued, or at the second day boundary after they were created.
  */
-export const RECENT_INTENT_LOOKBACK_MS = 30 * 60 * 60 * 1000;
+export function recentIntentsSince(now: Date): Date {
+  return new Date(IngestionDay.start(now).getTime() - DAY_MS);
+}
+
+/**
+ * Failing sends page only across this many recipients on one channel: a
+ * recipient who closed their Discord DMs, or whose address Resend rejects,
+ * fails every retry with nothing an operator can fix.
+ */
+const FAILING_SEND_RECIPIENTS = 2;
 
 // A check is expected finished this long after it stops counting as stuck:
 // after the missing-check grace (deadline plus staleAfterMs), and after its
@@ -47,6 +73,8 @@ export type AlertStatusInputs = {
   oldestDeliverableAt: Date | null;
   /** Intents created within the lookback; null while alerts are paused. */
   recentIntents: RecentNotificationIntents | null;
+  /** Repeatedly failing sends, whenever created; null while paused. */
+  failingSends: FailingNotificationSends | null;
 };
 
 /** Counts only: never a recipient, an address or a payload. */
@@ -54,9 +82,9 @@ export type RecentIntentCounts = {
   since: string;
   created: number;
   delivered: number;
-  /** Pending, sending, or retrying without repeated failures. */
+  /** Pending, sending or retrying. */
   outstanding: number;
-  /** Cancelled on purpose: settings, plan, deleted search. */
+  /** Cancelled on purpose: settings, plan, deleted search, relaunch. */
   cancelled: number;
   failed: {
     reason: NotificationIntentFailure;
@@ -77,6 +105,11 @@ export type AlertStatus =
       expectedDay: string | null;
       oldestDeliverableAt: string | null;
       recentIntents: RecentIntentCounts | null;
+      /**
+       * Intents that failed REPEATED_SEND_FAILURES or more sends, by channel.
+       * Unhealthy only across several recipients on a channel.
+       */
+      failingSends: FailingNotificationSends | null;
       problems: string[];
     };
 
@@ -92,38 +125,45 @@ function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-function requeue(reason: string): string {
-  return `then re-queue them (set status = 'pending' and clear last_error, cancelled_at, claim_token, claimed_at, next_attempt_at and delivery_group_id on intents with last_error = '${reason}')`;
+// Bounded to the lookback, so older intents cancelled for the same reason are
+// not sent weeks late.
+function requeue(failed: FailedIntents, since: Date): string {
+  return `then re-queue them (set status = 'pending', attempts = 0 and clear last_error, cancelled_at, claim_token, claimed_at, next_attempt_at and delivery_group_id on intents with channel = '${failed.channel}' and last_error = '${failed.reason}' and created_at >= ${since.getTime()})`;
 }
 
-function failureProblem(failed: FailedIntents, since: string): string {
+function failureProblem(failed: FailedIntents, since: Date): string {
   const one = failed.intents === 1;
-  const alerts = `${plural(failed.intents, `${failed.channel} alert`)} created since ${since}`;
+  const alerts = `${plural(failed.intents, `${failed.channel} alert`)} created since ${since.toISOString()}`;
   const were = one ? "was" : "were";
   const recorded = [...failed.recorded].sort().join(", ");
   switch (failed.reason) {
     case "invalid_intent_payload":
-      return `${alerts} ${were} cancelled unsent (invalid_intent_payload): the stored payload failed the delivery schema. Those recipients did not get these alerts, and no later check re-creates them. Make src/server/alerts/notification-intent-payload.ts accept what the alert check writes (the Sentry issue alert-intent-invalid-payload names the rejected fields), deploy, ${requeue("invalid_intent_payload")}.`;
+      return `${alerts} ${were} cancelled unsent (invalid_intent_payload): the stored payload failed the delivery schema. Those recipients did not get these alerts, and no later check re-creates them. Make src/server/alerts/notification-intent-payload.ts accept what the alert check writes (the Sentry issue alert-intent-invalid-payload names the rejected fields), deploy, ${requeue(failed, since)}.`;
     case "unknown_channel":
-      return `${alerts} ${were} cancelled unsent (unknown_channel): delivery does not support the channel the intent was written for. Those recipients did not get these alerts. Fix the code that wrote them, deploy, ${requeue("unknown_channel")}.`;
+      return `${alerts} ${were} cancelled unsent (unknown_channel): delivery does not support the channel the intent was written for. Those recipients did not get these alerts. Fix the code that wrote them, deploy, ${requeue(failed, since)}.`;
     case "unrecognized_cancel_reason":
-      return `${alerts} ${were} cancelled unsent with a reason the monitor does not recognize (${recorded === "" ? "none recorded" : recorded}), so they count as dropped. Those recipients did not get these alerts. Find the code that cancelled them: if the cancellation is intended, record its reason in src/server/alerts/notification-intent-outcome.ts; otherwise fix it, deploy, and re-queue them.`;
+      return `${alerts} ${were} cancelled unsent with a reason the monitor does not recognize (${recorded === "" ? "none recorded" : recorded}), so they count as dropped. Those recipients did not get these alerts. Find the code that cancelled them: if the cancellation is intended, record its reason in src/server/alerts/notification-intent-outcome.ts; otherwise fix it, deploy, and re-queue those created since ${since.toISOString()}.`;
     case "unrecognized_status":
       return `${alerts} ${one ? "is" : "are"} in a status delivery neither sends nor retries (${recorded === "" ? "not a code token" : recorded}), so they count as dropped. Find the code that wrote that status and fix it, or classify it in src/server/alerts/notification-intent-outcome.ts if it is intended.`;
-    case "repeated_send_failure":
-      return `${alerts} ${one ? "has" : "have"} failed to send ${REPEATED_SEND_FAILURES} or more times and ${one ? "is" : "are"} still retrying, up to a day apart. Those recipients have not got these alerts yet. Read last_error on the retrying intents and the vehicleNotificationDeliveryWorkflow runs, then fix the ${failed.channel === "discord" ? "Discord" : "Resend"} send; the intents go out on their next retry once it works.`;
   }
+}
+
+function failingSendProblem(failing: FailingNotificationSends[number]): string {
+  const one = failing.intents === 1;
+  const provider = failing.channel === "discord" ? "Discord" : "Resend";
+  return `${plural(failing.intents, `${failing.channel} alert`)} for ${failing.recipients} recipients ${one ? "has" : "have"} failed ${REPEATED_SEND_FAILURES} or more sends and ${one ? "is" : "are"} still being retried, up to a day apart, or re-claimed after a delivery run died mid-send. Those recipients have not got these alerts, and their later alerts on this channel queue behind them. Read last_error on the retrying intents (status = 'retry') and the vehicleNotificationDeliveryWorkflow runs and logs, then fix the ${provider} send or the delivery run; the intents go out on their next attempt once it works.`;
 }
 
 function judgeRecentIntents(recent: RecentNotificationIntents): {
   counts: RecentIntentCounts;
   problems: string[];
 } {
-  const since = recent.since.toISOString();
+  const since = recent.since;
   let created = 0;
   let delivered = 0;
   let outstanding = 0;
   let cancelled = 0;
+  let cancelledByOperator = 0;
   const cancelReasons = new Map<string, number>();
   const failures = new Map<string, FailedIntents>();
   for (const group of recent.groups) {
@@ -138,6 +178,10 @@ function judgeRecentIntents(recent: RecentNotificationIntents): {
         break;
       case "cancelled":
         cancelled += group.intents;
+        if (outcome.by === "operator") {
+          cancelledByOperator += group.intents;
+          break;
+        }
         cancelReasons.set(
           outcome.reason,
           (cancelReasons.get(outcome.reason) ?? 0) + group.intents,
@@ -168,10 +212,12 @@ function judgeRecentIntents(recent: RecentNotificationIntents): {
   // Backstop for a drop recorded under an intended reason, such as a policy
   // or entitlement bug cancelling everyone's alerts: nothing delivered and
   // nothing left to send across several recipients. One recipient cancelling
-  // their own alerts is ordinary.
+  // their own alerts is ordinary, and an operator's relaunch cancelling every
+  // pending intent is deliberate, so those intents are left out.
+  const judged = created - cancelledByOperator;
   if (
     problems.length === 0 &&
-    created > 0 &&
+    judged > 0 &&
     delivered === 0 &&
     outstanding === 0 &&
     recent.recipients >= 2
@@ -181,12 +227,12 @@ function judgeRecentIntents(recent: RecentNotificationIntents): {
       .map(([reason, intents]) => `${reason} ${intents}`)
       .join(", ");
     problems.push(
-      `${plural(created, "alert intent")} for ${recent.recipients} recipients were created since ${since}, but none was delivered and none is still waiting to send: every one was cancelled (${breakdown}). Alerts may be dropping under a cancel reason the monitor counts as intended. Check those reasons against recent changes to src/server/alerts/notification-intent-policy.ts, the plan entitlement check and the alert settings code, then re-queue any cancelled by mistake.`,
+      `${plural(judged, "alert intent")} for ${recent.recipients} recipients were created since ${since.toISOString()}, but none was delivered and none is still waiting to send: every one was cancelled (${breakdown}). Alerts may be dropping under a cancel reason the monitor counts as intended. Check those reasons against recent changes to src/server/alerts/notification-intent-policy.ts, the plan entitlement check and the alert settings code, then re-queue any cancelled by mistake.`,
     );
   }
   return {
     counts: {
-      since,
+      since: since.toISOString(),
       created,
       delivered,
       outstanding,
@@ -210,58 +256,97 @@ export const AlertStatus = {
   ): Promise<AlertStatusInputs> {
     const today = IngestionDay.key(now);
     const yesterday = previousDay(now);
-    const since = new Date(now.getTime() - RECENT_INTENT_LOOKBACK_MS);
-    // Both intent counts range-scan search_notification_intent_created_idx,
-    // so each reads about one row per intent created in the lookback.
-    const recent = gte(searchNotificationIntent.createdAt, since);
-    const [[check], opened, oldestDeliverableAt, groups, recipients] =
-      await Promise.all([
-        database
-          .select({ day: searchAlertCheck.day })
-          .from(searchAlertCheck)
-          .where(eq(searchAlertCheck.status, "complete"))
-          .orderBy(desc(searchAlertCheck.day))
-          .limit(1),
-        database
-          .select({
-            day: searchAlertCheck.day,
-            startedAt: searchAlertCheck.startedAt,
-          })
-          .from(searchAlertCheck)
-          .where(inArray(searchAlertCheck.day, [yesterday, today]))
-          .orderBy(searchAlertCheck.day),
-        mode === "enabled"
-          ? oldestDeliverableNotificationIntentAt({ database, now, leaseMs })
-          : Promise.resolve(null),
-        mode === "enabled"
-          ? database
-              .select({
-                status: searchNotificationIntent.status,
-                channel: searchNotificationIntent.channel,
-                // A retry's last_error is a provider message: never read it.
-                cancelReason: sql<string | null>`case
-                  when ${searchNotificationIntent.status} = 'cancelled'
-                    then ${searchNotificationIntent.lastError}
+    const since = recentIntentsSince(now);
+    const intent = searchNotificationIntent;
+    // Both lookback counts range-scan search_notification_intent_created_idx,
+    // so each reads about one row per intent created in the lookback. Turso
+    // keeps no sqlite_stat1, and without it some SQLite builds answer the
+    // distinct count with a full scan of the recipient index, so that one
+    // names the index.
+    // migration-chain.test.ts checks every plan on the migrated schema.
+    const recent = gte(intent.createdAt, since);
+    const [
+      [check],
+      opened,
+      oldestDeliverableAt,
+      groups,
+      recipients,
+      failingSends,
+    ] = await Promise.all([
+      database
+        .select({ day: searchAlertCheck.day })
+        .from(searchAlertCheck)
+        .where(eq(searchAlertCheck.status, "complete"))
+        .orderBy(desc(searchAlertCheck.day))
+        .limit(1),
+      database
+        .select({
+          day: searchAlertCheck.day,
+          startedAt: searchAlertCheck.startedAt,
+        })
+        .from(searchAlertCheck)
+        .where(inArray(searchAlertCheck.day, [yesterday, today]))
+        .orderBy(searchAlertCheck.day),
+      mode === "enabled"
+        ? oldestDeliverableNotificationIntentAt({ database, now, leaseMs })
+        : Promise.resolve(null),
+      mode === "enabled"
+        ? database
+            .select({
+              status: intent.status,
+              channel: intent.channel,
+              // A retry's last_error is a provider message: never read it.
+              cancelReason: sql<string | null>`case
+                  when ${intent.status} = 'cancelled' then ${intent.lastError}
                 end`,
-                repeatedFailures: sql<boolean>`(
-                  ${searchNotificationIntent.status} = 'retry'
-                  and ${searchNotificationIntent.attempts} >= ${REPEATED_SEND_FAILURES}
-                )`.mapWith((value: unknown) => Number(value) === 1),
-                intents: count(),
-              })
-              .from(searchNotificationIntent)
-              .where(recent)
-              .groupBy(sql`1, 2, 3, 4`)
-          : Promise.resolve(null),
-        mode === "enabled"
-          ? database
-              .select({
-                recipients: countDistinct(searchNotificationIntent.userId),
-              })
-              .from(searchNotificationIntent)
-              .where(recent)
-          : Promise.resolve(null),
-      ]);
+              intents: count(),
+            })
+            .from(intent)
+            .where(recent)
+            .groupBy(sql`1, 2, 3`)
+        : Promise.resolve(null),
+      mode === "enabled"
+        ? database
+            .select({ recipients: countDistinct(intent.userId) })
+            .from(
+              sql`${intent} indexed by search_notification_intent_created_idx`,
+            )
+            .where(
+              and(
+                recent,
+                or(
+                  ne(intent.status, "cancelled"),
+                  isNull(intent.lastError),
+                  notInArray(
+                    intent.lastError,
+                    NotificationIntentOutcome.operatorCancelReasons(),
+                  ),
+                ),
+              ),
+            )
+        : Promise.resolve(null),
+      // Not bounded by creation: an outage that outlasts the lookback keeps
+      // its first intents retrying, and every later one queues behind them.
+      // Each claim counts an attempt, so a sending intent has failed one
+      // fewer. Reads the delivery index's retry and sending rows.
+      mode === "enabled"
+        ? database
+            .select({
+              channel: intent.channel,
+              intents: count(),
+              recipients: countDistinct(intent.userId),
+            })
+            .from(intent)
+            .where(
+              and(
+                inArray(intent.status, ["retry", "sending"]),
+                sql`${intent.attempts} >= ${REPEATED_SEND_FAILURES} + (${intent.status} = 'sending')`,
+              ),
+            )
+            .groupBy(intent.channel)
+            .orderBy(intent.channel)
+        : Promise.resolve(null),
+    ]);
     return {
       mode,
       lastCompletedDay: check?.day ?? null,
@@ -271,15 +356,17 @@ export const AlertStatus = {
         groups === null
           ? null
           : { since, groups, recipients: recipients?.[0]?.recipients ?? 0 },
+      failingSends,
     };
   },
 
   /**
    * Alerts are healthy while the latest alert check is no older than expected
    * (yesterday's until today's is overdue, then today's), no deliverable
-   * notification has waited too long, and no intent created within the
-   * lookback ended unsent for a failure (see NotificationIntentOutcome) or,
-   * across several recipients, all of them ended unsent. Paused alerts (the
+   * notification has waited too long, no intent created within the lookback
+   * ended unsent for a failure (see NotificationIntentOutcome) or, across
+   * several recipients, all of them ended unsent, and no channel has sends
+   * failing repeatedly for several recipients. Paused alerts (the
    * fail-closed search-alerts-enabled flag) are reported, not judged.
    */
   evaluate(inputs: AlertStatusInputs, now: Date): AlertStatus {
@@ -335,12 +422,23 @@ export const AlertStatus = {
         ? null
         : judgeRecentIntents(inputs.recentIntents);
     problems.push(...(recent?.problems ?? []));
+    const failingSends =
+      inputs.failingSends?.map((failing) => ({
+        ...failing,
+        channel: NotificationIntentOutcome.channel(failing.channel),
+      })) ?? null;
+    for (const failing of failingSends ?? []) {
+      if (failing.recipients >= FAILING_SEND_RECIPIENTS) {
+        problems.push(failingSendProblem(failing));
+      }
+    }
     return {
       status: problems.length === 0 ? "healthy" : "unhealthy",
       lastCompletedDay: inputs.lastCompletedDay,
       expectedDay,
       oldestDeliverableAt: inputs.oldestDeliverableAt?.toISOString() ?? null,
       recentIntents: recent?.counts ?? null,
+      failingSends,
       problems,
     };
   },
