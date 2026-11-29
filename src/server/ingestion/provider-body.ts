@@ -26,9 +26,10 @@ export type BodyCheck =
   | { readonly mode: "log-only" };
 
 /** The body opens as an HTML document: only whitespace, a byte order mark,
- * an XML prolog and comments come before its doctype or html tag. */
+ * an XML prolog and comments come before its doctype or html tag. A comment
+ * cannot contain "-->", so a failed match backtracks linearly. */
 const opensDocument = (text: string) =>
-  /^\uFEFF?(?:\s|<!--[\s\S]*?-->|<\?xml\b[^>]*\?>)*(?:<!doctype\s+html\b|<html\b)/i.test(
+  /^\uFEFF?(?:\s|<!--(?:[^-]|-(?!->))*-->|<\?xml\b[^>]*\?>)*(?:<!doctype\s+html\b|<html\b)/i.test(
     text,
   );
 

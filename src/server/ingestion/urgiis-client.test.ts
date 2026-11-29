@@ -408,13 +408,22 @@ test("a complete URG IIS page from Cloudflare's cache is not reread", async () =
 });
 
 // The shared document grammar fails an incomplete page in the reader, so it
-// is retried and then handled as a failed read instead of reaching the parser.
+// is handled as a failed read instead of reaching the parser. An origin
+// render may finish on a retry; a cached copy that cannot be reread past the
+// cache (no verification cookie) is the same copy every time, so it is not
+// retried in the client.
 test.each([
-  ["uncached", tenant, "MISS"],
-  ["without a verification cookie", { ...tenant, cookie: null }, "HIT"],
+  ["uncached", tenant, "MISS", "failure", 3],
+  [
+    "without a verification cookie",
+    { ...tenant, cookie: null },
+    "HIT",
+    "cached",
+    1,
+  ],
 ] as const)(
-  "a truncated URG IIS page %s is not reread past the cache but fails as a retried read",
-  async (_case, site, status) => {
+  "a truncated URG IIS page %s is not reread past the cache and fails as a read",
+  async (_case, site, status, kind, requests) => {
     const fetch = spyOn(globalThis, "fetch").mockImplementation(
       Object.assign(async () => cached(truncatedMake, status), {
         preconnect: globalThis.fetch.preconnect,
@@ -434,10 +443,10 @@ test.each([
       );
       if (result._tag !== "Left") throw new Error("Expected a failed read");
       if (result.left instanceof ProviderTurnDeferred) throw result.left;
-      expect(result.left.kind).toBe("failure");
+      expect(result.left.kind).toBe(kind);
       expect(result.left.message).toContain("ended before </html>");
-      // The first read and its two retries, never a cache-busted URL.
-      expect(fetch).toHaveBeenCalledTimes(3);
+      // Never a cache-busted URL.
+      expect(fetch).toHaveBeenCalledTimes(requests);
       for (const [url] of fetch.mock.calls)
         expect(String(url)).toBe(site.origin + "/parts/ACURA");
     } finally {

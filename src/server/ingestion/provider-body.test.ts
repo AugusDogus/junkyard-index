@@ -214,6 +214,16 @@ const failureOf = async (run: Promise<unknown>) => {
 };
 
 describe("bounded reader body expectation", () => {
+  test("a body opening with many comments is classified in linear time", () => {
+    // A lazy comment match that may span several comments backtracks
+    // exponentially when the body is not a document.
+    const comments = "<!--a-->".repeat(40);
+    const started = performance.now();
+    expect(BodyCheck.opensDocument(comments + "<div>")).toBe(false);
+    expect(BodyCheck.opensDocument(comments + "<!doctype html>")).toBe(true);
+    expect(performance.now() - started).toBeLessThan(100);
+  });
+
   test("gzip-encoded unclosed document gives truncated", async () => {
     const error = await failureOf(
       readBoundedResponseText(

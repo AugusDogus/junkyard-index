@@ -52,12 +52,12 @@ export class ProviderFailure extends Data.TaggedError("ProviderFailure")<{
     switch (fault.kind) {
       case "truncated":
         return fault.evidence === "content-length"
-          ? `Incomplete ${this.context}: received ${fault.receivedBytes} bytes, expected ${fault.declaredLength}; the body was cut off. Prior inventory and checkpoint are unchanged; retry the request`
-          : `${this.context} ${fault.closesHtml ? "is not one complete HTML document (exactly one html and body element, ending in </body></html>)" : "ended before </html>"} after ${fault.receivedBytes} bytes; the body was incomplete. Prior inventory and checkpoint are unchanged; the step retries the request`;
+          ? `Incomplete ${this.context}: received ${fault.receivedBytes} bytes, expected ${fault.declaredLength}; the body was cut off. Prior inventory and checkpoint are unchanged; the source handles this as a failed read, and a repeat means the provider is cutting responses off`
+          : `${this.context} ${fault.closesHtml ? "is not one complete HTML document (exactly one html and body element, ending in </body></html>)" : "ended before </html>"} after ${fault.receivedBytes} bytes; the body was incomplete. Prior inventory and checkpoint are unchanged; the source handles this as a failed read, and a repeat means the provider is cutting responses off`;
       case "oversize":
-        return `${this.context} exceeds ${limit(fault.limitBytes)}; the body was not accepted and prior inventory is preserved. Inspect catalog growth before retrying`;
+        return `${this.context} exceeds ${limit(fault.limitBytes)}; the body was not accepted and prior inventory is preserved. If it recurs, inspect catalog growth and raise the source's limit`;
       case "malformed-encoding":
-        return `${this.context} is not valid UTF-8 after ${fault.receivedBytes} bytes (${fault.detail}); the body was not accepted and prior inventory is preserved. Retry the request; if it persists, inspect the provider's declared charset`;
+        return `${this.context} is not valid UTF-8 after ${fault.receivedBytes} bytes (${fault.detail}); the body was not accepted and prior inventory is preserved. The source handles this as a failed read; if it persists, inspect the provider's declared charset`;
     }
   }
 }
