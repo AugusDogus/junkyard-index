@@ -13,6 +13,7 @@ import {
   dutchersHash,
 } from "./dutchers-html";
 import { DutchersRecordSchema, parseDutchersCatalog } from "./dutchers-parser";
+import { validationRejectionKind } from "./ingestion-validation";
 import { parseDutchersScope, parseDutchersStore } from "./dutchers-scope";
 import {
   dutchersRoster,
@@ -466,6 +467,53 @@ describe("Dutcher heavy division complete native census", () => {
           ),
         ),
       ).rejects.toThrow("outside");
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    } finally {
+      fetcher.mockRestore();
+    }
+  });
+
+  // 2026-11-29 07:00 UTC: one gzip catalog body stopped before </html>. The
+  // reader cannot check Content-Length under Content-Encoding, so the client
+  // must fail the request (a step retry) before the parser rejects the day.
+  test.each([
+    ["incomplete", raw(2).slice(0, raw(2).lastIndexOf("</body>"))],
+    ["complete", raw(2)],
+  ] as const)("a %s gzip catalog body", async (kind, body) => {
+    const fetcher = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        async () =>
+          new Response(body, {
+            status: 200,
+            headers: {
+              "Content-Type": "text/html; charset=UTF-8",
+              "Content-Encoding": "gzip",
+            },
+          }),
+        { preconnect: globalThis.fetch.preconnect },
+      ),
+    );
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.fork(
+            Effect.either(
+              fetchDutchersPage(dutchersCatalogUrl("DESC", 7), gate),
+            ),
+          );
+          yield* TestClock.adjust("4 seconds");
+          return yield* Fiber.join(fiber);
+        }).pipe(Effect.provide(TestContext.TestContext)),
+      );
+      if (kind === "complete") {
+        expect(result._tag).toBe("Right");
+        if (result._tag === "Right") expect(result.right).toBe(body);
+        return;
+      }
+      expect(result._tag).toBe("Left");
+      if (result._tag !== "Left") return;
+      expect(result.left.message).toContain("ended before </html>");
+      expect(validationRejectionKind(result.left)).toBeNull();
       expect(fetcher).toHaveBeenCalledTimes(1);
     } finally {
       fetcher.mockRestore();

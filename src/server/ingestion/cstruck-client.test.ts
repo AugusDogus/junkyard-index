@@ -114,9 +114,16 @@ test("only HTP replaces stray windows-1252 bytes; Dutcher and C&S stay strict", 
   const fetcher = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
       async () =>
-        new Response(new Uint8Array([0x34, 0xd7, 0x34]), {
-          headers: { "Content-Type": "text/html" },
-        }),
+        new Response(
+          Buffer.concat([
+            Buffer.from("<html><body>"),
+            Buffer.from([0x34, 0xd7, 0x34]),
+            Buffer.from("</body></html>"),
+          ]),
+          {
+            headers: { "Content-Type": "text/html" },
+          },
+        ),
       { preconnect: globalThis.fetch.preconnect },
     ),
   );
@@ -136,7 +143,9 @@ test("only HTP replaces stray windows-1252 bytes; Dutcher and C&S stay strict", 
         expect((yield* Fiber.join(cstruck))._tag).toBe("Left");
         expect((yield* Fiber.join(dutchers))._tag).toBe("Left");
         const result = yield* Fiber.join(htp);
-        expect(result._tag === "Right" && result.right).toBe("4�4");
+        expect(result._tag === "Right" && result.right).toBe(
+          "<html><body>4�4</body></html>",
+        );
         expect(fetcher).toHaveBeenCalledTimes(3);
       }).pipe(Effect.provide(TestContext.TestContext)),
     );
