@@ -20,12 +20,15 @@ import { startLocalServer, type LocalServer } from "./local-server";
 import { fakeSignedIn, SIGNED_IN_FLOWS } from "./signed-in-flows";
 
 const USAGE = `Usage: bun scripts/walkthrough/run.ts [options]
-  --target live|local|all   live: guest flows on the live site; local: signed-in flows on a local production build (default all)
+  --target live|local|local-guest|all
+                            live: guest flows on the live site; local: signed-in flows on a local production build;
+                            local-guest: the guest flows on that build, to check a branch before it ships (--ref);
+                            all: live and local (default). Combine with commas.
   --out <dir>               report and screenshots (default ~/.cache/junkyard-index/walkthrough/runs/<timestamp>)
   --base-url <url>          live site (default https://junkyardindex.com)
   --ref <git ref>           commit the local build runs (default origin/main)
   --build-dir <dir>         local build worktree (default ~/.cache/junkyard-index/walkthrough/local-build)
-  --env-from <dir>          checkout whose .env and .env.local the build links (default the primary checkout)
+  --env-from <dir>          checkout whose .env.local (dev database) the build links (default the primary checkout)
   --flows <a,b>             only these flows
   --devices <phone,desktop> only these devices`;
 
@@ -49,9 +52,14 @@ if (values.help) {
 
 const targets =
   values.target === "all" ? ["live", "local"] : values.target.split(",");
-if (targets.some((target) => target !== "live" && target !== "local")) {
+if (
+  targets.some(
+    (target) =>
+      target !== "live" && target !== "local" && target !== "local-guest",
+  )
+) {
   console.error(
-    `--target must be live, local or all, not ${values.target}.\n${USAGE}`,
+    `--target must be live, local, local-guest or all, not ${values.target}.\n${USAGE}`,
   );
   process.exit(2);
 }
@@ -124,7 +132,9 @@ try {
       GUEST_FLOWS,
     );
   }
-  if (targets.includes("local")) {
+  const localSignedIn = targets.includes("local");
+  const localGuest = targets.includes("local-guest");
+  if (localSignedIn || localGuest) {
     log(`Preparing the local build of ${values.ref}`);
     const started = await startLocalServer({
       repoRoot,
@@ -152,20 +162,26 @@ try {
         buildDir: local.buildDir,
         rebuilt: local.built,
       };
-      await runAll(
-        {
-          target: "local",
-          baseUrl: local.baseUrl,
-          outDir,
-          browser,
-          vehicles,
-          ledger,
-          checks,
-          consoleEntries,
-          prepare: (context, walk) => fakeSignedIn(context, walk, vehicles),
-        },
-        SIGNED_IN_FLOWS,
-      );
+      const localRun: Run = {
+        target: "local",
+        baseUrl: local.baseUrl,
+        outDir,
+        browser,
+        vehicles,
+        ledger,
+        checks,
+        consoleEntries,
+      };
+      // Guests carry no walkthrough cookie, so the build renders them as guests.
+      if (localGuest) await runAll(localRun, GUEST_FLOWS);
+      if (localSignedIn)
+        await runAll(
+          {
+            ...localRun,
+            prepare: (context, walk) => fakeSignedIn(context, walk, vehicles),
+          },
+          SIGNED_IN_FLOWS,
+        );
       const blocked = local.blockedAlgoliaLookups();
       checks.push({
         target: "local",

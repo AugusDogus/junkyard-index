@@ -2,10 +2,12 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -17,7 +19,9 @@ import { dirname, join, resolve } from "node:path";
  * test, with the walkthrough's signed-in scaffold applied to the build tree
  * only. The scaffold is never committed to src/ and never ships: production
  * builds run from a clean checkout without these edits, and even in the
- * build tree it does nothing unless WALKTHROUGH_FAKE_SIGNED_IN=1.
+ * build tree it does nothing unless WALKTHROUGH_FAKE_SIGNED_IN=1. With it, a
+ * request renders signed in only when it carries the walkthrough cookie, so
+ * the same server also serves the guest flows as a guest.
  */
 
 /** One text replacement in the build tree. Each `from` must occur exactly once. */
@@ -25,12 +29,19 @@ type ScaffoldEdit = { file: string; from: string; to: string };
 
 const FAKE_FLAG = 'process.env.WALKTHROUGH_FAKE_SIGNED_IN === "1"';
 
+/** The cookie the signed-in flows set; see `fakeSignedIn`. */
+export const FAKE_SIGNED_IN_COOKIE = "walkthrough_signed_in";
+
+/** The fake-flag test plus the cookie, read from a `Headers` expression. */
+const fakeSignedIn = (headers: string) =>
+  `(${FAKE_FLAG} && /(?:^|;\\s*)${FAKE_SIGNED_IN_COOKIE}=1(?:;|$)/.test(${headers}.get("cookie") ?? ""))`;
+
 export const SCAFFOLD: readonly ScaffoldEdit[] = [
   // /search renders as signed in (saved searches, account menu)...
   {
     file: "src/app/search/page.tsx",
     from: "  const isLoggedIn = Boolean(session?.user);\n",
-    to: `  const isLoggedIn = Boolean(session?.user) || ${FAKE_FLAG};\n`,
+    to: `  const isLoggedIn = Boolean(session?.user) || ${fakeSignedIn("reqHeaders")};\n`,
   },
   // ...but asks Polar for a plan only for a real session...
   {
@@ -48,7 +59,7 @@ export const SCAFFOLD: readonly ScaffoldEdit[] = [
   {
     file: "src/components/Header.tsx",
     from: '<HeaderContent auth={{ kind: "server", user: session?.user ?? null }} />',
-    to: `<HeaderContent auth={{ kind: "server", user: session?.user ?? (${FAKE_FLAG} ? { name: "Walkthrough Buyer", email: "buyer@example.invalid", image: null } : null) }} />`,
+    to: `<HeaderContent auth={{ kind: "server", user: session?.user ?? (${fakeSignedIn("(await headers())")} ? { name: "Walkthrough Buyer", email: "buyer@example.invalid", image: null } : null) }} />`,
   },
   // Production's index is ready for every search feature; the build cannot read its settings.
   {
@@ -59,10 +70,14 @@ export const SCAFFOLD: readonly ScaffoldEdit[] = [
 ];
 
 /**
- * Environment for the build and server. Algolia, Polar, Resend and PostHog
- * get values no service accepts, so nothing the local server does can spend
- * a search, create a customer or send mail. Turso, auth and the rest come
- * from the primary checkout's .env.local (the dev database).
+ * Environment for the build and server. Every metered or outside service the
+ * walkthrough never needs (Algolia, Polar, Resend, PostHog, Upstash, Blob,
+ * Hyperbrowser, Discord, the Better Stack heartbeat) gets a
+ * value no service accepts, so nothing the local server does can spend a
+ * search, create a customer, send mail or bill a command, even on a code
+ * path the flows do not expect. Turso, auth and the rest come from the
+ * primary checkout's .env.local (the dev database). Next lets these win
+ * over .env.local.
  */
 const SAFE_ENV: Record<string, string> = {
   NEXT_PUBLIC_ALGOLIA_APP_ID: "WALKTHRU00",
@@ -72,6 +87,12 @@ const SAFE_ENV: Record<string, string> = {
   POLAR_ACCESS_TOKEN: "walkthrough-not-a-token",
   RESEND_API_KEY: "re_walkthrough_not_a_key",
   NEXT_PUBLIC_POSTHOG_KEY: "phc_walkthrough_disabled",
+  UPSTASH_REDIS_REST_URL: "https://walkthrough.invalid",
+  UPSTASH_REDIS_REST_TOKEN: "walkthrough-not-a-token",
+  BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_walkthrough_not_a_token",
+  HYPERBROWSER_API_KEY: "walkthrough-not-a-key",
+  DISCORD_BOT_TOKEN: "walkthrough-not-a-token",
+  BETTERSTACK_HEARTBEAT_URL: "https://walkthrough.invalid/heartbeat",
   // Empty wins over .env files, so the build uploads no source maps.
   SENTRY_AUTH_TOKEN: "",
   NEXT_TELEMETRY_DISABLED: "1",
@@ -81,7 +102,7 @@ const SAFE_ENV: Record<string, string> = {
 const BLOCK_ALGOLIA = `const dns = require("node:dns");
 const fs = require("node:fs");
 const log = process.env.WALKTHROUGH_ALGOLIA_BLOCK_LOG;
-const blocked = (host) => /(^|\\.)(algolia\\.net|algolianet\\.com|algolia\\.io)$/i.test(String(host));
+const blocked = (host) => /(^|\\.)(algolia\\.net|algolianet\\.com|algolia\\.io)\\.?$/i.test(String(host));
 const note = (host) => { if (log) fs.appendFileSync(log, new Date().toISOString() + " " + host + "\\n"); };
 const refuse = (host) => Object.assign(new Error("walkthrough blocked " + host), { code: "ENOTFOUND" });
 const lookup = dns.lookup;
@@ -214,11 +235,20 @@ export async function startLocalServer(options: {
       );
     writeFileSync(path, source.replace(edit.from, edit.to));
   }
-  for (const file of [".env", ".env.local"]) {
-    const source = join(envFrom, file);
-    const target = join(buildDir, file);
-    if (existsSync(source) && !existsSync(target)) symlinkSync(source, target);
-  }
+  // Only the dev .env.local. The primary checkout's .env holds production
+  // credentials (the production database among them), and Next would fill
+  // any key .env.local lacks from it, so the build never sees that file.
+  const prodEnv = join(buildDir, ".env");
+  if (lstatSync(prodEnv, { throwIfNoEntry: false })?.isSymbolicLink())
+    unlinkSync(prodEnv);
+  if (existsSync(prodEnv))
+    return fail(
+      "link env",
+      `${prodEnv} exists. The walkthrough build must not read production credentials; delete it and run again. Nothing was built.`,
+    );
+  const devEnv = join(envFrom, ".env.local");
+  if (existsSync(devEnv) && !existsSync(join(buildDir, ".env.local")))
+    symlinkSync(devEnv, join(buildDir, ".env.local"));
   if (!existsSync(join(buildDir, ".env.local")))
     return fail(
       "link env",

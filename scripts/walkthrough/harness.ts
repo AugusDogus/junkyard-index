@@ -40,7 +40,11 @@ export const DEVICES: Record<DeviceName, BrowserContextOptions> = {
  * the page never sees these failures.
  */
 export const CHROMIUM_ARGS = [
-  "--host-resolver-rules=MAP *.algolia.net ~NOTFOUND, MAP algolia.net ~NOTFOUND, MAP *.algolianet.com ~NOTFOUND, MAP algolianet.com ~NOTFOUND, MAP *.algolia.io ~NOTFOUND, MAP algolia.io ~NOTFOUND",
+  `--host-resolver-rules=${["algolia.net", "algolianet.com", "algolia.io"]
+    .flatMap((domain) => [domain, `*.${domain}`])
+    .flatMap((host) => [host, `${host}.`])
+    .map((host) => `MAP ${host} ~NOTFOUND`)
+    .join(", ")}`,
 ];
 
 export type CheckStatus = "PASS" | "FAIL";

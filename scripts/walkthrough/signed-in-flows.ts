@@ -1,6 +1,7 @@
 import type { BrowserContext } from "playwright-core";
 import type { FixtureVehicle } from "./fixture";
 import type { FlowFn, Walk } from "./harness";
+import { FAKE_SIGNED_IN_COOKIE } from "./local-server";
 import {
   cardTitles,
   checkHeaderPinned,
@@ -108,6 +109,10 @@ export async function fakeSignedIn(
     user: { ...FAKE_USER, emailVerified: true, createdAt: now, updatedAt: now },
   };
   const unfaked = new Set<string>();
+  // The build's scaffold renders signed in only for requests with this cookie.
+  await context.addCookies([
+    { name: FAKE_SIGNED_IN_COOKIE, value: "1", url: walk.run.baseUrl },
+  ]);
   await context.route("**/api/auth/**", (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/get-session")) return route.fulfill({ json: session });

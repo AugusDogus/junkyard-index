@@ -11,7 +11,11 @@ bun scripts/walkthrough/run.ts --target all --out ~/.cache/junkyard-index/walkth
 - `--target live` runs the guest flows against https://junkyardindex.com.
 - `--target local` builds `--ref` (default `origin/main`; fetch it first) in
   its own worktree and runs the signed-in flows against `next start`.
-- `--target all` (default) runs both. `--flows` and `--devices` narrow a run.
+- `--target local-guest` runs the guest flows on that local build, so a
+  branch can be checked before it ships (`--ref my-branch`). Combine
+  targets with commas: `--target local,local-guest`.
+- `--target all` (default) runs live and local. `--flows` and `--devices`
+  narrow a run.
 
 It exits 1 when any check fails. Read `summary.txt` first; `report.json`
 holds every check's detail, data, screenshot paths and the console errors.
@@ -29,9 +33,11 @@ Install Chromium once with
   route catches them. `/api/search-key` mints keys locally and is free.
   Desktop and phone use browser user agents so the site treats them as
   people, not crawlers.
-- The local build gets Algolia, Polar, Resend and PostHog values no service
-  accepts, a Node DNS block that refuses Algolia hosts (and logs any try;
-  the run fails on one), and Sentry source map upload turned off.
+- The local build reads only the primary checkout's `.env.local` (the dev
+  database), never its `.env` (production). Algolia, Polar, Resend, PostHog,
+  Upstash, Blob, Hyperbrowser, Discord and the Better Stack heartbeat get
+  values no service accepts. A Node DNS block refuses Algolia hosts (and
+  logs any try; the run fails on one), and Sentry source map upload is off.
 - Nothing signs up or signs in. Signed-in flows fake `/api/auth/get-session`
   and every tRPC call in the browser; any unfaked call fails a check.
 - Product photos (`/api/inventory-photos/*`), PostHog, Sentry's tunnel,
@@ -43,8 +49,9 @@ Install Chromium once with
 /search and the header read the session on the server, so they cannot be
 faked against production. The local build applies `SCAFFOLD` in
 `local-server.ts` to its own worktree only (`~/.cache/junkyard-index/walkthrough/local-build`
-by default): with `WALKTHROUGH_FAKE_SIGNED_IN=1`, /search renders signed in
-and the header shows a fake buyer, while the plan lookup and server search
+by default): with `WALKTHROUGH_FAKE_SIGNED_IN=1`, a request carrying the
+`walkthrough_signed_in=1` cookie renders /search signed in and the header
+shows a fake buyer (requests without it render as guests), while the plan lookup and server search
 still follow the real (absent) session. The edits never touch `src/` in a
 checkout and never ship, which is safer than a committed switch that a
 stray production env var could turn on. When the code it replaces changes,
