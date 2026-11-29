@@ -4,6 +4,7 @@ import { BrowserSessionError } from "./errors";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import { BodyCheck } from "./provider-body";
 import {
   DocumentTransport,
   type BrowserProviderKeys,
@@ -69,6 +70,7 @@ async function readNorthwestDocument(
     "Northwest " + url,
     signal,
     2 * 1024 * 1024,
+    BodyCheck.enforce("document"),
   );
 }
 

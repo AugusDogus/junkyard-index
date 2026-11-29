@@ -1,6 +1,7 @@
 import { IisSupplierIdentityError } from "./iis-supplier-identity";
 import { createHash } from "node:crypto";
 import { stripInventoryRawText } from "./inventory-html";
+import { BodyCheck } from "./provider-body";
 import {
   iisAttribute as attr,
   iisClass as cls,
@@ -84,22 +85,9 @@ export function iisDeclaresSupplier(raw: string, site: UrgiisSite) {
   const { ids, knownSupplierBundle } = supplierDeclaration(raw, site);
   return ids.length > 0 || knownSupplierBundle;
 }
-/** False unless `raw` is one HTML document that ends with its closing
- * body and html tags, as a render the origin finished does. A document cut
- * off inside a comment, script or style is incomplete too. */
-export function iisDocumentComplete(raw: string) {
-  let html: string;
-  try {
-    html = stripInventoryRawText(raw);
-  } catch {
-    return false;
-  }
-  return (
-    [/<html\b/gi, /<body\b/gi, /<\/body\s*>/gi, /<\/html\s*>/gi].every(
-      (p) => [...html.matchAll(p)].length === 1,
-    ) && /<\/body\s*>\s*<\/html\s*>\s*$/i.test(html)
-  );
-}
+/** False unless `raw` is one complete HTML document: the shared document
+ * grammar every enforced source's bounded reader applies. */
+export const iisDocumentComplete = BodyCheck.documentComplete;
 export function iisDocument(raw: string, site: UrgiisSite) {
   const html = stripInventoryRawText(raw);
   if (Buffer.byteLength(raw) > 4 * 1024 * 1024 || !iisDocumentComplete(raw))

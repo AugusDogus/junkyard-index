@@ -49,18 +49,20 @@ function stub(
     { preconnect: originalFetch.preconnect },
   );
 }
+// A read must be one complete HTML document (the shared document grammar).
+const complete = "<html><body>complete</body></html>";
 test("Pratt adapter owns one GET with manual redirects, HTML acceptance and a request/body abort signal", async () => {
   const calls: { url: string; options: RequestInit | undefined }[] = [];
   stub(async (requestUrl, options) => {
     calls.push({ url: requestUrl, options });
-    return new Response("complete", {
+    return new Response(complete, {
       headers: {
         "content-type": "text/html; charset=UTF-8",
-        "content-length": "8",
+        "content-length": String(complete.length),
       },
     });
   });
-  expect(await Effect.runPromise(readPrattPage(url, direct))).toBe("complete");
+  expect(await Effect.runPromise(readPrattPage(url, direct))).toBe(complete);
   expect(calls).toHaveLength(1);
   expect(calls[0]?.options?.method).toBe("GET");
   expect(calls[0]?.options?.redirect).toBe("manual");
@@ -70,7 +72,7 @@ test("Pratt adapter dispatches raw-ampersand model routes unchanged", async () =
   const calls: string[] = [];
   stub(async (requestUrl) => {
     calls.push(requestUrl);
-    return new Response("complete", {
+    return new Response(complete, {
       headers: { "content-type": "text/html" },
     });
   });
@@ -80,7 +82,7 @@ test("Pratt adapter dispatches raw-ampersand model routes unchanged", async () =
   ];
   for (const route of routes)
     expect(await Effect.runPromise(readPrattPage(route, direct))).toBe(
-      "complete",
+      complete,
     );
   expect(calls).toEqual(routes);
 });
@@ -222,8 +224,7 @@ test("Pratt retries HTTP 5xx and failed fetches, 5 then 10 seconds apart, and ac
     () => {
       throw new TypeError("fetch failed");
     },
-    () =>
-      new Response("complete", { headers: { "content-type": "text/html" } }),
+    () => new Response(complete, { headers: { "content-type": "text/html" } }),
   ];
   stub(async () => {
     const answer = answers[sent.length];
@@ -234,7 +235,7 @@ test("Pratt retries HTTP 5xx and failed fetches, 5 then 10 seconds apart, and ac
   const result = await onTestClock(readPrattPage(url, direct), (ms) => {
     now = ms;
   });
-  expect(result).toEqual(Either.right("complete"));
+  expect(result).toEqual(Either.right(complete));
   expect(sent).toEqual([0, 5_000, 15_000]);
 });
 test("Pratt retries a connection the server drops mid-body", async () => {
@@ -251,10 +252,10 @@ test("Pratt retries a connection the server drops mid-body", async () => {
           }),
           { headers: { "content-type": "text/html" } },
         )
-      : new Response("complete", { headers: { "content-type": "text/html" } });
+      : new Response(complete, { headers: { "content-type": "text/html" } });
   });
   const result = await onTestClock(readPrattPage(url, direct));
-  expect(result).toEqual(Either.right("complete"));
+  expect(result).toEqual(Either.right(complete));
   expect(calls).toBe(2);
 });
 test("Pratt fails after three transient attempts", async () => {
@@ -290,7 +291,7 @@ test("Pratt sends no attempt that could outlast the chunk's work deadline", asyn
   let calls = 0;
   stub(async () => {
     calls++;
-    return new Response("complete", {
+    return new Response(complete, {
       headers: { "content-type": "text/html" },
     });
   });

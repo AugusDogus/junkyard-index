@@ -1,4 +1,5 @@
 import { Cause, Effect, Runtime } from "effect";
+import { ProviderFailure } from "./provider-failure";
 
 /**
  * Why a provider rejected its crawl.
@@ -37,6 +38,14 @@ export function transientRejection<E>(error: E): E {
   return validationRejection(error, "transient");
 }
 
+/** `error` with the rejection kind `cause` carries, for a provider wrapper
+ * that keeps only its cause's message. An enforced oversize body then still
+ * ends the attempt instead of being step retried. */
+export function carryRejection<E>(cause: unknown, error: E): E {
+  const kind = validationRejectionKind(cause);
+  return kind === null ? error : validationRejection(error, kind);
+}
+
 /** Synchronous provider parsing, closing controls and quality guards cannot be
  * repaired by retrying the same step on the same frozen crawl, so they reject
  * the crawl instead of retrying (HTTP/body effects stay step retries). The
@@ -54,7 +63,8 @@ export function ingestionValidation<A, E>(options: {
 /**
  * The rejection kind marked anywhere in `error`'s causes, or null when it is
  * not a rejection (an ordinary failure the step retries). A transient mark
- * anywhere wins over a deterministic wrapper.
+ * anywhere wins over a deterministic wrapper. A `ProviderFailure` anywhere is
+ * never deterministic: the provider's data was never read.
  */
 export function validationRejectionKind(
   error: unknown,
@@ -62,6 +72,7 @@ export function validationRejectionKind(
   const pending: unknown[] = [error];
   const seen = new Set<unknown>();
   let found: ValidationRejectionKind | null = null;
+  let unreadBody = false;
   while (pending.length) {
     const current = pending.pop();
     if (seen.has(current)) continue;
@@ -70,11 +81,12 @@ export function validationRejectionKind(
     const kind = rejections.get(current);
     if (kind === "transient") return kind;
     if (kind) found = kind;
+    if (current instanceof ProviderFailure) unreadBody = true;
     if (Runtime.isFiberFailure(current))
       pending.push(...Cause.failures(current[Runtime.FiberFailureCauseId]));
     if ("cause" in current) pending.push(current.cause);
   }
-  return found;
+  return unreadBody ? null : found;
 }
 
 export function isValidationRejection(error: unknown): boolean {

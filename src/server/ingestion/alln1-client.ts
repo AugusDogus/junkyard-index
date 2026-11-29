@@ -6,7 +6,11 @@ import {
   fetchProviderResponse,
   type ProviderRequestGate,
 } from "./provider-http-client";
-import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import {
+  IPULLUPULL_MAX_RESPONSE_BYTES,
+  readIPullUPullResponseText,
+} from "./ipullupull-response-text";
+import { BodyCheck } from "./provider-body";
 import {
   parseAlln1Owner,
   parseAlln1Page,
@@ -134,7 +138,13 @@ function read(url: string, gate: ProviderRequestGate, nonce: string | null) {
     });
     const html = yield* Effect.tryPromise({
       try: () =>
-        readIPullUPullResponseText(response, "All-N-1 " + requestUrl, deadline),
+        readIPullUPullResponseText(
+          response,
+          "All-N-1 " + requestUrl,
+          deadline,
+          IPULLUPULL_MAX_RESPONSE_BYTES,
+          BodyCheck.enforce("document"),
+        ),
       catch: (cause) => cause,
     });
     return html;

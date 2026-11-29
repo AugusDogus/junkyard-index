@@ -5,11 +5,8 @@ import { Effect, Schedule } from "effect";
 import { parseRetryAfterMs } from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { randomBytes } from "node:crypto";
-import {
-  iisBrowsePath,
-  iisDocumentComplete,
-  iisOwnedUrl,
-} from "./urgiis-catalog";
+import { iisBrowsePath, iisOwnedUrl } from "./urgiis-catalog";
+import { BodyCheck } from "./provider-body";
 import type { UrgiisTenant } from "./urgiis-tenant";
 import { urgiisModelRoute } from "./urgiis-model-route";
 
@@ -215,6 +212,8 @@ export function readUrgiisPage(url: string, tenant: UrgiisTenant) {
             };
             return yield* Effect.fail(error);
           }
+          // The document grammar is checked after the cache-bust decision
+          // below, so a truncated cached copy can still be reread.
           const text = yield* Effect.tryPromise({
             try: (bodySignal) =>
               readIPullUPullResponseText(
@@ -222,6 +221,7 @@ export function readUrgiisPage(url: string, tenant: UrgiisTenant) {
                 "URG IIS " + url,
                 AbortSignal.any([signal, bodySignal]),
                 URGIIS_MAX_BODY_BYTES,
+                BodyCheck.enforce("text"),
               ),
             catch: (cause) => urgiisError("request/body " + url, cause),
           });
@@ -246,19 +246,35 @@ export function readUrgiisPage(url: string, tenant: UrgiisTenant) {
       ),
     );
   };
+  // An incomplete document is a failed read, retried below and then handled
+  // as the connector handles any failed read, never a parse rejection.
+  const complete = (text: string, target: string) =>
+    BodyCheck.documentComplete(text)
+      ? Effect.succeed(text)
+      : Effect.fail(
+          urgiisError(
+            "request/body " + target,
+            `the page ${/<\/html\s*>/i.test(text) ? "is not one complete HTML document" : "ended before </html>"} after ${Buffer.byteLength(text)} bytes; the body was incomplete`,
+          ),
+        );
   // A truncated page from Cloudflare's cache is reread once past it. Only
   // tenants with the verification cookie can miss the cache rule; without it
-  // a query string gets the cookie interstitial. The parser still rejects a
-  // reread the origin truncated too.
+  // a query string gets the cookie interstitial. A reread the origin
+  // truncated too fails like any incomplete page.
   const attempt = Effect.suspend(() =>
     read(requestUrl, false).pipe(
-      Effect.flatMap(({ text, copy }) =>
-        copy !== null && tenant.cookie !== null && !iisDocumentComplete(text)
-          ? read(cacheBustUrl(requestUrl), true).pipe(
-              Effect.map((reread) => reread.text),
-            )
-          : Effect.succeed(text),
-      ),
+      Effect.flatMap(({ text, copy }) => {
+        if (
+          copy === null ||
+          tenant.cookie === null ||
+          BodyCheck.documentComplete(text)
+        )
+          return complete(text, requestUrl);
+        const busted = cacheBustUrl(requestUrl);
+        return read(busted, true).pipe(
+          Effect.flatMap((reread) => complete(reread.text, busted)),
+        );
+      }),
     ),
   );
   // A retry that cannot get its turn in this chunk ends the read with the

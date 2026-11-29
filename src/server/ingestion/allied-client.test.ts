@@ -23,18 +23,20 @@ function stub(
     { preconnect: originalFetch.preconnect },
   );
 }
+// A read must be one complete HTML document (the shared document grammar).
+const complete = "<html><body>complete</body></html>";
 test("Allied adapter owns one GET with manual redirects, HTML acceptance and a request/body abort signal", async () => {
   const calls: { url: string; options: RequestInit | undefined }[] = [];
   stub(async (requestUrl, options) => {
     calls.push({ url: requestUrl, options });
-    return new Response("complete", {
+    return new Response(complete, {
       headers: {
         "content-type": "text/html; charset=UTF-8",
-        "content-length": "8",
+        "content-length": String(complete.length),
       },
     });
   });
-  expect(await Effect.runPromise(readAlliedPage(url, direct))).toBe("complete");
+  expect(await Effect.runPromise(readAlliedPage(url, direct))).toBe(complete);
   expect(calls).toHaveLength(1);
   expect(calls[0]?.options?.method).toBe("GET");
   expect(calls[0]?.options?.redirect).toBe("manual");
@@ -44,7 +46,7 @@ test("Allied adapter dispatches raw-ampersand model routes unchanged", async () 
   const calls: string[] = [];
   stub(async (requestUrl) => {
     calls.push(requestUrl);
-    return new Response("complete", {
+    return new Response(complete, {
       headers: { "content-type": "text/html" },
     });
   });
@@ -54,7 +56,7 @@ test("Allied adapter dispatches raw-ampersand model routes unchanged", async () 
   ];
   for (const route of routes)
     expect(await Effect.runPromise(readAlliedPage(route, direct))).toBe(
-      "complete",
+      complete,
     );
   expect(calls).toEqual(routes);
 });
@@ -203,7 +205,7 @@ test("Allied sends parentheses literally only on routes probed to need it", asyn
   const calls: string[] = [];
   stub(async (target) => {
     calls.push(target);
-    return new Response("complete", {
+    return new Response(complete, {
       headers: { "content-type": "text/html" },
     });
   });
@@ -219,7 +221,7 @@ test("Allied sends parentheses literally only on routes probed to need it", asyn
   ])
     expect(
       await Effect.runPromise(readAlliedPage(ALLIED_ORIGIN + path, direct)),
-    ).toBe("complete");
+    ).toBe(complete);
   expect(calls).toEqual([
     ALLIED_ORIGIN + "/parts/ISUZU/ISUZU_PUP_(PICKUP)/",
     ALLIED_ORIGIN + "/parts/CHRYSLER/NEW_YORKER_%28FWD%29/",

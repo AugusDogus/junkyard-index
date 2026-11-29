@@ -18,15 +18,20 @@ function stub(run: (url: string, options?: RequestInit) => Promise<Response>) {
     { preconnect: originalFetch.preconnect },
   );
 }
+// A read must be one complete HTML document (the shared document grammar).
+const saved = "<html><body>saved</body></html>";
 test("Calton preserves the exact literal dot control and owns one bounded manual GET", async () => {
   const calls: { url: string; options?: RequestInit }[] = [];
   stub(async (url, options) => {
     calls.push({ url, options });
-    return new Response("saved", {
-      headers: { "content-type": "text/html", "content-length": "5" },
+    return new Response(saved, {
+      headers: {
+        "content-type": "text/html",
+        "content-length": String(saved.length),
+      },
     });
   });
-  expect(await Effect.runPromise(readCaltonPage(url))).toBe("saved");
+  expect(await Effect.runPromise(readCaltonPage(url))).toBe(saved);
   expect(calls).toHaveLength(1);
   expect(calls[0]?.url).toBe(url);
   expect(calls[0]?.options?.redirect).toBe("manual");

@@ -7,6 +7,7 @@ import {
 } from "./provider-chunk-clock";
 import { fetchProviderResponse } from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import { BodyCheck } from "./provider-body";
 import {
   CHAZ_CONTACT,
   CHAZ_MAKES,
@@ -76,18 +77,17 @@ export function fetchChazPage(url: string) {
             );
         },
       });
-      const html = yield* Effect.tryPromise({
+      return yield* Effect.tryPromise({
         try: () =>
-          readIPullUPullResponseText(response, "Chaz " + url, deadline),
+          readIPullUPullResponseText(
+            response,
+            "Chaz " + url,
+            deadline,
+            2 * 1024 * 1024,
+            BodyCheck.enforce("document"),
+          ),
         catch: (cause) => cause,
       });
-      if (Buffer.byteLength(html) > 2 * 1024 * 1024)
-        return yield* Effect.fail(
-          new Error(
-            "Chaz document exceeds 2 MiB; inspect source growth before resuming",
-          ),
-        );
-      return html;
     }).pipe(
       Effect.timeoutFail({
         duration: "20 seconds",

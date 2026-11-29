@@ -1,6 +1,10 @@
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Effect } from "effect";
-import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import {
+  IPULLUPULL_MAX_RESPONSE_BYTES,
+  readIPullUPullResponseText,
+} from "./ipullupull-response-text";
+import { BodyCheck } from "./provider-body";
 import {
   fetchProviderResponse,
   type ProviderRequestGate,
@@ -58,8 +62,10 @@ export function fetchPickapartvaPage(url: string, gate: ProviderRequestGate) {
       try: () =>
         readIPullUPullResponseText(
           response,
-          "Pick-A-Part VA catalog",
+          "Pick-A-Part VA catalog " + url,
           AbortSignal.timeout(25_000),
+          IPULLUPULL_MAX_RESPONSE_BYTES,
+          BodyCheck.enforce("document"),
         ),
       catch: (cause) => cause,
     });

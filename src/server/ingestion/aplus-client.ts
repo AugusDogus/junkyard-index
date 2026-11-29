@@ -2,6 +2,7 @@ import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Duration, Effect, Schedule } from "effect";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import { BodyCheck } from "./provider-body";
 import {
   APLUS_CONTACT,
   APLUS_MAKES,
@@ -93,6 +94,7 @@ async function readAplusDocument(
     "Aplus " + url,
     signal,
     2 * 1024 * 1024,
+    BodyCheck.enforce("document"),
   );
 }
 

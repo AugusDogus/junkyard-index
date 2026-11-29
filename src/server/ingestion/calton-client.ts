@@ -1,6 +1,8 @@
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Effect } from "effect";
+import { carryRejection } from "./ingestion-validation";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import { BodyCheck } from "./provider-body";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { CALTON_MAKES, CALTON_ROOT, CaltonError } from "./calton-contract";
 import { caltonOwnedUrl } from "./calton-html";
@@ -51,6 +53,7 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
     "Calton " + url,
     signal,
     CALTON_MAX_BODY_BYTES,
+    BodyCheck.enforce("document"),
   );
 }
 
@@ -84,9 +87,12 @@ export function readCaltonPage(url: string) {
         return pending;
       },
       catch: (cause) =>
-        CaltonError.create(
-          "request/body " + url,
-          cause instanceof Error ? cause.message : String(cause),
+        carryRejection(
+          cause,
+          CaltonError.create(
+            "request/body " + url,
+            cause instanceof Error ? cause.message : String(cause),
+          ),
         ),
     }).pipe(
       Effect.ensuring(
