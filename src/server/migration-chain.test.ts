@@ -575,6 +575,45 @@ test("admin run reads stay in indexes, never run cursors or error text", async (
   }
 });
 
+test("the alert monitor's intent counts search indexes, never the whole intent table", async () => {
+  const client = await createMigratedClient();
+  try {
+    const { AlertStatus } = await import("./alerts/alert-status");
+    const queries: { sql: string; params: unknown[] }[] = [];
+    await AlertStatus.load(
+      drizzle(client, {
+        logger: { logQuery: (sql, params) => queries.push({ sql, params }) },
+      }),
+      new Date("2026-11-20T10:00:00Z"),
+      "enabled",
+      15 * 60 * 1000,
+    );
+    // The oldest-deliverable read predates these counts and is planned
+    // separately. Turso keeps no sqlite_stat1, so these are its plans too.
+    const counts = queries.filter(
+      (query) =>
+        query.sql.includes('"search_notification_intent"') &&
+        !query.sql.includes("min(max("),
+    );
+    expect(counts).toHaveLength(3);
+    for (const query of counts) {
+      const plan = await client.execute({
+        sql: `EXPLAIN QUERY PLAN ${query.sql}`,
+        args: query.params.map((param) =>
+          typeof param === "number" || typeof param === "string" ? param : null,
+        ),
+      });
+      const details = plan.rows.map((row) => String(row.detail));
+      expect({
+        sql: query.sql,
+        scans: details.filter((detail) => detail.startsWith("SCAN")),
+      }).toEqual({ sql: query.sql, scans: [] });
+    }
+  } finally {
+    client.close();
+  }
+});
+
 test("upgrades production through 0016 with ordered arrival, ingestion, departure and inventory migrations", async () => {
   const client = createClient({ url: ":memory:" });
   const folder = await mkdtemp(join(tmpdir(), "junkyard-migrations-"));

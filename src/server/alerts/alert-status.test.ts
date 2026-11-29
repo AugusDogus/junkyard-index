@@ -4,7 +4,6 @@ import { drizzle } from "drizzle-orm/libsql";
 import {
   AlertStatus,
   DELIVERY_STALE_AFTER_MS,
-  RECENT_INTENT_LOOKBACK_MS,
   type AlertStatusInputs,
 } from "./alert-status";
 import type { RecentNotificationIntents } from "./notification-intent-outcome";
@@ -23,7 +22,8 @@ const enabled: AlertStatusInputs = {
   lastCompletedDay: "2026-11-19",
   openedChecks: [yesterdaysCheck],
   oldestDeliverableAt: null,
-  recentIntents: { since: utc("19T04:00:00"), groups: [], recipients: 0 },
+  recentIntents: { since: utc("19T07:00:00"), groups: [], recipients: 0 },
+  failingSends: [],
 };
 
 type Group = RecentNotificationIntents["groups"][number];
@@ -32,7 +32,6 @@ function group(status: string, extra: Partial<Group> = {}): Group {
     status,
     channel: "email",
     cancelReason: null,
-    repeatedFailures: false,
     intents: 1,
     ...extra,
   };
@@ -42,7 +41,7 @@ const cancelled = (cancelReason: string | null, extra: Partial<Group> = {}) =>
 function withIntents(groups: Group[], recipients = 2): AlertStatusInputs {
   return {
     ...enabled,
-    recentIntents: { since: utc("19T04:00:00"), groups, recipients },
+    recentIntents: { since: utc("19T07:00:00"), groups, recipients },
   };
 }
 const problemsOf = (status: ReturnType<typeof AlertStatus.evaluate>) =>
@@ -189,7 +188,7 @@ describe("AlertStatus.evaluate recent notification outcomes", () => {
     expect(status).toMatchObject({
       status: "unhealthy",
       recentIntents: {
-        since: "2026-11-19T04:00:00.000Z",
+        since: "2026-11-19T07:00:00.000Z",
         created: 5,
         delivered: 0,
         outstanding: 0,
@@ -205,7 +204,11 @@ describe("AlertStatus.evaluate recent notification outcomes", () => {
     expect(problems[1]).toContain("3 email alerts created since");
     expect(problems[1]).toContain("invalid_intent_payload");
     expect(problems[1]).toContain("did not get");
-    expect(problems[1]).toContain("re-queue");
+    // Re-queuing stays inside the lookback and resets the attempt count.
+    expect(problems[1]).toContain(
+      `channel = 'email' and last_error = 'invalid_intent_payload' and created_at >= ${utc("19T07:00:00").getTime()}`,
+    );
+    expect(problems[1]).toContain("attempts = 0");
   });
 
   test("intended cancellations stay healthy", () => {
@@ -277,23 +280,42 @@ describe("AlertStatus.evaluate recent notification outcomes", () => {
     });
   });
 
-  test("alerts still retrying after repeated send failures are unhealthy", () => {
+  test("sends failing repeatedly for several recipients are unhealthy", () => {
     expect(
       AlertStatus.evaluate(withIntents([group("retry")]), morning),
-    ).toMatchObject({ status: "healthy" });
+    ).toMatchObject({ status: "healthy", failingSends: [] });
+    const status = AlertStatus.evaluate(
+      {
+        ...withIntents([group("retry", { intents: 2 })]),
+        failingSends: [{ channel: "email", intents: 3, recipients: 2 }],
+      },
+      morning,
+    );
+    expect(status).toMatchObject({
+      status: "unhealthy",
+      failingSends: [{ channel: "email", intents: 3, recipients: 2 }],
+    });
+    expect(problemsOf(status)).toEqual([
+      expect.stringContaining("3 email alerts for 2 recipients"),
+    ]);
+    expect(problemsOf(status)[0]).toContain("Resend");
+  });
+
+  test("one recipient whose sends keep failing is reported, not unhealthy", () => {
+    // A user who closed their Discord DMs fails every retry, with nothing an
+    // operator can fix, while everyone else still gets their alerts.
     expect(
       AlertStatus.evaluate(
-        withIntents([group("retry", { repeatedFailures: true, intents: 2 })]),
+        {
+          ...withIntents([group("delivered", { intents: 3 })]),
+          failingSends: [{ channel: "discord", intents: 4, recipients: 1 }],
+        },
         morning,
       ),
     ).toMatchObject({
-      status: "unhealthy",
-      problems: [expect.stringContaining("2 email alerts")],
-      recentIntents: {
-        failed: [
-          { reason: "repeated_send_failure", channel: "email", intents: 2 },
-        ],
-      },
+      status: "healthy",
+      problems: [],
+      failingSends: [{ channel: "discord", intents: 4, recipients: 1 }],
     });
   });
 
@@ -325,6 +347,41 @@ describe("AlertStatus.evaluate recent notification outcomes", () => {
     expect(AlertStatus.evaluate(withIntents([], 0), morning)).toMatchObject({
       status: "healthy",
     });
+  });
+
+  test("a relaunch cancelling every pending intent is not a drop", () => {
+    // resume-search-alerts.ts --cancel-pending, or an abandoned run; the
+    // recipient count leaves those intents out.
+    expect(
+      AlertStatus.evaluate(
+        withIntents(
+          [
+            cancelled("cancelled_at_search_alert_relaunch", { intents: 4 }),
+            cancelled("owning_ingestion_run_abandoned"),
+          ],
+          0,
+        ),
+        morning,
+      ),
+    ).toMatchObject({
+      status: "healthy",
+      recentIntents: { created: 5, cancelled: 5, failed: [] },
+    });
+    // Other cancels next to them are still judged.
+    const status = AlertStatus.evaluate(
+      withIntents(
+        [
+          cancelled("cancelled_at_search_alert_relaunch", { intents: 4 }),
+          cancelled("channel_no_longer_eligible", { intents: 2 }),
+        ],
+        2,
+      ),
+      morning,
+    );
+    expect(problemsOf(status)).toEqual([
+      expect.stringContaining("2 alert intents for 2 recipients"),
+    ]);
+    expect(problemsOf(status)[0]).not.toContain("relaunch");
   });
 
   test("paused alerts are still reported, not judged", () => {
@@ -364,6 +421,8 @@ describe("AlertStatus.load", () => {
         cancelled_at integer, delivered_at integer,
         attempts integer not null default 0, last_error text
       );
+      create index search_notification_intent_created_idx
+        on search_notification_intent (created_at);
       create table search_notification_delivery (
         user_id text not null, channel text not null, delivered_at integer not null
       );
@@ -421,12 +480,10 @@ describe("AlertStatus.load", () => {
         { day: "2026-11-20", startedAt: utc("20T09:55:00") },
       ],
       oldestDeliverableAt: due,
-      // Both retries were created at the epoch, outside the lookback.
-      recentIntents: {
-        since: new Date(morning.getTime() - RECENT_INTENT_LOOKBACK_MS),
-        groups: [],
-        recipients: 0,
-      },
+      // Both retries were created at the epoch, outside the lookback, and
+      // have not failed a send yet.
+      recentIntents: { since: utc("19T07:00:00"), groups: [], recipients: 0 },
+      failingSends: [],
     });
     // Paused alerts read no intents.
     expect(
@@ -435,6 +492,7 @@ describe("AlertStatus.load", () => {
       mode: "disabled",
       oldestDeliverableAt: null,
       recentIntents: null,
+      failingSends: null,
     });
   });
 
@@ -445,15 +503,21 @@ describe("AlertStatus.load", () => {
       completed: utc("19T16:10:00"),
     });
     const recent = utc("19T16:05:00").getTime();
-    const old = morning.getTime() - RECENT_INTENT_LOOKBACK_MS - MINUTE;
+    // The lookback starts at yesterday's day boundary, 2026-11-19T07:00Z.
+    const old = utc("19T06:59:00").getTime();
+    const claimed = morning.getTime() - LEASE_MS - MINUTE;
     await client.executeMultiple(`
-      insert into search_notification_intent (id, alert_check_id, user_id, channel, status, attempts, last_error, created_at) values
-        ('bad-1', 'b', 'user-1', 'email', 'cancelled', 1, 'invalid_intent_payload', ${recent}),
-        ('bad-2', 'b', 'user-2', 'email', 'cancelled', 1, 'invalid_intent_payload', ${recent}),
-        ('sent', 'b', 'user-3', 'discord', 'delivered', 1, null, ${recent}),
-        ('flaky', 'b', 'user-3', 'email', 'retry', 1, 'Resend 500', ${recent}),
-        ('down', 'b', 'user-4', 'email', 'retry', 3, 'Resend 500', ${recent}),
-        ('stale-bad', 'b', 'user-5', 'email', 'cancelled', 1, 'invalid_intent_payload', ${old});
+      insert into search_notification_intent (id, alert_check_id, user_id, channel, status, attempts, last_error, claimed_at, created_at) values
+        ('bad-1', 'b', 'user-1', 'email', 'cancelled', 1, 'invalid_intent_payload', null, ${recent}),
+        ('bad-2', 'b', 'user-2', 'email', 'cancelled', 1, 'invalid_intent_payload', null, ${recent}),
+        ('sent', 'b', 'user-3', 'discord', 'delivered', 1, null, null, ${recent}),
+        ('flaky', 'b', 'user-3', 'email', 'retry', 1, 'Resend 500', null, ${recent}),
+        ('down', 'b', 'user-4', 'email', 'retry', 3, 'Resend 500', null, ${recent}),
+        ('relaunched', 'b', 'user-6', 'email', 'cancelled', 0, 'cancelled_at_search_alert_relaunch', null, ${recent}),
+        ('stale-bad', 'b', 'user-5', 'email', 'cancelled', 1, 'invalid_intent_payload', null, ${old}),
+        ('still-down', 'b', 'user-5', 'email', 'retry', 6, 'Resend 500', null, 0),
+        ('crashing', 'b', 'user-7', 'email', 'sending', 4, null, ${claimed}, 0),
+        ('third-try', 'b', 'user-8', 'email', 'sending', 3, 'Resend 500', ${claimed}, 0);
     `);
     const inputs = await AlertStatus.load(
       database,
@@ -461,57 +525,107 @@ describe("AlertStatus.load", () => {
       "enabled",
       LEASE_MS,
     );
+    // Recipients leave out the operator's relaunch cancel.
     expect(inputs.recentIntents?.recipients).toBe(4);
     expect(
       [...(inputs.recentIntents?.groups ?? [])].sort((a, b) =>
-        `${a.status}${a.channel}${String(a.repeatedFailures)}`.localeCompare(
-          `${b.status}${b.channel}${String(b.repeatedFailures)}`,
+        `${a.status}${a.channel}${a.cancelReason}`.localeCompare(
+          `${b.status}${b.channel}${b.cancelReason}`,
         ),
       ),
     ).toEqual([
+      group("cancelled", {
+        cancelReason: "cancelled_at_search_alert_relaunch",
+      }),
       group("cancelled", {
         cancelReason: "invalid_intent_payload",
         intents: 2,
       }),
       group("delivered", { channel: "discord" }),
       // A retry's provider error is not read back.
-      group("retry"),
-      group("retry", { repeatedFailures: true }),
+      group("retry", { intents: 2 }),
+    ]);
+    // Failing sends count whenever they were created: a retry from before
+    // the lookback, and a sending intent re-claimed after 3 dead runs. One
+    // on its third claim has failed only twice.
+    expect(inputs.failingSends).toEqual([
+      { channel: "email", intents: 3, recipients: 3 },
     ]);
     expect(AlertStatus.evaluate(inputs, morning)).toMatchObject({
       status: "unhealthy",
       recentIntents: {
-        created: 5,
+        created: 6,
         delivered: 1,
-        outstanding: 1,
+        outstanding: 2,
+        cancelled: 1,
         failed: [
           { reason: "invalid_intent_payload", channel: "email", intents: 2 },
-          { reason: "repeated_send_failure", channel: "email", intents: 1 },
         ],
       },
+      failingSends: [{ channel: "email", intents: 3, recipients: 3 }],
     });
   });
 
-  test("a failure created before the lookback no longer turns the monitor red", async () => {
+  test("an outage that outlasts the lookback stays unhealthy", async () => {
+    // Resend rejects every send: the first day's intents keep retrying, and
+    // each later intent for those recipients waits behind them, pending.
     const database = await setup();
     await check("b", "2026-11-19", "complete", {
       started: utc("19T16:00:00"),
       completed: utc("19T16:10:00"),
     });
+    const first = utc("19T16:05:00").getTime();
+    const later = utc("21T16:05:00").getTime();
+    await client.executeMultiple(`
+      insert into search_notification_intent (id, alert_check_id, user_id, status, attempts, delivery_group_id, created_at) values
+        ('first-1', 'b', 'user-1', 'retry', 6, 'g1', ${first}),
+        ('first-2', 'b', 'user-2', 'retry', 6, 'g2', ${first}),
+        ('later-1', 'b', 'user-1', 'pending', 0, null, ${later}),
+        ('later-2', 'b', 'user-2', 'pending', 0, null, ${later});
+    `);
+    const now = utc("22T10:00:00");
+    expect(
+      AlertStatus.evaluate(
+        await AlertStatus.load(database, now, "enabled", LEASE_MS),
+        now,
+      ),
+    ).toMatchObject({
+      status: "unhealthy",
+      recentIntents: { created: 2, outstanding: 2 },
+      failingSends: [{ channel: "email", intents: 2, recipients: 2 }],
+    });
+  });
+
+  test("a failure stays unhealthy from one day's check to the next", async () => {
+    // Checks run anywhere from about 10:00 to 19:00 UTC, so a failing check
+    // at 10:00 and the next day's at 18:00 are 32 hours apart.
+    const database = await setup();
+    await check("b", "2026-11-19", "complete", {
+      started: utc("19T10:00:00"),
+      completed: utc("19T10:10:00"),
+    });
     await client.execute({
       sql: "insert into search_notification_intent (id, alert_check_id, status, last_error, created_at) values ('bad', 'b', 'cancelled', 'invalid_intent_payload', ?)",
-      args: [utc("19T16:05:00").getTime()],
+      args: [utc("19T10:05:00").getTime()],
     });
-    const redUntil = new Date(
-      utc("19T16:05:00").getTime() + RECENT_INTENT_LOOKBACK_MS,
-    );
     const at = async (now: Date) =>
       AlertStatus.evaluate(
         await AlertStatus.load(database, now, "enabled", LEASE_MS),
         now,
       ).status;
-    expect(await at(new Date(redUntil.getTime() - MINUTE))).toBe("unhealthy");
-    expect(await at(new Date(redUntil.getTime() + MINUTE))).toBe("healthy");
+    expect(await at(utc("20T17:59:00"))).toBe("unhealthy");
+    expect(await at(utc("21T06:59:00"))).toBe("unhealthy");
+    // With nothing new failing, it clears at the second day boundary.
+    expect(await at(utc("21T07:01:00"))).toBe("healthy");
+    await check("c", "2026-11-20", "complete", {
+      started: utc("20T18:00:00"),
+      completed: utc("20T18:10:00"),
+    });
+    await client.execute({
+      sql: "insert into search_notification_intent (id, alert_check_id, status, last_error, created_at) values ('bad-again', 'c', 'cancelled', 'invalid_intent_payload', ?)",
+      args: [utc("20T18:05:00").getTime()],
+    });
+    expect(await at(utc("21T07:01:00"))).toBe("unhealthy");
   });
 
   test("an intent released by a stalled check is dated from that release, not its creation", async () => {
