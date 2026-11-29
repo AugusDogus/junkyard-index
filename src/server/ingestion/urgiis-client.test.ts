@@ -10,7 +10,9 @@ import {
   sharedProviderHostSlot,
   sharedProviderHostTurn,
 } from "./shared-provider-host";
-import { readUrgiisPage } from "./urgiis-client";
+import { validationRejectionKind } from "./ingestion-validation";
+import { ProviderFailure } from "./provider-failure";
+import { readUrgiisPage, URGIIS_MAX_BODY_BYTES } from "./urgiis-client";
 import type { UrgiisTenant } from "./urgiis-tenant";
 
 // A complete native document: the shared document grammar checks every read.
@@ -445,6 +447,8 @@ test.each([
       if (result.left instanceof ProviderTurnDeferred) throw result.left;
       expect(result.left.kind).toBe(kind);
       expect(result.left.message).toContain("ended before </html>");
+      expect(result.left.cause?.kind).toBe("truncated");
+      expect(validationRejectionKind(result.left)).toBeNull();
       // Never a cache-busted URL.
       expect(fetch).toHaveBeenCalledTimes(requests);
       for (const [url] of fetch.mock.calls)
@@ -454,6 +458,42 @@ test.each([
     }
   },
 );
+
+test("an oversize URG IIS page ends the read with its typed fault and no retries", async () => {
+  // The body is over the cap every time, so a retry only spends host turns.
+  const oversize = "x".repeat(URGIIS_MAX_BODY_BYTES + 1);
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(async () => cached(oversize, "MISS"), {
+      preconnect: globalThis.fetch.preconnect,
+    }),
+  );
+  try {
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          readUrgiisPage(tenant.origin + "/parts/ACURA", tenant).pipe(
+            Effect.either,
+          ),
+        );
+        yield* TestClock.adjust("1 minute");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    if (result._tag !== "Left") throw new Error("Expected an oversize read");
+    if (result.left instanceof ProviderTurnDeferred) throw result.left;
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(result.left.cause).toBeInstanceOf(ProviderFailure);
+    expect(result.left.cause?.fault).toEqual({
+      kind: "oversize",
+      limitBytes: URGIIS_MAX_BODY_BYTES,
+    });
+    expect(result.left.message).toContain("exceeds 4 MiB");
+    // The shared reader's mark for an enforced oversize body survives.
+    expect(validationRejectionKind(result.left)).toBe("transient");
+  } finally {
+    fetch.mockRestore();
+  }
+});
 
 test("a URG IIS page Cloudflare serves cut off inside a script is reread, not a defect", async () => {
   const fetch = spyOn(globalThis, "fetch")

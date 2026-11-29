@@ -7,6 +7,8 @@ import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { randomBytes } from "node:crypto";
 import { iisBrowsePath, iisOwnedUrl } from "./urgiis-catalog";
 import { BodyCheck } from "./provider-body";
+import { ProviderFailure } from "./provider-failure";
+import { validationRejectionKind } from "./ingestion-validation";
 import type { UrgiisTenant } from "./urgiis-tenant";
 import { urgiisModelRoute } from "./urgiis-model-route";
 
@@ -17,6 +19,11 @@ export type UrgiisError = {
   /** Set when a retry of this failed read could not get a shared host turn
    * within the chunk, so fewer attempts than usual ran. */
   retryDeferred?: ProviderTurnDeferred;
+  /** The body fault behind this failed read: cut off, oversize or not UTF-8.
+   * An enforced oversize body carries its transient rejection mark here, so
+   * the read ends without client retries; the connector then handles it as
+   * any failed read of this tenant's page. */
+  cause?: ProviderFailure;
 } & (
   | { kind: "failure" }
   | { kind: "identity" }
@@ -35,6 +42,7 @@ export const urgiisError = (
   kind: cause instanceof IisSupplierIdentityError ? "identity" : "failure",
   operation,
   message: `URG IIS ${operation}: ${cause instanceof Error ? cause.message : String(cause)}. Prior inventory is preserved; inspect the saved response or resume the last validated checkpoint.`,
+  ...(cause instanceof ProviderFailure ? { cause } : {}),
 });
 const BLOCKED_BODY_PREFIX_BYTES = 500;
 const describeCause = (cause: unknown) =>
@@ -302,10 +310,12 @@ export function readUrgiisPage(url: string, tenant: UrgiisTenant) {
         schedule: Schedule.exponential("4 seconds").pipe(
           Schedule.intersect(Schedule.recurs(2)),
         ),
+        // A rejection (an enforced oversize body) would be read again whole.
         while: (error) =>
           !(error instanceof ProviderTurnDeferred) &&
           error.kind !== "blocked" &&
-          error.kind !== "cached",
+          error.kind !== "cached" &&
+          validationRejectionKind(error) === null,
       }),
       Effect.catchAll((error) =>
         Effect.fail(
