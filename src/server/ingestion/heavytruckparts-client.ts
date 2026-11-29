@@ -71,7 +71,22 @@ export function fetchHeavyTruckPartsPage(
               decoding,
             ),
           catch: (cause) => cause,
-        });
+        }).pipe(
+          // The reader skips its Content-Length check for gzip bodies, so an
+          // incomplete document fails here as a retried request instead of
+          // reaching the parser's same-day rejection. Trailing comments and
+          // raw-text elements are allowed because the parser strips them.
+          Effect.filterOrFail(
+            (text) =>
+              /<\/html>\s*(?:(?:<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>)\s*)*$/i.test(
+                text,
+              ),
+            (text) =>
+              new Error(
+                `${label} response for ${url} ended before </html> after ${Buffer.byteLength(text)} bytes; the body was incomplete. Prior inventory and checkpoint are unchanged; the step retries the request.`,
+              ),
+          ),
+        );
       }).pipe(
         // Keep the deployed host lease through the body and completed gap.
         Effect.ensuring(Effect.sleep("4 seconds")),
