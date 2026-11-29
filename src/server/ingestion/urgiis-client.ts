@@ -20,8 +20,10 @@ export type UrgiisError = {
 } & (
   | { kind: "failure" }
   | { kind: "identity" }
-  /** A cache-busted reread was served from the cache too. Not retried: the
-   * same bypass would be cached again, spending shared host turns. */
+  /** Cloudflare served the page incomplete from its cache and it could not be
+   * read past the cache: the cache-busted reread was cached too, or the
+   * tenant has no verification cookie to bypass it. Not retried: the same
+   * copy would be served again, spending shared host turns. */
   | { kind: "cached" }
   | { kind: "blocked"; status: 403 | 429; retryAfterMs: number }
 );
@@ -246,17 +248,22 @@ export function readUrgiisPage(url: string, tenant: UrgiisTenant) {
       ),
     );
   };
-  // An incomplete document is a failed read, retried below and then handled
-  // as the connector handles any failed read, never a parse rejection.
-  const complete = (text: string, target: string) =>
-    BodyCheck.documentComplete(text)
-      ? Effect.succeed(text)
-      : Effect.fail(
-          urgiisError(
-            "request/body " + target,
-            `the page ${/<\/html\s*>/i.test(text) ? "is not one complete HTML document" : "ended before </html>"} after ${Buffer.byteLength(text)} bytes; the body was incomplete`,
-          ),
-        );
+  // An incomplete document is a failed read, handled as the connector
+  // handles any failed read, never a parse rejection. An origin render is
+  // retried below; a cached copy (`copy` non-null) would be served again.
+  const complete = (text: string, target: string, copy: string | null) => {
+    const checked = BodyCheck.verify(
+      BodyCheck.enforce("document"),
+      text,
+      "URG IIS " + target,
+      target,
+    );
+    if (typeof checked === "string") return Effect.succeed(checked);
+    const error = urgiisError("request/body " + target, checked);
+    return Effect.fail<UrgiisError>(
+      copy === null ? error : { ...error, kind: "cached" },
+    );
+  };
   // A truncated page from Cloudflare's cache is reread once past it. Only
   // tenants with the verification cookie can miss the cache rule; without it
   // a query string gets the cookie interstitial. A reread the origin
@@ -269,10 +276,12 @@ export function readUrgiisPage(url: string, tenant: UrgiisTenant) {
           tenant.cookie === null ||
           BodyCheck.documentComplete(text)
         )
-          return complete(text, requestUrl);
+          return complete(text, requestUrl, copy);
         const busted = cacheBustUrl(requestUrl);
         return read(busted, true).pipe(
-          Effect.flatMap((reread) => complete(reread.text, busted)),
+          Effect.flatMap((reread) =>
+            complete(reread.text, busted, reread.copy),
+          ),
         );
       }),
     ),
