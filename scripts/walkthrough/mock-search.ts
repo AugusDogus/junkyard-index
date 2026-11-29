@@ -541,7 +541,8 @@ export function answerAlgoliaRequest(
   return { status: 200, json: {}, queries: [] };
 }
 
-const ALGOLIA_HOST = /(^|\.)(algolia\.net|algolianet\.com|algolia\.io)$/i;
+// A trailing dot names the same host, so it must not slip past.
+const ALGOLIA_HOST = /(^|\.)(algolia\.net|algolianet\.com|algolia\.io)\.?$/i;
 
 /** Whether a request goes to Algolia (search, insights or any other API host). */
 export function isAlgoliaHost(url: URL): boolean {

@@ -174,6 +174,8 @@ describe("answerAlgoliaRequest", () => {
       "abc-1.algolianet.com",
       "insights.algolia.io",
       "algolia.net",
+      "abc-dsn.algolia.net.",
+      "ABC-2.AlgoliaNet.com",
     ])
       expect(isAlgoliaHost(new URL(`https://${host}/1/x`))).toBe(true);
     expect(
