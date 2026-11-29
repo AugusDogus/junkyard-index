@@ -1,6 +1,7 @@
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import { BodyCheck } from "./provider-body";
 import {
   SCOTTS_MAKES,
   SCOTTS_ROOT,
@@ -61,6 +62,7 @@ async function readScottsDocument(
     "Scotts " + url,
     signal,
     2 * 1024 * 1024,
+    BodyCheck.enforce("document"),
   );
 }
 

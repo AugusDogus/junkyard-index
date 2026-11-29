@@ -1,6 +1,7 @@
 import { Data, Effect } from "effect";
 import type { ProviderRequestGate } from "~/server/ingestion/provider-http-client";
 import { readIPullUPullResponseText } from "~/server/ingestion/ipullupull-response-text";
+import { BodyCheck } from "~/server/ingestion/provider-body";
 import {
   ProviderChunkClock,
   ProviderNotReadyDeferred,
@@ -105,6 +106,7 @@ async function readDocument(url: string, signal: AbortSignal): Promise<string> {
     "Weber Brothers " + url,
     signal,
     WEBERBROTHERS_MAX_RESPONSE_BYTES,
+    BodyCheck.enforce("document"),
   );
 }
 

@@ -1,6 +1,8 @@
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Effect, Either } from "effect";
+import { carryRejection } from "./ingestion-validation";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import { BodyCheck } from "./provider-body";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
   PRATT_ARRIVALS,
@@ -106,6 +108,7 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
     "Pratt " + url,
     signal,
     PRATT_MAX_BODY_BYTES,
+    BodyCheck.enforce("document"),
   );
 }
 
@@ -147,9 +150,12 @@ export function readPrattPage(
           return pending;
         },
         catch: (cause) => {
-          const error = PrattResult.error(
-            "request/body " + url,
-            cause instanceof Error ? cause.message : String(cause),
+          const error = carryRejection(
+            cause,
+            PrattResult.error(
+              "request/body " + url,
+              cause instanceof Error ? cause.message : String(cause),
+            ),
           );
           return isTransientCause(cause) ? transient(error) : error;
         },

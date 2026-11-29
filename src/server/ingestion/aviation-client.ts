@@ -1,7 +1,11 @@
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Effect } from "effect";
 import { fetchProviderResponse } from "./provider-http-client";
-import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import {
+  IPULLUPULL_MAX_RESPONSE_BYTES,
+  readIPullUPullResponseText,
+} from "./ipullupull-response-text";
+import { BodyCheck } from "./provider-body";
 import {
   AVIATION_CONTACT,
   AVIATION_MAKES,
@@ -69,7 +73,13 @@ export function fetchAviationPage(url: string) {
       });
       return yield* Effect.tryPromise({
         try: () =>
-          readIPullUPullResponseText(response, "Aviation " + url, deadline),
+          readIPullUPullResponseText(
+            response,
+            "Aviation " + url,
+            deadline,
+            IPULLUPULL_MAX_RESPONSE_BYTES,
+            BodyCheck.enforce("document"),
+          ),
         catch: (cause) => cause,
       });
     }).pipe(

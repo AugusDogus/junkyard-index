@@ -2,7 +2,9 @@ import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Effect } from "effect";
 import { z } from "zod";
 import { DentonError, dentonOwnedUrl } from "./denton-html";
+import { carryRejection } from "./ingestion-validation";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import { BodyCheck } from "./provider-body";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { DENTON_ARRIVALS, DENTON_MAKES } from "./denton-yard-metadata";
 
@@ -95,6 +97,8 @@ async function request(
           "Denton " + url,
           signal,
           DENTON_MAX_BODY_BYTES,
+          // A native slash redirect's body is not the document it points to.
+          BodyCheck.enforce(redirect ? "text" : "document"),
         );
   return redirect && target !== null
     ? { kind: "redirect", url, target, body }
@@ -125,9 +129,12 @@ export function readDentonPage(url: string) {
         return pending;
       },
       catch: (cause) =>
-        DentonError.create(
-          "request/body " + url,
-          cause instanceof Error ? cause.message : String(cause),
+        carryRejection(
+          cause,
+          DentonError.create(
+            "request/body " + url,
+            cause instanceof Error ? cause.message : String(cause),
+          ),
         ),
     }).pipe(
       Effect.ensuring(

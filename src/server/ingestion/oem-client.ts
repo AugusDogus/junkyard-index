@@ -1,6 +1,7 @@
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import { BodyCheck } from "./provider-body";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { OEM_ARRIVALS, OEM_MAKES, oemOwnedUrl } from "./oem-html";
 import { OEM_MAX_BODY_BYTES } from "./oem-cursor";
@@ -54,6 +55,7 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
     "OEM " + url,
     signal,
     OEM_MAX_BODY_BYTES,
+    BodyCheck.enforce("document"),
   );
 }
 /** One owned GET/body lifetime. No retries, redirect following or hidden endpoint. */

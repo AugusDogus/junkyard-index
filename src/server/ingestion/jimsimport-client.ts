@@ -1,6 +1,7 @@
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import { BodyCheck } from "./provider-body";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { jimsimportControlPath } from "./jimsimport-parser";
 import {
@@ -67,6 +68,7 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
     "Jim's Import " + url,
     signal,
     JIMSIMPORT_MAX_BYTES,
+    BodyCheck.enforce("document"),
   );
 }
 

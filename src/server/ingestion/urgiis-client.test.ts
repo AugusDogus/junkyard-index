@@ -13,6 +13,8 @@ import {
 import { readUrgiisPage } from "./urgiis-client";
 import type { UrgiisTenant } from "./urgiis-tenant";
 
+// A complete native document: the shared document grammar checks every read.
+const nativeHtml = "<html><body>native HTML</body></html>";
 const tenant: UrgiisTenant = {
   code: "fixture",
   origin: "https://example.com",
@@ -49,7 +51,7 @@ const tenant: UrgiisTenant = {
 
 test("URG IIS sends the configured verification cookie and owned complete HTML requests", async () => {
   const fetch = spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response("native HTML", {
+    new Response(nativeHtml, {
       headers: { "content-type": "text/html; charset=UTF-8" },
     }),
   );
@@ -58,7 +60,7 @@ test("URG IIS sends the configured verification cookie and owned complete HTML r
       await Effect.runPromise(
         readUrgiisPage(tenant.origin + tenant.makesPath, tenant),
       ),
-    ).toBe("native HTML");
+    ).toBe(nativeHtml);
     expect(fetch).toHaveBeenCalledTimes(1);
     const request = fetch.mock.calls[0];
     expect(request?.[0]).toBe("https://example.com/parts/makes/");
@@ -84,7 +86,7 @@ test("URG IIS encodes model-name parentheses without changing the published grap
   const literal = tenant.origin + "/parts/CHRYSLER/NEW_YORKER_(RWD)/";
   const encoded = tenant.origin + "/parts/CHRYSLER/NEW_YORKER_%28RWD%29/";
   const nativeResponse = () => {
-    const response = new Response("native HTML", {
+    const response = new Response(nativeHtml, {
       headers: { "content-type": "text/html" },
     });
     Object.defineProperty(response, "url", { value: encoded });
@@ -98,10 +100,10 @@ test("URG IIS encodes model-name parentheses without changing the published grap
     .mockResolvedValueOnce(nativeResponse());
   try {
     expect(await Effect.runPromise(readUrgiisPage(literal, tenant))).toBe(
-      "native HTML",
+      nativeHtml,
     );
     expect(await Effect.runPromise(readUrgiisPage(encoded, tenant))).toBe(
-      "native HTML",
+      nativeHtml,
     );
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(fetch.mock.calls.map((call) => call[0])).toEqual([encoded, encoded]);
@@ -113,7 +115,7 @@ test("URG IIS encodes model-name parentheses without changing the published grap
 test("URG IIS sends the qualified tenant's User-Agent", async () => {
   const firefox: UrgiisTenant = { ...tenant, userAgent: "firefox" };
   const nativeResponse = () =>
-    new Response("native HTML", { headers: { "content-type": "text/html" } });
+    new Response(nativeHtml, { headers: { "content-type": "text/html" } });
   const fetch = spyOn(globalThis, "fetch")
     .mockRejectedValue(
       new Error("Unexpected extra request in offline IIS test"),
@@ -242,7 +244,7 @@ test("a URG IIS read keeps the shared URG gap inside its turn's lease", async ()
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
       async () =>
-        new Response("native HTML", {
+        new Response(nativeHtml, {
           headers: { "content-type": "text/html; charset=UTF-8" },
         }),
       { preconnect: globalThis.fetch.preconnect },
@@ -257,7 +259,7 @@ test("a URG IIS read keeps the shared URG gap inside its turn's lease", async ()
       })(readUrgiisPage(site.origin + site.makesPath, site)),
     ]) {
       const run = await runWithQueuedHost(read, { turnWaitMs: 10_000 });
-      expect(run.result).toEqual(Either.right("native HTML"));
+      expect(run.result).toEqual(Either.right(nativeHtml));
       expect(run.turns).toHaveLength(1);
       const turn = run.turns[0];
       expect(
@@ -283,7 +285,7 @@ test("URG IIS reads that share a turn keep the URG gap after a slotted request a
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
       async () =>
-        new Response("native HTML", {
+        new Response(nativeHtml, {
           headers: { "content-type": "text/html; charset=UTF-8" },
         }),
       { preconnect: globalThis.fetch.preconnect },
@@ -387,29 +389,62 @@ test("a URG IIS cache-busted reread that is still served from the cache fails cl
   }
 });
 
-test("a URG IIS page is not reread when it is complete, uncached, or the tenant has no verification cookie", async () => {
-  for (const [site, body, status] of [
-    [tenant, completeMake, "HIT"],
-    [tenant, truncatedMake, "MISS"],
-    [{ ...tenant, cookie: null }, truncatedMake, "HIT"],
-  ] as const) {
-    const fetch = spyOn(globalThis, "fetch")
-      .mockRejectedValue(
-        new Error("Unexpected extra request in offline IIS test"),
-      )
-      .mockResolvedValueOnce(cached(body, status));
+test("a complete URG IIS page from Cloudflare's cache is not reread", async () => {
+  const fetch = spyOn(globalThis, "fetch")
+    .mockRejectedValue(
+      new Error("Unexpected extra request in offline IIS test"),
+    )
+    .mockResolvedValueOnce(cached(completeMake, "HIT"));
+  try {
+    expect(
+      await Effect.runPromise(
+        readUrgiisPage(tenant.origin + "/parts/ACURA", tenant),
+      ),
+    ).toBe(completeMake);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+// The shared document grammar fails an incomplete page in the reader, so it
+// is retried and then handled as a failed read instead of reaching the parser.
+test.each([
+  ["uncached", tenant, "MISS"],
+  ["without a verification cookie", { ...tenant, cookie: null }, "HIT"],
+] as const)(
+  "a truncated URG IIS page %s is not reread past the cache but fails as a retried read",
+  async (_case, site, status) => {
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(async () => cached(truncatedMake, status), {
+        preconnect: globalThis.fetch.preconnect,
+      }),
+    );
     try {
-      expect(
-        await Effect.runPromise(
-          readUrgiisPage(site.origin + "/parts/ACURA", site),
-        ),
-      ).toBe(body);
-      expect(fetch).toHaveBeenCalledTimes(1);
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.fork(
+            readUrgiisPage(site.origin + "/parts/ACURA", site).pipe(
+              Effect.either,
+            ),
+          );
+          yield* TestClock.adjust("1 minute");
+          return yield* Fiber.join(fiber);
+        }).pipe(Effect.provide(TestContext.TestContext)),
+      );
+      if (result._tag !== "Left") throw new Error("Expected a failed read");
+      if (result.left instanceof ProviderTurnDeferred) throw result.left;
+      expect(result.left.kind).toBe("failure");
+      expect(result.left.message).toContain("ended before </html>");
+      // The first read and its two retries, never a cache-busted URL.
+      expect(fetch).toHaveBeenCalledTimes(3);
+      for (const [url] of fetch.mock.calls)
+        expect(String(url)).toBe(site.origin + "/parts/ACURA");
     } finally {
       fetch.mockRestore();
     }
-  }
-});
+  },
+);
 
 test("a URG IIS page Cloudflare serves cut off inside a script is reread, not a defect", async () => {
   const fetch = spyOn(globalThis, "fetch")

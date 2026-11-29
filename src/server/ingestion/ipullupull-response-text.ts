@@ -1,14 +1,20 @@
+import { transientRejection } from "./ingestion-validation";
+import { BodyCheck } from "./provider-body";
+import { ProviderFailure } from "./provider-failure";
+
 export const IPULLUPULL_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 /** Bounded, complete UTF-8 bodies for the CSV export and HTML media pages.
- * HTTP status, MIME and document grammar remain each caller's responsibility.
- * Callers may lower the streaming byte limit without increasing the shared cap.
+ * HTTP status and MIME remain each caller's responsibility; `check` sets the
+ * body grammar (see `readBoundedResponseText`). Callers may lower the
+ * streaming byte limit without increasing the shared cap.
  */
 export async function readIPullUPullResponseText(
-  response: Pick<Response, "body" | "headers">,
+  response: BoundedResponse,
   context: string,
   signal: AbortSignal,
   maximumBytes = IPULLUPULL_MAX_RESPONSE_BYTES,
+  check: BodyCheck = BodyCheck.logOnly,
 ): Promise<string> {
   if (
     !Number.isSafeInteger(maximumBytes) ||
@@ -18,7 +24,14 @@ export async function readIPullUPullResponseText(
     throw new Error(
       `${context} response byte limit must be an integer between 1 and ${IPULLUPULL_MAX_RESPONSE_BYTES}; use the default or a smaller source limit.`,
     );
-  return readBoundedResponseText(response, context, signal, maximumBytes);
+  return readBoundedResponseText(
+    response,
+    context,
+    signal,
+    maximumBytes,
+    "utf-8-fatal",
+    check,
+  );
 }
 
 /** `utf-8-fatal` rejects malformed bytes. `utf-8-replace` substitutes U+FFFD,
@@ -34,13 +47,33 @@ export function decodeResponseText(
   }).decode(bytes);
 }
 
-/** Complete UTF-8 reader with an explicit provider-owned streaming bound. */
+/** A fetch or document-transport response; `url` names it in log-only
+ * warnings. */
+export type BoundedResponse = Pick<Response, "body" | "headers"> & {
+  readonly url?: string;
+};
+
+/**
+ * Complete UTF-8 reader with an explicit provider-owned streaming bound.
+ * Failures are `ProviderFailure`s, checked in this order:
+ *
+ * 1. More than `maximumBytes`: oversize, before any grammar. Under an
+ *    enforced `check` it ends the attempt without step retries (a transient
+ *    rejection); otherwise the step retries it, as before.
+ * 2. Content-Length differs from an unencoded body: truncated.
+ * 3. Not UTF-8 under `utf-8-fatal`: malformed-encoding.
+ * 4. `check`'s grammar (`BodyCheck.verify`). This is the only truncation check
+ *    for a compressed body, whose Content-Length is its wire size.
+ *
+ * Truncated and malformed bodies are ordinary failures the step retries.
+ */
 export async function readBoundedResponseText(
-  response: Pick<Response, "body" | "headers">,
+  response: BoundedResponse,
   context: string,
   signal: AbortSignal,
   maximumBytes: number,
   decoding: ResponseTextDecoding = "utf-8-fatal",
+  check: BodyCheck = BodyCheck.logOnly,
 ): Promise<string> {
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1)
     throw new Error(
@@ -56,10 +89,15 @@ export async function readBoundedResponseText(
       const chunk = await reader.read();
       if (chunk.done) break;
       bytes += chunk.value.byteLength;
-      if (bytes > maximumBytes)
-        throw new Error(
-          `${context} exceeds ${maximumBytes / (1024 * 1024)} MiB; inspect catalog growth before retrying.`,
-        );
+      if (bytes > maximumBytes) {
+        const oversize = new ProviderFailure({
+          context,
+          fault: { kind: "oversize", limitBytes: maximumBytes },
+        });
+        throw check.mode === "enforce"
+          ? transientRejection(oversize)
+          : oversize;
+      }
       chunks.push(chunk.value);
     }
     const length = response.headers.get("content-length");
@@ -68,10 +106,36 @@ export async function readBoundedResponseText(
       !response.headers.has("content-encoding") &&
       (!/^\d+$/.test(length) || Number(length) !== bytes)
     )
-      throw new Error(
-        `Incomplete ${context}: received ${bytes} bytes, expected ${length}; retry the request.`,
-      );
-    return decodeResponseText(Buffer.concat(chunks), decoding);
+      throw new ProviderFailure({
+        context,
+        fault: {
+          kind: "truncated",
+          evidence: "content-length",
+          receivedBytes: bytes,
+          declaredLength: length,
+        },
+      });
+    let text: string;
+    try {
+      text = decodeResponseText(Buffer.concat(chunks), decoding);
+    } catch (cause) {
+      throw new ProviderFailure({
+        context,
+        fault: {
+          kind: "malformed-encoding",
+          receivedBytes: bytes,
+          detail: cause instanceof Error ? cause.message : String(cause),
+        },
+      });
+    }
+    const verified = BodyCheck.verify(
+      check,
+      text,
+      context,
+      response.url ?? null,
+    );
+    if (verified instanceof ProviderFailure) throw verified;
+    return verified;
   };
   let abort = () => {};
   const aborted = new Promise<never>((_resolve, reject) => {

@@ -4,6 +4,7 @@ import {
   type ResponseTextDecoding,
 } from "./ipullupull-response-text";
 import { heavyTruckPartsHostSlot } from "./heavytruckparts-host-slot";
+import { BodyCheck } from "./provider-body";
 import {
   fetchProviderResponse,
   type ProviderRequestGate,
@@ -61,32 +62,21 @@ export function fetchHeavyTruckPartsPage(
             ),
           );
         }
+        // A body cut off under gzip, where Content-Length cannot be compared,
+        // fails the document check as a retried request instead of reaching
+        // the parser's same-day rejection.
         return yield* Effect.tryPromise({
           try: () =>
             readBoundedResponseText(
               response,
-              label + " inventory",
+              label + " " + url,
               AbortSignal.timeout(25_000),
               2 * 1024 * 1024,
               decoding,
+              BodyCheck.enforce("document"),
             ),
           catch: (cause) => cause,
-        }).pipe(
-          // The reader skips its Content-Length check for gzip bodies, so an
-          // incomplete document fails here as a retried request instead of
-          // reaching the parser's same-day rejection. Trailing comments and
-          // raw-text elements are allowed because the parser strips them.
-          Effect.filterOrFail(
-            (text) =>
-              /<\/html>\s*(?:(?:<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>)\s*)*$/i.test(
-                text,
-              ),
-            (text) =>
-              new Error(
-                `${label} response for ${url} ended before </html> after ${Buffer.byteLength(text)} bytes; the body was incomplete. Prior inventory and checkpoint are unchanged; the step retries the request.`,
-              ),
-          ),
-        );
+        });
       }).pipe(
         // Keep the deployed host lease through the body and completed gap.
         Effect.ensuring(Effect.sleep("4 seconds")),
