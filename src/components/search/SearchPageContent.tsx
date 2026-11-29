@@ -1743,8 +1743,10 @@ function AlgoliaSearchInner({
       })}
 
       {/* Tuck under the sticky header's bottom border (header heights 101px,
-          109px from sm, 73px from md), so no results show between them. */}
-      <div className="bg-background sticky top-[6.25rem] z-40 -mx-(--gutter) px-(--gutter) py-3 sm:top-[6.75rem] md:top-[4.5rem] [@media(max-height:500px)]:static">
+          109px from sm, 73px from md), so no results show between them.
+          4px of the bottom gap is margin, outside the bar, so a focused
+          chip's ring below it is not painted over. */}
+      <div className="bg-background sticky top-[6.25rem] z-40 -mx-(--gutter) mb-1 px-(--gutter) pt-3 pb-2 sm:top-[6.75rem] md:top-[4.5rem] [@media(max-height:500px)]:static">
         <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-3">
             <ErrorBoundary>

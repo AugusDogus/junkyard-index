@@ -1342,6 +1342,63 @@ for (const { label, width, height } of [
   }, 30_000);
 }
 
+for (const { label, width, height } of [
+  { label: "phone", width: 390, height: 844 },
+  { label: "sm", width: 700, height: 900 },
+  { label: "desktop", width: 1440, height: 900 },
+]) {
+  test(`a focused chip's ring clears the sticky toolbar on ${label}, at rest and scrolled`, async () => {
+    const { page } = await open(
+      "q=pagination&fixtureGuest=1&minYear=1950&maxYear=1995&yardTypes%5B%5D=self_service",
+      width,
+      height,
+    );
+    try {
+      const toolbar = page.locator("main > div.sticky");
+      const chip = page
+        .getByRole("group", { name: "Active filters" })
+        .getByRole("button", { name: /^Remove / })
+        .first();
+      // The ring is a 2px outline 2px outside the chip.
+      const ringGap = () =>
+        Promise.all([toolbar.boundingBox(), chip.boundingBox()]).then(
+          ([bar, box]) => {
+            if (!bar || !box) throw new Error("toolbar or chip not rendered");
+            return {
+              top: box.y - 4 - (bar.y + bar.height),
+              bottom: height - (box.y + box.height + 4),
+            };
+          },
+        );
+      // Tab in from the control before it. Chromium's focus() leaves a chip
+      // that is still on screen in place; Tab scrolls it into view.
+      const tabToChip = async () => {
+        await chip.evaluate(
+          (element) =>
+            element instanceof HTMLElement &&
+            element.focus({ preventScroll: true }),
+        );
+        await page.keyboard.press("Shift+Tab");
+        await page.keyboard.press("Tab");
+        expect(await chip.evaluate((el) => el === document.activeElement)).toBe(
+          true,
+        );
+      };
+      await tabToChip();
+      expect((await ringGap()).top).toBeGreaterThanOrEqual(0);
+      // Scroll the chips under the toolbar, then tab to one again.
+      await page.evaluate(() => window.scrollBy(0, 160));
+      expect((await ringGap()).top).toBeLessThan(0);
+      await tabToChip();
+      const scrolled = await ringGap();
+      expect(scrolled.top).toBeGreaterThanOrEqual(0);
+      expect(scrolled.bottom).toBeGreaterThanOrEqual(0);
+    } finally {
+      await closePage(page);
+    }
+  }, 30_000);
+}
+
 // A VIN search keeps its VIN in `q` while InstantSearch searches "". Switching
 // to or from one must search the new mode only, not flash back to the old one.
 for (const [from, to] of [
