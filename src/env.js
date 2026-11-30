@@ -103,6 +103,16 @@ export const env = createEnv({
       .string()
       .regex(/^[0-9a-f]{64}$/)
       .optional(),
+    CANDIDATE_RELAY_TOKEN_SHA256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    CANDIDATE_RELAY_API_BEARER: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    CANDIDATE_RELAY_API_VERSION: z.string().uuid().optional(),
+    CANDIDATE_RELAY_API_ORIGIN: z.string().url().optional(),
     // Upstash Redis (rate limiting and immutable receipt digests)
     UPSTASH_REDIS_REST_URL: z.string().url(),
     UPSTASH_REDIS_REST_TOKEN: z.string(),
@@ -176,6 +186,10 @@ export const env = createEnv({
     BRISTOL_LOG_PROBE_TOKEN_SHA256: process.env.BRISTOL_LOG_PROBE_TOKEN_SHA256,
     OBSERVATION_RECEIPT_TOKEN_SHA256:
       process.env.OBSERVATION_RECEIPT_TOKEN_SHA256,
+    CANDIDATE_RELAY_TOKEN_SHA256: process.env.CANDIDATE_RELAY_TOKEN_SHA256,
+    CANDIDATE_RELAY_API_BEARER: process.env.CANDIDATE_RELAY_API_BEARER,
+    CANDIDATE_RELAY_API_VERSION: process.env.CANDIDATE_RELAY_API_VERSION,
+    CANDIDATE_RELAY_API_ORIGIN: process.env.CANDIDATE_RELAY_API_ORIGIN,
     UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL,
     UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN,
     ADMIN_USER_IDS: process.env.ADMIN_USER_IDS,
