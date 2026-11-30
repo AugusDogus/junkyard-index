@@ -68,6 +68,70 @@ SHA-256 digests over every column before committing the receipt. A retry with th
 same checksum returns the previous-load status. Independent crawler parity starts
 with subsequent accepted runs.
 
+### Reconcile a private inventory rehearsal
+
+When the private candidate needs a newer production inventory for an oracle
+replay, capture both inventory tables with the command above. Keep the
+previous checksum-verified capture as the recovery source. Use the original
+capture receipt and the new receipt to identify the revision transition.
+
+```sh
+cd edge/apps/hosted/cloud
+bun --env-file="$candidate_database_env" src/migrate.ts
+bun --env-file="$candidate_database_env" src/reconcile-inventory.ts \
+  "$previous_capture" "$previous_sha256" "$new_capture" "$new_sha256"
+```
+
+The transaction checks revision ancestry and reads the current inventory back
+against the previous file. It stages the new snapshot in temporary Postgres
+tables, applies changes by primary key, reprojects affected cards and rebuilds
+facet counts. A yard name, city or operator change reprojects its vehicles. A
+VIN move updates its yard reference. The final read-back checks every field in
+both inventory tables before committing the inventory, index and revision.
+Repeating the same transition verifies the stored inventory. The original
+seed receipt stays available. A different parent or a previously applied
+ancestor cannot start a new revision.
+
+Run the transactional checks with an unprivileged local Postgres server.
+
+```sh
+cd edge
+bun run --cwd apps/hosted/cloud check:reconciliation
+```
+
+The fixture exercises changed yard names, moved and removed VINs, new cards,
+facet counts and retries. An unknown captured column survives in the expected
+digest but Postgres discards it. The resulting read-back failure tests rollback
+after the inventory and search writes. All temporary tables and the test
+cluster are removed.
+
+On November 30 the first reconciliation moved the private inventory from
+495,312 to 490,128 VINs. The captures differed on 618 additions, 5,802
+departures and 14,594 modified vehicle rows. Only the update timestamp changed
+on 399 yards. PlanetScale rebuilt 9,455 search cards and the facet counts.
+Read-back verified 455 yard rows, 490,128 vehicle rows and their full-table
+digests. The index and facet total each contained 490,128 vehicles. An
+identical retry verified the stored inventory. After VACUUM and ANALYZE,
+all 400 active yards had the same live count as the raw Turso capture,
+covering 482,487 live VINs. These measurements cover the inventory rehearsal.
+The daily independent-crawl gate still requires three accepted runs per provider.
+
+Replaying the same 40 requests on the refreshed roster yielded zero indexed
+versus brute-force count or membership differences and zero ordered-ID
+differences on the eight complete recorded answers. All 30 buyer-grant checks
+passed. Against historical Algolia logs, 23 counts and 16 first hits differed.
+Of the 40 totals, 19 changed between the two inventory revisions while their
+recorded Algolia counts stayed fixed. Ten moved from a matching count to a
+different count, and two moved into agreement. The historic search gate
+remains open.
+
+Cloudflare Workers Observability counted all 40 search invocations in each
+isolated timing window. Wall-time p95 was 178 ms and 163 ms. CPU p95 was 59 ms
+and 31 ms. Both wall times met the earlier 221 ms reference and the current
+246 ms Algolia processing p95 across 256 successful November 30 requests.
+The raw log capture still contained 959 incomplete requests, so the real
+1x, 10x and 50x load gate is outstanding.
+
 ## Compare vehicle projections
 
 Run the candidate projector on the captured raw vehicles and their yard metadata.
@@ -277,6 +341,16 @@ Cloudflare measured 56 ms startup and a 251.09 KB upload for Marketing, and
 131 ms and 472.76 KB for the API. All 40 recorded search response hashes
 matched the prior deployment, and all 30 buyer-grant checks passed.
 Incremental fixed monthly cost was $0 for Cloudflare and $0 for PlanetScale.
+
+After the full inventory reconciliation, all 9,525 yard-make entries passed
+the checkpoint 1981 membership and date comparison. All eight previously
+divergent threshold cases matched. The production and deployed Worker XML
+judges matched all 11,020 entries across the five sitemaps. HEAD returned
+200 with an empty body and the trailing slash redirected with 308, preserving
+the query string. The public gate matched 10 of 40 routes, with 100 field
+differences and 29 incorrect statuses. Marketing uploaded at 251.14 KB and
+started in 41 ms. The API uploaded at 472.81 KB and started in 161 ms.
+Incremental fixed monthly cost on both services was $0.
 
 ## Paid alert matching
 
