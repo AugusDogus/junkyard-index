@@ -18,6 +18,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { getSessionCookie } from "better-auth/cookies";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
+import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
 import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-location.ts";
 import { dashboardAssets, dashboardSite } from "../alchemy.dashboard-assets.ts";
@@ -264,6 +265,8 @@ const serve = Effect.fnUntraced(function* (
       ? HttpServerResponse.empty({ headers: { "content-type": "application/json" } })
       : yield* HttpServerResponse.json({ location });
   }
+
+  if (path.startsWith("/api/yard-photos/")) return yield* serveYardPhoto(path, request.method);
 
   if (path === "/api/dashboard/zip") {
     if (request.method !== "GET")
