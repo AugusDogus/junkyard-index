@@ -1,0 +1,40 @@
+import { Schema } from "effect";
+
+// UTC day is floor(request dispatch time in Unix milliseconds / 86_400_000).
+// An unanswered dispatch counts against the host budget. A cache hit does not.
+const Host = Schema.String.check(
+  Schema.isMaxLength(253),
+  Schema.isPattern(
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/,
+  ),
+);
+
+const Identifier = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/));
+
+const Outcome = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("response"),
+    status: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 })),
+    challenge: Schema.Boolean,
+  }),
+  Schema.Struct({ kind: Schema.Literal("unanswered") }),
+  Schema.Struct({ kind: Schema.Literal("cached") }),
+]);
+
+const CrawlReport = Schema.Struct({
+  id: Schema.String.check(Schema.isUUID(4)),
+  stack: Schema.Literals(["vercel", "cloudflare"]),
+  source: Identifier,
+  rows: Schema.Array(
+    Schema.Struct({
+      utcDay: Schema.Natural.check(Schema.isLessThanOrEqualTo(100_000)),
+      yard: Schema.optional(Identifier),
+      host: Host,
+      transport: Schema.Literals(["http", "browser"]),
+      outcome: Outcome,
+      count: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1_000_000 })),
+    }),
+  ).check(Schema.isBetweenLength(1, 256)),
+});
+
+export const decodeReport = Schema.decodeUnknownEffect(CrawlReport, { onExcessProperty: "error" });
