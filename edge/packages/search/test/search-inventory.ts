@@ -96,5 +96,10 @@ export const seedInventory = Effect.gen(function* () {
         card->>'sourceMake',card->>'year',card->>'color')) AS words, card
     FROM jsonb_array_elements(${JSON.stringify(records)}::jsonb) AS card`;
   yield* indexGuestPhraseFields;
-  yield* sql`CREATE TABLE search.facet_count AS SELECT make, count(*)::int AS vehicles FROM search.vehicle GROUP BY make`;
+  yield* sql`CREATE TABLE search.facet_count AS SELECT source,service,make,count(*)::int AS vehicles FROM search.vehicle GROUP BY source,service,make`;
+  yield* sql`CREATE TABLE search.default_count_receipt (singleton boolean PRIMARY KEY, valid boolean NOT NULL, groups jsonb)`;
+  yield* sql`INSERT INTO search.default_count_receipt
+    SELECT true,true,jsonb_agg(to_jsonb(f)) FROM (
+      SELECT source,service,sum(vehicles) AS vehicles FROM search.facet_count GROUP BY source,service
+    ) f`;
 });
