@@ -27,7 +27,10 @@
     "./vehicle-card-details": "./src/vehicle-card-details.ts",
     "./vehicle-name": "./src/vehicle-name.ts",
     "./yard-service": "./src/yard-service.ts",
-    "./photo-relay": "./src/photo-relay.ts"
+    "./photo-relay": "./src/photo-relay.ts",
+    "./landing-page": "./src/landing-page.ts",
+    "./yard-path": "./src/yard-path.ts",
+    "./distance": "./src/distance.ts"
   },
   "dependencies": {
     "effect": "4.1.4"

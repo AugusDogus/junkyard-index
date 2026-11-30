@@ -3,6 +3,7 @@ import { PgClient } from "@effect/sql-pg";
 import { ChainPages } from "@junkyard-index/inventory/chain-directory";
 import { MakePages } from "@junkyard-index/inventory/make-pages";
 import { MakeRoutes } from "@junkyard-index/inventory/make-route";
+import { landingInventory } from "./src/landing-inventory.ts";
 import { readModelBuildInput } from "./src/model-publication.ts";
 import { storeMakeBuildInput } from "./src/make-build-input.ts";
 import { RegionPages } from "@junkyard-index/inventory/region-directory";
@@ -43,7 +44,24 @@ export const marketingSite = Effect.gen(function* () {
         JOIN inventory.directory_sitemap d ON d.kind='chains' JOIN inventory.directory_sitemap h ON h.kind='hubs'`,
         );
 
-        return { ...facts, modelCatalog: yield* readModelBuildInput };
+        const inventory = yield* landingInventory;
+
+        const toLinks = (groups: typeof ChainPages.Type, prefix: string) =>
+          groups.map(({ name, slug, yards }) => ({
+            name,
+            href: prefix + slug,
+            yards: yards.length,
+          }));
+
+        return {
+          ...facts,
+          modelCatalog: yield* readModelBuildInput,
+          landing: {
+            ...inventory,
+            regions: toLinks(facts.regions.regions, "/junkyards/"),
+            chains: toLinks(facts.chains, "/chains/"),
+          },
+        };
       }),
     );
   }).pipe(Effect.provide(origin));
@@ -53,6 +71,7 @@ export const marketingSite = Effect.gen(function* () {
     command: "bun run build:site",
     outdir: "apps/hosted/cloud/.generated/site",
     env: {
+      LANDING_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.landing)),
       MODEL_CATALOG_SHA256: yield* storeMakeBuildInput(catalog.modelCatalog),
       MAKE_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.makes)),
       CARS_MAKE_BOARD: JSON.stringify(catalog.board),

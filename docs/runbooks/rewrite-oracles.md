@@ -595,3 +595,25 @@ The browser supplied the viewer responses locally. Stage viewer integration,
 subscription-specific actions, Polar checkout, analytics delivery and
 Lighthouse still require checks. Incremental fixed costs are $0/month for
 Cloudflare and $0/month for PlanetScale.
+
+### Landing page and yard map
+
+Build Astro with the landing catalog SHA-256 from the matching read-only
+PlanetScale inventory snapshot. Run the judge from the edge directory.
+
+```sh
+bun packages/oracles/src/judge-landing.ts "$production_archive" apps/marketing/dist
+```
+
+The judge verifies the manifest and compressed production responses, reassembles
+their streamed React data and compares each field of each ordered yard and recent
+arrival against the published Astro islands. It also compares the rendered titles,
+canonicals, JSON-LD, headings, ordered links, controls, FAQ and carousel photos in
+desktop Chromium and phone-sized WebKit. The guest sign-in link renders before
+hydration on Astro. The search field's name allows GET navigation without JavaScript.
+
+Browser interactions use local build assets and intercepted responses. They exercise
+the yard directory, share links, zoom, Back and Forward, directions, carousel
+playback, reduced motion, FAQ and the home search form. A pass covers the recorded
+guest pages. Live Worker HTTP behavior, authenticated navigation, the photo relay
+and Lighthouse have separate gates.

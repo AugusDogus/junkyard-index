@@ -10,6 +10,7 @@
     "capture:search-visibility": "bun src/capture-search-visibility.ts",
     "capture:directory": "bun src/capture-directory.ts",
     "judge:search-hydration": "bun src/judge-search-hydration.ts",
+    "judge:landing": "bun src/judge-landing.ts",
     "judge:search-browser": "bun src/judge-search-browser.ts",
     "judge:public-pages": "bun src/judge-public-pages.ts",
     "summarize:crawl-reports": "bun src/summarize-crawl-reports.ts",

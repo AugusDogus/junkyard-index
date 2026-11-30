@@ -13,7 +13,7 @@ interface Props {
 const siteName = "Junkyard Index";
 const { pageTitle, canonicalPath } = Astro.props;
 const title = pageTitle ? `${pageTitle} | ${siteName}` : siteName;
-const canonical = canonicalPath && new URL(canonicalPath, siteOrigin).href;
+const canonical = canonicalPath === "/" ? siteOrigin : canonicalPath && new URL(canonicalPath, siteOrigin).href;
 const description = Astro.props.description ?? "Search salvage yard inventory across major yard networks, save searches, and get alerts when new donor vehicles arrive.";
 const image = `${siteOrigin}/opengraph-image`;
 const imageAlt = "Junkyard Index: search salvage yard inventory across yard networks";
