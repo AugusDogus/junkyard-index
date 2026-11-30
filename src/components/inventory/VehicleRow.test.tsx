@@ -60,3 +60,48 @@ test("photos and actual yard positions remain visible", () => {
   );
   expect(html).toContain("Row 12");
 });
+
+test("the photo links to the yard listing without a second accessible link", () => {
+  const href = "https://inventory-row.test/listing/123";
+  const html = renderToStaticMarkup(
+    <VehicleRow
+      vehicle={{
+        ...vehicle,
+        imageUrl: "https://da8h1v3w8q6n5.cloudfront.net/kk25/car.jpg",
+        detailsUrl: href,
+      }}
+      source="allied"
+      publishedAt={null}
+      lastChecked={null}
+      layout="columns"
+      hiddenSources={HiddenSources.none}
+    />,
+  );
+  const links = [...html.matchAll(/<a [^>]*>/g)].map(([tag]) => tag);
+  expect(links).toHaveLength(2);
+  const [photo, listing] = links;
+  expect(photo).toContain(`href="${href}"`);
+  expect(photo).toContain('aria-hidden="true"');
+  expect(photo).toContain('tabindex="-1"');
+  expect(photo).toContain('target="_blank"');
+  expect(listing).toContain(`href="${href}"`);
+  expect(listing).not.toContain("aria-hidden");
+});
+
+test("photos of vehicles without a yard listing stay plain", () => {
+  const html = renderToStaticMarkup(
+    <VehicleRow
+      vehicle={{
+        ...vehicle,
+        imageUrl: "https://da8h1v3w8q6n5.cloudfront.net/kk25/car.jpg",
+      }}
+      source="allied"
+      publishedAt={null}
+      lastChecked={null}
+      layout="columns"
+      hiddenSources={HiddenSources.none}
+    />,
+  );
+  expect(html).toContain("aspect-[4/3]");
+  expect(html).not.toContain("<a ");
+});

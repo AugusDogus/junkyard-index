@@ -80,7 +80,23 @@ export function VehicleRow({
           : "[contain-intrinsic-size:auto_14rem] lg:[contain-intrinsic-size:auto_10rem]",
       )}
     >
-      {vehicle.imageUrl?.trim() && <VehicleRowPhoto src={vehicle.imageUrl} />}
+      {vehicle.imageUrl?.trim() &&
+        (destination?.kind === "inventory" ? (
+          // A thumb lands on the photo first. It repeats the listing link,
+          // so it stays out of the tab order and the accessibility tree.
+          <a
+            href={destination.href}
+            target="_blank"
+            rel="noopener noreferrer nofollow"
+            aria-hidden="true"
+            tabIndex={-1}
+            className="shrink-0 self-start"
+          >
+            <VehicleRowPhoto src={vehicle.imageUrl} />
+          </a>
+        ) : (
+          <VehicleRowPhoto src={vehicle.imageUrl} />
+        ))}
       <div
         className={cn(
           "grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-y-2",
@@ -145,7 +161,10 @@ export function VehicleRow({
               href={destination.href}
               target="_blank"
               rel="noopener noreferrer nofollow"
-              className={`${linkClassName} inline-flex items-center gap-1 font-medium`}
+              // 44px tall for a thumb without moving the row: it reaches 4px
+              // up, which takes only the 2px under a VIN wrapped above it, and
+              // 20px down into the row's bottom padding.
+              className={`${linkClassName} -mt-1 -mb-5 inline-flex items-center gap-1 pt-1 pb-5 text-sm leading-5 font-medium sm:text-[0.8125rem]`}
             >
               Yard listing
               <span
