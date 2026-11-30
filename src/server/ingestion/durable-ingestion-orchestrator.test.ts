@@ -803,7 +803,12 @@ describe("chunks deferred by a deep shared host queue", () => {
               message:
                 "chaz: Chaz https://www.chazsauto.com/parts/makes/ answered HTTP 503.",
               // fetchChazPage's refusal cooldown.
-              cooldown: { delayMs: 5 * 60_000, limitMs: 45 * 60_000 },
+              cooldown: {
+                delayMs: 5 * 60_000,
+                doubling: true,
+                limitMs: 45 * 60_000,
+                retryAfterMs: 0,
+              },
             };
           },
           markFailed: async (_runId, _source, message) => ({
@@ -822,14 +827,20 @@ describe("chunks deferred by a deep shared host queue", () => {
     }
     // The waiting run holds one of the URG group places, so it stops long
     // before the three-hour default; Nov 26 outages lasted under 5 minutes.
-    expect(chunks).toBe(10);
+    // Doubling pauses retry at 5, 15, 35 and 45 minutes.
+    expect(chunks).toBe(5);
   });
 
   test("wait the pause a deferral's cause asks for and stop at its limit", async () => {
     const refused: DurableWorkflowChunkDeferral<"row52"> = {
       ...deferral,
       message: "row52: Example page answered HTTP 429 Too Many Requests.",
-      cooldown: { delayMs: 10 * 60_000, limitMs: 30 * 60_000 },
+      cooldown: {
+        delayMs: 10 * 60_000,
+        doubling: false,
+        limitMs: 30 * 60_000,
+        retryAfterMs: 0,
+      },
     };
     const waits: number[] = [];
     const now = spyOn(Date, "now");
@@ -866,7 +877,12 @@ describe("chunks deferred by a deep shared host queue", () => {
     const refused: DurableWorkflowChunkDeferral<"row52"> = {
       ...deferral,
       message: "row52: Example page answered HTTP 429 Too Many Requests.",
-      cooldown: { delayMs: 10 * 60_000, limitMs: 30 * 60_000 },
+      cooldown: {
+        delayMs: 10 * 60_000,
+        doubling: false,
+        limitMs: 30 * 60_000,
+        retryAfterMs: 0,
+      },
     };
     const failed = async (_runId: string, _source: "row52", message: string) =>
       ({
@@ -936,6 +952,95 @@ describe("chunks deferred by a deep shared host queue", () => {
       }
       expect(clock).toBe(180 * 60_000);
     });
+
+    test("starts a doubling refusal's pauses afresh after turn deferrals", async () => {
+      // Chaz gets no URG turn for 20 minutes, then its origin answers 503.
+      const outcomes = Array.from({ length: 4 }, () => deferral);
+      const outage: DurableWorkflowChunkDeferral<"row52"> = {
+        ...deferral,
+        message: "row52: Example page answered HTTP 503.",
+        cooldown: {
+          delayMs: 5 * 60_000,
+          doubling: true,
+          limitMs: 45 * 60_000,
+          retryAfterMs: 0,
+        },
+      };
+      const waits: number[] = [];
+      const now = spyOn(Date, "now");
+      let clock = 0;
+      now.mockImplementation(() => clock);
+      try {
+        const result = await ingestDurableSource({
+          runId: "run-1",
+          initialCursor,
+          operations: {
+            sleepUntil: async (time) => {
+              waits.push(time - clock);
+              clock = time;
+            },
+            runChunk: async () => outcomes.shift() ?? outage,
+            markFailed: failed,
+          },
+        });
+        expect(result.status).toBe("failed");
+        expect(result.errors[0]).toContain("No chunk advanced for 65 minutes");
+      } finally {
+        now.mockRestore();
+      }
+      // 5, 10 and 20 minutes from the first 503, then the last retry on its
+      // 45-minute limit; not a first pause of 5 x 2^4 = 80 minutes.
+      expect(waits.slice(4)).toEqual([300_000, 600_000, 1_200_000, 600_000]);
+    });
+  });
+
+  test("wait at least a deferral's Retry-After, and stop when it reaches past the limit", async () => {
+    const refusal = (
+      retryAfterMs: number,
+    ): DurableWorkflowChunkDeferral<"row52"> => ({
+      ...deferral,
+      message: "row52: Example page answered HTTP 429 Too Many Requests.",
+      cooldown: {
+        delayMs: 5 * 60_000,
+        doubling: true,
+        limitMs: 60 * 60_000,
+        retryAfterMs,
+      },
+    });
+    const outcomes = [refusal(20 * 60_000), refusal(50 * 60_000)];
+    const waits: number[] = [];
+    const now = spyOn(Date, "now");
+    let clock = 0;
+    now.mockImplementation(() => clock);
+    try {
+      const result = await ingestDurableSource({
+        runId: "run-1",
+        initialCursor,
+        operations: {
+          sleepUntil: async (time) => {
+            waits.push(time - clock);
+            clock = time;
+          },
+          runChunk: async () => outcomes.shift() ?? refusal(0),
+          markFailed: async (_runId, _source, message) => ({
+            cursor: initialCursor,
+            status: "failed",
+            count: 0,
+            pagesProcessed: 0,
+            errors: [message],
+          }),
+        },
+      });
+      expect(result.status).toBe("failed");
+      expect(result.errors[0]).toContain(
+        "The provider asked to wait 50 minutes, past this attempt's 60-minute deferral limit",
+      );
+    } finally {
+      now.mockRestore();
+    }
+    // 20 minutes, not the first 5-minute pause; then 50 minutes would end
+    // after the hour, so it stops at 20 minutes instead of sleeping.
+    expect(waits).toEqual([1_200_000]);
   });
 
   describe("an iPull-uPull rate limit", () => {
@@ -946,7 +1051,12 @@ describe("chunks deferred by a deep shared host queue", () => {
       message:
         "ipullupull: iPull-uPull media page 44 answered HTTP 429 Too Many Requests.",
       // IPULLUPULL_REQUEST_RETRY's refusal cooldown.
-      cooldown: { delayMs: 60 * 60_000, limitMs: 60 * 60_000 },
+      cooldown: {
+        delayMs: 60 * 60_000,
+        doubling: false,
+        limitMs: 60 * 60_000,
+        retryAfterMs: 0,
+      },
     };
 
     test("cools down for an hour before crawling again, then publishes", async () => {

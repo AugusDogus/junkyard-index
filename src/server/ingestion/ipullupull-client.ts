@@ -34,7 +34,7 @@ export const IPULLUPULL_REQUEST_RETRY = {
   retryableStatusCodes: [502, 503, 504],
   deferStatuses: [429],
   deferTimeouts: false,
-  cooldown: { delayMs: 60 * 60_000, limitMs: 60 * 60_000 },
+  cooldown: { delayMs: 60 * 60_000, doubling: false, limitMs: 60 * 60_000 },
 } as const satisfies Partial<ProviderRetryPolicy>;
 
 export class IPullUPullProviderError extends Data.TaggedError(

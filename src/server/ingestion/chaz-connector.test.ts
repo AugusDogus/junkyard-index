@@ -290,7 +290,9 @@ test.each([429, 502, 503, 504])(
     expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
     expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
       delayMs: 5 * 60_000,
+      doubling: true,
       limitMs: 45 * 60_000,
+      retryAfterMs: 0,
     });
     expect(deferral?.message).toContain(CHAZ_CONTACT);
     expect(deferral?.message).toContain("HTTP " + status);

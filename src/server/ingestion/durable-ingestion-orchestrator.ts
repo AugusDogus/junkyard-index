@@ -11,7 +11,7 @@ import type {
 } from "./durable-ingestion-types";
 import type { DurableSourceValidationSummary } from "./durable-source-validation";
 import type { HostClaims } from "./host-claims";
-import type { DeferralCooldown } from "./provider-chunk-clock";
+import type { DeferralWait } from "./provider-chunk-clock";
 // Type-only: this module runs in the workflow sandbox, which cannot load
 // provider cursor codecs. Steps own cursor construction and comparison.
 import type { DurableIngestionSource } from "./durable-source";
@@ -128,9 +128,11 @@ export const DEFERRED_SOURCE_LIMIT_MS = 3 * 60 * 60_000;
 /** The pause and limit for a deferral whose cause asks for none, including
  * results recorded before deferrals carried a cooldown. A refusal's client
  * sets its own (`ProviderRefusedDeferred`), such as iPull-uPull's hour. */
-const DEFAULT_DEFERRAL_COOLDOWN: DeferralCooldown = {
+const DEFAULT_DEFERRAL_COOLDOWN: DeferralWait = {
   delayMs: DEFERRED_CHUNK_DELAY_MS,
+  doubling: false,
   limitMs: DEFERRED_SOURCE_LIMIT_MS,
+  retryAfterMs: 0,
 };
 
 export async function ingestDurableSource<
@@ -147,12 +149,14 @@ export async function ingestDurableSource<
   const source = cursor.source;
   // Since the source last advanced: when it first deferred and the longest
   // limit any deferral asked for, which bounds a run whose deferral kinds
-  // alternate; and when the deferrals with the current limit began, so a
-  // refusal after an hour of turn deferrals still gets its own limit.
+  // alternate. Since the cooldown last changed: when its deferrals began and
+  // how many came in a row, so a refusal after an hour of turn deferrals
+  // still gets its own limit and starts its doubling from the first pause.
   let deferredSince: number | null = null;
   let longestLimitMs = 0;
-  let limitMs = 0;
-  let limitSince = 0;
+  let cooldownKey = "";
+  let cooldownSince = 0;
+  let deferrals = 0;
   try {
     while (true) {
       if (
@@ -177,27 +181,45 @@ export async function ingestDurableSource<
         const now = Date.now();
         deferredSince ??= now;
         longestLimitMs = Math.max(longestLimitMs, cooldown.limitMs);
-        if (limitMs !== cooldown.limitMs) {
-          limitMs = cooldown.limitMs;
-          limitSince = now;
+        const key = `${cooldown.delayMs}/${cooldown.doubling}/${cooldown.limitMs}`;
+        if (key !== cooldownKey) {
+          cooldownKey = key;
+          cooldownSince = now;
+          deferrals = 0;
         }
-        if (
-          now - limitSince >= limitMs ||
-          now - deferredSince >= longestLimitMs
-        )
+        const waited = Math.round((now - deferredSince) / 60_000);
+        const remainingMs =
+          Math.min(
+            cooldownSince + cooldown.limitMs,
+            deferredSince + longestLimitMs,
+          ) - now;
+        if (remainingMs <= 0)
           throw new Error(
-            `${result.message} No chunk advanced for ${Math.round((now - deferredSince) / 60_000)} minutes, so the source stopped retrying its deferred chunk. Prior inventory is preserved; the source retries after its usual delay. If this repeats, fix the deferral cause named above.`,
+            `${result.message} No chunk advanced for ${waited} minutes, so the source stopped retrying its deferred chunk. Prior inventory is preserved; the source retries after its usual delay. If this repeats, fix the deferral cause named above.`,
+          );
+        if (cooldown.retryAfterMs > remainingMs)
+          throw new Error(
+            `${result.message} The provider asked to wait ${Math.round(cooldown.retryAfterMs / 60_000)} minutes, past this attempt's ${Math.round(cooldown.limitMs / 60_000)}-minute deferral limit (${waited} minutes used), so the source stopped instead of waiting. Prior inventory is preserved; the source retries after its usual delay.`,
           );
         if (!sleepUntil)
           throw new Error(
             `Source ${source} needs a durable wait before retrying a deferred chunk: ${result.message}`,
           );
-        await sleepUntil(now + cooldown.delayMs);
+        // A doubled pause is cut short at the limit, so the last retry falls
+        // on it; a Retry-After is never cut short.
+        const pauseMs = Math.min(
+          cooldown.doubling
+            ? cooldown.delayMs * 2 ** deferrals
+            : cooldown.delayMs,
+          remainingMs,
+        );
+        deferrals++;
+        await sleepUntil(now + Math.max(pauseMs, cooldown.retryAfterMs));
         continue;
       }
       deferredSince = null;
       longestLimitMs = 0;
-      limitMs = 0;
+      cooldownKey = "";
       if (result.status !== "paused") return result;
       // The pass starts the run again from this checkpoint once the hosts
       // its next chunk needs are free.

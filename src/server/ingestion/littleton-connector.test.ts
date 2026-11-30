@@ -551,7 +551,9 @@ test("Littleton HTTP 429 defers the chunk through the shared refusal path withou
   // The run keeps the VinPlus lane while it waits, so it waits briefly.
   expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
     delayMs: 5 * 60_000,
+    doubling: true,
     limitMs: 15 * 60_000,
+    retryAfterMs: 0,
   });
   expect(String(error)).toContain("HTTP 429");
   expect(requests).toEqual(["owner"]);

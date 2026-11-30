@@ -37,9 +37,12 @@ HTTP 429 on any iPull-uPull request is never retried in the request or step: it
 defers the chunk, and the run crawls again from cursor `0` an hour later. A
 second refusal fails the run with prior inventory preserved; the daily schedule
 retries a failed source two hours later, up to three runs a day, so a
-rate-limited day sends at most six crawls (about 300 requests). Production runs
-drew 429 after 40 to 50 requests (Nov 20 and 27, 2026), and immediate retries
-met the same limit. Do not start extra runs by hand while it is rate-limited.
+rate-limited day sends at most six crawls (about 300 requests) and saved-search
+alerts wait until about 14:00 UTC at worst. A refused morning still crawls at
+about 07:00, 08:00, 10:00 and 11:00, and from Nov 28 to 30 the limit had lifted
+by 10:02 or 11:03. Production runs drew 429 after 40 to 50 requests (Nov 20 and
+27, 2026), and immediate retries met the same limit. Do not start extra runs by
+hand while it is rate-limited.
 
 Washington discovers yards from the inventory selector and verifies the selected
 yard on every response. Follow validated Next links, never short-page heuristics.

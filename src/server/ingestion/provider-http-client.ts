@@ -53,9 +53,9 @@ const DEFAULT_RETRY_POLICY: ProviderRetryPolicy = {
   maxRetryAfterMs: 60_000,
   deferStatuses: [429],
   deferTimeouts: true,
-  // An hour bounds how long a run holds its shared host claims while a
-  // provider keeps refusing it.
-  cooldown: { delayMs: 5 * 60_000, limitMs: 60 * 60_000 },
+  // Retries at 5, 15, 35 and 60 minutes. An hour bounds how long a run
+  // holds its shared host claims while a provider keeps refusing it.
+  cooldown: { delayMs: 5 * 60_000, doubling: true, limitMs: 60 * 60_000 },
 };
 
 export interface ProviderRequestGate {
