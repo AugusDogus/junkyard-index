@@ -2,6 +2,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { PgClient, PgMigrator } from "@effect/sql-pg";
 import { Config, Effect } from "effect";
+import { createCarCatalog } from "./migrations/car-catalog.ts";
 import { createInventory } from "./migrations/inventory.ts";
 
 import { indexSearchFilters } from "./migrations/search-filters.ts";
@@ -12,6 +13,7 @@ const migrate = PgMigrator.run({
     "1_inventory": createInventory,
     "2_search": createSearch,
     "3_search_filters": indexSearchFilters,
+    "4_car_catalog": createCarCatalog,
   }),
 });
 

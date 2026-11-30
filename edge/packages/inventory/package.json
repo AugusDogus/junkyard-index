@@ -4,6 +4,9 @@
   "type": "module",
   "exports": {
     ".": "./src/projection.ts",
+    "./car-catalog": "./src/car-catalog.ts",
+    "./car-catalog-capture": "./src/car-catalog-capture.ts",
+    "./source-visibility": "./src/source-visibility.ts",
     "./source": "./src/source.ts"
   },
   "dependencies": {

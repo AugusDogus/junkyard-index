@@ -2,11 +2,12 @@ import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, Predicate, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { marketingSite } from "../alchemy.site.ts";
+import { Api } from "./infrastructure/api-worker.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
 import { marketingBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
 
-const StaticAssets = Schema.declare(
+const FetchBinding = Schema.declare(
   (value): value is { readonly fetch: (request: Request) => Promise<Response> } =>
     Predicate.hasProperty(value, "fetch") && Predicate.isFunction(value.fetch),
 );
@@ -21,6 +22,7 @@ const routes = new Set([
   "/opengraph-image",
   "/robots.txt",
   "/sitemap.xml",
+  "/cars/sitemap.xml",
   "/favicon.svg",
   "/icon.png",
   "/apple-icon.png",
@@ -54,10 +56,17 @@ const serve = Effect.gen(function* () {
   if (path === "/opengraph-image") url.pathname = "/social-card.png";
   const env = yield* Cloudflare.WorkerEnvironment;
 
-  const response = yield* Schema.decodeUnknownEffect(StaticAssets)(env.ASSETS).pipe(
-    Effect.flatMap((assets) =>
+  const inventory = path === "/cars/sitemap.xml";
+  const binding = inventory ? env[Api.LogicalId] : env.ASSETS;
+  const headers = new Headers();
+
+  if (inventory && request.headers.authorization)
+    headers.set("authorization", request.headers.authorization);
+
+  const response = yield* Schema.decodeUnknownEffect(FetchBinding)(binding).pipe(
+    Effect.flatMap((target) =>
       Effect.tryPromise({
-        try: () => assets.fetch(new Request(url, { method: request.method })),
+        try: () => target.fetch(new Request(url, { method: request.method, headers })),
         catch: () => new AssetUnavailable(),
       }),
     ),
@@ -94,9 +103,13 @@ export default Marketing.make(
       },
     };
   }),
-  Effect.succeed({
-    fetch: serve.pipe(
-      Effect.map(HttpServerResponse.setHeader("cache-control", "private, no-store")),
-    ),
+  Effect.gen(function* () {
+    yield* Cloudflare.Workers.bindWorker(Api);
+
+    return {
+      fetch: serve.pipe(
+        Effect.map(HttpServerResponse.setHeader("cache-control", "private, no-store")),
+      ),
+    };
   }),
 );

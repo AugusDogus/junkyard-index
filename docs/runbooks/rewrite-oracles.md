@@ -189,6 +189,44 @@ remaining 34 had 120 field differences, including 33 incorrect statuses
 and 11,011 missing entries in four inventory sitemaps. Run the same judge
 against fresh archives as those routes are ported.
 
+### Inventory-backed cars sitemap
+
+The cars sitemap reads one Postgres projection through the Marketing Worker's
+binding to the API Worker and its Hyperdrive connection. Cloudflare serves
+GET and HEAD at the public path on the private stage. The production Vercel
+deployment continues to serve buyers.
+
+Bootstrap the projection from the published inventory snapshot, owner
+visibility controls and accepted source publications in a single Turso
+SELECT. Keep the capture private. Run the candidate migrations before seeding.
+
+```sh
+bun --env-file="$turso_env" edge/packages/oracles/src/capture-car-catalog.ts "$catalog_capture"
+cd edge/apps/hosted/cloud
+bun --env-file="$candidate_database_env" src/migrate.ts
+bun --env-file="$candidate_database_env" src/seed-car-catalog.ts "$catalog_capture" "$capture_sha256"
+```
+
+The seed derives URLs independently from the stored Turso counts and live VINs
+in the parallel database. It requires identical membership, then publishes
+the snapshot's URLs and accepted publication date atomically. It verifies the
+stored values and accepts an identical retry. The initial VIN seed predates
+this catalog snapshot. A future accepted parallel publication must refresh the
+catalog and its date together.
+
+At 17:00 UTC on November 30, checkpoint 1981 had 30,548 production count
+groups and the parallel VIN roster had 30,561. Both produced the same 1,010
+URLs. The publication date in Turso and the deployed XML was
+`2026-11-30T14:59:46.239Z`. The archive judge found zero missing, extra or
+changed entries for this sitemap. All 40 search replay response hashes still
+matched the previous deployment, and the buyer judge passed all 30 checks.
+
+The full public-page comparison matched 7 of 40 routes. It still recorded
+115 field differences across 33 routes, including 10,001 missing entries in
+the yard, chain and yard-make sitemaps. Cloudflare reported 66 ms startup for
+Marketing and 117 ms for the API. The deployment and additional table added
+$0/month in fixed charges.
+
 ## Paid alert matching
 
 Run the preview judge on the private projector and alert fixture. It rebuilds the

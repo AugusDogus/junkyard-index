@@ -3,7 +3,8 @@ import * as Cloudflare from "alchemy/Cloudflare";
 import * as Command from "alchemy/Command";
 import { Effect, Layer } from "effect";
 
-import ApiLive, { Api } from "./src/api.ts";
+import ApiLive from "./src/api.ts";
+import { Api } from "./src/infrastructure/api-worker.ts";
 import { databaseConnection } from "./alchemy.database.ts";
 import CrawlEvidenceLive, { CrawlEvidence } from "./src/crawl-evidence.ts";
 
