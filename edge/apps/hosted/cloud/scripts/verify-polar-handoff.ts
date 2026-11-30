@@ -1,3 +1,4 @@
+import { verifyLegacyReceipt } from "./verify-polar-legacy-receipt.ts";
 import type { PolarEvent } from "../src/subscriptions/polar-event.ts";
 import assert from "node:assert/strict";
 import { PgClient } from "@effect/sql-pg";
@@ -161,6 +162,14 @@ const verify = Effect.gen(function* () {
   assert(Result.isFailure(yield* Effect.result(importPolarReceipt(liveFixture))));
   yield* sql`UPDATE billing.operation_generation SET source_backup_sha256=${digest("backup")}`;
   assert.equal((yield* importPolarReceipt(liveFixture)).products, 5);
+  yield* verifyLegacyReceipt({
+    ...scope,
+    type: "customer.state_changed",
+    deliveryId: "legacy-old",
+    digest: digest("legacy-old"),
+    occurredAt: at("00.123456"),
+    productIds: ["C"],
+  });
   assert(Result.isFailure(yield* Effect.result(applyPolarEvent(downgrade))));
   assert(
     Result.isFailure(

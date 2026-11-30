@@ -1,3 +1,4 @@
+import { handledOnLegacy } from "./legacy-polar-delivery.ts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 
@@ -38,6 +39,8 @@ const project = Effect.fnUntraced(function* (
 
     return "duplicate" as const;
   }
+
+  if (environment === "production" && (yield* handledOnLegacy(event))) return "repeated" as const;
 
   const [customer] = yield* sql<{
     tier: Tier;
