@@ -77,6 +77,18 @@ export const parseDocument = <T>(url: string, parse: () => T) =>
       }),
   });
 
+function blockedText(html: string) {
+  return /access denied|checking your browser|just a moment|request rejected|unusual traffic/i.test(
+    visibleText(html),
+  );
+}
+
+export const bristolChallenge = (raw: string) => blockedText(stripInventoryRawText(raw));
+
+export const isBristolDestination = (url: string) =>
+  URL.parse(url)?.href === url &&
+  (url === ALSHNED_CONTACT || alshnedListingPage(url) !== null || alshnedDonorHandle(url) !== null);
+
 export function document(raw: string): string {
   const html = stripInventoryRawText(raw);
 
@@ -86,9 +98,7 @@ export function document(raw: string): string {
       (p) => [...html.matchAll(p)].length !== 1,
     ) ||
     !/<\/body\s*>\s*<\/html\s*>\s*$/i.test(html) ||
-    /access denied|checking your browser|just a moment|request rejected|unusual traffic/i.test(
-      visibleText(html),
-    )
+    blockedText(html)
   )
     throw new Error("Alshned response is incomplete, oversized or contains access-control content");
   const footers = elements(html, "footer");
