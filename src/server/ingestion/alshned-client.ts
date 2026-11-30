@@ -1,4 +1,5 @@
-import { bristolRequestOrigin } from "./crawl-traffic";
+import { bristolRequestOrigin, fetchCrawlDocument } from "./crawl-traffic";
+import { ALSHNED_YARD } from "./alshned-yard-metadata";
 import { ingestionValidation } from "./ingestion-validation";
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
@@ -31,12 +32,16 @@ export const alshnedRequestGate: ProviderRequestGate = (request) =>
   );
 async function readDocument(url: string, signal: AbortSignal): Promise<string> {
   const response = await bristolRequestOrigin.run(ALSHNED_ORIGIN, () =>
-    fetch(url, {
-      method: "GET",
-      redirect: "manual",
-      signal,
-      headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
-    }),
+    fetchCrawlDocument(
+      url,
+      {
+        method: "GET",
+        redirect: "manual",
+        signal,
+        headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+      },
+      ALSHNED_YARD.code,
+    ),
   );
   if (
     response.status !== 200 ||

@@ -110,10 +110,16 @@ export function fetchCrawlDocument(
   init: RequestInit,
   yard?: string,
 ) {
-  if (!yard || !crawlTraffic.getStore()) return fetch(url, init);
-  return requestYard.run({ origin: new URL(url).origin, code: yard }, () =>
-    fetch(url, init),
-  );
+  return withCrawlYard(url, yard, () => fetch(url, init));
+}
+
+export function withCrawlYard<T>(
+  url: string,
+  yard: string | undefined,
+  send: () => T,
+): T {
+  if (!yard || !crawlTraffic.getStore()) return send();
+  return requestYard.run({ origin: new URL(url).origin, code: yard }, send);
 }
 
 export function crawlYardForOrigin(origin: string) {

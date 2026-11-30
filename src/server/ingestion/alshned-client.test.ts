@@ -1,6 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { Deferred, Effect, Fiber, TestClock, TestContext } from "effect";
-import { bristolRequestOrigin } from "./crawl-traffic";
+import {
+  bristolRequestOrigin,
+  CrawlTraffic,
+  crawlTraffic,
+  crawlYardForOrigin,
+} from "./crawl-traffic";
 import { fetchAlshnedPage } from "./alshned-client";
 import { streamAlshnedInventory } from "./alshned-connector";
 import type { ProviderRequestGate } from "./provider-http-client";
@@ -17,6 +22,20 @@ function stub(run: (options?: RequestInit) => Promise<Response>) {
     { preconnect: originalFetch.preconnect },
   );
 }
+
+test("attributes Alshned catalog dispatches to the Bristol yard", async () => {
+  const yards: (string | undefined)[] = [];
+  stub(async () => {
+    yards.push(crawlYardForOrigin(new URL(ALSHNED_CATALOG).origin));
+    return new Response("<html><body>Catalog</body></html>", {
+      headers: { "content-type": "text/html" },
+    });
+  });
+  await crawlTraffic.run(new CrawlTraffic(), () =>
+    Effect.runPromise(fetchAlshnedPage(ALSHNED_CATALOG, direct)),
+  );
+  expect(yards).toEqual(["bristol"]);
+});
 
 test("Alshned stalled body deadline aborts its request and settles reader cleanup", async () => {
   let canceled = false;
