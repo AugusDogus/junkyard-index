@@ -23,6 +23,7 @@ type Row52FetchOptions = {
 export function fetchRow52OData<T, I, R>(
   params: {
     endpoint: string;
+    yard?: string;
     queryString: string;
     itemSchema: Schema.Schema<T, I, R>;
   } & Row52FetchOptions,
@@ -32,6 +33,7 @@ export function fetchRow52OData<T, I, R>(
   return fetchProviderJson({
     url,
     context: params.endpoint,
+    yard: params.yard,
     schema: row52ODataResponseSchema(params.itemSchema),
     headers: { Accept: "application/json" },
     retry: {

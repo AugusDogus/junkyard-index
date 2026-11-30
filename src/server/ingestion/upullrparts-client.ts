@@ -1,3 +1,4 @@
+import { findUpullRPartsYard } from "./upullrparts-yard-metadata";
 import { Data, Effect, Schema } from "effect";
 import {
   fetchProviderJson,
@@ -58,6 +59,11 @@ function fetchUpullRPartsJson<A, I>(
 ) {
   return fetchProviderJson({
     url: UPULLRPARTS_API_URL,
+    // Native site 1 pools both Minnesota yards. Site 3 is exclusively Toledo.
+    yard:
+      apiAction === "getVehicles" && params.site === "3"
+        ? findUpullRPartsYard(3)?.code
+        : undefined,
     context: `U Pull R Parts ${apiAction} ${JSON.stringify(
       Object.fromEntries(
         Object.entries(params).filter(([name]) => name !== "turnstileToken"),

@@ -273,6 +273,7 @@ function fetchVehiclePageEffect(
   const queryString = buildVehicleQuery(skip, includeCount, locationIds);
   return fetchRow52OData({
     endpoint: API_ENDPOINTS.ROW52_VEHICLES,
+    yard: locationIds.length === 1 ? locationIds[0]?.toString() : undefined,
     queryString,
     itemSchema: Row52VehicleSchema,
     ...ROW52_FETCH_OPTIONS,
