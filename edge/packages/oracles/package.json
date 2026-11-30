@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "capture:algolia": "bun src/capture-algolia.ts",
-    "test": "bun test src"
+    "test": "bun test src",
+    "capture:turso": "bun src/capture-turso.ts"
   },
   "dependencies": {
     "effect": "4.1.4"

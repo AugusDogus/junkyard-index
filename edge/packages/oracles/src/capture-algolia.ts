@@ -1,11 +1,7 @@
-import { link, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
 import { Config, Effect, Redacted, Schema } from "effect";
 import { captureLog, LogsResponse } from "./algolia-log.ts";
 
-class CaptureFailed extends Schema.TaggedError<CaptureFailed>()("CaptureFailed", {
-  message: Schema.String,
-}) {}
+import { CaptureFailed, publishCapture } from "./private-capture.ts";
 
 const program = Effect.gen(function* () {
   const output = process.argv[2];
@@ -60,24 +56,7 @@ const program = Effect.gen(function* () {
 
   const entries = responseLogs.logs.map(captureLog);
 
-  yield* Effect.tryPromise({
-    try: async () => {
-      const staging = await mkdtemp(join(dirname(output), ".algolia-"));
-      const path = join(staging, "logs.json");
-
-      try {
-        await writeFile(path, JSON.stringify(entries), { flag: "wx", mode: 0o600 });
-        await link(path, output);
-      } finally {
-        await rm(staging, { recursive: true, force: true });
-      }
-    },
-    catch: () =>
-      new CaptureFailed({
-        message:
-          "Could not publish the log capture. Choose a new file in a writable private directory.",
-      }),
-  });
+  yield* publishCapture(output, JSON.stringify(entries));
 
   const counts = entries.reduce<Record<string, number>>((total, entry) => {
     total[entry.disposition] = (total[entry.disposition] ?? 0) + 1;
