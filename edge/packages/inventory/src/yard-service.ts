@@ -322,6 +322,19 @@ const yardOverrides: Partial<Record<IngestionSource, ReadonlyMap<string, YardSer
 type YardType = "self_service" | "full_service";
 
 export const YardService = {
+  label(service: YardService): string | null {
+    switch (service.kind) {
+      case "self_service":
+        return "Self-service";
+      case "full_service":
+        return "Full-service";
+      case "both":
+        return "Self & full service";
+      case "unknown":
+        return null;
+    }
+  },
+
   types(service: YardService): YardType[] {
     switch (service.kind) {
       case "self_service":

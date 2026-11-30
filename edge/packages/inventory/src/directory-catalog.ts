@@ -67,12 +67,19 @@ function newest(dates: readonly (number | null)[]) {
   return latest;
 }
 
-function routedYards(capture: DirectoryCapture, hidden: ReadonlySet<string>) {
-  const yards = capture.yards.map((yard) => {
-    const identity = { ...yard, ...yard.metadata, operator: yard.metadata?.operator ?? null };
+export function resolveDirectoryYard<
+  T extends Pick<
+    typeof DirectoryYard.Type,
+    "source" | "name" | "city" | "metadata" | "inventoryUrl"
+  >,
+>(yard: T) {
+  const identity = { ...yard, ...yard.metadata, operator: yard.metadata?.operator ?? null };
 
-    return { ...identity, name: YardName.resolve(identity) };
-  });
+  return { ...identity, name: YardName.resolve(identity) };
+}
+
+function routedYards(capture: DirectoryCapture, hidden: ReadonlySet<string>) {
+  const yards = capture.yards.map(resolveDirectoryYard);
 
   const permitted = yards.filter(
     (yard) =>
