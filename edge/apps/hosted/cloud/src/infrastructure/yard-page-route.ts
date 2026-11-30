@@ -1,0 +1,54 @@
+import { Schema } from "effect";
+
+// The API returns React server markup from the authenticated Worker binding.
+// Astro owns the document head, navigation, assets and photo fallback script.
+export const YardDocument = Schema.Struct({
+  title: Schema.NonEmptyString,
+  description: Schema.String,
+  canonical: Schema.String.check(
+    Schema.isPattern(/^\/junkyards\/[a-z0-9-]+\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/u),
+  ),
+  noIndexFollow: Schema.Boolean,
+  html: Schema.NonEmptyString,
+});
+
+const escape = (text: string) =>
+  text
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+
+export function yardDocument(shell: string, model: typeof YardDocument.Type) {
+  const marker = "<div data-yard-content></div>";
+
+  if (
+    !shell.includes(marker) ||
+    !shell.includes("YARD_DOCUMENT_TITLE") ||
+    !shell.includes("YARD_DOCUMENT_DESCRIPTION") ||
+    !shell.includes("/YARD_CANONICAL_PATH")
+  )
+    return null;
+
+  const values = new Map([
+    ["YARD_DOCUMENT_TITLE", escape(model.title)],
+    ["YARD_DOCUMENT_DESCRIPTION", escape(model.description)],
+    ["/YARD_CANONICAL_PATH", model.canonical],
+    ["%2FYARD_CANONICAL_PATH", encodeURIComponent(model.canonical)],
+    [marker, model.html],
+  ]);
+
+  const template = model.noIndexFollow
+    ? shell
+        .replace(
+          '<meta name="robots" content="index, follow">',
+          '<meta name="robots" content="noindex, follow">',
+        )
+        .replace(/<meta name="googlebot"[^>]*>/u, "")
+    : shell;
+
+  return template.replace(
+    /YARD_DOCUMENT_TITLE|YARD_DOCUMENT_DESCRIPTION|\/YARD_CANONICAL_PATH|%2FYARD_CANONICAL_PATH|<div data-yard-content><\/div>/gu,
+    (token) => values.get(token) ?? token,
+  );
+}

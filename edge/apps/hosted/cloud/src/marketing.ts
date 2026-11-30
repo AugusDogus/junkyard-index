@@ -1,6 +1,8 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, Predicate, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
+import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
 import { marketingSite } from "../alchemy.site.ts";
 import { Api } from "./infrastructure/api-worker.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
@@ -96,6 +98,54 @@ const serve = Effect.gen(function* () {
   }
 
   const assets = yield* decodeBinding(env.ASSETS);
+
+  if (YardDetailRoute.parse(path)) {
+    const api = yield* decodeBinding(env[Api.LogicalId]);
+
+    const lookup = yield* Effect.tryPromise({
+      try: () =>
+        api.fetch(
+          new Request(url, {
+            method: "GET",
+            redirect: "manual",
+            headers: { authorization: request.headers.authorization ?? "" },
+          }),
+        ),
+      catch: () => new AssetUnavailable(),
+    });
+
+    if (lookup.status === 200) {
+      const wire = yield* Effect.tryPromise({
+        try: () => lookup.json(),
+        catch: () => new AssetUnavailable(),
+      });
+
+      const model = yield* Schema.decodeUnknownEffect(YardDocument)(wire);
+
+      const shell = yield* Effect.tryPromise({
+        try: async () => {
+          const response = await assets.fetch(
+            new Request(new URL("/build-data/yard-shell/index.html", url)),
+          );
+
+          if (!response.ok) throw new Error("Missing Astro yard shell.");
+
+          return response.text();
+        },
+        catch: () => new AssetUnavailable(),
+      });
+
+      const page = yardDocument(shell, model);
+
+      if (page === null) return HttpServerResponse.empty({ status: 503 });
+
+      return request.method === "HEAD"
+        ? HttpServerResponse.empty({ headers: { "content-type": "text/html; charset=utf-8" } })
+        : HttpServerResponse.html(page);
+    }
+
+    if (lookup.status !== 404) return HttpServerResponse.fromWeb(lookup);
+  }
 
   const make = /^\/cars\/([^/]+)$/u.exec(path)?.[1];
 
