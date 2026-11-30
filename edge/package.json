@@ -26,6 +26,7 @@
     "@oxlint/plugins": "1.83.0",
     "@stryker-mutator/core": "10.1.1",
     "@types/bun": "1.4.1",
+    "@types/node": "26.6.11",
     "knip": "6.49.0",
     "oxfmt": "0.68.0",
     "oxlint": "1.83.0",
