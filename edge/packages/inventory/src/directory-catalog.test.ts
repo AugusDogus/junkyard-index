@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { directorySitemaps, type DirectoryCapture } from "./directory-catalog.ts";
+import { projectDirectory, type DirectoryCapture } from "./directory-catalog.ts";
 
 const day = 86_400_000;
 
@@ -37,7 +37,7 @@ const capture: DirectoryCapture = {
 };
 
 test("preserves collision URLs and dormant pages without indexing dormant or thin yard makes", () => {
-  const result = directorySitemaps(capture);
+  const result = projectDirectory(capture);
   expect(result.hubs.length).toBe(4);
   expect(result.hubs[0]).toEqual({ path: "/junkyards/georgia", modified: day });
   const urls = new Set(result.hubs.map((row) => row.path));
@@ -47,9 +47,26 @@ test("preserves collision URLs and dormant pages without indexing dormant or thi
   expect(result.makes).toHaveLength(1);
   expect(result.makes[0]?.path).toEndWith("/make/volkswagen");
   expect(result.makes[0]?.modified).toBe(day);
-  expect(directorySitemaps({ ...capture, ownerHidden: ["pyp"] })).toEqual({
+  expect(projectDirectory({ ...capture, ownerHidden: ["pyp"] })).toEqual({
+    legacyPypPaths: {},
     hubs: [],
     chains: [],
     makes: [],
   });
+});
+
+test("resolves legacy inventory codes only to active PYP yards after assigning shared slugs", () => {
+  const yards: DirectoryCapture["yards"] = [
+    yard("12", "North"),
+    { ...yard("12", "South"), source: "row52" },
+    yard("014", "North"),
+    yard("15", "Gone", 98 * day),
+  ];
+
+  const fixture = { ...capture, yards };
+  const { hubs, legacyPypPaths } = projectDirectory(fixture);
+  expect(Object.keys(legacyPypPaths).sort()).toEqual(["014", "12"]);
+  expect(legacyPypPaths["12"]).not.toBe(legacyPypPaths["014"]);
+  expect(hubs.some((entry) => entry.path === legacyPypPaths["12"])).toBe(true);
+  expect(projectDirectory({ ...fixture, ownerHidden: ["pyp"] }).legacyPypPaths).toEqual({});
 });

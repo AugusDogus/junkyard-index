@@ -11,3 +11,9 @@ export const createDirectorySitemaps = Effect.gen(function* () {
     capture_sha256 text NOT NULL CHECK (capture_sha256 ~ '^[0-9a-f]{64}$')
   )`;
 });
+
+export const addLegacyInventoryPaths = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE inventory.directory_sitemap ADD COLUMN legacy_pyp_paths jsonb
+    CHECK (legacy_pyp_paths IS NULL OR (kind='hubs' AND jsonb_typeof(legacy_pyp_paths)='object'))`;
+});

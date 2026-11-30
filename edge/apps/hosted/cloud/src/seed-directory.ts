@@ -5,9 +5,10 @@ import {
   DirectoryEntry,
   DirectoryMetadata,
   YardMakeCount,
-  directorySitemaps,
+  projectDirectory,
 } from "@junkyard-index/inventory/directory-catalog";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { Array as Arr, Config, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
@@ -52,7 +53,7 @@ const seed = Effect.gen(function* () {
   if (createHash("sha256").update(body).digest("hex") !== checksum)
     return yield* new DirectorySeedFailed({ message: "Directory capture checksum mismatch." });
   const capture = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(DirectoryCapture))(body);
-  const reference = directorySitemaps(capture);
+  const reference = projectDirectory(capture);
   const sql = yield* SqlClient.SqlClient;
 
   return yield* sql.withTransaction(
@@ -87,7 +88,7 @@ const seed = Effect.gen(function* () {
             "The live yard roster differs between PlanetScale vehicles and the directory capture. Reconcile inventory before publication.",
         });
 
-      const candidate = directorySitemaps({
+      const candidate = projectDirectory({
         ...capture,
         counts,
         yards: Arr.map(capture.yards, (yard) => ({
@@ -126,6 +127,29 @@ const seed = Effect.gen(function* () {
           return yield* new DirectorySeedFailed({
             message: `The stored ${kind} map belongs to a different bootstrap. Verify its publication before replacing it.`,
           });
+
+        if (kind === "hubs") {
+          if (!isDeepStrictEqual(reference.legacyPypPaths, candidate.legacyPypPaths))
+            return yield* new DirectorySeedFailed({
+              message:
+                "Pick Your Part code destinations differ from the captured directory. Reconcile yard identities before publication.",
+            });
+          const paths = JSON.stringify(candidate.legacyPypPaths);
+          yield* sql`UPDATE inventory.directory_sitemap SET legacy_pyp_paths=${paths}::jsonb
+            WHERE kind='hubs' AND legacy_pyp_paths IS NULL`;
+
+          const [verification] = yield* Schema.decodeUnknownEffect(
+            Schema.Tuple([Schema.Struct({ matched: Schema.Boolean })]),
+          )(
+            yield* sql`SELECT legacy_pyp_paths=${paths}::jsonb AS matched FROM inventory.directory_sitemap WHERE kind='hubs'`,
+          );
+
+          if (!verification.matched)
+            return yield* new DirectorySeedFailed({
+              message:
+                "Stored Pick Your Part destinations differ from the verified directory. Check the publication before replacing it.",
+            });
+        }
       }
 
       return requested.map((kind) => ({
