@@ -52,3 +52,13 @@ test("a missing precision flag and a truncated answer retain distinct evidence",
     countPrecision: "unknown",
   });
 });
+
+test("unrecognized precision metadata still compares complete counts and ordered IDs", () => {
+  const candidate = { hits, nbHits: 1 };
+  const body = JSON.stringify({ ...candidate, exhaustive: false, exhaustiveNbHits: "unknown" });
+  expect(compareRecordedAnswer("/1/indexes/vehicles/query", body, candidate)).toEqual({
+    orderedIdsMatch: true,
+    responseCountMatches: true,
+    countPrecision: "unknown",
+  });
+});

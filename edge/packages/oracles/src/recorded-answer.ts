@@ -8,8 +8,8 @@ const Answer = Schema.Struct({
 
 const Recorded = Schema.Struct({
   ...Answer.fields,
-  exhaustive: Schema.optionalKey(Schema.Struct({ nbHits: Schema.optionalKey(Schema.Boolean) })),
-  exhaustiveNbHits: Schema.optionalKey(Schema.Boolean),
+  exhaustive: Schema.optionalKey(Schema.Unknown),
+  exhaustiveNbHits: Schema.optionalKey(Schema.Unknown),
 });
 
 const batch = Schema.decodeUnknownOption(
@@ -18,9 +18,16 @@ const batch = Schema.decodeUnknownOption(
 
 const single = Schema.decodeUnknownOption(Schema.fromJsonString(Recorded));
 
+const Exhaustive = Schema.Struct({ nbHits: Schema.Boolean });
+
+export function recordedAnswer(path: string, body: string) {
+  return path === "/1/indexes/*/queries"
+    ? Option.map(batch(body), (b) => b.results[0])
+    : single(body);
+}
+
 export function compareRecordedAnswer(path: string, body: string, candidate: typeof Answer.Type) {
-  const result =
-    path === "/1/indexes/*/queries" ? Option.map(batch(body), (b) => b.results[0]) : single(body);
+  const result = recordedAnswer(path, body);
 
   if (Option.isNone(result))
     return {
@@ -29,7 +36,12 @@ export function compareRecordedAnswer(path: string, body: string, candidate: typ
       countPrecision: "unknown",
     } as const;
   const answer = result.value;
-  const exhaustive = answer.exhaustive?.nbHits ?? answer.exhaustiveNbHits;
+
+  const exhaustive = Schema.is(Exhaustive)(answer.exhaustive)
+    ? answer.exhaustive.nbHits
+    : Schema.is(Schema.Boolean)(answer.exhaustiveNbHits)
+      ? answer.exhaustiveNbHits
+      : null;
 
   return {
     orderedIdsMatch: isDeepStrictEqual(
@@ -37,6 +49,6 @@ export function compareRecordedAnswer(path: string, body: string, candidate: typ
       candidate.hits.map((h) => h.objectID),
     ),
     responseCountMatches: answer.nbHits === candidate.nbHits,
-    countPrecision: exhaustive === undefined ? "unknown" : exhaustive ? "exact" : "estimated",
+    countPrecision: exhaustive === null ? "unknown" : exhaustive ? "exact" : "estimated",
   } as const;
 }
