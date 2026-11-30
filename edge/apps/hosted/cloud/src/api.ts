@@ -1,24 +1,13 @@
-import { createHash, timingSafeEqual } from "node:crypto";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { BuyerAccess, search, searchForBuyer, SearchSpec } from "@junkyard-index/search";
-import { ByteSize, Config, Effect, Option, Redacted, Schema } from "effect";
+import { ByteSize, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { requestDatabase } from "./infrastructure/database.ts";
 
+import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
+
 export class Api extends Cloudflare.Worker<Api, {}>()("Api") {}
-
-const name = "PARALLEL_ORACLE_KEY";
-
-const key = Config.Redacted(name).pipe(
-  Effect.flatMap(
-    Schema.decodeUnknownEffect(
-      Schema.Redacted(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
-    ),
-  ),
-);
-
-const digest = (text: string) => createHash("sha256").update(text).digest();
 
 const queryReady = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -65,7 +54,7 @@ export default Api.make(
       main: import.meta.url,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
       workersDev: true,
-      env: { [name]: yield* key.pipe(Effect.orDie) },
+      env: { [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
     };
   }),
   Effect.gen(function* () {
@@ -83,14 +72,8 @@ export default Api.make(
           (path === "/internal/search" || path === "/internal/buyer-search");
 
         if (!ready && !searching) return HttpServerResponse.empty({ status: 404 });
-        const expected = yield* key.pipe(Effect.orDie);
 
-        if (
-          !timingSafeEqual(
-            digest(req.headers.authorization ?? ""),
-            digest(`Bearer ${Redacted.value(expected)}`),
-          )
-        )
+        if (!(yield* hasOracleAccess(req.headers.authorization)))
           return HttpServerResponse.empty({ status: 401 });
 
         return yield* (path === "/internal/ready" ? queryReady : querySearch(path)).pipe(
