@@ -24,7 +24,7 @@ Require the same scope, generation, horizon and digest as the bootstrap output, 
 bun run control:polar-admission turso activate
 ```
 
-Fence the source with the actual current grant in `POLAR_CONTROL_PREVIOUS_GRANT` before transferring ownership. Fencing retains its grant even if external effects are pending. Read the committed fence, drain claimed work, settle receipts and verify the outstanding count is zero. The normal fence refuses pending, claimed and uncertain effects in the same transaction that closes ingress. For an emergency stop, use `bun run control:polar-admission turso emergency-fence` with the same previous grant. This preserves unresolved records and leaves the incoming writer closed. Reconcile every affected claim against independent provider evidence before transfer. If a command times out after a commit could have landed, read both databases and reconcile the exact grant before taking another action.
+Fence the source with the actual current grant in `POLAR_CONTROL_PREVIOUS_GRANT` before transferring ownership. The normal fence refuses pending, claimed and uncertain effects in the same transaction that closes ingress. For an emergency stop, use `bun run control:polar-admission turso emergency-fence` with the same previous grant. This preserves unresolved records and leaves the incoming writer closed. Reconcile every affected claim against independent provider evidence before transfer. If a command times out after a commit could have landed, read both databases and reconcile the exact grant before taking another action.
 
 ```sh
 bun run control:polar-admission turso fence
@@ -38,3 +38,13 @@ Rehearse with synthetic data using the actual legacy migration and the runtime v
 ```sh
 python3 edge/apps/hosted/cloud/scripts/polar-admission-bootstrap-test.py "$BILLING_RUNTIME_CLOUD" "$LEGACY_CHECKOUT/drizzle/0038_polar_admission.sql"
 ```
+
+## Rehearse the signed round trip
+
+Run from the offline release's `edge/apps/hosted/cloud` directory on Linux with Bun, openssl, iproute2, unprivileged network namespaces, a verified local `sqld` executable and PostgreSQL test binaries. Set `LEGACY_POLAR_ROOT` to the pinned old release, `BILLING_RUNTIME_CLOUD` to the candidate release's cloud app, `POLAR_HANDOFF_SQLD` to the executable, and `PG_BINDIR` to the PostgreSQL binary directory.
+
+```sh
+bun run check:polar-signed-cutover
+```
+
+The isolated namespace has only loopback. The synthetic HTTPS Hrana server and analytics receiver run there. One signed customer snapshot passes through the pinned Next route, both ownership transitions, candidate redelivery, combined rollback and the pinned Next route again. Expect writer revisions 1, 2, 3 and 4, two candidate replay outcomes of `repeated`, one of `duplicate`, one total analytics acknowledgement and zero candidate effects.

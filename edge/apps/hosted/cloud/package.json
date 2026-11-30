@@ -42,7 +42,8 @@
     "check:auth-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-auth-transfer.sh",
     "verify:account-session": "bun scripts/verify-account-session.ts",
     "check:billing-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-billing-transfer.sh",
-    "check:polar-receipt-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-polar-receipt-transfer.sh"
+    "check:polar-receipt-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-polar-receipt-transfer.sh",
+    "check:polar-signed-cutover": "bash scripts/with-test-postgres.sh bash scripts/check-polar-signed-cutover.sh"
   },
   "dependencies": {
     "@alchemy.run/better-auth": "2.0.0-beta.80",
