@@ -117,7 +117,7 @@ function withoutLabels(model: string): string {
   // A door count glued to the model ("CIVIC4DR").
   const last = (words[end - 1] ?? "")
     .replace(/\.$/, "")
-    .replace(/(?<=[A-Za-z])[2-5]DR$/i, "");
+    .replace(/([A-Za-z])[2-5]DR$/i, "$1");
   if (end === words.length && last === words[end - 1]) return model.trim();
   return [...words.slice(0, end - 1), last].join(" ");
 }
@@ -184,13 +184,20 @@ function titleCase(word: string): string {
  */
 function softenCaps(name: string): string {
   if (name !== name.toUpperCase()) return name;
-  return name
-    .replace(/\b[A-Z]{4,}\b/g, titleCase)
-    .replace(
-      /(?<!\S)[A-Z]{2,3}(?!\S)/g,
-      (word: string, offset: number, whole: string) => {
-        const before = whole.slice(0, offset).trim();
-        const after = whole.slice(offset + word.length).trim();
+  return name.replace(/\b[A-Z]{4,}\b/g, titleCase).replace(
+    // The leading space is captured, not looked behind, for Safari 16.0-16.3.
+    /(^|\s)([A-Z]{2,3})(?=\s|$)/g,
+    (
+      _match: string,
+      lead: string,
+      word: string,
+      offset: number,
+      whole: string,
+    ) => {
+      const start = offset + lead.length;
+      const before = whole.slice(0, start).trim();
+      const after = whole.slice(start + word.length).trim();
+      const soften = (): string => {
         if (word === "AND" && before && after) return "and";
         if (before && SHORT_WORDS_AFTER.has(word)) return titleCase(word);
         if (!before && after && SHORT_WORDS_OPENING.has(word))
@@ -198,8 +205,10 @@ function softenCaps(name: string): string {
         if (!before && word === "LE" && LE_MODELS.test(after))
           return titleCase(word);
         return word;
-      },
-    );
+      };
+      return lead + soften();
+    },
+  );
 }
 
 export const VehicleName = {

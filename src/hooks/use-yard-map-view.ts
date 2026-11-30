@@ -15,11 +15,15 @@ export function useYardMapView(
 
   useEffect(() => {
     if (requested === view) return;
+    // One controller with a timer, since Safari before 17.4 lacks
+    // AbortSignal.any. Only the timer sets timedOut, so a superseded request
+    // stays silent while a stalled one still reports loadError.
     const controller = new AbortController();
-    const signal = AbortSignal.any([
-      controller.signal,
-      AbortSignal.timeout(10_000),
-    ]);
+    let timedOut = false;
+    const timeout = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 10_000);
     const target =
       requested ?? ({ center: [lat, lng], zoom } satisfies YardMapView);
     const urls = getYardMapTileUrls(
@@ -29,19 +33,23 @@ export function useYardMapView(
       window.matchMedia("(min-resolution: 1.5dppx)").matches,
     );
     setLoadError(false);
-    void Promise.all(urls.map((url) => loadYardMapTile(url, signal))).then(
-      (loaded) => {
-        if (controller.signal.aborted) return;
-        if (loaded.every(Boolean)) {
-          setView(requested);
-        } else {
-          // Keep the last usable view if the destination cannot load.
-          requestView(view);
-          setLoadError(true);
-        }
-      },
-    );
-    return () => controller.abort();
+    void Promise.all(
+      urls.map((url) => loadYardMapTile(url, controller.signal)),
+    ).then((loaded) => {
+      window.clearTimeout(timeout);
+      if (controller.signal.aborted && !timedOut) return;
+      if (loaded.every(Boolean)) {
+        setView(requested);
+      } else {
+        // Keep the last usable view if the destination cannot load.
+        requestView(view);
+        setLoadError(true);
+      }
+    });
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
   }, [requested, view, lat, lng, zoom, width, height]);
 
   // Gestures already move Pigeon's internal view. Adopt them immediately and
