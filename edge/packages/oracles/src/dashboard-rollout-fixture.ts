@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { convertV4MiniflareOptions, Miniflare, type V4WorkerOptions } from "miniflare";
 
 export async function compiledWorker(
@@ -60,17 +61,7 @@ function reader(
     serviceBindings: {
       Dashboard: dashboard,
       Account: () => new Response(null, { status: 500 }),
-      Api: (request) => {
-        const url = new URL(request.url);
-
-        if (url.pathname === "/api/dashboard/search-browse")
-          return Response.json({ regions: [], makes: [] });
-
-        if (url.pathname === "/internal/dashboard-search")
-          return Response.json({ nbHits: 0, hits: [], extraFullServiceCount: 0 });
-
-        return new Response(null, { status: 404 });
-      },
+      Api: "inventory-api",
       ASSETS: (request) => {
         const url = new URL(request.url),
           key = basename(url.pathname);
@@ -123,6 +114,12 @@ export async function rolloutFixture(
         reader("rollback", newMarketingBridge, newAssets, "old-dashboard", oracle),
         { ...oldDashboard, name: "old-dashboard" },
         { ...newDashboard, name: "new-dashboard" },
+        {
+          name: "inventory-api",
+          modules: true,
+          scriptPath: fileURLToPath(new URL("./dashboard-rollout-api.mjs", import.meta.url)),
+          compatibilityDate: "2026-09-08",
+        },
       ],
       cf: false,
     }),

@@ -7,12 +7,10 @@ type HeldRead = DocumentRead & { dup?: () => HeldRead; [Symbol.dispose]?: () => 
 
 const searchBrowsePath = "/api/dashboard/search-browse";
 
-// Keep the oracle bearer on the ingress Worker. The SSR document and hydrated
-// client receive only the response of this read, never the service credentials.
+// SSR can request only the parameter-free browse response from the private binding.
 export function readDocumentApi(
   origin: string,
-  authorization: string,
-  api: { fetch(request: Request): Promise<Response> },
+  read: (request: Request) => Promise<Response>,
 ): DocumentRead {
   return (input, { method }) => {
     const target = URL.parse(input, origin);
@@ -29,7 +27,7 @@ export function readDocumentApi(
     )
       return Promise.resolve(new Response(null, { status: 404 }));
 
-    return api.fetch(new Request(target, { headers: { authorization }, redirect: "manual" }));
+    return read(new Request(target, { redirect: "manual" }));
   };
 }
 
