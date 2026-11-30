@@ -24,6 +24,8 @@ For rollback, select the recorded fallback-enabled Marketing reader and the prev
 
 Run `bun run check` in the old and new edge worktrees to produce the Worker bundles and client builds. Apply the fallback reader to each release and build those two reader versions as well. From `edge/packages/oracles`, run `bun run judge:dashboard-rollout OLD NEW OLD_READER NEW_READER`. Pass each build's absolute `edge/apps/hosted/cloud` directory. The local Workerd instances use private emulated R2, compiled Workers and Chromium. The judge requires distinct browser entry files and exercises both forward deployment and rollback.
 
+The Dashboard judge first checks that a foreign entry returns 404 with an empty archive. Its forward and rollback readers use a separate archive populated with both releases. This also exercises releases that already include the fallback reader.
+
 From the same oracle package, run `bun run judge:astro-rollout OLD_SITE NEW_SITE OLD_READER NEW_READER`. Pass complete site directories and the two compatible Marketing cloud build directories. Use real landing data with carousel entries. The judge routes each HTML request to one compiled Marketing Worker and subresources to the other. It verifies all Astro GET and HEAD responses, native icons, exclusions, both fonts and carousel pause and play across both versions.
 
 There is no additional fixed monthly charge. R2 Standard storage is $0.015 per GB-month. Each file uses one Class A conditional upload and one Class B verification read per publication, before the account's included usage. Only a native asset miss on an eligible hashed path adds an R2 read at runtime. PlanetScale usage is unchanged.

@@ -54,7 +54,9 @@ function reader(
     ...worker,
     name,
     bindings: { PARALLEL_ORACLE_KEY: oracle },
-    r2Buckets: { DashboardAssets: "dashboard-assets" },
+    r2Buckets: {
+      DashboardAssets: name.startsWith("before-") ? "unpublished-assets" : "dashboard-assets",
+    },
     serviceBindings: {
       Dashboard: dashboard,
       Account: () => new Response(null, { status: 500 }),
