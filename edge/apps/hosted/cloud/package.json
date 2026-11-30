@@ -11,6 +11,8 @@
     "verify:search-visibility": "bun scripts/verify-search-visibility.ts",
     "check:bristol-days": "bash scripts/with-test-postgres.sh bash scripts/check-bristol-days.sh",
     "check:bristol-accepted": "bash scripts/with-test-postgres.sh bash scripts/verify-bristol-accepted.sh",
+    "check:tulsa-publication": "bash scripts/with-test-postgres.sh bash scripts/check-tulsa-publication.sh",
+    "verify:tulsa-publication": "bun scripts/verify-tulsa-publication.ts",
     "check:bristol-publication": "bash scripts/with-test-postgres.sh bash scripts/check-bristol-publication.sh",
     "check:publication-history": "bash scripts/with-test-postgres.sh bash scripts/verify-publication-history.sh",
     "check:reconciliation": "bash scripts/with-test-postgres.sh bash scripts/verify-reconciliation.sh",

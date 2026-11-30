@@ -13,10 +13,10 @@ read_count() {
   bun -e '
     import { PgClient } from "@effect/sql-pg";
     import { Config, Effect } from "effect";
-    import { previousBristolAcceptedCount } from "./src/bristol/accepted-baseline.ts";
+    import { previousCensusCount } from "./src/inventory-census/accepted-baseline.ts";
     console.log(await Effect.runPromise(Effect.gen(function*(){
       const url = yield* Config.Redacted("PG_MIGRATION_URL");
-      return yield* previousBristolAcceptedCount.pipe(Effect.provide(PgClient.layer({url, maxConnections:1,prepare:false})));
+      return yield* previousCensusCount("alshned", "bristol").pipe(Effect.provide(PgClient.layer({url, maxConnections:1,prepare:false})));
     })));
   '
 }
