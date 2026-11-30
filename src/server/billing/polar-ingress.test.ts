@@ -1,3 +1,6 @@
+import { polarAdmissionDatabase } from "../test-support/polar-admission-database";
+import { admitPolarEvent } from "./polar-admission";
+import { claimPolarEffect, finishPolarEffect } from "./polar-admission-outbox";
 import { describe, expect, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 import { receivePolarWebhook } from "./polar-ingress";
@@ -292,4 +295,72 @@ describe("pinned Polar webhook", () => {
     }
     expect(sent).toEqual(["subscription_created", "conversion"]);
   });
+});
+
+test("a signed first purchase binds the new account through Polar and admits the canonical effect once", async () => {
+  await using f = await polarAdmissionDatabase();
+  await f.client.execute("INSERT INTO user VALUES ('owner')");
+  const stored = () =>
+    f.client.execute(
+      "SELECT customer_id,tier FROM polar_admission_customer WHERE user_id='owner'",
+    );
+  expect((await stored()).rows[0]).toMatchObject({
+    customer_id: null,
+    tier: "free",
+  });
+  const paid = {
+    ...created,
+    data: {
+      ...subscription,
+      product_id: "full-month",
+      customer: { ...customer, organization_id: "org" },
+      product: { ...product, id: "full-month", organization_id: "org" },
+    },
+  };
+  const scope = {
+    generation: "handoff-A",
+    environment: "sandbox",
+    organizationId: "org",
+  } as const;
+  const lookupIds: string[] = [];
+  const dispatch: string[] = [];
+  let confirmedId = "wrong";
+  const data = receiver({
+    organizationId: "org",
+    products: [{ productId: "full-month", tier: "full" }],
+    admit: (event, tier) =>
+      admitPolarEvent(f.db, scope, event, tier, async (externalId) => {
+        lookupIds.push(externalId);
+        return {
+          externalId,
+          id: confirmedId,
+          organizationId: "org",
+          deletedAt: null,
+        };
+      }),
+    claim: (id, kind, token) => claimPolarEffect(f.db, scope, id, kind, token),
+    finish: (id, kind, token, status) =>
+      finishPolarEffect(f.db, scope, id, kind, token, status),
+    deliver: async (claim) => {
+      dispatch.push(claim.kind);
+      const evidenceJson = JSON.stringify([claim.kind, claim.token]);
+      return {
+        status: "confirmed",
+        evidenceJson,
+        evidenceSha256: createHash("sha256").update(evidenceJson).digest("hex"),
+      };
+    },
+  });
+  const body = JSON.stringify(paid);
+  const deliver = (id: string) =>
+    receivePolarWebhook(request(body, sign(body, undefined, id)), data);
+  expect((await deliver("first")).status).toBe(409);
+  expect((await stored()).rows[0]?.customer_id).toBeNull();
+  expect(dispatch.length).toBe(0);
+  confirmedId = customer.id;
+  for (const id of ["first", "first", "new-delivery"])
+    expect((await deliver(id)).status).toBe(200);
+  expect(lookupIds).toEqual(["owner", "owner"]);
+  expect(dispatch).toEqual(["subscription_created", "conversion"]);
+  expect((await stored()).rows[0]?.customer_id).toBe(confirmedId);
 });

@@ -1,4 +1,8 @@
 import { sql } from "drizzle-orm";
+import {
+  bindPolarCustomer,
+  type ReadPolarCustomer,
+} from "./polar-customer-link";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import type { PlanTier } from "~/lib/plans";
 import {
@@ -21,14 +25,36 @@ export type { PolarEvent, PolarScope } from "./polar-admission-event";
 type Outcome = "applied" | "stale" | "repeated";
 type Admission =
   | { status: Outcome | "duplicate"; effectDeliveryId: string }
-  | { status: "inactive" | "fenced" | "conflict" };
+  | { status: "inactive" | "fenced" | "conflict" | "pending" };
 
 export async function admitPolarEvent(
   database: LibSQLDatabase,
   scope: PolarScope,
   event: PolarEvent,
   expectedTier: PlanTier,
+  readCustomer?: ReadPolarCustomer,
 ): Promise<Admission> {
+  const first = await admitBoundEvent(database, scope, event, expectedTier);
+  if (first.status !== "unbound") return first;
+  if (!readCustomer) return { status: "conflict" };
+  const link = await bindPolarCustomer(
+    database,
+    scope,
+    event.externalId,
+    readCustomer,
+    event.customerId,
+  );
+  if (link.status !== "linked") return { status: link.status };
+  const admitted = await admitBoundEvent(database, scope, event, expectedTier);
+  return admitted.status === "unbound" ? { status: "conflict" } : admitted;
+}
+
+async function admitBoundEvent(
+  database: LibSQLDatabase,
+  scope: PolarScope,
+  event: PolarEvent,
+  expectedTier: PlanTier,
+): Promise<Admission | { status: "unbound" }> {
   const time = polarTime(event.occurredAt);
   if (
     !time ||
@@ -92,7 +118,7 @@ export async function admitPolarEvent(
           tx,
           sql`SELECT tier,state_at,state_products FROM polar_admission_customer WHERE user_id=${event.externalId} AND customer_id=${event.customerId}`,
         );
-        if (!customer) throw new PolarAdmissionConflict();
+        if (!customer) return { status: "unbound" };
         if (event.type === "subscription.created") {
           const sub = await oneRow<{
             user_id: string | null;
