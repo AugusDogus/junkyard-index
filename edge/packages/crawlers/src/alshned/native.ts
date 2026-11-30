@@ -2,7 +2,7 @@ import { Schema, Effect } from "effect";
 import { createHash } from "node:crypto";
 import { stripInventoryRawText, attribute, visibleText, elements } from "../inventory-html.ts";
 
-const ALSHNED_ORIGIN = "https://alshnedauto.com";
+export const ALSHNED_ORIGIN = "https://alshnedauto.com";
 export const ALSHNED_CATALOG = ALSHNED_ORIGIN + "/collections/new-arrivals-1";
 export const ALSHNED_CONTACT = ALSHNED_ORIGIN + "/pages/contact";
 export const ALSHNED_MAX_BYTES = 2 * 1024 * 1024;

@@ -26,7 +26,7 @@ const Donor = Schema.Struct({
   bytes: boundedInt(1, ALSHNED_MAX_BYTES),
 });
 
-type Donor = typeof Donor.Type;
+export type Donor = typeof Donor.Type;
 
 const Product = Schema.Struct({
   "@type": Schema.Literal("Product"),

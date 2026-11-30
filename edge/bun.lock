@@ -52,6 +52,7 @@
     "packages/crawlers": {
       "name": "@junkyard-index/crawlers",
       "dependencies": {
+        "@junkyard-index/inventory": "workspace:*",
         "effect": "4.1.4",
       },
     },

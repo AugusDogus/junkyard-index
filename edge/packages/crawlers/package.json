@@ -3,9 +3,11 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./alshned": "./src/alshned/documents.ts"
+    "./alshned": "./src/alshned/documents.ts",
+    "./bristol-census": "./src/alshned/run.ts"
   },
   "dependencies": {
+    "@junkyard-index/inventory": "workspace:*",
     "effect": "4.1.4"
   }
 }
