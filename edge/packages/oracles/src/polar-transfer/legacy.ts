@@ -9,6 +9,7 @@ import {
   tables,
   type Image,
   type RecordImage,
+  type Relation,
 } from "./model.ts";
 
 export function legacyImage(db: AuthSqlite): Image {
@@ -44,4 +45,18 @@ export function legacyImage(db: AuthSqlite): Image {
   }
 
   return orderedImage(records);
+}
+
+export function insertRecord(db: AuthSqlite, record: RecordImage) {
+  const names = Object.keys(tables[record.relation].fields);
+  const values = names.map((n) => record.row_image[n] ?? null);
+  db.prepare(
+    `INSERT INTO "${record.relation}"(${names.join(",")}) VALUES(${names.map(() => "?").join(",")})`,
+  ).run(...values);
+}
+
+export function clearMutable(db: AuthSqlite, relation: Relation) {
+  if (relation !== "polar_admission_customer" && relation !== "polar_admission_checkout")
+    throw failed("Unexpected mutable webhook relation.");
+  db.exec(`DELETE FROM "${relation}"`);
 }

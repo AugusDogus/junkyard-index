@@ -16,7 +16,7 @@ import {
 } from "./model.ts";
 import { decodeEvent, utc6, validateImage } from "./validate.ts";
 
-const legacyRecords = Effect.gen(function* () {
+export const legacyRecords = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
   return orderedImage(

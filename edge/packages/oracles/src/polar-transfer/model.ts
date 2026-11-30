@@ -40,7 +40,7 @@ export const Subscription = Schema.Struct({
 });
 
 export const Checkout = Schema.Struct({ user_id: id, checkout_id: id });
-const Outcome = Schema.Literals(["applied", "stale", "repeated"]);
+export const Outcome = Schema.Literals(["applied", "stale", "repeated"]);
 
 export const Delivery = Schema.Struct({
   delivery_id: id,
@@ -94,7 +94,7 @@ export const relations = [
 
 export const Relation = Schema.Literals(relations);
 
-type Relation = typeof Relation.Type;
+export type Relation = typeof Relation.Type;
 
 const Cell = Schema.Union([Schema.String, Schema.Int, Schema.Null]);
 export const Fields = Schema.Record(Schema.String, Cell);

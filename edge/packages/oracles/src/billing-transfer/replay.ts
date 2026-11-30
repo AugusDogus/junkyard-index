@@ -25,6 +25,7 @@ export function prepareBillingReplay(
   capture: BillingCapture,
   history: readonly Change[],
   final: readonly string[],
+  withAdmission = false,
 ) {
   if (
     db
@@ -87,9 +88,9 @@ export function prepareBillingReplay(
   if (
     db
       .prepare(
-        `SELECT 1 FROM sqlite_schema s JOIN pragma_foreign_key_list(s.name) f WHERE s.type='table' AND f."table"='billing_operation' LIMIT 1`,
+        `SELECT 1 FROM sqlite_schema s JOIN pragma_foreign_key_list(s.name) f WHERE s.type='table' AND f."table"='billing_operation' AND NOT (?=1 AND s.name='polar_admission_checkout' AND f."from"='user_id' AND f."to"='user_id' AND f.on_delete='CASCADE') LIMIT 1`,
       )
-      .get()
+      .get(Number(withAdmission))
   )
     throw failed(
       "An unreviewed table depends on a billing operation. Coordinate its recovery before replay.",

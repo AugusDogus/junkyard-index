@@ -41,33 +41,46 @@ export const Event = Schema.Union([
   }),
 ]);
 
-type Event = typeof Event.Type;
+export type Event = typeof Event.Type;
 
 export const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(Event));
 
 export function utc6(time: string) {
-  const match =
-    /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6})0*)?(Z|[+-]\d{2}:\d{2})$/u.exec(time);
+  const parts =
+    /^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.(\d{1,6})0*)?(?:Z|[+-]\d\d:\d\d)$/u.exec(
+      time,
+    );
 
-  if (!match) throw failed("A signed event timestamp exceeds reviewed precision.");
-  const second = Date.parse(String(match[1]) + match[3]);
+  const epoch = Date.parse(time);
 
-  if (!Number.isFinite(second)) throw failed("Invalid event timestamp.");
+  if (!parts || !Number.isFinite(epoch))
+    throw failed("Invalid signed event time or unsupported precision.");
+  const date = new Date(parts[1] + "T00:00:00Z");
 
-  return new Date(second).toISOString().slice(0, 19) + "." + (match[2] ?? "").padEnd(6, "0") + "Z";
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== parts[1])
+    throw failed("The signed event time names an invalid calendar day.");
+  const clock = new Date(epoch).toISOString();
+
+  if (clock.length !== 24)
+    throw failed("UTC conversion exceeds the supported four-digit calendar.");
+
+  return clock.slice(0, 19) + "." + (parts[2] ?? "").padEnd(6, "0") + "Z";
 }
 
-const businessKey = (e: Event) =>
+export const businessKey = (e: Event) =>
   JSON.stringify(
     e.type === "subscription.created"
       ? [e.type, e.subscriptionId]
       : [e.type, e.customerId, utc6(e.occurredAt)],
   );
 
-const productsOf = (e: Event) =>
+export const productsOf = (e: Event) =>
   e.type === "subscription.created" ? [e.productId] : [...e.productIds].sort();
 
-function tierOf(products: readonly string[], catalog: ReadonlyMap<string, string>) {
+export function tierOf(
+  products: readonly string[],
+  catalog: ReadonlyMap<string, string>,
+): typeof Customer.Type.tier {
   const tiers = products.map((p) => catalog.get(p));
 
   if (tiers.includes(undefined))
@@ -83,7 +96,7 @@ const effectsFor = (e: Event, tier: string) =>
       ? ["subscription_state_changed"]
       : ["disable_alerts", "subscription_state_changed"];
 
-const semantics = (e: Event) =>
+export const semantics = (e: Event) =>
   JSON.stringify([
     businessKey(e),
     e.organizationId,
@@ -92,6 +105,68 @@ const semantics = (e: Event) =>
     productsOf(e),
     e.type === "subscription.created" ? e.checkoutId : null,
   ]);
+
+const decodeLocal = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Union([
+      Schema.Tuple([Hash, Schema.Literal("checkout_completion"), Schema.Literals([0, 1])]),
+      Schema.Tuple([Hash, Schema.Literal("disable_alerts"), Schema.Natural, Schema.Natural]),
+    ]),
+  ),
+);
+
+const knownMime = Schema.NullOr(Schema.Literals(["image/gif", "application/json"]));
+
+const providerId = Schema.NullOr(
+  Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._:-]{1,128}$/u)),
+);
+
+const decodeExternal = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Tuple([
+      Schema.Literal("polar-effect/v1"),
+      Schema.Tuple([id, Hash, id]),
+      Schema.Literals(["confirmed", "disabled"]),
+      Schema.Union([
+        Schema.Tuple([Schema.Literal("conversion configuration absent")]),
+        Schema.Tuple([Schema.Int, providerId, knownMime, Schema.NullOr(Hash)]),
+      ]),
+    ]),
+  ),
+);
+
+function settlementMatches(effect: typeof Settlement.Type, delivery: typeof Delivery.Type) {
+  const evidence = effect.evidence_json;
+
+  if (evidence === null) return delivery.source === "candidate";
+
+  if (Buffer.byteLength(evidence) > 16384 || digest(evidence) !== effect.evidence_sha256)
+    return false;
+
+  if (effect.kind === "checkout_completion" || effect.kind === "disable_alerts") {
+    const [body, kind] = decodeLocal(evidence);
+
+    return body === delivery.digest && kind === effect.kind && effect.status === "confirmed";
+  }
+
+  const [, [kind, business], status, facts] = decodeExternal(evidence);
+
+  if (
+    kind !== effect.kind ||
+    business !== digest(delivery.business_key) ||
+    status !== effect.status
+  )
+    return false;
+
+  if (status === "disabled") return kind === "conversion" && facts.length === 1;
+
+  if (facts.length !== 4) return false;
+  const [code, , mime, body] = facts;
+
+  return kind === "conversion"
+    ? code === 204 || (code === 200 && mime === "image/gif" && body !== null)
+    : code === 200 && mime === "application/json" && body !== null;
+}
 
 export function validateImage(image: Image, previous: Image = []) {
   const generations = rows(image, "polar_admission_generation", Generation);
@@ -121,7 +196,9 @@ export function validateImage(image: Image, previous: Image = []) {
   for (const owner of owners.values()) {
     if (
       (owner.state_at === null) !== (owner.state_products === null) ||
-      (!owner.customer_id && owner.tier !== "free")
+      (owner.state_at !== null &&
+        (utc6(owner.state_at) !== owner.state_at || owner.customer_id === null)) ||
+      (owner.customer_id === null && owner.tier !== "free")
     )
       throw failed("Inconsistent admitted customer state.");
 
@@ -138,36 +215,48 @@ export function validateImage(image: Image, previous: Image = []) {
     }
   }
 
-  for (const s of subscriptions.values())
-    if (
-      !products.has(s.product_id) ||
-      (s.user_id !== null && owners.get(s.user_id)?.customer_id !== s.customer_id)
-    )
-      throw failed("Subscription catalog or owner mapping differs.");
-
-  const deliveries = rows(image, "polar_admission_delivery", Delivery);
-  const byId = new Map(deliveries.map((d) => [d.delivery_id, d]));
-
   const historicalOwners = new Map(
     rows(previous, "polar_admission_customer", Customer).map((c) => [c.user_id, c.customer_id]),
   );
+
+  // A seeded subscription can have no checkout ID yet. Its first signed creation
+  // still reserves that checkout against other subscription IDs on both stacks.
+  const checkoutSubscriptions = new Map<string, string>();
+
+  for (const s of subscriptions.values()) {
+    if (s.checkout_id !== null) {
+      if (checkoutSubscriptions.has(s.checkout_id))
+        throw failed("Two subscriptions share a checkout.");
+      checkoutSubscriptions.set(s.checkout_id, s.subscription_id);
+    }
+
+    if (
+      !products.has(s.product_id) ||
+      (s.user_id !== null &&
+        (owners.has(s.user_id)
+          ? owners.get(s.user_id)?.customer_id
+          : historicalOwners.get(s.user_id)) !== s.customer_id)
+    )
+      throw failed("Subscription catalog or owner mapping differs.");
+  }
+
+  const deliveries = rows(image, "polar_admission_delivery", Delivery);
+  const byId = new Map(deliveries.map((d) => [d.delivery_id, d]));
 
   const first = new Set<string>();
   const effects = new Map<string, string[]>();
 
   for (const effect of rows(image, "polar_admission_effect", Settlement)) {
-    if (
-      !byId.has(effect.delivery_id) ||
-      (effect.status === "disabled" && effect.kind !== "conversion")
-    )
-      throw failed("Unsettled, ambiguous, or orphaned external effect.");
+    const delivery = byId.get(effect.delivery_id);
 
-    if (effect.evidence_json !== null) {
-      if (digest(effect.evidence_json) !== effect.evidence_sha256)
-        throw failed("Settlement evidence does not match its stored hash.");
-      JSON.parse(effect.evidence_json);
-    } else if (byId.get(effect.delivery_id)?.source !== "candidate")
-      throw failed("A legacy settlement lacks its source evidence.");
+    if (
+      !delivery ||
+      (effect.status === "disabled" && effect.kind !== "conversion") ||
+      !settlementMatches(effect, delivery)
+    )
+      throw failed(
+        "A webhook settlement lacks exact effect evidence for its delivery, business identity and disposition.",
+      );
     const kinds = effects.get(effect.delivery_id) ?? [];
     kinds.push(effect.kind);
     effects.set(effect.delivery_id, kinds);
@@ -176,14 +265,16 @@ export function validateImage(image: Image, previous: Image = []) {
   for (const d of deliveries) {
     const e = decodeEvent(d.event, strict);
     const ids = productsOf(e);
+    const eventTime = utc6(e.occurredAt);
 
     if (
       e.deliveryId !== d.delivery_id ||
       e.digest !== d.digest ||
       e.organizationId !== generation.organization_id ||
       businessKey(e) !== d.business_key ||
-      (owners.get(e.externalId)?.customer_id ?? historicalOwners.get(e.externalId)) !==
-        e.customerId ||
+      (owners.has(e.externalId)
+        ? owners.get(e.externalId)?.customer_id
+        : historicalOwners.get(e.externalId)) !== e.customerId ||
       tierOf(ids, products) !== d.tier ||
       ids.length !== d.active_count ||
       utc6(d.received_at) !== d.received_at
@@ -192,10 +283,32 @@ export function validateImage(image: Image, previous: Image = []) {
         "Webhook receipt identity, organization, owner, product, or signed event semantics differ.",
       );
 
+    const owner = owners.get(e.externalId);
+
+    if (
+      e.type === "customer.state_changed" &&
+      owner &&
+      d.delivery_id === d.canonical_delivery_id &&
+      (owner.state_at === null ||
+        owner.state_at < eventTime ||
+        (owner.state_at === eventTime &&
+          (d.outcome === "stale" || owner.state_products !== JSON.stringify(ids))))
+    )
+      throw failed("The delivery outcome contradicts the admitted customer event clock.");
+
     if (e.type === "subscription.created") {
       const sub = subscriptions.get(e.subscriptionId);
 
+      if (e.checkoutId !== null) {
+        const claimed = checkoutSubscriptions.get(e.checkoutId);
+
+        if (claimed !== undefined && claimed !== e.subscriptionId)
+          throw failed("The signed checkout was admitted for two distinct subscriptions.");
+        checkoutSubscriptions.set(e.checkoutId, e.subscriptionId);
+      }
+
       if (
+        d.outcome === "stale" ||
         !sub ||
         sub.customer_id !== e.customerId ||
         sub.user_id !== e.externalId ||
