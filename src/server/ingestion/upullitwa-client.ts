@@ -339,6 +339,7 @@ export function fetchUpullitwaPage(
     Effect.flatMap((url) =>
       fetchProviderText({
         url,
+        yard: yardId === "ANY" ? undefined : yardId,
         context: `Washington U-Pull-It ${operation}`,
         requestGate,
         retry: { retryLimit: 2, retryNetworkErrors: false, jitter: false },

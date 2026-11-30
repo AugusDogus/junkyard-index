@@ -33,10 +33,12 @@ function request(
   operation: string,
   gate: ProviderRequestGate,
   body?: string,
+  yard?: NvpapYardCode,
 ) {
   const url = NVPAP_ORIGIN + path;
   return fetchProviderText({
     url,
+    yard,
     context: "Nevada Pic-A-Part " + operation,
     requestGate: gate,
     body,
@@ -161,6 +163,7 @@ export function fetchNvpapPage(
         beginDate: "",
         store: code,
       }).toString(),
+      code,
     );
     return yield* ingestionValidation({
       try: () => parseNvpapPage(raw, code, year),

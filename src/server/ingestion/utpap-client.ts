@@ -1,3 +1,4 @@
+import { fetchCrawlDocument } from "./crawl-traffic";
 import { ingestionValidation } from "./ingestion-validation";
 import { Data, Effect } from "effect";
 import { DonorPhoto } from "./donor-photo";
@@ -34,11 +35,17 @@ export class UtpapProviderError extends Data.TaggedError("UtpapProviderError")<{
     );
   }
 }
-function text(path: string, kind: "html" | "xml", gate: ProviderRequestGate) {
+function text(
+  yard: UtpapYardCode,
+  path: string,
+  kind: "html" | "xml",
+  gate: ProviderRequestGate,
+) {
   const url = UTPAP_ORIGIN + path;
   return Effect.gen(function* () {
     const response = yield* fetchProviderResponse({
       url,
+      yard,
       context: "Utah Pic-A-Part " + path,
       requestGate: gate,
       retry: { timeoutMs: 20_000, retryLimit: 0, retryNetworkErrors: false },
@@ -85,17 +92,23 @@ export function fetchUtpapStart(
   const slug = utpapYardSlug(code);
   const premiumName = code === "1064" ? "Ogden" : "Orem";
   return Effect.gen(function* () {
-    const inventory = yield* text("/" + slug + "-inventory/", "html", gate);
+    const inventory = yield* text(
+      code,
+      "/" + slug + "-inventory/",
+      "html",
+      gate,
+    );
     const premium = yield* text(
+      code,
       "/" + slug + "-premium-inventory/",
       "html",
       gate,
     );
     const premiumPath = "/invupdPremium" + premiumName + ".html";
-    const script = yield* text(premiumPath, "html", gate);
+    const script = yield* text(code, premiumPath, "html", gate);
     const xmlPath = "/" + code + "_inventory.xml";
-    const xml = yield* text(xmlPath, "xml", gate);
-    const directory = yield* text(utpapMakePath(code), "html", gate);
+    const xml = yield* text(code, xmlPath, "xml", gate);
+    const directory = yield* text(code, utpapMakePath(code), "html", gate);
     return yield* ingestionValidation({
       try: () => {
         const yard = parseUtpapYard(inventory, code);
@@ -129,7 +142,7 @@ export function fetchUtpapMake(
   make: string,
   gate: ProviderRequestGate,
 ) {
-  return text(utpapMakePath(code, make), "html", gate).pipe(
+  return text(code, utpapMakePath(code, make), "html", gate).pipe(
     Effect.flatMap((raw) =>
       ingestionValidation({
         try: () => parseUtpapMakePage(raw, code, make),
@@ -144,6 +157,7 @@ export function fetchUtpapMake(
 }
 
 export function preserveUtpapPhoto(
+  yard: UtpapYardCode,
   raw: string,
   store: DonorPhotoStore,
   gate: ProviderRequestGate,
@@ -166,11 +180,18 @@ export function preserveUtpapPhoto(
           throw new Error(
             "Utah photo is not a published stock-specific donor image",
           );
-        const response = await fetch(url.href, {
-          redirect: "manual",
-          signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-          headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "image/jpeg" },
-        });
+        const response = await fetchCrawlDocument(
+          url.href,
+          {
+            redirect: "manual",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+            headers: {
+              "User-Agent": "JunkyardIndex/1.0",
+              Accept: "image/jpeg",
+            },
+          },
+          yard,
+        );
         if (response.status !== 200) {
           await response.body?.cancel();
           throw new Error(

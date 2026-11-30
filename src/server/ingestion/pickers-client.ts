@@ -55,6 +55,7 @@ export const pickersValidated = <A>(operation: string, run: () => A) =>
 
 /** The deadline starts before headers and is reused while reading the body. */
 function read<A>(
+  site: PickersSite,
   url: string,
   mime: string,
   parse: (raw: string) => A,
@@ -67,6 +68,7 @@ function read<A>(
     const signal = AbortSignal.timeout(20_000);
     const response = yield* fetchProviderResponse({
       url,
+      yard: site.yard.code,
       context: "Pickers " + url,
       method: body === undefined ? "GET" : "POST",
       body,
@@ -117,6 +119,7 @@ export const fetchPickersOwner = (
   site: PickersSite = PICKERS_DEFAULT_SITE,
 ) =>
   read(
+    site,
     site.origin + "/",
     "text/html",
     (raw) => parsePickersOwner(raw, site),
@@ -125,12 +128,20 @@ export const fetchPickersOwner = (
 export const fetchPickersApp = (
   gate: ProviderRequestGate,
   site: PickersSite = PICKERS_DEFAULT_SITE,
-) => read(site.appUrl, "text/html", (raw) => parsePickersApp(raw, site), gate);
+) =>
+  read(
+    site,
+    site.appUrl,
+    "text/html",
+    (raw) => parsePickersApp(raw, site),
+    gate,
+  );
 export const fetchPickersConfig = (
   gate: ProviderRequestGate,
   site: PickersSite = PICKERS_DEFAULT_SITE,
 ) =>
   read(
+    site,
     site.configUrl,
     "application/json",
     (raw) => parsePickersConfig(raw, site),
@@ -142,6 +153,7 @@ export const fetchPickersInventory = (
   site: PickersSite = PICKERS_DEFAULT_SITE,
 ) =>
   read(
+    site,
     site.origin + "/Home/Inventory",
     "text/html",
     (raw) => parsePickersInventory(raw, site),
@@ -162,6 +174,7 @@ export function fetchPickersSearch(
   }).pipe(
     Effect.flatMap((payload) =>
       read(
+        site,
         PICKERS_SEARCH_URL,
         "application/json",
         (raw) => parsePickersSearch(raw, pair, site),

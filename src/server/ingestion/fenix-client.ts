@@ -1,3 +1,4 @@
+import { fetchCrawlDocument } from "./crawl-traffic";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { parseFenixInventory, type FenixOrder } from "./fenix-parser";
@@ -38,15 +39,19 @@ export function fetchFenixPage(
         )
           throw new Error("Unsupported Fenix inventory destination");
         const timeout = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-        const response = await fetch(url, {
-          redirect: "error",
-          signal: timeout,
-          headers: {
-            "User-Agent": "JunkyardIndex/1.0",
-            Accept: "text/html",
-            Cookie: "fnx_location=" + FENIX_LOCATION_PREFERENCES[yard],
+        const response = await fetchCrawlDocument(
+          url,
+          {
+            redirect: "error",
+            signal: timeout,
+            headers: {
+              "User-Agent": "JunkyardIndex/1.0",
+              Accept: "text/html",
+              Cookie: "fnx_location=" + FENIX_LOCATION_PREFERENCES[yard],
+            },
           },
-        });
+          yard,
+        );
         if (
           response.status !== 200 ||
           response.headers.has("content-range") ||

@@ -1,3 +1,8 @@
+import {
+  CrawlTraffic,
+  crawlTraffic,
+  crawlYardForOrigin,
+} from "./crawl-traffic";
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
 import sharp from "sharp";
@@ -43,6 +48,7 @@ test("retains native signatures through the verified redirect and preserves sour
     "https://cap-uploads-production.s3.amazonaws.com/native-object?X-Amz-Signature=published";
   const requests: string[] = [];
   respond(async (input, init) => {
+    expect(crawlYardForOrigin(new URL(String(input)).origin)).toBe("Fort Lee");
     requests.push(String(input));
     expect(init?.redirect).toBe("manual");
     return requests.length === 1
@@ -52,8 +58,8 @@ test("retains native signatures through the verified redirect and preserves sour
         });
   });
   const store = DonorPhotoStore.memory();
-  const hash = await Effect.runPromise(
-    preserveChesterfieldPhoto(raw, store, gate),
+  const hash = await crawlTraffic.run(new CrawlTraffic(), () =>
+    Effect.runPromise(preserveChesterfieldPhoto(raw, store, gate, "Fort Lee")),
   );
   expect(requests).toEqual([raw, s3]);
   expect((await store.load(hash))?.bytes).toEqual(jpeg);

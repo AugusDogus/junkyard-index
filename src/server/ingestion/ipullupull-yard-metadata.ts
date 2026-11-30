@@ -143,6 +143,8 @@ export function parseIPullUPullDirectory(
   return directory;
 }
 
+const yardCode = (slug: string) => `IPULLUPULL-${slug.toUpperCase()}`;
+
 export function parseIPullUPullYard(
   html: string,
   url: URL,
@@ -175,7 +177,7 @@ export function parseIPullUPullYard(
     if (coordinates.lat === null || coordinates.lng === null) continue;
     return {
       source: "ipullupull",
-      code: `IPULLUPULL-${slug.toUpperCase()}`,
+      code: yardCode(slug),
       name: `iPull-uPull - ${name}`,
       operator: "iPull-uPull",
       address: data.address.streetAddress.trim(),
@@ -191,10 +193,15 @@ export function parseIPullUPullYard(
   return null;
 }
 
-function fetchMetadata(url: string, requestGate: ProviderRequestGate) {
+function fetchMetadata(
+  url: string,
+  requestGate: ProviderRequestGate,
+  yard?: string,
+) {
   const context = `iPull-uPull yard metadata ${url}`;
   return fetchProviderText({
     url,
+    yard,
     context,
     requestGate,
     retry: IPULLUPULL_REQUEST_RETRY,
@@ -240,7 +247,10 @@ export function loadIPullUPullYards(
     for (const city of cities) {
       const url = directory.get(city);
       if (!url) continue;
-      const page = yield* Effect.either(fetchMetadata(url.href, requestGate));
+      const slug = url.pathname.split("/")[2];
+      const page = yield* Effect.either(
+        fetchMetadata(url.href, requestGate, slug ? yardCode(slug) : undefined),
+      );
       // A rate limit is not an unavailable yard page: the crawl stops here.
       if (Either.isLeft(page) && ProviderChunkClock.isDeferral(page.left))
         return yield* page.left;

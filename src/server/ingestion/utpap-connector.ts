@@ -166,6 +166,7 @@ export function streamUtpapInventoryWithRequestGate<E, R>(
               );
             } else {
               const photo = yield* preserveUtpapPhoto(
+                cursor.yardCode,
                 parsedDonor.donor.photoUrl,
                 options.photoStore,
                 gate,

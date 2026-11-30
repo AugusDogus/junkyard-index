@@ -1,3 +1,5 @@
+import { fetchCrawlDocument } from "./crawl-traffic";
+import type { ChesterfieldYardName } from "./chesterfield-donor";
 import { Effect } from "effect";
 import { z } from "zod";
 import { DonorPhoto } from "./donor-photo";
@@ -64,6 +66,7 @@ export function preserveChesterfieldPhoto(
   raw: string,
   store: DonorPhotoStore,
   gate: ProviderRequestGate,
+  yard?: ChesterfieldYardName,
 ) {
   return Effect.gen(function* () {
     if (!chesterfieldPhotoIdentity(raw))
@@ -89,14 +92,18 @@ export function preserveChesterfieldPhoto(
       const result = yield* gate(
         Effect.tryPromise({
           try: async (signal) => {
-            const response = await fetch(current.href, {
-              redirect: "manual",
-              headers: {
-                "User-Agent": "JunkyardIndex/1.0",
-                Accept: "image/jpeg, image/png",
+            const response = await fetchCrawlDocument(
+              current.href,
+              {
+                redirect: "manual",
+                headers: {
+                  "User-Agent": "JunkyardIndex/1.0",
+                  Accept: "image/jpeg, image/png",
+                },
+                signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
               },
-              signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-            });
+              yard,
+            );
             if ([301, 302, 303, 307, 308].includes(response.status)) {
               const location = response.headers.get("location");
               await response.body?.cancel();
