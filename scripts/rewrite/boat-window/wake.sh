@@ -43,7 +43,17 @@ fi
 
 state() {
   timeout -k 3 20 "$boat" --no-update info --json "$vm" 2>/dev/null |
-    jq -er --arg id "$vm" 'select(.sandbox.id == $id) | .sandbox.state | strings' 2>/dev/null
+    jq -er --arg id "$vm" --arg reason "${1:-capture}" '
+      .sandbox | select(.id == $id and .name == "junkyard-index-observation-dec01") |
+      select($reason == "stop" or (
+        .holdsCreatorLogins == false and .monitoring == false and .snapshots == true and
+        .network.mode == "allow" and .network.allow == ["junkyardindex.com"] and
+        .network.inbound == "boat-only" and .network.source == "sandbox" and
+        (.network.status == "enforced" or (
+          (.state == "stopped" or .state == "stopping") and
+          .network.status == "pending" and .network.pendingReason == "host"
+        ))
+      )) | .state | strings' 2>/dev/null
 }
 
 stop_and_confirm() {
@@ -58,7 +68,7 @@ stop_and_confirm() {
         *) sleep 3; continue ;;
       esac
     fi
-    phase=$(state) || phase=unavailable
+    phase=$(state stop) || phase=unavailable
     case "$phase" in
       stopped) return 0 ;;
       idle|running)
@@ -88,7 +98,7 @@ finish() {
   exit "$result"
 }
 
-phase=$(state) || fail 'Could not verify the bound observation VM.'
+phase=$(state) || fail 'The bound observation VM identity or network policy could not be verified.'
 trap finish EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT

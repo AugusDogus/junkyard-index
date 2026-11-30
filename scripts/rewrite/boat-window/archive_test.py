@@ -33,7 +33,8 @@ class Boat:
             return {"sandbox": {"id": VM, "name": "junkyard-index-observation-dec01",
                 "holdsCreatorLogins": self.creator_logins, "monitoring": False, "snapshots": True,
                 "state": self.phase, "network": {"allow": ["junkyardindex.com"], "mode": "allow",
-                "inbound": "boat-only", "status": "enforced", "source": "sandbox"}}}
+                "inbound": "boat-only", "status": "pending" if self.phase == "stopped" else "enforced",
+                "pendingReason": "host" if self.phase == "stopped" else None, "source": "sandbox"}}}
         if action == "resume":
             assert self.phase == "stopped" and "--no-env" in args and VM in args
             self.phase = "idle"

@@ -240,10 +240,13 @@ def remote_file(vm, name, cap, expected="-"):
 def identity(vm):
     box = boat("info", "--json", vm)["sandbox"]
     policy = box.get("network", {})
+    # Boat has no host to enforce the saved policy while the snapshot is stopped.
+    sealed = policy.get("status") == "enforced" or (box.get("state") in ("stopped", "stopping") and
+        policy.get("status") == "pending" and policy.get("pendingReason") == "host")
     require(box.get("id") == vm and box.get("name") == "junkyard-index-observation-dec01" and
             box.get("holdsCreatorLogins") is False and box.get("monitoring") is False and box.get("snapshots") is True and
             policy.get("allow") == ["junkyardindex.com"] and policy.get("mode") == "allow" and
-            policy.get("inbound") == "boat-only" and policy.get("status") == "enforced" and
+            policy.get("inbound") == "boat-only" and sealed and
             policy.get("source") == "sandbox", "Dedicated collector identity or network policy mismatch.")
     return box["state"]
 
