@@ -5,13 +5,7 @@ import { SqlClient, Statement } from "effect/sql";
 import { CaptureFailed, publishCapture } from "./private-capture.ts";
 import { parseRecordedRequest } from "./replay-request.ts";
 
-const Entry = Schema.Struct({
-  timestamp: Schema.String,
-  signature: Schema.String,
-  disposition: Schema.String,
-  pathname: Schema.String,
-  requestBody: Schema.String,
-});
+import { readRecordedSearches, type RecordedSearchEntry } from "./recorded-searches.ts";
 
 const Plan = Schema.Struct({
   Plan: Schema.JsonObject,
@@ -22,7 +16,7 @@ const Plan = Schema.Struct({
 const Rows = Schema.Tuple([Schema.Struct({ "QUERY PLAN": Schema.Tuple([Plan]) })]);
 const failure = (message: string) => new CaptureFailed({ message });
 
-function explainEntry(entry: typeof Entry.Type) {
+function explainEntry(entry: RecordedSearchEntry) {
   return Effect.gen(function* () {
     const spec = yield* parseRecordedRequest(entry.pathname, entry.requestBody);
     const sql = yield* SqlClient.SqlClient;
@@ -79,17 +73,9 @@ const program = Effect.gen(function* () {
   if (!corpus || !output)
     return yield* failure("Pass a private corpus and a new private output filename.");
 
-  const input = yield* Effect.tryPromise({
-    try: () => Bun.file(corpus).text(),
-    catch: () => failure("Could not read the private corpus."),
-  });
-
-  const logs = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Entry)))(input);
-  const eligible = logs.filter((entry) => entry.disposition === "replayable");
-
-  if (!eligible.length) return yield* failure("The corpus contains zero replayable requests.");
+  const { entries, eligible } = yield* readRecordedSearches(corpus);
   const results = yield* Effect.forEach(eligible, explainEntry, { concurrency: 1 });
-  const summary = { entries: logs.length, replayed: results.length, plans: results.length * 2 };
+  const summary = { entries, replayed: results.length, plans: results.length * 2 };
   yield* publishCapture(output, JSON.stringify({ summary, results }));
   yield* Effect.logInfo("Postgres search plans", summary);
 });

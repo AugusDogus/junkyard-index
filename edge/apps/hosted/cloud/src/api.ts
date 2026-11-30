@@ -1,7 +1,8 @@
+import { AlchemyContext } from "alchemy/AlchemyContext";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { BuyerAccess, search, searchForBuyer, SearchSpec } from "@junkyard-index/search";
 import { AlertRequest, matchAlert } from "@junkyard-index/search/alert-match";
-import { ByteSize, Effect, Option, Schema } from "effect";
+import { ByteSize, Config, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { requestDatabase } from "./infrastructure/database.ts";
@@ -70,12 +71,21 @@ export default Api.make(
   Effect.gen(function* () {
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
 
-    return {
+    const { dev } = yield* AlchemyContext;
+
+    const props = {
       main: import.meta.url,
       build: workerBuild,
-      compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
+      compatibility: { date: "2026-09-08", flags: ["nodejs_compat" as const] },
       workersDev: true,
       env: { [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
+    };
+
+    if (dev) return props;
+
+    return {
+      ...props,
+      placement: { region: yield* Config.NonEmptyString("CLOUD_PLACEMENT_REGION") },
     };
   }),
   Effect.gen(function* () {
