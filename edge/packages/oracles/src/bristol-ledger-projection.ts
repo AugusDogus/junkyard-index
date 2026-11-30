@@ -1,23 +1,10 @@
 import { createHash, createHmac } from "node:crypto";
 import { Effect, Redacted, Schema } from "effect";
 import { BristolDayEvidence, dayMs, deliveryHorizonMs, utcStart } from "./bristol-day-evidence.ts";
-import { LedgerIssue, sourceWindows } from "./bristol-source-windows.ts";
+import { sourceWindows } from "./bristol-source-windows.ts";
 import { CaptureFailed } from "./private-capture.ts";
 
-export const ObservationDay = Schema.Literals(["2026-11-30", "2026-12-01"]);
-export const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
-const runCounts = Schema.Array(Schema.Natural).check(Schema.isMaxLength(16));
-
-const LedgerProjection = Schema.Struct({
-  kind: Schema.Literal("bristol-ledger-v1"),
-  day: ObservationDay,
-  acceptedRuns: Schema.Natural,
-  pagesByRun: runCounts,
-  chunks: Schema.Natural,
-  logClosed: Schema.Boolean,
-  issues: Schema.Array(LedgerIssue),
-  joinDigest: Digest,
-});
+import { Digest, ObservationDay, LedgerProjection } from "./bristol-projection-contract.ts";
 
 export const PrivateBristolJoin = Schema.Struct({
   day: ObservationDay,

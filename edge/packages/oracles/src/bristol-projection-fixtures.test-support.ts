@@ -1,3 +1,4 @@
+import type { CrawlCapture } from "./crawl-traffic-summary.ts";
 import { createHash } from "node:crypto";
 import { Effect, Redacted } from "effect";
 import { decodeReport } from "@junkyard-index/crawl-evidence";
@@ -6,7 +7,7 @@ import { projectBristolLedger, sha256 } from "./bristol-ledger-projection.ts";
 
 export const fixtureKey = Redacted.make("synthetic-projection-key-for-isolated-tests");
 export const fixtureBucket = "junkyard-index-rewrite-crawlreports-parallel-fixture";
-const fixtureDeployment = "dpl_fixture";
+export const fixtureDeployment = "dpl_fixture";
 const rowsPerRun = [2, 3];
 
 export const fixture = Effect.fnUntraced(function* (
@@ -99,6 +100,18 @@ export const fixture = Effect.fnUntraced(function* (
   };
 
   const ledger = yield* projectBristolLedger(evidence, new Set([fixtureDeployment]), fixtureKey);
+  const archived = fixtureArchive(capture);
+
+  return { evidence, capture, ...archived, ...ledger };
+});
+
+export function fixtureArchive(input: typeof CrawlCapture.Type) {
+  const reports = input.reports.map((item) => ({
+    ...item,
+    etag: '"' + createHash("md5").update(JSON.stringify(item.report)).digest("hex") + '"',
+  }));
+
+  const capture = { ...input, reports };
   const raw = JSON.stringify(capture);
 
   const entries = reports.map(({ report, uploadedAt, etag }) => [
@@ -128,5 +141,5 @@ export const fixture = Effect.fnUntraced(function* (
     matchedManifests: 2,
   };
 
-  return { evidence, capture, raw, manifest, ...ledger };
-});
+  return { raw, manifest };
+}

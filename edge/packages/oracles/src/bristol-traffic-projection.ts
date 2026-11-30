@@ -1,61 +1,11 @@
+import { TrafficProjection, TrafficIssue } from "./bristol-projection-contract.ts";
 import { createHmac } from "node:crypto";
 import { Effect, Redacted, Schema } from "effect";
 import { dayMs, deliveryHorizonMs } from "./bristol-day-evidence.ts";
-import {
-  Digest,
-  ObservationDay,
-  PrivateBristolJoin,
-  reportTag,
-  sha256,
-} from "./bristol-ledger-projection.ts";
+import { PrivateBristolJoin, reportTag, sha256 } from "./bristol-ledger-projection.ts";
 import { readBristolArchive } from "./bristol-archive-manifest.ts";
 import { summarizeTraffic } from "./crawl-traffic-summary.ts";
 import { CaptureFailed } from "./private-capture.ts";
-
-const n = Schema.Natural;
-
-const Issues = Schema.Literals([
-  "report-upload-outside-manifest",
-  "unexpected-bristol-host",
-  "shared-host-contributor",
-  "send-or-completion-outside-chunk",
-]);
-
-const Group = Schema.Struct({
-  source: Digest,
-  host: Digest,
-  yard: Schema.NullOr(Digest),
-  dispatched: n,
-  cached: n,
-  unanswered: n,
-  forbidden: n,
-  rateLimited: n,
-  challenged: n,
-  withoutYard: n,
-  browserDispatches: n,
-});
-
-const TrafficProjection = Schema.Struct({
-  kind: Schema.Literal("bristol-traffic-v1"),
-  day: ObservationDay,
-  joinDigest: Digest,
-  rawSha256: Digest,
-  manifestSha256: Digest,
-  windowClosed: Schema.Boolean,
-  host: n,
-  yard: n,
-  timed: n,
-  incomplete: n,
-  unconfirmed: n,
-  minimumGapMs: Schema.NullOr(Schema.Int),
-  reports: n,
-  missingFailures: n,
-  outsideChunk: n,
-  pagesByRun: Schema.Array(n).check(Schema.isMaxLength(16)),
-  reportsByChunk: Schema.Array(n).check(Schema.isMaxLength(256)),
-  issues: Schema.Array(Issues),
-  groups: Schema.Array(Group).check(Schema.isMaxLength(4000)),
-});
 
 // This adapter runs only at the R2 data owner. No workflow IDs, absolute
 // per-attempt times, report IDs, or raw records leave in the projection.
@@ -92,7 +42,7 @@ export function projectBristolTraffic(
     const pacing = summary.bristolPacing.find((d) => d.utcDay === utcDay);
     const pagesByRun = Array.from({ length: join.runCount }, () => 0);
     const reportsByChunk = join.steps.map(() => 0);
-    const unresolved = new Set<typeof Issues.Type>();
+    const unresolved = new Set<typeof TrafficIssue.Type>();
     const tags = new Set<string>();
 
     let reports = 0,

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Effect, Schema } from "effect";
-import { Digest, sha256 } from "./bristol-ledger-projection.ts";
+import { Digest } from "./bristol-projection-contract.ts";
+import { sha256 } from "./bristol-ledger-projection.ts";
 import { CrawlCapture } from "./crawl-traffic-summary.ts";
 import { dailyCaptureLimits } from "./crawl-capture-budget.ts";
 import { CaptureFailed } from "./private-capture.ts";

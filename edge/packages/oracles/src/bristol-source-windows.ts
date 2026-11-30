@@ -1,14 +1,7 @@
-import { Schema } from "effect";
+import type { LedgerIssue } from "./bristol-projection-contract.ts";
 import { BristolDayEvidence, chunkName, dayMs } from "./bristol-day-evidence.ts";
 
 type Evidence = typeof BristolDayEvidence.Type;
-
-export const LedgerIssue = Schema.Literals([
-  "source-run-publication",
-  "workflow-history-or-deployment",
-  "missing-chunk-steps",
-  "chunk-retry-or-open-history",
-]);
 
 type Step = { id: string; run: string; start: number; end: number; pages: number; reports: number };
 
