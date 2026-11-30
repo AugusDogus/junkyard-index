@@ -14,6 +14,10 @@
     "./urgiis-census": "./src/urgiis/census.ts",
     "./urgiis-snapshot": "./src/urgiis/snapshot.ts"
   },
+  "scripts": {
+    "runtime:build": "bun build scripts/runtime/worker.ts --target=node --format=esm --outfile=dist/crawl-runtime.mjs",
+    "runtime:origin": "bun scripts/runtime/origin.ts"
+  },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
     "effect": "4.1.4"
