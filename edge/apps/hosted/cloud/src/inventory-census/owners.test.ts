@@ -1,13 +1,16 @@
 import { expect, test } from "bun:test";
-import { isRetiredMirror, keepsBristolVin } from "./owners.ts";
+import { isRetiredMirror, keepsVin } from "./owners.ts";
 
 test("live higher-priority VINs remain with their owner until missing or retired", () => {
-  expect(keepsBristolVin("pyp", null)).toBe(true);
-  expect(keepsBristolVin("lonestarimports", null)).toBe(true);
+  expect(keepsVin("alshned", "pyp", null)).toBe(true);
+  expect(keepsVin("alshned", "lonestarimports", null)).toBe(true);
 
   for (const source of ["alshned", "autorecycler", "brandywine", "upullitne", "unknown"])
-    expect(keepsBristolVin(source, null)).toBe(false);
-  expect(keepsBristolVin("pyp", 0)).toBe(false);
+    expect(keepsVin("alshned", source, null)).toBe(false);
+  expect(keepsVin("alshned", "pyp", 0)).toBe(false);
+  expect(keepsVin("chasencars", "alsauto", null)).toBe(true);
+  expect(keepsVin("chasencars", "weberbrothers", null)).toBe(false);
+  expect(keepsVin("chasencars", "chasencars", null)).toBe(false);
 });
 
 test("retires observed direct-provider mirrors only for verified AutoRecycler yards", () => {

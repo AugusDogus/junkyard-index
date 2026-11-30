@@ -1,12 +1,13 @@
 import type { runBristolCensus } from "@junkyard-index/crawlers/bristol-census";
+import type { runChaseCensus } from "@junkyard-index/crawlers/chasencars-census";
 import { Vehicle } from "@junkyard-index/inventory";
 import { PublishedVehicle, type VinDecode } from "@junkyard-index/inventory/published-vehicle";
 import { type Effect, Schema } from "effect";
-import { isRetiredMirror, keepsBristolVin } from "./owners.ts";
+import { isRetiredMirror, keepsVin } from "./owners.ts";
 
-type Census = Effect.Success<ReturnType<typeof runBristolCensus>>;
+type Census = Effect.Success<ReturnType<typeof runBristolCensus | typeof runChaseCensus>>;
 
-export type ClosedBristol = {
+export type ClosedCensus = {
   readonly vehicles: ReadonlyArray<Census["vehicles"][number]>;
   readonly observedVins: ReadonlyArray<string>;
   readonly yards: ReadonlyArray<Census["yards"][number]>;
@@ -23,7 +24,7 @@ export const Departure = Schema.Struct({
 type Stored = typeof StoredVehicle.Type;
 
 function publishedListing(
-  vehicle: ClosedBristol["vehicles"][number],
+  vehicle: ClosedCensus["vehicles"][number],
   original: Stored | undefined,
   indexVersion: number,
   decodes: ReadonlyMap<string, typeof VinDecode.Type | null>,
@@ -86,7 +87,12 @@ type Prior = {
   readonly baselined: boolean;
 };
 
-export function planBristolChanges(closed: ClosedBristol, claim: number, prior: Prior) {
+export function planInventoryChanges(
+  closed: ClosedCensus,
+  yard: Census["yards"][number],
+  claim: number,
+  prior: Prior,
+) {
   const owners = new Map(prior.existing.map((row) => [row.vin, row]));
   const departures = new Map(prior.recentDepartures.map((row) => [row.vin, row]));
   const upserts: Stored[] = [];
@@ -96,7 +102,7 @@ export function planBristolChanges(closed: ClosedBristol, claim: number, prior: 
   for (const vehicle of closed.vehicles) {
     const owner = owners.get(vehicle.vin);
 
-    if (owner && keepsBristolVin(owner.source, owner.missing_since_at)) continue;
+    if (owner && keepsVin(yard.source, owner.source, owner.missing_since_at)) continue;
     const listing = publishedListing(vehicle, owner, prior.indexVersion, prior.decodes);
 
     if (owner && !listingChanged(listing, owner)) continue;
@@ -146,7 +152,7 @@ export function planBristolChanges(closed: ClosedBristol, claim: number, prior: 
           withdrawals.add(old.vin);
         }
       }
-    } else if (old.source === "alshned" && old.location_code === "bristol") {
+    } else if (old.source === yard.source && old.location_code === yard.code) {
       if (old.missing_since_at !== null && old.missing_since_at <= claim - 3 * 86400000)
         deleted.push(old.vin);
       else missing.push(old.vin);
