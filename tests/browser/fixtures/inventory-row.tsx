@@ -68,7 +68,40 @@ function Fixture() {
   );
 }
 
-if (location.search === "?hydrate") {
+/** A /cars-style row with a photo and a listing link, for tap targets. */
+function TapTargets() {
+  return (
+    <main className="p-4">
+      <ul>
+        {[null, "123"].map((stockNumber) => (
+          <VehicleRow
+            key={stockNumber ?? "none"}
+            vehicle={{
+              ...vehicle,
+              stockNumber,
+              imageUrl: "https://da8h1v3w8q6n5.cloudfront.net/kk25/working.jpg",
+              detailsUrl: "https://inventory-row.test/listing/123",
+            }}
+            source="allied"
+            publishedAt={null}
+            lastChecked={null}
+            layout="stacked"
+            hiddenSources={HiddenSources.none}
+            yard={{
+              name: "Test Yard",
+              href: "/junkyards/texas/test-yard",
+              place: "Austin, TX",
+            }}
+          />
+        ))}
+      </ul>
+    </main>
+  );
+}
+
+if (location.search === "?targets") {
+  createRoot(document.body).render(<TapTargets />);
+} else if (location.search === "?hydrate") {
   window.addEventListener("hydrate-photo", () => {
     hydrateRoot(
       document.body,

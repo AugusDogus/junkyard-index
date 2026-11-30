@@ -34,7 +34,11 @@ afterAll(async () => {
   await browser?.close();
 });
 
-async function openFixture(page: Page, hydrate = false) {
+async function openFixture(
+  page: Page,
+  mode: "rows" | "hydrate" | "targets" = "rows",
+) {
+  const hydrate = mode === "hydrate";
   page.setDefaultTimeout(5_000);
   await page.route("https://da8h1v3w8q6n5.cloudfront.net/**", (route) =>
     route.request().url().endsWith("broken.jpg")
@@ -62,13 +66,15 @@ async function openFixture(page: Page, hydrate = false) {
       body: `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/app.css"></head><body>${markup}<script>globalThis.process={env:{NODE_ENV:"production"}}</script><script type="module" src="/app.js"></script></body></html>`,
     });
   });
-  await page.goto(`http://inventory-row.test/${hydrate ? "?hydrate" : ""}`);
+  await page.goto(
+    `http://inventory-row.test/${mode === "rows" ? "" : `?${mode}`}`,
+  );
 }
 
 test("photos that fail before hydration also show the placeholder", async () => {
   const page = await createPage(browser);
   try {
-    await openFixture(page, true);
+    await openFixture(page, "hydrate");
     await page.waitForFunction(() => {
       const img = document.querySelector("img");
       return img?.complete && img.naturalWidth === 0;
@@ -175,3 +181,84 @@ test("yard listing links draw their arrow from CSS, not an SVG per row", async (
     await closePage(page);
   }
 });
+
+for (const { width, fontSize } of [
+  { width: 390, fontSize: "14px" },
+  { width: 1440, fontSize: "13px" },
+]) {
+  test(`photos and yard listing links are tap targets at ${width}px`, async () => {
+    const page = await createPage(browser, {
+      viewport: { width, height: 900 },
+    });
+    try {
+      await openFixture(page, "targets");
+      const rows = page.locator("main > ul > li");
+      await rows
+        .nth(1)
+        .getByRole("link", { name: /Yard listing/ })
+        .waitFor();
+      for (const index of [0, 1]) {
+        const row = rows.nth(index);
+        // Screen readers get one listing link per car, beside the yard link.
+        expect(
+          await row
+            .getByRole("link")
+            .evaluateAll((links) =>
+              links.map((link) => link.textContent?.trim().split(/\s+/)[0]),
+            ),
+        ).toEqual(["Test", "Yard"]);
+        const hits = await row.evaluate((element) => {
+          const listing = [...element.querySelectorAll("a")].find((link) =>
+            link.textContent?.startsWith("Yard listing"),
+          );
+          const vin = [...element.querySelectorAll("span")].find(
+            (span) => span.textContent === "VIN 1234567890123456789012345",
+          );
+          const yard = element.querySelector(
+            'a[href="/junkyards/texas/test-yard"]',
+          );
+          const photo = element.querySelector("img");
+          if (!listing || !vin || !yard || !photo)
+            throw new Error("Tap target fixture row is missing an element.");
+          const center = (target: Element) => {
+            const rect = target.getBoundingClientRect();
+            return document.elementFromPoint(
+              rect.left + rect.width / 2,
+              rect.top + rect.height / 2,
+            );
+          };
+          const vinText = vin.lastElementChild ?? vin;
+          const listingBounds = listing.getBoundingClientRect();
+          return {
+            listingHeight: listingBounds.height,
+            listingFontSize: getComputedStyle(listing).fontSize,
+            // Taps across the link's box; the row clips its last half pixel.
+            listingMisses: Array.from(
+              { length: Math.floor(listingBounds.height) - 1 },
+              (_, offset) => offset + 0.5,
+            ).filter(
+              (offset) =>
+                document
+                  .elementFromPoint(
+                    listingBounds.left + 4,
+                    listingBounds.top + offset,
+                  )
+                  ?.closest("a") !== listing,
+            ),
+            photo: center(photo)?.closest("a")?.getAttribute("href") ?? null,
+            vin: center(vinText) === vinText,
+            yard: center(yard)?.closest("a") === yard,
+          };
+        });
+        expect(hits.listingHeight).toBeGreaterThanOrEqual(44);
+        expect(hits.listingFontSize).toBe(fontSize);
+        expect(hits.listingMisses).toEqual([]);
+        expect(hits.photo).toBe("https://inventory-row.test/listing/123");
+        expect(hits.vin).toBe(true);
+        expect(hits.yard).toBe(true);
+      }
+    } finally {
+      await closePage(page);
+    }
+  });
+}
