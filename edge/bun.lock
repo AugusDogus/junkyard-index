@@ -40,6 +40,12 @@
         "effect": "4.1.4",
       },
     },
+    "packages/search": {
+      "name": "@junkyard-index/search",
+      "dependencies": {
+        "effect": "4.1.4",
+      },
+    },
   },
   "patchedDependencies": {
     "@effect/sql-pg@4.1.4": "patches/@effect%2Fsql-pg@4.1.4.patch",
@@ -195,6 +201,8 @@
     "@junkyard-index/inventory": ["@junkyard-index/inventory@workspace:packages/inventory"],
 
     "@junkyard-index/oracles": ["@junkyard-index/oracles@workspace:packages/oracles"],
+
+    "@junkyard-index/search": ["@junkyard-index/search@workspace:packages/search"],
 
     "@libsql/client": ["@libsql/client@0.17.4", "", { "dependencies": { "@libsql/core": "^0.17.4", "@libsql/hrana-client": "^0.10.0", "js-base64": "^3.7.5", "libsql": "^0.5.28", "promise-limit": "^2.7.0" } }, "sha512-lYayFWasDV78A+TjlEhr6ubb3odBV6OHjb+wdp8VQcyWWAEIjuwbCHaraEUS4m4yWoo0BvZo96It4VdzZRmRWw=="],
 

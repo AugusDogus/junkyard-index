@@ -1,0 +1,86 @@
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+
+const values = Schema.Array(Schema.NonEmptyString).check(Schema.isMaxLength(100));
+
+const terms = Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z0-9]+$/u))).check(
+  Schema.isMaxLength(20),
+);
+
+export const SearchSpec = Schema.Struct({
+  terms,
+  makes: values,
+  models: values,
+  yardNames: values,
+  service: Schema.NullOr(Schema.Literals(["self_service", "full_service"])),
+  earliestArrival: Schema.NullOr(Schema.Int),
+  minimumYear: Schema.NullOr(Schema.Int),
+  maximumYear: Schema.NullOr(Schema.Int),
+  page: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1000 })),
+  hitsPerPage: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1000 })),
+});
+
+export type SearchSpec = typeof SearchSpec.Type;
+
+const Count = Schema.Tuple([Schema.Struct({ n: Schema.Int })]);
+const Cards = Schema.Array(Schema.Struct({ card: Schema.JsonObject }));
+
+export function search(spec: SearchSpec) {
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const clauses = [];
+
+    const lower = (names: readonly string[]) =>
+      names.map((name) => name.toLocaleLowerCase("en-US"));
+
+    if (spec.makes.length) clauses.push(sql`lower(make) IN ${sql.in(lower(spec.makes))}`);
+
+    if (spec.models.length)
+      clauses.push(sql`lower(card->>'model') IN ${sql.in(lower(spec.models))}`);
+
+    if (spec.yardNames.length)
+      clauses.push(sql`lower(card->>'locationName') IN ${sql.in(lower(spec.yardNames))}`);
+
+    if (spec.earliestArrival !== null) clauses.push(sql`arrival_ts >= ${spec.earliestArrival}`);
+
+    if (spec.minimumYear !== null) clauses.push(sql`year >= ${spec.minimumYear}`);
+
+    if (spec.maximumYear !== null) clauses.push(sql`year <= ${spec.maximumYear}`);
+
+    if (spec.service !== null) clauses.push(sql`service IN (${spec.service},'both')`);
+    const words = [];
+
+    for (const [i, term] of spec.terms.entries()) {
+      if (term.length >= 8 && /\d/u.test(term)) {
+        const normalized = term.toUpperCase();
+        clauses.push(
+          term.length >= 17
+            ? sql`search_vin = ${normalized}`
+            : sql`search_vin >= ${normalized} AND search_vin < ${normalized + "\u{10ffff}"}`,
+        );
+      } else words.push(i === spec.terms.length - 1 ? term + ":*" : term);
+    }
+
+    if (words.length) clauses.push(sql`words @@ to_tsquery('simple', ${words.join(" & ")})`);
+    const where = clauses.length ? sql`WHERE ${sql.and(clauses)}` : sql``;
+
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
+
+        const count = clauses.length
+          ? yield* sql`SELECT count(*)::integer AS n FROM search.vehicle ${where}`
+          : yield* sql`SELECT coalesce(sum(vehicles),0)::integer AS n FROM search.facet_count`;
+
+        const [total] = yield* Schema.decodeUnknownEffect(Count)(count);
+
+        const page = yield* sql`SELECT card FROM search.vehicle ${where}
+        ORDER BY known DESC, arrival_ts DESC, vin LIMIT ${spec.hitsPerPage} OFFSET ${spec.page * spec.hitsPerPage}`;
+
+        const cards = yield* Schema.decodeUnknownEffect(Cards)(page);
+
+        return { nbHits: total.n, hits: cards.map((item) => item.card) };
+      }),
+    );
+  });
+}
