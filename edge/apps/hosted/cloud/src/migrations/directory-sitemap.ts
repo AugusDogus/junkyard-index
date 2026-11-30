@@ -17,3 +17,9 @@ export const addLegacyInventoryPaths = Effect.gen(function* () {
   yield* sql`ALTER TABLE inventory.directory_sitemap ADD COLUMN legacy_pyp_paths jsonb
     CHECK (legacy_pyp_paths IS NULL OR (kind='hubs' AND jsonb_typeof(legacy_pyp_paths)='object'))`;
 });
+
+export const addChainPages = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE inventory.directory_sitemap ADD COLUMN chain_pages jsonb
+    CHECK (chain_pages IS NULL OR (kind='chains' AND jsonb_typeof(chain_pages)='array'))`;
+});

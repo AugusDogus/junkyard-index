@@ -6,6 +6,7 @@ import { addMakeBoard, createCarCatalog } from "./migrations/car-catalog.ts";
 import { createCrawlBudget } from "./migrations/crawl-budget.ts";
 import {
   addLegacyInventoryPaths,
+  addChainPages,
   createDirectorySitemaps,
 } from "./migrations/directory-sitemap.ts";
 import { createInventory } from "./migrations/inventory.ts";
@@ -25,6 +26,7 @@ const migrate = PgMigrator.run({
     "7_inventory_reconciliation": createReconciliations,
     "8_legacy_inventory_paths": addLegacyInventoryPaths,
     "9_make_board": addMakeBoard,
+    "10_chain_pages": addChainPages,
   }),
 });
 
