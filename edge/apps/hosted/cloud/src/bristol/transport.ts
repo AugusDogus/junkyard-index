@@ -8,14 +8,14 @@ import { Completion } from "../crawl-budget/protocol.ts";
 
 const reason = Schema.Literals(["expired", "unanswered", "status", "challenge", "invalid-html"]);
 
-const Observation = Schema.Struct({
+export const Observation = Schema.Struct({
   outcome: Completion.fields.outcome,
   rejection: Schema.NullOr(reason),
 });
 
 type Observation = typeof Observation.Type;
 
-type Received = { observation: Observation; html: string };
+export type Received = { observation: Observation; html: string };
 
 type Send = (url: string, init: RequestInit) => Promise<Response>;
 
