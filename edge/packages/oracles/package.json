@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "capture:buyer-grant": "bun src/capture-buyer-grant.ts",
+    "judge:buyer-search": "bun src/judge-buyer-search.ts",
     "capture:algolia": "bun src/capture-algolia.ts",
     "test": "bun test src",
     "capture:turso": "bun src/capture-turso.ts",

@@ -22,6 +22,36 @@ further indexes or resizing the database.
 
 ## Replay the production corpus
 
+### Buyer access
+
+The current browser grant pins free searches to the first 24 visible
+vehicles. Lite and Full may page through all visible results. The browser
+parent key limits each paid response to 100 hits. Source exclusions apply to
+both the count and the page, before ordering and pagination.
+
+The parallel Worker's bearer-protected `/internal/buyer-search` accepts a
+trusted grant and a separate search specification for rehearsal. The
+interactive server must derive the tier from its authenticated session and
+subscription and load current source visibility before calling buyer search.
+Keep the internal bearer on the server. Verify the 400-query hourly browser
+limit at the public boundary before sending buyer traffic there.
+
+Capture anonymous restrictions from production, then check a recorded query
+with 25 to 1,000 visible results and at least two visible sources. The judge
+checks the count and ordered IDs on every requested page for Free, Lite and
+Full. It also hides a source known to have matching inventory and repeats the
+comparison. The capture stores only the grant restrictions.
+
+```sh
+cd edge/packages/oracles
+bun run capture:buyer-grant "$grant_evidence"
+bun --env-file="$parallel_env" src/judge-buyer-search.ts "$algolia_corpus" "$signature" "$grant_evidence" "$new_private_evidence_file"
+```
+
+Set `CANDIDATE_SEARCH_ORIGIN` to the parallel API origin for both replay tools.
+
+### Corpus replay
+
 Set `CANDIDATE_SEARCH_ORIGIN` to the HTTPS origin of the private parallel API
 printed by Alchemy. Supply the candidate database and parallel deployment
 environment files. The first supplies the database connection for the row scan.
