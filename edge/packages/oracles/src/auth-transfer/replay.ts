@@ -14,7 +14,7 @@ import {
   type Snapshot,
 } from "./snapshot.ts";
 
-function applyHistory(
+export function replayAuthImage(
   db: AuthSqlite,
   baseline: string,
   events: readonly AuthEvent[],
@@ -116,7 +116,7 @@ export const replayAuth = Effect.fnUntraced(function* (baseline: Snapshot, targe
         const db = targetDb.db;
         db.exec("PRAGMA foreign_keys=ON");
 
-        return db.transaction(() => applyHistory(db, source, events, expected)).immediate();
+        return db.transaction(() => replayAuthImage(db, source, events, expected)).immediate();
       }, "SQLite rollback verification failed. Its prior rows and replay markers were preserved.");
     }),
   );
