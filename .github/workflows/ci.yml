@@ -25,10 +25,12 @@ jobs:
       - name: Verify the parallel stack
         working-directory: edge
         env:
+          CHAIN_PAGES: '[{"name":"Example","slug":"example","latest":null,"current":0,"stale":null,"yards":[{"name":"North","href":"/junkyards/ohio/north","city":"Dayton","state":"OH","region":{"name":"Ohio","country":"US"},"count":2,"service":null,"checkedLabel":null},{"name":"South","href":"/junkyards/ohio/south","city":"Dayton","state":"OH","region":{"name":"Ohio","country":"US"},"count":1,"service":null,"checkedLabel":"Last check unknown"}]}]'
           CARS_MAKE_BOARD: '[{"name":"Ford","href":"/cars/ford","count":20,"common":true},{"name":"AMC","href":"/cars/amc","count":2,"common":false}]'
         run: |
           bun install --frozen-lockfile
           bun run check
+          test -s apps/marketing/dist/chains/example/index.html
           test -s apps/marketing/dist/cars/index.html
           bun run --cwd apps/hosted/cloud check:crawl-budget
           bun run --cwd apps/hosted/cloud check:reconciliation

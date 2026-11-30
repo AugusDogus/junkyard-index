@@ -63,6 +63,19 @@ function readPageContent(html: ReturnType<typeof load>) {
     blocks: html("main :is(h1, h2, h3, p, li)")
       .toArray()
       .map((node) => [node.name, text(html(node).text())]),
+    regions: html("main details")
+      .toArray()
+      .map((node) => ({
+        label: text(html(node).children("summary").text()),
+        open: html(node).attr("open") !== undefined,
+        yards: html(node)
+          .find("a")
+          .toArray()
+          .map((link) => html(link).attr("href")),
+      })),
+    updated: html("main time")
+      .toArray()
+      .map((node) => html(node).attr("datetime")),
     links: html("main a, footer a, nav[aria-label=Main] a")
       .toArray()
       .map((node) => [text(html(node).text()), html(node).attr("href") ?? null]),
@@ -99,8 +112,10 @@ export const readPublicDocument = Effect.fnUntraced(function* (
     ),
   );
 
+  const chain = path === "/chains" || /^\/chains\/[a-z0-9-]+$/u.test(path);
+
   const pageContent =
-    path === "/cars" || path === "/privacy" || path === "/terms" || status === 404
+    chain || path === "/cars" || path === "/privacy" || path === "/terms" || status === 404
       ? readPageContent(html)
       : undefined;
 

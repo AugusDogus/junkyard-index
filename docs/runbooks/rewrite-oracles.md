@@ -485,3 +485,33 @@ The 100-route comparison passed 73 routes. The 27 outstanding routes had
 1. Adding the make board costs $0/month in fixed Cloudflare and PlanetScale
 charges. The build reads one projection row per declaration. Independent
 daily publication and measured full-site usage remain open.
+
+### Chain directory and yard lists
+
+Capture the chain inputs with `capture:chains` in the oracle package. It
+reads the live yard summaries, metadata, last live check per yard, source
+publication dates and visibility in a single Turso statement. Supply the
+private file and its SHA-256 to `seed:chain-pages` in the hosted cloud app
+after migrating the candidate. Publication verifies the counts against the
+parallel VIN roster, builds the pages with PlanetScale yard metadata, and
+checks membership against the stored chain sitemap. A changed or incomplete
+bootstrap rolls back. The Astro build receives the public rows from the
+database. Accepted daily ingestion must refresh the projection and rebuild
+Marketing.
+
+On November 30 the two databases agreed on the counts for 400 live yards.
+The repeated publication produced the same 29 chains and 242 memberships.
+Both deployed archives matched for the chain directory and all 29 detail
+pages, including status, canonical, directives, JSON-LD, ordered yard links,
+counts, freshness labels and state disclosures. Chromium rendered the LKQ
+Pick Your Part page at 375 and 1280 pixels with matching column widths and
+17 state disclosures. Clicking a state revealed a yard link. Enter closed it
+on both sites. The remaining chains received HTML comparisons.
+
+Add `--chain-links <production archive>` to the public page capture to
+include every destination in its verified chain sitemap. It can be combined
+with `--inventory-links <yard capture>`. The November 30 gate compared 128
+routes. It passed 103 and exited 1 with 84 differing fields across 25 routes.
+All 25 had status differences. The redeployed API passed all 30 buyer access
+cases. Cloudflare reported 42 ms startup for Marketing and 77 ms for the
+API. Incremental fixed cost is $0/month for Cloudflare and PlanetScale.
