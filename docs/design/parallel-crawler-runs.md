@@ -13,3 +13,13 @@ Use a private directory with an ordered `manifest.json` and a `bodies/<name>.htm
 From `edge/packages/oracles`, run `bun run judge:bristol-crawl "$archive"`. The candidate follows the native links in order. The judge reads each corresponding response from disk, verifies its digest, and compares every emitted field with the production output. A missing response, changed closing collection or incorrect expected field fails the replay.
 
 The November 15 archive contained 48 responses totaling 17,388,082 bytes. Both connectors accepted 41 vehicles at one yard and retained 43 observed VINs. They processed 43 donors with two rejected, zero excluded and zero duplicates. Fixed monthly cost for offline replay is $0.
+
+## Cloudflare receipt replay
+
+Alchemy provisions the private Crawler Worker, its BristolCrawl Workflow binding and the CrawlReceipts R2 bucket in the parallel stage. An operator starts a Workflow through the account API with the archive UUID, start time in milliseconds, document count and manifest SHA-256. The Worker has no public route or schedule.
+
+Upload the manifest under `archive/bristol/<uuid>/manifest/<manifest-sha256>` and each raw body under `archive/bristol/<uuid>/<zero-based-ordinal>/<body-sha256>`. Each document step checks its exact URL, length and digest before parsing. Cloudflare stores the parsed owner, collection or donor and its byte count as the step result. The final result contains totals and a digest of the complete vehicle, yard, VIN and accounting output. The database's accepted-run ledger counts independent daily crawls only.
+
+For a recovery rehearsal, withhold the manifest and final closing body. Start a new instance. Restore each missing object after its step records a failed attempt. Once the first 47 documents have succeeded, delete the first archived body before restoring the final one. Verify that the instance completes, that only the affected steps retried, and that the final digest matches the pinned production connector. Delete the instance by its exact ID and remove every object under that rehearsal UUID. Verify absence by instance lookup and a prefix listing.
+
+On November 30, the deployed Workflow completed all 48 document steps. Forty-six succeeded on the first attempt. The missing manifest and closing document each took two attempts. The first document was unavailable during the closing retry. The final digest matched the pinned connector for 41 accepted vehicles, 43 observed VINs, one yard and every accounting field. Cloudflare recorded an 85 ms Worker startup for a 362.36 KB upload. Incremental fixed cost is $0/month on the existing Cloudflare and PlanetScale plans. These two archive rehearsals used metered requests and CPU. Live daily usage remains unmeasured.
