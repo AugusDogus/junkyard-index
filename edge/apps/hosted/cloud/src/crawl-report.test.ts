@@ -41,3 +41,37 @@ describe("crawl evidence", () => {
     expect(await Effect.runPromise(Effect.isFailure(decodeReport(input)))).toBe(true);
   });
 });
+
+const sentAt = 20_787 * 86_400_000 + 100;
+
+const attempt = {
+  ...row,
+  host: "alshnedauto.com",
+  yard: "bristol",
+  count: 1,
+  timing: [sentAt, sentAt + 25],
+} as const;
+
+const measured = { ...report, source: "alshned", rows: [attempt] };
+
+test("accepts a physical Bristol attempt, including unfinished bodies", async () => {
+  for (const finished of [sentAt + 25, null]) {
+    const input = { ...measured, rows: [{ ...attempt, timing: [sentAt, finished] as const }] };
+    expect(await Effect.runPromise(decodeReport(input))).toEqual(input);
+  }
+});
+
+test.each([
+  { ...measured, source: "other" },
+  ...[
+    { ...attempt, count: 2 },
+    { ...attempt, yard: "elsewhere" },
+    { ...attempt, host: "budget.example.org" },
+    { ...attempt, transport: "browser" },
+    { ...attempt, outcome: { kind: "cached" } },
+    { ...attempt, timing: [sentAt + 86_400_000, null] },
+    { ...attempt, timing: [sentAt, sentAt - 1] },
+  ].map((entry) => ({ ...measured, rows: [entry] })),
+])("rejects unrelated or ambiguous timed attempts", async (input) => {
+  expect(await Effect.runPromise(Effect.isFailure(decodeReport(input)))).toBe(true);
+});
