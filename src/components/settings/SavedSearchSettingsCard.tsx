@@ -35,7 +35,9 @@ export function SavedSearchSettingsCard() {
           Saved searches
         </h2>
         <Button asChild variant="outline" size="sm" className="min-h-11">
-          <Link href="/search?advanced=1">New search</Link>
+          <Link href="/search?advanced=1" prefetch={false}>
+            New search
+          </Link>
         </Button>
       </div>
 
@@ -63,7 +65,9 @@ export function SavedSearchSettingsCard() {
             </EmptyHeader>
             <EmptyContent>
               <Button asChild variant="outline" size="sm">
-                <Link href="/search?advanced=1">Create a search</Link>
+                <Link href="/search?advanced=1" prefetch={false}>
+                  Create a search
+                </Link>
               </Button>
             </EmptyContent>
           </Empty>

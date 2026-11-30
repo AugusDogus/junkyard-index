@@ -92,6 +92,7 @@ export function SavedSearchRow({
         <div className="saved-search-row-main">{content}</div>
       ) : (
         <Link
+          prefetch={false}
           href={buildSearchUrl(search.query, search.filters)}
           aria-label={`Open saved search ${search.name}`}
           className="saved-search-row-main"

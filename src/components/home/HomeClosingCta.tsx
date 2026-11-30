@@ -21,7 +21,9 @@ export function HomeClosingCta() {
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <Button asChild size="xl">
-              <Link href="/search">Search inventory</Link>
+              <Link href="/search" prefetch={false}>
+                Search inventory
+              </Link>
             </Button>
             <Button asChild size="xl" variant="outline">
               <Link href="/auth/sign-up">Create a free account</Link>

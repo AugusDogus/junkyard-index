@@ -117,6 +117,7 @@ export default async function RegionPage({
       </header>
       <p className="mt-4">
         <Link
+          prefetch={false}
           className="text-signal inline-flex min-h-11 items-center font-medium tabular-nums underline underline-offset-4"
           rel="nofollow"
           href={buildSearchUrl("", {
