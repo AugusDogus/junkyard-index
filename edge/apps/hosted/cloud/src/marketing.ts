@@ -1,3 +1,5 @@
+import type { BillingOverview } from "./subscriptions/billing-overview.ts";
+import { unsubscribeResponse } from "./subscriptions/unsubscribe-route.ts";
 import { formResponse } from "./forms/route.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, Option, Predicate, Schema } from "effect";
@@ -87,6 +89,15 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
   if (path === "/api/contact" || path === "/api/request-yard" || path === "/api/forms/email")
     return yield* formResponse(path, account);
 
+  if (path === "/unsubscribe" || path === "/api/unsubscribe" || path === "/api/unsubscribe-all") {
+    const env = yield* Cloudflare.WorkerEnvironment;
+    const assets = yield* decodeBinding(env.ASSETS);
+
+    return yield* unsubscribeResponse(account, (kind) =>
+      assets.fetch(new Request(new URL("/build-data/unsubscribe/" + kind + "/index.html", url))),
+    );
+  }
+
   const viewerRequest = path === "/api/dashboard/viewer";
 
   if (viewerRequest && request.method !== "GET")
@@ -101,9 +112,30 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
 
   const protectedPage = protectedRoute(url);
 
-  if (viewerRequest || protectedPage) {
+  const subscribe = path === "/subscribe";
+  const billingRequest = path === "/api/dashboard/billing-overview";
+  let overview: BillingOverview | null = null;
+
+  if (subscribe || billingRequest) {
+    // The rehearsal's checkout handoff must never point buyers back to the same origin.
+    if (["junkyardindex.com", "www.junkyardindex.com"].includes(url.hostname.replace(/\.$/u, "")))
+      return HttpServerResponse.empty({ status: 503 });
+
+    if (billingRequest && request.method !== "GET")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
     const cookie = sessionCookie(request.headers.cookie);
-    const kind = cookie ? yield* account.viewer(cookie) : "guest";
+
+    if (cookie) overview = yield* account.billingOverview(cookie);
+
+    if (billingRequest)
+      return overview === null
+        ? HttpServerResponse.empty({ status: 401 })
+        : yield* HttpServerResponse.json(overview);
+  }
+
+  if (viewerRequest || (protectedPage && !overview)) {
+    const cookie = sessionCookie(request.headers.cookie);
+    const kind = cookie && !subscribe ? yield* account.viewer(cookie) : "guest";
 
     if (viewerRequest) return yield* HttpServerResponse.json({ kind });
 
@@ -143,7 +175,7 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
 
   const env = yield* Cloudflare.WorkerEnvironment;
 
-  if (path === "/search") {
+  if (path === "/search" || subscribe) {
     const headers = new Headers();
 
     for (const name of ["accept", "accept-language", "user-agent"]) {
@@ -152,6 +184,7 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
       if (value !== undefined) headers.set(name, value);
     }
 
+    if (overview) headers.set("x-jyi-billing-overview", overview);
     const api = yield* decodeBinding(env[Api.LogicalId]);
     const read = readDocumentApi(url.origin, request.headers.authorization ?? "", api);
     const response = yield* dashboard.render(new Request(url, { headers }), read);

@@ -1,13 +1,27 @@
+import {
+  sandboxBilling,
+  sandboxBillingKey,
+  sandboxBillingOverview,
+} from "./subscriptions/billing-overview.ts";
+import { unsubscribe } from "./subscriptions/unsubscribe.ts";
 import { createHmac } from "node:crypto";
 import { receiveContact, receiveYard } from "./forms/inbox.ts";
 import { RpcCallError } from "alchemy/Rpc";
-import { Config, Effect, Redacted, Schema } from "effect";
+import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { accountSession, sessionIdentity } from "./account/session.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { Account } from "./infrastructure/account-worker.ts";
 import { marketingCompatibility, workerBuild } from "./infrastructure/worker-build.ts";
 
 const keyName = "PARALLEL_AUTH_SECRET";
+
+const unsubscribeKey = "PARALLEL_UNSUBSCRIBE_SECRET";
+
+const emailSigner = Config.Redacted(unsubscribeKey).pipe(
+  Effect.flatMap(
+    Schema.decodeUnknownEffect(Schema.Redacted(Schema.String.check(Schema.isMinLength(32)))),
+  ),
+);
 
 const signer = Config.Redacted(keyName).pipe(
   Effect.flatMap(
@@ -19,12 +33,21 @@ export default Account.make(
   Effect.gen(function* () {
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
 
+    const billingConfig = yield* sandboxBilling.pipe(Effect.orDie);
+
+    const env = {
+      [unsubscribeKey]: yield* emailSigner.pipe(Effect.orDie),
+      [keyName]: yield* signer.pipe(Effect.orDie),
+    };
+
     return {
       main: import.meta.url,
       workersDev: false,
       build: workerBuild,
       compatibility: marketingCompatibility,
-      env: { [keyName]: yield* signer.pipe(Effect.orDie) },
+      env: Option.isSome(billingConfig)
+        ? { ...env, [sandboxBillingKey]: billingConfig.value }
+        : env,
     };
   }),
   Effect.gen(function* () {
@@ -34,6 +57,21 @@ export default Account.make(
       new RpcCallError({ method, cause: "Private form service unavailable." });
 
     return Account.of({
+      billingOverview: (cookie) =>
+        signer.pipe(
+          Effect.flatMap((secret) => accountSession(cookie, secret)),
+          Effect.flatMap((userId) =>
+            userId === null ? Effect.succeed(null) : sandboxBillingOverview(userId),
+          ),
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("billingOverview")),
+        ),
+      unsubscribe: (input) =>
+        emailSigner.pipe(
+          Effect.flatMap((secret) => unsubscribe(input, secret)),
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("unsubscribe")),
+        ),
       formEmail: (cookie) =>
         signer.pipe(
           Effect.flatMap((secret) => sessionIdentity(cookie, secret)),
