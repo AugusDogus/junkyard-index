@@ -1,3 +1,4 @@
+import { recordBuyerEvent } from "../../telemetry/record-buyer-event.ts";
 import { Search } from "lucide-react";
 import { useState } from "react";
 import {
@@ -42,19 +43,10 @@ export function HomeSearchHero() {
         onSubmit={(event) => {
           event.preventDefault();
           const value = query.trim();
-          window.dispatchEvent(
-            new CustomEvent("analytics:capture", {
-              detail: {
-                event: "landing_search_submitted",
-                properties: {
-                  source_page: "home",
-                  query: value,
-                  query_length: value.length,
-                  submit_source: "typed",
-                },
-              },
-            }),
-          );
+          recordBuyerEvent({
+            event: "landing_search_submitted",
+            properties: { source_page: "home", query_length: value.length, submit_source: "typed" },
+          });
           window.location.assign(value ? "/search?q=" + encodeURIComponent(value) : "/search");
         }}
       >

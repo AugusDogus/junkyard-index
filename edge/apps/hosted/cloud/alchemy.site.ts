@@ -1,3 +1,4 @@
+import { buyerTelemetry } from "./alchemy.telemetry.ts";
 import * as Command from "alchemy/Command";
 import { PgClient } from "@effect/sql-pg";
 import { ChainPages } from "@junkyard-index/inventory/chain-directory";
@@ -66,11 +67,15 @@ export const marketingSite = Effect.gen(function* () {
     );
   }).pipe(Effect.provide(origin));
 
+  const telemetry = yield* buyerTelemetry;
+
   return yield* Command.Build("Site", {
     cwd: "../../..",
     command: "bun run build:site",
     outdir: "apps/hosted/cloud/.generated/site",
     env: {
+      PUBLIC_JUNKYARD_TELEMETRY_TOKEN: telemetry?.token ?? "",
+      VITE_JUNKYARD_TELEMETRY_TOKEN: telemetry?.token ?? "",
       LANDING_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.landing)),
       MODEL_CATALOG_SHA256: yield* storeMakeBuildInput(catalog.modelCatalog),
       MAKE_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.makes)),

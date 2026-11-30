@@ -51,6 +51,7 @@
     "@junkyard-index/inventory": "workspace:*",
     "@junkyard-index/marketing": "workspace:*",
     "@junkyard-index/search": "workspace:*",
+    "@sentry/cloudflare": "10.75.0",
     "alchemy": "2.0.0-beta.80",
     "better-auth": "1.7.20",
     "effect": "4.1.4",

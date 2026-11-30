@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { Cause, Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
@@ -26,6 +28,24 @@ export function GuestResults({
   const atom = guestPageAtom(queryString);
   const result = useAtomValue(atom);
   const retry = useAtomRefresh(atom);
+  const lastTracked = useRef("");
+  const terms = new URLSearchParams(queryString).get("q")?.trim() ?? "";
+
+  const reportedCount =
+    AsyncResult.isSuccess(result) && !result.waiting ? result.value.nbHits : undefined;
+
+  useEffect(() => {
+    if (!terms || reportedCount === undefined || lastTracked.current === terms) return;
+    lastTracked.current = terms;
+    recordBuyerEvent(
+      reportedCount === 0
+        ? { event: "search_empty", properties: { query_length: terms.length, result_count: 0 } }
+        : {
+            event: "search_completed",
+            properties: { query_length: terms.length, result_count: reportedCount },
+          },
+    );
+  }, [terms, reportedCount]);
 
   if (AsyncResult.isInitial(result)) return <p role="status">Searching inventory…</p>;
 

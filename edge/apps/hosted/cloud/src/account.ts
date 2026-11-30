@@ -6,6 +6,8 @@ import {
 import { unsubscribe } from "./subscriptions/unsubscribe.ts";
 import { createHmac } from "node:crypto";
 import { receiveContact, receiveYard } from "./forms/inbox.ts";
+import { telemetryBindings } from "../alchemy.telemetry.ts";
+import { reportFailure } from "./telemetry/sentry.ts";
 import { RpcCallError } from "alchemy/Rpc";
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { accountSession, sessionIdentity } from "./account/session.ts";
@@ -36,6 +38,7 @@ export default Account.make(
     const billingConfig = yield* sandboxBilling.pipe(Effect.orDie);
 
     const env = {
+      ...(yield* telemetryBindings),
       [unsubscribeKey]: yield* emailSigner.pipe(Effect.orDie),
       [keyName]: yield* signer.pipe(Effect.orDie),
     };
@@ -103,6 +106,7 @@ export default Account.make(
         signer.pipe(
           Effect.flatMap((secret) => accountSession(cookie, secret).pipe(Effect.provide(database))),
           Effect.map((userId) => (userId === null ? "guest" : "account")),
+          Effect.tapCause(reportFailure("account.viewer")),
           Effect.mapError(
             () =>
               new RpcCallError({

@@ -1,3 +1,4 @@
+import { reportFailure } from "./telemetry/sentry.ts";
 import { searchGuest } from "@junkyard-index/search/dashboard";
 import { Clock, Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
@@ -25,6 +26,7 @@ export function guestSearchResponse(params: URLSearchParams) {
     Effect.catchTag("InvalidDashboardSearch", (error) =>
       HttpServerResponse.json({ message: error.message }, { status: 400, headers }),
     ),
+    Effect.tapCause(reportFailure("api.search")),
     Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503, headers }))),
   );
 }

@@ -1,3 +1,5 @@
+import { telemetryBindings } from "../alchemy.telemetry.ts";
+import { reportDashboardResponse, reportFailure } from "./telemetry/sentry.ts";
 import { Effect } from "effect";
 import { marketingSite } from "../alchemy.site.ts";
 import { Dashboard } from "./infrastructure/dashboard-worker.ts";
@@ -16,13 +18,17 @@ export default Dashboard.make(
       main: import.meta.url,
       workersDev: false,
       build: dashboardBuild,
-      env: { DASHBOARD_SITE_BUILD: site.hash.output },
+      env: { ...(yield* telemetryBindings), DASHBOARD_SITE_BUILD: site.hash.output },
       compatibility: marketingCompatibility,
     };
   }),
   Effect.succeed(
     Dashboard.of({
-      render: (request, read) => Effect.promise(() => renderDocument(request, read, server)),
+      render: (request, read) =>
+        Effect.promise(() => renderDocument(request, read, server)).pipe(
+          Effect.tapCause(reportFailure("dashboard.render")),
+          Effect.tap(reportDashboardResponse),
+        ),
     }),
   ),
 );

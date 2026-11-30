@@ -27,6 +27,13 @@ const { inventory } = Astro.props;
       <h1 id="home-title" class="text-[clamp(1.75rem,1.6vw+1rem,2.5rem)] leading-[1.04] font-medium">Search {inventory.yards.length.toLocaleString("en-US")} salvage yards at once</h1>
       <p class="text-ink-2 text-lead mt-2">Year, make, model, or VIN across every yard on this map.</p>
     </div>
+    <script>
+      import { startBuyerTelemetry } from "../telemetry/buyer-browser.ts";
+
+      const token = import.meta.env.PUBLIC_JUNKYARD_TELEMETRY_TOKEN;
+
+      if (token) startBuyerTelemetry(token, "/");
+    </script>
     <HomeSearchHero client:load />
     <div class="mt-4"><YardMapSection yards={inventory.yards} layout="home" /></div>
   </section>
