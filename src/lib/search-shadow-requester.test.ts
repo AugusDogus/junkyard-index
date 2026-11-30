@@ -244,3 +244,55 @@ test("a failed collector runs after the original successful answer and never tri
   await signal.promise;
   expect(calls).toHaveBeenCalledTimes(1);
 });
+
+test("only a new physical SDK answer has an in-tab marker and grant renewals invalidate it", async () => {
+  const { createMountObserver } = await import("./search-shadow-mount");
+  const keys = BrowserSearchKey.create(async () =>
+    Response.json(mint("free", [], sentAt)),
+  );
+  const issued = mint("free", [], sentAt);
+  keys.prime(issued);
+  const mount = createMountObserver(keys.generation);
+  const finish = Promise.withResolvers<ShadowSubmission>();
+  const grace = Promise.withResolvers<void>();
+  const client = liteClient("APP", issued.apiKey, {
+    requester: SearchRequestMemo.create(
+      observeSearchRequester(
+        { send: async () => answer },
+        {
+          start,
+          now: () => sentAt,
+          grantFor: keys.evidenceFor,
+          captureMounts: (key) =>
+            mount.dispatched(key ? keys.generation(key) : null),
+          schedule: (work) => work(),
+          grace: () => grace.promise,
+          submit: async (report) => finish.resolve(report),
+        },
+      ),
+    ),
+  });
+  const read = () =>
+    mount.search(keys.generation(), () => client.search({ requests: [query] }));
+  const first = (await read()).results[0];
+  if (!first || !("hits" in first)) throw new Error("Missing fixture page.");
+  expect(mount.capturePage(first.hits, first.hits, 24)).toBeFunction();
+  expect(JSON.stringify(first)).toBe(JSON.stringify(hit));
+  const memo = (await read()).results[0];
+  if (!memo || !("hits" in memo)) throw new Error("Missing cached page.");
+  expect(mount.capturePage(memo.hits, memo.hits, 24)).toBeUndefined();
+  expect(mount.capturePage(first.hits, first.hits, 24)).toBeUndefined();
+  const old = keys.generation();
+  keys.prime({
+    ...issued,
+    apiKey: "replacement",
+    expiresInSeconds: issued.expiresInSeconds + 1000,
+  });
+  expect(keys.generation()).not.toBe(old);
+  expect(keys.generation(issued.apiKey)).toBeNull();
+  grace.resolve();
+  expect(await finish.promise).toMatchObject({
+    kind: "paired",
+    pages: [{ orderedVins: vins }],
+  });
+});

@@ -23,6 +23,7 @@ type Fetch = (input: string, init: RequestInit) => Promise<Response>;
  */
 type HeldKey = {
   grant: SearchKeyGrant;
+  generation: symbol;
   renewAtMs: number;
   /** The grant's hidden sources, built once so readers get one object. */
   hidden: HiddenSources;
@@ -70,6 +71,7 @@ function create(fetcher: Fetch, now: () => number = () => Date.now()) {
         .then((fetched) => {
           held = {
             source: "fetched",
+            generation: Symbol(),
             grant: fetched,
             forPaid,
             renewAtMs: SearchKeyGrant.renewAtMs(fetched, now()),
@@ -100,6 +102,7 @@ function create(fetcher: Fetch, now: () => number = () => Date.now()) {
       if (!held || renewAtMs > held.renewAtMs)
         held = {
           source: "rendered",
+          generation: Symbol(),
           grant: next,
           renewAtMs,
           hidden: HiddenSources.of(next.hiddenSources),
@@ -157,6 +160,11 @@ function create(fetcher: Fetch, now: () => number = () => Date.now()) {
      */
     hiddenSources(): HiddenSources | null {
       return held?.hidden ?? null;
+    },
+    generation(apiKey?: string): symbol | null {
+      if (!held || (apiKey !== undefined && apiKey !== held.grant.apiKey))
+        return null;
+      return held.generation;
     },
     evidenceFor(apiKey: string) {
       if (
