@@ -14,6 +14,7 @@ export function TrackedPricingButton({
   variant = "default",
   size = "default",
   className,
+  prefetch,
 }: {
   href: string;
   label: string;
@@ -22,11 +23,14 @@ export function TrackedPricingButton({
   variant?: React.ComponentProps<typeof Button>["variant"];
   size?: React.ComponentProps<typeof Button>["size"];
   className?: string;
+  /** `false` for a page that renders per request, such as /search. */
+  prefetch?: false;
 }) {
   return (
     <Button asChild variant={variant} size={size} className={cn(className)}>
       <Link
         href={href}
+        prefetch={prefetch}
         onClick={() =>
           Analytics.capture(AnalyticsEvents.PRICING_CTA_CLICKED, {
             source_page: sourcePage,

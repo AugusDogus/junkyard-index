@@ -121,6 +121,7 @@ export function RecentVehicles({
           <p className="text-board-muted text-lead">
             No recent vehicles to show.{" "}
             <Link
+              prefetch={false}
               href="/search"
               className="text-board-ink focus-visible:outline-figure underline underline-offset-[0.3em] focus-visible:outline-2 focus-visible:outline-solid"
             >

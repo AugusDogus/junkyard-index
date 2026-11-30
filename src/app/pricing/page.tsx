@@ -56,6 +56,7 @@ export default function PricingPage() {
               />
               <TrackedPricingButton
                 href="/search"
+                prefetch={false}
                 label="Search Inventory"
                 sourcePage="pricing"
                 ctaLocation="bottom_search"

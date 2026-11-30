@@ -40,7 +40,7 @@ export function SettingsNav() {
       <div className="mb-4 flex items-center justify-between gap-4 lg:flex-col lg:items-start">
         <p className="font-medium">Settings</p>
         <Button asChild variant="link" size="sm" className="px-0">
-          <Link href="/search">
+          <Link href="/search" prefetch={false}>
             <ArrowLeft data-icon="inline-start" />
             Back to search
           </Link>

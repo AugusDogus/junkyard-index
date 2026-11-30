@@ -49,6 +49,7 @@ export function HomeSearchHero() {
       </form>
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">
         <Link
+          prefetch={false}
           href="/search?arrivalWindow%5B%5D=7d&radius=50"
           onClick={(event) => {
             if (

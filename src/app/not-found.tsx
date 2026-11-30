@@ -24,7 +24,9 @@ export default function NotFound() {
             <Link href="/junkyards">Browse yards by state</Link>
           </Button>
           <Button asChild variant="outline">
-            <Link href="/search">Search inventory</Link>
+            <Link href="/search" prefetch={false}>
+              Search inventory
+            </Link>
           </Button>
         </div>
       </div>
