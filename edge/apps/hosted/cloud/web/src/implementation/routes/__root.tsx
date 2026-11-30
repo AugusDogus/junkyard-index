@@ -36,7 +36,14 @@ function Document({ children }: { readonly children: ReactNode }) {
 }
 
 export const Route = createRootRoute({
-  head: () => ({ links: [{ rel: "stylesheet", href: styles }] }),
+  head: () => ({
+    links: [
+      { rel: "stylesheet", href: styles },
+      { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
+      { rel: "icon", href: "/icon.png", type: "image/png", sizes: "48x48" },
+      { rel: "apple-touch-icon", href: "/apple-icon.png", type: "image/png", sizes: "180x180" },
+    ],
+  }),
   shellComponent: Document,
   component: Outlet,
 });
