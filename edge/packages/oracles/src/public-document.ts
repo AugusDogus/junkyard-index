@@ -1,6 +1,7 @@
 import { DOMParser, onErrorStopParsing } from "@xmldom/xmldom";
 import { load } from "cheerio";
 import { Effect, Schema } from "effect";
+import { readSearchShell } from "./search-shell.ts";
 import { CaptureFailed } from "./private-capture.ts";
 
 const SitemapEntry = Schema.Struct({
@@ -139,5 +140,8 @@ export const readPublicDocument = Effect.fnUntraced(function* (
         })
     : undefined;
 
-  return { canonicals, directives, jsonld, pageContent, yardVins };
+  const searchShell =
+    path.split("?")[0] === "/search" && status === 200 ? readSearchShell(html) : undefined;
+
+  return { canonicals, directives, jsonld, pageContent, yardVins, searchShell };
 });
