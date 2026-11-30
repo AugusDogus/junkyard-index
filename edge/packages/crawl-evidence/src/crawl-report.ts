@@ -21,6 +21,8 @@ const Outcome = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("cached") }),
 ]);
 
+const timing = Schema.Tuple([Schema.Natural, Schema.NullOr(Schema.Natural)]);
+
 export const CrawlReport = Schema.Struct({
   id: Schema.String.check(Schema.isUUID(4)),
   stack: Schema.Literals(["vercel", "cloudflare"]),
@@ -32,9 +34,28 @@ export const CrawlReport = Schema.Struct({
       host: Host,
       transport: Schema.Literals(["http", "browser"]),
       outcome: Outcome,
+      timing: Schema.optionalKey(timing),
       count: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1_000_000 })),
     }),
   ).check(Schema.isBetweenLength(1, 256)),
-});
+}).check(
+  Schema.makeFilter(({ source, rows }) =>
+    rows.every((row) => {
+      if (!row.timing) return true;
+      const [sentAt, finishedAt] = row.timing;
+
+      return (
+        source === "alshned" &&
+        row.yard === "bristol" &&
+        row.host === "alshnedauto.com" &&
+        row.transport === "http" &&
+        row.count === 1 &&
+        row.outcome.kind !== "cached" &&
+        Math.floor(sentAt / 86_400_000) === row.utcDay &&
+        (finishedAt === null || finishedAt >= sentAt)
+      );
+    }),
+  ),
+);
 
 export const decodeReport = Schema.decodeUnknownEffect(CrawlReport, { onExcessProperty: "error" });

@@ -70,3 +70,53 @@ test("refuses to count repeated identities or reports imported from another stac
   const mixed = Effect.runSync(Effect.flip(summarizeTraffic({ ...capture, stack: "cloudflare" })));
   expect(mixed.message).toContain("Expected cloudflare, found vercel");
 });
+
+test("orders Bristol attempts by dispatch, including late uploads and unfinished transfers", () => {
+  const day = 20787;
+  const at = day * 86_400_000;
+
+  const timed = {
+    utcDay: day,
+    host: "alshnedauto.com",
+    yard: "bristol",
+    count: 1,
+    transport: "http",
+    outcome: { kind: "unanswered" },
+  } as const;
+
+  const makeReport = (rows: (typeof CrawlCapture.Type.reports)[number]["report"]["rows"]) => ({
+    ...capture,
+    from: new Date(at).toISOString(),
+    until: new Date(at + 2 * 86_400_000).toISOString(),
+    reports: [
+      {
+        uploadedAt: new Date(at + 86_400_000 + 25).toISOString(),
+        etag: "late-report",
+        report: { ...first, source: "alshned", rows },
+      },
+    ],
+  });
+
+  const rows = [
+    { ...timed, timing: [at + 3000, at + 3500] },
+    { ...timed, timing: [at, at + 400] },
+  ] as const;
+
+  const expected = {
+    utcDay: day,
+    observed: 2,
+    untimed: 0,
+    unfinished: 0,
+    minimumGapMs: 2600,
+    uploadWindowIncludesUtcDay: true,
+  };
+
+  expect(Effect.runSync(summarizeTraffic(makeReport(rows))).bristolPacing).toEqual([expected]);
+  expect(
+    Effect.runSync(summarizeTraffic(makeReport([...rows, { ...timed, timing: [at + 6000, null] }])))
+      .bristolPacing,
+  ).toEqual([{ ...expected, observed: 3, unfinished: 1, minimumGapMs: null }]);
+  expect(
+    Effect.runSync(summarizeTraffic(makeReport([...rows, { ...timed, count: 5 }]))).bristolPacing,
+  ).toEqual([{ ...expected, observed: 7, untimed: 5, minimumGapMs: null }]);
+});
