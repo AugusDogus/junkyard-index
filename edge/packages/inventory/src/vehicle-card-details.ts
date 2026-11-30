@@ -1,3 +1,4 @@
+import { milesBetween } from "./distance.ts";
 import type { SearchCard } from "./search-card.ts";
 
 function text(value: string | null | undefined): string | null {
@@ -31,4 +32,11 @@ function miles(distance: number | null): string | null {
   return `${Math.round(distance).toLocaleString("en-US")} mi`;
 }
 
-export const VehicleCardDetails = { text, position, miles } as const;
+function distance(card: SearchCard, origin: { lat: number; lng: number } | null) {
+  if (card._rankingInfo)
+    return (card._rankingInfo.geoDistance * (card._rankingInfo.geoPrecision ?? 1)) / 1609.344;
+
+  return origin ? milesBetween(origin, card._geoloc) : null;
+}
+
+export const VehicleCardDetails = { text, position, miles, distance } as const;

@@ -34,7 +34,13 @@ export const SearchCard = Schema.Struct({
   missingSinceAt: Schema.NullOr(Schema.Int),
   isMissing: Schema.Boolean,
   arrivalDate: Arrival,
-  distance: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  _geoloc: Schema.Struct({ lat: Schema.Finite, lng: Schema.Finite }),
+  _rankingInfo: Schema.optionalKey(
+    Schema.Struct({
+      geoDistance: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+      geoPrecision: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
+    }),
+  ),
 });
 
 export type SearchCard = typeof SearchCard.Type;
