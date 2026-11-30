@@ -13,7 +13,10 @@ const StaticAssets = Schema.declare(
 
 class AssetUnavailable extends Schema.TaggedError<AssetUnavailable>()("AssetUnavailable", {}) {}
 
-const files = new Set([
+const routes = new Set([
+  "/home",
+  "/yards",
+  "/opengraph-image",
   "/robots.txt",
   "/sitemap.xml",
   "/favicon.svg",
@@ -35,12 +38,13 @@ const serve = Effect.gen(function* () {
   const url = new URL(request.originalUrl);
   const path = url.pathname;
 
-  if (path === "/yards/" || path === "/home/") return redirect(path.slice(0, -1) + url.search);
+  const route = path.endsWith("/") ? path.slice(0, -1) : path;
+
+  if (!routes.has(route)) return HttpServerResponse.empty({ status: 404 });
+
+  if (path !== route) return redirect(route + url.search);
 
   if (path === "/yards") return redirect("/junkyards" + url.search);
-
-  if (path !== "/home" && path !== "/opengraph-image" && !files.has(path))
-    return HttpServerResponse.empty({ status: 404 });
 
   if (path === "/home") url.pathname = "/home/index.html";
 
