@@ -63,8 +63,24 @@ describe("Hollander Stores saved complete census", () => {
     expect(value.observedVins).toHaveLength(expected.observedVins.length);
   }, 30_000);
   test("rejects failed make lookups without inventing a make and guards each yard", () => {
-    const value = hollanderstoresSnapshot(pages(), {});
-    // A yard failing its own guard is preserved; the others still publish.
+    const yards = [HOLLANDERSTORES_YARDS[0], HOLLANDERSTORES_YARDS[2]];
+    const leblancPage = parseHollanderstoresPage(fixture("leblancsauto"), 0);
+    const standardPage = parseHollanderstoresPage(fixture("standardauto"), 2);
+    const previousCount = (leblancPage.total + standardPage.total) * 3;
+    const snapshot = (
+      standard: typeof standardPage,
+      decoded = hollanderstoresSeed,
+      previous: number | null = null,
+      preserved?: ReadonlySet<string>,
+    ) =>
+      hollanderstoresSnapshot(
+        [leblancPage, standard],
+        decoded,
+        previous,
+        preserved,
+        yards,
+      );
+    const value = snapshot(standardPage, {});
     expect(value.errors).toEqual([]);
     const leblanc = value.rejectedYards.find(
       (yard) => yard.code === "leblancsauto",
@@ -76,26 +92,19 @@ describe("Hollander Stores saved complete census", () => {
     expect(
       value.vehicles.some((vehicle) => vehicle.locationCode === "leblancsauto"),
     ).toBe(false);
-    const standard = pages();
-    const row = standard[2]?.rows.find(
+    const standard = structuredClone(standardPage);
+    const row = standard.rows.find(
       (row) => row.make !== null && hollanderstoresVin(row.vin),
     );
     if (!row) throw new Error("Expected a valid Standard fixture row");
     row.vin = "5J8TB4H35DL015047";
-    expect(
-      hollanderstoresSnapshot(standard, hollanderstoresSeed).perYard[2]
-        ?.rejected,
-    ).toBe(7);
-    const failing = pages();
-    const valid =
-      failing[2]?.rows
-        .filter((row) => hollanderstoresVin(row.vin))
-        .slice(0, 3) ?? [];
+    expect(snapshot(standard).perYard[1]?.rejected).toBe(7);
+    const failing = structuredClone(standardPage);
+    const valid = failing.rows
+      .filter((row) => hollanderstoresVin(row.vin))
+      .slice(0, 3);
     for (const row of valid) row.vin = row.vin.slice(0, 16);
-    const standardRejected = hollanderstoresSnapshot(
-      failing,
-      hollanderstoresSeed,
-    );
+    const standardRejected = snapshot(failing);
     expect(standardRejected.errors).toEqual([]);
     expect(standardRejected.rejectedYards.map((yard) => yard.code)).toEqual([
       "standardauto",
@@ -104,32 +113,36 @@ describe("Hollander Stores saved complete census", () => {
       "Standard Used Auto Parts & Wrecking rejection ratio exceeds 10%",
     );
     // Its rows are read but excluded, so they cannot look like duplicates.
-    const standardRows = failing[2]?.rows.length ?? 0;
-    expect(standardRejected.accounting.recordsExcluded).toBe(standardRows);
+    expect(standardRejected.accounting.recordsExcluded).toBe(
+      failing.rows.length,
+    );
     expect(
       standardRejected.vehicles.some(
         (vehicle) => vehicle.locationCode === "standardauto",
       ),
     ).toBe(false);
     expect(
-      hollanderstoresSnapshot(pages(), hollanderstoresSeed, expected.count * 3)
-        .errors,
+      standardRejected.vehicles.some(
+        (vehicle) => vehicle.locationCode === "leblancsauto",
+      ),
+    ).toBe(true);
+    expect(
+      snapshot(standardPage, hollanderstoresSeed, previousCount).errors,
     ).toContain(
       "Hollander Stores inventory fell below the previous-run 50% drift limit",
     );
     // A whole-source count cannot bound a census that preserves a yard;
     // shared validation compares the publishing yards' live inventory.
     expect(
-      hollanderstoresSnapshot(
-        pages(),
+      snapshot(
+        standardPage,
         hollanderstoresSeed,
-        expected.count * 3,
+        previousCount,
         new Set(["standardauto"]),
       ).errors,
     ).toEqual([]);
     expect(
-      hollanderstoresSnapshot(failing, hollanderstoresSeed, expected.count * 3)
-        .errors,
+      snapshot(failing, hollanderstoresSeed, previousCount).errors,
     ).toEqual([]);
   });
   test("rejects count loss, truncation, foreign tenant links and yard substitution", () => {
