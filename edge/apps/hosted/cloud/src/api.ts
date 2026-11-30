@@ -14,6 +14,8 @@ import { Api } from "./infrastructure/api-worker.ts";
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
 import { readDirectorySitemap } from "./directory-sitemap.ts";
 import { readCarSitemap } from "./car-sitemap.ts";
+import { legacyInventorySlug } from "./infrastructure/legacy-inventory-route.ts";
+import { readLegacyInventory } from "./legacy-inventory.ts";
 
 const queryReady = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -106,23 +108,25 @@ export default Api.make(
 
         const matching = req.method === "POST" && path === "/internal/alert-match";
 
-        const catalog = req.method === "GET" || req.method === "HEAD" ? sitemapKind(path) : null;
+        const read = req.method === "GET" || req.method === "HEAD";
+        const catalog = read ? sitemapKind(path) : null;
+        const slug = read ? legacyInventorySlug(path) : undefined;
 
-        if (!ready && !searching && !matching && !catalog)
+        if (!ready && !searching && !matching && !catalog && !slug)
           return HttpServerResponse.empty({ status: 404 });
 
         if (!(yield* hasOracleAccess(req.headers.authorization)))
           return HttpServerResponse.empty({ status: 401 });
 
-        const action = searching
-          ? querySearch(path)
-          : matching
-            ? queryAlert
-            : catalog === "cars"
-              ? readCarSitemap
-              : catalog
-                ? readDirectorySitemap(catalog)
-                : queryReady;
+        const directory = slug
+          ? readLegacyInventory(slug)
+          : catalog === "cars"
+            ? readCarSitemap
+            : catalog
+              ? readDirectorySitemap(catalog)
+              : queryReady;
+
+        const action = searching ? querySearch(path) : matching ? queryAlert : directory;
 
         return yield* action.pipe(
           Effect.provide(database),

@@ -4,7 +4,10 @@ import { PgClient, PgMigrator } from "@effect/sql-pg";
 import { Config, Effect } from "effect";
 import { createCarCatalog } from "./migrations/car-catalog.ts";
 import { createCrawlBudget } from "./migrations/crawl-budget.ts";
-import { createDirectorySitemaps } from "./migrations/directory-sitemap.ts";
+import {
+  addLegacyInventoryPaths,
+  createDirectorySitemaps,
+} from "./migrations/directory-sitemap.ts";
 import { createInventory } from "./migrations/inventory.ts";
 import { createReconciliations } from "./migrations/inventory-reconciliation.ts";
 
@@ -20,6 +23,7 @@ const migrate = PgMigrator.run({
     "5_crawl_budget": createCrawlBudget,
     "6_directory_sitemap": createDirectorySitemaps,
     "7_inventory_reconciliation": createReconciliations,
+    "8_legacy_inventory_paths": addLegacyInventoryPaths,
   }),
 });
 

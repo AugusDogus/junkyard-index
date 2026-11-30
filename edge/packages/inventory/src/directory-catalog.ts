@@ -161,7 +161,7 @@ function yardMakeEntries(
   return entries;
 }
 
-export function directorySitemaps(capture: DirectoryCapture) {
+export function projectDirectory(capture: DirectoryCapture) {
   const { hidden } = catalogVisibility(
     capture.capturedAt,
     capture.publications,
@@ -172,6 +172,11 @@ export function directorySitemaps(capture: DirectoryCapture) {
   const publications = new Map(capture.publications.map((row) => [row.source, row.publishedAt]));
 
   return {
+    legacyPypPaths: Object.fromEntries(
+      active
+        .filter((yard) => yard.source === "pyp" && /^\d+$/u.test(yard.code))
+        .map((yard) => [yard.code, yard.path.href] as const),
+    ),
     hubs: [
       ...YardPath.byRegion(active).map(({ region, yards }) => ({
         path: YardPath.regionHref(region),

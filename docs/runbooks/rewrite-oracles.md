@@ -385,6 +385,40 @@ fields, including 29 incorrect statuses. All five sitemaps still matched.
 Cloudflare reported 39 ms startup and a 251.22 KB Marketing upload.
 Incremental fixed monthly cost was $0 on Cloudflare and PlanetScale.
 
+### Legacy inventory links
+
+Old `/inventory/{slug}` links use the decimal yard code after the last
+hyphen. The hub publication stores the active Pick Your Part code map at
+the same checkpoint as the directory. Repeating the bootstrap at checkpoint
+1981 matched the same 60 destinations. The private API reads the map through
+Hyperdrive. A published map with an unknown code returns 404. An absent
+publication returns 503.
+
+Append `--inventory-links "$directory_capture"` to both public capture
+commands to include the legacy yard paths extracted from the raw inventory
+URLs. Each capture requests these paths only on its selected project origin.
+Run the standard public archive judge on the two resulting directories.
+
+On November 30, all 60 captured yard links redirected to distinct matching
+destinations. Of the extended capture's 100 routes, 72 matched. The original
+40-route corpus matched 12. All five sitemaps matched. The full judge exited
+1 with 96 field differences and 28 incorrect statuses.
+
+A separate 70-request comparison included alternate labels, query strings,
+encoded separators and digits, leading zeros, unknown codes, another
+provider's code, a nested path and a trailing slash. The first two candidate
+captures observed five distinct yard links return 404. After both Worker
+deployments reported 100% traffic, all 70 statuses and destinations matched
+on repeat. Four missing-code HTML bodies still differed. Astro serves the
+recovery text and links in HTML. Next renders these in the browser. Chromium
+observed the same heading and two recovery links for the unknown code.
+Four HEAD probes matched, including zero body bytes and HTTP 500 for invalid
+UTF-8. The private Worker returned 401 without a credential and 405 for POST.
+
+Cloudflare reported 44 ms startup and a 251.44 KB Marketing upload. The API
+started in 83 ms with a 474.23 KB upload. Incremental fixed monthly cost
+was $0 on Cloudflare and PlanetScale.
+
 ## Paid alert matching
 
 Run the preview judge on the private projector and alert fixture. It rebuilds the
