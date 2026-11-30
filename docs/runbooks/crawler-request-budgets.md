@@ -141,3 +141,35 @@ The ordinary Vercel transports and the candidate transports still need
 pre-dispatch integration, including browser subrequests and redirects. Production
 dispatch logs must verify those paths and the combined daily ceilings before
 enabling candidate crawls.
+## Share one bounded upload capture
+
+The ordinary R2 key is `v1/vercel/<source>/<report UUID>.json`. All source
+observers can consume the same immutable raw capture. The date selects
+object upload time. Group its rows by `utcDay` to select the dispatch day.
+The late-upload interval can contain dispatches from the following day.
+
+Use the parallel project's existing Cloudflare account credential and its
+Alchemy CrawlReports bucket name. The Alchemy Cloudflare SDK verifies the
+account token and issues a one-hour, object-read-only session limited to
+this bucket's `v1/vercel/` prefix. Run the capture from the repository root
+in a new owner-only staging directory, then publish it once both files
+are present.
+
+```sh
+umask 077
+CRAWL_REPORT_BUCKET="$bucket" bun --env-file="$project_profile" edge/packages/oracles/src/capture-crawl-reports.ts vercel "$from" "$until" "$staging/ordinary.json" --ordinary-window
+bun edge/packages/oracles/src/summarize-crawl-reports.ts "$staging/ordinary.json" "$staging/traffic.json"
+```
+
+The longest permitted upload window is 24 hours and 800 seconds. Each
+manifest pass is limited to 128 LIST calls and the selected set to
+40,000 objects and 96 MiB. Crossing a limit stops this capture.
+Each body must match its listed size, ETag, schema and immutable key.
+The second complete listing must match the first for the chosen interval.
+
+`ordinary.json.manifest.json` records the account bucket, prefix, exact
+upload window, list-page and object counts, total body bytes, the SHA-256
+of the listing and the SHA-256 of the raw capture. Keep it with the raw
+and summary files. Hashes and manifests establish what R2 received.
+Reconcile delivery failures, transports and source executions before
+using the counts for yard admission.
