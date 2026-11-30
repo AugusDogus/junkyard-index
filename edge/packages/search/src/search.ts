@@ -54,6 +54,7 @@ export function search(spec: SearchSpec) {
 
     if (spec.service !== null) clauses.push(sql`service IN (${spec.service},'both')`);
     const words = [];
+    const exactWords = [];
     const penalties = [];
 
     for (const [i, term] of spec.terms.entries()) {
@@ -67,6 +68,7 @@ export function search(spec: SearchSpec) {
       } else {
         const word = wordQuery(term, i === spec.terms.length - 1);
         words.push(word.all);
+        exactWords.push(word.exact);
 
         if (word.interior !== null)
           penalties.push(sql`CASE
@@ -80,6 +82,15 @@ export function search(spec: SearchSpec) {
 
     const typoOrder = penalties.length ? sql`${sql.join(" + ")(penalties)} ASC,` : sql``;
 
+    // Keep attribute boundaries. Flattening make and model would score them
+    // as adjacent even when the phrase never appears in a single field.
+    const phraseOrder =
+      exactWords.length > 1 && exactWords.length === spec.terms.length
+        ? sql`EXISTS (SELECT FROM unnest(
+            ARRAY[make, card->>'model', card->>'sourceModel', color, year::text] || make_aliases
+          ) field WHERE to_tsvector('simple', field) @@ to_tsquery('simple', ${exactWords.join(" <-> ")})) DESC,`
+        : sql``;
+
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
@@ -91,7 +102,7 @@ export function search(spec: SearchSpec) {
         const [total] = yield* Schema.decodeUnknownEffect(Count)(count);
 
         const page = yield* sql`SELECT card FROM search.vehicle ${where}
-        ORDER BY ${typoOrder} known DESC, arrival_ts DESC, vin LIMIT ${spec.hitsPerPage} OFFSET ${spec.page * spec.hitsPerPage}`;
+        ORDER BY ${typoOrder} ${phraseOrder} known DESC, arrival_ts DESC, vin LIMIT ${spec.hitsPerPage} OFFSET ${spec.page * spec.hitsPerPage}`;
 
         const cards = yield* Schema.decodeUnknownEffect(Cards)(page);
 
