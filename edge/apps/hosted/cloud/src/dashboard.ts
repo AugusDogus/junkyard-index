@@ -1,5 +1,5 @@
 import { telemetryBindings } from "../alchemy.telemetry.ts";
-import { reportFailure } from "./telemetry/sentry.ts";
+import { reportDashboardResponse, reportFailure } from "./telemetry/sentry.ts";
 import { Effect } from "effect";
 import { marketingSite } from "../alchemy.site.ts";
 import { Dashboard } from "./infrastructure/dashboard-worker.ts";
@@ -27,6 +27,7 @@ export default Dashboard.make(
       render: (request, read) =>
         Effect.promise(() => renderDocument(request, read, server)).pipe(
           Effect.tapCause(reportFailure("dashboard.render")),
+          Effect.tap(reportDashboardResponse),
         ),
     }),
   ),

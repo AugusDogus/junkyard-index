@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { Stage } from "alchemy/Stage";
 import { ConfigProvider, Effect, Result } from "effect";
 import { telemetryBindings } from "../../alchemy.telemetry.ts";
-import { reportFailure } from "./sentry.ts";
+import { reportDashboardResponse, reportFailure } from "./sentry.ts";
 
 test("parallel replays emit zero bindings even with production configuration present", async () => {
   const bindings = await Effect.runPromise(
@@ -72,7 +72,19 @@ test("a Worker failure reaches the loopback Sentry envelope without request or e
         Effect.provide(environment),
       ),
     );
-    expect(envelopes).toHaveLength(1);
+    await Effect.runPromise(
+      reportDashboardResponse(new Response("private response body", { status: 500 })).pipe(
+        Effect.provide(environment),
+      ),
+    );
+    await Effect.runPromise(
+      reportDashboardResponse(new Response(null, { status: 404 })).pipe(
+        Effect.provide(environment),
+      ),
+    );
+    expect(envelopes[1]).toContain("DashboardRenderFailed");
+    expect(envelopes[1]).not.toContain("private response body");
+    expect(envelopes).toHaveLength(2);
     expect(envelopes[0]).toContain("api.search");
     expect(envelopes[0]).toContain("WorkerFailure");
     expect(envelopes[0]).toContain('"environment":"verification"');

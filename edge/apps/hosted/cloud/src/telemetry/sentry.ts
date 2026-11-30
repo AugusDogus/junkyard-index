@@ -10,6 +10,19 @@ type Operation =
   | "dashboard.render"
   | "account.viewer";
 
+const knownFailure = Schema.decodeUnknownOption(
+  Schema.Struct({
+    _tag: Schema.Literals([
+      "RpcCallError",
+      "SqlError",
+      "AssetUnavailable",
+      "SchemaError",
+      "ConfigError",
+      "DashboardRenderFailed",
+    ]),
+  }),
+);
+
 class ExportFailed extends Schema.TaggedError<ExportFailed>()("SentryExportFailed", {}) {}
 
 // Only a boundary name and the failure class cross the transport. DB diagnostics,
@@ -25,7 +38,13 @@ export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unkno
       settings.value,
     );
 
-    const kind = Cause.hasDies(cause) ? "WorkerDefect" : "WorkerFailure";
+    const failure = knownFailure(Cause.squash(cause));
+
+    const kind = Option.isSome(failure)
+      ? failure.value._tag
+      : Cause.hasDies(cause)
+        ? "WorkerDefect"
+        : "WorkerFailure";
 
     const client = yield* Effect.acquireRelease(
       Effect.sync(() => {
@@ -88,3 +107,13 @@ export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unkno
     Effect.scoped,
     Effect.catchCause(() => Effect.logWarning("Worker error export failed", { operation })),
   );
+
+class DashboardRenderFailed extends Schema.TaggedError<DashboardRenderFailed>()(
+  "DashboardRenderFailed",
+  {},
+) {}
+
+export const reportDashboardResponse = (response: Response) =>
+  response.status >= 500
+    ? reportFailure("dashboard.render")(Cause.fail(new DashboardRenderFailed()))
+    : Effect.void;
