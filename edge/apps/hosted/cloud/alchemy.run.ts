@@ -4,6 +4,7 @@ import * as Command from "alchemy/Command";
 import { Effect, Layer } from "effect";
 
 import CrawlerLive, { Crawler } from "./src/crawler-worker.ts";
+import AccountLive from "./src/account.ts";
 import ApiLive from "./src/api.ts";
 import { Api } from "./src/infrastructure/api-worker.ts";
 import { databaseConnection } from "./alchemy.database.ts";
@@ -39,6 +40,7 @@ export default Alchemy.Stack(
         CrawlBudgetLive,
         CrawlEvidenceLive,
         ApiLive,
+        AccountLive,
         DashboardLive,
         MarketingLive,
       ),

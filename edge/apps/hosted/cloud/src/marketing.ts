@@ -7,6 +7,8 @@ import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-l
 import { marketingSite } from "../alchemy.site.ts";
 import { readDocumentApi } from "./dashboard/document.ts";
 import { Dashboard, type DashboardRenderer } from "./infrastructure/dashboard-worker.ts";
+import { Account, type ViewerService } from "./infrastructure/account-worker.ts";
+import { protectedRoute, sessionCookie } from "./account/guest-route.ts";
 import { Api } from "./infrastructure/api-worker.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
 import { serveModelPage } from "./infrastructure/model-page-route.ts";
@@ -59,20 +61,43 @@ const fetchBinding = (
     catch: () => new AssetUnavailable(),
   }).pipe(Effect.map(HttpServerResponse.fromWeb));
 
-const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer) {
+const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account: ViewerService) {
   const request = yield* HttpServerRequest.HttpServerRequest;
 
   if (!(yield* hasOracleAccess(request.headers.authorization)))
     return HttpServerResponse.empty({ status: 401 });
 
-  if (request.method !== "GET" && request.method !== "HEAD")
-    return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
   const url = new URL(request.originalUrl);
   const path = url.pathname;
+  const viewerRequest = path === "/api/dashboard/viewer";
+
+  if (viewerRequest && request.method !== "GET")
+    return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
+
+  if (request.method !== "GET" && request.method !== "HEAD")
+    return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
 
   const route = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
 
   if (path !== route && !path.startsWith("//")) return redirect(route + url.search);
+
+  const protectedPage = protectedRoute(url);
+
+  if (viewerRequest || protectedPage) {
+    const cookie = sessionCookie(request.headers.cookie);
+    const kind = cookie ? yield* account.viewer(cookie) : "guest";
+
+    if (viewerRequest) return yield* HttpServerResponse.json({ kind });
+
+    if (!protectedPage || kind === "account") return HttpServerResponse.empty({ status: 503 });
+    const html = `<!DOCTYPE html><html lang="en"><head><title>${protectedPage.title}</title><meta name="robots" content="noindex, nofollow"></head><body></body></html>`;
+
+    return HttpServerResponse.text(request.method === "HEAD" ? "" : html, {
+      contentType: "text/html; charset=utf-8",
+      status: 307,
+      headers: { location: "/auth/sign-in?returnTo=" + encodeURIComponent(protectedPage.returnTo) },
+    });
+  }
 
   if (path === "/yards") return redirect("/junkyards" + url.search);
 
@@ -272,10 +297,11 @@ export default Marketing.make(
   }),
   Effect.gen(function* () {
     yield* Cloudflare.Workers.bindWorker(Api);
+    const account = yield* Cloudflare.Workers.bindWorker(Account);
     const dashboard = yield* Cloudflare.Workers.bindWorker(Dashboard);
 
     return {
-      fetch: serve(dashboard).pipe(
+      fetch: serve(dashboard, account).pipe(
         Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
         Effect.map(HttpServerResponse.setHeader("cache-control", "private, no-store")),
       ),
