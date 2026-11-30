@@ -59,7 +59,7 @@ export function lookupZip(zip: string | null, read: ZipRead = fetch) {
       try: async (signal) => {
         const response = await read(new URL("https://api.zippopotam.us/us/" + zip), {
           signal,
-          redirect: "error",
+          redirect: "manual",
           headers: { accept: "application/json" },
         });
 
