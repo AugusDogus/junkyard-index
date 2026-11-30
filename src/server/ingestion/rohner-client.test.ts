@@ -1,5 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Fiber, TestClock, TestContext } from "effect";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
 import { fetchRohnerPage } from "./rohner-client";
 import { ROHNER_CATALOG } from "./rohner-yard-metadata";
 
@@ -86,4 +90,33 @@ test("Rohner rejects unpublished destinations before the request gate", async ()
       Effect.runPromise(fetchRohnerPage(url, guarded)),
     ).rejects.toThrow("outside the bounded native vehicle catalog");
   expect(gated).toBe(0);
+});
+
+test("a Rohner catalog page that does not answer in 20 s defers through the shared timeout path", async () => {
+  // Nov 30 07:00 and 09:02: the catalog page timed out three times within a
+  // minute each run, and both runs failed for the day.
+  globalThis.fetch = Object.assign(
+    (_input: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(new DOMException("aborted", "AbortError")),
+        );
+      }),
+    { preconnect: originalFetch.preconnect },
+  );
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(
+        Effect.either(fetchRohnerPage(ROHNER_CATALOG, gate)),
+      );
+      yield* TestClock.adjust("20 seconds");
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+  expect(result._tag).toBe("Left");
+  if (result._tag !== "Left") return;
+  const deferral = ProviderChunkClock.deferralOf(result.left);
+  expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(deferral?.message).toContain("Rohner " + ROHNER_CATALOG);
+  expect(deferral?.message).toContain("timed out");
 });

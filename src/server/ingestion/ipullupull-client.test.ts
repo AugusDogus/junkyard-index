@@ -4,8 +4,11 @@ import {
   fetchIPullUPullCatalog,
   IPULLUPULL_EXPORT_URL,
   IPULLUPULL_MAX_CATALOG_BYTES,
+  IPULLUPULL_REQUEST_RETRY,
   parseIPullUPullCsv,
 } from "./ipullupull-client";
+import { ProviderFailure } from "./provider-failure";
+import { fetchProviderResponse } from "./provider-http-client";
 
 const fixture = await Bun.file(
   new URL("./fixtures/ipullupull-sample.csv", import.meta.url),
@@ -128,4 +131,23 @@ test("bounds downloaded bytes before parsing", async () => {
   );
   expect(result._tag).toBe("Left");
   if (result._tag === "Left") expect(result.left.message).toContain("4 MiB");
+});
+
+test("a request timeout keeps its step retry instead of the rate-limit cooldown", async () => {
+  globalThis.fetch = Object.assign(
+    async () => {
+      throw new DOMException("request timed out", "TimeoutError");
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const result = await Effect.runPromise(
+    Effect.either(
+      fetchProviderResponse({
+        url: IPULLUPULL_EXPORT_URL,
+        context: "iPull-uPull CSV export",
+        retry: { ...IPULLUPULL_REQUEST_RETRY, retryLimit: 0 },
+      }),
+    ),
+  );
+  expect(result._tag === "Left" && result.left).toBeInstanceOf(ProviderFailure);
 });

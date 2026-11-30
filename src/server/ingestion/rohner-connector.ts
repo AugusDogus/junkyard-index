@@ -1,5 +1,5 @@
 import { ingestionValidation } from "./ingestion-validation";
-import { Effect, RateLimiter } from "effect";
+import { Effect, Option, RateLimiter } from "effect";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
 import { fetchRohnerPage, RohnerProviderError } from "./rohner-client";
 import {
@@ -16,6 +16,7 @@ import {
   rohnerCatalogPage,
   type RohnerCatalog,
 } from "./rohner-parser";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 import type { ProviderRequestGate } from "./provider-http-client";
 import type { RohnerArticleResult } from "./rohner-record";
 import type { RohnerCanonicalVehicle } from "./rohner-transform";
@@ -115,9 +116,12 @@ export function streamRohnerInventoryWithRequestGate<E, R>(
             operation: "native pagination",
             cause: "The next page has no literal published continuation URL",
           });
-        const html = yield* fetchRohnerPage(url, gate);
+        const html = yield* fetchRohnerPage(url, gate).pipe(
+          ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
+        );
+        if (Option.isNone(html)) break;
         const page: RohnerCatalog = yield* validated("listing " + url, () =>
-          parseRohnerCatalog(html, url),
+          parseRohnerCatalog(html.value, url),
         );
         const pages: RohnerCatalog[] = [...cursor.pages, page];
         cursor = yield* validated("listing prefix", () =>
@@ -136,9 +140,12 @@ export function streamRohnerInventoryWithRequestGate<E, R>(
             operation: "donor prefix",
             cause: "The next donor has no literal published detail URL",
           });
-        const html = yield* fetchRohnerPage(post.url, gate);
+        const html = yield* fetchRohnerPage(post.url, gate).pipe(
+          ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
+        );
+        if (Option.isNone(html)) break;
         const record = yield* validated("donor " + post.url, () =>
-          parseRohnerDetail(html, post),
+          parseRohnerDetail(html.value, post),
         );
         const records: RohnerArticleResult[] = [...cursor.records, record];
         const total: number = cursor.pages.reduce(
@@ -159,9 +166,12 @@ export function streamRohnerInventoryWithRequestGate<E, R>(
             operation: "closing prefix",
             cause: "The opening listing for this closing page is missing",
           });
-        const html = yield* fetchRohnerPage(opening.url, gate);
+        const html = yield* fetchRohnerPage(opening.url, gate).pipe(
+          ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
+        );
+        if (Option.isNone(html)) break;
         const page = yield* validated("closing listing " + opening.url, () =>
-          parseRohnerCatalog(html, opening.url),
+          parseRohnerCatalog(html.value, opening.url),
         );
         const closing: RohnerCatalog[] = [...cursor.closing, page];
         cursor = yield* validated("closing membership", () =>

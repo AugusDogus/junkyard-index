@@ -129,11 +129,12 @@ export type DeferralCooldown = {
 const minutes = (ms: number) => Math.round(ms / 60_000);
 
 /**
- * A provider refused a request (`ProviderFailure` HTTP 429 or 5xx) in a way
- * the request's client defers instead of failing: a Retry-After longer than
- * the client waits in place, or a refusal that outlasted its in-place
- * retries. The client that knows the cause sets `cooldown`; the source waits
- * at least the provider's Retry-After. Nothing from the chunk was accepted.
+ * A provider refused a request (`ProviderFailure` HTTP 429 or 5xx) or did not
+ * answer it in time, in a way the request's client defers instead of failing:
+ * a Retry-After longer than the client waits in place, or a refusal or
+ * timeout that outlasted its in-place retries. The client that knows the
+ * cause sets `cooldown`; the source waits at least the provider's
+ * Retry-After. Nothing from the chunk was accepted.
  */
 export class ProviderRefusedDeferred extends Data.TaggedError(
   "ProviderRefusedDeferred",

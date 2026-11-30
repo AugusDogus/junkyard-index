@@ -39,7 +39,17 @@ export type ProviderRefusalFault =
       readonly retryAfterMs: number | null;
     };
 
-export type ProviderFault = ProviderBodyFault | ProviderRefusalFault;
+/** The provider did not deliver a complete response within `afterMs`, at the
+ * request (headers) or across the request and its body read together. */
+export type ProviderTimeoutFault = {
+  readonly kind: "timeout";
+  readonly afterMs: number;
+};
+
+export type ProviderFault =
+  | ProviderBodyFault
+  | ProviderRefusalFault
+  | ProviderTimeoutFault;
 export type ProviderFailureKind = ProviderFault["kind"];
 
 const limit = (bytes: number) =>
@@ -49,8 +59,8 @@ const retryAfter = (ms: number | null) =>
   ms === null ? "" : ` with Retry-After ${Math.ceil(ms / 1000)} s`;
 
 /**
- * A provider refused a request (HTTP 429 or 5xx), or its response body was cut
- * off, larger than its source allows, or not valid UTF-8. The provider's data
+ * A provider refused a request (HTTP 429 or 5xx) or did not answer in time,
+ * or its response body was cut off, larger than its source allows, or not valid UTF-8. The provider's data
  * was never read, so this is never a validation rejection, even under a
  * wrapper marked as one (`validationRejectionKind`). A refusal is an ordinary
  * failure the step retries. A truncated or malformed body is an ordinary
@@ -88,6 +98,8 @@ export class ProviderFailure extends Data.TaggedError("ProviderFailure")<{
         return `${this.context} answered HTTP 429 Too Many Requests${retryAfter(fault.retryAfterMs)}; the provider asked this client to slow down. Nothing from the response was read and prior inventory and checkpoint are unchanged; retry after the provider's wait`;
       case "origin-unavailable":
         return `${this.context} answered HTTP ${fault.status}${retryAfter(fault.retryAfterMs)}; the provider's origin was unavailable. Nothing from the response was read and prior inventory and checkpoint are unchanged; the request is retried, and a repeat means the provider is down`;
+      case "timeout":
+        return `${this.context} did not deliver a complete response within ${Math.round(fault.afterMs / 1000)} s (timed out). Nothing from the response was read and prior inventory and checkpoint are unchanged; the request is retried later, and a repeat means the provider is overloaded`;
       case "malformed-encoding":
         return `${this.context} is not valid UTF-8 after ${fault.receivedBytes} bytes (${fault.detail}); the body was not accepted and prior inventory is preserved. The source handles this as a failed read; if it persists, inspect the provider's declared charset`;
     }

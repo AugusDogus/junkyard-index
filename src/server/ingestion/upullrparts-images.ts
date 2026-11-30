@@ -1,5 +1,5 @@
 import { Effect, Schedule, Schema } from "effect";
-import { ProviderRequestError, RequestTimeoutError } from "./errors";
+import { ProviderRequestError } from "./errors";
 import { ProviderFailure } from "./provider-failure";
 import { fetchProviderJson } from "./provider-http-client";
 import { hasHttpPaginationLink } from "./provider-http-pagination";
@@ -69,6 +69,7 @@ export function fetchUpullRPartsImage(stock: string, yard?: string) {
       retryNetworkErrors: false,
       jitter: false,
       deferStatuses: [],
+      deferTimeouts: false,
     },
   }).pipe(
     Effect.retry(
@@ -79,9 +80,9 @@ export function fetchUpullRPartsImage(stock: string, yard?: string) {
         Schedule.whileInput<Error>(
           (error) =>
             (error instanceof ProviderFailure &&
-              error.refusal !== null &&
-              RETRYABLE_PHOTO_STATUSES.includes(error.refusal.status)) ||
-            error instanceof RequestTimeoutError ||
+              ((error.refusal !== null &&
+                RETRYABLE_PHOTO_STATUSES.includes(error.refusal.status)) ||
+                error.kind === "timeout")) ||
             // Node/Bun fetch rejects with TypeError for transport failures. The
             // shared helper also wraps onResponse errors, which must not retry.
             (error instanceof ProviderRequestError &&

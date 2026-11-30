@@ -24,7 +24,8 @@ export const IPULLUPULL_MAX_CATALOG_BYTES = IPULLUPULL_MAX_RESPONSE_BYTES;
  * 429 is not retried here: the shared client defers the whole atomic chunk
  * (about 51 requests), and the source crawls again an hour later. A second
  * refusal ends the attempt: saved-search alerts wait for every source's last
- * daily attempt. Origin 502/503/504 still retry.
+ * daily attempt. Origin 502/503/504 still retry, and a timeout keeps its step
+ * retry rather than waiting out the rate-limit hour.
  */
 export const IPULLUPULL_REQUEST_RETRY = {
   retryLimit: 2,
@@ -32,6 +33,7 @@ export const IPULLUPULL_REQUEST_RETRY = {
   jitter: false,
   retryableStatusCodes: [502, 503, 504],
   deferStatuses: [429],
+  deferTimeouts: false,
   cooldown: { delayMs: 60 * 60_000, limitMs: 60 * 60_000 },
 } as const satisfies Partial<ProviderRetryPolicy>;
 

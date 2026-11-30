@@ -1,8 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Fiber, TestClock, TestContext } from "effect";
 import { AviationProviderError, fetchAviationPage } from "./aviation-client";
 import { ProviderFailure } from "./provider-failure";
-import { ProviderRefusedDeferred } from "./provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
 import { AVIATION_ROOT } from "./aviation-yard-metadata";
 
 const original = globalThis.fetch;
@@ -89,15 +92,56 @@ test.each([
     );
     expect(result._tag).toBe("Left");
     if (result._tag !== "Left") return;
-    expect(result.left).toBeInstanceOf(AviationProviderError);
-    const wrapped =
-      result.left instanceof AviationProviderError ? result.left.cause : null;
-    // The shared client defers a 429 by default; Aviation still wraps it.
+    // A 429 defers the chunk through the shared client; a 503 fails it.
+    const left = result.left;
     const cause =
-      wrapped instanceof ProviderRefusedDeferred ? wrapped.failure : wrapped;
+      left instanceof ProviderRefusedDeferred
+        ? left.failure
+        : left instanceof AviationProviderError
+          ? left.cause
+          : null;
+    expect(left).toBeInstanceOf(
+      status === 429 ? ProviderRefusedDeferred : AviationProviderError,
+    );
     expect(cause).toBeInstanceOf(ProviderFailure);
     expect(cause).toMatchObject({
       fault: { kind, status, retryAfterMs: 30_000 },
     });
   },
 );
+
+test("an Aviation page that does not answer in 20 s defers through the shared timeout path", async () => {
+  // Nov 30 07:11 to 07:13: BUICK/CASCADA, BMW_X3 and BMW_X5 each timed out
+  // once and the chunk failed twice in seconds before the source stopped.
+  let aborted = false;
+  globalThis.fetch = Object.assign(
+    (_input: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          aborted = true;
+          reject(new DOMException("aborted", "AbortError"));
+        });
+      }),
+    { preconnect: original.preconnect },
+  );
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(
+        Effect.either(fetchAviationPage(AVIATION_ROOT)),
+      );
+      yield* TestClock.adjust("20 seconds");
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+  expect(result._tag).toBe("Left");
+  if (result._tag !== "Left") return;
+  const deferral = ProviderChunkClock.deferralOf(result.left);
+  expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(deferral?.message).toContain("timed out");
+  // The run keeps the urg:aws lane Calton and Scotts share while it waits.
+  expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
+    delayMs: 5 * 60_000,
+    limitMs: 15 * 60_000,
+  });
+  expect(aborted).toBe(true);
+});
