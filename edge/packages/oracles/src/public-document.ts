@@ -129,5 +129,15 @@ export const readPublicDocument = Effect.fnUntraced(function* (
       ? readPageContent(html)
       : undefined;
 
-  return { canonicals, directives, jsonld, pageContent };
+  const yardVins = /^\/junkyards\/[^/]+\/[^/]+/u.test(path)
+    ? html("main .select-all")
+        .toArray()
+        .flatMap((node) => {
+          const label = html(node).parent().text().trim();
+
+          return label.startsWith("VIN ") ? [html(node).text().trim()] : [];
+        })
+    : undefined;
+
+  return { canonicals, directives, jsonld, pageContent, yardVins };
 });

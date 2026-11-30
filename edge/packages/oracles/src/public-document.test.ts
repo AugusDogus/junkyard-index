@@ -12,6 +12,7 @@ test("reads rendered HTML without mistaking embedded framework strings for marku
     directives: [["robots", "noindex"]],
     jsonld: [{ "@type": "WebPage", items: [2, 1] }],
     pageContent: undefined,
+    yardVins: undefined,
   });
   expect(
     Effect.runSync(
@@ -71,4 +72,15 @@ test("records native chain region disclosure, destination and update date", () =
     },
   ]);
   expect(page?.updated).toEqual(["2026-11-30"]);
+});
+
+test("extracts yard VINs from visible rows in page order", () => {
+  const page = Effect.runSync(
+    readPublicDocument(
+      "/junkyards/texas/fixture",
+      '<main><span>VIN <span class="select-all">ABC</span></span><span>Stock <span class="select-all">DEF</span></span><span>VIN <span class="select-all">GHI</span></span></main>',
+    ),
+  );
+
+  expect(page.yardVins).toEqual(["ABC", "GHI"]);
 });

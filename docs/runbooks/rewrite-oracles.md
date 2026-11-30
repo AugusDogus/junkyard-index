@@ -515,3 +515,9 @@ routes. It passed 103 and exited 1 with 84 differing fields across 25 routes.
 All 25 had status differences. The redeployed API passed all 30 buyer access
 cases. Cloudflare reported 42 ms startup for Marketing and 77 ms for the
 API. Incremental fixed cost is $0/month for Cloudflare and PlanetScale.
+
+## Compare yard inventory lists
+
+From the edge oracle workspace, run `bun --env-file="$database_env" src/judge-yard-listings.ts "$production_archive" "$directory_capture"`. The judge verifies the archive's body digests, resolves its five yard inventory routes against the captured directory and the parallel make catalog, and reads the matching PlanetScale vehicles in one read-only snapshot. It compares totals, every displayed VIN, every JSON-LD item name and every list position. A model at one yard displays its entire list on one page.
+
+On November 30 the five routes displayed 801 VINs. The two Calgary pages showed 100 vehicles each from 1,007. The Shreveport Ford page showed 25 of 25. The second Houston Ford page showed 100 of 275. The Booneville Ford F-150 page showed all 476. Each VIN, displayed name, position and total matched the production response. This measures the inventory lists. HTTP routing, page content and deployment have separate checks.
