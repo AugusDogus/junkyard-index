@@ -288,6 +288,52 @@ test("guest search derives the cap, hides both counts and cards, and keeps free 
   expect(vins.hits.every((row) => String(row.vin).endsWith("2"))).toBe(true);
 });
 
+test("date-sorted keywords preserve inventory, service counts and ties across the guest page boundary", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`ANALYZE search.vehicle`;
+
+      for (const make of ["Audi", "Ford", "Absent"]) {
+        for (const yardTypes of ["all", "self_service", "full_service"] as const) {
+          const matches = records.filter((row) => row.make === make && row.source !== "ipullupull");
+
+          const shown = matches.filter(
+            (row) => yardTypes === "all" || row.yardTypes.includes(yardTypes),
+          );
+
+          for (const sort of ["oldest", "newest"]) {
+            const page = yield* searchGuest(
+              new URLSearchParams({ q: make, yardTypes, sort }),
+              checkedSecond * 1000,
+              ["ipullupull"],
+            );
+
+            const direction = sort === "oldest" ? 1 : -1;
+
+            const ordered = shown.toSorted(
+              (a, b) =>
+                b.arrivalDateKnown - a.arrivalDateKnown ||
+                direction * (a.availableDateTs - b.availableDateTs) ||
+                a.vin.localeCompare(b.vin),
+            );
+
+            expect(page.nbHits).toBe(shown.length);
+            expect(page.extraFullServiceCount).toBe(
+              yardTypes === "self_service"
+                ? matches.filter((row) => row.yardServiceType === "full_service").length
+                : 0,
+            );
+            expect(page.hits.map((row) => row.vin)).toEqual(
+              ordered.slice(0, 24).map((row) => row.vin),
+            );
+          }
+        }
+      }
+    }),
+  );
+});
+
 test("radius requires an origin and malformed coordinates or server-owned grants fail", async () => {
   const query = (raw: string) =>
     db.runPromise(searchGuest(new URLSearchParams(raw), checkedSecond * 1000, []));
