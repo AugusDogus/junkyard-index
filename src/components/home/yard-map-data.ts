@@ -1,6 +1,10 @@
 import type { HomepageYard } from "~/lib/homepage-inventory";
 
-/** Only the fields used by the map, directory, and selected-yard details. */
+/**
+ * Only the fields used by the map, directory, and selected-yard details.
+ * Directions links are built in the browser from the name and address
+ * (see YardLinks), so their URLs stay out of the page's payload.
+ */
 export type MapYard = Pick<
   HomepageYard,
   | "source"
@@ -14,8 +18,6 @@ export type MapYard = Pick<
   | "address"
   | "phone"
   | "email"
-  | "mapsUrl"
-  | "appleMapsUrl"
 > & {
   path: { href: string } | null;
   website: { href: string; kind: "provider" | "yard" } | null;
@@ -35,8 +37,6 @@ export const MapYard = {
       address: yard.address,
       phone: yard.phone,
       email: yard.email,
-      mapsUrl: yard.mapsUrl,
-      appleMapsUrl: yard.appleMapsUrl,
       path: yard.path ? { href: yard.path.href } : null,
       website: yard.website
         ? { href: yard.website.href, kind: yard.website.kind }

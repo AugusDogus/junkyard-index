@@ -1,5 +1,4 @@
-import { Suspense } from "react";
-import { PricingPlansSection } from "~/components/marketing/PricingPlansSection";
+import { GuestPricingPlans } from "~/components/marketing/PricingPlanGrid";
 
 export function HomePricing() {
   return (
@@ -21,11 +20,9 @@ export function HomePricing() {
             need them.
           </p>
         </div>
-        <Suspense>
-          {/* src/proxy.ts sends signed-in visitors to /search, so the
-          landing page starts as a guest; the client session confirms. */}
-          <PricingPlansSection initialViewer="guest" sourcePage="home" />
-        </Suspense>
+        {/* src/proxy.ts sends signed-in visitors to /search, so only
+        guests see the landing page. */}
+        <GuestPricingPlans sourcePage="home" />
       </div>
     </section>
   );

@@ -27,8 +27,6 @@ const yards: MapYard[] = Array.from({ length: 40 }, (_, index) => ({
   address: null,
   phone: null,
   email: null,
-  mapsUrl: `https://maps.example.test/${index}`,
-  appleMapsUrl: `https://apple-maps.example.test/${index}`,
   path: null,
   website: null,
 }));
