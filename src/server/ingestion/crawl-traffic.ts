@@ -10,6 +10,16 @@ export type CrawlOutcome =
   | { readonly kind: "unanswered" }
   | { readonly kind: "cached" };
 
+type BristolAttempt = {
+  readonly utcDay: number;
+  readonly host: string;
+  readonly transport: "http";
+  readonly yard: "bristol";
+  readonly count: 1;
+  outcome: CrawlOutcome;
+  timing: [number, number | null];
+};
+
 type Transport = "browser" | "http";
 type TrafficRow = {
   readonly utcDay: number;
@@ -20,10 +30,40 @@ type TrafficRow = {
 };
 
 export class CrawlTraffic {
+  readonly #attempts: BristolAttempt[] = [];
   readonly #rows = new Map<string, TrafficRow>();
 
-  rows(): readonly TrafficRow[] {
-    return [...this.#rows.values()];
+  rows(): readonly (TrafficRow | BristolAttempt)[] {
+    return [
+      ...this.#rows.values(),
+      ...this.#attempts.map(
+        (r): BristolAttempt => ({ ...r, timing: [r.timing[0], r.timing[1]] }),
+      ),
+    ];
+  }
+
+  /** Keep one report's worth of physical timings per chunk. Excess sends still count. */
+  bristolDispatch(host: string, sentAt: number) {
+    if (this.#attempts.length === 256)
+      return { settle: this.dispatch(host, "http", sentAt) };
+    const row: BristolAttempt = {
+      utcDay: Math.floor(sentAt / 86_400_000),
+      host,
+      transport: "http",
+      yard: "bristol",
+      count: 1,
+      outcome: { kind: "unanswered" },
+      timing: [sentAt, null],
+    };
+    this.#attempts.push(row);
+    return {
+      settle(outcome: CrawlOutcome) {
+        row.outcome = outcome;
+      },
+      finish(at: number) {
+        if (row.timing[1] === null && at >= sentAt) row.timing[1] = at;
+      },
+    };
   }
 
   /** Begin at dispatch so a reset or missing response still costs one request. */
@@ -55,3 +95,6 @@ export class CrawlTraffic {
 }
 
 export const crawlTraffic = new AsyncLocalStorage<CrawlTraffic>();
+
+// Pooled sockets may dispatch outside the originating fetch context.
+export const bristolRequestOrigin = new AsyncLocalStorage<string>();

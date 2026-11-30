@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { Deferred, Effect, Fiber, TestClock, TestContext } from "effect";
+import { bristolRequestOrigin } from "./crawl-traffic";
 import { fetchAlshnedPage } from "./alshned-client";
 import { streamAlshnedInventory } from "./alshned-connector";
 import type { ProviderRequestGate } from "./provider-http-client";
-import { ALSHNED_CATALOG } from "./alshned-parser";
+import { ALSHNED_CATALOG, ALSHNED_ORIGIN } from "./alshned-parser";
 
 const originalFetch = globalThis.fetch;
 const direct: ProviderRequestGate = (request) => request;
@@ -171,4 +172,17 @@ test("Alshned overlapping default invocations hold the shared gate through faile
       expect(response.body?.locked).toBe(false);
     }).pipe(Effect.provide(TestContext.TestContext)),
   );
+});
+
+test("scopes the native Bristol GET to its reviewed origin", async () => {
+  let observed: string | undefined;
+  stub(async () => {
+    observed = bristolRequestOrigin.getStore();
+    return new Response("body", { headers: { "content-type": "text/html" } });
+  });
+  expect(
+    await Effect.runPromise(fetchAlshnedPage(ALSHNED_CATALOG, direct)),
+  ).toBe("body");
+  expect(observed).toBe(ALSHNED_ORIGIN);
+  expect(bristolRequestOrigin.getStore()).toBeUndefined();
 });

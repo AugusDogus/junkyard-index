@@ -1,3 +1,4 @@
+import { bristolRequestOrigin } from "./crawl-traffic";
 import { ingestionValidation } from "./ingestion-validation";
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
@@ -6,6 +7,7 @@ import {
   alshnedDonorHandle,
   alshnedListingPage,
   ALSHNED_CONTACT,
+  ALSHNED_ORIGIN,
   ALSHNED_MAX_BYTES,
 } from "./alshned-parser";
 
@@ -28,12 +30,14 @@ export const alshnedRequestGate: ProviderRequestGate = (request) =>
     request.pipe(Effect.ensuring(Effect.sleep("2500 millis"))),
   );
 async function readDocument(url: string, signal: AbortSignal): Promise<string> {
-  const response = await fetch(url, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
-  });
+  const response = await bristolRequestOrigin.run(ALSHNED_ORIGIN, () =>
+    fetch(url, {
+      method: "GET",
+      redirect: "manual",
+      signal,
+      headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+    }),
+  );
   if (
     response.status !== 200 ||
     response.redirected ||
