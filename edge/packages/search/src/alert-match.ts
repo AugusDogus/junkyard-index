@@ -96,7 +96,7 @@ export function matchAlert(request: typeof AlertRequest.Type) {
 
     if (makes.length)
       clauses.push(
-        sql`make_aliases && ARRAY[${sql.join(",")(makes.map((make) => sql`${make}`))}]::text[]`,
+        sql`make_aliases && ARRAY[${sql.join(",", false)(makes.map((make) => sql`${make}`))}]::text[]`,
       );
     const colors = normalized(f.colors);
 
@@ -118,7 +118,7 @@ export function matchAlert(request: typeof AlertRequest.Type) {
 
       for (const group of groups)
         clauses.push(
-          sql`vin_tokens && ARRAY[${sql.join(",")(group.map((token) => sql`${token}`))}]::text[]`,
+          sql`vin_tokens && ARRAY[${sql.join(",", false)(group.map((token) => sql`${token}`))}]::text[]`,
         );
     }
 
