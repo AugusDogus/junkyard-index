@@ -2,6 +2,9 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
 import { wordQuery } from "./word-query.ts";
+import { BuyerAccess, buyerPagination } from "./buyer-access.ts";
+
+export { BuyerAccess } from "./buyer-access.ts";
 
 const values = Schema.Array(Schema.NonEmptyString).check(Schema.isMaxLength(100));
 
@@ -30,10 +33,15 @@ export type SearchSpec = typeof SearchSpec.Type;
 const Count = Schema.Tuple([Schema.Struct({ n: Schema.Int })]);
 const Cards = Schema.Array(Schema.Struct({ card: Schema.JsonObject }));
 
-export function vehicleSelection(spec: SearchSpec) {
+export function vehicleSelection(
+  spec: SearchSpec,
+  hiddenSources: BuyerAccess["hiddenSources"] = [],
+) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const clauses = [];
+
+    if (hiddenSources.length) clauses.push(sql`source NOT IN ${sql.in(hiddenSources)}`);
 
     const lower = (names: readonly string[]) =>
       names.map((name) => name.toLocaleLowerCase("en-US"));
@@ -99,10 +107,10 @@ export function vehicleSelection(spec: SearchSpec) {
   });
 }
 
-export function search(spec: SearchSpec) {
+function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"]) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const { where, order, filtered } = yield* vehicleSelection(spec);
+    const { where, order, filtered } = yield* vehicleSelection(spec, hiddenSources);
 
     return yield* sql.withTransaction(
       Effect.gen(function* () {
@@ -123,4 +131,12 @@ export function search(spec: SearchSpec) {
       }),
     );
   });
+}
+
+export function search(spec: SearchSpec) {
+  return readSearch(spec, []);
+}
+
+export function searchForBuyer(access: BuyerAccess, spec: SearchSpec) {
+  return readSearch({ ...spec, ...buyerPagination(access, spec) }, access.hiddenSources);
 }
