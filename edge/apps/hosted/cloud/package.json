@@ -7,8 +7,10 @@
   "scripts": {
     "check:crawl-budget": "bash scripts/with-test-postgres.sh bun scripts/verify-crawl-budget.ts",
     "check:bristol-accepted": "bash scripts/with-test-postgres.sh bash scripts/verify-bristol-accepted.sh",
+    "check:bristol-publication": "bash scripts/with-test-postgres.sh bash scripts/check-bristol-publication.sh",
     "check:publication-history": "bash scripts/with-test-postgres.sh bash scripts/verify-publication-history.sh",
     "check:reconciliation": "bash scripts/with-test-postgres.sh bash scripts/verify-reconciliation.sh",
+    "verify:bristol-publication": "bun scripts/verify-bristol-publication.ts",
     "verify:crawl-budget": "bun scripts/verify-crawl-budget.ts",
     "check:marketing-build": "bun scripts/check-marketing-build.ts",
     "plan": "alchemy plan --profile junkyard-index-rewrite",
