@@ -64,6 +64,7 @@ const fetchBinding = (
   url: URL,
   method: string,
   authorization?: string,
+  cookie?: string,
 ) =>
   Effect.tryPromise({
     try: () =>
@@ -71,7 +72,7 @@ const fetchBinding = (
         new Request(url, {
           method,
           redirect: "manual",
-          headers: authorization ? { authorization } : {},
+          headers: { ...(authorization && { authorization }), ...(cookie && { cookie }) },
         }),
       ),
     catch: () => new AssetUnavailable(),
@@ -204,7 +205,11 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
     return HttpServerResponse.fromWeb(response);
   }
 
-  if (path === "/api/dashboard/search" || path === "/api/dashboard/search-browse") {
+  if (
+    path === "/api/dashboard/search" ||
+    path === "/api/dashboard/search-browse" ||
+    path === "/api/dashboard/search-filters"
+  ) {
     if (request.method !== "GET")
       return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
 
@@ -216,13 +221,15 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
     if (path === "/api/dashboard/search") {
       applyAutomaticOrigin(url.searchParams, readEdgeLocation(request.source));
       url.pathname = "/internal/dashboard-search";
-    }
+    } else if (path === "/api/dashboard/search-filters")
+      url.pathname = "/internal/dashboard-search-filters";
 
     return yield* fetchBinding(
       yield* decodeBinding(env[Api.LogicalId]),
       url,
       "GET",
       request.headers.authorization,
+      path === "/api/dashboard/search-browse" ? undefined : sessionCookie(request.headers.cookie),
     );
   }
 

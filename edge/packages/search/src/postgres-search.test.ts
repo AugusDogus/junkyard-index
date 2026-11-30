@@ -4,7 +4,7 @@ import { Arbitrary, Effect, ManagedRuntime, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { checkedSecond, records, seedInventory } from "../test/search-inventory.ts";
 import { matchAlert } from "./alert-match.ts";
-import { searchGuest } from "./dashboard-search.ts";
+import { searchDashboard, searchGuest } from "./dashboard-search.ts";
 import { search, searchForBuyer, type SearchSpec } from "./search.ts";
 
 const db = ManagedRuntime.make(PgliteClient.layer());
@@ -377,4 +377,77 @@ test("self-service recovery counts only additional visible full-service vehicles
     visible.filter((row) => row.yardTypes.includes("self_service")).length,
   );
   expect(all?.extraFullServiceCount).toBe(0);
+});
+
+test("paid dashboard pages retain every visible VIN in order and honor the catalog facets", async () => {
+  const shown = records
+    .filter((r) => r.source !== "allied")
+    .toSorted(
+      (a, b) =>
+        b.arrivalDateKnown - a.arrivalDateKnown ||
+        b.availableDateTs - a.availableDateTs ||
+        a.vin.localeCompare(b.vin),
+    );
+
+  const query = (raw: string, tier: "free" | "lite" | "full") =>
+    db.runPromise(
+      searchDashboard(new URLSearchParams(raw), checkedSecond * 1000, {
+        tier,
+        hiddenSources: ["allied"],
+      }),
+    );
+
+  for (const tier of ["lite", "full"] as const) {
+    const vins = [];
+
+    for (let i = 0; i <= Math.ceil(shown.length / 24); i++) {
+      const page = await query("yardTypes=all&page=" + i, tier);
+      expect(page.nbHits).toBe(shown.length);
+      expect(page.hits.map((r) => r.vin)).toEqual(
+        shown.slice(i * 24, (i + 1) * 24).map((r) => r.vin),
+      );
+      vins.push(...page.hits.map((r) => r.vin));
+    }
+
+    expect(vins).toEqual(shown.map((r) => r.vin));
+
+    const scoped = await query(
+      "yardTypes=all&makes[]=Ford&colors[]=Red&states[]=Iowa&yards[]=West+Yard&sources[]=pullnsave",
+      tier,
+    );
+
+    expect(scoped.nbHits).toBe(
+      shown.filter((r) => r.make === "Ford" && r.locationName === "West Yard").length,
+    );
+    expect(scoped.hits.every((r) => r.make === "Ford")).toBe(true);
+
+    const expr = new URLSearchParams({
+      yardTypes: "all",
+      syntax: "expression",
+      q: "(make:Ford OR make:Volvo) year:>=2017 !color:Black",
+    });
+
+    expect((await query(expr.toString(), tier)).nbHits).toBe(
+      shown.filter((r) => ["Ford", "Volvo"].includes(r.make) && r.year >= 2017).length,
+    );
+    await expect(query("syntax=expression&q=make:Ford+OR+year:2017", tier)).rejects.toThrow(
+      "Year conditions",
+    );
+
+    for (const bad of [
+      "page=-1",
+      "page=1.5",
+      "page[]=1",
+      "page=1&page=2",
+      "hiddenSources[]=allied",
+      "tier=full",
+      "hitsPerPage=100",
+    ])
+      await expect(query(bad, tier)).rejects.toThrow();
+  }
+
+  expect(
+    (await query("yardTypes=all&makes[]=Ford&colors[]=Blue", "free")).hits.map((r) => r.vin),
+  ).toEqual(shown.slice(0, 24).map((r) => r.vin));
+  await expect(query("page=1", "free")).rejects.toThrow();
 });
