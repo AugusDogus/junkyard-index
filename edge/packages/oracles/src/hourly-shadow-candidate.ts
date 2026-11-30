@@ -289,7 +289,7 @@ export function compareHourlyCandidates(
   );
 }
 
-function compareConfirmedPages(
+export function compareConfirmedPages(
   pages: readonly ConfirmedPage[],
   hourIndex: number,
   worker = candidateSearch,
