@@ -4,6 +4,7 @@ import { SqlClient } from "effect/sql";
 
 import { PolarConflict, type PolarEvent } from "./polar-event.ts";
 import { applyFencedBillingChanges } from "./polar-fenced-effects.ts";
+import { requireCandidateWriter } from "./polar-writer.ts";
 
 const conflict = (message: string) => new PolarConflict({ message });
 
@@ -18,6 +19,8 @@ const project = Effect.fnUntraced(function* (
   environment: "sandbox" | "production",
 ) {
   const sql = yield* SqlClient.SqlClient;
+
+  if (environment === "production") yield* requireCandidateWriter(event.organizationId);
 
   // The generation is also the ordering lock. Candidate billing is low-volume and a
   // single lock covers duplicate IDs that claim different customers or subscriptions.

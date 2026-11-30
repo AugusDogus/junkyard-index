@@ -9,11 +9,11 @@ export const verifyLegacyReceipt = Effect.fnUntraced(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   assert(Result.isFailure(yield* Effect.result(replayFencedPolarEvent(old))));
-  yield* sql`INSERT INTO billing.polar_admission_base SELECT true,'legacy',p.environment,p.organization_id,p.receipt_digest,o.source_backup_sha256,o.auth_generation,o.generation,repeat('a',64)
+  yield* sql`INSERT INTO billing.polar_admission_base SELECT true,repeat('e',64),p.environment,p.organization_id,p.receipt_digest,o.source_backup_sha256,o.auth_generation,o.generation,repeat('a',64)
     FROM billing.polar_generation p CROSS JOIN billing.operation_generation o`;
 
   const generation = {
-    generation: "legacy",
+    generation: "e".repeat(64),
     environment: "production",
     organization_id: old.organizationId,
     mode: "fenced",
@@ -47,6 +47,11 @@ export const verifyLegacyReceipt = Effect.fnUntraced(function* (
     yield* sql`INSERT INTO billing.polar_legacy_record VALUES('polar_admission_effect',${JSON.stringify([old.deliveryId, kind])},${JSON.stringify(effect)}::jsonb)`;
   }
 
+  assert(Result.isFailure(yield* Effect.result(replayFencedPolarEvent(old))));
+  yield* sql`UPDATE billing.polar_writer w SET mode='candidate', revision=1, environment=b.environment,
+    organization_id=b.organization_id, candidate_generation=b.polar_generation,
+    legacy_generation=b.legacy_generation, snapshot_digest=b.snapshot_digest, read_end='2026-11-30T01:00:02.000000Z'
+    FROM billing.polar_admission_base b WHERE b.singleton AND w.singleton`;
   assert.equal(yield* replayFencedPolarEvent(old), "repeated");
 
   const alias = {
@@ -58,6 +63,10 @@ export const verifyLegacyReceipt = Effect.fnUntraced(function* (
 
   assert.equal(yield* replayFencedPolarEvent(alias), "repeated");
   assert.equal(yield* replayFencedPolarEvent(alias), "duplicate");
+
+  yield* sql`UPDATE billing.polar_writer SET mode='fenced' WHERE singleton`;
+  assert(Result.isFailure(yield* Effect.result(replayFencedPolarEvent(alias))));
+  yield* sql`UPDATE billing.polar_writer SET mode='candidate' WHERE singleton`;
 
   for (const conflicting of [
     { ...old, digest: "bc".repeat(32) },
