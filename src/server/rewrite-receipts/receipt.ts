@@ -133,8 +133,14 @@ export function validateReceipt(
       ? hour
       : null;
   }
+  return validatedBuyerHour(receipt.index, body, now) ? hour : null;
+}
+
+export function validatedBuyerHour(index: number, body: unknown, now: number) {
+  const from = WINDOW_START + HOUR * index;
+  const to = from + HOUR;
   const r = buyer.safeParse(body);
-  if (!r.success || r.data.index !== receipt.index) return null;
+  if (!r.success || r.data.index !== index) return null;
   const { redis, source, logs } = r.data;
   const { limits, records } = redis.bucket;
   if (
@@ -164,6 +170,6 @@ export function validateReceipt(
       Math.abs(receivedAt - submission.sentAt) <= 600000 &&
       Buffer.byteLength(JSON.stringify(submission)) <= SHADOW_BYTES,
   )
-    ? hour
+    ? r.data
     : null;
 }
