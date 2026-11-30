@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHmac, createHash } from "node:crypto";
+import { verifySettlements } from "./polar-settlement-rehearsal.ts";
+import { createPolarAdmission } from "../src/migrations/polar-admission.ts";
 import { userInfo } from "node:os";
 import { PgClient } from "@effect/sql-pg";
 import { Config, Effect, Schema } from "effect";
@@ -51,10 +53,18 @@ const proof = (
   id: string,
   checksum: string,
   kinds: readonly string[],
+  options: {
+    organization?: string;
+    generation?: string;
+    disabled?: boolean;
+    evidence?: string;
+  } = {},
 ) => {
-  const effects = [...kinds]
-    .sort()
-    .map((kind) => ({ kind, disposition: "confirmed", evidenceSha256: "da".repeat(32) }));
+  const effects = [...kinds].sort().map((kind) => ({
+    kind,
+    disposition: options.disabled && kind === "conversion" ? "disabled" : "confirmed",
+    evidenceSha256: options.evidence ?? "da".repeat(32),
+  }));
 
   const mac = createHmac(
     "sha256",
@@ -64,8 +74,8 @@ const proof = (
       JSON.stringify([
         "junkyard-index/polar-completion/v1",
         source,
-        generation,
-        org,
+        options.generation ?? generation,
+        options.organization ?? org,
         id,
         checksum,
         effects.map((e) => [e.kind, e.disposition, e.evidenceSha256]),
@@ -76,8 +86,8 @@ const proof = (
   return {
     version: 1,
     source,
-    generation,
-    organizationId: org,
+    generation: options.generation ?? generation,
+    organizationId: options.organization ?? org,
     deliveryId: id,
     digest: checksum,
     effects,
@@ -89,6 +99,7 @@ const checked = Effect.fnUntraced(function* (socket: string) {
   const sql = yield* SqlClient.SqlClient;
   yield* createAuth;
   yield* createBillingHandoff;
+  yield* createPolarAdmission;
   yield* sql`INSERT INTO auth."user"(id,name,email) VALUES (${owner},'fixture','fixture@example.invalid')`;
   yield* sql`INSERT INTO billing.polar_generation(singleton,environment,organization_id,receipt_digest,read_start,read_end) VALUES(true,'production',${org},${generation},'2026-11-30T10:00:00Z','2026-11-30T10:00:10Z')`;
   yield* sql`INSERT INTO billing.polar_product VALUES('full','full'),('lite','lite')`;
@@ -97,6 +108,8 @@ const checked = Effect.fnUntraced(function* (socket: string) {
   const created = creation("subscription", "checkout");
 
   const original = {
+    deliveryId: "original",
+    digest: digest(created),
     type: created.type,
     organizationId: org,
     customerId: customer,
@@ -239,6 +252,31 @@ const checked = Effect.fnUntraced(function* (socket: string) {
     yield* sql`SELECT (SELECT count(*)::int FROM billing.polar_delivery) AS deliveries,(SELECT count(*)::int FROM billing.polar_effect) AS effects`,
     [{ deliveries: 1, effects: 3 }],
   );
+  const archivedState = state("2026-11-30T12:00:00.123455Z", ["lite", "lite"]);
+  yield* verifySettlements({
+    socket,
+    candidateKey,
+    generation,
+    raw: JSON.stringify(created),
+    fixture: (kinds, options) =>
+      proof("candidate-settled", "original", digest(created), kinds, options),
+    legacy: proof("legacy-completed", "original", digest(created), subscriptionKinds),
+    optionsFor: (id, checksum, kinds) => proof("candidate-settled", id, checksum, kinds),
+    allKinds: subscriptionKinds,
+    state: {
+      raw: JSON.stringify(archivedState),
+      event: {
+        type: archivedState.type,
+        customerId: customer,
+        externalId: owner,
+        organizationId: org,
+        occurredAt: archivedState.timestamp,
+        productIds: ["lite", "lite"],
+      },
+      redeliver: () => run("state-alias", archivedState),
+    },
+    redeliver: (claim) => run("fresh-id", created, claim),
+  });
   yield* Effect.logInfo(
     "Verified rollback admission through the signed CLI with a SELECT-only Postgres role.",
     { cases: cases.length + 1 },
