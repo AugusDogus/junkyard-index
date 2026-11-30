@@ -7,7 +7,9 @@ import localFont from "next/font/local";
  *
  * Ioskeley Mono v2.2.0 (github.com/ahatem/IoskeleyMono, SIL OFL 1.1, license
  * beside the files), an Iosevka build drawn after Berkeley Mono. The files
- * are subset to Latin, Latin-1, Latin Extended-A, punctuation and arrows.
+ * are subset to Latin, Latin-1, Latin Extended-A, punctuation and arrows,
+ * with every layout feature kept and the TrueType hinting stripped
+ * (pyftsubset --no-hinting), which browsers ignore on Apple devices.
  *
  * The site uses two weights, as backplaneworks.com does: 400 for text, 500
  * for headings, labels and emphasis (base.css maps strong and th to 500).
