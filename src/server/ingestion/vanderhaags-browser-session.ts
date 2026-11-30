@@ -1,3 +1,4 @@
+import { observeCrawlPage } from "./crawl-browser-observer";
 import { chromium } from "playwright-core";
 import { Effect } from "effect";
 import {
@@ -33,6 +34,7 @@ export function acquireVanderHaagsSession(sessions: BrowserSessionLifecycle) {
       (yield* Effect.tryPromise(() => browser.newContext({ userAgent })));
     const page =
       context.pages()[0] ?? (yield* Effect.tryPromise(() => context.newPage()));
+    yield* Effect.tryPromise(() => observeCrawlPage(page));
     let blocked = false;
     page.on("response", (response) => {
       if (
