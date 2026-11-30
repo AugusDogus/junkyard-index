@@ -9,10 +9,11 @@
   ],
   "type": "module",
   "scripts": {
+    "build:marketing": "bun run --cwd apps/marketing build",
     "lint": "oxlint --deny-warnings .",
     "format:check": "oxfmt --check .",
     "boundaries": "depcruise --config .dependency-cruiser.cjs .",
-    "check": "bun run lint && bun run format:check && bun run boundaries && knip && bun run typecheck && bun run test",
+    "check": "bun run lint && bun run format:check && bun run boundaries && knip && bun run typecheck && bun run test && bun run build:marketing",
     "typecheck": "tsc --noEmit",
     "test": "bun test ./packages ./apps"
   },

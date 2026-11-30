@@ -1,1 +1,9 @@
-{ "ignorePatterns": [".agents/**", "tools/oxlint/anti-slop/**", "**/dist/**", "**/.alchemy/**"] }
+{
+  "ignorePatterns": [
+    ".agents/**",
+    "tools/oxlint/anti-slop/**",
+    "**/dist/**",
+    "**/.alchemy/**",
+    "**/.astro/**"
+  ]
+}
