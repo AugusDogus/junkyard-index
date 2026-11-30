@@ -67,3 +67,19 @@ then reads both tables back in primary-key order. It compares row counts and
 SHA-256 digests over every column before committing the receipt. A retry with the
 same checksum returns the previous-load status. Independent crawler parity starts
 with subsequent accepted runs.
+
+## Compare vehicle projections
+
+Run the candidate projector on the captured raw vehicles and their yard metadata.
+The judge joins by source and code, pairs outputs by object ID, and compares all
+fields, including array order and nested objects. A missing, extra, or duplicate
+record fails the comparison. The command reports counts without logging records.
+
+```sh
+bun edge/packages/oracles/src/judge-projection.ts "$projector_golden_master"
+```
+
+The November 30 capture contained 436 vehicles from 92 sources. The judge
+compared 17,876 fields with zero differences, zero missing records and zero
+unexpected records. This comparison covers the projection supplied to the index.
+Query ranking, facets, pagination and service latency have separate judges.
