@@ -17,3 +17,13 @@ Each hour is identified by stream, zero-padded index and window start. Local sta
 A final manifest contains 48 ordered SHA-256 hashes. The separate judge verifies the manifest and every local file while its network and role directory are inaccessible; it writes aggregate counts and the SSR archive on the VM. The source-only buyer report records missing candidate comparisons. An absent browser or SSR observation, an incomplete log bracket or a later inventory checkpoint cannot establish historical search parity.
 
 The two streams make at most 96 initial source envelope downloads and 98 immutable sink objects including manifests. Source retries are capped by the admitting project. The VM stops between wakes. At 72 wakes of two minutes each the equivalent Boat usage is approximately $0.05 before included capacity. New recurring cost is $0 per month.
+
+## Retention and retirement
+
+Install archive.py next to wake.sh and install the archive service and timer in the same user-systemd directory. This controller only transfers the fixed reviewed hour files, two manifests and two numeric summaries using the Boat CLI. It takes the same VM lock as capture. It starts December 3 at 00:35 UTC, waits for both verified stream markers, and resumes incomplete transfers.
+
+The archive lives in the mode-0700 project cache directory ~/.cache/junkyard-index/rewrite-oracles/boat-observations-1796083200000. It checks each extracted hour against its manifest, checks all 96 again on the VM, and writes confirmation.json after the VM has stopped. Missing files, conflicts or checksum failures keep the VM recoverable. No source or sink request is needed during this transfer.
+
+When outstanding candidate work has finished, the project operator writes the SHA-256 of confirmation.json followed by a newline into the mode-0600 control file retire-<vm-id>-1796083200000. The archive job rechecks the retained data, the bound VM identity and its stopped state before requesting deletion. It records and verifies the deletion operation. A lost deletion acknowledgement requires locating the original Boat operation. The script preserves its submitted intent to avoid reissuing deletion.
+
+The production project retires the three verifier roles December 6 at 00:00 UTC. Retention for the 288 separate source-stage keys and the 99 receipt-store keys runs inside the trusted project environment. Those Blob capabilities stay with the project. Each object present gets a private verified backup before the project's December 10 cleanup.

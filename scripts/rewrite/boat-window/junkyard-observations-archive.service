@@ -1,0 +1,9 @@
+[Unit]
+Description=Retain verified Junkyard Index observation evidence
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 -I %h/.local/libexec/junkyard-observations/archive.py
+TimeoutStartSec=50min
+TimeoutStopSec=5min
