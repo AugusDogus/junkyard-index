@@ -5,6 +5,8 @@ import { Config, Effect, Option, Schema } from "effect";
 import { CaptureFailed, publishCapture } from "./private-capture.ts";
 import { parseRecordedRequest } from "./replay-request.ts";
 
+import { scanCount } from "./scan-search.ts";
+
 const Entry = Schema.Struct({
   timestamp: Schema.String,
   signature: Schema.String,
@@ -46,6 +48,8 @@ const program = Effect.gen(function* () {
 
   if (!eligible.length) return yield* failure("The log corpus contains zero replayable requests.");
 
+  const scanCounts = new Map<string, number>();
+
   const results = yield* Effect.forEach(eligible, (entry) =>
     Effect.gen(function* () {
       const spec = yield* parseRecordedRequest(entry.pathname, entry.requestBody);
@@ -57,12 +61,16 @@ const program = Effect.gen(function* () {
           : decodeSingle(entry.responseBody);
 
       const result = yield* search(spec);
+      const countKey = JSON.stringify({ ...spec, page: 0, hitsPerPage: 0 });
+      const scanned = scanCounts.get(countKey) ?? (yield* scanCount(spec));
+      scanCounts.set(countKey, scanned);
 
       return {
         timestamp: entry.timestamp,
         signature: entry.signature,
         expected,
         actual: result.nbHits,
+        scanned,
         countMatches: expected === result.nbHits,
         completeAnswer: Option.isSome(observed),
         pageMatches: Option.match(observed, {
@@ -83,13 +91,14 @@ const program = Effect.gen(function* () {
     replayed: results.length,
     completeAnswers: results.filter((r) => r.completeAnswer).length,
     countDifferences: results.filter((r) => !r.countMatches).length,
+    scanDifferences: results.filter((r) => r.scanned !== r.actual).length,
     pageDifferences: results.filter((r) => r.pageMatches === false).length,
   };
 
   yield* publishCapture(output, JSON.stringify({ summary, results }));
   yield* Effect.logInfo("Production search replay", summary);
 
-  if (summary.countDifferences || summary.pageDifferences)
+  if (summary.countDifferences || summary.pageDifferences || summary.scanDifferences)
     return yield* failure(
       "Search replay found differences. Reconcile the captured inventory timestamps and recorded counts before cutover.",
     );
