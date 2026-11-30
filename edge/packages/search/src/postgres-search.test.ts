@@ -326,3 +326,23 @@ test("guest text honors alternative tokens, exact phrases, exclusions and paid e
   await expect(query("make:Ford", true)).rejects.toThrow("advanced filters");
   await expect(query("Ford OR")).rejects.toThrow();
 });
+
+test("self-service recovery counts only additional visible full-service vehicles", async () => {
+  const [shown, all] = await Promise.all(
+    ["self_service", "all"].map((type) =>
+      db.runPromise(
+        searchGuest(new URLSearchParams({ yardTypes: type }), checkedSecond * 1000, ["ipullupull"]),
+      ),
+    ),
+  );
+
+  const visible = records.filter((row) => row.source !== "ipullupull");
+  expect(shown?.extraFullServiceCount).toBe(
+    visible.filter((row) => row.yardServiceType === "full_service").length,
+  );
+  expect(shown?.extraFullServiceCount).toBeGreaterThan(0);
+  expect(shown?.nbHits).toBe(
+    visible.filter((row) => row.yardTypes.includes("self_service")).length,
+  );
+  expect(all?.extraFullServiceCount).toBe(0);
+});

@@ -3,7 +3,7 @@ import { SqlClient } from "effect/sql";
 import type { BuyerAccess } from "./buyer-access.ts";
 import { buyerPagination } from "./buyer-access.ts";
 import { dashboardQuery } from "./dashboard-query.ts";
-import { SearchPageRows } from "./search-page.ts";
+import { GuestPageRows } from "./search-page.ts";
 import { vehicleSelection } from "./search.ts";
 
 export { InvalidDashboardSearch } from "./guest-text.ts";
@@ -31,7 +31,13 @@ export function searchGuest(
     );
 
     const { spec, sort, origin, radius } = query;
-    const base = yield* vehicleSelection(spec, hiddenSources);
+    const selfService = spec.service === "self_service";
+
+    const base = yield* vehicleSelection(
+      selfService ? { ...spec, service: null } : spec,
+      hiddenSources,
+    );
+
     const clauses = [];
 
     for (const term of query.keywords.exact) {
@@ -83,6 +89,15 @@ export function searchGuest(
       ? sql`${base.where} ${base.filtered ? sql`AND` : sql`WHERE`} ${sql.and(clauses)}`
       : base.where;
 
+    const shown = selfService
+      ? sql`${where} ${base.filtered || clauses.length ? sql`AND` : sql`WHERE`} service IN ('self_service','both')`
+      : where;
+
+    const counts = selfService
+      ? sql`count(*) FILTER (WHERE service IN ('self_service','both'))::int AS "nbHits",
+        count(*) FILTER (WHERE service='full_service')::int AS "extraFullServiceCount"`
+      : sql`count(*)::int AS "nbHits",0::int AS "extraFullServiceCount"`;
+
     const order = {
       newest: sql`known DESC,arrival_ts DESC,vin`,
       oldest: sql`known DESC,arrival_ts ASC,vin`,
@@ -94,11 +109,10 @@ export function searchGuest(
 
     const { hitsPerPage } = buyerPagination({ tier: "free", hiddenSources }, spec);
 
-    const [page] = yield* Schema.decodeUnknownEffect(SearchPageRows)(
-      yield* sql`SELECT
-      (SELECT count(*)::int FROM search.vehicle ${where}) AS "nbHits", array_to_json(ARRAY(
-        SELECT card FROM search.vehicle ${where} ORDER BY ${order} LIMIT ${hitsPerPage}
-      )) AS hits`,
+    const [page] = yield* Schema.decodeUnknownEffect(GuestPageRows)(
+      yield* sql`SELECT ${counts}, array_to_json(ARRAY(
+        SELECT card FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage}
+      )) AS hits FROM search.vehicle ${where}`,
     );
 
     return page;
