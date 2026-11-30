@@ -18,7 +18,7 @@ import { readDocumentApi } from "./dashboard/document.ts";
 import { Dashboard, type DashboardRenderer } from "./infrastructure/dashboard-worker.ts";
 import { Account, type ViewerService } from "./infrastructure/account-worker.ts";
 import { protectedRoute, sessionCookie } from "./account/guest-route.ts";
-import { Api } from "./infrastructure/api-worker.ts";
+import { Api, type InventoryReader } from "./infrastructure/api-worker.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
 import { serveModelPage } from "./infrastructure/model-page-route.ts";
 import { serveMakePage } from "./infrastructure/make-page-route.ts";
@@ -64,26 +64,23 @@ const redirect = (location: string) =>
 
 const decodeBinding = Schema.decodeUnknownEffect(FetchBinding);
 
-const fetchBinding = (
-  target: typeof FetchBinding.Type,
-  url: URL,
-  method: string,
-  authorization?: string,
-  cookie?: string,
-) =>
+const fetchBinding = (target: typeof FetchBinding.Type, url: URL, method: string) =>
   Effect.tryPromise({
     try: () =>
       target.fetch(
         new Request(url, {
           method,
           redirect: "manual",
-          headers: { ...(authorization && { authorization }), ...(cookie && { cookie }) },
         }),
       ),
     catch: () => new AssetUnavailable(),
   }).pipe(Effect.map(HttpServerResponse.fromWeb));
 
-const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account: ViewerService) {
+const serve = Effect.fnUntraced(function* (
+  dashboard: DashboardRenderer,
+  account: ViewerService,
+  api: InventoryReader,
+) {
   const request = yield* HttpServerRequest.HttpServerRequest;
 
   if (new URL(request.originalUrl).pathname === "/api/buyer-telemetry")
@@ -233,8 +230,11 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
     }
 
     if (overview) headers.set("x-jyi-billing-overview", overview);
-    const api = yield* decodeBinding(env[Api.LogicalId]);
-    const read = readDocumentApi(url.origin, request.headers.authorization ?? "", api);
+    const context = yield* Effect.context<never>();
+
+    const read = readDocumentApi(url.origin, (request) =>
+      Effect.runPromiseWith(context)(api.readInventory(request)),
+    );
 
     let response = yield* dashboard.render(
       new Request(auth ? AuthPage.documentUrl(url) : url, { headers }),
@@ -279,12 +279,16 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
     } else if (path === "/api/dashboard/search-filters")
       url.pathname = "/internal/dashboard-search-filters";
 
-    return yield* fetchBinding(
-      yield* decodeBinding(env[Api.LogicalId]),
-      url,
-      "GET",
-      request.headers.authorization,
-      path === "/api/dashboard/search-browse" ? undefined : sessionCookie(request.headers.cookie),
+    const cookie =
+      path === "/api/dashboard/search-browse" ? undefined : sessionCookie(request.headers.cookie);
+
+    return HttpServerResponse.fromWeb(
+      yield* api.readInventory(
+        new Request(url, {
+          headers: cookie ? { cookie } : {},
+          redirect: "manual",
+        }),
+      ),
     );
   }
 
@@ -293,11 +297,8 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
   const slug = legacyInventorySlug(path);
 
   if (sitemapKind(path) || slug) {
-    const lookup = yield* fetchBinding(
-      yield* decodeBinding(env[Api.LogicalId]),
-      url,
-      request.method,
-      request.headers.authorization,
+    const lookup = HttpServerResponse.fromWeb(
+      yield* api.readInventory(new Request(url, { method: request.method, redirect: "manual" })),
     );
 
     if (!slug) return lookup;
@@ -314,19 +315,7 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
   const assets = yield* decodeBinding(env.ASSETS);
 
   if (YardDetailRoute.parse(path)) {
-    const api = yield* decodeBinding(env[Api.LogicalId]);
-
-    const lookup = yield* Effect.tryPromise({
-      try: () =>
-        api.fetch(
-          new Request(url, {
-            method: "GET",
-            redirect: "manual",
-            headers: { authorization: request.headers.authorization ?? "" },
-          }),
-        ),
-      catch: () => new AssetUnavailable(),
-    });
+    const lookup = yield* api.readInventory(new Request(url, { redirect: "manual" }));
 
     if (lookup.status === 200) {
       const wire = yield* Effect.tryPromise({
@@ -431,12 +420,12 @@ export default Marketing.make(
     };
   }),
   Effect.gen(function* () {
-    yield* Cloudflare.Workers.bindWorker(Api);
+    const api = yield* Cloudflare.Workers.bindWorker(Api);
     const account = yield* Cloudflare.Workers.bindWorker(Account);
     const dashboard = yield* Cloudflare.Workers.bindWorker(Dashboard);
 
     return {
-      fetch: serve(dashboard, account).pipe(
+      fetch: serve(dashboard, account, api).pipe(
         Effect.tapCause(reportFailure("marketing.fetch")),
         Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
         Effect.map(HttpServerResponse.setHeader("cache-control", "private, no-store")),
