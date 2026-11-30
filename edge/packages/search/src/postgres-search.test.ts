@@ -292,7 +292,9 @@ test("radius requires an origin and malformed coordinates or server-owned grants
     db.runPromise(searchGuest(new URLSearchParams(raw), checkedSecond * 1000, []));
 
   expect((await query("yardTypes=all&radius=25&lat=0&lng=0")).nbHits).toBe(0);
-  expect((await query("yardTypes=all&radius=25&lat=41&lng=-93")).nbHits).toBe(records.length);
+  const nearby = await query("yardTypes=all&radius=25&lat=41&lng=-93");
+  expect(nearby.nbHits).toBe(records.length);
+  expect(nearby.hits[0]?._rankingInfo).toEqual({ geoDistance: 0 });
   expect((await query("yardTypes=all&radius=25")).nbHits).toBe(records.length);
 
   for (const raw of [

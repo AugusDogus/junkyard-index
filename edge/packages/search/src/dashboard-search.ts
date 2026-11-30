@@ -107,11 +107,15 @@ export function searchGuest(
       distance: distance ? sql`${distance} ASC,${base.order}` : base.order,
     }[sort];
 
+    const card = distance
+      ? sql`card || jsonb_build_object('_rankingInfo',jsonb_build_object('geoDistance',round(${distance})::int))`
+      : sql`card`;
+
     const { hitsPerPage } = buyerPagination({ tier: "free", hiddenSources }, spec);
 
     const [page] = yield* Schema.decodeUnknownEffect(GuestPageRows)(
       yield* sql`SELECT ${counts}, array_to_json(ARRAY(
-        SELECT card FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage}
+        SELECT ${card} FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage}
       )) AS hits FROM search.vehicle ${where}`,
     );
 
