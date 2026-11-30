@@ -97,7 +97,7 @@ jobs:
         run: |
           mkdir -p test-results
           inputs=$(find test-timings-input -name '*.json' -printf '--timings=%p ')
-          bun test src --shard=${{ matrix.shard }}/8 --parallel=2 --no-isolate --timings=test-results/timings.json $inputs --update-timings --reporter=junit --reporter-outfile=test-results/junit.xml
+          bun test ./src --shard=${{ matrix.shard }}/8 --parallel=2 --no-isolate --timings=test-results/timings.json $inputs --update-timings --reporter=junit --reporter-outfile=test-results/junit.xml
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:
