@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { PgClient } from "@effect/sql-pg";
-import { search } from "@junkyard-index/search";
+import { candidateSearch } from "./candidate-search.ts";
 import { Config, Effect, Option, Schema } from "effect";
 import { CaptureFailed, publishCapture } from "./private-capture.ts";
 import { parseRecordedRequest } from "./replay-request.ts";
@@ -48,6 +48,7 @@ const program = Effect.gen(function* () {
 
   if (!eligible.length) return yield* failure("The log corpus contains zero replayable requests.");
 
+  const search = yield* candidateSearch;
   const scanCounts = new Map<string, number>();
 
   const results = yield* Effect.forEach(eligible, (entry) =>
@@ -71,6 +72,7 @@ const program = Effect.gen(function* () {
         expected,
         actual: result.nbHits,
         scanned,
+        workerRoundTripMs: result.elapsedMs,
         countMatches: expected === result.nbHits,
         completeAnswer: Option.isSome(observed),
         pageMatches: Option.match(observed, {
