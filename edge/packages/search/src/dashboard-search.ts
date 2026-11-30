@@ -129,12 +129,36 @@ export function searchGuest(
       SELECT ${card} FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage}
     ))`;
 
-    const result =
-      params.size === 0 && selfService
-        ? sql`SELECT totals.*, ${hits} AS hits FROM (
-          ${defaultGuestCountRows(sql, hiddenSources, sql`SELECT ${counts} FROM search.vehicle ${where}`)}
-        ) totals`
-        : sql`SELECT ${counts}, ${hits} AS hits FROM search.vehicle ${where}`;
+    const exactCounts = sql`SELECT ${counts} FROM search.vehicle ${where}`;
+    let result = sql`SELECT ${counts}, ${hits} AS hits FROM search.vehicle ${where}`;
+
+    if (params.size === 0 && selfService) {
+      result = sql`SELECT totals.*, ${hits} AS hits FROM (
+        ${defaultGuestCountRows(sql, hiddenSources, exactCounts)}
+      ) totals`;
+    } else if (
+      sort === "newest" &&
+      !distance &&
+      spec.terms.length > 0 &&
+      !query.keywords.exact.length &&
+      !query.keywords.alternatives.length
+    ) {
+      // Walking the newest index takes about pageSize * relationRows / visibleHits
+      // entries to fill a page. Sort the text candidates when there are fewer.
+      // A stale relation estimate only changes which equivalent page is read.
+      result = sql`WITH totals AS MATERIALIZED (${exactCounts})
+        SELECT totals.*, CASE WHEN "nbHits" = 0 THEN '[]'::json WHEN
+          "nbHits"::bigint * ("nbHits"::bigint + "extraFullServiceCount") <= ${hitsPerPage}::bigint *
+            (SELECT reltuples::bigint FROM pg_catalog.pg_class WHERE oid='search.vehicle'::regclass)
+        THEN (
+          WITH candidates AS MATERIALIZED (
+            SELECT vin,known,arrival_ts,card FROM search.vehicle ${shown}
+          )
+          SELECT array_to_json(ARRAY(
+            SELECT card FROM candidates ORDER BY ${order} LIMIT ${hitsPerPage}
+          ))
+        ) ELSE ${hits} END AS hits FROM totals`;
+    }
 
     const [page] = yield* Schema.decodeUnknownEffect(GuestPageRows)(yield* result);
 
