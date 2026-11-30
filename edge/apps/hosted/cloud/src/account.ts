@@ -1,3 +1,4 @@
+import { readSavedSearches, writeSavedSearch } from "./account/saved-searches/service.ts";
 import {
   sandboxBilling,
   sandboxBillingKey,
@@ -57,6 +58,18 @@ export default Account.make(
       new RpcCallError({ method, cause: "Private form service unavailable." });
 
     return Account.of({
+      readSavedSearches: (cookie) =>
+        signer.pipe(
+          Effect.flatMap((secret) => readSavedSearches(cookie, secret)),
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("readSavedSearches")),
+        ),
+      writeSavedSearch: (cookie, command) =>
+        signer.pipe(
+          Effect.flatMap((secret) => writeSavedSearch(cookie, secret, command)),
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("writeSavedSearch")),
+        ),
       billingOverview: (cookie) =>
         signer.pipe(
           Effect.flatMap((secret) => accountSession(cookie, secret)),
