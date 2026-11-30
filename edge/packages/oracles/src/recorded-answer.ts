@@ -26,22 +26,45 @@ export function recordedAnswer(path: string, body: string) {
     : single(body);
 }
 
-export function compareRecordedAnswer(path: string, body: string, candidate: typeof Answer.Type) {
+// The request-level flag applies to the single-index or single-query batch
+// accepted by parseRecordedRequest. Multi-query batches need per-query evidence.
+export function recordedCountPrecision(
+  result: Option.Option<typeof Recorded.Type>,
+  requestExhaustiveNbHits?: boolean,
+) {
+  const answer = Option.getOrUndefined(result);
+
+  const responseFlag = Schema.is(Exhaustive)(answer?.exhaustive)
+    ? answer.exhaustive.nbHits
+    : Schema.is(Schema.Boolean)(answer?.exhaustiveNbHits)
+      ? answer.exhaustiveNbHits
+      : undefined;
+
+  if (
+    responseFlag !== undefined &&
+    requestExhaustiveNbHits !== undefined &&
+    responseFlag !== requestExhaustiveNbHits
+  )
+    return "conflicting";
+
+  const flag = responseFlag ?? requestExhaustiveNbHits;
+
+  return flag === undefined ? "unknown" : flag ? "exact" : "estimated";
+}
+
+export function compareRecordedAnswer(
+  path: string,
+  body: string,
+  candidate: typeof Answer.Type,
+  requestExhaustiveNbHits?: boolean,
+) {
   const result = recordedAnswer(path, body);
+  const countPrecision = recordedCountPrecision(result, requestExhaustiveNbHits);
 
   if (Option.isNone(result))
-    return {
-      orderedIdsMatch: null,
-      responseCountMatches: null,
-      countPrecision: "unknown",
-    } as const;
-  const answer = result.value;
+    return { orderedIdsMatch: null, responseCountMatches: null, countPrecision } as const;
 
-  const exhaustive = Schema.is(Exhaustive)(answer.exhaustive)
-    ? answer.exhaustive.nbHits
-    : Schema.is(Schema.Boolean)(answer.exhaustiveNbHits)
-      ? answer.exhaustiveNbHits
-      : null;
+  const answer = result.value;
 
   return {
     orderedIdsMatch: isDeepStrictEqual(
@@ -49,6 +72,6 @@ export function compareRecordedAnswer(path: string, body: string, candidate: typ
       candidate.hits.map((h) => h.objectID),
     ),
     responseCountMatches: answer.nbHits === candidate.nbHits,
-    countPrecision: exhaustive === null ? "unknown" : exhaustive ? "exact" : "estimated",
+    countPrecision,
   } as const;
 }

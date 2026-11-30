@@ -62,3 +62,18 @@ test("unrecognized precision metadata still compares complete counts and ordered
     countPrecision: "unknown",
   });
 });
+
+test("request-level precision survives a truncated answer and conflicting flags remain visible", () => {
+  const candidate = { hits, nbHits: 1 };
+  expect(compareRecordedAnswer("/1/indexes/vehicles/query", '{"hits":[', candidate, false)).toEqual(
+    {
+      orderedIdsMatch: null,
+      responseCountMatches: null,
+      countPrecision: "estimated",
+    },
+  );
+  const body = JSON.stringify({ ...candidate, exhaustive: { nbHits: true } });
+  expect(
+    compareRecordedAnswer("/1/indexes/vehicles/query", body, candidate, false).countPrecision,
+  ).toBe("conflicting");
+});
