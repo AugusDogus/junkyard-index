@@ -395,6 +395,47 @@ test("closing the account menu returns focus to its trigger after keyboard use o
   }
 }, 20_000);
 
+for (const { width, pinned } of [
+  { width: 390, pinned: 65 },
+  { width: 640, pinned: 73 },
+  { width: 1440, pinned: 73 },
+]) {
+  test(`only the brand row stays pinned on phones, the whole header from md: ${width}px`, async () => {
+    const page = await openHeader("/junkyards/texas?signed-in=1", width);
+    try {
+      const nav = page
+        .getByRole("navigation", { name: "Main", exact: true })
+        .filter({ visible: true });
+      const layout = () =>
+        Promise.all([
+          page.locator("header").boundingBox(),
+          nav.boundingBox(),
+        ]).then(([header, links]) => {
+          if (!header || !links) throw new Error("header or nav not rendered");
+          return { header, links };
+        });
+      // At rest the links sit right under the brand row.
+      const rest = await layout();
+      expect(rest.links.y).toBeGreaterThanOrEqual(rest.header.y);
+      expect(rest.links.y).toBeLessThan(rest.header.y + rest.header.height + 1);
+      await page.evaluate(() => {
+        const root = document.getElementById("root");
+        if (root) root.style.minHeight = "5000px";
+        window.scrollTo(0, 600);
+      });
+      const scrolled = await layout();
+      expect(scrolled.header.y).toBe(0);
+      expect(scrolled.header.height).toBe(pinned);
+      // On phones the links scroll away; from md they live in the header.
+      if (width < 768)
+        expect(scrolled.links.y + scrolled.links.height).toBeLessThan(0);
+      else expect(scrolled.links.y).toBe(0);
+    } finally {
+      await closePage(page);
+    }
+  }, 20_000);
+}
+
 for (const width of [390, 1440]) {
   test(`an open account menu keeps the sticky header in view after scrolling: ${width}px`, async () => {
     const page = await openHeader("/junkyards/texas?signed-in=1", width);
