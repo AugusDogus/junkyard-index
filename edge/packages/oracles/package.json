@@ -42,7 +42,9 @@
     "capture:publication-history": "bun src/capture-publication-history.ts",
     "judge:model-assets": "bun src/judge-model-assets.ts",
     "judge:yard-listings": "bun src/judge-yard-listings.ts",
-    "capture:yard-context": "bun src/capture-yard-context.ts"
+    "capture:yard-context": "bun src/capture-yard-context.ts",
+    "capture:billing-state": "bun src/capture-billing-state.ts",
+    "import:billing-state": "bun src/import-billing-state.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",

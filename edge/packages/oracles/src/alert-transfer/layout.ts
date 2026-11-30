@@ -189,7 +189,7 @@ export function readTable(db: AuthSqlite, table: Relation) {
 
 export const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
-export function receipt(table: Relation, rows: readonly string[]) {
+export function receipt(table: Relation | "billing_operation", rows: readonly string[]) {
   const hash = createHash("sha256");
 
   for (const row of rows) hash.update(createHash("sha256").update(row).digest());
