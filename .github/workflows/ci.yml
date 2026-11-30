@@ -27,6 +27,7 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run check
+          bun run --cwd apps/hosted/cloud check:crawl-budget
       - run: bun run lint
       - run: bun run typecheck
       - run: bun test scripts/verify-test-shards.test.ts

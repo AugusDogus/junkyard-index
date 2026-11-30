@@ -5,6 +5,8 @@
   "sideEffects": false,
   "main": "./alchemy.run.ts",
   "scripts": {
+    "check:crawl-budget": "bash scripts/check-crawl-budget.sh",
+    "verify:crawl-budget": "bun scripts/verify-crawl-budget.ts",
     "check:marketing-build": "bun scripts/check-marketing-build.ts",
     "plan": "alchemy plan --profile junkyard-index-rewrite",
     "deploy": "alchemy deploy --profile junkyard-index-rewrite",
