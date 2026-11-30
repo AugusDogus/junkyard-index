@@ -1,3 +1,5 @@
+import { telemetryBindings } from "../alchemy.telemetry.ts";
+import { reportFailure } from "./telemetry/sentry.ts";
 import { AlchemyContext } from "alchemy/AlchemyContext";
 import { BuyerAccess, search, searchForBuyer, SearchSpec } from "@junkyard-index/search";
 import { AlertRequest, matchAlert } from "@junkyard-index/search/alert-match";
@@ -86,7 +88,7 @@ export default Api.make(
       build: workerBuild,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat" as const] },
       workersDev: true,
-      env: { [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
+      env: { ...(yield* telemetryBindings), [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
     };
 
     if (dev) return props;
@@ -160,6 +162,7 @@ export default Api.make(
 
         return yield* action.pipe(
           Effect.provide(database),
+          Effect.tapCause(reportFailure("api.read")),
           Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
         );
       }),

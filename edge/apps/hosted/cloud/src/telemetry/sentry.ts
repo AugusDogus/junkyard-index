@@ -1,0 +1,90 @@
+import { CloudflareClient, createTransport, Scope } from "@sentry/cloudflare";
+import { Cause, Config, Effect, Option, Schema } from "effect";
+
+import { SentrySettings } from "./sentry-settings.ts";
+
+type Operation =
+  | "marketing.fetch"
+  | "api.read"
+  | "api.search"
+  | "dashboard.render"
+  | "account.viewer";
+
+class ExportFailed extends Schema.TaggedError<ExportFailed>()("SentryExportFailed", {}) {}
+
+// Only a boundary name and the failure class cross the transport. DB diagnostics,
+// OAuth parameters, cookies, query text and URLs can all occur in a thrown value.
+export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unknown>) =>
+  Effect.gen(function* () {
+    if (Cause.hasInterruptsOnly(cause)) return;
+    const settings = yield* Config.String("JUNKYARD_WORKER_SENTRY").pipe(Config.option);
+
+    if (Option.isNone(settings)) return;
+
+    const config = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(SentrySettings))(
+      settings.value,
+    );
+
+    const kind = Cause.hasDies(cause) ? "WorkerDefect" : "WorkerFailure";
+
+    const client = yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const client = new CloudflareClient({
+          ...config,
+          integrations: [],
+          sendDefaultPii: false,
+          tracesSampleRate: 0,
+          stackParser: () => [],
+          transport: (options) =>
+            createTransport(options, async (request) => {
+              const response = await fetch(options.url, {
+                method: "POST",
+                redirect: "manual",
+                signal: AbortSignal.timeout(1500),
+                body: Schema.is(Schema.String)(request.body)
+                  ? request.body
+                  : new Uint8Array(request.body),
+              });
+
+              await response.arrayBuffer();
+
+              return {
+                statusCode: response.status,
+                headers: {
+                  "x-sentry-rate-limits": response.headers.get("x-sentry-rate-limits"),
+                  "retry-after": response.headers.get("retry-after"),
+                },
+              };
+            }),
+        });
+
+        client.init();
+
+        return client;
+      }),
+      (client) => Effect.sync(() => client.dispose()),
+    );
+
+    const scope = new Scope();
+    scope.setClient(client);
+    client.captureEvent(
+      {
+        level: "error",
+        fingerprint: [operation, kind],
+        tags: { operation },
+        exception: { values: [{ type: kind, value: operation + " failed" }] },
+      },
+      undefined,
+      scope,
+    );
+
+    const flushed = yield* Effect.tryPromise({
+      try: () => client.flush(2000),
+      catch: () => new ExportFailed(),
+    });
+
+    if (!flushed) return yield* new ExportFailed();
+  }).pipe(
+    Effect.scoped,
+    Effect.catchCause(() => Effect.logWarning("Worker error export failed", { operation })),
+  );

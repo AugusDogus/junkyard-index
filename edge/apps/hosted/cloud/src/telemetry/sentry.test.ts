@@ -1,0 +1,87 @@
+import { expect, spyOn, test } from "bun:test";
+import { Stage } from "alchemy/Stage";
+import { ConfigProvider, Effect, Result } from "effect";
+import { telemetryBindings } from "../../alchemy.telemetry.ts";
+import { reportFailure } from "./sentry.ts";
+
+test("parallel replays emit zero bindings even with production configuration present", async () => {
+  const bindings = await Effect.runPromise(
+    telemetryBindings.pipe(
+      Effect.provideService(Stage, "parallel"),
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromUnknown({
+            JUNKYARD_TELEMETRY_ENABLED: "true",
+            JUNKYARD_PRODUCTION_SENTRY_DSN: "must-not-be-read",
+          }),
+        ),
+      ),
+    ),
+  );
+
+  expect(bindings).toEqual({});
+});
+
+test("a Worker failure reaches the loopback Sentry envelope without request or exception content", async () => {
+  const envelopes: string[] = [];
+
+  const sink = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      expect(new URL(request.url).pathname).toBe("/api/1/envelope/");
+      envelopes.push(await request.text());
+
+      return Response.json({});
+    },
+  });
+
+  const outbound = spyOn(globalThis, "fetch");
+
+  try {
+    const binding = await Effect.runPromise(
+      telemetryBindings.pipe(
+        Effect.provideService(Stage, "verification"),
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              JUNKYARD_TELEMETRY_ENABLED: "true",
+              JUNKYARD_TELEMETRY_RELEASE: "fixture",
+              JUNKYARD_TELEMETRY_LOCAL_PORT: String(sink.port),
+            }),
+          ),
+        ),
+      ),
+    );
+
+    const environment = ConfigProvider.layer(ConfigProvider.fromUnknown(binding));
+    const privateError = new Error("raw-query cookie=session-marker");
+
+    const out = await Effect.runPromise(
+      Effect.fail(privateError).pipe(
+        Effect.tapCause(reportFailure("api.search")),
+        Effect.result,
+        Effect.provide(environment),
+      ),
+    );
+
+    expect(Result.isFailure(out) && out.failure === privateError).toBe(true);
+    await Effect.runPromise(
+      Effect.succeed(400).pipe(
+        Effect.tapCause(reportFailure("api.read")),
+        Effect.provide(environment),
+      ),
+    );
+    expect(envelopes).toHaveLength(1);
+    expect(envelopes[0]).toContain("api.search");
+    expect(envelopes[0]).toContain("WorkerFailure");
+    expect(envelopes[0]).toContain('"environment":"verification"');
+    expect(envelopes[0]).not.toContain("session-marker");
+    expect(envelopes[0]).not.toContain("raw-query");
+    // workerd supports manual and follow. Only manual keeps exports on the configured collector.
+    expect(outbound.mock.calls.every(([, init]) => init?.redirect === "manual")).toBe(true);
+  } finally {
+    outbound.mockRestore();
+    await sink.stop(true);
+  }
+});

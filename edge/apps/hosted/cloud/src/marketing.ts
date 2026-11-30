@@ -1,6 +1,8 @@
 import type { BillingOverview } from "./subscriptions/billing-overview.ts";
 import { unsubscribeResponse } from "./subscriptions/unsubscribe-route.ts";
 import { formResponse } from "./forms/route.ts";
+import { telemetryBindings } from "../alchemy.telemetry.ts";
+import { reportFailure } from "./telemetry/sentry.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, Option, Predicate, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -368,7 +370,7 @@ export default Marketing.make(
       build: marketingBuild,
       compatibility: marketingCompatibility,
       workersDev: true,
-      env: { [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
+      env: { ...(yield* telemetryBindings), [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
       assets: {
         directory: site.outdir,
         hash: site.hash.output,
@@ -385,6 +387,7 @@ export default Marketing.make(
 
     return {
       fetch: serve(dashboard, account).pipe(
+        Effect.tapCause(reportFailure("marketing.fetch")),
         Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
         Effect.map(HttpServerResponse.setHeader("cache-control", "private, no-store")),
       ),
