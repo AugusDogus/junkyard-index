@@ -35,6 +35,10 @@ END $$;
 ROLLBACK;
 DO $$ BEGIN ASSERT (SELECT valid FROM search.default_count_receipt), 'rollback lost prior receipt'; END $$;
 BEGIN;
+UPDATE search.facet_count SET source='alshned',location_code='bristol' WHERE service='self_service';
+DO $$ BEGIN ASSERT NOT search.verify_default_count(), 'matching service totals hid a source change'; END $$;
+ROLLBACK;
+BEGIN;
 DELETE FROM inventory.vehicle WHERE vin='first';
 DO $$ BEGIN ASSERT NOT (SELECT valid FROM search.default_count_receipt), 'FK cascade left stale receipt'; END $$;
 ROLLBACK;
@@ -47,3 +51,22 @@ DELETE FROM search.default_count_receipt;
 DO $$ BEGIN ASSERT search.verify_default_count(), 'validated refresh failed to reestablish receipt'; END $$;
 ROLLBACK;
 SQL
+
+# Until the writer commits, an independent reader must see the previous
+# complete counts and cards, including after verification in the writer.
+coproc WRITER { "${db[@]}"; }
+writer_pid=$WRITER_PID
+printf '%s\n' "BEGIN; UPDATE search.vehicle SET service='full_service' WHERE vin='third'; SELECT 'partial';" >&"${WRITER[1]}"
+read -rt 10 marker <&"${WRITER[0]}"
+test "$marker" = partial
+bun run verify:default-guest-page 2 1
+printf '%s\n' "UPDATE search.facet_count SET service='full_service' WHERE source='row52' AND service='self_service'; SELECT search.verify_default_count();" >&"${WRITER[1]}"
+read -rt 10 marker <&"${WRITER[0]}"
+test "$marker" = t
+bun run verify:default-guest-page 2 1
+printf '%s\n' 'COMMIT;' '\q' >&"${WRITER[1]}"
+wait "$writer_pid"
+bun run verify:default-guest-page 1 2
+"${db[@]}" -c 'TRUNCATE search.facet_count'
+bun run verify:default-guest-page 1 2
+echo "Verified both service counts, cards, dirty projection fallback and transaction visibility."

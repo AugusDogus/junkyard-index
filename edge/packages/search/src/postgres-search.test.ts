@@ -378,3 +378,17 @@ test("self-service recovery counts only additional visible full-service vehicles
   );
   expect(all?.extraFullServiceCount).toBe(0);
 });
+
+test("default guest counts match the exact vehicle scan with visible or hidden sources", async () => {
+  for (const hidden of [[], ["allied"], ["ipullupull"], ["ipullupull", "allied"]] as const) {
+    const exact = await db.runPromise(
+      searchGuest(new URLSearchParams("sort=newest"), checkedSecond * 1000, hidden),
+    );
+
+    const indexed = await db.runPromise(
+      searchGuest(new URLSearchParams(), checkedSecond * 1000, hidden),
+    );
+
+    expect(indexed).toEqual(exact);
+  }
+});

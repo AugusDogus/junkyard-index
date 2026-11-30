@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { BuyerAccess } from "./buyer-access.ts";
 import { buyerPagination } from "./buyer-access.ts";
+import { defaultGuestCountRows } from "./default-guest-count.ts";
 import { dashboardQuery } from "./dashboard-query.ts";
 import { phraseFields } from "./phrase-index.ts";
 import { GuestPageRows } from "./search-page.ts";
@@ -124,11 +125,18 @@ export function searchGuest(
 
     const { hitsPerPage } = buyerPagination({ tier: "free", hiddenSources }, spec);
 
-    const [page] = yield* Schema.decodeUnknownEffect(GuestPageRows)(
-      yield* sql`SELECT ${counts}, array_to_json(ARRAY(
-        SELECT ${card} FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage}
-      )) AS hits FROM search.vehicle ${where}`,
-    );
+    const hits = sql`array_to_json(ARRAY(
+      SELECT ${card} FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage}
+    ))`;
+
+    const result =
+      params.size === 0 && selfService
+        ? sql`SELECT totals.*, ${hits} AS hits FROM (
+          ${defaultGuestCountRows(sql, hiddenSources, sql`SELECT ${counts} FROM search.vehicle ${where}`)}
+        ) totals`
+        : sql`SELECT ${counts}, ${hits} AS hits FROM search.vehicle ${where}`;
+
+    const [page] = yield* Schema.decodeUnknownEffect(GuestPageRows)(yield* result);
 
     return page;
   });
