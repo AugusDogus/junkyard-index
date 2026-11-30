@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/search.ts",
+    "./dashboard": "./src/dashboard-search.ts",
     "./alert-preview": "./src/alert-preview.ts",
     "./alert-match": "./src/alert-match.ts",
     "./url": "./src/search-url.ts",
