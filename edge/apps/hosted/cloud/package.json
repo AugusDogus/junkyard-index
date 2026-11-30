@@ -63,6 +63,7 @@
   "devDependencies": {
     "@effect/platform-bun": "4.1.4",
     "@effect/platform-node": "4.1.4",
+    "@effect/sql-pglite": "4.1.4",
     "legacy-better-auth": "npm:better-auth@1.6.23"
   }
 }

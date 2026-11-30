@@ -1,3 +1,4 @@
+import { searchSort } from "./search-sort.ts";
 import type { BuyerAccess } from "./buyer-access.ts";
 import { guestText, InvalidDashboardSearch } from "./guest-text.ts";
 import { IngestionSource } from "@junkyard-index/inventory/source";
@@ -6,24 +7,6 @@ import { alertVinGroups } from "./alert-vin-pattern.ts";
 import { SearchUrl } from "./search-url.ts";
 import { SearchSpec } from "./search.ts";
 import { typedYears } from "./typed-years.ts";
-
-const Sort = Schema.Literals([
-  "newest",
-  "oldest",
-  "year-desc",
-  "year-asc",
-  "relevance",
-  "distance",
-]);
-
-const aliases = new Map([
-  ["vehicles", "relevance"],
-  ["vehicles_oldest", "oldest"],
-  ["vehicles_newest", "newest"],
-  ["vehicles_year_desc", "year-desc"],
-  ["vehicles_year_asc", "year-asc"],
-  ["vehicles_distance", "distance"],
-]);
 
 const coordinate = (min: number, max: number) =>
   Schema.Finite.check(Schema.isBetween({ minimum: min, maximum: max }));
@@ -104,9 +87,9 @@ export function dashboardQuery(
     );
 
     const rawSort = url.sort ?? "newest";
-    const sort = aliases.get(rawSort) ?? rawSort;
+    const sort = searchSort(rawSort);
 
-    if (!Schema.is(Sort)(sort)) return yield* fail("Unknown search sort.");
+    if (!sort) return yield* fail("Unknown search sort.");
     const lat = params.get("lat");
     const lng = params.get("lng");
 

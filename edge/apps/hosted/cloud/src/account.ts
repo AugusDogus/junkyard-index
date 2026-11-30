@@ -1,3 +1,4 @@
+import { readSavedSearches, writeSavedSearch } from "./account/saved-searches/service.ts";
 import {
   sandboxBilling,
   sandboxBillingKey,
@@ -13,7 +14,7 @@ import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { accountSession, sessionIdentity } from "./account/session.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { Account } from "./infrastructure/account-worker.ts";
-import { marketingCompatibility, workerBuild } from "./infrastructure/worker-build.ts";
+import { accountBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
 
 const keyName = "PARALLEL_AUTH_SECRET";
 
@@ -46,7 +47,7 @@ export default Account.make(
     return {
       main: import.meta.url,
       workersDev: false,
-      build: workerBuild,
+      build: accountBuild,
       compatibility: marketingCompatibility,
       env: Option.isSome(billingConfig)
         ? { ...env, [sandboxBillingKey]: billingConfig.value }
@@ -60,6 +61,18 @@ export default Account.make(
       new RpcCallError({ method, cause: "Private form service unavailable." });
 
     return Account.of({
+      readSavedSearches: (cookie) =>
+        signer.pipe(
+          Effect.flatMap((secret) => readSavedSearches(cookie, secret)),
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("readSavedSearches")),
+        ),
+      writeSavedSearch: (cookie, command) =>
+        signer.pipe(
+          Effect.flatMap((secret) => writeSavedSearch(cookie, secret, command)),
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("writeSavedSearch")),
+        ),
       billingOverview: (cookie) =>
         signer.pipe(
           Effect.flatMap((secret) => accountSession(cookie, secret)),
