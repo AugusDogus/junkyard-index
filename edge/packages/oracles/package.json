@@ -7,9 +7,11 @@
     "test": "bun test src",
     "capture:turso": "bun src/capture-turso.ts",
     "capture:inventory": "bun src/capture-inventory.ts",
-    "judge:projection": "bun src/judge-projection.ts"
+    "judge:projection": "bun src/judge-projection.ts",
+    "replay:search": "bun src/replay-search.ts"
   },
   "dependencies": {
+    "@effect/sql-pg": "4.1.4",
     "@junkyard-index/inventory": "workspace:*",
     "@junkyard-index/search": "workspace:*",
     "effect": "4.1.4"
