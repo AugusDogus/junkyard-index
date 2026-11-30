@@ -137,6 +137,7 @@ const judge = Effect.gen(function* () {
 
   const result = {
     recordedCount: Number(reportedCount),
+    reportedMinusHistorical: Number(reportedCount) - counts.historical,
     countPrecision: recordedCountPrecision(answer, entry.requestExhaustiveNbHits),
     ...counts,
     scan,
@@ -152,7 +153,7 @@ const judge = Effect.gen(function* () {
 
   if (
     result.countPrecision === "conflicting" ||
-    counts.historical !== result.recordedCount ||
+    (result.reportedMinusHistorical !== 0 && result.countPrecision !== "estimated") ||
     missingRecordedIds ||
     counts.retainedOutsideResult ||
     counts.otherAdditions ||
