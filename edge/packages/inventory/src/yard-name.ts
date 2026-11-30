@@ -106,4 +106,21 @@ function resolve({ source, name: rawName, city, operator, inventoryUrl }: YardNa
   return name;
 }
 
-export const YardName = { resolve } as const;
+export const YardName = {
+  resolve,
+  headline(name: string, operator: string | null): string {
+    const [brand, ...location] = name.split(" - ");
+
+    if (
+      !operator ||
+      !brand ||
+      location.length === 0 ||
+      operator.toLowerCase() === brand.toLowerCase() ||
+      !operator.toLowerCase().endsWith(brand.toLowerCase())
+    ) {
+      return name;
+    }
+
+    return [operator, ...location].join(" - ");
+  },
+} as const;

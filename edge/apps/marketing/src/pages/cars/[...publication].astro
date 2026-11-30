@@ -1,9 +1,7 @@
 ---
 import { MakeBoard } from "@junkyard-index/inventory/car-catalog";
 import { Schema } from "effect";
-import SiteHead from "../../components/SiteHead.astro";
-import PublicLayout from "../../layouts/PublicLayout.astro";
-import { siteOrigin } from "../../content/site-origin.ts";
+import InventoryLayout from "../../layouts/InventoryLayout.astro";
 
 export function getStaticPaths() {
   const input = process.env.CARS_MAKE_BOARD;
@@ -25,25 +23,8 @@ const title = "Junkyard Inventory by Make";
 const description = "Every make in the salvage yards we track, with live counts by model and a page listing the yards that have each one.";
 const crumbs = [{ name: "Home", href: "/" }, { name: "Cars", href: "/cars" }];
 
-const jsonLd = { "@context": "https://schema.org", "@graph": [{
-  "@type": "BreadcrumbList",
-  itemListElement: crumbs.map((crumb, i) => ({
-    "@type": "ListItem", position: i + 1, name: crumb.name, item: new URL(crumb.href, siteOrigin).href
-  })),
-}] };
 ---
-<PublicLayout mainClass="shell flex-1 pt-8 pb-24 sm:pt-12 sm:pb-32" returnPath="/cars">
-  <SiteHead slot="head" pageTitle={title} socialTitle={title} description={description} canonicalPath="/cars" />
-  <script type="application/ld+json" set:html={JSON.stringify(jsonLd).replaceAll("<", "\\u003c")} />
-  <nav aria-label="Breadcrumb" class="mb-6 sm:mb-8">
-    <ol class="text-ink-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm">
-      <li class="flex min-w-0 items-center gap-1.5"><a href="/" class="board-step hover:text-signal focus-visible:outline-focus active:text-ink underline decoration-1 underline-offset-[0.3em] outline-none hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid">Home</a></li>
-      <li class="flex min-w-0 items-center gap-1.5">
-        <svg class="text-ink-3 size-3.5 shrink-0" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6" /></svg>
-        <span aria-current="page" class="text-ink font-medium">Cars</span>
-      </li>
-    </ol>
-  </nav>
+<InventoryLayout {title} {description} {crumbs}>
   <header>
     <h1 class="text-display-s leading-[1.02] font-medium">
       Junkyard inventory by make
@@ -111,4 +92,4 @@ const jsonLd = { "@context": "https://schema.org", "@graph": [{
       </ul>
     </section>
   )}
-</PublicLayout>
+</InventoryLayout>

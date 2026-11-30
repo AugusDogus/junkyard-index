@@ -1,0 +1,153 @@
+---
+import type { ChainPages } from "@junkyard-index/inventory/chain-directory";
+import InventoryLayout from "../layouts/InventoryLayout.astro";
+import { count, date, plural } from "../content/inventory-format.ts";
+import { siteOrigin } from "../content/site-origin.ts";
+import ChainFreshness from "./ChainFreshness.astro";
+import YardList from "./YardList.astro";
+import KeepHyphenated from "./KeepHyphenated.astro";
+
+interface Props {
+  chain: (typeof ChainPages.Type)[number];
+}
+
+const { chain } = Astro.props;
+const topYards = 10;
+
+const largest = chain.yards
+  .toSorted((a, b) => b.count - a.count)
+  .slice(0, topYards);
+
+const grouped = Map.groupBy(chain.yards, (yard) => yard.region.name);
+const groups = [...grouped].sort(([a], [b]) => a.localeCompare(b));
+
+const states = new Set(
+  chain.yards
+    .filter((yard) => yard.region.country === "US")
+    .map((yard) => yard.region.name),
+).size;
+
+const provinces = groups.length - states;
+
+const regions = [
+  states && plural(states, "state", "states"),
+  provinces && plural(provinces, "province", "provinces"),
+]
+  .filter(Boolean)
+  .join(" and ");
+
+const vehicles = chain.yards.reduce((sum, yard) => sum + yard.count, 0);
+
+const title =
+  chain.name + " Inventory at " + count(chain.yards.length) + " Yards";
+
+const description = `Browse every vehicle at the ${count(chain.yards.length)} ${chain.name} yards we track in ${regions}: ${count(vehicles)} vehicles with VIN and date added.${chain.latest === null ? "" : " Updated " + date(chain.latest) + "."}`;
+
+const crumbs = [
+  { name: "Home", href: "/" },
+  { name: "Chains", href: "/chains" },
+  { name: chain.name, href: "/chains/" + chain.slug },
+];
+
+const nodes = [
+  {
+    "@type": "ItemList" as const,
+    name: chain.name + " yards",
+    numberOfItems: chain.yards.length,
+    itemListElement: chain.yards.map((yard, index) => ({
+      "@type": "ListItem" as const,
+      position: index + 1,
+      url: new URL(yard.href, siteOrigin).href,
+      name: yard.name,
+    })),
+  },
+];
+---
+<InventoryLayout {title} {description} {crumbs} {nodes}>
+  <header>
+    <h1 class="text-display-s leading-[1.02] font-medium">
+      <KeepHyphenated text={chain.name} /> inventory
+    </h1>
+    <p class="text-lead text-ink-2 mt-5 max-w-[56ch] leading-[1.45]">
+      <span class="text-ink font-medium tabular-nums">
+        {plural(chain.yards.length, "yard", "yards")}
+      </span>{" "}
+      in {regions}, listing{" "}
+      <span class="text-ink font-medium tabular-nums">
+        {count(vehicles)}
+      </span>{" "}
+      vehicles.
+    </p>
+  </header>
+  <div class="mt-5">
+    <ChainFreshness {chain} />
+  </div>
+  <section
+    aria-labelledby="largest-title"
+    class="bg-board text-board-ink border-rule-strong mt-(--space-2xl) border px-4 py-8 sm:p-8 lg:p-10"
+  >
+    <div class="grid gap-y-3 lg:grid-cols-12 lg:items-baseline lg:gap-x-8">
+      <h2
+        id="largest-title"
+        class="text-section leading-[1.02] font-medium lg:col-span-7"
+      >
+        Largest <KeepHyphenated text={chain.name} /> yards
+      </h2>
+      <p class="text-board-muted text-lead leading-[1.45] text-pretty lg:col-span-5">
+        Pick a yard to see everything it has, newest first.
+      </p>
+    </div>
+    <div class="mt-(--space-xl)">
+      <YardList yards={largest} tone="board" />
+    </div>
+  </section>
+  {chain.yards.length > topYards && (
+    <section
+      aria-labelledby="states-title"
+      class="mt-(--section-gap) grid gap-y-(--space-xl) lg:grid-cols-12 lg:gap-x-8"
+    >
+      <h2
+        id="states-title"
+        class="text-section leading-[1.02] font-medium lg:sticky lg:top-28 lg:col-span-4 lg:self-start"
+      >
+        Every <KeepHyphenated text={chain.name} /> yard, by state
+      </h2>
+      <div class="border-rule-strong border-t lg:col-span-8">
+        {groups.map(([region, yards]) => (
+          <details class="group border-rule border-b">
+            <summary class="board-step hover:bg-paper-2 active:bg-paper-2 focus-visible:outline-focus flex list-none items-center justify-between gap-4 px-2 py-3 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid [&::-webkit-details-marker]:hidden">
+              <span class="text-[0.9375rem] font-medium">
+                {region}
+              </span>
+              <span class="flex items-center gap-4">
+                <span class="text-ink-2 text-sm tabular-nums">
+                  {plural(yards.length, "yard", "yards")}
+                </span>
+                <span
+                  class="border-rule-strong group-open:border-ink grid size-8 shrink-0 place-items-center border"
+                  aria-hidden="true"
+                >
+                  <svg class="size-4 group-open:hidden" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14 M5 12h14" /></svg>
+                  <svg class="hidden size-4 group-open:block" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14" /></svg>
+                </span>
+              </span>
+            </summary>
+            <div class="pt-2 pb-8">
+              <YardList yards={yards} />
+            </div>
+          </details>
+        ))}
+      </div>
+    </section>
+  )}
+  <p class="text-ink-2 mt-(--section-gap-s) max-w-[65ch] text-base leading-relaxed text-pretty">
+    Looking for another chain or an independent yard? See{" "}
+    <a
+      href="/junkyards"
+      class="board-step text-ink hover:text-signal active:text-ink focus-visible:outline-focus underline decoration-1 underline-offset-[0.3em] outline-none hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
+    >
+      every yard by state
+    </a>
+    .
+  </p>
+</InventoryLayout>

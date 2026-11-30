@@ -16,7 +16,8 @@
     "reconcile:inventory": "bun src/reconcile-inventory.ts",
     "seed:car-catalog": "bun src/seed-car-catalog.ts",
     "seed:directory": "bun src/seed-directory.ts",
-    "build:search": "bun src/build-search.ts"
+    "build:search": "bun src/build-search.ts",
+    "seed:chain-pages": "bun src/seed-chain-pages.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",

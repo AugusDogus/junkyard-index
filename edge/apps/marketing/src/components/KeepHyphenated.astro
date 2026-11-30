@@ -1,0 +1,6 @@
+---
+interface Props {
+  text: string;
+}
+---
+{Astro.props.text.split(/(\s+)/).map(part => part.includes("-") ? <span class="whitespace-nowrap">{part}</span> : part)}

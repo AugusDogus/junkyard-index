@@ -56,3 +56,19 @@ test("records the displayed make counts and destinations in board order", () => 
     ["li", "AMC3"],
   ]);
 });
+
+test("records native chain region disclosure, destination and update date", () => {
+  const body =
+    '<main><time datetime="2026-11-30">Nov 30</time><details open><summary>Ohio 2 yards</summary><a href="/junkyards/ohio/north">North</a><a href="/junkyards/ohio/south">South</a></details></main>';
+
+  const page = Effect.runSync(readPublicDocument("/chains/example", body)).pageContent;
+
+  expect(page?.regions).toEqual([
+    {
+      label: "Ohio 2 yards",
+      open: true,
+      yards: ["/junkyards/ohio/north", "/junkyards/ohio/south"],
+    },
+  ]);
+  expect(page?.updated).toEqual(["2026-11-30"]);
+});
