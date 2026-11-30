@@ -54,7 +54,7 @@ const parseSitemap = Effect.fnUntraced(function* (path: string, body: string) {
   return entries;
 });
 
-function readLegalContent(html: ReturnType<typeof load>) {
+function readPageContent(html: ReturnType<typeof load>) {
   const text = (value: string) => value.replace(/\s+/gu, " ").trim();
 
   return {
@@ -99,8 +99,8 @@ export const readPublicDocument = Effect.fnUntraced(function* (
     ),
   );
 
-  const legalContent =
-    path === "/privacy" || path === "/terms" ? readLegalContent(html) : undefined;
+  const pageContent =
+    path === "/privacy" || path === "/terms" || status === 404 ? readPageContent(html) : undefined;
 
-  return { canonicals, directives, jsonld, legalContent };
+  return { canonicals, directives, jsonld, pageContent };
 });

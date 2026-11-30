@@ -132,7 +132,27 @@ test("detects a changed policy, heading level or contact destination on a succes
     policy.replace("/contact", "/"),
   ]) {
     expect(comparePublicPages(expected, archive(changed)).differences).toEqual([
-      { path, field: "legalContent", count: 1 },
+      { path, field: "pageContent", count: 1 },
     ]);
   }
+});
+
+test("compares recovery links when both sites return 404 with the same crawler directive", () => {
+  const path = "/retired-listing";
+
+  const page = (href: string) => {
+    const html = `<meta name="robots" content="noindex"><main><a href="${href}">Search inventory</a></main>`;
+
+    return new Map([
+      [
+        path,
+        { status: 404, location: null, ...Effect.runSync(readPublicDocument(path, html, 404)) },
+      ],
+    ]);
+  };
+
+  expect(comparePublicPages(page("/search"), page("/"))).toEqual({
+    compared: 1,
+    differences: [{ path, field: "pageContent", count: 1 }],
+  });
 });
