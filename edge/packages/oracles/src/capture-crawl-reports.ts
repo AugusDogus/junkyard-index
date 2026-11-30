@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { CrawlReport } from "@junkyard-index/crawl-evidence";
 import { Config, Effect, Redacted, Schema } from "effect";
+import { dailyCaptureLimit } from "./crawl-capture-budget.ts";
 import { CaptureFailed, publishCapture } from "./private-capture.ts";
 
 const failure = (message: string) => new CaptureFailed({ message });
@@ -21,13 +22,27 @@ const Listing = Schema.Struct({
   nextContinuationToken: Schema.optional(Schema.NonEmptyString),
 });
 
-function manifest(bucket: Bun.S3Client, prefix: string, from: number, until: number) {
+function manifest(
+  bucket: Bun.S3Client,
+  prefix: string,
+  from: number,
+  until: number,
+  bounded: boolean,
+) {
   return Effect.gen(function* () {
     const entries = [];
     const cursors = new Set<string>();
     let continuationToken: string | undefined;
+    let pages = 0;
+    let bytes = 0;
 
     do {
+      pages++;
+
+      if (bounded && dailyCaptureLimit(pages, entries.length, bytes))
+        return yield* failure(
+          "Daily capture exceeded its listing budget. Inspect the immutable prefix and partition the reads before retrying.",
+        );
       const options: Bun.S3ListObjectsOptions = { prefix, maxKeys: 1000 };
 
       if (continuationToken) options.continuationToken = continuationToken;
@@ -48,7 +63,16 @@ function manifest(bucket: Bun.S3Client, prefix: string, from: number, until: num
         if (!Number.isFinite(uploaded) || !entry.key.startsWith(prefix))
           return yield* failure("R2 returned an invalid report timestamp or key.");
 
-        if (uploaded >= from && uploaded < until) entries.push(entry);
+        if (uploaded >= from && uploaded < until) {
+          entries.push(entry);
+          bytes += entry.size;
+          const exceeded = bounded ? dailyCaptureLimit(pages, entries.length, bytes) : null;
+
+          if (exceeded)
+            return yield* failure(
+              `Daily capture exceeded its ${exceeded} budget. No additional report bodies will be fetched. Inspect the manifest before retrying.`,
+            );
+        }
       }
 
       continuationToken = page.nextContinuationToken;
@@ -71,13 +95,15 @@ function manifest(bucket: Bun.S3Client, prefix: string, from: number, until: num
 
 await Effect.runPromise(
   Effect.gen(function* () {
-    const [stack, start, end, output] = process.argv.slice(2);
+    const [stack, start, end, output, mode, ...extra] = process.argv.slice(2);
 
     const from = Date.parse(start ?? ""),
       until = Date.parse(end ?? "");
 
     if (
       !output ||
+      extra.length > 0 ||
+      (mode !== undefined && mode !== "--bounded") ||
       (stack !== "vercel" && stack !== "cloudflare") ||
       !Number.isFinite(from) ||
       !Number.isFinite(until) ||
@@ -104,7 +130,7 @@ await Effect.runPromise(
     });
 
     const prefix = `v1/${stack}/`;
-    const listed = yield* manifest(bucket, prefix, from, until);
+    const listed = yield* manifest(bucket, prefix, from, until, mode === "--bounded");
 
     const reports = yield* Effect.forEach(
       listed,
@@ -141,7 +167,7 @@ await Effect.runPromise(
       { concurrency: 8 },
     );
 
-    const verified = yield* manifest(bucket, prefix, from, until);
+    const verified = yield* manifest(bucket, prefix, from, until, mode === "--bounded");
 
     if (!isDeepStrictEqual(listed, verified))
       return yield* failure(
