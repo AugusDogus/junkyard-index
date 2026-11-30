@@ -9,7 +9,8 @@
     "./car-catalog-capture": "./src/car-catalog-capture.ts",
     "./source-visibility": "./src/source-visibility.ts",
     "./source": "./src/source.ts",
-    "./chain-directory": "./src/chain-directory.ts"
+    "./chain-directory": "./src/chain-directory.ts",
+    "./region-directory": "./src/region-directory.ts"
   },
   "dependencies": {
     "effect": "4.1.4"

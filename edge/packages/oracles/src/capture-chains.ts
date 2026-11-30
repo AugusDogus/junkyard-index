@@ -1,3 +1,4 @@
+import { RegionCapture } from "@junkyard-index/inventory/region-directory";
 import { ChainCapture } from "@junkyard-index/inventory/chain-directory";
 import { Effect, Schema } from "effect";
 import { CaptureFailed, publishCapture } from "./private-capture.ts";
@@ -5,7 +6,12 @@ import { tursoReader } from "./turso-cursor.ts";
 
 await Effect.runPromise(
   Effect.gen(function* () {
-    const output = process.argv[2];
+    const [output, mode] = process.argv.slice(2);
+
+    if (mode !== undefined && mode !== "--regions")
+      return yield* new CaptureFailed({
+        message: "Use --regions to include weekly arrival inputs.",
+      });
 
     if (!output)
       return yield* new CaptureFailed({
@@ -33,6 +39,12 @@ await Effect.runPromise(
       FROM (SELECT s.source, max(CASE WHEN s.acceptance_status = 'accepted' THEN r.inventory_published_at END) AS published
             FROM ingestion_source_run s JOIN ingestion_run r ON r.id=s.run_id
             WHERE s.started_at > (unixepoch('subsec') - 14 * 86400) * 1000 GROUP BY +s.source)),
+    ${
+      mode === "--regions"
+        ? `'arrivals', (SELECT json_group_array(json_object(
+      'source',source,'state',state_abbr,'available',available_date,'observed',observed_arrival_at,'count',vehicle_count)) FROM state_recent_arrival),`
+        : ""
+    }
     'ownerHidden', (SELECT json_group_array(source) FROM source_control WHERE visibility='hidden')
   )`,
       "chain directory",
@@ -40,7 +52,7 @@ await Effect.runPromise(
     );
 
     const [capture] = yield* Schema.decodeUnknownEffect(
-      Schema.Tuple([Schema.fromJsonString(ChainCapture)]),
+      Schema.Tuple([Schema.fromJsonString(mode === "--regions" ? RegionCapture : ChainCapture)]),
     )(frames).pipe(
       Effect.mapError(
         () =>
