@@ -13,11 +13,13 @@
     "lint": "oxlint --deny-warnings .",
     "format:check": "oxfmt --check .",
     "boundaries": "depcruise --config .dependency-cruiser.cjs .",
-    "check": "bun run build:dashboard && bun run lint && bun run format:check && bun run boundaries && knip && bun run typecheck && bun run test && bun run build:marketing && bun run --cwd apps/hosted/cloud check:marketing-build",
+    "check": "bun run build:dashboard && bun run lint && bun run format:check && bun run boundaries && knip && bun run typecheck && bun run test && bun run build:marketing && bun run assemble:site && bun run --cwd apps/hosted/cloud check:marketing-build",
     "typecheck": "tsc --noEmit",
     "test": "bun test ./packages ./apps",
     "test:mutation": "stryker run stryker.search.json",
-    "build:dashboard": "bun run --cwd apps/hosted/cloud/web build"
+    "build:dashboard": "bun run --cwd apps/hosted/cloud/web build",
+    "build:site": "bun run build:marketing && bun run build:dashboard && bun run assemble:site",
+    "assemble:site": "bun apps/hosted/cloud/scripts/build-site.ts"
   },
   "devDependencies": {
     "@oxlint/plugins": "1.83.0",

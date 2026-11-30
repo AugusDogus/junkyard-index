@@ -40,9 +40,9 @@ export const marketingSite = Effect.gen(function* () {
   }).pipe(Effect.provide(origin));
 
   return yield* Command.Build("Site", {
-    cwd: "../../marketing",
-    command: "bun run build",
-    outdir: "dist",
+    cwd: "../../..",
+    command: "bun run build:site",
+    outdir: "apps/hosted/cloud/.generated/site",
     env: {
       MAKE_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.makes)),
       CARS_MAKE_BOARD: JSON.stringify(catalog.board),
