@@ -60,15 +60,18 @@ export const regionPublicationAction = Effect.fnUntraced(function* (
     return "adopt";
   }
 
-  if (
-    stored.publication.capturedAt === incoming.capturedAt &&
-    stored.publication.factsSha256 === incoming.factsSha256 &&
-    stored.samePages
-  )
+  if (incoming.capturedAt < stored.publication.capturedAt)
+    return yield* fail(
+      `Region capture at ${incoming.capturedAt} predates the stored publication at ${stored.publication.capturedAt}. Retry with the latest verified directory capture.`,
+    );
+
+  if (incoming.capturedAt > stored.publication.capturedAt) return "publish";
+
+  if (stored.publication.factsSha256 === incoming.factsSha256 && stored.samePages)
     return "duplicate";
 
   return yield* fail(
-    "Region pages differ from the stored publication. Verify the original capture and its digest.",
+    `Region pages have different input or page content at the same publication time ${incoming.capturedAt}. Compare the stored digest with the original capture.`,
   );
 });
 

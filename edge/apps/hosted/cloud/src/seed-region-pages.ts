@@ -10,7 +10,7 @@ import { DirectoryPublicationFailed, verifiedDirectoryYards } from "./verified-d
 import { regionPublicationAction, storeRegionPublication } from "./region-publication.ts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { Config, Effect, Schema } from "effect";
+import { Clock, Config, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
 const seed = Effect.gen(function* () {
@@ -32,12 +32,24 @@ const seed = Effect.gen(function* () {
       message: "Region capture checksum mismatch. Verify the input before publication.",
     });
   const capture = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(RegionCapture))(body);
+  const now = yield* Clock.currentTimeMillis;
+
+  if (
+    capture.capturedAt > now ||
+    capture.publications.some((row) => (row.publishedAt ?? 0) > capture.capturedAt)
+  )
+    return yield* new DirectoryPublicationFailed({
+      message:
+        "Region capture has a future reference time or source publication. Verify the capture and source timestamps before publishing.",
+    });
   const sql = yield* SqlClient.SqlClient;
 
   return yield* sql.withTransaction(
     Effect.gen(function* () {
+      // Acquire the directory lock before establishing the inventory snapshot so queued
+      // publishers observe their predecessor's committed receipt.
+      yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`;
       yield* sql`LOCK TABLE inventory.directory_sitemap IN SHARE ROW EXCLUSIVE MODE`;
-      yield* sql`LOCK TABLE inventory.vehicle, inventory.yard IN SHARE MODE`;
 
       const published = yield* Schema.decodeUnknownEffect(RegionPages)(regionPages(capture));
       const publication = { capturedAt: capture.capturedAt, factsSha256: expected };
