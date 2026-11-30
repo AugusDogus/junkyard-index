@@ -104,7 +104,7 @@ export const ObservedPage = Schema.Struct({
   ordinal: natural,
   request: ObservedRequest,
   effectivePage: natural,
-  effectiveHitsPerPage: natural.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
+  effectiveHitsPerPage: natural.check(Schema.isLessThanOrEqualTo(1000)),
   total: natural,
   countPrecision: Schema.Literals(["exact", "estimated", "unknown"]),
   orderedVins: vins,
