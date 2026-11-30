@@ -70,6 +70,143 @@ export const billingOperation = sqliteTable(
   ],
 );
 
+// Only a verified handoff installs this singleton and its exact Polar identity bindings.
+export const polarAdmissionGeneration = sqliteTable(
+  "polar_admission_generation",
+  {
+    singleton: integer("singleton").primaryKey(),
+    generation: text("generation").notNull(),
+    environment: text("environment", {
+      enum: ["sandbox", "production"],
+    }).notNull(),
+    organizationId: text("organization_id").notNull(),
+    readEnd: text("read_end").notNull(),
+    mode: text("mode", { enum: ["active", "fenced"] }).notNull(),
+    grantId: text("grant_id"),
+  },
+  (t) => [
+    check(
+      "polar_single_generation",
+      sql`${t.singleton}=1 AND length(${t.generation})>0 AND length(${t.organizationId})>0 AND ${t.environment} IN ('sandbox','production') AND ${t.mode} IN ('active','fenced') AND ((${t.grantId} IS NULL AND ${t.mode}='fenced') OR (${t.grantId} IS NOT NULL AND length(${t.grantId})>0))`,
+    ),
+  ],
+);
+
+export const polarAdmissionProduct = sqliteTable(
+  "polar_admission_product",
+  {
+    productId: text("product_id").primaryKey(),
+    tier: text("tier", { enum: ["lite", "full"] }).notNull(),
+  },
+  (t) => [check("polar_paid_product", sql`${t.tier} IN ('lite','full')`)],
+);
+
+export const polarAdmissionCustomer = sqliteTable(
+  "polar_admission_customer",
+  {
+    userId: text("user_id")
+      .primaryKey()
+      .references(() => user.id, { onDelete: "cascade" }),
+    customerId: text("customer_id").unique(),
+    tier: text("tier", { enum: ["free", "lite", "full"] }).notNull(),
+    stateAt: text("state_at"),
+    stateProducts: text("state_products"),
+  },
+  (t) => [
+    check(
+      "polar_customer_state",
+      sql`${t.tier} IN ('free','lite','full') AND (${t.customerId} IS NOT NULL OR ${t.tier}='free') AND ((${t.stateAt} IS NULL)=(${t.stateProducts} IS NULL))`,
+    ),
+  ],
+);
+
+// History outlives a deleted user. Re-use of a subscription ID must never assign a new owner.
+export const polarAdmissionSubscription = sqliteTable(
+  "polar_admission_subscription",
+  {
+    subscriptionId: text("subscription_id").primaryKey(),
+    userId: text("user_id"),
+    customerId: text("customer_id").notNull(),
+    productId: text("product_id")
+      .notNull()
+      .references(() => polarAdmissionProduct.productId),
+    checkoutId: text("checkout_id").unique(),
+  },
+);
+
+export const polarAdmissionCheckout = sqliteTable("polar_admission_checkout", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => billingOperation.userId, { onDelete: "cascade" }),
+  checkoutId: text("checkout_id").notNull().unique(),
+});
+
+export const polarAdmissionDelivery = sqliteTable(
+  "polar_admission_delivery",
+  {
+    deliveryId: text("delivery_id").primaryKey(),
+    digest: text("digest").notNull(),
+    event: text("event").notNull(),
+    businessKey: text("business_key").notNull(),
+    canonicalDeliveryId: text("canonical_delivery_id").notNull(),
+    outcome: text("outcome", {
+      enum: ["applied", "stale", "repeated"],
+    }).notNull(),
+    source: text("source", { enum: ["legacy", "candidate"] }).notNull(),
+    tier: text("tier", { enum: ["free", "lite", "full"] }).notNull(),
+    activeCount: integer("active_count").notNull(),
+    receivedAt: text("received_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("polar_first_business_receipt")
+      .on(t.businessKey)
+      .where(sql`${t.deliveryId}=${t.canonicalDeliveryId}`),
+    check(
+      "polar_delivery_record",
+      sql`length(${t.digest})=64 AND ${t.digest} NOT GLOB '*[^a-f0-9]*' AND ${t.activeCount}>=0 AND ${t.tier} IN ('free','lite','full') AND ${t.outcome} IN ('applied','stale','repeated') AND ${t.source} IN ('legacy','candidate') AND (${t.deliveryId}=${t.canonicalDeliveryId} OR ${t.outcome}='repeated')`,
+    ),
+  ],
+);
+
+export const polarAdmissionEffect = sqliteTable(
+  "polar_admission_effect",
+  {
+    deliveryId: text("delivery_id")
+      .notNull()
+      .references(() => polarAdmissionDelivery.deliveryId),
+    kind: text("kind", {
+      enum: [
+        "checkout_completion",
+        "disable_alerts",
+        "subscription_created",
+        "subscription_state_changed",
+        "conversion",
+      ],
+    }).notNull(),
+    status: text("status", {
+      enum: ["pending", "claimed", "confirmed", "uncertain", "disabled"],
+    }).notNull(),
+    claimToken: text("claim_token"),
+    evidenceSha256: text("evidence_sha256"),
+    evidenceJson: text("evidence_json"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.deliveryId, t.kind] }),
+    check(
+      "polar_effect_disposition",
+      sql`
+    ${t.kind} IN ('checkout_completion','disable_alerts','subscription_created','subscription_state_changed','conversion') AND
+    ((${t.status}='pending' AND ${t.claimToken} IS NULL AND ${t.evidenceSha256} IS NULL)
+      OR (${t.status}='claimed' AND ${t.claimToken} IS NOT NULL AND ${t.evidenceSha256} IS NULL)
+      OR (${t.status} IN ('confirmed','uncertain','disabled') AND ${t.claimToken} IS NULL AND ${t.evidenceSha256} IS NOT NULL
+        AND length(${t.evidenceSha256})=64 AND ${t.evidenceSha256} NOT GLOB '*[^a-f0-9]*'))
+    AND (${t.status} NOT IN ('pending','claimed') OR ${t.evidenceJson} IS NULL)
+    AND (${t.kind} NOT IN ('checkout_completion','disable_alerts') OR ${t.status}='confirmed')
+    AND (${t.status}!='disabled' OR ${t.kind}='conversion')`,
+    ),
+  ],
+);
+
 export const session = sqliteTable(
   "session",
   {
