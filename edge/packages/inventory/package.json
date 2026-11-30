@@ -19,7 +19,12 @@
     "./yard-directory": "./src/yard-directory.ts",
     "./yard-detail-route": "./src/yard-detail-route.ts",
     "./yard-context": "./src/yard-context.ts",
-    "./yard-page": "./src/yard-page.ts"
+    "./yard-page": "./src/yard-page.ts",
+    "./search-card": "./src/search-card.ts",
+    "./vehicle-destination": "./src/vehicle-destination.ts",
+    "./vehicle-card-details": "./src/vehicle-card-details.ts",
+    "./vehicle-name": "./src/vehicle-name.ts",
+    "./yard-service": "./src/yard-service.ts"
   },
   "dependencies": {
     "effect": "4.1.4"
