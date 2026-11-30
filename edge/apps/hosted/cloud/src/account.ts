@@ -1,8 +1,13 @@
+import {
+  sandboxBilling,
+  sandboxBillingKey,
+  sandboxBillingOverview,
+} from "./subscriptions/billing-overview.ts";
 import { unsubscribe } from "./subscriptions/unsubscribe.ts";
 import { createHmac } from "node:crypto";
 import { receiveContact, receiveYard } from "./forms/inbox.ts";
 import { RpcCallError } from "alchemy/Rpc";
-import { Config, Effect, Redacted, Schema } from "effect";
+import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { accountSession, sessionIdentity } from "./account/session.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { Account } from "./infrastructure/account-worker.ts";
@@ -28,15 +33,21 @@ export default Account.make(
   Effect.gen(function* () {
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
 
+    const billingConfig = yield* sandboxBilling.pipe(Effect.orDie);
+
+    const env = {
+      [unsubscribeKey]: yield* emailSigner.pipe(Effect.orDie),
+      [keyName]: yield* signer.pipe(Effect.orDie),
+    };
+
     return {
       main: import.meta.url,
       workersDev: false,
       build: workerBuild,
       compatibility: marketingCompatibility,
-      env: {
-        [unsubscribeKey]: yield* emailSigner.pipe(Effect.orDie),
-        [keyName]: yield* signer.pipe(Effect.orDie),
-      },
+      env: Option.isSome(billingConfig)
+        ? { ...env, [sandboxBillingKey]: billingConfig.value }
+        : env,
     };
   }),
   Effect.gen(function* () {
@@ -46,6 +57,15 @@ export default Account.make(
       new RpcCallError({ method, cause: "Private form service unavailable." });
 
     return Account.of({
+      billingOverview: (cookie) =>
+        signer.pipe(
+          Effect.flatMap((secret) => accountSession(cookie, secret)),
+          Effect.flatMap((userId) =>
+            userId === null ? Effect.succeed(null) : sandboxBillingOverview(userId),
+          ),
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("billingOverview")),
+        ),
       unsubscribe: (input) =>
         emailSigner.pipe(
           Effect.flatMap((secret) => unsubscribe(input, secret)),

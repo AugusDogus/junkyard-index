@@ -20,8 +20,8 @@ edge = cloud.parents[2]
 workerd, = (edge / "node_modules/.bun").glob("workerd@*/node_modules/workerd/bin/workerd")
 
 
-def worker(fixture, name, bindings):
-    main = name.lower() + ".js"
+def worker(fixture, name, bindings, outbound="deny"):
+    main = "dashboard-dashboard.js" if name == "Dashboard" else name.lower() + ".js"
     bundle = cloud / ".alchemy" / "bundles" / (name + "Budget")
     if not (bundle / main).is_file():
         raise RuntimeError(f"Missing {name} bundle. Run bun run check in edge/ first.")
@@ -34,7 +34,7 @@ def worker(fixture, name, bindings):
         modules.append(f'(name = "{file.name}", esModule = embed "{name}/{file.name}")')
     return f'''(name = "{name}", worker = (compatibilityDate = "2026-09-08",
         compatibilityFlags = ["nodejs_compat", "no_brotli_content_encoding"],
-        globalOutbound = "deny", modules = [{",".join(modules)}], bindings = [{bindings}]))'''
+        globalOutbound = "{outbound}", modules = [{",".join(modules)}], bindings = [{bindings}]))'''
 
 
 def request(port, path, method="GET", headers=None):
@@ -95,17 +95,31 @@ with socket.socket() as listener:
 with tempfile.TemporaryDirectory(prefix="jyi-account-worker-") as directory:
     fixture = Path(directory)
     ingress = worker(fixture, "Marketing", f'''(name = "Account", service = "Account"),
-        (name = "ASSETS", service = "assets"),
+        (name = "ASSETS", service = "assets"), (name = "Dashboard", service = "Dashboard"), (name = "Api",service = "assets"),
         (name = "PARALLEL_ORACLE_KEY", text = "{key}")''')
+    dashboard = worker(fixture, "Dashboard", "")
+    sandbox = json.dumps(json.dumps({"token":"private-read","liteMonthly":"lt-month","liteAnnual":"lt-year",
+                                     "fullMonthly":"fl-month","fullAnnual":"fl-year"}))
+    (fixture/"polar.js").write_text("""export default { fetch(request) {
+      const url = new URL(request.url);
+      if (url.hostname !== 'sandbox-api.polar.sh' || request.method !== 'GET' ||
+          request.headers.get('authorization') !== 'Bearer private-read') return new Response(null,{status:403});
+      if (url.pathname.endsWith('/state')) return Response.json({active_subscriptions:[]});
+      if (url.pathname==='/v1/subscriptions/') return Response.json({items:[],pagination:{max_page:1}});
+      return new Response(null,{status:404});
+    } }""")
     account = worker(fixture, "Account", f'''(name = "PARALLEL_AUTH_SECRET", text = "{signer}"),
         (name = "PARALLEL_UNSUBSCRIBE_SECRET", text = "{unsubscribe_signer}"),
+        (name = "PARALLEL_POLAR_SANDBOX_READ", text = {sandbox}),
         (name = "DatabaseConnection", hyperdrive = (designator = "db", database = "postgres",
-        user = {json.dumps(getpass.getuser())}, password = "fixture", scheme = "postgresql"))''')
+        user = {json.dumps(getpass.getuser())}, password = "fixture", scheme = "postgresql"))''', outbound="sandbox")
     config = fixture / "workers.capnp"
     config.write_text(f'''using Workerd = import "/workerd/workerd.capnp";
-        const config :Workerd.Config = (services = [{ingress},{account},
+        const config :Workerd.Config = (services = [{ingress},{account},{dashboard},
+        (name = "sandbox", worker = (compatibilityDate = "2026-09-08", globalOutbound = "deny",
+          modules = [(name = "fixture.js", esModule = embed "polar.js")])) ,
         (name = "deny", network = (allow = [])),
-        (name = "assets", disk = (path = {json.dumps(str(edge / "apps/marketing/dist"))})),
+        (name = "assets", disk = (path = {json.dumps(str(cloud / ".generated/site"))})),
         (name = "db", external = (address = "unix:{database_socket}", tcp = ()))],
         sockets = [(name = "http", address = "127.0.0.1:{port}", http = (), service = "Marketing")]);
     ''')

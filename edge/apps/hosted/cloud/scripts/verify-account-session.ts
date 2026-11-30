@@ -1,3 +1,4 @@
+import { verifySubscribeWorker } from "./verify-subscribe-worker.ts";
 import { verifyFormWorker } from "./verify-form-worker.ts";
 import assert from "node:assert/strict";
 import { PgClient } from "@effect/sql-pg";
@@ -77,6 +78,7 @@ await Effect.runPromise(
 
       if (port) {
         const key = yield* Config.String("ACCOUNT_FIXTURE_KEY");
+        yield* Effect.promise(() => verifySubscribeWorker(port, key, cookie));
         yield* Effect.promise(() => verifyFormWorker(port, key, cookie));
         assert.deepEqual(yield* sql`SELECT name,email,message FROM form_test_inbox.contact`, [
           {
