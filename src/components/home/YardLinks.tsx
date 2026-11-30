@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { Button } from "~/components/ui/button";
 import type { MapYard } from "./yard-map-data";
 import { yardPhoneHref } from "~/lib/yard-phone";
+import { appleMapsUrl, googleDirectionsUrl } from "~/lib/yard-details";
 
 const linkClassName =
   "board-step pointer-events-auto hover:text-signal focus-visible:outline-focus inline-flex min-h-9 shrink-0 items-center gap-1 whitespace-nowrap underline decoration-1 underline-offset-[0.3em] hover:decoration-2 outline-none focus-visible:outline-2 focus-visible:outline-solid";
@@ -44,7 +45,7 @@ export function YardLinks({
       )}
       <a
         tabIndex={tabIndex}
-        href={yard.mapsUrl}
+        href={googleDirectionsUrl(yard)}
         target="_blank"
         rel="noopener noreferrer"
         aria-label={`Directions to ${yard.name} in ${yard.city}, ${yard.state} (opens in a new tab)`}
@@ -54,7 +55,7 @@ export function YardLinks({
       </a>
       <a
         tabIndex={tabIndex}
-        href={yard.appleMapsUrl}
+        href={appleMapsUrl(yard)}
         target="_blank"
         rel="noopener noreferrer"
         aria-label={`Apple Maps directions to ${yard.name} in ${yard.city}, ${yard.state} (opens in a new tab)`}

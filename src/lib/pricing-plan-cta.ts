@@ -68,6 +68,20 @@ function resolveRegisteredPaidCta(
   }
 }
 
+/** A signed-out visitor's action for a plan: sign up, then subscribe. */
+export function guestPricingPlanCta(
+  tier: PlanTier,
+  interval: BillingInterval,
+): Extract<PricingPlanCta, { kind: "signup" }> {
+  return tier === "free"
+    ? { kind: "signup", href: "/auth/sign-up", label: "Create Free Account" }
+    : {
+        kind: "signup",
+        href: `/auth/sign-up?returnTo=${encodeURIComponent(subscriptionReturnTo({ tier, interval }))}`,
+        label: `Get ${PLANS[tier].name}`,
+      };
+}
+
 export function resolvePricingPlanCta(input: {
   viewer: PricingViewerState;
   tier: PlanTier;
@@ -78,17 +92,7 @@ export function resolvePricingPlanCta(input: {
     case "pending":
       return { kind: "disabled", label: "Checking account..." };
     case "guest":
-      return input.tier === "free"
-        ? {
-            kind: "signup",
-            href: "/auth/sign-up",
-            label: "Create Free Account",
-          }
-        : {
-            kind: "signup",
-            href: `/auth/sign-up?returnTo=${encodeURIComponent(subscriptionReturnTo({ tier: input.tier, interval: input.interval }))}`,
-            label: `Get ${PLANS[input.tier].name}`,
-          };
+      return guestPricingPlanCta(input.tier, input.interval);
     case "registered":
       if (input.tier === "free") {
         return {
