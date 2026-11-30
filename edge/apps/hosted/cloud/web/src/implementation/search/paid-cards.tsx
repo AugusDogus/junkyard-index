@@ -95,7 +95,8 @@ export function PaidCards({
     count: rowCount,
     estimateSize: () => (((grid.width || 1000) / grid.columns) * 9) / 16 + 376,
     scrollMargin: grid.margin,
-    overscan: 2,
+    // Three-column rows mount three cards each, so one buffered row per edge is enough.
+    overscan: grid.columns === 3 ? 1 : 2,
   });
 
   useLayoutEffect(() => {
