@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Browser, BrowserContextOptions } from "playwright-core";
 import { Effect, Schema } from "effect";
+import { verifyGuestInteractions } from "./guest-interactions.ts";
 import { compareAccessibleShell } from "./browser-shell.ts";
 import { CaptureFailed } from "./private-capture.ts";
 import { readPublicDocument } from "./public-document.ts";
@@ -126,6 +127,24 @@ export async function verifyGuest(
       throw new CaptureFailed({
         message: "The guest page changed the recorded VINs, card count or order.",
       });
+
+    const input = await page.getByRole("searchbox").evaluate((node) => ({
+      autocorrect: node.getAttribute("autocorrect"),
+      capitalization: node.getAttribute("autocapitalize"),
+      spellcheck: node.getAttribute("spellcheck"),
+      fontPixels: Number.parseFloat(getComputedStyle(node).fontSize),
+    }));
+
+    if (
+      input.autocorrect !== "off" ||
+      input.capitalization !== "none" ||
+      input.spellcheck !== "false" ||
+      (options.isMobile && input.fontPixels < 16)
+    )
+      throw new CaptureFailed({
+        message:
+          "The search field changed the production typing controls or uses less than 16px on a phone.",
+      });
     await cards.last().scrollIntoViewIfNeeded();
     // Match the old browser fixtures' observation window for a duplicate or scroll-triggered request.
     await page.waitForTimeout(1000);
@@ -140,12 +159,21 @@ export async function verifyGuest(
         message: `Expected one first-page request for ${recorded.path} and observed ${calls.length}.`,
       });
 
+    const searches = calls.length;
+
+    const interactions =
+      viewer === "guest" && !query
+        ? await verifyGuestInteractions(page, origin, () => calls.length)
+        : undefined;
+
     return {
       path: recorded.path,
       viewer,
       total: expected.nbHits,
       orderedCards: contents.length,
-      searches: calls.length,
+      searchInputPixels: input.fontPixels,
+      searches,
+      ...interactions,
     };
   } finally {
     await page.close();
