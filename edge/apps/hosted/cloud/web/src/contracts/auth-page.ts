@@ -77,6 +77,14 @@ function handoff(page: Page, search: string) {
   return location.href;
 }
 
-export const AuthPage = { pages, fromPath, returnTo, href, handoff, site } as const;
+export const AuthPage = {
+  pages,
+  fromPath,
+  returnTo,
+  href,
+  handoff,
+  site,
+  termsVersion: "2026-08-24",
+} as const;
 
 export type AuthPage = Page;
