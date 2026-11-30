@@ -533,3 +533,25 @@ The full archive matched 340 of 367 routes. The judge exited 1 with 62 field dif
 From the rewrite worktree, run `bash scripts/rewrite/search-url-golden.sh "$production_archive" "$private_golden"` with a new output filename outside Git. The capture verifies each response digest, extracts search destinations from production HTML and runs the pinned production codec on them. Run `bun run --cwd edge/packages/oracles judge:search-urls "$private_golden"` to compare the parsed filters, canonical URL bytes and filters after a TanStack Router query-string round trip. Run `bash scripts/rewrite/check-search-url-cases.sh` to compare both implementations on seeded combinations of valid, legacy, repeated and malformed parameters.
 
 On November 30, 915 links from 238 successful production pages supplied 195 distinct search URLs. All 195 matched. Changing one expected canonical URL caused the judge to exit 1. All 10,000 generated cases matched. TanStack Router owns navigation and browser history. The server-side nuqs codecs preserve the existing links' value types and encoding. Browser navigation and the vehicles displayed for each search need their own comparisons.
+
+## Refresh guest source visibility
+
+During the parallel run, Vercel owns admin changes. Refresh the source settings after each owner hide or show and before each daily comparison. The compact capture reads the owner flags and the last 14 days of indexed publication history in one Turso snapshot. It does not scan the vehicle table. The grant capture reads the public anonymous search-key endpoint and retains only its signed restrictions.
+
+Run these commands from the rewrite worktree. Each capture requires a new private filename.
+
+```sh
+capture_dir=/home/augie/.cache/junkyard-index/rewrite-oracles
+database_env=/home/augie/.cache/junkyard-index/rewrite-deploy/database.env
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+facts="$capture_dir/search-visibility-$stamp.json"
+grant="$capture_dir/guest-grant-$stamp.json"
+bun --env-file=/home/augie/dev/junkyard-index/.env edge/packages/oracles/src/capture-search-visibility.ts "$facts"
+bun edge/packages/oracles/src/capture-buyer-grant.ts "$grant"
+bun --env-file="$database_env" edge/apps/hosted/cloud/src/seed-search-visibility.ts "$facts" "$grant"
+bun --env-file="$database_env" edge/apps/hosted/cloud/scripts/verify-search-visibility.ts "$grant"
+```
+
+Migration 17 creates `inventory.search_visibility`. Its November 30 bootstrap uses `yard-directory-20261130-first.json` for source facts and `search-grant-nov30-1453.json` for the independent grant. New seeds require evidence less than 24 hours old and reject conflicting or older publications. This matches the production source-control reader's daily cache refresh interval. Stored owner hides persist across subsequent days. Search evaluates automatic hiding against the newest accepted publication for each source, including parallel publications.
+
+At cutover, apply the final owner settings before enabling new admin writes. Retire the Turso refresh at the ownership switch. The Postgres admin action must update the durable owner-hidden set and its audit entry in one transaction, including on undo. Daily publication timestamps continue to drive the automatic hide rule. Admin write migration and its rollback journal need verification before cutover.

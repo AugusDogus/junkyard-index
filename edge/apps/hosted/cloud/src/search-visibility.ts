@@ -1,22 +1,11 @@
 import { IngestionSource } from "@junkyard-index/inventory/source";
-import { catalogVisibility } from "@junkyard-index/inventory/source-visibility";
+import {
+  catalogVisibility,
+  VisibilityCapture,
+  SourcePublications,
+} from "@junkyard-index/inventory/source-visibility";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-
-const timestamp = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-
-const publications = Schema.Array(
-  Schema.Struct({
-    source: IngestionSource,
-    publishedAt: Schema.NullOr(timestamp),
-  }),
-);
-
-export const VisibilityCapture = Schema.Struct({
-  capturedAt: timestamp,
-  ownerHidden: Schema.Array(IngestionSource),
-  publications: publications.check(Schema.isMinLength(1)),
-});
 
 export class VisibilityUnavailable extends Schema.TaggedError<VisibilityUnavailable>()(
   "VisibilityUnavailable",
@@ -28,13 +17,13 @@ export class VisibilityUnavailable extends Schema.TaggedError<VisibilityUnavaila
 export function hiddenSourcesAt(
   now: number,
   capture: typeof VisibilityCapture.Type,
-  parallel: typeof publications.Type,
+  parallel: typeof SourcePublications.Type,
 ) {
-  if (capture.capturedAt > now || now - capture.capturedAt >= 86_400_000)
+  if (capture.capturedAt > now)
     return Effect.fail(
       new VisibilityUnavailable({
         message:
-          "Owner visibility is outside its daily freshness window. Refresh the parallel visibility capture.",
+          "The source visibility capture is dated in the future. Verify the publication clock.",
       }),
     );
   const published = new Map(capture.publications.map((p) => [p.source, p.publishedAt]));
@@ -76,7 +65,7 @@ export const readHiddenSources = (now: number) =>
       FROM inventory.search_visibility WHERE singleton`,
     );
 
-    const accepted = yield* Schema.decodeUnknownEffect(publications)(
+    const accepted = yield* Schema.decodeUnknownEffect(SourcePublications)(
       yield* sql`SELECT source,max(committed_at)::float8 AS "publishedAt" FROM inventory.crawl_publication
       WHERE committed_at IS NOT NULL GROUP BY source`,
     );

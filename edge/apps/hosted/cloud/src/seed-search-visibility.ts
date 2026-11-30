@@ -2,7 +2,8 @@ import { PgClient } from "@effect/sql-pg";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Clock, Config, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { hiddenSourcesAt, VisibilityCapture, VisibilityUnavailable } from "./search-visibility.ts";
+import { VisibilityCapture } from "@junkyard-index/inventory/source-visibility";
+import { hiddenSourcesAt, VisibilityUnavailable } from "./search-visibility.ts";
 
 const Grant = Schema.Struct({
   at: Schema.DateFromString,
@@ -39,7 +40,11 @@ const seed = Effect.gen(function* () {
   );
 
   const now = yield* Clock.currentTimeMillis;
-  yield* hiddenSourcesAt(now, facts, []);
+
+  if (facts.capturedAt > now || now - facts.capturedAt >= 86_400_000)
+    return yield* fail(
+      "Bootstrap visibility evidence has expired. Recapture the source settings and publication times.",
+    );
 
   // Both independent captures must be fresh. Their acquisition order is immaterial.
   if (grant.at.getTime() > now || now - grant.at.getTime() >= 86_400_000)

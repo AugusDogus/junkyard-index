@@ -28,7 +28,12 @@ test("accepted parallel publications restore stale sources and preserve owner hi
   ).toEqual(["pyp"]);
 });
 
-test("expired and future captures fail closed", async () => {
-  for (const at of [now - 1, now + 86_400_000])
-    expect(await Effect.runPromise(Effect.isFailure(hiddenSourcesAt(at, capture, [])))).toBe(true);
+test("owner hides survive two days of parallel publications and a service outage", async () => {
+  const later = now + 2 * 86_400_000;
+  const refreshed = IngestionSource.literals.map((source) => ({ source, publishedAt: later }));
+  expect(await Effect.runPromise(hiddenSourcesAt(later, capture, refreshed))).toEqual(["pyp"]);
+  expect(await Effect.runPromise(hiddenSourcesAt(later, capture, []))).toEqual(["pyp"]);
+  expect(await Effect.runPromise(Effect.isFailure(hiddenSourcesAt(now - 1, capture, [])))).toBe(
+    true,
+  );
 });
