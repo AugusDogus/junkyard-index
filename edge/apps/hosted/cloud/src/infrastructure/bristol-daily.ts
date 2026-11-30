@@ -9,6 +9,7 @@ import {
   runBristolCensus,
 } from "@junkyard-index/crawlers/bristol-census";
 import { censusDigest } from "@junkyard-index/crawlers/bristol-archive";
+import { publishBristol } from "../bristol/publish.ts";
 import { documentJournal } from "../bristol/journal.ts";
 import { liveDocument } from "../bristol/live-document.ts";
 import { admit, finish } from "../crawl-budget/authority.ts";
@@ -131,12 +132,28 @@ export class BristolDaily extends Cloudflare.Workflow<BristolDaily>()(
           }).pipe(Effect.provide(RuntimeContext.phantom)),
         });
 
+        const publication = yield* step.do({
+          name: "publish-census",
+          effect: Effect.gen(function* () {
+            const object = yield* bucket.get(key);
+
+            if (!object || object.customMetadata?.digest !== digest)
+              return yield* Effect.fail(
+                "Bristol closure is missing or has a conflicting digest. Inspect the dated R2 receipt.",
+              );
+            const raw = yield* object.text();
+
+            return yield* publishBristol({ day, startedAt, digest }, raw).pipe(
+              Effect.provide(database),
+            );
+          }).pipe(Effect.provide(RuntimeContext.phantom)),
+        });
+
         return {
-          day,
+          ...publication,
           key,
-          digest,
-          vehicles: closed.vehicles.length,
-          observedVins: closed.observedVins.length,
+          vehicles: publication.accepted,
+          observedVins: publication.observed,
           ...closed.accounting,
         };
       }).pipe(Effect.orDie);

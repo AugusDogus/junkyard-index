@@ -6,6 +6,8 @@
   "main": "./alchemy.run.ts",
   "scripts": {
     "check:crawl-budget": "bash scripts/with-test-postgres.sh bun scripts/verify-crawl-budget.ts",
+    "verify:bristol-days": "bun scripts/verify-bristol-days.ts",
+    "check:bristol-days": "bash scripts/with-test-postgres.sh bash scripts/check-bristol-days.sh",
     "check:bristol-accepted": "bash scripts/with-test-postgres.sh bash scripts/verify-bristol-accepted.sh",
     "check:bristol-publication": "bash scripts/with-test-postgres.sh bash scripts/check-bristol-publication.sh",
     "check:publication-history": "bash scripts/with-test-postgres.sh bash scripts/verify-publication-history.sh",
