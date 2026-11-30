@@ -115,6 +115,7 @@ export const env = createEnv({
     // Algolia (public, safe to expose)
     NEXT_PUBLIC_ALGOLIA_APP_ID: z.string(),
     NEXT_PUBLIC_STATUS_PAGE_URL: z.string().url().optional(),
+    NEXT_PUBLIC_BUYER_SHADOW_START_UTC: z.string().optional(),
   },
 
   /**
@@ -171,6 +172,8 @@ export const env = createEnv({
     ALGOLIA_SEARCH_PARENT_API_KEY: process.env.ALGOLIA_SEARCH_PARENT_API_KEY,
     ALGOLIA_RECORD_LIMIT: process.env.ALGOLIA_RECORD_LIMIT,
     NEXT_PUBLIC_STATUS_PAGE_URL: process.env.NEXT_PUBLIC_STATUS_PAGE_URL,
+    NEXT_PUBLIC_BUYER_SHADOW_START_UTC:
+      process.env.NEXT_PUBLIC_BUYER_SHADOW_START_UTC,
   },
   /**
    * Run `build` or `dev` with `SKIP_ENV_VALIDATION` to skip env validation. This is especially
