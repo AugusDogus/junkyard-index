@@ -1,0 +1,65 @@
+import { expect, test } from "bun:test";
+import { Stage } from "alchemy/Stage";
+import { ConfigProvider, Effect, Schema } from "effect";
+import { ingressBindings } from "../../alchemy.ingress.ts";
+import { isBuyerRead, readStage, RehearsalOrigin } from "./marketing-ingress.ts";
+
+const verification = "https://read-check.junkyardindex.com";
+const release = "https://junkyardindex.com";
+
+const config = (stage: string) =>
+  Effect.runPromise(
+    ingressBindings.pipe(
+      Effect.provideService(Stage, stage),
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromUnknown({ JUNKYARD_VERIFICATION_READ_ORIGIN: verification }),
+        ),
+      ),
+    ),
+  );
+
+test("only the configured release origin serves buyer reads", async () => {
+  expect(await config("parallel")).toEqual({});
+  expect(await config("verification")).toEqual({ JUNKYARD_READ_INGRESS: verification });
+  expect(await config("production")).toEqual({ JUNKYARD_READ_INGRESS: "production" });
+  expect(readStage(undefined, release)).toBe("private");
+  expect(readStage("production", verification)).toBe("private");
+  expect(readStage("production", release)).toBe("production");
+  expect(readStage(verification, verification)).toBe("verification");
+  expect(readStage(verification, release)).toBe("private");
+
+  for (const origin of [
+    release,
+    "https://www.junkyardindex.com",
+    verification + "/x",
+    "https://test.invalid",
+    "http://read-check.junkyardindex.com",
+  ])
+    expect(Schema.is(RehearsalOrigin)(origin)).toBe(false);
+});
+
+test("owner and service routes stay private", () => {
+  const documents = new Set(["/", "/pricing"]);
+
+  for (const path of [
+    "/search",
+    "/api/dashboard/search",
+    "/api/dashboard/search-browse",
+    "/junkyards/ohio/dayton",
+    "/pricing",
+  ])
+    expect(isBuyerRead(path, documents)).toBe(true);
+
+  for (const path of [
+    "/api/auth/sign-up",
+    "/api/contact",
+    "/api/request-yard",
+    "/api/dashboard/saved-searches",
+    "/api/unsubscribe",
+    "/internal/alert-match",
+    "/internal/polar/shadow",
+    "/build-data/yard-shell/index.html",
+  ])
+    expect(isBuyerRead(path, documents)).toBe(false);
+});

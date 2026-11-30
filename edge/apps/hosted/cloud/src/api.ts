@@ -1,5 +1,6 @@
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
+import { Stage } from "alchemy/Stage";
 import { AlchemyContext } from "alchemy/AlchemyContext";
 import { BuyerAccess, search, searchForBuyer, SearchSpec } from "@junkyard-index/search";
 import { AlertRequest, matchAlert } from "@junkyard-index/search/alert-match";
@@ -90,7 +91,7 @@ export default Api.make(
       main: import.meta.url,
       build: workerBuild,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat" as const] },
-      workersDev: true,
+      workersDev: (yield* Stage) !== "production",
       env: { ...(yield* telemetryBindings), [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
     };
 
@@ -105,8 +106,8 @@ export default Api.make(
     const database = yield* requestDatabase;
     const account = yield* Cloudflare.Workers.bindWorker(Account);
 
-    return {
-      fetch: Effect.gen(function* () {
+    const handle = (caller: "http" | "marketing") =>
+      Effect.gen(function* () {
         const req = yield* HttpServerRequest.HttpServerRequest;
 
         const url = new URL(req.originalUrl);
@@ -144,7 +145,10 @@ export default Api.make(
         )
           return HttpServerResponse.empty({ status: 404 });
 
-        if (!(yield* hasOracleAccess(req.headers.authorization)))
+        if (caller === "marketing" && !(dashboardSearch || browse || yard || catalog || slug))
+          return HttpServerResponse.empty({ status: 404 });
+
+        if (caller === "http" && !(yield* hasOracleAccess(req.headers.authorization)))
           return HttpServerResponse.empty({ status: 401 });
 
         if (dashboardSearch)
@@ -190,6 +194,21 @@ export default Api.make(
           Effect.tapCause(reportFailure("api.read")),
           Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
         );
+      });
+
+    return {
+      fetch: handle("http"),
+      ...Api.of({
+        readInventory: (request) =>
+          handle("marketing").pipe(
+            Effect.provideService(
+              HttpServerRequest.HttpServerRequest,
+              HttpServerRequest.fromWeb(request),
+            ),
+            Effect.map((response) =>
+              HttpServerResponse.toWeb(response, { withoutBody: request.method === "HEAD" }),
+            ),
+          ),
       }),
     };
   }),
