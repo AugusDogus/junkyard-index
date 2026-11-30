@@ -37,7 +37,7 @@ function sessionDatabase(connection: DatabaseConnection) {
   }).withSchema("auth");
 }
 
-export const accountSession = Effect.fnUntraced(function* (
+export const sessionIdentity = Effect.fnUntraced(function* (
   cookie: string,
   secret: Redacted.Redacted<string>,
 ) {
@@ -103,7 +103,7 @@ export const accountSession = Effect.fnUntraced(function* (
               query: { disableCookieCache: true, disableRefresh: true },
             });
 
-            return session?.user.id ?? null;
+            return session ? { id: session.user.id, email: session.user.email } : null;
           } finally {
             await db.destroy();
           }
@@ -118,3 +118,6 @@ export const accountSession = Effect.fnUntraced(function* (
     }),
   );
 });
+
+export const accountSession = (cookie: string, secret: Redacted.Redacted<string>) =>
+  sessionIdentity(cookie, secret).pipe(Effect.map((user) => user?.id ?? null));
