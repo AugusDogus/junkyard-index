@@ -170,6 +170,136 @@ export async function checkNoSideScroll(walk: Walk, label: string) {
   );
 }
 
+/**
+ * iOS Safari zooms the page when a form field under 16px takes focus. Fails
+ * on any visible text input, select or textarea with a smaller computed
+ * font size. Checkboxes, radios, ranges and buttons never zoom, so they are
+ * skipped, as are 1px visually hidden controls such as Radix's native select.
+ */
+export async function checkFormFontSizes(walk: Walk, label: string) {
+  const small = await walk.page.evaluate(() => {
+    const noZoom = new Set([
+      "hidden",
+      "checkbox",
+      "radio",
+      "range",
+      "button",
+      "submit",
+      "reset",
+      "image",
+      "file",
+      "color",
+    ]);
+    return [...document.querySelectorAll("input, select, textarea")]
+      .filter((element) => {
+        if (element instanceof HTMLInputElement && noZoom.has(element.type))
+          return false;
+        const box = element.getBoundingClientRect();
+        return (
+          box.width > 2 &&
+          box.height > 2 &&
+          element.checkVisibility({ visibilityProperty: true })
+        );
+      })
+      .map((element) => ({
+        control: `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ""}${element.getAttribute("name") ? `[name=${element.getAttribute("name")}]` : ""}`,
+        fontSize: Number.parseFloat(getComputedStyle(element).fontSize),
+      }))
+      .filter((control) => control.fontSize < 16);
+  });
+  walk.check(
+    `form fields are at least 16px ${label}`,
+    small.length === 0,
+    small.length === 0
+      ? "Every visible input, select and textarea is 16px or larger."
+      : `iOS zooms on focus: ${small.map((control) => `${control.control} ${control.fontSize}px`).join(", ")}`,
+    small.length === 0 ? undefined : small,
+  );
+}
+
+/**
+ * Taps (phone) or clicks (desktop) the header's empty middle while `overlay`
+ * is open and checks it closes, logging which element took the press and
+ * whether a click followed. When it stays open, Escape closes it so the walk
+ * can go on. Returns whether the press closed it.
+ */
+export async function checkPressOutsideCloses(
+  walk: Walk,
+  overlay: Locator,
+  label: string,
+): Promise<boolean> {
+  const { page } = walk;
+  const spacer = await page.locator("header .flex-1").first().boundingBox();
+  if (!spacer) throw new Error("The header has no empty space to press.");
+  const x = spacer.x + spacer.width / 2;
+  const y = spacer.y + spacer.height / 2;
+  await page.evaluate(() => {
+    const events: string[] = [];
+    Object.defineProperty(window, "__walkPress", {
+      value: events,
+      configurable: true,
+    });
+    for (const type of ["pointerdown", "click"])
+      document.addEventListener(
+        type,
+        (event) =>
+          events.push(
+            `${type}@${event.target instanceof Element ? event.target.tagName.toLowerCase() : "?"}`,
+          ),
+        { capture: true },
+      );
+  });
+  const bodyPointerEvents = await page.evaluate(
+    () => getComputedStyle(document.body).pointerEvents,
+  );
+  const phone = walk.device === "phone";
+  if (phone) await page.touchscreen.tap(x, y);
+  else await page.mouse.click(x, y);
+  // iOS Safari follows a tap with a click on the tapped element (seen on
+  // iOS 18.6 and 26.3 Simulators, where these menus close), but Playwright's
+  // Linux WebKit sends no click after a touch tap. Send the click Safari
+  // would, so the check tests the app and not that emulation gap.
+  if (walk.iPhoneWebKit)
+    await page.evaluate(
+      ({ x, y }) => {
+        const seen: unknown = Reflect.get(window, "__walkPress");
+        const clicked =
+          Array.isArray(seen) &&
+          seen.some(
+            (event) => typeof event === "string" && event.startsWith("click@"),
+          );
+        if (clicked) return;
+        document
+          .elementFromPoint(x, y)
+          ?.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, clientX: x, clientY: y }),
+          );
+      },
+      { x, y },
+    );
+  const closed = await overlay.waitFor({ state: "hidden", timeout: 3000 }).then(
+    () => true,
+    () => false,
+  );
+  const events = await page.evaluate(() =>
+    JSON.stringify(Reflect.get(window, "__walkPress") ?? []),
+  );
+  await walk.step(
+    `${label.toLowerCase().replaceAll(" ", "-")}-after-outside-press`,
+  );
+  walk.check(
+    `${phone ? "tapping" : "clicking"} outside closes ${label}`,
+    closed,
+    `${closed ? "Closed" : "Still open 3 s"} after a ${phone ? "touch tap" : "click"} at ${Math.round(x)},${Math.round(y)}; body pointer-events ${bodyPointerEvents}; events ${events}`,
+  );
+  if (!closed) {
+    await page.keyboard.press("Escape");
+    await overlay.waitFor({ state: "hidden" });
+  }
+  await settle(page, 400);
+  return closed;
+}
+
 /** The q parameter of a URL, decoded. */
 export function queryOf(url: string): string {
   return new URL(url).searchParams.get("q") ?? "";

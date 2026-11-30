@@ -9,8 +9,10 @@ import {
 } from "./map";
 import {
   cardTitles,
+  checkFormFontSizes,
   checkHeaderPinned,
   checkNoSideScroll,
+  checkPressOutsideCloses,
   clipReport,
   coverReport,
   historyLength,
@@ -49,6 +51,7 @@ const home: FlowFn = async (walk) => {
   await settle(walk.page, 800);
   await walk.step("home-top");
   checkHeaderPinned(walk, "on load", await probeChrome(walk.page));
+  if (walk.iPhoneWebKit) await checkFormFontSizes(walk, "on the homepage");
   await checkNoSideScroll(walk, "on the homepage");
   await scrollTo(walk.page, 1200);
   await walk.step("home-scrolled");
@@ -70,6 +73,9 @@ const map: FlowFn = async (walk) => {
   await openMap(walk, "/map");
   await checkFraming(walk);
   const { page } = walk;
+  // Playwright WebKit has no CDP for a held pinch, and its Linux WPE build
+  // draws the marker canvas at the wrong scale, so zoom checks stay on Chromium.
+  if (walk.iPhoneWebKit) return;
   if (walk.device === "phone") {
     await checkZoomGestures(walk, [
       { name: "pinch-in", run: () => heldPinch(walk, 30, 70) },
@@ -111,6 +117,7 @@ const search: FlowFn = async (walk) => {
   await searchbox(page).waitFor();
   await settle(page, 800);
   await walk.step("search-empty");
+  if (walk.iPhoneWebKit) await checkFormFontSizes(walk, "on /search");
   const before = Date.now();
   await submitSearch(page, "honda civic");
   await walk.step("search-results");
@@ -171,6 +178,13 @@ const sort: FlowFn = async (walk) => {
   const { page } = walk;
   await open(walk, "/search?q=honda", "search page");
   await waitForResults(page);
+  if (walk.iPhoneWebKit) {
+    await page.getByRole("combobox", { name: /^Sort vehicles/ }).tap();
+    const listbox = page.getByRole("listbox");
+    await listbox.waitFor();
+    await settle(page, 400);
+    await checkPressOutsideCloses(walk, listbox, "Sort");
+  }
   await scrollTo(page, 900);
   const before = await probeChrome(page);
   await page.getByRole("combobox", { name: /^Sort vehicles/ }).click();
@@ -220,6 +234,8 @@ const filters: FlowFn = async (walk) => {
     await drawer.waitFor();
     await settle(page, 700);
     await walk.step("filters-drawer-after-scroll");
+    if (walk.iPhoneWebKit)
+      await checkFormFontSizes(walk, "in the Filters drawer");
     checkHeaderPinned(
       walk,
       "with the Filters drawer open after scrolling",

@@ -81,6 +81,49 @@ Chromium stands in for iOS Safari: the map framing check catches a frame
 that misses the yards, but not a CSS declaration only Safari drops
 (`src/lib/yard-map-css.test.ts` covers that).
 
+## iPhone Safari checks (WebKit, opt-in)
+
+`--browser webkit` runs the same flows in Playwright's WebKit, which applies
+iOS's rule that a tap only becomes a click on an element with a click
+handler. On the phone it adds:
+
+- Form fields at least 16px on the homepage, /search, the Filters drawer and
+  the Save search dialog. iOS zooms the page when a smaller field takes
+  focus; headless WebKit does not zoom, so the check reads computed sizes.
+- Tapping outside closes Sort (guest) and Saved searches (signed in), with
+  touch taps on the header's empty middle, like the account menu check.
+  Each detail logs the element that took the tap and whether a click
+  followed.
+- The map flow stops after framing: WebKit has no CDP for a held pinch, and
+  the Linux WPE build draws the marker canvas at 3x on a DPR 3 phone, so
+  zoom and marker checks stay on Chromium.
+
+```sh
+bun scripts/walkthrough/run.ts --browser webkit --devices phone --target local,local-guest
+```
+
+WebKit has no host resolver rules, so the Algolia route and the escaped
+count are the guard there (the local server's DNS block still applies).
+The default run stays Chromium; the daily health run does not pass
+`--browser`.
+
+Install WebKit once with `bun node_modules/playwright-core/cli.js install webkit`.
+Playwright ships an Ubuntu 24.04 build, which on Arch or CachyOS fails to
+launch for want of `libicu74` and `libflite1`. Copy them from the Ubuntu
+debs into the build's private lib folders, with no system packages changed:
+
+```sh
+dir=~/.cache/junkyard-index/webkit-libs && mkdir -p "$dir/x" && cd "$dir"
+curl -fLO https://archive.ubuntu.com/ubuntu/pool/main/i/icu/libicu74_74.2-1ubuntu3.1_amd64.deb
+curl -fLO https://archive.ubuntu.com/ubuntu/pool/universe/f/flite/libflite1_2.2-6build3_amd64.deb
+for deb in *.deb; do bsdtar -xOf "$deb" data.tar.zst | bsdtar -xf - -C x; done
+for build in minibrowser-wpe minibrowser-gtk; do
+  cp -a x/usr/lib/x86_64-linux-gnu/lib{icu,flite}* ~/.cache/ms-playwright/webkit-*/$build/sys/lib/
+done
+```
+
+Re-copy after Playwright moves to a new WebKit revision.
+
 ## The fixture
 
 `fixture/vehicles.json` holds about 500 live vehicles, shaped as Algolia

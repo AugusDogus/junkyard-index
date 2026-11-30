@@ -4,7 +4,9 @@ import type { FlowFn, Walk } from "./harness";
 import { FAKE_SIGNED_IN_COOKIE } from "./local-server";
 import {
   cardTitles,
+  checkFormFontSizes,
   checkHeaderPinned,
+  checkPressOutsideCloses,
   historyLength,
   historyLog,
   probeChrome,
@@ -176,6 +178,15 @@ const savedSearches: FlowFn = async (walk) => {
   const { page } = walk;
   await openSignedInSearch(walk);
   await submitSearch(page, "Saab");
+  if (walk.iPhoneWebKit) {
+    await page
+      .getByRole("button", { name: /saved searches|Saved \(1\)/i })
+      .tap();
+    const menu = page.getByRole("menu");
+    await menu.waitFor();
+    await settle(page, 400);
+    await checkPressOutsideCloses(walk, menu, "Saved searches");
+  }
   await scrollTo(page, 700);
   const before = await probeChrome(page);
   const startUrl = page.url();
@@ -285,27 +296,19 @@ const accountMenu: FlowFn = async (walk) => {
     items,
   );
   // Close as a pointer user does: press outside, on the header's empty middle.
-  const spacer = await page.locator("header .flex-1").first().boundingBox();
-  if (!spacer) throw new Error("The header has no empty space to press.");
-  const outside = {
-    x: spacer.x + spacer.width / 2,
-    y: spacer.y + spacer.height / 2,
-  };
-  if (walk.device === "phone") await page.touchscreen.tap(outside.x, outside.y);
-  else await page.mouse.click(outside.x, outside.y);
-  await menu.waitFor({ state: "hidden" });
-  await settle(page, 400);
-  await walk.step("account-menu-closed-pointer");
-  const pointerRing = await trigger.evaluate((button) =>
-    button.matches(":focus-visible"),
-  );
-  walk.check(
-    "no focus ring on the avatar after a click",
-    !pointerRing,
-    pointerRing
-      ? "The avatar shows its focus ring after a pointer open and close."
-      : "No ring after a pointer open and close.",
-  );
+  // When the press did not close it, Escape did, so the pointer focus check would mislead.
+  if (await checkPressOutsideCloses(walk, menu, "the account menu")) {
+    const pointerRing = await trigger.evaluate((button) =>
+      button.matches(":focus-visible"),
+    );
+    walk.check(
+      "no focus ring on the avatar after a click",
+      !pointerRing,
+      pointerRing
+        ? "The avatar shows its focus ring after a pointer open and close."
+        : "No ring after a pointer open and close.",
+    );
+  }
   await trigger.focus();
   await page.keyboard.press("Enter");
   await menu.waitFor();
@@ -334,6 +337,8 @@ const saveDialog: FlowFn = async (walk) => {
   await dialog.waitFor();
   await settle(page, 500);
   await walk.step("save-search-dialog");
+  if (walk.iPhoneWebKit)
+    await checkFormFontSizes(walk, "in the Save search dialog");
   const name = await dialog
     .getByLabel("Name")
     .inputValue()
