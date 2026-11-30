@@ -4,6 +4,7 @@
     "tools/oxlint/anti-slop/**",
     "**/dist/**",
     "**/.alchemy/**",
-    "**/.astro/**"
+    "**/.astro/**",
+    "apps/hosted/cloud/web/src/implementation/routeTree.gen.ts"
   ]
 }

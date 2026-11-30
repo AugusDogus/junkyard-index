@@ -1,3 +1,11 @@
 {
-  "ignore": [".agents/**", "tools/oxlint/anti-slop/**"]
+  "ignore": [".agents/**", "tools/oxlint/anti-slop/**"],
+  "workspaces": {
+    "apps/hosted/cloud/web": {
+      "entry": ["src/implementation/router.tsx"],
+      "ignoreIssues": {
+        "src/implementation/routeTree.gen.ts": ["types"]
+      }
+    }
+  }
 }
