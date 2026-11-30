@@ -1,10 +1,7 @@
 import { Schema } from "effect";
-import {
-  ArchivedLog,
-  Paired,
-  compareShadowBatch,
-  archivedPanelOrdinals,
-} from "./shadow-log-page.ts";
+import { ArchivedLog, compareShadowBatch, archivedPanelOrdinals } from "./shadow-log-page.ts";
+
+import { PairedSubmission } from "./shadow-observation-page.ts";
 
 const hour = 3_600_000;
 const latency = 600_000;
@@ -20,7 +17,7 @@ const dropped = Schema.Struct({
 const record = Schema.Struct({
   provenance: Schema.Literal("browser-reported"),
   receivedAt: natural,
-  submission: Schema.Union([Paired, dropped]),
+  submission: Schema.Union([PairedSubmission, dropped]),
 });
 
 const bucket = Schema.Struct({
@@ -101,7 +98,7 @@ function catalog(logs: readonly Log[], start: number, end: number) {
 }
 
 function candidates(
-  b: typeof Paired.Type,
+  b: typeof PairedSubmission.Type,
   receivedAt: number,
   minutes: Map<number, number[]>,
   logs: readonly Log[],
@@ -200,6 +197,7 @@ export function corroborate(w: typeof ShadowExport.Type, logs: readonly Log[]) {
   });
 
   let unobservedPanelBatches = 0,
+    outsidePanelArchiveBatches = 0,
     unscopedArchiveBatches = 0;
 
   for (const [i, scope] of archive.panel) {
@@ -207,6 +205,7 @@ export function corroborate(w: typeof ShadowExport.Type, logs: readonly Log[]) {
 
     if (scope === null) unscopedArchiveBatches++;
     else if (scope.length) unobservedPanelBatches++;
+    else outsidePanelArchiveBatches++;
   }
 
   const hoursWithoutStoredPackets = w.hours.flatMap((h, i) => (h.records.length ? [] : [i]));
@@ -250,6 +249,7 @@ export function corroborate(w: typeof ShadowExport.Type, logs: readonly Log[]) {
       archiveBracketsWindow: archive.bracketed,
       archivePhysicalBatches: archive.panel.size,
       unobservedPanelBatches,
+      outsidePanelArchiveBatches,
       unscopedArchiveBatches,
       hoursWithoutStoredPackets,
       hoursWithoutArchivedBatches,

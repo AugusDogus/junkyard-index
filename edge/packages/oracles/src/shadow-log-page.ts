@@ -3,155 +3,15 @@ import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Option, Schema } from "effect";
 import { recordedFirstHit } from "./recorded-first-hit.ts";
 
+import {
+  ObservedRequest,
+  ObservedPage,
+  PublicVin,
+  PairedSubmission,
+} from "./shadow-observation-page.ts";
+
 const optional = Schema.optionalKey;
 const natural = Schema.Natural;
-const vin = Schema.String.check(Schema.isPattern(/^[A-HJ-NPR-Z0-9]{17}$/u));
-const services = Schema.Literals(["yardTypes:self_service", "yardTypes:full_service"]);
-
-const index = Schema.Literals([
-  "vehicles",
-  "vehicles_newest",
-  "vehicles_oldest",
-  "vehicles_year_asc",
-  "vehicles_year_desc",
-]);
-
-const request = Schema.Struct({
-  indexName: index,
-  query: optional(Schema.String.check(Schema.isPattern(/^(?:audi(?: (?:s?q5))?|ford|toyota)?$/iu))),
-  hitsPerPage: natural.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
-  page: optional(natural),
-  facetFilters: optional(Schema.Array(Schema.Union([services, Schema.Array(services)]))),
-  filters: optional(
-    Schema.Literals([
-      'make:"Toyota"',
-      'make:"Audi"',
-      'make:"Ford"',
-      "yardTypes:self_service",
-      "yardTypes:full_service",
-    ]),
-  ),
-  numericFilters: optional(
-    Schema.Array(Schema.String.check(Schema.isPattern(/^year(?:>=|<=)(?:18|19|20)\d{2}$/u))).check(
-      Schema.isMaxLength(2),
-    ),
-  ),
-  attributesToRetrieve: optional(
-    Schema.Array(
-      Schema.Literals([
-        "objectID",
-        "year",
-        "make",
-        "model",
-        "color",
-        "vin",
-        "stockNumber",
-        "availableDate",
-        "arrivalDate",
-        "source",
-        "locationCode",
-        "locationName",
-        "locationCity",
-        "stateAbbr",
-        "_geoloc",
-        "section",
-        "row",
-        "space",
-        "engine",
-        "trim",
-        "transmission",
-        "sourceModel",
-        "imageUrl",
-        "detailsUrl",
-        "isMissing",
-        "missingSinceAt",
-      ]),
-    ),
-  ),
-  highlightPreTag: optional(Schema.Literal("__ais-highlight__")),
-  highlightPostTag: optional(Schema.Literal("__/ais-highlight__")),
-  attributesToHighlight: optional(Schema.Tuple([])),
-  attributesToSnippet: optional(Schema.Tuple([])),
-  facets: optional(
-    Schema.Array(
-      Schema.Literals([
-        "make",
-        "makeAliases",
-        "model",
-        "color",
-        "year",
-        "stateAbbr",
-        "locationName",
-        "source",
-        "yardTypes",
-      ]),
-    ),
-  ),
-  maxValuesPerFacet: optional(natural.check(Schema.isLessThanOrEqualTo(1000))),
-  advancedSyntax: optional(Schema.Literal(true)),
-  advancedSyntaxFeatures: optional(
-    Schema.Tuple([Schema.Literal("exactPhrase"), Schema.Literal("excludeWords")]),
-  ),
-});
-
-const vins = Schema.Array(vin).check(
-  Schema.makeFilter((items) => new Set(items).size === items.length),
-);
-
-const page = Schema.Struct({
-  ordinal: natural,
-  request,
-  effectivePage: natural,
-  effectiveHitsPerPage: natural.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
-  total: natural,
-  countPrecision: Schema.Literals(["exact", "estimated", "unknown"]),
-  orderedVins: vins,
-  mounted: optional(
-    Schema.Struct({
-      visibleLimit: Schema.NullOr(Schema.Literal(24)),
-      positions: Schema.Array(natural),
-    }),
-  ),
-});
-
-export const Paired = Schema.Struct({
-  version: Schema.Literal(1),
-  kind: Schema.Literal("paired"),
-  sentAt: natural,
-  grant: Schema.NullOr(
-    Schema.Struct({
-      credential: Schema.Literals(["secured", "unrestricted-browser"]),
-      tier: Schema.Literals(["free", "lite", "full"]),
-      hiddenSources: Schema.Array(IngestionSource).check(
-        Schema.makeFilter((items) => new Set(items).size === items.length),
-      ),
-      visibleLimit: Schema.Literal("unknown"),
-    }),
-  ),
-  batchSize: natural.check(Schema.isLessThanOrEqualTo(64)),
-  auxiliary: natural,
-  outsidePanel: natural,
-  invalidPages: natural,
-  unknownGrant: natural,
-  oversized: natural,
-  pages: Schema.Array(page),
-}).check(
-  Schema.makeFilter(
-    (b) =>
-      b.auxiliary +
-        b.outsidePanel +
-        b.invalidPages +
-        b.unknownGrant +
-        b.oversized +
-        b.pages.length ===
-        b.batchSize &&
-      new Set(b.pages.map((p) => p.ordinal)).size === b.pages.length &&
-      b.pages.every(
-        (p) => p.ordinal < b.batchSize && p.orderedVins.length <= p.effectiveHitsPerPage,
-      ) &&
-      (b.pages.length === 0 || b.grant !== null),
-  ),
-);
 
 export const ArchivedLog = Schema.Struct({
   timestamp: Schema.String.check(
@@ -164,9 +24,9 @@ export const ArchivedLog = Schema.Struct({
   status: Schema.String,
   requestBody: Schema.String,
   responseBody: Schema.String,
-  requestHitCount: optional(Schema.String),
-  requestExhaustiveNbHits: optional(Schema.Boolean),
-  observedSubqueryCount: optional(natural),
+  requestHitCount: Schema.optional(Schema.String),
+  requestExhaustiveNbHits: Schema.optional(Schema.Boolean),
+  observedSubqueryCount: Schema.optional(natural),
 });
 
 const wire = Schema.Record(Schema.String, Schema.Json);
@@ -184,7 +44,7 @@ const answer = Schema.decodeUnknownOption(
     page: natural,
     hitsPerPage: natural,
     nbHits: natural,
-    hits: Schema.Array(Schema.Struct({ objectID: vin })),
+    hits: Schema.Array(Schema.Struct({ objectID: PublicVin })),
     exhaustiveNbHits: optional(Schema.Boolean),
     exhaustive: optional(Schema.Struct({ nbHits: optional(Schema.Boolean) })),
   }),
@@ -217,7 +77,7 @@ function decodedWire(raw: typeof wire.Type) {
 }
 
 function matchesRequest(
-  p: typeof page.Type,
+  p: typeof ObservedPage.Type,
   raw: typeof wire.Type,
   hidden: readonly IngestionSource[],
 ) {
@@ -240,7 +100,7 @@ function matchesRequest(
 }
 
 function matchesAnswer(
-  p: typeof page.Type,
+  p: typeof ObservedPage.Type,
   raw: Schema.Json,
   log: typeof ArchivedLog.Type,
   single: boolean,
@@ -256,8 +116,9 @@ function matchesAnswer(
     single ? log.requestExhaustiveNbHits : undefined,
   ].filter((v) => v !== undefined);
 
-  if (new Set(flags).size > 1) return false;
-  const precision = flags.length === 0 ? "unknown" : flags[0] ? "exact" : "estimated";
+  if (new Set(flags).size > 1) return null;
+  const responseFlag = v.exhaustive?.nbHits ?? v.exhaustiveNbHits;
+  const precision = responseFlag === undefined ? "unknown" : responseFlag ? "exact" : "estimated";
 
   return (
     p.effectiveHitsPerPage === v.hitsPerPage &&
@@ -273,7 +134,7 @@ function matchesAnswer(
 }
 
 // A clipped candidate remains a possible collision until a trusted field rules it out.
-export function compareShadowBatch(b: typeof Paired.Type, log: typeof ArchivedLog.Type) {
+export function compareShadowBatch(b: typeof PairedSubmission.Type, log: typeof ArchivedLog.Type) {
   if (
     !b.grant ||
     !b.pages.length ||
@@ -327,6 +188,7 @@ export function compareShadowBatch(b: typeof Paired.Type, log: typeof ArchivedLo
     b.batchSize === 1 &&
     p &&
     log.requestExhaustiveNbHits !== undefined &&
+    p.countPrecision !== "unknown" &&
     p.countPrecision !== (log.requestExhaustiveNbHits ? "exact" : "estimated")
   )
     return "different";
@@ -336,7 +198,7 @@ export function compareShadowBatch(b: typeof Paired.Type, log: typeof ArchivedLo
 
 // Apply the browser's public panel to the archived request independently. The
 // browser's omitted-page counters cannot establish that a subquery was auxiliary.
-const panelRequest = Schema.decodeUnknownOption(request, { onExcessProperty: "error" });
+const panelRequest = Schema.decodeUnknownOption(ObservedRequest, { onExcessProperty: "error" });
 
 export function archivedPanelOrdinals(log: typeof ArchivedLog.Type) {
   const batch = requestBatch(log.requestBody);

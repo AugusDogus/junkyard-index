@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import { Schema } from "effect";
-import { ArchivedLog, Paired, compareShadowBatch } from "./shadow-log-page.ts";
+import { ArchivedLog, compareShadowBatch } from "./shadow-log-page.ts";
+
+import { PairedSubmission } from "./shadow-observation-page.ts";
 
 const id = "1FTPW14596K123456";
 
-const batch = Schema.decodeUnknownSync(Paired)({
+const batch = Schema.decodeUnknownSync(PairedSubmission)({
   version: 1,
   kind: "paired",
   sentAt: 100,
