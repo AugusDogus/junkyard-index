@@ -110,6 +110,14 @@ export const auth = betterAuth({
             },
           };
         },
+        after: async (user) => {
+          const generation = env.POLAR_INGRESS_GENERATION;
+          if (generation) {
+            const { linkLegacySignup } =
+              await import("~/server/billing/polar-ingress-runtime");
+            await linkLegacySignup(user.id, generation);
+          }
+        },
       },
       update: {
         before: async (updatedUser) => {

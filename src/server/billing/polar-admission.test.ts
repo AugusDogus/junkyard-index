@@ -1,9 +1,7 @@
+import { polarAdmissionDatabase } from "../test-support/polar-admission-database";
 import { createClient } from "@libsql/client";
 import { expect, test } from "bun:test";
 import { drizzle } from "drizzle-orm/libsql";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   admitPolarEvent,
   type PolarEvent,
@@ -45,43 +43,9 @@ const state = (productIds: string[], d: string, time = at): PolarEvent => ({
   digest: evidenceHash(d),
   occurredAt: time,
 });
-async function fixture() {
-  const dir = await mkdtemp(join(tmpdir(), "polar-admission-"));
-  const url = "file:" + join(dir, "source.sqlite");
-  const client = createClient({ url });
-  await client.executeMultiple(`
-    PRAGMA foreign_keys=ON;
-    CREATE TABLE user(id text primary key);
-    CREATE TABLE billing_operation(user_id text primary key references user(id) on delete cascade,state text not null,token text,expires_at integer not null);
-    CREATE TABLE saved_search(id text primary key,user_id text not null,email_alerts_enabled integer,discord_alerts_enabled integer,email_config_version integer,discord_config_version integer,updated_at integer);
-    CREATE TABLE search_notification_intent(id text primary key,user_id text not null,status text,attempts integer,delivered_at integer,cancelled_at integer,claim_token text,last_error text);
-    INSERT INTO user VALUES ('u1'),('u2');
-    INSERT INTO saved_search VALUES ('s','u1',1,1,2,5,0);
-    INSERT INTO search_notification_intent VALUES ('n','u1','pending',0,NULL,NULL,NULL,NULL);
-    `);
-  await client.executeMultiple(
-    await readFile(
-      new URL("../../../drizzle/0039_polar_admission.sql", import.meta.url),
-      "utf8",
-    ),
-  );
-  await client.executeMultiple(`
-    INSERT INTO polar_admission_generation VALUES (1,'handoff-A','sandbox','org','2026-01-01T00:00:00.000000Z','active','grant-A');
-    INSERT INTO polar_admission_customer VALUES ('u1','customer1','full',NULL,NULL),('u2','customer2','free',NULL,NULL);
-    INSERT INTO polar_admission_product VALUES ('lite-month','lite'),('full-month','full');`);
-  return {
-    client,
-    db: drizzle(client),
-    url,
-    async [Symbol.asyncDispose]() {
-      client.close();
-      await rm(dir, { force: true, recursive: true });
-    },
-  };
-}
 
 test("a new signed downgrade applies and journals local work once across deliveries and aliases", async () => {
-  await using f = await fixture();
+  await using f = await polarAdmissionDatabase();
   const event = state([], "first");
   expect(await admitPolarEvent(f.db, scope, event, "free")).toEqual({
     status: "applied",
@@ -146,7 +110,7 @@ test("a new signed downgrade applies and journals local work once across deliver
 });
 
 test("timestamp conflicts, older downgrades, ambiguous deliveries and mismatched owners roll back completely", async () => {
-  await using f = await fixture();
+  await using f = await polarAdmissionDatabase();
   expect(polarTime("2026-01-01T01:00:10.123456000+01:00")).toBe(at);
   expect(polarTime("2026-02-30T00:00:00Z")).toBeNull();
   const full = state(["full-month"], "new");
@@ -196,7 +160,7 @@ test("timestamp conflicts, older downgrades, ambiguous deliveries and mismatched
 });
 
 test("checkout correlation survives retries and never hands a receipt to the wrong operation", async () => {
-  await using f = await fixture();
+  await using f = await polarAdmissionDatabase();
   const now = new Date("2026-01-01T00:00:01Z");
   expect(
     (
@@ -268,7 +232,7 @@ test("checkout correlation survives retries and never hands a receipt to the wro
 });
 
 test("claimed and uncertain external effects are never recycled; confirmation and disabled conversion require exact evidence", async () => {
-  await using f = await fixture();
+  await using f = await polarAdmissionDatabase();
   expect((await admitPolarEvent(f.db, scope, created, "full")).status).toBe(
     "applied",
   );
@@ -312,7 +276,7 @@ test("claimed and uncertain external effects are never recycled; confirmation an
 });
 
 test("independent writers and retries leave a single applied business receipt and stable local effects", async () => {
-  await using f = await fixture();
+  await using f = await polarAdmissionDatabase();
   const peer = createClient({ url: f.url });
   try {
     const event = state([], "concurrent");
@@ -359,7 +323,7 @@ test("independent writers and retries leave a single applied business receipt an
 });
 
 test("a transferred terminal baseline cannot allocate an unrelated subscription or reissue settled effects", async () => {
-  await using f = await fixture();
+  await using f = await polarAdmissionDatabase();
   await f.client.execute(
     "INSERT INTO polar_admission_subscription VALUES ('archived',NULL,'former','full-month',NULL)",
   );

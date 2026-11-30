@@ -281,6 +281,13 @@
       "when": 1796572800001,
       "tag": "0039_polar_admission",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1796572800002,
+      "tag": "0040_polar_signup_roster",
+      "breakpoints": true
     }
   ]
 }

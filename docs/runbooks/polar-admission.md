@@ -2,6 +2,8 @@
 
 Vercel owns user-facing billing while the stacks run in parallel. The legacy endpoint is `POST /api/auth/polar/webhooks`. Its existing Better Auth callback stays active until the production deployment is pinned to an admission generation. Migration 0039 can ship before the pin.
 
+Migration 0040 adds each new account to the active ledger as Free. After the signup plugin assigns its Polar external ID, Vercel reads the customer by that ID and verifies the organization before linking it. A first signed billing event retries an unresolved link. Before freezing the source, run `bun scripts/reconcile-polar-roster.ts` with the pinned production environment. The command prints aggregate counts and exits successfully only when every account has a verified link. Investigate holds and rerun after Polar makes the customer available. Freeze signups before the final census.
+
 ## Arm the legacy ledger
 
 1. Hold webhook deliveries at Polar. Freeze account, checkout, saved search and alert writers for the backup, census and verified installation. Drain invocations already running against the old deployment. Save Polar's queued delivery IDs and securely retain the original request envelopes available for reconciliation.

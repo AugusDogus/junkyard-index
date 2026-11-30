@@ -114,5 +114,9 @@ export async function polarFence(tx: AdmissionTransaction, scope: PolarScope) {
     polarTime(row.read_end) !== row.read_end
   )
     return { status: "fenced" } as const;
-  return { status: "active", readEnd: row.read_end } as const;
+  return {
+    status: "active",
+    readEnd: row.read_end,
+    grantId: row.grant_id,
+  } as const;
 }
