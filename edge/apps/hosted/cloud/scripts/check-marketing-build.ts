@@ -1,8 +1,10 @@
+import { spawnSync } from "node:child_process";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Artifacts, createArtifactStore, makeScopedArtifacts } from "alchemy/Artifacts";
 import { makeSourceContext, resolveSource } from "alchemy/Cloudflare/Workers";
 import { Effect, Schema } from "effect";
 import {
+  workerBuild,
   marketingBuild,
   marketingCompatibility,
   marketingUploadBudget,
@@ -12,45 +14,58 @@ class InvalidUpload extends Schema.TaggedError<InvalidUpload>()("InvalidUpload",
   message: Schema.String,
 }) {}
 
-await Effect.runPromise(
-  Effect.gen(function* () {
-    const id = "MarketingBudget";
+for (const [id, main, build] of [
+  ["MarketingBudget", "../src/marketing.ts", marketingBuild],
+  ["ApiBudget", "../src/api.ts", workerBuild],
+] as const) {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const props = {
+        main: new URL(main, import.meta.url).href,
+        build,
+      };
 
-    const props = {
-      main: new URL("../src/marketing.ts", import.meta.url).href,
-      build: marketingBuild,
-    };
+      const source = yield* resolveSource(props);
 
-    const source = yield* resolveSource(props);
+      const output = yield* source.build(
+        makeSourceContext({
+          id,
+          fqn: id,
+          workerName: id,
+          props,
+          compatibility: marketingCompatibility,
+          stack: { name: "junkyard-index-rewrite", stage: "parallel" },
+        }),
+      );
 
-    const output = yield* source.build(
-      makeSourceContext({
-        id,
-        fqn: id,
-        workerName: id,
-        props,
-        compatibility: marketingCompatibility,
-        stack: { name: "junkyard-index-rewrite", stage: "parallel" },
-      }),
-    );
+      if (!output.bundle) return yield* new InvalidUpload({ message: "Missing Worker bundle." });
+      let bytes = 0;
 
-    if (!output.bundle)
-      return yield* new InvalidUpload({ message: "Missing marketing Worker bundle." });
-    let bytes = 0;
+      for (const file of output.bundle.files) {
+        if (!file.path.endsWith(".map")) bytes += Buffer.byteLength(file.content);
 
-    for (const file of output.bundle.files) {
-      if (!file.path.endsWith(".map")) bytes += Buffer.byteLength(file.content);
-    }
+        if (/\.m?js$/u.test(file.path)) {
+          const syntax = spawnSync("node", ["--check", "--input-type=module"], {
+            input: file.content,
+          });
 
-    yield* Effect.logInfo("Marketing Worker upload", { bytes });
+          if (syntax.status !== 0)
+            return yield* new InvalidUpload({
+              message: `${id}: invalid JavaScript in ${file.path}. Check the Alchemy build transform.`,
+            });
+        }
+      }
 
-    if (bytes > marketingUploadBudget)
-      return yield* new InvalidUpload({
-        message: `Marketing uploads ${bytes} bytes, exceeding Executor's 1,000,000-byte budget.`,
-      });
-  }).pipe(
-    Effect.scoped,
-    Effect.provideService(Artifacts, makeScopedArtifacts(createArtifactStore(), "MarketingBudget")),
-    Effect.provide(NodeServices.layer),
-  ),
-);
+      yield* Effect.logInfo("Worker upload", { id, bytes });
+
+      if (bytes > marketingUploadBudget)
+        return yield* new InvalidUpload({
+          message: `${id} uploads ${bytes} bytes, exceeding Executor's 1,000,000-byte budget.`,
+        });
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(Artifacts, makeScopedArtifacts(createArtifactStore(), id)),
+      Effect.provide(NodeServices.layer),
+    ),
+  );
+}

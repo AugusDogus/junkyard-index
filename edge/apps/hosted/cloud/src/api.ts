@@ -1,6 +1,8 @@
 import { AlchemyContext } from "alchemy/AlchemyContext";
 import { BuyerAccess, search, searchForBuyer, SearchSpec } from "@junkyard-index/search";
 import { AlertRequest, matchAlert } from "@junkyard-index/search/alert-match";
+import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
+import { readYardPage } from "./yard-response.ts";
 import { ByteSize, Config, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -112,19 +114,23 @@ export default Api.make(
         const catalog = read ? sitemapKind(path) : null;
         const slug = read ? legacyInventorySlug(path) : undefined;
 
-        if (!ready && !searching && !matching && !catalog && !slug)
+        const yard = read ? YardDetailRoute.parse(path) : null;
+
+        if (!yard && !ready && !searching && !matching && !catalog && !slug)
           return HttpServerResponse.empty({ status: 404 });
 
         if (!(yield* hasOracleAccess(req.headers.authorization)))
           return HttpServerResponse.empty({ status: 401 });
 
-        const directory = slug
-          ? readLegacyInventory(slug)
-          : catalog === "cars"
-            ? readCarSitemap
-            : catalog
-              ? readDirectorySitemap(catalog)
-              : queryReady;
+        const directory = yard
+          ? readYardPage(path, yard)
+          : slug
+            ? readLegacyInventory(slug)
+            : catalog === "cars"
+              ? readCarSitemap
+              : catalog
+                ? readDirectorySitemap(catalog)
+                : queryReady;
 
         const action = searching ? querySearch(path) : matching ? queryAlert : directory;
 

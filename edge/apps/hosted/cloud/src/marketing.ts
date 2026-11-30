@@ -139,9 +139,7 @@ const serve = Effect.gen(function* () {
 
       if (page === null) return HttpServerResponse.empty({ status: 503 });
 
-      return request.method === "HEAD"
-        ? HttpServerResponse.empty({ headers: { "content-type": "text/html; charset=utf-8" } })
-        : HttpServerResponse.html(page);
+      return HttpServerResponse.html(request.method === "HEAD" ? "" : page);
     }
 
     if (lookup.status !== 404) return HttpServerResponse.fromWeb(lookup);
