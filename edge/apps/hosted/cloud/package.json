@@ -36,6 +36,7 @@
     "seed:region-pages": "bun src/seed-region-pages.ts",
     "seed:bristol-accepted": "bun src/seed-bristol-accepted.ts",
     "seed:publication-history": "bun src/seed-publication-history.ts",
+    "check:alert-handoff": "bash scripts/with-test-postgres.sh bash scripts/check-alert-handoff.sh",
     "check:auth-schema": "bash scripts/with-test-postgres.sh bash scripts/check-auth-schema.sh",
     "check:account-session": "bash scripts/with-test-postgres.sh bash scripts/check-account-session.sh",
     "check:account-worker": "bash scripts/with-test-postgres.sh bash scripts/check-account-worker.sh",
