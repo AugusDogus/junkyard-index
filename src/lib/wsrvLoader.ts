@@ -1,16 +1,16 @@
+import { YardPhotoRelay } from "./yard-photo-relay";
+
 type LoaderProps = { src: string; width: number; quality?: number };
 
+const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "https://junkyardindex.com";
+
 export default function wsrvLoader({ src, width, quality }: LoaderProps) {
-  // Allied's CDN serves browsers but rejects wsrv's origin fetch with 403.
-  // Keep this host-specific so other providers retain resized thumbnails.
-  if (
-    URL.canParse(src) &&
-    new URL(src).hostname === "da8h1v3w8q6n5.cloudfront.net"
-  ) {
-    return src;
-  }
+  // The shared yard CDN rejects wsrv's own fetch, so wsrv reads its photos
+  // through our relay; one the relay does not serve stays full size.
+  const source = YardPhotoRelay.wsrvSource(src, APP_URL);
+  if (source === null) return src;
   const params = new URLSearchParams({
-    url: src,
+    url: source,
     w: String(width),
     q: String(quality ?? 75),
     output: "webp",

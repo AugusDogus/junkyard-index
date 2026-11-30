@@ -1,7 +1,20 @@
 import { expect, test } from "bun:test";
 import wsrvLoader from "./wsrvLoader";
 
-test("Allied's CloudFront photos bypass the proxy that their origin blocks", () => {
+test("the shared yard CDN's photos resize through wsrv via the relay", () => {
+  const src =
+    "https://da8h1v3w8q6n5.cloudfront.net/kk25/images/26J178/26J178_1.jpg";
+  const result = new URL(wsrvLoader({ src, width: 256 }));
+  expect(result.origin).toBe("https://wsrv.nl");
+  expect(result.searchParams.get("w")).toBe("256");
+  expect(result.searchParams.get("output")).toBe("webp");
+  const relayed = new URL(result.searchParams.get("url") ?? "");
+  expect(relayed.pathname).toBe(
+    "/api/yard-photos/kk25/images/26J178/26J178_1.jpg",
+  );
+});
+
+test("a CDN photo the relay does not serve bypasses wsrv, which the CDN blocks", () => {
   const src = "https://da8h1v3w8q6n5.cloudfront.net/kk25/photo.jpg?size=large";
   expect(wsrvLoader({ src, width: 256 })).toBe(src);
 });
