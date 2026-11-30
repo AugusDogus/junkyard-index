@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
+import { SearchPageRows } from "./search-page.ts";
 import { wordQuery } from "./word-query.ts";
 import { BuyerAccess, buyerPagination } from "./buyer-access.ts";
 
@@ -29,10 +30,6 @@ export const SearchSpec = Schema.Struct({
 });
 
 export type SearchSpec = typeof SearchSpec.Type;
-
-const SearchPage = Schema.Tuple([
-  Schema.Struct({ nbHits: Schema.Int, hits: Schema.Array(Schema.JsonObject) }),
-]);
 
 export function vehicleSelection(
   spec: SearchSpec,
@@ -124,7 +121,7 @@ function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"
       ORDER BY ${order} LIMIT ${spec.hitsPerPage} OFFSET ${spec.page * spec.hitsPerPage}
     )) AS hits`;
 
-    const [page] = yield* Schema.decodeUnknownEffect(SearchPage)(rows);
+    const [page] = yield* Schema.decodeUnknownEffect(SearchPageRows)(rows);
 
     return page;
   });
