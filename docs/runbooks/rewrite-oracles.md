@@ -385,6 +385,12 @@ fields, including 29 incorrect statuses. All five sitemaps still matched.
 Cloudflare reported 39 ms startup and a 251.22 KB Marketing upload.
 Incremental fixed monthly cost was $0 on Cloudflare and PlanetScale.
 
+#### Compare missing make pages after hydration
+
+The legacy server can return an HTML error shell with the recovery page embedded in a React Server Components payload. For each affected URL, compare status, raw title, canonical and robots first. Replay the archived HTML in a browser with the static assets from the exact Vercel deployment named by the HTML. Serve only that deployment's static assets and the captured document. Compare the mounted heading, copy, navigation and link destinations with the Astro response. Keep the raw comparison in the gate report.
+
+On November 30, the unknown make, encoded slash in a make and encoded space in a make all returned 404 with the same raw title, description, noindex and absent canonical. Each legacy body had zero main blocks and zero navigation or recovery links before hydration. Desktop Chromium and phone WebKit both recovered three blocks and 25 links on all three archived URLs. All labels and destinations matched the Astro HTML, including the two recovery actions. The legacy client replaced the title with “Junkyard Index” and added a generic index/follow directive alongside noindex. Astro keeps the descriptive missing-page title and its single noindex. The mounted comparison explains these three body differences for this capture.
+
 ### Legacy inventory links
 
 Old `/inventory/{slug}` links use the decimal yard code after the last
@@ -515,6 +521,14 @@ routes. It passed 103 and exited 1 with 84 differing fields across 25 routes.
 All 25 had status differences. The redeployed API passed all 30 buyer access
 cases. Cloudflare reported 42 ms startup for Marketing and 77 ms for the
 API. Incremental fixed cost is $0/month for Cloudflare and PlanetScale.
+
+### Reconcile weekly state arrivals across publication times
+
+Every production state page reads one shared, cached weekly-count map. Ingestion invalidates its cache tag. Look up a Vercel state request that revalidated after invalidation, and retain its timestamp and the cache headers on the archived state bodies. The HTTP date on a later cache hit can differ from the reference time used for the count.
+
+Scan the verified raw inventory export at both the revalidation request time and the candidate publication timestamp. Exclude missing vehicles and hidden or retired sources. For each eligible vehicle, prefer its valid yard date and fall back to its observed arrival. Count it in its state when that date falls within the closed seven-day window. Keep the identities and dates of vehicles that enter or leave between the two windows in the private receipt. Compare every state total with its respective archived HTML.
+
+On November 30 a Wisconsin request revalidated after tag invalidation at 16:12:21.356 UTC. All 48 production state pages were cache hits. The candidate directory publication used 18:14:40.572 UTC. Scanning the same 490,128 raw vehicle rows at those two times reproduced 48 of 48 state counts for each archive. The weekly total fell from 20,371 to 20,173. Exactly 198 vehicles aged out, all by their yard-supplied dates, and zero entered. The individual decreases were 154 in California, 27 in Ohio, 5 each in Colorado and Illinois, 4 in Texas, 2 in Arizona and 1 in Utah. Deliberately changing a count or removing one vehicle from the reconciliation failed verification. This accounts for the seven weekly label differences on this capture. Repeat the reconciliation on new data when the publication changes.
 
 ## Compare yard inventory lists
 
