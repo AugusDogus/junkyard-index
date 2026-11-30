@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   parseSubscriptionSelection,
   subscriptionReturnTo,
+  subscriptionSelectionAfter,
 } from "./subscription-selection";
 
 describe("subscription selection", () => {
@@ -23,5 +24,17 @@ describe("subscription selection", () => {
     });
 
     expect(selection).toEqual({ tier: "full", interval: "monthly" });
+  });
+
+  test("reads the plan a sign-up continues to checkout for", () => {
+    expect(
+      subscriptionSelectionAfter("/subscribe?tier=full&interval=annual"),
+    ).toEqual({ tier: "full", interval: "annual" });
+    expect(subscriptionSelectionAfter("/subscribe?tier=lite")).toEqual({
+      tier: "lite",
+      interval: "monthly",
+    });
+    expect(subscriptionSelectionAfter("/search?tier=full")).toBeNull();
+    expect(subscriptionSelectionAfter("/subscribers")).toBeNull();
   });
 });

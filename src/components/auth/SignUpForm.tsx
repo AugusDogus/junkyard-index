@@ -1,13 +1,15 @@
 "use client";
 
 import { Analytics } from "~/lib/analytics";
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { AnalyticsEvents } from "~/lib/analytics-events";
 import { signIn, signUp } from "~/lib/auth-client";
 import { ReturnTo } from "~/lib/return-to";
 import { TERMS_METADATA } from "~/lib/legal";
+import { PLANS, planPrice } from "~/lib/plans";
+import { subscriptionSelectionAfter } from "~/lib/subscription-selection";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
 import { Input } from "~/components/ui/input";
@@ -103,11 +105,15 @@ export function SignUpForm() {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
+      <Suspense fallback={null}>
+        <NextCheckout />
+      </Suspense>
       <div className="space-y-2">
         <Label htmlFor="name">Name</Label>
         <Input
           id="name"
           type="text"
+          autoComplete="name"
           placeholder="Your name"
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -121,6 +127,7 @@ export function SignUpForm() {
         <Input
           id="email"
           type="email"
+          autoComplete="email"
           placeholder="you@example.com"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
@@ -135,6 +142,7 @@ export function SignUpForm() {
           <Input
             id="password"
             type={showPassword ? "text" : "password"}
+            autoComplete="new-password"
             placeholder="Create a password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
@@ -209,5 +217,26 @@ export function SignUpForm() {
         <AuthSwitchLink route="sign-in">Sign in</AuthSwitchLink>
       </div>
     </form>
+  );
+}
+
+/**
+ * The paid plan whose checkout follows sign-up, when the visitor chose one
+ * on /pricing, so a buyer who picked a plan does not read the free pitch as
+ * a wrong turn. The page is prerendered for every query, so this reads the
+ * return path in the browser.
+ */
+function NextCheckout() {
+  const selection = subscriptionSelectionAfter(
+    ReturnTo.parse(useSearchParams().get("returnTo")),
+  );
+  if (!selection) return null;
+  const plan = PLANS[selection.tier].name;
+  const price = planPrice(selection.tier, selection.interval);
+  const per = selection.interval === "annual" ? "yr" : "mo";
+  return (
+    <p className="border-rule bg-paper-2 text-ink border px-3 py-2 text-sm">
+      {`Next: ${plan} plan checkout ($${price}/${per})`}
+    </p>
   );
 }
