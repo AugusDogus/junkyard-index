@@ -1,0 +1,33 @@
+import { expect, test } from "bun:test";
+import { captureLog } from "./algolia-log.ts";
+
+const entry = {
+  timestamp: "2026-11-30T00:00:00Z",
+  sha1: "fixture",
+  method: "POST",
+  url: "/1/indexes/*/queries?x-algolia-api-key=private",
+  query_body: '{"requests":[{"indexName":"vehicles","params":"query=ford"}]}',
+  answer_code: "200",
+  query_nb_hits: "0",
+  processing_time_ms: "3",
+  answer: '{"results":[]}',
+};
+
+test("retains zero hits as an observed request count and omits transport credentials", () => {
+  const captured = captureLog(entry);
+  expect(captured.disposition).toBe("replayable");
+  expect(captured.requestHitCount).toBe("0");
+  expect(JSON.stringify(captured)).not.toContain("private");
+});
+
+test("keeps truncated bodies as evidence without treating them as replayable requests", () => {
+  const captured = captureLog({ ...entry, query_body: '{"requests":[' });
+  expect(captured.disposition).toBe("incomplete-request");
+  expect(captured.requestBody).toBe('{"requests":[');
+});
+
+test("separates object retrievals, failed searches and missing counts", () => {
+  expect(captureLog({ ...entry, url: "/1/indexes/*/objects" }).disposition).toBe("other-endpoint");
+  expect(captureLog({ ...entry, answer_code: "429" }).disposition).toBe("unsuccessful");
+  expect(captureLog({ ...entry, query_nb_hits: "" }).disposition).toBe("missing-hit-count");
+});

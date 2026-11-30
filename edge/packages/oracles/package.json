@@ -1,0 +1,12 @@
+{
+  "name": "@junkyard-index/oracles",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "capture:algolia": "bun src/capture-algolia.ts",
+    "test": "bun test src"
+  },
+  "dependencies": {
+    "effect": "4.1.4"
+  }
+}
