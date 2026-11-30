@@ -15,22 +15,20 @@ export function scheduleLoad<A>(
   return Effect.gen(function* () {
     // Give the driver one second to install the input controls and schedule
     // the first group before the initial simultaneous requests arrive.
-    const start = (yield* Clock.currentTimeMillis) + 1000;
+    const wall = yield* Clock.currentTimeMillis;
+    const epoch = yield* Clock.monotonicTimeNanos;
+    const now = Effect.map(Clock.monotonicTimeNanos, (n) => wall + Number(n - epoch) / 1_000_000);
+    const start = wall + 1000;
     const active = yield* Ref.make(0);
     const peak = yield* Ref.make(0);
 
-    const dispatch = (call: LoadCall) =>
+    const dispatch = (call: LoadCall, due: number) =>
       Effect.gen(function* () {
-        const due = start + Math.round((call.sentAtMs - from) / scale);
-        const remaining = due - (yield* Clock.currentTimeMillis);
-
-        if (remaining > 0) yield* Effect.sleep(remaining);
-        const at = yield* Clock.currentTimeMillis;
+        const at = yield* now;
 
         if (at - due > 10 || at < due)
           return yield* new CaptureFailed({
-            message:
-              "The load driver missed a scheduled dispatch by more than 10 ms or its clock moved backward. Stop before distorting the trace.",
+            message: `Load dispatch was due at offset ${due - start} ms and reached the sender at ${(at - start).toFixed(3)} ms. Stop this level.`,
           });
         const previous = yield* Ref.modify(active, (n) => [n, n < limit ? n + 1 : n]);
 
@@ -51,11 +49,42 @@ export function scheduleLoad<A>(
         return { due, at, offsetMs: at - due, receipt };
       });
 
-    const results = yield* Effect.forEach(calls, dispatch, { concurrency: "unbounded" });
-    const until = start + (to - from) / scale - (yield* Clock.currentTimeMillis);
+    const groups = new Map<number, LoadCall[]>();
+
+    for (const call of calls) {
+      const offset = Math.round((call.sentAtMs - from) / scale);
+      const group = groups.get(offset);
+
+      if (group) group.push(call);
+      else groups.set(offset, [call]);
+    }
+
+    const completed = yield* Effect.forEach(
+      groups,
+      ([offset, group]) =>
+        Effect.gen(function* () {
+          const due = start + offset;
+          let remaining = due - (yield* now);
+
+          // One timer per burst. Long native timers can wake tens of milliseconds
+          // late after an idle interval, so recheck before the final short waits.
+          if (remaining > 1000) yield* Effect.sleep(Math.floor(remaining - 1000));
+
+          while ((remaining = due - (yield* now)) > 0)
+            yield* Effect.sleep(Math.max(1, Math.min(32, Math.floor(remaining / 2))));
+
+          return yield* Effect.forEach(group, (call) => dispatch(call, due), {
+            concurrency: "unbounded",
+          });
+        }),
+      { concurrency: "unbounded" },
+    );
+
+    const results = completed.flat();
+    const until = start + (to - from) / scale - (yield* now);
 
     if (until > 0) yield* Effect.sleep(until);
 
-    return { start, end: yield* Clock.currentTimeMillis, peak: yield* Ref.get(peak), results };
+    return { start, end: yield* now, peak: yield* Ref.get(peak), results };
   });
 }

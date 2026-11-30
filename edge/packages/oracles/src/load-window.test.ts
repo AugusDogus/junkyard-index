@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Effect, Fiber } from "effect";
+import { Clock, Duration, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { compileLoadWindow } from "./load-window.ts";
 import { scheduleLoad } from "./load-scheduler.ts";
@@ -97,4 +97,35 @@ test("time compression preserves each original dispatch and records receiver com
   expect(run.results.map((r) => r.due - run.start)).toEqual([19]);
   expect(run.results.map((r) => r.receipt)).toEqual(["ok"]);
   expect(run.end - run.start).toBeGreaterThanOrEqual(98);
+});
+
+test("wakes before a long quiet interval ends when long native timers overshoot", async () => {
+  const calls = await Effect.runPromise(compileLoadWindow(archive, window));
+
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const clock = yield* Clock.Clock;
+
+      const timer = {
+        ...clock,
+        sleep(duration: Duration.Duration) {
+          const ms = Duration.toMillis(duration);
+
+          return clock.sleep(Duration.millis(ms > 1000 ? ms + 34 : ms));
+        },
+      };
+
+      const fiber = yield* Effect.forkChild(
+        scheduleLoad(calls, -56_000, 1100, 1, 2, () => Effect.succeed("ok")).pipe(
+          Effect.provideService(Clock.Clock, timer),
+        ),
+      );
+
+      yield* TestClock.adjust(59_000);
+
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  expect(result.results.map((r) => r.offsetMs)).toEqual([0]);
 });
