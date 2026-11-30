@@ -90,7 +90,8 @@ export function transport(roles: Roles, request: Request = fetch) {
       headers,
       redirect: "error",
       cache: "no-store",
-      signal: AbortSignal.timeout(45000),
+      // The source route can spend 60 seconds committing nonrepeatable stages.
+      signal: AbortSignal.timeout(75_000),
     });
   }
 
