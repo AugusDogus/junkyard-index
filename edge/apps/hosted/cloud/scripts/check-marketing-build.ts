@@ -4,6 +4,7 @@ import { Artifacts, createArtifactStore, makeScopedArtifacts } from "alchemy/Art
 import { makeSourceContext, resolveSource } from "alchemy/Cloudflare/Workers";
 import { Effect, Schema } from "effect";
 import {
+  accountBuild,
   accountUploadBudget,
   dashboardBuild,
   dashboardUploadBudget,
@@ -19,7 +20,7 @@ class InvalidUpload extends Schema.TaggedError<InvalidUpload>()("InvalidUpload",
 
 for (const [id, main, build, budget] of [
   ["MarketingBudget", "../src/marketing.ts", marketingBuild, marketingUploadBudget],
-  ["AccountBudget", "../src/account.ts", workerBuild, accountUploadBudget],
+  ["AccountBudget", "../src/account.ts", accountBuild, accountUploadBudget],
   ["ApiBudget", "../src/api.ts", workerBuild, marketingUploadBudget],
   ["DashboardBudget", "../src/dashboard.ts", dashboardBuild, dashboardUploadBudget],
 ] as const) {

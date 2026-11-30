@@ -1,22 +1,30 @@
+import { useSavedSearches } from "../saved-searches/client.ts";
+import { SavedDropdown, SavedRows } from "../saved-searches/rows.tsx";
+import { SavedEditor } from "../saved-searches/editor.tsx";
+import "../saved-searches/saved-searches.css";
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/reactivity";
+import { guestPageAtom } from "./guest-page.ts";
 import { SearchUrl, SearchUrlOrder } from "@junkyard-index/search/url";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useDeviceLocation } from "./device-location.ts";
 import { AdvancedSearch } from "./advanced-search.tsx";
 import { ActiveFilters } from "./active-filters.tsx";
+import { sorts } from "./sort-options.ts";
 import { SearchFilters } from "./filters.tsx";
 import { DistanceLocation, readLocation, type Preference } from "./location.tsx";
 import { GuestResults } from "./results.tsx";
 import "./search.css";
 
-const sorts = [
-  ["newest", "Newest First"],
-  ["oldest", "Oldest First"],
-  ["year-desc", "Year (High to Low)"],
-  ["year-asc", "Year (Low to High)"],
-  ["relevance", "Relevance"],
-  ["distance", "Distance (Nearest)"],
-] as const;
+function searchParameters(params: URLSearchParams) {
+  const known = new URLSearchParams();
+
+  for (const key of SearchUrlOrder.keys)
+    for (const value of params.getAll(key)) known.append(key, value);
+
+  return known;
+}
 
 function requestQuery(
   params: URLSearchParams,
@@ -24,10 +32,7 @@ function requestQuery(
   place: Preference | null,
   device: { lat: number; lng: number } | null,
 ) {
-  const request = new URLSearchParams();
-
-  for (const key of SearchUrlOrder.keys)
-    for (const value of params.getAll(key)) request.append(key, value);
+  const request = searchParameters(params);
 
   if ((search.sort === "distance" || search.radius) && !search.area && (place || device)) {
     const origin = place?.mode === "zip" ? place : device;
@@ -60,6 +65,17 @@ export function GuestSearch() {
     Boolean((search.radius || search.sort === "distance") && !search.area && place?.mode !== "zip"),
   );
 
+  const queryString = requestQuery(params, search, place, device);
+  const firstPage = useAtomValue(guestPageAtom(queryString));
+  const viewer = AsyncResult.isSuccess(firstPage) ? firstPage.value.viewer : undefined;
+  const paid = viewer === "lite" || viewer === "full";
+  const confirmingPlan = AsyncResult.isInitial(firstPage);
+  const [previouslyPaid, setPreviouslyPaid] = useState(false);
+
+  if (!confirmingPlan && previouslyPaid !== paid) setPreviouslyPaid(paid);
+  // Keep the open filter panel while navigating between result pages. Controls
+  // stay disabled until the new response verifies the current account again.
+  const showPaidFilters = paid || (confirmingPlan && previouslyPaid);
   const origin = search.area ?? (place?.mode === "zip" ? place : device);
   const field = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
@@ -180,9 +196,33 @@ export function GuestSearch() {
     requestAnimationFrame(() => results.current?.scrollIntoView({ block: "start" }));
   }
 
-  const saveParams = new URLSearchParams(params);
+  const signedIn = Boolean(viewer && viewer !== "guest");
+  const saved = useSavedSearches(signedIn);
+
+  const model =
+    signedIn && saved.load.kind === "ready" && saved.load.value.owner === "candidate"
+      ? saved.load.value
+      : null;
+
+  function closeSave() {
+    const next = new URLSearchParams(location.searchStr);
+    next.delete("saveSearch");
+    void router.navigate({
+      href: "/search" + (next.size ? "?" + next : "") + (location.hash ? "#" + location.hash : ""),
+      replace: true,
+      resetScroll: false,
+    });
+  }
+
+  const saveParams = searchParameters(params);
   saveParams.set("saveSearch", "1");
   const callback = encodeURIComponent("/search?" + saveParams.toString());
+
+  const accountSave =
+    viewer && viewer !== "guest"
+      ? (model ? "/search?" : "https://junkyardindex.com/search?") + saveParams.toString()
+      : null;
+
   const signup = "/auth/sign-up?returnTo=" + encodeURIComponent("/search" + location.searchStr);
   const yardTypes = search.yardTypes ?? ["self_service"];
 
@@ -263,11 +303,34 @@ export function GuestSearch() {
               </option>
             ))}
           </select>
-          <a href={"/auth/sign-in?returnTo=" + callback}>Save search</a>
+          <a href={accountSave ?? "/auth/sign-in?returnTo=" + callback}>Save search</a>
+          {signedIn &&
+            (model ? (
+              <SavedDropdown model={model} />
+            ) : (
+              <a href="https://junkyardindex.com/settings/searches">Saved searches</a>
+            ))}
         </div>
       </div>
+      {model && params.get("saveSearch") === "1" && (
+        <SavedEditor
+          mode={{
+            kind: "create",
+            initial:
+              search.radius && origin
+                ? { ...search, area: { lat: origin.lat, lng: origin.lng } }
+                : search,
+          }}
+          model={model}
+          client={saved}
+          close={closeSave}
+        />
+      )}
+      {model && !queryString && <SavedRows model={model} client={saved} fromSearch />}
       {filters && (
         <SearchFilters
+          paid={showPaidFilters}
+          confirmingPlan={confirmingPlan && previouslyPaid}
           search={search}
           locationLabel={
             search.area
@@ -289,7 +352,14 @@ export function GuestSearch() {
           clear={clearFilters}
         />
       )}
-      {advancedOpen && <AdvancedSearch close={() => setAdvancedOpen(false)} />}
+      {advancedOpen && (
+        <AdvancedSearch
+          paid={paid}
+          search={search}
+          update={change}
+          close={() => setAdvancedOpen(false)}
+        />
+      )}
       {locationOpen && (
         <DistanceLocation
           saved={place}
@@ -305,7 +375,13 @@ export function GuestSearch() {
           }}
         />
       )}
-      <ActiveFilters search={search} place={place} change={change} clear={clearFilters} />
+      <ActiveFilters
+        paid={paid}
+        search={search}
+        place={place}
+        change={change}
+        clear={clearFilters}
+      />
       {search.radius && !origin && !place && (
         <p>
           Choose a location to see arrivals within this radius.{" "}
@@ -314,10 +390,10 @@ export function GuestSearch() {
       )}
       <div ref={results} className="guest-result-panel">
         <GuestResults
-          queryString={requestQuery(params, search, place, device)}
+          queryString={queryString}
           origin={origin}
           signup={signup}
-          save={"/auth/sign-up?returnTo=" + callback}
+          save={accountSave ?? "/auth/sign-up?returnTo=" + callback}
           allYards={yardTypes.length === 0}
           includeFullService={() =>
             change({ ...search, yardTypes: ["self_service", "full_service"] })

@@ -4,6 +4,7 @@ import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { Cause, Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { guestPageAtom } from "./guest-page.ts";
+import { PaidCards } from "./paid-cards.tsx";
 import { VehicleCard } from "./vehicle-card.tsx";
 
 export function GuestResults({
@@ -113,7 +114,8 @@ export function GuestResults({
       </section>
     );
 
-  const capped = page.nbHits > page.hits.length;
+  const paid = page.viewer === "lite" || page.viewer === "full" ? page.viewer : null;
+  const capped = !paid && page.nbHits > page.hits.length;
   const count = page.nbHits.toLocaleString("en-US");
   const visible = page.hits.length;
   const vehicles = page.nbHits === 1 ? "vehicle" : "vehicles";
@@ -134,16 +136,37 @@ export function GuestResults({
           </button>
         </p>
       )}
-      <div className="guest-cards">
-        {page.hits.map((card, index) => (
-          <VehicleCard key={card.objectID} card={card} priority={index === 0} origin={origin} />
-        ))}
-      </div>
-      <p className="guest-summary">
-        {capped && "Showing " + visible + " of "}
-        {count} vehicles
-      </p>
-      {capped && (
+      {paid ? (
+        <PaidCards
+          key={page.viewer + queryString}
+          first={page}
+          viewer={paid}
+          query={queryString}
+          origin={origin}
+        />
+      ) : (
+        <>
+          <div className="guest-cards">
+            {page.hits.map((card, index) => (
+              <VehicleCard key={card.objectID} card={card} priority={index === 0} origin={origin} />
+            ))}
+          </div>
+          <p className="guest-summary">
+            {capped && "Showing " + visible + " of "}
+            {count} vehicles
+          </p>
+        </>
+      )}
+      {capped && page.viewer === "unconfirmed" && (
+        <aside className="guest-upgrade">
+          <h3>Your plan could not be confirmed.</h3>
+          <p>
+            Showing the first {visible} results until it is. Refresh this page to retry and see
+            every result on your plan.
+          </p>
+        </aside>
+      )}
+      {capped && page.viewer !== "unconfirmed" && (
         <aside className="guest-upgrade">
           <p>Want the rest of the results?</p>
           <h3>Upgrade to Lite to see every result.</h3>
@@ -152,7 +175,8 @@ export function GuestResults({
             yard and power filters and saved searches. Full is $7/mo and adds email and Discord
             alerts when new matches arrive.
           </p>
-          <a href={signup}>Create Free Account</a> <a href="/pricing">See Pricing</a>
+          {page.viewer === "guest" && <a href={signup}>Create Free Account</a>}{" "}
+          <a href="/pricing">See Pricing</a>
         </aside>
       )}
     </section>

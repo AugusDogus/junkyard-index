@@ -13,7 +13,9 @@
   "scripts": {
     "dev": "vp dev",
     "build": "vp build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "judge:saved-searches": "bun scripts/judge-saved-searches.ts",
+    "judge:paid-controls": "bun scripts/judge-paid-controls.ts"
   },
   "dependencies": {
     "@effect/atom-react": "4.1.4",
@@ -22,6 +24,7 @@
     "@junkyard-index/search": "workspace:*",
     "@tanstack/react-router": "1.170.41",
     "@tanstack/react-start": "1.168.60",
+    "@tanstack/react-virtual": "3.13.12",
     "better-auth": "1.7.20",
     "effect": "4.1.4",
     "lucide-react": "0.562.0",
@@ -33,6 +36,7 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.1.1",
+    "playwright-core": "1.58.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@0.3.3",
     "vite-plus": "0.3.3"
   }

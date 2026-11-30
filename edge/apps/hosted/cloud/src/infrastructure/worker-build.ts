@@ -14,6 +14,11 @@ export const workerBuild = {
   input: { external: ["vite", "lightningcss", "fsevents"] },
 } satisfies NonNullable<WorkerProps["build"]>;
 
+export const accountBuild: NonNullable<WorkerProps["build"]> = {
+  ...workerBuild,
+  output: { keepNames: false },
+};
+
 export const marketingBuild: NonNullable<WorkerProps["build"]> = {
   ...workerBuild,
   output: { strictExecutionOrder: false, keepNames: false, sourcemap: "hidden" },

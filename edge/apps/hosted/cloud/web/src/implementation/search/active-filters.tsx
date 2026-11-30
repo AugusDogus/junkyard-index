@@ -1,14 +1,18 @@
+import { IngestionSource, sourceDisplayNames } from "@junkyard-index/inventory/source";
+import { Schema } from "effect";
 import type { SearchUrl } from "@junkyard-index/search/url";
 import type { Preference } from "./location.tsx";
 
 type Chip = { label: string; remove(): void };
 
 export function ActiveFilters({
+  paid,
   search,
   place,
   change,
   clear,
 }: {
+  paid: boolean;
   search: SearchUrl;
   place: Preference | null;
   change(next: SearchUrl): void;
@@ -77,12 +81,24 @@ export function ActiveFilters({
     });
   }
 
-  if (window && search.facets) {
-    for (const key of ["states", "yards", "sources"] as const) {
+  if ((paid || window) && search.facets) {
+    for (const key of paid
+      ? (["makes", "colors", "states", "yards", "sources"] as const)
+      : (["states", "yards", "sources"] as const)) {
       const values = search.facets[key];
 
       if (!values?.length) continue;
-      const label = values.length > 2 ? values.length + " " + key : values.join(", ");
+      const single = values[0];
+
+      const label =
+        paid && key === "sources"
+          ? values.length === 1 && Schema.is(IngestionSource)(single)
+            ? sourceDisplayNames[single]
+            : values.length + " sources"
+          : values.length > 2
+            ? values.length + " " + key
+            : values.join(", ");
+
       chips.push({
         label,
         remove() {

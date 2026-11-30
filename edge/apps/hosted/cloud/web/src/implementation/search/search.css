@@ -260,3 +260,67 @@ dialog.guest-filters {
 dialog.guest-filters::backdrop {
   background: rgb(0 0 0/0.32);
 }
+
+.guest-filters .paid-filter-buttons,
+.guest-filters .paid-filters > div[role="group"] {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.guest-filters .paid-facet-choices {
+  margin-top: 0.5rem;
+  max-width: 24rem;
+}
+.guest-filters .paid-facet-choices input[type="search"] {
+  width: 100%;
+}
+.guest-filters .paid-facet-list {
+  display: grid;
+  justify-items: stretch;
+  max-height: 16rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.guest-filters .paid-facet-list label {
+  min-height: 2.25rem;
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+@media (pointer: coarse) {
+  .guest-filters .paid-facet-list label,
+  .guest-filters .paid-filters button {
+    min-height: 44px;
+  }
+}
+
+.paid-advanced {
+  display: grid;
+  gap: 0.75rem;
+}
+.paid-advanced textarea {
+  display: block;
+  width: 100%;
+  min-height: 5rem;
+  font: inherit;
+}
+.paid-advanced .se-builder-group {
+  padding: 0.5rem;
+  border: 1px solid var(--color-rule);
+}
+.paid-advanced input,
+.paid-advanced select,
+.paid-advanced textarea {
+  max-width: 100%;
+}
+.paid-condition {
+  display: grid;
+  gap: 0.5rem;
+}
+@media (pointer: coarse) {
+  .paid-advanced textarea,
+  .paid-advanced select,
+  .paid-advanced input {
+    font-size: 16px;
+  }
+}

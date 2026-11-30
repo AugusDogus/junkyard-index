@@ -1,3 +1,5 @@
+import { searchSort } from "./search-sort.ts";
+import type { BuyerAccess } from "./buyer-access.ts";
 import { guestText, InvalidDashboardSearch } from "./guest-text.ts";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Effect, Schema } from "effect";
@@ -5,24 +7,6 @@ import { alertVinGroups } from "./alert-vin-pattern.ts";
 import { SearchUrl } from "./search-url.ts";
 import { SearchSpec } from "./search.ts";
 import { typedYears } from "./typed-years.ts";
-
-const Sort = Schema.Literals([
-  "newest",
-  "oldest",
-  "year-desc",
-  "year-asc",
-  "relevance",
-  "distance",
-]);
-
-const aliases = new Map([
-  ["vehicles", "relevance"],
-  ["vehicles_oldest", "oldest"],
-  ["vehicles_newest", "newest"],
-  ["vehicles_year_desc", "year-desc"],
-  ["vehicles_year_asc", "year-asc"],
-  ["vehicles_distance", "distance"],
-]);
 
 const coordinate = (min: number, max: number) =>
   Schema.Finite.check(Schema.isBetween({ minimum: min, maximum: max }));
@@ -39,16 +23,31 @@ const GuestSpec = Schema.Struct({
 const hours = { "24h": 24, "48h": 48, "7d": 168 } as const;
 
 const fail = (message: string) => new InvalidDashboardSearch({ message });
-const authority = ["tier", "access", "hiddenSources", "page", "offset", "hitsPerPage", "length"];
+const authority = ["tier", "access", "hiddenSources", "offset", "hitsPerPage", "length"];
 
 export function dashboardQuery(
   params: URLSearchParams,
   now: number,
   knownYards: readonly string[] = [],
+  tier: BuyerAccess["tier"] = "free",
 ) {
   return Effect.gen(function* () {
+    const paid = tier !== "free";
+    const rawPage = params.get("page");
+    const page = rawPage === null ? 0 : Number(rawPage);
+
+    if (
+      rawPage !== null &&
+      (!paid ||
+        params.getAll("page").length !== 1 ||
+        !/^(0|[1-9][0-9]*)$/u.test(rawPage) ||
+        !Number.isSafeInteger(page * 24))
+    )
+      return yield* fail("The requested page is invalid for this search.");
+
     if (
       params.toString().length > 8192 ||
+      params.has("page[]") ||
       authority.some((key) => params.has(key) || params.has(key + "[]"))
     )
       return yield* fail("Search URL exceeds its limit or contains a server-owned setting.");
@@ -64,12 +63,12 @@ export function dashboardQuery(
 
     if (!url.expression && !vinGroups && /[[\]*]/u.test(query))
       return yield* fail("Supply a 17-position VIN pattern with at least one fixed position.");
-    const keywords = yield* guestText(vinGroups ? "" : text.query, Boolean(url.expression));
+    const keywords = yield* guestText(vinGroups ? "" : text.query, Boolean(url.expression), paid);
     const years = [url.minYear, url.maxYear].filter((v) => v !== undefined).sort((a, b) => a - b);
     const min = url.minYear === undefined ? null : (years[0] ?? null);
     const max = url.maxYear === undefined ? null : (years.at(-1) ?? null);
     const types = url.yardTypes ?? ["self_service"];
-    const scoped = url.arrivalWindow ? url.facets : undefined;
+    const scoped = paid || url.arrivalWindow ? url.facets : undefined;
     const second = Math.floor(now / 1000);
 
     const spec = yield* Schema.decodeUnknownEffect(GuestSpec)({
@@ -88,9 +87,9 @@ export function dashboardQuery(
     );
 
     const rawSort = url.sort ?? "newest";
-    const sort = aliases.get(rawSort) ?? rawSort;
+    const sort = searchSort(rawSort);
 
-    if (!Schema.is(Sort)(sort)) return yield* fail("Unknown search sort.");
+    if (!sort) return yield* fail("Unknown search sort.");
     const lat = params.get("lat");
     const lng = params.get("lng");
 
@@ -104,12 +103,18 @@ export function dashboardQuery(
     const states = scoped?.states?.map((value) => value.toLowerCase()) ?? [];
     const sources = scoped?.sources?.filter(Schema.is(IngestionSource)) ?? [];
 
-    if (states.length > 100 || sources.length > 100)
-      return yield* fail("Use at most 100 state or source filters.");
+    const makes = paid ? (scoped?.makes ?? []).map((v) => v.toLowerCase()) : [];
+    const colors = paid ? (scoped?.colors ?? []).map((v) => v.toLowerCase()) : [];
+
+    if ([states, sources, makes, colors].some((values) => values.length > 100))
+      return yield* fail("Use at most 100 values in each search filter.");
 
     return {
       spec,
       sort,
+      page,
+      makes,
+      colors,
       states,
       sources,
       includeBothServices: types.length === 2,

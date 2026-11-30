@@ -1,6 +1,20 @@
+import type { SearchUrl } from "@junkyard-index/search/url";
+import { PaidAdvanced } from "./paid-advanced.tsx";
 import { useEffect, useRef } from "react";
 
-export function AdvancedSearch({ close }: { close(): void }) {
+export function AdvancedSearch({
+  paid,
+  search,
+  update,
+  close,
+  submitLabel = "Search inventory",
+}: {
+  paid: boolean;
+  search: SearchUrl;
+  update(value: SearchUrl): void;
+  submitLabel?: string;
+  close(): void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -17,12 +31,18 @@ export function AdvancedSearch({ close }: { close(): void }) {
       aria-labelledby="advanced-search-title"
       onCancel={close}
     >
-      <h2 id="advanced-search-title">Upgrade to use advanced search</h2>
-      <p>Build Boolean queries and combine inventory filters on a paid plan.</p>
-      <a href="/pricing">Compare plans</a>
-      <button type="button" aria-label="Close advanced search" onClick={close}>
-        Close
-      </button>
+      {paid ? (
+        <PaidAdvanced search={search} update={update} close={close} submitLabel={submitLabel} />
+      ) : (
+        <>
+          <h2 id="advanced-search-title">Upgrade to use advanced search</h2>
+          <p>Build Boolean queries and combine inventory filters on a paid plan.</p>
+          <a href="/pricing">Compare plans</a>
+          <button type="button" aria-label="Close advanced search" onClick={close}>
+            Close
+          </button>
+        </>
+      )}
     </dialog>
   );
 }
