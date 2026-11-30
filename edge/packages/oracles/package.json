@@ -10,6 +10,7 @@
     "capture:search-visibility": "bun src/capture-search-visibility.ts",
     "capture:directory": "bun src/capture-directory.ts",
     "judge:search-hydration": "bun src/judge-search-hydration.ts",
+    "judge:dashboard-rollout": "node src/judge-dashboard-rollout.ts",
     "judge:landing": "bun src/judge-landing.ts",
     "judge:search-browser": "bun src/judge-search-browser.ts",
     "judge:public-pages": "bun src/judge-public-pages.ts",
@@ -51,6 +52,7 @@
   },
   "devDependencies": {
     "fast-check": "4.9.0",
+    "miniflare": "5.20261127.0-beta",
     "playwright-core": "1.58.2"
   }
 }
