@@ -37,7 +37,15 @@ The receipt object contains these fields.
 
 For `subscription.created`, require `checkout_completion`, `conversion` and `subscription_created`. For `customer.state_changed`, require `subscription_state_changed` and also `disable_alerts` whenever the resulting tier is below Full. Require `confirmed` evidence for each effect. The single exception is `conversion`, where `disabled` requires the archived conversion configuration at delivery time. For a checkout completion without a matching local checkout, preserve the source handler's verified no-op and business identity as its evidence.
 
-Use `legacy-completed` only when source evidence establishes completion of that exact payload. Use `candidate-settled` only when all effects from the canonical candidate receipt are accounted for, including disabled conversions and any pending external sends. Hold uncertain outcomes until source and provider records establish a disposition. Neither application issues completion receipts. Production collection of authenticated evidence and integration of this decision with the Vercel handler's durable claim remain rollout gates. Keep Vercel fenced until both have passed, including concurrent retries between the read-only decision and the legacy claim.
+Use `legacy-completed` only when source evidence establishes completion of that exact payload. Use `candidate-settled` only when all effects from the canonical candidate receipt are accounted for, including disabled conversions and any pending external sends. Hold uncertain outcomes until source and provider records establish a disposition. Neither application issues completion receipts. For a candidate event, archive the exact original body and the independent completion receipt. Set `PG_MIGRATION_URL`, `POLAR_ROLLBACK_GENERATION` and `POLAR_CANDIDATE_SETTLEMENT_HMAC_KEY`, then import the evidence.
+
+```sh
+bun run --cwd edge/apps/hosted/cloud billing:settle-polar "$original_body" "$completion"
+```
+
+The import authenticates the receipt, compares the original bytes to the canonical applied event and verifies the complete effect set. A successful identical repeat inserts zero rows. The rollback judge can use the stored settlement on later signed deliveries, including new delivery IDs. Preserve the original evidence and its signing key separately from the application.
+
+Before opening Vercel, replay and verify the combined journals and receipt ledger on the recovery copy, then verify its published Turso readback. The active pinned Vercel receiver resolves redeliveries against its restored ledger inside its own write transaction. Use a real signed retry and independent provider acknowledgements to confirm production behavior.
 
 The local rehearsal runs the CLI against a disposable Postgres instance with a SELECT-only role.
 

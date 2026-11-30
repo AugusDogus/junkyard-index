@@ -23,13 +23,31 @@ bun run --cwd edge/packages/oracles verify:polar-fence "$fenced_receipt"
 
 Check all five products, exact account and customer IDs, the complete subscription census, active membership and zero outstanding application checkouts. A terminal subscription with a missing external ID remains private unbound history. It must agree with the by-ID customer read, the subscribed product and organization, zero open checkouts and the absence of any active or charge-capable subscription for that customer. An independently confirmed deleted customer may return Polar's typed missing-resource response. Never associate that history with a user by email or name.
 
-Apply reviewed migrations 21, 24, 27 and 28. Import Better Auth, alerts and checkout operations from the identical sealed backup before seeding production entitlements. Expired local checkout rows still need a fence-scoped Polar readback. The separate billing-operation transfer verifies the original row contents and preserves expiration milliseconds.
+Apply reviewed migrations through 31, including the account, alert, billing, settlement, writer and canonical delivery relations. Import Better Auth, alerts and checkout operations from the identical sealed backup before seeding production entitlements. Expired local checkout rows still need a fence-scoped Polar readback. The separate billing-operation transfer verifies the original row contents and preserves expiration milliseconds.
 
 ```sh
 bun run --cwd edge/packages/oracles import:polar "$fenced_receipt"
 ```
 
 Set `POLAR_HANDOFF_ORGANIZATION_ID` to the project organization and load the identical product catalog before import. The importer checks the backup fingerprint, complete destination user roster and all three rollback generations, then reads back accounts, products, subscription identities, statuses and retained unbound customer records in one transaction. The returned content SHA-256 must match the independent source receipt. Observations cannot seed. Identical pre-event retries require the same generation and unchanged data.
+
+## Transfer the Polar writer
+
+From the runtime release's `edge/apps/hosted/cloud` directory, inspect the current writer revision.
+
+```sh
+bun run billing:polar-writer read
+```
+
+Pin `PG_MIGRATION_URL` to the project candidate database and `PG_ADMISSION_READ_URL` to a separate role with schema usage and SELECT on `billing.polar_writer`, `billing.polar_legacy_grant` and `billing.polar_rollback_release`. Give the verifier no writes on those relations. Set `BILLING_RUNTIME_CLOUD` to this release's absolute hosted cloud directory and `POLAR_CONTROL_ORACLES` to the paired transfer release's absolute `edge/packages/oracles` directory.
+
+For each transition, pin the observed `POLAR_WRITER_REVISION`, `BILLING_POLAR_ENVIRONMENT`, `BILLING_POLAR_ORGANIZATION_ID`, `POLAR_INGRESS_GENERATION` and `POLAR_CONTROL_READ_END`. The legacy control independently checks the configured Turso origin and token fingerprint. Use the actual production source readback, including its frozen ledger digest and latest consumed grant. Archive the readbacks privately.
+
+- To activate the pinned legacy release, set `POLAR_CONTROL_PREVIOUS_GRANT` (initially `none`), a fresh UUIDv4 in `POLAR_CONTROL_GRANT`, and the frozen `POLAR_CONTROL_LEDGER_SHA256`. Run `bun run billing:polar-writer legacy turso`. Postgres reserves the unique grant before Turso can activate. If the reply is lost, read both sides. Keep the same grant for an identical retry.
+- To transfer to the candidate, stop new deliveries, drain external effects under the active legacy grant, fence Turso, and verify zero unsettled effects. Import the freshly captured source ledger and census into Postgres. Run `bun run billing:polar-writer candidate turso`. It checks Turso directly against the same installed snapshot. Every production replay checks the candidate grant before duplicate lookup and holds the ownership lock until its database transaction finishes.
+- To close the candidate, set `POLAR_ROLLBACK_GENERATION` to its installed census receipt digest and run `bun run billing:polar-writer close`. The transition waits for admitted writes to finish. Verify the closed revision before replaying the combined rollback into a private SQLite image. The rollback publishes its verified digest and previous grant against that revision. Restore the image on Turso, verify its live readback, then reserve a fresh legacy grant against the release.
+
+An emergency source fence preserves unresolved sends. Keep intake closed until independent provider evidence resolves each claim and a verified recovery restores the expected frozen ledger. A pending or uncertain claim cannot authorize another non-idempotent send.
 
 ## Signed delivery replay
 
