@@ -1,4 +1,6 @@
+import { YardTypeFilter } from "./yard-type-filter.tsx";
 import type { SearchUrl } from "@junkyard-index/search/url";
+import { PaidFilters } from "./paid-filters.tsx";
 import { YearFilter } from "./year-filter.tsx";
 import { useEffect, useRef, useState } from "react";
 
@@ -10,15 +12,12 @@ const windows = [
   ["7d", "Last 7 days"],
 ] as const;
 
-const types = [
-  ["self_service", "Self-service"],
-  ["full_service", "Full-service"],
-] as const;
-
 const radii = [25, 50, 100, 250, 500] as const;
 
 export function SearchFilters({
   search,
+  paid,
+  confirmingPlan,
   locationLabel,
   chooseLocation,
   chooseAdvanced,
@@ -27,6 +26,8 @@ export function SearchFilters({
   clear,
 }: {
   search: SearchUrl;
+  paid: boolean;
+  confirmingPlan: boolean;
   locationLabel: string;
   chooseLocation(): void;
   chooseAdvanced(): void;
@@ -34,8 +35,6 @@ export function SearchFilters({
   close(): void;
   clear(): void;
 }) {
-  const selected = search.yardTypes ?? ["self_service"];
-
   const dialog = useRef<HTMLDialogElement>(null);
   const [mobile, setMobile] = useState(() => window.matchMedia("(max-width: 767px)").matches);
   useEffect(() => {
@@ -109,43 +108,19 @@ export function SearchFilters({
         </label>{" "}
         of <button onClick={chooseLocation}>{locationLabel}</button>
       </fieldset>
-      <fieldset>
-        <legend>Yard type</legend>
-        <div role="group" aria-label="Yard type">
-          <button
-            type="button"
-            aria-pressed={selected.length === 0}
-            aria-label="All yards, including unclassified"
-            onClick={() => update({ ...search, yardTypes: [] })}
-          >
-            All yards
-          </button>
-          {types.map(([value, label]) => (
-            <button
-              type="button"
-              key={value}
-              aria-pressed={selected.includes(value)}
-              onClick={() =>
-                update({
-                  ...search,
-                  yardTypes: selected.includes(value)
-                    ? selected.filter((other) => other !== value)
-                    : [...selected, value],
-                })
-              }
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </fieldset>
+      <YardTypeFilter search={search} update={update} />
       <YearFilter search={search} update={update} />
-      <p>
-        Filter by make, color, state, yard and source with Lite. <a href="/pricing">See plans</a>
-      </p>
+      {paid ? (
+        <PaidFilters search={search} update={update} mobile={mobile} disabled={confirmingPlan} />
+      ) : (
+        <p>
+          Filter by make, color, state, yard and source with Lite. <a href="/pricing">See plans</a>
+        </p>
+      )}
       <button
+        disabled={confirmingPlan}
         aria-haspopup="dialog"
-        aria-label="Advanced search, upgrade required"
+        aria-label={paid ? "Advanced search" : "Advanced search, upgrade required"}
         onClick={chooseAdvanced}
       >
         Advanced search
