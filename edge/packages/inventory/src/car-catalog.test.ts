@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { carSitemapPaths } from "./car-catalog.ts";
+import { carSitemapPaths, makeBoard } from "./car-catalog.ts";
 
 test("groups visible inventory before applying the national indexing threshold", () => {
   const rows = [
@@ -17,4 +17,21 @@ test("groups visible inventory before applying the national indexing threshold",
     "/cars/volkswagen/golf",
   ]);
   expect(carSitemapPaths(rows, new Set())).toContain("/cars/volkswagen/rabbit");
+});
+
+test("lists common and rare makes after combining visible spellings", () => {
+  const rows = [
+    { source: "pyp", make: "VW", model: "Golf", count: 3 },
+    { source: "row52", make: "Volkswagen", model: "Rabbit", count: 17 },
+    { source: "pyp", make: "Ford", model: "Edge", count: 19 },
+    { source: "pyp", make: "Buick", model: "Century", count: 19 },
+    { source: "pyp", make: "AMC", model: "Eagle", count: 1 },
+    { source: "hidden", make: "Ford", model: "F150", count: 2 },
+  ];
+
+  expect(makeBoard(rows, new Set(["hidden"]))).toEqual([
+    { href: "/cars/volkswagen", name: "Volkswagen", count: 20, common: true },
+    { href: "/cars/buick", name: "Buick", count: 19, common: false },
+    { href: "/cars/ford", name: "Ford", count: 19, common: false },
+  ]);
 });
