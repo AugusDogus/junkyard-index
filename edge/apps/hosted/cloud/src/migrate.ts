@@ -2,6 +2,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { PgClient, PgMigrator } from "@effect/sql-pg";
 import { Config, Effect } from "effect";
+import { createAcceptedCensusBaseline } from "./migrations/accepted-census-baseline.ts";
 import { addMakeCatalog, addMakeBoard, createCarCatalog } from "./migrations/car-catalog.ts";
 import { createCrawlerPublication } from "./migrations/crawler-publication.ts";
 import { createCrawlBudget } from "./migrations/crawl-budget.ts";
@@ -32,6 +33,7 @@ const migrate = PgMigrator.run({
     "11_region_pages": addRegionPages,
     "12_make_catalog": addMakeCatalog,
     "13_crawler_publication": createCrawlerPublication,
+    "14_accepted_census_baseline": createAcceptedCensusBaseline,
   }),
 });
 

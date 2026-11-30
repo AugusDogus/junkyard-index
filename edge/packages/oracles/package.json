@@ -26,6 +26,7 @@
     "capture:chains": "bun src/capture-chains.ts",
     "judge:bristol-identity": "bun src/judge-bristol-identity.ts",
     "judge:bristol-crawl": "bun src/judge-bristol-crawl.ts",
+    "capture:bristol-accepted": "bun src/capture-bristol-accepted.ts",
     "capture:publication-history": "bun src/capture-publication-history.ts"
   },
   "dependencies": {

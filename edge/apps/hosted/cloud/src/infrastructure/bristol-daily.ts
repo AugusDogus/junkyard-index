@@ -1,7 +1,7 @@
 import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Clock, Effect, Schema } from "effect";
-import { SqlClient } from "effect/sql";
+import { previousBristolAcceptedCount } from "../bristol/accepted-baseline.ts";
 import {
   BristolDocuments,
   BristolStep,
@@ -16,19 +16,6 @@ import { crawlReceipts } from "./crawl-receipts.ts";
 import { requestDatabase } from "./database.ts";
 
 const Daily = Schema.Struct({ day: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)) });
-
-const previousInventory = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-
-  const rows = yield* sql`SELECT count(*)::int AS count FROM inventory.vehicle WHERE
-    source = 'alshned' AND location_code = 'bristol' AND missing_since_at IS NULL`;
-
-  const [row] = yield* Schema.decodeUnknownEffect(
-    Schema.Tuple([Schema.Struct({ count: Schema.Natural })]),
-  )(rows);
-
-  return row.count;
-});
 
 export class BristolDaily extends Cloudflare.Workflow<BristolDaily>()(
   "BristolDaily",
@@ -63,8 +50,8 @@ export class BristolDaily extends Cloudflare.Workflow<BristolDaily>()(
         );
 
         const previous = yield* step.do({
-          name: "previous-inventory",
-          effect: previousInventory.pipe(Effect.provide(database)),
+          name: "previous-accepted-census",
+          effect: previousBristolAcceptedCount.pipe(Effect.provide(database)),
         });
 
         const result = yield* runBristolCensus({

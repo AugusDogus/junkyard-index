@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./alshned": "./src/alshned/documents.ts",
+    "./bristol-accepted-receipt": "./src/alshned/accepted-receipt.ts",
     "./bristol-census": "./src/alshned/run.ts",
     "./bristol-archive": "./src/alshned/archive.ts"
   },

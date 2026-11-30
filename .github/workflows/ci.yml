@@ -44,6 +44,7 @@ jobs:
           test -s apps/marketing/dist/build-data/make-redirect/ford/index.html
           test -s apps/marketing/dist/cars/index.html
           bun run --cwd apps/hosted/cloud check:crawl-budget
+          bun run --cwd apps/hosted/cloud check:bristol-accepted
           bun run --cwd apps/hosted/cloud check:publication-history
           bun run --cwd apps/hosted/cloud check:reconciliation
       - run: bun run lint
