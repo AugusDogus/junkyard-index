@@ -2,7 +2,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { PgClient, PgMigrator } from "@effect/sql-pg";
 import { Config, Effect } from "effect";
-import { createCarCatalog } from "./migrations/car-catalog.ts";
+import { addMakeBoard, createCarCatalog } from "./migrations/car-catalog.ts";
 import { createCrawlBudget } from "./migrations/crawl-budget.ts";
 import {
   addLegacyInventoryPaths,
@@ -24,6 +24,7 @@ const migrate = PgMigrator.run({
     "6_directory_sitemap": createDirectorySitemaps,
     "7_inventory_reconciliation": createReconciliations,
     "8_legacy_inventory_paths": addLegacyInventoryPaths,
+    "9_make_board": addMakeBoard,
   }),
 });
 

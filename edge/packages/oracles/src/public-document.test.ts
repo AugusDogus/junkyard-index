@@ -7,7 +7,7 @@ test("reads rendered HTML without mistaking embedded framework strings for marku
     <script type="application/ld+json">{"@type":"WebPage","items":[2,1]}</script>
     <script>self.data='<link rel="canonical" href="/wrong">'</script>`;
 
-  expect(Effect.runSync(readPublicDocument("/cars", html))).toEqual({
+  expect(Effect.runSync(readPublicDocument("/fixture", html))).toEqual({
     canonicals: ["/cars?a=1&b=2"],
     directives: [["robots", "noindex"]],
     jsonld: [{ "@type": "WebPage", items: [2, 1] }],
@@ -38,4 +38,21 @@ test("reads sitemap URL metadata and rejects incomplete or duplicate entries", (
   ]) {
     expect(Effect.runSync(Effect.flip(readPublicDocument(path, bad))).message).toContain(path);
   }
+});
+
+test("records the displayed make counts and destinations in board order", () => {
+  const board =
+    '<main><ul><li><a href="/cars/ford">Ford<span>1,201 vehicles</span></a></li></ul><section><h2>Rarely in the yards</h2><ul><li><a href="/cars/amc">AMC<span>3</span></a></li></ul></section></main>';
+
+  const content = Effect.runSync(readPublicDocument("/cars", board)).pageContent;
+
+  expect(content?.links).toEqual([
+    ["Ford1,201 vehicles", "/cars/ford"],
+    ["AMC3", "/cars/amc"],
+  ]);
+  expect(content?.blocks).toEqual([
+    ["li", "Ford1,201 vehicles"],
+    ["h2", "Rarely in the yards"],
+    ["li", "AMC3"],
+  ]);
 });

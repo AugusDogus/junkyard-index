@@ -15,3 +15,9 @@ export const createCarCatalog = Effect.gen(function* () {
     CHECK (last_published_at <= captured_at)
   )`;
 });
+
+export const addMakeBoard = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE inventory.car_sitemap ADD COLUMN make_board jsonb
+    CHECK (make_board IS NULL OR jsonb_typeof(make_board) = 'array')`;
+});

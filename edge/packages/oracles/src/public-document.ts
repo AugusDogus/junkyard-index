@@ -100,7 +100,9 @@ export const readPublicDocument = Effect.fnUntraced(function* (
   );
 
   const pageContent =
-    path === "/privacy" || path === "/terms" || status === 404 ? readPageContent(html) : undefined;
+    path === "/cars" || path === "/privacy" || path === "/terms" || status === 404
+      ? readPageContent(html)
+      : undefined;
 
   return { canonicals, directives, jsonld, pageContent };
 });

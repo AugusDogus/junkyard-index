@@ -1,6 +1,11 @@
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import { PgClient } from "@effect/sql-pg";
-import { carSitemapPaths, CarCount } from "@junkyard-index/inventory/car-catalog";
+import {
+  carSitemapPaths,
+  CarCount,
+  makeBoard,
+  MakeBoard,
+} from "@junkyard-index/inventory/car-catalog";
 import { CarCatalogCapture } from "@junkyard-index/inventory/car-catalog-capture";
 import { catalogVisibility } from "@junkyard-index/inventory/source-visibility";
 import { createHash } from "node:crypto";
@@ -77,10 +82,15 @@ const seed = Effect.gen(function* () {
             "Cars sitemap membership differs between the production projection and the parallel VIN roster. Compare the source counts before publishing.",
         });
 
-      yield* sql`INSERT INTO inventory.car_sitemap VALUES (
+      const board = yield* Schema.decodeUnknownEffect(MakeBoard)(makeBoard(rows, hidden));
+      const boardJson = JSON.stringify(board);
+
+      yield* sql`INSERT INTO inventory.car_sitemap
+        (singleton, paths, last_published_at, captured_at, projection_sequence, capture_sha256, make_board) VALUES (
       true, ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(paths)}::jsonb)), ${latest},
-      ${captured.capturedAt}, ${captured.checkpoint}, ${expected}
-    ) ON CONFLICT (singleton) DO NOTHING`;
+      ${captured.capturedAt}, ${captured.checkpoint}, ${expected}, ${boardJson}::jsonb
+    ) ON CONFLICT (singleton) DO UPDATE SET make_board=EXCLUDED.make_board
+      WHERE inventory.car_sitemap.make_board IS NULL`;
 
       const [receipt] = yield* Schema.decodeUnknownEffect(
         Schema.Tuple([
@@ -93,7 +103,7 @@ const seed = Effect.gen(function* () {
         yield* sql`SELECT to_jsonb(paths) = ${JSON.stringify(paths)}::jsonb
            AND last_published_at IS NOT DISTINCT FROM ${latest}::bigint
            AND captured_at = ${captured.capturedAt} AND projection_sequence = ${captured.checkpoint}
-           AND capture_sha256 = ${expected} AS matched, cardinality(paths) AS urls FROM inventory.car_sitemap`,
+           AND capture_sha256 = ${expected} AND make_board = ${boardJson}::jsonb AS matched, cardinality(paths) AS urls FROM inventory.car_sitemap`,
       );
 
       if (!receipt.matched)
@@ -104,6 +114,7 @@ const seed = Effect.gen(function* () {
 
       return {
         urls: receipt.urls,
+        makes: board.length,
         productionGroups: captured.counts.length,
         candidateGroups: rows.length,
         lastPublishedAt: latest,

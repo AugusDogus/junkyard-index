@@ -461,3 +461,27 @@ poppy.ns.cloudflare.com. Both nameservers matched all 16 saved TXT, MX, CAA
 and CNAME records. Both returned cname.vercel-dns-016.com for the wildcard.
 The apex resolved to Vercel and the production robots response returned HTTP
 200 with Vercel's server and request ID headers.
+
+### Published make inventory
+
+The cars catalog bootstrap groups the parallel database's live vehicles by
+source, make and model. It applies the catalog's source visibility and
+publishes the buyer-facing make rows alongside the existing sitemap in one
+transaction. A repeated seed verifies the stored projection. The Marketing
+build reads that projection once using the project database's runtime role.
+Alchemy includes the public rows in the Astro build input hash. An accepted
+inventory publication must refresh both projections and rebuild Marketing
+before the new counts reach buyers.
+
+On November 30 the deployed Astro page and the production HTML contained
+the same 66 common and 35 rare makes. All 101 names, counts, links, group
+assignments and positions matched. The raw document judge matched the text,
+navigation, canonical, robot directives and breadcrumb graph. A GET and a
+HEAD both returned 200. The trailing-slash request with a query returned 308
+and retained the query. Marketing uploaded at 251.44 KB and started in 43 ms.
+
+The 100-route comparison passed 73 routes. The 27 outstanding routes had
+92 field differences, including 27 status differences. The comparison exited
+1. Adding the make board costs $0/month in fixed Cloudflare and PlanetScale
+charges. The build reads one projection row per declaration. Independent
+daily publication and measured full-site usage remain open.

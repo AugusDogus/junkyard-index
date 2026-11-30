@@ -9,6 +9,15 @@ export const CarCount = Schema.Struct({
   count: Schema.Int.check(Schema.isGreaterThan(0)),
 });
 
+export const MakeBoard = Schema.Array(
+  Schema.Struct({
+    name: Schema.NonEmptyString,
+    href: Schema.String.check(Schema.isPattern(/^\/cars\/[a-z0-9]+(?:-[a-z0-9]+)*$/u)),
+    count: Schema.Int.check(Schema.isGreaterThan(1)),
+    common: Schema.Boolean,
+  }),
+);
+
 type Spellings = Map<string, number>;
 
 type MakeGroup = {
@@ -20,14 +29,15 @@ function add(spellings: Spellings, name: string, count: number) {
   spellings.set(name, (spellings.get(name) ?? 0) + count);
 }
 
-function indexable(key: string, spellings: Spellings) {
-  return key !== "TTOYOTA" && [...spellings.values()].reduce((sum, count) => sum + count, 0) >= 20;
+function total(spellings: Spellings) {
+  return [...spellings.values()].reduce((sum, count) => sum + count, 0);
 }
 
-export function carSitemapPaths(
-  rows: readonly (typeof CarCount.Type)[],
-  hidden: ReadonlySet<string>,
-) {
+function indexable(key: string, count: number) {
+  return key !== "TTOYOTA" && count >= 20;
+}
+
+function groupCatalog(rows: readonly (typeof CarCount.Type)[], hidden: ReadonlySet<string>) {
   const makes = new Map<string, MakeGroup>();
 
   for (const row of rows) {
@@ -51,16 +61,38 @@ export function carSitemapPaths(
     group.models.set(modelKey, models);
   }
 
+  return makes;
+}
+
+export function makeBoard(rows: readonly (typeof CarCount.Type)[], hidden: ReadonlySet<string>) {
+  return [...groupCatalog(rows, hidden)]
+    .flatMap(([key, group]) => {
+      const count = total(group.spellings);
+      const name = VehicleName.makeName(VehicleName.preferredSpelling(group.spellings));
+      const slug = Slug.from(name);
+
+      return count > 1 && slug
+        ? [{ name, href: "/cars/" + slug, count, common: indexable(key, count) }]
+        : [];
+    })
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+export function carSitemapPaths(
+  rows: readonly (typeof CarCount.Type)[],
+  hidden: ReadonlySet<string>,
+) {
+  const makes = groupCatalog(rows, hidden);
   const paths: string[] = [];
 
   for (const [key, group] of makes) {
-    if (!indexable(key, group.spellings)) continue;
+    if (!indexable(key, total(group.spellings))) continue;
     const make = VehicleName.makeName(VehicleName.preferredSpelling(group.spellings));
     const href = "/cars/" + Slug.from(make);
     paths.push(href);
 
     for (const [modelKey, spellings] of group.models) {
-      if (indexable(modelKey, spellings))
+      if (indexable(modelKey, total(spellings)))
         paths.push(href + "/" + Slug.from(VehicleName.preferredSpelling(spellings)));
     }
   }

@@ -16,7 +16,7 @@ const FetchBinding = Schema.declare(
 
 class AssetUnavailable extends Schema.TaggedError<AssetUnavailable>()("AssetUnavailable", {}) {}
 
-const documents = new Set(["/home", "/privacy", "/terms"]);
+const documents = new Set(["/home", "/privacy", "/terms", "/cars"]);
 
 const routes = new Set([
   ...documents,
