@@ -4,6 +4,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { marketingSite } from "../alchemy.site.ts";
 import { Api } from "./infrastructure/api-worker.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
+import { legacyInventorySlug } from "./infrastructure/legacy-inventory-route.ts";
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
 import { marketingBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
@@ -31,6 +32,26 @@ const routes = new Set([
 const redirect = (location: string) =>
   HttpServerResponse.empty({ status: 308, headers: { location } });
 
+const decodeBinding = Schema.decodeUnknownEffect(FetchBinding);
+
+const fetchBinding = (
+  target: typeof FetchBinding.Type,
+  url: URL,
+  method: string,
+  authorization?: string,
+) =>
+  Effect.tryPromise({
+    try: () =>
+      target.fetch(
+        new Request(url, {
+          method,
+          redirect: "manual",
+          headers: authorization ? { authorization } : {},
+        }),
+      ),
+    catch: () => new AssetUnavailable(),
+  }).pipe(Effect.map(HttpServerResponse.fromWeb));
+
 const serve = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
 
@@ -48,42 +69,48 @@ const serve = Effect.gen(function* () {
 
   if (path === "/yards") return redirect("/junkyards" + url.search);
 
-  if (documents.has(path)) url.pathname = `${path}/index.html`;
-
-  if (path === "/opengraph-image") url.pathname = "/social-card.png";
   const env = yield* Cloudflare.WorkerEnvironment;
 
-  const inventory = sitemapKind(path) !== null;
-  const missing = !routes.has(path) && !inventory && !path.startsWith("/_astro/");
+  let destination = path === "/home" ? "/" : undefined;
+  let missing = !routes.has(path) && !path.startsWith("/_astro/");
+  const slug = legacyInventorySlug(path);
 
-  if (missing) url.pathname = "/404.html";
-  const binding = inventory ? env[Api.LogicalId] : env.ASSETS;
-  const headers = new Headers();
+  if (sitemapKind(path) || slug) {
+    const lookup = yield* fetchBinding(
+      yield* decodeBinding(env[Api.LogicalId]),
+      url,
+      request.method,
+      request.headers.authorization,
+    );
 
-  if (inventory && request.headers.authorization)
-    headers.set("authorization", request.headers.authorization);
+    if (!slug) return lookup;
 
-  const response = yield* Schema.decodeUnknownEffect(FetchBinding)(binding).pipe(
-    Effect.flatMap((target) =>
-      Effect.tryPromise({
-        try: () => target.fetch(new Request(url, { method: request.method, headers })),
-        catch: () => new AssetUnavailable(),
-      }),
-    ),
-    Effect.map(HttpServerResponse.fromWeb),
-    Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
-  );
+    if (lookup.status !== 404) {
+      if (lookup.status !== 308) return lookup;
+      destination = lookup.headers.location;
 
-  if (missing)
-    return response.status === 200
-      ? HttpServerResponse.setStatus(response, 404)
-      : HttpServerResponse.empty({ status: 503 });
+      if (!destination) return HttpServerResponse.empty({ status: 503 });
+      missing = false;
+    }
+  }
 
-  if (path === "/home" && response.status === 200)
+  if (destination) url.pathname = "/home/index.html";
+  else if (missing) url.pathname = "/404.html";
+  else if (documents.has(path)) url.pathname = `${path}/index.html`;
+  else if (path === "/opengraph-image") url.pathname = "/social-card.png";
+
+  const response = yield* fetchBinding(yield* decodeBinding(env.ASSETS), url, request.method);
+
+  if ((destination || missing) && response.status !== 200)
+    return HttpServerResponse.empty({ status: 503 });
+
+  if (destination)
     return response.pipe(
       HttpServerResponse.setStatus(308),
-      HttpServerResponse.setHeader("location", "/"),
+      HttpServerResponse.setHeader("location", destination),
     );
+
+  if (missing) return HttpServerResponse.setStatus(response, 404);
 
   return response;
 });
@@ -113,6 +140,7 @@ export default Marketing.make(
 
     return {
       fetch: serve.pipe(
+        Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
         Effect.map(HttpServerResponse.setHeader("cache-control", "private, no-store")),
       ),
     };
