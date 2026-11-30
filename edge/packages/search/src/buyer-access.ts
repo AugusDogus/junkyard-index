@@ -15,5 +15,5 @@ export function buyerPagination(
 ) {
   if (access.tier === "free") return { page: 0, hitsPerPage: 24 };
 
-  return { page: requested.page, hitsPerPage: requested.hitsPerPage };
+  return { page: requested.page, hitsPerPage: Math.min(requested.hitsPerPage, 100) };
 }
