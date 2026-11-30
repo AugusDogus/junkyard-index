@@ -8,7 +8,8 @@
     "./bristol-closure": "./src/alshned/closed.ts",
     "./bristol-census": "./src/alshned/run.ts",
     "./bristol-archive": "./src/alshned/archive.ts",
-    "./chasencars-documents": "./src/chasencars/documents.ts"
+    "./chasencars-documents": "./src/chasencars/documents.ts",
+    "./chasencars-census": "./src/chasencars/census.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
