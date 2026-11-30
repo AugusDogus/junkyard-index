@@ -4,8 +4,8 @@ import { PgClient } from "@effect/sql-pg";
 import { Config, Effect, Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import {
-  decodeFrame,
-  decodeStored,
+  snapshotBatches,
+  inventoryReadback,
   InventoryDigest,
   type InventoryRow,
   InventorySeedError,
@@ -50,25 +50,7 @@ const seed = Effect.gen(function* () {
       const source = { yard: new InventoryDigest(), vehicle: new InventoryDigest() };
       const bytes = createHash("sha256");
 
-      const frames = Stream.fromReadableStream({
-        evaluate: () => Bun.file(file).stream(),
-        onError: () =>
-          new InventorySeedError({
-            message:
-              "Inventory snapshot read failed. Check the file and retry with its original checksum.",
-          }),
-      }).pipe(
-        Stream.tap((chunk) =>
-          Effect.sync(() => {
-            bytes.update(chunk);
-          }),
-        ),
-        Stream.decodeText(),
-        Stream.splitLines,
-        Stream.filter((line) => line.length > 0),
-        Stream.mapEffect(decodeFrame),
-        Stream.grouped(500),
-      );
+      const frames = snapshotBatches(file, bytes);
 
       yield* Stream.runForEach(frames, (batch) =>
         Effect.gen(function* () {
@@ -97,17 +79,7 @@ const seed = Effect.gen(function* () {
       const digests = { yard: source.yard.finish(), vehicle: source.vehicle.finish() };
 
       for (const table of ["yard", "vehicle"] as const) {
-        const stored = new InventoryDigest();
-
-        const rows =
-          table === "yard"
-            ? sql`SELECT row_to_json(y)::text AS body FROM inventory.yard y ORDER BY source COLLATE "C", code COLLATE "C"`
-                .stream
-            : sql`SELECT row_to_json(v)::text AS body FROM inventory.vehicle v ORDER BY vin`.stream;
-
-        yield* Stream.runForEach(rows, (data) =>
-          decodeStored(data).pipe(Effect.map(({ body }) => stored.append(table, body))),
-        );
+        const stored = yield* inventoryReadback(table);
 
         if (stored.count !== source[table].count || stored.finish() !== digests[table])
           return yield* new InventorySeedError({
