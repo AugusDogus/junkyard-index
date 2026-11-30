@@ -30,3 +30,13 @@ bun run replay:alert-state "$alert_archive" "$auth_archive" "$recovery_sqlite" "
 The command verifies the exact active product membership and subscription identity of each account, the signed delivery history, canonical duplicate relationships, settled effects and event clocks. It updates auth, alerts, checkout state and all seven admission relations in one SQLite transaction. It then commits the verified recovery digest and previous grant at the fenced writer revision in Postgres. If the connection drops between those commits, keep the same files and fence, then retry the same command. A matching retry verifies the recovered rows and completes the release. A different release for the same revision fails before the SQLite transaction.
 
 4. Compare the recovered counts and digests against the combined receipt, including `admission.digest`. Restore the recovery copy to fenced Turso. Verify the actual restored account, alert, billing and webhook rows there. Use the coordinator's release and the fresh Turso ledger readback to reserve a new legacy grant before enabling the old receiver. Confirm the old grant cannot activate the recovered writer. The transfer commands send zero external effects.
+
+## Synthetic rehearsal
+
+Set `LEGACY_POLAR_ROOT` to the legacy release checkout containing its generated admission migration and `BILLING_RUNTIME_CLOUD` to the candidate release's `edge/apps/hosted/cloud`. Run the receipt rehearsal with PostgreSQL server binaries installed.
+
+```sh
+bun run --cwd edge/apps/hosted/cloud check:polar-receipt-transfer
+```
+
+The rehearsal starts a temporary Unix-socket Postgres instance and uses synthetic SQLite images. It checks historical delivery aliases, exact microseconds, active product membership, incomplete effects, account and checkout changes, failed commits, matching retries and successive fenced revisions. Store the resulting counts, digests and refusal count with the release evidence.
