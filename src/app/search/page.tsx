@@ -1,3 +1,6 @@
+import { env } from "~/env";
+import { attestIssuedSearchGrant } from "~/server/search-grant-issuer";
+import { shadowStart } from "~/lib/search-shadow-window";
 import { geolocation } from "@vercel/functions";
 import { type Metadata } from "next";
 import { headers } from "next/headers";
@@ -117,6 +120,19 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
       : Promise.resolve(),
   ]);
 
+  const serverSearch = SearchServerRender.decide({
+    userAgent: reqHeaders.get("user-agent"),
+    visitor: isLoggedIn ? "signed-in" : "guest",
+    params,
+  });
+  const renderGrant =
+    serverSearch === "search" &&
+    isLoggedIn &&
+    searchKey.credential === "secured" &&
+    env.ALGOLIA_SEARCH_PARENT_API_KEY &&
+    shadowStart(process.env.BUYER_SSR_WITNESS_START_UTC, renderedAt) !== null
+      ? attestIssuedSearchGrant(env.ALGOLIA_SEARCH_PARENT_API_KEY, searchKey)
+      : searchKey;
   return (
     <div className="bg-background flex min-h-svh flex-col">
       <Header />
@@ -131,14 +147,10 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
                   initialIsMobile={/Mobile|Android|iPhone|iPod/i.test(
                     reqHeaders.get("user-agent") ?? "",
                   )}
-                  serverSearch={SearchServerRender.decide({
-                    userAgent: reqHeaders.get("user-agent"),
-                    visitor: isLoggedIn ? "signed-in" : "guest",
-                    params,
-                  })}
+                  serverSearch={serverSearch}
                   userLocation={geo}
                   knownYardNames={knownYardNames}
-                  searchKey={searchKey}
+                  searchKey={renderGrant}
                   inventoryCheck={{
                     dates: InventoryStaleness.staleOnly(checkDates, renderedAt),
                     now: renderedAt,
