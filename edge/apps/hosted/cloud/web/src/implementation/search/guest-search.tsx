@@ -2,6 +2,7 @@ import { SearchUrl, SearchUrlOrder } from "@junkyard-index/search/url";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useDeviceLocation } from "./device-location.ts";
+import { AdvancedSearch } from "./advanced-search.tsx";
 import { ActiveFilters } from "./active-filters.tsx";
 import { SearchFilters } from "./filters.tsx";
 import { DistanceLocation, readLocation, type Preference } from "./location.tsx";
@@ -51,6 +52,7 @@ export function GuestSearch() {
   const query = search.query ?? "";
   const [input, setInput] = useState(query);
   const [filters, setFilters] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [locationOpen, setLocationOpen] = useState<"filter" | "sort" | null>(null);
   const [place, setPlace] = useState(readLocation);
 
@@ -64,6 +66,20 @@ export function GuestSearch() {
   const draft = useRef<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const knownQuery = useRef(query);
+
+  useEffect(() => {
+    const route = new URLSearchParams(location.searchStr);
+
+    if (route.get("advanced") !== "1") return;
+    setAdvancedOpen(true);
+    route.delete("advanced");
+    const params = route.toString();
+    void router.navigate({
+      href: "/search" + (params ? "?" + params : "") + (location.hash ? "#" + location.hash : ""),
+      replace: true,
+      resetScroll: false,
+    });
+  }, [location.searchStr, location.hash, router]);
 
   function stopTyping() {
     if (timer.current !== null) clearTimeout(timer.current);
@@ -263,11 +279,17 @@ export function GuestSearch() {
                   : "Set location"
           }
           chooseLocation={() => setLocationOpen("filter")}
+          chooseAdvanced={() => {
+            setAdvancedOpen(true);
+
+            if (window.matchMedia("(max-width: 767px)").matches) setFilters(false);
+          }}
           update={change}
           close={closeFilters}
           clear={clearFilters}
         />
       )}
+      {advancedOpen && <AdvancedSearch close={() => setAdvancedOpen(false)} />}
       {locationOpen && (
         <DistanceLocation
           saved={place}

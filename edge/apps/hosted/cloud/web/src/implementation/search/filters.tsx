@@ -21,6 +21,7 @@ export function SearchFilters({
   search,
   locationLabel,
   chooseLocation,
+  chooseAdvanced,
   update,
   close,
   clear,
@@ -28,12 +29,12 @@ export function SearchFilters({
   search: SearchUrl;
   locationLabel: string;
   chooseLocation(): void;
+  chooseAdvanced(): void;
   update: Update;
   close(): void;
   clear(): void;
 }) {
   const selected = search.yardTypes ?? ["self_service"];
-  const [advanced, setAdvanced] = useState(false);
 
   const dialog = useRef<HTMLDialogElement>(null);
   const [mobile, setMobile] = useState(() => window.matchMedia("(max-width: 767px)").matches);
@@ -143,17 +144,12 @@ export function SearchFilters({
         Filter by make, color, state, yard and source with Lite. <a href="/pricing">See plans</a>
       </p>
       <button
-        aria-expanded={advanced}
+        aria-haspopup="dialog"
         aria-label="Advanced search, upgrade required"
-        onClick={() => setAdvanced(!advanced)}
+        onClick={chooseAdvanced}
       >
         Advanced search
       </button>
-      {advanced && (
-        <p>
-          Use field conditions and power filters with Lite. <a href="/pricing">See Pricing</a>
-        </p>
-      )}
       <button className="guest-show-results" type="button" onClick={clear}>
         Clear all
       </button>
