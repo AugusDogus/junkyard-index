@@ -5,6 +5,8 @@ import { SqlClient } from "effect/sql";
 import { createCrawlBudget } from "../src/migrations/crawl-budget.ts";
 import { createTulsaPairing } from "../src/migrations/tulsa-pairing.ts";
 
+import { verifyTulsaDays } from "./verify-tulsa-days.ts";
+
 const verify = Effect.gen(function* () {
   yield* createCrawlBudget;
   yield* createTulsaPairing;
@@ -23,6 +25,7 @@ const verify = Effect.gen(function* () {
       sql`INSERT INTO crawl_budget.tulsa_slot(day,ordinal,url,ordinary_demand,worker_demand) VALUES (${day}::date,0,'https://chasencarsauto.com/inventory/',true,false)`,
     ),
   );
+  yield* verifyTulsaDays;
 });
 
 await Effect.runPromise(
