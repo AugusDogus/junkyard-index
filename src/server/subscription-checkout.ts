@@ -80,7 +80,9 @@ export async function createSubscriptionCheckout(input: {
   }
 
   const finishClaim = (
-    next: { operation: "idle" } | { operation: "checkout"; expiresAt: Date },
+    next:
+      | { operation: "idle" }
+      | { operation: "checkout"; expiresAt: Date; checkoutId?: string },
   ) =>
     completeBillingOperationClaim({
       database: input.database,
@@ -91,8 +93,13 @@ export async function createSubscriptionCheckout(input: {
     });
   const blockForPendingCheckout = async (
     retryAt: Date,
+    checkoutId?: string,
   ): Promise<SubscriptionCheckoutBlocked> =>
-    (await finishClaim({ operation: "checkout", expiresAt: retryAt }))
+    (await finishClaim({
+      operation: "checkout",
+      expiresAt: retryAt,
+      checkoutId,
+    }))
       ? { status: "blocked", reason: "checkout_pending", retryAt }
       : { status: "blocked", reason: "state_changed" };
 
@@ -153,7 +160,10 @@ export async function createSubscriptionCheckout(input: {
       ({ productKey }) => productKey !== input.productKey,
     ) ?? matchingCheckouts.find(BillingCheckout.isConfirmationPending);
   if (blockingCheckout) {
-    return blockForPendingCheckout(blockingCheckout.expiresAt);
+    return blockForPendingCheckout(
+      blockingCheckout.expiresAt,
+      outstandingCheckouts.length === 1 ? blockingCheckout.id : undefined,
+    );
   }
 
   const reusableCheckout = matchingCheckouts.find(BillingCheckout.isReusable);
@@ -162,6 +172,8 @@ export async function createSubscriptionCheckout(input: {
       !(await finishClaim({
         operation: "checkout",
         expiresAt: reusableCheckout.expiresAt,
+        checkoutId:
+          outstandingCheckouts.length === 1 ? reusableCheckout.id : undefined,
       }))
     ) {
       return { status: "blocked", reason: "state_changed" };
@@ -194,13 +206,14 @@ export async function createSubscriptionCheckout(input: {
   }
 
   if (checkout.state === "confirmation_pending") {
-    return blockForPendingCheckout(checkout.expiresAt);
+    return blockForPendingCheckout(checkout.expiresAt, checkout.id);
   }
 
   if (
     !(await finishClaim({
       operation: "checkout",
       expiresAt: checkout.expiresAt,
+      checkoutId: checkout.id,
     }))
   ) {
     return { status: "blocked", reason: "state_changed" };

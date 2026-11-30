@@ -43,7 +43,8 @@ async function claimBillingOperation(
     ? sql`or billing_operation.state = ${params.reusableState}`
     : sql``;
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const claimed = await params.database.run(sql`
+    const [claimed] = await params.database.batch([
+      params.database.run(sql`
       insert into billing_operation (user_id, state, token, expires_at)
       select ${params.userId}, ${targetState}, ${params.token}, ${expiresAt.getTime()}
       from user
@@ -54,7 +55,11 @@ async function claimBillingOperation(
         expires_at = excluded.expires_at
       where billing_operation.expires_at <= ${params.now.getTime()}
         ${reusableStateCondition}
-    `);
+    `),
+      params.database.run(
+        sql`DELETE FROM polar_admission_checkout WHERE user_id=${params.userId} AND changes()=1`,
+      ),
+    ]);
 
     if (claimed.rowsAffected === 1) {
       return {
@@ -116,7 +121,9 @@ export async function completeBillingOperationClaim(params: {
   userId: string;
   operation: ActiveBillingOperation;
   token: string;
-  next: { operation: "idle" } | { operation: "checkout"; expiresAt: Date };
+  next:
+    | { operation: "idle" }
+    | { operation: "checkout"; expiresAt: Date; checkoutId?: string };
 }): Promise<boolean> {
   const expectedState =
     params.operation === "checkout" ? "checkout_claimed" : "deleting";
@@ -137,20 +144,25 @@ export async function completeBillingOperationClaim(params: {
     return completed.rowsAffected === 1;
   }
 
-  const completed = await params.database
-    .update(billingOperation)
-    .set({
-      state: "checkout_open",
-      token: null,
-      expiresAt: params.next.expiresAt,
-    })
-    .where(
-      and(
-        eq(billingOperation.userId, params.userId),
-        eq(billingOperation.state, expectedState),
-        eq(billingOperation.token, params.token),
+  const [completed] = await params.database.batch([
+    params.database
+      .update(billingOperation)
+      .set({
+        state: "checkout_open",
+        token: null,
+        expiresAt: params.next.expiresAt,
+      })
+      .where(
+        and(
+          eq(billingOperation.userId, params.userId),
+          eq(billingOperation.state, expectedState),
+          eq(billingOperation.token, params.token),
+        ),
       ),
-    );
+    params.database.run(
+      sql`INSERT INTO polar_admission_checkout(user_id,checkout_id) SELECT ${params.userId},${params.next.checkoutId ?? null} WHERE ${params.next.checkoutId ?? null} IS NOT NULL AND changes()=1 AND EXISTS(SELECT 1 FROM polar_admission_generation WHERE singleton=1 AND mode='active')`,
+    ),
+  ]);
   if (completed.rowsAffected === 1) return true;
 
   if (params.operation !== "checkout") return false;

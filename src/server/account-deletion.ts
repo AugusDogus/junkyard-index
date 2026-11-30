@@ -54,6 +54,7 @@ type ClaimedDeletionFailure = Omit<AccountDeletionBlockedContext, "status"> &
 async function releaseFailedDeletion(
   input: AccountDeletionDependencies,
   failure: ClaimedDeletionFailure,
+  checkoutId?: string,
 ): Promise<AccountDeletionResult> {
   const completed = await completeBillingOperationClaim({
     database: input.database,
@@ -65,6 +66,7 @@ async function releaseFailedDeletion(
         ? {
             operation: "checkout",
             expiresAt: failure.retryAt,
+            checkoutId,
           }
         : { operation: "idle" },
   });
@@ -145,13 +147,17 @@ export async function deleteAccountSafely(
       openCheckouts[0]?.expiresAt ?? input.now,
     );
 
-    return releaseFailedDeletion(input, {
-      reason: "open_checkout",
-      revokedSubscriptionIds: [],
-      failedSubscriptionIds: [],
-      message: `An unfinished checkout is still open. Complete it or retry account deletion after it expires at ${nextExpiration.toISOString()}. Your account and data were preserved.`,
-      retryAt: nextExpiration,
-    });
+    return releaseFailedDeletion(
+      input,
+      {
+        reason: "open_checkout",
+        revokedSubscriptionIds: [],
+        failedSubscriptionIds: [],
+        message: `An unfinished checkout is still open. Complete it or retry account deletion after it expires at ${nextExpiration.toISOString()}. Your account and data were preserved.`,
+        retryAt: nextExpiration,
+      },
+      openCheckouts.length === 1 ? openCheckouts[0]?.id : undefined,
+    );
   }
 
   const subscriptionsToRevoke = subscriptions.filter(
