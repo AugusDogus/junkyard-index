@@ -27,3 +27,18 @@ export function subscriptionReturnTo(selection: SubscriptionSelection): string {
   ]);
   return `/subscribe?${params.toString()}`;
 }
+
+/**
+ * The plan a return path (such as a sign-up's `returnTo`) goes on to check
+ * out, as /subscribe reads it, or null when it leads anywhere else.
+ */
+export function subscriptionSelectionAfter(
+  returnTo: string,
+): SubscriptionSelection | null {
+  const url = new URL(returnTo, "https://return-to.invalid");
+  if (url.pathname !== "/subscribe") return null;
+  return parseSubscriptionSelection({
+    tier: url.searchParams.get("tier"),
+    interval: url.searchParams.get("interval"),
+  });
+}
