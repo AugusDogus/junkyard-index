@@ -27,7 +27,11 @@ export function comparePublicPages(expected: PublicArchive, candidate: PublicArc
         differences.push({ path, field, count: 1 });
     }
 
-    if (before.sitemap && after.sitemap) {
+    if (before.sitemap && !after.sitemap)
+      differences.push({ path, field: "missingSitemapUrl", count: before.sitemap.size });
+    else if (!before.sitemap && after.sitemap)
+      differences.push({ path, field: "extraSitemapUrl", count: after.sitemap.size });
+    else if (before.sitemap && after.sitemap) {
       let changed = 0;
       let missing = 0;
 
