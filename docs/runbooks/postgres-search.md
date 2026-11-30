@@ -34,11 +34,31 @@ bun --env-file="$database_env" --env-file="$parallel_env" edge/packages/oracles/
 
 The judge decodes each complete request, issues it to the candidate Worker and
 compares the returned hit count with the observed production count. It compares
-the ordered IDs when Algolia recorded a complete response. A separate SQL scan
+the ordered IDs when Algolia recorded a complete response. For truncated
+responses it also checks the first VIN when the log preserves that field at
+the start of the first hit. The production projector uses the VIN as objectID.
+A separate SQL scan
 reads card fields and matches words without the candidate's text index or count
 tables. Each discrepancy retains its timestamp, signature and counts. Compare
 recording times with index publication times when reconciling differences.
 Worker round trips include the judge's network path.
+
+### What buyers should see
+
+Every vehicle that qualifies for the query and its filters should be
+discoverable. Exact make and model matches should appear before broader typo
+matches. For the membership check, compare the complete set of VINs selected
+by the indexed query with the independent card scan before pagination. Report
+both missing and unexpected VIN counts. Compare observed Algolia IDs against
+the inventory available when the request was served.
+
+Keep raw count and order differences in the replay evidence. Explain a
+different order within a tie using the query's relevance and arrival ranks at
+the recorded time. A different historical total alone does not establish that
+a buyer lost a listing. Missing eligible vehicles and demoted exact matches
+need a fix. The replay exits nonzero for raw discrepancies so they reach
+reconciliation. The cutover gate uses the remaining unexplained differences
+after that review. The two-day observation window still applies.
 
 ## November 30 replay evidence
 
@@ -68,3 +88,50 @@ Two recorded counts remain unexplained.
 
 The two-day zero-unexplained-difference gate remains open. The private Worker
 deployment and the two temporary restores added $0 in fixed monthly spend.
+
+### Expanded November 30 corpus
+
+The 14:25 UTC log capture added two batch requests with explicit JSON search
+parameters. At 13:56 UTC Algolia returned 81 for Audi Q5 and 87 for Audi SQ5.
+A scan of all 99,559 production vehicles in the recorded year range reproduced
+both counts on the inventory published at 13:40:40 UTC. The earlier candidate
+inventory returned 82 and 88.
+
+On the private Worker replay of all 40 complete requests, the indexed VIN set
+and independent card scan agreed for every query, with zero missing and zero
+unexpected VINs. The broadest query covered 495,312 vehicles. A transaction
+that substituted one VIN kept the count at 82 and produced one missing and
+one unexpected VIN. Rolling it back restored both counts to zero.
+
+The replay recorded 15 raw Algolia count differences and 16 first-hit
+differences across 32 nonempty responses. The eight complete pages were empty
+and matched. The other 960 log entries comprised 959 incomplete requests and
+one other endpoint. Evidence for full ordered nonempty pages and the two-day
+observation window remains outstanding.
+
+All 32 nonempty responses in this capture preserved the first VIN. Before
+phrase ranking, 20 first hits differed. Seven were Audi Q5 requests. Algolia
+ranked an exact phrase in the source model ahead of a newer vehicle that
+matched the words in separate attributes. The private Worker now ranks exact
+adjacent words within a single attribute ahead of arrival date. Its first ID
+agrees with all four page-zero Q5 records and all four SQ5 records across
+four dates. Three Q5 requests specified pages 1, 2 and 3 with 24 hits per page.
+Their recorded answers each began with the page-zero vehicle. The private
+Worker honored the requested offsets. Production pins free keys to page zero
+and 24 results. The log omits the individual key's restrictions, so access-tier
+parity needs a tier-aware test of the interactive app.
+
+Across the available SQ5 analytics, the Worker returned 84 of 84 still-listed
+November 27 vehicles, 24 of 24 on November 28 and six of six on November 29.
+Four of the original 88 November 27 VINs had left the candidate inventory.
+Analytics retained 24 IDs for November 28 despite a logged total of 88.
+
+The other 13 first-hit differences occurred on November 27. Seven candidate
+VINs first appeared after the logged request and one recorded VIN was absent
+from the candidate inventory. A point-in-time scan of 501,588 vehicles put
+both VINs in the same historical arrival-rank group for four other requests.
+The tied groups contained 3, 15, 20 and 2,096 vehicles. The remaining request
+was for a deep Toyota page. Its recorded first VIN appeared at position 2,001
+in Algolia and 1,746 in the candidate, and qualified for the same filters.
+Its historical VIN-ordered position was 1,754. The reason for Algolia's
+different position is unknown.
