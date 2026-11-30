@@ -52,7 +52,7 @@ const answer = Schema.decodeUnknownOption(
 
 const json = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json));
 
-function decodedWire(raw: typeof wire.Type) {
+export function decodedWire(raw: typeof wire.Type) {
   const { params, ...explicit } = raw;
   const fields = new Map(Object.entries(explicit));
 
