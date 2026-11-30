@@ -1,5 +1,6 @@
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
+import { Stage } from "alchemy/Stage";
 import { AlchemyContext } from "alchemy/AlchemyContext";
 import { BuyerAccess, search, searchForBuyer, SearchSpec } from "@junkyard-index/search";
 import { AlertRequest, matchAlert } from "@junkyard-index/search/alert-match";
@@ -90,7 +91,7 @@ export default Api.make(
       main: import.meta.url,
       build: workerBuild,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat" as const] },
-      workersDev: true,
+      workersDev: (yield* Stage) !== "production",
       env: { ...(yield* telemetryBindings), [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
     };
 
