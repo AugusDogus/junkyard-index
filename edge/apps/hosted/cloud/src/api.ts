@@ -2,6 +2,7 @@ import { AlchemyContext } from "alchemy/AlchemyContext";
 import { BuyerAccess, search, searchForBuyer, SearchSpec } from "@junkyard-index/search";
 import { AlertRequest, matchAlert } from "@junkyard-index/search/alert-match";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
+import { guestSearchResponse } from "./dashboard-search.ts";
 import { readYardPage } from "./yard-response.ts";
 import { ByteSize, Config, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -102,7 +103,9 @@ export default Api.make(
       fetch: Effect.gen(function* () {
         const req = yield* HttpServerRequest.HttpServerRequest;
 
-        const path = new URL(req.originalUrl).pathname;
+        const url = new URL(req.originalUrl);
+        const path = url.pathname;
+        const guestSearch = req.method === "GET" && path === "/internal/dashboard-search";
         const ready = req.method === "GET" && path === "/internal/ready";
 
         const browse = req.method === "GET" && path === "/api/dashboard/search-browse";
@@ -119,11 +122,23 @@ export default Api.make(
 
         const yard = read ? YardDetailRoute.parse(path) : null;
 
-        if (!browse && !yard && !ready && !searching && !matching && !catalog && !slug)
+        if (
+          !browse &&
+          !guestSearch &&
+          !yard &&
+          !ready &&
+          !searching &&
+          !matching &&
+          !catalog &&
+          !slug
+        )
           return HttpServerResponse.empty({ status: 404 });
 
         if (!(yield* hasOracleAccess(req.headers.authorization)))
           return HttpServerResponse.empty({ status: 401 });
+
+        if (guestSearch)
+          return yield* guestSearchResponse(url.searchParams).pipe(Effect.provide(database));
 
         const directory = yard
           ? readYardPage(path, yard)
