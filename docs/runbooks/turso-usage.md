@@ -1,9 +1,13 @@
 # Turso usage guard
 
 The Turso Developer plan includes 2.5B rows read and 25M rows written per
-billing month (the calendar month, UTC) across the whole organization,
-development databases included. Usage past that is billed as overage. Rows
-read count every row a statement steps through (a full scan of `vehicle`
+billing period across the whole organization, development databases included.
+The guard compares raw organization counters with those allowances. It
+estimates month-end usage using elapsed time in the UTC calendar month,
+with a minimum of one elapsed day. The invoice can cover a different
+period. Check the Turso invoice for its dates, included usage and charges.
+
+Rows read count every row a statement steps through (a full scan of `vehicle`
 reads every row, and a GROUP BY sorter about doubles it). Rows written count
 every index entry too: setting an indexed column, even to its own value,
 rewrites that index's entry.
@@ -11,18 +15,20 @@ rewrites that index's entry.
 ## Where it runs
 
 - `/api/cron/database-usage` runs hourly at :15 (`vercel.json`). It reads the
-  organization's month-to-date usage and the production database's last 24
+  organization's usage counters and the production database's last 24
   hours from the Turso Platform API. It reads no database rows.
   - Every hour, a Sentry warning (`turso-usage`, fingerprint `spike`) when
     the production database used more than 150M rows read or 2M rows written
     in the last 24 hours (`TURSO_DAILY_SPIKE`): an operation may be running
     away.
-  - At 07 UTC, a Sentry warning (fingerprint `pace`) when the month projects
-    past 80% of either quota at its month-to-date pace, an error once usage
-    passes the quota, and a warning when the guard is unconfigured or cannot
-    read usage.
+  - At 07 UTC, a Sentry warning (fingerprint `pace`) when the UTC month-end
+    projection passes 80% of either quota (`over_pace`), an error when a raw
+    organization counter exceeds its quota (`over_quota`), and a warning
+    when the guard is unconfigured or cannot read usage.
 - `/api/status` includes the same check as `databaseUsage`, read at most once
-  an hour. It never changes the status code or the `"stale":[]` keyword the
+  an hour. A measured check labels its `projectionBasis` as
+  `utc_calendar_month` and its `billingCharges` as `not_measured`. It
+  never changes the status code or the `"stale":[]` keyword the
   Better Stack monitor matches.
 
 The logic is in `src/server/turso-usage.ts`; the runtime wiring is in
