@@ -1,7 +1,7 @@
 import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Clock, Effect, Schema } from "effect";
-import { previousBristolAcceptedCount } from "../bristol/accepted-baseline.ts";
+import { previousCensusCount } from "../inventory-census/accepted-baseline.ts";
 import {
   BristolDocuments,
   BristolStep,
@@ -53,7 +53,7 @@ export class BristolDaily extends Cloudflare.Workflow<BristolDaily>()(
 
         const previous = yield* step.do({
           name: "previous-accepted-census",
-          effect: previousBristolAcceptedCount.pipe(Effect.provide(database)),
+          effect: previousCensusCount("alshned", "bristol").pipe(Effect.provide(database)),
         });
 
         const mode = yield* step.do({

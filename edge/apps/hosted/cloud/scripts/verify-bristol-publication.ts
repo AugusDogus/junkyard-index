@@ -2,14 +2,14 @@ import { strict as assert } from "node:assert";
 import { PgClient } from "@effect/sql-pg";
 import { Effect, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import type { ClosedBristol } from "../src/bristol/inventory-changes.ts";
-import { reconcileBristolInventory } from "../src/bristol/reconcile.ts";
+import type { ClosedCensus } from "../src/inventory-census/inventory-changes.ts";
+import { reconcileCensusInventory } from "../src/inventory-census/reconcile.ts";
 import { projectSearchRows, publishFacetCounts } from "../src/search/publish.ts";
 
 const day = 86400000,
   claim = 40 * day;
 
-const yard: ClosedBristol["yards"][number] = {
+const yard = {
   source: "alshned",
   code: "bristol",
   name: "Alshned Auto Parts - Bristol",
@@ -23,9 +23,9 @@ const yard: ClosedBristol["yards"][number] = {
   websiteUrl: "https://alshnedauto.com",
   lat: 40.120438479353,
   lng: -74.856847323102,
-};
+} satisfies ClosedCensus["yards"][number];
 
-function vehicle(vin: string): ClosedBristol["vehicles"][number] {
+function vehicle(vin: string): ClosedCensus["vehicles"][number] {
   return {
     source: yard.source,
     vin,
@@ -57,7 +57,7 @@ function vehicle(vin: string): ClosedBristol["vehicles"][number] {
 
 const accepted = ["high", "lower", "retired", "transfer", "new", "relist", "expired"];
 
-const census: ClosedBristol = {
+const census: ClosedCensus = {
   yards: [yard],
   vehicles: accepted.map(vehicle),
   observedVins: [...accepted, "restored", "mirror", "observed-only"],
@@ -85,19 +85,19 @@ const verify = Effect.gen(function* () {
   const check = Schema.decodeUnknownSync(Schema.Tuple([Schema.Struct({ ok: Schema.Boolean })]));
   const testState = (rows: readonly unknown[]) => assert.equal(check(rows)[0].ok, true);
   assert.equal(
-    (yield* reconcileBristolInventory(census, claim).pipe(Effect.result))._tag,
+    (yield* reconcileCensusInventory(census, claim).pipe(Effect.result))._tag,
     "Failure",
   );
   const outsideYard = { ...census, yards: [] };
   assert.equal(
-    (yield* sql.withTransaction(reconcileBristolInventory(outsideYard, claim)).pipe(Effect.result))
+    (yield* sql.withTransaction(reconcileCensusInventory(outsideYard, claim)).pipe(Effect.result))
       ._tag,
     "Failure",
   );
   yield* sql
     .withTransaction(
       Effect.gen(function* () {
-        yield* reconcileBristolInventory(census, claim);
+        yield* reconcileCensusInventory(census, claim);
 
         return yield* Effect.fail("exercise rollback after all inventory and search writes");
       }),
@@ -107,7 +107,7 @@ const verify = Effect.gen(function* () {
     yield* sql`SELECT ((SELECT count(*) FROM inventory.vehicle)=9 AND (SELECT sum(vehicles) FROM search.facet_count)=9 AND (SELECT count(*) FROM inventory.vehicle_departure)=10 AND (SELECT name FROM inventory.yard WHERE source='alshned' AND code='bristol')='Fixture') AS ok`,
   );
 
-  const first = yield* sql.withTransaction(reconcileBristolInventory(census, claim));
+  const first = yield* sql.withTransaction(reconcileCensusInventory(census, claim));
   assert.deepEqual(first, {
     upserted: 6,
     restored: 1,
@@ -145,7 +145,7 @@ const verify = Effect.gen(function* () {
   );
 
   // A later day reuses every live public card except the absent listing; exactly three days deletes it.
-  const next = yield* sql.withTransaction(reconcileBristolInventory(census, claim + day));
+  const next = yield* sql.withTransaction(reconcileCensusInventory(census, claim + day));
   assert.deepEqual(next, {
     upserted: 0,
     restored: 0,
@@ -155,10 +155,10 @@ const verify = Effect.gen(function* () {
     projected: 1,
   });
   assert.equal(
-    (yield* sql.withTransaction(reconcileBristolInventory(census, claim)).pipe(Effect.result))._tag,
+    (yield* sql.withTransaction(reconcileCensusInventory(census, claim)).pipe(Effect.result))._tag,
     "Failure",
   );
-  const end = yield* sql.withTransaction(reconcileBristolInventory(census, claim + 3 * day));
+  const end = yield* sql.withTransaction(reconcileCensusInventory(census, claim + 3 * day));
   assert.deepEqual(end, {
     upserted: 0,
     restored: 0,
@@ -178,7 +178,7 @@ const verify = Effect.gen(function* () {
     observedVins: [...census.observedVins, "backfill"],
   };
 
-  yield* sql.withTransaction(reconcileBristolInventory(backfill, claim + 4 * day));
+  yield* sql.withTransaction(reconcileCensusInventory(backfill, claim + 4 * day));
   testState(
     yield* sql`SELECT first_sighting='yard_backfill' AND observed_arrival_at IS NULL AS ok FROM inventory.vehicle WHERE vin='backfill'`,
   );

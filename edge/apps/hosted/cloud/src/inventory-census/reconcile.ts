@@ -4,9 +4,9 @@ import { SqlClient } from "effect/sql";
 import { projectSearchRows } from "../search/publish.ts";
 import {
   Departure,
-  planBristolChanges,
+  planInventoryChanges,
   StoredVehicle,
-  type ClosedBristol,
+  type ClosedCensus,
 } from "./inventory-changes.ts";
 
 class RejectedPublication extends Schema.TaggedError<RejectedPublication>()("RejectedPublication", {
@@ -15,13 +15,13 @@ class RejectedPublication extends Schema.TaggedError<RejectedPublication>()("Rej
 
 const bad = (message: string) => new RejectedPublication({ message });
 
-export function reconcileBristolInventory(closed: ClosedBristol, commitClaimMs: number) {
+export function reconcileCensusInventory(closed: ClosedCensus, commitClaimMs: number) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
     if (Option.isNone(yield* Effect.serviceOption(sql.transactionService)))
       return yield* bad(
-        "Bristol reconciliation requires the caller's locked publication transaction.",
+        "Census reconciliation requires the caller's locked publication transaction.",
       );
     const [yard] = closed.yards;
     const observed = new Set(closed.observedVins);
@@ -31,8 +31,10 @@ export function reconcileBristolInventory(closed: ClosedBristol, commitClaimMs: 
       commitClaimMs < 0 ||
       closed.yards.length !== 1 ||
       !yard ||
-      yard.source !== "alshned" ||
-      yard.code !== "bristol" ||
+      !(
+        (yard.source === "alshned" && yard.code === "bristol") ||
+        (yard.source === "chasencars" && yard.code === "tulsa")
+      ) ||
       closed.vehicles.length === 0 ||
       observed.size !== closed.observedVins.length ||
       new Set(closed.vehicles.map((v) => v.vin)).size !== closed.vehicles.length ||
@@ -41,7 +43,7 @@ export function reconcileBristolInventory(closed: ClosedBristol, commitClaimMs: 
       )
     )
       return yield* bad(
-        "Bristol publication has invalid yard, commit time or VIN membership. Recheck the closed census.",
+        "Census publication has invalid yard, commit time or VIN membership. Recheck the closed census.",
       );
 
     const vins = (values: Iterable<string>) =>
@@ -50,14 +52,14 @@ export function reconcileBristolInventory(closed: ClosedBristol, commitClaimMs: 
     const [bootstrap] = yield* Schema.decodeUnknownEffect(
       Schema.Tuple([Schema.Struct({ index_version: Schema.Natural, baselined: Schema.Boolean })]),
     )(
-      yield* sql`SELECT index_version, EXISTS(SELECT FROM inventory.yard_arrival_baseline WHERE source='alshned' AND location_code='bristol') AS baselined FROM inventory.publication_bootstrap`,
+      yield* sql`SELECT index_version, EXISTS(SELECT FROM inventory.yard_arrival_baseline WHERE source=${yard.source} AND location_code=${yard.code}) AS baselined FROM inventory.publication_bootstrap`,
     );
 
     const prior = yield* Schema.decodeUnknownEffect(
       Schema.Array(Schema.Struct({ vehicle: StoredVehicle })),
     )(
       yield* sql`SELECT row_to_json(v) AS vehicle FROM (
-        SELECT vin FROM inventory.vehicle WHERE source='alshned' AND location_code='bristol' UNION ${vins(observed)}
+        SELECT vin FROM inventory.vehicle WHERE source=${yard.source} AND location_code=${yard.code} UNION ${vins(observed)}
       ) candidates(vin) JOIN inventory.vehicle v USING(vin)`,
     );
 
@@ -88,11 +90,11 @@ export function reconcileBristolInventory(closed: ClosedBristol, commitClaimMs: 
 
     const recentDepartures = yield* Schema.decodeUnknownEffect(Schema.Array(Departure))(
       yield* sql`SELECT DISTINCT ON(vin) vin, first_seen_at::double precision AS first_seen_at, first_sighting FROM inventory.vehicle_departure
-        WHERE source='alshned' AND location_code='bristol' AND departed_at >= ${commitClaimMs - 30 * 86400000} AND vin IN (${vins(observed)})
+        WHERE source=${yard.source} AND location_code=${yard.code} AND departed_at >= ${commitClaimMs - 30 * 86400000} AND vin IN (${vins(observed)})
         ORDER BY vin,departed_at DESC`,
     );
 
-    const change = planBristolChanges(closed, commitClaimMs, {
+    const change = planInventoryChanges(closed, yard, commitClaimMs, {
       existing,
       recentDepartures,
       indexVersion: bootstrap.index_version,
@@ -101,7 +103,7 @@ export function reconcileBristolInventory(closed: ClosedBristol, commitClaimMs: 
     });
 
     const previousYard =
-      yield* sql`SELECT FROM inventory.yard WHERE source='alshned' AND code='bristol' AND (name,city,operator) IS DISTINCT FROM (${yard.name},${yard.city},${yard.operator})`;
+      yield* sql`SELECT FROM inventory.yard WHERE source=${yard.source} AND code=${yard.code} AND (name,city,operator) IS DISTINCT FROM (${yard.name},${yard.city},${yard.operator})`;
 
     yield* sql`INSERT INTO inventory.yard(source,code,name,operator,address,city,state,postal_code,lat,lng,website_url,phone,email,updated_at)
       VALUES(${yard.source},${yard.code},${yard.name},${yard.operator},${yard.address},${yard.city},${yard.state},${yard.postalCode},${yard.lat},${yard.lng},${yard.websiteUrl},${yard.phone},${yard.email},${commitClaimMs})
@@ -127,12 +129,12 @@ export function reconcileBristolInventory(closed: ClosedBristol, commitClaimMs: 
       FROM inventory.vehicle WHERE vin IN (${vins([...change.missing, ...change.deleted])}) ON CONFLICT(vin,departed_at) DO NOTHING`;
     yield* sql`DELETE FROM inventory.vehicle_departure d USING inventory.vehicle v WHERE (d.vin,d.source,d.location_code,d.first_seen_at)=(v.vin,v.source,v.location_code,v.first_seen_at) AND v.vin IN (${vins(change.retiredMirrors)})`;
     yield* sql`DELETE FROM inventory.vehicle WHERE vin IN (${vins([...change.deleted, ...change.retiredMirrors])})`;
-    yield* sql`INSERT INTO inventory.yard_arrival_baseline(source,location_code,established_at) SELECT 'alshned','bristol',${commitClaimMs}
-      WHERE EXISTS(SELECT FROM inventory.vehicle WHERE source='alshned' AND location_code='bristol') ON CONFLICT DO NOTHING`;
+    yield* sql`INSERT INTO inventory.yard_arrival_baseline(source,location_code,established_at) SELECT ${yard.source},${yard.code},${commitClaimMs}
+      WHERE EXISTS(SELECT FROM inventory.vehicle WHERE source=${yard.source} AND location_code=${yard.code}) ON CONFLICT DO NOTHING`;
 
     if (previousYard.length)
       for (const row of existing)
-        if (row.source === "alshned" && row.location_code === "bristol")
+        if (row.source === yard.source && row.location_code === yard.code)
           change.changed.add(row.vin);
     const changed = vins(change.changed);
     yield* sql`DELETE FROM search.vehicle WHERE vin IN (${changed})`;
@@ -159,7 +161,7 @@ export function reconcileBristolInventory(closed: ClosedBristol, commitClaimMs: 
 
     if (projected !== change.changed.size - change.deleted.length - change.retiredMirrors.length)
       return yield* bad(
-        "A changed Bristol vehicle has no search projection. The transaction will roll back.",
+        "A changed census vehicle has no search projection. The transaction will roll back.",
       );
 
     const mismatch = yield* sql`SELECT FROM ${yards}
