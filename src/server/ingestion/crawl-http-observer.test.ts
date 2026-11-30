@@ -95,3 +95,58 @@ test("counts wire requests and attributes pooled concurrent fetches to their sou
     stderr: "",
   });
 });
+
+test("keeps concurrent yards separate and leaves a redirect to another origin unattributed", () => {
+  const script = `
+    import assert from "node:assert/strict";
+    import { createServer } from "node:http";
+    import { CrawlTraffic, crawlTraffic, fetchCrawlDocument } from "./src/server/ingestion/crawl-traffic.ts";
+    import { observeCrawlHttp } from "./src/server/ingestion/crawl-http-observer.ts";
+    observeCrawlHttp();
+    const listen = async server => {
+      await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+      return "http://127.0.0.1:" + server.address().port;
+    };
+    const external = createServer((_req, res) => { res.writeHead(204); res.end(); });
+    const other = await listen(external);
+    const provider = createServer((req, res) => {
+      if (req.url === "/same") res.writeHead(302, {location: "/inventory"});
+      else if (req.url === "/other") res.writeHead(307, {location: other + "/asset"});
+      else if (req.url === "/busy") res.writeHead(429, {"cf-mitigated": "challenge"});
+      else res.writeHead(200);
+      res.end();
+    });
+    const origin = await listen(provider);
+    const traffic = new CrawlTraffic();
+    const visit = async (path, yard) => { const r = await fetchCrawlDocument(origin + path, {}, yard); await r.text(); };
+    try {
+      await crawlTraffic.run(traffic, async () => {
+        await Promise.all([visit("/same", "west"), visit("/other", "east"), visit("/busy", "east")]);
+        await visit("/retry", "east");
+        await visit("/discovery", undefined);
+      });
+      const records = traffic.rows().map(row => [row.yard ?? null, row.outcome.status, row.count]);
+      assert.deepEqual(records.sort(), [
+        ["west",302,1], ["west",200,1], ["east",307,1], ["east",429,1],
+        ["east",200,1], [null,204,1], [null,200,1]
+      ].sort());
+    } finally {
+      for (const server of [provider, external]) {
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+      }
+    }
+  `;
+  const result = spawnSync(
+    "node",
+    ["--import", "tsx", "--input-type=module", "-e", script],
+    {
+      encoding: "utf8",
+      timeout: 10_000,
+    },
+  );
+  expect({ status: result.status, stderr: result.stderr }).toEqual({
+    status: 0,
+    stderr: "",
+  });
+});
