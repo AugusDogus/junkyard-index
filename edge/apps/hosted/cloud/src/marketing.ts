@@ -1,3 +1,5 @@
+import { ingressBindings } from "../alchemy.ingress.ts";
+import { readStage, isBuyerRead, rehearsalOwner } from "./infrastructure/marketing-ingress.ts";
 import { savedSearchResponse } from "./account/saved-searches/route.ts";
 import type { BillingOverview } from "./subscriptions/billing-overview.ts";
 import { unsubscribeResponse } from "./subscriptions/unsubscribe-route.ts";
@@ -83,14 +85,47 @@ const serve = Effect.fnUntraced(function* (
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
 
-  if (new URL(request.originalUrl).pathname === "/api/buyer-telemetry")
-    return yield* buyerTelemetryResponse;
-
-  if (!(yield* hasOracleAccess(request.headers.authorization)))
-    return HttpServerResponse.empty({ status: 401 });
-
   const url = new URL(request.originalUrl);
   const path = url.pathname;
+  const env = yield* Cloudflare.WorkerEnvironment;
+
+  if (path === "/api/buyer-telemetry") return yield* buyerTelemetryResponse;
+
+  const setting = env.JUNKYARD_READ_INGRESS;
+  const stage = readStage(Schema.is(Schema.String)(setting) ? setting : undefined, url.origin);
+
+  if (stage === "private") {
+    if (!(yield* hasOracleAccess(request.headers.authorization)))
+      return HttpServerResponse.empty({ status: 401 });
+  } else {
+    if (request.method !== "GET" && request.method !== "HEAD")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
+    const route = path.endsWith("/") && path !== "/" ? path.slice(0, -1) : path;
+
+    if (stage === "verification") {
+      const destination = rehearsalOwner(url);
+
+      if (destination)
+        return HttpServerResponse.empty({
+          status: 307,
+          headers: { location: destination, "referrer-policy": "no-referrer" },
+        });
+    }
+
+    if (!isBuyerRead(route, routes)) {
+      if (
+        path.startsWith("/api/") ||
+        path.startsWith("/internal/") ||
+        path.startsWith("/build-data/")
+      )
+        return HttpServerResponse.empty({ status: 404 });
+      const assets = yield* decodeBinding(env.ASSETS);
+
+      return yield* fetchBinding(assets, new URL("/404.html", url), request.method).pipe(
+        Effect.map(HttpServerResponse.setStatus(404)),
+      );
+    }
+  }
 
   if (path === "/api/dashboard/saved-searches") return yield* savedSearchResponse(account);
 
@@ -98,7 +133,6 @@ const serve = Effect.fnUntraced(function* (
     return yield* formResponse(path, account);
 
   if (path === "/unsubscribe" || path === "/api/unsubscribe" || path === "/api/unsubscribe-all") {
-    const env = yield* Cloudflare.WorkerEnvironment;
     const assets = yield* decodeBinding(env.ASSETS);
 
     return yield* unsubscribeResponse(account, (kind) =>
@@ -215,8 +249,6 @@ const serve = Effect.fnUntraced(function* (
     return request.method === "HEAD"
       ? HttpServerResponse.empty({ status: 200, headers: { "content-type": "application/json" } })
       : yield* HttpServerResponse.json({ ok: false });
-
-  const env = yield* Cloudflare.WorkerEnvironment;
 
   const auth = AuthPage.fromPath(path);
 
@@ -400,6 +432,7 @@ export default Marketing.make(
     const posthog = yield* buyerTelemetry;
 
     const env = {
+      ...(yield* ingressBindings),
       ...(yield* telemetryBindings),
       [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
     };
