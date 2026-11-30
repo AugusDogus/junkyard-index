@@ -37,6 +37,12 @@ export function tulsaDispatchDeadline(
     )
       return null;
 
+    // Neither peer can complete six controls below the native pacing or ordinary reservation.
+    const safeScopes = yield* sql`SELECT id FROM crawl_budget.scope
+      WHERE id IN ('host:chasencarsauto.com','yard:tulsa') AND pacing_ms>=1600 AND vercel_reserve>=6`;
+
+    if (safeScopes.length !== 2) return null;
+
     if (mode.kind === "fallback") {
       const bound =
         yield* sql`UPDATE crawl_budget.tulsa_day SET ordinary_run=${mode.runId}::uuid WHERE day=${day}::date AND mode='vercel-only' AND (ordinary_run IS NULL OR ordinary_run=${mode.runId}::uuid) RETURNING day`;

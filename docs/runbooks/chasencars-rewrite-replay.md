@@ -27,3 +27,21 @@ The November archive contains six original HTTP responses captured over 251.819 
 For live operation, first reconcile a complete ordinary UTC dispatch day, late uploads, the six physical requests, Tulsa yard attribution and per-attempt start and completion times. The twice-read controls must fit the measured host and yard budgets, the ordinary reserve, at least a 1,600 ms completion gap and the three-minute crawl window. Verify the previous accepted production run, drain direct ordinary invocations, and bind the ordinary run and candidate Workflow to one admitted day. Require a successful evidence-backed seal and both independent publications. A missing baseline, unmatched demand, unavailable body, unresolved attempt or insufficient capacity stops the candidate.
 
 Live accepted days are 0/3. The archive rehearsal creates no remote resources and costs $0/month. Added fixed charges are $0/month on both Cloudflare and PlanetScale. A live paired run reads six native responses. Worker polling, R2 access and database transactions depend on actual traffic.
+
+## Rehearse shared admission
+
+From `edge/apps/hosted/cloud`, run the following with the private archive and local PostgreSQL binaries.
+
+```sh
+TULSA_TEST_ARCHIVE="$archive" PG_BINDIR="$pg_bin" bun run check:tulsa-budget
+```
+
+The disposable database installs the reserved Tulsa migration 25 directly. The production migration manifest must include migrations 21 through 24 before registering 25. The migrator selects pending migrations by the highest recorded ID. The rehearsal uses a TestClock, the six original body sizes, digests and measured response durations, and a 1,600 ms completion-to-next-send interval. The original opening captures occurred in owner, inventory, yard order. The connector requests owner, yard, inventory, then closes in reverse order. The rehearsal preserves each document's measured duration in connector order.
+
+Both peers register demands on `POST /v1/{stack}/tulsa/demand`. Send `{ demand: { day, ordinal, url }, runId }` as Vercel. Send the same demand with `startedAt` as Cloudflare. Use each stack's budget credential. The first demand waits. Matching demands return one slot UUID, the bound peer identities, the acquisition expiry, and any closed body digest and length.
+
+Cloudflare claims an unclosed slot with `POST /v1/cloudflare/tulsa/claim` and `{ day, ordinal, workerStart, attempt }`, where the attempt uses the returned UUID, source `chasencars`, yard `tulsa` and the exact inventory destination. Both scope policies must reserve at least six units and preserve the native 1,600 ms minimum pacing. A grant spends one host and one physical-yard unit from the ordinary reserve. Start the monotonic timer before requesting the grant and dispatch once inside its measured lifetime. Save the immutable raw body before acknowledging success, then submit `{ demand, completion, receipt }` to `POST /v1/cloudflare/tulsa/finish`. An accepted receipt contains `bytes`, `sha256`, `sentAt` and `receivedAt` in epoch milliseconds. A failed attempt carries the observed completion with a null receipt. It consumes the charge, applies shared cooldown when appropriate and quarantines the day. A lost grant acknowledgement leaves the original charge outstanding. A repeated claim always defers after the debit.
+
+The candidate publisher passes all six ordered receipt identities into `sealTulsaDay` inside its inventory transaction. A missing receipt, altered digest, wrong peer or failed publication preserves the previous inventory. The day mode is immutable. A later reserved Vercel-only UTC day uses `POST /v1/vercel/tulsa/fallback-admit` with `{ day, runId, attempt }` and the ordinary completion endpoint. Cross-day cooldown and unresolved attempts still constrain that day.
+
+Activation requires measured ordinary per-yard dispatch evidence, verified timing and reports, a drained direct Vercel path, an independently reparsing Vercel receipt reader, Cloudflare dispatch and immutable body storage, and migration registration in numerical order. The checked-in paths install zero live day policies, start zero crawls and earn zero accepted live days. Added fixed monthly cost is $0 for Cloudflare and $0 for PlanetScale.

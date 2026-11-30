@@ -9,7 +9,7 @@ import { databaseTime } from "../crawl-budget/clock.ts";
 import { Completion } from "../crawl-budget/protocol.ts";
 import { TulsaDemand, tulsaDeadline } from "./pairing.ts";
 
-const TulsaSlotResult = Schema.Struct({
+export const TulsaSlotResult = Schema.Struct({
   demand: TulsaDemand,
   completion: Completion,
   receipt: Schema.NullOr(

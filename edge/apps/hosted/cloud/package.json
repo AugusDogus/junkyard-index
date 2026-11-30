@@ -37,7 +37,7 @@
     "seed:region-pages": "bun src/seed-region-pages.ts",
     "seed:bristol-accepted": "bun src/seed-bristol-accepted.ts",
     "seed:publication-history": "bun src/seed-publication-history.ts",
-    "check:tulsa-budget": "bash scripts/with-test-postgres.sh bun run verify:tulsa-budget",
+    "check:tulsa-budget": "bash scripts/with-test-postgres.sh bash scripts/check-tulsa-budget.sh",
     "verify:tulsa-budget": "bun scripts/verify-tulsa-budget.ts"
   },
   "dependencies": {

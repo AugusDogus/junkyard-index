@@ -11,6 +11,7 @@ import { receiveNativeAttempt } from "./native-archive/ingress.ts";
 import { storedObservation } from "./bristol/journal.ts";
 import { ordinaryDocument } from "./bristol/ordinary-document.ts";
 import { BristolDemand } from "./bristol/pairing.ts";
+import { TulsaRoute, tulsaBudgetRequest } from "./tulsa/http.ts";
 import { crawlReceipts } from "./infrastructure/crawl-receipts.ts";
 import { admit, admitBristolFallback, finish } from "./crawl-budget/authority.ts";
 import { Admission, Completion, Stack } from "./crawl-budget/protocol.ts";
@@ -88,7 +89,9 @@ export default CrawlBudget.make(
         const ordinary = path === "/v1/vercel/bristol/document";
         const fallback = path === "/v1/vercel/bristol/fallback-admit";
 
-        if (!ordinary && !fallback && Option.isNone(route) && Option.isNone(native))
+        const tulsa = target.href === target.origin + path ? Schema.decodeUnknownOption(TulsaRoute)(path.split("/")) : Option.none();
+
+        if (!ordinary && !fallback && Option.isNone(route) && Option.isNone(native) && Option.isNone(tulsa))
           return empty(404);
 
         if (request.method !== "POST") return empty(405);
@@ -98,7 +101,7 @@ export default CrawlBudget.make(
           () => ["", "v1", "vercel", "document"] as const,
         );
 
-        const key = yield* keyFor(stack).pipe(Effect.orDie);
+        const key = yield* keyFor(Option.isSome(tulsa) ? tulsa.value[2] : stack).pipe(Effect.orDie);
 
         if (
           !timingSafeEqual(
@@ -126,6 +129,12 @@ export default CrawlBudget.make(
             Effect.catch(() => Effect.succeed(empty(503))),
           );
         }
+
+        if (Option.isSome(tulsa))
+          return yield* tulsaBudgetRequest(tulsa.value).pipe(
+            Effect.provide(database),
+            Effect.catch(() => Effect.succeed(empty(503))),
+          );
 
         const body = request.json.pipe(
           Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(16)),
