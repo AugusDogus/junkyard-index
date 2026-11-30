@@ -4,6 +4,8 @@ import { Artifacts, createArtifactStore, makeScopedArtifacts } from "alchemy/Art
 import { makeSourceContext, resolveSource } from "alchemy/Cloudflare/Workers";
 import { Effect, Schema } from "effect";
 import {
+  dashboardBuild,
+  dashboardUploadBudget,
   workerBuild,
   marketingBuild,
   marketingCompatibility,
@@ -14,9 +16,10 @@ class InvalidUpload extends Schema.TaggedError<InvalidUpload>()("InvalidUpload",
   message: Schema.String,
 }) {}
 
-for (const [id, main, build] of [
-  ["MarketingBudget", "../src/marketing.ts", marketingBuild],
-  ["ApiBudget", "../src/api.ts", workerBuild],
+for (const [id, main, build, budget] of [
+  ["MarketingBudget", "../src/marketing.ts", marketingBuild, marketingUploadBudget],
+  ["ApiBudget", "../src/api.ts", workerBuild, marketingUploadBudget],
+  ["DashboardBudget", "../src/dashboard.ts", dashboardBuild, dashboardUploadBudget],
 ] as const) {
   await Effect.runPromise(
     Effect.gen(function* () {
@@ -58,9 +61,9 @@ for (const [id, main, build] of [
 
       yield* Effect.logInfo("Worker upload", { id, bytes });
 
-      if (bytes > marketingUploadBudget)
+      if (bytes > budget)
         return yield* new InvalidUpload({
-          message: `${id} uploads ${bytes} bytes, exceeding Executor's 1,000,000-byte budget.`,
+          message: `${id} uploads ${bytes} bytes, exceeding its ${budget}-byte budget.`,
         });
     }).pipe(
       Effect.scoped,

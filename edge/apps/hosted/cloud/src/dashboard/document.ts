@@ -1,12 +1,9 @@
-type DocumentRead = (url: string, init: { readonly method: string }) => Promise<Response>;
+import type { DocumentContext } from "@junkyard-index/hosted-cloud-web/document";
+import type server from "@junkyard-index/hosted-cloud-web/server";
+
+export type DocumentRead = (url: string, init: { readonly method: string }) => Promise<Response>;
 
 type HeldRead = DocumentRead & { dup?: () => HeldRead; [Symbol.dispose]?: () => void };
-
-type ApiFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-
-type DocumentServer = {
-  fetch(request: Request, options: { context: { apiFetch: ApiFetch } }): Promise<Response>;
-};
 
 const searchBrowsePath = "/api/dashboard/search-browse";
 
@@ -39,7 +36,7 @@ export function readDocumentApi(
 export async function renderDocument(
   request: Request,
   read: HeldRead,
-  loadServer: () => Promise<DocumentServer>,
+  loadServer: () => Promise<typeof server>,
 ): Promise<Response> {
   const held = read.dup?.() ?? read;
   let released = false;
@@ -50,7 +47,7 @@ export async function renderDocument(
     held[Symbol.dispose]?.();
   };
 
-  const apiFetch: ApiFetch = (input, init) => {
+  const apiFetch: DocumentContext["apiFetch"] = (input, init) => {
     const target =
       input instanceof Request
         ? new Request(input, init)

@@ -1,0 +1,28 @@
+import { Effect } from "effect";
+import { marketingSite } from "../alchemy.site.ts";
+import { Dashboard } from "./infrastructure/dashboard-worker.ts";
+import { dashboardBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
+import { renderDocument } from "./dashboard/document.ts";
+
+const server = () =>
+  import("@junkyard-index/hosted-cloud-web/server").then((module) => module.default);
+
+export default Dashboard.make(
+  Effect.gen(function* () {
+    if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
+    const site = yield* marketingSite;
+
+    return {
+      main: import.meta.url,
+      workersDev: false,
+      build: dashboardBuild,
+      env: { DASHBOARD_SITE_BUILD: site.hash.output },
+      compatibility: marketingCompatibility,
+    };
+  }),
+  Effect.succeed(
+    Dashboard.of({
+      render: (request, read) => Effect.promise(() => renderDocument(request, read, server)),
+    }),
+  ),
+);
