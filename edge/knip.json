@@ -6,6 +6,9 @@
       "ignoreIssues": {
         "src/implementation/routeTree.gen.ts": ["types"]
       }
+    },
+    "packages/crawlers": {
+      "entry": ["scripts/runtime/worker.ts"]
     }
   }
 }

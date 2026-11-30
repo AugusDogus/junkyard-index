@@ -20,7 +20,7 @@ const read = <A>(f: () => A) =>
       }),
   });
 
-export function discoverChesterfield(documents: Documents) {
+export function openChesterfieldDirectory(documents: Pick<Documents, "session" | "newest">) {
   return Effect.gen(function* () {
     const session = yield* documents.session;
     const { lower, upper, makes } = yield* read(() => parseChesterfieldForm(session));
@@ -53,20 +53,37 @@ export function discoverChesterfield(documents: Documents) {
       controls.push({ yard: row.yard, stock: row.stock, identity: chesterfieldIdentity(row) });
     }
 
+    return { yards, directory, controls };
+  });
+}
+
+export function readChesterfieldModelQueries(
+  directory: typeof ChesterfieldDirectory.Type,
+  makeId: string,
+  body: string,
+) {
+  return Effect.gen(function* () {
+    const form = yield* read(() => parseChesterfieldForm(body));
+
+    if (form.selectedMake !== makeId || !hasDirectory(form, directory))
+      return yield* new ChesterfieldEvidenceError({
+        message: "Chesterfield returned a different native make or directory.",
+      });
+
+    return form.models.map((model) => ({ makeId, modelId: model.id }));
+  });
+}
+
+export function discoverChesterfield(documents: Documents) {
+  return Effect.gen(function* () {
+    const opened = yield* openChesterfieldDirectory(documents);
     const queries = [];
 
-    for (const make of makes) {
+    for (const make of opened.directory.makes) {
       const body = yield* documents.models(make.id);
-      const form = yield* read(() => parseChesterfieldForm(body));
-
-      if (form.selectedMake !== make.id || !hasDirectory(form, directory))
-        return yield* new ChesterfieldEvidenceError({
-          message: "Chesterfield returned a different native make or directory.",
-        });
-
-      for (const model of form.models) queries.push({ makeId: make.id, modelId: model.id });
+      queries.push(...(yield* readChesterfieldModelQueries(opened.directory, make.id, body)));
     }
 
-    return { yards, directory, controls, queries };
+    return { ...opened, queries };
   });
 }
