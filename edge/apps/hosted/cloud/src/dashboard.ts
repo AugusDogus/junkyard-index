@@ -1,7 +1,7 @@
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportDashboardResponse, reportFailure } from "./telemetry/sentry.ts";
 import { Effect } from "effect";
-import { marketingSite } from "../alchemy.site.ts";
+import { dashboardSite } from "../alchemy.dashboard-assets.ts";
 import { Dashboard } from "./infrastructure/dashboard-worker.ts";
 import { dashboardBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
 import { renderDocument } from "./dashboard/document.ts";
@@ -12,13 +12,13 @@ const server = () =>
 export default Dashboard.make(
   Effect.gen(function* () {
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
-    const site = yield* marketingSite;
+    const site = yield* dashboardSite;
 
     return {
       main: import.meta.url,
       workersDev: false,
       build: dashboardBuild,
-      env: { ...(yield* telemetryBindings), DASHBOARD_SITE_BUILD: site.hash.output },
+      env: { ...(yield* telemetryBindings), DASHBOARD_SITE_BUILD: site.hash },
       compatibility: marketingCompatibility,
     };
   }),
