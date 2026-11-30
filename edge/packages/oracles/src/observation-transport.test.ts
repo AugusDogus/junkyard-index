@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Schema } from "effect";
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { capture } from "./observation-capture.ts";
@@ -70,7 +70,8 @@ test("private spool refuses symlinks and different content for an already captur
     await expect(writeImmutable(path, "hour.json", Buffer.from('{"version":2}'))).rejects.toThrow();
     await symlink(join(path, "hour.json"), join(path, "unsafe"));
     await expect(readPrivate(join(path, "unsafe"), cap)).rejects.toThrow();
-    await writeFile(join(path, "world-readable"), "", { mode: 0o644 });
+    await writeFile(join(path, "world-readable"), "");
+    await chmod(join(path, "world-readable"), 0o644);
     await expect(readPrivate(join(path, "world-readable"), cap)).rejects.toThrow("mode");
   } finally {
     await rm(path, { force: true, recursive: true });
