@@ -304,3 +304,25 @@ test("radius requires an origin and malformed coordinates or server-owned grants
   ])
     await expect(query(raw)).rejects.toThrow();
 });
+
+test("guest text honors alternative tokens, exact phrases, exclusions and paid expression access", async () => {
+  const query = (text: string, expression = false) => {
+    const params = new URLSearchParams({ q: text, yardTypes: "all" });
+
+    if (expression) params.set("syntax", "expression");
+
+    return db.runPromise(searchGuest(params, checkedSecond * 1000, []));
+  };
+
+  for (const expression of [true, false]) {
+    expect((await query("(Ford OR Toyota) AND !Camry", expression)).nbHits).toBe(
+      records.filter((r) => r.make === "Ford").length,
+    );
+    expect((await query('"Audi SQ5"', expression)).hits.map((r) => r.vin)).toEqual([
+      records[0]?.vin,
+    ]);
+  }
+
+  await expect(query("make:Ford", true)).rejects.toThrow("advanced filters");
+  await expect(query("Ford OR")).rejects.toThrow();
+});

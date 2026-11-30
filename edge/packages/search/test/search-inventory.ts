@@ -90,6 +90,7 @@ export const seedInventory = Effect.gen(function* () {
       (card->>'firstSeenAt')::bigint AS first_seen, card->>'firstSighting' = 'arrival' AS alert_eligible,
       ARRAY(SELECT lower(a) FROM jsonb_array_elements_text(card->'makeAliases') a) AS make_aliases,
       ARRAY(SELECT jsonb_array_elements_text(card->'vinPositionTokens')) AS vin_tokens,
+      ARRAY(SELECT jsonb_array_elements_text(card->'searchTokens')) AS search_tokens,
       to_tsvector('simple', concat_ws(' ',card->>'make',card->>'model',card->>'sourceModel',
         card->>'sourceMake',card->>'year',card->>'color')) AS words, card
     FROM jsonb_array_elements(${JSON.stringify(records)}::jsonb) AS card`;

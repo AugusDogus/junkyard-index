@@ -1,3 +1,4 @@
+import { guestText, InvalidDashboardSearch } from "./guest-text.ts";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Effect, Schema } from "effect";
 import { alertVinGroups } from "./alert-vin-pattern.ts";
@@ -27,15 +28,7 @@ const coordinate = (min: number, max: number) =>
   Schema.Finite.check(Schema.isBetween({ minimum: min, maximum: max }));
 
 const Point = Schema.Struct({ lat: coordinate(-90, 90), lng: coordinate(-180, 180) });
-const words = (value: string) => value.toLowerCase().match(/[a-z0-9]+/gu) ?? [];
 const hours = { "24h": 24, "48h": 48, "7d": 168 } as const;
-
-export class InvalidDashboardSearch extends Schema.TaggedError<InvalidDashboardSearch>()(
-  "InvalidDashboardSearch",
-  {
-    message: Schema.String,
-  },
-) {}
 
 const fail = (message: string) => new InvalidDashboardSearch({ message });
 const authority = ["tier", "access", "hiddenSources", "page", "offset", "hitsPerPage", "length"];
@@ -57,17 +50,13 @@ export function dashboardQuery(
 
     if (new TextEncoder().encode(query).length > 512)
       return yield* fail("Keep the search under 512 bytes.");
-    const vinGroups = alertVinGroups(query);
+    const vinGroups = url.expression ? null : alertVinGroups(query);
     const latest = new Date(now).getUTCFullYear() + 1;
-    const text = typedYears(query, latest);
+    const text = url.expression ? { query, range: null } : typedYears(query, latest);
 
-    if (
-      url.expression ||
-      (!vinGroups &&
-        (/[()[\]*"!]|(?:^|\s)-\S|\b(?:AND|OR)\b/u.test(text.query) ||
-          /[^\p{ASCII}]/u.test(text.query)))
-    )
-      return yield* fail("This query syntax is unavailable.");
+    if (!url.expression && !vinGroups && /[[\]*]/u.test(query))
+      return yield* fail("Supply a 17-position VIN pattern with at least one fixed position.");
+    const keywords = yield* guestText(vinGroups ? "" : text.query, Boolean(url.expression));
     const years = [url.minYear, url.maxYear].filter((v) => v !== undefined).sort((a, b) => a - b);
     const min = url.minYear === undefined ? null : (years[0] ?? null);
     const max = url.maxYear === undefined ? null : (years.at(-1) ?? null);
@@ -76,7 +65,7 @@ export function dashboardQuery(
     const second = Math.floor(now / 1000);
 
     const spec = yield* Schema.decodeUnknownEffect(SearchSpec)({
-      terms: vinGroups ? [] : words(text.query),
+      terms: keywords.words,
       makes: [],
       models: [],
       yardNames: scoped?.yards ?? [],
@@ -117,6 +106,7 @@ export function dashboardQuery(
       sources,
       includeBothServices: types.length === 2,
       upperArrival: url.arrivalWindow ? second : null,
+      keywords,
       vinGroups,
       origin: point,
       radius: url.radius ?? null,

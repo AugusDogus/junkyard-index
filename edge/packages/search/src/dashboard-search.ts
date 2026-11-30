@@ -6,7 +6,7 @@ import { dashboardQuery } from "./dashboard-query.ts";
 import { SearchPageRows } from "./search-page.ts";
 import { vehicleSelection } from "./search.ts";
 
-export { InvalidDashboardSearch } from "./dashboard-query.ts";
+export { InvalidDashboardSearch } from "./guest-text.ts";
 
 export function searchGuest(
   params: URLSearchParams,
@@ -33,6 +33,24 @@ export function searchGuest(
     const { spec, sort, origin, radius } = query;
     const base = yield* vehicleSelection(spec, hiddenSources);
     const clauses = [];
+
+    for (const term of query.keywords.exact) {
+      const phrase = sql`EXISTS (SELECT FROM unnest(ARRAY[make,card->>'model',card->>'sourceModel',year::text,color,search_vin] || make_aliases) field
+        WHERE to_tsvector('simple',field) @@ phraseto_tsquery('simple',${term.value}))`;
+
+      clauses.push(term.excluded ? sql`NOT ${phrase}` : phrase);
+    }
+
+    for (const alternatives of query.keywords.alternatives)
+      clauses.push(
+        sql.or(
+          alternatives.map((term) => {
+            const exact = sql`search_tokens @> ARRAY[${term.value.toLowerCase()}]::text[]`;
+
+            return term.excluded ? sql`NOT (${exact})` : exact;
+          }),
+        ),
+      );
 
     if (query.includeBothServices)
       clauses.push(sql`service IN ('self_service','full_service','both')`);
