@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "references": [
+    {
+      "name": "executor",
+      "role": "architecture",
+      "url": "https://github.com/UsefulSoftwareCo/executor.git",
+      "revision": "ae95dcc1378a49ce41df3a3756a5fd3447a21083"
+    },
+    {
+      "name": "effect",
+      "role": "current-source",
+      "url": "https://github.com/Effect-TS/effect.git",
+      "revision": "289a53f7b1fc40049219c6e69022db2fb859c356"
+    },
+    {
+      "name": "effect-smol",
+      "role": "historical",
+      "url": "https://github.com/Effect-TS/effect-smol.git",
+      "revision": "3a1128c7684e04d34d9f541f77adaac38a513056"
+    },
+    {
+      "name": "rat-stack",
+      "role": "pattern",
+      "url": "https://github.com/joelhooks/rat-stack.git",
+      "revision": "a588a0221c84c4c6762c809387418beabd7c4e42"
+    },
+    {
+      "name": "junkyard-index",
+      "role": "behavior",
+      "url": "git@github.com:AugusDogus/junkyard-index.git",
+      "revision": "564e6ffc2515cf14820ade8c9c727e0bf88ec004"
+    },
+    {
+      "name": "anti-slop",
+      "role": "tooling",
+      "url": "https://github.com/dmmulroy/anti-slop.git",
+      "revision": "63dbb09f73438e550a6991dc6d778f979ffbf183"
+    }
+  ]
+}
