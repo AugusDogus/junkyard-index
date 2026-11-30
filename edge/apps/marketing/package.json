@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./buyer-events": "./src/telemetry/buyer-events.ts",
+    "./record-buyer-event": "./src/telemetry/record-buyer-event.ts",
+    "./buyer-browser": "./src/telemetry/buyer-browser.ts",
     "./yard-view": "./src/components/yard/YardView.tsx",
     "./public-navigation": "./src/components/PublicNavigation.tsx",
     "./public.css": "./src/styles/public.css",
@@ -28,7 +31,8 @@
     "pigeon-maps": "0.22.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "tailwindcss": "4.3.3"
+    "tailwindcss": "4.3.3",
+    "web-vitals": "6.2.2"
   },
   "devDependencies": {
     "@types/react": "19.3.3",

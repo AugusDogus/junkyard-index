@@ -1,7 +1,8 @@
 import type { BillingOverview } from "./subscriptions/billing-overview.ts";
 import { unsubscribeResponse } from "./subscriptions/unsubscribe-route.ts";
 import { formResponse } from "./forms/route.ts";
-import { telemetryBindings } from "../alchemy.telemetry.ts";
+import { buyerTelemetryResponse } from "./telemetry/posthog.ts";
+import { buyerTelemetry, telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, Option, Predicate, Schema } from "effect";
@@ -82,6 +83,9 @@ const fetchBinding = (
 
 const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account: ViewerService) {
   const request = yield* HttpServerRequest.HttpServerRequest;
+
+  if (new URL(request.originalUrl).pathname === "/api/buyer-telemetry")
+    return yield* buyerTelemetryResponse;
 
   if (!(yield* hasOracleAccess(request.headers.authorization)))
     return HttpServerResponse.empty({ status: 401 });
@@ -364,13 +368,19 @@ export default Marketing.make(
   Effect.gen(function* () {
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
     const site = yield* marketingSite;
+    const posthog = yield* buyerTelemetry;
+
+    const env = {
+      ...(yield* telemetryBindings),
+      [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
+    };
 
     return {
       main: import.meta.url,
       build: marketingBuild,
       compatibility: marketingCompatibility,
       workersDev: true,
-      env: { ...(yield* telemetryBindings), [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
+      env: posthog ? { ...env, JUNKYARD_BUYER_POSTHOG: JSON.stringify(posthog) } : env,
       assets: {
         directory: site.outdir,
         hash: site.hash.output,

@@ -1,0 +1,106 @@
+import { expect, spyOn, test } from "bun:test";
+import { Stage } from "alchemy/Stage";
+import { ConfigProvider, Effect } from "effect";
+import { HttpServerRequest } from "effect/http";
+import { buyerTelemetry } from "../../alchemy.telemetry.ts";
+import { buyerTelemetryResponse } from "./posthog.ts";
+
+test("buyer telemetry accepts only reviewed, same-origin fields and honors browser privacy signals", async () => {
+  const posts: string[] = [];
+  let redirectCollector = false;
+
+  const sink = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(r) {
+      expect(new URL(r.url).pathname).toBe("/batch/");
+      expect(r.headers.get("cookie")).toBeNull();
+      expect(r.headers.get("authorization")).toBeNull();
+      posts.push(await r.text());
+
+      return redirectCollector
+        ? new Response(null, { status: 307, headers: { location: "/redirected" } })
+        : Response.json({});
+    },
+  });
+
+  const outbound = spyOn(globalThis, "fetch");
+
+  try {
+    const config = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({
+        JUNKYARD_TELEMETRY_ENABLED: "true",
+        JUNKYARD_TELEMETRY_RELEASE: "fixture",
+        JUNKYARD_TELEMETRY_LOCAL_PORT: String(sink.port),
+      }),
+    );
+
+    const binding = (stage: string) =>
+      Effect.runPromise(
+        buyerTelemetry.pipe(Effect.provideService(Stage, stage), Effect.provide(config)),
+      );
+
+    expect(await binding("parallel")).toBeUndefined();
+    const settings = await binding("verification");
+
+    const run = (payload: string, headers: Record<string, string> = {}) =>
+      Effect.runPromise(
+        buyerTelemetryResponse.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(
+              new Request("https://fixture.localhost/api/buyer-telemetry", {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  origin: "https://fixture.localhost",
+                  ...headers,
+                },
+                body: payload,
+              }),
+            ),
+          ),
+          Effect.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromUnknown({ JUNKYARD_BUYER_POSTHOG: JSON.stringify(settings) }),
+            ),
+          ),
+        ),
+      );
+
+    const documentId = crypto.randomUUID();
+    const properties = { query_length: 5, result_count: 4 };
+    const data = JSON.stringify({ documentId, event: "search_completed", properties });
+    expect((await run(data, { cookie: "private-marker" })).status).toBe(204);
+    expect(
+      (
+        await run(
+          JSON.stringify({
+            documentId,
+            event: "search_completed",
+            properties: { ...properties, query: "private-marker" },
+          }),
+        )
+      ).status,
+    ).toBe(400);
+    expect((await run(data, { origin: "https://elsewhere.invalid" })).status).toBe(403);
+    expect((await run(data, { authorization: "Bearer oracle-marker" })).status).toBe(204);
+    expect((await run(data, { dnt: "1" })).status).toBe(204);
+    expect((await run(data, { "sec-gpc": "1" })).status).toBe(204);
+    expect((await run(" ".repeat(2048) + data)).status).toBe(400);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toContain('"event":"search_completed"');
+    expect(posts[0]).toContain('"result_count":4');
+    expect(posts[0]).toContain('"$process_person_profile":false');
+    expect(posts[0]).not.toContain("private-marker");
+    redirectCollector = true;
+    expect((await run(data)).status).toBe(502);
+    expect(posts).toHaveLength(2);
+
+    // workerd supports manual and follow. Only manual keeps exports on the configured collector.
+    expect(outbound.mock.calls.every(([, init]) => init?.redirect === "manual")).toBe(true);
+  } finally {
+    outbound.mockRestore();
+    await sink.stop(true);
+  }
+});
