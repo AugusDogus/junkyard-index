@@ -522,6 +522,14 @@ All 25 had status differences. The redeployed API passed all 30 buyer access
 cases. Cloudflare reported 42 ms startup for Marketing and 77 ms for the
 API. Incremental fixed cost is $0/month for Cloudflare and PlanetScale.
 
+### Reconcile weekly state arrivals across publication times
+
+Every production state page reads one shared, cached weekly-count map. Ingestion invalidates its cache tag. Look up a Vercel state request that revalidated after invalidation, and retain its timestamp and the cache headers on the archived state bodies. The HTTP date on a later cache hit can differ from the reference time used for the count.
+
+Scan the verified raw inventory export at both the revalidation request time and the candidate publication timestamp. Exclude missing vehicles and hidden or retired sources. For each eligible vehicle, prefer its valid yard date and fall back to its observed arrival. Count it in its state when that date falls within the closed seven-day window. Keep the identities and dates of vehicles that enter or leave between the two windows in the private receipt. Compare every state total with its respective archived HTML.
+
+On November 30 a Wisconsin request revalidated after tag invalidation at 16:12:21.356 UTC. All 48 production state pages were cache hits. The candidate directory publication used 18:14:40.572 UTC. Scanning the same 490,128 raw vehicle rows at those two times reproduced 48 of 48 state counts for each archive. The weekly total fell from 20,371 to 20,173. Exactly 198 vehicles aged out, all by their yard-supplied dates, and zero entered. The individual decreases were 154 in California, 27 in Ohio, 5 each in Colorado and Illinois, 4 in Texas, 2 in Arizona and 1 in Utah. Deliberately changing a count or removing one vehicle from the reconciliation failed verification. This accounts for the seven weekly label differences on this capture. Repeat the reconciliation on new data when the publication changes.
+
 ## Compare yard inventory lists
 
 From the edge oracle workspace, run `bun --env-file="$database_env" src/judge-yard-listings.ts "$production_archive" "$directory_capture"`. The judge verifies the archive's body digests, resolves its five yard inventory routes against the captured directory and the parallel make catalog, and reads the matching PlanetScale vehicles in one read-only snapshot. It compares totals, every displayed VIN, every JSON-LD item name and every list position. A model at one yard displays its entire list on one page.
