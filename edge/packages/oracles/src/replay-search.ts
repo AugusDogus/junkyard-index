@@ -4,6 +4,7 @@ import { candidateSearch } from "./candidate-search.ts";
 import { Config, Effect, Option, Schema } from "effect";
 import { CaptureFailed, publishCapture } from "./private-capture.ts";
 import { parseRecordedRequest } from "./replay-request.ts";
+import { recordedFirstHit } from "./recorded-first-hit.ts";
 
 import { scanCount } from "./scan-search.ts";
 
@@ -62,6 +63,7 @@ const program = Effect.gen(function* () {
           : decodeSingle(entry.responseBody);
 
       const result = yield* search(spec);
+      const first = recordedFirstHit(entry.pathname, entry.responseBody);
       const countKey = JSON.stringify({ ...spec, page: 0, hitsPerPage: 0 });
       const scanned = scanCounts.get(countKey) ?? (yield* scanCount(spec));
       scanCounts.set(countKey, scanned);
@@ -75,6 +77,7 @@ const program = Effect.gen(function* () {
         workerRoundTripMs: result.elapsedMs,
         countMatches: expected === result.nbHits,
         completeAnswer: Option.isSome(observed),
+        firstHitMatches: first === null ? null : result.hits[0]?.objectID === first,
         pageMatches: Option.match(observed, {
           onNone: () => null,
           onSome: (answer) =>
@@ -95,12 +98,19 @@ const program = Effect.gen(function* () {
     countDifferences: results.filter((r) => !r.countMatches).length,
     scanDifferences: results.filter((r) => r.scanned !== r.actual).length,
     pageDifferences: results.filter((r) => r.pageMatches === false).length,
+    recordedFirstHits: results.filter((r) => r.firstHitMatches !== null).length,
+    firstHitDifferences: results.filter((r) => r.firstHitMatches === false).length,
   };
 
   yield* publishCapture(output, JSON.stringify({ summary, results }));
   yield* Effect.logInfo("Production search replay", summary);
 
-  if (summary.countDifferences || summary.pageDifferences || summary.scanDifferences)
+  if (
+    summary.countDifferences ||
+    summary.pageDifferences ||
+    summary.scanDifferences ||
+    summary.firstHitDifferences
+  )
     return yield* failure(
       "Search replay found differences. Reconcile the captured inventory timestamps and recorded counts before cutover.",
     );
