@@ -1,0 +1,11 @@
+{
+  "name": "@junkyard-index/crawlers",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./alshned": "./src/alshned/documents.ts"
+  },
+  "dependencies": {
+    "effect": "4.1.4"
+  }
+}
