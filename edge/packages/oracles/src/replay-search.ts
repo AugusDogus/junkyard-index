@@ -1,7 +1,7 @@
-import { isDeepStrictEqual } from "node:util";
+import { compareRecordedAnswer } from "./recorded-answer.ts";
 import { PgClient } from "@effect/sql-pg";
 import { candidateSearch } from "./candidate-search.ts";
-import { Config, Effect, Option, Schema } from "effect";
+import { Config, Effect, Schema } from "effect";
 import { CaptureFailed, publishCapture } from "./private-capture.ts";
 import { parseRecordedRequest } from "./replay-request.ts";
 import { recordedFirstHit } from "./recorded-first-hit.ts";
@@ -18,14 +18,6 @@ const Entry = Schema.Struct({
   requestHitCount: Schema.optional(Schema.String),
 });
 
-const Answer = Schema.Struct({
-  nbHits: Schema.Int,
-  hits: Schema.Array(Schema.Struct({ objectID: Schema.String })),
-});
-
-const batchAnswer = Schema.Struct({ results: Schema.Tuple([Answer]) });
-const decodeSingle = Schema.decodeUnknownOption(Schema.fromJsonString(Answer));
-const decodeBatch = Schema.decodeUnknownOption(Schema.fromJsonString(batchAnswer));
 const parseCount = Schema.decodeUnknownEffect(Schema.String.check(Schema.isPattern(/^\d+$/u)));
 const failure = (message: string) => new CaptureFailed({ message });
 
@@ -57,12 +49,8 @@ const program = Effect.gen(function* () {
       const spec = yield* parseRecordedRequest(entry.pathname, entry.requestBody);
       const expected = Number(yield* parseCount(entry.requestHitCount));
 
-      const observed =
-        entry.pathname === "/1/indexes/*/queries"
-          ? Option.map(decodeBatch(entry.responseBody), (batch) => batch.results[0])
-          : decodeSingle(entry.responseBody);
-
       const result = yield* search(spec);
+      const observed = compareRecordedAnswer(entry.pathname, entry.responseBody, result);
       const first = recordedFirstHit(entry.pathname, entry.responseBody);
       const countKey = JSON.stringify({ ...spec, page: 0, hitsPerPage: 0 });
       const scan = scans.get(countKey) ?? (yield* scanMembership(spec));
@@ -78,17 +66,13 @@ const program = Effect.gen(function* () {
         unexpectedVehicles: scan.unexpected,
         workerRoundTripMs: result.elapsedMs,
         countMatches: expected === result.nbHits,
-        completeAnswer: Option.isSome(observed),
+        completeAnswer: observed.orderedIdsMatch !== null,
         firstHitMatches: first === null ? null : result.hits[0]?.objectID === first,
-        pageMatches: Option.match(observed, {
-          onNone: () => null,
-          onSome: (answer) =>
-            answer.nbHits === result.nbHits &&
-            isDeepStrictEqual(
-              answer.hits.map((hit) => hit.objectID),
-              result.hits.map((hit) => hit.objectID),
-            ),
-        }),
+        pageMatches:
+          observed.orderedIdsMatch === null
+            ? null
+            : observed.orderedIdsMatch && observed.responseCountMatches,
+        ...observed,
       };
     }),
   );
@@ -97,6 +81,10 @@ const program = Effect.gen(function* () {
     entries: logs.length,
     replayed: results.length,
     completeAnswers: results.filter((r) => r.completeAnswer).length,
+    exactCounts: results.filter((r) => r.countPrecision === "exact").length,
+    estimatedCounts: results.filter((r) => r.countPrecision === "estimated").length,
+    unknownCountPrecision: results.filter((r) => r.countPrecision === "unknown").length,
+    orderedIdDifferences: results.filter((r) => r.orderedIdsMatch === false).length,
     countDifferences: results.filter((r) => !r.countMatches).length,
     scanDifferences: results.filter((r) => r.scanned !== r.actual).length,
     membershipDifferences: results.filter((r) => r.missingEligibleVehicles || r.unexpectedVehicles)
