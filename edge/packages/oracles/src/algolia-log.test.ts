@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { captureLog } from "./algolia-log.ts";
+import { Schema } from "effect";
+import { captureLog, LogsResponse } from "./algolia-log.ts";
 
 const entry = {
   timestamp: "2026-11-30T00:00:00Z",
@@ -38,4 +39,28 @@ test("captures a non-exhaustive request count when the response body is truncate
       .requestExhaustiveNbHits,
   ).toBe(false);
   expect(captureLog(entry).requestExhaustiveNbHits).toBeUndefined();
+});
+
+test("retains the size of a truncated batch and omits its user and query identifiers", () => {
+  const [log] = Schema.decodeUnknownSync(LogsResponse)(
+    JSON.stringify({
+      logs: [
+        {
+          ...entry,
+          query_body: '{"requests":[',
+          inner_queries: [
+            { index_name: "vehicles", user_token: "private-visitor" },
+            { index_name: "vehicles", query_id: "private-query" },
+          ],
+        },
+      ],
+    }),
+  ).logs;
+
+  if (!log) throw new Error("Expected one captured log.");
+  const captured = captureLog(log);
+  expect(captured.disposition).toBe("incomplete-request");
+  expect(captured.observedSubqueryCount).toBe(2);
+  expect(JSON.stringify(captured)).not.toContain("private");
+  expect(captureLog(entry).observedSubqueryCount).toBeUndefined();
 });
