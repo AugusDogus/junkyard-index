@@ -1,19 +1,27 @@
-import { Database } from "bun:sqlite";
-import { Effect } from "effect";
+import { openSqlite, type AuthSqlite } from "./sqlite.ts";
+import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { applyEvent } from "./apply-event.ts";
 import { history, type AuthEvent } from "./history.ts";
 import { lockAuthTables, readPostgres } from "./postgres.ts";
-import { failed, generation, readSqlite, receipts, safely, type Snapshot } from "./snapshot.ts";
+import {
+  failed,
+  generation,
+  readSqlite,
+  receipts,
+  safely,
+  tables,
+  type Snapshot,
+} from "./snapshot.ts";
 
 function applyHistory(
-  db: Database,
+  db: AuthSqlite,
   baseline: string,
   events: readonly AuthEvent[],
   expected: string,
 ) {
   const unreviewed = db
-    .query(
+    .prepare(
       "SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name IN ('user','account','session','verification') LIMIT 1",
     )
     .get();
@@ -26,11 +34,17 @@ function applyHistory(
     generation TEXT NOT NULL, txn TEXT NOT NULL, ordinal INTEGER NOT NULL UNIQUE,
     readback TEXT NOT NULL, PRIMARY KEY(generation,txn))`);
 
-  const head = db
-    .query<{ generation: string; ordinal: number; readback: string }, []>(
-      "SELECT generation,ordinal,readback FROM jyi_auth_replay ORDER BY ordinal DESC LIMIT 1",
-    )
-    .get();
+  const [head] = Schema.decodeUnknownSync(
+    Schema.Array(
+      Schema.Struct({ generation: Schema.String, ordinal: Schema.Int, readback: Schema.String }),
+    ),
+  )(
+    db
+      .prepare(
+        "SELECT generation,ordinal,readback FROM jyi_auth_replay ORDER BY ordinal DESC LIMIT 1",
+      )
+      .all(),
+  );
 
   const from = head?.ordinal ?? 0;
 
@@ -52,20 +66,21 @@ function applyHistory(
 
     if (cascades.size > 0)
       throw failed("A cascading auth deletion lacks its journal event. Keep both writers fenced.");
-    db.run("INSERT INTO jyi_auth_replay (generation,txn,ordinal,readback) VALUES (?,?,?,?)", [
-      baseline,
-      event.txn,
-      event.ordinal,
-      generation(readSqlite(db)),
-    ]);
+    // All markers publish with this batch only after its final SQLite readback matches.
+    db.prepare(
+      "INSERT INTO jyi_auth_replay (generation,txn,ordinal,readback) VALUES (?,?,?,?)",
+    ).run(baseline, event.txn, event.ordinal, expected);
   }
 
   const destination = readSqlite(db);
   const actual = generation(destination);
 
-  if (actual !== expected || db.query("PRAGMA foreign_key_check").get())
+  if (
+    actual !== expected ||
+    tables.some((table) => db.prepare(`PRAGMA foreign_key_check("${table}")`).get())
+  )
     throw failed(
-      "Reverse replay readback or foreign keys differ. Revert writer handoff and reconcile the remaining transfers.",
+      "Reverse replay readback or foreign keys differ. SQLite kept its prior state. Reconcile the fenced copies.",
     );
 
   return {
@@ -92,12 +107,13 @@ export const replayAuth = Effect.fnUntraced(function* (baseline: Snapshot, targe
 
       if (base?.generation !== source)
         return yield* failed("Selected archive does not match the armed auth generation.");
-      using encoder = new Database(":memory:");
-      const events = yield* history(encoder);
-      const expected = generation(yield* readPostgres(encoder));
+      using encoder = openSqlite(":memory:");
+      const expected = generation(yield* readPostgres(encoder.db));
+      const events = yield* history(encoder.db);
 
       return yield* safely(() => {
-        using db = new Database(target, { readwrite: true });
+        using targetDb = openSqlite({ path: target, mode: "rw" });
+        const db = targetDb.db;
         db.exec("PRAGMA foreign_keys=ON");
 
         return db.transaction(() => applyHistory(db, source, events, expected)).immediate();

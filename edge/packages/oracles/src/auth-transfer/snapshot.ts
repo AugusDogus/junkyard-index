@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { openSqlite, sqlRows, type AuthSqlite } from "./sqlite.ts";
 import { createHash } from "node:crypto";
 import { Cause, Effect, Result, Schema } from "effect";
 import { encodedRow } from "../turso-table.ts";
@@ -119,11 +119,11 @@ export function values(table: Table, row: string) {
 
 export const encoded = (table: Table) => encodedRow(columns[table].map((name) => ({ name })));
 
-export function readSqlite(db: Database): Snapshot {
+export function readSqlite(db: AuthSqlite): Snapshot {
   function read(table: Table) {
-    const layout = db
-      .query<{ name: string; pk: number }, []>(`PRAGMA table_info("${table}")`)
-      .all();
+    const layout = Schema.decodeUnknownSync(
+      Schema.Array(Schema.Struct({ name: Schema.String, pk: Schema.Int })),
+    )(db.prepare(`PRAGMA table_info("${table}")`).all());
 
     if (
       layout.length !== columns[table].length ||
@@ -131,12 +131,10 @@ export function readSqlite(db: Database): Snapshot {
     )
       throw failed(`Unreviewed ${table} layout. Compare the source catalog with migration 21.`);
 
-    return db
-      .query<{ row: string }, []>(
-        `SELECT ${encoded(table)} AS row FROM "${table}" ORDER BY id COLLATE BINARY`,
-      )
-      .all()
-      .map((r) => r.row);
+    return sqlRows(
+      db,
+      `SELECT ${encoded(table)} AS row FROM "${table}" ORDER BY id COLLATE BINARY`,
+    );
   }
 
   return {
@@ -175,7 +173,8 @@ export const generation = (snapshot: Snapshot) =>
 
 export function captureSqlite(path: string) {
   return safely(() => {
-    using db = new Database(path, { readonly: true });
+    using source = openSqlite({ path, mode: "ro" });
+    const db = source.db;
 
     return db.transaction(() => readSqlite(db))();
   }, "Source capture failed. Supply a readable fenced SQLite backup with the reviewed auth tables.");

@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { openSqlite } from "./sqlite.ts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { installJournal } from "./install-journal.ts";
@@ -44,8 +44,8 @@ export const importAuth = Effect.fnUntraced(function* (snapshot: Snapshot) {
         existing: boolean;
       }>`SELECT to_regclass('auth_transfer.baseline') IS NOT NULL AS existing`;
 
-      using encoder = new Database(":memory:");
-      const before = yield* readPostgres(encoder);
+      using encoder = openSqlite(":memory:");
+      const before = yield* readPostgres(encoder.db);
 
       if (installed?.existing) {
         const [base] = yield* sql<{
@@ -72,7 +72,7 @@ export const importAuth = Effect.fnUntraced(function* (snapshot: Snapshot) {
         for (const row of snapshot[table]) yield* sql.unsafe(insert, values(table, row));
       }
 
-      const after = yield* readPostgres(encoder);
+      const after = yield* readPostgres(encoder.db);
 
       if (generation(after) !== expected)
         return yield* failed(

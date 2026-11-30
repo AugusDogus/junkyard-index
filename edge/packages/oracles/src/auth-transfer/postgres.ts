@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { sqlRows, type AuthSqlite } from "./sqlite.ts";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { columns, encoded, kind, tables, type Table, type Snapshot } from "./snapshot.ts";
@@ -7,7 +7,7 @@ const Cells = Schema.Array(Schema.Union([Schema.String, Schema.Finite, Schema.Nu
 export const decodeCells = Schema.decodeUnknownSync(Cells);
 
 // Use SQLite itself for the source oracle's json_array and %!.26g encoding.
-export function encodePgRow(table: Table, cells: typeof Cells.Type, encoder: Database) {
+export function encodePgRow(table: Table, cells: typeof Cells.Type, encoder: AuthSqlite) {
   const select = columns[table].map((name) => {
     const type = kind(name);
 
@@ -18,15 +18,15 @@ export function encodePgRow(table: Table, cells: typeof Cells.Type, encoder: Dat
     return `CAST(? AS ${sqliteType}) AS "${name}"`;
   });
 
-  const statement = encoder.query<{ row: string }, (string | number | null)[]>(
+  const [result] = sqlRows(
+    encoder,
     `SELECT ${encoded(table)} AS row FROM (SELECT ${select.join(",")})`,
+    cells,
   );
-
-  const result = statement.get(...cells);
 
   if (!result) throw new Error("Missing SQLite encoding result.");
 
-  return result.row;
+  return result;
 }
 
 export const projection = (table: Table) =>
@@ -42,8 +42,9 @@ export const projection = (table: Table) =>
     })
     .join(",")})`;
 
-export const readPostgres = Effect.fnUntraced(function* (encoder: Database) {
+export const readPostgres = Effect.fnUntraced(function* (encoder: AuthSqlite) {
   const sql = yield* SqlClient.SqlClient;
+  yield* sql`SET LOCAL extra_float_digits = 3`;
 
   const snapshot: Record<Table, string[]> = {
     user: [],

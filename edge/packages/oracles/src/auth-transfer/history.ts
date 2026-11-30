@@ -1,4 +1,4 @@
-import type { Database } from "bun:sqlite";
+import type { AuthSqlite } from "./sqlite.ts";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { decodeCells, encodePgRow, projection } from "./postgres.ts";
@@ -12,7 +12,7 @@ export interface AuthEvent {
   readonly subsequent: string | null;
 }
 
-export const history = Effect.fnUntraced(function* (encoder: Database) {
+export const history = Effect.fnUntraced(function* (encoder: AuthSqlite) {
   const sql = yield* SqlClient.SqlClient;
   const events: AuthEvent[] = [];
 

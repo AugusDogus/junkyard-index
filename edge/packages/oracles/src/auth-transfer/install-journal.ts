@@ -13,13 +13,14 @@ export const installJournal = Effect.fnUntraced(function* (generation: string) {
     ordinal bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, txn text NOT NULL, relation text NOT NULL CHECK(relation IN ('user','account','session','verification')),
     prior jsonb, subsequent jsonb, CHECK (prior IS NOT NULL OR subsequent IS NOT NULL)
   )`;
-  yield* sql`CREATE FUNCTION auth_transfer.lock_writer() RETURNS trigger LANGUAGE plpgsql AS $body$
+  yield* sql`CREATE FUNCTION auth_transfer.lock_writer() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$
     BEGIN
       IF TG_OP='TRUNCATE' THEN RAISE EXCEPTION 'Truncate cannot be replayed while auth rollback is armed'; END IF;
       PERFORM 1 FROM auth_transfer.baseline WHERE singleton FOR UPDATE;
       RETURN NULL;
     END $body$`;
-  yield* sql`CREATE FUNCTION auth_transfer.record_change() RETURNS trigger LANGUAGE plpgsql AS $body$
+  yield* sql`CREATE FUNCTION auth_transfer.record_change() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path=pg_catalog SET extra_float_digits=3 AS $body$
     BEGIN
       INSERT INTO auth_transfer.event(txn,relation,prior,subsequent)
         VALUES(pg_current_xact_id()::text,TG_TABLE_NAME,
