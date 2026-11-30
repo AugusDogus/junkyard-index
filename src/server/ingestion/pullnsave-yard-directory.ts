@@ -82,7 +82,8 @@ export function createPullNSaveYardResolver(
         if (cached) return cached;
 
         const lookup = yield* Effect.gen(function* () {
-          const stored = storedYards.get(`PNS-${yardNumber}`);
+          const code = `PNS-${yardNumber}`;
+          const stored = storedYards.get(code);
           const cached =
             stored?.address && stored.postalCode ? stored : undefined;
           const details = cached
@@ -95,6 +96,7 @@ export function createPullNSaveYardResolver(
                 const security = directory.nonce;
                 const response = yield* fetchProviderJson({
                   url: DIRECTORY_URL,
+                  yard: code,
                   context: `Pull-N-Save public yard metadata for store ${yardNumber}`,
                   method: "POST",
                   headers: {
@@ -173,7 +175,7 @@ export function createPullNSaveYardResolver(
             );
           const yard: PullNSaveYard = {
             yardNumber,
-            code: `PNS-${yardNumber}`,
+            code,
             locationName,
             city,
             address: street,

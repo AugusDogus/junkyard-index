@@ -85,10 +85,12 @@ function request(
   url: string,
   operation: string,
   requestGate: ProviderRequestGate,
+  yard: RtpYardCode,
   body?: string,
 ) {
   return fetchProviderText({
     url,
+    yard,
     context: `RTP ${operation}`,
     requestGate,
     body,
@@ -127,7 +129,12 @@ export function fetchRtpContext(
   const operation = `yard ${yardCode} public inventory context`;
   return Effect.gen(function* () {
     const expected = RTP_YARDS[yardCode];
-    const html = yield* request(`${expected.home}inventory/`, operation, gate);
+    const html = yield* request(
+      `${expected.home}inventory/`,
+      operation,
+      gate,
+      yardCode,
+    );
     return yield* ingestionValidation({
       try: () => {
         if (
@@ -260,6 +267,7 @@ export function fetchRtpPage(
       `${RTP_ORIGIN}/wp-admin/admin-ajax.php`,
       operation,
       gate,
+      yardCode,
       body.toString(),
     );
     return yield* ingestionValidation({

@@ -70,9 +70,11 @@ function fetchCatalog<A, I>(
   path: string,
   schema: Schema.Schema<A, I>,
   requestGate?: ProviderRequestGate,
+  yard?: string,
 ) {
   return fetchProviderJson({
     url: `${WRENCHAPART_API_ORIGIN}${path}`,
+    yard,
     context: `Wrench-A-Part GET ${path}`,
     schema,
     requestGate,
@@ -112,5 +114,6 @@ export function fetchWrenchApartVehicles(
     `/v1/vehicles?locationId=${locationId}`,
     Schema.Array(WrenchApartVehicleSchema),
     requestGate,
+    String(locationId),
   );
 }

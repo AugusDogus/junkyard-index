@@ -30,10 +30,11 @@ export class MidwayProviderError extends Data.TaggedError(
   }
 }
 
-function page(url: string, gate: ProviderRequestGate) {
+function page(url: string, gate: ProviderRequestGate, yard?: MidwayYardCode) {
   return Effect.gen(function* () {
     const response = yield* fetchProviderResponse({
       url,
+      yard,
       context: "Midway " + url,
       requestGate: gate,
       retry: { timeoutMs: 25_000, retryLimit: 0, retryNetworkErrors: false },
@@ -80,9 +81,9 @@ export const fetchMidwayHome = (gate: ProviderRequestGate) =>
 export const fetchMidwayCatalog = (
   code: MidwayYardCode,
   gate: ProviderRequestGate,
-) => page(midwayInventoryUrl(code), gate);
+) => page(midwayInventoryUrl(code), gate, code);
 export const fetchMidwayMakeCatalog = (
   code: MidwayInventoryCode,
   make: string,
   gate: ProviderRequestGate,
-) => page(midwayMakeInventoryUrl(code, make), gate);
+) => page(midwayMakeInventoryUrl(code, make), gate, code);
