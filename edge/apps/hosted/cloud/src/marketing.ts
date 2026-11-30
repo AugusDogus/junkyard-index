@@ -16,7 +16,7 @@ const FetchBinding = Schema.declare(
 
 class AssetUnavailable extends Schema.TaggedError<AssetUnavailable>()("AssetUnavailable", {}) {}
 
-const documents = new Set(["/home", "/privacy", "/terms", "/cars", "/chains"]);
+const documents = new Set(["/home", "/privacy", "/terms", "/cars", "/chains", "/junkyards"]);
 
 const routes = new Set([
   ...documents,
@@ -96,7 +96,7 @@ const serve = Effect.gen(function* () {
 
   const assets = yield* decodeBinding(env.ASSETS);
 
-  if (/^\/chains\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(path)) {
+  if (/^\/(?:chains|junkyards)\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(path)) {
     url.pathname = path + "/index.html";
     const page = yield* fetchBinding(assets, url, request.method);
 
