@@ -16,8 +16,19 @@ bun --env-file=/home/augie/dev/junkyard-index/.env edge/packages/oracles/src/cap
 
 ## Search replay
 
-The collector calls Algolia's query log endpoint once for its latest 1,000
-entries. Every entry has a disposition. A replayable entry has a complete
+The collector reads up to 1,000 entries per call. It starts at the newest
+entry by default. Pass a zero-based offset after the output filename to read
+an older window. This command captures the next 1,000 entries.
+
+```sh
+bun --env-file=/home/augie/dev/junkyard-index/.env edge/packages/oracles/src/capture-algolia.ts "$output_dir/algolia-$stamp-1000.json" 1000
+```
+
+Advance by the number of entries returned until a window is empty. New
+traffic can shift offsets between calls. Check for overlap by timestamp and
+signature before summing windows or replaying a combined capture.
+
+Every entry has a disposition. A replayable entry has a complete
 successful search request and an observed outer request hit count. Multi-search
 requests can contain several index queries. Compare their per-query results
 only when the response body includes those results. Keep truncated requests in
