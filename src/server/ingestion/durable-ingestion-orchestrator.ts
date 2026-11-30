@@ -11,6 +11,7 @@ import type {
 } from "./durable-ingestion-types";
 import type { DurableSourceValidationSummary } from "./durable-source-validation";
 import type { HostClaims } from "./host-claims";
+import type { DeferralCooldown } from "./provider-chunk-clock";
 // Type-only: this module runs in the workflow sandbox, which cannot load
 // provider cursor codecs. Steps own cursor construction and comparison.
 import type { DurableIngestionSource } from "./durable-source";
@@ -119,26 +120,18 @@ function formatError(error: unknown): string {
 /** Pause before retrying a chunk deferred by a deep shared host queue, so the
  * source leaves the queue while it drains. */
 export const DEFERRED_CHUNK_DELAY_MS = 5 * 60_000;
-/** Longer pauses. iPull-uPull defers only on HTTP 429, and its one chunk is
- * the whole ~51-request crawl. Its limit outlasted two-hour reruns on Nov 27,
- * so a five-minute pause would re-send the crawl into it dozens of times. */
-const DEFERRED_CHUNK_DELAY_OVERRIDES_MS: Partial<
-  Record<DurableIngestionSource, number>
-> = { ipullupull: 60 * 60_000 };
 /** A source whose chunks keep deferring (no shared host turn, provider
  * capacity or credit refusal) for this long, with no chunk advancing in
  * between, fails instead of deferring again. Prior
  * inventory stays published and the source retries after its usual delay. */
 export const DEFERRED_SOURCE_LIMIT_MS = 3 * 60 * 60_000;
-/** Shorter no-progress limits. Chaz defers on origin 502/503/504 while its
- * run keeps one of the URG group places; Nov 26 outages lasted 44 s to
- * 4.6 min, so 45 minutes covers them without starving the group.
- * iPull-uPull crawls twice per run, an hour apart: saved-search alerts wait
- * for every source's last daily attempt, so a three-hour hold on each of its
- * three daily runs would delay them by about nine hours. */
-const DEFERRED_SOURCE_LIMIT_OVERRIDES_MS: Partial<
-  Record<DurableIngestionSource, number>
-> = { chaz: 45 * 60_000, ipullupull: 60 * 60_000 };
+/** The pause and limit for a deferral whose cause asks for none, including
+ * results recorded before deferrals carried a cooldown. A refusal's client
+ * sets its own (`ProviderRefusedDeferred`), such as iPull-uPull's hour. */
+const DEFAULT_DEFERRAL_COOLDOWN: DeferralCooldown = {
+  delayMs: DEFERRED_CHUNK_DELAY_MS,
+  limitMs: DEFERRED_SOURCE_LIMIT_MS,
+};
 
 export async function ingestDurableSource<
   Source extends DurableIngestionSource,
@@ -152,12 +145,14 @@ export async function ingestDurableSource<
     params.operations;
   let cursor = params.initialCursor;
   const source = cursor.source;
-  // Workflow time of the first deferral since the source last advanced.
+  // Since the source last advanced: when it first deferred and the longest
+  // limit any deferral asked for, which bounds a run whose deferral kinds
+  // alternate; and when the deferrals with the current limit began, so a
+  // refusal after an hour of turn deferrals still gets its own limit.
   let deferredSince: number | null = null;
-  const deferredLimit =
-    DEFERRED_SOURCE_LIMIT_OVERRIDES_MS[source] ?? DEFERRED_SOURCE_LIMIT_MS;
-  const deferredDelay =
-    DEFERRED_CHUNK_DELAY_OVERRIDES_MS[source] ?? DEFERRED_CHUNK_DELAY_MS;
+  let longestLimitMs = 0;
+  let limitMs = 0;
+  let limitSince = 0;
   try {
     while (true) {
       if (
@@ -178,19 +173,31 @@ export async function ingestDurableSource<
         );
       }
       if (result.status === "deferred") {
-        deferredSince ??= Date.now();
-        if (Date.now() - deferredSince >= deferredLimit)
+        const cooldown = result.cooldown ?? DEFAULT_DEFERRAL_COOLDOWN;
+        const now = Date.now();
+        deferredSince ??= now;
+        longestLimitMs = Math.max(longestLimitMs, cooldown.limitMs);
+        if (limitMs !== cooldown.limitMs) {
+          limitMs = cooldown.limitMs;
+          limitSince = now;
+        }
+        if (
+          now - limitSince >= limitMs ||
+          now - deferredSince >= longestLimitMs
+        )
           throw new Error(
-            `${result.message} No chunk advanced for ${Math.round((Date.now() - deferredSince) / 60_000)} minutes, so the source stopped retrying its deferred chunk. Prior inventory is preserved; the source retries after its usual delay. If this repeats, fix the deferral cause named above.`,
+            `${result.message} No chunk advanced for ${Math.round((now - deferredSince) / 60_000)} minutes, so the source stopped retrying its deferred chunk. Prior inventory is preserved; the source retries after its usual delay. If this repeats, fix the deferral cause named above.`,
           );
         if (!sleepUntil)
           throw new Error(
             `Source ${source} needs a durable wait before retrying a deferred chunk: ${result.message}`,
           );
-        await sleepUntil(Date.now() + deferredDelay);
+        await sleepUntil(now + cooldown.delayMs);
         continue;
       }
       deferredSince = null;
+      longestLimitMs = 0;
+      limitMs = 0;
       if (result.status !== "paused") return result;
       // The pass starts the run again from this checkpoint once the hosts
       // its next chunk needs are free.

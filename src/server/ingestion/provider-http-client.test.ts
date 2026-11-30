@@ -2,6 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { Effect, Fiber, Random, Schema, TestClock, TestContext } from "effect";
 import { ProviderFailure } from "./provider-failure";
 import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
+import {
   fetchProviderJson,
   fetchProviderResponse,
 } from "./provider-http-client";
@@ -149,7 +153,7 @@ describe("provider HTTP retries", () => {
             fetchProviderResponse({
               url: "https://provider.example/inventory",
               context: "Example inventory",
-              retry: { retryLimit, jitter: false },
+              retry: { retryLimit, jitter: false, deferStatuses: [] },
             }),
           ),
         );
@@ -199,7 +203,7 @@ describe("provider HTTP retries", () => {
           fetchProviderResponse({
             url: "https://provider.example/inventory",
             context: "Example inventory",
-            retry: { retryLimit: 0 },
+            retry: { retryLimit: 0, deferStatuses: [] },
           }),
         );
       }).pipe(Effect.provide(TestContext.TestContext)),
@@ -241,7 +245,7 @@ describe("provider HTTP retries", () => {
               fetchProviderResponse({
                 url: "https://provider.example/inventory",
                 context: "Example inventory",
-                retry: { retryLimit: 1 },
+                retry: { retryLimit: 1, deferStatuses: [] },
               }),
             ),
           );
@@ -316,7 +320,7 @@ describe("provider HTTP refusals", () => {
           fetchProviderResponse({
             url: "https://provider.example/inventory",
             context: "Example inventory",
-            retry: { retryLimit: 0 },
+            retry: { retryLimit: 0, deferStatuses: [] },
             onResponse: (response) => {
               if (response.status !== 200)
                 throw new Error(
@@ -345,7 +349,7 @@ describe("provider HTTP refusals", () => {
         fetchProviderResponse({
           url: "https://provider.example/inventory",
           context: "Example inventory",
-          retry: { retryLimit: 0 },
+          retry: { retryLimit: 0, deferStatuses: [] },
         }),
       ),
     );
@@ -403,6 +407,95 @@ describe("provider HTTP refusals", () => {
     );
     expect(seen.signal).not.toBeNull();
     expect(seen.signal?.aborted).toBe(true);
+  });
+});
+
+describe("provider HTTP refusal deferrals", () => {
+  const request = (
+    retry: Parameters<typeof fetchProviderResponse>[0]["retry"],
+  ) =>
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(
+        Effect.either(
+          fetchProviderResponse({
+            url: "https://provider.example/inventory",
+            context: "Example inventory",
+            retry,
+          }),
+        ),
+      );
+      yield* TestClock.adjust("10 minutes");
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext), Effect.runPromise);
+
+  test("a 429 that outlasts its in-place retries defers the chunk with the default cooldown", async () => {
+    const attempts = respondWithStatuses([429, 429, 429], null);
+    const result = await request({ retryLimit: 2, jitter: false });
+    expect(attempts()).toBe(3);
+    expect(result._tag).toBe("Left");
+    if (result._tag !== "Left") return;
+    expect(result.left).toBeInstanceOf(ProviderRefusedDeferred);
+    expect(ProviderChunkClock.deferralOf(result.left) === result.left).toBe(
+      true,
+    );
+    if (result.left instanceof ProviderRefusedDeferred)
+      expect(ProviderChunkClock.cooldownOf(result.left)).toEqual({
+        delayMs: 5 * 60_000,
+        limitMs: 60 * 60_000,
+      });
+  });
+
+  test("a Retry-After longer than the in-place wait defers at once and waits at least that long", async () => {
+    const attempts = respondWithStatuses([429, 200], "7200");
+    const result = await request({ retryLimit: 2 });
+    expect(attempts()).toBe(1);
+    expect(result._tag).toBe("Left");
+    if (
+      result._tag === "Left" &&
+      result.left instanceof ProviderRefusedDeferred
+    )
+      expect(ProviderChunkClock.cooldownOf(result.left)).toEqual({
+        delayMs: 2 * 60 * 60_000,
+        limitMs: 60 * 60_000,
+      });
+    else throw new Error("Expected a refusal deferral");
+  });
+
+  test("a retryable 5xx whose Retry-After is longer than the in-place wait defers instead of failing", async () => {
+    const attempts = respondWithStatuses([503, 200], "120");
+    const result = await request({ retryLimit: 2 });
+    expect(attempts()).toBe(1);
+    expect(result._tag === "Left" && result.left).toBeInstanceOf(
+      ProviderRefusedDeferred,
+    );
+    respondWithStatuses([503], "120");
+    const notRetryable = await request({
+      retryLimit: 2,
+      retryableStatusCodes: [429],
+    });
+    expect(notRetryable._tag === "Left" && notRetryable.left).toBeInstanceOf(
+      ProviderFailure,
+    );
+  });
+
+  test("a caller's deferStatuses and cooldown decide which refusals defer", async () => {
+    respondWithStatuses([503], null);
+    const deferred = await request({
+      retryLimit: 0,
+      deferStatuses: [503],
+      cooldown: { delayMs: 60_000, limitMs: 45 * 60_000 },
+    });
+    expect(deferred._tag === "Left" && deferred.left).toBeInstanceOf(
+      ProviderRefusedDeferred,
+    );
+    respondWithStatuses([503], null);
+    const failed = await request({ retryLimit: 0 });
+    expect(failed._tag === "Left" && failed.left).toBeInstanceOf(
+      ProviderFailure,
+    );
+    respondWithStatuses([429], null);
+    const kept = await request({ retryLimit: 0, deferStatuses: [] });
+    expect(kept._tag === "Left" && kept.left).toBeInstanceOf(ProviderFailure);
   });
 });
 

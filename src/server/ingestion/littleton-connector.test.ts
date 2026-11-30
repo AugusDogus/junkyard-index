@@ -17,6 +17,7 @@ import { validationRejectionKind } from "./ingestion-validation";
 import {
   ProviderChunkClock,
   ProviderNotReadyDeferred,
+  ProviderRefusedDeferred,
 } from "./provider-chunk-clock";
 import { runWithQueuedHost } from "./provider-host-test-support";
 import {
@@ -524,7 +525,6 @@ const responseBoundaries: ResponseInit[] = [
     status: 200,
     headers: { "content-type": "text/html", "content-length": "1" },
   },
-  { status: 429, headers: { "content-type": "text/html" } },
 ];
 test.each(responseBoundaries)(
   "Littleton rejects incomplete or wrong HTTP boundaries (%#) without retry",
@@ -534,6 +534,28 @@ test.each(responseBoundaries)(
     expect(requests).toEqual(["owner"]);
   },
 );
+test("Littleton HTTP 429 defers the chunk through the shared refusal path without retry", async () => {
+  const requests = mock({
+    response: (body) =>
+      new Response(body, {
+        status: 429,
+        headers: { "content-type": "text/html" },
+      }),
+  });
+  const error = await run().then(
+    () => null,
+    (error: unknown) => error,
+  );
+  const deferral = ProviderChunkClock.deferralOf(error);
+  expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+  // The run keeps the VinPlus lane while it waits, so it waits briefly.
+  expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
+    delayMs: 5 * 60_000,
+    limitMs: 15 * 60_000,
+  });
+  expect(String(error)).toContain("HTTP 429");
+  expect(requests).toEqual(["owner"]);
+});
 test("Littleton rejects foreign response destinations", async () => {
   mock({
     response: (body) => {

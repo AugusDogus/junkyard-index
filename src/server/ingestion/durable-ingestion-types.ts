@@ -9,6 +9,7 @@ import type {
 import type { Yard } from "~/lib/yard";
 import type { CanonicalVehicle } from "./types";
 import type { ValidationRejectionKind } from "./ingestion-validation";
+import type { DeferralCooldown } from "./provider-chunk-clock";
 
 export type InitializeDurableIngestionResult =
   | {
@@ -83,9 +84,11 @@ export interface DurableSourceChunkResult<
 }
 
 /**
- * A chunk that could not get a shared provider host turn in time before it
- * advanced. Nothing was fetched or checkpointed, so it never counts as
- * progress; the source workflow retries `cursor` after a pause.
+ * A chunk deferred before it advanced (no shared host turn in time, no
+ * provider capacity, a provider not ready or refusing). Nothing was fetched or
+ * checkpointed, so it never counts as progress; the source workflow retries
+ * `cursor` after a pause. `cooldown` is the pause and no-progress limit the
+ * deferral's cause asks for, or null for the source workflow's defaults.
  */
 export interface DurableSourceChunkDeferral<
   Source extends DurableIngestionSource = DurableIngestionSource,
@@ -93,6 +96,7 @@ export interface DurableSourceChunkDeferral<
   status: "deferred";
   cursor: DurableCursorFor<Source>;
   message: string;
+  cooldown: DeferralCooldown | null;
 }
 
 export interface FetchedDurableSourceChunk<

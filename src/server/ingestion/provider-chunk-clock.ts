@@ -8,6 +8,7 @@ import {
   Option,
   Runtime,
 } from "effect";
+import type { ProviderFailure } from "./provider-failure";
 
 /**
  * Time accounting for one connector chunk.
@@ -114,18 +115,61 @@ export class ProviderNotReadyDeferred extends Data.TaggedError(
   }
 }
 
+/**
+ * How a source waits out a deferred chunk: the pause before it retries the
+ * chunk, and how long it keeps deferring with no chunk advancing before it
+ * fails for this attempt. Data only, so the workflow sandbox reads it from
+ * the chunk result.
+ */
+export type DeferralCooldown = {
+  readonly delayMs: number;
+  readonly limitMs: number;
+};
+
+const minutes = (ms: number) => Math.round(ms / 60_000);
+
+/**
+ * A provider refused a request (`ProviderFailure` HTTP 429 or 5xx) in a way
+ * the request's client defers instead of failing: a Retry-After longer than
+ * the client waits in place, or a refusal that outlasted its in-place
+ * retries. The client that knows the cause sets `cooldown`; the source waits
+ * at least the provider's Retry-After. Nothing from the chunk was accepted.
+ */
+export class ProviderRefusedDeferred extends Data.TaggedError(
+  "ProviderRefusedDeferred",
+)<{ failure: ProviderFailure; cooldown: DeferralCooldown }> {
+  /** The cooldown with its pause raised to the provider's Retry-After. */
+  get resumeCooldown(): DeferralCooldown {
+    return {
+      delayMs: Math.max(
+        this.cooldown.delayMs,
+        this.failure.refusal?.retryAfterMs ?? 0,
+      ),
+      limitMs: this.cooldown.limitMs,
+    };
+  }
+
+  /** Without the cooldown: a connector that wraps this deferral in its own
+   * error fails the chunk for a step retry instead of waiting it out. */
+  override get message() {
+    return `${this.failure.message}. Nothing from this chunk was accepted and the last validated checkpoint is preserved.`;
+  }
+}
+
 /** Why a chunk returned without work: no shared host turn in time, no
- * provider capacity, or a provider not ready to be read. Either way its
- * cursor is retried later. */
+ * provider capacity, a provider not ready to be read, or a provider refusal.
+ * Either way its cursor is retried later. */
 export type ProviderChunkDeferral =
   | ProviderTurnDeferred
   | ProviderCapacityDeferred
-  | ProviderNotReadyDeferred;
+  | ProviderNotReadyDeferred
+  | ProviderRefusedDeferred;
 
 const isDeferral = (error: unknown): error is ProviderChunkDeferral =>
   error instanceof ProviderTurnDeferred ||
   error instanceof ProviderCapacityDeferred ||
-  error instanceof ProviderNotReadyDeferred;
+  error instanceof ProviderNotReadyDeferred ||
+  error instanceof ProviderRefusedDeferred;
 
 const queuedMs = (clock: ChunkClock, now: number) =>
   clock.queuedMs + (clock.waiters > 0 ? now - clock.queuedSince : 0);
@@ -290,9 +334,10 @@ export const ProviderChunkClock = {
 
   /**
    * For a request site where the chunk can stop and return a validated
-   * checkpoint: a deferred turn becomes `Option.none()` once the chunk has
-   * `advanced`, and the caller returns its checkpoint without the request.
-   * Before any advance the deferral still fails, deferring the whole chunk.
+   * checkpoint: any deferral (turn, capacity, not ready or refused) becomes
+   * `Option.none()` once the chunk has `advanced`, and the caller returns its
+   * checkpoint without the request; the next chunk resends it. Before any
+   * advance the deferral still fails, deferring the whole chunk.
    */
   unlessDeferred:
     (advanced: boolean) =>
@@ -304,11 +349,28 @@ export const ProviderChunkClock = {
         // A predicate, not a refinement: before an advance the deferral is
         // still a failure of this effect.
         Effect.catchIf(
-          (error: E): boolean =>
-            advanced && error instanceof ProviderTurnDeferred,
-          () => Effect.succeed(Option.none<A>()),
+          (error: E): boolean => advanced && isDeferral(error),
+          (error) =>
+            Effect.logWarning(
+              `${isDeferral(error) ? error.message : String(error)} Returning this chunk's validated checkpoint so the next chunk resends this request.`,
+            ).pipe(Effect.as(Option.none<A>())),
         ),
       ),
+
+  /** The message of a chunk that `deferral` deferred, with the cooldown a
+   * refusal asks for. */
+  deferredChunkMessage: (deferral: ProviderChunkDeferral): string => {
+    if (!(deferral instanceof ProviderRefusedDeferred)) return deferral.message;
+    const cooldown = deferral.resumeCooldown;
+    return `${deferral.message} The source retries this chunk in ${minutes(cooldown.delayMs)} minutes, and stops for this attempt once no chunk has advanced for ${minutes(cooldown.limitMs)} minutes.`;
+  },
+
+  /** The cooldown a deferral asks for, or null for the source's default
+   * pause and limit. */
+  cooldownOf: (deferral: ProviderChunkDeferral): DeferralCooldown | null =>
+    deferral instanceof ProviderRefusedDeferred
+      ? deferral.resumeCooldown
+      : null,
 
   /** Whether `error` defers the chunk rather than failing it. Connectors that
    * wrap their failures keep a deferral as it is. */

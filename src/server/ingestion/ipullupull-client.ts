@@ -4,11 +4,7 @@ import {
   IPULLUPULL_MAX_RESPONSE_BYTES,
   readIPullUPullResponseText,
 } from "./ipullupull-response-text";
-import {
-  ProviderChunkClock,
-  ProviderNotReadyDeferred,
-} from "./provider-chunk-clock";
-import { ProviderFailure } from "./provider-failure";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
   fetchProviderResponse,
   type ProviderRequestGate,
@@ -25,29 +21,19 @@ export const IPULLUPULL_MAX_CATALOG_BYTES = IPULLUPULL_MAX_RESPONSE_BYTES;
  * The host answers HTTP 429 after about 40 to 50 requests of a crawl
  * (production Nov 20 and Nov 27, 2026), and the limit can last hours. Retrying
  * the request, or rerunning the step, only sends more requests into it, so a
- * 429 is not retried here: it defers the whole atomic chunk, and the source
- * crawls again after its rate-limit cooldown. Origin 502/503/504 still retry.
+ * 429 is not retried here: the shared client defers the whole atomic chunk
+ * (about 51 requests), and the source crawls again an hour later. A second
+ * refusal ends the attempt: saved-search alerts wait for every source's last
+ * daily attempt. Origin 502/503/504 still retry.
  */
 export const IPULLUPULL_REQUEST_RETRY = {
   retryLimit: 2,
   retryNetworkErrors: false,
   jitter: false,
   retryableStatusCodes: [502, 503, 504],
+  deferStatuses: [429],
+  cooldown: { delayMs: 60 * 60_000, limitMs: 60 * 60_000 },
 } as const satisfies Partial<ProviderRetryPolicy>;
-
-/** A rate-limited request's shared `ProviderFailure` becomes the chunk
- * deferral; any other error is returned unchanged. */
-export function deferIPullUPullRateLimit<E>(
-  error: E,
-): E | ProviderNotReadyDeferred {
-  if (!(error instanceof ProviderFailure)) return error;
-  const refusal = error.refusal;
-  if (refusal?.kind !== "rate-limited") return error;
-  return new ProviderNotReadyDeferred({
-    provider: "iPull-uPull",
-    detail: `${error.context} answered HTTP 429 Too Many Requests${refusal.retryAfterMs === null ? "" : ` (Retry-After ${Math.ceil(refusal.retryAfterMs / 1000)} s)`}. The crawl stopped at this refusal without retrying it.`,
-  });
-}
 
 export class IPullUPullProviderError extends Data.TaggedError(
   "IPullUPullProviderError",
@@ -124,7 +110,6 @@ export function fetchIPullUPullCatalog(requestGate?: ProviderRequestGate) {
     requestGate,
     retry: IPULLUPULL_REQUEST_RETRY,
   }).pipe(
-    Effect.mapError(deferIPullUPullRateLimit),
     Effect.flatMap((response) =>
       Effect.tryPromise({
         try: async (signal) => {

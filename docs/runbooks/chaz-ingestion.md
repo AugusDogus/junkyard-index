@@ -71,7 +71,7 @@ on `MD08`. Complete document, native owner, address and phone checks apply.
 Redirects, partial content, non-HTML responses, request failures and any other
 non-200 status fail the chunk; the workflow step retries it twice within
 seconds, then the source fails until its next daily attempt. An origin HTTP 429, 502,
-503 or 504 instead defers the chunk (`ProviderNotReadyDeferred`): the LiteSpeed origin
+503 or 504 instead defers the chunk (the shared client's `ProviderRefusedDeferred`): the LiteSpeed origin
 answers 502 to 504 on single pages for minutes while neighbouring pages still answer
 200 (2026-11-26 failed all three daily runs this way), and it answered 429 after 204
 pages on that day's fourth run. A chunk that already

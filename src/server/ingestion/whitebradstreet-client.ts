@@ -133,6 +133,8 @@ function read(
         retryNetworkErrors: false,
         jitter: false,
         maxRetryAfterMs: MAX_IN_CHUNK_RETRY_AFTER_MS,
+        // The connector keeps its own durable 429 cooldown in the cursor.
+        deferStatuses: [],
       },
       onRefusal: (failure) => {
         if (failure.refusal?.kind === "rate-limited")

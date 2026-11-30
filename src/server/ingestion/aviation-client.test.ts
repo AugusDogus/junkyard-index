@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { AviationProviderError, fetchAviationPage } from "./aviation-client";
 import { ProviderFailure } from "./provider-failure";
+import { ProviderRefusedDeferred } from "./provider-chunk-clock";
 import { AVIATION_ROOT } from "./aviation-yard-metadata";
 
 const original = globalThis.fetch;
@@ -89,8 +90,11 @@ test.each([
     expect(result._tag).toBe("Left");
     if (result._tag !== "Left") return;
     expect(result.left).toBeInstanceOf(AviationProviderError);
-    const cause =
+    const wrapped =
       result.left instanceof AviationProviderError ? result.left.cause : null;
+    // The shared client defers a 429 by default; Aviation still wraps it.
+    const cause =
+      wrapped instanceof ProviderRefusedDeferred ? wrapped.failure : wrapped;
     expect(cause).toBeInstanceOf(ProviderFailure);
     expect(cause).toMatchObject({
       fault: { kind, status, retryAfterMs: 30_000 },

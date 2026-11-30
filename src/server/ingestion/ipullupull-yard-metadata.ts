@@ -9,10 +9,7 @@ import {
   fetchProviderText,
   type ProviderRequestGate,
 } from "./provider-http-client";
-import {
-  IPULLUPULL_REQUEST_RETRY,
-  deferIPullUPullRateLimit,
-} from "./ipullupull-client";
+import { IPULLUPULL_REQUEST_RETRY } from "./ipullupull-client";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export type IPullUPullYard = Yard & { source: "ipullupull" };
@@ -215,7 +212,7 @@ function fetchMetadata(
           `Partial or paginated yard metadata from ${url}; retry the complete page.`,
         );
     },
-  }).pipe(Effect.mapError(deferIPullUPullRateLimit));
+  });
 }
 
 export function loadIPullUPullDirectory(requestGate: ProviderRequestGate) {

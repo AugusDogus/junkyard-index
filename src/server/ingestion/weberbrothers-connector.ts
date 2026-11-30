@@ -57,25 +57,6 @@ const validated = <A>(operation: string, run: () => A) =>
     try: run,
     catch: (cause) => new WeberbrothersProviderError({ operation, cause }),
   });
-/** A transient GET failure (`fetchWeberbrothersPage` defers it) becomes
- * `Option.none()` once the chunk has `advanced`, so the chunk returns its
- * validated checkpoint and the next chunk resends that GET. Before any advance
- * the deferral fails the chunk and the source retries the same cursor later. */
-const unlessTransient =
-  (advanced: boolean) =>
-  <A, E, R>(
-    request: Effect.Effect<A, E, R>,
-  ): Effect.Effect<Option.Option<A>, E, R> =>
-    request.pipe(
-      Effect.map(Option.some),
-      Effect.catchIf(
-        (error: E): boolean => advanced && ProviderChunkClock.isDeferral(error),
-        (error) =>
-          Effect.logWarning(
-            `${error instanceof Error ? error.message : String(error)} Returning this chunk's validated checkpoint so the next chunk resends this GET.`,
-          ).pipe(Effect.as(Option.none<A>())),
-      ),
-    );
 const serial = Effect.runSync(Effect.makeSemaphore(1));
 const requestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(
@@ -151,7 +132,7 @@ export function streamWeberbrothersInventoryWithRequestGate<E, R>(
             cause: "No literal next listing URL",
           });
         const html = yield* fetchWeberbrothersPage(url, gate).pipe(
-          unlessTransient(pagesProcessed > 0),
+          ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
         );
         if (Option.isNone(html)) break;
         const page: WeberbrothersCatalog = yield* validated(
@@ -183,7 +164,7 @@ export function streamWeberbrothersInventoryWithRequestGate<E, R>(
             cause: "No next native donor destination",
           });
         const html = yield* fetchWeberbrothersPage(post.url, gate).pipe(
-          unlessTransient(pagesProcessed > 0),
+          ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
         );
         if (Option.isNone(html)) break;
         const record = yield* validated("detail " + post.url, () =>
@@ -204,7 +185,7 @@ export function streamWeberbrothersInventoryWithRequestGate<E, R>(
             cause: "No corresponding opening listing",
           });
         const html = yield* fetchWeberbrothersPage(opening.url, gate).pipe(
-          unlessTransient(pagesProcessed > 0),
+          ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
         );
         if (Option.isNone(html)) break;
         const page = yield* validated("closing " + opening.url, () =>

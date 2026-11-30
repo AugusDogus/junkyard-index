@@ -12,8 +12,11 @@ import {
   ProviderCapacityDeferred,
   ProviderChunkClock,
   ProviderChunkWallTimeout,
+  ProviderNotReadyDeferred,
+  ProviderRefusedDeferred,
   ProviderTurnDeferred,
 } from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
 import {
   HostReservation,
   providerHostLease,
@@ -280,6 +283,64 @@ test("a deferred turn ends an advanced chunk early and defers one that has not a
   expect(advanced).toEqual(Option.none());
   expect(fresh).toEqual(Either.left(deferred));
   expect(other).toEqual(Either.left(new Error("HTTP 500")));
+});
+
+const refused = (retryAfterMs: number | null) =>
+  new ProviderRefusedDeferred({
+    failure: new ProviderFailure({
+      context: "Example page",
+      fault: { kind: "rate-limited", status: 429, retryAfterMs },
+    }),
+    cooldown: { delayMs: 5 * 60_000, limitMs: 60 * 60_000 },
+  });
+
+test.each([
+  [
+    "capacity",
+    new ProviderCapacityDeferred({ provider: "P", detail: "busy." }),
+  ],
+  [
+    "not ready",
+    new ProviderNotReadyDeferred({ provider: "P", detail: "late." }),
+  ],
+  ["refused", refused(null)],
+])(
+  "a %s deferral also ends an advanced chunk early and defers one that has not advanced",
+  async (_kind, deferral) => {
+    expect(
+      await Effect.runPromise(
+        ProviderChunkClock.unlessDeferred(true)(Effect.fail(deferral)),
+      ),
+    ).toEqual(Option.none());
+    const before = await Effect.runPromise(
+      Effect.either(
+        ProviderChunkClock.unlessDeferred(false)(Effect.fail(deferral)),
+      ),
+    );
+    expect(Either.isLeft(before) && before.left).toBe(deferral);
+  },
+);
+
+test("a refusal's cooldown waits at least its Retry-After; other deferrals use the source default", () => {
+  expect(ProviderChunkClock.cooldownOf(refused(null))).toEqual({
+    delayMs: 5 * 60_000,
+    limitMs: 60 * 60_000,
+  });
+  expect(ProviderChunkClock.cooldownOf(refused(20 * 60_000))).toEqual({
+    delayMs: 20 * 60_000,
+    limitMs: 60 * 60_000,
+  });
+  expect(
+    ProviderChunkClock.deferredChunkMessage(refused(20 * 60_000)),
+  ).toContain("retries this chunk in 20 minutes");
+  // A connector that wraps the deferral fails the chunk for a step retry
+  // instead, so the deferral's own message promises no cooldown.
+  expect(refused(20 * 60_000).message).not.toContain("retries this chunk");
+  expect(
+    ProviderChunkClock.cooldownOf(
+      new ProviderNotReadyDeferred({ provider: "P", detail: "late." }),
+    ),
+  ).toBeNull();
 });
 
 test("only a deferral that failed the chunk itself defers it", async () => {
