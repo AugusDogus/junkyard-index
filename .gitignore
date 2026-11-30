@@ -64,3 +64,4 @@ yarn-error.log*
 /edge/**/.alchemy/
 /edge/**/.astro/
 /.rewrite-evidence/
+/edge/apps/hosted/cloud/.generated/

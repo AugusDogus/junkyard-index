@@ -35,6 +35,7 @@
     "@effect/sql-pg": "4.1.4",
     "@junkyard-index/crawl-evidence": "workspace:*",
     "@junkyard-index/crawlers": "workspace:*",
+    "@junkyard-index/hosted-cloud-web": "workspace:*",
     "@junkyard-index/inventory": "workspace:*",
     "@junkyard-index/marketing": "workspace:*",
     "@junkyard-index/search": "workspace:*",

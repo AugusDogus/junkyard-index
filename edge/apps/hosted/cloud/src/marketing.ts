@@ -4,6 +4,8 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
 import { marketingSite } from "../alchemy.site.ts";
+import { readDocumentApi } from "./dashboard/document.ts";
+import { Dashboard, type DashboardRenderer } from "./infrastructure/dashboard-worker.ts";
 import { Api } from "./infrastructure/api-worker.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
 import { serveMakePage } from "./infrastructure/make-page-route.ts";
@@ -55,7 +57,7 @@ const fetchBinding = (
     catch: () => new AssetUnavailable(),
   }).pipe(Effect.map(HttpServerResponse.fromWeb));
 
-const serve = Effect.gen(function* () {
+const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer) {
   const request = yield* HttpServerRequest.HttpServerRequest;
 
   if (!(yield* hasOracleAccess(request.headers.authorization)))
@@ -74,8 +76,55 @@ const serve = Effect.gen(function* () {
 
   const env = yield* Cloudflare.WorkerEnvironment;
 
+  if (path === "/search") {
+    const headers = new Headers();
+
+    for (const name of ["accept", "accept-language", "user-agent"]) {
+      const value = request.headers[name];
+
+      if (value !== undefined) headers.set(name, value);
+    }
+
+    const api = yield* decodeBinding(env[Api.LogicalId]);
+    const read = readDocumentApi(url.origin, request.headers.authorization ?? "", api);
+    const response = yield* dashboard.render(new Request(url, { headers }), read);
+
+    if (request.method === "HEAD") {
+      const body = response.body;
+
+      if (body)
+        yield* Effect.tryPromise({
+          try: () => body.cancel(),
+          catch: () => new AssetUnavailable(),
+        });
+
+      return HttpServerResponse.fromWeb(new Response(null, response));
+    }
+
+    return HttpServerResponse.fromWeb(response);
+  }
+
+  if (path === "/api/dashboard/search" || path === "/api/dashboard/search-browse") {
+    if (request.method !== "GET")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
+
+    // TanStack revalidates browse links on client navigation. Accept the same
+    // fixed, parameter-free browse read that the SSR callback receives.
+    if (path === "/api/dashboard/search-browse" && url.search)
+      return HttpServerResponse.empty({ status: 404 });
+
+    if (path === "/api/dashboard/search") url.pathname = "/internal/dashboard-search";
+
+    return yield* fetchBinding(
+      yield* decodeBinding(env[Api.LogicalId]),
+      url,
+      "GET",
+      request.headers.authorization,
+    );
+  }
+
   let destination = path === "/home" ? "/" : undefined;
-  let missing = !routes.has(path) && !path.startsWith("/_astro/");
+  let missing = !routes.has(path) && !path.startsWith("/_astro/") && !path.startsWith("/assets/");
   const slug = legacyInventorySlug(path);
 
   if (sitemapKind(path) || slug) {
@@ -203,9 +252,10 @@ export default Marketing.make(
   }),
   Effect.gen(function* () {
     yield* Cloudflare.Workers.bindWorker(Api);
+    const dashboard = yield* Cloudflare.Workers.bindWorker(Dashboard);
 
     return {
-      fetch: serve.pipe(
+      fetch: serve(dashboard).pipe(
         Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
         Effect.map(HttpServerResponse.setHeader("cache-control", "private, no-store")),
       ),

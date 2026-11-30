@@ -10,6 +10,7 @@ import { databaseConnection } from "./alchemy.database.ts";
 import CrawlBudgetLive, { CrawlBudget } from "./src/crawl-budget-worker.ts";
 import CrawlEvidenceLive, { CrawlEvidence } from "./src/crawl-evidence.ts";
 
+import DashboardLive from "./src/dashboard.ts";
 import MarketingLive from "./src/marketing.ts";
 import { Marketing } from "./src/infrastructure/marketing-worker.ts";
 
@@ -33,7 +34,14 @@ export default Alchemy.Stack(
     };
   }).pipe(
     Effect.provide(
-      Layer.mergeAll(CrawlerLive, CrawlBudgetLive, CrawlEvidenceLive, ApiLive, MarketingLive),
+      Layer.mergeAll(
+        CrawlerLive,
+        CrawlBudgetLive,
+        CrawlEvidenceLive,
+        ApiLive,
+        DashboardLive,
+        MarketingLive,
+      ),
     ),
   ),
 );

@@ -22,7 +22,7 @@ module.exports = {
     },
     doNotFollow: { path: "node_modules" },
     exclude: {
-      path: "(^|/)(node_modules|dist|\\.astro|\\.agents|\\.alchemy|tools/oxlint/anti-slop)/",
+      path: "(^|/)(node_modules|dist|\\.generated|\\.astro|\\.agents|\\.alchemy|tools/oxlint/anti-slop)/",
     },
   },
 };

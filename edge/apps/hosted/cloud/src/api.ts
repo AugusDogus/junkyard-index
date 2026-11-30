@@ -6,6 +6,7 @@ import { readYardPage } from "./yard-response.ts";
 import { ByteSize, Config, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
+import { readSearchBrowse } from "./search-browse.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
@@ -104,6 +105,8 @@ export default Api.make(
         const path = new URL(req.originalUrl).pathname;
         const ready = req.method === "GET" && path === "/internal/ready";
 
+        const browse = req.method === "GET" && path === "/api/dashboard/search-browse";
+
         const searching =
           req.method === "POST" &&
           (path === "/internal/search" || path === "/internal/buyer-search");
@@ -116,7 +119,7 @@ export default Api.make(
 
         const yard = read ? YardDetailRoute.parse(path) : null;
 
-        if (!yard && !ready && !searching && !matching && !catalog && !slug)
+        if (!browse && !yard && !ready && !searching && !matching && !catalog && !slug)
           return HttpServerResponse.empty({ status: 404 });
 
         if (!(yield* hasOracleAccess(req.headers.authorization)))
@@ -132,7 +135,13 @@ export default Api.make(
                 ? readDirectorySitemap(catalog)
                 : queryReady;
 
-        const action = searching ? querySearch(path) : matching ? queryAlert : directory;
+        const action = browse
+          ? readSearchBrowse
+          : searching
+            ? querySearch(path)
+            : matching
+              ? queryAlert
+              : directory;
 
         return yield* action.pipe(
           Effect.provide(database),
