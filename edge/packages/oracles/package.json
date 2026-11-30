@@ -15,7 +15,8 @@
     "capture:inventory": "bun src/capture-inventory.ts",
     "judge:projection": "bun src/judge-projection.ts",
     "replay:search": "bun src/replay-search.ts",
-    "judge:alert-previews": "bun src/judge-alert-previews.ts"
+    "judge:alert-previews": "bun src/judge-alert-previews.ts",
+    "judge:alert-windows": "bun src/judge-alert-windows.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
