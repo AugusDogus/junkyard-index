@@ -1,7 +1,8 @@
 import * as Alchemy from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 
+import ApiLive, { Api } from "./src/api.ts";
 import { databaseConnection } from "./alchemy.database.ts";
 import CrawlEvidenceLive, { CrawlEvidence } from "./src/crawl-evidence.ts";
 
@@ -16,6 +17,6 @@ export default Alchemy.Stack(
     yield* databaseConnection;
     const collector = yield* CrawlEvidence;
 
-    return { crawlEvidenceUrl: collector.url };
-  }).pipe(Effect.provide(CrawlEvidenceLive)),
+    return { crawlEvidenceUrl: collector.url, apiUrl: (yield* Api).url };
+  }).pipe(Effect.provide(Layer.mergeAll(CrawlEvidenceLive, ApiLive))),
 );
