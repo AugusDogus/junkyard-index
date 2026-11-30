@@ -16,7 +16,7 @@ const FetchBinding = Schema.declare(
 
 class AssetUnavailable extends Schema.TaggedError<AssetUnavailable>()("AssetUnavailable", {}) {}
 
-const documents = new Set(["/home", "/privacy", "/terms", "/cars"]);
+const documents = new Set(["/home", "/privacy", "/terms", "/cars", "/chains"]);
 
 const routes = new Set([
   ...documents,
@@ -94,12 +94,21 @@ const serve = Effect.gen(function* () {
     }
   }
 
+  const assets = yield* decodeBinding(env.ASSETS);
+
+  if (/^\/chains\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(path)) {
+    url.pathname = path + "/index.html";
+    const page = yield* fetchBinding(assets, url, request.method);
+
+    if (page.status !== 404) return page;
+  }
+
   if (destination) url.pathname = "/home/index.html";
   else if (missing) url.pathname = "/404.html";
   else if (documents.has(path)) url.pathname = `${path}/index.html`;
   else if (path === "/opengraph-image") url.pathname = "/social-card.png";
 
-  const response = yield* fetchBinding(yield* decodeBinding(env.ASSETS), url, request.method);
+  const response = yield* fetchBinding(assets, url, request.method);
 
   if ((destination || missing) && response.status !== 200)
     return HttpServerResponse.empty({ status: 503 });
