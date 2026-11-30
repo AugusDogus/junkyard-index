@@ -45,7 +45,9 @@
     "capture:yard-context": "bun src/capture-yard-context.ts",
     "capture:billing-state": "bun src/capture-billing-state.ts",
     "import:billing-state": "bun src/import-billing-state.ts",
-    "capture:billing-rollback-roster": "bun src/capture-billing-rollback-roster.ts"
+    "capture:billing-rollback-roster": "bun src/capture-billing-rollback-roster.ts",
+    "capture:polar-ledger": "bun src/capture-polar-ledger.ts",
+    "import:polar-ledger": "bun src/import-polar-ledger.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
