@@ -3,12 +3,7 @@ import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Option, Schema } from "effect";
 import { recordedFirstHit } from "./recorded-first-hit.ts";
 
-import {
-  ObservedRequest,
-  ObservedPage,
-  PublicVin,
-  PairedSubmission,
-} from "./shadow-observation-page.ts";
+import { ObservedRequest, ObservedPage, PublicVin } from "./shadow-observation-page.ts";
 
 const optional = Schema.optionalKey;
 const natural = Schema.Natural;
@@ -134,7 +129,14 @@ function matchesAnswer(
 }
 
 // A clipped candidate remains a possible collision until a trusted field rules it out.
-export function compareShadowBatch(b: typeof PairedSubmission.Type, log: typeof ArchivedLog.Type) {
+export function compareShadowBatch(
+  b: {
+    grant: { hiddenSources: readonly IngestionSource[] } | null;
+    pages: readonly (typeof ObservedPage.Type)[];
+    batchSize: number;
+  },
+  log: typeof ArchivedLog.Type,
+) {
   if (
     !b.grant ||
     !b.pages.length ||
