@@ -1,3 +1,5 @@
+import { parseProviderUrl } from "./provider-url.ts";
+
 /**
  * The photo CDN many yards' sites share (31 yards, among them Allied, Pratt
  * and Linders, on 2026-11-29). It serves any request with a User-Agent but answers 403 to one
@@ -17,7 +19,7 @@ export const YardPhotoRelay = {
    * only a browser can load.
    */
   wsrvSource(src: string, appOrigin: string): string | null {
-    const url = URL.canParse(src) ? new URL(src) : null;
+    const url = parseProviderUrl(src);
 
     if (url?.origin !== CDN_ORIGIN) return src;
 
