@@ -19,7 +19,8 @@
     "build:search": "bun src/build-search.ts",
     "seed:chain-pages": "bun src/seed-chain-pages.ts",
     "seed:make-pages": "bun src/seed-make-pages.ts",
-    "seed:region-pages": "bun src/seed-region-pages.ts"
+    "seed:region-pages": "bun src/seed-region-pages.ts",
+    "seed:publication-history": "bun src/seed-publication-history.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
