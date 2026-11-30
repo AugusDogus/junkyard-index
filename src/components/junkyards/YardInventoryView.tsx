@@ -2,6 +2,7 @@ import type { DormantYard } from "~/lib/dormant-yard";
 import type { HiddenSources } from "~/lib/hidden-source";
 import { buildSearchUrl } from "~/lib/search-utils";
 import { YardAddress } from "~/lib/yard-address";
+import { appleMapsUrl, googleDirectionsUrl } from "~/lib/yard-details";
 import { YardService } from "~/lib/yard-service";
 import { isIngestionSource } from "~/lib/ingestion-source";
 import { ArrowUpRight, MapPin, Phone } from "lucide-react";
@@ -422,7 +423,11 @@ function YardContact({
       )}
       <div className="mt-3 flex flex-wrap gap-3 sm:mt-5">
         <Button asChild size="xl">
-          <a href={yard.mapsUrl} target="_blank" rel="noopener noreferrer">
+          <a
+            href={googleDirectionsUrl(yard)}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
             Directions
             <ArrowUpRight aria-hidden="true" data-icon="inline-end" />
           </a>
@@ -433,7 +438,11 @@ function YardContact({
           size="xl"
           className="active:bg-paper-2"
         >
-          <a href={yard.appleMapsUrl} target="_blank" rel="noopener noreferrer">
+          <a
+            href={appleMapsUrl(yard)}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
             Apple Maps
             <ArrowUpRight aria-hidden="true" data-icon="inline-end" />
           </a>

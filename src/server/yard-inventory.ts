@@ -31,6 +31,7 @@ import { loadSourcePublishedAt as loadOneSourcePublishedAt } from "~/server/inge
 import {
   getDormantYardCandidates,
   getHomepageYards,
+  YARD_SHAPE,
 } from "~/server/homepage-yards";
 import { StateNewArrivals } from "~/server/state-new-arrivals";
 import { cacheShownInventory } from "~/server/source-control/hidden-sources-loader";
@@ -424,7 +425,7 @@ export const getDormantYards = cacheShownInventory(
     ]);
     return DormantYard.pages(listed, candidates, Date.now());
   },
-  ["dormant-yards-v1", ...RETIRED_INGESTION_SOURCES],
+  ["dormant-yards-v1", YARD_SHAPE, ...RETIRED_INGESTION_SOURCES],
 );
 
 const NEARBY_YARDS = 6;
@@ -453,7 +454,7 @@ const getRegionYardRoutes = cacheShownInventory(
           { source: yard.source, code: yard.code },
         ]),
     ),
-  ["yard-routes-v2", ...RETIRED_INGESTION_SOURCES],
+  ["yard-routes-v2", YARD_SHAPE, ...RETIRED_INGESTION_SOURCES],
 );
 
 /** What a yard's pages show around its vehicles. */
@@ -545,7 +546,7 @@ const getYardContext = cacheShownInventory(
       dormant: dormantYard?.dormant ?? null,
     };
   },
-  ["yard-context-v3", ...RETIRED_INGESTION_SOURCES],
+  ["yard-context-v3", YARD_SHAPE, ...RETIRED_INGESTION_SOURCES],
 );
 
 /** The summary of a yard that shows no vehicles. */

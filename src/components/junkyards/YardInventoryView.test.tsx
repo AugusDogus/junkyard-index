@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { ComponentProps } from "react";
 import { HiddenSources } from "~/lib/hidden-source";
-import { getYardDetails } from "~/lib/yard-details";
+import {
+  appleMapsUrl,
+  getYardDetails,
+  googleDirectionsUrl,
+} from "~/lib/yard-details";
 import { YardInventory, type YardVehicle } from "~/lib/yard-inventory";
 import type { RoutedYard } from "~/server/yard-inventory";
 import type { YardInventoryView } from "./YardInventoryView";
@@ -199,12 +203,36 @@ describe("YardInventoryView directions", () => {
       props([vehicle("VIN00001", "2026-10-01T00:00:00.000Z")]),
     );
     const escaped = (url: string) => url.replaceAll("&", "&amp;");
-    expect(html).toContain(`href="${escaped(yard.mapsUrl)}"`);
-    expect(html).toContain(`href="${escaped(yard.appleMapsUrl)}"`);
-    expect(yard.mapsUrl).toStartWith("https://www.google.com/maps/dir/");
-    expect(yard.appleMapsUrl).toStartWith("https://maps.apple.com/");
+    expect(html).toContain(`href="${escaped(googleDirectionsUrl(yard))}"`);
+    expect(html).toContain(`href="${escaped(appleMapsUrl(yard))}"`);
+    expect(googleDirectionsUrl(yard)).toStartWith(
+      "https://www.google.com/maps/dir/",
+    );
+    expect(appleMapsUrl(yard)).toStartWith("https://maps.apple.com/");
     expect(text(html)).toContain("Directions");
     expect(text(html)).toContain("Apple Maps");
+  });
+
+  test("links a yard cached before the map links existed by its address", async () => {
+    // What a deploy before Apple Maps cached: a place search and no Apple link.
+    const cached = {
+      mapsUrl: "https://www.google.com/maps/search/?api=1&query=old",
+    };
+    const html = await render({
+      ...props([vehicle("VIN00001", "2026-10-01T00:00:00.000Z")]),
+      yard: { ...yard, ...cached },
+    });
+    expect(html).not.toContain("maps/search");
+    const hrefs = (label: string) =>
+      [...html.matchAll(/<a [^>]*>([^<]*)</g)]
+        .filter((match) => match[1] === label)
+        .map((match) => match[0].match(/href="([^"]+)"/)?.[1] ?? null);
+    expect(hrefs("Directions")).toEqual([
+      googleDirectionsUrl(yard).replaceAll("&", "&amp;"),
+    ]);
+    expect(hrefs("Apple Maps")).toEqual([
+      appleMapsUrl(yard).replaceAll("&", "&amp;"),
+    ]);
   });
 });
 

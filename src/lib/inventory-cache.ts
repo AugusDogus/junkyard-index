@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { unstable_cache } from "next/cache";
 import { retryTursoRead } from "~/lib/turso-read-retry";
 
@@ -42,13 +43,29 @@ export type ChangedInventorySources =
     };
 
 /**
+ * A key part that changes whenever `sample` does: a hash of its JSON. Cached
+ * entries outlive deployments, so an entry holding values built by shared
+ * code (such as the yard builder every yard listing caches) keys on that
+ * code's output for a fixed input. A deploy that changes what the builder
+ * returns then misses the entries an earlier deploy stored, instead of
+ * rendering new code over old values, and an unchanged builder keeps them.
+ */
+export function cacheShape(sample: unknown): string {
+  return createHash("sha256")
+    .update(JSON.stringify(sample))
+    .digest("hex")
+    .slice(0, 16);
+}
+
+/**
  * Caches an inventory loader under `keyParts` and its arguments alone.
  * `unstable_cache` also keys entries on the loader's source text, and each
  * route bundle minifies the same loader differently, so a sitemap and a page
  * would each run the query. Binding hides the source text. Cached entries
  * outlive deployments and keep the tags they were stored with: bump the
  * version in `keyParts` whenever the loader's query, result shape or tags
- * change. Loaders are reads, so a transient Turso
+ * change, and key on `cacheShape` of any shared builder whose values it
+ * stores. Loaders are reads, so a transient Turso
  * gateway error is retried (`retryTursoRead`) before the render fails.
  * `extraTags` also expire the entries, alongside the inventory tag.
  */

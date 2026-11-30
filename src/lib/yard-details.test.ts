@@ -54,9 +54,9 @@ describe("yard directory metadata", () => {
       { ...inventory, source: "row52" },
       parsed.data,
     );
-    expect(new URL(details.mapsUrl).searchParams.get("destination")).toBe(
-      "Kiker's U Pull It, 5795 Stockdale Rd, Paso Robles, CA, 93446",
-    );
+    expect(
+      new URL(googleDirectionsUrl(details)).searchParams.get("destination"),
+    ).toBe("Kiker's U Pull It, 5795 Stockdale Rd, Paso Robles, CA, 93446");
     expect(
       getYardDetails(
         { ...inventory, source: "row52" },
@@ -70,7 +70,9 @@ describe("yard directory metadata", () => {
     expect(details.website?.kind).toBe("yard");
     expect(details.website?.href ?? null).toBe(metadata.websiteUrl);
     expect(details.phone).toBe(metadata.phone);
-    expect(new URL(details.mapsUrl).searchParams.get("destination")).toBe(
+    expect(
+      new URL(googleDirectionsUrl(details)).searchParams.get("destination"),
+    ).toBe(
       "Pull-A-Part - Montgomery, 4526 Norman Bridge Rd, Montgomery, AL, 36105",
     );
     expect(details.lat).toBe(inventory.lat);
@@ -78,7 +80,7 @@ describe("yard directory metadata", () => {
 
   test("routes to the yard in Google Maps and in Apple Maps", () => {
     const details = getYardDetails(inventory, metadata);
-    const google = new URL(details.mapsUrl);
+    const google = new URL(googleDirectionsUrl(details));
     expect(`${google.origin}${google.pathname}`).toBe(
       "https://www.google.com/maps/dir/",
     );
@@ -86,7 +88,7 @@ describe("yard directory metadata", () => {
     expect(google.searchParams.get("destination")).toBe(
       "Pull-A-Part - Montgomery, 4526 Norman Bridge Rd, Montgomery, AL, 36105",
     );
-    const apple = new URL(details.appleMapsUrl);
+    const apple = new URL(appleMapsUrl(details));
     expect(`${apple.origin}${apple.pathname}`).toBe("https://maps.apple.com/");
     expect(apple.searchParams.get("daddr")).toBe(
       "4526 Norman Bridge Rd, Montgomery, AL, 36105",

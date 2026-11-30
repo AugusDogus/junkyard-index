@@ -18,7 +18,11 @@ type InventoryYard = {
 
 type YardMetadata = Omit<Yard, "source" | "code">;
 
-/** What the directions links route to: the yard's name and street address. */
+/**
+ * What the directions links route to: the yard's name and street address.
+ * Links build their URLs from these where they render, so a yard cached
+ * before a URL format changed still links to the right place.
+ */
 export type YardDestination = {
   name: string;
   address: string | null;
@@ -78,7 +82,6 @@ export function getYardDetails(
     state,
     postalCode: metadata?.postalCode,
   });
-  const destination = { name, address, city, state, postalCode };
   return {
     service: isIngestionSource(yard.source)
       ? YardService.resolve(yard.source, yard.code)
@@ -103,7 +106,5 @@ export function getYardDetails(
     }),
     phone: metadata?.phone ?? null,
     email: metadata?.email ?? null,
-    mapsUrl: googleDirectionsUrl(destination),
-    appleMapsUrl: appleMapsUrl(destination),
   };
 }

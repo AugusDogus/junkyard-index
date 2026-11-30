@@ -38,6 +38,7 @@ function run(scenario: string): unknown {
       yard("row52", "9", "Far Away", "Denver", "CO", 39.7, -105),
     ];
     mock.module("~/server/homepage-yards", () => ({
+      YARD_SHAPE: "test",
       getDormantYardCandidates: async () => [],
       getHomepageYards: async () => {
         globalThis.directoryReads++;
