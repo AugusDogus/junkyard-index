@@ -186,7 +186,14 @@ export function savedSearchUrl(query: string, filters: SavedSearchFilters): Sear
 export function savedSearchCriteria(url: SearchUrl) {
   const { facets, area, radius, expression } = url;
   const text = url.query?.trim() ?? "";
-  const vin = !expression && Boolean(alertVinGroups(text));
+
+  // The production save dialog treats a VIN-shaped draft as a VIN. The command
+  // schema then rejects incomplete patterns instead of saving them as keywords.
+  const vin =
+    !expression &&
+    (["[", "]", "*"].some((symbol) => text.includes(symbol)) ||
+      (text.length === 17 && !/\s/u.test(text)));
+
   const years = url.minYear !== undefined || url.maxYear !== undefined;
   const yardTypes = url.yardTypes ?? ["self_service"];
 

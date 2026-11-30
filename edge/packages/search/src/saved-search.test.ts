@@ -71,3 +71,10 @@ test("rejects unsupported criteria and user-owned authority at the inbound comma
   ])
     expect(decode({ ...create, ...change })._tag).toBe("None");
 });
+
+test("a malformed 17-position saved-search draft is rejected by the command boundary", () => {
+  const criteria = savedSearchCriteria({ query: "Austin/Mg/Triumph" });
+  expect(Schema.is(SavedSearchCommand)({ action: "create", name: "Make", ...criteria })).toBe(
+    false,
+  );
+});
