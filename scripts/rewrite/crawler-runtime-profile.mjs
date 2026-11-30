@@ -188,7 +188,14 @@ const cfg :W.Config = (
       preservedPhotos:final.preservedPhotos-initial.preservedPhotos,
       endOfInput:final.endOfInput-initial.endOfInput,storageCalls:final.storageCalls-initial.storageCalls};
     const expected = whole.result.publicationDigest ?? whole.result.digest;
-    assert.match(expected, /^[a-f0-9]{64}$/);
+    // The earlier crawler at 26d80ad5 produced these ordered publications
+    // independently from the same generated native responses.
+    const pins = {
+      lambert: "f9c8c82c097e4005dbe7a58ee8f7e9045ec13cb26fec99df50fa4257d5276c1e",
+      norbs: "cf5f8ec192711245f9a37215ca918bc8233d79fed22f14b6f4153e6bce8bd56c",
+      chesterfield: "485729acf157f340507de6b66002c2a021bc8392295e69944206e899d357b098",
+    };
+    assert.equal(expected, pins[provider], "Publication differs from the pre-checkpoint implementation.");
     assert.equal(bounded.terminal.publicationDigest ?? bounded.terminal.digest, expected,
       "Resumed publication differs from the single-invocation baseline.");
     measured = { whole, bounded };
