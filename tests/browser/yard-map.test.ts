@@ -561,3 +561,49 @@ test("markers redraw sharp when the screen's density changes without a resize", 
     await closePage(page);
   }
 }, 20_000);
+
+test("a zoom works in Safari before 17.4, which has no AbortSignal.any", async () => {
+  const page = await createPage(browser, {
+    viewport: { width: 1280, height: 900 },
+  });
+  try {
+    page.setDefaultTimeout(5_000);
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await serveFixture(page, Promise.resolve());
+    await page.addInitScript(() => {
+      Reflect.deleteProperty(AbortSignal, "any");
+    });
+    await page.goto("http://yard-map.test/?at=40%2C-97%2C8");
+    await page.locator(".yard-map-pin").first().waitFor();
+
+    await page.getByRole("button", { name: "Zoom in" }).click();
+    await page.waitForURL("http://yard-map.test/?at=40%2C-97%2C9");
+    expect(errors).toEqual([]);
+  } finally {
+    await closePage(page);
+  }
+}, 20_000);
+
+test("a zoom whose tiles stall gives up after 10 seconds and keeps the last view", async () => {
+  const page = await createPage(browser, {
+    viewport: { width: 1280, height: 900 },
+  });
+  try {
+    page.setDefaultTimeout(5_000);
+    await serveFixture(page, Promise.resolve());
+    await page.goto("http://yard-map.test/?at=40%2C-97%2C8");
+    await page.locator(".yard-map-pin").first().waitFor();
+    // Tiles for the next zoom never answer.
+    await page.route(/^https:\/\/tile\.openstreetmap\.org\/(9|10)\//, () => {});
+
+    await page.getByRole("button", { name: "Zoom in" }).click();
+    await page.getByText("Loading map…").waitFor();
+    await page
+      .getByText("This map area could not load.", { exact: false })
+      .waitFor({ timeout: 12_000 });
+    expect(new URL(page.url()).search).toBe("?at=40%2C-97%2C8");
+  } finally {
+    await closePage(page);
+  }
+}, 25_000);

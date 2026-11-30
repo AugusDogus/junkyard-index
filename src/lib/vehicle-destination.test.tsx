@@ -606,6 +606,25 @@ test.each([
     });
   },
 );
+test("Budget links resolve in Safari before 18, which has no URL.parse", () => {
+  const parse = Object.getOwnPropertyDescriptor(URL, "parse");
+  Reflect.deleteProperty(URL, "parse");
+  try {
+    const href =
+      "https://budgetupullit.com/current-inventory/?make=FORD&model=";
+    expect(
+      VehicleDestination.resolve({ source: "budget", detailsUrl: href }),
+    ).toMatchObject({ kind: "manual-search", href });
+    expect(
+      VehicleDestination.resolve({ source: "budget", detailsUrl: "not a url" }),
+    ).toMatchObject({
+      kind: "manual-search",
+      href: "https://budgetupullit.com/current-inventory/",
+    });
+  } finally {
+    if (parse) Object.defineProperty(URL, "parse", parse);
+  }
+});
 describe("arrival dates across search cards and notifications", () => {
   test.each(["2026-11-16T12:00:00Z", "", "garbage"])(
     "reads pending legacy notification date %j",

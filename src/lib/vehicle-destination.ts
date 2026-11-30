@@ -145,7 +145,8 @@ function resolve(
           ]
         : [];
   if (vehicle.source === "budget") {
-    const url = yardUrl ? URL.parse(yardUrl) : null;
+    // URL.parse needs Safari 18; Next.js polyfills URL.canParse.
+    const url = yardUrl && URL.canParse(yardUrl) ? new URL(yardUrl) : null;
     const owned =
       url &&
       url.origin === "https://budgetupullit.com" &&

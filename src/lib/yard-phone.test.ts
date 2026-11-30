@@ -17,3 +17,8 @@ test.each([
 ])("builds a dialable link for %s", (phone, href) => {
   expect(yardPhoneHref(phone)).toBe(href);
 });
+
+test("uses no regex lookbehind, a syntax error before Safari 16.4", async () => {
+  const source = await Bun.file(`${import.meta.dir}/yard-phone.ts`).text();
+  expect(source).not.toMatch(/\(\?<[=!]/);
+});

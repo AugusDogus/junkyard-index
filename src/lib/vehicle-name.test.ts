@@ -264,3 +264,8 @@ test("sameSlug ignores hyphens and case", () => {
   expect(VehicleName.sameSlug("civic", "CIVIC")).toBe(true);
   expect(VehicleName.sameSlug("civic", "accord")).toBe(false);
 });
+
+test("uses no regex lookbehind, a syntax error before Safari 16.4", async () => {
+  const source = await Bun.file(`${import.meta.dir}/vehicle-name.ts`).text();
+  expect(source).not.toMatch(/\(\?<[=!]/);
+});
