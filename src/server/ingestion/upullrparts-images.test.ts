@@ -113,10 +113,20 @@ test.each(["HTTP 503", "timeout"])(
     expect(result._tag).toBe("Left");
     if (result._tag === "Left")
       expect(result.left.message).toContain(
-        failure === "timeout" ? "timed out" : "HTTP status 503",
+        failure === "timeout" ? "timed out" : "HTTP 503",
       );
   },
 );
+
+test("HTTP 500 is a failed lookup, not a retry", async () => {
+  const requests = respond({ success: 0 }, 500);
+  const result = await Effect.runPromise(
+    Effect.either(fetchUpullRPartsImage("UG072546")),
+  );
+  expect(requests()).toBe(1);
+  expect(result._tag).toBe("Left");
+  if (result._tag === "Left") expect(result.left.message).toContain("HTTP 500");
+});
 
 test("invalid JSON is a failed lookup, not a retry or an empty photo list", async () => {
   let requests = 0;

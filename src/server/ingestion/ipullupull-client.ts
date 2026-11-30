@@ -8,6 +8,7 @@ import {
   ProviderChunkClock,
   ProviderNotReadyDeferred,
 } from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
 import {
   fetchProviderResponse,
   type ProviderRequestGate,
@@ -34,24 +35,18 @@ export const IPULLUPULL_REQUEST_RETRY = {
   retryableStatusCodes: [502, 503, 504],
 } as const satisfies Partial<ProviderRetryPolicy>;
 
-/** The chunk deferral for a rate-limited `response`, or null for any other
- * status. */
-export function ipullUPullRateLimit(response: Response, context: string) {
-  if (response.status !== 429) return null;
-  const retryAfter = response.headers.get("Retry-After");
+/** A rate-limited request's shared `ProviderFailure` becomes the chunk
+ * deferral; any other error is returned unchanged. */
+export function deferIPullUPullRateLimit<E>(
+  error: E,
+): E | ProviderNotReadyDeferred {
+  if (!(error instanceof ProviderFailure)) return error;
+  const refusal = error.refusal;
+  if (refusal?.kind !== "rate-limited") return error;
   return new ProviderNotReadyDeferred({
     provider: "iPull-uPull",
-    detail: `${context} answered HTTP 429 Too Many Requests${retryAfter === null ? "" : ` (Retry-After ${retryAfter}${/^\d+$/.test(retryAfter) ? " s" : ""})`}. The crawl stopped at this refusal without retrying it.`,
+    detail: `${error.context} answered HTTP 429 Too Many Requests${refusal.retryAfterMs === null ? "" : ` (Retry-After ${Math.ceil(refusal.retryAfterMs / 1000)} s)`}. The crawl stopped at this refusal without retrying it.`,
   });
-}
-
-/** `response` unchanged, or its rate-limit deferral. */
-export function refuseIPullUPullRateLimit(
-  response: Response,
-  context: string,
-): Effect.Effect<Response, ProviderNotReadyDeferred> {
-  const rateLimit = ipullUPullRateLimit(response, context);
-  return rateLimit ? Effect.fail(rateLimit) : Effect.succeed(response);
 }
 
 export class IPullUPullProviderError extends Data.TaggedError(
@@ -129,9 +124,7 @@ export function fetchIPullUPullCatalog(requestGate?: ProviderRequestGate) {
     requestGate,
     retry: IPULLUPULL_REQUEST_RETRY,
   }).pipe(
-    Effect.flatMap((response) =>
-      refuseIPullUPullRateLimit(response, "iPull-uPull CSV export"),
-    ),
+    Effect.mapError(deferIPullUPullRateLimit),
     Effect.flatMap((response) =>
       Effect.tryPromise({
         try: async (signal) => {

@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
-import { fetchAviationPage } from "./aviation-client";
+import { AviationProviderError, fetchAviationPage } from "./aviation-client";
+import { ProviderFailure } from "./provider-failure";
 import { AVIATION_ROOT } from "./aviation-yard-metadata";
 
 const original = globalThis.fetch;
@@ -67,3 +68,32 @@ test("Aviation does not fetch hidden inventory failures, donor details, images o
     );
   expect(requests).toBe(0);
 });
+
+test.each([
+  { status: 429, kind: "rate-limited" },
+  { status: 503, kind: "origin-unavailable" },
+])(
+  "Aviation HTTP $status reaches its error as the shared $kind failure, not its own non-200 check",
+  async ({ status, kind }) => {
+    globalThis.fetch = Object.assign(
+      async () =>
+        new Response("busy", {
+          status,
+          headers: { "content-type": "text/html", "retry-after": "30" },
+        }),
+      { preconnect: original.preconnect },
+    );
+    const result = await Effect.runPromise(
+      Effect.either(fetchAviationPage(AVIATION_ROOT)),
+    );
+    expect(result._tag).toBe("Left");
+    if (result._tag !== "Left") return;
+    expect(result.left).toBeInstanceOf(AviationProviderError);
+    const cause =
+      result.left instanceof AviationProviderError ? result.left.cause : null;
+    expect(cause).toBeInstanceOf(ProviderFailure);
+    expect(cause).toMatchObject({
+      fault: { kind, status, retryAfterMs: 30_000 },
+    });
+  },
+);

@@ -1,23 +1,26 @@
 import { fetchCrawlDocument } from "./crawl-traffic";
 import { Clock, Duration, Effect, Schedule, Schema } from "effect";
-import {
-  ProviderRequestError,
-  RequestTimeoutError,
-  RetryableHttpStatusError,
-} from "./errors";
+import { ProviderRequestError, RequestTimeoutError } from "./errors";
+import { ProviderFailure } from "./provider-failure";
 
 const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 const DEFAULT_RETRYABLE_STATUS_CODES = [429, 502, 503, 504] as const;
-const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+/** A recorded Retry-After never exceeds a day, so a huge or overflowing value
+ * stays finite and serializable. */
+const MAX_RECORDED_RETRY_AFTER_MS = 24 * 60 * 60_000;
 
 export type ProviderRetryPolicy = {
   timeoutMs: number;
   retryLimit: number;
   retryBaseDelayMs: number;
+  /** Refusals (429 and 5xx) retried in place; any other refusal fails at once. */
   retryableStatusCodes: ReadonlyArray<number>;
   retryNetworkErrors: boolean;
   jitter: boolean;
+  /** The longest Retry-After waited out in place. A longer one fails at once,
+   * so a step never sleeps for a provider's long cooldown. */
+  maxRetryAfterMs: number;
 };
 
 const DEFAULT_RETRY_POLICY: ProviderRetryPolicy = {
@@ -27,6 +30,7 @@ const DEFAULT_RETRY_POLICY: ProviderRetryPolicy = {
   retryableStatusCodes: DEFAULT_RETRYABLE_STATUS_CODES,
   retryNetworkErrors: true,
   jitter: true,
+  maxRetryAfterMs: 60_000,
 };
 
 export interface ProviderRequestGate {
@@ -42,7 +46,11 @@ type ProviderRequestParams = {
   body?: string;
   headers?: Record<string, string> | (() => Record<string, string>);
   requestGate?: ProviderRequestGate;
+  /** Runs on a response that is not a refusal: HTTP 429 and 5xx fail as a
+   * `ProviderFailure` before it is called. */
   onResponse?: (response: Response) => void;
+  /** Observes every refusal, including ones retried in place. */
+  onRefusal?: (failure: ProviderFailure) => void;
   retry?: Partial<ProviderRetryPolicy>;
 };
 
@@ -53,8 +61,15 @@ function resolveRetryPolicy(
 }
 
 function isRetryableError(error: Error, policy: ProviderRetryPolicy): boolean {
+  if (error instanceof ProviderFailure) {
+    const refusal = error.refusal;
+    return (
+      refusal !== null &&
+      policy.retryableStatusCodes.includes(refusal.status) &&
+      (refusal.retryAfterMs ?? 0) <= policy.maxRetryAfterMs
+    );
+  }
   return (
-    error instanceof RetryableHttpStatusError ||
     error instanceof RequestTimeoutError ||
     (policy.retryNetworkErrors && error instanceof ProviderRequestError)
   );
@@ -99,17 +114,32 @@ export function parseRetryAfterMs(value: string | null, now: number): number {
     : Math.max(0, retryAt - now);
 }
 
-function prepareRetryDelay(delayMs: number): Effect.Effect<number> {
-  return Effect.gen(function* () {
-    if (!Number.isFinite(delayMs)) return yield* Effect.never;
-    let remainingMs = delayMs;
-    // Effect's live clock treats larger individual sleeps as infinite.
-    while (remainingMs > MAX_TIMER_DELAY_MS) {
-      yield* Effect.sleep(MAX_TIMER_DELAY_MS);
-      remainingMs -= MAX_TIMER_DELAY_MS;
-    }
-    return remainingMs;
-  });
+/** The refusal `response` carries, if it is HTTP 429 or 5xx. */
+function refusalOf(
+  response: Response,
+  context: string,
+  now: number,
+): ProviderFailure | null {
+  const header = response.headers.get("Retry-After");
+  const retryAfterMs =
+    header === null
+      ? null
+      : Math.min(parseRetryAfterMs(header, now), MAX_RECORDED_RETRY_AFTER_MS);
+  if (response.status === 429)
+    return new ProviderFailure({
+      context,
+      fault: { kind: "rate-limited", status: 429, retryAfterMs },
+    });
+  if (response.status >= 500 && response.status <= 599)
+    return new ProviderFailure({
+      context,
+      fault: {
+        kind: "origin-unavailable",
+        status: response.status,
+        retryAfterMs,
+      },
+    });
+  return null;
 }
 
 function buildRetrySchedule(policy: ProviderRetryPolicy) {
@@ -121,13 +151,17 @@ function buildRetrySchedule(policy: ProviderRetryPolicy) {
   return backoff.pipe(
     Schedule.zipRight(Schedule.identity<Error>()),
     Schedule.whileInput((error) => isRetryableError(error, policy)),
-    // Apply the provider's minimum after jitter so it cannot shorten the wait.
-    Schedule.modifyDelayEffect((error, delay) =>
-      prepareRetryDelay(
-        error instanceof RetryableHttpStatusError
-          ? Math.max(Duration.toMillis(delay), error.retryAfterMs)
-          : Duration.toMillis(delay),
-      ).pipe(Effect.map(Duration.millis)),
+    // Apply the provider's minimum after jitter so it cannot shorten the
+    // wait. `isRetryableError` bounds it by `maxRetryAfterMs`.
+    Schedule.modifyDelay((error, delay) =>
+      Duration.millis(
+        Math.max(
+          Duration.toMillis(delay),
+          (error instanceof ProviderFailure
+            ? error.refusal?.retryAfterMs
+            : null) ?? 0,
+        ),
+      ),
     ),
   );
 }
@@ -140,7 +174,8 @@ export function fetchProviderResponse(
     const requestHeaders =
       typeof params.headers === "function" ? params.headers() : params.headers;
     const response = yield* Effect.tryPromise({
-      try: () =>
+      // Interrupting the request aborts the fetch as well as the timeout.
+      try: (interruption) =>
         fetchCrawlDocument(
           params.url,
           {
@@ -152,7 +187,10 @@ export function fetchProviderResponse(
               Accept: "application/json,text/html;q=0.9,*/*;q=0.8",
               ...requestHeaders,
             },
-            signal: AbortSignal.timeout(policy.timeoutMs),
+            signal: AbortSignal.any([
+              interruption,
+              AbortSignal.timeout(policy.timeoutMs),
+            ]),
           },
           params.yard,
         ),
@@ -165,26 +203,28 @@ export function fetchProviderResponse(
           : new ProviderRequestError({ context: params.context, cause }),
     });
 
+    // Classify a refusal before onResponse, so a hook that rejects every
+    // non-200 cannot turn a 429 or 5xx into a generic error.
+    const refusal = refusalOf(
+      response,
+      params.context,
+      yield* Clock.currentTimeMillis,
+    );
+    if (refusal) {
+      // Release the connection; a failed cancel leaves nothing to recover.
+      yield* Effect.promise(() =>
+        (response.body?.cancel() ?? Promise.resolve()).catch(() => undefined),
+      );
+      params.onRefusal?.(refusal);
+      return yield* Effect.fail(refusal);
+    }
+
     if (params.onResponse) {
       yield* Effect.try({
         try: () => params.onResponse?.(response),
         catch: (cause) =>
           new ProviderRequestError({ context: params.context, cause }),
       });
-    }
-
-    if (policy.retryableStatusCodes.includes(response.status)) {
-      const now = yield* Clock.currentTimeMillis;
-      return yield* Effect.fail(
-        new RetryableHttpStatusError({
-          context: params.context,
-          status: response.status,
-          retryAfterMs: parseRetryAfterMs(
-            response.headers.get("Retry-After"),
-            now,
-          ),
-        }),
-      );
     }
     return response;
   });

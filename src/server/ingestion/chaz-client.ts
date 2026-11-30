@@ -1,6 +1,6 @@
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Effect } from "effect";
-import { RetryableHttpStatusError } from "./errors";
+import { ProviderFailure } from "./provider-failure";
 import {
   ProviderChunkClock,
   ProviderNotReadyDeferred,
@@ -29,8 +29,10 @@ export class ChazProviderError extends Data.TaggedError("ChazProviderError")<{
 /** The LiteSpeed origin answers these for minutes on single pages while its
  * neighbours still answer 200 (production 2026-11-26), and rate limits with
  * 429 after a few hundred pages in a day of reruns, so they defer the chunk
- * instead of failing the run. */
-const ORIGIN_UNAVAILABLE_STATUSES = [429, 502, 503, 504];
+ * instead of failing the run. Other refusals, such as HTTP 500, stay fatal. */
+const ORIGIN_UNAVAILABLE_STATUSES: ReadonlySet<number> = new Set([
+  429, 502, 503, 504,
+]);
 
 /** One native page inside its URG host slot. The caller's own pacing gate
  * belongs outside the shared host turn, so it does not hold the lane. */
@@ -54,12 +56,10 @@ export function fetchChazPage(url: string) {
         retry: {
           timeoutMs: 20_000,
           retryLimit: 0,
-          retryableStatusCodes: ORIGIN_UNAVAILABLE_STATUSES,
+          retryableStatusCodes: [],
           retryNetworkErrors: false,
         },
         onResponse: (response) => {
-          // The shared client raises these as RetryableHttpStatusError.
-          if (ORIGIN_UNAVAILABLE_STATUSES.includes(response.status)) return;
           if (
             response.status !== 200 ||
             response.redirected ||
@@ -100,13 +100,15 @@ export function fetchChazPage(url: string) {
     Effect.mapError((cause) =>
       ProviderChunkClock.isDeferral(cause)
         ? cause
-        : cause instanceof RetryableHttpStatusError
+        : cause instanceof ProviderFailure &&
+            cause.refusal &&
+            ORIGIN_UNAVAILABLE_STATUSES.has(cause.refusal.status)
           ? new ProviderNotReadyDeferred({
               provider: "Chaz",
               detail:
                 url +
                 " answered HTTP " +
-                cause.status +
+                cause.refusal.status +
                 " while the origin is unavailable.",
             })
           : new ChazProviderError({ operation: url, cause }),

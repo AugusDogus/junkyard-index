@@ -1,9 +1,6 @@
 import { Effect, Schedule, Schema } from "effect";
-import {
-  ProviderRequestError,
-  RequestTimeoutError,
-  RetryableHttpStatusError,
-} from "./errors";
+import { ProviderRequestError, RequestTimeoutError } from "./errors";
+import { ProviderFailure } from "./provider-failure";
 import { fetchProviderJson } from "./provider-http-client";
 import { hasHttpPaginationLink } from "./provider-http-pagination";
 import {
@@ -15,6 +12,8 @@ import {
 // this independent of the serial catalog/make gate and inside its checkpoint.
 export const UPULLRPARTS_IMAGE_CONCURRENCY = 8;
 const photoOrder = [6, 3, 4, 1, 5, 2];
+/** Refusals worth another photo request; an HTTP 500 fails the lookup. */
+const RETRYABLE_PHOTO_STATUSES: readonly number[] = [429, 502, 503, 504];
 
 function photoRank(fileName: string): number {
   const index = /_(\d+)_/.exec(fileName)?.[1];
@@ -74,7 +73,9 @@ export function fetchUpullRPartsImage(stock: string, yard?: string) {
       ).pipe(
         Schedule.whileInput<Error>(
           (error) =>
-            error instanceof RetryableHttpStatusError ||
+            (error instanceof ProviderFailure &&
+              error.refusal !== null &&
+              RETRYABLE_PHOTO_STATUSES.includes(error.refusal.status)) ||
             error instanceof RequestTimeoutError ||
             // Node/Bun fetch rejects with TypeError for transport failures. The
             // shared helper also wraps onResponse errors, which must not retry.

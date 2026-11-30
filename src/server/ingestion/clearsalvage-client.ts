@@ -1,6 +1,7 @@
 import { ingestionValidation } from "./ingestion-validation";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import { ProviderFailure } from "./provider-failure";
 import {
   fetchProviderResponse,
   parseRetryAfterMs,
@@ -35,8 +36,9 @@ export class ClearsalvageBlockedError extends Data.TaggedError(
     return `Clear Salvage host refused ${this.url} with HTTP ${this.status}${this.retryAfterMs > 0 ? " and Retry-After " + Math.ceil(this.retryAfterMs / 1000) + "s" : ""}. Prior inventory is preserved; the census pauses at its last validated checkpoint and retries this request after a cooldown.`;
   }
 }
-const blockedStatus = (status: number): 403 | 429 | null =>
-  status === 403 ? 403 : status === 429 ? 429 : null;
+/** HTTP 429 reaches the caller as a shared `ProviderFailure`; 403 only here. */
+const blockedStatus = (status: number): 403 | null =>
+  status === 403 ? 403 : null;
 export const clearsalvageValidated = <A>(operation: string, run: () => A) =>
   ingestionValidation({
     try: run,
@@ -150,7 +152,15 @@ function read<A>(
       cause instanceof ClearsalvageProviderError ||
       cause instanceof ClearsalvageBlockedError
         ? cause
-        : new ClearsalvageProviderError({ operation: url, cause }),
+        : // The shared client fails HTTP 429 before the response reaches here.
+          cause instanceof ProviderFailure &&
+            cause.refusal?.kind === "rate-limited"
+          ? new ClearsalvageBlockedError({
+              url,
+              status: 429,
+              retryAfterMs: cause.refusal.retryAfterMs ?? 0,
+            })
+          : new ClearsalvageProviderError({ operation: url, cause }),
     ),
   );
 }
