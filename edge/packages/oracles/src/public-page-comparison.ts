@@ -23,6 +23,7 @@ export function comparePublicPages(expected: PublicArchive, candidate: PublicArc
       "jsonld",
       "robots",
       "searchShell",
+      "pricing",
     ] as const) {
       if (!isDeepStrictEqual(before[field], after[field]))
         differences.push({ path, field, count: 1 });

@@ -571,3 +571,27 @@ The November 30 disposable Postgres bootstrap independently verified 455 yards a
 ### Measure Bristol origin request spacing
 
 Run `summarize:crawl-reports` on the verified Vercel and Cloudflare R2 exports. For each UTC dispatch day, `bristolPacing` counts actual sends to alshnedauto.com and shows the minimum interval from one completed transfer to the next send within that day. Negative intervals indicate overlap. Missing transfer completions and old aggregate rows count toward origin traffic and leave the interval unknown. The upload window flag describes the export's bounds. Before accepting a day, reconcile all scheduled and retried chunks with Vercel run and dispatch logs, check evidence delivery failures, and include uploads after midnight. Compare the cross-midnight interval directly from the last and first timed rows. No observed day earns independent crawl credit through this measurement alone.
+
+## Compare pricing plans
+
+The public archive judge compares the ordered plan cards and controls on
+`/pricing`, including prices, billing disclosures, feature lists, CTA labels,
+destinations, disabled states and selected interval. Next streams the cards
+outside the main element. The judge reads the plan articles independently
+of that placement.
+
+On November 30 the digest-verified production document and the local
+Astro build matched on all three plans, 14 listed benefits, both interval
+controls, page metadata and navigation. Changing the Lite monthly
+equivalent or removing the Discord benefit failed the comparison.
+Desktop Chromium and iPhone WebKit each exercised guest, account and
+HTTP 503 viewer responses. All six runs requested the viewer once,
+switched billing intervals with pointer and keyboard input, and made
+zero off-origin requests. The guest links preserved each sign-up intent
+and measured at least 44 pixels high. The desktop displayed three columns,
+and the phone displayed one.
+
+The browser supplied the viewer responses locally. Stage viewer integration,
+subscription-specific actions, Polar checkout, analytics delivery and
+Lighthouse still require checks. Incremental fixed costs are $0/month for
+Cloudflare and $0/month for PlanetScale.
