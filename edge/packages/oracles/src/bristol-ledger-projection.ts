@@ -4,8 +4,8 @@ import { BristolDayEvidence, dayMs, deliveryHorizonMs, utcStart } from "./bristo
 import { LedgerIssue, sourceWindows } from "./bristol-source-windows.ts";
 import { CaptureFailed } from "./private-capture.ts";
 
-const ObservationDay = Schema.Literals(["2026-11-30", "2026-12-01"]);
-const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+export const ObservationDay = Schema.Literals(["2026-11-30", "2026-12-01"]);
+export const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const runCounts = Schema.Array(Schema.Natural).check(Schema.isMaxLength(16));
 
 const LedgerProjection = Schema.Struct({
@@ -19,7 +19,7 @@ const LedgerProjection = Schema.Struct({
   joinDigest: Digest,
 });
 
-const PrivateBristolJoin = Schema.Struct({
+export const PrivateBristolJoin = Schema.Struct({
   day: ObservationDay,
   runCount: Schema.Natural.check(Schema.isLessThanOrEqualTo(16)),
   steps: Schema.Array(
