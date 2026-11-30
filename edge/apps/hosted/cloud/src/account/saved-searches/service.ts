@@ -55,10 +55,14 @@ const currentPublication = Effect.gen(function* () {
 
   const [row] = yield* sql<{
     cursor: string | null;
-  }>`SELECT current_setting('junkyard.publication_sequence',true) AS cursor`;
+  }>`SELECT alerts.current_publication_sequence()::text AS cursor`;
 
   if (!row?.cursor || !/^\d+$/u.test(row.cursor) || !Number.isSafeInteger(Number(row.cursor)))
-    return yield* badFixture();
+    return yield* new SavedSearchProblem({
+      status: 503,
+      message:
+        "The alert publication cursor has not been verified. No saved-search changes were applied.",
+    });
 
   return Number(row.cursor);
 }).pipe(Effect.mapError(badFixture));

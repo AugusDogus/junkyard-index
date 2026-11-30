@@ -14,6 +14,7 @@
     "dev": "vp dev",
     "build": "vp build",
     "typecheck": "tsc --noEmit",
+    "judge:saved-searches": "bun scripts/judge-saved-searches.ts",
     "judge:paid-controls": "bun scripts/judge-paid-controls.ts"
   },
   "dependencies": {
