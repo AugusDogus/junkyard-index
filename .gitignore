@@ -63,3 +63,4 @@ yarn-error.log*
 /edge/**/dist/
 /edge/**/.alchemy/
 /edge/**/.astro/
+/.rewrite-evidence/

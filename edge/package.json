@@ -15,10 +15,12 @@
     "boundaries": "depcruise --config .dependency-cruiser.cjs .",
     "check": "bun run lint && bun run format:check && bun run boundaries && knip && bun run typecheck && bun run test && bun run build:marketing && bun run --cwd apps/hosted/cloud check:marketing-build",
     "typecheck": "tsc --noEmit",
-    "test": "bun test ./packages ./apps"
+    "test": "bun test ./packages ./apps",
+    "test:mutation": "stryker run stryker.search.json"
   },
   "devDependencies": {
     "@oxlint/plugins": "1.83.0",
+    "@stryker-mutator/core": "10.1.1",
     "@types/bun": "1.4.1",
     "dependency-cruiser": "18.9.0",
     "knip": "6.49.0",
