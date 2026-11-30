@@ -76,3 +76,36 @@ test("verifies the account token and signs object requests with a 15-minute R2 s
     await server.stop(true);
   }
 });
+
+test("stops on a denied R2 session without issuing another grant", async () => {
+  let grants = 0;
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (request.method === "GET")
+        return Response.json({ success: true, result: { id: "fixture-parent", status: "active" } });
+      grants++;
+
+      return Response.json(
+        { success: false, errors: [{ code: 10000, message: "Authentication error" }] },
+        { status: 403 },
+      );
+    },
+  });
+
+  try {
+    const result = await Effect.runPromiseExit(
+      assetPublisherSession(account, bucket).pipe(
+        Effect.provide(fromApiToken({ apiToken: "fixture-token", apiBaseUrl: server.url.origin })),
+        Effect.provide(FetchHttpClient.layer),
+      ),
+    );
+
+    expect(result._tag).toBe("Failure");
+    expect(grants).toBe(1);
+  } finally {
+    await server.stop(true);
+  }
+});
