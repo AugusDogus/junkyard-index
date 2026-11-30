@@ -13,24 +13,6 @@ export const dashboardSite = Effect.gen(function* () {
   const bucket = yield* dashboardAssets;
   const { accountId } = yield* yield* Cloudflare.CloudflareEnvironment;
 
-  const token = yield* Cloudflare.ApiToken.AccountApiToken("DashboardAssetPublisher", {
-    accountId,
-    policies: bucket.bucketName.pipe(
-      Output.map((name) => [
-        {
-          effect: "allow" as const,
-          permissionGroups: [
-            "Workers R2 Storage Bucket Item Read" as const,
-            "Workers R2 Storage Bucket Item Write" as const,
-          ],
-          resources: {
-            [`com.cloudflare.edge.r2.bucket.${accountId}_default_${name}`]: "*" as const,
-          },
-        },
-      ]),
-    ),
-  });
-
   const publication = yield* Command.Exec("DashboardAssetPublication", {
     command: "bun run publish:dashboard-assets",
     env: {
@@ -41,12 +23,11 @@ export const dashboardSite = Effect.gen(function* () {
       DASHBOARD_SITE_HASH: site.hash.output,
       DASHBOARD_R2_ACCOUNT: accountId,
       DASHBOARD_R2_BUCKET: bucket.bucketName,
-      DASHBOARD_R2_TOKEN_ID: token.tokenId,
-      DASHBOARD_R2_TOKEN: token.value,
     },
     memo: {
       include: [
         "scripts/publish-dashboard-assets.ts",
+        "scripts/asset-publisher-session.ts",
         "src/infrastructure/dashboard-asset.ts",
         "src/infrastructure/publish-dashboard-asset.ts",
         "src/infrastructure/site-asset-release.ts",

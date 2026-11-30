@@ -56,3 +56,27 @@ test("limits recovery to flat immutable assets emitted by the two compilers", ()
   ])
     expect(dashboardAssetKey(path)).toBeNull();
 });
+
+test("stops after an expired session loses readback and verifies the partial upload on retry", async () => {
+  const bytes = new TextEncoder().encode("immutable");
+  let stored: Uint8Array<ArrayBuffer> | undefined;
+
+  const run = (expired: boolean) =>
+    Effect.runPromiseExit(
+      publishDashboardAsset(
+        "/assets/search-Ab12Cd34.js",
+        bytes,
+        () => Promise.resolve(expired ? new Response(null, { status: 403 }) : new Response(stored)),
+        (_key, body) => {
+          if (stored) return Promise.resolve(new Response(null, { status: 412 }));
+          stored = body;
+
+          return Promise.resolve(new Response(null, { status: 200 }));
+        },
+      ),
+    );
+
+  expect((await run(true))._tag).toBe("Failure");
+  expect(stored).toEqual(bytes);
+  expect((await run(false))._tag).toBe("Success");
+});
