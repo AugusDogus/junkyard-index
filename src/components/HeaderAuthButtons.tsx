@@ -31,7 +31,11 @@ export function HeaderAuthButtons({ user }: HeaderAuthButtonsProps) {
     <UserMenu user={user} />
   ) : (
     <Button asChild variant="outline" size="sm" className="h-11 px-4">
-      <Link href={`/auth/sign-in?returnTo=${encodeURIComponent(returnTo)}`}>
+      {/* returnTo makes this URL unique to the page, so a prefetch is never reused. */}
+      <Link
+        href={`/auth/sign-in?returnTo=${encodeURIComponent(returnTo)}`}
+        prefetch={false}
+      >
         Sign in
       </Link>
     </Button>

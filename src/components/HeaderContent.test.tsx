@@ -114,9 +114,11 @@ async function headerLinkPrefetch(): Promise<unknown> {
   return parsed;
 }
 
-test("the header's search link doesn't prefetch the search page, which renders on every request", async () => {
+test("the header prefetches its cached pages but not search or sign in", async () => {
   // Every page view would otherwise run a search render nobody may open.
-  // The other main links are cached pages, so prefetching them is free.
+  // Sign in carries the current page in returnTo, so its prefetch URL is
+  // new on every page and never reused. The other main links are cached
+  // pages, so prefetching them is free.
   expect(await headerLinkPrefetch()).toEqual({
     "/": "default",
     "/junkyards": "default",
@@ -124,6 +126,6 @@ test("the header's search link doesn't prefetch the search page, which renders o
     "/cars": "default",
     "/pricing": "default",
     "/search": false,
-    "/auth/sign-in?returnTo=%2Fjunkyards": "default",
+    "/auth/sign-in?returnTo=%2Fjunkyards": false,
   });
 });
