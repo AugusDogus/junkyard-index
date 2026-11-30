@@ -145,11 +145,15 @@ export const auth = betterAuth({
       use: [
         portal(),
         usage(),
-        webhooks({
-          secret: env.POLAR_WEBHOOK_SECRET,
-          onSubscriptionCreated: handleSubscriptionCreated,
-          onCustomerStateChanged: handleCustomerStateChanged,
-        }),
+        ...(env.POLAR_INGRESS_GENERATION
+          ? []
+          : [
+              webhooks({
+                secret: env.POLAR_WEBHOOK_SECRET,
+                onSubscriptionCreated: handleSubscriptionCreated,
+                onCustomerStateChanged: handleCustomerStateChanged,
+              }),
+            ]),
       ],
     }),
   ],
