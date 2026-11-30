@@ -1,35 +1,48 @@
-import { z } from "zod";
-
 const origin = "https://return-to.invalid";
-const pathSchema = z
-  .string()
-  .refine(
-    (value) =>
-      value.startsWith("/") &&
-      !/^\/[\\/]/.test(value) &&
-      !value.includes("\\") &&
-      Array.from(value).every(
-        (character) =>
-          character.charCodeAt(0) > 32 && character.charCodeAt(0) !== 127,
-      ),
-  )
-  .brand<"ReturnTo">();
 
-export type ReturnTo = z.infer<typeof pathSchema>;
+declare const brand: unique symbol;
+
+/** A same-site path, checked by `ReturnTo.parse`, safe to redirect to. */
+export type ReturnTo = string & { readonly [brand]: "ReturnTo" };
+
+/**
+ * A rooted path with no protocol-relative start, backslash, space or
+ * control character. Plain code, not a schema: the header's Sign in link
+ * parses one on every page, so a validation library would ship everywhere.
+ */
+function isReturnTo(value: string): value is ReturnTo {
+  return (
+    value.startsWith("/") &&
+    !/^\/[\\/]/.test(value) &&
+    !value.includes("\\") &&
+    Array.from(value).every(
+      (character) =>
+        character.charCodeAt(0) > 32 && character.charCodeAt(0) !== 127,
+    )
+  );
+}
+
+function searchPage(): ReturnTo {
+  const path = "/search";
+  if (isReturnTo(path)) return path;
+  throw new Error(
+    "ReturnTo's fallback /search failed its own path check, so isReturnTo is broken. Fix isReturnTo in src/lib/return-to.ts.",
+  );
+}
 
 /** URLSearchParams already decodes once. Also accept a once-encoded same-site path. */
 function parse(input: unknown): ReturnTo {
-  const fallback = pathSchema.parse("/search");
+  const fallback = searchPage();
   if (typeof input !== "string") return fallback;
   let path = input;
   try {
     if (/^%2f/i.test(path)) path = decodeURIComponent(path);
-    if (!pathSchema.safeParse(path).success) return fallback;
+    if (!isReturnTo(path)) return fallback;
     const url = new URL(path, origin);
     if (url.origin !== origin) return fallback;
     // Dot-segment normalization can expose a leading double slash.
-    const parsed = pathSchema.safeParse(url.pathname + url.search + url.hash);
-    return parsed.success ? parsed.data : fallback;
+    const normalized = url.pathname + url.search + url.hash;
+    return isReturnTo(normalized) ? normalized : fallback;
   } catch {
     return fallback;
   }
