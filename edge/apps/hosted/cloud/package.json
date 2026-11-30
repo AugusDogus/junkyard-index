@@ -43,7 +43,10 @@
     "check:account-worker": "bash scripts/with-test-postgres.sh bash scripts/check-account-worker.sh",
     "verify:account-session": "bun scripts/verify-account-session.ts",
     "check:form-inbox": "bash scripts/with-test-postgres.sh bun run verify:form-inbox",
-    "verify:form-inbox": "bun scripts/verify-form-inbox.ts"
+    "verify:form-inbox": "bun scripts/verify-form-inbox.ts",
+    "verify:polar-handoff": "bun scripts/verify-polar-handoff.ts",
+    "replay:polar": "bun scripts/replay-polar-delivery.ts",
+    "check:polar-handoff": "bash scripts/with-test-postgres.sh bash scripts/check-polar-handoff.sh"
   },
   "dependencies": {
     "@alchemy.run/better-auth": "2.0.0-beta.80",
@@ -59,12 +62,14 @@
     "alchemy": "2.0.0-beta.80",
     "better-auth": "1.7.20",
     "effect": "4.1.4",
-    "kysely": "0.29.6"
+    "kysely": "0.29.6",
+    "standardwebhooks": "1.0.0"
   },
   "devDependencies": {
     "@effect/platform-bun": "4.1.4",
     "@effect/platform-node": "4.1.4",
     "@effect/sql-pglite": "4.1.4",
+    "@polar-sh/sdk": "0.47.1",
     "legacy-better-auth": "npm:better-auth@1.6.23"
   }
 }
