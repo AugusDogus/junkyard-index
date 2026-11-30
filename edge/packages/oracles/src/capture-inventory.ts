@@ -1,6 +1,4 @@
-import { createHash } from "node:crypto";
-import { closeSync, linkSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { captureRows } from "./capture-rows.ts";
 import { Effect } from "effect";
 import { inventoryQuery } from "./inventory-query.ts";
 import { CaptureFailed } from "./private-capture.ts";
@@ -31,38 +29,7 @@ const program = Effect.gen(function* () {
 
   const query = inventoryQuery(yield* columns("yard"), yield* columns("vehicle"));
 
-  const ioError = () =>
-    new CaptureFailed({
-      message:
-        "Could not write the private inventory snapshot. Check directory permissions, available space and the destination filename.",
-    });
-
-  return yield* Effect.acquireUseRelease(
-    Effect.try({ try: () => mkdtempSync(join(dirname(output), ".inventory-")), catch: ioError }),
-    (dir) =>
-      Effect.gen(function* () {
-        const path = join(dir, "inventory.ndjson");
-        const hash = createHash("sha256");
-        let rows = 0;
-        yield* Effect.acquireUseRelease(
-          Effect.try({ try: () => openSync(path, "wx", 0o600), catch: ioError }),
-          (fd) =>
-            read(query, "inventory snapshot", (value) => {
-              const line = Buffer.from(value + "\n");
-              let offset = 0;
-
-              while (offset < line.length) offset += writeSync(fd, line, offset);
-              hash.update(line);
-              rows++;
-            }),
-          (fd) => Effect.sync(() => closeSync(fd)),
-        );
-        yield* Effect.try({ try: () => linkSync(path, output), catch: ioError });
-
-        return { rows, sha256: hash.digest("hex") };
-      }),
-    (dir) => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
-  );
+  return yield* captureRows(output, "inventory snapshot", query);
 });
 
 console.log(JSON.stringify(await Effect.runPromise(program)));
