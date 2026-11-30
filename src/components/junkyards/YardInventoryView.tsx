@@ -194,6 +194,7 @@ export function YardInventoryView({
                   <Link
                     className="text-signal font-medium tabular-nums underline underline-offset-4"
                     rel="nofollow"
+                    prefetch={false}
                     href={buildSearchUrl(filter ? filterName(filter) : "", {
                       arrivalWindow: "7d",
                       salvageYards: [yard.name],
