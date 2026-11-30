@@ -54,10 +54,14 @@ const parseSitemap = Effect.fnUntraced(function* (path: string, body: string) {
   return entries;
 });
 
-export const readPublicDocument = Effect.fnUntraced(function* (path: string, body: string) {
+export const readPublicDocument = Effect.fnUntraced(function* (
+  path: string,
+  body: string,
+  status = 200,
+) {
   if (path === "/robots.txt") return { robots: body.replaceAll("\r\n", "\n") };
 
-  if (path.endsWith(".xml")) return { sitemap: yield* parseSitemap(path, body) };
+  if (path.endsWith(".xml") && status === 200) return { sitemap: yield* parseSitemap(path, body) };
   const html = load(body);
 
   const canonicals = html("link[rel]")

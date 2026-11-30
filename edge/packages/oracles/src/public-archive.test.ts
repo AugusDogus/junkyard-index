@@ -94,3 +94,19 @@ test("reports changed metadata, HTTP behavior, missing paths and every sitemap e
   reordered.set(path, value);
   expect(comparePublicPages(expected, reordered)).toEqual({ compared: 4, differences: [] });
 });
+
+test("counts missing sitemap URLs when the HTTP response is a 404 document", () => {
+  const path = "/cars/sitemap.xml";
+
+  const sitemap =
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://junkyardindex.com/cars/ford</loc></url></urlset>';
+
+  const page = (status: number, body: string) =>
+    new Map([
+      [path, { status, location: null, ...Effect.runSync(readPublicDocument(path, body, status)) }],
+    ]);
+
+  const result = comparePublicPages(page(200, sitemap), page(404, "Page not found"));
+  expect(result.differences).toContainEqual({ path, field: "status", count: 1 });
+  expect(result.differences).toContainEqual({ path, field: "missingSitemapUrl", count: 1 });
+});

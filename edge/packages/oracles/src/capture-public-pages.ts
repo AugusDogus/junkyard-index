@@ -1,13 +1,18 @@
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Effect, Exit, Schema } from "effect";
+import { Config, Effect, Exit, Redacted, Schema } from "effect";
 import { CaptureFailed } from "./private-capture.ts";
 import { publicRoutes } from "./public-routes.ts";
 
 const failure = (message: string) => new CaptureFailed({ message });
 
-const capture = Effect.fnUntraced(function* (directory: string, origin: string, path: string) {
+const capture = Effect.fnUntraced(function* (
+  directory: string,
+  origin: string,
+  path: string,
+  headers: Headers,
+) {
   const url = new URL(path, origin);
   const time = new Date().toISOString();
 
@@ -16,10 +21,7 @@ const capture = Effect.fnUntraced(function* (directory: string, origin: string, 
       const response = await fetch(url, {
         redirect: "manual",
         credentials: "omit",
-        headers: {
-          "User-Agent": "JunkyardIndex-Rewrite-Crawler/1.0",
-          Accept: "text/html, application/xml, text/plain",
-        },
+        headers,
         signal: AbortSignal.timeout(45_000),
       });
 
@@ -51,15 +53,35 @@ await Effect.runPromise(
     const [target, output] = process.argv.slice(2);
 
     if (!target || !output)
-      return yield* failure(
-        "Pass a production or candidate origin and a private parent directory.",
-      );
-    const origin = yield* Schema.decodeUnknownEffect(Schema.URLFromString)(target);
+      return yield* failure("Pass an origin or --parallel and a private parent directory.");
+
+    const destination =
+      target === "--parallel" ? yield* Config.String("PARALLEL_MARKETING_URL") : target;
+
+    const origin = yield* Schema.decodeUnknownEffect(Schema.URLFromString)(destination);
 
     if (!["http:", "https:"].includes(origin.protocol) || origin.href !== origin.origin + "/")
       return yield* failure(
         "Pass a plain HTTP(S) origin without a path, credentials, query or fragment.",
       );
+
+    const headers = new Headers({
+      "User-Agent": "JunkyardIndex-Rewrite-Crawler/1.0",
+      Accept: "text/html, application/xml, text/plain",
+    });
+
+    if (target === "--parallel") {
+      if (
+        !/^https:\/\/junkyard-index-rewrite-[a-z0-9-]+\.augusdogus\.workers\.dev$/u.test(
+          origin.origin,
+        )
+      )
+        return yield* failure(
+          "Set PARALLEL_MARKETING_URL to the Junkyard Index Marketing Worker URL from the Alchemy parallel stage.",
+        );
+      const key = yield* Config.Redacted("PARALLEL_ORACLE_KEY");
+      headers.set("authorization", `Bearer ${Redacted.value(key)}`);
+    }
 
     const directory = yield* Effect.acquireUseRelease(
       Effect.tryPromise({
@@ -69,7 +91,7 @@ await Effect.runPromise(
       (dir) =>
         Effect.gen(function* () {
           const manifest = yield* Effect.forEach(publicRoutes, (route) =>
-            capture(dir, origin.origin, route.path),
+            capture(dir, origin.origin, route.path, headers),
           );
 
           yield* Effect.tryPromise({

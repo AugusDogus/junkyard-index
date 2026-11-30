@@ -62,3 +62,4 @@ yarn-error.log*
 /edge/**/node_modules/
 /edge/**/dist/
 /edge/**/.alchemy/
+/edge/**/.astro/

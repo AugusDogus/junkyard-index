@@ -64,7 +64,7 @@ export const readPublicArchive = Effect.fnUntraced(function* (
         return yield* new CaptureFailed({
           message: `SHA-256 differs from the manifest for ${row.path}.`,
         });
-      const doc = yield* readPublicDocument(row.path, new TextDecoder().decode(body));
+      const doc = yield* readPublicDocument(row.path, new TextDecoder().decode(body), row.status);
 
       return [row.path, { status: row.status, location: row.location, ...doc }] as const;
     }),

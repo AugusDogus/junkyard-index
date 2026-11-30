@@ -21,6 +21,8 @@ module.exports = {
       conditionNames: ["bun", "import", "default"],
     },
     doNotFollow: { path: "node_modules" },
-    exclude: { path: "(^|/)(node_modules|dist|\\.agents|\\.alchemy|tools/oxlint/anti-slop)/" },
+    exclude: {
+      path: "(^|/)(node_modules|dist|\\.astro|\\.agents|\\.alchemy|tools/oxlint/anti-slop)/",
+    },
   },
 };
