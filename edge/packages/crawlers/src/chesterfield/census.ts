@@ -47,7 +47,7 @@ export class ChesterfieldEvidenceError extends Schema.TaggedError<ChesterfieldEv
 const fail = (message: string) => new ChesterfieldEvidenceError({ message });
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 
-const identity = (r: ChesterfieldRecord) =>
+export const chesterfieldIdentity = (r: ChesterfieldRecord) =>
   hash(JSON.stringify([r.yard, r.stock, r.vin, r.year, r.make, r.model]));
 
 const description = (r: ChesterfieldRecord) =>
@@ -140,7 +140,7 @@ export function replayChesterfield(
           continue;
         }
 
-        seen.set(key, { description: signature, identity: identity(row) });
+        seen.set(key, { description: signature, identity: chesterfieldIdentity(row) });
         const result = ChesterfieldDonor.parse(row, plan.asOfMs);
         const vin = result.status === "available" ? result.donor.vin : result.vin;
 

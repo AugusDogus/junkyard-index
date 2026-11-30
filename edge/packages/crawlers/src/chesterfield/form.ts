@@ -125,3 +125,17 @@ export function parseChesterfieldForm(raw: string, expected?: ChesterfieldQuery)
     token,
   };
 }
+
+export function hasDirectory(
+  page: typeof ChesterfieldDirectory.Type,
+  previous: typeof ChesterfieldDirectory.Type,
+) {
+  return (
+    page.lower === previous.lower &&
+    page.upper === previous.upper &&
+    page.makes.length === previous.makes.length &&
+    page.makes.every((make) =>
+      previous.makes.some((old) => old.id === make.id && old.label === make.label),
+    )
+  );
+}

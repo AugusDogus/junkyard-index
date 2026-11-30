@@ -1,5 +1,10 @@
 import { Effect, Schema } from "effect";
-import { type ChesterfieldDirectory, ChesterfieldQuery, parseChesterfieldForm } from "./form.ts";
+import {
+  type ChesterfieldDirectory,
+  ChesterfieldQuery,
+  hasDirectory,
+  parseChesterfieldForm,
+} from "./form.ts";
 import { parseChesterfieldInventory } from "./inventory.ts";
 
 class RejectedChesterfieldPage extends Schema.TaggedError<RejectedChesterfieldPage>()(
@@ -21,15 +26,7 @@ export function readChesterfieldQuery(
       try: () => {
         const page = parseChesterfieldForm(body, selected);
 
-        if (
-          directory &&
-          (page.lower !== directory.lower ||
-            page.upper !== directory.upper ||
-            page.makes.length !== directory.makes.length ||
-            page.makes.some(
-              (make) => !directory.makes.some((m) => m.id === make.id && m.label === make.label),
-            ))
-        )
+        if (directory && !hasDirectory(page, directory))
           throw new Error(
             "Chesterfield native make directory or year range changed since enumeration.",
           );

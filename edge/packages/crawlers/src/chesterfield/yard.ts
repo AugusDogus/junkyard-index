@@ -1,3 +1,5 @@
+import { inventoryHtmlAttribute, stripInventoryRawText } from "../inventory-html.ts";
+
 const CHESTERFIELD_ORIGIN = "https://chesterfieldauto.com";
 export const CHESTERFIELD_INVENTORY_URL = CHESTERFIELD_ORIGIN + "/search-our-inventory-by-location";
 
@@ -50,3 +52,59 @@ export const CHESTERFIELD_YARDS = {
     lng: -77.6318571,
   },
 } as const;
+
+export function parseChesterfieldYards(raw: string) {
+  if (!/<\/html>\s*$/i.test(raw)) throw new Error("Truncated Chesterfield yard metadata");
+  const html = stripInventoryRawText(raw);
+
+  const addresses = [...html.matchAll(/<address\b[^>]*>([\s\S]*?)<\/address\s*>/gi)].map(
+    (m) => m[1] ?? "",
+  );
+
+  const yards = Object.values(CHESTERFIELD_YARDS);
+
+  if (addresses.length !== yards.length)
+    throw new Error("Chesterfield yard metadata count changed");
+
+  for (const yard of yards) {
+    const matching = addresses.filter((address) =>
+      address
+        .replace(/<[^>]*>/g, " ")
+        .replace(/\s+/g, " ")
+        .includes(`${yard.address}, ${yard.city}, VA ${yard.postalCode}`),
+    );
+
+    const address = matching[0];
+
+    const links = address
+      ? [...address.matchAll(/<a\b([^>]*)>/gi)].map((m) =>
+          inventoryHtmlAttribute(m[1] ?? "", "href"),
+        )
+      : [];
+
+    const maps = links.flatMap((href) => {
+      const url = href ? URL.parse(href) : null;
+
+      return url?.origin === "https://www.google.com" &&
+        url.pathname.startsWith("/maps/place/") &&
+        !url.username &&
+        !url.password
+        ? [url]
+        : [];
+    });
+
+    const pins = [...(maps[0]?.pathname ?? "").matchAll(/!3d(-?[\d.]+)!4d(-?[\d.]+)/g)];
+    const pin = pins.at(-1); // Fort Lee publishes an address pin before its business pin.
+
+    if (
+      matching.length !== 1 ||
+      maps.length !== 1 ||
+      Number(pin?.[1]) !== yard.lat ||
+      Number(pin?.[2]) !== yard.lng ||
+      !links.some((href) => href?.replace(/-/g, "") === "tel:" + yard.phone)
+    )
+      throw new Error("Chesterfield yard metadata changed or is ambiguous for " + yard.code);
+  }
+
+  return yards;
+}

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { expect, test } from "bun:test";
 import { Effect, Schema } from "effect";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { discoverChesterfield } from "./discovery.ts";
 import { gunzipSync } from "node:zlib";
 import {
   type ChesterfieldEvidence,
@@ -13,16 +15,18 @@ import {
 const archive = process.env.CHESTERFIELD_REPLAY;
 const digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
 
+const nativeReceipt = Schema.Struct({
+  bytes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 8_000_000 })),
+  sha256: digest,
+});
+
 const manifest = Schema.Struct({
   catalog: ChesterfieldCatalog,
-  pages: Schema.Record(
-    Schema.String,
-    Schema.Struct({
-      bytes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 8_000_000 })),
-      sha256: digest,
-    }),
-  ),
+  pages: Schema.Record(Schema.String, nativeReceipt),
   photos: Schema.Record(Schema.String, digest),
+  opening: Schema.Record(Schema.String, nativeReceipt),
+  models: Schema.Record(Schema.String, nativeReceipt),
+  newest: nativeReceipt,
 });
 
 const controls = ["Richmond", "Fort Lee", "Southside"].map((yard) => ({
@@ -120,6 +124,39 @@ test.skipIf(!archive)(
         }),
     };
 
+    const rawDiscovery = (r: typeof nativeReceipt.Type | undefined) =>
+      Effect.tryPromise({
+        try: async () => {
+          if (!r) throw new Error("Missing native discovery receipt.");
+
+          const bytes = gunzipSync(
+            await Bun.file(join(archive, "native", r.sha256 + ".html.gz")).arrayBuffer(),
+            { maxOutputLength: r.bytes },
+          );
+
+          assert.equal(bytes.length, r.bytes);
+          assert.equal(createHash("sha256").update(bytes).digest("hex"), r.sha256);
+
+          return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        },
+        catch: () =>
+          new ChesterfieldEvidenceError({
+            message: "Archived discovery receipt is missing or corrupt.",
+          }),
+      });
+
+    const discovery = await Effect.runPromise(
+      discoverChesterfield({
+        session: rawDiscovery(Object.values(input.opening)[0]),
+        newest: rawDiscovery(input.newest),
+        models: (make) => rawDiscovery(input.models[make]),
+      }),
+    );
+
+    assert.deepEqual(discovery.directory, input.catalog.directory);
+    assert.deepEqual(discovery.queries, input.catalog.queries);
+    assert.deepEqual(discovery.controls, input.catalog.controls);
+    assert.equal(discovery.yards.length, 3);
     const result = await Effect.runPromise(replayChesterfield(input.catalog, evidence));
 
     const expected: Schema.Json = Schema.decodeUnknownSync(Schema.Json)(
