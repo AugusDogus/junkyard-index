@@ -1,5 +1,6 @@
 "use client";
 
+import type { ObserveCards } from "~/lib/search-shadow-mount";
 import { AlertCircle } from "lucide-react";
 import Link from "next/link";
 import { Analytics } from "~/lib/analytics";
@@ -47,6 +48,7 @@ interface SearchResultsListModel {
   isFetchingNextPage: boolean;
   endOfResults?: ReactNode;
   staticPage?: boolean;
+  observeCards?: ObserveCards;
   visibleCount?: number;
 }
 

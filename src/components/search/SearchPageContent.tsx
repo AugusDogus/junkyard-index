@@ -1,5 +1,8 @@
 "use client";
 
+import { env } from "~/env";
+import { browserMounts } from "~/lib/search-shadow-requester";
+import { shadowStart } from "~/lib/search-shadow-window";
 import { ArrivalWindow } from "~/lib/arrival-window";
 import { SearchArea } from "~/lib/search-area";
 import { combineSearchFilters } from "~/lib/compile-search-expression";
@@ -479,10 +482,11 @@ function AlgoliaSearchInner({
   useEffect(() => {
     primeSearchCounts(hiddenSources, results._rawResults[0]?.userData);
   }, [hiddenSources, results]);
-  const { hits, showMore, isLastPage } = useInfiniteHits<AlgoliaVehicleHit>(
-    { cache: hitsCache },
-    { skipSuspense: true },
-  );
+  const { hits, currentPageHits, showMore, isLastPage } =
+    useInfiniteHits<AlgoliaVehicleHit>(
+      { cache: hitsCache },
+      { skipSuspense: true },
+    );
   const { nbHits, processingTimeMS } = useStats({}, { skipSuspense: true });
 
   // Refinements only. Filter options come from Turso, not from facet values.
@@ -744,6 +748,8 @@ function AlgoliaSearchInner({
     () =>
       hits.flatMap((hit) => {
         const vehicle = algoliaHitToSearchVehicle(hit, resolvedUserLocation);
+        if (vehicle && env.NEXT_PUBLIC_BUYER_SHADOW_START_UTC)
+          browserMounts.mapHit(hit, vehicle);
         return vehicle ? [vehicle] : [];
       }),
     [hits, resolvedUserLocation],
@@ -1697,6 +1703,20 @@ function AlgoliaSearchInner({
         !isResultCapped && (status === "loading" || status === "stalled"),
       endOfResults: resultCapPrompt,
       staticPage: visibleLimit !== null,
+      observeCards:
+        typeof window !== "undefined" &&
+        status === "idle" &&
+        shadowStart(env.NEXT_PUBLIC_BUYER_SHADOW_START_UTC, Date.now()) !== null
+          ? browserMounts.capturePage(
+              currentPageHits,
+              hits,
+              resultCap.kind === "uncapped"
+                ? null
+                : isPlanLimit && visibleLimit === 24
+                  ? 24
+                  : undefined,
+            )
+          : undefined,
       visibleCount: isResultCapped ? visibleLimit : undefined,
       sessionKey:
         visibleLimit === null && cacheRestored

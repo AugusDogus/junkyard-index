@@ -27,7 +27,8 @@ const ONE_LINE_INSTRUCTION = 50;
 function VehicleCardComponent({
   vehicle,
   priority = false,
-}: VehicleCardProps & { priority?: boolean }) {
+  observedSlot,
+}: VehicleCardProps & { priority?: boolean; observedSlot?: number }) {
   const destination = VehicleDestination.forSite(vehicle, useHiddenSources());
   const service = YardService.resolve(vehicle.source, vehicle.locationCode);
   const lastChecked = useInventoryCheckLabel(
@@ -163,7 +164,10 @@ function VehicleCardComponent({
           )}
 
           <dt className="text-muted-foreground">VIN</dt>
-          <dd className="text-right font-mono break-all select-text">
+          <dd
+            data-search-slot={observedSlot}
+            className="text-right font-mono break-all select-text"
+          >
             {vehicle.vin || "N/A"}
           </dd>
 

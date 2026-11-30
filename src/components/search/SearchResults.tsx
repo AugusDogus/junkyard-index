@@ -9,6 +9,7 @@
  * following the TanStack Virtual infinite scroll pattern.
  */
 
+import type { ObserveCards } from "~/lib/search-shadow-mount";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
   type ReactNode,
@@ -64,6 +65,7 @@ interface SearchResultsProps {
   isFetchingNextPage?: boolean;
   endOfResults?: ReactNode;
   staticPage?: boolean;
+  observeCards?: ObserveCards;
 }
 
 export function SearchResults({
@@ -75,6 +77,7 @@ export function SearchResults({
   isFetchingNextPage = false,
   endOfResults,
   staticPage = false,
+  observeCards,
 }: SearchResultsProps) {
   const isMobile = useIsMobile();
   const isMediumScreen = useIsMediumScreen();
@@ -228,29 +231,38 @@ export function SearchResults({
     };
   }, [sessionKey, isLoading, rowVirtualizer]);
 
+  const grid = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (grid.current && !isLoading)
+      observeCards?.(grid.current, searchResult.vehicles);
+  });
   const amountOfSkeletons = 6;
 
   const renderGridRow = useCallback(
-    (row: SearchVehicle[], keyPrefix: string, className?: string) => (
+    (row: SearchVehicle[], rowIndex: number) => (
       <div
-        key={keyPrefix}
-        className={`grid w-full grid-cols-1 gap-4 pb-4 md:grid-cols-2 lg:grid-cols-3 ${className ?? ""}`}
+        key={rowIndex}
+        className="grid w-full grid-cols-1 gap-4 pb-4 md:grid-cols-2 lg:grid-cols-3"
       >
-        {row.map((vehicle: SearchVehicle) => (
+        {row.map((vehicle, index) => (
           <VehicleCard
-            key={`${keyPrefix}-${vehicle.locationCode}-${vehicle.id}`}
+            key={`row-${rowIndex}-${vehicle.locationCode}-${vehicle.id}`}
             vehicle={vehicle}
-            priority={keyPrefix === "preview-clear-0"}
+            observedSlot={
+              observeCards === undefined
+                ? undefined
+                : 3 + rowIndex * columns + index
+            }
           />
         ))}
         {Array.from({
           length: Math.max(0, columns - row.length),
         }).map((_, index) => (
-          <div key={`${keyPrefix}-empty-${index}`} />
+          <div key={`row-${rowIndex}-empty-${index}`} />
         ))}
       </div>
     ),
-    [columns],
+    [columns, observeCards],
   );
 
   if (isLoading) {
@@ -297,12 +309,13 @@ export function SearchResults({
 
   if (staticPage) {
     return (
-      <div>
+      <div ref={grid}>
         <div className="grid gap-4 pb-4 md:grid-cols-2 lg:grid-cols-3">
           {searchResult.vehicles.map((vehicle, index) => (
             <VehicleCard
               key={vehicle.id}
               vehicle={vehicle}
+              observedSlot={observeCards === undefined ? undefined : index}
               priority={index < 3}
             />
           ))}
@@ -313,10 +326,15 @@ export function SearchResults({
   }
 
   return (
-    <div>
+    <div ref={grid}>
       <div className="grid gap-4 pb-4 md:grid-cols-2 lg:grid-cols-3">
-        {firstVehicles.map((vehicle) => (
-          <VehicleCard key={vehicle.id} vehicle={vehicle} priority />
+        {firstVehicles.map((vehicle, index) => (
+          <VehicleCard
+            key={vehicle.id}
+            vehicle={vehicle}
+            observedSlot={observeCards === undefined ? undefined : index}
+            priority
+          />
         ))}
       </div>
       <div
@@ -349,7 +367,7 @@ export function SearchResults({
                   Loading more vehicles...
                 </div>
               ) : row ? (
-                renderGridRow(row, `row-${virtualRow.index}`)
+                renderGridRow(row, virtualRow.index)
               ) : null}
             </div>
           );
