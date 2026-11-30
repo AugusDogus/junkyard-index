@@ -207,3 +207,83 @@ A singleton control passed. Substituting another still-listed VIN in the
 historical roster preserved its count and failed the judge with one missing
 recorded ID. The temporary Turso restore was deleted and its lookup returned
 HTTP 404. Fixed monthly cost for these checks was $0.
+
+### Search properties and mutation testing
+
+From `edge/`, run the normal checks and then the mutation suite.
+
+```sh
+bun install --frozen-lockfile
+bun run check
+bun run test:mutation
+```
+
+The search suite uses PGlite through the Effect SQL client. It runs the same
+search and alert functions the private Worker calls against synthetic vehicle
+cards in a fresh in-memory Postgres database. Effect Schema generates 100
+combinations of facets, year bounds, arrival dates and service filters. A
+separate in-memory scan supplies the expected VINs. Fast-check generates 200
+text cases for exact and one-character-deletion matching. Fixed cases cover
+VIN prefixes, phrase ranking, buyer pagination, hidden sources, alert windows
+and preview limits. The private corpus and deployed Worker supply the
+production comparison.
+
+Stryker mutates every runtime TypeScript module under
+`packages/search/src`, including paid alerts, and runs the Bun search tests
+for each mutation. Its command runner executes the full suite and reports
+exit status. The regular edge check runs TypeScript, lint, boundaries, Knip
+and the build. The machine-readable report is written to
+`.rewrite-evidence/search-mutation.json` at the worktree root. Timeouts count
+as detected mutations in Stryker's score and are reported separately.
+
+The baseline score was 30.29% across 482 mutations. The updated suite scored
+79.75% across 484 mutations. Tests killed 383, three timed out and 98
+survived. Stryker reported zero errors. Of the 98 surviving mutations, 51
+were in alert matching, 26 in search, 17 in VIN patterns, two in alert
+previews and two in buyer access.
+
+The generated SQL checks exposed an alert matcher bug. Multiple make aliases
+or alternatives at one VIN position were bound as a row inside a Postgres
+text array. Both private Worker probes returned HTTP 503 before the fix and
+HTTP 200 afterward. Adding an absent make preserved the count of 31,698 and
+the preview order. A bracketed VIN matched the selected vehicle. All five
+recorded alert criteria and 35 previews passed the alert-window comparison.
+
+### Database plans and Cloudflare timing
+
+Run the plan collector against the private parallel database. Supply a new
+output filename outside Git because Postgres can include search terms and
+filters in plan nodes.
+
+```sh
+bun --env-file="$database_env" edge/packages/oracles/src/explain-search.ts "$algolia_corpus" "$new_private_evidence_file"
+```
+
+The collector runs the search to capture the actual count and page statements
+with their bindings. It runs both through EXPLAIN (ANALYZE, BUFFERS) in one
+read-only snapshot and saves their plan trees and timing. This measures warm
+database execution after the initial search. Use Worker invocation telemetry
+for elapsed search time at Cloudflare.
+
+The November 30 replay called the private search route 40 times between
+16:02:13 and 16:11:00 UTC. Cloudflare Workers Observability recorded all 40
+invocations. Filter the cloudflare-workers dataset by the parallel API script
+name and `$workers.event.path = /internal/search`, then aggregate
+`$workers.wallTimeMs`. The median was 5,976 ms, p95 was 12,056 ms and maximum
+was 13,547 ms. The replay client measured p95 of 12,090 ms.
+
+The Algolia query logs recorded p95 processing time of 237 ms across 228
+successful November 30 UTC search requests available in the capture. Across
+the same 40 replayable requests from all captured dates it was 152 ms.
+The candidate fails the speed gate on the observed workload. The 959 truncated
+requests and the 1x, 10x and 50x production traffic gates remain open.
+
+The private plan capture contains 80 plans, one count and one page for each
+of the 40 requests. On the parallel database, count execution p95 was
+4,943.83 ms and page execution p95 was 5,228.27 ms. Summing the two measured
+execution times for each request gave p95 of 10,172.10 ms. Nineteen count
+plans and 19 page plans scanned the vehicle table sequentially. The five
+slowest pairs all included case-insensitive make and model predicates. The
+slowest count read 98,774 shared blocks and its page read 98,132. These
+figures identify the filtering work that needs attention before rerunning
+the speed gate.
