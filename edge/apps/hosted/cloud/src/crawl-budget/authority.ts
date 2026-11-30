@@ -1,9 +1,10 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import type { Admission, Completion, Stack } from "./protocol.ts";
+import type { Admission, Completion, Dispatch, Stack } from "./protocol.ts";
 import { retryAfterDate } from "./protocol.ts";
 
-import { dispatchDeadline, type BristolDispatch } from "../bristol/dispatch-window.ts";
+import { dispatchDeadline } from "../bristol/dispatch-window.ts";
+import { tulsaDispatchDeadline } from "../tulsa/dispatch-window.ts";
 import { resolveRoute, bindNative } from "./native-route.ts";
 import { availableUpstream, finishUpstream } from "./upstream.ts";
 import { databaseTime } from "./clock.ts";
@@ -23,7 +24,7 @@ const charge = (
   stack: Stack,
   request: Admission,
   time: typeof databaseTime,
-  mode: BristolDispatch | null,
+  mode: Dispatch | null,
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -67,7 +68,13 @@ const charge = (
         if (route.upstream !== null && !(yield* availableUpstream(route.upstream, at)))
           return { decision: "defer" } as const;
 
-        const end = yield* dispatchDeadline(request, mode, day);
+        const tulsa = destination.url.hostname === "chasencarsauto.com";
+
+        if (mode && (mode.yard === "tulsa") !== tulsa) return { decision: "defer" } as const;
+
+        const end = yield* tulsa
+          ? tulsaDispatchDeadline(request, mode, day, route.yards.length === 1 ? route.yards[0] ?? null : null)
+          : dispatchDeadline(request, mode, day);
 
         if (end === null || ms >= end) return { decision: "defer" } as const;
 
@@ -95,14 +102,24 @@ export const admit = (stack: Stack, request: Admission, time = databaseTime) =>
   charge(stack, request, time, null);
 
 export const admitBristolPair = (request: Admission, pair: Pair, time = databaseTime) =>
-  charge("cloudflare", request, time, { ...pair, kind: "paired" });
+  charge("cloudflare", request, time, { ...pair, kind: "paired", yard: "bristol" });
 
 export const admitBristolFallback = (
   request: Admission,
   day: string,
   runId: string,
   time = databaseTime,
-) => charge("vercel", request, time, { day, runId, kind: "fallback" });
+) => charge("vercel", request, time, { day, runId, kind: "fallback", yard: "bristol" });
+
+export const admitTulsaPair = (request: Admission, pair: Pair, time = databaseTime) =>
+  charge("cloudflare", request, time, { ...pair, kind: "paired", yard: "tulsa" });
+
+export const admitTulsaFallback = (
+  request: Admission,
+  day: string,
+  runId: string,
+  time = databaseTime,
+) => charge("vercel", request, time, { day, runId, kind: "fallback", yard: "tulsa" });
 
 export const finish = (stack: Stack, request: Completion, time = databaseTime) =>
   Effect.gen(function* () {
