@@ -18,7 +18,7 @@ const parseChange = Effect.fnUntraced(function* (action: typeof Action.Type) {
   if (previous !== "none" && !Schema.is(Grant)(previous))
     return yield* failed("Supply the previous committed writer grant UUID or none.");
 
-  if (action === "fence") {
+  if (action === "fence" || action === "emergency-fence") {
     if (previous === "none")
       return yield* failed("Fencing an active legacy writer requires its current grant.");
 
@@ -36,6 +36,7 @@ const parseChange = Effect.fnUntraced(function* (action: typeof Action.Type) {
     previous: previous === "none" ? null : previous,
     grant,
     digest,
+    proof: "bootstrap" as const,
   } satisfies Change;
 });
 
@@ -43,7 +44,7 @@ const control = Effect.gen(function* () {
   const [target, action, ...extra] = process.argv.slice(2);
 
   if ((target !== "sqlite" && target !== "turso") || !Schema.is(Action)(action) || extra.length)
-    return yield* failed("Pass sqlite or turso and read, fence or activate.");
+    return yield* failed("Pass sqlite or turso and read, fence, emergency-fence or activate.");
 
   const pins = {
     generation: yield* Config.NonEmptyString("POLAR_INGRESS_GENERATION"),
@@ -57,14 +58,20 @@ const control = Effect.gen(function* () {
     "Invalid legacy deployment scope, generation or UTC microsecond horizon.",
   );
 
-  const change = yield* parseChange(action);
+  const requested = yield* parseChange(action);
 
   if (target === "sqlite" && scope.environment !== "sandbox" && action !== "read")
     return yield* failed("Local writer transitions require an isolated sandbox ledger.");
 
-  if (action === "activate" && (target === "turso" || process.env.PG_ADMISSION_READ_URL)) {
+  let change: Change = requested;
+
+  if (
+    requested.action === "activate" &&
+    (target === "turso" || process.env.PG_ADMISSION_READ_URL)
+  ) {
     const runtime = yield* Config.NonEmptyString("BILLING_RUNTIME_CLOUD");
-    yield* Effect.tryPromise({
+
+    const proof = yield* Effect.tryPromise({
       try: async () => {
         const child = Bun.spawn(
           [process.execPath, resolve(runtime, "scripts/verify-polar-legacy-grant.ts")],
@@ -78,8 +85,14 @@ const control = Effect.gen(function* () {
         const [code, body] = await Promise.all([child.exited, new Response(child.stdout).text()]);
 
         if (code !== 0) throw failed("Legacy grant reservation differs.");
-        Schema.decodeUnknownSync(
-          Schema.fromJsonString(Schema.Struct({ verified: Schema.Literal(true) })),
+
+        return Schema.decodeUnknownSync(
+          Schema.fromJsonString(
+            Schema.Struct({
+              verified: Schema.Literal(true),
+              source: Schema.Literals(["bootstrap", "rollback-release"]),
+            }),
+          ),
         )(body, { onExcessProperty: "error" });
       },
       catch: () =>
@@ -87,6 +100,8 @@ const control = Effect.gen(function* () {
           "Legacy activation requires the exact committed candidate reservation. Check both writer controls.",
         ),
     });
+
+    change = { ...requested, proof: proof.source };
   }
 
   const client = yield* Effect.acquireRelease(connectSource(target), (c) =>

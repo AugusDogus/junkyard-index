@@ -34,12 +34,18 @@ const State = Schema.Struct({
   grant_id: Schema.NullOr(Grant),
 });
 
-export const Action = Schema.Literals(["read", "fence", "activate"]);
+export const Action = Schema.Literals(["read", "fence", "emergency-fence", "activate"]);
 
 export type Change =
   | { action: "read" }
-  | { action: "fence"; previous: string }
-  | { action: "activate"; previous: string | null; grant: string; digest: string };
+  | { action: "fence" | "emergency-fence"; previous: string }
+  | {
+      action: "activate";
+      previous: string | null;
+      grant: string;
+      digest: string;
+      proof: "bootstrap" | "rollback-release";
+    };
 
 export const connectSource = Effect.fnUntraced(function* (target: "turso" | "sqlite") {
   if (target === "sqlite") {
@@ -149,6 +155,11 @@ export async function transition(tx: Transaction, scope: Scope, change: Change) 
   const next = active ? "active" : "fenced";
   const grant = active ? change.grant : change.previous;
 
+  if (change.action === "fence" && receipt.unsettledEffects)
+    throw failed(
+      "Legacy effects are still pending, claimed or uncertain. Drain verified work before handoff or use the emergency fence to stop ingress.",
+    );
+
   if (receipt.mode === next && receipt.grantId === grant) return receipt;
 
   if (receipt.mode === next || receipt.grantId !== change.previous)
@@ -165,7 +176,10 @@ export async function transition(tx: Transaction, scope: Scope, change: Change) 
       throw failed(
         "Activation requires a fresh grant, the exact frozen ledger and zero unsettled effects.",
       );
-    validateImage(image);
+
+    // Recovery verified the complete image against its original sealed archive. Its exact
+    // released digest can include receipts for owners removed before rollback.
+    if (change.proof === "bootstrap") validateImage(image);
   }
 
   const update = await tx.execute({

@@ -136,7 +136,10 @@ with tempfile.TemporaryDirectory() as private:
                    ("evt", "1" * 64, "{}", "key", "evt", "applied", "legacy", "free", 0, first["readEnd"]))
         db.execute("INSERT INTO polar_admission_effect VALUES (?,?,?,?,?,?)",
                    ("evt","subscription_state_changed","pending",None,None,None))
-    paused = run("control", fence, env | {"POLAR_CONTROL_PREVIOUS_GRANT": grant})
+    closing = env | {"POLAR_CONTROL_PREVIOUS_GRANT": grant}
+    run("control", fence, closing, False)
+    assert run("control", read, env)["mode"] == "active"
+    paused = run("control", ["sqlite", "emergency-fence"], closing)
     assert paused["mode"] == "fenced" and paused["grantId"] == grant and paused["unsettledEffects"] == 1
     run("control", activate, claim, False)
     run("control", activate, claim | {"POLAR_CONTROL_GRANT": str(uuid4()), "POLAR_CONTROL_PREVIOUS_GRANT": grant,

@@ -18,13 +18,13 @@ Read the restored database using its project deployment's `TURSO_DATABASE_URL` a
 bun run control:polar-admission turso read
 ```
 
-Require the same scope, generation, horizon and digest as the bootstrap output, fenced mode, a null grant and zero unsettled effects. For activation use the candidate writer coordinator to reserve a fresh legacy grant durably in Postgres. Supply the coordinator's `PG_ADMISSION_READ_URL`, `POLAR_CONTROL_LEDGER_SHA256`, `POLAR_CONTROL_GRANT` and `POLAR_CONTROL_PREVIOUS_GRANT` (initially `none`). The Turso command independently checks the committed reservation against the pinned generation and exact frozen digest before changing writer mode. Resume only the instrumented legacy deployment after both stores confirm the legacy grant.
+Require the same scope, generation, horizon and digest as the bootstrap output, fenced mode, a null grant and zero unsettled effects. For activation use the candidate writer coordinator to reserve a fresh legacy grant durably in Postgres. Grant SELECT on `billing.polar_writer`, `billing.polar_legacy_grant` and `billing.polar_rollback_release` to the PostgreSQL verifier role. Supply its `PG_ADMISSION_READ_URL`, `POLAR_CONTROL_LEDGER_SHA256`, `POLAR_CONTROL_GRANT` and `POLAR_CONTROL_PREVIOUS_GRANT` (initially `none`). The Turso command independently checks the committed reservation against the pinned generation and exact frozen digest before changing writer mode. Resume only the instrumented legacy deployment after both stores confirm the legacy grant.
 
 ```sh
 bun run control:polar-admission turso activate
 ```
 
-Fence the source with the actual current grant in `POLAR_CONTROL_PREVIOUS_GRANT` before transferring ownership. Fencing retains its grant even if external effects are pending. Read the committed fence, drain claimed work, settle receipts and verify the outstanding count is zero. If a command times out after a commit could have landed, read both databases and reconcile the exact grant before taking another action.
+Fence the source with the actual current grant in `POLAR_CONTROL_PREVIOUS_GRANT` before transferring ownership. Fencing retains its grant even if external effects are pending. Read the committed fence, drain claimed work, settle receipts and verify the outstanding count is zero. The normal fence refuses pending, claimed and uncertain effects in the same transaction that closes ingress. For an emergency stop, use `bun run control:polar-admission turso emergency-fence` with the same previous grant. This preserves unresolved records and leaves the incoming writer closed. Reconcile every affected claim against independent provider evidence before transfer. If a command times out after a commit could have landed, read both databases and reconcile the exact grant before taking another action.
 
 ```sh
 bun run control:polar-admission turso fence
