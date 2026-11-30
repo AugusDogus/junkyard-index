@@ -20,7 +20,7 @@ const record = Schema.Struct({
   submission: Schema.Union([PairedSubmission, dropped]),
 });
 
-const bucket = Schema.Struct({
+export const ShadowBucket = Schema.Struct({
   records: Schema.Array(record).check(Schema.isMaxLength(64)),
   limits: Schema.Struct({
     batch: natural,
@@ -37,7 +37,7 @@ export const ShadowExport = Schema.Struct({
   start: natural,
   end: natural,
   summary: Schema.Json,
-  hours: Schema.Array(bucket),
+  hours: Schema.Array(ShadowBucket),
 }).check(
   Schema.makeFilter(
     (w) =>

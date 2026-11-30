@@ -23,6 +23,7 @@
     "judge:alert-previews": "bun src/judge-alert-previews.ts",
     "judge:alert-windows": "bun src/judge-alert-windows.ts",
     "judge:search-urls": "bun src/judge-search-urls.ts",
+    "capture:hourly-shadow": "bun src/capture-hourly-shadow.ts",
     "judge:shadow-logs": "bun src/judge-shadow-logs.ts",
     "judge:search-leads": "bun src/judge-search-leads.ts",
     "judge:search-roster": "bun src/judge-search-roster.ts",
