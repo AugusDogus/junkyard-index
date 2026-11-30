@@ -436,3 +436,15 @@ eight were exact, two estimated and 38 of unknown precision. The raw replay
 exited 1. The older inputs still need request-time eligibility and ranking
 evidence. Live batch coverage, two days of shadow comparisons and the
 1x, 10x and 50x production-mix load measurements remain open.
+
+### Measure what changed for buyers
+
+Run `bun --env-file="$database_env" edge/packages/oracles/src/judge-search-leads.ts "$algolia_corpus" "$receipt"` on the parallel database. The read-only transaction compares each retained nonempty first VIN with current unrestricted search at the requested page and page size. The private receipt includes the corpus digest, inventory bootstrap revision and independent publication watermark. A later arrival counts only on page zero when the earlier VIN still qualifies, both dates have the same known status, the replacement has a strictly newer arrival date and its first sighting followed the entire recorded request second.
+
+On November 30, 39 of 40 recorded first VINs still qualified and 18 appeared first again. Fifteen of the 22 changes met the later-arrival criteria. The other seven included one verified three-way request-time arrival tie. Six real Audi SQ5 requests selected the same 87-vehicle roster. All four exact SQ5s ranked first, followed by two S5s and 81 Q5 variants.
+
+Three Audi Q5 requests asked for pages 1, 2 and 3 at 24 vehicles per page. Their recorded first VIN equaled today's page-zero first VIN in each case. The captured free grant reproduced all three outcomes. Lite and Full reproduced zero. The original request's grant remains unknown.
+
+Three deeper requests specified 1,000 vehicles per page. Unrestricted search used offsets of 1,000, 2,000 and 3,000. Current paid browser grants yield offsets of 100, 200 and 300. None of the nine current grant comparisons reproduced these historical leads. The first VIN is now absent. Its departure was first observed 65 hours and 45 minutes before the search, within the 72-hour grace period. At offset 2,000 the retained VIN ranked 1,754 on the historical SQL roster and 1,722 on the current roster. That ranking difference remains unexplained. At offset 3,000 the retained VIN belonged to a 2,096-way historical arrival tie. Today's page leader differs from the one compared on that historical roster, so a tie between the current pair at request time remains unverified.
+
+The eight complete responses were empty. The 40 nonempty logs each retained part of one hit. A first-VIN comparison supplies no full-page relevance or pagination verdict. The two-day shadow judge needs effective grant, query, ordered visible IDs and inventory timing from searches that buyers already made. Incremental fixed monthly cost for this read-only audit is $0.
