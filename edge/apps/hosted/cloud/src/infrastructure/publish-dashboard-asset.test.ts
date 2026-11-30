@@ -21,12 +21,38 @@ test("preserves the original bytes on retry, rollback and filename collisions", 
       ),
     );
 
-  expect((await run("search-Ab12Cd34.js", "one"))._tag).toBe("Success");
-  expect((await run("search-Km12Dd34.js", "two"))._tag).toBe("Success");
-  expect((await run("search-Ab12Cd34.js", "one"))._tag).toBe("Success");
-  expect((await run("search-Ab12Cd34.js", "collision"))._tag).toBe("Failure");
-  expect((await run("search.js.map", "source"))._tag).toBe("Failure");
-  expect(objects.size).toBe(2);
+  expect((await run("/assets/search-Ab12Cd34.js", "one"))._tag).toBe("Success");
+  expect((await run("/assets/search-Km12Dd34.js", "two"))._tag).toBe("Success");
+  expect((await run("/assets/search-Ab12Cd34.js", "one"))._tag).toBe("Success");
+  expect((await run("/assets/search-Ab12Cd34.js", "collision"))._tag).toBe("Failure");
+  expect((await run("/assets/search.js.map", "source"))._tag).toBe("Failure");
+  expect((await run("/_astro/RecentVehicles.CfWe_FLS.js", "island"))._tag).toBe("Success");
+  expect((await run("/_astro/RecentVehicles.CfWe_FLS.js", "collision"))._tag).toBe("Failure");
+  expect(objects.has("v1/_astro/RecentVehicles.CfWe_FLS.js")).toBe(true);
+  expect(objects.size).toBe(3);
   expect(dashboardAssetKey("/assets/search-Ab12Cd34.js")).toBe("v1/assets/search-Ab12Cd34.js");
   expect(dashboardAssetKey("/assets/../search-Ab12Cd34.js")).toBeNull();
+});
+
+test("limits recovery to flat immutable assets emitted by the two compilers", () => {
+  for (const path of [
+    "/_astro/public.CeBtUAEK.css",
+    "/_astro/IoskeleyMono-Medium.Bpg1BK7d.woff2",
+    "/_astro/_...landing_.astro_astro_type_script_index_0_lang.CzQS3APy.js",
+    "/_astro/react.-ZIcGxJ0.js",
+  ])
+    expect(dashboardAssetKey(path)).toBe("v1" + path);
+
+  for (const path of [
+    "/_astro/.env.Ab12Cd34.js",
+    "/_astro/part.Ab12Cd34.js.map",
+    "/_astro/part/child.Ab12Cd34.js",
+    "/_astro/part%2Fchild.Ab12Cd34.js",
+    "/_astro/part-Ab12Cd34.js",
+    "/assets/part.Ab12Cd34.js",
+    "/_astro/part.Ab12Cd34.html",
+    "/api/part.Ab12Cd34.js",
+    "/icon.png",
+  ])
+    expect(dashboardAssetKey(path)).toBeNull();
 });

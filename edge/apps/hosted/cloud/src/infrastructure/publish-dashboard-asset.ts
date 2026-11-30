@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { Effect, Schema } from "effect";
 
-import { DashboardAssetName, dashboardAssetType } from "./dashboard-asset.ts";
+import { SiteAssetPath, dashboardAssetType } from "./dashboard-asset.ts";
 
 class DashboardAssetPublicationFailed extends Schema.TaggedError<DashboardAssetPublicationFailed>()(
   "DashboardAssetPublicationFailed",
@@ -9,13 +9,13 @@ class DashboardAssetPublicationFailed extends Schema.TaggedError<DashboardAssetP
 ) {}
 
 export const publishDashboardAsset = Effect.fnUntraced(function* (
-  filename: string,
+  path: string,
   bytes: Uint8Array<ArrayBuffer>,
   read: (key: string) => Promise<Response>,
   create: (key: string, body: Uint8Array<ArrayBuffer>, type: string) => Promise<Response>,
 ) {
-  const name = yield* Schema.decodeUnknownEffect(DashboardAssetName)(filename);
-  const key = "v1/assets/" + name;
+  const name = yield* Schema.decodeUnknownEffect(SiteAssetPath)(path);
+  const key = "v1" + name;
   const fail = (reason: string) => new DashboardAssetPublicationFailed({ name, reason });
 
   const put = yield* Effect.tryPromise({

@@ -1,13 +1,13 @@
 import { Schema } from "effect";
 
-const filename = /^[a-zA-Z0-9_.-]+-[a-zA-Z0-9_-]{8,}\.(?:js|css|woff2)$/u;
+const path =
+  /^\/(?:assets\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*-[a-zA-Z0-9_-]{8,}|_astro\/[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.[a-zA-Z0-9_-]{8})\.(?:js|css|woff2)$/u;
 
-export const DashboardAssetName = Schema.String.check(Schema.isPattern(filename));
+export const SiteAssetPath = Schema.String.check(Schema.isPattern(path));
+const isSiteAssetPath = Schema.is(SiteAssetPath);
 
 export function dashboardAssetKey(path: string) {
-  const name = path.slice("/assets/".length);
-
-  return path.startsWith("/assets/") && filename.test(name) ? "v1/assets/" + name : null;
+  return isSiteAssetPath(path) ? "v1" + path : null;
 }
 
 export function dashboardAssetType(name: string) {
