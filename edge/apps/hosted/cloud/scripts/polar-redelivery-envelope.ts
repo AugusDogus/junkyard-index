@@ -12,7 +12,7 @@ const wire = Schema.Struct({
   bodyBase64: Schema.NonEmptyString,
 });
 
-const readPrivateText = (path: string) =>
+export const readPrivateText = (path: string) =>
   Effect.tryPromise({
     try: async () => {
       const file = Bun.file(path);

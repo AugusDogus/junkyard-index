@@ -46,7 +46,10 @@
     "verify:form-inbox": "bun scripts/verify-form-inbox.ts",
     "verify:polar-handoff": "bun scripts/verify-polar-handoff.ts",
     "replay:polar": "bun scripts/replay-polar-delivery.ts",
-    "check:polar-handoff": "bash scripts/with-test-postgres.sh bash scripts/check-polar-handoff.sh"
+    "check:polar-handoff": "bash scripts/with-test-postgres.sh bash scripts/check-polar-handoff.sh",
+    "billing:admit-redelivery": "bun scripts/polar-redelivery.ts",
+    "verify:polar-redelivery": "bun scripts/polar-redelivery-rehearsal.ts",
+    "check:polar-redelivery": "bash scripts/with-test-postgres.sh bun run verify:polar-redelivery"
   },
   "dependencies": {
     "@alchemy.run/better-auth": "2.0.0-beta.80",
