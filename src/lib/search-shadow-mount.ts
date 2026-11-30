@@ -1,6 +1,8 @@
 import type { SearchResponses } from "algoliasearch/lite";
 import type { ShadowSubmission } from "./search-shadow-batch";
 
+export const MOUNT_GRACE_MS = 3000;
+
 type Vehicle = { vin: string; id: string };
 export type ObserveCards = (grid: HTMLElement, vehicles: Vehicle[]) => void;
 type MountedPage = {
@@ -16,6 +18,7 @@ type SearchCall = {
   generation: symbol | null;
   valid: boolean;
   sent: boolean;
+  until: number;
   resultCount: number;
   pages: Map<number, MountedPage>;
 };
@@ -42,6 +45,7 @@ export function createMountObserver(current: () => symbol | null) {
       generation,
       valid: generation !== null && running.size === 0,
       sent: false,
+      until: 0,
       resultCount: 0,
       pages: new Map(),
     };
@@ -60,6 +64,7 @@ export function createMountObserver(current: () => symbol | null) {
             1000
         )
           return response;
+        call.until = performance.now() + MOUNT_GRACE_MS;
         call.resultCount = results.length;
         return {
           ...response,
@@ -192,6 +197,7 @@ export function createMountObserver(current: () => symbol | null) {
     if (
       vehicles.length > 1000 ||
       !grid.isConnected ||
+      performance.now() > call.until ||
       call !== latest ||
       !call.valid ||
       !call.sent ||

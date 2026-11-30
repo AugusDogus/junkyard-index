@@ -3,7 +3,7 @@ import { browserSearchKey, type BrowserSearchKey } from "./browser-search-key";
 import { shadowStart } from "./search-shadow-window";
 import type { ShadowSubmission } from "./search-shadow-batch";
 
-import { createMountObserver } from "./search-shadow-mount";
+import { createMountObserver, MOUNT_GRACE_MS } from "./search-shadow-mount";
 
 export const browserMounts = createMountObserver(browserSearchKey.generation);
 
@@ -43,7 +43,12 @@ export function observeSearchRequester(
             ? undefined
             : (queryKey ?? headerKey);
         const grant = typeof key === "string" ? input.grantFor(key) : null;
-        const mount = input.captureMounts?.(key ?? undefined);
+        let mount: ((report: ShadowSubmission) => ShadowSubmission) | undefined;
+        try {
+          mount = input.captureMounts?.(key ?? undefined);
+        } catch {
+          // A failed render observer still allows the physical receipt.
+        }
         const body = request.data;
         // Only the projected grant and batch body survive the request boundary.
         // Read the held grant at send time because it may rotate during the call.
@@ -60,14 +65,19 @@ export function observeSearchRequester(
                     answer.content,
                   );
                   if (!mount) return input.submit(physical);
-                  await input.grace?.();
-                  const enriched = mount(physical);
-                  return input.submit(
-                    new TextEncoder().encode(JSON.stringify(enriched)).length <=
-                      SHADOW_BYTES
-                      ? enriched
-                      : physical,
-                  );
+                  let report = physical;
+                  try {
+                    await input.grace?.();
+                    const enriched = mount(physical);
+                    if (
+                      new TextEncoder().encode(JSON.stringify(enriched))
+                        .length <= SHADOW_BYTES
+                    )
+                      report = enriched;
+                  } catch {
+                    // Keep the physical evidence when a render observation fails.
+                  }
+                  return input.submit(report);
                 })
                 .catch(() => undefined);
             });
@@ -92,7 +102,7 @@ export function browserShadowRequester(
     grantFor: keys.evidenceFor,
     captureMounts: (key) =>
       browserMounts.dispatched(key ? keys.generation(key) : null),
-    grace: () => new Promise((resolve) => setTimeout(resolve, 3000)),
+    grace: () => new Promise((resolve) => setTimeout(resolve, MOUNT_GRACE_MS)),
     schedule: (work) => {
       setTimeout(work, 0);
     },

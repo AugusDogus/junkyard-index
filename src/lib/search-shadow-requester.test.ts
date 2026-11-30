@@ -296,3 +296,41 @@ test("only a new physical SDK answer has an in-tab marker and grant renewals inv
     pages: [{ orderedVins: vins }],
   });
 });
+
+test("oversized or failed mount evidence retains the original physical packet", async () => {
+  const expected = projectPhysicalBatch(
+    sentAt,
+    null,
+    JSON.stringify({ requests: [query] }),
+    answer.content,
+  );
+  for (const captureMounts of [
+    () => () => {
+      throw new Error("fixture mount failed");
+    },
+    () => {
+      throw new Error("fixture lookup failed");
+    },
+    () => (report: ShadowSubmission) => ({
+      ...report,
+      extra: "x".repeat(8192),
+    }),
+  ]) {
+    const done = Promise.withResolvers<ShadowSubmission>();
+    const client = liteClient("APP", "fixture", {
+      requester: observeSearchRequester(
+        { send: async () => answer },
+        {
+          start,
+          now: () => sentAt,
+          grantFor: () => null,
+          captureMounts,
+          schedule: (work) => work(),
+          submit: async (report) => done.resolve(report),
+        },
+      ),
+    });
+    await client.search({ requests: [query] });
+    expect(await done.promise).toEqual(expected);
+  }
+});
