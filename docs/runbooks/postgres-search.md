@@ -287,3 +287,46 @@ slowest pairs all included case-insensitive make and model predicates. The
 slowest count read 98,774 shared blocks and its page read 98,132. These
 figures identify the filtering work that needs attention before rerunning
 the speed gate.
+
+### Filter indexes and regional Worker placement
+
+Migration 3 adds indexes for the exact case-insensitive make, model and yard
+predicates used by search. Postgres refreshed planner statistics after building
+the indexes. They occupy 43,548,672 bytes together on the parallel seed.
+Replaying the 40 requests retained every prior count and ranking verdict.
+The independent scan found zero missing or unexpected VINs for all 40.
+
+Across the 80 new plans, vehicle sequential scans fell from 38 to zero. Count
+execution p95 was 7.35 ms and page execution p95 was 16.71 ms. Paired execution
+p95 fell from 10,172.10 ms to 20.68 ms. The unfiltered count scans the smaller
+facet-count table. These are database execution times on the seeded snapshot.
+
+The hosted API follows Executor's placement pattern. Set
+`CLOUD_PLACEMENT_REGION` in the private deployment environment to the
+PlanetScale region, currently `aws:us-east-1`. Local development omits
+regional placement. The scoped Alchemy deploy updated the private API.
+Cloudflare confirmed targeted placement, a 465.99 KB upload and 75 ms startup.
+
+To measure the deployed route without running inventory scans between searches,
+set `CANDIDATE_SEARCH_ORIGIN` to the private API and run the serial replay.
+
+```sh
+bun --env-file="$parallel_env" edge/packages/oracles/src/measure-search.ts "$algolia_corpus" "$new_private_timing_file"
+```
+
+Use the receipt's UTC millisecond bounds to query Worker invocation telemetry.
+Confirm the event count equals the replay count. Allow for telemetry ingestion
+delay. Compare response digests for the same corpus on a fixed inventory.
+
+| November 30 run | Cloudflare calls | Worker median | Worker p95 | Client p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Indexes, previous placement | 40 | 123 ms | 234 ms | 305 ms |
+| First replay after regional deployment | 40 | 103 ms | 322 ms | 612 ms |
+| Regional deployment, repeat | 40 | 83 ms | 200 ms | 483 ms |
+
+All 40 complete response bodies were byte-identical across the three runs.
+The refreshed production capture contained 240 successful November 30 search
+requests with an Algolia processing p95 of 221 ms. The repeat met that target.
+The first post-deployment replay exceeded it. The speed gate remains open.
+No 1x, 10x or 50x traffic replay was started on this result. Incremental fixed
+monthly cost for these changes was $0 on Cloudflare and $0 on PlanetScale.
