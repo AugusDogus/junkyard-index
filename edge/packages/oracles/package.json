@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "capture:public-pages": "bun src/capture-public-pages.ts",
+    "capture:model-history": "bun src/capture-model-history.ts",
     "capture:make-pages": "bun src/capture-make-pages.ts",
     "capture:car-catalog": "bun src/capture-car-catalog.ts",
     "capture:search-visibility": "bun src/capture-search-visibility.ts",
