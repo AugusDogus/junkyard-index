@@ -1,3 +1,4 @@
+import { observeCrawlPage } from "./crawl-browser-observer";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { Effect, Schema, Scope } from "effect";
 import {
@@ -82,6 +83,10 @@ function openInventory(browser: Browser): Effect.Effect<Page, Error> {
         try: () => context.newPage(),
         catch: toError,
       }));
+    yield* Effect.tryPromise({
+      try: () => observeCrawlPage(page),
+      catch: toError,
+    });
     yield* Effect.tryPromise({
       try: () =>
         page.goto(`${UPULLIT_DAVIE_ORIGIN}/inventory`, {

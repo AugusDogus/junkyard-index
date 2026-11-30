@@ -1,3 +1,4 @@
+import { observeCrawlPage } from "./crawl-browser-observer";
 import { Hyperbrowser } from "@hyperbrowser/sdk";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import { chromium } from "playwright-core";
@@ -575,6 +576,7 @@ async function connectPage(
   try {
     const context = connected.contexts()[0] ?? (await connected.newContext());
     const page = context.pages()[0] ?? (await context.newPage());
+    await observeCrawlPage(page);
     return {
       page: await preparePage(page, subresources),
       close: () => connected.close(),

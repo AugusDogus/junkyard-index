@@ -1,3 +1,4 @@
+import { observeCrawlPage } from "./crawl-browser-observer";
 import { chromium, type Page } from "playwright-core";
 import {
   Clock,
@@ -163,6 +164,7 @@ function open(
         const pages = [context.pages()[0] ?? (await context.newPage())];
         while (pages.length < tabs) pages.push(await context.newPage());
         for (const page of pages) {
+          await observeCrawlPage(page);
           await page.route("**/*", (route) =>
             RENDERING_RESOURCE_TYPES.has(route.request().resourceType())
               ? route.abort()
