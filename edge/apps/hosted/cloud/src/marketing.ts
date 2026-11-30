@@ -4,6 +4,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { marketingSite } from "../alchemy.site.ts";
 import { Api } from "./infrastructure/api-worker.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
+import { sitemapKind } from "./infrastructure/sitemap-route.ts";
 import { marketingBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
 
@@ -22,7 +23,6 @@ const routes = new Set([
   "/opengraph-image",
   "/robots.txt",
   "/sitemap.xml",
-  "/cars/sitemap.xml",
   "/favicon.svg",
   "/icon.png",
   "/apple-icon.png",
@@ -44,7 +44,7 @@ const serve = Effect.gen(function* () {
 
   const route = path.endsWith("/") ? path.slice(0, -1) : path;
 
-  if (!routes.has(route) && !route.startsWith("/_astro/"))
+  if (!routes.has(route) && !sitemapKind(route) && !route.startsWith("/_astro/"))
     return HttpServerResponse.empty({ status: 404 });
 
   if (path !== route) return redirect(route + url.search);
@@ -56,7 +56,7 @@ const serve = Effect.gen(function* () {
   if (path === "/opengraph-image") url.pathname = "/social-card.png";
   const env = yield* Cloudflare.WorkerEnvironment;
 
-  const inventory = path === "/cars/sitemap.xml";
+  const inventory = sitemapKind(path) !== null;
   const binding = inventory ? env[Api.LogicalId] : env.ASSETS;
   const headers = new Headers();
 

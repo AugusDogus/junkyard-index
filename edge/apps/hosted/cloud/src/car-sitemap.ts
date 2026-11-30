@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { HttpServerResponse } from "effect/http";
+import { sitemapResponse } from "./inventory/sitemap-response.ts";
 import { SqlClient } from "effect/sql";
 
 const CarPath = Schema.String.check(
@@ -22,20 +22,5 @@ export const readCarSitemap = Effect.gen(function* () {
     yield* sql`SELECT paths, last_published_at::float8 AS published FROM inventory.car_sitemap`,
   );
 
-  const modified =
-    catalog.published === null
-      ? ""
-      : `<lastmod>${new Date(catalog.published).toISOString()}</lastmod>\n`;
-
-  const entries = catalog.paths.map(
-    (path) => `<url>\n<loc>https://junkyardindex.com${path}</loc>\n${modified}</url>\n`,
-  );
-
-  return HttpServerResponse.text(
-    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries.join("")}</urlset>\n`,
-    {
-      contentType: "application/xml",
-      headers: { "cache-control": "private, no-store" },
-    },
-  );
+  return sitemapResponse(catalog.paths.map((path) => ({ path, modified: catalog.published })));
 });

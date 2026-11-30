@@ -11,6 +11,8 @@ import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/orac
 import { workerBuild } from "./infrastructure/worker-build.ts";
 
 import { Api } from "./infrastructure/api-worker.ts";
+import { sitemapKind } from "./infrastructure/sitemap-route.ts";
+import { readDirectorySitemap } from "./directory-sitemap.ts";
 import { readCarSitemap } from "./car-sitemap.ts";
 
 const queryReady = Effect.gen(function* () {
@@ -104,8 +106,7 @@ export default Api.make(
 
         const matching = req.method === "POST" && path === "/internal/alert-match";
 
-        const catalog =
-          (req.method === "GET" || req.method === "HEAD") && path === "/cars/sitemap.xml";
+        const catalog = req.method === "GET" || req.method === "HEAD" ? sitemapKind(path) : null;
 
         if (!ready && !searching && !matching && !catalog)
           return HttpServerResponse.empty({ status: 404 });
@@ -117,9 +118,11 @@ export default Api.make(
           ? querySearch(path)
           : matching
             ? queryAlert
-            : catalog
+            : catalog === "cars"
               ? readCarSitemap
-              : queryReady;
+              : catalog
+                ? readDirectorySitemap(catalog)
+                : queryReady;
 
         return yield* action.pipe(
           Effect.provide(database),
