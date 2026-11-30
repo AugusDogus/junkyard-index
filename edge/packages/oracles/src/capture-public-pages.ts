@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Config, Effect, Exit, Redacted, Schema } from "effect";
 import { CaptureFailed } from "./private-capture.ts";
 import { publicRoutes } from "./public-routes.ts";
+import { inventoryLinkPaths } from "./inventory-link-paths.ts";
 
 const failure = (message: string) => new CaptureFailed({ message });
 
@@ -50,10 +51,18 @@ const capture = Effect.fnUntraced(function* (
 
 await Effect.runPromise(
   Effect.gen(function* () {
-    const [target, output] = process.argv.slice(2);
+    const [target, output, mode, file, ...extra] = process.argv.slice(2);
 
     if (!target || !output)
       return yield* failure("Pass an origin or --parallel and a private parent directory.");
+
+    if (mode !== undefined && (mode !== "--inventory-links" || !file || extra.length))
+      return yield* failure(
+        "Use --inventory-links followed by a private yard directory capture to include legacy URLs.",
+      );
+    const paths = new Set<string>(publicRoutes.map((route) => route.path));
+
+    if (file) for (const path of yield* inventoryLinkPaths(file)) paths.add(path);
 
     const destination =
       target === "--parallel" ? yield* Config.String("PARALLEL_MARKETING_URL") : target;
@@ -90,8 +99,8 @@ await Effect.runPromise(
       }),
       (dir) =>
         Effect.gen(function* () {
-          const manifest = yield* Effect.forEach(publicRoutes, (route) =>
-            capture(dir, origin.origin, route.path, headers),
+          const manifest = yield* Effect.forEach(paths, (path) =>
+            capture(dir, origin.origin, path, headers),
           );
 
           yield* Effect.tryPromise({
@@ -111,6 +120,6 @@ await Effect.runPromise(
           : Effect.void,
     );
 
-    yield* Effect.logInfo("Captured public responses", { directory, paths: publicRoutes.length });
+    yield* Effect.logInfo("Captured public responses", { directory, paths: paths.size });
   }),
 );
