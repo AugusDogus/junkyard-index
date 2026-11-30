@@ -49,6 +49,7 @@
     "packages/search": {
       "name": "@junkyard-index/search",
       "dependencies": {
+        "@junkyard-index/inventory": "workspace:*",
         "effect": "4.1.4",
       },
     },

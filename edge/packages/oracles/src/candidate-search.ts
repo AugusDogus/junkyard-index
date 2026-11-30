@@ -1,10 +1,11 @@
-import type { SearchSpec } from "@junkyard-index/search";
+import { IngestionSource } from "@junkyard-index/inventory/source";
+import type { BuyerAccess, SearchSpec } from "@junkyard-index/search";
 import { Config, Effect, Redacted, Schema } from "effect";
 import { CaptureFailed } from "./private-capture.ts";
 
 const Result = Schema.Struct({
   nbHits: Schema.Int,
-  hits: Schema.Array(Schema.Struct({ objectID: Schema.NonEmptyString })),
+  hits: Schema.Array(Schema.Struct({ objectID: Schema.NonEmptyString, source: IngestionSource })),
 });
 
 export const candidateSearch = Effect.gen(function* () {
@@ -21,13 +22,13 @@ export const candidateSearch = Effect.gen(function* () {
     });
   const key = yield* Config.Redacted("PARALLEL_ORACLE_KEY");
 
-  return (spec: SearchSpec) =>
+  return (spec: SearchSpec, access?: BuyerAccess) =>
     Effect.gen(function* () {
       const started = performance.now();
 
       const response = yield* Effect.tryPromise({
         try: (signal) =>
-          fetch(new URL("/internal/search", origin), {
+          fetch(new URL(access ? "/internal/buyer-search" : "/internal/search", origin), {
             method: "POST",
             signal,
             redirect: "error",
@@ -35,7 +36,7 @@ export const candidateSearch = Effect.gen(function* () {
               authorization: "Bearer " + Redacted.value(key),
               "content-type": "application/json",
             },
-            body: JSON.stringify(spec),
+            body: JSON.stringify(access ? { access, spec } : spec),
           }),
         catch: () =>
           new CaptureFailed({ message: "Could not reach the private candidate Worker." }),

@@ -6,6 +6,7 @@
     ".": "./src/search.ts"
   },
   "dependencies": {
+    "@junkyard-index/inventory": "workspace:*",
     "effect": "4.1.4"
   }
 }

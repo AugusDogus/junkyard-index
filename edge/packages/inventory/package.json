@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/projection.ts"
+    ".": "./src/projection.ts",
+    "./source": "./src/source.ts"
   },
   "dependencies": {
     "effect": "4.1.4"
