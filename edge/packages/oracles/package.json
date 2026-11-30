@@ -15,6 +15,7 @@
     "capture:inventory": "bun src/capture-inventory.ts",
     "judge:projection": "bun src/judge-projection.ts",
     "replay:search": "bun src/replay-search.ts",
+    "explain:search": "bun src/explain-search.ts",
     "judge:alert-previews": "bun src/judge-alert-previews.ts",
     "judge:alert-windows": "bun src/judge-alert-windows.ts",
     "judge:search-roster": "bun src/judge-search-roster.ts"
