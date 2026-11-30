@@ -3,7 +3,7 @@ import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { ByteSize, Config, Effect, Option, Redacted, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { decodeReport } from "./crawl-report.ts";
+import { decodeReport } from "@junkyard-index/crawl-evidence";
 
 export class CrawlEvidence extends Cloudflare.Worker<CrawlEvidence, {}>()("CrawlEvidence") {}
 

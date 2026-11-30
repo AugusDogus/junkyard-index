@@ -18,6 +18,7 @@
       "name": "@junkyard-index/hosted-cloud",
       "dependencies": {
         "@effect/sql-pg": "4.1.4",
+        "@junkyard-index/crawl-evidence": "workspace:*",
         "@junkyard-index/inventory": "workspace:*",
         "@junkyard-index/search": "workspace:*",
         "alchemy": "2.0.0-beta.80",
@@ -26,6 +27,12 @@
       "devDependencies": {
         "@effect/platform-bun": "4.1.4",
         "@effect/platform-node": "4.1.4",
+      },
+    },
+    "packages/crawl-evidence": {
+      "name": "@junkyard-index/crawl-evidence",
+      "dependencies": {
+        "effect": "4.1.4",
       },
     },
     "packages/inventory": {
@@ -202,6 +209,8 @@
     "@img/sharp-win32-x64": ["@img/sharp-win32-x64@0.35.6", "", { "os": "win32", "cpu": "x64" }, "sha512-EUgDbmorr4LYwGXHxhioVad3HkCu3kFVuuDzIQqEKrk6XwOCxXEIgqQchMdZpzfb1rnWLa/jDlC2ZLU5hz6zNQ=="],
 
     "@jridgewell/sourcemap-codec": ["@jridgewell/sourcemap-codec@1.6.0", "", {}, "sha512-T7jf+5zgsZHwNJ4lvQ7/aezbyk0nNX+zJVWpmHA7VYsEx7a7qr5Rg5IbtJFqkgze5Y2sruq1RUY8Q837Od7iFw=="],
+
+    "@junkyard-index/crawl-evidence": ["@junkyard-index/crawl-evidence@workspace:packages/crawl-evidence"],
 
     "@junkyard-index/hosted-cloud": ["@junkyard-index/hosted-cloud@workspace:apps/hosted/cloud"],
 

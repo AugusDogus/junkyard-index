@@ -21,7 +21,7 @@ const Outcome = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("cached") }),
 ]);
 
-const CrawlReport = Schema.Struct({
+export const CrawlReport = Schema.Struct({
   id: Schema.String.check(Schema.isUUID(4)),
   stack: Schema.Literals(["vercel", "cloudflare"]),
   source: Identifier,
