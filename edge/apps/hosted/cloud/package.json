@@ -15,6 +15,8 @@
     "check:reconciliation": "bash scripts/with-test-postgres.sh bash scripts/verify-reconciliation.sh",
     "verify:bristol-publication": "bun scripts/verify-bristol-publication.ts",
     "verify:crawl-budget": "bun scripts/verify-crawl-budget.ts",
+    "verify:default-guest-page": "bun scripts/check-default-guest-page.ts",
+    "check:default-count": "bash scripts/with-test-postgres.sh bash scripts/check-default-count.sh",
     "check:yard-context": "bash scripts/with-test-postgres.sh bash scripts/verify-yard-context.sh",
     "check:model-catalog": "bash scripts/with-test-postgres.sh bash scripts/check-model-catalog.sh",
     "check:marketing-build": "bun scripts/check-marketing-build.ts",

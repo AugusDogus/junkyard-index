@@ -1,7 +1,7 @@
 import { PublishedVehicle, VinDecode } from "@junkyard-index/inventory/published-vehicle";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { projectSearchRows } from "../search/publish.ts";
+import { projectSearchRows, refreshDefaultCount } from "../search/publish.ts";
 import {
   Departure,
   planBristolChanges,
@@ -169,6 +169,13 @@ export function reconcileBristolInventory(closed: ClosedBristol, commitClaimMs: 
     if (mismatch.length)
       return yield* bad(
         "An affected yard's inventory and search facet totals disagree. The transaction will roll back.",
+      );
+
+    // The affected yards passed their own reconciliation. An unrelated facet
+    // discrepancy keeps the exact count fallback until a full rebuild.
+    if (!(yield* refreshDefaultCount))
+      yield* Effect.logWarning(
+        "Default guest counts will scan search vehicles because source and service facet totals disagree.",
       );
 
     return {
