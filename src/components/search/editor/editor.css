@@ -26,8 +26,10 @@
   color: var(--muted-foreground);
   cursor: pointer;
 }
-.se-text-button:hover {
-  color: var(--foreground);
+@media (hover: hover) {
+  .se-text-button:hover {
+    color: var(--foreground);
+  }
 }
 .se-icon {
   width: 32px;
@@ -40,9 +42,11 @@
   flex-shrink: 0;
   border-radius: 6px;
 }
-.se-icon:hover {
-  background: var(--muted);
-  color: var(--foreground);
+@media (hover: hover) {
+  .se-icon:hover {
+    background: var(--muted);
+    color: var(--foreground);
+  }
 }
 .se-input {
   border: 1px solid var(--input);
@@ -386,11 +390,15 @@
 .se-suggestions-list > button > svg:last-child:not(:first-child) {
   margin-left: auto;
 }
-.se-suggestions-list > button:hover,
 .se-autocomplete:focus-within
   .se-suggestions-list
   > button[data-active="true"] {
   background: var(--muted);
+}
+@media (hover: hover) {
+  .se-suggestions-list > button:hover {
+    background: var(--muted);
+  }
 }
 .se-expression-help {
   font-size: 12px;
@@ -449,8 +457,10 @@
   font-size: 13px;
   cursor: pointer;
 }
-.se-condition-summary:hover {
-  background: var(--muted);
+@media (hover: hover) {
+  .se-condition-summary:hover {
+    background: var(--muted);
+  }
 }
 .se-condition-summary small {
   color: var(--muted-foreground);
@@ -596,8 +606,10 @@
 .se-disclosure-trigger[aria-expanded="true"] > svg:last-child {
   transform: rotate(180deg);
 }
-.se-disclosure-trigger:hover {
-  background: var(--muted);
+@media (hover: hover) {
+  .se-disclosure-trigger:hover {
+    background: var(--muted);
+  }
 }
 .se-disclosure-trigger:disabled {
   opacity: 0.5;
