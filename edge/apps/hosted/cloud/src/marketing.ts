@@ -3,6 +3,7 @@ import { Effect, Predicate, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { marketingSite } from "../alchemy.site.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
+import { marketingBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
 
 const StaticAssets = Schema.declare(
@@ -73,7 +74,8 @@ export default Marketing.make(
 
     return {
       main: import.meta.url,
-      compatibility: { date: "2026-09-08", flags: ["nodejs_compat", "no_brotli_content_encoding"] },
+      build: marketingBuild,
+      compatibility: marketingCompatibility,
       workersDev: true,
       env: { [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
       assets: {

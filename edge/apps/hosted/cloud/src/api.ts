@@ -7,6 +7,8 @@ import { requestDatabase } from "./infrastructure/database.ts";
 
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
 
+import { workerBuild } from "./infrastructure/worker-build.ts";
+
 export class Api extends Cloudflare.Worker<Api, {}>()("Api") {}
 
 const queryReady = Effect.gen(function* () {
@@ -52,6 +54,7 @@ export default Api.make(
 
     return {
       main: import.meta.url,
+      build: workerBuild,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
       workersDev: true,
       env: { [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },

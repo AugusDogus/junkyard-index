@@ -5,6 +5,7 @@
   "sideEffects": false,
   "main": "./alchemy.run.ts",
   "scripts": {
+    "check:marketing-build": "bun scripts/check-marketing-build.ts",
     "plan": "alchemy plan --profile junkyard-index-rewrite",
     "deploy": "alchemy deploy --profile junkyard-index-rewrite",
     "migrate": "bun src/migrate.ts",

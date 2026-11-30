@@ -5,6 +5,8 @@ import { ByteSize, Config, Effect, Option, Redacted, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { decodeReport } from "@junkyard-index/crawl-evidence";
 
+import { workerBuild } from "./infrastructure/worker-build.ts";
+
 export class CrawlEvidence extends Cloudflare.Worker<CrawlEvidence, {}>()("CrawlEvidence") {}
 
 const reports = Cloudflare.R2.Bucket("CrawlReports", {});
@@ -29,6 +31,7 @@ export default CrawlEvidence.make(
 
     return {
       main: import.meta.url,
+      build: workerBuild,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
       workersDev: true,
       env: { [secretName]: yield* secret.pipe(Effect.orDie) },
