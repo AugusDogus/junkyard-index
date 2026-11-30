@@ -1,4 +1,4 @@
-import { CarCount } from "@junkyard-index/inventory/car-catalog";
+import { CarCount } from "./car-catalog.ts";
 import { Schema } from "effect";
 
 export const CarCatalogCapture = Schema.Struct({

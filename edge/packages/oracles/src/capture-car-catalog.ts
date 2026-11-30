@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { CarCatalogCapture } from "./car-catalog-capture.ts";
+import { CarCatalogCapture } from "@junkyard-index/inventory/car-catalog-capture";
 import { CaptureFailed, publishCapture } from "./private-capture.ts";
 import { tursoReader } from "./turso-cursor.ts";
 
@@ -16,7 +16,7 @@ await Effect.runPromise(
     // visibility and accepted source publications to the same Turso read snapshot.
     yield* read(
       `SELECT json_object(
-    'capturedAt', unixepoch('now') * 1000,
+    'capturedAt', CAST(round(unixepoch('subsec') * 1000) AS INTEGER),
     'checkpoint', (SELECT last_processed_change_id FROM ingestion_projector_checkpoint
                    WHERE name = 'inventory-snapshot:v4'),
     'counts', (SELECT json_group_array(json_object(
@@ -29,7 +29,7 @@ await Effect.runPromise(
       FROM (SELECT s.source, max(CASE WHEN s.acceptance_status = 'accepted'
                              THEN r.inventory_published_at END) AS published
             FROM ingestion_source_run s JOIN ingestion_run r ON r.id = s.run_id
-            WHERE s.started_at > (unixepoch('now') - 14 * 86400) * 1000 GROUP BY +s.source)),
+            WHERE s.started_at > (unixepoch('subsec') - 14 * 86400) * 1000 GROUP BY +s.source)),
     'ownerHidden', (SELECT json_group_array(source) FROM source_control WHERE visibility = 'hidden')
   )`,
       "cars catalog",
