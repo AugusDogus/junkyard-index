@@ -1,3 +1,4 @@
+import { formResponse } from "./forms/route.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, Option, Predicate, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -35,6 +36,8 @@ const documents = new Set([
   "/cars",
   "/chains",
   "/junkyards",
+  "/contact",
+  "/request-yard",
 ]);
 
 const routes = new Set([
@@ -80,6 +83,10 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
 
   const url = new URL(request.originalUrl);
   const path = url.pathname;
+
+  if (path === "/api/contact" || path === "/api/request-yard" || path === "/api/forms/email")
+    return yield* formResponse(path, account);
+
   const viewerRequest = path === "/api/dashboard/viewer";
 
   if (viewerRequest && request.method !== "GET")

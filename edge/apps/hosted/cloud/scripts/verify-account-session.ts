@@ -1,3 +1,4 @@
+import { verifyFormWorker } from "./verify-form-worker.ts";
 import assert from "node:assert/strict";
 import { PgClient } from "@effect/sql-pg";
 import { Config, Effect, Redacted, Result, Schema } from "effect";
@@ -73,6 +74,27 @@ await Effect.runPromise(
       yield* sql`INSERT INTO auth.session (id,user_id,token,updated_at,expires_at) VALUES (${row.id},${row.userId},${row.token},${now},now()+interval '5 days')`;
       const lookup = (input: string) => accountSession(input, Redacted.make(secret));
       assert.equal(yield* lookup(cookie), row.userId);
+
+      if (port) {
+        const key = yield* Config.String("ACCOUNT_FIXTURE_KEY");
+        yield* Effect.promise(() => verifyFormWorker(port, key, cookie));
+        assert.deepEqual(yield* sql`SELECT name,email,message FROM form_test_inbox.contact`, [
+          {
+            name: "Contact Fixture",
+            email: "contact@example.invalid",
+            message: "Fixture inbox entry.",
+          },
+        ]);
+        assert.deepEqual(
+          yield* sql`SELECT count(*)::integer AS count FROM form_test_inbox.yard_request WHERE user_id=${row.userId} AND website='https://site.example/'`,
+          [{ count: 3 }],
+        );
+        assert.deepEqual(
+          yield* sql`SELECT count(*)::integer AS count FROM form_test_inbox.yard_request WHERE user_id IS NULL`,
+          [{ count: 1 }],
+        );
+      }
+
       yield* Effect.promise(async () => {
         await viewer(cookie, "account");
         await viewer("tracking=unused; " + cookie, "account");

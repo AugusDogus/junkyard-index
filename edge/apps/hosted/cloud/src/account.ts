@@ -1,6 +1,8 @@
+import { createHmac } from "node:crypto";
+import { receiveContact, receiveYard } from "./forms/inbox.ts";
 import { RpcCallError } from "alchemy/Rpc";
-import { Config, Effect, Schema } from "effect";
-import { accountSession } from "./account/session.ts";
+import { Config, Effect, Redacted, Schema } from "effect";
+import { accountSession, sessionIdentity } from "./account/session.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { Account } from "./infrastructure/account-worker.ts";
 import { marketingCompatibility, workerBuild } from "./infrastructure/worker-build.ts";
@@ -28,7 +30,37 @@ export default Account.make(
   Effect.gen(function* () {
     const database = yield* requestDatabase;
 
+    const unavailable = (method: string) =>
+      new RpcCallError({ method, cause: "Private form service unavailable." });
+
     return Account.of({
+      formEmail: (cookie) =>
+        signer.pipe(
+          Effect.flatMap((secret) => sessionIdentity(cookie, secret)),
+          Effect.map((identity) => identity?.email ?? null),
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("formEmail")),
+        ),
+      receiveContact: (input) =>
+        receiveContact(input).pipe(
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("receiveContact")),
+        ),
+      receiveYard: (input, cookie, ip) =>
+        Effect.gen(function* () {
+          const secret = yield* signer;
+          const userId = cookie ? yield* accountSession(cookie, secret) : null;
+
+          const rateKey = createHmac("sha256", Redacted.value(secret))
+            .update("yard-request:")
+            .update(ip)
+            .digest("hex");
+
+          return yield* receiveYard(input, userId, rateKey);
+        }).pipe(
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("receiveYard")),
+        ),
       viewer: (cookie) =>
         signer.pipe(
           Effect.flatMap((secret) => accountSession(cookie, secret).pipe(Effect.provide(database))),

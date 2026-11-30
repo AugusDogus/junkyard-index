@@ -37,7 +37,9 @@
     "check:auth-schema": "bash scripts/with-test-postgres.sh bash scripts/check-auth-schema.sh",
     "check:account-session": "bash scripts/with-test-postgres.sh bash scripts/check-account-session.sh",
     "check:account-worker": "bash scripts/with-test-postgres.sh bash scripts/check-account-worker.sh",
-    "verify:account-session": "bun scripts/verify-account-session.ts"
+    "verify:account-session": "bun scripts/verify-account-session.ts",
+    "check:form-inbox": "bash scripts/with-test-postgres.sh bun run verify:form-inbox",
+    "verify:form-inbox": "bun scripts/verify-form-inbox.ts"
   },
   "dependencies": {
     "@alchemy.run/better-auth": "2.0.0-beta.80",

@@ -94,6 +94,7 @@ with socket.socket() as listener:
 with tempfile.TemporaryDirectory(prefix="jyi-account-worker-") as directory:
     fixture = Path(directory)
     ingress = worker(fixture, "Marketing", f'''(name = "Account", service = "Account"),
+        (name = "ASSETS", service = "assets"),
         (name = "PARALLEL_ORACLE_KEY", text = "{key}")''')
     account = worker(fixture, "Account", f'''(name = "PARALLEL_AUTH_SECRET", text = "{signer}"),
         (name = "DatabaseConnection", hyperdrive = (designator = "db", database = "postgres",
@@ -102,6 +103,7 @@ with tempfile.TemporaryDirectory(prefix="jyi-account-worker-") as directory:
     config.write_text(f'''using Workerd = import "/workerd/workerd.capnp";
         const config :Workerd.Config = (services = [{ingress},{account},
         (name = "deny", network = (allow = [])),
+        (name = "assets", disk = (path = {json.dumps(str(edge / "apps/marketing/dist"))})),
         (name = "db", external = (address = "unix:{database_socket}", tcp = ()))],
         sockets = [(name = "http", address = "127.0.0.1:{port}", http = (), service = "Marketing")]);
     ''')
@@ -112,6 +114,18 @@ with tempfile.TemporaryDirectory(prefix="jyi-account-worker-") as directory:
             for method in ("POST", "HEAD"):
                 status, headers, _ = request(port, "/api/dashboard/viewer", method, auth)
                 assert status == 405 and headers["allow"] == "GET"
+            for hostname in ("junkyardindex.com", "www.junkyardindex.com", "junkyardindex.com."):
+                for path, method in (("/api/contact", "POST"), ("/api/request-yard", "POST"),
+                                     ("/api/forms/email", "GET")):
+                    assert request(port, path, method, {**auth, "Host": hostname})[0] == 503, path
+            for path in ("/contact", "/request-yard"):
+                assert request(port, path)[0] == 401
+                status, headers, document = request(port, path, headers=auth)
+                assert status == 200 and headers["cache-control"] == "private, no-store", path
+                expected = (edge / "apps/marketing/dist" / path.lstrip("/") / "index.html").read_bytes()
+                assert document == expected, path
+                head, _, body = request(port, path, "HEAD", auth)
+                assert head == 200 and not body, path
             archive = os.getenv("ACCOUNT_PAGE_ORACLE")
             if archive:
                 compare_pages(Path(archive), port, auth)
