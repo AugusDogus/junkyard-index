@@ -23,7 +23,11 @@ import { env } from "~/env";
 import { withDistanceSort } from "~/lib/algolia-distance-sort";
 import { HiddenSources } from "~/lib/hidden-source";
 import { SearchQueryMeter, searchQueryMeter } from "~/lib/search-query-meter";
-import { browserShadowRequester } from "~/lib/search-shadow-requester";
+import { shadowStart } from "~/lib/search-shadow-window";
+import {
+  browserMounts,
+  browserShadowRequester,
+} from "~/lib/search-shadow-requester";
 import { SearchRequestMemo } from "~/lib/search-request-memo";
 import { browserSearchKey } from "~/lib/browser-search-key";
 import { SearchKeyGrant } from "~/lib/search-key-grant";
@@ -108,10 +112,25 @@ const keyedSearchClient: Pick<LiteClient, "search" | "addAlgoliaAgent"> & {
     if (!algoliaAgents.some(([recorded]) => recorded === segment))
       algoliaAgents.push([segment, version]);
   },
-  async search(searchMethodParams, requestOptions) {
+  async search<T>(
+    searchMethodParams: SearchMethodParams | LegacySearchMethodProps,
+    requestOptions?: Parameters<LiteClient["search"]>[1],
+  ) {
+    const run = (client: LiteClient, key: string | null, retry = false) => {
+      const send = () => client.search<T>(searchMethodParams, requestOptions);
+      const start = env.NEXT_PUBLIC_BUYER_SHADOW_START_UTC;
+      if (key === null || !start) return send();
+      // A request that started before the window can still overlap a physical
+      // dispatch inside it. Track the overlap without giving that call credit.
+      const generation =
+        !retry && shadowStart(start, Date.now()) !== null
+          ? browserSearchKey.generation(key)
+          : null;
+      return browserMounts.search(generation, send);
+    };
     const { client, apiKey } = await liteSearchClient();
     try {
-      return await client.search(searchMethodParams, requestOptions);
+      return await run(client, apiKey);
     } catch (error) {
       // Algolia refused the key (for example, it expired early against
       // Algolia's clock): get another key and retry once.
@@ -122,7 +141,7 @@ const keyedSearchClient: Pick<LiteClient, "search" | "addAlgoliaAgent"> & {
       )
         throw error;
       const retry = await liteSearchClient();
-      return retry.client.search(searchMethodParams, requestOptions);
+      return run(retry.client, retry.apiKey, true);
     }
   },
 };
