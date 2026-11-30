@@ -1,0 +1,108 @@
+import { Schema } from "effect";
+import { useEffect, useState } from "react";
+import { AuthPage } from "../../contracts/auth-page.ts";
+import { accountAuthority } from "./client.ts";
+import { Credentials } from "./credentials.tsx";
+import { Recovery } from "./recovery.tsx";
+import "./auth.css";
+
+const viewer = Schema.Struct({ kind: Schema.Literals(["account", "guest"]) });
+
+export function AuthScreen({ page, search }: { readonly page: AuthPage; readonly search: string }) {
+  const [authority, setAuthority] = useState<"pending" | "active" | "handoff" | "unavailable">(
+    "pending",
+  );
+
+  const [token, setToken] = useState<string | null>(null);
+  const destination = AuthPage.returnTo(search);
+  const identity = page === "sign-in" || page === "sign-up";
+  const config = AuthPage.pages[page];
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    if (page === "reset-password")
+      setToken(new URLSearchParams(window.location.search).get("token"));
+
+    accountAuthority(signal)
+      .then((mode) => {
+        if (!signal.aborted)
+          setAuthority(
+            mode === "handoff" && window.location.origin === AuthPage.site ? "unavailable" : mode,
+          );
+      })
+      .catch(() => {
+        if (!signal.aborted) setAuthority("unavailable");
+      });
+
+    if (identity) {
+      fetch("/api/dashboard/viewer", {
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        signal,
+      })
+        .then(
+          async (response) =>
+            response.ok &&
+            Schema.decodeUnknownSync(viewer)(await response.json()).kind === "account",
+        )
+        .then((signedIn) => {
+          if (signedIn && !signal.aborted)
+            window.location.replace(destination.startsWith("/auth/") ? "/search" : destination);
+        })
+        .catch(() => {
+          /* Session lookup never grants access on failure. */
+        });
+    }
+
+    return () => controller.abort();
+  }, [identity, destination, page]);
+
+  return (
+    <main className="shell w-full py-8 md:py-12">
+      <section
+        className="auth-card border-rule-strong bg-paper-3 mx-auto w-full max-w-md border p-6 sm:p-8"
+        aria-labelledby="auth-title"
+      >
+        <div className="mb-8 space-y-3">
+          <h1
+            id="auth-title"
+            className="text-ink text-2xl leading-tight font-medium tracking-tight"
+          >
+            {config.heading}
+          </h1>
+          <p className="text-ink-2 text-sm leading-relaxed">{config.description}</p>
+        </div>
+        <noscript>
+          <p className="mb-4">Enable JavaScript to use account forms.</p>
+        </noscript>
+        {authority === "handoff" && (
+          <p className="mb-4" role="status">
+            Accounts are managed on Junkyard Index.{" "}
+            <a rel="noreferrer" href={AuthPage.handoff(page, window.location.search)}>
+              Continue on Junkyard Index
+            </a>
+          </p>
+        )}
+        {authority === "unavailable" && (
+          <p role="alert" className="mb-4">
+            Account service unavailable. Reload the page to try again.
+          </p>
+        )}
+        {identity ? (
+          <Credentials page={page} destination={destination} ready={authority === "active"} />
+        ) : (
+          <Recovery
+            reset={page === "reset-password"}
+            token={token}
+            ready={authority === "active"}
+            destination={destination}
+          />
+        )}
+      </section>
+    </main>
+  );
+}
