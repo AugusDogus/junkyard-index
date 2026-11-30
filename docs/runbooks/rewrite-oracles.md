@@ -120,3 +120,41 @@ Removing the pricing sitemap entry and changing the old directory redirect
 from 308 to 307 produced one missing sitemap URL and one status difference.
 This verifies the judge. The public-page gate requires a comparison against
 the deployed candidate.
+
+### Private Astro Worker
+
+The parallel Marketing Worker serves the Astro build from Cloudflare's ASSETS
+binding. Alchemy builds it from `edge/apps/marketing` using the named project
+profile. Set `PARALLEL_MARKETING_URL` to the stage's Marketing Worker URL and
+load `PARALLEL_ORACLE_KEY` from the private parallel environment. The capture
+command sends this credential only in parallel mode. The site still handles
+the request as an anonymous visitor.
+
+```sh
+bun --env-file="$parallel_env" edge/packages/oracles/src/capture-public-pages.ts --parallel "$output_dir"
+```
+
+At 15:32 UTC on November 30, four routes matched the production archive in
+status, redirect destination and extracted metadata. The deployed robots.txt
+and root sitemap also matched the production bodies byte for byte. The nine
+root sitemap entries keep their frequencies and priorities. The Worker serves
+the project's existing SVG favicon, PNG icons and social-preview artwork.
+All four image responses matched the production files byte for byte.
+
+The two legacy directory redirects have different query behavior. `/yards`
+keeps the query when redirecting to `/junkyards`. `/home` drops it when
+redirecting to `/`. The first trailing-slash probes after deployment included
+404 responses. After Cloudflare reported the latest version at 100% traffic,
+three passes across eight routes returned all 24 expected 308 responses.
+
+The final Marketing upload was 242,187 bytes and Cloudflare reported 36 ms
+startup. CI builds the actual Worker modules with Alchemy and checks their
+total size against Executor's 1,000,000-byte marketing budget. Vite runs in
+the deploy process and is excluded from Worker uploads. The same deployment
+reported 460.27 KB and 67 ms for the private API, and 324.71 KB and 48 ms for
+the crawl collector. The authenticated database readiness check returned 204.
+Replaying an existing immutable crawl report returned 204.
+
+The candidate returned 404 for the other 36 requests in the 40-route corpus,
+including the missing-page fixture. Public HTML pages, the inventory sitemaps
+and the interactive app still need their deployed comparisons.
