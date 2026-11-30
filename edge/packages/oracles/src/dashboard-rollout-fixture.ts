@@ -77,7 +77,7 @@ function reader(
 
         if (url.pathname !== "/assets/" + key || !body) return new Response(null, { status: 404 });
 
-        return new Response(request.method === "HEAD" ? null : body, {
+        return new Response(request.method === "HEAD" ? null : new Uint8Array(body), {
           headers: { "content-type": contentType(key), "content-length": String(body.length) },
         });
       },
