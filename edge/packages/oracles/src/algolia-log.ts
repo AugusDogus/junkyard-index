@@ -7,6 +7,7 @@ const LogEntry = Schema.Struct({
   url: Schema.String,
   query_body: Schema.String,
   answer_code: Schema.String,
+  exhaustive_nb_hits: Schema.optionalKey(Schema.Boolean),
   query_nb_hits: Schema.optional(Schema.String),
   processing_time_ms: Schema.String,
   answer: Schema.String,
@@ -60,6 +61,7 @@ export function captureLog(entry: typeof LogEntry.Type) {
     responseBody: entry.answer,
     // Algolia reports this for the outer request, including multi-search.
     requestHitCount: entry.query_nb_hits,
+    requestExhaustiveNbHits: entry.exhaustive_nb_hits,
     processingTimeMs: entry.processing_time_ms,
     disposition: disposition(entry, pathname),
   };

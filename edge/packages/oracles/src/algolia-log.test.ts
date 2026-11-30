@@ -31,3 +31,11 @@ test("separates object retrievals, failed searches and missing counts", () => {
   expect(captureLog({ ...entry, answer_code: "429" }).disposition).toBe("unsuccessful");
   expect(captureLog({ ...entry, query_nb_hits: "" }).disposition).toBe("missing-hit-count");
 });
+
+test("captures a non-exhaustive request count when the response body is truncated", () => {
+  expect(
+    captureLog({ ...entry, exhaustive_nb_hits: false, answer: '{"hits":[' })
+      .requestExhaustiveNbHits,
+  ).toBe(false);
+  expect(captureLog(entry).requestExhaustiveNbHits).toBeUndefined();
+});

@@ -15,6 +15,7 @@ const Entry = Schema.Struct({
   pathname: Schema.String,
   requestBody: Schema.String,
   responseBody: Schema.String,
+  requestExhaustiveNbHits: Schema.optionalKey(Schema.Boolean),
   requestHitCount: Schema.optional(Schema.String),
 });
 
@@ -50,7 +51,14 @@ const program = Effect.gen(function* () {
       const expected = Number(yield* parseCount(entry.requestHitCount));
 
       const result = yield* search(spec);
-      const observed = compareRecordedAnswer(entry.pathname, entry.responseBody, result);
+
+      const observed = compareRecordedAnswer(
+        entry.pathname,
+        entry.responseBody,
+        result,
+        entry.requestExhaustiveNbHits,
+      );
+
       const first = recordedFirstHit(entry.pathname, entry.responseBody);
       const countKey = JSON.stringify({ ...spec, page: 0, hitsPerPage: 0 });
       const scan = scans.get(countKey) ?? (yield* scanMembership(spec));
@@ -82,6 +90,7 @@ const program = Effect.gen(function* () {
     replayed: results.length,
     completeAnswers: results.filter((r) => r.completeAnswer).length,
     exactCounts: results.filter((r) => r.countPrecision === "exact").length,
+    conflictingCountPrecision: results.filter((r) => r.countPrecision === "conflicting").length,
     estimatedCounts: results.filter((r) => r.countPrecision === "estimated").length,
     unknownCountPrecision: results.filter((r) => r.countPrecision === "unknown").length,
     orderedIdDifferences: results.filter((r) => r.orderedIdsMatch === false).length,
@@ -98,6 +107,7 @@ const program = Effect.gen(function* () {
   yield* Effect.logInfo("Production search replay", summary);
 
   if (
+    summary.conflictingCountPrecision ||
     summary.countDifferences ||
     summary.pageDifferences ||
     summary.scanDifferences ||

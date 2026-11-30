@@ -3,7 +3,7 @@ import { vehicleSelection, type SearchSpec } from "@junkyard-index/search";
 import { Config, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { CaptureFailed, publishCapture } from "./private-capture.ts";
-import { recordedAnswer } from "./recorded-answer.ts";
+import { recordedAnswer, recordedCountPrecision } from "./recorded-answer.ts";
 import { recordedFirstHit } from "./recorded-first-hit.ts";
 import { parseRecordedRequest } from "./replay-request.ts";
 import { scanMembership } from "./scan-search.ts";
@@ -24,6 +24,7 @@ const Corpus = Schema.Array(
     disposition: Schema.String,
     requestBody: Schema.String,
     responseBody: Schema.String,
+    requestExhaustiveNbHits: Schema.optionalKey(Schema.Boolean),
     requestHitCount: Schema.optionalKey(Schema.String),
   }),
 );
@@ -124,7 +125,9 @@ const judge = Effect.gen(function* () {
   const { counts, scan } = yield* compareInventory(roster, spec);
   const first = recordedFirstHit(entry.pathname, entry.responseBody);
 
-  const observed = Option.match(recordedAnswer(entry.pathname, entry.responseBody), {
+  const answer = recordedAnswer(entry.pathname, entry.responseBody);
+
+  const observed = Option.match(answer, {
     onSome: (answer) => answer.hits.map((hit) => hit.objectID),
     onNone: () => (first === null ? [] : [first]),
   });
@@ -134,6 +137,7 @@ const judge = Effect.gen(function* () {
 
   const result = {
     recordedCount: Number(reportedCount),
+    countPrecision: recordedCountPrecision(answer, entry.requestExhaustiveNbHits),
     ...counts,
     scan,
     recordedIds: observed.length,
@@ -147,6 +151,7 @@ const judge = Effect.gen(function* () {
   yield* Effect.logInfo("Request-time VIN reconciliation", result);
 
   if (
+    result.countPrecision === "conflicting" ||
     counts.historical !== result.recordedCount ||
     missingRecordedIds ||
     counts.retainedOutsideResult ||
