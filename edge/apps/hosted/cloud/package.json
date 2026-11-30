@@ -38,6 +38,7 @@
     "check:account-session": "bash scripts/with-test-postgres.sh bash scripts/check-account-session.sh",
     "check:account-worker": "bash scripts/with-test-postgres.sh bash scripts/check-account-worker.sh",
     "verify:transferred-session": "bun scripts/verify-transferred-session.ts",
+    "check:alert-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-alert-transfer.sh",
     "check:auth-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-auth-transfer.sh",
     "verify:account-session": "bun scripts/verify-account-session.ts"
   },
