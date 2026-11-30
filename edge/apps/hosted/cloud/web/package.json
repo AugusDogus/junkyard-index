@@ -7,6 +7,7 @@
       "types": "./server.d.ts",
       "default": "./dist/server/server.js"
     },
+    "./auth-page": "./src/contracts/auth-page.ts",
     "./document": "./src/contracts/document.ts"
   },
   "scripts": {
