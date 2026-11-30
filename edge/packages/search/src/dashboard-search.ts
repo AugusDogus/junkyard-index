@@ -3,6 +3,7 @@ import { SqlClient } from "effect/sql";
 import type { BuyerAccess } from "./buyer-access.ts";
 import { buyerPagination } from "./buyer-access.ts";
 import { dashboardQuery } from "./dashboard-query.ts";
+import { phraseFields } from "./phrase-index.ts";
 import { GuestPageRows } from "./search-page.ts";
 import { vehicleSelection } from "./search.ts";
 
@@ -42,10 +43,19 @@ export function searchGuest(
     const clauses = [];
 
     for (const term of query.keywords.exact) {
-      const phrase = sql`EXISTS (SELECT FROM unnest(ARRAY[make,card->>'model',card->>'sourceModel',year::text,color,search_vin] || make_aliases) field
+      const fields = phraseFields(sql);
+
+      const phrase = sql`EXISTS (SELECT FROM unnest(${fields}) field
         WHERE to_tsvector('simple',field) @@ phraseto_tsquery('simple',${term.value}))`;
 
-      clauses.push(term.excluded ? sql`NOT ${phrase}` : phrase);
+      // The index narrows positive phrases. Field boundaries and word positions
+      // stay authoritative in the exact check. An excluded phrase can match
+      // most of the inventory, so it retains the direct field test.
+      clauses.push(
+        term.excluded
+          ? sql`NOT ${phrase}`
+          : sql`(search.phrase_document(${fields}) @@ plainto_tsquery('simple',${term.value}) AND ${phrase})`,
+      );
     }
 
     for (const alternatives of query.keywords.alternatives)
