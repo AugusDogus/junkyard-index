@@ -1,3 +1,4 @@
+import { BristolManifest } from "@junkyard-index/crawlers/bristol-archive";
 import {
   BristolDocuments,
   ReceiptUnavailable,
@@ -8,19 +9,6 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { CaptureFailed } from "./private-capture.ts";
-
-const Receipt = Schema.Struct({
-  name: Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)),
-  url: Schema.NonEmptyString,
-  bytes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2 * 1024 * 1024 })),
-  sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
-});
-
-const Manifest = Schema.Array(Receipt).check(
-  Schema.isMinLength(1),
-  Schema.isMaxLength(26001),
-  Schema.makeFilter((rows) => new Set(rows.map((row) => row.name)).size === rows.length),
-);
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
@@ -51,7 +39,7 @@ await Effect.runPromise(
     if (!archive)
       return yield* new CaptureFailed({ message: "Pass the private Bristol archive directory." });
 
-    const rows = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Manifest))(
+    const rows = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(BristolManifest))(
       yield* privateJson(join(archive, "manifest.json")),
     ).pipe(
       Effect.mapError(

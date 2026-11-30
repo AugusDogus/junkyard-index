@@ -3,6 +3,7 @@ import * as Cloudflare from "alchemy/Cloudflare";
 import * as Command from "alchemy/Command";
 import { Effect, Layer } from "effect";
 
+import CrawlerLive, { Crawler } from "./src/crawler-worker.ts";
 import ApiLive from "./src/api.ts";
 import { Api } from "./src/infrastructure/api-worker.ts";
 import { databaseConnection } from "./alchemy.database.ts";
@@ -22,6 +23,7 @@ export default Alchemy.Stack(
   Effect.gen(function* () {
     yield* databaseConnection;
     const collector = yield* CrawlEvidence;
+    yield* Crawler;
 
     return {
       crawlEvidenceUrl: collector.url,
@@ -30,6 +32,8 @@ export default Alchemy.Stack(
       marketingUrl: (yield* Marketing).url,
     };
   }).pipe(
-    Effect.provide(Layer.mergeAll(CrawlBudgetLive, CrawlEvidenceLive, ApiLive, MarketingLive)),
+    Effect.provide(
+      Layer.mergeAll(CrawlerLive, CrawlBudgetLive, CrawlEvidenceLive, ApiLive, MarketingLive),
+    ),
   ),
 );

@@ -4,7 +4,8 @@
   "type": "module",
   "exports": {
     "./alshned": "./src/alshned/documents.ts",
-    "./bristol-census": "./src/alshned/run.ts"
+    "./bristol-census": "./src/alshned/run.ts",
+    "./bristol-archive": "./src/alshned/archive.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",

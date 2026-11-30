@@ -24,6 +24,7 @@
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
     "@junkyard-index/crawl-evidence": "workspace:*",
+    "@junkyard-index/crawlers": "workspace:*",
     "@junkyard-index/inventory": "workspace:*",
     "@junkyard-index/search": "workspace:*",
     "alchemy": "2.0.0-beta.80",
