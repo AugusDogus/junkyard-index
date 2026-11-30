@@ -4,6 +4,8 @@ export const sitemapKind = (path: string) => {
       return "cars";
     case "/junkyards/sitemap.xml":
       return "hubs";
+    case "/junkyards/sitemap-makes.xml":
+      return "makes";
     case "/chains/sitemap.xml":
       return "chains";
     default:
