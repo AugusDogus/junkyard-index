@@ -33,9 +33,14 @@
     "seed:make-pages": "bun src/seed-make-pages.ts",
     "seed:region-pages": "bun src/seed-region-pages.ts",
     "seed:bristol-accepted": "bun src/seed-bristol-accepted.ts",
-    "seed:publication-history": "bun src/seed-publication-history.ts"
+    "seed:publication-history": "bun src/seed-publication-history.ts",
+    "check:auth-schema": "bash scripts/with-test-postgres.sh bash scripts/check-auth-schema.sh",
+    "check:account-session": "bash scripts/with-test-postgres.sh bash scripts/check-account-session.sh",
+    "verify:account-session": "bun scripts/verify-account-session.ts"
   },
   "dependencies": {
+    "@alchemy.run/better-auth": "2.0.0-beta.80",
+    "@better-auth/kysely-adapter": "1.7.20",
     "@effect/sql-pg": "4.1.4",
     "@junkyard-index/crawl-evidence": "workspace:*",
     "@junkyard-index/crawlers": "workspace:*",
@@ -44,10 +49,13 @@
     "@junkyard-index/marketing": "workspace:*",
     "@junkyard-index/search": "workspace:*",
     "alchemy": "2.0.0-beta.80",
-    "effect": "4.1.4"
+    "better-auth": "1.7.20",
+    "effect": "4.1.4",
+    "kysely": "0.29.6"
   },
   "devDependencies": {
     "@effect/platform-bun": "4.1.4",
-    "@effect/platform-node": "4.1.4"
+    "@effect/platform-node": "4.1.4",
+    "legacy-better-auth": "npm:better-auth@1.6.23"
   }
 }
