@@ -3,16 +3,8 @@ import { SqlClient } from "effect/sql";
 import type { Admission, Completion, Stack } from "./protocol.ts";
 import { retryAfterDate } from "./protocol.ts";
 
-const databaseTime = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql`SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::float8 AS ms`;
-
-  const [clock] = yield* Schema.decodeUnknownEffect(
-    Schema.Tuple([Schema.Struct({ ms: Schema.Int })]),
-  )(rows);
-
-  return clock.ms;
-});
+import { dispatchDeadline, type BristolDispatch } from "../bristol/dispatch-window.ts";
+import { databaseTime } from "./clock.ts";
 
 // Both operations lock exactly the same scope rows in exactly the same order.
 const lockScopes = (host: string, yard: string | null) =>
@@ -23,7 +15,14 @@ const lockScopes = (host: string, yard: string | null) =>
     ORDER BY id FOR UPDATE`;
   });
 
-export const admit = (stack: Stack, request: Admission, time = databaseTime) =>
+type Pair = { day: string; ordinal: number; workerStart: number };
+
+const charge = (
+  stack: Stack,
+  request: Admission,
+  time: typeof databaseTime,
+  mode: BristolDispatch | null,
+) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const { destination } = request;
@@ -53,11 +52,16 @@ export const admit = (stack: Stack, request: Admission, time = databaseTime) =>
       WHERE id IN (${host}, ${yard}) AND next_send_at <= ${at}::timestamptz
         AND (usage_day IS NULL OR usage_day <= ${day}::date)
         AND CASE WHEN usage_day = ${day}::date THEN used ELSE 0 END < daily_limit
-        AND (${stack} = 'vercel' OR
-          CASE WHEN usage_day = ${day}::date THEN candidate_used ELSE 0 END < daily_limit - vercel_reserve)`;
+        AND (${stack === "vercel" || mode?.kind === "paired"} OR
+          CASE WHEN usage_day = ${day}::date THEN candidate_used ELSE 0 END < daily_limit - vercel_reserve)
+        AND (${mode?.kind !== "paired"} OR CASE WHEN usage_day=${day}::date THEN used-candidate_used ELSE 0 END < vercel_reserve)`;
 
         if (scopes.length !== (yard === null ? 1 : 2) || available.length !== scopes.length)
           return { decision: "defer" } as const;
+
+        const end = yield* dispatchDeadline(request, mode, day);
+
+        if (end === null || ms >= end) return { decision: "defer" } as const;
 
         // Permanent attempt IDs prevent a lost grant response from authorizing a second send.
         // The partial unique indexes also refuse any outstanding attempt on either scope.
@@ -70,14 +74,26 @@ export const admit = (stack: Stack, request: Admission, time = databaseTime) =>
 
         yield* sql`UPDATE crawl_budget.scope SET
       used = CASE WHEN usage_day = ${day}::date THEN used ELSE 0 END + 1,
-      candidate_used = CASE WHEN usage_day = ${day}::date THEN candidate_used ELSE 0 END + ${Number(stack === "cloudflare")},
+      candidate_used = CASE WHEN usage_day = ${day}::date THEN candidate_used ELSE 0 END + ${Number(stack === "cloudflare" && mode?.kind !== "paired")},
       usage_day = ${day}::date WHERE id IN (${host}, ${yard})`;
-        const nextDay = Date.parse(`${day}T00:00:00Z`) + 86_400_000;
 
-        return { decision: "send", validForMs: Math.min(1000, nextDay - ms) } as const;
+        return { decision: "send", validForMs: Math.min(1000, end - ms) } as const;
       }),
     );
   });
+
+export const admit = (stack: Stack, request: Admission, time = databaseTime) =>
+  charge(stack, request, time, null);
+
+export const admitBristolPair = (request: Admission, pair: Pair, time = databaseTime) =>
+  charge("cloudflare", request, time, { ...pair, kind: "paired" });
+
+export const admitBristolFallback = (
+  request: Admission,
+  day: string,
+  runId: string,
+  time = databaseTime,
+) => charge("vercel", request, time, { day, runId, kind: "fallback" });
 
 export const finish = (stack: Stack, request: Completion, time = databaseTime) =>
   Effect.gen(function* () {

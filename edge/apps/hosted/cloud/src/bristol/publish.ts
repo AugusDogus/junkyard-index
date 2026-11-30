@@ -2,6 +2,7 @@ import { readBristolClosure } from "@junkyard-index/crawlers/bristol-closure";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { previousBristolAcceptedCount } from "./accepted-baseline.ts";
+import { bristolMode, sealBristolPair } from "./paired-document.ts";
 import { reconcileBristolInventory } from "./reconcile.ts";
 
 const epoch = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8640000000000000 }));
@@ -24,7 +25,7 @@ class PublicationConflict extends Schema.TaggedError<PublicationConflict>()("Pub
   message: Schema.String,
 }) {}
 
-export function publishBristol(input: typeof run.Type, raw: string) {
+export function publishBristol(input: typeof run.Type, raw: string, pairedDocuments?: number) {
   return Effect.gen(function* () {
     const { day, startedAt, digest } = yield* Schema.decodeUnknownEffect(run)(input);
     const sql = yield* SqlClient.SqlClient;
@@ -34,6 +35,13 @@ export function publishBristol(input: typeof run.Type, raw: string) {
         // Serialize competing publications before reading the baseline, owners or facets.
         // Whole-snapshot reconciliation takes the ledger before the inventory locks as well.
         yield* sql`LOCK TABLE inventory.publication_bootstrap,inventory.crawl_publication,inventory.accepted_census_baseline,inventory.vehicle_departure,inventory.yard_arrival_baseline,inventory.vin_decode_cache,inventory.yard,inventory.vehicle,search.vehicle,search.facet_count IN SHARE ROW EXCLUSIVE MODE`;
+
+        if (pairedDocuments !== undefined) yield* sealBristolPair(day, startedAt, pairedDocuments);
+        else if ((yield* bristolMode(day)) !== "independent")
+          return yield* new PublicationConflict({
+            message:
+              "Bristol is paired or fenced for Vercel fallback. Refusing independent publication.",
+          });
         const fields = sql`day::text AS day,started_at::double precision AS "startedAt",digest,committed_at::double precision AS "committedAt",accepted,observed`;
 
         const rows = yield* Schema.decodeUnknownEffect(Schema.Array(receipt))(

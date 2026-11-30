@@ -23,6 +23,7 @@ import { createSearch } from "./migrations/search.ts";
 import { createSearchVisibility } from "./migrations/search-visibility.ts";
 
 import { createModelDocuments } from "./migrations/model-documents.ts";
+import { createBristolPairing } from "./migrations/bristol-pairing.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -45,6 +46,7 @@ const migrate = PgMigrator.run({
     "17_search_visibility": createSearchVisibility,
     "18_model_catalog": addModelCatalog,
     "19_model_documents": createModelDocuments,
+    "20_bristol_pairing": createBristolPairing,
   }),
 });
 

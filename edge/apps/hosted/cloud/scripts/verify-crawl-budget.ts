@@ -1,3 +1,4 @@
+import { verifyBristolPairing, verifyBristolFallback } from "./verify-bristol-pairing.ts";
 import { verifyBristolCooldown } from "./verify-bristol-cooldown.ts";
 import { strict as assert } from "node:assert";
 import { PgClient } from "@effect/sql-pg";
@@ -6,6 +7,7 @@ import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { admit, finish } from "../src/crawl-budget/authority.ts";
 import type { Admission, Completion } from "../src/crawl-budget/protocol.ts";
+import { createBristolPairing } from "../src/migrations/bristol-pairing.ts";
 import { createCrawlBudget } from "../src/migrations/crawl-budget.ts";
 
 const inventory = (source = "a", hostname = "one.invalid", localYard = "001"): Admission => ({
@@ -30,6 +32,7 @@ const response = (
 const verify = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* createCrawlBudget;
+  yield* createBristolPairing;
   yield* sql`INSERT INTO crawl_budget.scope(id, daily_limit, vercel_reserve, pacing_ms, block_ms)
     VALUES ('host:one.invalid',4,1,100,5000), ('host:two.invalid',4,1,100,5000),
       ('yard:physical',3,1,200,6000), ('yard:other',3,1,200,6000)`;
@@ -175,6 +178,8 @@ const verify = Effect.gen(function* () {
     "32 concurrent admissions across two stacks and hosts, one shared yard grant. Pacing, daily limits, reserved capacity and cooldown checks passed.",
   );
   yield* verifyBristolCooldown;
+  yield* verifyBristolPairing;
+  yield* verifyBristolFallback;
 });
 
 await Effect.runPromise(

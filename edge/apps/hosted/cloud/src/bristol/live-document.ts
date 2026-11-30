@@ -16,7 +16,7 @@ interface LiveReader {
   admit: (
     attempt: Admission,
   ) => Read<{ decision: "send"; validForMs: number } | { decision: "defer" }>;
-  finish: (completion: Completion) => Read<boolean>;
+  finish: (completion: Completion, received: Received) => Read<boolean>;
   now: () => number;
   send: (url: string, init: RequestInit) => Promise<Response>;
 }
@@ -55,7 +55,7 @@ export function liveDocument(
       yield* journal.save(id, received);
     }
 
-    if (!(yield* reader.finish({ id, outcome: received.observation.outcome })))
+    if (!(yield* reader.finish({ id, outcome: received.observation.outcome }, received)))
       return yield* fail(
         `Bristol completion conflicts with charged attempt ${id}. Reconcile its immutable receipt.`,
       );
