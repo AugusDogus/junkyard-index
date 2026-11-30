@@ -1,3 +1,4 @@
+import { none as withoutRetries } from "@distilled.cloud/cloudflare/Retry";
 import { verifyToken } from "@distilled.cloud/cloudflare/accounts";
 import { createTemporaryCredential } from "@distilled.cloud/cloudflare/r2";
 import { Effect, Schema } from "effect";
@@ -23,6 +24,7 @@ export const assetPublisherSession = Effect.fnUntraced(function* (
     });
 
   const parent = yield* verifyToken({ accountId }).pipe(
+    withoutRetries,
     Effect.mapError(
       () =>
         new AssetSessionUnavailable({
@@ -45,6 +47,7 @@ export const assetPublisherSession = Effect.fnUntraced(function* (
     prefixes: ["v1/assets/", "v1/_astro/"],
     ttlSeconds: 900,
   }).pipe(
+    withoutRetries,
     Effect.mapError(
       () =>
         new AssetSessionUnavailable({
