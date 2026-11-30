@@ -5,7 +5,7 @@ import { sitemapResponse } from "./inventory/sitemap-response.ts";
 
 const Stored = Schema.Tuple([Schema.Struct({ entries: Schema.Array(DirectoryEntry) })]);
 
-export const readDirectorySitemap = (kind: "chains" | "hubs") =>
+export const readDirectorySitemap = (kind: "chains" | "hubs" | "makes") =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
