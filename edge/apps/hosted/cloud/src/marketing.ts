@@ -42,12 +42,9 @@ const serve = Effect.gen(function* () {
   const url = new URL(request.originalUrl);
   const path = url.pathname;
 
-  const route = path.endsWith("/") ? path.slice(0, -1) : path;
+  const route = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
 
-  if (!routes.has(route) && !sitemapKind(route) && !route.startsWith("/_astro/"))
-    return HttpServerResponse.empty({ status: 404 });
-
-  if (path !== route) return redirect(route + url.search);
+  if (path !== route && !path.startsWith("//")) return redirect(route + url.search);
 
   if (path === "/yards") return redirect("/junkyards" + url.search);
 
@@ -57,6 +54,9 @@ const serve = Effect.gen(function* () {
   const env = yield* Cloudflare.WorkerEnvironment;
 
   const inventory = sitemapKind(path) !== null;
+  const missing = !routes.has(path) && !inventory && !path.startsWith("/_astro/");
+
+  if (missing) url.pathname = "/404.html";
   const binding = inventory ? env[Api.LogicalId] : env.ASSETS;
   const headers = new Headers();
 
@@ -73,6 +73,11 @@ const serve = Effect.gen(function* () {
     Effect.map(HttpServerResponse.fromWeb),
     Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
   );
+
+  if (missing)
+    return response.status === 200
+      ? HttpServerResponse.setStatus(response, 404)
+      : HttpServerResponse.empty({ status: 503 });
 
   if (path === "/home" && response.status === 200)
     return response.pipe(

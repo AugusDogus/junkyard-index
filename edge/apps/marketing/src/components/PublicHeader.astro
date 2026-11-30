@@ -1,7 +1,12 @@
 ---
 import MainLinks from "./MainLinks.astro";
 
-const signIn = "/auth/sign-in?returnTo=" + encodeURIComponent(Astro.url.pathname.replace(/\/$/, ""));
+interface Props {
+  returnPath?: string | null;
+}
+
+const { returnPath = Astro.url.pathname.replace(/\/$/, "") } = Astro.props;
+const signIn = returnPath ? "/auth/sign-in?returnTo=" + encodeURIComponent(returnPath) : "/auth/sign-in";
 ---
 <header class="bg-paper border-rule-strong sticky top-0 z-50 border-b">
   <a href="#main-content" class="bg-paper text-ink fixed top-2 left-2 z-50 -translate-y-[200%] border px-4 py-3 focus:translate-y-0">Skip to content</a>
@@ -20,8 +25,8 @@ const signIn = "/auth/sign-in?returnTo=" + encodeURIComponent(Astro.url.pathname
 <script>
   const link = document.querySelector<HTMLAnchorElement>("a[data-sign-in]");
 
-  if (link && location.search) {
+  if (link) {
     const query = new URLSearchParams(location.search).toString();
-    link.href = "/auth/sign-in?returnTo=" + encodeURIComponent(location.pathname + "?" + query);
+    link.href = "/auth/sign-in?returnTo=" + encodeURIComponent(location.pathname + (query ? "?" + query : ""));
   }
 </script>
