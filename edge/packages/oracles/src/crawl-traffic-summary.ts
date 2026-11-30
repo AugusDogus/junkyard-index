@@ -1,3 +1,4 @@
+import { bristolPacing } from "./bristol-pacing.ts";
 import { CrawlReport } from "@junkyard-index/crawl-evidence";
 import { Effect, Schema } from "effect";
 import { CaptureFailed } from "./private-capture.ts";
@@ -107,6 +108,7 @@ export const summarizeTraffic = Effect.fnUntraced(function* (capture: typeof Cra
     until: capture.until,
     reports: ids.size,
     sources: sources.size,
+    bristolPacing: bristolPacing(capture),
     hosts: hosts.size,
     totals,
     hostDays: [...hostDays.values()],
