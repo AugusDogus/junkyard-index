@@ -9,7 +9,10 @@
     "./alert-preview": "./src/alert-preview.ts",
     "./alert-match": "./src/alert-match.ts",
     "./url": "./src/search-url.ts",
-    "./expression": "./src/search-expression.ts"
+    "./vin-pattern": "./src/alert-vin-pattern.ts",
+    "./filter-options": "./src/filter-options.ts",
+    "./expression": "./src/search-expression.ts",
+    "./editor-criteria": "./src/editor-criteria.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
