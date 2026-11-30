@@ -2,7 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { convertV4MiniflareOptions, Miniflare, type V4WorkerOptions } from "miniflare";
 
-async function compiledWorker(
+export async function compiledWorker(
   cloud: string,
   kind: "Marketing" | "Dashboard",
 ): Promise<V4WorkerOptions> {
