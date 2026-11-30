@@ -26,6 +26,7 @@ import { createSearchVisibility } from "./migrations/search-visibility.ts";
 import { createModelDocuments } from "./migrations/model-documents.ts";
 import { createBristolPairing } from "./migrations/bristol-pairing.ts";
 import { createAuth } from "./migrations/auth.ts";
+import { createAlertPreferences } from "./migrations/alert-preferences.ts";
 
 import { createFormInbox } from "./migrations/form-inbox.ts";
 
@@ -54,6 +55,7 @@ const migrate = PgMigrator.run({
     "21_auth": createAuth,
     "22_form_test_inbox": createFormInbox,
     "23_guest_phrase_fields": indexGuestPhraseFields,
+    "24_alert_preferences": createAlertPreferences,
   }),
 });
 
