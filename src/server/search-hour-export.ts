@@ -1,26 +1,10 @@
 import { boundedText, HourUnavailable } from "./search-hour-transfer";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { fixedToken } from "./rewrite-observation-auth";
 import { z } from "zod/v4";
 import { BUYER_EXPIRY, BUYER_WINDOW_END, buyerBounds } from "./search-hour-log";
 import { type HourKind, type ProjectStore } from "./search-hour-store";
 import { captureSearchHour, type ProjectReaders } from "./search-hour-capture";
 
-function fixedToken(request: Request, digest: string | undefined) {
-  if (!digest || !/^[0-9a-f]{64}$/.test(digest)) return null;
-  const match = /^Bearer ([a-f0-9]{64})$/.exec(
-    request.headers.get("authorization") ?? "",
-  );
-  const token = match?.[1];
-  if (
-    !token ||
-    !timingSafeEqual(
-      createHash("sha256").update(token).digest(),
-      Buffer.from(digest, "hex"),
-    )
-  )
-    return null;
-  return token;
-}
 const hourRequest = z.strictObject({ index: z.number().int().min(0).max(47) });
 const headers = {
   "cache-control": "private, no-store",
