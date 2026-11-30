@@ -1,0 +1,41 @@
+---
+import PublicHeader from "../components/PublicHeader.astro";
+import PublicFooter from "../components/PublicFooter.astro";
+import "../styles/public.css";
+
+interface Props {
+  mainClass: string;
+}
+
+const { mainClass } = Astro.props;
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <slot name="head" />
+    <script is:inline>
+      const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+
+      function applyTheme() {
+        let preference;
+
+        try { preference = localStorage.getItem("theme"); } catch { /* Storage may be disabled. */ }
+
+        document.documentElement.classList.toggle("dark", preference === "dark" || (preference !== "light" && systemTheme.matches));
+      }
+
+      applyTheme();
+
+      systemTheme.addEventListener("change", applyTheme);
+
+      window.addEventListener("storage", applyTheme);
+    </script>
+  </head>
+  <body class="flex min-h-dvh flex-col">
+    <PublicHeader />
+    <main id="main-content" tabindex="-1" class={mainClass}>
+      <slot />
+    </main>
+    <PublicFooter />
+  </body>
+</html>
