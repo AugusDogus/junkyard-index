@@ -4,10 +4,15 @@ import { PgClient, PgMigrator } from "@effect/sql-pg";
 import { Config, Effect } from "effect";
 import { createInventory } from "./migrations/inventory.ts";
 
+import { indexSearchFilters } from "./migrations/search-filters.ts";
 import { createSearch } from "./migrations/search.ts";
 
 const migrate = PgMigrator.run({
-  loader: PgMigrator.fromRecord({ "1_inventory": createInventory, "2_search": createSearch }),
+  loader: PgMigrator.fromRecord({
+    "1_inventory": createInventory,
+    "2_search": createSearch,
+    "3_search_filters": indexSearchFilters,
+  }),
 });
 
 NodeRuntime.runMain(
