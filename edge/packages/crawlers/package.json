@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./hollander-roster": "./src/hollanderstores/roster.ts",
+    "./hollander-yards": "./src/hollanderstores/yards.ts",
+    "./hollander-vehicle": "./src/hollanderstores/vehicle.ts",
     "./alshned": "./src/alshned/documents.ts",
     "./bristol-accepted-receipt": "./src/alshned/accepted-receipt.ts",
     "./bristol-closure": "./src/alshned/closed.ts",
