@@ -1,0 +1,25 @@
+---
+import MainLinks from "./MainLinks.astro";
+
+const signIn = "/auth/sign-in?returnTo=" + encodeURIComponent(Astro.url.pathname.replace(/\/$/, ""));
+---
+<header class="bg-paper border-rule-strong sticky top-0 z-50 border-b">
+  <a href="#main-content" class="bg-paper text-ink fixed top-2 left-2 z-50 -translate-y-[200%] border px-4 py-3 focus:translate-y-0">Skip to content</a>
+  <div class="shell">
+    <div class="flex h-16 items-center gap-2 sm:h-18 sm:gap-4 md:gap-8">
+      <a data-brand-link href="/" class="text-ink shrink-0 text-lg leading-none font-medium tracking-[-0.055em] whitespace-nowrap sm:text-xl md:text-2xl">Junkyard Index</a>
+      <nav aria-label="Main" class="hidden self-stretch md:flex"><MainLinks /></nav>
+      <div class="flex-1"></div>
+      <a data-sign-in href={signIn} class="board-step border-rule-strong text-ink hover:border-ink inline-flex h-11 shrink-0 items-center justify-center border px-4 text-sm font-medium whitespace-nowrap active:translate-y-px">Sign in</a>
+    </div>
+    <nav aria-label="Main" class="-mt-1 flex h-10 overflow-x-auto [scrollbar-width:none] md:hidden"><MainLinks /></nav>
+  </div>
+</header>
+<script>
+  const link = document.querySelector<HTMLAnchorElement>("a[data-sign-in]");
+
+  if (link && location.search) {
+    const query = new URLSearchParams(location.search).toString();
+    link.href = "/auth/sign-in?returnTo=" + encodeURIComponent(location.pathname + "?" + query);
+  }
+</script>

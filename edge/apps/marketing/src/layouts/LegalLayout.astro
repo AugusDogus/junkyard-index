@@ -1,0 +1,44 @@
+---
+import SiteHead from "../components/SiteHead.astro";
+import PublicHeader from "../components/PublicHeader.astro";
+import PublicFooter from "../components/PublicFooter.astro";
+import "../styles/public.css";
+
+interface Props {
+  title: string;
+  description: string;
+}
+
+const { title, description } = Astro.props;
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <SiteHead pageTitle={title} description={description} canonicalPath={Astro.url.pathname.replace(/\/$/, "")} />
+    <script is:inline>
+      const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+
+      function applyTheme() {
+        let preference;
+
+        try { preference = localStorage.getItem("theme"); } catch { /* Storage may be disabled. */ }
+
+        document.documentElement.classList.toggle("dark", preference === "dark" || (preference !== "light" && systemTheme.matches));
+      }
+
+      applyTheme();
+
+      systemTheme.addEventListener("change", applyTheme);
+
+      window.addEventListener("storage", applyTheme);
+    </script>
+  </head>
+  <body class="flex min-h-dvh flex-col">
+    <PublicHeader />
+    <main id="main-content" tabindex="-1" class="mx-auto w-full max-w-3xl flex-1 px-4 py-12 sm:px-6 lg:px-8">
+      <h1 class="mb-8 text-4xl font-medium tracking-tight">{title}</h1>
+      <slot />
+    </main>
+    <PublicFooter />
+  </body>
+</html>
