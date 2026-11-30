@@ -4,6 +4,7 @@ import { PgClient, PgMigrator } from "@effect/sql-pg";
 import { Config, Effect } from "effect";
 import { createAcceptedCensusBaseline } from "./migrations/accepted-census-baseline.ts";
 import { addMakeCatalog, addMakeBoard, createCarCatalog } from "./migrations/car-catalog.ts";
+import { addPublicationClock } from "./migrations/publication-clock.ts";
 import { createCrawlerPublication } from "./migrations/crawler-publication.ts";
 import { createCrawlBudget } from "./migrations/crawl-budget.ts";
 import {
@@ -34,6 +35,7 @@ const migrate = PgMigrator.run({
     "12_make_catalog": addMakeCatalog,
     "13_crawler_publication": createCrawlerPublication,
     "14_accepted_census_baseline": createAcceptedCensusBaseline,
+    "15_publication_clock": addPublicationClock,
   }),
 });
 
