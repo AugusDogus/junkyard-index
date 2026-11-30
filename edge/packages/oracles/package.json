@@ -47,7 +47,9 @@
     "import:billing-state": "bun src/import-billing-state.ts",
     "capture:billing-rollback-roster": "bun src/capture-billing-rollback-roster.ts",
     "capture:polar-ledger": "bun src/capture-polar-ledger.ts",
-    "import:polar-ledger": "bun src/import-polar-ledger.ts"
+    "import:polar-ledger": "bun src/import-polar-ledger.ts",
+    "bootstrap:polar-admission": "bun src/polar-admission-bootstrap.ts",
+    "control:polar-admission": "bun src/polar-admission-control.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
@@ -55,6 +57,7 @@
     "@junkyard-index/crawlers": "workspace:*",
     "@junkyard-index/inventory": "workspace:*",
     "@junkyard-index/search": "workspace:*",
+    "@libsql/client": "0.17.4",
     "@xmldom/xmldom": "0.9.12",
     "cheerio": "1.2.0",
     "effect": "4.1.4",
