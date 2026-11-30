@@ -1,12 +1,9 @@
 import { get, put } from "@vercel/blob";
 import { Redis } from "@upstash/redis";
 import { env } from "~/env";
-import { AUDIT_END, WINDOW_START } from "./receipt";
+import { AUDIT_END, blobPrefix, statusKey } from "./receipt";
 import type { ReceiptStorage } from "./storage";
 
-export const blobPrefix = "rewrite-observations/v1/" + WINDOW_START + "/";
-const statusKey = (key: string) =>
-  "junkyard-index:rewrite:receipt:v1:" + WINDOW_START + ":" + key;
 const expireAt = AUDIT_END / 1000;
 
 // An acknowledgement can be lost after either service writes. A retry may only
