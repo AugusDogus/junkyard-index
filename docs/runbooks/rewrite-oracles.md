@@ -43,3 +43,27 @@ The first two production captures returned matching digests for all 39 tables.
 The archived `vehicle_change` export contained 3,164,343 ordered JSON rows.
 Decompressing and hashing the exported rows reproduced the table checksum
 `cf83b3f7473cc28a03559f177d13dd6e3ddb681eb7f7c2a651e64ff80590696a`.
+
+## Seed parallel inventory
+
+Capture the two inventory relations in one SQLite snapshot. The NDJSON contains
+yard contact information and belongs in the private capture directory. Coordinate
+strings retain the source binary64 precision.
+
+```sh
+bun --env-file=/home/augie/dev/junkyard-index/.env edge/packages/oracles/src/capture-inventory.ts "$output_dir/inventory-$stamp.ndjson"
+```
+
+Pass the printed SHA-256 to the seed command. The private environment file supplies
+the candidate migration role through `PG_MIGRATION_URL`.
+
+```sh
+bun --env-file="$candidate_database_env" edge/apps/hosted/cloud/src/migrate.ts
+bun --env-file="$candidate_database_env" edge/apps/hosted/cloud/src/seed-inventory.ts "$output_dir/inventory-$stamp.ndjson" "$snapshot_sha256"
+```
+
+The seed transaction locks the inventory tables, imports the snapshot in batches,
+then reads both tables back in primary-key order. It compares row counts and
+SHA-256 digests over every column before committing the receipt. A retry with the
+same checksum returns the previous-load status. Independent crawler parity starts
+with subsequent accepted runs.
