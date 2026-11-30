@@ -38,7 +38,8 @@
     "capture:publication-history": "bun src/capture-publication-history.ts",
     "judge:model-assets": "bun src/judge-model-assets.ts",
     "judge:yard-listings": "bun src/judge-yard-listings.ts",
-    "capture:yard-context": "bun src/capture-yard-context.ts"
+    "capture:yard-context": "bun src/capture-yard-context.ts",
+    "capture:bristol-day": "bun src/capture-bristol-day.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
