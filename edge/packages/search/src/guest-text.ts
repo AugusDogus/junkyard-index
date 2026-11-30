@@ -72,6 +72,19 @@ export function guestText(input: string, expression: boolean) {
     if (legacy && !legacy.success) return yield* fail(legacy.error);
     const parsed = legacy ?? (yield* expressionTerms(input));
 
+    if (expression) {
+      const query = parsed.required
+        .map((term) => {
+          const value = term.quoted ? JSON.stringify(term.value) : term.value;
+
+          return (term.excluded ? "-" : "") + value;
+        })
+        .join(" ");
+
+      if (new TextEncoder().encode(query).length > 512)
+        return yield* fail("Keep the keyword portion of this expression under 512 bytes.");
+    }
+
     const exact = parsed.required.filter(
       (term) => term.quoted || term.excluded || /[^\p{ASCII}]/u.test(term.value),
     );

@@ -28,6 +28,14 @@ const coordinate = (min: number, max: number) =>
   Schema.Finite.check(Schema.isBetween({ minimum: min, maximum: max }));
 
 const Point = Schema.Struct({ lat: coordinate(-90, 90), lng: coordinate(-180, 180) });
+
+// The replay schema accepts 20 words. Guest input has the production keyword byte
+// limit, which permits more short words and is checked after expression compilation.
+const GuestSpec = Schema.Struct({
+  ...SearchSpec.fields,
+  terms: Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z0-9]+$/u))),
+});
+
 const hours = { "24h": 24, "48h": 48, "7d": 168 } as const;
 
 const fail = (message: string) => new InvalidDashboardSearch({ message });
@@ -48,7 +56,7 @@ export function dashboardQuery(
     const url = SearchUrl.parse(params, knownYards);
     const query = url.query?.trim() ?? "";
 
-    if (new TextEncoder().encode(query).length > 512)
+    if (!url.expression && new TextEncoder().encode(query).length > 512)
       return yield* fail("Keep the search under 512 bytes.");
     const vinGroups = url.expression ? null : alertVinGroups(query);
     const latest = new Date(now).getUTCFullYear() + 1;
@@ -64,7 +72,7 @@ export function dashboardQuery(
     const scoped = url.arrivalWindow ? url.facets : undefined;
     const second = Math.floor(now / 1000);
 
-    const spec = yield* Schema.decodeUnknownEffect(SearchSpec)({
+    const spec = yield* Schema.decodeUnknownEffect(GuestSpec)({
       terms: keywords.words,
       makes: [],
       models: [],

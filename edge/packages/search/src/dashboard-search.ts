@@ -18,7 +18,8 @@ export function searchGuest(
 
     // Legacy comma lists can contain a comma inside a registered yard name.
     const names =
-      params.get("yards")?.includes(",") && !params.has("yards[]")
+      params.getAll("yards").some((value) => value.includes(",")) &&
+      !params.getAll("yards[]").some(Boolean)
         ? yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ name: Schema.String })))(
             yield* sql`SELECT DISTINCT card->>'locationName' AS name FROM search.vehicle`,
           )
