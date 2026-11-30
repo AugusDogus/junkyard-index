@@ -17,7 +17,15 @@ from pathlib import Path
 
 cloud = Path(__file__).resolve().parents[1]
 edge = cloud.parents[2]
-workerd, = (edge / "node_modules/.bun").glob("workerd@*/node_modules/workerd/bin/workerd")
+workerd = subprocess.check_output(
+    ["node", "-p", """
+        const { createRequire } = require("node:module");
+        const alchemy = createRequire(require.resolve("alchemy/Cloudflare/Workers"));
+        const runtime = createRequire(alchemy.resolve("@alchemy.run/cloudflare-runtime/package.json"));
+        runtime.resolve("workerd/bin/workerd")
+    """],
+    cwd=cloud, text=True,
+).strip()
 
 
 def worker(fixture, name, bindings, outbound="deny"):
