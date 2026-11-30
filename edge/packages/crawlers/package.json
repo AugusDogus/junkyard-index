@@ -19,6 +19,7 @@
     "./chesterfield-photo": "./src/chesterfield/photo.ts",
     "./chesterfield-archive": "./src/chesterfield/archive.ts",
     "./chasencars-documents": "./src/chasencars/documents.ts",
+    "./tulsa-transcript": "./src/chasencars/transcript.ts",
     "./chasencars-census": "./src/chasencars/census.ts",
     "./urgiis-tenant": "./src/urgiis/tenant.ts",
     "./urgiis-census": "./src/urgiis/census.ts",
