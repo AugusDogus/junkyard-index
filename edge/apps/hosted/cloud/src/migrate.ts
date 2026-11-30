@@ -19,6 +19,7 @@ import { createReconciliations } from "./migrations/inventory-reconciliation.ts"
 
 import { indexSearchFilters } from "./migrations/search-filters.ts";
 import { createSearch } from "./migrations/search.ts";
+import { createSearchVisibility } from "./migrations/search-visibility.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -38,6 +39,7 @@ const migrate = PgMigrator.run({
     "14_accepted_census_baseline": createAcceptedCensusBaseline,
     "15_publication_clock": addPublicationClock,
     "16_yard_page_context": createYardPageContexts,
+    "17_search_visibility": createSearchVisibility,
   }),
 });
 
