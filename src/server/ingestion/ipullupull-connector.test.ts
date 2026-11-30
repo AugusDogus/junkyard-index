@@ -500,7 +500,9 @@ test.each([
     expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
     expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
       delayMs: 60 * 60_000,
+      doubling: false,
       limitMs: 60 * 60_000,
+      retryAfterMs: 0,
     });
     expect(String(error)).toContain("HTTP 429");
     // One refusal and nothing after it: no in-request retry, no later page.

@@ -291,7 +291,7 @@ const refused = (retryAfterMs: number | null) =>
       context: "Example page",
       fault: { kind: "rate-limited", status: 429, retryAfterMs },
     }),
-    cooldown: { delayMs: 5 * 60_000, limitMs: 60 * 60_000 },
+    cooldown: { delayMs: 5 * 60_000, doubling: true, limitMs: 60 * 60_000 },
   });
 
 test.each([
@@ -321,18 +321,22 @@ test.each([
   },
 );
 
-test("a refusal's cooldown waits at least its Retry-After; other deferrals use the source default", () => {
+test("a refusal's cooldown carries its Retry-After; other deferrals use the source default", () => {
   expect(ProviderChunkClock.cooldownOf(refused(null))).toEqual({
     delayMs: 5 * 60_000,
+    doubling: true,
     limitMs: 60 * 60_000,
+    retryAfterMs: 0,
   });
   expect(ProviderChunkClock.cooldownOf(refused(20 * 60_000))).toEqual({
-    delayMs: 20 * 60_000,
+    delayMs: 5 * 60_000,
+    doubling: true,
     limitMs: 60 * 60_000,
+    retryAfterMs: 20 * 60_000,
   });
   expect(
     ProviderChunkClock.deferredChunkMessage(refused(20 * 60_000)),
-  ).toContain("retries this chunk in 20 minutes");
+  ).toContain("retries this chunk after at least 20 minutes");
   // A connector that wraps the deferral fails the chunk for a step retry
   // instead, so the deferral's own message promises no cooldown.
   expect(refused(20 * 60_000).message).not.toContain("retries this chunk");

@@ -116,15 +116,21 @@ export class ProviderNotReadyDeferred extends Data.TaggedError(
 }
 
 /**
- * How a source waits out a deferred chunk: the pause before it retries the
- * chunk, and how long it keeps deferring with no chunk advancing before it
- * fails for this attempt. Data only, so the workflow sandbox reads it from
- * the chunk result.
+ * How a source waits out a deferred chunk: the pause before it first retries
+ * the chunk, whether each further deferral in a row doubles that pause, and
+ * how long it keeps deferring with no chunk advancing before it fails for
+ * this attempt. The last retry falls at the limit, so a doubled pause never
+ * skips it. Data only, so the workflow sandbox reads it from the chunk result.
  */
 export type DeferralCooldown = {
   readonly delayMs: number;
+  readonly doubling: boolean;
   readonly limitMs: number;
 };
+
+/** A deferral's cooldown with the wait its provider asked for (Retry-After,
+ * or 0). No retry comes sooner than `retryAfterMs`. */
+export type DeferralWait = DeferralCooldown & { readonly retryAfterMs: number };
 
 const minutes = (ms: number) => Math.round(ms / 60_000);
 
@@ -139,14 +145,11 @@ const minutes = (ms: number) => Math.round(ms / 60_000);
 export class ProviderRefusedDeferred extends Data.TaggedError(
   "ProviderRefusedDeferred",
 )<{ failure: ProviderFailure; cooldown: DeferralCooldown }> {
-  /** The cooldown with its pause raised to the provider's Retry-After. */
-  get resumeCooldown(): DeferralCooldown {
+  /** The cooldown with the provider's Retry-After. */
+  get wait(): DeferralWait {
     return {
-      delayMs: Math.max(
-        this.cooldown.delayMs,
-        this.failure.refusal?.retryAfterMs ?? 0,
-      ),
-      limitMs: this.cooldown.limitMs,
+      ...this.cooldown,
+      retryAfterMs: this.failure.refusal?.retryAfterMs ?? 0,
     };
   }
 
@@ -362,16 +365,14 @@ export const ProviderChunkClock = {
    * refusal asks for. */
   deferredChunkMessage: (deferral: ProviderChunkDeferral): string => {
     if (!(deferral instanceof ProviderRefusedDeferred)) return deferral.message;
-    const cooldown = deferral.resumeCooldown;
-    return `${deferral.message} The source retries this chunk in ${minutes(cooldown.delayMs)} minutes, and stops for this attempt once no chunk has advanced for ${minutes(cooldown.limitMs)} minutes.`;
+    const wait = deferral.wait;
+    return `${deferral.message} The source retries this chunk after at least ${minutes(Math.max(wait.delayMs, wait.retryAfterMs))} minutes${wait.doubling ? ", doubling the pause while it keeps deferring," : ""} and stops for this attempt once no chunk has advanced for ${minutes(wait.limitMs)} minutes.`;
   },
 
   /** The cooldown a deferral asks for, or null for the source's default
    * pause and limit. */
-  cooldownOf: (deferral: ProviderChunkDeferral): DeferralCooldown | null =>
-    deferral instanceof ProviderRefusedDeferred
-      ? deferral.resumeCooldown
-      : null,
+  cooldownOf: (deferral: ProviderChunkDeferral): DeferralWait | null =>
+    deferral instanceof ProviderRefusedDeferred ? deferral.wait : null,
 
   /** Whether `error` defers the chunk rather than failing it. Connectors that
    * wrap their failures keep a deferral as it is. */

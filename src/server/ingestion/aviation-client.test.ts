@@ -141,7 +141,9 @@ test("an Aviation page that does not answer in 20 s defers through the shared ti
   // The run keeps the urg:aws lane Calton and Scotts share while it waits.
   expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
     delayMs: 5 * 60_000,
+    doubling: true,
     limitMs: 15 * 60_000,
+    retryAfterMs: 0,
   });
   expect(aborted).toBe(true);
 });

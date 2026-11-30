@@ -9,7 +9,7 @@ import type {
 import type { Yard } from "~/lib/yard";
 import type { CanonicalVehicle } from "./types";
 import type { ValidationRejectionKind } from "./ingestion-validation";
-import type { DeferralCooldown } from "./provider-chunk-clock";
+import type { DeferralWait } from "./provider-chunk-clock";
 
 export type InitializeDurableIngestionResult =
   | {
@@ -96,7 +96,7 @@ export interface DurableSourceChunkDeferral<
   status: "deferred";
   cursor: DurableCursorFor<Source>;
   message: string;
-  cooldown: DeferralCooldown | null;
+  cooldown: DeferralWait | null;
 }
 
 export interface FetchedDurableSourceChunk<

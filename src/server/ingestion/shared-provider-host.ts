@@ -38,10 +38,12 @@ export const VINPLUS_HOST_POLICY: ProviderHostPolicy = {
 };
 /** The deferral cooldown for a source whose lane other sources share
  * (Aviation on `urg:aws`, Littleton on VinPlus). A deferred run keeps its
- * lane claims while it waits, which holds back its lane-mates, so it stops
- * after 15 minutes and frees the lane instead of waiting the default hour. */
+ * lane claims while it waits, which holds back its lane-mates, so it retries
+ * at 5 and 15 minutes and then frees the lane instead of waiting the default
+ * hour. */
 export const SHARED_LANE_DEFERRAL_COOLDOWN = {
   delayMs: 5 * 60_000,
+  doubling: true,
   limitMs: 15 * 60_000,
 } as const satisfies DeferralCooldown;
 

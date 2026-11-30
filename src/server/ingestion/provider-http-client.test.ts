@@ -442,7 +442,9 @@ describe("provider HTTP refusal deferrals", () => {
     if (result.left instanceof ProviderRefusedDeferred)
       expect(ProviderChunkClock.cooldownOf(result.left)).toEqual({
         delayMs: 5 * 60_000,
+        doubling: true,
         limitMs: 60 * 60_000,
+        retryAfterMs: 0,
       });
   });
 
@@ -456,8 +458,10 @@ describe("provider HTTP refusal deferrals", () => {
       result.left instanceof ProviderRefusedDeferred
     )
       expect(ProviderChunkClock.cooldownOf(result.left)).toEqual({
-        delayMs: 2 * 60 * 60_000,
+        delayMs: 5 * 60_000,
+        doubling: true,
         limitMs: 60 * 60_000,
+        retryAfterMs: 2 * 60 * 60_000,
       });
     else throw new Error("Expected a refusal deferral");
   });
@@ -484,7 +488,7 @@ describe("provider HTTP refusal deferrals", () => {
     const deferred = await request({
       retryLimit: 0,
       deferStatuses: [503],
-      cooldown: { delayMs: 60_000, limitMs: 45 * 60_000 },
+      cooldown: { delayMs: 60_000, doubling: false, limitMs: 45 * 60_000 },
     });
     expect(deferred._tag === "Left" && deferred.left).toBeInstanceOf(
       ProviderRefusedDeferred,
@@ -590,7 +594,9 @@ describe("provider HTTP timeouts", () => {
     )
       expect(ProviderChunkClock.cooldownOf(result.left)).toEqual({
         delayMs: 5 * 60_000,
+        doubling: true,
         limitMs: 60 * 60_000,
+        retryAfterMs: 0,
       });
   });
 });

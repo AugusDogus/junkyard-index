@@ -30,7 +30,7 @@ export class ChazProviderError extends Data.TaggedError("ChazProviderError")<{
  * outages lasted 44 s to 4.6 min, so it stops after 45 minutes. */
 const CHAZ_REFUSALS = {
   deferStatuses: [429, 502, 503, 504],
-  cooldown: { delayMs: 5 * 60_000, limitMs: 45 * 60_000 },
+  cooldown: { delayMs: 5 * 60_000, doubling: true, limitMs: 45 * 60_000 },
 } as const;
 
 /** One native page inside its URG host slot. The caller's own pacing gate
