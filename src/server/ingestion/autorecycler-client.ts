@@ -1,3 +1,4 @@
+import { fetchCrawlDocument } from "./crawl-traffic";
 import {
   AUTORECYCLER_BUBBLE_APP_NAME,
   encryptBubbleObfuscatedBody,
@@ -162,11 +163,16 @@ async function fetchWithTimeout(
   url: string,
   init: RequestInit,
   timeoutMs: number,
+  yard?: string,
 ): Promise<Response> {
   const controller = new AbortController();
   const t = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetchCrawlDocument(
+      url,
+      { ...init, signal: controller.signal },
+      yard,
+    );
   } finally {
     clearTimeout(t);
   }
@@ -175,6 +181,7 @@ async function fetchWithTimeout(
 async function postAutorecyclerElasticsearch(
   path: string,
   innerBody: unknown,
+  yard?: string,
 ): Promise<unknown> {
   const encrypted = encryptBubbleObfuscatedBody(
     innerBody,
@@ -201,6 +208,7 @@ async function postAutorecyclerElasticsearch(
           body: JSON.stringify(encrypted),
         },
         FETCH_TIMEOUT_MS,
+        yard,
       );
 
       if (isRetryableStatus(res.status) && attempt < MAX_RETRIES - 1) {
@@ -235,24 +243,29 @@ async function postAutorecyclerElasticsearch(
 
 export async function postAutorecyclerElasticsearchMsearch(
   innerBody: AutorecyclerMsearchInner,
+  yard?: string,
 ): Promise<AutorecyclerMsearchResponse> {
   return (await postAutorecyclerElasticsearch(
     MSSEARCH_PATH,
     innerBody,
+    yard,
   )) as AutorecyclerMsearchResponse;
 }
 
 export async function postAutorecyclerElasticsearchMget(
   innerBody: AutorecyclerMgetInner,
+  yard?: string,
 ): Promise<AutorecyclerMgetResponse> {
   return (await postAutorecyclerElasticsearch(
     MGET_PATH,
     innerBody,
+    yard,
   )) as AutorecyclerMgetResponse;
 }
 
 export async function fetchAutorecyclerInitDataForUrl(
   pageUrl: string,
+  yard?: string,
 ): Promise<AutorecyclerInitDataRow[]> {
   const location = encodeURIComponent(pageUrl);
   const url = `${AUTORECYCLER_ORIGIN}/api/1.1/init/data?location=${location}`;
@@ -263,6 +276,7 @@ export async function fetchAutorecyclerInitDataForUrl(
         url,
         { headers: { Accept: "application/json" } },
         FETCH_TIMEOUT_MS,
+        yard,
       );
       if (isRetryableStatus(res.status) && attempt < MAX_RETRIES - 1) {
         await new Promise((r) => setTimeout(r, RETRY_BASE_MS * 2 ** attempt));
@@ -291,8 +305,12 @@ export async function fetchAutorecyclerInitDataForUrl(
   return [];
 }
 
-export async function fetchAutorecyclerDetailsInitData(inventoryId: string) {
+export async function fetchAutorecyclerDetailsInitData(
+  inventoryId: string,
+  yard?: string,
+) {
   return fetchAutorecyclerInitDataForUrl(
     `${AUTORECYCLER_ORIGIN}/details/${inventoryId}`,
+    yard,
   );
 }

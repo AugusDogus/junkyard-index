@@ -22,7 +22,7 @@ function photoRank(fileName: string): number {
   return rank < 0 ? photoOrder.length : rank;
 }
 
-export function fetchUpullRPartsImage(stock: string) {
+export function fetchUpullRPartsImage(stock: string, yard?: string) {
   const image = Schema.Struct({
     fileName: Schema.String,
     url: Schema.String,
@@ -36,6 +36,7 @@ export function fetchUpullRPartsImage(stock: string) {
   );
   return fetchProviderJson({
     url: UPULLRPARTS_API_URL,
+    yard,
     context: `U Pull R Parts getVehicleImages stock ${stock}`,
     method: "POST",
     headers: {
@@ -93,11 +94,28 @@ export function fetchUpullRPartsImage(stock: string) {
 }
 
 /** One lookup per distinct stock, including explicit empty photo lists. */
-export function loadUpullRPartsImages(stocks: readonly (string | null)[]) {
+export function loadUpullRPartsImages(
+  vehicles: readonly (
+    | string
+    | null
+    | { stockNumber: string | null; locationCode: string }
+  )[],
+) {
+  const yards = new Map<string, string | undefined>();
+  for (const vehicle of vehicles) {
+    const stockNumber =
+      typeof vehicle === "string" ? vehicle : (vehicle?.stockNumber ?? null);
+    const locationCode =
+      typeof vehicle === "object" ? vehicle?.locationCode : undefined;
+    if (stockNumber === null) continue;
+    if (!yards.has(stockNumber)) yards.set(stockNumber, locationCode);
+    else if (yards.get(stockNumber) !== locationCode)
+      yards.set(stockNumber, undefined);
+  }
   return Effect.forEach(
-    [...new Set(stocks.filter((stock) => stock !== null))],
-    (stock) =>
-      fetchUpullRPartsImage(stock).pipe(
+    yards,
+    ([stock, yard]) =>
+      fetchUpullRPartsImage(stock, yard).pipe(
         Effect.map((url) => [stock, url] as const),
       ),
     { concurrency: UPULLRPARTS_IMAGE_CONCURRENCY },

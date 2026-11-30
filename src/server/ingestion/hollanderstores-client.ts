@@ -1,3 +1,4 @@
+import { fetchCrawlDocument } from "./crawl-traffic";
 import { ingestionValidation } from "./ingestion-validation";
 import { Data, Effect, Schedule } from "effect";
 import { z } from "zod";
@@ -38,6 +39,7 @@ function request(
   mime: string,
   gate: ProviderRequestGate,
   maxBodyBytes = 4 * 1024 * 1024,
+  yard?: string,
 ) {
   const attempt = Effect.suspend(() => {
     const lifetime = new AbortController();
@@ -52,19 +54,23 @@ function request(
           deadline,
         ]);
         pending = (async () => {
-          const response = await fetch(url, {
-            method: "POST",
-            body,
-            redirect: "manual",
-            signal,
-            headers: {
-              "User-Agent":
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
-              Accept: mime,
-              "Accept-Language": "en-US,en;q=0.9",
-              "Content-Type": "application/x-www-form-urlencoded",
+          const response = await fetchCrawlDocument(
+            url,
+            {
+              method: "POST",
+              body,
+              redirect: "manual",
+              signal,
+              headers: {
+                "User-Agent":
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+                Accept: mime,
+                "Accept-Language": "en-US,en;q=0.9",
+                "Content-Type": "application/x-www-form-urlencoded",
+              },
             },
-          });
+            yard,
+          );
           if (
             response.status !== 200 ||
             response.redirected ||
@@ -134,6 +140,7 @@ export function fetchHollanderstoresPage(
     "text/html",
     gate,
     hollanderstoresBodyLimit(yard.code),
+    yard.code,
   );
 }
 export const HOLLANDERSTORES_VPIC_URL =

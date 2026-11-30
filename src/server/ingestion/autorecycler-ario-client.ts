@@ -1,3 +1,8 @@
+import { fetchCrawlDocument } from "./crawl-traffic";
+import {
+  ARIO_CUSTOMER_YARDS,
+  arioLocationCode,
+} from "./autorecycler-ario-yards";
 import { parseRetryAfterMs } from "./provider-http-client";
 import { z } from "zod";
 
@@ -24,9 +29,17 @@ export interface ArioSession {
 }
 export function createArioClient(
   session: ArioSession = {},
-  fetcher: (url: string, init: RequestInit) => Promise<Response> = fetch,
+  fetcher: (
+    url: string,
+    init: RequestInit,
+    yard?: string,
+  ) => Promise<Response> = fetchCrawlDocument,
 ) {
-  const request = async (url: string, init: RequestInit = {}) => {
+  const request = async (
+    url: string,
+    init: RequestInit = {},
+    yard?: string,
+  ) => {
     const now = Date.now();
     session.requestTimes = (session.requestTimes ?? []).filter(
       (time) => now < time + 3_601_000,
@@ -42,18 +55,22 @@ export function createArioClient(
     try {
       session.requestTimes.push(Date.now());
       session.requests = (session.requests ?? 0) + 1;
-      const response = await fetcher(url, {
-        ...init,
-        signal: AbortSignal.timeout(45_000),
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
-          Accept: "application/json",
-          Origin: ARIO_ORIGIN,
-          Referer: `${ARIO_ORIGIN}/`,
-          ...init.headers,
+      const response = await fetcher(
+        url,
+        {
+          ...init,
+          signal: AbortSignal.timeout(45_000),
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+            Accept: "application/json",
+            Origin: ARIO_ORIGIN,
+            Referer: `${ARIO_ORIGIN}/`,
+            ...init.headers,
+          },
         },
-      });
+        yard,
+      );
       if (response.status === 429) {
         const now = Date.now();
         const delay = parseRetryAfterMs(
@@ -97,26 +114,43 @@ export function createArioClient(
     session.key = discovered;
     return discovered;
   };
-  const json = async (path: string, body?: unknown): Promise<unknown> => {
+  const json = async (
+    path: string,
+    body?: unknown,
+    yard?: string,
+  ): Promise<unknown> => {
     const apikey = await publishableKey();
     return (
-      await request(`${ARIO_API}${path}`, {
-        method: body === undefined ? "GET" : "POST",
-        headers: { apikey, "Content-Type": "application/json" },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      })
+      await request(
+        `${ARIO_API}${path}`,
+        {
+          method: body === undefined ? "GET" : "POST",
+          headers: { apikey, "Content-Type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        },
+        yard,
+      )
     ).json();
   };
-  const pages = (slugs: readonly string[], offset: number) =>
-    json("/functions/v1/search-inventory", {
-      yard_list: slugs,
-      per_yard_limit: 100,
-      item_rank_offset: offset,
-      start_year: null,
-      end_year: null,
-      input_make: null,
-      input_model: null,
-    });
+  const pages = (slugs: readonly string[], offset: number) => {
+    const single =
+      slugs.length === 1
+        ? ARIO_CUSTOMER_YARDS.find((yard) => yard.slug === slugs[0])
+        : undefined;
+    return json(
+      "/functions/v1/search-inventory",
+      {
+        yard_list: slugs,
+        per_yard_limit: 100,
+        item_rank_offset: offset,
+        start_year: null,
+        end_year: null,
+        input_make: null,
+        input_model: null,
+      },
+      single ? arioLocationCode(single) : undefined,
+    );
+  };
   return {
     pages,
     yards: () =>

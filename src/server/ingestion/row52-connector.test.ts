@@ -1,3 +1,8 @@
+import {
+  CrawlTraffic,
+  crawlTraffic,
+  crawlYardForOrigin,
+} from "./crawl-traffic";
 import { afterEach, describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { row52Yards } from "./yard-metadata";
@@ -188,6 +193,7 @@ describe("Row52 filtered crawl helpers", () => {
 
   test("does not request inventory from excluded published yards", async () => {
     let vehicleFilter = "";
+    const yards: (string | undefined)[] = [];
     globalThis.fetch = (async (input) => {
       const url = new URL(
         typeof input === "string"
@@ -196,6 +202,7 @@ describe("Row52 filtered crawl helpers", () => {
             ? input.href
             : input.url,
       );
+      yards.push(crawlYardForOrigin(url.origin));
       if (url.pathname.includes("/odata/Locations/Row52.Search")) {
         return Response.json({
           "@odata.context": "test",
@@ -233,14 +240,17 @@ describe("Row52 filtered crawl helpers", () => {
       throw new Error(`Unexpected Row52 request: ${url.href}`);
     }) as typeof fetch;
 
-    await Effect.runPromise(
-      streamRow52Inventory({
-        onBatch: () => Effect.void,
-        excludedLocationIds: new Set([83]),
-        maxPages: 1,
-      }),
+    await crawlTraffic.run(new CrawlTraffic(), () =>
+      Effect.runPromise(
+        streamRow52Inventory({
+          onBatch: () => Effect.void,
+          excludedLocationIds: new Set([83]),
+          maxPages: 1,
+        }),
+      ),
     );
 
+    expect(yards).toEqual([undefined, "84"]);
     expect(vehicleFilter).toContain("locationId eq 84");
     expect(vehicleFilter).not.toContain("locationId eq 83");
   });

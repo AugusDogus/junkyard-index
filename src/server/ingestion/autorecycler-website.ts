@@ -43,7 +43,10 @@ function recordId(reference: string): string {
 export async function fetchAutorecyclerYardWebsites(
   orgLookups: readonly string[],
   fetchRecords: (ids: string[]) => Promise<unknown> = (ids) =>
-    postAutorecyclerElasticsearchMget(buildMgetBody(ids)),
+    postAutorecyclerElasticsearchMget(
+      buildMgetBody(ids),
+      orgLookups.length === 1 ? orgLookups[0] : undefined,
+    ),
 ): Promise<Map<string, string | null>> {
   async function records(
     ids: string[],

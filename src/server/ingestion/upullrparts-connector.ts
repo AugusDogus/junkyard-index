@@ -601,9 +601,7 @@ function searchChunk<E, R, S>(
         known.stockNumber === vehicle.stockNumber
       );
     });
-    const images = yield* loadUpullRPartsImages(
-      lookups.map((vehicle) => vehicle.stockNumber),
-    );
+    const images = yield* loadUpullRPartsImages(lookups);
     for (const vehicle of vehicles) {
       const known = history.known.get(vehicle.vin);
       vehicle.imageUrl =

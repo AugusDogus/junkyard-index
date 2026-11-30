@@ -40,12 +40,14 @@ export interface TapInventorySiteConfig<
 function tapRequest<T, I, R>(params: {
   url: string;
   context: string;
+  yard?: string;
   schema: Schema.Schema<T, I, R>;
   formData: Record<string, string>;
 }): Effect.Effect<T, Error, R> {
   return fetchProviderText({
     url: params.url,
     context: params.context,
+    yard: params.yard,
     method: "POST",
     body: new URLSearchParams(params.formData).toString(),
     headers: {
@@ -266,6 +268,7 @@ export function searchTapInventory(params: {
     Effect.flatMap((bootstrap) =>
       tapRequest({
         url: bootstrap.ajaxUrl,
+        yard: params.config.storeLocations[params.store]?.code,
         context: `TAP inventory search store=${params.store} make=${params.make} model=${params.model}`,
         schema: Schema.String,
         formData: {

@@ -418,7 +418,10 @@ export function createAutorecyclerOrgGeoResolver() {
       const mget = yield* Effect.tryPromise({
         try: async () => {
           const response = organizationLookupSchema.parse(
-            await postAutorecyclerElasticsearchMget(buildMgetBody([recordId])),
+            await postAutorecyclerElasticsearchMget(
+              buildMgetBody([recordId]),
+              orgLookup,
+            ),
           );
           const doc = response.docs[0];
           if (!matchesOrganizationRecord(doc, orgLookup)) {
@@ -468,6 +471,7 @@ export function createAutorecyclerOrgGeoResolver() {
           const res = websiteLookupSchema.parse(
             await postAutorecyclerElasticsearchMsearch(
               buildWebsiteLookupMsearchBody(orgLookup),
+              orgLookup,
             ),
           );
           const website = res.responses[0]?.hits.hits[0]?._source ?? null;
@@ -514,7 +518,7 @@ export function createAutorecyclerOrgGeoResolver() {
       const rows = yield* Effect.tryPromise({
         try: async () => {
           const rows = detailsRowsSchema.parse(
-            await fetchAutorecyclerDetailsInitData(inventoryIdSeed),
+            await fetchAutorecyclerDetailsInitData(inventoryIdSeed, orgLookup),
           );
           for (const row of rows) {
             if (
