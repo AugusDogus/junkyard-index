@@ -1,15 +1,9 @@
-import { createHash } from "node:crypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import { PgClient } from "@effect/sql-pg";
-import { Config, Effect, Schema, Stream } from "effect";
+import { Config, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import {
-  snapshotBatches,
-  inventoryReadback,
-  InventoryDigest,
-  type InventoryRow,
-  InventorySeedError,
-} from "./inventory/snapshot.ts";
+import { InventorySeedError } from "./inventory/snapshot.ts";
+import { loadSnapshot, verifyInventory } from "./inventory/load-snapshot.ts";
 
 const Sha256 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 
@@ -47,45 +41,8 @@ const seed = Effect.gen(function* () {
             "The candidate already has inventory. Use ingestion to reconcile changes. Seeding requires an empty database.",
         });
 
-      const source = { yard: new InventoryDigest(), vehicle: new InventoryDigest() };
-      const bytes = createHash("sha256");
-
-      const frames = snapshotBatches(file, bytes);
-
-      yield* Stream.runForEach(frames, (batch) =>
-        Effect.gen(function* () {
-          const yards: InventoryRow[] = [];
-          const vehicles: InventoryRow[] = [];
-
-          for (const { table, row } of batch) {
-            source[table].append(table, row);
-            (table === "yard" ? yards : vehicles).push(row);
-          }
-
-          if (yards.length)
-            yield* sql`INSERT INTO inventory.yard SELECT * FROM jsonb_populate_recordset(NULL::inventory.yard, ${JSON.stringify(yards)}::jsonb)`;
-
-          if (vehicles.length)
-            yield* sql`INSERT INTO inventory.vehicle SELECT * FROM jsonb_populate_recordset(NULL::inventory.vehicle, ${JSON.stringify(vehicles)}::jsonb)`;
-        }),
-      );
-
-      if (bytes.digest("hex") !== expected)
-        return yield* new InventorySeedError({
-          message:
-            "The snapshot checksum differs from the capture. The seed transaction will roll back.",
-        });
-
-      const digests = { yard: source.yard.finish(), vehicle: source.vehicle.finish() };
-
-      for (const table of ["yard", "vehicle"] as const) {
-        const stored = yield* inventoryReadback(table);
-
-        if (stored.count !== source[table].count || stored.finish() !== digests[table])
-          return yield* new InventorySeedError({
-            message: `Read-back verification failed for ${table}. The seed transaction will roll back. Compare the table schema with the captured fields.`,
-          });
-      }
+      const source = yield* loadSnapshot(file, expected, "inventory");
+      yield* verifyInventory(source);
 
       yield* sql`INSERT INTO inventory.seed(singleton, sha256, yards, vehicles) VALUES (true, ${expected}, ${source.yard.count}, ${source.vehicle.count})`;
 
@@ -93,7 +50,7 @@ const seed = Effect.gen(function* () {
         status: "verified",
         yards: source.yard.count,
         vehicles: source.vehicle.count,
-        digests,
+        digests: { yard: source.yard.sha256, vehicle: source.vehicle.sha256 },
       };
     }),
   );

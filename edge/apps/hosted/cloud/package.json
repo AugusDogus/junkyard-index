@@ -5,13 +5,15 @@
   "sideEffects": false,
   "main": "./alchemy.run.ts",
   "scripts": {
-    "check:crawl-budget": "bash scripts/check-crawl-budget.sh",
+    "check:crawl-budget": "bash scripts/with-test-postgres.sh bun scripts/verify-crawl-budget.ts",
+    "check:reconciliation": "bash scripts/with-test-postgres.sh bash scripts/verify-reconciliation.sh",
     "verify:crawl-budget": "bun scripts/verify-crawl-budget.ts",
     "check:marketing-build": "bun scripts/check-marketing-build.ts",
     "plan": "alchemy plan --profile junkyard-index-rewrite",
     "deploy": "alchemy deploy --profile junkyard-index-rewrite",
     "migrate": "bun src/migrate.ts",
     "seed:inventory": "bun src/seed-inventory.ts",
+    "reconcile:inventory": "bun src/reconcile-inventory.ts",
     "seed:car-catalog": "bun src/seed-car-catalog.ts",
     "seed:directory": "bun src/seed-directory.ts",
     "build:search": "bun src/build-search.ts"

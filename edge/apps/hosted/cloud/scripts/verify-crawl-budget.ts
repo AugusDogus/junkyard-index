@@ -177,10 +177,10 @@ const verify = Effect.gen(function* () {
 
 await Effect.runPromise(
   Effect.gen(function* () {
-    const socket = yield* Config.String("BUDGET_TEST_SOCKET").pipe(
+    const socket = yield* Config.String("TEST_PG_SOCKET").pipe(
       Effect.flatMap(
         Schema.decodeUnknownEffect(
-          Schema.String.check(Schema.isPattern(/^\/tmp\/jyi-budget\.[a-zA-Z0-9]+$/)),
+          Schema.String.check(Schema.isPattern(/^\/tmp\/jyi-postgres\.[a-zA-Z0-9]+$/)),
         ),
       ),
     );
