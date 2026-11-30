@@ -10,6 +10,7 @@ import { MakePages } from "@junkyard-index/inventory/make-pages";
 import { Vehicle } from "@junkyard-index/inventory";
 import { YardDirectoryCapture } from "@junkyard-index/inventory/yard-directory";
 import { catalogVisibility } from "@junkyard-index/inventory/source-visibility";
+import { publishModelDocuments } from "./model-publication.ts";
 import { createHash } from "node:crypto";
 import { Config, Effect, Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
@@ -154,19 +155,9 @@ const seed = Effect.gen(function* () {
         );
 
       const routes = modelRoutes(makes, history);
-      const body = JSON.stringify({ capturedAt: facts.capturedAt, pages, routes });
+      yield* publishModelDocuments(facts.capturedAt, pages, routes);
 
-      const result =
-        yield* sql`WITH incoming AS (SELECT ${body}::jsonb AS doc) UPDATE inventory.car_sitemap SET model_catalog=incoming.doc FROM incoming
-      WHERE model_catalog IS NULL OR model_catalog=incoming.doc OR (model_catalog->>'capturedAt')::bigint<${facts.capturedAt}
-      RETURNING model_catalog=incoming.doc AS verified`;
-
-      if (result.length !== 1 || result[0]?.verified !== true)
-        return yield* fail(
-          "Model publication conflicts with an equal or newer catalog. Check the directory snapshot before retrying.",
-        );
-
-      return { pages: pages.length, history: history.length, bytes: Buffer.byteLength(body) };
+      return { pages: pages.length, history: history.length };
     }),
   );
 });

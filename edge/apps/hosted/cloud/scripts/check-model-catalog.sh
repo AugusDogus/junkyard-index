@@ -24,9 +24,15 @@ seed() {
   bun src/seed-model-pages.ts "$facts" "$facts_sha" "$history" "$history_sha"
 }
 seed
-receipt=$("${db[@]}" -c 'SELECT md5(model_catalog::text) FROM inventory.car_sitemap')
-test "$("${db[@]}" -c "SELECT model_catalog #>> '{pages,0,yards,0,publishedAt}' FROM inventory.car_sitemap")" = 99
-test "$("${db[@]}" -c "SELECT model_catalog #>> '{pages,0,arrivals,0,vin}' FROM inventory.car_sitemap")" = vin
+receipt=$("${db[@]}" -c "SELECT md5(string_agg(document::text, '' ORDER BY position)) FROM inventory.model_document")
+test "$("${db[@]}" -c "SELECT document #>> '{yards,0,publishedAt}' FROM inventory.model_document WHERE position=0")" = 99
+test "$("${db[@]}" -c "SELECT document #>> '{arrivals,0,vin}' FROM inventory.model_document WHERE position=0")" = vin
+test "$("${db[@]}" -c "SELECT page_count FROM inventory.model_publication WHERE singleton")" = 1
+test "$("${db[@]}" -c "SELECT model_catalog IS NULL FROM inventory.car_sitemap")" = t
+"${db[@]}" -c "UPDATE inventory.vehicle SET color='changed' WHERE vin='vin'"
+if seed >"$TEST_PG_SOCKET/rejected-conflict.log" 2>&1; then exit 1; fi
+grep -Fq 'Model documents disagree at the same publication time' "$TEST_PG_SOCKET/rejected-conflict.log"
+"${db[@]}" -c "UPDATE inventory.vehicle SET color=NULL WHERE vin='vin'"
 other_facts="$TEST_PG_SOCKET/other-directory.json"
 sed 's/"capturedAt":100/"capturedAt":101/' "$facts" > "$other_facts"
 other_sha=$(sha256sum "$other_facts" | cut -d' ' -f1)
@@ -35,7 +41,7 @@ grep -Fq "ModelDirectoryMismatch" "$TEST_PG_SOCKET/rejected-directory.log"
 grep -Fq "received SHA-256 $other_sha at 101" "$TEST_PG_SOCKET/rejected-directory.log"
 grep -Fq "published SHA-256 $facts_sha at 100" "$TEST_PG_SOCKET/rejected-directory.log"
 grep -Fq "Retry seed:model-pages with the directory file used by seed:yard-context" "$TEST_PG_SOCKET/rejected-directory.log"
-test "$("${db[@]}" -c 'SELECT md5(model_catalog::text) FROM inventory.car_sitemap')" = "$receipt"
+test "$("${db[@]}" -c "SELECT md5(string_agg(document::text, '' ORDER BY position)) FROM inventory.model_document")" = "$receipt"
 seed
 "${db[@]}" -c "UPDATE inventory.car_sitemap SET make_catalog=jsonb_set(make_catalog,'{pages,0,models,0,minYear}','2000')"
 if seed >"$TEST_PG_SOCKET/rejected-year.log" 2>&1; then exit 1; fi
@@ -44,4 +50,4 @@ grep -Fq 'Refresh the make projection' "$TEST_PG_SOCKET/rejected-year.log"
 "${db[@]}" -c "UPDATE inventory.vehicle SET missing_since_at=100 WHERE vin='vin'"
 if seed >"$TEST_PG_SOCKET/rejected.log" 2>&1; then exit 1; fi
 grep -Fq 'Refresh the make projection' "$TEST_PG_SOCKET/rejected.log"
-test "$("${db[@]}" -c 'SELECT md5(model_catalog::text) FROM inventory.car_sitemap')" = "$receipt"
+test "$("${db[@]}" -c "SELECT md5(string_agg(document::text, '' ORDER BY position)) FROM inventory.model_document")" = "$receipt"
