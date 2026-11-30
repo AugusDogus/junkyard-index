@@ -37,6 +37,7 @@
       "name": "@junkyard-index/oracles",
       "dependencies": {
         "@junkyard-index/inventory": "workspace:*",
+        "@junkyard-index/search": "workspace:*",
         "effect": "4.1.4",
       },
     },
