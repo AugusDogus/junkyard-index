@@ -1,0 +1,197 @@
+import { Effect, Schema } from "effect";
+import { directory } from "./discovery.ts";
+import { cards, checkOwner } from "./documents.ts";
+import type { UrgiisControl, UrgiisModelPage } from "./record.ts";
+import { urgiisModelRoute, type UrgiisTenant } from "./tenant.ts";
+
+class InvalidUrgiisCensus extends Schema.TaggedError<InvalidUrgiisCensus>()("InvalidUrgiisCensus", {
+  url: Schema.String,
+  message: Schema.String,
+}) {}
+
+const SavedResponse = Schema.Struct({ url: Schema.String, html: Schema.String });
+const response = Schema.is(SavedResponse);
+
+/** These model spellings can publish a legitimate empty page for populated bins.
+ * The complete tenant still has a 1% ceiling on advertised, unreachable donors. */
+function brokenRoute(model: UrgiisControl) {
+  const slug = model.path.split("/").filter(Boolean).at(-1) ?? "";
+
+  return /[&.(]/.test(model.label) || /(?:(?:^|_)-and(?:_|$)|[&.(]|%26|%2e|%28)/i.test(slug);
+}
+
+type Coverage = { advertised: number; unreachable: number };
+
+function countCoverage(coverage: Coverage, model: UrgiisControl, rows: number) {
+  coverage.advertised += model.count;
+
+  if (rows === 0 && brokenRoute(model)) coverage.unreachable += model.count;
+}
+
+function closingDrift(before: readonly UrgiisControl[], after: readonly UrgiisControl[]) {
+  if (before.length !== after.length) throw new Error("Published directory changed during closing");
+  let drift = 0;
+
+  for (const [i, control] of after.entries()) {
+    const opening = before[i];
+
+    if (opening?.path !== control.path || opening.label !== control.label)
+      throw new Error("Published directory path, order or label changed during closing");
+    drift += Math.abs(control.count - opening.count);
+  }
+
+  return drift;
+}
+
+function checkModel(model: UrgiisControl, rows: number) {
+  if (rows === 0 && model.count >= 2 && (model.count >= 500 || !brokenRoute(model)))
+    throw new Error(
+      `IIS model ${model.path} advertises ${model.count} donors but returned no cards; a fresh read is required`,
+    );
+
+  if (rows === 30 && model.count > 30)
+    throw new Error("Possible native 30-card truncation at " + model.path);
+}
+
+/** Consume one full native census, including fresh, ordered closing controls. */
+export function readUrgiisCensus(
+  tenant: UrgiisTenant,
+  next: () => Promise<typeof SavedResponse.Type | undefined>,
+) {
+  return Effect.gen(function* () {
+    let responses = 0;
+    let bytes = 0;
+
+    const read = <A>(path: string, parse: (html: string) => A) => {
+      const url = new URL(path, tenant.origin).href;
+
+      return Effect.tryPromise({
+        try: async () => {
+          const row = await next();
+
+          if (!response(row))
+            throw new Error(`Missing or malformed saved IIS response at ordinal ${responses + 1}`);
+
+          if (row.url !== url)
+            throw new Error(
+              `Saved IIS response ${responses + 1} differs from the expected request URL`,
+            );
+          responses++;
+          bytes += Buffer.byteLength(row.html);
+
+          return parse(row.html);
+        },
+        catch: (cause) =>
+          new InvalidUrgiisCensus({
+            url,
+            message: cause instanceof Error ? cause.message : "Cannot read saved IIS response",
+          }),
+      });
+    };
+
+    const owner = () => read(tenant.ownerPath, (html) => checkOwner(html, tenant));
+    yield* owner();
+    const opening = yield* read(tenant.makesPath, (html) => directory(html, tenant));
+    const arrivals = yield* read(tenant.arrivalsPath, (html) => cards(html, tenant, "arrivals"));
+    const menus: { make: UrgiisControl; models: UrgiisControl[] }[] = [];
+
+    for (const make of opening) {
+      const models = yield* read(make.path, (html) => directory(html, tenant, make));
+      menus.push({ make, models });
+    }
+
+    const pages: UrgiisModelPage[] = [];
+    const rowCounts = new Map<string, number>();
+    let enumerationSize = 0;
+    const openingCoverage = { advertised: 0, unreachable: 0 };
+
+    for (const { make, models } of menus) {
+      for (const model of models) {
+        const records = yield* read(urgiisModelRoute(model.path, tenant).requestPath, (html) => {
+          const rows = cards(html, tenant);
+          checkModel(model, rows.length);
+
+          return rows;
+        });
+
+        pages.push({ make, model, records });
+        rowCounts.set(model.path, records.length);
+        enumerationSize += records.length;
+        countCoverage(openingCoverage, model, records.length);
+      }
+    }
+
+    const fail = (message: string) =>
+      new InvalidUrgiisCensus({ url: new URL(tenant.makesPath, tenant.origin).href, message });
+
+    const checkCoverage = (coverage: Coverage) =>
+      coverage.unreachable * 100 > coverage.advertised
+        ? Effect.fail(
+            fail(
+              `${coverage.unreachable}/${coverage.advertised} advertised donors are platform-unreachable; maximum is 1%`,
+            ),
+          )
+        : Effect.void;
+
+    yield* checkCoverage(openingCoverage);
+    const limit = Math.max(3, Math.floor(enumerationSize * 0.01));
+    yield* owner();
+
+    const makeDrift = yield* read(tenant.makesPath, (html) =>
+      closingDrift(opening, directory(html, tenant)),
+    );
+
+    if (makeDrift > limit)
+      return yield* fail(`Make badges changed by ${makeDrift}, above the limit ${limit}`);
+    let modelDrift = 0;
+    const closingCoverage = { advertised: 0, unreachable: 0 };
+
+    for (const { make, models } of menus) {
+      yield* read(make.path, (html) => {
+        const closing = directory(html, tenant, make);
+        modelDrift += closingDrift(models, closing);
+
+        if (modelDrift > limit)
+          throw new Error(`Model badges changed by ${modelDrift}, above the limit ${limit}`);
+
+        for (const [i, control] of closing.entries()) {
+          const initial = models[i];
+          const rows = rowCounts.get(control.path);
+
+          if (!initial || rows === undefined)
+            throw new Error("Missing opening evidence for " + control.path);
+          checkModel(control, rows);
+          const growth = control.count - initial.count;
+
+          if (growth > 0 && (control.count >= 500 || rows + growth >= 500))
+            throw new Error(
+              "Growing model may cross the native 500-card boundary at " + control.path,
+            );
+
+          countCoverage(closingCoverage, control, rows);
+        }
+      });
+    }
+
+    yield* checkCoverage(closingCoverage);
+
+    const trailing = yield* Effect.tryPromise({
+      try: next,
+      catch: () => fail("Failed to finish reading the saved IIS census"),
+    });
+
+    if (trailing !== undefined)
+      return yield* fail("Unexpected saved IIS response after the closing directories");
+
+    return {
+      pages,
+      arrivals,
+      makes: opening.length,
+      responses,
+      bytes,
+      badgeDrift: { makes: makeDrift, models: modelDrift },
+      platformUnreachable: closingCoverage.unreachable,
+      advertised: closingCoverage.advertised,
+    };
+  });
+}

@@ -2,11 +2,13 @@ import { Schema } from "effect";
 import { inventoryVin } from "../inventory-vin.ts";
 import { urgiisOwnedUrl, type UrgiisTenant } from "./tenant.ts";
 
-interface UrgiisControl {
-  path: string;
-  label: string;
-  count: number;
-}
+export const UrgiisControl = Schema.Struct({
+  path: Schema.String.check(Schema.isMaxLength(500)),
+  label: Schema.String.check(Schema.isMaxLength(200)),
+  count: Schema.Natural,
+});
+
+export type UrgiisControl = typeof UrgiisControl.Type;
 
 export const UrgiisRecord = Schema.Struct({
   years: Schema.Array(Schema.String),
