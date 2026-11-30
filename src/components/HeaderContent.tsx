@@ -23,53 +23,59 @@ interface HeaderContentProps {
 
 export function HeaderContent({ auth }: HeaderContentProps) {
   return (
-    <header className="bg-paper border-rule-strong sticky top-0 z-50 border-b">
-      <a
-        href="#main-content"
-        className="bg-paper text-ink focus-visible:outline-focus fixed top-2 left-2 z-50 -translate-y-[200%] border px-4 py-3 focus:translate-y-0 focus:outline-2"
-        onClick={(event) => {
-          const main = document.querySelector("main");
-          if (!main) return;
-          event.preventDefault();
-          main.tabIndex = -1;
-          main.focus();
-          main.scrollIntoView();
-        }}
-      >
-        Skip to content
-      </a>
-      <div className="shell">
-        <div className="flex h-16 items-center gap-2 sm:h-18 sm:gap-4 md:gap-8">
-          <Link
-            href="/"
-            data-brand-link
-            className="text-ink focus-visible:outline-focus shrink-0 text-lg leading-none font-medium tracking-[-0.055em] whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-solid sm:text-xl md:text-2xl"
-          >
-            Junkyard Index
-          </Link>
-          <nav aria-label="Main" className="hidden self-stretch md:flex">
-            <MainLinks />
-          </nav>
-          <div className="flex-1" />
-          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-            <Suspense>
-              {auth.kind === "server" ? (
-                <HeaderAuthButtons user={auth.user} />
-              ) : (
-                <SessionHeaderAuthButtons />
-              )}
-            </Suspense>
+    <>
+      <header className="bg-paper border-rule-strong sticky top-0 z-50 border-b">
+        <a
+          href="#main-content"
+          className="bg-paper text-ink focus-visible:outline-focus fixed top-2 left-2 z-50 -translate-y-[200%] border px-4 py-3 focus:translate-y-0 focus:outline-2"
+          onClick={(event) => {
+            const main = document.querySelector("main");
+            if (!main) return;
+            event.preventDefault();
+            main.tabIndex = -1;
+            main.focus();
+            main.scrollIntoView();
+          }}
+        >
+          Skip to content
+        </a>
+        <div className="shell">
+          <div className="flex h-16 items-center gap-2 sm:h-18 sm:gap-4 md:gap-8">
+            <Link
+              href="/"
+              data-brand-link
+              className="text-ink focus-visible:outline-focus shrink-0 text-lg leading-none font-medium tracking-[-0.055em] whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-solid sm:text-xl md:text-2xl"
+            >
+              Junkyard Index
+            </Link>
+            <nav aria-label="Main" className="hidden self-stretch md:flex">
+              <MainLinks />
+            </nav>
+            <div className="flex-1" />
+            <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+              <Suspense>
+                {auth.kind === "server" ? (
+                  <HeaderAuthButtons user={auth.user} />
+                ) : (
+                  <SessionHeaderAuthButtons />
+                )}
+              </Suspense>
+            </div>
           </div>
         </div>
-        {/* No room beside the brand and actions on phones: a slim row below. */}
+      </header>
+      {/* No room beside the brand and actions on phones: a slim row below,
+      outside the sticky header, so it scrolls away and leaves long lists
+      only the 65px brand row. */}
+      <div className="border-rule-strong shell border-b md:hidden">
         <nav
           aria-label="Main"
-          className="-mt-1 flex h-10 overflow-x-auto [scrollbar-width:none] md:hidden [&::-webkit-scrollbar]:hidden"
+          className="flex h-10 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           <MainLinks />
         </nav>
       </div>
-    </header>
+    </>
   );
 }
 

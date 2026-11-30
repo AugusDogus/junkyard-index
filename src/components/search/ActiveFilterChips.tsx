@@ -38,7 +38,7 @@ export function ActiveFilterChips({
                 // The 32px chip keeps a 44px touch target on phones. The
                 // scroll margin (plus html's 7rem scroll padding) lands a
                 // focused chip below the sticky header and search bar.
-                className="border-border hover:border-foreground focus-visible:outline-focus relative inline-flex h-8 max-w-full scroll-mt-[7.5rem] items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium tabular-nums transition-[border-color,transform] duration-150 ease-out after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] focus-visible:outline-2 focus-visible:outline-offset-2 active:scale-[0.97] sm:scroll-mt-[8rem] sm:after:hidden md:scroll-mt-[5.25rem]"
+                className="border-border hover:border-foreground focus-visible:outline-focus relative inline-flex h-8 max-w-full scroll-mt-[5.25rem] items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium tabular-nums transition-[border-color,transform] duration-150 ease-out after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] focus-visible:outline-2 focus-visible:outline-offset-2 active:scale-[0.97] sm:scroll-mt-[5.75rem] sm:after:hidden md:scroll-mt-[5.25rem]"
               >
                 <span className="truncate">{label}</span>
                 <X
