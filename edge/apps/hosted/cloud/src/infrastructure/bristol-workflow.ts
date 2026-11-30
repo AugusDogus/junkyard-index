@@ -14,12 +14,12 @@ import {
   runBristolCensus,
 } from "@junkyard-index/crawlers/bristol-census";
 
-const receipts = Cloudflare.R2.Bucket("CrawlReceipts", {});
+import { crawlReceipts } from "./crawl-receipts.ts";
 
 export class BristolCrawl extends Cloudflare.Workflow<BristolCrawl>()(
   "BristolCrawl",
   Effect.gen(function* () {
-    const bucket = yield* Cloudflare.R2.ReadBucket(receipts).pipe(
+    const bucket = yield* Cloudflare.R2.ReadBucket(crawlReceipts).pipe(
       Effect.provide(Cloudflare.R2.ReadBucketBinding),
     );
 

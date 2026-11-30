@@ -1,3 +1,4 @@
+import { verifyBristolCooldown } from "./verify-bristol-cooldown.ts";
 import { strict as assert } from "node:assert";
 import { PgClient } from "@effect/sql-pg";
 import { Config, Effect, Schema } from "effect";
@@ -173,6 +174,7 @@ const verify = Effect.gen(function* () {
   yield* Effect.logInfo(
     "32 concurrent admissions across two stacks and hosts, one shared yard grant. Pacing, daily limits, reserved capacity and cooldown checks passed.",
   );
+  yield* verifyBristolCooldown;
 });
 
 await Effect.runPromise(
