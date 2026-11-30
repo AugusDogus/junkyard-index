@@ -7,6 +7,7 @@ class UnsupportedRequest extends Schema.TaggedError<UnsupportedRequest>()("Unsup
 
 const unsupported = (message: string) => new UnsupportedRequest({ message });
 const textOrNumber = Schema.Union([Schema.Int, Schema.String]);
+const numericFilters = Schema.Array(Schema.String);
 
 const Params = Schema.Struct({
   params: Schema.optional(Schema.String),
@@ -14,12 +15,14 @@ const Params = Schema.Struct({
   filters: Schema.optional(Schema.String),
   hitsPerPage: Schema.optional(textOrNumber),
   page: Schema.optional(textOrNumber),
-  numericFilters: Schema.optional(Schema.String),
+  numericFilters: Schema.optional(
+    Schema.Union([numericFilters, Schema.fromJsonString(numericFilters)]),
+  ),
 });
 
 const Multi = Schema.Struct({
   requests: Schema.Tuple([
-    Schema.Struct({ indexName: Schema.Literal("vehicles"), params: Schema.String }),
+    Schema.Struct({ indexName: Schema.Literal("vehicles"), ...Params.fields }),
   ]),
 });
 
@@ -101,7 +104,8 @@ export function parseRecordedRequest(path: string, body: string) {
 
     if (path === "/1/indexes/*/queries") {
       const data = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Multi))(body, strict);
-      input = { params: data.requests[0].params };
+      const { indexName: _index, ...fields } = data.requests[0];
+      input = fields;
     } else if (path === "/1/indexes/vehicles/query") {
       input = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Params))(body, strict);
     } else return yield* unsupported("Unsupported recorded endpoint.");
@@ -126,20 +130,14 @@ export function parseRecordedRequest(path: string, body: string) {
     let minimumYear: number | null = null;
     let maximumYear: number | null = null;
 
-    if (merged.numericFilters !== undefined) {
-      const numbers = yield* Schema.decodeUnknownEffect(
-        Schema.fromJsonString(Schema.Array(Schema.String)),
-      )(merged.numericFilters);
+    for (const filter of merged.numericFilters ?? []) {
+      const match = /^year(>=|<=)(\d{4})$/u.exec(filter);
 
-      for (const filter of numbers) {
-        const match = /^year(>=|<=)(\d{4})$/u.exec(filter);
+      if (!match) return yield* unsupported("Unsupported numeric filter.");
+      const year = Number(match[2]);
 
-        if (!match) return yield* unsupported("Unsupported numeric filter.");
-        const year = Number(match[2]);
-
-        if (match[1] === ">=") minimumYear = Math.max(minimumYear ?? year, year);
-        else maximumYear = Math.min(maximumYear ?? year, year);
-      }
+      if (match[1] === ">=") minimumYear = Math.max(minimumYear ?? year, year);
+      else maximumYear = Math.min(maximumYear ?? year, year);
     }
 
     const query = merged.query?.trim().toLowerCase() ?? "";
