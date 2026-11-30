@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BristolTransport } from "./bristol-run";
 import {
   AlshnedPageSchema,
   AlshnedDonorSchema,
@@ -28,6 +29,7 @@ const base = {
 };
 const run = {
   ...base,
+  transport: BristolTransport.optional(),
   startedAt: z.number().int().nonnegative(),
   previousAcceptedCount: z.number().int().nonnegative().nullable(),
   ownerHash: z.literal(ALSHNED_OWNER_HASH),
@@ -157,11 +159,13 @@ export const AlshnedCursor = {
     ownerHash: string,
     ownerBytes: number,
     previousAcceptedCount: number | null,
+    transport?: BristolTransport,
   ): AlshnedCursor {
     return checkpoint({
       ...AlshnedCursor.initial,
       phase: "catalog",
       startedAt: Date.now(),
+      ...(transport && { transport }),
       ownerHash,
       ownerBytes,
       previousAcceptedCount,

@@ -1,4 +1,9 @@
 import { Effect } from "effect";
+import {
+  bindBristolTransport,
+  type BristolRun,
+  type BristolTransport,
+} from "./bristol-run";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
   alshnedRequestGate,
@@ -30,6 +35,7 @@ import type { ConnectorChunkAccounting } from "./connector-chunk";
 
 export interface AlshnedOptions<E, R> {
   startCursor?: AlshnedCursor;
+  durableRun?: BristolRun;
   maxPages?: number;
   previousAcceptedCount?: number | null;
   onBatch: (vehicles: AlshnedVehicle[]) => Effect.Effect<void, E, R>;
@@ -76,12 +82,14 @@ function advance(
   state: AlshnedState,
   raw: string,
   previous: number | null,
+  transport?: BristolTransport,
 ): AlshnedCursor {
   if (state.phase === "owner")
     return AlshnedCursor.start(
       parseAlshnedOwner(raw),
       Buffer.byteLength(raw),
       previous,
+      transport,
     );
   if (state.phase === "catalog") {
     const page = AlshnedCatalog.parse(raw, nextUrl(state));
@@ -156,6 +164,13 @@ export function streamAlshnedInventoryWithRequestGate<E, R>(
           "Previous accepted count contradicts the saved checkpoint",
         ),
       );
+    const transport = yield* alshnedValidated("durable transport", () =>
+      bindBristolTransport(
+        cursor.phase === "owner",
+        cursor.phase === "owner" ? undefined : cursor.transport,
+        options.durableRun,
+      ),
+    );
     const empty: AlshnedStreamResult = {
       source: "alshned",
       status: "paused",
@@ -206,11 +221,27 @@ export function streamAlshnedInventoryWithRequestGate<E, R>(
         }
         return nextUrl(current);
       });
-      const raw = yield* fetchAlshnedPage(url, gate);
+      const ordinal =
+        current.phase === "owner"
+          ? 0
+          : 1 +
+            current.pages.length +
+            ("donors" in current ? current.donors.length : 0) +
+            ("closing" in current ? current.closing.length : 0);
+      const raw = yield* fetchAlshnedPage(
+        url,
+        gate,
+        transport && { transport, ordinal },
+      );
       cursor = yield* alshnedValidated(
         "native " + current.phase,
         (): AlshnedCursor =>
-          advance(current, raw, options.previousAcceptedCount ?? null),
+          advance(
+            current,
+            raw,
+            options.previousAcceptedCount ?? null,
+            transport,
+          ),
       );
       pagesProcessed++;
     }

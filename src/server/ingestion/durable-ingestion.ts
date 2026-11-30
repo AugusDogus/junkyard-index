@@ -39,6 +39,7 @@ import { validateDurableSourceRuns } from "./durable-source-validation";
 import { CrawlTraffic, crawlTraffic } from "./crawl-traffic";
 import { observeCrawlHttp } from "./crawl-http-observer";
 import { deliverCrawlEvidence } from "./crawl-evidence-delivery";
+import { configuredBristolMode, type BristolRun } from "./bristol-run";
 import { fetchDurableSourceChunk } from "./durable-source-fetch";
 import { IngestionDay } from "./ingestion-day";
 import type { IngestionPassPlan } from "./ingestion-pass-orchestrator";
@@ -160,21 +161,22 @@ export function attachDurableIngestionWorkflow(
 
 async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
   cursor: DurableCursorFor<Source>,
+  bristolRun?: BristolRun,
 ) {
   const url = env.CRAWL_EVIDENCE_URL;
   const key = env.CRAWL_EVIDENCE_KEY;
-  if (!url && !key) return fetchDurableSourceChunk(cursor);
+  if (!url && !key) return fetchDurableSourceChunk(cursor, bristolRun);
   if (!url || !key) {
     console.error(
       "Crawl evidence configuration is incomplete. Set both CRAWL_EVIDENCE_URL and CRAWL_EVIDENCE_KEY before measuring request rates.",
     );
-    return fetchDurableSourceChunk(cursor);
+    return fetchDurableSourceChunk(cursor, bristolRun);
   }
   observeCrawlHttp();
   const traffic = new CrawlTraffic();
   try {
     return await crawlTraffic.run(traffic, () =>
-      fetchDurableSourceChunk(cursor),
+      fetchDurableSourceChunk(cursor, bristolRun),
     );
   } finally {
     await deliverCrawlEvidence({ url, key }, cursor.source, traffic.rows());
@@ -202,7 +204,16 @@ export async function runDurableSourceChunk<
   if (params.mayFetch && !params.mayFetch(params.cursor))
     return { status: "unadmitted", cursor: params.cursor };
 
-  const fetched = await fetchWithCrawlEvidence(params.cursor).catch(
+  const bristolRun =
+    params.cursor.source === "alshned" && configuredBristolMode()
+      ? {
+          runId: params.runId,
+          day: (await repository.getRun(params.runId)).startedAt
+            .toISOString()
+            .slice(0, 10),
+        }
+      : undefined;
+  const fetched = await fetchWithCrawlEvidence(params.cursor, bristolRun).catch(
     async (error: unknown) => {
       const deferral = ProviderChunkClock.deferralOf(error);
       if (deferral)

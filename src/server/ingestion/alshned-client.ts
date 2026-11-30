@@ -1,3 +1,6 @@
+import { configuredBristolMode, type BristolTransport } from "./bristol-run";
+import { readBristolObservation } from "./bristol-observation";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 import { bristolRequestOrigin, fetchCrawlDocument } from "./crawl-traffic";
 import { configuredCrawlBudget } from "./crawl-permit";
 import {
@@ -35,8 +38,24 @@ export const alshnedRequestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(
     request.pipe(Effect.ensuring(Effect.sleep("2500 millis"))),
   );
-async function readDocument(url: string, signal: AbortSignal): Promise<string> {
+type BoundDocument = { transport: BristolTransport; ordinal: number };
+async function readDocument(
+  url: string,
+  signal: AbortSignal,
+  document?: BoundDocument,
+): Promise<string> {
   const budget = configuredCrawlBudget();
+  const mode = configuredBristolMode();
+  if (mode !== document?.transport.mode || (document && !budget))
+    throw new Error(
+      "Configured Bristol transport requires a bound durable run and a valid CrawlBudget origin and key. No document was requested.",
+    );
+  const run = document && {
+    day: document.transport.day,
+    runId: document.transport.runId,
+  };
+  if (budget && document && run && mode === "paired")
+    return readBristolObservation(budget, run, document.ordinal, url, signal);
   const headers = { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" };
   const yard = ALSHNED_YARD.code;
   if (budget)
@@ -46,6 +65,7 @@ async function readDocument(url: string, signal: AbortSignal): Promise<string> {
       headers,
       signal,
       (response) => readHtml(response, url, signal),
+      run,
     );
   const response = await bristolRequestOrigin.run(ALSHNED_ORIGIN, () =>
     fetchCrawlDocument(
@@ -96,6 +116,7 @@ async function readHtml(
 export function fetchAlshnedPage(
   url: string,
   gate: ProviderRequestGate = alshnedRequestGate,
+  document?: BoundDocument,
 ) {
   if (
     URL.parse(url)?.href !== url ||
@@ -119,6 +140,7 @@ export function fetchAlshnedPage(
           pending = readDocument(
             url,
             AbortSignal.any([lifetime.signal, deadline, interruption]),
+            document,
           );
           return pending;
         },
@@ -143,7 +165,13 @@ export function fetchAlshnedPage(
         }),
       );
     }),
-  ).pipe(Effect.mapError((cause) => new AlshnedProviderError(url, cause)));
+  ).pipe(
+    Effect.mapError((cause) =>
+      ProviderChunkClock.isDeferral(cause)
+        ? cause
+        : new AlshnedProviderError(url, cause),
+    ),
+  );
 }
 export function alshnedValidated<T>(operation: string, read: () => T) {
   return ingestionValidation({
