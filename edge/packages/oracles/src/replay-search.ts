@@ -8,16 +8,7 @@ import { recordedFirstHit } from "./recorded-first-hit.ts";
 
 import { scanMembership, type SearchMembership } from "./scan-search.ts";
 
-const Entry = Schema.Struct({
-  timestamp: Schema.String,
-  signature: Schema.String,
-  disposition: Schema.String,
-  pathname: Schema.String,
-  requestBody: Schema.String,
-  responseBody: Schema.String,
-  requestExhaustiveNbHits: Schema.optionalKey(Schema.Boolean),
-  requestHitCount: Schema.optional(Schema.String),
-});
+import { SearchLogEntry } from "./search-log-entry.ts";
 
 const parseCount = Schema.decodeUnknownEffect(Schema.String.check(Schema.isPattern(/^\d+$/u)));
 const failure = (message: string) => new CaptureFailed({ message });
@@ -34,9 +25,9 @@ const program = Effect.gen(function* () {
     catch: () => failure("Could not read the private log corpus."),
   });
 
-  const logs = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Entry)))(
-    body,
-  ).pipe(Effect.mapError(() => failure("The log corpus has an invalid format.")));
+  const logs = yield* Schema.decodeUnknownEffect(
+    Schema.fromJsonString(Schema.Array(SearchLogEntry)),
+  )(body).pipe(Effect.mapError(() => failure("The log corpus has an invalid format.")));
 
   const eligible = logs.filter((entry) => entry.disposition === "replayable");
 
