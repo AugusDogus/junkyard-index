@@ -93,8 +93,8 @@ const creation = (
 const verify = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`INSERT INTO auth."user"(id,name,email,discord_id,discord_app_installed) VALUES(${user},'Fixture','fixture@example.invalid','123',true)`;
-  yield* sql`INSERT INTO alerts.saved_search(id,user_id,name,query,filters,email_alerts_enabled,discord_alerts_enabled)
-   VALUES('search',${user},'Fixture','ford','{}',true,true)`;
+  yield* sql`INSERT INTO alerts.saved_search(id,user_id,name,query,filters,email_alerts_enabled,discord_alerts_enabled,updated_at)
+   VALUES('search',${user},'Fixture','ford','{}',true,true,'2020-01-01Z')`;
   yield* sql`INSERT INTO alerts.legacy_ingestion_run VALUES('run','{"id":"run"}')`;
   yield* sql`INSERT INTO alerts.search_notification_intent(id,run_id,publication_sequence,saved_search_id,user_id,channel,search_match_version,channel_config_version,payload)
    VALUES ('new','run',1,'search',${user},'discord',1,1,'{}'),('sent','run',2,'search',${user},'email',1,1,'{}')`;
@@ -198,13 +198,14 @@ const verify = Effect.gen(function* () {
     { state: "checkout_completed" },
   ]);
   assert.deepEqual(
-    yield* sql`SELECT email_alerts_enabled,discord_alerts_enabled,email_config_version,discord_config_version FROM alerts.saved_search`,
+    yield* sql`SELECT email_alerts_enabled,discord_alerts_enabled,email_config_version,discord_config_version,updated_at > '2020-01-01Z' AS updated FROM alerts.saved_search`,
     [
       {
         email_alerts_enabled: false,
         discord_alerts_enabled: false,
         email_config_version: 2,
         discord_config_version: 2,
+        updated: true,
       },
     ],
   );

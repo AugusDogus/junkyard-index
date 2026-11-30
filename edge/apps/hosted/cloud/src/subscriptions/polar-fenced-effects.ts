@@ -55,7 +55,7 @@ export const applyFencedBillingChanges = Effect.fnUntraced(function* (
         "Reconcile in-flight notification deliveries before applying a fenced downgrade.",
       );
     yield* sql`UPDATE alerts.saved_search SET email_alerts_enabled=false,discord_alerts_enabled=false,
-      email_config_version=email_config_version+1,discord_config_version=discord_config_version+1 WHERE user_id=${event.externalId}`;
+      email_config_version=email_config_version+1,discord_config_version=discord_config_version+1,updated_at=clock_timestamp() WHERE user_id=${event.externalId}`;
     yield* sql`UPDATE alerts.search_notification_intent SET status='cancelled',cancelled_at=clock_timestamp(),
       claim_token=NULL,last_error='alert_entitlement_ended' WHERE user_id=${event.externalId}
       AND delivered_at IS NULL AND cancelled_at IS NULL`;
