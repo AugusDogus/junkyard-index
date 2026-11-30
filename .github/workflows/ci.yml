@@ -50,6 +50,7 @@ jobs:
           bun run --cwd apps/hosted/cloud check:publication-history
           bun run --cwd apps/hosted/cloud check:reconciliation
           bun run --cwd apps/hosted/cloud check:yard-context
+          bun run --cwd apps/hosted/cloud check:default-count
           bun run --cwd apps/hosted/cloud check:alert-handoff
           bun run --cwd apps/hosted/cloud check:auth-schema
           bun run --cwd apps/hosted/cloud check:account-worker
