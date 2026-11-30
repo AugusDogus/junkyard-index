@@ -47,16 +47,17 @@ def seed_session(user):
 
 
 @contextmanager
-def compiled_workers(marker, target_db=database):
+def compiled_workers(marker, target_db=database, *, public_reads=False):
     with tempfile.TemporaryDirectory(prefix="jyi-saved-search-worker-") as directory:
         fixture = Path(directory)
         verification = {"environment": "verification", "release": "saved-search-rehearsal"}
         sink = "http://127.0.0.1:9"
         sentry = json.dumps(json.dumps({**verification, "dsn": "http://synthetic@127.0.0.1:9/1"}))
         posthog = json.dumps(json.dumps({**verification, "host": sink, "token": "phc_testlocal"}))
+        read_binding = '(name="JUNKYARD_READ_INGRESS",text="http://localhost"),' if public_reads else ""
         marketing = worker(fixture, "Marketing", f'''
           (name="Account",service="Account"),(name="Dashboard",service="Dashboard"),
-          (name="ASSETS",service="deny"),(name="Api",service="deny"),
+          (name="ASSETS",service="deny"),(name="Api",service="Api"),{read_binding}
           (name="JUNKYARD_WORKER_SENTRY",text={sentry}),
           (name="JUNKYARD_BUYER_POSTHOG",text={posthog}),
           (name="PARALLEL_ORACLE_KEY",text="{key}")''', outbound="fixtureOutbound")
@@ -72,6 +73,10 @@ def compiled_workers(marker, target_db=database):
           (name="PARALLEL_POLAR_SANDBOX_READ",text={catalog}),
           (name="DatabaseConnection",hyperdrive=(designator="db",database="{target_db}",
             user={json.dumps(getpass.getuser())},password="fixture",scheme="postgresql"))''', outbound="fixtureOutbound")
+        api = worker(fixture, "Api", f'''(name="Account",service="Account"),
+          (name="PARALLEL_ORACLE_KEY",text="{key}"),
+          (name="DatabaseConnection",hyperdrive=(designator="db",database="{target_db}",
+            user={json.dumps(getpass.getuser())},password="fixture",scheme="postgresql"))''')
         (fixture / "outbound.js").write_text("""export default { async fetch(request) {
           const url = new URL(request.url);
           if (url.origin === 'http://127.0.0.1:9' && request.method === 'POST') {
@@ -100,18 +105,22 @@ def compiled_workers(marker, target_db=database):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
+            with socket.socket() as api_listener:
+                api_listener.bind(("127.0.0.1", 0))
+                api_port = api_listener.getsockname()[1]
         capnp = fixture / "workers.capnp"
         capnp.write_text(f'''using Workerd = import "/workerd/workerd.capnp";
-          const config :Workerd.Config = (services = [{marketing},{account},{dashboard},
+          const config :Workerd.Config = (services = [{marketing},{account},{dashboard},{api},
             (name="fixtureOutbound",worker=(compatibilityDate="2026-09-08",globalOutbound="deny",
               modules=[(name="fixture.js",esModule=embed "outbound.js")])),
             (name="deny",network=(allow=[])),
             (name="db",external=(address="unix:{pg_socket}/.s.PGSQL.5432",tcp=()))],
-            sockets=[(name="http",address="127.0.0.1:{port}",http=(),service="Marketing")]);''')
+            sockets=[(name="http",address="127.0.0.1:{port}",http=(),service="Marketing"),
+                     (name="api",address="127.0.0.1:{api_port}",http=(),service="Api")]);''')
         with subprocess.Popen([str(workerd), "serve", str(capnp)], cwd=fixture) as server:
             try:
                 wait_until_ready(server, port)
-                yield port
+                yield port, api_port
             finally:
                 server.terminate()
                 server.wait(timeout=10)
@@ -230,7 +239,7 @@ subprocess.run([str(pg_bin / "createdb"), "-h", str(pg_socket), "-T", database, 
 sql("""ALTER DATABASE jyi_wrong_saved_search_fixture SET junkyard.saved_search_fixture TO :'nonce';""", nonce=nonce)
 for marker, target_db, expected in [(None, database, "vercel"), (str(uuid4()), database, "unavailable"),
                                     (nonce, wrong_db, "unavailable")]:
-    with compiled_workers(marker, target_db) as port:
+    with compiled_workers(marker, target_db) as (port, _):
         headers = {"authorization": "Bearer " + key, "cookie": cookies["full"]}
         status, _, raw = request(port, path, headers=headers)
         if expected == "vercel":
@@ -249,9 +258,31 @@ for marker, target_db, expected in [(None, database, "vercel"), (str(uuid4()), d
                                   "filters": {}, "name": "Forbidden"}))
         assert status == (409 if expected == "vercel" else 503), (status, raw)
         assert sql("SELECT count(*) FROM alerts.saved_search", target_db=target_db) == "0"
-with compiled_workers(nonce) as port:
+with compiled_workers(nonce, public_reads=True) as (port, api_port):
+    public = {"Host": "localhost"}
+    sql("""INSERT INTO inventory.search_visibility VALUES (true,0,'[]','[{"source":"alshned","publishedAt":null}]');
+           INSERT INTO inventory.directory_sitemap(kind,entries,projection_sequence,captured_at,capture_sha256,region_pages)
+           VALUES ('hubs','[]',0,0,repeat('0',64),'{"regions":[{"name":"Fixture Region","slug":"fixture-region"}]}');
+           INSERT INTO inventory.car_sitemap(singleton,paths,captured_at,projection_sequence,capture_sha256,make_catalog)
+           VALUES (true,'{}',0,0,repeat('0',64),'{"pages":[],"routes":{}}');""")
+    assert request(api_port, "/api/dashboard/search-browse")[0] == 401
+    assert request(port, "/api/dashboard/search-browse")[0] == 401
+    status, _, body = request(port, "/api/dashboard/search-browse", headers=public)
+    assert status == 200 and json.loads(body)["regions"][0]["name"] == "Fixture Region", (status, body)
+    status, _, body = request(port, "/search", headers=public)
+    assert status == 200 and b"Fixture Region" in body, (status, body[:160])
+    for name, expected in ((None, 403), ("free", 403), ("full", 200)):
+        headers = {**public, **({"cookie": cookies[name]} if name else {})}
+        status, _, body = request(port, "/api/dashboard/search-filters", headers=headers)
+        assert status == expected, (name, status, body[:160])
+    for route in ("/internal/ready", "/internal/polar/shadow", "/api/dashboard/saved-searches"):
+        assert request(port, route, headers=public)[0] == 404, route
+    for route in ("/api/contact", "/api/request-yard", "/api/dashboard/saved-searches", "/api/unsubscribe", "/api/auth/sign-up"):
+        assert request(port, route, "POST", {**public,"cookie":cookies["full"]})[0] == 405, route
+    status, headers, _ = request(port, "/subscribe?tier=lite&interval=annual", headers=public)
+    assert status == 307 and headers["location"] == "https://junkyardindex.com/subscribe?tier=lite&interval=annual"
     total = exercise(port, cookies)
-print(json.dumps({"ownershipConfigurations": 4, "tiers": 4, "httpChecks": total + 12,
+print(json.dumps({"ownershipConfigurations": 4, "tiers": 4, "httpChecks": total + 12, "readIngressHttpChecks": 16,
                   "savedSearchesAfterCleanup": 0, "notificationIntents": 0,
                   "unarmedSequence": None, "armedSequence": 17, "publishedSequence": 18,
                   "replayedSequence": 18, "recordedPublications": 1, "telemetryFixtureReceipts": 1}))

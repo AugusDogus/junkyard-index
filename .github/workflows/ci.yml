@@ -54,6 +54,7 @@ jobs:
           bun run --cwd apps/hosted/cloud check:alert-handoff
           bun run --cwd apps/hosted/cloud check:auth-schema
           bun run --cwd apps/hosted/cloud check:account-worker
+          bun run --cwd apps/hosted/cloud check:saved-search-worker
           bun run --cwd apps/hosted/cloud check:model-catalog
       - run: bun run lint
       - run: bun run typecheck
