@@ -1,4 +1,5 @@
 import { Option, Schema } from "effect";
+import { holdLandingSubmission, takeLandingSubmission } from "./landing-submission.ts";
 import { BuyerEvent } from "./buyer-events.ts";
 
 const decode = Schema.decodeUnknownOption(BuyerEvent, { onExcessProperty: "error" });
@@ -58,15 +59,18 @@ function permitsAnalytics(token: string) {
 
 // A fresh anonymous document ID connects readings on this page without an account or a cross-page visitor identifier.
 export function startBuyerTelemetry(token: string, route: Route) {
-  if (!token || !permitsAnalytics(token)) return;
+  if (!token) return;
+  const landing = route === "/search" ? takeLandingSubmission(token, Date.now()) : undefined;
+
+  if (!permitsAnalytics(token)) return;
   const documentId = crypto.randomUUID();
 
-  const send = (event: BuyerEvent) => {
+  const send = (event: BuyerEvent, id: string = documentId) => {
     if (!permitsAnalytics(token)) return;
     void fetch("/api/buyer-telemetry", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ documentId, ...event }),
+      body: JSON.stringify({ documentId: id, ...event }),
       keepalive: true,
       credentials: "omit",
       redirect: "error",
@@ -74,11 +78,20 @@ export function startBuyerTelemetry(token: string, route: Route) {
     }).catch(() => undefined);
   };
 
+  if (landing) send({ event: landing.event, properties: landing.properties }, landing.documentId);
   window.addEventListener("analytics:capture", (e) => {
     if (!(e instanceof CustomEvent)) return;
     const value = decode(e.detail);
 
-    if (Option.isSome(value)) send(value.value);
+    if (Option.isNone(value) || !permitsAnalytics(token)) return;
+
+    if (
+      route === "/" &&
+      value.value.event === "landing_search_submitted" &&
+      holdLandingSubmission(token, { ...value.value, documentId, at: Date.now() })
+    )
+      return;
+    send(value.value);
   });
 
   if (Math.random() >= 0.5) return;

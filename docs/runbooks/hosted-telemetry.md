@@ -2,7 +2,7 @@
 
 The Marketing, API, Dashboard and Account Workers export failures through the Cloudflare Sentry SDK. Events identify the Worker operation, failure class, release and stage. Request URLs, exception text, SQL, stack arguments, cookies and account details are excluded.
 
-Astro landing searches and completed or empty TanStack buyer searches use their existing PostHog event names. The browser sends query length and result count. A document-scoped anonymous UUID groups readings for one page load. The landing and search routes sample 50% of loads for LCP, INP, CLS, FCP and TTFB. Samples carry the route template, browser family and device class. Browser opt-out, Do Not Track and Global Privacy Control suppress capture.
+Astro landing searches and completed or empty TanStack buyer searches use their existing PostHog event names. The browser sends query length and result count. A document-scoped anonymous UUID groups readings for one page load. The landing form carries its aggregate submission through the navigation in tab storage for up to 30 seconds so WebKit can deliver it after the search page opens. The landing and search routes sample 50% of loads for LCP, INP, CLS, FCP and TTFB. Samples carry the route template, browser family and device class. Browser opt-out, Do Not Track and Global Privacy Control suppress capture.
 
 ## Stage configuration
 
