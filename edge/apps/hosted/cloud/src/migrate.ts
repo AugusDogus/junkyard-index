@@ -36,6 +36,8 @@ import { createAlertHandoff } from "./migrations/alert-handoff.ts";
 
 import { createBillingHandoff } from "./migrations/billing-handoff.ts";
 
+import { createPolarAdmission } from "./migrations/polar-admission.ts";
+
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
     "1_inventory": createInventory,
@@ -66,6 +68,7 @@ const migrate = PgMigrator.run({
     "26_default_count_receipt": createDefaultCountReceipt,
     "27_alert_handoff": createAlertHandoff,
     "28_billing_handoff": createBillingHandoff,
+    "29_polar_admission": createPolarAdmission,
   }),
 });
 

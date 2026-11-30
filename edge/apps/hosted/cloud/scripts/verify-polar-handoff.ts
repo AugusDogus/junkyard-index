@@ -149,7 +149,7 @@ const verify = Effect.gen(function* () {
   assert.deepEqual(yield* sql`SELECT count(*)::int AS n FROM billing.polar_effect`, [{ n: 3 }]);
 
   // Separate, disposable production-mode rehearsal. The real signer and service are never consulted.
-  yield* sql`TRUNCATE billing.polar_generation,billing.polar_customer,billing.polar_subscription,billing.polar_product,billing.polar_effect,billing.polar_delivery,billing.polar_unbound_customer`;
+  yield* sql`TRUNCATE billing.polar_generation,billing.polar_customer,billing.polar_subscription,billing.polar_product,billing.polar_effect,billing.polar_settlement,billing.polar_delivery,billing.polar_unbound_customer`;
   yield* sql`CREATE SCHEMA auth_transfer`;
   yield* sql`CREATE TABLE auth_transfer.baseline(singleton boolean PRIMARY KEY,generation text NOT NULL)`;
   yield* sql`CREATE TABLE auth_transfer.event(ordinal bigint PRIMARY KEY)`;
