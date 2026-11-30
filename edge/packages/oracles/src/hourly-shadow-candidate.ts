@@ -13,7 +13,7 @@ import { CaptureFailed } from "./private-capture.ts";
 import type { ArchivedLog } from "./shadow-log-page.ts";
 import type { ShadowExport } from "./shadow-log-window.ts";
 
-function compareSealedCandidates(
+export function compareSealedCandidates(
   window: typeof ShadowExport.Type,
   logs: readonly (typeof ArchivedLog.Type)[],
   hourIndex: number,
