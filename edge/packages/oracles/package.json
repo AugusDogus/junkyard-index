@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "judge:public-pages": "bun src/judge-public-pages.ts",
     "summarize:crawl-reports": "bun src/summarize-crawl-reports.ts",
     "capture:crawl-reports": "bun src/capture-crawl-reports.ts",
     "capture:buyer-grant": "bun src/capture-buyer-grant.ts",
