@@ -94,11 +94,12 @@ export const env = createEnv({
     BLOB_READ_WRITE_TOKEN: z.string(),
     PORTLESS_URL: z.string().url().optional(),
     VERCEL_PROJECT_PRODUCTION_URL: z.string().optional(),
-    // Upstash Redis (rate limiting)
+    // Fixed Dec 1 observation sink. Store only the SHA-256 verifier on Vercel.
     OBSERVATION_RECEIPT_TOKEN_SHA256: z
       .string()
       .regex(/^[0-9a-f]{64}$/)
       .optional(),
+    // Upstash Redis (rate limiting and immutable receipt digests)
     UPSTASH_REDIS_REST_URL: z.string().url(),
     UPSTASH_REDIS_REST_TOKEN: z.string(),
     // Comma-separated Better Auth user ids allowed into /admin. Unset or

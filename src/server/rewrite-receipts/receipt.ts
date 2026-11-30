@@ -10,6 +10,9 @@ export const WINDOW_END = WINDOW_START + 48 * HOUR;
 export const WRITE_END = WINDOW_END + 72 * HOUR;
 export const AUDIT_END = Date.UTC(2026, 11, 10);
 export const PREFIX = "/api/internal/rewrite/receipts/v1/" + WINDOW_START + "/";
+export const blobPrefix = "rewrite-observations/v1/" + WINDOW_START + "/";
+export const statusKey = (key: string) =>
+  "junkyard-index:rewrite:receipt:v1:" + WINDOW_START + ":" + key;
 export const DIGEST = /^[0-9a-f]{64}$/;
 type Series = "buyer" | "ssr";
 export type Receipt =
