@@ -1,16 +1,22 @@
 import { Effect, Schema } from "effect";
-import { directory } from "./discovery.ts";
-import { cards, checkOwner } from "./documents.ts";
+import {
+  evidenceControls,
+  evidenceRecords,
+  parseEvidence,
+  SavedUrgiisDocument,
+  taskUrl,
+  type UrgiisTask,
+  type UrgiisEvidence,
+} from "./evidence.ts";
 import type { UrgiisControl, UrgiisModelPage } from "./record.ts";
-import { urgiisModelRoute, type UrgiisTenant } from "./tenant.ts";
+import type { UrgiisTenant } from "./tenant.ts";
 
 class InvalidUrgiisCensus extends Schema.TaggedError<InvalidUrgiisCensus>()("InvalidUrgiisCensus", {
   url: Schema.String,
   message: Schema.String,
 }) {}
 
-const SavedResponse = Schema.Struct({ url: Schema.String, html: Schema.String });
-const response = Schema.is(SavedResponse);
+const document = Schema.is(SavedUrgiisDocument);
 
 /** These model spellings can publish a legitimate empty page for populated bins.
  * The complete tenant still has a 1% ceiling on advertised, unreachable donors. */
@@ -56,30 +62,47 @@ function checkModel(model: UrgiisControl, rows: number) {
 /** Consume one full native census, including fresh, ordered closing controls. */
 export function readUrgiisCensus(
   tenant: UrgiisTenant,
-  next: () => Promise<typeof SavedResponse.Type | undefined>,
+  next: () => Promise<SavedUrgiisDocument | undefined>,
+) {
+  return readUrgiisEvidenceCensus(tenant, async (task) => {
+    const raw = await next();
+
+    if (raw === undefined) return undefined;
+
+    if (!task) throw new Error("Unexpected saved IIS response after the closing directories");
+
+    if (!document(raw)) throw new Error("Missing or malformed saved IIS response");
+
+    return parseEvidence(tenant, task, raw);
+  });
+}
+
+/** Run the same ownership, closure and completeness checks for fresh reads and
+ * previously parsed, immutable receipts. EOF is an explicit read in both modes. */
+export function readUrgiisEvidenceCensus(
+  tenant: UrgiisTenant,
+  next: (task?: UrgiisTask) => Promise<UrgiisEvidence | undefined>,
 ) {
   return Effect.gen(function* () {
     let responses = 0;
     let bytes = 0;
 
-    const read = <A>(path: string, parse: (html: string) => A) => {
-      const url = new URL(path, tenant.origin).href;
+    const read = <A>(task: UrgiisTask, parse: (receipt: UrgiisEvidence) => A) => {
+      const url = taskUrl(tenant, task);
 
       return Effect.tryPromise({
         try: async () => {
-          const row = await next();
+          const row = await next(task);
 
-          if (!response(row))
+          if (!row)
             throw new Error(`Missing or malformed saved IIS response at ordinal ${responses + 1}`);
 
-          if (row.url !== url)
-            throw new Error(
-              `Saved IIS response ${responses + 1} differs from the expected request URL`,
-            );
+          if (row.url !== url || row.kind !== task.kind)
+            throw new Error("Saved IIS receipt differs from the expected request URL or kind");
           responses++;
-          bytes += Buffer.byteLength(row.html);
+          bytes += row.bytes;
 
-          return parse(row.html);
+          return parse(row);
         },
         catch: (cause) =>
           new InvalidUrgiisCensus({
@@ -89,14 +112,14 @@ export function readUrgiisCensus(
       });
     };
 
-    const owner = () => read(tenant.ownerPath, (html) => checkOwner(html, tenant));
+    const owner = () => read({ kind: "owner" }, () => undefined);
     yield* owner();
-    const opening = yield* read(tenant.makesPath, (html) => directory(html, tenant));
-    const arrivals = yield* read(tenant.arrivalsPath, (html) => cards(html, tenant, "arrivals"));
-    const menus: { make: UrgiisControl; models: UrgiisControl[] }[] = [];
+    const opening = yield* read({ kind: "makes" }, evidenceControls);
+    const arrivals = yield* read({ kind: "arrivals" }, evidenceRecords);
+    const menus: { make: UrgiisControl; models: readonly UrgiisControl[] }[] = [];
 
     for (const make of opening) {
-      const models = yield* read(make.path, (html) => directory(html, tenant, make));
+      const models = yield* read({ kind: "menu", make }, evidenceControls);
       menus.push({ make, models });
     }
 
@@ -107,8 +130,8 @@ export function readUrgiisCensus(
 
     for (const { make, models } of menus) {
       for (const model of models) {
-        const records = yield* read(urgiisModelRoute(model.path, tenant).requestPath, (html) => {
-          const rows = cards(html, tenant);
+        const records = yield* read({ kind: "model", model }, (receipt) => {
+          const rows = evidenceRecords(receipt);
           checkModel(model, rows.length);
 
           return rows;
@@ -137,8 +160,8 @@ export function readUrgiisCensus(
     const limit = Math.max(3, Math.floor(enumerationSize * 0.01));
     yield* owner();
 
-    const makeDrift = yield* read(tenant.makesPath, (html) =>
-      closingDrift(opening, directory(html, tenant)),
+    const makeDrift = yield* read({ kind: "makes" }, (receipt) =>
+      closingDrift(opening, evidenceControls(receipt)),
     );
 
     if (makeDrift > limit)
@@ -147,8 +170,8 @@ export function readUrgiisCensus(
     const closingCoverage = { advertised: 0, unreachable: 0 };
 
     for (const { make, models } of menus) {
-      yield* read(make.path, (html) => {
-        const closing = directory(html, tenant, make);
+      yield* read({ kind: "menu", make }, (receipt) => {
+        const closing = evidenceControls(receipt);
         modelDrift += closingDrift(models, closing);
 
         if (modelDrift > limit)
@@ -176,8 +199,11 @@ export function readUrgiisCensus(
     yield* checkCoverage(closingCoverage);
 
     const trailing = yield* Effect.tryPromise({
-      try: next,
-      catch: () => fail("Failed to finish reading the saved IIS census"),
+      try: () => next(),
+      catch: (cause) =>
+        fail(
+          cause instanceof Error ? cause.message : "Failed to finish reading the saved IIS census",
+        ),
     });
 
     if (trailing !== undefined)
