@@ -48,7 +48,8 @@ test("ZIP lookups validate US coordinates, propagate lookup failures and return 
     const calls: URL[] = [];
 
     const reply = await Effect.runPromise(
-      lookupZip(zip, async (url) => {
+      lookupZip(zip, async (url, init) => {
+        expect(init.redirect).toBe("manual");
         calls.push(url);
 
         return response;
