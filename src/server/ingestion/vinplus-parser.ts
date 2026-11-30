@@ -39,6 +39,7 @@ export interface VinplusControl {
   url: string;
   mime: "text/html" | "application/json";
   body: string | null;
+  yard?: string;
 }
 export type VinplusProgress =
   | { kind: "pending"; control: VinplusControl }
@@ -53,13 +54,15 @@ const stable = (records: readonly VinplusRecord[]) =>
   records.map(vinplusStableRecord);
 const get = (
   url: string,
+  yard?: string,
   mime: VinplusControl["mime"] = "application/json",
-): VinplusControl => ({ url, mime, body: null });
+): VinplusControl => ({ url, mime, body: null, yard });
 const search = (
   tenant: VinplusTenant,
   range: VinplusRange,
 ): VinplusControl => ({
   url: VINPLUS_API + "/searchVehicleHttp",
+  yard: tenant.yard.code,
   mime: "application/json",
   body: JSON.stringify(
     vinplusYearQuery(vinplusScope(tenant), range.min, range.max, range.make),
@@ -180,15 +183,20 @@ function* traversal(
 > {
   const appControl = get(
     `https://vinplus.texnrewards.com/parts/${tenant.slug}`,
+    tenant.yard.code,
     "text/html",
   );
   const openingApp = yield appControl;
   app(openingApp);
-  const configControl = get(VINPLUS_API + "/api/yard-info/" + tenant.yardId);
+  const configControl = get(
+    VINPLUS_API + "/api/yard-info/" + tenant.yardId,
+    tenant.yard.code,
+  );
   const openingConfig = yield configControl;
   config(openingConfig, tenant);
   const countControl = get(
     VINPLUS_API + "/api/analytics/year-distribution?yard_id=" + tenant.yardId,
+    tenant.yard.code,
   );
   const counts = parseVinplusAnalytics(yield countControl, 10_000);
   const makes = new Map<number, string[]>();

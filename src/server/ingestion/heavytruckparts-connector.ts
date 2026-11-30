@@ -64,7 +64,7 @@ export function fetchHtpPage(url: string, gate: ProviderRequestGate = pass) {
     /^https:\/\/www\.heavytruckparts\.net\/search\/([^/?]+)\/Any\//.exec(
       url,
     )?.[1];
-  const allowed = HTP_SUPPLIERS.some(
+  const supplier = HTP_SUPPLIERS.find(
     (s) =>
       url === htpStoreUrl(s) ||
       (year !== undefined &&
@@ -80,14 +80,20 @@ export function fetchHtpPage(url: string, gate: ProviderRequestGate = pass) {
           (year !== undefined && url === htpYearUrl(s, year, direction, 1)),
       ),
   );
-  if (!allowed)
+  if (!supplier)
     return Effect.fail(
       new HeavytruckpartsProviderError(
         "destination",
         "URL is outside configured supplier/store controls",
       ),
     );
-  return fetchHeavyTruckPartsPage(url, gate, "HTP", HTP_TEXT_DECODING).pipe(
+  return fetchHeavyTruckPartsPage(
+    url,
+    gate,
+    "HTP",
+    HTP_TEXT_DECODING,
+    supplier.yard.code,
+  ).pipe(
     Effect.mapError((cause) => new HeavytruckpartsProviderError(url, cause)),
   );
 }

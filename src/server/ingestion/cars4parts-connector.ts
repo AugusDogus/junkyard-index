@@ -1,9 +1,11 @@
 import { Effect } from "effect";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
+import type { Cars4PartsBranch } from "./cars4parts-record";
 import { readCars4PartsPage } from "./cars4parts-client";
 import { Cars4PartsContract, type Cars4PartsYard } from "./cars4parts-contract";
 import {
   Cars4PartsCursor,
+  cars4partsLeafYard,
   CARS4PARTS_MAX_REQUESTS,
   CARS4PARTS_MAX_TOTAL_BYTES,
 } from "./cars4parts-cursor";
@@ -27,7 +29,10 @@ export interface Cars4PartsOptions<E, R> {
   previousUniqueInventory: Cars4PartsPreviousInventory;
   startCursor?: unknown;
   maxPages?: number;
-  readPage: (url: string) => Effect.Effect<string, Cars4PartsError>;
+  readPage: (
+    url: string,
+    yard?: Cars4PartsBranch,
+  ) => Effect.Effect<string, Cars4PartsError>;
   onBatch: (
     vehicles: Cars4PartsCanonicalVehicle[],
   ) => Effect.Effect<void, E, R>;
@@ -140,7 +145,11 @@ export function streamCars4PartsInventory<E, R>(
             ),
           );
         const url = yield* unwrap(cars4partsNextUrl(cursor));
-        const raw = yield* options.readPage(url);
+        const yard =
+          cursor.phase === "leaves"
+            ? cars4partsLeafYard(cursor.pages, url)
+            : undefined;
+        const raw = yield* options.readPage(url, yard);
         cursor = yield* unwrap(cars4partsAdvance(cursor, raw, contract));
         summary.pagesProcessed++;
       }
@@ -167,6 +176,6 @@ export function streamCars4PartsInventoryFromProvider<E, R>(
 ) {
   return streamCars4PartsInventory({
     ...options,
-    readPage: readCars4PartsPage,
+    readPage: (url, yard) => readCars4PartsPage(url, undefined, yard),
   });
 }

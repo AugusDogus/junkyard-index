@@ -8,7 +8,7 @@ import {
   cars4partsLeafUrl,
 } from "./cars4parts-html";
 import { Cars4PartsPageSchema, cars4partsHash } from "./cars4parts-parser";
-import { Cars4PartsRecordSchema } from "./cars4parts-record";
+import { cars4partsBranch, Cars4PartsRecordSchema } from "./cars4parts-record";
 import { Cars4PartsResult } from "./cars4parts-result";
 
 export const CARS4PARTS_MAX_REQUESTS = 1024;
@@ -64,6 +64,23 @@ export const cars4partsLeafDestinations = (
 ) => [
   ...new Set(state.flatMap((page) => page.rows.map((row) => row.destination))),
 ];
+
+/** Opening cards can repeat a detail URL. Attribute it only when every card
+ * names the same qualified branch before the detail request. */
+export function cars4partsLeafYard(
+  pages: z.infer<typeof Cars4PartsPageSchema>[],
+  url: string,
+) {
+  const branches = new Set(
+    pages.flatMap((page) =>
+      page.rows
+        .filter((row) => row.destination === url)
+        .map((row) => cars4partsBranch(row.branch)),
+    ),
+  );
+  if (branches.size !== 1) return undefined;
+  return branches.values().next().value ?? undefined;
+}
 
 function validate(
   input: unknown,
