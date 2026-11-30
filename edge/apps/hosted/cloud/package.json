@@ -18,6 +18,7 @@
     "seed:directory": "bun src/seed-directory.ts",
     "build:search": "bun src/build-search.ts",
     "seed:chain-pages": "bun src/seed-chain-pages.ts",
+    "seed:make-pages": "bun src/seed-make-pages.ts",
     "seed:region-pages": "bun src/seed-region-pages.ts"
   },
   "dependencies": {
