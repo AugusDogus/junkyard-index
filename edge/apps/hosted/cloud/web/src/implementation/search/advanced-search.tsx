@@ -7,10 +7,12 @@ export function AdvancedSearch({
   search,
   update,
   close,
+  submitLabel = "Search inventory",
 }: {
   paid: boolean;
   search: SearchUrl;
   update(value: SearchUrl): void;
+  submitLabel?: string;
   close(): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -30,7 +32,7 @@ export function AdvancedSearch({
       onCancel={close}
     >
       {paid ? (
-        <PaidAdvanced search={search} update={update} close={close} />
+        <PaidAdvanced search={search} update={update} close={close} submitLabel={submitLabel} />
       ) : (
         <>
           <h2 id="advanced-search-title">Upgrade to use advanced search</h2>
