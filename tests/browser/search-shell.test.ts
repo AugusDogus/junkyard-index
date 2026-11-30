@@ -82,9 +82,14 @@ async function open(
   options: {
     /** A location preference already saved in this browser. */
     storedLocation?: { mode: "zip"; zipCode: string; lat: number; lng: number };
+    /** A phone's touch screen, so the page sees a coarse pointer. */
+    touch?: boolean;
   } = {},
 ) {
-  const page = await createPage(browser, { viewport: { width, height } });
+  const page = await createPage(browser, {
+    viewport: { width, height },
+    hasTouch: options.touch,
+  });
   const html = await renderSharedSearchFixture(query);
   const { storedLocation } = options;
   if (storedLocation)
@@ -1236,6 +1241,53 @@ test("saving an approximate location for Distance sends one search", async () =>
     });
     expect(save.calls).toBe(1);
     expect(save.requests[0]?.params.aroundLatLngViaIP).toBe(true);
+  } finally {
+    await closePage(page);
+  }
+}, 30_000);
+
+test("on a phone the ZIP field sits above the number pad and saves on Enter", async () => {
+  const { page } = await open("q=pagination&fixtureGuest=1", 390, 844, {
+    touch: true,
+  });
+  try {
+    await pickSort(page, "Distance (Nearest)");
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: /ZIP Code/ }).click();
+    const zip = dialog.getByPlaceholder("e.g. 90210");
+    expect(await zip.getAttribute("enterkeyhint")).toBe("done");
+    // The iOS number pad covers about the bottom 300px of an 844px screen.
+    await page.waitForTimeout(300);
+    const box = await dialog.boundingBox();
+    if (!box) throw new Error("The location dialog has no box");
+    expect(box.y + box.height).toBeLessThanOrEqual(844 - 300);
+    await zip.fill("85001");
+    const lookup = page.waitForRequest(
+      (request) => request.url().includes("user.resolveZipCode"),
+      { timeout: 3000 },
+    );
+    await zip.press("Enter");
+    await lookup;
+  } finally {
+    await closePage(page);
+  }
+}, 30_000);
+
+test("on a phone held sideways the location dialog fits the screen", async () => {
+  // A short screen has no room above the number pad, so the dialog stays
+  // centered and Save stays on screen.
+  const { page } = await open("q=pagination&fixtureGuest=1", 667, 375, {
+    touch: true,
+  });
+  try {
+    await pickSort(page, "Distance (Nearest)");
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: /ZIP Code/ }).click();
+    await page.waitForTimeout(300);
+    const box = await dialog.boundingBox();
+    if (!box) throw new Error("The location dialog has no box");
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(375);
   } finally {
     await closePage(page);
   }

@@ -238,7 +238,10 @@ function DistancePreferenceDialog({
 }: DistancePreferenceDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      {/* On touch screens it sits near the top, so the number pad that
+          opens for the ZIP field does not cover the field or Save. A phone
+          held sideways is too short for that, so it stays centered. */}
+      <DialogContent className="sm:max-w-md pointer-coarse:[@media(min-height:501px)]:top-[12%] pointer-coarse:[@media(min-height:501px)]:translate-y-0">
         <DialogHeader>
           <DialogTitle>Distance Location</DialogTitle>
           <DialogDescription className="text-pretty">
@@ -312,9 +315,15 @@ function DistancePreferenceDialog({
               inputMode="numeric"
               autoComplete="postal-code"
               maxLength={5}
+              enterKeyHint="done"
               placeholder="e.g. 90210"
               value={manualZipCode}
               onChange={(event) => onManualZipCodeChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || isSubmitting) return;
+                event.preventDefault();
+                onConfirm();
+              }}
               disabled={isSubmitting}
             />
           )}
