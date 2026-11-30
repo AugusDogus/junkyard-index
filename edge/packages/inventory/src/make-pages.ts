@@ -126,6 +126,21 @@ function modelsFor(make: string, rows: readonly (typeof MakeRollup.Type)[]) {
   return models.sort(byCount);
 }
 
+function summarizeMake(group: readonly Rollup[]) {
+  const spellings = new Map<string, number>();
+  let count = 0;
+
+  for (const row of group) {
+    add(spellings, row[2], row[4]);
+    count += row[4];
+  }
+
+  const name = VehicleName.makeName(VehicleName.preferredSpelling(spellings));
+  const makeSlug = Slug.from(name);
+
+  return { name, slug: makeSlug, count };
+}
+
 export function makePages(
   capture: typeof YardDirectoryCapture.Type,
   rows: readonly (typeof MakeRollup.Type)[],
@@ -141,16 +156,7 @@ export function makePages(
   const pages = [];
 
   for (const [key, group] of groupRollups(shown, (row) => VehicleName.makeKey(row[2]))) {
-    const spellings = new Map<string, number>();
-    let count = 0;
-
-    for (const row of group) {
-      add(spellings, row[2], row[4]);
-      count += row[4];
-    }
-
-    const name = VehicleName.makeName(VehicleName.preferredSpelling(spellings));
-    const makeSlug = Slug.from(name);
+    const { name, slug: makeSlug, count } = summarizeMake(group);
 
     if (!makeSlug) continue;
     const entries = modelsFor(name, group);
@@ -203,3 +209,15 @@ export const MakeCapture = Schema.Struct({
   rollups: Schema.NonEmptyArray(MakeRollup),
   history: Schema.Array(MakeHistory),
 });
+
+export function capturedMakePaths(capture: typeof MakeCapture.Type) {
+  const paths = new Set(capture.history.map(([path]) => path));
+
+  for (const rows of groupRollups(capture.rollups, (row) => VehicleName.makeKey(row[2])).values()) {
+    const { slug } = summarizeMake(rows);
+
+    if (slug) paths.add("/cars/" + slug);
+  }
+
+  return paths;
+}
