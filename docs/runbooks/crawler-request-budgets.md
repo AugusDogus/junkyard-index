@@ -141,3 +141,54 @@ The ordinary Vercel transports and the candidate transports still need
 pre-dispatch integration, including browser subrequests and redirects. Production
 dispatch logs must verify those paths and the combined daily ceilings before
 enabling candidate crawls.
+
+## Close an ordinary Bristol day
+
+Run the source ledger capture after the last production step and at or after
+00:13:20 UTC the next day. The Vercel invocation maximum is 800 seconds.
+Each chunk awaits its report delivery before checkpointing. This bound covers
+a send just before midnight and a late R2 upload in the same invocation.
+A step or publication still open at capture time requires a new receipt
+once its history closes.
+
+Install the pinned root and edge dependencies. From the repository root,
+use the existing project-only read credentials and an owner-only directory.
+The ledger command reads the indexed Bristol Turso rows, the complete
+production Workflow event metadata for their attached run IDs and the
+project's Bristol delivery-failure logs. It queries at most 16 source runs,
+retains only chunk and run events and stops on a truncated error-log listing.
+
+```sh
+umask 077
+bun --env-file="$turso_env" edge/packages/oracles/src/capture-bristol-day.ts "$day" "$private/source-runs.json"
+bun --env-file="$r2_read_env" edge/packages/oracles/src/capture-crawl-reports.ts vercel "$from" "$until" "$private/ordinary.json"
+bun edge/packages/oracles/src/judge-bristol-day.ts "$private/source-runs.json" "$private/ordinary.json" "$private/day-close.json" "$verified_vercel_deployment"
+```
+
+Set the upload interval from UTC midnight or earlier through the late upload
+bound. Extend it around source runs that cross midnight to include their
+complete physical and publication history. Supply each Vercel production
+deployment ID verified to contain the Bristol timing producer. Pinned
+workflows retain their original deployment.
+
+The judge matches report upload times to unique completed chunk intervals,
+then checks send and finish times, the publishing yard and each run's
+independent checkpointed page count. Every native document in this connector
+increments that count after validation. A delivery failure is reconciled
+only when its exact report ID is present. A zero-exit receipt contains
+the observed host and yard ceilings, ordinary reserve and the greater of
+2,500 ms and the shortest measured completion-to-next-send gap. A retry,
+shared host, ambiguous chunk or unexplained send produces an unresolved
+receipt and exit 1. Reconcile those cases from their raw histories before
+deriving a policy.
+
+This receipt measures the ordinary day only. Both deployed transports,
+source-to-yard mapping, shared limits, prior accepted census and the
+absence of any earlier direct send on the proposed paired day must be
+verified before pairing. A separate concurrent full crawl has zero measured
+headroom when the ordinary traversal consumes the baseline. Pairing reuses
+each physical document for both independent publishers.
+
+Fixed monthly cost is $0. A capture uses the existing project log,
+Workflow, database and R2 read APIs. Reuse a verified all-source R2
+capture covering the interval when available.
