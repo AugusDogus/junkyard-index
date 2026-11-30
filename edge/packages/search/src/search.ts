@@ -1,10 +1,15 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
+import { wordQuery } from "./word-query.ts";
+
 const values = Schema.Array(Schema.NonEmptyString).check(Schema.isMaxLength(100));
 
 const terms = Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z0-9]+$/u))).check(
   Schema.isMaxLength(20),
+  Schema.makeFilter((words) => words.join(" ").length <= 512, {
+    description: "Search text must fit the 512-byte query limit.",
+  }),
 );
 
 export const SearchSpec = Schema.Struct({
@@ -49,6 +54,7 @@ export function search(spec: SearchSpec) {
 
     if (spec.service !== null) clauses.push(sql`service IN (${spec.service},'both')`);
     const words = [];
+    const penalties = [];
 
     for (const [i, term] of spec.terms.entries()) {
       if (term.length >= 8 && /\d/u.test(term)) {
@@ -58,11 +64,21 @@ export function search(spec: SearchSpec) {
             ? sql`search_vin = ${normalized}`
             : sql`search_vin >= ${normalized} AND search_vin < ${normalized + "\u{10ffff}"}`,
         );
-      } else words.push(i === spec.terms.length - 1 ? term + ":*" : term);
+      } else {
+        const word = wordQuery(term, i === spec.terms.length - 1);
+        words.push(word.all);
+
+        if (word.interior !== null)
+          penalties.push(sql`CASE
+          WHEN words @@ to_tsquery('simple', ${word.exact}) THEN 0
+          WHEN words @@ to_tsquery('simple', ${word.interior}) THEN 1 ELSE 2 END`);
+      }
     }
 
     if (words.length) clauses.push(sql`words @@ to_tsquery('simple', ${words.join(" & ")})`);
     const where = clauses.length ? sql`WHERE ${sql.and(clauses)}` : sql``;
+
+    const typoOrder = penalties.length ? sql`${sql.join(" + ")(penalties)} ASC,` : sql``;
 
     return yield* sql.withTransaction(
       Effect.gen(function* () {
@@ -75,7 +91,7 @@ export function search(spec: SearchSpec) {
         const [total] = yield* Schema.decodeUnknownEffect(Count)(count);
 
         const page = yield* sql`SELECT card FROM search.vehicle ${where}
-        ORDER BY known DESC, arrival_ts DESC, vin LIMIT ${spec.hitsPerPage} OFFSET ${spec.page * spec.hitsPerPage}`;
+        ORDER BY ${typoOrder} known DESC, arrival_ts DESC, vin LIMIT ${spec.hitsPerPage} OFFSET ${spec.page * spec.hitsPerPage}`;
 
         const cards = yield* Schema.decodeUnknownEffect(Cards)(page);
 
