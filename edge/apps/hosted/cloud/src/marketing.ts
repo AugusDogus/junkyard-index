@@ -9,6 +9,7 @@ import { readDocumentApi } from "./dashboard/document.ts";
 import { Dashboard, type DashboardRenderer } from "./infrastructure/dashboard-worker.ts";
 import { Api } from "./infrastructure/api-worker.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
+import { serveModelPage } from "./infrastructure/model-page-route.ts";
 import { serveMakePage } from "./infrastructure/make-page-route.ts";
 import { legacyInventorySlug } from "./infrastructure/legacy-inventory-route.ts";
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
@@ -203,6 +204,14 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer) {
     }
 
     if (lookup.status !== 404) return HttpServerResponse.fromWeb(lookup);
+  }
+
+  const model = /^\/cars\/([^/]+)\/([^/]+)$/u.exec(path);
+
+  if (model?.[1] && model[2]) {
+    const page = yield* serveModelPage(assets, url, model[1], model[2], request.method);
+
+    if (page) return page;
   }
 
   const make = /^\/cars\/([^/]+)$/u.exec(path)?.[1];

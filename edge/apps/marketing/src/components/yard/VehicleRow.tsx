@@ -42,12 +42,17 @@ export function VehicleRow({
   source,
   badgesUntil,
   stale,
+  layout = "columns",
+  yard,
 }: {
   vehicle: Row;
   source: IngestionSource;
   badgesUntil: number | null;
   stale: string | null;
+  layout?: "stacked" | "columns";
+  yard?: { name: string; href: string; place: string };
 }) {
+  const columns = layout === "columns";
   const v = vehicle;
   const title = v.title;
 
@@ -73,7 +78,14 @@ export function VehicleRow({
   const thumb = v.imageUrl?.trim() ? photo(v.imageUrl) : null;
 
   return (
-    <li className="flex gap-4 py-5 [content-visibility:auto] sm:gap-6 [contain-intrinsic-size:auto_10rem] lg:[contain-intrinsic-size:auto_6.25rem]">
+    <li
+      className={
+        "flex gap-4 py-5 [content-visibility:auto] sm:gap-6 " +
+        (columns
+          ? "[contain-intrinsic-size:auto_10rem] lg:[contain-intrinsic-size:auto_6.25rem]"
+          : "[contain-intrinsic-size:auto_14rem] lg:[contain-intrinsic-size:auto_10rem]")
+      }
+    >
       {thumb && url ? (
         <a
           href={url}
@@ -88,7 +100,14 @@ export function VehicleRow({
       ) : (
         thumb
       )}
-      <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-y-2 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1.1fr)_minmax(0,0.9fr)] lg:gap-x-6">
+      <div
+        className={
+          "grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-y-2 " +
+          (columns
+            ? "lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1.1fr)_minmax(0,0.9fr)] lg:gap-x-6"
+            : "")
+        }
+      >
         <div className="min-w-0">
           <div className="flex items-start gap-3">
             <h3 className="min-w-0 flex-1 text-[1.0625rem] leading-snug font-medium tracking-[-0.01em]">
@@ -103,6 +122,17 @@ export function VehicleRow({
                 </span>
               )}
           </div>
+          {yard && (
+            <p className="text-ink-3 mt-1 text-sm">
+              <a
+                className="board-step text-ink hover:text-signal underline underline-offset-4"
+                href={yard.href}
+              >
+                {yard.name}
+              </a>
+              <span className="block">{yard.place}</span>
+            </p>
+          )}
           {stale && (
             <p className="border-warning text-warning mt-2 inline-block border px-1.5 py-0.5 text-xs font-medium">
               {stale}
@@ -116,12 +146,22 @@ export function VehicleRow({
             </div>
           )}
         </div>
-        <ul className="text-ink-2 flex flex-wrap gap-x-5 gap-y-0.5 text-sm tabular-nums lg:flex-col">
+        <ul
+          className={
+            "text-ink-2 flex flex-wrap gap-x-5 gap-y-0.5 text-sm tabular-nums " +
+            (columns ? "lg:flex-col" : "")
+          }
+        >
           {details.map((detail) => (
             <li key={detail}>{detail}</li>
           ))}
         </ul>
-        <div className="text-ink-3 flex flex-wrap items-center gap-x-5 gap-y-0.5 text-[0.8125rem] lg:flex-col lg:items-start">
+        <div
+          className={
+            "text-ink-3 flex flex-wrap items-center gap-x-5 gap-y-0.5 text-[0.8125rem] " +
+            (columns ? "lg:flex-col lg:items-start" : "")
+          }
+        >
           <span className="min-w-0 [overflow-wrap:anywhere]">
             VIN <span className="text-ink-2 select-all">{v.vin}</span>
           </span>
