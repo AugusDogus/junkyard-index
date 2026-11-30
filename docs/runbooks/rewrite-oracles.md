@@ -159,6 +159,36 @@ The candidate returned 404 for the other 36 requests in the 40-route corpus,
 including the missing-page fixture. Public HTML pages, the inventory sitemaps
 and the interactive app still need their deployed comparisons.
 
+### Astro legal pages
+
+At 16:54 UTC on November 30, the production and private Worker captures
+returned 200 for both `/privacy` and `/terms`. The judge reads the policy
+headings, paragraphs, list items and link destinations from each archived
+body. Privacy matched on 73 blocks and 24 content and navigation links.
+Terms matched on 52 blocks and 26 links. Both titles, descriptions,
+canonicals, directives and JSON-LD comparisons passed. An additional check
+matched all 24 content-bearing metadata fields per page, excluding the
+framework's build marker. Tests change a heading level, contact destination
+and word boundary independently. Each change produces a policy difference.
+
+Chromium loaded the deployed pages as an anonymous reader at 375 and 1280
+CSS pixels. All four comparisons matched the main content dimensions,
+sign-in return path and keyboard skip-link focus. Neither origin overflowed
+horizontally. Three 820-pixel-high viewport screenshots matched pixel for
+pixel. The desktop terms screenshot differed on six pixels at the period
+after the first Privacy Policy link. Production scrolls the mobile navigation
+row away below a sticky brand row, as shipped in legacy commit `94b51437`.
+
+The legal pages cover anonymous visitors. Signed-in account controls and
+footer click analytics still require their integrations. The Worker upload
+was 242,251 bytes, with 77 ms startup. The scoped deployment updated the
+Marketing Worker and Site build at zero additional fixed monthly cost.
+
+The full archive judge still exits nonzero. Six of 40 routes matched. The
+remaining 34 had 120 field differences, including 33 incorrect statuses
+and 11,011 missing entries in four inventory sitemaps. Run the same judge
+against fresh archives as those routes are ported.
+
 ## Paid alert matching
 
 Run the preview judge on the private projector and alert fixture. It rebuilds the

@@ -54,6 +54,21 @@ const parseSitemap = Effect.fnUntraced(function* (path: string, body: string) {
   return entries;
 });
 
+function readLegalContent(html: ReturnType<typeof load>) {
+  const text = (value: string) => value.replace(/\s+/gu, " ").trim();
+
+  return {
+    title: html("title").text(),
+    description: html('meta[name="description"]').attr("content") ?? null,
+    blocks: html("main :is(h1, h2, h3, p, li)")
+      .toArray()
+      .map((node) => [node.name, text(html(node).text())]),
+    links: html("main a, footer a, nav[aria-label=Main] a")
+      .toArray()
+      .map((node) => [text(html(node).text()), html(node).attr("href") ?? null]),
+  };
+}
+
 export const readPublicDocument = Effect.fnUntraced(function* (
   path: string,
   body: string,
@@ -84,5 +99,8 @@ export const readPublicDocument = Effect.fnUntraced(function* (
     ),
   );
 
-  return { canonicals, directives, jsonld };
+  const legalContent =
+    path === "/privacy" || path === "/terms" ? readLegalContent(html) : undefined;
+
+  return { canonicals, directives, jsonld, legalContent };
 });

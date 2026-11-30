@@ -110,3 +110,29 @@ test("counts missing sitemap URLs when the HTTP response is a 404 document", () 
   expect(result.differences).toContainEqual({ path, field: "status", count: 1 });
   expect(result.differences).toContainEqual({ path, field: "missingSitemapUrl", count: 1 });
 });
+
+test("detects a changed policy, heading level or contact destination on a successful legal page", () => {
+  const path = "/privacy";
+  const policy = '<main><h1>Privacy</h1><p>Contact <a href="/contact">support</a>.</p></main>';
+
+  const archive = (html: string) =>
+    new Map([
+      [path, { status: 200, location: null, ...Effect.runSync(readPublicDocument(path, html)) }],
+    ]);
+
+  const expected = archive(policy);
+  expect(comparePublicPages(expected, archive(policy.replace("Contact ", "Contact\n ")))).toEqual({
+    compared: 1,
+    differences: [],
+  });
+
+  for (const changed of [
+    policy.replace("Contact ", "Contact"),
+    policy.replaceAll("h1", "h2"),
+    policy.replace("/contact", "/"),
+  ]) {
+    expect(comparePublicPages(expected, archive(changed)).differences).toEqual([
+      { path, field: "legalContent", count: 1 },
+    ]);
+  }
+});
