@@ -3,7 +3,7 @@ import type { ChainPages } from "@junkyard-index/inventory/chain-directory";
 import InventoryLayout from "../layouts/InventoryLayout.astro";
 import { count, date, plural } from "../content/inventory-format.ts";
 import { siteOrigin } from "../content/site-origin.ts";
-import ChainFreshness from "./ChainFreshness.astro";
+import DirectoryFreshness from "./DirectoryFreshness.astro";
 import YardList from "./YardList.astro";
 import KeepHyphenated from "./KeepHyphenated.astro";
 
@@ -80,7 +80,7 @@ const nodes = [
     </p>
   </header>
   <div class="mt-5">
-    <ChainFreshness {chain} />
+    <DirectoryFreshness group={chain} total={chain.yards.length} />
   </div>
   <section
     aria-labelledby="largest-title"

@@ -73,6 +73,9 @@ function readPageContent(html: ReturnType<typeof load>) {
           .toArray()
           .map((link) => html(link).attr("href")),
       })),
+    nofollow: html('main a[rel~="nofollow"]')
+      .toArray()
+      .map((node) => html(node).attr("href")),
     updated: html("main time")
       .toArray()
       .map((node) => html(node).attr("datetime")),
@@ -112,10 +115,10 @@ export const readPublicDocument = Effect.fnUntraced(function* (
     ),
   );
 
-  const chain = path === "/chains" || /^\/chains\/[a-z0-9-]+$/u.test(path);
+  const directory = /^\/(?:chains|junkyards)(?:\/[a-z0-9-]+)?$/u.test(path);
 
   const pageContent =
-    chain || path === "/cars" || path === "/privacy" || path === "/terms" || status === 404
+    directory || path === "/cars" || path === "/privacy" || path === "/terms" || status === 404
       ? readPageContent(html)
       : undefined;
 
