@@ -18,6 +18,15 @@ await Effect.runPromise(
     if (receipt.mode !== "fenced")
       return yield* invalid("This is an observation. Capture a receipt during the handoff fence.");
     yield* verifyConfiguredCatalog(receipt.body.catalog);
+    const activeProducts = new Map<string, string[]>();
+
+    for (const subscription of receipt.body.subscriptions) {
+      if (!subscription.active || subscription.externalId === null) continue;
+      const ids = activeProducts.get(subscription.externalId) ?? [];
+      ids.push(subscription.productId);
+      activeProducts.set(subscription.externalId, ids);
+    }
+
     console.log(
       JSON.stringify({
         environment: receipt.body.environment,
@@ -25,6 +34,14 @@ await Effect.runPromise(
         owners: receipt.body.authIdsSha256,
         accountBindingsSha256: digest(
           JSON.stringify(receipt.body.accounts.map((a) => [a.externalId, a.customerId, a.tier])),
+        ),
+        activeProductsSha256: digest(
+          JSON.stringify(
+            receipt.body.accounts.map((a) => [
+              a.externalId,
+              activeProducts.get(a.externalId)?.sort() ?? [],
+            ]),
+          ),
         ),
         subscriptionBindingsSha256: digest(
           JSON.stringify(
