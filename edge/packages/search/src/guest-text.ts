@@ -1,5 +1,6 @@
+import { conjunctions } from "./expression-clauses.ts";
 import { Effect, Schema } from "effect";
-import { parseExpression, type Expression, type Condition } from "./search-expression.ts";
+import { parseExpression, type Condition } from "./search-expression.ts";
 import { legacyTerms } from "./legacy-query-terms.ts";
 
 export class InvalidDashboardSearch extends Schema.TaggedError<InvalidDashboardSearch>()(
@@ -14,25 +15,6 @@ type Term = { value: string; excluded: boolean; quoted: boolean };
 type Clause = readonly Term[];
 
 const fail = (message: string) => new InvalidDashboardSearch({ message });
-
-function conjunctions(node: Expression): readonly (readonly Condition[])[] | undefined {
-  if (node.kind === "condition") return [[node]];
-  let clauses: readonly (readonly Condition[])[] = node.operator === "AND" ? [] : [[]];
-
-  for (const child of node.children) {
-    const next = conjunctions(child);
-
-    if (!next || (node.operator === "OR" && clauses.length * next.length > 128)) return undefined;
-    clauses =
-      node.operator === "AND"
-        ? [...clauses, ...next]
-        : clauses.flatMap((a) => next.map((b) => [...a, ...b]));
-
-    if (clauses.reduce((n, clause) => n + clause.length, 0) > 128) return undefined;
-  }
-
-  return clauses;
-}
 
 function expressionTerms(input: string, paid: boolean) {
   const parsed = parseExpression(input);

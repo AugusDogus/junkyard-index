@@ -12,7 +12,8 @@
     "./vin-pattern": "./src/alert-vin-pattern.ts",
     "./filter-options": "./src/filter-options.ts",
     "./expression": "./src/search-expression.ts",
-    "./editor-criteria": "./src/editor-criteria.ts"
+    "./editor-criteria": "./src/editor-criteria.ts",
+    "./saved-search": "./src/saved-search.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
