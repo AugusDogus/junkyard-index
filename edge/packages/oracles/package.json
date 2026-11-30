@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "measure:load": "bun src/replay-buyer-load.ts",
+    "report:load-traffic": "bun src/report-load-traffic.ts",
     "capture:public-pages": "bun src/capture-public-pages.ts",
     "capture:model-history": "bun src/capture-model-history.ts",
     "capture:make-pages": "bun src/capture-make-pages.ts",
