@@ -9,5 +9,5 @@
     "eqeqeq": "warn",
     "no-unused-vars": ["warn", { "argsIgnorePattern": "^_" }]
   },
-  "ignorePatterns": [".next", "node_modules"]
+  "ignorePatterns": [".next", "node_modules", ".reference", "edge"]
 }

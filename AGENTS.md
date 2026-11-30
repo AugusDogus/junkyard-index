@@ -71,3 +71,7 @@ Read `docs/rewrite-plan.md` at the start of each phase. Run
 - For Effect APIs and tests, use the pinned `effect` release. `effect-smol` records the earlier v4 beta implementation.
 - For named Alchemy profiles and import fences, read `rat-stack`. For vendored rule updates, compare the pinned `anti-slop` source and installer.
 - Keep reference code out of the runtime import graph. Keep raw production logs, account data and credentials out of Git.
+
+The parallel monorepo is rooted at `edge/` and owns its Bun lockfile.
+Run `bun install --frozen-lockfile` and `bun run check` there. The required
+CI job runs the same lint, format, dependency-boundary and Knip checks.
