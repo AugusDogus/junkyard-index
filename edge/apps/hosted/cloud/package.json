@@ -36,6 +36,7 @@
     "seed:publication-history": "bun src/seed-publication-history.ts",
     "check:auth-schema": "bash scripts/with-test-postgres.sh bash scripts/check-auth-schema.sh",
     "check:account-session": "bash scripts/with-test-postgres.sh bash scripts/check-account-session.sh",
+    "check:account-worker": "bash scripts/with-test-postgres.sh bash scripts/check-account-worker.sh",
     "verify:account-session": "bun scripts/verify-account-session.ts"
   },
   "dependencies": {

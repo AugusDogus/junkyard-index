@@ -8,7 +8,29 @@ import { accountSession } from "../src/account/session.ts";
 
 const now = new Date();
 const fixture = { user: [], account: [], session: [], verification: [] };
-const secret = crypto.randomUUID() + crypto.randomUUID();
+const secret = process.env.ACCOUNT_FIXTURE_SIGNER ?? crypto.randomUUID() + crypto.randomUUID();
+const port = process.env.ACCOUNT_FIXTURE_PORT;
+
+const viewer = async (header: string, expected: "guest" | "account" | 503) => {
+  if (!port) return;
+  const url = new URL("http://127.0.0.1/api/dashboard/viewer?kind=account");
+  url.port = port;
+
+  const response = await fetch(url, {
+    redirect: "manual",
+    headers: {
+      authorization: "Bearer " + process.env.ACCOUNT_FIXTURE_KEY,
+      cookie: header,
+      "x-user-id": "fixture",
+    },
+  });
+
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.equal(response.status, expected === 503 ? 503 : 200);
+
+  if (expected !== 503) assert.deepEqual(await response.json(), { kind: expected });
+  else assert.equal(await response.text(), "");
+};
 
 const issued = betterAuth({
   database: memoryAdapter(fixture),
@@ -51,11 +73,20 @@ await Effect.runPromise(
       yield* sql`INSERT INTO auth.session (id,user_id,token,updated_at,expires_at) VALUES (${row.id},${row.userId},${row.token},${now},now()+interval '5 days')`;
       const lookup = (input: string) => accountSession(input, Redacted.make(secret));
       assert.equal(yield* lookup(cookie), row.userId);
+      yield* Effect.promise(async () => {
+        await viewer(cookie, "account");
+        await viewer("tracking=unused; " + cookie, "account");
+        await viewer(cookie + "; " + cookie, "guest");
+        await viewer("__Secure-better-auth.session_data=fixture", "guest");
+        await viewer(cookie + "bad-signature", "guest");
+        await viewer("", "guest");
+      });
       assert.equal(yield* lookup(""), null);
       assert.equal(yield* lookup(cookie + "bad-signature"), null);
       assert.equal(yield* accountSession(cookie, Redacted.make(crypto.randomUUID())), null);
       yield* sql`UPDATE auth.session SET expires_at=now()-interval '1 second' WHERE id=${row.id}`;
       assert.equal(yield* lookup(cookie), null);
+      yield* Effect.promise(() => viewer(cookie, "guest"));
 
       const [preserved] =
         yield* sql`SELECT count(*)::integer AS n FROM auth.session WHERE id=${row.id} AND updated_at=${now}`;
@@ -63,8 +94,10 @@ await Effect.runPromise(
       assert.equal(preserved?.n, 1);
       yield* sql`DELETE FROM auth.session WHERE id=${row.id}`;
       assert.equal(yield* lookup(cookie), null);
+      yield* Effect.promise(() => viewer(cookie, "guest"));
       yield* sql`DROP TABLE auth.session`;
       assert.ok(Result.isFailure(yield* Effect.result(lookup(cookie))));
+      yield* Effect.promise(() => viewer(cookie, 503));
     }).pipe(Effect.provide(PgClient.layer({ url, maxConnections: 1, prepare: false })));
   }),
 );
