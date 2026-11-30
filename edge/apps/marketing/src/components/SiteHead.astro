@@ -1,4 +1,5 @@
 ---
+import { brandFontUrls } from "../fonts/preloads.ts";
 import { siteOrigin } from "../content/site-origin.ts";
 
 interface Props {
@@ -20,6 +21,7 @@ const imageAlt = "Junkyard Index: search salvage yard inventory across yard netw
 ---
 
 <meta charset="utf-8" />
+{brandFontUrls.map(href => <link rel="preload" as="font" href={href} type="font/woff2" crossorigin="anonymous" />)}
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>{title}</title>
 <meta name="description" content={description} />
