@@ -34,7 +34,7 @@ function conjunctions(node: Expression): readonly (readonly Condition[])[] | und
   return clauses;
 }
 
-function expressionTerms(input: string) {
+function expressionTerms(input: string, paid: boolean) {
   const parsed = parseExpression(input);
 
   if (!parsed.success) return Effect.fail(fail(parsed.error));
@@ -42,16 +42,24 @@ function expressionTerms(input: string) {
 
   if (!clauses) return Effect.fail(fail("Use fewer OR groups in the expression."));
 
-  if (clauses.some((clause) => clause.some((condition) => condition.field !== "text")))
+  if (!paid && clauses.some((clause) => clause.some((condition) => condition.field !== "text")))
     return Effect.fail(
       fail(
         "Field conditions require advanced filters. Remove the field conditions to search for free.",
       ),
     );
+  const fields: (readonly Condition[])[] = [];
   const required: Term[] = [];
   const alternatives: Clause[] = [];
 
   for (const clause of clauses) {
+    if (clause.some((c) => c.field !== "text")) {
+      if (clause.some((c) => c.field === "year") && clause.some((c) => c.field !== "year"))
+        return Effect.fail(fail("Year conditions cannot be combined with other fields using OR."));
+      fields.push(clause);
+      continue;
+    }
+
     const terms = clause.map((c) => ({
       value: c.value,
       excluded: c.comparison === "not",
@@ -62,15 +70,15 @@ function expressionTerms(input: string) {
     else if (terms.length) alternatives.push(terms);
   }
 
-  return Effect.succeed({ required, alternatives });
+  return Effect.succeed({ required, alternatives, fields });
 }
 
-export function guestText(input: string, expression: boolean) {
+export function guestText(input: string, expression: boolean, paid = false) {
   return Effect.gen(function* () {
     const legacy = expression ? undefined : legacyTerms(input);
 
     if (legacy && !legacy.success) return yield* fail(legacy.error);
-    const parsed = legacy ?? (yield* expressionTerms(input));
+    const parsed = legacy ? { ...legacy, fields: [] } : yield* expressionTerms(input, paid);
 
     if (expression) {
       const query = parsed.required
@@ -93,9 +101,15 @@ export function guestText(input: string, expression: boolean) {
       .filter((term) => !exact.includes(term))
       .flatMap((term) => term.value.toLowerCase().match(/[a-z0-9]+/gu) ?? []);
 
-    if (input && !words.length && !exact.length && !parsed.alternatives.length)
+    if (
+      input &&
+      !words.length &&
+      !exact.length &&
+      !parsed.alternatives.length &&
+      !parsed.fields.length
+    )
       return yield* fail("Enter at least one search term.");
 
-    return { words, exact, alternatives: parsed.alternatives };
+    return { words, exact, alternatives: parsed.alternatives, fields: parsed.fields };
   });
 }
