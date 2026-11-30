@@ -106,6 +106,7 @@ function mint(input: {
   hidden: HiddenSources;
 }): SearchKeyGrant {
   return {
+    credential: "secured",
     apiKey: sign(input.parentApiKey, restrictions(input)),
     expiresInSeconds: SEARCH_KEY_LIFETIME_SECONDS,
     tier: input.tier,

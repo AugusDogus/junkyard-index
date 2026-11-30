@@ -10,6 +10,7 @@ import { PLAN_TIERS, type PlanTier } from "~/lib/plans";
  */
 export type SearchKeyGrant = {
   apiKey: string;
+  credential?: "secured" | "unrestricted-browser";
   expiresInSeconds: number;
   tier: PlanTier;
   /**
@@ -22,6 +23,7 @@ export type SearchKeyGrant = {
 
 const schema: z.ZodType<SearchKeyGrant> = z.object({
   apiKey: z.string().min(1),
+  credential: z.enum(["secured", "unrestricted-browser"]).optional(),
   expiresInSeconds: z.number().int().nonnegative(),
   tier: z.enum(PLAN_TIERS),
   hiddenSources: z.array(z.string()),

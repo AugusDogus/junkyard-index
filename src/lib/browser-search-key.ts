@@ -158,6 +158,21 @@ function create(fetcher: Fetch, now: () => number = () => Date.now()) {
     hiddenSources(): HiddenSources | null {
       return held?.hidden ?? null;
     },
+    evidenceFor(apiKey: string) {
+      if (
+        !held ||
+        held.grant.apiKey !== apiKey ||
+        !held.grant.credential ||
+        held.hidden.list.length !== new Set(held.grant.hiddenSources).size
+      )
+        return null;
+      return {
+        credential: held.grant.credential,
+        tier: held.grant.tier,
+        hiddenSources: [...held.hidden.list],
+        visibleLimit: "unknown" as const,
+      };
+    },
     subscribe(listener: () => void): () => void {
       listeners.add(listener);
       return () => {

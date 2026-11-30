@@ -44,6 +44,7 @@ function create(deps: Dependencies) {
       }
       // Only the browser's own filter leaves hidden sources out then.
       return {
+        credential: "unrestricted-browser",
         apiKey: deps.serverApiKey,
         expiresInSeconds: SEARCH_KEY_LIFETIME_SECONDS,
         tier,
