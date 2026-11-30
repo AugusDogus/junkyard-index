@@ -49,9 +49,11 @@ const readBody = Effect.fnUntraced(function* (directory: string, row: Row) {
   return new TextDecoder().decode(body);
 });
 
-export const readProductionSearchBodies = Effect.fnUntraced(function* (directory: string) {
+export const readProductionBodies = Effect.fnUntraced(function* (
+  directory: string,
+  paths: readonly string[],
+) {
   const rows = yield* readPageManifest(directory);
-  const paths = ["/search", "/search?q=audi"];
 
   return yield* Effect.forEach(paths, (path) =>
     Effect.gen(function* () {
@@ -66,6 +68,9 @@ export const readProductionSearchBodies = Effect.fnUntraced(function* (directory
     }),
   );
 });
+
+export const readProductionSearchBodies = (directory: string) =>
+  readProductionBodies(directory, ["/search", "/search?q=audi"]);
 
 export const readPublicArchive = Effect.fnUntraced(function* (
   directory: string,
