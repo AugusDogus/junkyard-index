@@ -1,3 +1,7 @@
+import { useSavedSearches } from "../saved-searches/client.ts";
+import { SavedDropdown, SavedRows } from "../saved-searches/rows.tsx";
+import { SavedEditor } from "../saved-searches/editor.tsx";
+import "../saved-searches/saved-searches.css";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { guestPageAtom } from "./guest-page.ts";
@@ -192,13 +196,31 @@ export function GuestSearch() {
     requestAnimationFrame(() => results.current?.scrollIntoView({ block: "start" }));
   }
 
+  const signedIn = Boolean(viewer && viewer !== "guest");
+  const saved = useSavedSearches(signedIn);
+
+  const model =
+    signedIn && saved.load.kind === "ready" && saved.load.value.owner === "candidate"
+      ? saved.load.value
+      : null;
+
+  function closeSave() {
+    const next = new URLSearchParams(location.searchStr);
+    next.delete("saveSearch");
+    void router.navigate({
+      href: "/search" + (next.size ? "?" + next : "") + (location.hash ? "#" + location.hash : ""),
+      replace: true,
+      resetScroll: false,
+    });
+  }
+
   const saveParams = searchParameters(params);
   saveParams.set("saveSearch", "1");
   const callback = encodeURIComponent("/search?" + saveParams.toString());
 
   const accountSave =
     viewer && viewer !== "guest"
-      ? "https://junkyardindex.com/search?" + saveParams.toString()
+      ? (model ? "/search?" : "https://junkyardindex.com/search?") + saveParams.toString()
       : null;
 
   const signup = "/auth/sign-up?returnTo=" + encodeURIComponent("/search" + location.searchStr);
@@ -282,11 +304,29 @@ export function GuestSearch() {
             ))}
           </select>
           <a href={accountSave ?? "/auth/sign-in?returnTo=" + callback}>Save search</a>
-          {viewer && viewer !== "guest" && (
-            <a href="https://junkyardindex.com/settings/searches">Saved searches</a>
-          )}
+          {signedIn &&
+            (model ? (
+              <SavedDropdown model={model} />
+            ) : (
+              <a href="https://junkyardindex.com/settings/searches">Saved searches</a>
+            ))}
         </div>
       </div>
+      {model && params.get("saveSearch") === "1" && (
+        <SavedEditor
+          mode={{
+            kind: "create",
+            initial:
+              search.radius && origin
+                ? { ...search, area: { lat: origin.lat, lng: origin.lng } }
+                : search,
+          }}
+          model={model}
+          client={saved}
+          close={closeSave}
+        />
+      )}
+      {model && !queryString && <SavedRows model={model} client={saved} fromSearch />}
       {filters && (
         <SearchFilters
           paid={showPaidFilters}

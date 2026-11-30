@@ -1,3 +1,5 @@
+import type { SavedSearchCommand } from "@junkyard-index/search/saved-search";
+import type { SavedListResult, SavedWriteResult } from "../account/saved-searches/service.ts";
 import type { BillingOverview } from "../subscriptions/billing-overview.ts";
 import type { Unsubscribe, UnsubscribeState } from "../subscriptions/unsubscribe.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
@@ -7,6 +9,11 @@ import type { Effect } from "effect";
 import type { Contact, YardRequest } from "../forms/input.ts";
 
 export type ViewerService = {
+  readonly readSavedSearches: (cookie: string) => Effect.Effect<SavedListResult, RpcCallError>;
+  readonly writeSavedSearch: (
+    cookie: string,
+    command: SavedSearchCommand,
+  ) => Effect.Effect<SavedWriteResult, RpcCallError>;
   readonly billingOverview: (cookie: string) => Effect.Effect<BillingOverview | null, RpcCallError>;
   readonly unsubscribe: (
     input: typeof Unsubscribe.Type,

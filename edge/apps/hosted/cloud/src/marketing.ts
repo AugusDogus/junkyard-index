@@ -1,3 +1,4 @@
+import { savedSearchResponse } from "./account/saved-searches/route.ts";
 import type { BillingOverview } from "./subscriptions/billing-overview.ts";
 import { unsubscribeResponse } from "./subscriptions/unsubscribe-route.ts";
 import { formResponse } from "./forms/route.ts";
@@ -87,6 +88,8 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
   const url = new URL(request.originalUrl);
   const path = url.pathname;
 
+  if (path === "/api/dashboard/saved-searches") return yield* savedSearchResponse(account);
+
   if (path === "/api/contact" || path === "/api/request-yard" || path === "/api/forms/email")
     return yield* formResponse(path, account);
 
@@ -134,20 +137,50 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
         : yield* HttpServerResponse.json(overview);
   }
 
+  let savedPage = false;
+
   if (viewerRequest || (protectedPage && !overview)) {
     const cookie = sessionCookie(request.headers.cookie);
     const kind = cookie && !subscribe ? yield* account.viewer(cookie) : "guest";
 
     if (viewerRequest) return yield* HttpServerResponse.json({ kind });
 
-    if (!protectedPage || kind === "account") return HttpServerResponse.empty({ status: 503 });
-    const html = `<!DOCTYPE html><html lang="en"><head><title>${protectedPage.title}</title><meta name="robots" content="noindex, nofollow"></head><body></body></html>`;
+    if (!protectedPage) return HttpServerResponse.empty({ status: 503 });
 
-    return HttpServerResponse.text(request.method === "HEAD" ? "" : html, {
-      contentType: "text/html; charset=utf-8",
-      status: 307,
-      headers: { location: "/auth/sign-in?returnTo=" + encodeURIComponent(protectedPage.returnTo) },
-    });
+    if (kind === "account") {
+      if (
+        !(path === "/settings/searches" || /^\/saved-searches\/[^/]+\/edit$/u.test(path)) ||
+        !cookie
+      )
+        return HttpServerResponse.empty({ status: 503 });
+      const saved = yield* account.readSavedSearches(cookie);
+
+      if (!("state" in saved)) return HttpServerResponse.empty({ status: saved.status });
+
+      if (saved.state.owner === "vercel") {
+        if (
+          ["junkyardindex.com", "www.junkyardindex.com"].includes(url.hostname.replace(/\.$/u, ""))
+        )
+          return HttpServerResponse.empty({ status: 503 });
+
+        return HttpServerResponse.empty({
+          status: 307,
+          headers: { location: "https://junkyardindex.com" + protectedPage.returnTo },
+        });
+      }
+
+      savedPage = true;
+    } else {
+      const html = `<!DOCTYPE html><html lang="en"><head><title>${protectedPage.title}</title><meta name="robots" content="noindex, nofollow"></head><body></body></html>`;
+
+      return HttpServerResponse.text(request.method === "HEAD" ? "" : html, {
+        contentType: "text/html; charset=utf-8",
+        status: 307,
+        headers: {
+          location: "/auth/sign-in?returnTo=" + encodeURIComponent(protectedPage.returnTo),
+        },
+      });
+    }
   }
 
   if (path === "/" && getSessionCookie(new Headers(request.headers)))
@@ -176,7 +209,7 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
 
   const env = yield* Cloudflare.WorkerEnvironment;
 
-  if (path === "/search" || subscribe) {
+  if (path === "/search" || subscribe || savedPage) {
     const headers = new Headers();
 
     for (const name of ["accept", "accept-language", "user-agent"]) {

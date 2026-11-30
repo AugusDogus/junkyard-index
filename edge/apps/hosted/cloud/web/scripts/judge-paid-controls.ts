@@ -63,6 +63,9 @@ async function verify(
       return route.abort();
     }
 
+    if (url.pathname === "/api/dashboard/saved-searches")
+      return route.fulfill({ json: { owner: "vercel" } });
+
     if (url.pathname === "/api/dashboard/search-browse") return route.fulfill({ json: browse });
 
     if (url.pathname === "/api/dashboard/search-filters") {

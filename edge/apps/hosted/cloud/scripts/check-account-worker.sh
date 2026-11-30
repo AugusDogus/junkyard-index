@@ -3,4 +3,4 @@ set -euo pipefail
 test -S "$TEST_PG_SOCKET/.s.PGSQL.5432"
 export PG_MIGRATION_URL="postgresql://$(id -un)@localhost/postgres?host=$TEST_PG_SOCKET"
 bun src/migrate.ts
-python3 scripts/check-account-worker.py
+python3 -B scripts/check-account-worker.py

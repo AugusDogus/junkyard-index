@@ -17,9 +17,11 @@ export function PaidAdvanced({
   search,
   update,
   close,
+  submitLabel = "Search inventory",
 }: {
   search: SearchUrl;
   update(value: SearchUrl): void;
+  submitLabel?: string;
   close(): void;
 }) {
   const latest = new Date().getUTCFullYear() + 1;
@@ -306,7 +308,7 @@ export function PaidAdvanced({
       <button type="button" onClick={close}>
         Cancel
       </button>{" "}
-      <button type="submit">Search inventory</button>
+      <button type="submit">{submitLabel}</button>
     </form>
   );
 }

@@ -11,6 +11,8 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as SearchRouteImport } from './routes/search'
 import { Route as SubscribeRouteImport } from './routes/subscribe'
+import { Route as SettingsSearchesRouteImport } from './routes/settings.searches'
+import { Route as SavedSearchesIdEditRouteImport } from './routes/saved-searches.$id.edit'
 
 const SearchRoute = SearchRouteImport.update({
   id: '/search',
@@ -22,31 +24,56 @@ const SubscribeRoute = SubscribeRouteImport.update({
   path: '/subscribe',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsSearchesRoute = SettingsSearchesRouteImport.update({
+  id: '/settings/searches',
+  path: '/settings/searches',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SavedSearchesIdEditRoute = SavedSearchesIdEditRouteImport.update({
+  id: '/saved-searches/$id/edit',
+  path: '/saved-searches/$id/edit',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/search': typeof SearchRoute
   '/subscribe': typeof SubscribeRoute
+  '/settings/searches': typeof SettingsSearchesRoute
+  '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
 export interface FileRoutesByTo {
   '/search': typeof SearchRoute
   '/subscribe': typeof SubscribeRoute
+  '/settings/searches': typeof SettingsSearchesRoute
+  '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/search': typeof SearchRoute
   '/subscribe': typeof SubscribeRoute
+  '/settings/searches': typeof SettingsSearchesRoute
+  '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/search' | '/subscribe'
+  fullPaths:
+    '/search' | '/subscribe' | '/settings/searches' | '/saved-searches/$id/edit'
   fileRoutesByTo: FileRoutesByTo
-  to: '/search' | '/subscribe'
-  id: '__root__' | '/search' | '/subscribe'
+  to:
+    '/search' | '/subscribe' | '/settings/searches' | '/saved-searches/$id/edit'
+  id:
+    | '__root__'
+    | '/search'
+    | '/subscribe'
+    | '/settings/searches'
+    | '/saved-searches/$id/edit'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   SearchRoute: typeof SearchRoute
   SubscribeRoute: typeof SubscribeRoute
+  SettingsSearchesRoute: typeof SettingsSearchesRoute
+  SavedSearchesIdEditRoute: typeof SavedSearchesIdEditRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -65,12 +92,28 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SubscribeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/searches': {
+      id: '/settings/searches'
+      path: '/settings/searches'
+      fullPath: '/settings/searches'
+      preLoaderRoute: typeof SettingsSearchesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/saved-searches/$id/edit': {
+      id: '/saved-searches/$id/edit'
+      path: '/saved-searches/$id/edit'
+      fullPath: '/saved-searches/$id/edit'
+      preLoaderRoute: typeof SavedSearchesIdEditRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   SearchRoute: SearchRoute,
   SubscribeRoute: SubscribeRoute,
+  SettingsSearchesRoute: SettingsSearchesRoute,
+  SavedSearchesIdEditRoute: SavedSearchesIdEditRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

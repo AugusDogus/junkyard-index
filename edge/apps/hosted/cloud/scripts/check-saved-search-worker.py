@@ -1,0 +1,208 @@
+"""Rehearse saved-search ownership and alert permissions through the compiled Workers."""
+
+import base64
+import getpass
+import hmac
+import json
+import os
+import secrets
+import socket
+import subprocess
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import quote
+from uuid import uuid4
+
+from workerd_fixture import cloud, request, wait_until_ready, worker, workerd
+
+
+database = "jyi_saved_search_fixture"
+pg_socket = Path(os.environ["TEST_PG_SOCKET"])
+pg_bin = Path(os.environ["TEST_PG_BIN"])
+assert (pg_socket / ".s.PGSQL.5432").is_socket()
+key = secrets.token_hex(32)
+signer = secrets.token_hex(32)
+nonce = str(uuid4())
+path = "/api/dashboard/saved-searches"
+
+
+def sql(statement, *, target_db=database, **arguments):
+    command = [str(pg_bin / "psql"), "-XAt", "-v", "ON_ERROR_STOP=1", "-h", str(pg_socket),
+               "-d", target_db]
+    for name, value in arguments.items():
+        command += ["-v", f"{name}={value}"]
+    return subprocess.run(command, input=statement, capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def seed_session(user):
+    token = secrets.token_hex(32)
+    sql("""INSERT INTO auth."user"(id,name,email) VALUES (:'user',:'user',:'user' || '@example.invalid');
+           INSERT INTO auth.session(id,user_id,token,updated_at,expires_at)
+           VALUES (:'id',:'user',:'token',now(),now()+interval '1 hour');""",
+        user=user, id=str(uuid4()), token=token)
+    signature = base64.b64encode(hmac.digest(signer.encode(), token.encode(), "sha256")).decode()
+    return "__Secure-better-auth.session_token=" + quote(token + "." + signature, safe="")
+
+
+@contextmanager
+def compiled_workers(marker, target_db=database):
+    with tempfile.TemporaryDirectory(prefix="jyi-saved-search-worker-") as directory:
+        fixture = Path(directory)
+        marketing = worker(fixture, "Marketing", f'''
+          (name="Account",service="Account"),(name="Dashboard",service="Dashboard"),
+          (name="ASSETS",service="deny"),(name="Api",service="deny"),
+          (name="PARALLEL_ORACLE_KEY",text="{key}")''')
+        dashboard = worker(fixture, "Dashboard", "")
+        catalog = json.dumps(json.dumps({"token": "fixture-read", "liteMonthly": "lite", "liteAnnual": "lite-year",
+                                         "fullMonthly": "full", "fullAnnual": "full-year"}))
+        fixture_binding = f'(name="PARALLEL_SAVED_SEARCH_FIXTURE",text="{marker}"),' if marker else ""
+        account = worker(fixture, "Account", f'''{fixture_binding}
+          (name="PARALLEL_AUTH_SECRET",text="{signer}"),
+          (name="PARALLEL_UNSUBSCRIBE_SECRET",text="{secrets.token_hex(32)}"),
+          (name="PARALLEL_POLAR_SANDBOX_READ",text={catalog}),
+          (name="DatabaseConnection",hyperdrive=(designator="db",database="{target_db}",
+            user={json.dumps(getpass.getuser())},password="fixture",scheme="postgresql"))''', outbound="polar")
+        (fixture / "polar.js").write_text("""export default { fetch(request) {
+          const url = new URL(request.url);
+          if (url.hostname !== 'sandbox-api.polar.sh' || request.method !== 'GET' ||
+            request.headers.get('authorization') !== 'Bearer fixture-read') return new Response(null,{status:403});
+          const match = /^\\/v1\\/customers\\/external\\/(full|lite|free|unconfirmed)\\/state$/u.exec(url.pathname);
+          if (match) {
+            if (match[1] === 'unconfirmed') return new Response(null,{status:503});
+            return Response.json({active_subscriptions:match[1] === 'free' ? [] : [{product_id:match[1]}]});
+          }
+          if (url.pathname === '/v1/subscriptions/' && url.searchParams.get('external_customer_id') === 'free')
+            return Response.json({items:[],pagination:{max_page:1}});
+          return new Response(null,{status:404});
+        } }""")
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        capnp = fixture / "workers.capnp"
+        capnp.write_text(f'''using Workerd = import "/workerd/workerd.capnp";
+          const config :Workerd.Config = (services = [{marketing},{account},{dashboard},
+            (name="polar",worker=(compatibilityDate="2026-09-08",globalOutbound="deny",
+              modules=[(name="fixture.js",esModule=embed "polar.js")])),
+            (name="deny",network=(allow=[])),
+            (name="db",external=(address="unix:{pg_socket}/.s.PGSQL.5432",tcp=()))],
+            sockets=[(name="http",address="127.0.0.1:{port}",http=(),service="Marketing")]);''')
+        with subprocess.Popen([str(workerd), "serve", str(capnp)], cwd=fixture) as server:
+            try:
+                wait_until_ready(server, port)
+                yield port
+            finally:
+                server.terminate()
+                server.wait(timeout=10)
+
+
+def exercise(port, cookies):
+    origin = f"http://127.0.0.1:{port}"
+    checks = 0
+
+    def call(user, status, body=None, *, headers=None):
+        nonlocal checks
+        options = {"authorization": "Bearer " + key, "cookie": cookies.get(user, "")}
+        if body is not None:
+            options.update({"origin": origin, "content-type": "application/json"})
+        options.update(headers or {})
+        actual, fields, raw = request(port, path, "POST" if body is not None else "GET",
+                                      options, json.dumps(body) if body is not None else None)
+        assert actual == status, (user, body, actual, status, raw[: 350])
+        assert fields.get("cache-control") == "private, no-store"
+        checks += 1
+        return json.loads(raw) if raw else None
+
+    draft = {"name": "Volvo in Stockton", "query": "Volvo", "filters": {"salvageYards": ["Pick-n-Pull, Stockton"]}}
+    create = {"action": "create", **draft}
+    call("full", 401, headers={"authorization": ""})
+    call("guest", 401)
+    call("full", 401, headers={"cookie": cookies["full"] + "bad"})
+    for user in cookies:
+        state = call(user, 200)
+        assert state == {"owner": "candidate", "tier": user, "discordReady": False, "searches": []}, state
+    call("full", 415, create, headers={"content-type": "text/plain"})
+    call("free", 400, {**create, "userId": "full", "tier": "full"})
+    call("full", 400, {**create, "filters": {"unsupported": "value"}})
+    call("free", 403, create, headers={"x-user-id": "full", "x-plan": "full"})
+    call("unconfirmed", 503, create)
+    call("guest", 401, create)
+    call("lite", 403, {**create, "emailAlertsEnabled": True})
+    call("full", 412, {**create, "discordAlertsEnabled": True})
+    call("full", 403, create, headers={"origin": "https://foreign.example.invalid"})
+    call("full", 403, create, headers={"origin": ""})
+    call("full", 415, create, headers={"content-type": "text/plain"})
+    call("full", 400, {**create, "userId": "lite"})
+    call("full", 400, {**create, "filters": {"expression": "make:volvo"}})
+    call("full", 400, {**create, "name": ""})
+    assert sql("SELECT count(*) FROM alerts.saved_search") == "0"
+    lite_id = call("lite", 200, create)["id"]
+    full_id = call("full", 200, {**create, "emailAlertsEnabled": True})["id"]
+    assert lite_id != full_id
+    for user, row_id in [("lite", lite_id), ("full", full_id)]:
+        [row] = call(user, 200)["searches"]
+        assert row == {"id": row_id, **draft, "emailAlertsEnabled": user == "full",
+                       "discordAlertsEnabled": False}, row
+    call("lite", 200, {"action": "delete", "id": full_id})
+    assert len(call("full", 200)["searches"]) == 1
+    call("lite", 404, {"action": "copy", "id": full_id, "name": "Foreign"})
+    call("lite", 404, {"action": "update", "id": full_id, **draft})
+    call("full", 404, {"action": "alerts", "id": lite_id, "channel": "email", "enabled": True})
+    call("full", 404, {"action": "copy", "id": lite_id, "name": "Foreign"})
+    call("full", 412, {"action": "alerts", "id": full_id, "channel": "discord", "enabled": True})
+    call("lite", 403, {"action": "alerts", "id": lite_id, "channel": "email", "enabled": True})
+    call("full", 200, {"action": "update", "id": full_id, **draft, "name": "Renamed"})
+    assert sql("SELECT search_match_version FROM alerts.saved_search WHERE id=:'id'", id=full_id) == "1"
+    copy = call("full", 200, {"action": "copy", "id": full_id, "name": "Second search"})["id"]
+    assert copy not in (full_id, lite_id)
+    copied = next(row for row in call("full", 200)["searches"] if row["id"] == copy)
+    assert copied["filters"] == draft["filters"] and not copied["emailAlertsEnabled"] and not copied["discordAlertsEnabled"]
+    sql("""UPDATE auth."user" SET discord_id='fixture-discord',discord_app_installed=true WHERE id='full'""")
+    assert call("full", 200)["discordReady"] is True
+    call("full", 200, {"action": "alerts", "id": full_id, "channel": "discord", "enabled": True})
+    call("full", 200, {"action": "update", "id": full_id, **draft, "query": "Ford"})
+    assert sql("""SELECT search_match_version,email_start_sequence,discord_start_sequence
+                  FROM alerts.saved_search WHERE id=:'id'""", id=full_id) == "2|17|17"
+    for user, row_id in [("full", copy), ("full", full_id), ("lite", lite_id)]:
+        assert call(user, 200, {"action": "delete", "id": row_id}) == {"id": row_id}
+    assert sql("SELECT count(*) FROM alerts.saved_search") == "0"
+    assert sql("SELECT count(*) FROM alerts.search_notification_intent") == "0"
+    return checks
+
+
+subprocess.run([str(pg_bin / "createdb"), "-h", str(pg_socket), database], check=True)
+subprocess.run(["bun", "src/migrate.ts"], cwd=cloud, check=True,
+               env={**os.environ, "PG_MIGRATION_URL": f"postgresql://{getpass.getuser()}@localhost/{database}?host={pg_socket}"})
+sql("""ALTER DATABASE jyi_saved_search_fixture SET junkyard.saved_search_fixture TO :'nonce';
+       ALTER DATABASE jyi_saved_search_fixture SET junkyard.publication_sequence TO '17'""", nonce=nonce)
+cookies = {user: seed_session(user) for user in ("free", "lite", "full", "unconfirmed")}
+# A valid nonce, legal data, sessions and schema in a different local database must still be refused.
+wrong_db = "jyi_wrong_saved_search_fixture"
+subprocess.run([str(pg_bin / "createdb"), "-h", str(pg_socket), "-T", database, wrong_db], check=True)
+sql("""ALTER DATABASE jyi_wrong_saved_search_fixture SET junkyard.saved_search_fixture TO :'nonce';""", nonce=nonce)
+for marker, target_db, expected in [(None, database, "vercel"), (str(uuid4()), database, "unavailable"),
+                                    (nonce, wrong_db, "unavailable")]:
+    with compiled_workers(marker, target_db) as port:
+        headers = {"authorization": "Bearer " + key, "cookie": cookies["full"]}
+        status, _, raw = request(port, path, headers=headers)
+        if expected == "vercel":
+            assert status == 200 and json.loads(raw) == {"owner": "vercel"}, (status, raw)
+            for document in ("/settings/searches", "/saved-searches/one/edit"):
+                for method in ("GET", "HEAD"):
+                    status, fields, raw = request(port, document, method, headers)
+                    assert status == 307 and fields["location"] == "https://junkyardindex.com" + document
+                    assert fields["cache-control"] == "private, no-store" and not raw
+                status, fields, _ = request(port, document, headers={"authorization": "Bearer " + key})
+                assert status == 307 and fields["location"] == "/auth/sign-in?returnTo=" + quote(document, safe="")
+        else:
+            assert status == 503, (status, raw)
+        headers.update({"origin": f"http://127.0.0.1:{port}", "content-type": "application/json"})
+        status, _, raw = request(port, path, "POST", headers, json.dumps({"action": "create", "query": "",
+                                  "filters": {}, "name": "Forbidden"}))
+        assert status == (409 if expected == "vercel" else 503), (status, raw)
+        assert sql("SELECT count(*) FROM alerts.saved_search", target_db=target_db) == "0"
+with compiled_workers(nonce) as port:
+    total = exercise(port, cookies)
+print(json.dumps({"ownershipConfigurations": 4, "tiers": 4, "httpChecks": total + 12,
+                  "savedSearchesAfterCleanup": 0, "notificationIntents": 0}))
