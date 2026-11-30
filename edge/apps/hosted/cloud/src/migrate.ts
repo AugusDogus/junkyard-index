@@ -26,6 +26,8 @@ import { createModelDocuments } from "./migrations/model-documents.ts";
 import { createBristolPairing } from "./migrations/bristol-pairing.ts";
 import { createAuth } from "./migrations/auth.ts";
 
+import { createFormInbox } from "./migrations/form-inbox.ts";
+
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
     "1_inventory": createInventory,
@@ -49,6 +51,7 @@ const migrate = PgMigrator.run({
     "19_model_documents": createModelDocuments,
     "20_bristol_pairing": createBristolPairing,
     "21_auth": createAuth,
+    "22_form_test_inbox": createFormInbox,
   }),
 });
 
