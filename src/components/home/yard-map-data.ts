@@ -15,6 +15,7 @@ export type MapYard = Pick<
   | "phone"
   | "email"
   | "mapsUrl"
+  | "appleMapsUrl"
 > & {
   path: { href: string } | null;
   website: { href: string; kind: "provider" | "yard" } | null;
@@ -35,6 +36,7 @@ export const MapYard = {
       phone: yard.phone,
       email: yard.email,
       mapsUrl: yard.mapsUrl,
+      appleMapsUrl: yard.appleMapsUrl,
       path: yard.path ? { href: yard.path.href } : null,
       website: yard.website
         ? { href: yard.website.href, kind: yard.website.kind }
