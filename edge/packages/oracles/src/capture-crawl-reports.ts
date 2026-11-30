@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { CrawlReport } from "@junkyard-index/crawl-evidence";
 import { Config, Effect, Redacted, Schema } from "effect";
+import { account, ordinaryReportReader } from "./ordinary-report-reader.ts";
 import { dailyCaptureLimit } from "./crawl-capture-budget.ts";
 import { CaptureFailed, publishCapture } from "./private-capture.ts";
 
 const failure = (message: string) => new CaptureFailed({ message });
-const account = "2eb48085dd191ee2016d4a0d28498a68";
 
 const ObjectEntry = Schema.Struct({
   key: Schema.NonEmptyString,
@@ -89,7 +89,7 @@ function manifest(
     if (new Set(entries.map((entry) => entry.key)).size !== entries.length)
       return yield* failure("Duplicate crawl report key in R2 listing.");
 
-    return entries;
+    return { entries, pages, bytes };
   });
 }
 
@@ -103,7 +103,8 @@ await Effect.runPromise(
     if (
       !output ||
       extra.length > 0 ||
-      (mode !== undefined && mode !== "--bounded") ||
+      (mode !== undefined && mode !== "--bounded" && mode !== "--ordinary-window") ||
+      (mode === "--ordinary-window" && (stack !== "vercel" || until - from > 87_200_000)) ||
       (stack !== "vercel" && stack !== "cloudflare") ||
       !Number.isFinite(from) ||
       !Number.isFinite(until) ||
@@ -120,20 +121,23 @@ await Effect.runPromise(
     if (!/^junkyard-index-rewrite-crawlreports-parallel-[a-z0-9]+$/u.test(bucketName))
       return yield* failure("Use the CrawlReports bucket from the parallel Alchemy stack.");
 
-    const bucket = new Bun.S3Client({
-      region: "auto",
-      endpoint: `https://${account}.r2.cloudflarestorage.com`,
-      bucket: bucketName,
-      accessKeyId: Redacted.value(yield* Config.Redacted("CRAWL_S3_ACCESS_KEY")),
-      secretAccessKey: Redacted.value(yield* Config.Redacted("CRAWL_S3_SECRET")),
-      sessionToken: Redacted.value(yield* Config.Redacted("CRAWL_S3_SESSION")),
-    });
+    const bucket =
+      mode === "--ordinary-window"
+        ? yield* ordinaryReportReader(bucketName)
+        : new Bun.S3Client({
+            region: "auto",
+            endpoint: `https://${account}.r2.cloudflarestorage.com`,
+            bucket: bucketName,
+            accessKeyId: Redacted.value(yield* Config.Redacted("CRAWL_S3_ACCESS_KEY")),
+            secretAccessKey: Redacted.value(yield* Config.Redacted("CRAWL_S3_SECRET")),
+            sessionToken: Redacted.value(yield* Config.Redacted("CRAWL_S3_SESSION")),
+          });
 
     const prefix = `v1/${stack}/`;
-    const listed = yield* manifest(bucket, prefix, from, until, mode === "--bounded");
+    const listed = yield* manifest(bucket, prefix, from, until, mode !== undefined);
 
     const reports = yield* Effect.forEach(
-      listed,
+      listed.entries,
       (entry) =>
         Effect.gen(function* () {
           const bytes = yield* Effect.tryPromise({
@@ -167,21 +171,53 @@ await Effect.runPromise(
       { concurrency: 8 },
     );
 
-    const verified = yield* manifest(bucket, prefix, from, until, mode === "--bounded");
+    const verified = yield* manifest(bucket, prefix, from, until, mode !== undefined);
 
-    if (!isDeepStrictEqual(listed, verified))
+    if (!isDeepStrictEqual(listed.entries, verified.entries))
       return yield* failure(
         "The crawl report manifest changed during capture. Retry with the same interval.",
       );
-    yield* publishCapture(
-      output,
-      JSON.stringify({
-        stack,
-        from: new Date(from).toISOString(),
-        until: new Date(until).toISOString(),
-        reports,
-      }),
-    );
+
+    const raw = JSON.stringify({
+      stack,
+      from: new Date(from).toISOString(),
+      until: new Date(until).toISOString(),
+      reports,
+    });
+
+    yield* publishCapture(output, raw);
+
+    if (mode === "--ordinary-window") {
+      const digest = (v: string) => createHash("sha256").update(v).digest("hex");
+
+      const receipts = listed.entries.map((entry) => [
+        entry.key,
+        entry.lastModified,
+        entry.eTag,
+        entry.size,
+      ]);
+
+      yield* publishCapture(
+        output + ".manifest.json",
+        JSON.stringify({
+          version: 1,
+          capturedAt: new Date().toISOString(),
+          bucket: bucketName,
+          prefix,
+          from: new Date(from).toISOString(),
+          until: new Date(until).toISOString(),
+          objects: reports.length,
+          objectBytes: listed.bytes,
+          firstListPages: listed.pages,
+          secondListPages: verified.pages,
+          manifestSha256: digest(JSON.stringify(receipts)),
+          rawSha256: digest(raw),
+          readPermission: "object-read-only",
+          matchedManifests: 2,
+        }),
+      );
+    }
+
     yield* Effect.logInfo("Captured immutable crawl reports", {
       reports: reports.length,
       sources: new Set(reports.map((item) => item.report.source)).size,
