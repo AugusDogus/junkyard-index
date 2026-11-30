@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "summarize:crawl-reports": "bun src/summarize-crawl-reports.ts",
     "capture:crawl-reports": "bun src/capture-crawl-reports.ts",
     "capture:buyer-grant": "bun src/capture-buyer-grant.ts",
     "judge:buyer-search": "bun src/judge-buyer-search.ts",
