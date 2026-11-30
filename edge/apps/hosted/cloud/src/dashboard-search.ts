@@ -20,27 +20,33 @@ export function dashboardSearchResponse(
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
-    // One snapshot governs the visible sources, count and first page.
-    return yield* sql.withTransaction(
-      Effect.gen(function* () {
-        yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
-        const now = yield* Clock.currentTimeMillis;
+    // Read visibility, facets, counts and cards from the same publication.
+    const page = Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
 
-        const hiddenSources = yield* readHiddenSources(now);
+      const hiddenSources = yield* readHiddenSources(now);
 
-        if (route === "filters")
-          return yield* HttpServerResponse.json(yield* dashboardFilterOptions(hiddenSources), {
-            headers,
-          });
+      if (route === "filters")
+        return yield* HttpServerResponse.json(yield* dashboardFilterOptions(hiddenSources), {
+          headers,
+        });
 
-        const result =
-          viewer === "guest" || viewer === "unconfirmed"
-            ? yield* searchGuest(params, now, hiddenSources)
-            : yield* searchDashboard(params, now, { tier: viewer, hiddenSources });
+      const result =
+        viewer === "guest" || viewer === "unconfirmed"
+          ? yield* searchGuest(params, now, hiddenSources)
+          : yield* searchDashboard(params, now, { tier: viewer, hiddenSources });
 
-        return yield* HttpServerResponse.json({ ...result, viewer }, { headers });
-      }),
-    );
+      return yield* HttpServerResponse.json({ ...result, viewer }, { headers });
+    });
+
+    return yield* sql
+      .withTransaction(page)
+      .pipe(
+        Effect.provideService(
+          SqlClient.BeginTransaction,
+          "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+        ),
+      );
   }).pipe(
     Effect.catchTag("InvalidDashboardSearch", (error) =>
       HttpServerResponse.json({ message: error.message }, { status: 400, headers }),
