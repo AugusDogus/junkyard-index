@@ -385,6 +385,12 @@ fields, including 29 incorrect statuses. All five sitemaps still matched.
 Cloudflare reported 39 ms startup and a 251.22 KB Marketing upload.
 Incremental fixed monthly cost was $0 on Cloudflare and PlanetScale.
 
+#### Compare missing make pages after hydration
+
+The legacy server can return an HTML error shell with the recovery page embedded in a React Server Components payload. For each affected URL, compare status, raw title, canonical and robots first. Replay the archived HTML in a browser with the static assets from the exact Vercel deployment named by the HTML. Serve only that deployment's static assets and the captured document. Compare the mounted heading, copy, navigation and link destinations with the Astro response. Keep the raw comparison in the gate report.
+
+On November 30, the unknown make, encoded slash in a make and encoded space in a make all returned 404 with the same raw title, description, noindex and absent canonical. Each legacy body had zero main blocks and zero navigation or recovery links before hydration. Desktop Chromium and phone WebKit both recovered three blocks and 25 links on all three archived URLs. All labels and destinations matched the Astro HTML, including the two recovery actions. The legacy client replaced the title with “Junkyard Index” and added a generic index/follow directive alongside noindex. Astro keeps the descriptive missing-page title and its single noindex. The mounted comparison explains these three body differences for this capture.
+
 ### Legacy inventory links
 
 Old `/inventory/{slug}` links use the decimal yard code after the last
