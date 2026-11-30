@@ -1,3 +1,4 @@
+import { fetchCrawlDocument } from "./crawl-traffic";
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
@@ -80,18 +81,24 @@ async function document(
   control: VinplusControl,
   signal: AbortSignal,
 ): Promise<string> {
-  const response = await fetch(control.url, {
-    method: control.body === null ? "GET" : "POST",
-    body: control.body ?? undefined,
-    redirect: "manual",
-    signal,
-    headers: {
-      "User-Agent":
-        "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0",
-      Accept: "application/json,text/html;q=0.9,*/*;q=0.8",
-      ...(control.body === null ? {} : { "Content-Type": "application/json" }),
+  const response = await fetchCrawlDocument(
+    control.url,
+    {
+      method: control.body === null ? "GET" : "POST",
+      body: control.body ?? undefined,
+      redirect: "manual",
+      signal,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0",
+        Accept: "application/json,text/html;q=0.9,*/*;q=0.8",
+        ...(control.body === null
+          ? {}
+          : { "Content-Type": "application/json" }),
+      },
     },
-  });
+    control.yard,
+  );
   if (
     response.status !== 200 ||
     response.redirected ||

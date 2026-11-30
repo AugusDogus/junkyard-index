@@ -25,13 +25,12 @@ export class PickapartvaProviderError extends Data.TaggedError(
 }
 export function fetchPickapartvaPage(url: string, gate: ProviderRequestGate) {
   return Effect.gen(function* () {
-    if (
-      pickapartvaPageUrl(url) !== url &&
-      pickapartvaSearchTarget(url) === null
-    )
+    const target = pickapartvaSearchTarget(url);
+    if (pickapartvaPageUrl(url) !== url && target === null)
       return yield* Effect.fail(new Error("Unverified native catalog URL"));
     const response = yield* fetchProviderResponse({
       url,
+      yard: target?.id === "ANY" ? undefined : target?.id,
       context: "Pick-A-Part VA " + url,
       redirect: "manual",
       requestGate: gate,

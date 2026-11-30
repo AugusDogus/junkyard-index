@@ -23,12 +23,14 @@ export function fetchHeavyTruckPartsPage(
   gate: ProviderRequestGate,
   label: string,
   decoding: ResponseTextDecoding,
+  yard?: string,
 ) {
   return heavyTruckPartsRequestGate(
     gate(
       Effect.gen(function* () {
         const response = yield* fetchProviderResponse({
           url,
+          yard,
           context: label + " " + url,
           redirect: "manual",
           // Every status is inspected here so the body is cancelled before stopping.

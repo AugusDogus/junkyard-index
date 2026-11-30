@@ -1,3 +1,5 @@
+import { fetchCrawlDocument } from "./crawl-traffic";
+import type { Cars4PartsBranch } from "./cars4parts-record";
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import type { ProviderRequestGate } from "./provider-http-client";
@@ -49,13 +51,21 @@ export function cars4partsRequestUrl(value: string): boolean {
     Number(nonce) < 1
   );
 }
-async function document(url: string, signal: AbortSignal) {
-  const response = await fetch(url, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
-  });
+async function document(
+  url: string,
+  signal: AbortSignal,
+  yard?: Cars4PartsBranch,
+) {
+  const response = await fetchCrawlDocument(
+    url,
+    {
+      method: "GET",
+      redirect: "manual",
+      signal,
+      headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+    },
+    yard,
+  );
   if (
     response.status !== 200 ||
     response.redirected ||
@@ -91,6 +101,7 @@ async function document(url: string, signal: AbortSignal) {
 export function readCars4PartsPage(
   url: string,
   gate: ProviderRequestGate = cars4partsRequestGate,
+  yard?: Cars4PartsBranch,
 ) {
   return gate(
     Effect.suspend(() => {
@@ -110,6 +121,7 @@ export function readCars4PartsPage(
           pending = document(
             url,
             AbortSignal.any([lifetime.signal, interrupted, deadline]),
+            yard,
           );
           return pending;
         },

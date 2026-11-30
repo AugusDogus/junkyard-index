@@ -24,9 +24,11 @@ const mazda = cars4partsTestRecord("mazda3"),
   quest = cars4partsTestRecord("quest");
 function replay(changeClosing = false) {
   const requested: string[] = [];
+  const yards: (string | undefined)[] = [];
   let resultsRead = 0;
-  const readPage = (url: string) => {
+  const readPage = (url: string, yard?: string) => {
     requested.push(url);
+    yards.push(yard);
     if (url === CARS4PARTS_INVENTORY)
       return Effect.succeed(cars4partsFixture("inventory"));
     if (URL.parse(url)?.pathname === "/wp-admin/admin-ajax.php") {
@@ -46,7 +48,7 @@ function replay(changeClosing = false) {
       Cars4PartsResult.error("test reader", "Unexpected URL " + url),
     );
   };
-  return { readPage, requested };
+  return { readPage, requested, yards };
 }
 const previousUniqueInventory = { heyworth: null, armington: null };
 describe("Cars4Parts durable native traversal", () => {
@@ -91,6 +93,13 @@ describe("Cars4Parts durable native traversal", () => {
     });
     expect(batches).toHaveLength(1);
     expect(reader.requested).toHaveLength(5);
+    expect(reader.yards).toEqual([
+      undefined,
+      undefined,
+      "heyworth",
+      "armington",
+      undefined,
+    ]);
     expect(
       URL.parse(reader.requested.at(-1) ?? "")?.searchParams.has("page"),
     ).toBe(false);
