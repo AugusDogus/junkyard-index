@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { PricingPlanCard } from "~/components/marketing/PricingPlanCard";
 import { TrackedPricingButton } from "~/components/marketing/TrackedPricingButton";
 import { Button } from "~/components/ui/button";
@@ -23,6 +23,8 @@ const BILLING_INTERVALS: readonly { value: BillingInterval; label: string }[] =
     { value: "annual", label: "Annual" },
   ];
 
+const subscribeNever = () => () => {};
+
 type PricingPlansSectionProps = {
   initialViewer: PricingInitialViewer;
   sourcePage?: "home" | "pricing";
@@ -43,10 +45,18 @@ function PricingPlans({
 }: PricingPlansSectionProps) {
   const [interval, setInterval] = useState<BillingInterval>("annual");
   const { data: session, isPending } = useSession();
+  // False on the server and during hydration, true afterwards. The session
+  // can resolve before this boundary hydrates; until then the buttons must
+  // match the server's, which had no session.
+  const hydrated = useSyncExternalStore(
+    subscribeNever,
+    () => true,
+    () => false,
+  );
   const isLoggedIn = Boolean(session?.user);
   const viewer = resolvePricingViewerState({
     initialViewer,
-    isPending,
+    isPending: isPending || !hydrated,
     isRegistered: isLoggedIn,
   });
   const { state: subscriptionState, openAction } = useSubscriptionDestination({
