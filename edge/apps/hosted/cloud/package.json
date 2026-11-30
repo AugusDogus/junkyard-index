@@ -5,6 +5,7 @@
   "sideEffects": false,
   "main": "./alchemy.run.ts",
   "scripts": {
+    "judge:bristol-paired": "bun scripts/judge-bristol-paired.ts",
     "check:crawl-budget": "bash scripts/with-test-postgres.sh bun scripts/verify-crawl-budget.ts",
     "verify:bristol-days": "bun scripts/verify-bristol-days.ts",
     "check:bristol-days": "bash scripts/with-test-postgres.sh bash scripts/check-bristol-days.sh",
