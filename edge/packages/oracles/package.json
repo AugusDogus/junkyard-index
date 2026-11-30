@@ -18,6 +18,8 @@
     "judge:buyer-search": "bun src/judge-buyer-search.ts",
     "capture:algolia": "bun src/capture-algolia.ts",
     "test": "bun test src",
+    "import:auth": "bun src/import-auth.ts",
+    "capture:auth": "bun src/capture-auth.ts",
     "capture:turso": "bun src/capture-turso.ts",
     "capture:inventory": "bun src/capture-inventory.ts",
     "judge:projection": "bun src/judge-projection.ts",
