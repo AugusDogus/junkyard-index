@@ -49,6 +49,7 @@ export const dashboardSite = Effect.gen(function* () {
         "scripts/publish-dashboard-assets.ts",
         "src/infrastructure/dashboard-asset.ts",
         "src/infrastructure/publish-dashboard-asset.ts",
+        "src/infrastructure/site-asset-release.ts",
       ],
     },
   });

@@ -4,9 +4,7 @@ import { NodeServices } from "@effect/platform-node";
 import { Config, Effect, FileSystem, Redacted, Schema } from "effect";
 import { publishDashboardAsset } from "../src/infrastructure/publish-dashboard-asset.ts";
 
-class EmptyAssetRelease extends Schema.TaggedError<EmptyAssetRelease>()("EmptyAssetRelease", {
-  message: Schema.String,
-}) {}
+import { siteAssetRelease } from "../src/infrastructure/site-asset-release.ts";
 
 const publish = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -37,18 +35,13 @@ const publish = Effect.gen(function* () {
   });
 
   for (const directory of new Set([current, ...retained])) {
-    const folder = join(directory, "assets");
-    const entries = yield* fs.readDirectory(folder);
+    const entries = yield* siteAssetRelease(directory);
 
-    if (!entries.length)
-      return yield* new EmptyAssetRelease({
-        message: "Dashboard build contains no client assets. Rebuild before deploying.",
-      });
+    for (const path of entries) {
+      const bytes = new Uint8Array(yield* fs.readFile(join(directory, path)));
 
-    for (const name of entries) {
-      const bytes = new Uint8Array(yield* fs.readFile(join(folder, name)));
       yield* publishDashboardAsset(
-        name,
+        path,
         bytes,
         (key) =>
           fetch(client.presign(key, { method: "GET", expiresIn: 60 }), { redirect: "error" }),
@@ -62,7 +55,7 @@ const publish = Effect.gen(function* () {
       );
     }
 
-    yield* Effect.logInfo("Verified immutable dashboard assets", { count: entries.length });
+    yield* Effect.logInfo("Verified immutable site assets", { count: entries.length });
   }
 });
 
