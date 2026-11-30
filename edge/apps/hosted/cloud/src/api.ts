@@ -1,5 +1,4 @@
 import { AlchemyContext } from "alchemy/AlchemyContext";
-import * as Cloudflare from "alchemy/Cloudflare";
 import { BuyerAccess, search, searchForBuyer, SearchSpec } from "@junkyard-index/search";
 import { AlertRequest, matchAlert } from "@junkyard-index/search/alert-match";
 import { ByteSize, Config, Effect, Option, Schema } from "effect";
@@ -11,7 +10,8 @@ import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/orac
 
 import { workerBuild } from "./infrastructure/worker-build.ts";
 
-export class Api extends Cloudflare.Worker<Api, {}>()("Api") {}
+import { Api } from "./infrastructure/api-worker.ts";
+import { readCarSitemap } from "./car-sitemap.ts";
 
 const queryReady = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -104,12 +104,22 @@ export default Api.make(
 
         const matching = req.method === "POST" && path === "/internal/alert-match";
 
-        if (!ready && !searching && !matching) return HttpServerResponse.empty({ status: 404 });
+        const catalog =
+          (req.method === "GET" || req.method === "HEAD") && path === "/cars/sitemap.xml";
+
+        if (!ready && !searching && !matching && !catalog)
+          return HttpServerResponse.empty({ status: 404 });
 
         if (!(yield* hasOracleAccess(req.headers.authorization)))
           return HttpServerResponse.empty({ status: 401 });
 
-        const action = searching ? querySearch(path) : matching ? queryAlert : queryReady;
+        const action = searching
+          ? querySearch(path)
+          : matching
+            ? queryAlert
+            : catalog
+              ? readCarSitemap
+              : queryReady;
 
         return yield* action.pipe(
           Effect.provide(database),
