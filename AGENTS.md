@@ -59,3 +59,15 @@ When a supported Junkyard Index workflow exposes a reproducible defect in Junkya
 For a confirmed Junkyard Index defect, follow [`.agents/skills/repair-repository-friction/SKILL.md`](.agents/skills/repair-repository-friction/SKILL.md). This is standing authorization to fix Junkyard Index code, create or update a dedicated branch and pull request, and babysit its current head until required checks pass and no actionable review thread remains. It does not authorize merging the pull request.
 
 When T3 Code thread orchestration is available and the repair can be separated from the original task, launch a new top-level T3 Code thread with its own isolated worktree using `t3_thread_launch` and an explicit `workspaceStrategy`. This is standing authorization to create that repair thread. Do not assign repair ownership to a subagent. Include the skill, reproduction evidence, scope, and discovering thread ID in the launch message, and retain the returned thread ID for coordination. The discovering agent owns the diagnosis, minimized reproduction, and final retest. The repair thread owns the regression test, root-cause fix, branch, pull request, and review loop. The discovering agent must receive the repair evidence and rerun the original workflow before reporting its task complete. Review subagents within the repair thread remain allowed. Run the same skill directly when T3 Code thread orchestration is unavailable or the work cannot be separated cleanly.
+
+## Parallel rewrite
+
+Read `docs/rewrite-plan.md` at the start of each phase. Run
+`bash scripts/rewrite/pull-references.sh` to populate the ignored
+`.reference/` directory at the revisions in `references.lock.json`.
+
+- For public URLs, SEO, search, crawler behavior, account and billing flows, read the pinned Junkyard Index implementation and verify it against the production oracles.
+- For repository layout, Worker layers, database bindings, build and deploy, read Executor's `apps/hosted/cloud`, marketing app and relevant packages. Read `patches/` before adopting a patched dependency.
+- For Effect APIs and tests, use the pinned `effect` release. `effect-smol` records the earlier v4 beta implementation.
+- For named Alchemy profiles and import fences, read `rat-stack`. For vendored rule updates, compare the pinned `anti-slop` source and installer.
+- Keep reference code out of the runtime import graph. Keep raw production logs, account data and credentials out of Git.
