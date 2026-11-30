@@ -13,6 +13,7 @@
     "./make-route": "./src/make-route.ts",
     "./make-pages": "./src/make-pages.ts",
     "./region-directory": "./src/region-directory.ts",
+    "./published-vehicle": "./src/published-vehicle.ts",
     "./canonical-make": "./src/canonical-make.ts"
   },
   "dependencies": {
