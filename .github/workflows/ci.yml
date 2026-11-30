@@ -24,9 +24,12 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Verify the parallel stack
         working-directory: edge
+        env:
+          CARS_MAKE_BOARD: '[{"name":"Ford","href":"/cars/ford","count":20,"common":true},{"name":"AMC","href":"/cars/amc","count":2,"common":false}]'
         run: |
           bun install --frozen-lockfile
           bun run check
+          test -s apps/marketing/dist/cars/index.html
           bun run --cwd apps/hosted/cloud check:crawl-budget
           bun run --cwd apps/hosted/cloud check:reconciliation
       - run: bun run lint
