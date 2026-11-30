@@ -29,6 +29,7 @@ import { createAuth } from "./migrations/auth.ts";
 import { createTulsaPairing } from "./migrations/tulsa-pairing.ts";
 import { createAlertPreferences } from "./migrations/alert-preferences.ts";
 
+import { createDefaultCountReceipt } from "./migrations/default-count-receipt.ts";
 import { createFormInbox } from "./migrations/form-inbox.ts";
 
 const migrate = PgMigrator.run({
@@ -58,6 +59,7 @@ const migrate = PgMigrator.run({
     "23_guest_phrase_fields": indexGuestPhraseFields,
     "24_alert_preferences": createAlertPreferences,
     "25_tulsa_pairing": createTulsaPairing,
+    "26_default_count_receipt": createDefaultCountReceipt,
   }),
 });
 
