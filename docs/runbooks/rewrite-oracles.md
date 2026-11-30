@@ -363,6 +363,28 @@ differences and 29 incorrect statuses. Marketing uploaded at 251.14 KB and
 started in 41 ms. The API uploaded at 472.81 KB and started in 161 ms.
 Incremental fixed monthly cost on both services was $0.
 
+### Missing public pages
+
+The November 30 candidate archive matched production on the missing-page
+fixture, including HTTP 404, one noindex directive, the page title,
+description, three main text blocks and 25 navigation or recovery links.
+The nested missing URL also returned the recovery page. Its HEAD response
+returned 404 with zero body bytes. Removing a trailing slash preserved the
+query in the 308 redirect. An unauthenticated request to the private Worker
+returned 401. The first probes after upload saw two old responses before
+the deployed fixture and redirect matched production.
+
+Chromium measured the two recovery links at 202 by 36 and 162 by 36 CSS
+pixels on both sites at viewport widths of 390 and 1,280 pixels. The links
+matched in destination, font size, corner radius and foreground and
+background colors in light and dark mode. The candidate sign-in link
+retained the nested missing URL and its query string.
+
+The full judge matched 11 of 40 routes. It exited 1 with 99 differing
+fields, including 29 incorrect statuses. All five sitemaps still matched.
+Cloudflare reported 39 ms startup and a 251.22 KB Marketing upload.
+Incremental fixed monthly cost was $0 on Cloudflare and PlanetScale.
+
 ## Paid alert matching
 
 Run the preview judge on the private projector and alert fixture. It rebuilds the

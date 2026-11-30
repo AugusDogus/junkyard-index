@@ -5,6 +5,7 @@ interface Props {
   pageTitle?: string;
   description?: string;
   canonicalPath?: string;
+  notFound?: boolean;
 }
 
 const siteName = "Junkyard Index";
@@ -23,8 +24,8 @@ const imageAlt = "Junkyard Index: search salvage yard inventory across yard netw
 <meta name="author" content={siteName} />
 <meta name="creator" content={siteName} />
 <meta name="keywords" content="junkyard,salvage yard,auto parts,used car parts,pick your part,LKQ,Row52,self-service auto parts,car parts search,junkyard inventory" />
-<meta name="robots" content="index, follow" />
-<meta name="googlebot" content="index, follow, max-video-preview:-1, max-image-preview:large, max-snippet:-1" />
+<meta name="robots" content={Astro.props.notFound ? "noindex" : "index, follow"} />
+{!Astro.props.notFound && <meta name="googlebot" content="index, follow, max-video-preview:-1, max-image-preview:large, max-snippet:-1" />}
 {canonical && <link rel="canonical" href={canonical} />}
 {canonical && <meta property="og:url" content={canonical} />}
 <meta property="og:title" content={title} />

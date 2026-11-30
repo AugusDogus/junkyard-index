@@ -1,0 +1,21 @@
+---
+import SiteHead from "../components/SiteHead.astro";
+import PublicLayout from "../layouts/PublicLayout.astro";
+
+const button = "board-step inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap border px-4 py-2 text-sm font-medium outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-focus active:translate-y-px";
+---
+<PublicLayout mainClass="shell flex-1 pt-8 pb-24 sm:pt-12 sm:pb-32" returnPath={null}>
+  <SiteHead slot="head" pageTitle="Page not found" notFound />
+  <div class="mx-auto max-w-xl py-12 text-center">
+    <p class="text-muted-foreground text-sm">404</p>
+    <h1 class="mt-2 text-3xl font-medium tracking-tight text-balance">We couldn't find that page</h1>
+    <p class="text-muted-foreground mt-3 text-pretty">
+      The link may be old, or a yard may have stopped listing its inventory.
+      Every yard we track is listed by state, and search covers all of them at once.
+    </p>
+    <div class="mt-6 flex flex-wrap justify-center gap-2">
+      <a href="/junkyards" class:list={[button, "border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover"]}>Browse yards by state</a>
+      <a href="/search" class:list={[button, "border-rule-strong bg-transparent text-ink hover:border-ink"]}>Search inventory</a>
+    </div>
+  </div>
+</PublicLayout>

@@ -21,12 +21,14 @@ export function comparePublicPages(expected: PublicArchive, candidate: PublicArc
       "canonicals",
       "directives",
       "jsonld",
-      "legalContent",
       "robots",
     ] as const) {
       if (!isDeepStrictEqual(before[field], after[field]))
         differences.push({ path, field, count: 1 });
     }
+
+    if (before.pageContent && !isDeepStrictEqual(before.pageContent, after.pageContent))
+      differences.push({ path, field: "pageContent", count: 1 });
 
     if (before.sitemap && !after.sitemap)
       differences.push({ path, field: "missingSitemapUrl", count: before.sitemap.size });
