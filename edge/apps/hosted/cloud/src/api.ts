@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import * as Cloudflare from "alchemy/Cloudflare";
-import { search, SearchSpec } from "@junkyard-index/search";
+import { BuyerAccess, search, searchForBuyer, SearchSpec } from "@junkyard-index/search";
 import { ByteSize, Config, Effect, Option, Redacted, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -30,24 +30,32 @@ const queryReady = Effect.gen(function* () {
   return HttpServerResponse.empty({ status: 204 });
 });
 
-const querySearch = Effect.gen(function* () {
-  const request = yield* HttpServerRequest.HttpServerRequest;
+const BuyerQuery = Schema.Struct({ access: BuyerAccess, spec: SearchSpec });
+const strict = { onExcessProperty: "error" } as const;
 
-  const spec = yield* request.json.pipe(
-    Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(32)),
-    Effect.flatMap((input) =>
-      Schema.decodeUnknownEffect(SearchSpec)(input, { onExcessProperty: "error" }),
-    ),
-    Effect.option,
-  );
+const querySearch = (path: "/internal/search" | "/internal/buyer-search") =>
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
 
-  if (Option.isNone(spec)) return HttpServerResponse.empty({ status: 400 });
-  const result = yield* search(spec.value);
+    const operation = yield* request.json.pipe(
+      Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(32)),
+      Effect.flatMap((input) =>
+        path === "/internal/buyer-search"
+          ? Schema.decodeUnknownEffect(BuyerQuery)(input, strict).pipe(
+              Effect.map(({ access, spec }) => searchForBuyer(access, spec)),
+            )
+          : Schema.decodeUnknownEffect(SearchSpec)(input, strict).pipe(Effect.map(search)),
+      ),
+      Effect.option,
+    );
 
-  return yield* HttpServerResponse.json(result, {
-    headers: { "cache-control": "private, no-store" },
+    if (Option.isNone(operation)) return HttpServerResponse.empty({ status: 400 });
+    const result = yield* operation.value;
+
+    return yield* HttpServerResponse.json(result, {
+      headers: { "cache-control": "private, no-store" },
+    });
   });
-});
 
 export default Api.make(
   Effect.gen(function* () {
@@ -69,7 +77,10 @@ export default Api.make(
 
         const path = new URL(req.originalUrl).pathname;
         const ready = req.method === "GET" && path === "/internal/ready";
-        const searching = req.method === "POST" && path === "/internal/search";
+
+        const searching =
+          req.method === "POST" &&
+          (path === "/internal/search" || path === "/internal/buyer-search");
 
         if (!ready && !searching) return HttpServerResponse.empty({ status: 404 });
         const expected = yield* key.pipe(Effect.orDie);
@@ -82,7 +93,7 @@ export default Api.make(
         )
           return HttpServerResponse.empty({ status: 401 });
 
-        return yield* (ready ? queryReady : querySearch).pipe(
+        return yield* (path === "/internal/ready" ? queryReady : querySearch(path)).pipe(
           Effect.provide(database),
           Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
         );
