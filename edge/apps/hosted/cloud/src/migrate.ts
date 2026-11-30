@@ -32,6 +32,8 @@ import { createAlertPreferences } from "./migrations/alert-preferences.ts";
 import { createDefaultCountReceipt } from "./migrations/default-count-receipt.ts";
 import { createFormInbox } from "./migrations/form-inbox.ts";
 
+import { createAlertHandoff } from "./migrations/alert-handoff.ts";
+
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
     "1_inventory": createInventory,
@@ -60,6 +62,7 @@ const migrate = PgMigrator.run({
     "24_alert_preferences": createAlertPreferences,
     "25_tulsa_pairing": createTulsaPairing,
     "26_default_count_receipt": createDefaultCountReceipt,
+    "27_alert_handoff": createAlertHandoff,
   }),
 });
 
