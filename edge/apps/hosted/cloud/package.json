@@ -37,6 +37,8 @@
     "check:auth-schema": "bash scripts/with-test-postgres.sh bash scripts/check-auth-schema.sh",
     "check:account-session": "bash scripts/with-test-postgres.sh bash scripts/check-account-session.sh",
     "check:account-worker": "bash scripts/with-test-postgres.sh bash scripts/check-account-worker.sh",
+    "verify:transferred-session": "bun scripts/verify-transferred-session.ts",
+    "check:auth-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-auth-transfer.sh",
     "verify:account-session": "bun scripts/verify-account-session.ts"
   },
   "dependencies": {

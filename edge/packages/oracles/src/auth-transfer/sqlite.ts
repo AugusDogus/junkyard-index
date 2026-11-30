@@ -5,8 +5,8 @@ import { Schema } from "effect";
 
 export type AuthSqlite = Libsql.Database;
 
-// Turso uses this libSQL generation's SQLite printf and JSON encoding. Other
-// SQLite versions can spell the last digit of a REAL differently for %!.26g.
+// The legacy app pins this libSQL build. Newer SQLite versions can spell the
+// last digit of a REAL differently for %!.26g. Check the fenced server receipts too.
 export function openSqlite(
   location: ":memory:" | { readonly path: string; readonly mode: "ro" | "rw" },
 ) {
