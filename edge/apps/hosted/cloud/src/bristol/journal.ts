@@ -57,23 +57,62 @@ export function documentJournal(
     ),
   );
 
-  const prior: DocumentJournal["prior"] = (id) =>
+  const journal = bodyJournal(bucket, receiptKey, ordinal, url);
+
+  return {
+    intent,
+    save: journal.save,
+    prior: (id) =>
+      journal
+        .prior(id)
+        .pipe(Effect.catchTag("InvalidStoredObservation", (error) => fail(error.message))),
+  };
+}
+
+export function pairedReceiptKey(day: string, ordinal: number, attempt: string) {
+  return `paired/bristol/${day}/${ordinal}/${attempt}`;
+}
+
+export class InvalidStoredObservation extends Schema.TaggedError<InvalidStoredObservation>()(
+  "InvalidStoredObservation",
+  { message: Schema.String },
+) {}
+
+export function storedObservation(
+  bucket: Pick<R2.ReadBucketClient, "get">,
+  receiptKey: string,
+  ordinal: number,
+  url: string,
+) {
+  const fail = (message: string) => new ReceiptUnavailable({ ordinal, url, message });
+
+  return (id: string) =>
     Effect.gen(function* () {
-      const object = yield* bucket.get(receiptKey);
+      const object = yield* bucket
+        .get(receiptKey)
+        .pipe(Effect.mapError(() => fail("Could not read Bristol receipt from R2.")));
 
       if (!object) return null;
 
-      if (object.size > ALSHNED_MAX_BYTES) return yield* fail("Bristol receipt oversized.");
+      if (object.size > ALSHNED_MAX_BYTES)
+        return yield* new InvalidStoredObservation({ message: "Bristol receipt oversized." });
 
       const meta = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Metadata))(
         object.customMetadata?.receipt,
+      ).pipe(
+        Effect.mapError(
+          () => new InvalidStoredObservation({ message: "Invalid Bristol receipt metadata." }),
+        ),
       );
 
-      const bytes = yield* object.bytes();
+      const bytes = yield* object
+        .bytes()
+        .pipe(Effect.mapError(() => fail("Could not read Bristol response bytes from R2.")));
 
       const html = yield* Effect.try({
         try: () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
-        catch: () => fail("Bristol receipt is not valid UTF-8."),
+        catch: () =>
+          new InvalidStoredObservation({ message: "Bristol receipt is not valid UTF-8." }),
       });
 
       const { outcome, rejection } = meta.observation;
@@ -87,15 +126,22 @@ export function documentJournal(
         accepted !== hasBody ||
         (accepted && !(outcome.kind === "response" && outcome.status === 200 && !outcome.challenge))
       )
-        return yield* fail("Bristol receipt identity, body or observation changed.");
+        return yield* new InvalidStoredObservation({
+          message: "Bristol receipt identity, body or observation changed.",
+        });
 
       return { observation: meta.observation, html };
-    }).pipe(
-      Effect.provide(RuntimeContext.phantom),
-      Effect.mapError(() =>
-        fail("Could not verify stored Bristol receipt. Retain its charged attempt."),
-      ),
-    );
+    }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+export function bodyJournal(
+  bucket: R2.ReadWriteBucketClient,
+  receiptKey: string,
+  ordinal: number,
+  url: string,
+) {
+  const fail = (message: string) => new ReceiptUnavailable({ ordinal, url, message });
+  const prior = storedObservation(bucket, receiptKey, ordinal, url);
 
   const save: DocumentJournal["save"] = (id, received) =>
     Effect.gen(function* () {
@@ -120,5 +166,5 @@ export function documentJournal(
       ),
     );
 
-  return { intent, prior, save };
+  return { prior, save };
 }

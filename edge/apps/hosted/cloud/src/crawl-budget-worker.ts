@@ -2,7 +2,11 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { ByteSize, Config, Effect, Option, Redacted, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { admit, finish } from "./crawl-budget/authority.ts";
+import { storedObservation } from "./bristol/journal.ts";
+import { ordinaryDocument } from "./bristol/ordinary-document.ts";
+import { BristolDemand } from "./bristol/pairing.ts";
+import { crawlReceipts } from "./infrastructure/crawl-receipts.ts";
+import { admit, admitBristolFallback, finish } from "./crawl-budget/authority.ts";
 import { Admission, Completion, Stack } from "./crawl-budget/protocol.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
@@ -22,6 +26,12 @@ const keyFor = (stack: Stack) =>
 
 const digest = (text: string) => createHash("sha256").update(text).digest();
 const strict = { onExcessProperty: "error" } as const;
+
+const Fallback = Schema.Struct({
+  day: BristolDemand.fields.day,
+  runId: BristolDemand.fields.runId,
+  attempt: Admission,
+});
 
 const commands = Schema.Tuple([
   Schema.Literal(""),
@@ -52,18 +62,28 @@ export default CrawlBudget.make(
   Effect.gen(function* () {
     const database = yield* requestDatabase;
 
+    const receipts = yield* Cloudflare.R2.ReadBucket(crawlReceipts).pipe(
+      Effect.provide(Cloudflare.R2.ReadBucketBinding),
+    );
+
     return {
       fetch: Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
 
-        const route = Schema.decodeUnknownOption(commands)(
-          new URL(request.originalUrl).pathname.split("/"),
-        );
+        const path = new URL(request.originalUrl).pathname;
+        const route = Schema.decodeUnknownOption(commands)(path.split("/"));
+        const ordinary = path === "/v1/vercel/bristol/document";
+        const fallback = path === "/v1/vercel/bristol/fallback-admit";
 
-        if (Option.isNone(route)) return empty(404);
+        if (!ordinary && !fallback && Option.isNone(route)) return empty(404);
 
         if (request.method !== "POST") return empty(405);
-        const [, , stack, command] = route.value;
+
+        const [, , stack, command] = Option.getOrElse(
+          route,
+          () => ["", "v1", "vercel", "document"] as const,
+        );
+
         const key = yield* keyFor(stack).pipe(Effect.orDie);
 
         if (
@@ -77,6 +97,40 @@ export default CrawlBudget.make(
         const body = request.json.pipe(
           Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(16)),
         );
+
+        if (fallback) {
+          const receipt = yield* body.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(Fallback, strict)),
+            Effect.option,
+          );
+
+          if (Option.isNone(receipt)) return empty(400);
+          const { attempt, day, runId } = receipt.value;
+
+          return yield* admitBristolFallback(attempt, day, runId).pipe(
+            Effect.provide(database),
+            Effect.flatMap((result) =>
+              HttpServerResponse.json(result, { headers: privateHeaders }),
+            ),
+            Effect.catch(() => Effect.succeed(empty(503))),
+          );
+        }
+
+        if (command === "document") {
+          const demand = yield* body.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(BristolDemand, strict)),
+            Effect.option,
+          );
+
+          if (Option.isNone(demand)) return empty(400);
+
+          return yield* ordinaryDocument(demand.value, (key, ordinal, url, id) =>
+            storedObservation(receipts, key, ordinal, url)(id),
+          ).pipe(
+            Effect.provide(database),
+            Effect.catch(() => Effect.succeed(empty(503))),
+          );
+        }
 
         if (command === "admit") {
           const attempt = yield* body.pipe(

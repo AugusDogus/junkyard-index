@@ -10,7 +10,8 @@ import {
 } from "@junkyard-index/crawlers/bristol-census";
 import { censusDigest } from "@junkyard-index/crawlers/bristol-archive";
 import { publishBristol } from "../bristol/publish.ts";
-import { documentJournal } from "../bristol/journal.ts";
+import { pairedWorkerDocument, bristolMode } from "../bristol/paired-document.ts";
+import { bodyJournal, pairedReceiptKey, documentJournal } from "../bristol/journal.ts";
 import { liveDocument } from "../bristol/live-document.ts";
 import { admit, finish } from "../crawl-budget/authority.ts";
 import { crawlReceipts } from "./crawl-receipts.ts";
@@ -55,6 +56,15 @@ export class BristolDaily extends Cloudflare.Workflow<BristolDaily>()(
           effect: previousBristolAcceptedCount.pipe(Effect.provide(database)),
         });
 
+        const mode = yield* step.do({
+          name: "physical-transport-mode",
+          effect: bristolMode(day).pipe(Effect.provide(database)),
+        });
+
+        if (mode === "vercel-only")
+          return yield* Effect.fail("Bristol is fenced for direct Vercel fallback.");
+        let documents = 0;
+
         const result = yield* runBristolCensus({
           id: event.instanceId,
           startedAt,
@@ -62,12 +72,18 @@ export class BristolDaily extends Cloudflare.Workflow<BristolDaily>()(
         }).pipe(
           Effect.provideService(BristolStep, (ordinal, _url, work) =>
             Effect.gen(function* () {
+              documents = ordinal + 1;
+
               if (ordinal > 0) yield* step.sleep("pace-" + ordinal, 2500);
 
               return yield* step.do({
                 name: "document-" + ordinal,
                 effect: work,
-                retries: { limit: 2, delay: "5 seconds", backoff: "constant" },
+                retries: {
+                  limit: mode === "paired" ? 120 : 2,
+                  delay: "5 seconds",
+                  backoff: "constant",
+                },
               });
             }),
           ),
@@ -81,6 +97,15 @@ export class BristolDaily extends Cloudflare.Workflow<BristolDaily>()(
 
                 if (now < startedAt || now >= end)
                   return yield* failure("Bristol evidence window expired before origin admission.");
+
+                if (mode === "paired")
+                  return yield* pairedWorkerDocument(day, startedAt, ordinal, url, {
+                    journal: (id) =>
+                      bodyJournal(bucket, pairedReceiptKey(day, ordinal, id), ordinal, url),
+                    send: (to, init) => fetch(to, init),
+                    wall: () => Date.now(),
+                    mono: () => performance.now(),
+                  }).pipe(Effect.provide(database));
                 const journal = documentJournal(bucket, day, ordinal, url);
 
                 return yield* liveDocument(ordinal, url, journal, {
@@ -143,9 +168,11 @@ export class BristolDaily extends Cloudflare.Workflow<BristolDaily>()(
               );
             const raw = yield* object.text();
 
-            return yield* publishBristol({ day, startedAt, digest }, raw).pipe(
-              Effect.provide(database),
-            );
+            return yield* publishBristol(
+              { day, startedAt, digest },
+              raw,
+              mode === "paired" ? documents : undefined,
+            ).pipe(Effect.provide(database));
           }).pipe(Effect.provide(RuntimeContext.phantom)),
         });
 
