@@ -1,9 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import * as Sentry from "@sentry/nextjs";
+import { once } from "node:events";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
+import { CrawlTraffic, crawlTraffic } from "./crawl-traffic";
 import {
   acquireDirectPypSession,
   parsePypDirectoryHtml,
@@ -79,6 +82,7 @@ test("curl carries session headers, retries transient failures, and rejects perm
   let exhaustedAttempts = 0;
   let nonstandardServerErrorAttempts = 0;
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
       const url = new URL(request.url);
@@ -98,7 +102,10 @@ test("curl carries session headers, retries transient failures, and rejects perm
         referer: request.headers.get("referer"),
       });
       if (url.searchParams.get("page") === "1") {
-        return new Response("blocked", { status: 403 });
+        return new Response("blocked", {
+          status: 403,
+          headers: { "CF-Mitigated": "Challenge" },
+        });
       }
       if (url.searchParams.get("page") === "2" && transientAttempts++ === 0) {
         return new Response("temporarily unavailable", { status: 503 });
@@ -159,7 +166,8 @@ test("curl carries session headers, retries transient failures, and rejects perm
   const temporaryRoot = await mkdtemp(join(tmpdir(), "pyp-session-test-"));
   const retryLogs = spyOn(Sentry.logger, "warn").mockImplementation(() => {});
   try {
-    const result = await Effect.runPromise(
+    const traffic = new CrawlTraffic();
+    const result = await crawlTraffic.run(traffic, () =>
       Effect.scoped(
         Effect.gen(function* () {
           const session = yield* acquireDirectPypSession({
@@ -194,7 +202,23 @@ test("curl carries session headers, retries transient failures, and rejects perm
             recoveredServerError,
           };
         }),
-      ),
+      ).pipe(Effect.runPromise),
+    );
+    expect(traffic.rows()).toEqual(
+      [
+        { yard: undefined, status: 200, challenge: false, count: 1 },
+        { yard: "1265", status: 200, challenge: false, count: 5 },
+        { yard: "1265", status: 403, challenge: true, count: 1 },
+        { yard: "1265", status: 503, challenge: false, count: 4 },
+        { yard: "1265", status: 529, challenge: false, count: 1 },
+      ].map(({ yard, status, challenge, count }) => ({
+        utcDay: expect.any(Number),
+        host: "127.0.0.1",
+        transport: "http",
+        ...(yard && { yard }),
+        outcome: { kind: "response", status, challenge },
+        count,
+      })),
     );
 
     expect(result.locations).toHaveLength(20);
@@ -238,5 +262,42 @@ test("curl carries session headers, retries transient failures, and rejects perm
     retryLogs.mockRestore();
     server.stop(true);
     await rm(temporaryRoot, { recursive: true, force: true });
+  }
+}, 10000);
+
+test("counts a sent curl request with no response and excludes connection refusals on retry", async () => {
+  const server = createServer((request) => {
+    server.close();
+    request.socket.destroy();
+  });
+  server.listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string")
+      throw new Error("Expected loopback port");
+    const traffic = new CrawlTraffic();
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const result = await crawlTraffic.run(traffic, () =>
+      acquireDirectPypSession({ baseUrl }).pipe(
+        Effect.scoped,
+        Effect.either,
+        Effect.runPromise,
+      ),
+    );
+    if (result._tag !== "Left")
+      throw new Error("Expected curl connection refusal on retry");
+    expect(result.left.message).toContain("curl exit 7");
+    expect(traffic.rows()).toEqual([
+      {
+        utcDay: expect.any(Number),
+        host: "127.0.0.1",
+        transport: "http",
+        outcome: { kind: "unanswered" },
+        count: 1,
+      },
+    ]);
+  } finally {
+    server.close();
   }
 }, 10000);

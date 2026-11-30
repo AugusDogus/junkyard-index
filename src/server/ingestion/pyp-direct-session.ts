@@ -1,12 +1,12 @@
-import { execFile } from "node:child_process";
+import { execFile, type ExecFileException } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import * as Sentry from "@sentry/nextjs";
 import { Effect, Scope } from "effect";
 import { API_ENDPOINTS } from "~/lib/constants";
 import type { Location } from "~/lib/types";
+import { crawlTraffic, type CrawlTraffic } from "./crawl-traffic";
 import { PypSessionError } from "./errors";
 import {
   decodePypFilterResponse,
@@ -23,7 +23,6 @@ export interface PypSession {
   ): Effect.Effect<PypFilterResponse, PypSessionError>;
 }
 
-const execFileAsync = promisify(execFile);
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const STATUS_MARKER = "\n__PYP_HTTP_STATUS__";
@@ -47,31 +46,49 @@ function toError(cause: unknown): Error {
   return cause instanceof Error ? cause : new Error(String(cause));
 }
 
-function curlFailure(cause: unknown): Error {
-  const code =
-    typeof cause === "object" && cause !== null && "code" in cause
-      ? cause.code
-      : "unknown";
-  const stderr =
-    typeof cause === "object" && cause !== null && "stderr" in cause
-      ? cause.stderr
-      : null;
-  const detail =
-    typeof stderr === "string"
-      ? stderr.trim().split("\n").at(-1)?.slice(0, 200)
-      : null;
-  const message = `PYP direct HTTP request failed (curl exit ${String(code)})${detail ? `: ${detail}` : ""}. Check PYP access from this runtime.`;
+function curlFailure({ code }: ExecFileException, stderr: string): Error {
+  const detail = stderr.trim().split("\n").at(-1)?.slice(0, 200);
+  const message = `PYP direct HTTP request failed (curl exit ${String(code ?? "unknown")})${detail ? `: ${detail}` : ""}. Check PYP access from this runtime.`;
   return typeof code === "number" && RETRYABLE_CURL_CODES.has(code)
     ? new RetryablePypRequestError(message)
     : new Error(message);
+}
+
+function recordCurlAttempt(
+  traffic: CrawlTraffic,
+  url: string,
+  yard: string | undefined,
+  startedAt: number,
+  metadata: string,
+  receivedBody: boolean,
+) {
+  const host = URL.parse(url)?.hostname;
+  if (!host) return;
+  const [code, requestBytes, mitigation] = metadata.split("\t");
+  const status = Number(code);
+  const answered = Number.isInteger(status) && status >= 200 && status <= 599;
+  // A killed process may omit write-out. A partial response body still proves a send.
+  const sent = Number(requestBytes) > 0 || receivedBody;
+  if (!answered && !sent) return;
+  const settle = traffic.dispatch(host, "http", startedAt, yard);
+  if (answered) {
+    settle({
+      kind: "response",
+      status,
+      challenge: mitigation?.trim().toLowerCase() === "challenge",
+    });
+  }
 }
 
 async function requestOnce(
   context: CurlContext,
   path: string,
   headers: string[],
+  yard?: string,
 ): Promise<string> {
   const url = `${context.baseUrl}${path}`;
+  const traffic = crawlTraffic.getStore();
+  const startedAt = Date.now();
   const args = [
     "--max-time",
     "45",
@@ -85,38 +102,48 @@ async function requestOnce(
     USER_AGENT,
     ...headers.flatMap((header) => ["--header", header]),
     "--write-out",
-    `${STATUS_MARKER}%{http_code}`,
+    `%{stderr}${STATUS_MARKER}%{http_code}${traffic ? "\t%{size_request}\t%header{cf-mitigated}" : ""}`,
     url,
   ];
-  let stdout: string;
-  try {
-    ({ stdout } = await execFileAsync("curl", args, {
-      timeout: 50_000,
-      maxBuffer: 8 * 1024 * 1024,
-    }));
-  } catch (cause) {
-    throw curlFailure(cause);
-  }
-  const marker = stdout.lastIndexOf(STATUS_MARKER);
-  if (marker === -1) throw new Error("PYP curl response omitted HTTP status");
-  const status = stdout.slice(marker + STATUS_MARKER.length);
+  const { error, body, stderr } = await new Promise<{
+    error: ExecFileException | null;
+    body: string;
+    stderr: string;
+  }>((resolve) => {
+    execFile(
+      "curl",
+      args,
+      { timeout: 50_000, maxBuffer: 8 * 1024 * 1024 },
+      (error, body, stderr) => resolve({ error, body, stderr }),
+    );
+  });
+  // curl writes metadata even on transfer errors. Keep it off the body channel
+  // and out of retry diagnostics, which can reach logs.
+  const [diagnostic = "", metadata = ""] = stderr.split(STATUS_MARKER, 2);
+  if (traffic)
+    recordCurlAttempt(traffic, url, yard, startedAt, metadata, body.length > 0);
+  if (error) throw curlFailure(error, diagnostic);
+  const [status] = metadata.split("\t", 1);
+  if (!status || !/^\d{3}$/.test(status))
+    throw new Error("PYP curl response omitted HTTP status");
   if (status !== "200") {
     const message = `PYP direct HTTP request returned status ${status}`;
     throw status === "429" || /^5\d\d$/.test(status)
       ? new RetryablePypRequestError(message)
       : new Error(message);
   }
-  return stdout.slice(0, marker);
+  return body;
 }
 
 async function request(
   context: CurlContext,
   path: string,
   headers: string[],
+  yard?: string,
 ): Promise<string> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await requestOnce(context, path, headers);
+      return await requestOnce(context, path, headers, yard);
     } catch (cause) {
       const delay = RETRY_DELAYS_MS[attempt];
       if (!(cause instanceof RetryablePypRequestError) || delay === undefined) {
@@ -217,14 +244,14 @@ async function openDirectState(options: {
 
 function directSession(state: DirectState): PypSession {
   const fetchRawFilterPage = (
-    storeCodes: string,
+    storeCode: string,
     pageNumber: number,
     pageSize: number,
   ) =>
     Effect.tryPromise({
       try: async (): Promise<unknown> => {
         const query = new URLSearchParams({
-          store: storeCodes,
+          store: storeCode,
           filter: "",
           page: String(pageNumber),
           pageSize: String(pageSize),
@@ -239,6 +266,7 @@ function directSession(state: DirectState): PypSession {
             "X-Requested-With: XMLHttpRequest",
             `RequestVerificationToken: ${state.csrfToken}`,
           ],
+          /^[a-zA-Z0-9_-]{1,128}$/.test(storeCode) ? storeCode : undefined,
         );
         return JSON.parse(body);
       },
