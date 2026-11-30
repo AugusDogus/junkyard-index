@@ -7,6 +7,7 @@ import { createCrawlBudget } from "./migrations/crawl-budget.ts";
 import {
   addLegacyInventoryPaths,
   addChainPages,
+  addRegionPages,
   createDirectorySitemaps,
 } from "./migrations/directory-sitemap.ts";
 import { createInventory } from "./migrations/inventory.ts";
@@ -27,6 +28,7 @@ const migrate = PgMigrator.run({
     "8_legacy_inventory_paths": addLegacyInventoryPaths,
     "9_make_board": addMakeBoard,
     "10_chain_pages": addChainPages,
+    "11_region_pages": addRegionPages,
   }),
 });
 

@@ -17,7 +17,8 @@
     "seed:car-catalog": "bun src/seed-car-catalog.ts",
     "seed:directory": "bun src/seed-directory.ts",
     "build:search": "bun src/build-search.ts",
-    "seed:chain-pages": "bun src/seed-chain-pages.ts"
+    "seed:chain-pages": "bun src/seed-chain-pages.ts",
+    "seed:region-pages": "bun src/seed-region-pages.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",

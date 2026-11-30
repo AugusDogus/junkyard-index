@@ -23,3 +23,9 @@ export const addChainPages = Effect.gen(function* () {
   yield* sql`ALTER TABLE inventory.directory_sitemap ADD COLUMN chain_pages jsonb
     CHECK (chain_pages IS NULL OR (kind='chains' AND jsonb_typeof(chain_pages)='array'))`;
 });
+
+export const addRegionPages = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE inventory.directory_sitemap ADD COLUMN region_pages jsonb
+    CHECK (region_pages IS NULL OR (kind='hubs' AND jsonb_typeof(region_pages)='object'))`;
+});
