@@ -115,6 +115,7 @@
         "effect": "4.1.4",
       },
       "devDependencies": {
+        "@distilled.cloud/cloudflare": "1.0.0-rc.13",
         "fast-check": "4.9.0",
         "playwright-core": "1.58.2",
       },
