@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { getYardDetails } from "./yard-details";
+import {
+  appleMapsUrl,
+  getYardDetails,
+  googleDirectionsUrl,
+} from "./yard-details";
 import { Yard } from "./yard";
 
 const inventory = {
@@ -50,7 +54,7 @@ describe("yard directory metadata", () => {
       { ...inventory, source: "row52" },
       parsed.data,
     );
-    expect(new URL(details.mapsUrl).searchParams.get("query")).toBe(
+    expect(new URL(details.mapsUrl).searchParams.get("destination")).toBe(
       "Kiker's U Pull It, 5795 Stockdale Rd, Paso Robles, CA, 93446",
     );
     expect(
@@ -60,16 +64,51 @@ describe("yard directory metadata", () => {
       ),
     ).toMatchObject({ address: "5795 Stockdale Rd", postalCode: "93446" });
   });
-  test("uses the stored business name and contact details, with an address-based map search", () => {
+  test("uses the stored business name and contact details, with address-based directions", () => {
     const details = getYardDetails(inventory, metadata);
     expect(details.name).toBe(metadata.name);
     expect(details.website?.kind).toBe("yard");
     expect(details.website?.href ?? null).toBe(metadata.websiteUrl);
     expect(details.phone).toBe(metadata.phone);
-    expect(new URL(details.mapsUrl).searchParams.get("query")).toBe(
+    expect(new URL(details.mapsUrl).searchParams.get("destination")).toBe(
       "Pull-A-Part - Montgomery, 4526 Norman Bridge Rd, Montgomery, AL, 36105",
     );
     expect(details.lat).toBe(inventory.lat);
+  });
+
+  test("routes to the yard in Google Maps and in Apple Maps", () => {
+    const details = getYardDetails(inventory, metadata);
+    const google = new URL(details.mapsUrl);
+    expect(`${google.origin}${google.pathname}`).toBe(
+      "https://www.google.com/maps/dir/",
+    );
+    expect(google.searchParams.get("api")).toBe("1");
+    expect(google.searchParams.get("destination")).toBe(
+      "Pull-A-Part - Montgomery, 4526 Norman Bridge Rd, Montgomery, AL, 36105",
+    );
+    const apple = new URL(details.appleMapsUrl);
+    expect(`${apple.origin}${apple.pathname}`).toBe("https://maps.apple.com/");
+    expect(apple.searchParams.get("daddr")).toBe(
+      "4526 Norman Bridge Rd, Montgomery, AL, 36105",
+    );
+    expect(apple.searchParams.get("q")).toBe("Pull-A-Part - Montgomery");
+  });
+
+  test("routes to the yard by name and city when its street is unknown", () => {
+    const yard = {
+      name: "Kiker's U Pull It",
+      address: null,
+      city: "Paso Robles",
+      state: "CA",
+    };
+    expect(
+      new URL(googleDirectionsUrl(yard)).searchParams.get("destination"),
+    ).toBe("Kiker's U Pull It, Paso Robles, CA");
+    const apple = new URL(appleMapsUrl(yard));
+    expect(apple.searchParams.get("daddr")).toBe(
+      "Kiker's U Pull It, Paso Robles, CA",
+    );
+    expect(apple.searchParams.get("q")).toBe("Kiker's U Pull It");
   });
 
   test("prefers yard coordinates over inventory ZIP centroids", () => {

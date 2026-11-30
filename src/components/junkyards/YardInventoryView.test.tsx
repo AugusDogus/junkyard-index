@@ -168,6 +168,21 @@ describe("YardInventoryView pages", () => {
   });
 });
 
+describe("YardInventoryView directions", () => {
+  test("offers Google Maps directions and Apple Maps side by side", async () => {
+    const html = await render(
+      props([vehicle("VIN00001", "2026-10-01T00:00:00.000Z")]),
+    );
+    const escaped = (url: string) => url.replaceAll("&", "&amp;");
+    expect(html).toContain(`href="${escaped(yard.mapsUrl)}"`);
+    expect(html).toContain(`href="${escaped(yard.appleMapsUrl)}"`);
+    expect(yard.mapsUrl).toStartWith("https://www.google.com/maps/dir/");
+    expect(yard.appleMapsUrl).toStartWith("https://maps.apple.com/");
+    expect(text(html)).toContain("Directions");
+    expect(text(html)).toContain("Apple Maps");
+  });
+});
+
 describe("YardInventoryView staleness", () => {
   const vehicles = [vehicle("VIN00001", "2026-11-01T00:00:00.000Z")];
   const daysAgo = (days: number) =>

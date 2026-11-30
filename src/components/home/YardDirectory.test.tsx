@@ -16,7 +16,8 @@ const yards: MapYard[] = Array.from({ length: 382 }, (_, index) => ({
   address: "123 Main St",
   phone: "555-123-4567",
   email: "yard@example.com",
-  mapsUrl: "https://www.google.com/maps/search/?api=1&query=Yard",
+  mapsUrl: "https://www.google.com/maps/dir/?api=1&destination=Yard",
+  appleMapsUrl: "https://maps.apple.com/?daddr=Yard&q=Yard",
   path: { href: `/junkyards/california/yard-${index}` },
   website: { href: "https://example.com", kind: "yard" },
 }));
@@ -35,11 +36,28 @@ test("directory renders a bounded window with crawlable inventory links", () => 
     buttons.filter((button) => button.includes('tabindex="0"')),
   ).toHaveLength(1);
   const links = html.match(/<a[^>]*>/g) ?? [];
-  // Only the active yard's inventory, website, maps, phone, and email join Tab order.
-  expect(links.filter((link) => link.includes('tabindex="0"'))).toHaveLength(5);
+  // Only the active yard's inventory, website, two directions, phone, and email join Tab order.
+  expect(links.filter((link) => link.includes('tabindex="0"'))).toHaveLength(6);
   expect(
     links.filter((link) => link.includes('tabindex="-1"')).length,
   ).toBeGreaterThan(0);
+});
+
+test("each yard links to Google Maps directions and to Apple Maps", () => {
+  const html = renderToStaticMarkup(
+    <YardDirectory yards={yards} selected={null} onSelect={() => {}} />,
+  );
+  expect(html).toContain(
+    'href="https://www.google.com/maps/dir/?api=1&amp;destination=Yard"',
+  );
+  expect(html).toContain('aria-label="Directions to Yard 0 in City, CA');
+  expect(html).toContain(
+    'href="https://maps.apple.com/?daddr=Yard&amp;q=Yard"',
+  );
+  expect(html).toContain(
+    'aria-label="Apple Maps directions to Yard 0 in City, CA',
+  );
+  expect(html).not.toContain("on Google Maps");
 });
 
 test("an empty directory explains how to recover", () => {

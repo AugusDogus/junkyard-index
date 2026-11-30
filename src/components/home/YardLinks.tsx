@@ -47,10 +47,20 @@ export function YardLinks({
         href={yard.mapsUrl}
         target="_blank"
         rel="noopener noreferrer"
-        aria-label={`Find ${yard.name} in ${yard.city}, ${yard.state} on Google Maps (opens in a new tab)`}
+        aria-label={`Directions to ${yard.name} in ${yard.city}, ${yard.state} (opens in a new tab)`}
         className={linkClassName}
       >
-        <MapPin className="size-3 shrink-0" aria-hidden="true" /> Maps
+        <MapPin className="size-3 shrink-0" aria-hidden="true" /> Directions
+      </a>
+      <a
+        tabIndex={tabIndex}
+        href={yard.appleMapsUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`Apple Maps directions to ${yard.name} in ${yard.city}, ${yard.state} (opens in a new tab)`}
+        className={linkClassName}
+      >
+        Apple Maps
       </a>
       <div className="ml-auto flex items-center gap-1">
         {phoneHref && yard.phone && (

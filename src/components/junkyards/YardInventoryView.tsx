@@ -426,6 +426,17 @@ function YardContact({
             <ArrowUpRight aria-hidden="true" data-icon="inline-end" />
           </a>
         </Button>
+        <Button
+          asChild
+          variant="outline"
+          size="xl"
+          className="active:bg-paper-2"
+        >
+          <a href={yard.appleMapsUrl} target="_blank" rel="noopener noreferrer">
+            Apple Maps
+            <ArrowUpRight aria-hidden="true" data-icon="inline-end" />
+          </a>
+        </Button>
         {yard.website && (
           <Button
             asChild
