@@ -8,10 +8,12 @@
     "plan": "alchemy plan --profile junkyard-index-rewrite",
     "deploy": "alchemy deploy --profile junkyard-index-rewrite",
     "migrate": "bun src/migrate.ts",
-    "seed:inventory": "bun src/seed-inventory.ts"
+    "seed:inventory": "bun src/seed-inventory.ts",
+    "build:search": "bun src/build-search.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
+    "@junkyard-index/inventory": "workspace:*",
     "alchemy": "2.0.0-beta.80",
     "effect": "4.1.4"
   },
