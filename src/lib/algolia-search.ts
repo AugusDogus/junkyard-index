@@ -1,3 +1,4 @@
+import { serverSearchWitness } from "./server-search-witness";
 import { MakeFilter } from "~/lib/make-filter";
 import { withFullServiceCount } from "~/lib/full-service-search";
 import { SearchYearQuery } from "~/lib/search-year-query";
@@ -55,7 +56,10 @@ async function liteSearchClient(): Promise<{
   client: LiteClient;
   apiKey: string | null;
 }> {
-  if (serverSearchClient) return { client: serverSearchClient, apiKey: null };
+  if (serverSearchClient) {
+    serverSearchWitness()?.attach(serverSearchClient.transporter.requester);
+    return { client: serverSearchClient, apiKey: null };
+  }
   const apiKey = await browserSearchKey.current();
   if (!browserSearchClient) {
     // Meter browser calls for analytics, below the memo so searches it

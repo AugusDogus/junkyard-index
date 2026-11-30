@@ -12,6 +12,7 @@ import { InstantSearchNext } from "react-instantsearch-nextjs";
 import { useInstantSearchContext } from "react-instantsearch";
 import { ErrorBoundary } from "~/components/ErrorBoundary";
 import { HiddenSourcesProvider } from "~/components/HiddenSourcesContext";
+import { serverSearchWitness } from "~/lib/server-search-witness";
 import { SearchErrorFallback } from "~/components/search/SearchErrorFallback";
 import { SearchExpressionFeedback } from "~/components/search/SearchExpressionFeedback";
 import {
@@ -183,13 +184,25 @@ function BrowserSearchShell({
   const expressionMode = searchParams.get("syntax") === "expression";
   const isSearchPending =
     isPending || (expressionMode && planAccess.kind === "loading");
-  const searchClient = getSearchClient(
+  const baseSearchClient = getSearchClient(
     hidden,
     booleanOrSearchReady,
     expressionMode,
     canUseAdvancedFilters,
     makeAliasesReady,
   );
+  const witness = serverSearchWitness();
+  const searchClient =
+    witness && isLoggedIn && serverSearch === "search"
+      ? {
+          ...baseSearchClient,
+          search<T>(...args: Parameters<typeof baseSearchClient.search>) {
+            return witness.scope(searchKey, () =>
+              baseSearchClient.search<T>(...args),
+            );
+          },
+        }
+      : baseSearchClient;
   // Outside the keyed InstantSearch, so a capability or plan remount keeps
   // the URL state and starts from it.
   const searchUrl = useSearchUrlOwner({

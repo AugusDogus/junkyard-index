@@ -117,15 +117,24 @@ export function projectPhysicalBatch(
   body: string,
   content: string,
 ): ShadowSubmission {
+  return projectAnsweredBatch(sentAt, observed, body, content);
+}
+
+export function projectAnsweredBatch<G extends ObservedGrant | null>(
+  sentAt: number,
+  observed: G,
+  body: string,
+  content: string,
+) {
   // Avoid parsing unexpectedly large provider bodies in a buyer's tab.
   if (body.length > 65_536 || content.length > 2 * 1024 * 1024)
-    return { version: 1, kind: "oversized-batch", sentAt };
+    return { version: 1, kind: "oversized-batch", sentAt } as const;
   let request: unknown, response: unknown;
   try {
     request = JSON.parse(body);
     response = JSON.parse(content);
   } catch {
-    return { version: 1, kind: "unpaired", sentAt };
+    return { version: 1, kind: "unpaired", sentAt } as const;
   }
   const req = requestBatch.safeParse(request),
     res = responseBatch.safeParse(response);
@@ -134,8 +143,8 @@ export function projectPhysicalBatch(
     !res.success ||
     req.data.requests.length !== res.data.results.length
   )
-    return { version: 1, kind: "unpaired", sentAt };
-  const batch: z.infer<typeof paired> = {
+    return { version: 1, kind: "unpaired", sentAt } as const;
+  const batch: Omit<z.infer<typeof paired>, "grant"> & { grant: G } = {
     version: 1,
     kind: "paired",
     sentAt,

@@ -10,6 +10,8 @@ import { PLAN_TIERS, type PlanTier } from "~/lib/plans";
  */
 export type SearchKeyGrant = {
   apiKey: string;
+  /** Transient SSR handoff, omitted on renewal and stripped by browser grant parsing. */
+  issuerProof?: string;
   credential?: "secured" | "unrestricted-browser";
   expiresInSeconds: number;
   tier: PlanTier;
