@@ -9,6 +9,12 @@ export const formResponse = Effect.fnUntraced(function* (
   account: ViewerService,
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
+  const url = new URL(request.originalUrl);
+  // A DNS cutover must never turn a rehearsal inbox into a customer receiver.
+  const host = url.hostname.replace(/\.$/u, "");
+
+  if (host === "junkyardindex.com" || host === "www.junkyardindex.com")
+    return HttpServerResponse.empty({ status: 503 });
   const cookie = sessionCookie(request.headers.cookie) ?? "";
 
   if (path === "/api/forms/email") {
@@ -22,7 +28,7 @@ export const formResponse = Effect.fnUntraced(function* (
   if (request.method !== "POST")
     return HttpServerResponse.empty({ status: 405, headers: { allow: "POST" } });
 
-  if (request.headers.origin && request.headers.origin !== new URL(request.originalUrl).origin)
+  if (request.headers.origin && request.headers.origin !== url.origin)
     return HttpServerResponse.empty({ status: 403 });
 
   if (request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json")

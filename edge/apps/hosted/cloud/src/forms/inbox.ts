@@ -21,7 +21,7 @@ export const receiveYard = Effect.fnUntraced(function* (
       const rows = yield* sql`INSERT INTO form_test_inbox.yard_request
       (yard_name,website,requester_email,client_distinct_id,user_id,rate_key)
       SELECT ${input.yardName},${normalizedWebsite(input)},${input.requesterEmail ?? null},${input.clientDistinctId ?? null},${userId},${rateKey}
-      WHERE (SELECT COUNT(*) FROM form_test_inbox.yard_request 
+      WHERE (SELECT COUNT(*) FROM form_test_inbox.yard_request
         WHERE rate_key=${rateKey} AND received_at > clock_timestamp() - interval '1 hour') < 3
       RETURNING id`;
 

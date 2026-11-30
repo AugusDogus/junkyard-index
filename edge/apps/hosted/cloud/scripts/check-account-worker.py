@@ -114,6 +114,10 @@ with tempfile.TemporaryDirectory(prefix="jyi-account-worker-") as directory:
             for method in ("POST", "HEAD"):
                 status, headers, _ = request(port, "/api/dashboard/viewer", method, auth)
                 assert status == 405 and headers["allow"] == "GET"
+            for hostname in ("junkyardindex.com", "www.junkyardindex.com", "junkyardindex.com."):
+                for path, method in (("/api/contact", "POST"), ("/api/request-yard", "POST"),
+                                     ("/api/forms/email", "GET")):
+                    assert request(port, path, method, {**auth, "Host": hostname})[0] == 503, path
             for path in ("/contact", "/request-yard"):
                 assert request(port, path)[0] == 401
                 status, headers, document = request(port, path, headers=auth)
