@@ -7,6 +7,9 @@ interface SearchContext {
 }
 
 export const AnalyticsEvents = {
+  // Performance
+  WEB_VITAL: "web_vital",
+
   // Landing / marketing
   LANDING_SEARCH_SUBMITTED: "landing_search_submitted",
   PRICING_CTA_CLICKED: "pricing_cta_clicked",

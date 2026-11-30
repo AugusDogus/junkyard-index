@@ -90,6 +90,19 @@ export const Analytics = {
     withClient((posthog) => posthog.capture(event, properties));
   },
 
+  /**
+   * Like `capture`, but never loads analytics early: the event waits in the
+   * queue until `start` or another event loads it. For measurements, such as
+   * web vitals, that loading analytics early would skew. Lost if the visitor
+   * leaves before then.
+   */
+  captureDeferred(event: string, properties?: Properties): void {
+    if (typeof window === "undefined") return;
+    const call: Call = (posthog) => posthog.capture(event, properties);
+    if (client) call(client);
+    else queued.push(call);
+  },
+
   identify(distinctId: string | undefined, properties?: Properties): void {
     withClient((posthog) => posthog.identify(distinctId, properties));
   },

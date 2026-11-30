@@ -4,6 +4,7 @@ import { Analytics } from "@vercel/analytics/next";
 import { type Metadata } from "next";
 
 import { TailwindIndicator } from "~/components/tailwind-indicator";
+import { WebVitalsReporter } from "~/components/WebVitalsReporter";
 import { ThemeProvider } from "~/components/theme/theme-provider";
 import { brandFont } from "./fonts";
 import { rootMetadata } from "./root-metadata";
@@ -28,6 +29,7 @@ export default function RootLayout({
         <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
           {children}
           <Analytics />
+          <WebVitalsReporter />
           <TailwindIndicator />
         </ThemeProvider>
       </body>
