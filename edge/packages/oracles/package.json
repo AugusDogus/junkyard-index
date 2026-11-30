@@ -19,6 +19,8 @@
     "@junkyard-index/crawl-evidence": "workspace:*",
     "@junkyard-index/inventory": "workspace:*",
     "@junkyard-index/search": "workspace:*",
+    "@xmldom/xmldom": "0.9.12",
+    "cheerio": "1.2.0",
     "effect": "4.1.4"
   },
   "devDependencies": {
