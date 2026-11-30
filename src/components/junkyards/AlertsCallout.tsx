@@ -41,7 +41,10 @@ export function AlertsCallout({
             size="xl"
             className="active:bg-paper-2"
           >
-            <Link href="/search">Search every yard</Link>
+            {/* /search renders per request, so a prefetch is never free. */}
+            <Link href="/search" prefetch={false}>
+              Search every yard
+            </Link>
           </Button>
         </div>
       </div>
