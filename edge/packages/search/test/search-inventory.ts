@@ -4,7 +4,7 @@ import { SqlClient } from "effect/sql";
 
 export const checkedSecond = 1_790_000_000;
 
-function fixture(number: number, fields: Partial<typeof Vehicle.Type>) {
+export function fixture(number: number, fields: Partial<typeof Vehicle.Type>) {
   const vin = "1TEST0000" + String(number).padStart(8, "0");
 
   return projectVehicle(
@@ -60,6 +60,13 @@ export const records = [
   fixture(6, { model: "A4", missing_run_count: 1 }),
   fixture(7, { model: "A6", first_seen_at: (checkedSecond + 1) * 1000 }),
   fixture(8, { model: "A8", first_seen_at: (checkedSecond - 1) * 1000, observed_arrival_at: null }),
+  ...[-1, 0, 24, 48, 168, 169].map((hours, i) =>
+    fixture(300 + i, {
+      make: "Volvo",
+      model: "XC60",
+      observed_arrival_at: (checkedSecond - hours * 3600) * 1000,
+    }),
+  ),
   ...Array.from({ length: 122 }, (_, i) =>
     fixture(100 + i, {
       make: i % 2 ? "Toyota" : "Ford",

@@ -12,6 +12,7 @@
     "effect": "4.1.4"
   },
   "devDependencies": {
-    "@effect/sql-pglite": "4.1.4"
+    "@effect/sql-pglite": "4.1.4",
+    "fast-check": "4.9.0"
   }
 }

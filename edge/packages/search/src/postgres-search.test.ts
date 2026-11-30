@@ -1,0 +1,237 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { PgliteClient } from "@effect/sql-pglite";
+import { Arbitrary, Effect, ManagedRuntime, Schema } from "effect";
+import { checkedSecond, records, seedInventory } from "../test/search-inventory.ts";
+import { matchAlert } from "./alert-match.ts";
+import { search, searchForBuyer, type SearchSpec } from "./search.ts";
+
+const db = ManagedRuntime.make(PgliteClient.layer());
+
+beforeAll(() => db.runPromise(seedInventory), 30_000);
+
+afterAll(() => db.dispose());
+
+const browse: SearchSpec = {
+  terms: [],
+  makes: [],
+  models: [],
+  yardNames: [],
+  service: null,
+  earliestArrival: null,
+  minimumYear: null,
+  maximumYear: null,
+  page: 0,
+  hitsPerPage: 1000,
+};
+
+const all = {
+  query: "",
+  filters: {},
+  hiddenSources: [],
+  lastCheckedAtMs: null,
+  checkedThroughMs: checkedSecond * 1000 + 999,
+};
+
+test("ranks exact source-model phrases before split words and broader typo matches", async () => {
+  const result = await db.runPromise(search({ ...browse, terms: ["audi", "sq5"] }));
+  expect(result.nbHits).toBe(4);
+  expect(result.hits.map((hit) => hit.vin)).toEqual(records.slice(0, 4).map((card) => card.vin));
+});
+
+test("VIN prefixes and full VINs return only matching vehicles", async () => {
+  const vin = "1TEST000000000001";
+
+  for (const term of [vin.slice(0, 8), vin.slice(0, 16), vin, vin + "9"]) {
+    const result = await db.runPromise(search({ ...browse, terms: [term.toLowerCase()] }));
+
+    const expected = records
+      .filter((r) => r.vin.startsWith(term))
+      .map((r) => r.vin)
+      .sort();
+
+    expect(result.nbHits).toBe(expected.length);
+    expect(result.hits.map((r) => r.vin).sort()).toEqual(expected);
+  }
+});
+
+test("buyer grants apply source exclusions before counting, sorting and paging", async () => {
+  const ordered = records.toSorted(
+    (a, b) =>
+      b.arrivalDateKnown - a.arrivalDateKnown ||
+      b.availableDateTs - a.availableDateTs ||
+      a.vin.localeCompare(b.vin),
+  );
+
+  const base = await db.runPromise(search(browse));
+  expect(base.nbHits).toBe(records.length);
+  expect(base.hits.map((r) => r.vin)).toEqual(ordered.map((r) => r.vin));
+
+  const free = await db.runPromise(
+    searchForBuyer(
+      { tier: "free", hiddenSources: ["allied"] },
+      { ...browse, page: 5, hitsPerPage: 1 },
+    ),
+  );
+
+  const shown = ordered.filter((r) => r.source !== "allied");
+  expect(free.nbHits).toBe(shown.length);
+  expect(free.hits.map((r) => r.vin)).toEqual(shown.slice(0, 24).map((r) => r.vin));
+
+  const full = await db.runPromise(
+    searchForBuyer({ tier: "full", hiddenSources: [] }, { ...browse, page: 1 }),
+  );
+
+  expect(full.nbHits).toBe(records.length);
+  expect(full.hits.map((r) => r.vin)).toEqual(ordered.slice(100, 200).map((r) => r.vin));
+});
+
+test("generated combinations of facets, year bounds and arrival dates preserve all eligible VINs", async () => {
+  const generated = Arbitrary.schema(
+    Schema.Struct({
+      make: Schema.Boolean,
+      model: Schema.Boolean,
+      yard: Schema.Boolean,
+      arrival: Schema.Boolean,
+      low: Schema.Boolean,
+      high: Schema.Boolean,
+      service: Schema.NullOr(Schema.Literals(["self_service", "full_service"])),
+      anchor: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: records.length - 1 })),
+    }),
+  );
+
+  const result = await db.runPromise(
+    Arbitrary.checkEffect(
+      generated,
+      (v) =>
+        Effect.gen(function* () {
+          const card = records.at(v.anchor);
+
+          if (!card) return false;
+
+          const spec = {
+            ...browse,
+            makes: v.make ? [card.make.toLowerCase()] : [],
+            models: v.model ? [card.model.toLowerCase()] : [],
+            yardNames: v.yard ? [card.locationName.toLowerCase()] : [],
+            service: v.service,
+            earliestArrival: v.arrival ? card.availableDateTs : null,
+            minimumYear: v.low ? card.year : null,
+            maximumYear: v.high ? card.year : null,
+          };
+
+          const expected = records.filter(
+            (r) =>
+              (!v.make || r.make === card.make) &&
+              (!v.model || r.model === card.model) &&
+              (!v.yard || r.locationName === card.locationName) &&
+              (!v.arrival || r.availableDateTs >= card.availableDateTs) &&
+              (!v.low || r.year >= card.year) &&
+              (!v.high || r.year <= card.year) &&
+              (v.service === null || r.yardTypes.includes(v.service)),
+          );
+
+          const hits = yield* search(spec);
+          const vins = new Set(hits.hits.map((hit) => hit.vin));
+
+          return (
+            hits.nbHits === expected.length &&
+            hits.hits.length === expected.length &&
+            vins.size === expected.length &&
+            expected.every((r) => vins.has(r.vin))
+          );
+        }),
+      { runs: 100, seed: 665103 },
+    ),
+  );
+
+  expect(result._tag).toBe("Passed");
+});
+
+test("initial and incremental alert windows differ on backfills and honor whole-second bounds", async () => {
+  const request = { ...all, filters: { makes: ["AUDI"] } };
+  const initial = await db.runPromise(matchAlert(request));
+  expect(initial.matchedCount).toBe(5);
+  expect(initial.vehicles.map((v) => v.model).sort()).toEqual(["A8", "Q5", "S5", "SQ5", "SQ5"]);
+
+  const bounded = await db.runPromise(
+    matchAlert({ ...request, lastCheckedAtMs: checkedSecond * 1000 - 1 }),
+  );
+
+  expect(bounded.matchedCount).toBe(3);
+  expect(bounded.vehicles.map((v) => v.model).sort()).toEqual(["S5", "SQ5", "SQ5"]);
+
+  const checked = await db.runPromise(
+    matchAlert({ ...request, lastCheckedAtMs: all.checkedThroughMs }),
+  );
+
+  expect(checked).toEqual({ matchedCount: 0, completion: { status: "complete" }, vehicles: [] });
+});
+
+test("alerts combine aliases, VIN positions, facets and reversed year bounds", async () => {
+  const filters = {
+    makes: [" Legacy Motors ", "Absent Make"],
+    states: [" iowa "],
+    colors: ["RED"],
+    salvageYards: [" example yard "],
+    minYear: 2018,
+    maxYear: 2017,
+    vinPattern: "1TEST00000000000[1-2]",
+    yardTypes: ["full_service"] as const,
+  };
+
+  const result = await db.runPromise(matchAlert({ ...all, filters }));
+  expect(result.matchedCount).toBe(1);
+  expect(result.vehicles.map((r) => r.vin)).toEqual(["1TEST000000000001"]);
+
+  const hidden = await db.runPromise(
+    matchAlert({ ...all, filters, hiddenSources: ["ipullupull"] }),
+  );
+
+  expect(hidden.matchedCount).toBe(0);
+
+  const wrongState = await db.runPromise(
+    matchAlert({ ...all, filters: { ...filters, states: ["Nebraska"] } }),
+  );
+
+  expect(wrongState.matchedCount).toBe(0);
+
+  const invalid = await db.runPromise(
+    matchAlert({ ...all, filters: { vinPattern: "*".repeat(17) } }),
+  );
+
+  expect(invalid).toEqual({ matchedCount: 0, completion: { status: "complete" }, vehicles: [] });
+});
+
+test("alert counts include eligible matches beyond the ordered ten-vehicle preview", async () => {
+  const result = await db.runPromise(
+    matchAlert({
+      ...all,
+      query: "Camry",
+      filters: { sources: ["pullnsave"], arrivalWindow: "24h" },
+    }),
+  );
+
+  const expected = records
+    .filter((r) => r.model === "Camry" && r.source === "pullnsave")
+    .toSorted((a, b) => b.availableDateTs - a.availableDateTs || a.vin.localeCompare(b.vin));
+
+  expect(result.matchedCount).toBe(expected.length);
+  expect(result.vehicles.map((v) => v.vin)).toEqual(expected.slice(0, 10).map((r) => r.vin));
+});
+
+test("arrival windows include both endpoints and exclude future arrivals", async () => {
+  for (const [arrivalWindow, count] of [
+    ["24h", 2],
+    ["48h", 3],
+    ["7d", 4],
+  ] as const) {
+    const result = await db.runPromise(
+      matchAlert({ ...all, filters: { makes: ["Volvo"], arrivalWindow } }),
+    );
+
+    expect(result.matchedCount).toBe(count);
+    expect(result.vehicles.map((r) => r.vin)).toEqual(
+      Array.from({ length: count }, (_, i) => "1TEST0000" + String(301 + i).padStart(8, "0")),
+    );
+  }
+});
