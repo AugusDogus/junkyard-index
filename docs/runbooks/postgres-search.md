@@ -411,3 +411,28 @@ was $0 for Cloudflare and $0 for PlanetScale.
 
 All 60 edge tests passed. The seven runtime search modules scored 80.04% on
 486 mutations, with 386 killed, three timed out, 97 surviving and zero errors.
+
+### Older production log windows
+
+On November 30 the log endpoint returned 1,000 entries at each offset of 0,
+1,000 and 2,000, then zero at 3,000. All 3,000 timestamp and signature pairs
+were distinct. Of these, 48 successful search requests had complete parameters,
+2,572 search requests were truncated and 380 entries used other endpoints.
+The older windows contributed eight of the 48 replayable requests.
+
+The truncated requests contained 9,271 individual queries. All 352 response
+fragments that reached the echoed `params` field ended inside its value. In
+the newest window the inner-query metadata contained index names, visitor
+identifiers and occasionally offsets. It supplied zero complete query
+parameters or hit lists.
+All 48 replayable requests were single searches or batches of one. Eight
+included complete responses, all with empty hit lists.
+
+The independent scan and indexed search agreed on every eligible VIN and
+every count for all 48 inputs. Against the historical answers, 31 counts
+differed and 22 of 40 retained first VINs differed. Of the eight additional
+inputs, all eight counts and six first VINs differed. Across the 48 counts,
+eight were exact, two estimated and 38 of unknown precision. The raw replay
+exited 1. The older inputs still need request-time eligibility and ranking
+evidence. Live batch coverage, two days of shadow comparisons and the
+1x, 10x and 50x production-mix load measurements remain open.
