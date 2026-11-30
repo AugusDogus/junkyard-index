@@ -1,6 +1,10 @@
 import { subscribe } from "node:diagnostics_channel";
 import { z } from "zod";
-import { CrawlTraffic, crawlTraffic } from "./crawl-traffic";
+import {
+  CrawlTraffic,
+  bristolRequestOrigin,
+  crawlTraffic,
+} from "./crawl-traffic";
 
 const RequestEvent = z.object({ request: z.instanceof(Object) });
 const Origin = z.object({ origin: z.union([z.string(), z.instanceof(URL)]) });
@@ -16,6 +20,8 @@ const inFlight = new WeakMap<
   {
     traffic: CrawlTraffic;
     host: string;
+    bristol: boolean;
+    finish?: (at: number) => void;
     settle?: ReturnType<CrawlTraffic["dispatch"]>;
   }
 >();
@@ -50,14 +56,30 @@ export function observeCrawlHttp() {
     if (!origin.success) return;
     const url = URL.parse(String(origin.data.origin));
     if (url)
-      inFlight.set(message.data.request, { traffic, host: url.hostname });
+      inFlight.set(message.data.request, {
+        traffic,
+        host: url.hostname,
+        bristol: bristolRequestOrigin.getStore() === url.origin,
+      });
   });
   subscribe("undici:client:sendHeaders", (event) => {
     const message = RequestEvent.safeParse(event);
     if (!message.success) return;
     const sent = inFlight.get(message.data.request);
-    if (sent) sent.settle = sent.traffic.dispatch(sent.host, "http");
+    if (!sent) return;
+    if (sent.bristol) {
+      const attempt = sent.traffic.bristolDispatch(sent.host, Date.now());
+      sent.settle = attempt.settle;
+      sent.finish = attempt.finish;
+    } else sent.settle = sent.traffic.dispatch(sent.host, "http");
   });
+  const finish = (event: unknown) => {
+    const message = RequestEvent.safeParse(event);
+    if (!message.success) return;
+    inFlight.get(message.data.request)?.finish?.(Date.now());
+  };
+  subscribe("undici:request:trailers", finish);
+  subscribe("undici:request:error", finish);
   subscribe("undici:request:headers", (event) => {
     const message = RequestEvent.safeParse(event);
     if (!message.success) return;

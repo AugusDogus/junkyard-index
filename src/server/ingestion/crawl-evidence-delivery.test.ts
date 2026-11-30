@@ -26,3 +26,17 @@ test("delivery retries the identical report after a lost acknowledgement", async
   expect(bodies).toHaveLength(2);
   expect(bodies[0]).toBe(bodies[1]);
 });
+
+test("keeps all physical sends when the per-chunk timing allowance is full", () => {
+  const traffic = new CrawlTraffic();
+  for (let i = 0; i < 260; i++) {
+    const attempt = traffic.bristolDispatch("alshnedauto.com", 1000 + i);
+    attempt.settle({ kind: "response", status: 200, challenge: false });
+    attempt.finish?.(1020 + i);
+  }
+  const rows = traffic.rows();
+  expect(rows.filter((row) => "timing" in row)).toHaveLength(256);
+  expect(rows.filter((row) => !("timing" in row)).map((r) => r.count)).toEqual([
+    4,
+  ]);
+});
