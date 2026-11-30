@@ -24,7 +24,8 @@
     "judge:alert-windows": "bun src/judge-alert-windows.ts",
     "judge:search-roster": "bun src/judge-search-roster.ts",
     "capture:chains": "bun src/capture-chains.ts",
-    "judge:bristol-crawl": "bun src/judge-bristol-crawl.ts"
+    "judge:bristol-crawl": "bun src/judge-bristol-crawl.ts",
+    "capture:publication-history": "bun src/capture-publication-history.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",

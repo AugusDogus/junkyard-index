@@ -35,3 +35,9 @@ On November 30, the deployed BristolDaily Workflow loaded the 41-vehicle bootstr
 An isolated Postgres and loopback HTTP rehearsal replayed the 48 Bristol documents. Losing the completion acknowledgment on document 25 and restarting the traversal reused 25 receipts. The server received 48 GETs in total and the ledger closed 48 charges. All vehicle, yard, VIN and accounting fields matched the pinned production connector. A separate 429 response deferred Vercel for the full 120-second Retry-After interval. The routine CI check exercises the same cross-stack cooldown in a temporary Postgres cluster.
 
 Incremental fixed cost is $0/month for Cloudflare and PlanetScale. The deployed refusal used metered Worker, R2 and database operations. The daily workload and its variable charges remain unmeasured. Bristol has zero independent accepted daily runs.
+
+## Publish a closed census
+
+A live publication uses its source, physical yard, UTC day, start time and closed-census digest. A PostgreSQL transaction verifies the prior publication and reconciles VIN ownership, first sightings, rejected but observed VINs, missing listings and relists. It updates search cards and counts before recording the accepted day. A retry with the same identity and digest returns the existing receipt. A conflicting or older run cannot replace a newer census.
+
+Production first sightings depend on the yard's published baseline. Relists use departures from the previous 30 days. Buyer-facing make, model and trim use the VIN-pattern cache and the production index schema marker. Capture these relations together and verify them in the parallel database before enabling publication.
