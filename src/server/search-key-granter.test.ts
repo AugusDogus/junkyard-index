@@ -83,6 +83,7 @@ describe("SearchKeyGranter", () => {
     await grant({ userId: null, headers, nowMs: NOW_MS });
     // Only the browser's own filter leaves hidden sources out then.
     expect(first).toEqual({
+      credential: "unrestricted-browser",
       apiKey: "server-search-key",
       expiresInSeconds: 900,
       tier: "lite",
