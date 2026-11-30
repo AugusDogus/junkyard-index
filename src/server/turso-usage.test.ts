@@ -155,15 +155,29 @@ describe("TursoUsage.alerts", () => {
     expect(alert?.kind).toBe("pace");
     expect(alert?.level).toBe("warning");
     expect(alert?.message).toContain("2.20B of 2.50B rows read");
+    expect(alert?.message).toContain("UTC calendar month");
+    expect(alert?.message).toContain("invoice");
+    expect(alert?.message).not.toContain("Nothing is billed yet");
     expect(TursoUsage.alerts(check, { pace: false })).toEqual([]);
   });
 
-  test("over quota is an error", () => {
-    const [alert] = TursoUsage.alerts(
-      measured({ rowsRead: 0, rowsWritten: 26_000_000 }),
-      { pace: true },
-    );
+  test("a raw counter above quota raises an error even if an invoice excludes some writes", async () => {
+    const quota = TURSO_DEVELOPER_PLAN.rowsWritten;
+    const includedInInvoice = quota - 1;
+    const rawWrites = includedInInvoice + 2;
+    const { fetch, urls } = usageFetch([0, rawWrites], [0, 0]);
+    const check = await TursoUsage.check(PRODUCTION, now, fetch);
+    if (check.kind !== "measured")
+      throw new Error(`Expected measured, got ${check.kind}`);
+    expect(urls).toHaveLength(2);
+    expect(check.meters.rowsWritten.used).toBe(rawWrites);
+    expect(check.status).toBe("over_quota");
+    const [alert] = TursoUsage.alerts(check, { pace: true });
     expect(alert?.level).toBe("error");
+    expect(alert?.message).toContain("25,000,001");
+    expect(alert?.message).toContain("UTC calendar month");
+    expect(alert?.message).toContain("invoice");
+    expect(alert?.message).not.toContain("overage is being billed");
   });
 
   test("a spike in the last 24 hours warns every hour it is seen", () => {
@@ -176,7 +190,7 @@ describe("TursoUsage.alerts", () => {
     expect(alerts[0]?.message).toContain("0.32B rows read");
   });
 
-  test("an unconfigured guard warns once a day, since nothing is watching the bill", () => {
+  test("an unconfigured guard warns once a day", () => {
     const check = {
       kind: "unconfigured" as const,
       missing: ["TURSO_ORGANIZATION"],

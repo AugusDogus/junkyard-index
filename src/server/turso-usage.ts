@@ -375,21 +375,17 @@ export const TursoUsage = {
           (meter) => check.meters[meter].status !== "on_pace",
         ).map((meter) => {
           const { used, projected, quota } = check.meters[meter];
-          return `${billions(projected)} of ${billions(quota)} ${METER_LABELS[meter]} projected for the month (${billions(used)} so far)`;
+          return `${billions(projected)} of ${billions(quota)} ${METER_LABELS[meter]} projected for the UTC calendar month (organization counter ${used.toLocaleString("en-US")})`;
         });
-        alerts.push(
-          check.status === "over_quota"
-            ? {
-                kind: "pace",
-                level: "error",
-                message: `Turso usage passed the Developer plan quota, so overage is being billed: ${over.join("; ")}. Find the heavy queries with the Turso analytics (top queries per day) and stop or narrow them.`,
-              }
-            : {
-                kind: "pace",
-                level: "warning",
-                message: `Turso usage is on pace to pass ${Math.round(TURSO_USAGE_HEADROOM * 100)}% of the Developer plan quota: ${over.join("; ")}. Nothing is billed yet. Find the heavy queries with the Turso analytics (top queries per day) before the month ends.`,
-              },
-        );
+        const overQuota = check.status === "over_quota";
+        const reason = overQuota
+          ? "A Turso organization counter exceeded the Developer plan allowance."
+          : `Turso usage projects above ${Math.round(TURSO_USAGE_HEADROOM * 100)}% of the Developer plan allowance.`;
+        alerts.push({
+          kind: "pace",
+          level: overQuota ? "error" : "warning",
+          message: `${reason} ${over.join(". ")}. Check the Turso invoice for the billing period and actual charges. Use Turso analytics to find and narrow heavy queries.`,
+        });
         return alerts;
       }
     }
