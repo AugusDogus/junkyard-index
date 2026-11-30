@@ -14,6 +14,7 @@ test("reads rendered HTML without mistaking embedded framework strings for marku
     pageContent: undefined,
     yardVins: undefined,
     searchShell: undefined,
+    pricing: undefined,
   });
   expect(
     Effect.runSync(

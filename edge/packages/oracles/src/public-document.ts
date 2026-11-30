@@ -1,6 +1,7 @@
 import { DOMParser, onErrorStopParsing } from "@xmldom/xmldom";
 import { load } from "cheerio";
 import { Effect, Schema } from "effect";
+import { readPricingDocument } from "./pricing-document.ts";
 import { readSearchShell } from "./search-shell.ts";
 import { CaptureFailed } from "./private-capture.ts";
 
@@ -148,5 +149,7 @@ export const readPublicDocument = Effect.fnUntraced(function* (
   const searchShell =
     path.split("?")[0] === "/search" && status === 200 ? readSearchShell(html) : undefined;
 
-  return { canonicals, directives, jsonld, pageContent, yardVins, searchShell };
+  const pricing = path === "/pricing" && status === 200 ? readPricingDocument(html) : undefined;
+
+  return { canonicals, directives, jsonld, pageContent, yardVins, searchShell, pricing };
 });
