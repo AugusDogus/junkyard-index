@@ -1,3 +1,4 @@
+import { brandFontUrls } from "@junkyard-index/marketing/font-preloads";
 import { PublicFooter, PublicHeader } from "@junkyard-index/marketing/public-navigation";
 import { themeScript } from "@junkyard-index/marketing/theme";
 import {
@@ -41,6 +42,13 @@ function Document({ children }: { readonly children: ReactNode }) {
 export const Route = createRootRoute({
   head: () => ({
     links: [
+      ...brandFontUrls.map((href) => ({
+        rel: "preload",
+        as: "font",
+        type: "font/woff2",
+        crossOrigin: "anonymous" as const,
+        href,
+      })),
       { rel: "stylesheet", href: styles },
       { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
       { rel: "icon", href: "/icon.png", type: "image/png", sizes: "48x48" },

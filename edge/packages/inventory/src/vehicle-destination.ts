@@ -1,3 +1,4 @@
+import { parseProviderUrl } from "./provider-url.ts";
 import type { IngestionSource } from "./source.ts";
 
 export type VehicleDestination =
@@ -127,7 +128,7 @@ function resolve(vehicle: {
   }
 
   if (vehicle.source === "budget") {
-    const url = yardUrl ? URL.parse(yardUrl) : null;
+    const url = yardUrl ? parseProviderUrl(yardUrl) : null;
 
     const owned =
       url &&
@@ -180,7 +181,7 @@ function resolve(vehicle: {
 
   const href = vehicle.detailsUrl?.trim();
 
-  if (!href || !URL.canParse(href) || !/^https?:\/\//i.test(href)) {
+  if (!href || !parseProviderUrl(href) || !/^https?:\/\//i.test(href)) {
     return {
       kind: "unavailable",
       explanation: "Provider link unavailable. Use the VIN and yard to identify this vehicle.",

@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./font-preloads": "./src/fonts/preloads.ts",
     "./buyer-events": "./src/telemetry/buyer-events.ts",
     "./record-buyer-event": "./src/telemetry/record-buyer-event.ts",
     "./buyer-browser": "./src/telemetry/buyer-browser.ts",

@@ -44,3 +44,21 @@ test("recognizes the four production forms and the catch-all fallback", () => {
   expect(AuthPage.fromPath("/auth/other/path")).toBe("sign-in");
   expect(AuthPage.fromPath("/api/auth/sign-in/email")).toBeNull();
 });
+
+test("only accepts the Discord authorization destination from the credential service", () => {
+  const valid = "https://discord.com/api/oauth2/authorize?client_id=42";
+  expect(AuthPage.discordAuthorization(valid)).toBe(valid);
+
+  for (const input of [
+    undefined,
+    "",
+    "invalid",
+    "/api/oauth2/authorize",
+    "http://discord.com/api/oauth2/authorize",
+    "https://user@discord.com/api/oauth2/authorize",
+    "https://discord.com.example.org/api/oauth2/authorize",
+    "https://discord.com/api/other",
+  ]) {
+    expect(AuthPage.discordAuthorization(input)).toBeNull();
+  }
+});
