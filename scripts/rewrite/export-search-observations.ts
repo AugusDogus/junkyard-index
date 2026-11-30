@@ -50,6 +50,10 @@ export function summarizeObservedHour(value: unknown) {
     );
   const coverage = {
     completeBackendPages: 0,
+    fullyMountedPages: 0,
+    partiallyMountedPages: 0,
+    unobservedMounts: 0,
+    mountedCards: 0,
     unverifiedPageLengths: 0,
     nonemptyBackendPages: 0,
     outsidePanel: 0,
@@ -72,15 +76,25 @@ export function summarizeObservedHour(value: unknown) {
         0,
         p.total - p.effectivePage * p.effectiveHitsPerPage,
       );
-      if (
+      const complete =
         p.effectiveHitsPerPage > 0 &&
         (count === p.effectiveHitsPerPage ||
           (p.countPrecision === "exact" &&
-            count === Math.min(p.effectiveHitsPerPage, remaining)))
-      ) {
+            count === Math.min(p.effectiveHitsPerPage, remaining)));
+      if (complete) {
         coverage.completeBackendPages++;
         if (count > 0) coverage.nonemptyBackendPages++;
       } else coverage.unverifiedPageLengths++;
+      if (p.mounted) {
+        coverage.mountedCards += p.mounted.positions.length;
+        if (
+          complete &&
+          p.mounted.positions.length ===
+            Math.min(count, p.mounted.visibleLimit ?? count)
+        )
+          coverage.fullyMountedPages++;
+        else coverage.partiallyMountedPages++;
+      } else coverage.unobservedMounts++;
     }
     coverage.outsidePanel += b.outsidePanel;
     coverage.unknownGrant += b.unknownGrant;

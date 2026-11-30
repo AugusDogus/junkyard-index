@@ -74,8 +74,13 @@ test("complete full or exact terminal pages and uncertain shorter pages have sep
     unknownGrant: 0,
     oversized: 0,
     pages: [
-      { ...item, ordinal: 0 },
-      { ...item, ordinal: 1, total: 300 },
+      { ...item, ordinal: 0, mounted: { visibleLimit: 24, positions: [0] } },
+      {
+        ...item,
+        ordinal: 1,
+        total: 300,
+        mounted: { visibleLimit: null, positions: [0] },
+      },
       { ...item, ordinal: 2, countPrecision: "estimated" },
     ],
   };
@@ -83,9 +88,39 @@ test("complete full or exact terminal pages and uncertain shorter pages have sep
     [{ provenance: "browser-reported", receivedAt: 1, submission }],
     ["batch", 1],
   ]);
+  for (const mounted of [
+    { visibleLimit: 24, positions: [] },
+    { visibleLimit: 24, positions: [1] },
+    { visibleLimit: 24, positions: [0, 0] },
+    { visibleLimit: 10, positions: [0] },
+    { visibleLimit: 24, positions: [0], url: "/search?q=private" },
+  ]) {
+    expect(() =>
+      summarizeObservedHour([
+        [
+          {
+            provenance: "browser-reported",
+            receivedAt: 1,
+            submission: {
+              ...submission,
+              pages: [
+                { ...item, ordinal: 0, mounted },
+                ...submission.pages.slice(1),
+              ],
+            },
+          },
+        ],
+        ["batch", 1],
+      ]),
+    ).toThrow();
+  }
   expect(hour.coverage).toMatchObject({
     completeBackendPages: 1,
     nonemptyBackendPages: 1,
     unverifiedPageLengths: 2,
+    fullyMountedPages: 1,
+    partiallyMountedPages: 1,
+    unobservedMounts: 1,
+    mountedCards: 2,
   });
 });
