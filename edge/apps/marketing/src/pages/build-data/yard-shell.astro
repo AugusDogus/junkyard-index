@@ -1,0 +1,43 @@
+---
+import PublicLayout from "../../layouts/PublicLayout.astro";
+import SiteHead from "../../components/SiteHead.astro";
+---
+
+<PublicLayout mainClass="shell flex-1 pt-8 pb-24 sm:pt-12 sm:pb-32" returnPath="/YARD_CANONICAL_PATH">
+  <SiteHead slot="head" pageTitle="YARD_DOCUMENT_TITLE" socialTitle="YARD_DOCUMENT_TITLE" description="YARD_DOCUMENT_DESCRIPTION" canonicalPath="/YARD_CANONICAL_PATH" />
+  <div data-yard-content></div>
+</PublicLayout>
+<script>
+  function settled(img: HTMLImageElement, loaded: boolean) {
+    const container=img.parentElement;
+
+    if (!container) return;
+
+    if (loaded) {
+      container.querySelector("[data-photo-loading]")?.remove();
+
+      return;
+    }
+
+    const original=img.dataset.original;
+
+    if (original && img.getAttribute("src")!==original) {
+      img.referrerPolicy="no-referrer";
+      img.src=original;
+
+      return;
+    }
+
+    const label=document.createElement("span");
+    label.className="text-ink-3 absolute inset-0 grid place-items-center px-1 text-center text-xs";
+    label.textContent="No photo";
+    container.replaceChildren(label);
+  }
+
+  for(const img of document.querySelectorAll<HTMLImageElement>("img[data-yard-photo]")) {
+    img.addEventListener("load",()=>settled(img,true));
+    img.addEventListener("error",()=>settled(img,false));
+
+    if (img.complete) settled(img,img.naturalWidth>0);
+  }
+</script>

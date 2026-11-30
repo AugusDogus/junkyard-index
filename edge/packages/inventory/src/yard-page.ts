@@ -153,7 +153,23 @@ function document(
       ? "No new vehicles on the yard's list since " + date(lastArrival)
       : null;
 
+  const { makes, weekly } = YardListing.display(yard.dormant ? [] : listed, scope, now, catalog);
+  const badgesUntil = stale === null && weekly !== null ? now : null;
+  const headerCount = badgesUntil !== null && weekly !== null && weekly > 0 ? weekly : null;
+  const searchParams = new URLSearchParams({ "arrivalWindow[]": "7d" });
+
+  if (name) searchParams.set("q", name);
+  searchParams.set("yards[]", yard.name);
+  searchParams.set("sources[]", yard.source);
+  searchParams.set("yardTypes[]", "all");
+
   return {
+    makeName:
+      scope.kind === "yard" ? null : (catalog.find((m) => m.key === scope.makeKey)?.name ?? null),
+    makes,
+    badgesUntil,
+    headerCount,
+    weeklyUrl: "/search?" + searchParams,
     yard,
     context,
     scope,
