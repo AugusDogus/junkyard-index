@@ -38,6 +38,25 @@ function isPage(page: string): page is Page {
   return Object.hasOwn(pages, page);
 }
 
+function parseUrl(value: string, base?: string) {
+  try {
+    return new URL(value, base);
+  } catch {
+    return null;
+  }
+}
+
+function discordAuthorization(value: string | null | undefined) {
+  const url = value ? parseUrl(value) : null;
+
+  return url?.origin === "https://discord.com" &&
+    !url.username &&
+    !url.password &&
+    url.pathname === "/api/oauth2/authorize"
+    ? url.href
+    : null;
+}
+
 function returnTo(search: string) {
   const candidate = new URLSearchParams(search).get("returnTo");
 
@@ -52,7 +71,7 @@ function returnTo(search: string) {
 
   if (!path.startsWith("/") || path.startsWith("//") || /[\\\s\p{Cc}]/u.test(path))
     return "/search";
-  const parsed = URL.parse(path, site);
+  const parsed = parseUrl(path, site);
 
   if (!parsed || parsed.origin !== site || parsed.pathname.startsWith("//")) return "/search";
 
@@ -97,6 +116,7 @@ export const AuthPage = {
   handoff,
   site,
   documentUrl,
+  discordAuthorization,
   termsVersion: "2026-08-24",
 } as const;
 
