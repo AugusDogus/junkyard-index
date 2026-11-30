@@ -1,0 +1,15 @@
+@import "@junkyard-index/marketing/public.css";
+@source "./implementation";
+
+@keyframes reveal-search-start {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.search-start-hint {
+  animation: reveal-search-start 0.15s 3s backwards;
+}

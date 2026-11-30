@@ -3,7 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./yard-view": "./src/components/yard/YardView.tsx"
+    "./yard-view": "./src/components/yard/YardView.tsx",
+    "./public-navigation": "./src/components/PublicNavigation.tsx",
+    "./public.css": "./src/styles/public.css",
+    "./theme": "./src/styles/theme.ts"
   },
   "scripts": {
     "build": "astro build",
