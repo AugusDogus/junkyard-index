@@ -30,8 +30,9 @@ export const SearchSpec = Schema.Struct({
 
 export type SearchSpec = typeof SearchSpec.Type;
 
-const Count = Schema.Tuple([Schema.Struct({ n: Schema.Int })]);
-const Cards = Schema.Array(Schema.Struct({ card: Schema.JsonObject }));
+const SearchPage = Schema.Tuple([
+  Schema.Struct({ nbHits: Schema.Int, hits: Schema.Array(Schema.JsonObject) }),
+]);
 
 export function vehicleSelection(
   spec: SearchSpec,
@@ -112,24 +113,20 @@ function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"
     const sql = yield* SqlClient.SqlClient;
     const { where, order, filtered } = yield* vehicleSelection(spec, hiddenSources);
 
-    return yield* sql.withTransaction(
-      Effect.gen(function* () {
-        yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
+    const count = filtered
+      ? sql`SELECT count(*)::integer FROM search.vehicle ${where}`
+      : sql`SELECT coalesce(sum(vehicles),0)::integer FROM search.facet_count`;
 
-        const count = filtered
-          ? yield* sql`SELECT count(*)::integer AS n FROM search.vehicle ${where}`
-          : yield* sql`SELECT coalesce(sum(vehicles),0)::integer AS n FROM search.facet_count`;
+    // Both subqueries share the statement snapshot. ARRAY retains the page order
+    // and returns an empty array when the requested offset exceeds the total.
+    const rows = yield* sql`SELECT (${count}) AS "nbHits", array_to_json(ARRAY(
+      SELECT card FROM search.vehicle ${where}
+      ORDER BY ${order} LIMIT ${spec.hitsPerPage} OFFSET ${spec.page * spec.hitsPerPage}
+    )) AS hits`;
 
-        const [total] = yield* Schema.decodeUnknownEffect(Count)(count);
+    const [page] = yield* Schema.decodeUnknownEffect(SearchPage)(rows);
 
-        const page = yield* sql`SELECT card FROM search.vehicle ${where}
-        ORDER BY ${order} LIMIT ${spec.hitsPerPage} OFFSET ${spec.page * spec.hitsPerPage}`;
-
-        const cards = yield* Schema.decodeUnknownEffect(Cards)(page);
-
-        return { nbHits: total.n, hits: cards.map((item) => item.card) };
-      }),
-    );
+    return page;
   });
 }
 

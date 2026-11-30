@@ -20,46 +20,34 @@ function explainEntry(entry: RecordedSearchEntry) {
   return Effect.gen(function* () {
     const spec = yield* parseRecordedRequest(entry.pathname, entry.requestBody);
     const sql = yield* SqlClient.SqlClient;
-    const selects: Statement.Statement<unknown>[] = [];
+    const statements: Statement.Statement<unknown>[] = [];
 
     yield* search(spec).pipe(
       Effect.provideService(Statement.CurrentTransformer, (statement) =>
         Effect.sync(() => {
-          if (statement.compile()[0].startsWith("SELECT ")) selects.push(statement);
+          statements.push(statement);
 
           return statement;
         }),
       ),
     );
 
-    const [count, page] = selects;
+    const [statement] = statements;
 
-    if (
-      selects.length !== 2 ||
-      !count?.compile()[0].match(/^SELECT (count\(|coalesce\(sum\()/u) ||
-      !page?.compile()[0].startsWith("SELECT card FROM ")
-    )
-      return yield* failure(
-        "Search changed its SQL. Identify every count and page statement before profiling.",
-      );
-
-    const explain = (statement: Statement.Statement<unknown>) =>
-      Effect.gen(function* () {
-        const rows = yield* sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statement}`;
-        const [row] = yield* Schema.decodeUnknownEffect(Rows)(rows);
-
-        return row["QUERY PLAN"][0];
-      });
+    if (statements.length !== 1 || !statement?.compile()[0].startsWith("SELECT "))
+      return yield* failure("Expected search to issue one SELECT containing its count and page.");
 
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
 
+        const rows = yield* sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statement}`;
+        const [row] = yield* Schema.decodeUnknownEffect(Rows)(rows);
+
         return {
           timestamp: entry.timestamp,
           signature: entry.signature,
-          count: yield* explain(count),
-          page: yield* explain(page),
+          search: row["QUERY PLAN"][0],
         };
       }),
     );
@@ -75,7 +63,7 @@ const program = Effect.gen(function* () {
 
   const { entries, eligible } = yield* readRecordedSearches(corpus);
   const results = yield* Effect.forEach(eligible, explainEntry, { concurrency: 1 });
-  const summary = { entries, replayed: results.length, plans: results.length * 2 };
+  const summary = { entries, replayed: results.length, plans: results.length };
   yield* publishCapture(output, JSON.stringify({ summary, results }));
   yield* Effect.logInfo("Postgres search plans", summary);
 });

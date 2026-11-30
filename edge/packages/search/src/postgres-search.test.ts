@@ -54,6 +54,20 @@ test("VIN prefixes and full VINs return only matching vehicles", async () => {
   }
 });
 
+test("empty and count-only pages preserve the count before pagination", async () => {
+  for (const spec of [
+    { ...browse, hitsPerPage: 0 },
+    { ...browse, page: 1000, hitsPerPage: 5 },
+  ]) {
+    expect(await db.runPromise(search(spec))).toEqual({ nbHits: records.length, hits: [] });
+  }
+
+  expect(await db.runPromise(search({ ...browse, models: ["Absent Model"] }))).toEqual({
+    nbHits: 0,
+    hits: [],
+  });
+});
+
 test("buyer grants apply source exclusions before counting, sorting and paging", async () => {
   const ordered = records.toSorted(
     (a, b) =>

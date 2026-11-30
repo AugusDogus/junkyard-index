@@ -259,10 +259,11 @@ filters in plan nodes.
 bun --env-file="$database_env" edge/packages/oracles/src/explain-search.ts "$algolia_corpus" "$new_private_evidence_file"
 ```
 
-The collector runs the search to capture the actual count and page statements
-with their bindings. It runs both through EXPLAIN (ANALYZE, BUFFERS) in one
-read-only snapshot and saves their plan trees and timing. This measures warm
-database execution after the initial search. Use Worker invocation telemetry
+The collector runs the search, captures its single SELECT with bindings,
+then runs EXPLAIN (ANALYZE, BUFFERS) in a read-only transaction. It saves
+the plan and timing for the complete statement. This measures warm database
+execution after the initial search. The earlier measurements below profiled
+the count and page as separate statements. Use Worker invocation telemetry
 for elapsed search time at Cloudflare.
 
 The November 30 replay called the private search route 40 times between
@@ -330,3 +331,39 @@ requests with an Algolia processing p95 of 221 ms. The repeat met that target.
 The first post-deployment replay exceeded it. The speed gate remains open.
 No 1x, 10x or 50x traffic replay was started on this result. Incremental fixed
 monthly cost for these changes was $0 on Cloudflare and $0 on PlanetScale.
+
+### Single-statement search replay
+
+The count and ordered cards now come from a single SELECT. Both subqueries
+see PostgreSQL's statement snapshot. A count-only request and an offset past
+the last page both return the eligible total and an empty hits array. The
+private plan collector verified one statement per request for all 40 recorded
+inputs. Database execution p95 was 29.55 ms with zero full vehicle scans.
+
+Alchemy updated the private API. Cloudflare measured a 465.83 KB upload and
+142 ms startup. The first replay and a repeat each returned 40 of 40
+byte-identical responses against the prior regional deployment. The buyer
+grant judge passed all 30 cases across Free, Lite and Full, including source
+exclusions, page offsets and counts.
+
+| November 30 replay | Invocations observed | Worker median | Worker p95 | Client p95 |
+| --- | ---: | ---: | ---: | ---: |
+| First after deployment | 40 | 68 ms | 243 ms | 524 ms |
+| Repeat | 40 | 33 ms | 237 ms | 326 ms |
+
+The latest Algolia log capture recorded 241 successful November 30 UTC
+queries with processing p95 of 221 ms. Both Worker replay windows exceeded
+that threshold. On the repeat, the three slowest invocations returned 917 to
+1,000 cards, 855,781 to 1,071,095 bytes, with 48 to 117 ms of Worker CPU.
+These observations cover the 40 replayable requests. None of the 959
+truncated batch bodies contained a complete first query. Full production
+batch capture, load escalation and cutover remain open.
+
+The independent card scan found zero missing and zero unexpected VINs in all
+40 queries. The corpus judge retained the same 15 historical count differences
+and 16 first-hit differences and exited nonzero. All 40 individual verdicts
+matched the previous deployment. Incremental fixed monthly cost was $0 for
+Cloudflare and $0 for PlanetScale.
+
+The full search package scored 79.96% across 479 mutations on this revision.
+Tests killed 380, three timed out, 96 survived and Stryker reported zero errors.
