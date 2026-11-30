@@ -1,4 +1,9 @@
 import { bristolRequestOrigin, fetchCrawlDocument } from "./crawl-traffic";
+import { configuredCrawlBudget } from "./crawl-permit";
+import {
+  permittedYardGet,
+  type CrawlDocumentResponse,
+} from "./permitted-yard-get";
 import { ALSHNED_YARD } from "./alshned-yard-metadata";
 import { ingestionValidation } from "./ingestion-validation";
 import { Effect } from "effect";
@@ -31,18 +36,32 @@ export const alshnedRequestGate: ProviderRequestGate = (request) =>
     request.pipe(Effect.ensuring(Effect.sleep("2500 millis"))),
   );
 async function readDocument(url: string, signal: AbortSignal): Promise<string> {
+  const budget = configuredCrawlBudget();
+  const headers = { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" };
+  const yard = ALSHNED_YARD.code;
+  if (budget)
+    return permittedYardGet(
+      budget,
+      { source: "alshned", yard, url, bristolOrigin: ALSHNED_ORIGIN },
+      headers,
+      signal,
+      (response) => readHtml(response, url, signal),
+    );
   const response = await bristolRequestOrigin.run(ALSHNED_ORIGIN, () =>
     fetchCrawlDocument(
       url,
-      {
-        method: "GET",
-        redirect: "manual",
-        signal,
-        headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
-      },
-      ALSHNED_YARD.code,
+      { method: "GET", redirect: "manual", signal, headers },
+      yard,
     ),
   );
+  return readHtml(response, url, signal);
+}
+
+async function readHtml(
+  response: CrawlDocumentResponse,
+  url: string,
+  signal: AbortSignal,
+): Promise<string> {
   if (
     response.status !== 200 ||
     response.redirected ||

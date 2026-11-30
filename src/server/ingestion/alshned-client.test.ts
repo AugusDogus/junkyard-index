@@ -37,6 +37,54 @@ test("attributes Alshned catalog dispatches to the Bristol yard", async () => {
   expect(yards).toEqual(["bristol"]);
 });
 
+test("Alshned checks shared admission before fetching a catalog page", async () => {
+  const originalOrigin = process.env.CRAWL_BUDGET_ORIGIN;
+  const originalKey = process.env.CRAWL_BUDGET_VERCEL_KEY;
+  const origin =
+    "https://junkyard-index-rewrite-crawlbu-test.augusdogus.workers.dev";
+  const calls: string[] = [];
+  try {
+    process.env.CRAWL_BUDGET_ORIGIN = origin;
+    delete process.env.CRAWL_BUDGET_VERCEL_KEY;
+    globalThis.fetch = Object.assign(
+      async (input: RequestInfo | URL, options?: RequestInit) => {
+        calls.push(String(input));
+        expect(options?.method).toBe("POST");
+        expect(JSON.parse(String(options?.body))).toMatchObject({
+          source: "alshned",
+          destination: {
+            kind: "inventory",
+            localYard: "bristol",
+            url: ALSHNED_CATALOG,
+          },
+        });
+        return Response.json({ decision: "defer" });
+      },
+      { preconnect: originalFetch.preconnect },
+    );
+    const read = () =>
+      Effect.runPromise(
+        Effect.either(fetchAlshnedPage(ALSHNED_CATALOG, direct)),
+      );
+    expect(await read()).toMatchObject({
+      _tag: "Left",
+      left: { message: expect.stringContaining("configuration is incomplete") },
+    });
+    expect(calls).toEqual([]);
+    process.env.CRAWL_BUDGET_VERCEL_KEY = "a".repeat(64);
+    expect(await read()).toMatchObject({
+      _tag: "Left",
+      left: { message: expect.stringContaining("deferred alshned/bristol") },
+    });
+    expect(calls).toEqual([origin + "/v1/vercel/admit"]);
+  } finally {
+    if (originalOrigin === undefined) delete process.env.CRAWL_BUDGET_ORIGIN;
+    else process.env.CRAWL_BUDGET_ORIGIN = originalOrigin;
+    if (originalKey === undefined) delete process.env.CRAWL_BUDGET_VERCEL_KEY;
+    else process.env.CRAWL_BUDGET_VERCEL_KEY = originalKey;
+  }
+});
+
 test("Alshned stalled body deadline aborts its request and settles reader cleanup", async () => {
   let canceled = false;
   let signal: AbortSignal | null | undefined;

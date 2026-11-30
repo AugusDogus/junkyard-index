@@ -1,4 +1,6 @@
-import { Client, DecoratorHandler, fetch as wireFetch } from "undici";
+// Use the installed transport in both Node and Bun. Bun's built-in undici
+// shim lacks Client.compose and cannot guard the socket dispatch.
+import { Client, DecoratorHandler, fetch as wireFetch } from "undici/index.js";
 import { bristolRequestOrigin, withCrawlYard } from "./crawl-traffic";
 import {
   admitYardGet,
