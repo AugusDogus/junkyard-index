@@ -37,7 +37,8 @@ export const DEVICES: Record<DeviceName, BrowserContextOptions> = {
 /**
  * Chromium resolves no Algolia host, so a request that somehow skipped the
  * route below still could not reach Algolia. The route answers first, so
- * the page never sees these failures.
+ * the page never sees these failures. WebKit has no such switch; there the
+ * route and the escape count are the guard.
  */
 export const CHROMIUM_ARGS = [
   `--host-resolver-rules=${["algolia.net", "algolianet.com", "algolia.io"]
@@ -138,6 +139,14 @@ export class Walk {
 
   url(path: string): string {
     return new URL(path, this.run.baseUrl).toString();
+  }
+
+  /** The phone in the opt-in WebKit run, which adds the iPhone Safari checks. */
+  get iPhoneWebKit(): boolean {
+    return (
+      this.device === "phone" &&
+      this.run.browser.browserType().name() === "webkit"
+    );
   }
 
   /** Screenshots the viewport as the next numbered step. */

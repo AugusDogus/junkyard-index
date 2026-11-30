@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { chromium } from "playwright-core";
+import { chromium, webkit } from "playwright-core";
 import { FixtureVehicle } from "./fixture";
 import { GUEST_FLOWS } from "./guest-flows";
 import {
@@ -30,7 +30,8 @@ const USAGE = `Usage: bun scripts/walkthrough/run.ts [options]
   --build-dir <dir>         local build worktree (default ~/.cache/junkyard-index/walkthrough/local-build)
   --env-from <dir>          checkout whose .env.local (dev database) the build links (default the primary checkout)
   --flows <a,b>             only these flows
-  --devices <phone,desktop> only these devices`;
+  --devices <phone,desktop> only these devices
+  --browser chromium|webkit chromium (default); webkit adds the iPhone Safari checks on phone (see README)`;
 
 const { values } = parseArgs({
   options: {
@@ -42,6 +43,7 @@ const { values } = parseArgs({
     "env-from": { type: "string" },
     flows: { type: "string" },
     devices: { type: "string", default: "phone,desktop" },
+    browser: { type: "string", default: "chromium" },
     help: { type: "boolean", default: false },
   },
 });
@@ -60,6 +62,12 @@ if (
 ) {
   console.error(
     `--target must be live, local, local-guest or all, not ${values.target}.\n${USAGE}`,
+  );
+  process.exit(2);
+}
+if (values.browser !== "chromium" && values.browser !== "webkit") {
+  console.error(
+    `--browser must be chromium or webkit, not ${values.browser}.\n${USAGE}`,
   );
   process.exit(2);
 }
@@ -93,7 +101,11 @@ const log = (line: string) =>
   console.log(
     `[walkthrough ${((Date.now() - started) / 1000).toFixed(0)}s] ${line}`,
   );
-const browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
+const browser =
+  values.browser === "webkit"
+    ? await webkit.launch({ headless: true })
+    : await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
+log(`browser ${browser.browserType().name()} ${browser.version()}`);
 let local: LocalServer | null = null;
 const stopLocal = async () => {
   if (local) await local.stop();
@@ -220,6 +232,7 @@ const report = {
   startedAt: new Date(started).toISOString(),
   finishedAt: new Date().toISOString(),
   durationMs: Date.now() - started,
+  browser: { name: browser.browserType().name(), version: browser.version() },
   targets: targetInfo,
   fixture: { vehicles: vehicles.length },
   algolia: {
@@ -247,7 +260,7 @@ const rows = checks.map(
     `${check.status === "PASS" ? "PASS" : "FAIL"}  ${check.target.padEnd(5)}  ${check.flow.padEnd(14)}  ${check.device.padEnd(7)}  ${check.name}${check.status === "FAIL" ? `\n        ${check.detail}${check.screenshots.length ? `\n        ${check.screenshots.join(", ")}` : ""}` : ""}`,
 );
 const summary = [
-  `Walkthrough ${report.startedAt}, ${(report.durationMs / 1000).toFixed(0)} s`,
+  `Walkthrough ${report.startedAt}, ${(report.durationMs / 1000).toFixed(0)} s, ${report.browser.name} ${report.browser.version}`,
   `Algolia: ${report.algolia.requestsStarted} requests, ${report.algolia.answeredFromFixture} answered from the fixture, ${report.algolia.escaped} escaped`,
   `Checks: ${report.summary.pass} pass, ${report.summary.fail} fail; ${consoleEntries.length} console errors`,
   "",
