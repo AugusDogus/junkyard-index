@@ -1,5 +1,6 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import { BuyerAccess, search, searchForBuyer, SearchSpec } from "@junkyard-index/search";
+import { AlertRequest, matchAlert } from "@junkyard-index/search/alert-match";
 import { ByteSize, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -48,6 +49,23 @@ const querySearch = (path: "/internal/search" | "/internal/buyer-search") =>
     });
   });
 
+const queryAlert = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+
+  const decoded = yield* request.json.pipe(
+    Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(32)),
+    Effect.flatMap((input) => Schema.decodeUnknownEffect(AlertRequest)(input, strict)),
+    Effect.option,
+  );
+
+  if (Option.isNone(decoded)) return HttpServerResponse.empty({ status: 400 });
+  const result = yield* matchAlert(decoded.value);
+
+  return yield* HttpServerResponse.json(result, {
+    headers: { "cache-control": "private, no-store" },
+  });
+});
+
 export default Api.make(
   Effect.gen(function* () {
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
@@ -74,12 +92,16 @@ export default Api.make(
           req.method === "POST" &&
           (path === "/internal/search" || path === "/internal/buyer-search");
 
-        if (!ready && !searching) return HttpServerResponse.empty({ status: 404 });
+        const matching = req.method === "POST" && path === "/internal/alert-match";
+
+        if (!ready && !searching && !matching) return HttpServerResponse.empty({ status: 404 });
 
         if (!(yield* hasOracleAccess(req.headers.authorization)))
           return HttpServerResponse.empty({ status: 401 });
 
-        return yield* (path === "/internal/ready" ? queryReady : querySearch(path)).pipe(
+        const action = searching ? querySearch(path) : matching ? queryAlert : queryReady;
+
+        return yield* action.pipe(
           Effect.provide(database),
           Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
         );

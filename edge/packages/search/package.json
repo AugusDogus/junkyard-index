@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/search.ts"
+    ".": "./src/search.ts",
+    "./alert-preview": "./src/alert-preview.ts",
+    "./alert-match": "./src/alert-match.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",

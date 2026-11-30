@@ -158,3 +158,46 @@ Replaying an existing immutable crawl report returned 204.
 The candidate returned 404 for the other 36 requests in the 40-route corpus,
 including the missing-page fixture. Public HTML pages, the inventory sitemaps
 and the interactive app still need their deployed comparisons.
+
+## Paid alert matching
+
+Run the preview judge on the private projector and alert fixture. It rebuilds the
+candidate cards from raw yard and vehicle rows in capture order. It checks the
+eligible count, each ordered preview field, and the recorded notification
+matches against the preview schema.
+
+```sh
+bun edge/packages/oracles/src/judge-alert-previews.ts "$projector_golden_master"
+```
+
+The November 30 fixture had 436 projected vehicles, 400 eligible matches, and
+10 matching ordered previews. All 240 stored email and Discord matches decoded,
+including their 582 previews. Independent mutations to the count, order, and a
+preview field each failed the judge.
+
+For the indexed window check, set CANDIDATE_SEARCH_ORIGIN to the parallel API
+URL in Alchemy state. Supply the private parallel environment and database role.
+
+```sh
+bun --env-file="$parallel_env" --env-file="$candidate_database_env" edge/packages/oracles/src/judge-alert-windows.ts "$projector_golden_master"
+```
+
+The latest nonmissing arrival in the seeded inventory anchors four checks.
+The raw inventory scan and deployed Worker both returned 482,398 for the
+initial window, nine for the last second, zero for a second already checked,
+and zero when hiding that second's publishing source. The five distinct
+recorded criteria returned 35 previews on the seeded inventory. Historical
+window counts still require the inventory and lower bound at each publication.
+
+All five currently enabled saved searches passed the request schema. Ten of
+the 12 disabled searches used query syntax beyond the private replay's scope.
+Unsupported requests return HTTP 400. Delivery and cursor updates remain on
+Vercel. The deployed private API measured 465.98 KB with 138 ms startup.
+
+## DNS delegation
+
+On November 30 the .com registry delegated to ashton.ns.cloudflare.com and
+poppy.ns.cloudflare.com. Both nameservers matched all 16 saved TXT, MX, CAA
+and CNAME records. Both returned cname.vercel-dns-016.com for the wildcard.
+The apex resolved to Vercel and the production robots response returned HTTP
+200 with Vercel's server and request ID headers.

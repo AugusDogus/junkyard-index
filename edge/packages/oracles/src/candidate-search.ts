@@ -1,5 +1,6 @@
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import type { BuyerAccess, SearchSpec } from "@junkyard-index/search";
+import type { AlertRequest } from "@junkyard-index/search/alert-match";
 import { Config, Effect, Redacted, Schema } from "effect";
 import { CaptureFailed } from "./private-capture.ts";
 
@@ -8,7 +9,9 @@ const Result = Schema.Struct({
   hits: Schema.Array(Schema.Struct({ objectID: Schema.NonEmptyString, source: IngestionSource })),
 });
 
-export const candidateSearch = Effect.gen(function* () {
+type OracleBody = SearchSpec | { access: BuyerAccess; spec: SearchSpec } | typeof AlertRequest.Type;
+
+export const candidateRequest = Effect.gen(function* () {
   const origin = yield* Config.String("CANDIDATE_SEARCH_ORIGIN");
 
   // The bearer credential belongs only to this project-owned workers.dev deployment.
@@ -22,13 +25,16 @@ export const candidateSearch = Effect.gen(function* () {
     });
   const key = yield* Config.Redacted("PARALLEL_ORACLE_KEY");
 
-  return (spec: SearchSpec, access?: BuyerAccess) =>
+  return (
+    path: "/internal/search" | "/internal/buyer-search" | "/internal/alert-match",
+    body: OracleBody,
+  ) =>
     Effect.gen(function* () {
       const started = performance.now();
 
       const response = yield* Effect.tryPromise({
         try: (signal) =>
-          fetch(new URL(access ? "/internal/buyer-search" : "/internal/search", origin), {
+          fetch(new URL(path, origin), {
             method: "POST",
             signal,
             redirect: "error",
@@ -36,7 +42,7 @@ export const candidateSearch = Effect.gen(function* () {
               authorization: "Bearer " + Redacted.value(key),
               "content-type": "application/json",
             },
-            body: JSON.stringify(access ? { access, spec } : spec),
+            body: JSON.stringify(body),
           }),
         catch: () =>
           new CaptureFailed({ message: "Could not reach the private candidate Worker." }),
@@ -53,12 +59,26 @@ export const candidateSearch = Effect.gen(function* () {
           new CaptureFailed({ message: "The candidate search response was interrupted." }),
       });
 
+      return { text, elapsedMs: Math.round(performance.now() - started) };
+    });
+});
+
+export const candidateSearch = Effect.gen(function* () {
+  const post = yield* candidateRequest;
+
+  return (spec: SearchSpec, access?: BuyerAccess) =>
+    Effect.gen(function* () {
+      const { text, elapsedMs } = yield* post(
+        access ? "/internal/buyer-search" : "/internal/search",
+        access ? { access, spec } : spec,
+      );
+
       const result = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Result))(text).pipe(
         Effect.mapError(
           () => new CaptureFailed({ message: "The Worker returned an invalid search response." }),
         ),
       );
 
-      return { ...result, elapsedMs: Math.round(performance.now() - started) };
+      return { ...result, elapsedMs };
     });
 });
