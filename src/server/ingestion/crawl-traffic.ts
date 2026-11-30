@@ -24,6 +24,7 @@ type Transport = "browser" | "http";
 type TrafficRow = {
   readonly utcDay: number;
   readonly host: string;
+  readonly yard?: string;
   readonly transport: Transport;
   readonly outcome: CrawlOutcome;
   readonly count: number;
@@ -67,34 +68,57 @@ export class CrawlTraffic {
   }
 
   /** Begin at dispatch so a reset or missing response still costs one request. */
-  dispatch(host: string, transport: Transport, timestamp = Date.now()) {
+  dispatch(
+    host: string,
+    transport: Transport,
+    timestamp = Date.now(),
+    yard?: string,
+  ) {
     const utcDay = Math.floor(timestamp / 86_400_000);
     const unanswered = { kind: "unanswered" } as const;
-    this.#count(utcDay, host, transport, unanswered, 1);
+    const dimensions = { utcDay, host, transport, ...(yard && { yard }) };
+    this.#count(dimensions, unanswered, 1);
     let settled = false;
     return (outcome: CrawlOutcome) => {
       if (settled) return;
       settled = true;
-      this.#count(utcDay, host, transport, unanswered, -1);
-      this.#count(utcDay, host, transport, outcome, 1);
+      this.#count(dimensions, unanswered, -1);
+      this.#count(dimensions, outcome, 1);
     };
   }
 
   #count(
-    utcDay: number,
-    host: string,
-    transport: Transport,
+    dimensions: Omit<TrafficRow, "count" | "outcome">,
     outcome: CrawlOutcome,
     delta: number,
   ) {
-    const key = JSON.stringify([utcDay, host, transport, outcome]);
+    const key = JSON.stringify([dimensions, outcome]);
     const count = (this.#rows.get(key)?.count ?? 0) + delta;
     if (count === 0) this.#rows.delete(key);
-    else this.#rows.set(key, { utcDay, host, transport, outcome, count });
+    else this.#rows.set(key, { ...dimensions, outcome, count });
   }
 }
 
 export const crawlTraffic = new AsyncLocalStorage<CrawlTraffic>();
 
+const requestYard = new AsyncLocalStorage<{ origin: string; code: string }>();
+
+/** Bind the connector's yard to this fetch only. Reuse the normal transport,
+ * including its redirects and retries, and keep other origins host-only. */
+export function fetchCrawlDocument(
+  url: string,
+  init: RequestInit,
+  yard?: string,
+) {
+  if (!yard || !crawlTraffic.getStore()) return fetch(url, init);
+  return requestYard.run({ origin: new URL(url).origin, code: yard }, () =>
+    fetch(url, init),
+  );
+}
+
+export function crawlYardForOrigin(origin: string) {
+  const yard = requestYard.getStore();
+  return yard?.origin === origin ? yard.code : undefined;
+}
 // Pooled sockets may dispatch outside the originating fetch context.
 export const bristolRequestOrigin = new AsyncLocalStorage<string>();

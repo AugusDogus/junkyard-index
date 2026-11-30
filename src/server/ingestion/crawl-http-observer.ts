@@ -4,6 +4,7 @@ import {
   CrawlTraffic,
   bristolRequestOrigin,
   crawlTraffic,
+  crawlYardForOrigin,
 } from "./crawl-traffic";
 
 const RequestEvent = z.object({ request: z.instanceof(Object) });
@@ -20,6 +21,7 @@ const inFlight = new WeakMap<
   {
     traffic: CrawlTraffic;
     host: string;
+    yard: string | undefined;
     bristol: boolean;
     finish?: (at: number) => void;
     settle?: ReturnType<CrawlTraffic["dispatch"]>;
@@ -59,6 +61,7 @@ export function observeCrawlHttp() {
       inFlight.set(message.data.request, {
         traffic,
         host: url.hostname,
+        yard: crawlYardForOrigin(url.origin),
         bristol: bristolRequestOrigin.getStore() === url.origin,
       });
   });
@@ -71,7 +74,7 @@ export function observeCrawlHttp() {
       const attempt = sent.traffic.bristolDispatch(sent.host, Date.now());
       sent.settle = attempt.settle;
       sent.finish = attempt.finish;
-    } else sent.settle = sent.traffic.dispatch(sent.host, "http");
+    } else sent.settle = sent.traffic.dispatch(sent.host, "http", Date.now(), sent.yard);
   });
   const finish = (event: unknown) => {
     const message = RequestEvent.safeParse(event);
