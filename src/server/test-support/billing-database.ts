@@ -20,6 +20,8 @@ export const BILLING_TEST_SCHEMA = `
         and token is not null)
     )
   );
+  create table polar_admission_generation (singleton integer primary key, mode text not null);
+  create table polar_admission_checkout (user_id text primary key references billing_operation(user_id) on delete cascade, checkout_id text not null unique);
 `;
 
 export async function createBillingTestDatabase() {
