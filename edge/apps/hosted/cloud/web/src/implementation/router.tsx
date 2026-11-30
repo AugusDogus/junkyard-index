@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import { RegistryContext, scheduleTask } from "@effect/atom-react";
+import { RouterSearch } from "@junkyard-index/search/url";
 import { createRouter } from "@tanstack/react-router";
 import { AtomRegistry } from "effect/reactivity";
 import { routeTree } from "./routeTree.gen.ts";
@@ -11,6 +12,8 @@ export const getRouter = () => {
 
   return createRouter({
     routeTree,
+    parseSearch: RouterSearch.parse,
+    stringifySearch: RouterSearch.stringify,
     scrollRestoration: true,
     Wrap: ({ children }) => (
       <RegistryContext.Provider value={registry}>{children}</RegistryContext.Provider>

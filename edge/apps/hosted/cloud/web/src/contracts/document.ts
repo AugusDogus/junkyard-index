@@ -1,5 +1,5 @@
 export interface DocumentContext {
-  readonly apiFetch: typeof globalThis.fetch;
+  readonly apiFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 }
 
 declare module "@tanstack/react-start" {
