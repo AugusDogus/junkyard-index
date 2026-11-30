@@ -12,6 +12,12 @@ import {
 } from "./search-shadow-page";
 
 const count = z.number().int().min(0).max(64);
+const mounted = z
+  .object({
+    visibleLimit: z.union([z.literal(24), z.null()]),
+    positions: z.array(z.number().int().min(0).max(999)).min(1).max(1000),
+  })
+  .strict();
 const page = z
   .object({
     ordinal: count,
@@ -20,13 +26,25 @@ const page = z
     effectiveHitsPerPage: z.number().int().nonnegative().max(1000),
     total: z.number().int().nonnegative().max(100_000_000),
     countPrecision: z.enum(["exact", "estimated", "unknown"]),
+    mounted: mounted.optional(),
     orderedVins: z.array(z.string().regex(/^[A-HJ-NPR-Z0-9]{17}$/)).max(1000),
   })
   .strict()
   .refine(
     (item) =>
       item.orderedVins.length <= item.effectiveHitsPerPage &&
-      new Set(item.orderedVins).size === item.orderedVins.length,
+      new Set(item.orderedVins).size === item.orderedVins.length &&
+      (!item.mounted ||
+        ((item.mounted.visibleLimit === null || item.effectivePage === 0) &&
+          item.mounted.positions.every(
+            (slot, index, positions) =>
+              slot <
+                Math.min(
+                  item.orderedVins.length,
+                  item.mounted?.visibleLimit ?? 1000,
+                ) &&
+              (index === 0 || slot > (positions[index - 1] ?? slot)),
+          ))),
   );
 const paired = z
   .object({
