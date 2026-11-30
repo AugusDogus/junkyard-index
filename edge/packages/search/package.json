@@ -5,11 +5,14 @@
   "exports": {
     ".": "./src/search.ts",
     "./alert-preview": "./src/alert-preview.ts",
-    "./alert-match": "./src/alert-match.ts"
+    "./alert-match": "./src/alert-match.ts",
+    "./url": "./src/search-url.ts",
+    "./expression": "./src/search-expression.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
-    "effect": "4.1.4"
+    "effect": "4.1.4",
+    "nuqs": "2.10.3"
   },
   "devDependencies": {
     "@effect/sql-pglite": "4.1.4",
