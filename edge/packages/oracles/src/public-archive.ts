@@ -32,6 +32,41 @@ const readPageManifest = Effect.fnUntraced(function* (directory: string) {
   return rows;
 });
 
+type Row = (typeof Manifest.Type)[number];
+
+const readBody = Effect.fnUntraced(function* (directory: string, row: Row) {
+  const body = yield* Effect.tryPromise({
+    try: async () =>
+      Bun.gunzipSync(new Uint8Array(await Bun.file(join(directory, row.file)).arrayBuffer())),
+    catch: () => new CaptureFailed({ message: `Missing or corrupt gzip body for ${row.path}.` }),
+  });
+
+  if (createHash("sha256").update(body).digest("hex") !== row.sha256)
+    return yield* new CaptureFailed({
+      message: `SHA-256 differs from the manifest for ${row.path}.`,
+    });
+
+  return new TextDecoder().decode(body);
+});
+
+export const readProductionSearchBodies = Effect.fnUntraced(function* (directory: string) {
+  const rows = yield* readPageManifest(directory);
+  const paths = ["/search", "/search?q=audi"];
+
+  return yield* Effect.forEach(paths, (path) =>
+    Effect.gen(function* () {
+      const row = rows.find((entry) => entry.path === path);
+
+      if (row?.origin?.origin !== "https://junkyardindex.com" || row.status !== 200)
+        return yield* new CaptureFailed({
+          message: `Missing a production 200 capture for ${path}.`,
+        });
+
+      return { path, body: yield* readBody(directory, row) };
+    }),
+  );
+});
+
 export const readPublicArchive = Effect.fnUntraced(function* (
   directory: string,
   role?: "production" | "candidate",
@@ -53,18 +88,8 @@ export const readPublicArchive = Effect.fnUntraced(function* (
 
   const pages = yield* Effect.forEach(rows, (row) =>
     Effect.gen(function* () {
-      const body = yield* Effect.tryPromise({
-        try: async () =>
-          Bun.gunzipSync(new Uint8Array(await Bun.file(join(directory, row.file)).arrayBuffer())),
-        catch: () =>
-          new CaptureFailed({ message: `Missing or corrupt gzip body for ${row.path}.` }),
-      });
-
-      if (createHash("sha256").update(body).digest("hex") !== row.sha256)
-        return yield* new CaptureFailed({
-          message: `SHA-256 differs from the manifest for ${row.path}.`,
-        });
-      const doc = yield* readPublicDocument(row.path, new TextDecoder().decode(body), row.status);
+      const body = yield* readBody(directory, row);
+      const doc = yield* readPublicDocument(row.path, body, row.status);
 
       return [row.path, { status: row.status, location: row.location, ...doc }] as const;
     }),

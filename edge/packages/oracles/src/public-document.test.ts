@@ -13,6 +13,7 @@ test("reads rendered HTML without mistaking embedded framework strings for marku
     jsonld: [{ "@type": "WebPage", items: [2, 1] }],
     pageContent: undefined,
     yardVins: undefined,
+    searchShell: undefined,
   });
   expect(
     Effect.runSync(

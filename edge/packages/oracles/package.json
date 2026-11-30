@@ -8,6 +8,8 @@
     "capture:car-catalog": "bun src/capture-car-catalog.ts",
     "capture:search-visibility": "bun src/capture-search-visibility.ts",
     "capture:directory": "bun src/capture-directory.ts",
+    "judge:search-hydration": "bun src/judge-search-hydration.ts",
+    "judge:search-browser": "bun src/judge-search-browser.ts",
     "judge:public-pages": "bun src/judge-public-pages.ts",
     "summarize:crawl-reports": "bun src/summarize-crawl-reports.ts",
     "capture:crawl-reports": "bun src/capture-crawl-reports.ts",
@@ -45,6 +47,7 @@
     "effect": "4.1.4"
   },
   "devDependencies": {
-    "fast-check": "4.9.0"
+    "fast-check": "4.9.0",
+    "playwright-core": "1.58.2"
   }
 }
