@@ -42,6 +42,9 @@ export function SearchField({
           inputMode="search"
           enterKeyHint="search"
           autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
           placeholder="Year, make, model or VIN"
           {...props}
           className={cn(

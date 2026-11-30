@@ -302,6 +302,8 @@ export function YardMap({ yards, vehicleCount, layout }: YardMapProps) {
                 />
                 <Input
                   id="yard-filter"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={filter}
                   onChange={(event) => setFilter(event.target.value)}
                   placeholder="Find a city, state, or yard"
