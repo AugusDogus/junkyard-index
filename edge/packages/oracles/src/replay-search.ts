@@ -6,7 +6,7 @@ import { CaptureFailed, publishCapture } from "./private-capture.ts";
 import { parseRecordedRequest } from "./replay-request.ts";
 import { recordedFirstHit } from "./recorded-first-hit.ts";
 
-import { scanCount } from "./scan-search.ts";
+import { scanMembership, type SearchMembership } from "./scan-search.ts";
 
 const Entry = Schema.Struct({
   timestamp: Schema.String,
@@ -50,7 +50,7 @@ const program = Effect.gen(function* () {
   if (!eligible.length) return yield* failure("The log corpus contains zero replayable requests.");
 
   const search = yield* candidateSearch;
-  const scanCounts = new Map<string, number>();
+  const scans = new Map<string, SearchMembership>();
 
   const results = yield* Effect.forEach(eligible, (entry) =>
     Effect.gen(function* () {
@@ -65,15 +65,17 @@ const program = Effect.gen(function* () {
       const result = yield* search(spec);
       const first = recordedFirstHit(entry.pathname, entry.responseBody);
       const countKey = JSON.stringify({ ...spec, page: 0, hitsPerPage: 0 });
-      const scanned = scanCounts.get(countKey) ?? (yield* scanCount(spec));
-      scanCounts.set(countKey, scanned);
+      const scan = scans.get(countKey) ?? (yield* scanMembership(spec));
+      scans.set(countKey, scan);
 
       return {
         timestamp: entry.timestamp,
         signature: entry.signature,
         expected,
         actual: result.nbHits,
-        scanned,
+        scanned: scan.n,
+        missingEligibleVehicles: scan.missing,
+        unexpectedVehicles: scan.unexpected,
         workerRoundTripMs: result.elapsedMs,
         countMatches: expected === result.nbHits,
         completeAnswer: Option.isSome(observed),
@@ -97,6 +99,8 @@ const program = Effect.gen(function* () {
     completeAnswers: results.filter((r) => r.completeAnswer).length,
     countDifferences: results.filter((r) => !r.countMatches).length,
     scanDifferences: results.filter((r) => r.scanned !== r.actual).length,
+    membershipDifferences: results.filter((r) => r.missingEligibleVehicles || r.unexpectedVehicles)
+      .length,
     pageDifferences: results.filter((r) => r.pageMatches === false).length,
     recordedFirstHits: results.filter((r) => r.firstHitMatches !== null).length,
     firstHitDifferences: results.filter((r) => r.firstHitMatches === false).length,
@@ -109,6 +113,7 @@ const program = Effect.gen(function* () {
     summary.countDifferences ||
     summary.pageDifferences ||
     summary.scanDifferences ||
+    summary.membershipDifferences ||
     summary.firstHitDifferences
   )
     return yield* failure(

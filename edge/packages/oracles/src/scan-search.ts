@@ -1,14 +1,19 @@
-import type { SearchSpec } from "@junkyard-index/search";
+import { type SearchSpec, vehicleSelection } from "@junkyard-index/search";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
-const Result = Schema.Tuple([Schema.Struct({ n: Schema.Int })]);
+const Membership = Schema.Struct({ n: Schema.Int, missing: Schema.Int, unexpected: Schema.Int });
+
+export type SearchMembership = typeof Membership.Type;
+
+const Result = Schema.Tuple([Membership]);
 
 // Scan projected cards without using the lane indexes, tsvector, or count tables.
 // This deliberately implements matching separately from the production query.
-export function scanCount(spec: SearchSpec) {
+export function scanMembership(spec: SearchSpec) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const indexed = yield* vehicleSelection(spec);
 
     const rows = yield* sql`
       WITH options AS (SELECT ${JSON.stringify(spec)}::jsonb AS s),
@@ -18,8 +23,8 @@ export function scanCount(spec: SearchSpec) {
         FROM options, jsonb_array_elements_text(s->'terms') WITH ORDINALITY term(t,pos),
           generate_series(0, CASE WHEN length(t) >= 3 AND t !~ '^[0-9]+$' THEN length(t) ELSE 0 END) AS dropped(i)
         GROUP BY t, pos, s
-      )
-      SELECT count(*)::int AS n FROM search.vehicle v CROSS JOIN options
+      ), raw_matches AS (
+      SELECT v.card->>'vin' AS vin FROM search.vehicle v CROSS JOIN options
       WHERE (s->>'service' IS NULL OR v.card->'yardTypes' ? (s->>'service'))
         AND ((s->>'earliestArrival') IS NULL OR (v.card->>'availableDateTs')::bigint >= (s->>'earliestArrival')::bigint)
         AND ((s->>'minimumYear') IS NULL OR (v.card->>'year')::int >= (s->>'minimumYear')::int)
@@ -38,10 +43,16 @@ export function scanCount(spec: SearchSpec) {
           ELSE EXISTS (SELECT FROM regexp_split_to_table(lower(concat_ws(' ', v.card->>'make', v.card->>'model',
             v.card->>'sourceModel', array_to_string(v.make_aliases,' '), v.card->>'year', v.card->>'color')),
             '[^[:alnum:]]+') w WHERE w ~ terms.pattern) END)
-        )`;
+        )), indexed_matches AS (
+          SELECT vin FROM search.vehicle ${indexed.where}
+        )
+        SELECT count(raw_matches.vin)::int AS n,
+          (count(*) FILTER (WHERE indexed_matches.vin IS NULL))::int AS missing,
+          (count(*) FILTER (WHERE raw_matches.vin IS NULL))::int AS unexpected
+        FROM raw_matches FULL JOIN indexed_matches USING (vin)`;
 
     const [row] = yield* Schema.decodeUnknownEffect(Result)(rows);
 
-    return row.n;
+    return row;
   });
 }

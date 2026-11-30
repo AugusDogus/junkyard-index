@@ -30,7 +30,7 @@ export type SearchSpec = typeof SearchSpec.Type;
 const Count = Schema.Tuple([Schema.Struct({ n: Schema.Int })]);
 const Cards = Schema.Array(Schema.Struct({ card: Schema.JsonObject }));
 
-export function search(spec: SearchSpec) {
+export function vehicleSelection(spec: SearchSpec) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const clauses = [];
@@ -91,18 +91,31 @@ export function search(spec: SearchSpec) {
           ) field WHERE to_tsvector('simple', field) @@ to_tsquery('simple', ${exactWords.join(" <-> ")})) DESC,`
         : sql``;
 
+    return {
+      where,
+      filtered: clauses.length > 0,
+      order: sql`${typoOrder} ${phraseOrder} known DESC, arrival_ts DESC, vin`,
+    };
+  });
+}
+
+export function search(spec: SearchSpec) {
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const { where, order, filtered } = yield* vehicleSelection(spec);
+
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
 
-        const count = clauses.length
+        const count = filtered
           ? yield* sql`SELECT count(*)::integer AS n FROM search.vehicle ${where}`
           : yield* sql`SELECT coalesce(sum(vehicles),0)::integer AS n FROM search.facet_count`;
 
         const [total] = yield* Schema.decodeUnknownEffect(Count)(count);
 
         const page = yield* sql`SELECT card FROM search.vehicle ${where}
-        ORDER BY ${typoOrder} ${phraseOrder} known DESC, arrival_ts DESC, vin LIMIT ${spec.hitsPerPage} OFFSET ${spec.page * spec.hitsPerPage}`;
+        ORDER BY ${order} LIMIT ${spec.hitsPerPage} OFFSET ${spec.page * spec.hitsPerPage}`;
 
         const cards = yield* Schema.decodeUnknownEffect(Cards)(page);
 
