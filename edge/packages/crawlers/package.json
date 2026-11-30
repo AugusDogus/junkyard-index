@@ -9,7 +9,9 @@
     "./bristol-census": "./src/alshned/run.ts",
     "./bristol-archive": "./src/alshned/archive.ts",
     "./chasencars-documents": "./src/chasencars/documents.ts",
-    "./chasencars-census": "./src/chasencars/census.ts"
+    "./chasencars-census": "./src/chasencars/census.ts",
+    "./bigtruckpage-catalog": "./src/bigtruckpage/catalog.ts",
+    "./bigtruckpage-profile": "./src/bigtruckpage/profile.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
