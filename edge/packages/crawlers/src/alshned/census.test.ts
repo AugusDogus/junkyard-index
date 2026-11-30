@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
 import { BristolDocuments, ReceiptUnavailable, runBristolCensus } from "./run.ts";
+import { censusDigest } from "./archive.ts";
+import { readBristolClosure } from "./closed.ts";
 import { acceptCensus } from "./census.ts";
 import type { Donor } from "./donor.ts";
 
@@ -73,4 +75,46 @@ test("an expired run rejects before reading its first receipt", () => {
 
   expect(error._tag).toBe("RejectedCensus");
   expect(reads).toBe(0);
+});
+
+test("publication verifies the saved closure against the latest accepted count and receipt", () => {
+  const { rejections: _rejections, ...closed } = Effect.runSync(
+    acceptCensus(
+      Array.from({ length: 13 }, (_, i) => donor(i)),
+      null,
+    ),
+  );
+
+  const raw = JSON.stringify(closed);
+  const digest = censusDigest(closed);
+  expect(censusDigest(Effect.runSync(readBristolClosure(raw, digest, 26)))).toBe(digest);
+  expect(Effect.runSync(Effect.flip(readBristolClosure(raw, digest, 27)))._tag).toBe(
+    "RejectedCensus",
+  );
+  expect(Effect.runSync(Effect.flip(readBristolClosure(raw, "0".repeat(64), 26)))._tag).toBe(
+    "RejectedCensus",
+  );
+
+  for (const changed of [
+    { ...closed, yards: [] },
+    { ...closed, observedVins: closed.observedVins.slice(1) },
+    { ...closed, observedVins: [...closed.observedVins, ...closed.observedVins] },
+    { ...closed, vehicles: [...closed.vehicles, ...closed.vehicles] },
+    { ...closed, vehicles: closed.vehicles.map((v) => ({ ...v, locationCode: "other" })) },
+    {
+      ...closed,
+      vehicles: closed.vehicles.map((v) => ({
+        ...v,
+        detailsUrl: "https://example.org/products/donor-vehicle-sample-1",
+      })),
+    },
+    { ...closed, accounting: { ...closed.accounting, recordsProcessed: 12 } },
+    { ...closed, incomplete: true },
+  ]) {
+    expect(
+      Effect.runSync(
+        Effect.flip(readBristolClosure(JSON.stringify(changed), censusDigest(changed), 26)),
+      )._tag,
+    ).toBe("RejectedCensus");
+  }
 });

@@ -67,14 +67,14 @@ function collect(donors: readonly Donor[]) {
   };
 }
 
-export function acceptCensus(donors: readonly Donor[], previous: number | null) {
-  const census = collect(donors);
-
-  const { recordsProcessed, recordsExcluded, recordsRejected, duplicateVehicles } =
-    census.accounting;
+export function verifyBristolQuality(
+  accepted: number,
+  accounting: ReturnType<typeof collect>["accounting"],
+  previous: number | null,
+) {
+  const { recordsProcessed, recordsExcluded, recordsRejected, duplicateVehicles } = accounting;
 
   const active = recordsProcessed - recordsExcluded;
-  const accepted = census.vehicles.length;
 
   if (
     accepted < 13 ||
@@ -90,5 +90,13 @@ export function acceptCensus(donors: readonly Donor[], previous: number | null) 
     );
   }
 
-  return Effect.succeed(census);
+  return Effect.void;
+}
+
+export function acceptCensus(donors: readonly Donor[], previous: number | null) {
+  const census = collect(donors);
+
+  return verifyBristolQuality(census.vehicles.length, census.accounting, previous).pipe(
+    Effect.as(census),
+  );
 }

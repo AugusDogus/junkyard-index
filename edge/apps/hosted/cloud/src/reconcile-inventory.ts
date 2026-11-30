@@ -29,7 +29,7 @@ const reconcile = Effect.gen(function* () {
 
   return yield* sql.withTransaction(
     Effect.gen(function* () {
-      yield* sql`LOCK TABLE inventory.seed, inventory.reconciliation, inventory.yard, inventory.vehicle, search.vehicle, search.facet_count IN SHARE ROW EXCLUSIVE MODE`;
+      yield* sql`LOCK TABLE inventory.seed, inventory.reconciliation, inventory.crawl_publication, inventory.yard, inventory.vehicle, search.vehicle, search.facet_count IN SHARE ROW EXCLUSIVE MODE`;
 
       const [head] = yield* Schema.decodeUnknownEffect(
         Schema.Tuple([Schema.Struct({ head: digest, parent: Schema.NullOr(digest) })]),
@@ -57,6 +57,12 @@ const reconcile = Effect.gen(function* () {
         return yield* new InventorySeedError({
           message:
             "The requested target is an earlier inventory revision. Use a fresh production capture for reconciliation.",
+        });
+
+      if ((yield* sql`SELECT FROM inventory.crawl_publication LIMIT 1`).length)
+        return yield* new InventorySeedError({
+          message:
+            "Independent crawls have published inventory. Compare the production capture as an oracle without replacing the parallel roster.",
         });
       const previous = yield* loadSnapshot(previousFile, parent, "verify");
       yield* verifyInventory(previous);

@@ -53,6 +53,12 @@ expect_failure bun src/reconcile-inventory.ts "$old" "$old_sha" "$TEST_PG_SOCKET
 grep -q 'Read-back verification failed for vehicle' "$TEST_PG_SOCKET/refusal.log"
 test "$("${psql[@]}" -c 'SELECT count(*) FROM inventory.reconciliation')" = 0
 test "$("${psql[@]}" -c "SELECT count(*) FROM search.vehicle WHERE vin='001'")" = 1
+# A later wholesale refresh could otherwise mask the independent crawler's effects.
+"${psql[@]}" -c "INSERT INTO inventory.crawl_publication(source,yard,day,started_at,digest,accepted,observed) VALUES('byot','a','2020-01-01',1,repeat('a',64),1,1)"
+expect_failure run "$new_sha"
+grep -Fq 'Independent crawls have published inventory' "$TEST_PG_SOCKET/refusal.log"
+test "$("${psql[@]}" -c 'SELECT count(*) FROM inventory.reconciliation')" = 0
+"${psql[@]}" -c "DELETE FROM inventory.crawl_publication WHERE source='byot' AND yard='a' AND day='2020-01-01'"
 run "$new_sha"
 run "$new_sha"
 expect_failure bun src/reconcile-inventory.ts "$new" "$new_sha" "$old" "$old_sha"
