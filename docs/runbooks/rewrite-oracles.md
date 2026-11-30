@@ -227,6 +227,57 @@ the yard, chain and yard-make sitemaps. Cloudflare reported 66 ms startup for
 Marketing and 117 ms for the API. The deployment and additional table added
 $0/month in fixed charges.
 
+### Yard, region and chain sitemaps
+
+The directory capture reads the yard inventory rollup, departed yards, yard
+metadata, make counts from the stored v4 projection, and accepted source
+publications from one Turso snapshot. Keep that capture private. Bootstrap
+the candidate with the raw per-yard publication and departure facts. Derive
+the live yard roster, yard metadata and make counts independently from the
+PlanetScale inventory. Refuse the transaction if any requested map differs in
+membership, dates or duplicate URLs. An identical repeat verifies the stored
+JSON and checkpoint.
+
+```sh
+bun --env-file="$turso_env" edge/packages/oracles/src/capture-directory.ts "$directory_capture"
+cd edge/apps/hosted/cloud
+bun --env-file="$candidate_database_env" src/migrate.ts
+bun --env-file="$candidate_database_env" src/seed-directory.ts "$directory_capture" "$capture_sha256" hubs chains
+```
+
+On November 30, checkpoint 1981 contained 400 live yards and 13,834 raw
+yard-make groups. Both live yard rosters matched. Cloudflare returned all
+447 yard and region URLs and all 29 chain URLs with the same publication dates
+as Vercel, including omissions where the date was unknown. The existing cars
+sitemap still matched all 1,010 URLs and dates. The full judge matched 9 of 40
+routes and recorded 105 field differences, including 30 incorrect statuses.
+
+The production projection generated all 9,525 yard-make URLs. The candidate
+generated the same number with four missing and four extra. The table records
+all eight differences at the five-vehicle inclusion threshold.
+
+| Yard and make | Production rollup | Parallel VINs |
+| --- | ---: | ---: |
+| Largo, Scion | 5 | 4 |
+| Pasco, Infiniti | 5 | 4 |
+| Rialto, Mini | 5 | 4 |
+| Rialto, Subaru | 6 | 4 |
+| Worcester, Hyundai | 4 | 5 |
+| Delton, GMC | 3 | 5 |
+| Mount Joy, Kia | 4 | 5 |
+| Hawkins Point, Freightliner | 4 | 5 |
+
+Requesting all three maps failed and left the candidate table empty. Publishing
+the two passing maps then succeeded twice. The private Worker still returns
+404 for the yard-make sitemap. Reconcile the older VIN roster with a newer
+accepted inventory publication before publishing that map. All three
+directory maps need refreshing from independently accepted parallel crawls.
+
+Cloudflare measured 56 ms startup and a 251.09 KB upload for Marketing, and
+131 ms and 472.76 KB for the API. All 40 recorded search response hashes
+matched the prior deployment, and all 30 buyer-grant checks passed.
+Incremental fixed monthly cost was $0 for Cloudflare and $0 for PlanetScale.
+
 ## Paid alert matching
 
 Run the preview judge on the private projector and alert fixture. It rebuilds the

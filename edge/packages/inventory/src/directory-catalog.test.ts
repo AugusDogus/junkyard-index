@@ -1,0 +1,55 @@
+import { expect, test } from "bun:test";
+import { directorySitemaps, type DirectoryCapture } from "./directory-catalog.ts";
+
+const day = 86_400_000;
+
+function yard(code: string, name: string, departedAt: number | null = null) {
+  return {
+    source: "pyp",
+    code,
+    name,
+    city: "Atlanta",
+    state: "GA",
+    metadata: null,
+    inventoryUrl: null,
+    publishedAt: day,
+    departedAt,
+  };
+}
+
+const capture: DirectoryCapture = {
+  capturedAt: 100 * day,
+  checkpoint: 1,
+  publications: [{ source: "pyp", publishedAt: 99 * day }],
+  ownerHidden: [],
+  yards: [
+    yard("a", "North"),
+    yard("b", "North"),
+    yard("old", "North", 70 * day),
+    yard("empty", "Empty", 40 * day),
+    yard("expired", "Gone", 39 * day),
+  ],
+  counts: [
+    { source: "pyp", code: "a", make: "VW", count: 2 },
+    { source: "pyp", code: "a", make: "Volkswagen", count: 3 },
+    { source: "pyp", code: "b", make: "VW", count: 4 },
+  ],
+};
+
+test("preserves collision URLs and dormant pages without indexing dormant or thin yard makes", () => {
+  const result = directorySitemaps(capture);
+  expect(result.hubs.length).toBe(4);
+  expect(result.hubs[0]).toEqual({ path: "/junkyards/georgia", modified: day });
+  const urls = new Set(result.hubs.map((row) => row.path));
+  expect(urls.size).toBe(4);
+  expect(urls.has("/junkyards/georgia/lkq-pick-your-part-empty-atlanta")).toBe(true);
+  expect(result.chains).toEqual([{ path: "/chains/lkq-pick-your-part", modified: 99 * day }]);
+  expect(result.makes).toHaveLength(1);
+  expect(result.makes[0]?.path).toEndWith("/make/volkswagen");
+  expect(result.makes[0]?.modified).toBe(day);
+  expect(directorySitemaps({ ...capture, ownerHidden: ["pyp"] })).toEqual({
+    hubs: [],
+    chains: [],
+    makes: [],
+  });
+});

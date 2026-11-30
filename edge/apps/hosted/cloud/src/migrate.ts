@@ -4,6 +4,7 @@ import { PgClient, PgMigrator } from "@effect/sql-pg";
 import { Config, Effect } from "effect";
 import { createCarCatalog } from "./migrations/car-catalog.ts";
 import { createCrawlBudget } from "./migrations/crawl-budget.ts";
+import { createDirectorySitemaps } from "./migrations/directory-sitemap.ts";
 import { createInventory } from "./migrations/inventory.ts";
 
 import { indexSearchFilters } from "./migrations/search-filters.ts";
@@ -16,6 +17,7 @@ const migrate = PgMigrator.run({
     "3_search_filters": indexSearchFilters,
     "4_car_catalog": createCarCatalog,
     "5_crawl_budget": createCrawlBudget,
+    "6_directory_sitemap": createDirectorySitemaps,
   }),
 });
 

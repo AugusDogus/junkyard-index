@@ -1,0 +1,194 @@
+import { Schema } from "effect";
+import { Slug } from "./slug.ts";
+import { DormantYard } from "./dormant-yard.ts";
+import { catalogVisibility } from "./source-visibility.ts";
+import { VehicleName } from "./vehicle-name.ts";
+import { YardBrand } from "./yard-brand.ts";
+import { YardName } from "./yard-name.ts";
+import { YardPath } from "./yard-path.ts";
+
+const timestamp = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: 8_640_000_000_000_000 }),
+);
+
+export const DirectoryMetadata = Schema.Struct({
+  name: Schema.String,
+  city: Schema.String,
+  state: Schema.String,
+  operator: Schema.NullOr(Schema.String),
+});
+
+export const DirectoryYard = Schema.Struct({
+  source: Schema.NonEmptyString,
+  code: Schema.NonEmptyString,
+  name: Schema.String,
+  city: Schema.String,
+  state: Schema.String,
+  metadata: Schema.NullOr(DirectoryMetadata),
+  inventoryUrl: Schema.NullOr(Schema.String),
+  publishedAt: Schema.NullOr(timestamp),
+  departedAt: Schema.NullOr(timestamp),
+});
+
+export const YardMakeCount = Schema.Struct({
+  source: Schema.NonEmptyString,
+  code: Schema.NonEmptyString,
+  make: Schema.String,
+  count: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+
+export const DirectoryCapture = Schema.Struct({
+  capturedAt: timestamp,
+  checkpoint: Schema.Int,
+  yards: Schema.NonEmptyArray(DirectoryYard),
+  counts: Schema.NonEmptyArray(YardMakeCount),
+  publications: Schema.NonEmptyArray(
+    Schema.Struct({ source: Schema.String, publishedAt: Schema.NullOr(timestamp) }),
+  ),
+  ownerHidden: Schema.Array(Schema.NonEmptyString),
+});
+
+export type DirectoryCapture = typeof DirectoryCapture.Type;
+
+export const DirectoryEntry = Schema.Struct({
+  path: Schema.String.check(
+    Schema.isPattern(/^\/(?:chains|junkyards)\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/u),
+  ),
+  modified: Schema.NullOr(timestamp),
+});
+
+export type DirectoryEntry = typeof DirectoryEntry.Type;
+
+function newest(dates: readonly (number | null)[]) {
+  let latest: number | null = null;
+
+  for (const at of dates) if (at !== null && (latest === null || at > latest)) latest = at;
+
+  return latest;
+}
+
+function routedYards(capture: DirectoryCapture, hidden: ReadonlySet<string>) {
+  const yards = capture.yards.map((yard) => {
+    const identity = { ...yard, ...yard.metadata, operator: yard.metadata?.operator ?? null };
+
+    return { ...identity, name: YardName.resolve(identity) };
+  });
+
+  const permitted = yards.filter(
+    (yard) =>
+      yard.source !== "upullitne" &&
+      yard.source !== "brandywine" &&
+      !capture.ownerHidden.includes(yard.source),
+  );
+
+  const listed = permitted.filter((yard) => !hidden.has(yard.source) && yard.departedAt === null);
+  const paths = YardPath.assign(listed);
+
+  const active = listed.flatMap((yard) => {
+    const path = paths.get(YardPath.key(yard));
+
+    return path ? [{ ...yard, path }] : [];
+  });
+
+  const dormant = permitted.flatMap<(typeof permitted)[number] & { dormant: DormantYard }>(
+    (yard) => {
+      if (yard.departedAt !== null)
+        return [
+          {
+            ...yard,
+            dormant: { kind: "emptied" as const, since: new Date(yard.departedAt).toISOString() },
+          },
+        ];
+
+      if (hidden.has(yard.source) && yard.publishedAt !== null)
+        return [
+          {
+            ...yard,
+            dormant: {
+              kind: "unconfirmed" as const,
+              since: new Date(yard.publishedAt).toISOString(),
+            },
+          },
+        ];
+
+      return [];
+    },
+  );
+
+  return { active, dormant: DormantYard.pages(listed, dormant, capture.capturedAt) };
+}
+
+function yardMakeEntries(
+  rows: DirectoryCapture["counts"],
+  hidden: ReadonlySet<string>,
+  active: ReturnType<typeof routedYards>["active"],
+) {
+  const yards = new Map(active.map((yard) => [YardPath.key(yard), yard]));
+  const groups = new Map<string, { spellings: Map<string, number>; yards: Map<string, number> }>();
+
+  for (const row of rows) {
+    if (hidden.has(row.source)) continue;
+    const key = VehicleName.makeKey(row.make);
+
+    if (!key) continue;
+
+    const group = groups.get(key) ?? {
+      spellings: new Map<string, number>(),
+      yards: new Map<string, number>(),
+    };
+
+    group.spellings.set(row.make, (group.spellings.get(row.make) ?? 0) + row.count);
+    const yard = YardPath.key(row);
+    group.yards.set(yard, (group.yards.get(yard) ?? 0) + row.count);
+    groups.set(key, group);
+  }
+
+  const entries: DirectoryEntry[] = [];
+
+  for (const { spellings, yards: counts } of groups.values()) {
+    const slug = Slug.from(VehicleName.makeName(VehicleName.preferredSpelling(spellings)));
+
+    if (!slug) continue;
+
+    for (const [key, count] of counts) {
+      const yard = yards.get(key);
+
+      if (yard && count >= 5)
+        entries.push({ path: YardPath.makeHref(yard.path, slug), modified: yard.publishedAt });
+    }
+  }
+
+  return entries;
+}
+
+export function directorySitemaps(capture: DirectoryCapture) {
+  const { hidden } = catalogVisibility(
+    capture.capturedAt,
+    capture.publications,
+    capture.ownerHidden,
+  );
+
+  const { active, dormant } = routedYards(capture, hidden);
+  const publications = new Map(capture.publications.map((row) => [row.source, row.publishedAt]));
+
+  return {
+    hubs: [
+      ...YardPath.byRegion(active).map(({ region, yards }) => ({
+        path: YardPath.regionHref(region),
+        modified: newest(yards.map((yard) => yard.publishedAt)),
+      })),
+      ...active.map((yard) => ({ path: yard.path.href, modified: yard.publishedAt })),
+      ...dormant.map((yard) => ({
+        path: yard.path.href,
+        modified: Date.parse(yard.dormant.since),
+      })),
+    ],
+    chains: YardBrand.chains(active).map((chain) => ({
+      path: chain.href,
+      modified:
+        newest(chain.yards.map((yard) => publications.get(yard.source) ?? null)) ??
+        newest(chain.yards.map((yard) => yard.publishedAt)),
+    })),
+    makes: yardMakeEntries(capture.counts, hidden, active),
+  };
+}

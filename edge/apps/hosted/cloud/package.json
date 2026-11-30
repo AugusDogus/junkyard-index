@@ -13,6 +13,7 @@
     "migrate": "bun src/migrate.ts",
     "seed:inventory": "bun src/seed-inventory.ts",
     "seed:car-catalog": "bun src/seed-car-catalog.ts",
+    "seed:directory": "bun src/seed-directory.ts",
     "build:search": "bun src/build-search.ts"
   },
   "dependencies": {
