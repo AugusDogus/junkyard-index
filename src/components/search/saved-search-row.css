@@ -16,8 +16,10 @@
   border-radius: inherit;
   overflow-wrap: anywhere;
 }
-a.saved-search-row-main:hover {
-  background: color-mix(in srgb, var(--muted) 55%, transparent);
+@media (hover: hover) {
+  a.saved-search-row-main:hover {
+    background: color-mix(in srgb, var(--muted) 55%, transparent);
+  }
 }
 a.saved-search-row-main:focus-visible {
   outline: 2px solid var(--ring);

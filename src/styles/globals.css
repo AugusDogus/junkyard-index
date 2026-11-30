@@ -321,10 +321,15 @@
   outline: none;
 }
 
-.yard-map-pin:hover,
 .yard-map-pin:focus,
 .yard-map-pin[aria-pressed="true"] {
   z-index: 1;
+}
+
+@media (hover: hover) {
+  .yard-map-pin:hover {
+    z-index: 1;
+  }
 }
 
 /* While the map zooms past the pins' layout (YardMapPinLayer), they skip
