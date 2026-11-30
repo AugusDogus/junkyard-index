@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import {
   acceptsWrite,
-  AUDIT_END,
+  WRITE_END,
   byteLimit,
   DIGEST,
   filename,
@@ -80,11 +80,12 @@ export async function collectReceipt(
   if (!receipt) return response(404);
   if (request.method !== "GET" && request.method !== "PUT")
     return response(405);
-  if (deps.now() >= AUDIT_END) return response(410);
+  if (deps.now() >= WRITE_END) return response(410);
   const key = filename(receipt);
   try {
     if (request.method === "GET") {
       const stored = await readReceipt(deps.storage(), key);
+      if (deps.now() >= WRITE_END) return response(410);
       return stored === null ? response(404) : response(200, stored);
     }
     if (!acceptsWrite(receipt, deps.now())) return response(409);

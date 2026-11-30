@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import { collectReceipt } from "./collector";
-import { AUDIT_END, PREFIX, WINDOW_END, WINDOW_START } from "./receipt";
+import {
+  AUDIT_END,
+  PREFIX,
+  WINDOW_END,
+  WINDOW_START,
+  WRITE_END,
+} from "./receipt";
 import { sha256, type ReceiptStorage } from "./storage";
 
 const token = "a".repeat(64);
@@ -157,4 +163,36 @@ test("a final manifest requires all 48 ordered, verified digests", async () => {
   expect(
     await (await f.ask("ssr-final.json", { headers }, WINDOW_END)).text(),
   ).toBe(body);
+});
+
+test("the collector bearer cannot read a stored receipt across the December 6 cutoff", async () => {
+  const f = fixture();
+  expect((await f.put(smoke("first"))).status).toBe(201);
+  expect((await f.ask("smoke.json", { headers }, WRITE_END - 1)).status).toBe(
+    200,
+  );
+  let reads = 0,
+    time = WRITE_END - 1;
+  const read = f.storage.read;
+  f.storage.read = async (key) => {
+    reads++;
+    time = WRITE_END;
+    return read(key);
+  };
+  const request = () =>
+    new Request("https://old-deployment.invalid" + PREFIX + "smoke.json", {
+      headers,
+    });
+  const deps = {
+    verifier: sha256(token),
+    now: () => time,
+    storage: () => f.storage,
+  };
+  const crossing = await collectReceipt(request(), deps);
+  expect(crossing.status).toBe(410);
+  expect(await crossing.text()).toBe("");
+  const expired = await collectReceipt(request(), deps);
+  expect(expired.status).toBe(410);
+  expect(reads).toBe(1);
+  expect(f.blobs.size).toBe(1);
 });

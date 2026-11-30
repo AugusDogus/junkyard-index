@@ -6,22 +6,27 @@ The Boat collector submits only reviewed buyer and signed-in SSR projections. Ve
 
 Use the production project's fixed origin and the path `/api/internal/rewrite/receipts/v1/1796083200000/`. Authenticate GET and PUT with a dedicated bearer containing 64 lowercase hexadecimal characters generated from 32 random bytes. Set only the lowercase SHA-256 of that ASCII bearer in `OBSERVATION_RECEIPT_TOKEN_SHA256` on Vercel. Keep the original capability in the collector's secret store. Use separate credentials for source exports.
 
-| Key | PUT eligibility (UTC) | Maximum bytes |
-| --- | --- | ---: |
-| `buyer/00.json` through `buyer/47.json` | 12 minutes after each Dec 1–2 hour closes | 3,145,728 |
-| `ssr/00.json` through `ssr/47.json` | Dec 3 at 00:00 | 540,672 |
-| `buyer-final.json`, `ssr-final.json` | Dec 3 at 00:00, after all 48 digests in that series have been verified | 4,096 each |
-| `smoke.json` | Nov 30 at 00:00 through Dec 1 at 01:12, exclusive | 256 |
+| Key                                     | PUT eligibility (UTC)                                                  | Maximum bytes |
+| --------------------------------------- | ---------------------------------------------------------------------- | ------------: |
+| `buyer/00.json` through `buyer/47.json` | 12 minutes after each Dec 1–2 hour closes                              |     3,145,728 |
+| `ssr/00.json` through `ssr/47.json`     | Dec 3 at 00:00                                                         |       540,672 |
+| `buyer-final.json`, `ssr-final.json`    | Dec 3 at 00:00, after all 48 digests in that series have been verified |    4,096 each |
+| `smoke.json`                            | Nov 30 at 00:00 through Dec 1 at 01:12, exclusive                      |           256 |
 
 Send `Content-Type: application/json` and `If-None-Match: *` on every PUT. The service returns 201 when it creates a receipt. After 412 or an ambiguous network response, GET the same URL and compare the response's SHA-256 with the original payload. Preserve a mismatch for investigation. A 503 can indicate an interrupted write. Retry that PUT with the original bytes. A 409 means the write window or final manifest conditions were not satisfied. A missing object returns 404. GET returns the exact bytes with `Cache-Control: private, no-store`.
 
 For activation, create the following compact literal as `smoke.json`. Send a second PUT changing only `first` to `conflict`. Require 201, then 412, then exact byte equality on an authenticated GET. Require 401 for an anonymous GET. This check consumes one synthetic slot.
 
 ```json
-{"version":1,"kind":"receipt-sink-smoke","windowStart":1796083200000,"probe":"first"}
+{
+  "version": 1,
+  "kind": "receipt-sink-smoke",
+  "windowStart": 1796083200000,
+  "probe": "first"
+}
 ```
 
-Real writes close Dec 6 at 00:00 UTC. Authenticated reads and Redis reservations expire Dec 10 at 00:00 UTC. The final manifest records the 48 ordered digests, `hours:48` and `gateDays:0`. Search comparison and gate decisions are separate.
+The collector’s authenticated HTTP reads and writes close Dec 6 at 00:00 UTC. Redis reservations remain available to the trusted project archive until Dec 10 at 00:00 UTC. The final manifest records the 48 ordered digests, `hours:48` and `gateDays:0`. Search comparison and gate decisions are separate.
 
 ## Archive and cleanup
 
