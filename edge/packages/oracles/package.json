@@ -23,6 +23,7 @@
     "judge:alert-previews": "bun src/judge-alert-previews.ts",
     "judge:alert-windows": "bun src/judge-alert-windows.ts",
     "judge:search-urls": "bun src/judge-search-urls.ts",
+    "judge:deep-search-traffic": "bun src/judge-deep-search-traffic.ts",
     "judge:search-leads": "bun src/judge-search-leads.ts",
     "judge:search-roster": "bun src/judge-search-roster.ts",
     "capture:chains": "bun src/capture-chains.ts",
