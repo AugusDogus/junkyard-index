@@ -2,6 +2,9 @@
   "name": "@junkyard-index/marketing",
   "private": true,
   "type": "module",
+  "exports": {
+    "./yard-view": "./src/components/yard/YardView.tsx"
+  },
   "scripts": {
     "build": "astro build",
     "dev": "astro dev",
@@ -16,5 +19,9 @@
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "tailwindcss": "4.3.3"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0"
   }
 }

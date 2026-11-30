@@ -1,0 +1,66 @@
+import { Vehicle } from "@junkyard-index/inventory";
+import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
+import { YardPage } from "@junkyard-index/inventory/yard-page";
+import { renderYardView } from "@junkyard-index/marketing/yard-view";
+import { Clock, Effect, Schema } from "effect";
+import { HttpServerResponse } from "effect/http";
+import { SqlClient } from "effect/sql";
+import { StoredYardContext, YardTaxonomy } from "./yard/stored-context.ts";
+
+const Lookup = Schema.Tuple([
+  Schema.Struct({
+    context: Schema.NullOr(StoredYardContext),
+    taxonomy: YardTaxonomy,
+    rows: Schema.Array(Vehicle),
+  }),
+]);
+
+export const readYardPage = Effect.fnUntraced(function* (
+  path: string,
+  route: NonNullable<ReturnType<typeof YardDetailRoute.parse>>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  // One MVCC snapshot covers the page, taxonomy and physical-yard index scan.
+  // No publication returns no row; a published unknown yard returns a null context.
+  const [{ context, taxonomy, rows }] = yield* Schema.decodeUnknownEffect(Lookup)(
+    yield* sql`SELECT p.taxonomy,c.context,
+      coalesce((SELECT jsonb_agg(to_jsonb(v)) FROM inventory.vehicle v
+        WHERE v.source=c.source AND v.location_code=c.code AND v.missing_since_at IS NULL),'[]'::jsonb) AS rows
+      FROM inventory.yard_page_publication p LEFT JOIN inventory.yard_page_context c ON c.path=${route.yard}`,
+  );
+
+  if (!context) return HttpServerResponse.empty({ status: 404 });
+
+  if (!context.yard.dormant && rows.length !== context.yard.count)
+    return HttpServerResponse.empty({ status: 503 });
+  const resolved = YardDetailRoute.resolve(route, taxonomy);
+
+  if (!resolved) return HttpServerResponse.empty({ status: 404 });
+
+  if (path !== resolved.canonical)
+    return HttpServerResponse.empty({ status: 308, headers: { location: resolved.canonical } });
+
+  const model = YardPage.document(
+    context,
+    route,
+    taxonomy,
+    rows,
+    yield* Clock.currentTimeMillis,
+    "https://junkyardindex.com",
+  );
+
+  if (!model) return HttpServerResponse.empty({ status: 404 });
+  const html = yield* Effect.try(() => renderYardView(model));
+
+  return yield* HttpServerResponse.json(
+    {
+      title: model.title,
+      description: model.description,
+      canonical: model.canonical,
+      noIndexFollow: model.noIndexFollow,
+      html,
+    },
+    { headers: { "cache-control": "private, no-store" } },
+  );
+});

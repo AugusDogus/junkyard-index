@@ -14,7 +14,12 @@
     "./make-pages": "./src/make-pages.ts",
     "./region-directory": "./src/region-directory.ts",
     "./published-vehicle": "./src/published-vehicle.ts",
-    "./canonical-make": "./src/canonical-make.ts"
+    "./canonical-make": "./src/canonical-make.ts",
+    "./yard-listing": "./src/yard-listing.ts",
+    "./yard-directory": "./src/yard-directory.ts",
+    "./yard-detail-route": "./src/yard-detail-route.ts",
+    "./yard-context": "./src/yard-context.ts",
+    "./yard-page": "./src/yard-page.ts"
   },
   "dependencies": {
     "effect": "4.1.4"

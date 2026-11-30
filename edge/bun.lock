@@ -22,6 +22,7 @@
         "@junkyard-index/crawl-evidence": "workspace:*",
         "@junkyard-index/crawlers": "workspace:*",
         "@junkyard-index/inventory": "workspace:*",
+        "@junkyard-index/marketing": "workspace:*",
         "@junkyard-index/search": "workspace:*",
         "alchemy": "2.0.0-beta.80",
         "effect": "4.1.4",
@@ -42,6 +43,10 @@
         "react": "19.3.0",
         "react-dom": "19.3.0",
         "tailwindcss": "4.3.3",
+      },
+      "devDependencies": {
+        "@types/react": "19.3.3",
+        "@types/react-dom": "19.3.0",
       },
     },
     "packages/crawl-evidence": {

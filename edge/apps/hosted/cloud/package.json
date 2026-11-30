@@ -14,6 +14,7 @@
     "check:reconciliation": "bash scripts/with-test-postgres.sh bash scripts/verify-reconciliation.sh",
     "verify:bristol-publication": "bun scripts/verify-bristol-publication.ts",
     "verify:crawl-budget": "bun scripts/verify-crawl-budget.ts",
+    "check:yard-context": "bash scripts/with-test-postgres.sh bash scripts/verify-yard-context.sh",
     "check:marketing-build": "bun scripts/check-marketing-build.ts",
     "plan": "alchemy plan --profile junkyard-index-rewrite",
     "deploy": "alchemy deploy --profile junkyard-index-rewrite",
@@ -21,6 +22,7 @@
     "seed:inventory": "bun src/seed-inventory.ts",
     "reconcile:inventory": "bun src/reconcile-inventory.ts",
     "seed:car-catalog": "bun src/seed-car-catalog.ts",
+    "seed:yard-context": "bun src/seed-yard-context.ts",
     "seed:directory": "bun src/seed-directory.ts",
     "build:search": "bun src/build-search.ts",
     "seed:chain-pages": "bun src/seed-chain-pages.ts",
@@ -34,6 +36,7 @@
     "@junkyard-index/crawl-evidence": "workspace:*",
     "@junkyard-index/crawlers": "workspace:*",
     "@junkyard-index/inventory": "workspace:*",
+    "@junkyard-index/marketing": "workspace:*",
     "@junkyard-index/search": "workspace:*",
     "alchemy": "2.0.0-beta.80",
     "effect": "4.1.4"
