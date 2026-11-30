@@ -83,9 +83,27 @@ await Effect.runPromise(
             return yield* failure("Unexpected destination in the archived chain sitemap.");
           paths.add(match[1]);
         }
+      } else if (option === "--region-links") {
+        const archived = yield* readPublicArchive(file, "production");
+        const urls = archived.get("/junkyards/sitemap.xml")?.sitemap;
+        const regions = [];
+
+        for (const url of urls?.keys() ?? []) {
+          const match =
+            /^https:\/\/junkyardindex\.com(\/junkyards\/[a-z0-9]+(?:-[a-z0-9]+)*)$/u.exec(url);
+
+          if (match?.[1]) regions.push(match[1]);
+        }
+
+        if (!regions.length)
+          return yield* failure(
+            "The production yard sitemap needs at least one state or province destination.",
+          );
+
+        for (const region of regions) paths.add(region);
       } else {
         return yield* failure(
-          "Use --inventory-links with a yard capture or --chain-links with a production page archive.",
+          "Use --inventory-links with a yard capture or --chain-links or --region-links with a production page archive.",
         );
       }
     }
