@@ -3,6 +3,7 @@ import { siteOrigin } from "../content/site-origin.ts";
 
 interface Props {
   pageTitle?: string;
+  socialTitle?: string;
   description?: string;
   canonicalPath?: string;
   notFound?: boolean;
@@ -28,7 +29,7 @@ const imageAlt = "Junkyard Index: search salvage yard inventory across yard netw
 {!Astro.props.notFound && <meta name="googlebot" content="index, follow, max-video-preview:-1, max-image-preview:large, max-snippet:-1" />}
 {canonical && <link rel="canonical" href={canonical} />}
 {canonical && <meta property="og:url" content={canonical} />}
-<meta property="og:title" content={title} />
+<meta property="og:title" content={Astro.props.socialTitle ?? title} />
 <meta property="og:description" content={description} />
 <meta property="og:site_name" content={siteName} />
 <meta property="og:locale" content="en_US" />
@@ -38,7 +39,7 @@ const imageAlt = "Junkyard Index: search salvage yard inventory across yard netw
 <meta property="og:image:height" content="630" />
 <meta property="og:image:alt" content={imageAlt} />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content={title} />
+<meta name="twitter:title" content={Astro.props.socialTitle ?? title} />
 <meta name="twitter:description" content={description} />
 <meta name="twitter:image" content={image} />
 <meta name="twitter:image:width" content="1200" />
