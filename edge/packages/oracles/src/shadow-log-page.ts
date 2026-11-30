@@ -225,7 +225,12 @@ function matchesRequest(
 
   if (!fields) return false;
 
-  const filters = [p.request.filters, ...hidden.map((s) => 'NOT source:"' + s + '"')]
+  const filters = [
+    p.request.filters,
+    ...IngestionSource.literals
+      .filter((s) => hidden.includes(s))
+      .map((s) => 'NOT source:"' + s + '"'),
+  ]
     .filter(Boolean)
     .join(" AND ");
 
@@ -327,4 +332,47 @@ export function compareShadowBatch(b: typeof Paired.Type, log: typeof ArchivedLo
     return "different";
 
   return p && first !== null && Option.isSome(requests) ? "retained-first-vin" : "partial";
+}
+
+// Apply the browser's public panel to the archived request independently. The
+// browser's omitted-page counters cannot establish that a subquery was auxiliary.
+const panelRequest = Schema.decodeUnknownOption(request, { onExcessProperty: "error" });
+
+export function archivedPanelOrdinals(log: typeof ArchivedLog.Type) {
+  const batch = requestBatch(log.requestBody);
+
+  if (Option.isNone(batch)) return null;
+  const ordinals = [];
+
+  for (const [ordinal, raw] of batch.value.requests.entries()) {
+    const fields = decodedWire(raw);
+
+    if (!fields) return null;
+
+    if (fields.type === "facet" || fields.hitsPerPage === 0) continue;
+    const { filters, ...other } = fields;
+
+    if (filters === undefined) {
+      if (Option.isSome(panelRequest(other))) ordinals.push(ordinal);
+      continue;
+    }
+
+    if (!Schema.is(Schema.String)(filters)) continue;
+    const parts = filters.split(" AND ");
+
+    while (parts.length) {
+      const tail = parts.at(-1);
+      const name = tail && /^NOT source:"([a-z0-9]+)"$/u.exec(tail)?.[1];
+
+      if (!name || !Schema.is(IngestionSource)(name)) break;
+      parts.pop();
+    }
+
+    const searchFilters = parts.join(" AND ");
+
+    if (Option.isSome(panelRequest(searchFilters ? { ...other, filters: searchFilters } : other)))
+      ordinals.push(ordinal);
+  }
+
+  return ordinals;
 }
