@@ -6,6 +6,7 @@ import { readPublicDocument } from "./public-document.ts";
 
 const Manifest = Schema.NonEmptyArray(
   Schema.Struct({
+    origin: Schema.optional(Schema.URLFromString),
     path: Schema.String.check(Schema.isPattern(/^\/(?!\/)[^\\#\s]*$/u)),
     kind: Schema.NonEmptyString,
     status: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 })),
@@ -31,8 +32,24 @@ const readPageManifest = Effect.fnUntraced(function* (directory: string) {
   return rows;
 });
 
-export const readPublicArchive = Effect.fnUntraced(function* (directory: string) {
+export const readPublicArchive = Effect.fnUntraced(function* (
+  directory: string,
+  role?: "production" | "candidate",
+) {
   const rows = yield* readPageManifest(directory);
+
+  if (role) {
+    const origins = new Set(rows.map((row) => row.origin?.origin));
+
+    if (
+      origins.size !== 1 ||
+      origins.has(undefined) ||
+      (role === "production") !== origins.has("https://junkyardindex.com")
+    )
+      return yield* new CaptureFailed({
+        message: `Expected one ${role} origin throughout the archive. Capture production and the parallel app independently.`,
+      });
+  }
 
   const pages = yield* Effect.forEach(rows, (row) =>
     Effect.gen(function* () {
