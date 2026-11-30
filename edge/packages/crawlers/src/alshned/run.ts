@@ -30,6 +30,12 @@ export class BristolDocuments extends Context.Service<
   }
 >()("@junkyard-index/BristolDocuments") {}
 
+// Cloudflare checkpoints the compact parsed record. On replay its bytes and ordinal
+// still count towards the census, even when the body reader never runs again.
+export const BristolStep = Context.Reference<
+  <A, E>(ordinal: number, url: string, parse: Effect.Effect<A, E>) => Effect.Effect<A, E>
+>("@junkyard-index/BristolStep", { defaultValue: () => (_ordinal, _url, parse) => parse });
+
 function membership({ bytes: _bytes, ...page }: Page) {
   return JSON.stringify(page);
 }
@@ -38,6 +44,7 @@ export function runBristolCensus(input: typeof Run.Type) {
   return Effect.gen(function* () {
     const run = yield* Schema.decodeUnknownEffect(Run)(input);
     const reader = yield* BristolDocuments;
+    const checkpoint = yield* BristolStep;
     let ordinal = 0;
     let bytes = 0;
 
@@ -50,7 +57,7 @@ export function runBristolCensus(input: typeof Run.Type) {
         });
     });
 
-    const read = (url: string) =>
+    const read = <A, E>(url: string, parse: (raw: string) => Effect.Effect<A, E>) =>
       Effect.gen(function* () {
         yield* withinDeadline;
 
@@ -59,20 +66,32 @@ export function runBristolCensus(input: typeof Run.Type) {
             message:
               "Bristol run exhausted its document budget. Retain the last accepted inventory.",
           });
-        const raw = yield* reader.read(run.id, ordinal++, url);
-        yield* withinDeadline;
-        bytes += Buffer.byteLength(raw);
+        const index = ordinal++;
 
-        return raw;
+        const record = yield* checkpoint(
+          index,
+          url,
+          Effect.gen(function* () {
+            const raw = yield* reader.read(run.id, index, url);
+
+            return { bytes: Buffer.byteLength(raw), value: yield* parse(raw) };
+          }),
+        );
+
+        yield* withinDeadline;
+        bytes += record.bytes;
+
+        return record.value;
       });
 
-    yield* parseOwner(yield* read(ALSHNED_CONTACT));
+    yield* read(ALSHNED_CONTACT, parseOwner);
     const pages: Page[] = [];
     const handles = new Set<string>();
     let url: string | null = ALSHNED_CATALOG;
 
     while (url !== null) {
-      const page: Page = yield* readCollection(yield* read(url), url);
+      const openingUrl: string = url;
+      const page: Page = yield* read(openingUrl, (raw) => readCollection(raw, openingUrl));
 
       if (
         page.page !== pages.length + 1 ||
@@ -93,11 +112,12 @@ export function runBristolCensus(input: typeof Run.Type) {
     const donors: Donor[] = [];
 
     for (const page of pages)
-      for (const card of page.cards) donors.push(yield* readDonor(yield* read(card.url), card));
+      for (const card of page.cards)
+        donors.push(yield* read(card.url, (raw) => readDonor(raw, card)));
     const census = yield* acceptCensus(donors, run.previousAcceptedCount);
 
     for (const opening of pages) {
-      const closing = yield* readCollection(yield* read(opening.url), opening.url);
+      const closing = yield* read(opening.url, (raw) => readCollection(raw, opening.url));
 
       if (membership(opening) !== membership(closing))
         return yield* new RejectedCensus({
