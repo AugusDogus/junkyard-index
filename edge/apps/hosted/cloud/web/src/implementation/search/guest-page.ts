@@ -4,11 +4,18 @@ import { Effect, Schema } from "effect";
 
 const BadQuery = Schema.Struct({ message: Schema.NonEmptyString.check(Schema.isMaxLength(512)) });
 
-const GuestPage = Schema.Struct({
+const Viewer = Schema.Literals(["guest", "unconfirmed", "free", "lite", "full"]);
+
+const BuyerPage = Schema.Struct({
+  viewer: Schema.optionalKey(Viewer),
   nbHits: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   extraFullServiceCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   hits: Schema.Array(SearchCard).check(Schema.isMaxLength(24)),
-}).check(Schema.makeFilter((page) => page.hits.length === Math.min(page.nbHits, 24)));
+});
+
+export type BuyerPage = Omit<typeof BuyerPage.Type, "viewer"> & {
+  readonly viewer: typeof Viewer.Type;
+};
 
 class GuestSearchUnavailable extends Schema.TaggedError<GuestSearchUnavailable>()(
   "GuestSearchUnavailable",
@@ -46,9 +53,21 @@ export const guestPageAtom = Atom.family((search: string) =>
         catch: () => new GuestSearchUnavailable({ reason: "response" }),
       });
 
-      return yield* Schema.decodeUnknownEffect(GuestPage)(data).pipe(
+      const result = yield* Schema.decodeUnknownEffect(BuyerPage)(data).pipe(
         Effect.mapError(() => new GuestSearchUnavailable({ reason: "response" })),
       );
+
+      const page = Number(new URLSearchParams(search).get("page") ?? 0);
+      // Archived guest responses predate the viewer field. Only page zero can be a guest response.
+      const viewer = result.viewer ?? "guest";
+
+      if (
+        (page && viewer !== "lite" && viewer !== "full") ||
+        result.hits.length !== Math.min(24, Math.max(0, result.nbHits - 24 * page))
+      )
+        return yield* new GuestSearchUnavailable({ reason: "response" });
+
+      return { ...result, viewer };
     }),
   ),
 );
