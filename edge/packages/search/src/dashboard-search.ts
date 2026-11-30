@@ -3,6 +3,7 @@ import { SqlClient } from "effect/sql";
 import type { BuyerAccess } from "./buyer-access.ts";
 import { buyerPagination } from "./buyer-access.ts";
 import { defaultGuestCountRows } from "./default-guest-count.ts";
+import { expressionFilter } from "./expression-filter.ts";
 import { dashboardQuery } from "./dashboard-query.ts";
 import { phraseFields } from "./phrase-index.ts";
 import { GuestPageRows } from "./search-page.ts";
@@ -15,6 +16,10 @@ export function searchGuest(
   now: number,
   hiddenSources: BuyerAccess["hiddenSources"],
 ) {
+  return searchDashboard(params, now, { tier: "free", hiddenSources });
+}
+
+export function searchDashboard(params: URLSearchParams, now: number, access: BuyerAccess) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
@@ -31,6 +36,7 @@ export function searchGuest(
       params,
       now,
       names.map((row) => row.name),
+      access.tier,
     );
 
     const { spec, sort, origin, radius } = query;
@@ -38,10 +44,20 @@ export function searchGuest(
 
     const base = yield* vehicleSelection(
       selfService ? { ...spec, service: null } : spec,
-      hiddenSources,
+      access.hiddenSources,
     );
 
     const clauses = [];
+
+    for (const clause of query.keywords.fields)
+      clauses.push(sql.or(clause.map((condition) => expressionFilter(sql, condition))));
+
+    if (query.makes.length)
+      clauses.push(
+        sql`make_aliases && ARRAY[${sql.join(",", false)(query.makes.map((make) => sql`${make}`))}]::text[]`,
+      );
+
+    if (query.colors.length) clauses.push(sql`lower(color) IN ${sql.in(query.colors)}`);
 
     for (const term of query.keywords.exact) {
       const fields = phraseFields(sql);
@@ -123,16 +139,19 @@ export function searchGuest(
       ? sql`card || jsonb_build_object('_rankingInfo',jsonb_build_object('geoDistance',round(${distance})::int))`
       : sql`card`;
 
-    const { hitsPerPage } = buyerPagination({ tier: "free", hiddenSources }, spec);
+    const { hitsPerPage, page: pageNumber } = buyerPagination(access, {
+      ...spec,
+      page: query.page,
+    });
 
     const hits = sql`array_to_json(ARRAY(
-      SELECT ${card} FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage}
+      SELECT ${card} FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage} OFFSET ${pageNumber * hitsPerPage}
     ))`;
 
     const result =
       params.size === 0 && selfService
         ? sql`SELECT totals.*, ${hits} AS hits FROM (
-          ${defaultGuestCountRows(sql, hiddenSources, sql`SELECT ${counts} FROM search.vehicle ${where}`)}
+          ${defaultGuestCountRows(sql, access.hiddenSources, sql`SELECT ${counts} FROM search.vehicle ${where}`)}
         ) totals`
         : sql`SELECT ${counts}, ${hits} AS hits FROM search.vehicle ${where}`;
 
