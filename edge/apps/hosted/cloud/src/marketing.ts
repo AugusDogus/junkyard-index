@@ -1,3 +1,4 @@
+import { unsubscribeResponse } from "./subscriptions/unsubscribe-route.ts";
 import { formResponse } from "./forms/route.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, Option, Predicate, Schema } from "effect";
@@ -86,6 +87,15 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
 
   if (path === "/api/contact" || path === "/api/request-yard" || path === "/api/forms/email")
     return yield* formResponse(path, account);
+
+  if (path === "/unsubscribe" || path === "/api/unsubscribe" || path === "/api/unsubscribe-all") {
+    const env = yield* Cloudflare.WorkerEnvironment;
+    const assets = yield* decodeBinding(env.ASSETS);
+
+    return yield* unsubscribeResponse(account, (kind) =>
+      assets.fetch(new Request(new URL("/build-data/unsubscribe/" + kind + "/index.html", url))),
+    );
+  }
 
   const viewerRequest = path === "/api/dashboard/viewer";
 

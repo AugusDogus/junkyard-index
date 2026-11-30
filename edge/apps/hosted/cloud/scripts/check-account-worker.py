@@ -87,6 +87,7 @@ if not database_socket.is_socket():
     raise RuntimeError("Run check:account-worker with its disposable Postgres socket.")
 key = secrets.token_hex(32)
 signer = secrets.token_hex(32)
+unsubscribe_signer = secrets.token_hex(32)
 with socket.socket() as listener:
     listener.bind(("127.0.0.1", 0))
     port = listener.getsockname()[1]
@@ -97,6 +98,7 @@ with tempfile.TemporaryDirectory(prefix="jyi-account-worker-") as directory:
         (name = "ASSETS", service = "assets"),
         (name = "PARALLEL_ORACLE_KEY", text = "{key}")''')
     account = worker(fixture, "Account", f'''(name = "PARALLEL_AUTH_SECRET", text = "{signer}"),
+        (name = "PARALLEL_UNSUBSCRIBE_SECRET", text = "{unsubscribe_signer}"),
         (name = "DatabaseConnection", hyperdrive = (designator = "db", database = "postgres",
         user = {json.dumps(getpass.getuser())}, password = "fixture", scheme = "postgresql"))''')
     config = fixture / "workers.capnp"
@@ -131,6 +133,8 @@ with tempfile.TemporaryDirectory(prefix="jyi-account-worker-") as directory:
                 compare_pages(Path(archive), port, auth)
             env = {**os.environ, "ACCOUNT_FIXTURE_PORT": str(port),
                    "ACCOUNT_FIXTURE_SIGNER": signer, "ACCOUNT_FIXTURE_KEY": key}
+            subprocess.run(["python3", "scripts/check-unsubscribe.py"], cwd=cloud, check=True,
+                           env={**env, "UNSUBSCRIBE_FIXTURE_SIGNER": unsubscribe_signer})
             subprocess.run(["bun", "scripts/verify-account-session.ts"], cwd=cloud, check=True, env=env)
         finally:
             server.terminate()

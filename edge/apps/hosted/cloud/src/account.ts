@@ -1,3 +1,4 @@
+import { unsubscribe } from "./subscriptions/unsubscribe.ts";
 import { createHmac } from "node:crypto";
 import { receiveContact, receiveYard } from "./forms/inbox.ts";
 import { RpcCallError } from "alchemy/Rpc";
@@ -8,6 +9,14 @@ import { Account } from "./infrastructure/account-worker.ts";
 import { marketingCompatibility, workerBuild } from "./infrastructure/worker-build.ts";
 
 const keyName = "PARALLEL_AUTH_SECRET";
+
+const unsubscribeKey = "PARALLEL_UNSUBSCRIBE_SECRET";
+
+const emailSigner = Config.Redacted(unsubscribeKey).pipe(
+  Effect.flatMap(
+    Schema.decodeUnknownEffect(Schema.Redacted(Schema.String.check(Schema.isMinLength(32)))),
+  ),
+);
 
 const signer = Config.Redacted(keyName).pipe(
   Effect.flatMap(
@@ -24,7 +33,10 @@ export default Account.make(
       workersDev: false,
       build: workerBuild,
       compatibility: marketingCompatibility,
-      env: { [keyName]: yield* signer.pipe(Effect.orDie) },
+      env: {
+        [unsubscribeKey]: yield* emailSigner.pipe(Effect.orDie),
+        [keyName]: yield* signer.pipe(Effect.orDie),
+      },
     };
   }),
   Effect.gen(function* () {
@@ -34,6 +46,12 @@ export default Account.make(
       new RpcCallError({ method, cause: "Private form service unavailable." });
 
     return Account.of({
+      unsubscribe: (input) =>
+        emailSigner.pipe(
+          Effect.flatMap((secret) => unsubscribe(input, secret)),
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("unsubscribe")),
+        ),
       formEmail: (cookie) =>
         signer.pipe(
           Effect.flatMap((secret) => sessionIdentity(cookie, secret)),
