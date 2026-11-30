@@ -17,6 +17,17 @@ import { DirectoryPublicationFailed } from "./verified-directory-yards.ts";
 
 const fail = (message: string) => new DirectoryPublicationFailed({ message });
 
+const DirectoryReceipt = Schema.Struct({ sha256: Schema.String, capturedAt: Schema.Int });
+
+class ModelDirectoryMismatch extends Schema.TaggedError<ModelDirectoryMismatch>()(
+  "ModelDirectoryMismatch",
+  { received: DirectoryReceipt, published: DirectoryReceipt },
+) {
+  override get message() {
+    return `Model page seed received SHA-256 ${this.received.sha256} at ${this.received.capturedAt}. Yard contexts use published SHA-256 ${this.published.sha256} at ${this.published.capturedAt}. Retry seed:model-pages with the directory file used by seed:yard-context and verify its SHA-256.`;
+  }
+}
+
 const checkedFile = Effect.fnUntraced(function* (path: string, digest: string) {
   const text = yield* Effect.tryPromise({
     try: () => Bun.file(path).text(),
@@ -56,12 +67,33 @@ const seed = Effect.gen(function* () {
       yield* sql`LOCK TABLE inventory.car_sitemap IN SHARE ROW EXCLUSIVE MODE`;
       yield* sql`LOCK TABLE inventory.yard_page_publication,inventory.yard_page_context,inventory.vehicle IN SHARE MODE`;
 
-      const [{ makes }] = yield* Schema.decodeUnknownEffect(
-        Schema.Tuple([Schema.Struct({ makes: MakePages })]),
-      )(
-        yield* sql`SELECT make_catalog->'pages' AS makes FROM inventory.car_sitemap
-       JOIN inventory.yard_page_publication p ON p.facts_sha256=${directorySha} AND p.captured_at=${facts.capturedAt}`,
+      const [published] = yield* Schema.decodeUnknownEffect(Schema.Array(DirectoryReceipt))(
+        yield* sql`SELECT facts_sha256 AS sha256, captured_at::float8 AS "capturedAt"
+          FROM inventory.yard_page_publication WHERE singleton`,
       );
+
+      if (!published)
+        return yield* fail(
+          "Model pages require a published yard directory. Run seed:yard-context with the verified directory capture, then retry seed:model-pages.",
+        );
+
+      if (published.sha256 !== directorySha || published.capturedAt !== facts.capturedAt)
+        return yield* new ModelDirectoryMismatch({
+          received: { sha256: directorySha, capturedAt: facts.capturedAt },
+          published,
+        });
+
+      const [catalog] = yield* Schema.decodeUnknownEffect(
+        Schema.Array(Schema.Struct({ makes: Schema.NullOr(MakePages) })),
+      )(
+        yield* sql`SELECT make_catalog->'pages' AS makes FROM inventory.car_sitemap WHERE singleton`,
+      );
+
+      if (!catalog?.makes)
+        return yield* fail(
+          "Model pages require a published make catalog. Run seed:make-pages with verified inventory, then retry seed:model-pages.",
+        );
+      const { makes } = catalog;
 
       const contexts = yield* Schema.decodeUnknownEffect(
         Schema.Array(Schema.Struct({ context: ModelYardContext })),
