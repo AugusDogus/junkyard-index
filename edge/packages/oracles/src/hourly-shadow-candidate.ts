@@ -78,71 +78,79 @@ type Unavailable = Position & { reason: string };
 
 const position = (r: Position) => ({ record: r.record, ordinal: r.ordinal, logRow: r.logRow });
 
-function plan(
+type ConfirmedPage = Reference & { hidden: Hidden };
+
+function browserPages(
   window: typeof ShadowExport.Type,
   logs: readonly (typeof ArchivedLog.Type)[],
   hour: number,
 ) {
+  const pages: ConfirmedPage[] = [];
+  let unmatchedOrPartialPages = 0;
+
+  for (const m of corroborate(window, logs).matches) {
+    if (m.hour !== hour) continue;
+    const packet = window.hours[m.hour]?.records[m.record]?.submission;
+
+    if (!packet || packet.kind !== "paired" || !packet.grant) continue;
+    const logRow = m.possibleLogRows[0];
+
+    if (m.status !== "complete" || m.possibleLogRows.length !== 1 || logRow === undefined) {
+      unmatchedOrPartialPages += packet.pages.length;
+      continue;
+    }
+
+    const hidden = [...packet.grant.hiddenSources].sort();
+
+    for (const p of packet.pages)
+      pages.push({ record: m.record, ordinal: p.ordinal, logRow, page: p, hidden });
+  }
+
+  return { pages, unmatchedOrPartialPages };
+}
+
+function plan(pages: readonly ConfirmedPage[]) {
   return Effect.gen(function* () {
     const requests = new Map<string, Request>(),
       scanKeys = new Set<string>(),
       unavailable: Unavailable[] = [];
 
-    let matchedPages = 0,
-      unmatchedOrPartialPages = 0;
+    for (const ref of pages) {
+      const { page: p, hidden } = ref;
+      const spec = yield* effectiveSpec(p, hidden);
 
-    for (const m of corroborate(window, logs).matches) {
-      if (m.hour !== hour) continue;
-      const packet = window.hours[m.hour]?.records[m.record]?.submission;
-
-      if (!packet || packet.kind !== "paired" || !packet.grant) continue;
-      const logRow = m.possibleLogRows[0];
-
-      if (m.status !== "complete" || m.possibleLogRows.length !== 1 || logRow === undefined) {
-        unmatchedOrPartialPages += packet.pages.length;
+      if (Schema.is(Schema.String)(spec)) {
+        unavailable.push({ ...position(ref), reason: spec });
         continue;
       }
 
-      matchedPages += packet.pages.length;
-      const hidden = [...packet.grant.hiddenSources].sort();
+      const { page: _offset, hitsPerPage: _size, ...eligibility } = spec;
 
-      for (const p of packet.pages) {
-        const ref = { record: m.record, ordinal: p.ordinal, logRow, page: p };
-        const spec = yield* effectiveSpec(p, hidden);
+      const scanKey = JSON.stringify([eligibility, hidden]),
+        key = JSON.stringify([scanKey, spec.page, spec.hitsPerPage]);
 
-        if (Schema.is(Schema.String)(spec)) {
-          unavailable.push({ ...position(ref), reason: spec });
-          continue;
-        }
+      const previous = requests.get(key);
 
-        const { page: _offset, hitsPerPage: _size, ...eligibility } = spec;
-
-        const scanKey = JSON.stringify([eligibility, hidden]),
-          key = JSON.stringify([scanKey, spec.page, spec.hitsPerPage]);
-
-        const previous = requests.get(key);
-
-        if (previous) {
-          previous.references.push(ref);
-          continue;
-        }
-
-        if (scanKeys.size >= maxScans && !scanKeys.has(scanKey)) {
-          unavailable.push({ ...position(ref), reason: "independent-scan-budget" });
-          continue;
-        }
-
-        if (requests.size >= maxRequests) {
-          unavailable.push({ ...position(ref), reason: "worker-request-budget" });
-          continue;
-        }
-
-        scanKeys.add(scanKey);
-        requests.set(key, { scanKey, spec, hidden, references: [ref] });
+      if (previous) {
+        previous.references.push(ref);
+        continue;
       }
+
+      if (scanKeys.size >= maxScans && !scanKeys.has(scanKey)) {
+        unavailable.push({ ...position(ref), reason: "independent-scan-budget" });
+        continue;
+      }
+
+      if (requests.size >= maxRequests) {
+        unavailable.push({ ...position(ref), reason: "worker-request-budget" });
+        continue;
+      }
+
+      scanKeys.add(scanKey);
+      requests.set(key, { scanKey, spec, hidden, references: [ref] });
     }
 
-    return { requests: [...requests.values()], unavailable, matchedPages, unmatchedOrPartialPages };
+    return { requests: [...requests.values()], unavailable };
   });
 }
 
@@ -268,22 +276,36 @@ export function compareHourlyCandidates(
   hourIndex: number,
   worker = candidateSearch,
 ) {
+  const { pages, unmatchedOrPartialPages } = browserPages(window, logs, hourIndex);
+
+  return compareConfirmedPages(pages, hourIndex, worker).pipe(
+    Effect.map((result) => ({
+      ...result,
+      unmatchedOrPartialPages,
+      grantIdentity: "unverified",
+      observedInventoryGeneration: "unverified",
+      gatedDays: 0,
+    })),
+  );
+}
+
+function compareConfirmedPages(
+  pages: readonly ConfirmedPage[],
+  hourIndex: number,
+  worker = candidateSearch,
+) {
   return Effect.gen(function* () {
     if (!Number.isSafeInteger(hourIndex) || hourIndex < 0 || hourIndex >= 48)
       return yield* new CaptureFailed({
         message: "Candidate comparison needs a completed hour index in [0,47].",
       });
-    const work = yield* plan(window, logs, hourIndex);
+    const work = yield* plan(pages);
 
     const common = {
       hourIndex,
-      matchedPages: work.matchedPages,
-      unmatchedOrPartialPages: work.unmatchedOrPartialPages,
+      matchedPages: pages.length,
       scanLimit: maxScans,
       workerRequestLimit: maxRequests,
-      grantIdentity: "unverified",
-      observedInventoryGeneration: "unverified",
-      gatedDays: 0,
     };
 
     if (!work.requests.length)
