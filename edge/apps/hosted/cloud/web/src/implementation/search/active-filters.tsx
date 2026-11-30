@@ -1,0 +1,118 @@
+import type { SearchUrl } from "@junkyard-index/search/url";
+import type { Preference } from "./location.tsx";
+
+type Chip = { label: string; remove(): void };
+
+export function ActiveFilters({
+  search,
+  place,
+  change,
+  clear,
+}: {
+  search: SearchUrl;
+  place: Preference | null;
+  change(next: SearchUrl): void;
+  clear(): void;
+}) {
+  const chips: Chip[] = [];
+  const window = search.arrivalWindow;
+
+  if (window)
+    chips.push({
+      label: { "7d": "Last 7 days", "24h": "Last 24 hours", "48h": "Last 48 hours" }[window],
+      remove() {
+        const next = { ...search };
+        delete next.arrivalWindow;
+        change(next);
+      },
+    });
+
+  if (search.radius) {
+    const label = "Within " + search.radius + " mi";
+
+    const origin = search.area
+      ? " of saved location"
+      : place?.mode === "zip"
+        ? " of " + place.zipCode
+        : "";
+
+    chips.push({
+      label: label + origin,
+      remove() {
+        const next = { ...search };
+        delete next.radius;
+        delete next.area;
+        change(next);
+      },
+    });
+  }
+
+  const types = search.yardTypes ?? ["self_service"];
+
+  if (types.length !== 1 || types[0] !== "self_service") {
+    const label =
+      ["All yards", "Full-service only", "Full-service included"][types.length] ?? "All yards";
+
+    chips.push({
+      label,
+      remove() {
+        const next = { ...search };
+        delete next.yardTypes;
+        change(next);
+      },
+    });
+  }
+
+  if (search.minYear || search.maxYear) {
+    const first = search.minYear ?? 1900;
+    const last = search.maxYear ?? new Date().getUTCFullYear() + 1;
+    chips.push({
+      label: first === last ? String(first) : first + " to " + last,
+      remove() {
+        const next = { ...search };
+        delete next.minYear;
+        delete next.maxYear;
+        change(next);
+      },
+    });
+  }
+
+  if (window && search.facets) {
+    for (const key of ["states", "yards", "sources"] as const) {
+      const values = search.facets[key];
+
+      if (!values?.length) continue;
+      const label = values.length > 2 ? values.length + " " + key : values.join(", ");
+      chips.push({
+        label,
+        remove() {
+          const facets = { ...search.facets };
+          delete facets[key];
+          change({ ...search, facets });
+        },
+      });
+    }
+  }
+
+  if (!chips.length) return null;
+
+  return (
+    <div role="group" aria-label="Active filters" className="guest-chips">
+      {chips.map((chip) => (
+        <button
+          type="button"
+          key={chip.label}
+          aria-label={"Remove " + chip.label}
+          onClick={chip.remove}
+        >
+          {chip.label} ×
+        </button>
+      ))}
+      {chips.length > 1 && (
+        <button type="button" onClick={clear}>
+          Clear all
+        </button>
+      )}
+    </div>
+  );
+}

@@ -37,6 +37,7 @@
       "name": "@junkyard-index/hosted-cloud-web",
       "dependencies": {
         "@effect/atom-react": "4.1.4",
+        "@junkyard-index/inventory": "workspace:*",
         "@junkyard-index/marketing": "workspace:*",
         "@junkyard-index/search": "workspace:*",
         "@tanstack/react-router": "1.170.41",
