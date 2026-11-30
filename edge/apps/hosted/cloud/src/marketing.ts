@@ -2,6 +2,7 @@ import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, Predicate, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
+import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
 import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-location.ts";
 import { marketingSite } from "../alchemy.site.ts";
@@ -75,6 +76,8 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer) {
   if (path !== route && !path.startsWith("//")) return redirect(route + url.search);
 
   if (path === "/yards") return redirect("/junkyards" + url.search);
+
+  if (path.startsWith("/api/yard-photos/")) return yield* serveYardPhoto(path, request.method);
 
   if (path === "/api/dashboard/zip") {
     if (request.method !== "GET")

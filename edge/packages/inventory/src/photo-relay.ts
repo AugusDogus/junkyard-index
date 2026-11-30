@@ -11,6 +11,20 @@ const PHOTO_PATH = /^\/[a-z]{2}\d{2}\/images\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\.jp
 const RELAY_PATH = "/api/yard-photos";
 
 export const YardPhotoRelay = {
+  /** Resolve the encoded catch-all pathname against the shared photo CDN. */
+  upstreamUrl(path: string): URL | null {
+    if (!path.startsWith(RELAY_PATH + "/")) return null;
+
+    let pathname: string;
+
+    try {
+      pathname = decodeURIComponent(path.slice(RELAY_PATH.length));
+    } catch {
+      return null;
+    }
+
+    return PHOTO_PATH.test(pathname) ? new URL(pathname, CDN_ORIGIN) : null;
+  },
   /**
    * The URL wsrv should read a photo from: the photo itself, or the relay
    * for a CDN photo. Null for a CDN photo the relay does not serve, which
