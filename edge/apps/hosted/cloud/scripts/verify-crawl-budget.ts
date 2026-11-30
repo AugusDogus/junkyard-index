@@ -1,3 +1,4 @@
+import { verifyBristolPairing, verifyBristolFallback } from "./verify-bristol-pairing.ts";
 import { verifyBristolCooldown } from "./verify-bristol-cooldown.ts";
 import { strict as assert } from "node:assert";
 import { PgClient } from "@effect/sql-pg";
@@ -177,6 +178,8 @@ const verify = Effect.gen(function* () {
     "32 concurrent admissions across two stacks and hosts, one shared yard grant. Pacing, daily limits, reserved capacity and cooldown checks passed.",
   );
   yield* verifyBristolCooldown;
+  yield* verifyBristolPairing;
+  yield* verifyBristolFallback;
 });
 
 await Effect.runPromise(
