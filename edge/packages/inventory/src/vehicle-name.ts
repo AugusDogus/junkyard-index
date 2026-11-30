@@ -140,6 +140,74 @@ function softenCaps(name: string): string {
     });
 }
 
+// Values providers put in the model field that name no model.
+const NOT_MODELS = new Set(["MOTORCYCLE", "UNKNOWN", "OTHER", "MISC", "NA", "NONE"]);
+
+// Trim, body, and drive labels yards append to a model ("Accord EX",
+// "CIVIC4DR.SDN.", "ELEMENT SW. 4WD."). Only common, unambiguous labels:
+// words that also finish model names ("Sport" in "Range Rover Sport",
+// "Coupe" in "Genesis Coupe", "Van" in "Ram Van", "Hybrid", "Si") are kept.
+const MODEL_LABELS = new Set([
+  ...["DX", "LX", "EX", "EXL", "SE", "LE", "XLE", "SR5", "LT", "LS", "XLT"],
+  ...["SLE", "SLT", "GLS", "SEL", "XSE", "XLS", "HSE", "CE", "TOURING"],
+  ...["ELITE", "BASE"],
+  ...["2DR", "3DR", "4DR", "5DR", "SDN", "SEDAN", "CP", "SW", "WGN"],
+  ...["WAGON", "HB", "HATCHBACK", "CONV"],
+  ...["2WD", "4WD", "AWD", "FWD", "RWD", "4X4", "4X2"],
+]);
+
+/** A model year a yard appended to a model name ("Civic 2009"). */
+function isModelYear(word: string): boolean {
+  return /^\d{4}$/.test(word) && Number(word) >= 1981 && Number(word) <= 2100;
+}
+
+/** A word as compared with the labels: "SW." is "SW", "EX-L" is "EXL". */
+function labelKey(word: string): string {
+  return word.toUpperCase().replace(/[-.]/g, "");
+}
+
+/**
+ * The model without the labels yards append ("Accord 4DR. LX" is "Accord").
+ * Labels are only dropped from the end, never the first word, and never
+ * down to a bare number ("300 SE" stays), so the rest still names a model.
+ * Dots only separate words between letters ("CIVIC4DR.SDN."), so "5.0" stays.
+ */
+function withoutLabels(model: string): string {
+  const words = model
+    .trim()
+    .split(/\s+/)
+    .flatMap((word) => {
+      const parts = word.split(".").filter(Boolean);
+
+      return parts.length > 1 && parts.every((part) => /[A-Za-z]/.test(part)) ? parts : [word];
+    });
+
+  let end = words.length;
+
+  while (end > 1) {
+    const rest = (count: number) => /^\d+$/.test(words.slice(0, end - count).join(""));
+
+    const last = labelKey(words[end - 1] ?? "");
+    // A label a URL slug split in two ("ex l" for "EX-L").
+    const pair = end > 2 ? labelKey(words[end - 2] ?? "") + last : "";
+
+    if (pair && MODEL_LABELS.has(pair) && !rest(2)) end -= 2;
+    else if ((MODEL_LABELS.has(last) || isModelYear(last)) && !rest(1)) end--;
+    else break;
+  }
+
+  // A door count glued to the model ("CIVIC4DR").
+  const last = (words[end - 1] ?? "").replace(/\.$/, "").replace(/(?<=[A-Za-z])[2-5]DR$/i, "");
+
+  if (end === words.length && last === words[end - 1]) return model.trim();
+
+  return [...words.slice(0, end - 1), last].join(" ");
+}
+
+// A mixed-case spelling must be this common, relative to the most common
+// spelling, to be shown instead of it: one "Rx 300" doesn't outvote 154 "RX 300".
+const MIXED_CASE_SHARE = 0.1;
+
 const CANONICAL_NAMES = new Map(
   Object.entries({
     VOLKSWAGEN: "Volkswagen",
@@ -180,5 +248,57 @@ export const VehicleName = {
   },
 
   modelName,
+
+  /**
+   * `modelName` without the trim, body, drive, and year labels yards append:
+   * "CIVIC4DR.SDN." is "CIVIC" and "FORD F150 XLT" is "F-150".
+   */
+  baseModelName(make: string, model: string): string {
+    // Drop the make first, so "Lexus LS" keeps its model.
+    return modelName(make, withoutLabels(modelName(make, model)));
+  },
+
+  /**
+   * The model's identity across spellings: case, punctuation, "&" and "and",
+   * a repeated make ("BMW 328I" is "328I"), appended labels ("Accord EX" is
+   * "ACCORD"), and bare numbers, which take the make ("3", "Mazda3", and
+   * "MAZDA 3" are all "MAZDA3"). Null when nothing is left, the model only
+   * repeats the make ("Dodge" for a Dodge), or it is a placeholder
+   * ("Motorcycle").
+   */
+  modelKey(make: string, model: string): string | null {
+    const makeKey = VehicleName.makeKey(make);
+    const stripped = withoutLabels(modelName(make, model));
+    const base = key(modelName(make, stripped));
+
+    if (!base || !makeKey || NOT_MODELS.has(key(model))) return null;
+
+    if (!MODEL_MAKE_ALIASES.has(key(stripped)) && VehicleName.makeKey(stripped) === makeKey)
+      return null;
+
+    if (/^\d+$/.test(base)) return `${makeKey}${base}`;
+
+    return base;
+  },
+
+  /**
+   * The spelling to show: the most common, unless a mixed-case spelling is
+   * reasonably common too, which reads better than all caps ("Accord" over
+   * "ACCORD"). Ties go to the alphabetically first spelling.
+   */
+  preferredSpelling(spellings: ReadonlyMap<string, number>): string {
+    const ranked = [...spellings.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+
+    const top = ranked[0];
+
+    if (!top) return "";
+
+    const mixed = ranked.find(
+      ([name, count]) => name !== name.toUpperCase() && count >= top[1] * MIXED_CASE_SHARE,
+    );
+
+    return mixed ? mixed[0] : softenCaps(top[0]);
+  },
+
   display: softenCaps,
 } as const;
