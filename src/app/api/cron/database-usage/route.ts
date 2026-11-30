@@ -6,8 +6,8 @@ import { hasValidCronAuthorization } from "~/server/workflows/cron-authorization
 
 // Hourly: raises a Sentry issue when the production database used more than
 // TURSO_DAILY_SPIKE rows in the last 24 hours (a runaway operation), and
-// once a day, at 07 UTC, when the month is on track to pass 80% of the
-// Developer plan quota at its month-to-date pace. Reads no database rows.
+// once a day, at 07 UTC, when a raw organization counter exceeds its quota
+// or its UTC month-end projection passes 80%. Reads no database rows.
 const PACE_HOUR_UTC = 7;
 
 export async function GET(request: Request) {
