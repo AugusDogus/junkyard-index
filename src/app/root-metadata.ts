@@ -40,7 +40,16 @@ export const rootMetadata: Metadata = {
       "max-snippet": -1,
     },
   },
-  icons: [{ rel: "icon", url: "/favicon.svg" }],
+  // An explicit list hides Next's icon file conventions, so the PNGs in this
+  // folder are listed too: Safari 18 and earlier skip SVG favicons, and iOS
+  // Home Screen and Favorites need the opaque apple-icon.png.
+  icons: {
+    icon: [
+      { url: "/favicon.svg", type: "image/svg+xml" },
+      { url: "/icon.png", type: "image/png", sizes: "48x48" },
+    ],
+    apple: [{ url: "/apple-icon.png", type: "image/png", sizes: "180x180" }],
+  },
 };
 
 /**
