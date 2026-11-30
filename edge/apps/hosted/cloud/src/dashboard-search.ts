@@ -12,14 +12,20 @@ export function guestSearchResponse(params: URLSearchParams) {
     const sql = yield* SqlClient.SqlClient;
 
     // One snapshot governs the visible sources, count and first page.
-    const result = yield* sql.withTransaction(
-      Effect.gen(function* () {
-        yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
-        const now = yield* Clock.currentTimeMillis;
+    const page = Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
 
-        return yield* searchGuest(params, now, yield* readHiddenSources(now));
-      }),
-    );
+      return yield* searchGuest(params, now, yield* readHiddenSources(now));
+    });
+
+    const result = yield* sql
+      .withTransaction(page)
+      .pipe(
+        Effect.provideService(
+          SqlClient.BeginTransaction,
+          "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+        ),
+      );
 
     return yield* HttpServerResponse.json(result, { headers });
   }).pipe(
