@@ -9,7 +9,9 @@ import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
 import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-location.ts";
-import { marketingSite } from "../alchemy.site.ts";
+import { dashboardAssets, dashboardSite } from "../alchemy.dashboard-assets.ts";
+import { recoverDashboardAsset } from "./infrastructure/read-dashboard-asset.ts";
+import type { ReadBucketClient } from "alchemy/Cloudflare/R2";
 import { readDocumentApi } from "./dashboard/document.ts";
 import { Dashboard, type DashboardRenderer } from "./infrastructure/dashboard-worker.ts";
 import { Account, type ViewerService } from "./infrastructure/account-worker.ts";
@@ -78,7 +80,11 @@ const fetchBinding = (
     catch: () => new AssetUnavailable(),
   }).pipe(Effect.map(HttpServerResponse.fromWeb));
 
-const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account: ViewerService) {
+const serve = Effect.fnUntraced(function* (
+  dashboard: DashboardRenderer,
+  account: ViewerService,
+  archive: ReadBucketClient,
+) {
   const request = yield* HttpServerRequest.HttpServerRequest;
 
   if (!(yield* hasOracleAccess(request.headers.authorization)))
@@ -355,13 +361,13 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
 
   if (missing) return HttpServerResponse.setStatus(response, 404);
 
-  return response;
+  return yield* recoverDashboardAsset(path, request.method, response, archive);
 });
 
 export default Marketing.make(
   Effect.gen(function* () {
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
-    const site = yield* marketingSite;
+    const site = yield* dashboardSite;
 
     return {
       main: import.meta.url,
@@ -371,7 +377,7 @@ export default Marketing.make(
       env: { [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
       assets: {
         directory: site.outdir,
-        hash: site.hash.output,
+        hash: site.hash,
         htmlHandling: "none",
         notFoundHandling: "none",
         runWorkerFirst: true,
@@ -383,8 +389,12 @@ export default Marketing.make(
     const account = yield* Cloudflare.Workers.bindWorker(Account);
     const dashboard = yield* Cloudflare.Workers.bindWorker(Dashboard);
 
+    const archive = yield* Cloudflare.R2.ReadBucket(dashboardAssets).pipe(
+      Effect.provide(Cloudflare.R2.ReadBucketBinding),
+    );
+
     return {
-      fetch: serve(dashboard, account).pipe(
+      fetch: serve(dashboard, account, archive).pipe(
         Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
         Effect.map(HttpServerResponse.setHeader("cache-control", "private, no-store")),
       ),
