@@ -3,7 +3,7 @@ import "server-only";
 import { db } from "~/lib/db";
 import { RETIRED_INGESTION_SOURCES } from "~/lib/ingestion-source";
 import { RecentArrivals } from "~/lib/recent-arrivals";
-import { getHomepageYards } from "~/server/homepage-yards";
+import { getHomepageYards, YARD_SHAPE } from "~/server/homepage-yards";
 import { getRecentHomepageVehicles } from "~/server/homepage-recent-vehicles";
 import { cacheShownInventory } from "~/server/source-control/hidden-sources-loader";
 
@@ -17,7 +17,12 @@ import { cacheShownInventory } from "~/server/source-control/hidden-sources-load
  */
 export const getDirectoryYards = cacheShownInventory(
   (hidden) => getHomepageYards(db, hidden),
-  ["directory-yards-v1", "active-yards-v6", ...RETIRED_INGESTION_SOURCES],
+  [
+    "directory-yards-v1",
+    "active-yards-v6",
+    YARD_SHAPE,
+    ...RETIRED_INGESTION_SOURCES,
+  ],
 );
 
 /** The homepage's showcase of recent arrivals at established yards. */

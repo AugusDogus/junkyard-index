@@ -11,6 +11,7 @@ import {
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import type { DormantYard } from "~/lib/dormant-yard";
 import { HiddenSources } from "~/lib/hidden-source";
+import { cacheShape } from "~/lib/inventory-cache";
 import { RETIRED_INGESTION_SOURCES } from "~/lib/ingestion-source";
 import { getYardDetails } from "~/lib/yard-details";
 import { YardPath } from "~/lib/yard-path";
@@ -69,7 +70,12 @@ export async function getHomepageYards(
       notInArray(yardInventory.source, [...HiddenSources.unlisted(hidden)]),
     )
     .orderBy(asc(yardInventory.stateAbbr), asc(yardInventory.locationName));
-  const withDetails = yards.map(({ vehicleCount, ...row }) => ({
+  return listedYards(yards);
+}
+
+/** The listed yards of these rows, with their details and page paths. */
+function listedYards(rows: (YardRow & { vehicleCount: number })[]) {
+  const withDetails = rows.map(({ vehicleCount, ...row }) => ({
     ...detailed(row),
     vehicleCount,
   }));
@@ -79,6 +85,53 @@ export async function getHomepageYards(
     path: paths.get(YardPath.key(yard)) ?? null,
   }));
 }
+
+/** A yard that shows no vehicles, with its details. */
+function dormantYard(row: YardRow, dormant: DormantYard) {
+  return { ...detailed(row), vehicleCount: 0, dormant };
+}
+
+const SAMPLE_ROW: YardRow = {
+  source: "pullapart",
+  code: "10",
+  name: "Montgomery",
+  city: "Montgomery",
+  state: "AL",
+  lat: 32.3,
+  lng: -86.3,
+  inventoryUrl: null,
+  metadata: {
+    source: "pullapart",
+    code: "10",
+    name: "Pull-A-Part - Montgomery",
+    operator: "Pull-A-Part",
+    address: "4526 Norman Bridge Rd",
+    city: "Montgomery",
+    state: "AL",
+    postalCode: "36105",
+    lat: 32.32,
+    lng: -86.31,
+    websiteUrl: "https://www.pullapart.com/locations/alabama/montgomery/",
+    phone: "334-834-5880",
+    email: "montgomery@example.com",
+    updatedAt: new Date(0),
+  },
+};
+
+/**
+ * Keys every cached entry that stores yards built here (see `cacheShape`):
+ * the builder's output for a yard with full metadata, one without, and a
+ * dormant one. A change to what a yard holds, how its name, address,
+ * website or path resolve, or how it is shaped then misses the entries an
+ * earlier deploy stored, so a page never renders new code over old yards.
+ */
+export const YARD_SHAPE = cacheShape([
+  listedYards([
+    { ...SAMPLE_ROW, vehicleCount: 1 },
+    { ...SAMPLE_ROW, code: "11", metadata: null, vehicleCount: 1 },
+  ]),
+  dormantYard(SAMPLE_ROW, { kind: "emptied", since: "2026-01-01T00:00:00Z" }),
+]);
 
 /**
  * Yards that show no vehicles but may keep their page (see DormantYard):
@@ -149,18 +202,12 @@ export async function getDormantYardCandidates(
   ]);
   const unconfirmedYards = unconfirmed.flatMap(({ since, ...row }) => {
     if (!since) return [];
-    const dormant: DormantYard = {
-      kind: "unconfirmed",
-      since: since.toISOString(),
-    };
-    return [{ ...detailed(row), vehicleCount: 0, dormant }];
+    return [
+      dormantYard(row, { kind: "unconfirmed", since: since.toISOString() }),
+    ];
   });
-  const emptiedYards = emptied.map(({ since, ...row }) => {
-    const dormant: DormantYard = {
-      kind: "emptied",
-      since: since.toISOString(),
-    };
-    return { ...detailed(row), vehicleCount: 0, dormant };
-  });
+  const emptiedYards = emptied.map(({ since, ...row }) =>
+    dormantYard(row, { kind: "emptied", since: since.toISOString() }),
+  );
   return [...unconfirmedYards, ...emptiedYards];
 }
