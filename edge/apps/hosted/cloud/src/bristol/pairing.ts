@@ -1,19 +1,13 @@
 import { ALSHNED_CONTACT, isBristolDestination } from "@junkyard-index/crawlers/alshned";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { UtcBudgetDay } from "../crawl-budget/protocol.ts";
 import { databaseTime } from "../crawl-budget/clock.ts";
 
 const epoch = Schema.Natural;
 
 export const BristolDemand = Schema.Struct({
-  day: Schema.String.check(
-    Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/),
-    Schema.makeFilter(
-      (d) =>
-        Number.isFinite(Date.parse(d + "T00:00:00Z")) &&
-        new Date(Date.parse(d + "T00:00:00Z")).toISOString().slice(0, 10) === d,
-    ),
-  ),
+  day: UtcBudgetDay,
   runId: Schema.String.check(Schema.isUUID(4)),
   ordinal: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 26000 })),
   url: Schema.String.check(Schema.isMaxLength(1000), Schema.makeFilter(isBristolDestination)),

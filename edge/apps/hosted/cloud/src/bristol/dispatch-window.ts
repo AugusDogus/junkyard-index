@@ -1,16 +1,10 @@
 import { isBristolDestination } from "@junkyard-index/crawlers/alshned";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import type { Admission } from "../crawl-budget/protocol.ts";
-
-type Paired = { kind: "paired"; day: string; ordinal: number; workerStart: number };
-
-type Fallback = { kind: "fallback"; day: string; runId: string };
-
-export type BristolDispatch = Paired | Fallback;
+import type { Admission, Dispatch } from "../crawl-budget/protocol.ts";
 
 // Called while the host and yard budget rows are locked, in the same transaction as the debit.
-export function dispatchDeadline(request: Admission, mode: BristolDispatch | null, day: string) {
+export function dispatchDeadline(request: Admission, mode: Dispatch | null, day: string) {
   return Effect.gen(function* () {
     const end = Date.parse(day + "T00:00:00Z") + 86400000;
     const destination = request.destination;

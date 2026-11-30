@@ -1,5 +1,19 @@
 import { Schema } from "effect";
 
+export const UtcBudgetDay = Schema.String.check(
+  Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/),
+  Schema.makeFilter(
+    (d) =>
+      Number.isFinite(Date.parse(d + "T00:00:00Z")) &&
+      new Date(Date.parse(d + "T00:00:00Z")).toISOString().slice(0, 10) === d,
+  ),
+);
+
+export type Dispatch = (
+  | { kind: "paired"; day: string; ordinal: number; workerStart: number }
+  | { kind: "fallback"; day: string; runId: string }
+) & { yard: "bristol" | "tulsa" };
+
 export const Stack = Schema.Literals(["cloudflare", "vercel"]);
 
 export type Stack = typeof Stack.Type;
