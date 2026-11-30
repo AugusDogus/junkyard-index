@@ -1,3 +1,4 @@
+import { fetchCrawlDocument } from "./crawl-traffic";
 import { Clock, Duration, Effect, Schedule, Schema } from "effect";
 import {
   ProviderRequestError,
@@ -34,6 +35,7 @@ export interface ProviderRequestGate {
 
 type ProviderRequestParams = {
   url: string;
+  yard?: string;
   context: string;
   method?: "GET" | "POST";
   redirect?: RequestRedirect;
@@ -139,17 +141,21 @@ export function fetchProviderResponse(
       typeof params.headers === "function" ? params.headers() : params.headers;
     const response = yield* Effect.tryPromise({
       try: () =>
-        fetch(params.url, {
-          method: params.method ?? "GET",
-          redirect: params.redirect,
-          body: params.body,
-          headers: {
-            "User-Agent": DEFAULT_USER_AGENT,
-            Accept: "application/json,text/html;q=0.9,*/*;q=0.8",
-            ...requestHeaders,
+        fetchCrawlDocument(
+          params.url,
+          {
+            method: params.method ?? "GET",
+            redirect: params.redirect,
+            body: params.body,
+            headers: {
+              "User-Agent": DEFAULT_USER_AGENT,
+              Accept: "application/json,text/html;q=0.9,*/*;q=0.8",
+              ...requestHeaders,
+            },
+            signal: AbortSignal.timeout(policy.timeoutMs),
           },
-          signal: AbortSignal.timeout(policy.timeoutMs),
-        }),
+          params.yard,
+        ),
       catch: (cause) =>
         cause instanceof DOMException && cause.name === "TimeoutError"
           ? new RequestTimeoutError({

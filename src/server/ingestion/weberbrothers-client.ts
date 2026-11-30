@@ -1,3 +1,5 @@
+import { fetchCrawlDocument } from "./crawl-traffic";
+import { WEBERBROTHERS_YARD } from "./weberbrothers-yard-metadata";
 import { Data, Effect } from "effect";
 import type { ProviderRequestGate } from "~/server/ingestion/provider-http-client";
 import { readIPullUPullResponseText } from "~/server/ingestion/ipullupull-response-text";
@@ -62,12 +64,16 @@ function networkCode(error: unknown): string | null {
 }
 
 async function readDocument(url: string, signal: AbortSignal): Promise<string> {
-  const response = await fetch(url, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
-  }).catch((cause: unknown) => {
+  const response = await fetchCrawlDocument(
+    url,
+    {
+      method: "GET",
+      redirect: "manual",
+      signal,
+      headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+    },
+    WEBERBROTHERS_YARD.code,
+  ).catch((cause: unknown) => {
     const code = networkCode(cause);
     if (code === null || !TRANSIENT_NETWORK_CODES.has(code)) throw cause;
     throw transient(

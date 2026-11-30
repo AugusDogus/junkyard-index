@@ -1,3 +1,4 @@
+import { fetchCrawlDocument } from "./crawl-traffic";
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import type { ProviderRequestGate } from "./provider-http-client";
@@ -28,20 +29,24 @@ async function document(
   const yard = BYOT_YARDS.find((yard) => yard.code === code);
   if (!yard) throw new Error("Unknown BYOT yard " + code);
   const wireUrl = url;
-  const response = await fetch(wireUrl, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: {
-      "User-Agent":
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
-      Accept: "application/json",
-      "Accept-Language": "en-US,en;q=0.9",
-      Referer: yard.inventoryUrl,
-      Origin: "https://www.byotautoparts.com",
-      Location: code,
+  const response = await fetchCrawlDocument(
+    wireUrl,
+    {
+      method: "GET",
+      redirect: "manual",
+      signal,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+        Accept: "application/json",
+        "Accept-Language": "en-US,en;q=0.9",
+        Referer: yard.inventoryUrl,
+        Origin: "https://www.byotautoparts.com",
+        Location: code,
+      },
     },
-  });
+    yard.code,
+  );
   if (
     response.status !== 200 ||
     response.redirected ||

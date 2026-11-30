@@ -18,7 +18,11 @@ import {
   PontiacDetailSchema,
   PontiacSearchSchema,
 } from "./pontiac-record";
-import { parsePontiacContact, PONTIAC_ORIGIN } from "./pontiac-yard-metadata";
+import {
+  parsePontiacContact,
+  PONTIAC_ORIGIN,
+  PONTIAC_YARD,
+} from "./pontiac-yard-metadata";
 
 export class PontiacProviderError extends Data.TaggedError(
   "PontiacProviderError",
@@ -47,6 +51,7 @@ function request(
   return Effect.gen(function* () {
     const response = yield* fetchProviderResponse({
       url,
+      yard: PONTIAC_YARD.code,
       context: "Pontiac " + path,
       requestGate: gate,
       headers: {
