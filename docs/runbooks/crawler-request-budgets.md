@@ -76,3 +76,68 @@ only. Daily yard caps require complete days, transport coverage and attribution.
    Compare combined per-host and per-yard dispatch logs against the measured
    ceilings. Keep candidate crawls disabled for uncovered paths or while any
    day's traffic exceeds its baseline.
+
+## Shared permit service
+
+The parallel CrawlBudget Worker authenticates Vercel and Cloudflare with separate
+bearer keys. Both use the same PlanetScale ledger through Hyperdrive. Each
+transaction locks the destination host and, for inventory, the physical yard in
+a consistent order. This allows sources that share a host and source-local yard
+codes that refer to one yard to share their limits across both stacks.
+
+Install a measured daily ceiling, Vercel reserve, minimum interval and block
+duration for each scope. Map each inventory source, local yard code and host to a
+physical yard. List host-only discovery as exact GET URLs, including any query
+string. An unknown route defers. The test policies are synthetic. The deployed
+policy tables are empty.
+
+For each physical attempt, start a monotonic timer before submitting
+`POST /v1/{stack}/admit`. Send a fresh UUID, source and destination. An
+inventory destination carries its URL, kind and local yard code. Discovery
+carries its URL, kind and method. Only a successful response with
+`decision: "send"` permits a single immediate dispatch. The timer must still
+be below `validForMs` at the physical send. The service shortens the validity
+window at midnight UTC. A queued write or an automatic redirect needs admission
+at the actual transport boundary. A lost response, expired grant or service
+error defers the send. Never reuse a grant or mint a second ID to resolve an
+uncertain first attempt.
+
+Submit the terminal observation to `POST /v1/{stack}/finish` with the same
+UUID. The response outcome carries the status, challenge flag and raw
+Retry-After header. A confirmed terminal attempt without a response uses
+`unanswered` and remains charged. Repeat an identical completion if its
+acknowledgment was lost. Conflicting outcomes and the other stack's credential
+cannot close the attempt. If delivery is still ambiguous, the open attempt
+holds both scopes. Reconcile it with dispatch evidence before releasing it.
+The cooldown starts at completion and the service honors the longer policy or
+Retry-After delay. An invalid blocking header holds the scope for reconciliation.
+
+Run the shared-budget check with unprivileged PostgreSQL server binaries available
+through `pg_config --bindir`, or set `PG_BINDIR` to their directory.
+
+```sh
+cd edge
+bun run --cwd apps/hosted/cloud check:crawl-budget
+```
+
+The check creates a temporary Postgres cluster using only a private Unix socket.
+With an Effect TestClock, 32 competing requests across two hosts and both
+stack identities produced one grant for the shared yard. Separate cases cover
+reserved capacity, exhaustion, lost responses, concurrent host use, pacing,
+403s, challenges, and a 429 cooldown crossing midnight. The temporary database
+was removed.
+
+The deployed Worker admitted one of 12 concurrent requests made with the two
+stack credentials against a synthetic host. Eleven deferred. Repeating the
+winning request deferred, the other credential could not close it, and a
+four-second Retry-After blocked the other credential until it elapsed. The
+probe verified zero rows in all four ledger tables after cleanup. The Worker
+uploaded at 461.31 KB and started in 101 ms. Incremental fixed monthly cost is
+$0 for Cloudflare and $0 for PlanetScale. Live dispatch volume will determine
+usage charges.
+
+The deployed check exercised the admission endpoint with synthetic callers.
+The ordinary Vercel transports and the candidate transports still need
+pre-dispatch integration, including browser subrequests and redirects. Production
+dispatch logs must verify those paths and the combined daily ceilings before
+enabling candidate crawls.
