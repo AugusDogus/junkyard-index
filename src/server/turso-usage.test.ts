@@ -23,7 +23,7 @@ function orgUsage(rowsRead: number, rowsWritten: number) {
 }
 
 describe("TursoUsage.read", () => {
-  test("reads the organization's billing-month totals", async () => {
+  test("reads the organization's raw usage counters", async () => {
     const { fetch, calls } = fakeFetch(200, orgUsage(1_000, 20));
     expect(await TursoUsage.read(ACCESS, fetch)).toEqual({
       rowsRead: 1_000,
@@ -90,7 +90,7 @@ describe("TursoUsage.check", () => {
     expect(check.kind).toBe("unavailable");
   });
 
-  test("paces the month and reads the database's last 24 hours", async () => {
+  test("projects the organization counters and reads the database's last 24 hours", async () => {
     const { fetch, urls } = usageFetch(
       [1_100_000_000, 1_000],
       [40_000_000, 3_000_000],
@@ -99,6 +99,8 @@ describe("TursoUsage.check", () => {
     if (check.kind !== "measured")
       throw new Error(`Expected measured, got ${check.kind}`);
     expect(check.status).toBe("over_pace");
+    expect(check.projectionBasis).toBe("utc_calendar_month");
+    expect(check.billingCharges).toBe("not_measured");
     expect(check.lastDay).toEqual({
       rowsRead: 40_000_000,
       rowsWritten: 3_000_000,

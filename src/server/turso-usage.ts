@@ -1,9 +1,6 @@
 import { z } from "zod";
 
-/**
- * Turso's Developer plan quota per billing month (the calendar month, UTC).
- * Usage past it is billed as overage, so the guard warns well before.
- */
+/** Turso's Developer plan monthly allowances used as guard thresholds. */
 export const TURSO_DEVELOPER_PLAN = {
   rowsRead: 2_500_000_000,
   rowsWritten: 25_000_000,
@@ -27,20 +24,23 @@ export type TursoMeter = keyof typeof TURSO_DEVELOPER_PLAN;
 
 const METERS: readonly TursoMeter[] = ["rowsRead", "rowsWritten"];
 
-/** Rows the organization read and wrote so far this billing month. */
+/** Row counters returned by a Platform API usage read. */
 export type TursoUsageTotals = Record<TursoMeter, number>;
 
 export type TursoPaceStatus = "on_pace" | "over_pace" | "over_quota";
 
 export type TursoMeterPace = {
+  /** Raw counter from the organization usage endpoint. */
   used: number;
   quota: number;
-  /** Month-end total at the month-to-date daily average. */
+  /** Raw counter extrapolated using elapsed time in the UTC calendar month. */
   projected: number;
   status: TursoPaceStatus;
 };
 
 export type TursoPaceReport = {
+  projectionBasis: "utc_calendar_month";
+  billingCharges: "not_measured";
   /** The worst meter's status. */
   status: TursoPaceStatus;
   meters: Record<TursoMeter, TursoMeterPace>;
@@ -170,7 +170,7 @@ const METER_LABELS: Record<TursoMeter, string> = {
 };
 
 export const TursoUsage = {
-  /** The organization's usage this billing month, from the Platform API. */
+  /** The organization's usage counters, as reported by the Platform API. */
   async read(
     access: Omit<TursoUsageAccess, "database">,
     fetchImpl: FetchLike = fetch,
@@ -237,7 +237,7 @@ export const TursoUsage = {
     };
   },
 
-  /** Compares month-to-date usage with the plan quota at today's pace. */
+  /** Projects the raw counters to UTC month-end for comparison with the quota. */
   pace(usage: TursoUsageTotals, now: Date): TursoPaceReport {
     const monthStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
     const monthEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
@@ -262,7 +262,13 @@ export const TursoUsage = {
       STATUS_RANK[meters.rowsWritten.status]
         ? meters.rowsRead.status
         : meters.rowsWritten.status;
-    return { status, meters, measuredAt: now.toISOString() };
+    return {
+      projectionBasis: "utc_calendar_month",
+      billingCharges: "not_measured",
+      status,
+      meters,
+      measuredAt: now.toISOString(),
+    };
   },
 
   /** Reads and paces usage, and the last day's for spikes; never throws. */
@@ -295,7 +301,7 @@ export const TursoUsage = {
       };
     }
     try {
-      const [month, day] = await Promise.all([
+      const [organizationUsage, day] = await Promise.all([
         TursoUsage.read({ token, organization }, fetchImpl),
         TursoUsage.readDatabase(
           { token, organization, database },
@@ -306,7 +312,7 @@ export const TursoUsage = {
       ]);
       return {
         kind: "measured",
-        ...TursoUsage.pace(month, now),
+        ...TursoUsage.pace(organizationUsage, now),
         lastDay: TursoUsage.lastDay(day),
       };
     } catch (error) {
