@@ -6,6 +6,7 @@ import { Effect, Layer } from "effect";
 import ApiLive from "./src/api.ts";
 import { Api } from "./src/infrastructure/api-worker.ts";
 import { databaseConnection } from "./alchemy.database.ts";
+import CrawlBudgetLive, { CrawlBudget } from "./src/crawl-budget-worker.ts";
 import CrawlEvidenceLive, { CrawlEvidence } from "./src/crawl-evidence.ts";
 
 import MarketingLive from "./src/marketing.ts";
@@ -24,8 +25,11 @@ export default Alchemy.Stack(
 
     return {
       crawlEvidenceUrl: collector.url,
+      crawlBudgetUrl: (yield* CrawlBudget).url,
       apiUrl: (yield* Api).url,
       marketingUrl: (yield* Marketing).url,
     };
-  }).pipe(Effect.provide(Layer.mergeAll(CrawlEvidenceLive, ApiLive, MarketingLive))),
+  }).pipe(
+    Effect.provide(Layer.mergeAll(CrawlBudgetLive, CrawlEvidenceLive, ApiLive, MarketingLive)),
+  ),
 );
