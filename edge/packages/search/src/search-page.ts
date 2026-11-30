@@ -10,4 +10,9 @@ const Cards = Schema.Json.pipe(
   ),
 );
 
-export const SearchPageRows = Schema.Tuple([Schema.Struct({ nbHits: Schema.Int, hits: Cards })]);
+const SearchPage = Schema.Struct({ nbHits: Schema.Int, hits: Cards });
+export const SearchPageRows = Schema.Tuple([SearchPage]);
+
+export const GuestPageRows = Schema.Tuple([
+  Schema.Struct({ ...SearchPage.fields, extraFullServiceCount: Schema.Int }),
+]);

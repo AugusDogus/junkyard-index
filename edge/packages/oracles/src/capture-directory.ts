@@ -1,3 +1,4 @@
+import { sourceVisibilityFields } from "./source-visibility-fields.ts";
 import { DirectoryCapture } from "@junkyard-index/inventory/directory-catalog";
 import { Effect, Schema } from "effect";
 import { CaptureFailed, publishCapture } from "./private-capture.ts";
@@ -35,11 +36,7 @@ await Effect.runPromise(
       FROM (SELECT row.value ->> 0 AS source, row.value ->> 1 AS code, row.value ->> 2 AS make,
                sum(row.value ->> 4) AS n FROM inventory_snapshot snapshot, json_each(snapshot.data) row
             WHERE snapshot.key GLOB 'v4:make-models:*' GROUP BY 1,2,3)),
-    'publications', (SELECT json_group_array(json_object('source', source, 'publishedAt', published))
-      FROM (SELECT s.source, max(CASE WHEN s.acceptance_status = 'accepted' THEN r.inventory_published_at END) AS published
-            FROM ingestion_source_run s JOIN ingestion_run r ON r.id=s.run_id
-            WHERE s.started_at > (unixepoch('subsec') - 14 * 86400) * 1000 GROUP BY +s.source)),
-    'ownerHidden', (SELECT json_group_array(source) FROM source_control WHERE visibility='hidden')
+    ${sourceVisibilityFields}
   )`,
       "directory catalog",
       (frame) => frames.push(frame),

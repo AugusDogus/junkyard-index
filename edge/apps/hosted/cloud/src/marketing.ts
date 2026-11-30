@@ -3,6 +3,7 @@ import { Effect, Predicate, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
+import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-location.ts";
 import { marketingSite } from "../alchemy.site.ts";
 import { readDocumentApi } from "./dashboard/document.ts";
 import { Dashboard, type DashboardRenderer } from "./infrastructure/dashboard-worker.ts";
@@ -74,6 +75,13 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer) {
 
   if (path === "/yards") return redirect("/junkyards" + url.search);
 
+  if (path === "/api/dashboard/zip") {
+    if (request.method !== "GET")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
+
+    return yield* lookupZip(url.searchParams.get("zip"));
+  }
+
   const env = yield* Cloudflare.WorkerEnvironment;
 
   if (path === "/search") {
@@ -113,7 +121,10 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer) {
     if (path === "/api/dashboard/search-browse" && url.search)
       return HttpServerResponse.empty({ status: 404 });
 
-    if (path === "/api/dashboard/search") url.pathname = "/internal/dashboard-search";
+    if (path === "/api/dashboard/search") {
+      applyAutomaticOrigin(url.searchParams, readEdgeLocation(request.source));
+      url.pathname = "/internal/dashboard-search";
+    }
 
     return yield* fetchBinding(
       yield* decodeBinding(env[Api.LogicalId]),

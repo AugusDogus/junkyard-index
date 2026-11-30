@@ -1,0 +1,123 @@
+import { guestText, InvalidDashboardSearch } from "./guest-text.ts";
+import { IngestionSource } from "@junkyard-index/inventory/source";
+import { Effect, Schema } from "effect";
+import { alertVinGroups } from "./alert-vin-pattern.ts";
+import { SearchUrl } from "./search-url.ts";
+import { SearchSpec } from "./search.ts";
+import { typedYears } from "./typed-years.ts";
+
+const Sort = Schema.Literals([
+  "newest",
+  "oldest",
+  "year-desc",
+  "year-asc",
+  "relevance",
+  "distance",
+]);
+
+const aliases = new Map([
+  ["vehicles", "relevance"],
+  ["vehicles_oldest", "oldest"],
+  ["vehicles_newest", "newest"],
+  ["vehicles_year_desc", "year-desc"],
+  ["vehicles_year_asc", "year-asc"],
+  ["vehicles_distance", "distance"],
+]);
+
+const coordinate = (min: number, max: number) =>
+  Schema.Finite.check(Schema.isBetween({ minimum: min, maximum: max }));
+
+const Point = Schema.Struct({ lat: coordinate(-90, 90), lng: coordinate(-180, 180) });
+
+// The replay schema accepts 20 words. Guest input has the production keyword byte
+// limit, which permits more short words and is checked after expression compilation.
+const GuestSpec = Schema.Struct({
+  ...SearchSpec.fields,
+  terms: Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z0-9]+$/u))),
+});
+
+const hours = { "24h": 24, "48h": 48, "7d": 168 } as const;
+
+const fail = (message: string) => new InvalidDashboardSearch({ message });
+const authority = ["tier", "access", "hiddenSources", "page", "offset", "hitsPerPage", "length"];
+
+export function dashboardQuery(
+  params: URLSearchParams,
+  now: number,
+  knownYards: readonly string[] = [],
+) {
+  return Effect.gen(function* () {
+    if (
+      params.toString().length > 8192 ||
+      authority.some((key) => params.has(key) || params.has(key + "[]"))
+    )
+      return yield* fail("Search URL exceeds its limit or contains a server-owned setting.");
+
+    const url = SearchUrl.parse(params, knownYards);
+    const query = url.query?.trim() ?? "";
+
+    if (!url.expression && new TextEncoder().encode(query).length > 512)
+      return yield* fail("Keep the search under 512 bytes.");
+    const vinGroups = url.expression ? null : alertVinGroups(query);
+    const latest = new Date(now).getUTCFullYear() + 1;
+    const text = url.expression ? { query, range: null } : typedYears(query, latest);
+
+    if (!url.expression && !vinGroups && /[[\]*]/u.test(query))
+      return yield* fail("Supply a 17-position VIN pattern with at least one fixed position.");
+    const keywords = yield* guestText(vinGroups ? "" : text.query, Boolean(url.expression));
+    const years = [url.minYear, url.maxYear].filter((v) => v !== undefined).sort((a, b) => a - b);
+    const min = url.minYear === undefined ? null : (years[0] ?? null);
+    const max = url.maxYear === undefined ? null : (years.at(-1) ?? null);
+    const types = url.yardTypes ?? ["self_service"];
+    const scoped = url.arrivalWindow ? url.facets : undefined;
+    const second = Math.floor(now / 1000);
+
+    const spec = yield* Schema.decodeUnknownEffect(GuestSpec)({
+      terms: keywords.words,
+      makes: [],
+      models: [],
+      yardNames: scoped?.yards ?? [],
+      service: types.length === 1 ? types[0] : null,
+      earliestArrival: url.arrivalWindow ? second - hours[url.arrivalWindow] * 3600 : null,
+      minimumYear: text.range ? Math.max(min ?? 1900, text.range[0]) : min,
+      maximumYear: text.range ? Math.min(max ?? latest, text.range[1]) : max,
+      page: 0,
+      hitsPerPage: 24,
+    }).pipe(
+      Effect.mapError(() => fail("The query or filter count exceeds the supported search limits.")),
+    );
+
+    const rawSort = url.sort ?? "newest";
+    const sort = aliases.get(rawSort) ?? rawSort;
+
+    if (!Schema.is(Sort)(sort)) return yield* fail("Unknown search sort.");
+    const lat = params.get("lat");
+    const lng = params.get("lng");
+
+    const point =
+      lat !== null && lng !== null && lat.trim() && lng.trim()
+        ? { lat: Number(lat), lng: Number(lng) }
+        : null;
+
+    if ((lat !== null || lng !== null) && !Schema.is(Point)(point))
+      return yield* fail("Supply a valid latitude and longitude pair.");
+    const states = scoped?.states?.map((value) => value.toLowerCase()) ?? [];
+    const sources = scoped?.sources?.filter(Schema.is(IngestionSource)) ?? [];
+
+    if (states.length > 100 || sources.length > 100)
+      return yield* fail("Use at most 100 state or source filters.");
+
+    return {
+      spec,
+      sort,
+      states,
+      sources,
+      includeBothServices: types.length === 2,
+      upperArrival: url.arrivalWindow ? second : null,
+      keywords,
+      vinGroups,
+      origin: point,
+      radius: url.radius ?? null,
+    };
+  });
+}

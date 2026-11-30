@@ -6,6 +6,7 @@
     "capture:public-pages": "bun src/capture-public-pages.ts",
     "capture:make-pages": "bun src/capture-make-pages.ts",
     "capture:car-catalog": "bun src/capture-car-catalog.ts",
+    "capture:search-visibility": "bun src/capture-search-visibility.ts",
     "capture:directory": "bun src/capture-directory.ts",
     "judge:public-pages": "bun src/judge-public-pages.ts",
     "summarize:crawl-reports": "bun src/summarize-crawl-reports.ts",

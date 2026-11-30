@@ -1,0 +1,125 @@
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import type { BuyerAccess } from "./buyer-access.ts";
+import { buyerPagination } from "./buyer-access.ts";
+import { dashboardQuery } from "./dashboard-query.ts";
+import { GuestPageRows } from "./search-page.ts";
+import { vehicleSelection } from "./search.ts";
+
+export { InvalidDashboardSearch } from "./guest-text.ts";
+
+export function searchGuest(
+  params: URLSearchParams,
+  now: number,
+  hiddenSources: BuyerAccess["hiddenSources"],
+) {
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    // Legacy comma lists can contain a comma inside a registered yard name.
+    const names =
+      params.getAll("yards").some((value) => value.includes(",")) &&
+      !params.getAll("yards[]").some(Boolean)
+        ? yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ name: Schema.String })))(
+            yield* sql`SELECT DISTINCT card->>'locationName' AS name FROM search.vehicle`,
+          )
+        : [];
+
+    const query = yield* dashboardQuery(
+      params,
+      now,
+      names.map((row) => row.name),
+    );
+
+    const { spec, sort, origin, radius } = query;
+    const selfService = spec.service === "self_service";
+
+    const base = yield* vehicleSelection(
+      selfService ? { ...spec, service: null } : spec,
+      hiddenSources,
+    );
+
+    const clauses = [];
+
+    for (const term of query.keywords.exact) {
+      const phrase = sql`EXISTS (SELECT FROM unnest(ARRAY[make,card->>'model',card->>'sourceModel',year::text,color,search_vin] || make_aliases) field
+        WHERE to_tsvector('simple',field) @@ phraseto_tsquery('simple',${term.value}))`;
+
+      clauses.push(term.excluded ? sql`NOT ${phrase}` : phrase);
+    }
+
+    for (const alternatives of query.keywords.alternatives)
+      clauses.push(
+        sql.or(
+          alternatives.map((term) => {
+            const exact = sql`search_tokens @> ARRAY[${term.value.toLowerCase()}]::text[]`;
+
+            return term.excluded ? sql`NOT (${exact})` : exact;
+          }),
+        ),
+      );
+
+    if (query.includeBothServices)
+      clauses.push(sql`service IN ('self_service','full_service','both')`);
+
+    if (query.upperArrival !== null) clauses.push(sql`arrival_ts <= ${query.upperArrival}`);
+
+    if (query.states.length) clauses.push(sql`lower(card->>'state') IN ${sql.in(query.states)}`);
+
+    if (query.sources.length) clauses.push(sql`source IN ${sql.in(query.sources)}`);
+
+    for (const group of query.vinGroups ?? [])
+      clauses.push(
+        sql`vin_tokens && ARRAY[${sql.join(",", false)(group.map((token) => sql`${token}`))}]::text[]`,
+      );
+
+    // Great-circle distance in meters, clamped for coincident and antipodal points.
+    const distance =
+      origin && (radius !== null || sort === "distance")
+        ? sql`6371008.8 * acos(least(1.0, greatest(-1.0,
+          sin(radians(${origin.lat}::float8))*sin(radians((card #>> '{_geoloc,lat}')::float8)) +
+          cos(radians(${origin.lat}::float8))*cos(radians((card #>> '{_geoloc,lat}')::float8)) *
+          cos(radians((card #>> '{_geoloc,lng}')::float8 - ${origin.lng}::float8))
+        )))`
+        : null;
+
+    if (distance && radius !== null)
+      clauses.push(sql`${distance} <= ${Math.round(radius * 1609.344)}`);
+
+    const where = clauses.length
+      ? sql`${base.where} ${base.filtered ? sql`AND` : sql`WHERE`} ${sql.and(clauses)}`
+      : base.where;
+
+    const shown = selfService
+      ? sql`${where} ${base.filtered || clauses.length ? sql`AND` : sql`WHERE`} service IN ('self_service','both')`
+      : where;
+
+    const counts = selfService
+      ? sql`count(*) FILTER (WHERE service IN ('self_service','both'))::int AS "nbHits",
+        count(*) FILTER (WHERE service='full_service')::int AS "extraFullServiceCount"`
+      : sql`count(*)::int AS "nbHits",0::int AS "extraFullServiceCount"`;
+
+    const order = {
+      newest: sql`known DESC,arrival_ts DESC,vin`,
+      oldest: sql`known DESC,arrival_ts ASC,vin`,
+      "year-desc": sql`year DESC,${base.order}`,
+      "year-asc": sql`year ASC,${base.order}`,
+      relevance: base.order,
+      distance: distance ? sql`${distance} ASC,${base.order}` : base.order,
+    }[sort];
+
+    const card = distance
+      ? sql`card || jsonb_build_object('_rankingInfo',jsonb_build_object('geoDistance',round(${distance})::int))`
+      : sql`card`;
+
+    const { hitsPerPage } = buyerPagination({ tier: "free", hiddenSources }, spec);
+
+    const [page] = yield* Schema.decodeUnknownEffect(GuestPageRows)(
+      yield* sql`SELECT ${counts}, array_to_json(ARRAY(
+        SELECT ${card} FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage}
+      )) AS hits FROM search.vehicle ${where}`,
+    );
+
+    return page;
+  });
+}

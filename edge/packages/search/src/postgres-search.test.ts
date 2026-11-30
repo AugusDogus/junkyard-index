@@ -3,6 +3,7 @@ import { PgliteClient } from "@effect/sql-pglite";
 import { Arbitrary, Effect, ManagedRuntime, Schema } from "effect";
 import { checkedSecond, records, seedInventory } from "../test/search-inventory.ts";
 import { matchAlert } from "./alert-match.ts";
+import { searchGuest } from "./dashboard-search.ts";
 import { search, searchForBuyer, type SearchSpec } from "./search.ts";
 
 const db = ManagedRuntime.make(PgliteClient.layer());
@@ -248,4 +249,102 @@ test("arrival windows include both endpoints and exclude future arrivals", async
       Array.from({ length: count }, (_, i) => "1TEST0000" + String(301 + i).padStart(8, "0")),
     );
   }
+});
+
+test("guest search derives the cap, hides both counts and cards, and keeps free facet policy", async () => {
+  const query = (raw: string) =>
+    db.runPromise(searchGuest(new URLSearchParams(raw), checkedSecond * 1000, ["allied"]));
+
+  const page = await query("yardTypes[]=all&sort=year-desc&makes[]=Toyota");
+  const expected = records.filter((row) => row.source !== "allied");
+  expect(page.nbHits).toBe(expected.length);
+  expect(page.hits.length).toBe(24);
+  expect(page.hits.every((row) => row.source !== "allied")).toBe(true);
+  expect(page.hits.map((row) => row.year)).toEqual(
+    expected
+      .map((row) => row.year)
+      .sort((a, b) => b - a)
+      .slice(0, 24),
+  );
+
+  const params = new URLSearchParams({
+    arrivalWindow: "24h",
+    sources: "ipullupull",
+    states: "Iowa",
+    yardTypes: "all",
+    q: "volvo",
+  });
+
+  expect((await query(params.toString())).hits.map((r) => r.vin)).toEqual(
+    records.slice(9, 11).map((r) => r.vin),
+  );
+  expect((await query("yardTypes=all&q=15+ford")).nbHits).toBe(
+    expected.filter((r) => r.year === 2015 && r.make === "Ford").length,
+  );
+  const vins = await query("yardTypes=all&q=1TEST***********2");
+  expect(vins.nbHits).toBe(expected.filter((row) => row.vin.endsWith("2")).length);
+  expect(vins.nbHits).toBeGreaterThan(0);
+  expect(vins.hits.every((row) => String(row.vin).endsWith("2"))).toBe(true);
+});
+
+test("radius requires an origin and malformed coordinates or server-owned grants fail", async () => {
+  const query = (raw: string) =>
+    db.runPromise(searchGuest(new URLSearchParams(raw), checkedSecond * 1000, []));
+
+  expect((await query("yardTypes=all&radius=25&lat=0&lng=0")).nbHits).toBe(0);
+  const nearby = await query("yardTypes=all&radius=25&lat=41&lng=-93");
+  expect(nearby.nbHits).toBe(records.length);
+  expect(nearby.hits[0]?._rankingInfo).toEqual({ geoDistance: 0 });
+  expect((await query("yardTypes=all&radius=25")).nbHits).toBe(records.length);
+
+  for (const raw of [
+    "lat=999&lng=1",
+    "lat=&lng=",
+    "tier=full",
+    "hitsPerPage=1000",
+    "hiddenSources[]=allied",
+  ])
+    await expect(query(raw)).rejects.toThrow();
+});
+
+test("guest text honors alternative tokens, exact phrases, exclusions and paid expression access", async () => {
+  const query = (text: string, expression = false) => {
+    const params = new URLSearchParams({ q: text, yardTypes: "all" });
+
+    if (expression) params.set("syntax", "expression");
+
+    return db.runPromise(searchGuest(params, checkedSecond * 1000, []));
+  };
+
+  for (const expression of [true, false]) {
+    expect((await query("(Ford OR Toyota) AND !Camry", expression)).nbHits).toBe(
+      records.filter((r) => r.make === "Ford").length,
+    );
+    expect((await query('"Audi SQ5"', expression)).hits.map((r) => r.vin)).toEqual([
+      records[0]?.vin,
+    ]);
+  }
+
+  await expect(query("make:Ford", true)).rejects.toThrow("advanced filters");
+  await expect(query("Ford OR")).rejects.toThrow();
+});
+
+test("self-service recovery counts only additional visible full-service vehicles", async () => {
+  const [shown, all] = await Promise.all(
+    ["self_service", "all"].map((type) =>
+      db.runPromise(
+        searchGuest(new URLSearchParams({ yardTypes: type }), checkedSecond * 1000, ["ipullupull"]),
+      ),
+    ),
+  );
+
+  const visible = records.filter((row) => row.source !== "ipullupull");
+  expect(shown?.extraFullServiceCount).toBe(
+    visible.filter((row) => row.yardServiceType === "full_service").length,
+  );
+  expect(shown?.extraFullServiceCount).toBeGreaterThan(0);
+  expect(shown?.nbHits).toBe(
+    visible.filter((row) => row.yardTypes.includes("self_service")).length,
+  );
+  expect(all?.extraFullServiceCount).toBe(0);
 });
