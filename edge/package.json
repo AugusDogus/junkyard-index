@@ -1,0 +1,24 @@
+{
+  "name": "junkyard-index-edge",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "apps/hosted/*",
+    "apps/hosted/cloud/*",
+    "packages/*"
+  ],
+  "type": "module",
+  "scripts": {
+    "lint": "oxlint --deny-warnings .",
+    "format:check": "oxfmt --check .",
+    "boundaries": "depcruise --config .dependency-cruiser.cjs .",
+    "check": "bun run lint && bun run format:check && bun run boundaries && knip"
+  },
+  "devDependencies": {
+    "@oxlint/plugins": "1.83.0",
+    "dependency-cruiser": "18.9.0",
+    "knip": "6.49.0",
+    "oxfmt": "0.68.0",
+    "oxlint": "1.83.0"
+  }
+}

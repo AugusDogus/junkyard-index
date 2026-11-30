@@ -58,3 +58,7 @@ yarn-error.log*
 
 # Pinned source checkouts for the rewrite
 /.reference/
+
+/edge/**/node_modules/
+/edge/**/dist/
+/edge/.alchemy/

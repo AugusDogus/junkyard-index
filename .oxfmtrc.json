@@ -3,6 +3,8 @@
   "experimentalTailwindcss": {},
   "printWidth": 80,
   "ignorePatterns": [
+    ".reference/**",
+    "edge/**",
     "src/server/ingestion/beavers-test-fixtures/donor.html",
     "src/server/ingestion/beavers-test-fixtures/first.html",
     "src/server/ingestion/beavers-test-fixtures/last.html",
