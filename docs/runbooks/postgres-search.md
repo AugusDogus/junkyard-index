@@ -165,3 +165,45 @@ was for a deep Toyota page. Its recorded first VIN appeared at position 2,001
 in Algolia and 1,746 in the candidate, and qualified for the same filters.
 Its historical VIN-ordered position was 1,754. The reason for Algolia's
 different position is unknown.
+
+### Request-time VIN reconciliation
+
+For a disputed count, obtain the eligible VINs from a read-only inventory
+restore at the second the request was served. Use the pinned legacy projector
+and the recorded filters to establish eligibility independently of the
+candidate. Save the resulting unique VINs, the log timestamp and request
+signature in a private JSON object with fields `vins`, `timestamp` and
+`signature`. Preserve how the roster was derived alongside the private input.
+
+```sh
+bun --env-file="$database_env" edge/packages/oracles/src/judge-search-roster.ts "$algolia_corpus" "$request_time_roster" "$new_private_receipt"
+```
+
+The judge identifies the recorded request by timestamp and signature. It
+compares the roster with the entire indexed result in a read-only Postgres
+snapshot, checks current membership against the independent card scan, and
+accounts for departures and later arrivals. Historical vehicles that still
+exist outside the result and added vehicles first seen before the request
+require reconciliation. The receipt is written before a discrepancy causes
+the command to exit. The corpus replay records whether Algolia indicated an
+exact or estimated count, including the legacy flag. An absent flag leaves
+precision unknown. Ordered IDs and the recorded count each receive a verdict.
+
+A fresh Turso restore at November 27, 11:45:04 UTC contained 501,588 vehicles
+across 142 raw make values. Both the pinned legacy make normalizer and the
+candidate selected exactly one raw value for the Toyota query. Its 32,657
+unique VINs included the first VIN retained in Algolia's response. The latest
+search publication in the restore was sequence 1,708 at 11:45:02.588 UTC.
+
+Of those 32,657 VINs, 31,759 remained eligible in the November 30 candidate
+seed and 898 had left inventory. Another 453 vehicles arrived after the
+recorded request. The indexed result and independent scan both contained
+32,212 VINs, with zero missing and zero unexpected. The recorded Algolia
+total of 36,250 exceeds the eligible request-time inventory by 3,593. The
+truncated response contains one verifiable VIN and omits the count precision
+flag. The upstream reason for the difference remains unknown.
+
+A singleton control passed. Substituting another still-listed VIN in the
+historical roster preserved its count and failed the judge with one missing
+recorded ID. The temporary Turso restore was deleted and its lookup returned
+HTTP 404. Fixed monthly cost for these checks was $0.
