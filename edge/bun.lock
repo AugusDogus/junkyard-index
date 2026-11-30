@@ -34,6 +34,7 @@
         "kysely": "0.29.6",
       },
       "devDependencies": {
+        "@distilled.cloud/cloudflare": "1.0.0-rc.13",
         "@effect/platform-bun": "4.1.4",
         "@effect/platform-node": "4.1.4",
         "legacy-better-auth": "npm:better-auth@1.6.23",
