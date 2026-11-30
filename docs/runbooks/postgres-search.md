@@ -103,7 +103,8 @@ An independent scan reproduced 27 of their recorded counts, including ten that
 differed on the later candidate inventory. The evening restore reproduced the
 unfiltered total of 501,550 at 22:19:37 UTC. The candidate held 495,312.
 
-Two recorded counts remain unexplained.
+The first replay left two recorded counts unexplained. The later raw-log capture
+below resolves the precision of the Toyota count.
 
 - At 11:45:04 UTC on November 27, Algolia returned 36,250 for the Toyota query
   with the Toyota make filter. The historical scan found 32,657 and the later
@@ -186,8 +187,9 @@ accounts for departures and later arrivals. Historical vehicles that still
 exist outside the result and added vehicles first seen before the request
 require reconciliation. The receipt is written before a discrepancy causes
 the command to exit. The corpus replay records whether Algolia indicated an
-exact or estimated count, including the legacy flag. An absent flag leaves
-precision unknown. Ordered IDs and the recorded count each receive a verdict.
+exact or estimated count, including the legacy flag. If the response omits these flags, the judge also reads the request-level
+precision flag from the raw Algolia log. Precision is unknown when both sources
+omit it. Conflicting precision evidence fails the judge. Ordered IDs and the recorded count each receive a verdict.
 
 A fresh Turso restore at November 27, 11:45:04 UTC contained 501,588 vehicles
 across 142 raw make values. Both the pinned legacy make normalizer and the
@@ -201,7 +203,8 @@ recorded request. The indexed result and independent scan both contained
 32,212 VINs, with zero missing and zero unexpected. The recorded Algolia
 total of 36,250 exceeds the eligible request-time inventory by 3,593. The
 truncated response contains one verifiable VIN and omits the count precision
-flag. The upstream reason for the difference remains unknown.
+flag. A subsequent capture of the request-level flag, documented below,
+identified this as a non-exhaustive count.
 
 A singleton control passed. Substituting another still-listed VIN in the
 historical roster preserved its count and failed the judge with one missing
@@ -367,3 +370,44 @@ Cloudflare and $0 for PlanetScale.
 
 The full search package scored 79.96% across 479 mutations on this revision.
 Tests killed 380, three timed out, 96 survived and Stryker reported zero errors.
+
+### Search page validation and request-level count evidence
+
+On a 1,000-card fixture drawn from 436 production projections, validating the
+page as one JSON tree retained all attributes and their order. In a local V8
+benchmark, decode plus serialization median fell from 4.76 to 2.07 ms and
+p95 fell from 7.59 to 3.19 ms. The database boundary still rejects non-object
+cards, invalid nested JSON and malformed count rows.
+
+Alchemy updated the private API, with a 466.22 KB upload and 84 ms startup.
+Cloudflare observed 40 calls in each window. The first replay had 221 ms wall
+p95 and 91 ms CPU p95. The repeat had 155 ms wall p95 and 42 ms CPU p95.
+Both wall times met the 221 ms baseline from 241 successful November 30
+Algolia searches. All 40 response digests matched the prior deployment in
+both runs, all 30 buyer grant comparisons passed, and the indexed and scanned
+VIN sets agreed for every replayed input. This latency result covers those
+40 recorded inputs.
+
+Algolia's raw log sets `exhaustive_nb_hits` to false on the November 27
+Toyota request. Matching the exact timestamp and signature establishes that
+36,250 was an estimate. The request-time roster contained 32,657 eligible
+VINs, including the retained response VIN. The roster judge records the
+3,593 difference. It passed the partition and VIN checks. Repeating the
+judge with an absent flag, an exact flag, or a substituted recorded VIN made
+each control fail. The corpus replay still reports the raw differences.
+
+Across 40 replayed requests, count precision was exact for eight, estimated
+for one, unknown for 31 and conflicting for zero. Fifteen raw count
+differences and 16 first-hit differences remain in the replay output. The
+two-day zero-unexplained-difference gate requires further evidence.
+
+The 959 truncated batches contained 3,358 individual queries. Algolia's
+inner query metadata recorded 50 single-query batches, 130 two-query batches,
+72 three-query batches, 703 four-query batches and four five-query batches.
+The collector retains the batch size and omits user and query identifiers.
+Their full query parameters still need production capture before the real
+1x, 10x and 50x load gates can be certified. Incremental fixed monthly cost
+was $0 for Cloudflare and $0 for PlanetScale.
+
+All 60 edge tests passed. The seven runtime search modules scored 80.04% on
+486 mutations, with 386 killed, three timed out, 97 surviving and zero errors.
