@@ -8,6 +8,7 @@ import {
 import {
   fetchProviderJson,
   fetchProviderResponse,
+  withProviderDeadline,
 } from "./provider-http-client";
 
 const originalFetch = globalThis.fetch;
@@ -496,6 +497,101 @@ describe("provider HTTP refusal deferrals", () => {
     respondWithStatuses([429], null);
     const kept = await request({ retryLimit: 0, deferStatuses: [] });
     expect(kept._tag === "Left" && kept.left).toBeInstanceOf(ProviderFailure);
+  });
+});
+
+describe("provider HTTP timeouts", () => {
+  const timingOut = () => {
+    let requests = 0;
+    globalThis.fetch = Object.assign(
+      async () => {
+        requests++;
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      },
+      { preconnect: originalFetch.preconnect },
+    );
+    return () => requests;
+  };
+
+  test("a request that still times out after its in-place retries defers the chunk", async () => {
+    const requests = timingOut();
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          Effect.either(
+            fetchProviderResponse({
+              url: "https://provider.example/inventory",
+              context: "Example inventory",
+              retry: { timeoutMs: 20_000, retryLimit: 1, jitter: false },
+            }),
+          ),
+        );
+        yield* TestClock.adjust("1 second");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    expect(requests()).toBe(2);
+    expect(result._tag).toBe("Left");
+    if (result._tag !== "Left") return;
+    expect(result.left).toBeInstanceOf(ProviderRefusedDeferred);
+    if (result.left instanceof ProviderRefusedDeferred) {
+      expect(result.left.failure.fault).toEqual({
+        kind: "timeout",
+        afterMs: 20_000,
+      });
+      expect(result.left.message).toContain("within 20 s (timed out)");
+    }
+  });
+
+  test("a caller that opts out keeps the timeout as a failure", async () => {
+    timingOut();
+    const result = await Effect.runPromise(
+      Effect.either(
+        fetchProviderResponse({
+          url: "https://provider.example/inventory",
+          context: "Example inventory",
+          retry: { retryLimit: 0, deferTimeouts: false },
+        }),
+      ),
+    );
+    expect(result._tag === "Left" && result.left).toBeInstanceOf(
+      ProviderFailure,
+    );
+  });
+
+  test("a deadline over request and body defers on a stalled body and aborts its read", async () => {
+    const seen: { signal: AbortSignal | null } = { signal: null };
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          Effect.either(
+            Effect.tryPromise({
+              try: (signal) => {
+                seen.signal = signal;
+                return new Promise<string>(() => {});
+              },
+              catch: (cause) => cause,
+            }).pipe(withProviderDeadline("Example page", 20_000)),
+          ),
+        );
+        yield* TestClock.adjust("19999 millis");
+        expect(seen.signal?.aborted).toBe(false);
+        yield* TestClock.adjust("1 millis");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    expect(seen.signal?.aborted).toBe(true);
+    expect(result._tag === "Left" && result.left).toBeInstanceOf(
+      ProviderRefusedDeferred,
+    );
+    if (
+      result._tag === "Left" &&
+      result.left instanceof ProviderRefusedDeferred
+    )
+      expect(ProviderChunkClock.cooldownOf(result.left)).toEqual({
+        delayMs: 5 * 60_000,
+        limitMs: 60 * 60_000,
+      });
   });
 });
 

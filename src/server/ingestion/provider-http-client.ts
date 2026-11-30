@@ -1,6 +1,6 @@
 import { fetchCrawlDocument } from "./crawl-traffic";
 import { Clock, Duration, Effect, Schedule, Schema } from "effect";
-import { ProviderRequestError, RequestTimeoutError } from "./errors";
+import { ProviderRequestError } from "./errors";
 import { ProviderFailure } from "./provider-failure";
 import {
   ProviderRefusedDeferred,
@@ -32,7 +32,14 @@ export type ProviderRetryPolicy = {
    * rerunning a step seconds later only sends more requests into the limit.
    * A caller that keeps its own 429 cooldown sets `[]`. */
   deferStatuses: ReadonlyArray<number>;
-  /** How the source waits out a deferred refusal, raised to its Retry-After. */
+  /** Whether a request that still times out after its in-place retries
+   * defers the chunk instead of failing it. Production timeouts are brief and
+   * per page (Nov 30: Aviation and Central on different pages a minute apart,
+   * each passing on a later try), so a later chunk succeeds where two step
+   * retries seconds apart do not. */
+  deferTimeouts: boolean;
+  /** How the source waits out a deferred refusal or timeout, raised to the
+   * provider's Retry-After. */
   cooldown: DeferralCooldown;
 };
 
@@ -45,6 +52,7 @@ const DEFAULT_RETRY_POLICY: ProviderRetryPolicy = {
   jitter: true,
   maxRetryAfterMs: 60_000,
   deferStatuses: [429],
+  deferTimeouts: true,
   // An hour bounds how long a run holds its shared host claims while a
   // provider keeps refusing it.
   cooldown: { delayMs: 5 * 60_000, limitMs: 60 * 60_000 },
@@ -78,6 +86,7 @@ function resolveRetryPolicy(
 }
 
 function isRetryableError(error: Error, policy: ProviderRetryPolicy): boolean {
+  if (error instanceof ProviderFailure && error.kind === "timeout") return true;
   if (error instanceof ProviderFailure) {
     const refusal = error.refusal;
     return (
@@ -86,10 +95,7 @@ function isRetryableError(error: Error, policy: ProviderRetryPolicy): boolean {
       (refusal.retryAfterMs ?? 0) <= policy.maxRetryAfterMs
     );
   }
-  return (
-    error instanceof RequestTimeoutError ||
-    (policy.retryNetworkErrors && error instanceof ProviderRequestError)
-  );
+  return policy.retryNetworkErrors && error instanceof ProviderRequestError;
 }
 
 export function parseRetryAfterMs(value: string | null, now: number): number {
@@ -213,9 +219,9 @@ export function fetchProviderResponse(
         ),
       catch: (cause) =>
         cause instanceof DOMException && cause.name === "TimeoutError"
-          ? new RequestTimeoutError({
+          ? new ProviderFailure({
               context: params.context,
-              cause: new Error(`Timed out after ${policy.timeoutMs}ms`),
+              fault: { kind: "timeout", afterMs: policy.timeoutMs },
             })
           : new ProviderRequestError({ context: params.context, cause }),
     });
@@ -252,15 +258,16 @@ export function fetchProviderResponse(
   return gatedRequest.pipe(
     Effect.retry(buildRetrySchedule(policy)),
     Effect.mapError((error) => {
-      const refusal = error instanceof ProviderFailure ? error.refusal : null;
+      if (!(error instanceof ProviderFailure)) return error;
+      const refusal = error.refusal;
       // A retryable origin outage that asks for longer than the in-place wait
       // defers too, rather than failing for step retries seconds apart.
-      return error instanceof ProviderFailure &&
-        refusal !== null &&
+      return (refusal !== null &&
         (policy.deferStatuses.includes(refusal.status) ||
           (refusal.kind === "origin-unavailable" &&
             policy.retryableStatusCodes.includes(refusal.status) &&
-            (refusal.retryAfterMs ?? 0) > policy.maxRetryAfterMs))
+            (refusal.retryAfterMs ?? 0) > policy.maxRetryAfterMs))) ||
+        (error.kind === "timeout" && policy.deferTimeouts)
         ? new ProviderRefusedDeferred({
             failure: error,
             cooldown: policy.cooldown,
@@ -268,6 +275,35 @@ export function fetchProviderResponse(
         : error;
     }),
   );
+}
+
+/**
+ * One deadline over a request and its body read, for a client that reads the
+ * body itself. Pass the body read the interruption signal of its
+ * `Effect.tryPromise`, so the deadline aborts it. A miss defers the chunk with
+ * `cooldown`, like a request timeout in `fetchProviderResponse`.
+ */
+export function withProviderDeadline(
+  context: string,
+  timeoutMs: number,
+  cooldown: DeferralCooldown = DEFAULT_RETRY_POLICY.cooldown,
+) {
+  return <A, E, R>(
+    work: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E | ProviderRefusedDeferred, R> =>
+    work.pipe(
+      Effect.timeoutFail({
+        duration: Duration.millis(timeoutMs),
+        onTimeout: () =>
+          new ProviderRefusedDeferred({
+            failure: new ProviderFailure({
+              context,
+              fault: { kind: "timeout", afterMs: timeoutMs },
+            }),
+            cooldown,
+          }),
+      }),
+    );
 }
 
 export function fetchProviderText(

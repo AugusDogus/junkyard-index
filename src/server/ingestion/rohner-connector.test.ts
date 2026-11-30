@@ -157,6 +157,23 @@ test("Rohner quarantines every conflicting VIN claim while preserving rejected p
   expect(result.observedVins).toContain("ML32A4HJ3FH100000");
 });
 
+test("Rohner keeps a chunk's validated pages when a later request is refused", async () => {
+  const requests = mockInventory();
+  const inventory = globalThis.fetch;
+  globalThis.fetch = Object.assign(
+    (input: RequestInfo | URL, init?: RequestInit) =>
+      requests.length === 2
+        ? Promise.resolve(new Response("busy", { status: 429 }))
+        : inventory(input, init),
+    { preconnect: originalFetch.preconnect },
+  );
+  const result = await run(RohnerCursor.initial, 3);
+  expect(result).toMatchObject({ status: "paused", pagesProcessed: 2 });
+  expect(result.cursor.pages).toHaveLength(2);
+  // Refused before any page: the whole chunk defers.
+  await expect(run(RohnerCursor.initial, 3)).rejects.toThrow("HTTP 429");
+});
+
 test("Rohner callback failure leaves the supplied closing checkpoint unchanged", async () => {
   mockInventory();
   let cursor = RohnerCursor.initial;
