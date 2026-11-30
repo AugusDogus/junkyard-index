@@ -1,0 +1,11 @@
+{
+  "name": "@junkyard-index/crawl-evidence",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/crawl-report.ts"
+  },
+  "dependencies": {
+    "effect": "4.1.4"
+  }
+}
