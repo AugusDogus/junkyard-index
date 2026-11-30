@@ -11,7 +11,7 @@ export function stripInventoryRawText(html: string): string {
 }
 
 /** Exact attribute names, including boolean attributes. Values remain encoded. */
-function inventoryHtmlAttribute(tag: string, name: string): string | null {
+export function inventoryHtmlAttribute(tag: string, name: string): string | null {
   const attributes = [
     ...tag.matchAll(/([^\s=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g),
   ].filter((match) => match[1]?.toLowerCase() === name);
