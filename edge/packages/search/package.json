@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/search.ts"
+    ".": "./src/search.ts",
+    "./alert-preview": "./src/alert-preview.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",

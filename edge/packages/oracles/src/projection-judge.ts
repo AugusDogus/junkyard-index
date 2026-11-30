@@ -95,7 +95,7 @@ export function compareRecords(expected: readonly RecordFields[], actual: readon
   });
 }
 
-export function judgeProjection(data: typeof Capture.Type) {
+export function projectCapture(data: typeof Capture.Type) {
   return Effect.gen(function* () {
     const yards = yield* Schema.decodeUnknownEffect(Schema.Array(Yard))(
       yield* unpack(data.raw.yards),
@@ -121,8 +121,15 @@ export function judgeProjection(data: typeof Capture.Type) {
       projectVehicle(v, byYard.get(yardKey(v.source, v.location_code))),
     );
 
+    return actual;
+  });
+}
+
+export function judgeProjection(data: typeof Capture.Type) {
+  return Effect.gen(function* () {
+    const actual = yield* projectCapture(data);
     const comparison = yield* compareRecords(data.projection, actual);
 
-    return { sources: new Set(vehicles.map((v) => v.source)).size, ...comparison };
+    return { sources: new Set(actual.map((v) => v.source)).size, ...comparison };
   });
 }
