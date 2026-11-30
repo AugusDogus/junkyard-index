@@ -22,7 +22,9 @@
     "@junkyard-index/search": "workspace:*",
     "@tanstack/react-router": "1.170.41",
     "@tanstack/react-start": "1.168.60",
+    "better-auth": "1.7.20",
     "effect": "4.1.4",
+    "lucide-react": "0.562.0",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },

@@ -1,3 +1,4 @@
+import { AuthPage } from "./contracts/auth-page.ts";
 import { expect, test } from "bun:test";
 import server from "@junkyard-index/hosted-cloud-web/server";
 import type { DocumentContext } from "./contracts/document.ts";
@@ -87,4 +88,37 @@ test("checkout returns discard the session token before reading inventory or ren
   );
   expect(reads).toBe(0);
   expect(await response.text()).not.toContain("customer_session_token");
+});
+
+test("serves canonical authentication documents while keeping the reset token out of SSR", async () => {
+  for (const [page, heading] of [
+    ["sign-in", "Sign in to Junkyard Index"],
+    ["sign-up", "Create your Junkyard Index account"],
+    ["forgot-password", "Forgot password"],
+    ["reset-password", "Reset password"],
+  ] as const) {
+    const document = AuthPage.documentUrl(
+      new URL(
+        "/auth/" +
+          page +
+          "?token=sensitive-token&email=private-email&returnTo=%2Fsubscribe%3Ftier%3Dlite%26interval%3Dannual",
+        AuthPage.site,
+      ),
+    );
+
+    const response = await render(document.pathname + document.search, async () => {
+      throw new Error("Unexpected document API read");
+    });
+
+    const html = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(html).toContain(heading);
+    expect(html).toContain('rel="canonical" href="https://junkyardindex.com/auth/' + page + '"');
+    expect(html).toContain('name="robots" content="noindex, follow"');
+    expect(html).not.toContain("sensitive-token");
+    expect(html).not.toContain("private-email");
+
+    if (page === "sign-up") expect(html).toContain("Lite plan checkout");
+  }
 });

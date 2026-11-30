@@ -5,6 +5,7 @@ import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, Option, Predicate, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { getSessionCookie } from "better-auth/cookies";
+import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
 import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-location.ts";
@@ -173,9 +174,16 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
     return yield* lookupZip(url.searchParams.get("zip"));
   }
 
+  if (path === "/api/auth/ok")
+    return request.method === "HEAD"
+      ? HttpServerResponse.empty({ status: 200, headers: { "content-type": "application/json" } })
+      : yield* HttpServerResponse.json({ ok: false });
+
   const env = yield* Cloudflare.WorkerEnvironment;
 
-  if (path === "/search" || subscribe) {
+  const auth = AuthPage.fromPath(path);
+
+  if (path === "/search" || subscribe || auth) {
     const headers = new Headers();
 
     for (const name of ["accept", "accept-language", "user-agent"]) {
@@ -187,7 +195,11 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
     if (overview) headers.set("x-jyi-billing-overview", overview);
     const api = yield* decodeBinding(env[Api.LogicalId]);
     const read = readDocumentApi(url.origin, request.headers.authorization ?? "", api);
-    const response = yield* dashboard.render(new Request(url, { headers }), read);
+
+    let response = yield* dashboard.render(
+      new Request(auth ? AuthPage.documentUrl(url) : url, { headers }),
+      read,
+    );
 
     if (request.method === "HEAD") {
       const body = response.body;
@@ -198,10 +210,14 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
           catch: () => new AssetUnavailable(),
         });
 
-      return HttpServerResponse.fromWeb(new Response(null, response));
+      response = new Response(null, response);
     }
 
-    return HttpServerResponse.fromWeb(response);
+    const document = HttpServerResponse.fromWeb(response);
+
+    return auth
+      ? HttpServerResponse.setHeader(document, "referrer-policy", "no-referrer")
+      : document;
   }
 
   if (path === "/api/dashboard/search" || path === "/api/dashboard/search-browse") {

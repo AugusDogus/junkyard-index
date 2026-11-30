@@ -70,11 +70,23 @@ function handoff(page: Page, search: string) {
     const token = new URLSearchParams(search).get("token");
 
     if (token) location.searchParams.set("token", token);
-  } else if (page === "sign-in" || page === "sign-up") {
+  }
+
+  if (page === "sign-in" || page === "sign-up" || new URLSearchParams(search).has("returnTo")) {
     location.searchParams.set("returnTo", returnTo(search));
   }
 
   return location.href;
+}
+
+// The browser redeems a reset token. Keep it out of SSR state, navigation and RPC.
+function documentUrl(input: URL) {
+  const page = new URL(input);
+  page.search = "";
+
+  if (input.searchParams.has("returnTo")) page.searchParams.set("returnTo", returnTo(input.search));
+
+  return page;
 }
 
 export const AuthPage = {
@@ -84,6 +96,7 @@ export const AuthPage = {
   href,
   handoff,
   site,
+  documentUrl,
   termsVersion: "2026-08-24",
 } as const;
 

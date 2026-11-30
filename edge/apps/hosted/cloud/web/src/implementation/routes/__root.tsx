@@ -24,7 +24,10 @@ function Document({ children }: { readonly children: ReactNode }) {
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
       <body className="flex min-h-dvh flex-col">
-        <PublicHeader pathname={location.pathname} returnPath={returnPath} />
+        <PublicHeader
+          pathname={location.pathname}
+          returnPath={location.pathname.startsWith("/auth/") ? null : returnPath}
+        />
         <div id="main-content" tabIndex={-1} className="min-h-screen flex-1">
           {children}
         </div>
