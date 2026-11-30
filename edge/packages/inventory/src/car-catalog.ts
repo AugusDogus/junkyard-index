@@ -9,6 +9,15 @@ export const CarCount = Schema.Struct({
   count: Schema.Int.check(Schema.isGreaterThan(0)),
 });
 
+export const MakeBoard = Schema.Array(
+  Schema.Struct({
+    name: Schema.NonEmptyString,
+    href: Schema.String.check(Schema.isPattern(/^\/cars\/[a-z0-9]+(?:-[a-z0-9]+)*$/u)),
+    count: Schema.Int.check(Schema.isGreaterThan(1)),
+    common: Schema.Boolean,
+  }),
+);
+
 type Spellings = Map<string, number>;
 
 type MakeGroup = {
