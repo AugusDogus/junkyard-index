@@ -9,18 +9,6 @@ export class IngestionLockError extends Data.TaggedError("IngestionLockError")<{
   message: string;
 }> {}
 
-export class RetryableHttpStatusError extends Data.TaggedError(
-  "RetryableHttpStatusError",
-)<{
-  context: string;
-  status: number;
-  retryAfterMs: number;
-}> {
-  override get message() {
-    return `${this.context} returned retryable HTTP status ${this.status}`;
-  }
-}
-
 export class RequestTimeoutError extends Data.TaggedError(
   "RequestTimeoutError",
 )<{
@@ -132,7 +120,6 @@ export class HeartbeatError extends Data.TaggedError("HeartbeatError")<{
 
 export type IngestionError =
   | IngestionLockError
-  | RetryableHttpStatusError
   | RequestTimeoutError
   | ProviderRequestError
   | PypSessionError

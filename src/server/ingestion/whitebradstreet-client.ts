@@ -1,10 +1,9 @@
 import { ingestionValidation } from "./ingestion-validation";
 import { Data, Effect } from "effect";
-import { ProviderRequestError, RetryableHttpStatusError } from "./errors";
+import { ProviderFailure } from "./provider-failure";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
   fetchProviderResponse,
-  parseRetryAfterMs,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import type { TruckPartsCatalogRecord } from "./truck-parts-catalog";
@@ -133,22 +132,13 @@ function read(
         retryableStatusCodes: [RATE_LIMITED],
         retryNetworkErrors: false,
         jitter: false,
+        maxRetryAfterMs: MAX_IN_CHUNK_RETRY_AFTER_MS,
+      },
+      onRefusal: (failure) => {
+        if (failure.refusal?.kind === "rate-limited")
+          onRateLimited(url, failure.refusal.retryAfterMs ?? 0);
       },
       onResponse: (response) => {
-        if (response.status === RATE_LIMITED) {
-          const waitMs = parseRetryAfterMs(
-            response.headers.get("retry-after"),
-            Date.now(),
-          );
-          onRateLimited(url, waitMs);
-          if (waitMs > MAX_IN_CHUNK_RETRY_AFTER_MS)
-            throw new WhitebradstreetRateLimitedError({
-              url,
-              reason: "long-retry-after",
-              retryAfterMs: waitMs,
-            });
-          return;
-        }
         if (
           response.status !== 200 ||
           response.redirected ||
@@ -177,20 +167,17 @@ function read(
     });
   }).pipe(
     Effect.mapError((cause) => {
-      if (
-        cause instanceof ProviderRequestError &&
-        cause.cause instanceof WhitebradstreetRateLimitedError
-      )
-        return cause.cause;
-      if (
-        cause instanceof RetryableHttpStatusError &&
-        cause.status === RATE_LIMITED
-      )
+      if (cause instanceof ProviderFailure && cause.refusal?.status === 429) {
+        const retryAfterMs = cause.refusal.retryAfterMs ?? 0;
         return new WhitebradstreetRateLimitedError({
           url,
-          reason: "retries-exhausted",
-          retryAfterMs: cause.retryAfterMs,
+          reason:
+            retryAfterMs > MAX_IN_CHUNK_RETRY_AFTER_MS
+              ? "long-retry-after"
+              : "retries-exhausted",
+          retryAfterMs,
         });
+      }
       return new WhitebradstreetProviderError({ operation: url, cause });
     }),
   );

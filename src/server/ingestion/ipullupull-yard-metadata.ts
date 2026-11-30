@@ -11,7 +11,7 @@ import {
 } from "./provider-http-client";
 import {
   IPULLUPULL_REQUEST_RETRY,
-  ipullUPullRateLimit,
+  deferIPullUPullRateLimit,
 } from "./ipullupull-client";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 
@@ -205,12 +205,7 @@ function fetchMetadata(
     context,
     requestGate,
     retry: IPULLUPULL_REQUEST_RETRY,
-    responseError: (response) =>
-      ipullUPullRateLimit(response, context) ??
-      new Error(`${context} returned HTTP ${response.status}`),
     onResponse: (response) => {
-      // responseError turns a 429 into the deferral, whatever its headers.
-      if (response.status === 429) return;
       if (
         response.status === 206 ||
         response.headers.has("content-range") ||
@@ -220,7 +215,7 @@ function fetchMetadata(
           `Partial or paginated yard metadata from ${url}; retry the complete page.`,
         );
     },
-  });
+  }).pipe(Effect.mapError(deferIPullUPullRateLimit));
 }
 
 export function loadIPullUPullDirectory(requestGate: ProviderRequestGate) {

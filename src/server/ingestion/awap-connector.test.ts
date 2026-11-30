@@ -221,7 +221,6 @@ test("AWAP closing required drift fails globally while optional drift becomes nu
 test("AWAP no-retry transport rejects denials, redirects, partial and wrong-type responses", async () => {
   for (const response of [
     new Response("denied", { status: 403 }),
-    new Response("busy", { status: 503 }),
     new Response("moved", { status: 302, headers: { Location: AWAP_CATALOG } }),
     new Response("partial", { status: 206 }),
     new Response("not HTML", {
@@ -252,6 +251,23 @@ test("AWAP no-retry transport rejects denials, redirects, partial and wrong-type
     ).rejects.toThrow("Expected complete unredirected");
     expect(requests).toBe(1);
   }
+});
+
+test("AWAP HTTP 503 fails as the shared origin-unavailable refusal without retry", async () => {
+  let requests = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      requests++;
+      return new Response("busy", { status: 503 });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  await expect(
+    Effect.runPromise(
+      streamAwapInventoryWithRequestGate({ onBatch: () => Effect.void }, gate),
+    ),
+  ).rejects.toThrow("answered HTTP 503; the provider's origin was unavailable");
+  expect(requests).toBe(1);
 });
 
 test("AWAP preserves observed VINs for accepted10% incomplete metadata census", async () => {

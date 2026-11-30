@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Effect, Fiber, Random, Schema, TestClock, TestContext } from "effect";
-import { RetryableHttpStatusError } from "./errors";
+import { ProviderFailure } from "./provider-failure";
 import {
   fetchProviderJson,
   fetchProviderResponse,
@@ -80,7 +80,8 @@ describe("provider HTTP retries", () => {
         yield* TestClock.adjust("59999 millis");
         expect(attempts()).toBe(1);
         expect(gatedAttempts).toBe(1);
-        expect(responses).toEqual([policy.status]);
+        // A refusal is classified before onResponse sees it.
+        expect(responses).toEqual([]);
         yield* TestClock.adjust("1 millis");
         return yield* Fiber.join(fiber);
       }).pipe(
@@ -92,7 +93,7 @@ describe("provider HTTP retries", () => {
     expect(response.status).toBe(200);
     expect(attempts()).toBe(2);
     expect(gatedAttempts).toBe(2);
-    expect(responses).toEqual([policy.status, 200]);
+    expect(responses).toEqual([200]);
   });
 
   test.each([
@@ -160,8 +161,10 @@ describe("provider HTTP retries", () => {
     expect(attempts()).toBe(retryLimit + 1);
     expect(result._tag).toBe("Left");
     if (result._tag === "Left") {
-      expect(result.left).toBeInstanceOf(RetryableHttpStatusError);
-      expect(result.left).toMatchObject({ status: 429, retryAfterMs: 2_000 });
+      expect(result.left).toBeInstanceOf(ProviderFailure);
+      expect(result.left).toMatchObject({
+        fault: { kind: "rate-limited", status: 429, retryAfterMs: 2_000 },
+      });
     }
   });
 
@@ -204,58 +207,57 @@ describe("provider HTTP retries", () => {
     expect(result._tag).toBe("Left");
     if (result._tag === "Left") {
       expect(result.left).toMatchObject({
-        retryAfterMs: Math.max(0, example.retryAt - testTime),
+        // A recorded wait is capped at a day.
+        fault: {
+          retryAfterMs: Math.min(
+            Math.max(0, example.retryAt - testTime),
+            86_400_000,
+          ),
+        },
       });
     }
   });
 
-  test("finite waits beyond the live-clock timer limit eventually retry", async () => {
-    const attempts = respondWithStatuses([429, 200], "2592000");
-    const response = await Effect.runPromise(
-      Effect.gen(function* () {
-        const fiber = yield* Effect.fork(
-          fetchProviderResponse({
-            url: "https://provider.example/inventory",
-            context: "Example inventory",
-            retry: { retryLimit: 1, jitter: false },
-          }),
-        );
-        yield* TestClock.adjust("1 millis");
-        expect([...(yield* TestClock.sleeps())]).toEqual([2 ** 31 - 1]);
-        yield* TestClock.adjust("2591999998 millis");
-        expect(attempts()).toBe(1);
-        yield* TestClock.adjust("1 millis");
-        return yield* Fiber.join(fiber);
-      }).pipe(Effect.provide(TestContext.TestContext)),
-    );
-    expect(response.status).toBe(200);
-    expect(attempts()).toBe(2);
-  });
-
   test.each([
-    { description: "finite", retryAfter: "2592000" },
-    { description: "overflowing", retryAfter: "9".repeat(400) },
+    { description: "finite", retryAfter: "2592000", retryAfterMs: 86_400_000 },
+    {
+      description: "overflowing",
+      retryAfter: "9".repeat(400),
+      retryAfterMs: 86_400_000,
+    },
+    {
+      description: "just over a minute",
+      retryAfter: "61",
+      retryAfterMs: 61_000,
+    },
   ])(
-    "$description advertised waits remain interruptible without early retries",
-    async ({ retryAfter }) => {
+    "a $description Retry-After fails at once instead of waiting in the step",
+    async ({ retryAfter, retryAfterMs }) => {
       const attempts = respondWithStatuses([429, 200], retryAfter);
-      await Effect.runPromise(
+      const result = await Effect.runPromise(
         Effect.gen(function* () {
           const fiber = yield* Effect.fork(
-            fetchProviderResponse({
-              url: "https://provider.example/inventory",
-              context: "Example inventory",
-              retry: { retryLimit: 1 },
-            }),
+            Effect.either(
+              fetchProviderResponse({
+                url: "https://provider.example/inventory",
+                context: "Example inventory",
+                retry: { retryLimit: 1 },
+              }),
+            ),
           );
-          yield* TestClock.adjust("29 days");
-          expect(attempts()).toBe(1);
-          const exit = yield* Fiber.interrupt(fiber);
-          expect(exit._tag).toBe("Failure");
-          yield* TestClock.adjust("2 days");
-          expect(attempts()).toBe(1);
+          yield* TestClock.adjust("1 millis");
+          expect([...(yield* TestClock.sleeps())]).toEqual([]);
+          return yield* Fiber.join(fiber);
         }).pipe(Effect.provide(TestContext.TestContext)),
       );
+      expect(attempts()).toBe(1);
+      expect(result._tag).toBe("Left");
+      if (result._tag === "Left") {
+        expect(result.left).toBeInstanceOf(ProviderFailure);
+        expect(result.left).toMatchObject({
+          fault: { kind: "rate-limited", retryAfterMs },
+        });
+      }
     },
   );
 
@@ -282,6 +284,125 @@ describe("provider HTTP retries", () => {
     );
     expect(response.status).toBe(200);
     expect(attempts()).toBe(2);
+  });
+});
+
+describe("provider HTTP refusals", () => {
+  test.each([
+    { status: 429, kind: "rate-limited" },
+    { status: 500, kind: "origin-unavailable" },
+    { status: 503, kind: "origin-unavailable" },
+  ])(
+    "HTTP $status is a typed $kind failure even when onResponse rejects non-200",
+    async ({ status, kind }) => {
+      const attempts = respondWithStatuses([status], "7");
+      let cancelled = false;
+      globalThis.fetch = Object.assign(
+        async () => {
+          attempts();
+          return new Response(
+            new ReadableStream({
+              cancel() {
+                cancelled = true;
+              },
+            }),
+            { status, headers: { "Retry-After": "7" } },
+          );
+        },
+        { preconnect: originalFetch.preconnect },
+      );
+      const result = await Effect.runPromise(
+        Effect.either(
+          fetchProviderResponse({
+            url: "https://provider.example/inventory",
+            context: "Example inventory",
+            retry: { retryLimit: 0 },
+            onResponse: (response) => {
+              if (response.status !== 200)
+                throw new Error(
+                  `Expected HTTP 200, received ${response.status}`,
+                );
+            },
+          }),
+        ),
+      );
+      expect(result._tag).toBe("Left");
+      if (result._tag === "Left") {
+        expect(result.left).toBeInstanceOf(ProviderFailure);
+        expect(result.left).toMatchObject({
+          context: "Example inventory",
+          fault: { kind, status, retryAfterMs: 7_000 },
+        });
+      }
+      expect(cancelled).toBe(true);
+    },
+  );
+
+  test("a refusal without Retry-After records no wait", async () => {
+    respondWithStatuses([429], null);
+    const result = await Effect.runPromise(
+      Effect.either(
+        fetchProviderResponse({
+          url: "https://provider.example/inventory",
+          context: "Example inventory",
+          retry: { retryLimit: 0 },
+        }),
+      ),
+    );
+    expect(result._tag).toBe("Left");
+    if (result._tag === "Left")
+      expect(result.left).toMatchObject({
+        fault: { kind: "rate-limited", retryAfterMs: null },
+      });
+  });
+
+  test("onRefusal observes every refusal, including ones retried in place", async () => {
+    respondWithStatuses([429, 503, 200], "0");
+    const refusals: string[] = [];
+    const response = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          fetchProviderResponse({
+            url: "https://provider.example/inventory",
+            context: "Example inventory",
+            retry: { retryLimit: 2, jitter: false },
+            onRefusal: (failure) => {
+              refusals.push(failure.kind);
+            },
+          }),
+        );
+        yield* TestClock.adjust("3 seconds");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    expect(response.status).toBe(200);
+    expect(refusals).toEqual(["rate-limited", "origin-unavailable"]);
+  });
+
+  test("interrupting the request aborts its fetch", async () => {
+    const seen: { signal: AbortSignal | null } = { signal: null };
+    globalThis.fetch = Object.assign(
+      (_input: string | URL | Request, init?: RequestInit) => {
+        seen.signal = init?.signal ?? null;
+        return new Promise<Response>(() => {});
+      },
+      { preconnect: originalFetch.preconnect },
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          fetchProviderResponse({
+            url: "https://provider.example/inventory",
+            context: "Example inventory",
+            retry: { retryLimit: 0 },
+          }),
+        );
+        yield* Effect.yieldNow();
+        yield* Fiber.interrupt(fiber);
+      }),
+    );
+    expect(seen.signal).not.toBeNull();
+    expect(seen.signal?.aborted).toBe(true);
   });
 });
 

@@ -8,7 +8,7 @@ import {
   IPULLUPULL_MAX_CATALOG_RECORDS,
   IPULLUPULL_REQUEST_RETRY,
   IPullUPullProviderError,
-  refuseIPullUPullRateLimit,
+  deferIPullUPullRateLimit,
 } from "./ipullupull-client";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
@@ -168,9 +168,7 @@ function fetchMediaPage(page: number, requestGate: ProviderRequestGate) {
     requestGate,
     retry: IPULLUPULL_REQUEST_RETRY,
   }).pipe(
-    Effect.flatMap((response) =>
-      refuseIPullUPullRateLimit(response, `iPull-uPull media page ${page}`),
-    ),
+    Effect.mapError(deferIPullUPullRateLimit),
     Effect.flatMap((response) =>
       Effect.tryPromise({
         try: async (signal) => {

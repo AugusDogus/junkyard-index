@@ -346,7 +346,7 @@ describe("streamPullapartInventory enrichment handling", () => {
     expect(result.errors[0]).toContain("loc=3");
     expect(result.errors[0]).toContain("ticket=1191613");
     expect(result.errors[0]).toContain("line=12");
-    expect(result.errors[0]).toContain("API error: 500");
+    expect(result.errors[0]).toContain("HTTP 500");
   });
 });
 
