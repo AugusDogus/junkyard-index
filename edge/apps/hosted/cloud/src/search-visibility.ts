@@ -60,15 +60,15 @@ export const readHiddenSources = (now: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
-    const [capture] = yield* Schema.decodeUnknownEffect(Schema.Tuple([VisibilityCapture]))(
-      yield* sql`SELECT captured_at::float8 AS "capturedAt", owner_hidden AS "ownerHidden", publications
-      FROM inventory.search_visibility WHERE singleton`,
+    const [capture] = yield* Schema.decodeUnknownEffect(
+      Schema.Tuple([Schema.Struct({ ...VisibilityCapture.fields, accepted: SourcePublications })]),
+    )(
+      yield* sql`SELECT captured_at::float8 AS "capturedAt", owner_hidden AS "ownerHidden", publications,
+      (SELECT coalesce(jsonb_agg(publication),'[]'::jsonb) FROM (
+        SELECT source,max(committed_at)::float8 AS "publishedAt" FROM inventory.crawl_publication
+        WHERE committed_at IS NOT NULL GROUP BY source
+      ) publication) AS accepted FROM inventory.search_visibility WHERE singleton`,
     );
 
-    const accepted = yield* Schema.decodeUnknownEffect(SourcePublications)(
-      yield* sql`SELECT source,max(committed_at)::float8 AS "publishedAt" FROM inventory.crawl_publication
-      WHERE committed_at IS NOT NULL GROUP BY source`,
-    );
-
-    return yield* hiddenSourcesAt(now, capture, accepted);
+    return yield* hiddenSourcesAt(now, capture, capture.accepted);
   });
