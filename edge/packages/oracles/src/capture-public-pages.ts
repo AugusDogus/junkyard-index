@@ -1,3 +1,4 @@
+import { MakeCapture, capturedMakePaths } from "@junkyard-index/inventory/make-pages";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -83,6 +84,31 @@ await Effect.runPromise(
             return yield* failure("Unexpected destination in the archived chain sitemap.");
           paths.add(match[1]);
         }
+      } else if (option === "--make-links") {
+        const input = yield* Effect.tryPromise({
+          try: () => Bun.file(file).text(),
+          catch: () => failure("Could not read the make-page rollup and URL history capture."),
+        });
+
+        const makeCapture = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(MakeCapture))(
+          input,
+        );
+
+        for (const path of capturedMakePaths(makeCapture)) paths.add(path);
+
+        for (const slug of [
+          "VW",
+          "chevy",
+          "F-o-r-d",
+          "misc",
+          "rewrite-no-such-make",
+          "%66ord",
+          "%46ord",
+          "%63hevy",
+          "ford%2Fanything",
+          "Mercedes%20Benz",
+        ])
+          paths.add("/cars/" + slug);
       } else if (option === "--region-links") {
         const archived = yield* readPublicArchive(file, "production");
         const urls = archived.get("/junkyards/sitemap.xml")?.sitemap;
@@ -103,7 +129,7 @@ await Effect.runPromise(
         for (const region of regions) paths.add(region);
       } else {
         return yield* failure(
-          "Use --inventory-links with a yard capture or --chain-links or --region-links with a production page archive.",
+          "Use --make-links with a make capture, --inventory-links with a yard capture or --chain-links or --region-links with a production page archive.",
         );
       }
     }

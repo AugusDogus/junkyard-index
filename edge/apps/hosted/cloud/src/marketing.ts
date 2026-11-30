@@ -4,6 +4,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { marketingSite } from "../alchemy.site.ts";
 import { Api } from "./infrastructure/api-worker.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
+import { serveMakePage } from "./infrastructure/make-page-route.ts";
 import { legacyInventorySlug } from "./infrastructure/legacy-inventory-route.ts";
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
 import { marketingBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
@@ -95,6 +96,14 @@ const serve = Effect.gen(function* () {
   }
 
   const assets = yield* decodeBinding(env.ASSETS);
+
+  const make = /^\/cars\/([^/]+)$/u.exec(path)?.[1];
+
+  if (make) {
+    const page = yield* serveMakePage(assets, url, make, request.method);
+
+    if (page) return page;
+  }
 
   if (/^\/(?:chains|junkyards)\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(path)) {
     url.pathname = path + "/index.html";

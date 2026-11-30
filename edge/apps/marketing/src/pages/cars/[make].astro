@@ -1,0 +1,82 @@
+---
+import { readMakeCatalog, describeMake, type MakePage } from "../../content/make-catalog.ts";
+import { count, plural } from "../../content/inventory-format.ts";
+import { siteOrigin } from "../../content/site-origin.ts";
+import InventoryLayout from "../../layouts/InventoryLayout.astro";
+import DirectoryFreshness from "../../components/DirectoryFreshness.astro";
+import MakeModelRows from "../../components/MakeModelRows.astro";
+
+export async function getStaticPaths() {
+  const catalog = await readMakeCatalog();
+
+  return catalog?.pages.map(page => ({ params: { make: page.slug }, props: { page } })) ?? [];
+}
+
+interface Props { page: MakePage; }
+
+const { page } = Astro.props;
+const { title, description } = describeMake(page);
+const href = "/cars/" + page.slug;
+const crumbs = [{ name: "Home", href: "/" }, { name: "Cars", href: "/cars" }, { name: page.name, href }];
+
+const nodes = [{
+  "@type": "ItemList" as const, name: page.name + " models at junkyards", numberOfItems: page.models.length,
+  itemListElement: page.models.map((model, i) => ({
+    "@type": "ListItem" as const, position: i + 1,
+    url: new URL(href + "/" + model.slug, siteOrigin).href, name: model.title,
+  })),
+}];
+
+const popular = page.models.filter(model => model.indexable);
+const rare = page.models.filter(model => !model.indexable);
+const columns = page.topYards.length >= 9 ? "gap-x-10 sm:columns-2 lg:columns-3" : page.topYards.length >= 4 ? "gap-x-10 sm:columns-2" : "max-w-2xl";
+---
+<InventoryLayout {title} {description} {crumbs} {nodes} noIndexFollow={!page.indexable}>
+  <header>
+    <h1 class="text-display-s leading-[1.02] font-medium">{page.name} at junkyards</h1>
+    <p class="text-lead text-ink-2 mt-5 max-w-[60ch] leading-[1.45]">
+      <span class="text-ink font-medium tabular-nums">{count(page.count)}</span>{" "}
+      in stock across{" "}{plural(page.models.length, "model", "models")}, at{" "}
+      <span class="text-ink font-medium tabular-nums">{plural(page.totalYards, "yard", "yards")}</span>{" "}
+      we track.
+    </p>
+    <div class="mt-8 flex flex-wrap items-center gap-x-6 gap-y-4">
+      <a href={"/search?q=" + encodeURIComponent(page.name)} class="board-step border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover focus-visible:outline-focus inline-flex h-12 max-w-full shrink-0 items-center justify-center gap-2 border px-4 text-sm font-medium whitespace-nowrap outline-none active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid">
+        <svg aria-hidden="true" class="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span class="truncate">Search every {page.name}</span>
+      </a>
+      <DirectoryFreshness group={page} total={page.totalYards}/>
+    </div>
+  </header>
+  <section aria-labelledby="models-title" class="mt-(--space-2xl) lg:mt-(--space-3xl)">
+    <h2 id="models-title" class="text-section leading-[1.02] font-medium">Pick a model</h2>
+    <div class="mt-(--space-xl)"><MakeModelRows models={popular.length ? popular : rare} {href}/></div>
+    {popular.length > 0 && rare.length > 0 && <details class="group">
+      <summary class="board-step border-rule hover:text-signal focus-visible:outline-focus flex list-none items-center justify-between gap-6 border-b px-2 py-4 text-[0.9375rem] font-medium outline-none group-open:border-transparent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid [&::-webkit-details-marker]:hidden">
+        <span>{plural(rare.length, "more model", "more models")}{" "}with fewer than 20 in stock</span>
+        <span aria-hidden="true" class="border-rule-strong group-open:border-ink grid size-9 shrink-0 place-items-center border">
+          <svg class="size-4 group-open:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14 M5 12h14"/></svg>
+          <svg class="hidden size-4 group-open:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg>
+        </span>
+      </summary>
+      <MakeModelRows models={rare} {href}/>
+    </details>}
+  </section>
+  <section aria-labelledby="yards-title" class="bg-board text-board-ink border-rule-strong mt-(--section-gap-s) border px-4 py-8 sm:p-8 lg:p-10">
+    <h2 id="yards-title" class="text-section leading-[1.02] font-medium">Yards with the most {page.name} vehicles</h2>
+    <div class="mt-(--space-xl)">
+      <ul class:list={["border-board-rule border-t", columns]}>
+        {page.topYards.map(yard => <li class="border-board-rule break-inside-avoid border-b">
+          <a href={yard.href} class="board-step hover:bg-board-2 active:bg-board-2 focus-visible:outline-figure flex items-center justify-between gap-4 px-2 py-3 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid">
+            <span class="min-w-0">
+              <span class="text-board-ink block text-[0.9375rem] leading-snug font-medium text-pretty">{yard.name}</span>
+              <span class="text-board-muted block truncate text-sm">{yard.place}</span>
+              {yard.checkedLabel && <span class="border-board-warning text-board-warning mt-1 inline-block border px-1.5 py-0.5 text-xs font-medium">{yard.checkedLabel}</span>}
+            </span>
+            <span class="text-figure text-title shrink-0 text-right leading-tight font-medium tabular-nums">{count(yard.count)}</span>
+          </a>
+        </li>)}
+      </ul>
+    </div>
+  </section>
+</InventoryLayout>

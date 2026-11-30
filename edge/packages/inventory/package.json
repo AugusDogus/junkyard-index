@@ -10,6 +10,8 @@
     "./source-visibility": "./src/source-visibility.ts",
     "./source": "./src/source.ts",
     "./chain-directory": "./src/chain-directory.ts",
+    "./make-route": "./src/make-route.ts",
+    "./make-pages": "./src/make-pages.ts",
     "./region-directory": "./src/region-directory.ts"
   },
   "dependencies": {

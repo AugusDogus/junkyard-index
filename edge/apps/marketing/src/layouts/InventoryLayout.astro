@@ -5,6 +5,7 @@ import { siteOrigin } from "../content/site-origin.ts";
 
 interface Props {
   title: string;
+  noIndexFollow?: boolean;
   description: string;
   crumbs: readonly { name: string; href: string }[];
   nodes?: readonly {
@@ -40,7 +41,7 @@ const graph = {
 };
 ---
 <PublicLayout mainClass="shell flex-1 pt-8 pb-24 sm:pt-12 sm:pb-32" returnPath={canonical}>
-  <SiteHead slot="head" pageTitle={title} socialTitle={title} description={description} canonicalPath={canonical} />
+  <SiteHead slot="head" pageTitle={title} socialTitle={title} description={description} canonicalPath={canonical} noIndexFollow={Astro.props.noIndexFollow} />
   <script type="application/ld+json" set:html={JSON.stringify(graph).replaceAll("<", "\\u003c")} />
   <nav aria-label="Breadcrumb" class="mb-6 sm:mb-8">
     <ol class="text-ink-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm">

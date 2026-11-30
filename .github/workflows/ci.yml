@@ -30,10 +30,18 @@ jobs:
           CARS_MAKE_BOARD: '[{"name":"Ford","href":"/cars/ford","count":20,"common":true},{"name":"AMC","href":"/cars/amc","count":2,"common":false}]'
         run: |
           bun install --frozen-lockfile
+          mkdir -p apps/marketing/.astro
+          fixture=apps/marketing/.astro/ci-make.json
+          echo '{"pages":[{"key":"FORD","slug":"ford","name":"Ford","count":20,"indexable":true,"latest":null,"current":0,"stale":null,"totalYards":0,"models":[],"topYards":[]}],"routes":{"live":[{"key":"FORD","slug":"ford"}],"retired":{}}}' > "$fixture"
+          read -r MAKE_CATALOG_SHA256 _ < <(sha256sum "$fixture")
+          export MAKE_CATALOG_SHA256
+          mv "$fixture" "apps/marketing/.astro/$MAKE_CATALOG_SHA256.json"
           bun run check
           test -s apps/marketing/dist/chains/example/index.html
           test -s apps/marketing/dist/junkyards/index.html
           test -s apps/marketing/dist/junkyards/ohio/index.html
+          test -s apps/marketing/dist/cars/ford/index.html
+          test -s apps/marketing/dist/build-data/make-redirect/ford/index.html
           test -s apps/marketing/dist/cars/index.html
           bun run --cwd apps/hosted/cloud check:crawl-budget
           bun run --cwd apps/hosted/cloud check:reconciliation

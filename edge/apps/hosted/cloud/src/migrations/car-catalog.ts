@@ -21,3 +21,11 @@ export const addMakeBoard = Effect.gen(function* () {
   yield* sql`ALTER TABLE inventory.car_sitemap ADD COLUMN make_board jsonb
     CHECK (make_board IS NULL OR jsonb_typeof(make_board) = 'array')`;
 });
+
+export const addMakeCatalog = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE inventory.car_sitemap ADD COLUMN make_catalog jsonb
+    CHECK (make_catalog IS NULL OR (jsonb_typeof(make_catalog)='object'
+      AND make_catalog ?& ARRAY['pages','routes'] AND jsonb_typeof(make_catalog->'pages')='array'
+      AND jsonb_typeof(make_catalog->'routes')='object'))`;
+});

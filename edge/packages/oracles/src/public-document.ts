@@ -117,8 +117,15 @@ export const readPublicDocument = Effect.fnUntraced(function* (
 
   const directory = /^\/(?:chains|junkyards)(?:\/[a-z0-9-]+)?$/u.test(path);
 
+  const make = /^\/cars\/[^/]+$/u.test(path);
+
   const pageContent =
-    directory || path === "/cars" || path === "/privacy" || path === "/terms" || status === 404
+    make ||
+    directory ||
+    path === "/cars" ||
+    path === "/privacy" ||
+    path === "/terms" ||
+    status === 404
       ? readPageContent(html)
       : undefined;
 
