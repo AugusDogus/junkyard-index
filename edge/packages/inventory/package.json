@@ -11,6 +11,8 @@
     "./source": "./src/source.ts",
     "./chain-directory": "./src/chain-directory.ts",
     "./make-route": "./src/make-route.ts",
+    "./model-detail": "./src/model-detail.ts",
+    "./model-route": "./src/model-route.ts",
     "./make-pages": "./src/make-pages.ts",
     "./region-directory": "./src/region-directory.ts",
     "./published-vehicle": "./src/published-vehicle.ts",

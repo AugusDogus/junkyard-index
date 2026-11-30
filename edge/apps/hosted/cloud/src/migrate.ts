@@ -6,6 +6,7 @@ import { createAcceptedCensusBaseline } from "./migrations/accepted-census-basel
 import { addMakeCatalog, addMakeBoard, createCarCatalog } from "./migrations/car-catalog.ts";
 import { addPublicationClock } from "./migrations/publication-clock.ts";
 import { createCrawlerPublication } from "./migrations/crawler-publication.ts";
+import { addModelCatalog } from "./migrations/model-catalog.ts";
 import { createCrawlBudget } from "./migrations/crawl-budget.ts";
 import {
   addLegacyInventoryPaths,
@@ -40,6 +41,7 @@ const migrate = PgMigrator.run({
     "15_publication_clock": addPublicationClock,
     "16_yard_page_context": createYardPageContexts,
     "17_search_visibility": createSearchVisibility,
+    "18_model_catalog": addModelCatalog,
   }),
 });
 

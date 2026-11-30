@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "capture:public-pages": "bun src/capture-public-pages.ts",
+    "capture:model-history": "bun src/capture-model-history.ts",
     "capture:make-pages": "bun src/capture-make-pages.ts",
     "capture:car-catalog": "bun src/capture-car-catalog.ts",
     "capture:search-visibility": "bun src/capture-search-visibility.ts",
@@ -33,6 +34,7 @@
     "judge:bristol-crawl": "bun src/judge-bristol-crawl.ts",
     "capture:bristol-accepted": "bun src/capture-bristol-accepted.ts",
     "capture:publication-history": "bun src/capture-publication-history.ts",
+    "judge:model-assets": "bun src/judge-model-assets.ts",
     "judge:yard-listings": "bun src/judge-yard-listings.ts",
     "capture:yard-context": "bun src/capture-yard-context.ts"
   },

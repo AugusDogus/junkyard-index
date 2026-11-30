@@ -30,11 +30,12 @@ export const marketingSite = Effect.gen(function* () {
           board: MakeBoard,
           chains: ChainPages,
           regions: RegionPages,
+          modelCatalog: Schema.NonEmptyString,
           makes: Schema.Struct({ pages: MakePages, routes: MakeRoutes }),
         }),
       ]),
     )(
-      yield* sql`SELECT c.make_board AS board,d.chain_pages AS chains,h.region_pages AS regions,c.make_catalog AS makes FROM inventory.car_sitemap c
+      yield* sql`SELECT c.make_board AS board,d.chain_pages AS chains,h.region_pages AS regions,c.make_catalog AS makes,c.model_catalog::text AS "modelCatalog" FROM inventory.car_sitemap c
         JOIN inventory.directory_sitemap d ON d.kind='chains' JOIN inventory.directory_sitemap h ON h.kind='hubs'`,
     );
   }).pipe(Effect.provide(origin));
@@ -44,6 +45,7 @@ export const marketingSite = Effect.gen(function* () {
     command: "bun run build:site",
     outdir: "apps/hosted/cloud/.generated/site",
     env: {
+      MODEL_CATALOG_SHA256: yield* storeMakeBuildInput(catalog.modelCatalog),
       MAKE_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.makes)),
       CARS_MAKE_BOARD: JSON.stringify(catalog.board),
       CHAIN_PAGES: JSON.stringify(catalog.chains),

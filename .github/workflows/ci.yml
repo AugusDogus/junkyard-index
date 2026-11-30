@@ -50,6 +50,7 @@ jobs:
           bun run --cwd apps/hosted/cloud check:publication-history
           bun run --cwd apps/hosted/cloud check:reconciliation
           bun run --cwd apps/hosted/cloud check:yard-context
+          bun run --cwd apps/hosted/cloud check:model-catalog
       - run: bun run lint
       - run: bun run typecheck
       - run: bun test scripts/verify-test-shards.test.ts

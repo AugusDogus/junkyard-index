@@ -12,11 +12,12 @@ interface Props {
     "@type": "ItemList";
     name: string;
     numberOfItems: number;
+    itemListOrder?: string;
     itemListElement: readonly {
       "@type": "ListItem";
       position: number;
       name: string;
-      url: string;
+      url?: string;
     }[];
   }[];
 }
