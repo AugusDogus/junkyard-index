@@ -11,7 +11,8 @@
     "./chasencars-documents": "./src/chasencars/documents.ts",
     "./chasencars-census": "./src/chasencars/census.ts",
     "./bigtruckpage-catalog": "./src/bigtruckpage/catalog.ts",
-    "./bigtruckpage-profile": "./src/bigtruckpage/profile.ts"
+    "./bigtruckpage-profile": "./src/bigtruckpage/profile.ts",
+    "./bigtruckpage-census": "./src/bigtruckpage/census.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",

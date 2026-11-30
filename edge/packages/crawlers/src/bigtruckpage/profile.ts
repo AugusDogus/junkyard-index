@@ -4,7 +4,7 @@ import { inventoryHtmlAttribute, stripInventoryRawText } from "../inventory-html
 import { BIGTRUCKPAGE_YARD, BIGTRUCKPAGE_CATALOG, BIGTRUCKPAGE_CATALOG_PATH } from "./yard.ts";
 import { readNative } from "./native.ts";
 
-const Profile = Schema.Struct({
+export const Profile = Schema.Struct({
   name: Schema.Literal(BIGTRUCKPAGE_YARD.name),
   address: Schema.Literal("101 E Monticello ST Strafford MO 65757"),
   phone: Schema.Literal(BIGTRUCKPAGE_YARD.phone),

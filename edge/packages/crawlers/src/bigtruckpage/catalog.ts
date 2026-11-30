@@ -8,7 +8,7 @@ import { TruckCard, readCard } from "./card.ts";
 const integer = (minimum: number, maximum: number) =>
   Schema.Int.check(Schema.isBetween({ minimum, maximum }));
 
-const Catalog = Schema.Struct({
+export const Catalog = Schema.Struct({
   page: integer(1, 500),
   lastPage: integer(1, 500),
   total: integer(1, 10_000),
