@@ -64,7 +64,12 @@ export function fetchUpullRPartsImage(stock: string, yard?: string) {
     },
     // Use one photo-layer retry budget, rather than nesting transport retries
     // around the helper's HTTP/timeout retries and multiplying attempts.
-    retry: { retryLimit: 0, retryNetworkErrors: false, jitter: false },
+    retry: {
+      retryLimit: 0,
+      retryNetworkErrors: false,
+      jitter: false,
+      deferStatuses: [],
+    },
   }).pipe(
     Effect.retry(
       Schedule.intersect(

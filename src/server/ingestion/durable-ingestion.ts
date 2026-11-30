@@ -209,7 +209,8 @@ export async function runDurableSourceChunk<
         return {
           status: "deferred" as const,
           cursor: params.cursor,
-          message: `${params.cursor.source}: ${deferral.message}`,
+          message: `${params.cursor.source}: ${ProviderChunkClock.deferredChunkMessage(deferral)}`,
+          cooldown: ProviderChunkClock.cooldownOf(deferral),
         };
       const rejection = validationRejectionKind(error);
       if (rejection === null) throw error;

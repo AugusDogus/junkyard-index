@@ -7,7 +7,10 @@ import {
   ProviderChunkClock,
   ProviderNotReadyDeferred,
 } from "./provider-chunk-clock";
-import { sharedProviderHostSlot } from "./shared-provider-host";
+import {
+  SHARED_LANE_DEFERRAL_COOLDOWN,
+  sharedProviderHostSlot,
+} from "./shared-provider-host";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
@@ -86,7 +89,12 @@ function read(
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       requestGate: gate,
-      retry: { timeoutMs: 20_000, retryLimit: 0, retryNetworkErrors: false },
+      retry: {
+        timeoutMs: 20_000,
+        retryLimit: 0,
+        retryNetworkErrors: false,
+        cooldown: SHARED_LANE_DEFERRAL_COOLDOWN,
+      },
       onResponse: (response) => {
         // Read the body to tell a challenge from any other 202.
         if (response.status === SITEGROUND_CHALLENGE_STATUS) return;

@@ -23,7 +23,7 @@ import {
 } from "./ipullupull-yard-metadata";
 import {
   ProviderChunkClock,
-  ProviderNotReadyDeferred,
+  ProviderRefusedDeferred,
 } from "./provider-chunk-clock";
 
 const fixture = await Bun.file(
@@ -495,9 +495,13 @@ test.each([
     );
     // The connector's own runner surfaces this as a chunk deferral, so the
     // workflow step neither fails nor reruns the crawl.
-    expect(ProviderChunkClock.deferralOf(error)).toBeInstanceOf(
-      ProviderNotReadyDeferred,
-    );
+    const deferral = ProviderChunkClock.deferralOf(error);
+    // The shared client's refusal deferral, with iPull-uPull's hour.
+    expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+    expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
+      delayMs: 60 * 60_000,
+      limitMs: 60 * 60_000,
+    });
     expect(String(error)).toContain("HTTP 429");
     // One refusal and nothing after it: no in-request retry, no later page.
     expect(requests.filter(refused)).toHaveLength(1);

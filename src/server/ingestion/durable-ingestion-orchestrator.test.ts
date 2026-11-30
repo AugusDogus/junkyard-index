@@ -689,6 +689,7 @@ describe("chunks deferred by a deep shared host queue", () => {
     status: "deferred",
     cursor: initialCursor,
     message: "row52: URG IIS shared host turn did not arrive.",
+    cooldown: null,
   };
   const paused: DurableWorkflowChunkResult<"row52"> = {
     cursor: { ...initialCursor, skip: 1 },
@@ -780,7 +781,7 @@ describe("chunks deferred by a deep shared host queue", () => {
     expect(chunks).toBe(37);
   });
 
-  test("give up on a Chaz origin outage after 45 minutes", async () => {
+  test("give up on a Chaz origin outage after the 45 minutes its refusal asks for", async () => {
     const chazCursor = getDurableSourceDefinition("chaz").initialCursor;
     const now = spyOn(Date, "now");
     let clock = 0;
@@ -800,7 +801,9 @@ describe("chunks deferred by a deep shared host queue", () => {
               status: "deferred",
               cursor: chazCursor,
               message:
-                "chaz: Chaz is not ready to be read: https://www.chazsauto.com/parts/makes/ answered HTTP 503.",
+                "chaz: Chaz https://www.chazsauto.com/parts/makes/ answered HTTP 503.",
+              // fetchChazPage's refusal cooldown.
+              cooldown: { delayMs: 5 * 60_000, limitMs: 45 * 60_000 },
             };
           },
           markFailed: async (_runId, _source, message) => ({
@@ -822,13 +825,128 @@ describe("chunks deferred by a deep shared host queue", () => {
     expect(chunks).toBe(10);
   });
 
+  test("wait the pause a deferral's cause asks for and stop at its limit", async () => {
+    const refused: DurableWorkflowChunkDeferral<"row52"> = {
+      ...deferral,
+      message: "row52: Example page answered HTTP 429 Too Many Requests.",
+      cooldown: { delayMs: 10 * 60_000, limitMs: 30 * 60_000 },
+    };
+    const waits: number[] = [];
+    const now = spyOn(Date, "now");
+    let clock = 0;
+    now.mockImplementation(() => clock);
+    try {
+      const result = await ingestDurableSource({
+        runId: "run-1",
+        initialCursor,
+        operations: {
+          sleepUntil: async (time) => {
+            waits.push(time - clock);
+            clock = time;
+          },
+          runChunk: async () => refused,
+          markFailed: async (_runId, _source, message) => ({
+            cursor: initialCursor,
+            status: "failed",
+            count: 0,
+            pagesProcessed: 0,
+            errors: [message],
+          }),
+        },
+      });
+      expect(result.status).toBe("failed");
+      expect(result.errors[0]).toContain("No chunk advanced for 30 minutes");
+    } finally {
+      now.mockRestore();
+    }
+    expect(waits).toEqual([600_000, 600_000, 600_000]);
+  });
+
+  describe("a deferral whose cooldown differs from the one before", () => {
+    const refused: DurableWorkflowChunkDeferral<"row52"> = {
+      ...deferral,
+      message: "row52: Example page answered HTTP 429 Too Many Requests.",
+      cooldown: { delayMs: 10 * 60_000, limitMs: 30 * 60_000 },
+    };
+    const failed = async (_runId: string, _source: "row52", message: string) =>
+      ({
+        cursor: initialCursor,
+        status: "failed",
+        count: 0,
+        pagesProcessed: 0,
+        errors: [message],
+      }) satisfies DurableWorkflowChunkResult<"row52">;
+
+    test("gets its own limit after an hour of turn deferrals", async () => {
+      const outcomes = Array.from({ length: 13 }, () => deferral);
+      const waits: number[] = [];
+      let refusals = 0;
+      const now = spyOn(Date, "now");
+      let clock = 0;
+      now.mockImplementation(() => clock);
+      try {
+        const result = await ingestDurableSource({
+          runId: "run-1",
+          initialCursor,
+          operations: {
+            sleepUntil: async (time) => {
+              waits.push(time - clock);
+              clock = time;
+            },
+            runChunk: async () => {
+              const outcome = outcomes.shift();
+              if (outcome) return outcome;
+              refusals++;
+              return refused;
+            },
+            markFailed: failed,
+          },
+        });
+        expect(result.status).toBe("failed");
+        expect(result.errors[0]).toContain("No chunk advanced for 95 minutes");
+      } finally {
+        now.mockRestore();
+      }
+      // 13 turn deferrals 5 minutes apart, then the refusal's own 30 minutes.
+      expect(waits.slice(13)).toEqual([600_000, 600_000, 600_000]);
+      expect(refusals).toBe(4);
+    });
+
+    test("alternating with another stops at the longest limit since the last advance", async () => {
+      let chunks = 0;
+      const now = spyOn(Date, "now");
+      let clock = 0;
+      now.mockImplementation(() => clock);
+      try {
+        const result = await ingestDurableSource({
+          runId: "run-1",
+          initialCursor,
+          operations: {
+            sleepUntil: async (time) => {
+              clock = time;
+            },
+            runChunk: async () => (chunks++ % 2 === 0 ? deferral : refused),
+            markFailed: failed,
+          },
+        });
+        expect(result.status).toBe("failed");
+        expect(result.errors[0]).toContain("No chunk advanced for 180 minutes");
+      } finally {
+        now.mockRestore();
+      }
+      expect(clock).toBe(180 * 60_000);
+    });
+  });
+
   describe("an iPull-uPull rate limit", () => {
     const ipullCursor = getDurableSourceDefinition("ipullupull").initialCursor;
     const rateLimited: DurableWorkflowChunkDeferral<"ipullupull"> = {
       status: "deferred",
       cursor: ipullCursor,
       message:
-        "ipullupull: iPull-uPull is not ready to be read: iPull-uPull media page 44 answered HTTP 429 Too Many Requests.",
+        "ipullupull: iPull-uPull media page 44 answered HTTP 429 Too Many Requests.",
+      // IPULLUPULL_REQUEST_RETRY's refusal cooldown.
+      cooldown: { delayMs: 60 * 60_000, limitMs: 60 * 60_000 },
     };
 
     test("cools down for an hour before crawling again, then publishes", async () => {

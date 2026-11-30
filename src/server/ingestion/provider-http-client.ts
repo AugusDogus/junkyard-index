@@ -2,6 +2,10 @@ import { fetchCrawlDocument } from "./crawl-traffic";
 import { Clock, Duration, Effect, Schedule, Schema } from "effect";
 import { ProviderRequestError, RequestTimeoutError } from "./errors";
 import { ProviderFailure } from "./provider-failure";
+import {
+  ProviderRefusedDeferred,
+  type DeferralCooldown,
+} from "./provider-chunk-clock";
 
 const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -18,9 +22,18 @@ export type ProviderRetryPolicy = {
   retryableStatusCodes: ReadonlyArray<number>;
   retryNetworkErrors: boolean;
   jitter: boolean;
-  /** The longest Retry-After waited out in place. A longer one fails at once,
-   * so a step never sleeps for a provider's long cooldown. */
+  /** The longest Retry-After waited out in place. A longer one is not waited
+   * in place, so a step never sleeps for a provider's long cooldown: a
+   * `retryableStatusCodes` 5xx defers the chunk, and any other refusal fails
+   * unless `deferStatuses` defers it. */
   maxRetryAfterMs: number;
+  /** Refusal statuses that, once in-place retries end, defer the chunk
+   * (`ProviderRefusedDeferred`) instead of failing it. HTTP 429 by default:
+   * rerunning a step seconds later only sends more requests into the limit.
+   * A caller that keeps its own 429 cooldown sets `[]`. */
+  deferStatuses: ReadonlyArray<number>;
+  /** How the source waits out a deferred refusal, raised to its Retry-After. */
+  cooldown: DeferralCooldown;
 };
 
 const DEFAULT_RETRY_POLICY: ProviderRetryPolicy = {
@@ -31,6 +44,10 @@ const DEFAULT_RETRY_POLICY: ProviderRetryPolicy = {
   retryNetworkErrors: true,
   jitter: true,
   maxRetryAfterMs: 60_000,
+  deferStatuses: [429],
+  // An hour bounds how long a run holds its shared host claims while a
+  // provider keeps refusing it.
+  cooldown: { delayMs: 5 * 60_000, limitMs: 60 * 60_000 },
 };
 
 export interface ProviderRequestGate {
@@ -232,7 +249,25 @@ export function fetchProviderResponse(
     ? params.requestGate(requestAttempt)
     : requestAttempt;
 
-  return gatedRequest.pipe(Effect.retry(buildRetrySchedule(policy)));
+  return gatedRequest.pipe(
+    Effect.retry(buildRetrySchedule(policy)),
+    Effect.mapError((error) => {
+      const refusal = error instanceof ProviderFailure ? error.refusal : null;
+      // A retryable origin outage that asks for longer than the in-place wait
+      // defers too, rather than failing for step retries seconds apart.
+      return error instanceof ProviderFailure &&
+        refusal !== null &&
+        (policy.deferStatuses.includes(refusal.status) ||
+          (refusal.kind === "origin-unavailable" &&
+            policy.retryableStatusCodes.includes(refusal.status) &&
+            (refusal.retryAfterMs ?? 0) > policy.maxRetryAfterMs))
+        ? new ProviderRefusedDeferred({
+            failure: error,
+            cooldown: policy.cooldown,
+          })
+        : error;
+    }),
+  );
 }
 
 export function fetchProviderText(

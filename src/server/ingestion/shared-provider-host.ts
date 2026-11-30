@@ -1,4 +1,5 @@
 import type { Effect } from "effect";
+import type { DeferralCooldown } from "./provider-chunk-clock";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 import {
   providerHostSlot,
@@ -35,6 +36,14 @@ export const VINPLUS_HOST_POLICY: ProviderHostPolicy = {
   pollMs: 1_000,
   gapMs: 1_600,
 };
+/** The deferral cooldown for a source whose lane other sources share
+ * (Aviation on `urg:aws`, Littleton on VinPlus). A deferred run keeps its
+ * lane claims while it waits, which holds back its lane-mates, so it stops
+ * after 15 minutes and frees the lane instead of waiting the default hour. */
+export const SHARED_LANE_DEFERRAL_COOLDOWN = {
+  delayMs: 5 * 60_000,
+  limitMs: 15 * 60_000,
+} as const satisfies DeferralCooldown;
 
 /** URG hosts that share an origin server, by lane. Response times correlate
  * within a server but not across them, and DNS resolves each set to the same

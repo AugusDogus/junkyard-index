@@ -30,7 +30,7 @@ import {
 } from "./durable-source";
 import {
   ProviderChunkClock,
-  ProviderNotReadyDeferred,
+  ProviderRefusedDeferred,
 } from "./provider-chunk-clock";
 import {
   queuedHostPacing,
@@ -285,7 +285,13 @@ test.each([429, 502, 503, 504])(
   async (status) => {
     const native = transport(undefined, new Map([[CHAZ_CONTACT, status]]));
     const deferral = ProviderChunkClock.deferralOf(await failedRun());
-    expect(deferral).toBeInstanceOf(ProviderNotReadyDeferred);
+    // The shared client's refusal deferral, with Chaz's 45-minute limit
+    // while its run holds a URG group place.
+    expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+    expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
+      delayMs: 5 * 60_000,
+      limitMs: 45 * 60_000,
+    });
     expect(deferral?.message).toContain(CHAZ_CONTACT);
     expect(deferral?.message).toContain("HTTP " + status);
     expect(native.urls).toEqual([CHAZ_CONTACT]);

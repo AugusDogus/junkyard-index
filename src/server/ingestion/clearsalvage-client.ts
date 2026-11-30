@@ -79,6 +79,8 @@ function read<A>(
             retryLimit: 0,
             retryableStatusCodes: [],
             retryNetworkErrors: false,
+            // The census keeps its own durable 429 cooldown in the cursor.
+            deferStatuses: [],
           },
           onResponse: (response) => {
             if (blockedStatus(response.status) !== null) return;
