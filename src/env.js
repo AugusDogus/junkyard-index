@@ -95,6 +95,10 @@ export const env = createEnv({
     PORTLESS_URL: z.string().url().optional(),
     VERCEL_PROJECT_PRODUCTION_URL: z.string().optional(),
     // Upstash Redis (rate limiting)
+    OBSERVATION_RECEIPT_TOKEN_SHA256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     UPSTASH_REDIS_REST_URL: z.string().url(),
     UPSTASH_REDIS_REST_TOKEN: z.string(),
     // Comma-separated Better Auth user ids allowed into /admin. Unset or
@@ -164,6 +168,8 @@ export const env = createEnv({
     BLOB_READ_WRITE_TOKEN: process.env.BLOB_READ_WRITE_TOKEN,
     PORTLESS_URL: process.env.PORTLESS_URL,
     VERCEL_PROJECT_PRODUCTION_URL: process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    OBSERVATION_RECEIPT_TOKEN_SHA256:
+      process.env.OBSERVATION_RECEIPT_TOKEN_SHA256,
     UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL,
     UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN,
     ADMIN_USER_IDS: process.env.ADMIN_USER_IDS,
