@@ -24,6 +24,8 @@ import type { SearchFilterOptions } from "./search-filter-options";
 
 interface MobileFiltersDrawerProps {
   onAdvancedSearch: () => void;
+  /** Called as the drawer opens and closes. */
+  onOpenChange?: (open: boolean) => void;
   /** Arrival, distance and yard type, shown above the other filters. */
   scope?: ReactNode;
   activeFilterCount: number;
@@ -55,6 +57,7 @@ interface MobileFiltersDrawerProps {
 
 export function MobileFiltersDrawer({
   onAdvancedSearch,
+  onOpenChange,
   scope,
   activeFilterCount,
   defaultScopeLabel,
@@ -80,7 +83,7 @@ export function MobileFiltersDrawer({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const openAdvancedOnClose = useRef(false);
   return (
-    <Drawer autoFocus>
+    <Drawer autoFocus onOpenChange={onOpenChange}>
       <DrawerTrigger asChild>
         <Button ref={triggerRef} variant="outline" className="gap-1.5">
           <Filter data-icon="inline-start" />
