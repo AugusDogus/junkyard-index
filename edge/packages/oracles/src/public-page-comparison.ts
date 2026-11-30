@@ -21,6 +21,7 @@ export function comparePublicPages(expected: PublicArchive, candidate: PublicArc
       "canonicals",
       "directives",
       "jsonld",
+      "legalContent",
       "robots",
     ] as const) {
       if (!isDeepStrictEqual(before[field], after[field]))

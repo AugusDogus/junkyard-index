@@ -11,6 +11,7 @@ test("reads rendered HTML without mistaking embedded framework strings for marku
     canonicals: ["/cars?a=1&b=2"],
     directives: [["robots", "noindex"]],
     jsonld: [{ "@type": "WebPage", items: [2, 1] }],
+    legalContent: undefined,
   });
   expect(
     Effect.runSync(

@@ -13,8 +13,10 @@ const StaticAssets = Schema.declare(
 
 class AssetUnavailable extends Schema.TaggedError<AssetUnavailable>()("AssetUnavailable", {}) {}
 
+const documents = new Set(["/home", "/privacy", "/terms"]);
+
 const routes = new Set([
-  "/home",
+  ...documents,
   "/yards",
   "/opengraph-image",
   "/robots.txt",
@@ -40,13 +42,14 @@ const serve = Effect.gen(function* () {
 
   const route = path.endsWith("/") ? path.slice(0, -1) : path;
 
-  if (!routes.has(route)) return HttpServerResponse.empty({ status: 404 });
+  if (!routes.has(route) && !route.startsWith("/_astro/"))
+    return HttpServerResponse.empty({ status: 404 });
 
   if (path !== route) return redirect(route + url.search);
 
   if (path === "/yards") return redirect("/junkyards" + url.search);
 
-  if (path === "/home") url.pathname = "/home/index.html";
+  if (documents.has(path)) url.pathname = `${path}/index.html`;
 
   if (path === "/opengraph-image") url.pathname = "/social-card.png";
   const env = yield* Cloudflare.WorkerEnvironment;

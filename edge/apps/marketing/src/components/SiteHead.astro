@@ -1,8 +1,17 @@
 ---
 import { siteOrigin } from "../content/site-origin.ts";
 
-const title = "Junkyard Index";
-const description = "Search salvage yard inventory across major yard networks, save searches, and get alerts when new donor vehicles arrive.";
+interface Props {
+  pageTitle?: string;
+  description?: string;
+  canonicalPath?: string;
+}
+
+const siteName = "Junkyard Index";
+const { pageTitle, canonicalPath } = Astro.props;
+const title = pageTitle ? `${pageTitle} | ${siteName}` : siteName;
+const canonical = canonicalPath && new URL(canonicalPath, siteOrigin).href;
+const description = Astro.props.description ?? "Search salvage yard inventory across major yard networks, save searches, and get alerts when new donor vehicles arrive.";
 const image = `${siteOrigin}/opengraph-image`;
 const imageAlt = "Junkyard Index: search salvage yard inventory across yard networks";
 ---
@@ -11,14 +20,16 @@ const imageAlt = "Junkyard Index: search salvage yard inventory across yard netw
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>{title}</title>
 <meta name="description" content={description} />
-<meta name="author" content={title} />
-<meta name="creator" content={title} />
+<meta name="author" content={siteName} />
+<meta name="creator" content={siteName} />
 <meta name="keywords" content="junkyard,salvage yard,auto parts,used car parts,pick your part,LKQ,Row52,self-service auto parts,car parts search,junkyard inventory" />
 <meta name="robots" content="index, follow" />
 <meta name="googlebot" content="index, follow, max-video-preview:-1, max-image-preview:large, max-snippet:-1" />
+{canonical && <link rel="canonical" href={canonical} />}
+{canonical && <meta property="og:url" content={canonical} />}
 <meta property="og:title" content={title} />
 <meta property="og:description" content={description} />
-<meta property="og:site_name" content={title} />
+<meta property="og:site_name" content={siteName} />
 <meta property="og:locale" content="en_US" />
 <meta property="og:type" content="website" />
 <meta property="og:image" content={image} />

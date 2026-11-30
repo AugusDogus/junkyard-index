@@ -1,0 +1,12 @@
+---
+const links = [
+  ["/junkyards", "Junkyards"],
+  ["/map", "Map"],
+  ["/cars", "Cars"],
+  ["/pricing", "Pricing"],
+  ["/search", "Search"],
+];
+---
+{links.map(([href, label]) => (
+  <a href={href} class="board-step text-ink-2 hover:text-signal focus-visible:outline-focus flex items-center border-b border-transparent px-1.5 text-[0.8125rem] font-medium whitespace-nowrap first:-ml-1.5 focus-visible:outline-2 focus-visible:-outline-offset-2 sm:px-3 sm:text-[0.9375rem] sm:first:-ml-3">{label}</a>
+))}

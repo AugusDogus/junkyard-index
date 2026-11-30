@@ -1,0 +1,31 @@
+@import "tailwindcss" source("../");
+@import "./tokens.css";
+@import "./base.css" layer(base);
+
+@font-face {
+  font-family: "Ioskeley Mono";
+  src: url("../fonts/ioskeley-mono/IoskeleyMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Ioskeley Mono";
+  src: url("../fonts/ioskeley-mono/IoskeleyMono-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+}
+
+:root {
+  --font-brand: "Ioskeley Mono";
+}
+
+@theme inline {
+  --color-muted-foreground: var(--color-ink-3);
+}
+
+@utility board-step {
+  transition-property: color, background-color, border-color;
+  transition-duration: var(--dur-micro);
+  transition-timing-function: steps(1);
+}
