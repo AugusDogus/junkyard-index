@@ -247,6 +247,13 @@ export const VehicleName = {
     return CANONICAL_NAMES.get(VehicleName.makeKey(make) ?? "") ?? VehicleName.display(make);
   },
 
+  title(make: string, model: string) {
+    const makeKey = VehicleName.makeKey(make);
+    const own = key(model);
+
+    return makeKey && own.startsWith(makeKey) && own !== makeKey ? model : `${make} ${model}`;
+  },
+
   modelName,
 
   /**
