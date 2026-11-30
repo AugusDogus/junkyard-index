@@ -14,7 +14,6 @@ export const ModelYardContext = Schema.Struct({
     headline: text,
     city: Schema.String,
     state: Schema.String,
-    publishedAt: date,
     path: Schema.Struct({
       href: text,
       region: Schema.Struct({ name: text, country: Schema.Literals(["US", "CA"]) }),
@@ -86,6 +85,7 @@ function rankedYards(
   contexts: ReadonlyMap<string, typeof ModelYardContext.Type>,
   make: string,
   modelSlug: string,
+  publications: ReadonlyMap<string, number | null>,
 ) {
   const totals = new Map<string, { count: number; minYear: number; maxYear: number }>();
 
@@ -117,7 +117,7 @@ function rankedYards(
           state: y.state,
           region: y.path.region,
           href: y.path.href + "/make/" + make + "/model/" + modelSlug,
-          publishedAt: y.publishedAt,
+          publishedAt: publications.get(y.source) ?? null,
           checkedAt: ctx.checkedAt,
           checkUnknown: ctx.checkUnknown,
         },
@@ -141,12 +141,19 @@ export function modelDetail(
   entry: typeof model.Type,
   rows: readonly (typeof Vehicle.Type)[],
   contexts: ReadonlyMap<string, typeof ModelYardContext.Type>,
+  publications: ReadonlyMap<string, number | null>,
 ): typeof ModelDetail.Type | null {
-  if (
-    rows.length !== entry.count ||
-    rows.some((r) => r.year < entry.minYear || r.year > entry.maxYear)
-  )
-    return null;
+  if (rows.length !== entry.count) return null;
+
+  let firstYear = Infinity;
+  let lastYear = -Infinity;
+
+  for (const row of rows) {
+    firstYear = Math.min(firstYear, row.year);
+    lastYear = Math.max(lastYear, row.year);
+  }
+
+  if (firstYear !== entry.minYear || lastYear !== entry.maxYear) return null;
 
   return {
     make: { name: make.name, slug: make.slug },
@@ -155,7 +162,7 @@ export function modelDetail(
       .filter((m) => m.slug !== entry.slug)
       .slice(0, 12)
       .map(({ count, name, slug }) => ({ count, name, slug })),
-    yards: rankedYards(rows, contexts, make.slug, entry.slug),
+    yards: rankedYards(rows, contexts, make.slug, entry.slug, publications),
     arrivals: pickArrivals(rows),
   };
 }
