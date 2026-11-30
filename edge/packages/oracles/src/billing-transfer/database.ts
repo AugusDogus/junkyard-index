@@ -6,10 +6,10 @@ import { openSqlite } from "../auth-transfer/sqlite.ts";
 import { readPostgres } from "../auth-transfer/postgres.ts";
 import { billingReceipt, type BillingCapture } from "./capture.ts";
 
-const operationProjection =
+export const operationProjection =
   "json_build_array(r.user_id,r.state,r.token,(extract(epoch FROM r.expires_at)*1000)::bigint)::text";
 
-const pgOperations = Effect.gen(function* () {
+export const pgOperations = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
   const rows = yield* sql.unsafe<{ row: string }>(

@@ -44,7 +44,8 @@
     "judge:yard-listings": "bun src/judge-yard-listings.ts",
     "capture:yard-context": "bun src/capture-yard-context.ts",
     "capture:billing-state": "bun src/capture-billing-state.ts",
-    "import:billing-state": "bun src/import-billing-state.ts"
+    "import:billing-state": "bun src/import-billing-state.ts",
+    "capture:billing-rollback-roster": "bun src/capture-billing-rollback-roster.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
