@@ -3,7 +3,7 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { previousBristolAcceptedCount } from "./accepted-baseline.ts";
 import { bristolMode, sealBristolPair } from "./paired-document.ts";
-import { reconcileBristolInventory } from "./reconcile.ts";
+import { reconcileCensusInventory } from "../inventory-census/reconcile.ts";
 
 const epoch = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8640000000000000 }));
 const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
@@ -91,7 +91,7 @@ export function publishBristol(input: typeof run.Type, raw: string, pairedDocume
             message:
               "Bristol crawl start is ahead of the publication clock. Inspect the native Workflow and database timestamps.",
           });
-        yield* reconcileBristolInventory(closed, ms);
+        yield* reconcileCensusInventory(closed, ms);
 
         const [stored] = yield* Schema.decodeUnknownEffect(Schema.Tuple([receipt]))(
           yield* sql`INSERT INTO inventory.crawl_publication(source,yard,day,started_at,digest,committed_at,accepted,observed) VALUES('alshned','bristol',${day}::date,${startedAt},${digest},${ms},${closed.vehicles.length},${closed.observedVins.length}) RETURNING ${fields}`,

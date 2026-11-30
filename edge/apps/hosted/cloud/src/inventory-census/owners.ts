@@ -1,6 +1,6 @@
-// Active sources above Bristol in the pinned reconciliation priority list.
+// Pinned live reconciliation priority through the lowest supported candidate.
 // Retired sources can transfer a VIN even while its last listing is live.
-const higherPriority = new Set([
+const priority = [
   "row52",
   "pyp",
   "pullapart",
@@ -82,7 +82,10 @@ const higherPriority = new Set([
   "kandr",
   "jimsimport",
   "lonestarimports",
-]);
+  "alshned",
+];
+
+const ranks = new Map(priority.map((source, index) => [source, index]));
 
 // Verified AutoRecycler organizations whose inventory is now owned by direct providers.
 const retiredMirrorYards = new Set([
@@ -111,8 +114,12 @@ const retiredMirrorYards = new Set([
   "1757515768480x772759259987457800",
 ]);
 
-export function keepsBristolVin(source: string, missingSince: number | null) {
-  return missingSince === null && higherPriority.has(source);
+export function keepsVin(
+  candidate: "alshned" | "chasencars",
+  source: string,
+  missingSince: number | null,
+) {
+  return missingSince === null && (ranks.get(source) ?? Infinity) < priority.indexOf(candidate);
 }
 
 export function isRetiredMirror(source: string, code: string) {
