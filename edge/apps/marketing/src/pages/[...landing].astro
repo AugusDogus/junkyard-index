@@ -1,0 +1,38 @@
+---
+import PublicLayout from "../layouts/PublicLayout.astro";
+import SiteHead from "../components/SiteHead.astro";
+import YardMapSection from "../components/map/YardMapSection.astro";
+import { HomeSearchHero } from "../components/landing/HomeSearchHero.tsx";
+import { RecentVehicles } from "../components/landing/RecentVehicles.tsx";
+import { HomeStateIndex } from "../components/landing/HomeStateIndex.tsx";
+import { HomeClosingCta } from "../components/landing/HomeClosingCta.tsx";
+import { HomeFaq } from "../components/landing/HomeFaq.tsx";
+import HomePricing from "../components/landing/HomePricing.astro";
+import { homeMetadata, homeStructuredData } from "../components/landing/home-metadata.ts";
+import { readLandingCatalog } from "../content/landing-catalog.ts";
+
+export async function getStaticPaths() {
+  const inventory = await readLandingCatalog();
+
+  return inventory === null ? [] : [{ params: { landing: undefined }, props: { inventory } }];
+}
+
+const { inventory } = Astro.props;
+---
+<PublicLayout mainClass="flex-1" returnPath="/">
+  <SiteHead slot="head" {...homeMetadata(inventory.yards.length)} />
+  <script type="application/ld+json" set:html={JSON.stringify(homeStructuredData).replaceAll("<", "\\u003c")} />
+  <section class="shell pt-6 pb-12 sm:pt-8" aria-labelledby="home-title">
+    <div class="pb-5">
+      <h1 id="home-title" class="text-[clamp(1.75rem,1.6vw+1rem,2.5rem)] leading-[1.04] font-medium">Search {inventory.yards.length.toLocaleString("en-US")} salvage yards at once</h1>
+      <p class="text-ink-2 text-lead mt-2">Year, make, model, or VIN across every yard on this map.</p>
+    </div>
+    <HomeSearchHero client:load />
+    <div class="mt-4"><YardMapSection yards={inventory.yards} layout="home" /></div>
+  </section>
+  <RecentVehicles vehicles={inventory.recentVehicles} client:load />
+  <HomeStateIndex regions={inventory.regions} chains={inventory.chains} />
+  <HomeFaq />
+  <HomePricing />
+  <HomeClosingCta />
+</PublicLayout>

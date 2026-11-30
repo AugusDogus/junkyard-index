@@ -16,9 +16,15 @@
   "dependencies": {
     "@astrojs/react": "6.0.6",
     "@junkyard-index/inventory": "workspace:*",
+    "@junkyard-index/search": "workspace:*",
     "@tailwindcss/vite": "4.3.3",
+    "@tanstack/react-virtual": "3.13.12",
     "astro": "7.3.3",
     "effect": "4.1.4",
+    "embla-carousel-auto-scroll": "8.6.0",
+    "embla-carousel-react": "8.6.0",
+    "lucide-react": "0.562.0",
+    "pigeon-maps": "0.22.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "tailwindcss": "4.3.3"

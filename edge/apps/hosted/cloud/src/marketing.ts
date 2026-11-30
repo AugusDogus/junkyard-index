@@ -1,6 +1,7 @@
 import * as Cloudflare from "alchemy/Cloudflare";
-import { Effect, Predicate, Schema } from "effect";
+import { Effect, Option, Predicate, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import { getSessionCookie } from "better-auth/cookies";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
 import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-location.ts";
@@ -28,6 +29,7 @@ class AssetUnavailable extends Schema.TaggedError<AssetUnavailable>()("AssetUnav
 const documents = new Set([
   "/home",
   "/pricing",
+  "/map",
   "/privacy",
   "/terms",
   "/cars",
@@ -37,6 +39,7 @@ const documents = new Set([
 
 const routes = new Set([
   ...documents,
+  "/",
   "/yards",
   "/opengraph-image",
   "/robots.txt",
@@ -107,7 +110,22 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
     });
   }
 
+  if (path === "/" && getSessionCookie(new Headers(request.headers)))
+    return HttpServerResponse.empty({ status: 307, headers: { location: "/search" } });
+
   if (path === "/yards") return redirect("/junkyards" + url.search);
+
+  if (path === "/api/visitor-location") {
+    const geo = readEdgeLocation(request.source);
+
+    const location = Option.isSome(geo)
+      ? { lat: geo.value.cf.latitude, lng: geo.value.cf.longitude }
+      : null;
+
+    return request.method === "HEAD"
+      ? HttpServerResponse.empty({ headers: { "content-type": "application/json" } })
+      : yield* HttpServerResponse.json({ location });
+  }
 
   if (path === "/api/dashboard/zip") {
     if (request.method !== "GET")
@@ -263,6 +281,7 @@ const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer, account
   }
 
   if (destination) url.pathname = "/home/index.html";
+  else if (path === "/") url.pathname = "/index.html";
   else if (missing) url.pathname = "/404.html";
   else if (documents.has(path)) url.pathname = `${path}/index.html`;
   else if (path === "/opengraph-image") url.pathname = "/social-card.png";
