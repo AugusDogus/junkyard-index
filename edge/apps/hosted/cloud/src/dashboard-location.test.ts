@@ -72,6 +72,17 @@ test("ZIP lookups validate US coordinates, propagate lookup failures and return 
   expect(invalid.response.status).toBe(400);
   expect((await resolve("99999", new Response(null, { status: 404 }))).response.status).toBe(400);
   expect((await resolve("99999", new Response(null, { status: 429 }))).response.status).toBe(503);
+
+  for (const status of [301, 302, 303, 307, 308]) {
+    const redirected = await resolve(
+      "94110",
+      new Response(null, { status, headers: { location: "https://example.invalid/us/94110" } }),
+    );
+
+    expect(redirected.response.status).toBe(503);
+    expect(redirected.calls.map(String)).toEqual(["https://api.zippopotam.us/us/94110"]);
+  }
+
   expect(
     (await resolve("94110", Response.json({ places: [{ ...place, latitude: "99" }] }))).response
       .status,
