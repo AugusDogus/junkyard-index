@@ -57,6 +57,7 @@ import {
 import { DesktopFiltersBar } from "~/components/search/DesktopFiltersBar";
 import { InventoryFilterFeedback } from "~/components/search/InventoryFilterFeedback";
 import { useInventoryFilterOptions } from "~/hooks/use-inventory-filter-options";
+import { useScrollToResults } from "~/hooks/use-scroll-to-results";
 import { InventoryFilterOptions } from "~/lib/inventory-filter-options";
 import { buildSearchUrl } from "~/lib/search-utils";
 import { MobileFiltersDrawer } from "~/components/search/MobileFiltersDrawer";
@@ -370,6 +371,7 @@ function AlgoliaSearchInner({
   const [showDistancePreferenceDialog, setShowDistancePreferenceDialog] =
     useState(false);
   const [advancedSearchOpen, setAdvancedSearchOpen] = useState(false);
+  const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
   const [advancedSearchParam, setAdvancedSearchParam] =
     useQueryState("advanced");
   useEffect(() => {
@@ -409,6 +411,10 @@ function AlgoliaSearchInner({
   // Desktop filter workspace state
   const [showFilters, setShowFilters] = useState(false);
   const searchUrl = useSearchUrl();
+  const resultsRef = useScrollToResults(
+    SearchUrl.format(pathname, SearchUrl.fromValues(searchUrl.values)),
+    filtersDrawerOpen,
+  );
   const searchValueParam = searchUrl.values.q;
   const searchableVinPattern = useMemo(
     () =>
@@ -1578,6 +1584,7 @@ function AlgoliaSearchInner({
     <MobileFiltersDrawer
       scope={scopeFilters}
       onAdvancedSearch={() => setAdvancedSearchOpen(true)}
+      onOpenChange={setFiltersDrawerOpen}
       activeFilterCount={activeFilterCount}
       defaultScopeLabel={defaultScopeLabel}
       resultCount={
@@ -1846,7 +1853,14 @@ function AlgoliaSearchInner({
         }
       />
 
-      <div className="w-full pt-3 pb-6">
+      {/* A search change scrolls here when the buyer is past it. The margin
+          is what the sticky header and search bar cover (188px, 196px from
+          sm where the bar wraps its actions, the header alone when the bar
+          does not stick), so the count shows just below them. */}
+      <div
+        ref={resultsRef}
+        className="w-full scroll-mt-[11.75rem] pt-3 pb-6 sm:scroll-mt-[12.25rem] md:scroll-mt-[11.75rem] [@media(max-height:500px)]:scroll-mt-[4.5rem]"
+      >
         <div className="min-w-0">
           {/* Empty State */}
           {!hasActiveSearch && !isSearching && (
