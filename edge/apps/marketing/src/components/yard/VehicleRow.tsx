@@ -1,7 +1,7 @@
 import { YardPage } from "@junkyard-index/inventory/yard-page";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { listingLink } from "./listing-link.ts";
-import { YardPhotoRelay } from "./photo-relay.ts";
+import { YardPhotoRelay } from "@junkyard-index/inventory/photo-relay";
 import { siteOrigin } from "../../content/site-origin.ts";
 
 type Row = NonNullable<ReturnType<typeof YardPage.document>>["page"]["vehicles"][number];

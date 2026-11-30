@@ -1,3 +1,4 @@
+import { milesBetween } from "./distance.ts";
 import { Schema } from "effect";
 import { DormantYard } from "./dormant-yard.ts";
 import { IngestionSource } from "./source.ts";
@@ -104,18 +105,6 @@ function details(row: typeof YardContextInput.Type) {
   };
 }
 
-function miles(a: { lat: number; lng: number }, b: { lat: number; lng: number }) {
-  const radians = Math.PI / 180;
-
-  const factor =
-    Math.sin(((b.lat - a.lat) * radians) / 2) ** 2 +
-    Math.cos(a.lat * radians) *
-      Math.cos(b.lat * radians) *
-      Math.sin(((b.lng - a.lng) * radians) / 2) ** 2;
-
-  return 3959 * 2 * Math.atan2(Math.sqrt(factor), Math.sqrt(1 - factor));
-}
-
 type DirectoryFacts = Pick<
   typeof YardDirectoryCapture.Type,
   "capturedAt" | "publications" | "ownerHidden"
@@ -186,7 +175,7 @@ function contexts(inputs: readonly (typeof YardContextInput.Type)[], facts: Dire
                 city: other.city,
                 state: other.state,
                 count: other.count,
-                miles: miles(yard, other),
+                miles: milesBetween(yard, other),
               },
             ]
           : [],

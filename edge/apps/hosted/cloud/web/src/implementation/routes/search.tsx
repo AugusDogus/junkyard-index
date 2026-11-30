@@ -5,7 +5,7 @@ import { BrowseIndex } from "../search/browse-index.tsx";
 import { isCrawler, SearchAccess } from "../search/search-access.tsx";
 import { searchHead } from "../search/metadata.ts";
 import { ScrollToTop } from "../search/scroll-to-top.tsx";
-import { SearchPageSkeleton } from "../search/search-page-skeleton.tsx";
+import { GuestSearch } from "../search/guest-search.tsx";
 
 export const Route = createFileRoute("/search")({
   beforeLoad: ({ location }) => {
@@ -35,7 +35,7 @@ function Search() {
         </p>
       </section>
       <SearchAccess crawler={crawler}>
-        <SearchPageSkeleton />
+        <GuestSearch />
       </SearchAccess>
       {browse && <BrowseIndex {...browse} />}
       <ScrollToTop />
