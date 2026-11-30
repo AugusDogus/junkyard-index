@@ -11,9 +11,18 @@ type Props = ComponentProps<typeof YardInventoryView>;
 const VIEW = new URL("./YardInventoryView.tsx", import.meta.url).pathname;
 
 // The view reads ~/env, so it renders in its own process with env mocked,
-// keeping the mock out of other test files in the same Bun shard.
-async function render(props: Props): Promise<string> {
+// keeping the mock out of other test files in the same Bun shard. With
+// `links: "prefetch"`, each next/link renders as an anchor that carries its
+// prefetch setting in data-prefetch.
+async function render(
+  props: Props,
+  options: { links: "next" | "prefetch" } = { links: "next" },
+): Promise<string> {
   const { makeSlugs, ...rest } = props;
+  const linkMock =
+    options.links === "prefetch"
+      ? `mock.module("next/link", () => ({ default: ({ href, prefetch, className, rel, children }) => createElement("a", { href, className, rel, "data-prefetch": String(prefetch ?? "default") }, children) }));`
+      : "";
   const child = Bun.spawn(
     [
       process.execPath,
@@ -22,6 +31,7 @@ async function render(props: Props): Promise<string> {
     import { mock } from "bun:test";
     mock.module("~/env", () => ({ env: { NEXT_PUBLIC_APP_URL: "https://example.test" } }));
     const { createElement } = await import("react");
+    ${linkMock}
     const { renderToStaticMarkup } = await import("react-dom/server");
     const { YardInventoryView } = await import(${JSON.stringify(VIEW)});
     const props = JSON.parse(process.env.YARD_VIEW_PROPS);
@@ -148,6 +158,21 @@ describe("YardInventoryView new arrivals", () => {
     );
     expect(text(html)).not.toContain("new this week");
     expect(badges(html)).toBe(0);
+  });
+});
+
+describe("YardInventoryView search link", () => {
+  test("the new-this-week link doesn't prefetch the search page, which renders on every request", async () => {
+    const html = await render(
+      props([
+        vehicle("VIN00001", "2026-11-18T00:00:00.000Z"),
+        vehicle("VIN00002", "2026-11-05T00:00:00.000Z"),
+      ]),
+      { links: "prefetch" },
+    );
+    const link = html.match(/<a [^>]*>[^<]*new this week<\/a>/)?.[0];
+    expect(link).toContain('href="/search?');
+    expect(link).toContain('data-prefetch="false"');
   });
 });
 
