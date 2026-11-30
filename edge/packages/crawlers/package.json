@@ -9,6 +9,7 @@
     "./bristol-census": "./src/alshned/run.ts",
     "./bristol-archive": "./src/alshned/archive.ts",
     "./chasencars-documents": "./src/chasencars/documents.ts",
+    "./tulsa-transcript": "./src/chasencars/transcript.ts",
     "./chasencars-census": "./src/chasencars/census.ts"
   },
   "dependencies": {
