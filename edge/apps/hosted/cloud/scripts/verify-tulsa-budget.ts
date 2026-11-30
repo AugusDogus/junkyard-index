@@ -2,13 +2,11 @@ import { strict as assert } from "node:assert";
 import { PgClient } from "@effect/sql-pg";
 import { Config, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { createCrawlBudget } from "../src/migrations/crawl-budget.ts";
 import { createTulsaPairing } from "../src/migrations/tulsa-pairing.ts";
 
 import { verifyTulsaDays } from "./verify-tulsa-days.ts";
 
 const verify = Effect.gen(function* () {
-  yield* createCrawlBudget;
   yield* createTulsaPairing;
   const sql = yield* SqlClient.SqlClient;
   const day = "2026-11-15";

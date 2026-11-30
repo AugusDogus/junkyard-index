@@ -14,6 +14,7 @@ import {
   admitTulsaFallback,
   finish,
 } from "../src/crawl-budget/authority.ts";
+import { verifyTulsaPairedInventory } from "./verify-tulsa-paired-inventory.ts";
 import { registerTulsaDemand } from "../src/tulsa/pairing.ts";
 import { finishTulsaSlot, sealTulsaDay } from "../src/tulsa/receipts.ts";
 
@@ -131,6 +132,14 @@ export const verifyTulsaDays = Effect.gen(function* () {
     const pair = { day, ordinal, workerStart };
     assert.equal((yield* admitTulsaPair(admission(row.url), pair, time)).decision, "defer");
 
+    if (ordinal === 0) {
+      yield* sql`UPDATE crawl_budget.scope SET pacing_ms=1599 WHERE id='yard:tulsa'`;
+      assert.equal((yield* admitTulsaPair(attempt, pair, time)).decision, "defer");
+      yield* sql`UPDATE crawl_budget.scope SET pacing_ms=1600,vercel_reserve=5 WHERE id='yard:tulsa'`;
+      assert.equal((yield* admitTulsaPair(attempt, pair, time)).decision, "defer");
+      yield* sql`UPDATE crawl_budget.scope SET vercel_reserve=6 WHERE id='yard:tulsa'`;
+    }
+
     const winners = yield* Effect.forEach(
       Array.from({ length: 12 }),
       () => admitTulsaPair(attempt, pair, time),
@@ -181,6 +190,15 @@ export const verifyTulsaDays = Effect.gen(function* () {
   assert.deepEqual(yield* sql`SELECT sealed FROM crawl_budget.tulsa_day WHERE day=${day}::date`, [
     { sealed: false },
   ]);
+
+  if (process.env.TULSA_TEST_ARCHIVE) {
+    yield* verifyTulsaPairedInventory(
+      process.env.TULSA_TEST_ARCHIVE,
+      { day, workerStart, ordinaryRun, receipts: physical },
+      keys,
+    );
+  }
+
   yield* sql.withTransaction(sealTulsaDay(day, workerStart, ordinaryRun, physical));
   yield* sql.withTransaction(sealTulsaDay(day, workerStart, ordinaryRun, physical));
   assert.deepEqual(yield* sql`SELECT sealed FROM crawl_budget.tulsa_day WHERE day=${day}::date`, [
