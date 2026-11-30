@@ -57,6 +57,16 @@ export const projectSearchRows = (candidates: Statement.Fragment) =>
     return total;
   });
 
+export const refreshDefaultCount = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  const [proof] = yield* Schema.decodeUnknownEffect(
+    Schema.Tuple([Schema.Struct({ verified: Schema.Boolean })]),
+  )(yield* sql`SELECT search.verify_default_count() AS verified`);
+
+  return proof.verified;
+});
+
 export const publishFacetCounts = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`INSERT INTO search.facet_count (source, location_code, service, make, make_aliases, year, color, vehicles)
@@ -69,6 +79,12 @@ export const publishFacetCounts = Effect.gen(function* () {
       (SELECT count(*)::integer FROM search.vehicle) AS indexed,
       (SELECT coalesce(sum(vehicles),0)::integer FROM search.facet_count) AS counted`,
   );
+
+  if (!(yield* refreshDefaultCount))
+    return yield* new InvalidProjection({
+      message:
+        "Search facets disagree with the indexed source and yard service counts. Reconcile the projections before retrying publication.",
+    });
 
   return receipt;
 });

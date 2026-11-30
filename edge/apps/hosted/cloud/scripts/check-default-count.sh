@@ -17,7 +17,7 @@ SQL
 bun src/build-search.ts
 "${db[@]}" <<'SQL'
 SET plpgsql.check_asserts = on;
-DO $$ BEGIN ASSERT search.verify_default_count(), 'full build disagrees with facets'; END $$;
+DO $$ BEGIN ASSERT (SELECT valid FROM search.default_count_receipt), 'full build did not establish verified counts'; END $$;
 BEGIN;
 UPDATE search.vehicle SET service=CASE vin WHEN 'first' THEN 'full_service' WHEN 'second' THEN 'both' WHEN 'third' THEN 'self_service' ELSE 'unknown' END;
 DO $$ BEGIN ASSERT NOT (SELECT valid FROM search.default_count_receipt), 'search write retained stale receipt'; END $$;
