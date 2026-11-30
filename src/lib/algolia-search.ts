@@ -23,6 +23,7 @@ import { env } from "~/env";
 import { withDistanceSort } from "~/lib/algolia-distance-sort";
 import { HiddenSources } from "~/lib/hidden-source";
 import { SearchQueryMeter, searchQueryMeter } from "~/lib/search-query-meter";
+import { browserShadowRequester } from "~/lib/search-shadow-requester";
 import { SearchRequestMemo } from "~/lib/search-request-memo";
 import { browserSearchKey } from "~/lib/browser-search-key";
 import { SearchKeyGrant } from "~/lib/search-key-grant";
@@ -65,9 +66,18 @@ async function liteSearchClient(): Promise<{
       apiKey,
       {
         // Reading `window.localStorage` can throw; the memo catches it.
-        requester: SearchRequestMemo.create(metered.requester, {
-          storage: () => window.localStorage,
-        }),
+        requester: SearchRequestMemo.create(
+          env.NEXT_PUBLIC_BUYER_SHADOW_START_UTC
+            ? browserShadowRequester(
+                metered.requester,
+                browserSearchKey,
+                env.NEXT_PUBLIC_BUYER_SHADOW_START_UTC,
+              )
+            : metered.requester,
+          {
+            storage: () => window.localStorage,
+          },
+        ),
       },
     );
     for (const [segment, version] of algoliaAgents)
