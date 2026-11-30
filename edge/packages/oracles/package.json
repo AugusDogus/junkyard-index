@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "capture:crawl-reports": "bun src/capture-crawl-reports.ts",
     "capture:buyer-grant": "bun src/capture-buyer-grant.ts",
     "judge:buyer-search": "bun src/judge-buyer-search.ts",
     "capture:algolia": "bun src/capture-algolia.ts",
@@ -14,6 +15,7 @@
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
+    "@junkyard-index/crawl-evidence": "workspace:*",
     "@junkyard-index/inventory": "workspace:*",
     "@junkyard-index/search": "workspace:*",
     "effect": "4.1.4"

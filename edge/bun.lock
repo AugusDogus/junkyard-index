@@ -45,6 +45,7 @@
       "name": "@junkyard-index/oracles",
       "dependencies": {
         "@effect/sql-pg": "4.1.4",
+        "@junkyard-index/crawl-evidence": "workspace:*",
         "@junkyard-index/inventory": "workspace:*",
         "@junkyard-index/search": "workspace:*",
         "effect": "4.1.4",
