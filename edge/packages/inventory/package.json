@@ -12,7 +12,8 @@
     "./chain-directory": "./src/chain-directory.ts",
     "./make-route": "./src/make-route.ts",
     "./make-pages": "./src/make-pages.ts",
-    "./region-directory": "./src/region-directory.ts"
+    "./region-directory": "./src/region-directory.ts",
+    "./canonical-make": "./src/canonical-make.ts"
   },
   "dependencies": {
     "effect": "4.1.4"
