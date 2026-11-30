@@ -83,3 +83,40 @@ The November 30 capture contained 436 vehicles from 92 sources. The judge
 compared 17,876 fields with zero differences, zero missing records and zero
 unexpected records. This comparison covers the projection supplied to the index.
 Query ranking, facets, pagination and service latency have separate judges.
+
+## Compare public responses
+
+Capture fresh response bodies from both origins on the same inventory
+snapshot. The collector issues one anonymous GET per route, saves each body
+and Location header, and leaves redirects unfollowed. It identifies itself as
+a crawler so the search page serves its crawler response. It executes no page
+scripts. Each run prints the private directory containing its manifest.
+
+```sh
+bun edge/packages/oracles/src/capture-public-pages.ts https://junkyardindex.com "$output_dir"
+bun edge/packages/oracles/src/capture-public-pages.ts "$candidate_origin" "$output_dir"
+bun edge/packages/oracles/src/judge-public-pages.ts "$production_capture" "$candidate_capture"
+```
+
+The fixed corpus covers directories, state and yard pages, yard pagination,
+yard makes and models, chains, makes and models, static pages, anonymous
+account redirects, plain and filtered search, legacy redirects, a missing page,
+robots.txt and all five sitemaps. Verify the expected production status of
+each fixture if its underlying yard or model moves.
+
+The judge checks each decompressed body's SHA-256 and extracts canonical links,
+crawler directives and JSON-LD from HTML. Sitemap comparisons count URLs
+missing, added and changed, including lastmod, priority and changefreq. Entry
+order in an XML sitemap is immaterial. A missing path or a difference in
+status, redirect target, robots.txt or extracted fields produces a nonzero
+exit. Use the retained bodies to investigate each difference. Browser QA
+still needs to verify the visible map, carousel, infinite scroll and other
+interactive behavior.
+
+The November 30 capture at 15:15 UTC contained 40 responses, 22 canonical
+links, 13 JSON-LD scripts, 53 crawler meta directives and 11,020 sitemap
+entries. A loopback replay of the archived responses yielded zero differences.
+Removing the pricing sitemap entry and changing the old directory redirect
+from 308 to 307 produced one missing sitemap URL and one status difference.
+This verifies the judge. The public-page gate requires a comparison against
+the deployed candidate.
