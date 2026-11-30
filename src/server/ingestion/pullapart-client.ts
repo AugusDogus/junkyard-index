@@ -30,6 +30,7 @@ export function isPullapartNoDataError(
 
 function pullapartJsonRequest<T, I, R>(params: {
   url: string;
+  yard?: string;
   context: string;
   schema: Schema.Schema<T, I, R>;
   method?: "GET" | "POST";
@@ -39,6 +40,7 @@ function pullapartJsonRequest<T, I, R>(params: {
 }): Effect.Effect<T, Error, R> {
   return fetchProviderJson({
     url: params.url,
+    yard: params.yard,
     context: params.context,
     schema: params.schema,
     method: params.method,
@@ -207,6 +209,7 @@ export function fetchPullapartMakesOnYard(
   url.searchParams.set("locations", String(locationId));
   return pullapartJsonRequest({
     url: url.toString(),
+    yard: String(locationId),
     context: `Pull-A-Part makes on yard for location=${locationId}`,
     schema: Schema.Array(PullapartMakeSchema),
     requestGate,
@@ -222,6 +225,7 @@ export function searchPullapartVehicles(
 ): Effect.Effect<PullapartVehicleSearchGroup[], Error> {
   return pullapartJsonRequest({
     url: `${API_ENDPOINTS.PULLAPART_INVENTORY_BASE}/Vehicle/Search`,
+    yard: String(params.locationId),
     context: `Pull-A-Part vehicle search location=${params.locationId} make=${params.makeId}`,
     schema: Schema.Array(PullapartVehicleSearchGroupSchema),
     method: "POST",
@@ -247,6 +251,7 @@ export function fetchPullapartVehicleExtendedInfo(
 ): Effect.Effect<PullapartVehicleExtendedInfo | null, Error> {
   return pullapartJsonRequest({
     url: `${API_ENDPOINTS.PULLAPART_INVENTORY_BASE}/VehicleExtendedInfo/${params.locationId}/${params.ticketId}/${params.lineId}`,
+    yard: String(params.locationId),
     context: `Pull-A-Part vehicle extended info location=${params.locationId} ticket=${params.ticketId} line=${params.lineId}`,
     schema: PullapartVehicleExtendedInfoSchema,
     notFoundIsNoData: true,
@@ -268,6 +273,7 @@ export function fetchPullapartVehicleImage(params: {
 
   return pullapartJsonRequest({
     url: url.toString(),
+    yard: String(params.locationId),
     context: `Pull-A-Part vehicle image location=${params.locationId} ticket=${params.ticketId} line=${params.lineId}`,
     schema: PullapartImageResponseSchema,
     notFoundIsNoData: true,
