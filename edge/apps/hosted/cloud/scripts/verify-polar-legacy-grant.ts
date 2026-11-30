@@ -6,17 +6,25 @@ import { grantConfig, hold, type Reservation } from "./polar-writer-scope.ts";
 export const verifyLegacyGrant = Effect.fnUntraced(function* (pins: Reservation) {
   const sql = yield* SqlClient.SqlClient;
 
-  const matches =
-    yield* sql`SELECT 1 FROM billing.polar_writer w JOIN billing.polar_legacy_grant g USING(grant_id)
+  const [match] = yield* sql<{
+    source: "bootstrap" | "rollback-release";
+  }>`SELECT CASE WHEN w.revision=1 THEN 'bootstrap' ELSE 'rollback-release' END AS source FROM billing.polar_writer w JOIN billing.polar_legacy_grant g USING(grant_id)
     WHERE w.singleton AND w.mode='legacy' AND w.environment=g.environment AND w.organization_id=g.organization_id
       AND g.environment=${pins.environment} AND g.organization_id=${pins.organizationId}
       AND g.grant_id=${pins.grant}::uuid AND g.previous_grant IS NOT DISTINCT FROM ${pins.previous}::uuid
-      AND g.legacy_generation=${pins.generation} AND g.read_end=${pins.readEnd} AND g.snapshot_digest=${pins.digest}`;
+      AND g.legacy_generation=${pins.generation} AND g.read_end=${pins.readEnd} AND g.snapshot_digest=${pins.digest}
+      AND ((w.revision=1 AND g.previous_grant IS NULL) OR EXISTS(
+        SELECT 1 FROM billing.polar_rollback_release r WHERE w.revision>1 AND r.writer_revision=w.revision-1
+          AND r.environment=g.environment AND r.organization_id=g.organization_id AND r.legacy_generation=g.legacy_generation
+          AND r.read_end=g.read_end AND r.snapshot_digest=g.snapshot_digest
+          AND r.previous_grant IS NOT DISTINCT FROM g.previous_grant))`;
 
-  if (matches.length !== 1)
+  if (!match)
     return yield* hold(
       "No current PostgreSQL reservation matches the requested legacy writer grant.",
     );
+
+  return { verified: true, source: match.source };
 });
 
 if (import.meta.main) {
@@ -38,7 +46,8 @@ if (import.meta.main) {
 
               if (writable.length)
                 return yield* hold("Use a SELECT-only role for PostgreSQL grant verification.");
-              yield* verifyLegacyGrant(pins);
+
+              return yield* verifyLegacyGrant(pins);
             }),
           ),
         ).pipe(Effect.provide(PgClient.layer({ url, maxConnections: 1, prepare: false })));
@@ -51,5 +60,5 @@ if (import.meta.main) {
       "The read-only PostgreSQL verification could not confirm the exact active grant.",
     );
     process.exitCode = 1;
-  } else console.log(JSON.stringify({ verified: true }));
+  } else console.log(JSON.stringify(result.success));
 }

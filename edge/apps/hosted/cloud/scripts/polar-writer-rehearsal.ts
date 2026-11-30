@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { PgClient } from "@effect/sql-pg";
 import { Config, Deferred, Effect, Fiber, Result, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { replayFencedPolarEvent } from "../src/subscriptions/polar-apply.ts";
+import type { PolarEvent } from "../src/subscriptions/polar-event.ts";
 import { requireCandidateWriter } from "../src/subscriptions/polar-writer.ts";
 import { transitionWriter } from "./polar-writer-transition.ts";
 import { verifyLegacyGrant } from "./verify-polar-legacy-grant.ts";
@@ -52,7 +54,7 @@ const verify = Effect.gen(function* () {
   assert(Result.isFailure(yield* Effect.result(open("0", source))));
   assert.equal((yield* reserve("0")).mode, "legacy");
   assert.equal((yield* reserve("0")).revision, "1");
-  yield* verifyLegacyGrant(pins);
+  assert.equal((yield* verifyLegacyGrant(pins)).source, "bootstrap");
   assert(Result.isFailure(yield* Effect.result(open("1", source))));
   assert(
     Result.isFailure(yield* Effect.result(verifyLegacyGrant({ ...pins, digest: "d".repeat(64) }))),
@@ -88,21 +90,48 @@ const verify = Effect.gen(function* () {
   assert(
     Result.isFailure(yield* Effect.result(sql.withTransaction(requireCandidateWriter("other")))),
   );
+
+  // Replay a settled legacy event with a fresh delivery ID through the billing entry point.
+  const alias: PolarEvent = {
+    type: "customer.state_changed",
+    deliveryId: "during-close",
+    digest: "a".repeat(64),
+    customerId: "fixture-customer",
+    externalId: "fixture-user",
+    organizationId: org,
+    occurredAt: source.readEnd,
+    productIds: [],
+  };
+
+  yield* sql`CREATE SCHEMA auth_transfer`;
+  yield* sql`CREATE TABLE auth_transfer.baseline(singleton boolean PRIMARY KEY,generation text NOT NULL)`;
+  yield* sql`INSERT INTO auth_transfer.baseline VALUES(true,'auth')`;
+  yield* sql`INSERT INTO billing.operation_generation VALUES(true,'billing','auth',repeat('f',64))`;
+  yield* sql`INSERT INTO alerts.transfer_generation VALUES(true,'alerts','auth','fixture',0,0,0,0)`;
+  yield* sql`INSERT INTO billing.polar_legacy_record VALUES('polar_admission_delivery','legacy-original',${JSON.stringify(
+    {
+      digest: "d".repeat(64),
+      canonical_delivery_id: "legacy-original",
+      tier: "free",
+      outcome: "stale",
+      business_key: JSON.stringify([alias.type, alias.customerId, alias.occurredAt]),
+      event: JSON.stringify({ ...alias, deliveryId: "legacy-original", digest: "d".repeat(64) }),
+    },
+  )}::jsonb)`;
   const entered = yield* Deferred.make<void>();
   const release = yield* Deferred.make<void>();
 
   const write = yield* sql
     .withTransaction(
       Effect.gen(function* () {
-        yield* requireCandidateWriter(org);
+        assert.equal(yield* replayFencedPolarEvent(alias), "repeated");
         yield* Deferred.succeed(entered, undefined);
         yield* Deferred.await(release);
-        yield* sql`INSERT INTO billing.polar_delivery(delivery_id,digest,event,outcome) VALUES('during-close',repeat('a',64),'{}','applied')`;
       }),
     )
     .pipe(Effect.forkChild);
 
-  yield* Deferred.await(entered);
+  yield* Deferred.await(entered).pipe(Effect.timeout("5 seconds"));
   const closing = yield* close("2").pipe(Effect.forkChild);
 
   const waitForLock = Effect.gen(function* () {
@@ -125,10 +154,11 @@ const verify = Effect.gen(function* () {
   assert.equal((yield* Fiber.join(closing)).revision, "3");
   assert.equal(blocked, true);
   assert.equal(
-    (yield* sql`SELECT 1 FROM billing.polar_delivery WHERE delivery_id='during-close'`).length,
+    (yield* sql`SELECT 1 FROM billing.polar_delivery WHERE delivery_id='during-close' AND outcome='repeated'`)
+      .length,
     1,
   );
-  assert(Result.isFailure(yield* Effect.result(sql.withTransaction(requireCandidateWriter(org)))));
+  assert(Result.isFailure(yield* Effect.result(replayFencedPolarEvent(alias))));
   const rollback = { ...fenced, generation: "9".repeat(64), ledgerSha256: "8".repeat(64) };
 
   const next = {
@@ -150,7 +180,9 @@ const verify = Effect.gen(function* () {
   yield* sql`INSERT INTO billing.polar_rollback_release VALUES(3,'production',${org},${next.generation},${next.readEnd},${next.digest},${pins.grant})`;
   assert(Result.isFailure(yield* Effect.result(restore(pins.grant))));
   assert.equal((yield* restore(next.grant)).revision, "4");
-  yield* verifyLegacyGrant(next);
+  assert.equal((yield* verifyLegacyGrant(next)).source, "rollback-release");
+  yield* sql`UPDATE billing.polar_rollback_release SET read_end='wrong' WHERE writer_revision=3`;
+  assert(Result.isFailure(yield* Effect.result(verifyLegacyGrant(next))));
   assert(Result.isFailure(yield* Effect.result(verifyLegacyGrant(pins))));
   assert.equal((yield* sql`SELECT 1 FROM billing.polar_legacy_grant`).length, 2);
 });

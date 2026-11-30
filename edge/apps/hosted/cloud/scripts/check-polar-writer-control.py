@@ -42,7 +42,7 @@ def rehearse(directory):
                POLAR_CONTROL_PREVIOUS_GRANT="none", POLAR_CONTROL_GRANT=str(uuid.uuid4()), POLAR_WRITER_REVISION="0")
     check(["bun", "src/migrate.ts"], env)
     psql = [str(Path(os.environ["TEST_PG_BIN"]) / "psql"), url, "-v", "ON_ERROR_STOP=1", "-c"]
-    check([*psql, "CREATE ROLE polar_reader LOGIN; GRANT USAGE ON SCHEMA billing TO polar_reader; GRANT SELECT ON billing.polar_writer,billing.polar_legacy_grant TO polar_reader"], env)
+    check([*psql, "CREATE ROLE polar_reader LOGIN; GRANT USAGE ON SCHEMA billing TO polar_reader; GRANT SELECT ON billing.polar_writer,billing.polar_legacy_grant,billing.polar_rollback_release TO polar_reader"], env)
     legacy = ["bun", str(Path(env["POLAR_CONTROL_ORACLES"]) / "src/polar-admission-control.ts"), "sqlite"]
     writer = ["bun", "scripts/polar-writer.ts"]
     verifier = ["bun", "scripts/verify-polar-legacy-grant.ts"]
@@ -53,7 +53,7 @@ def rehearse(directory):
     # The reserved grant survived the failed external verification. Its grant has never been consumed.
     assert check([*legacy, "read"], env)["grantId"] is None
     check([*writer, "candidate", "sqlite"], dict(env, POLAR_WRITER_REVISION="1"), accepted=False)
-    assert check(verifier, env) == {"verified": True}
+    assert check(verifier, env) == {"verified": True, "source": "bootstrap"}
     assert check([*writer, "legacy", "sqlite"], env) == {"mode": "legacy", "revision": "1"}
     assert check([*writer, "legacy", "sqlite"], env) == {"mode": "legacy", "revision": "1"}
     active = check([*legacy, "read"], env)
