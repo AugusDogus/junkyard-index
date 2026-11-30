@@ -1,3 +1,4 @@
+import { indexGuestPhraseFields } from "../src/phrase-index.ts";
 import { projectVehicle, type Vehicle } from "@junkyard-index/inventory";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
@@ -94,5 +95,6 @@ export const seedInventory = Effect.gen(function* () {
       to_tsvector('simple', concat_ws(' ',card->>'make',card->>'model',card->>'sourceModel',
         card->>'sourceMake',card->>'year',card->>'color')) AS words, card
     FROM jsonb_array_elements(${JSON.stringify(records)}::jsonb) AS card`;
+  yield* indexGuestPhraseFields;
   yield* sql`CREATE TABLE search.facet_count AS SELECT make, count(*)::int AS vehicles FROM search.vehicle GROUP BY make`;
 });

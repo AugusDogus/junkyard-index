@@ -1,6 +1,7 @@
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { PgClient, PgMigrator } from "@effect/sql-pg";
+import { indexGuestPhraseFields } from "@junkyard-index/search/phrase-index";
 import { Config, Effect } from "effect";
 import { createAcceptedCensusBaseline } from "./migrations/accepted-census-baseline.ts";
 import { addMakeCatalog, addMakeBoard, createCarCatalog } from "./migrations/car-catalog.ts";
@@ -52,6 +53,7 @@ const migrate = PgMigrator.run({
     "20_bristol_pairing": createBristolPairing,
     "21_auth": createAuth,
     "22_form_test_inbox": createFormInbox,
+    "23_guest_phrase_fields": indexGuestPhraseFields,
   }),
 });
 

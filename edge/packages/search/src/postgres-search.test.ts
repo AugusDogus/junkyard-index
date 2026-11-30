@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
 import { Arbitrary, Effect, ManagedRuntime, Schema } from "effect";
+import { SqlClient } from "effect/sql";
 import { checkedSecond, records, seedInventory } from "../test/search-inventory.ts";
 import { matchAlert } from "./alert-match.ts";
 import { searchGuest } from "./dashboard-search.ts";
@@ -327,6 +328,35 @@ test("guest text honors alternative tokens, exact phrases, exclusions and paid e
 
   await expect(query("make:Ford", true)).rejects.toThrow("advanced filters");
   await expect(query("Ford OR")).rejects.toThrow();
+});
+
+test("guest phrases match whole fields, folded aliases and VINs", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT phrase_fixture`;
+          const vin = "1TEST000000000001";
+          yield* sql`UPDATE search.vehicle SET color='Blå-Grøn',
+            make_aliases=ARRAY['legacy motors','atelier brun'],
+            card=jsonb_set(card,'{sourceModel}','"F-150 XL"'::jsonb) WHERE vin=${vin}`;
+
+          const query = (q: string) =>
+            searchGuest(new URLSearchParams({ q, yardTypes: "all" }), checkedSecond * 1000, []);
+
+          for (const phrase of [vin.toLowerCase(), "F-150 XL", "Blå-Grøn", "Atelier Brun"]) {
+            const page = yield* query(JSON.stringify(phrase));
+            expect(page.hits.map((card) => card.vin)).toEqual([vin]);
+          }
+
+          expect((yield* query('"Audi S5"')).nbHits).toBe(0);
+          expect((yield* query('!"Atelier Brun"')).nbHits).toBe(records.length - 1);
+          yield* sql`ROLLBACK TO SAVEPOINT phrase_fixture`;
+        }),
+      );
+    }),
+  );
 });
 
 test("self-service recovery counts only additional visible full-service vehicles", async () => {
