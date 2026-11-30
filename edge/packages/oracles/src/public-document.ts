@@ -55,12 +55,17 @@ const parseSitemap = Effect.fnUntraced(function* (path: string, body: string) {
   return entries;
 });
 
-function readPageContent(html: ReturnType<typeof load>) {
+function readPageContent(html: ReturnType<typeof load>, model: boolean) {
   const text = (value: string) => value.replace(/\s+/gu, " ").trim();
 
   return {
     title: html("title").text(),
     description: html('meta[name="description"]').attr("content") ?? null,
+    ...(model && {
+      photos: html("main img")
+        .toArray()
+        .map((node) => ["src", "width", "height", "alt"].map((key) => html(node).attr(key))),
+    }),
     blocks: html("main :is(h1, h2, h3, p, li)")
       .toArray()
       .map((node) => [node.name, text(html(node).text())]),
@@ -118,16 +123,16 @@ export const readPublicDocument = Effect.fnUntraced(function* (
 
   const directory = /^\/(?:chains|junkyards)(?:\/[a-z0-9-]+)?$/u.test(path);
 
-  const make = /^\/cars\/[^/]+$/u.test(path);
+  const carInventory = /^\/cars\/[^/]+(?:\/[^/]+)?$/u.test(path);
 
   const pageContent =
-    make ||
+    carInventory ||
     directory ||
     path === "/cars" ||
     path === "/privacy" ||
     path === "/terms" ||
     status === 404
-      ? readPageContent(html)
+      ? readPageContent(html, /^\/cars\/[^/]+\/[^/]+$/u.test(path))
       : undefined;
 
   const yardVins = /^\/junkyards\/[^/]+\/[^/]+/u.test(path)
