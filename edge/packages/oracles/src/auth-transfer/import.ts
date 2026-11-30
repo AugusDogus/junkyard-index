@@ -8,6 +8,7 @@ import {
   failed,
   generation,
   kind,
+  receipts,
   tables,
   values,
   type Snapshot,
@@ -57,7 +58,7 @@ export const importAuth = Effect.fnUntraced(function* (snapshot: Snapshot) {
             "Auth import conflicts with a prior generation or later writes. Keep both copies fenced and reconcile.",
           );
 
-        return expected;
+        return { generation: expected, tables: receipts(before) };
       }
 
       if (tables.some((table) => before[table].length !== 0))
@@ -71,13 +72,15 @@ export const importAuth = Effect.fnUntraced(function* (snapshot: Snapshot) {
         for (const row of snapshot[table]) yield* sql.unsafe(insert, values(table, row));
       }
 
-      if (generation(yield* readPostgres(encoder)) !== expected)
+      const after = yield* readPostgres(encoder);
+
+      if (generation(after) !== expected)
         return yield* failed(
           "Postgres auth readback differs. The import transaction was rolled back.",
         );
       yield* installJournal(expected);
 
-      return expected;
+      return { generation: expected, tables: receipts(after) };
     }),
   );
 });

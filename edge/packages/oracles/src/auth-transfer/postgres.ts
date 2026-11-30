@@ -4,10 +4,10 @@ import { SqlClient } from "effect/sql";
 import { columns, encoded, kind, tables, type Table, type Snapshot } from "./snapshot.ts";
 
 const Cells = Schema.Array(Schema.Union([Schema.String, Schema.Finite, Schema.Null]));
-const decodeCells = Schema.decodeUnknownSync(Cells);
+export const decodeCells = Schema.decodeUnknownSync(Cells);
 
 // Use SQLite itself for the source oracle's json_array and %!.26g encoding.
-function encodePgRow(table: Table, cells: typeof Cells.Type, encoder: Database) {
+export function encodePgRow(table: Table, cells: typeof Cells.Type, encoder: Database) {
   const select = columns[table].map((name) => {
     const type = kind(name);
 
@@ -29,7 +29,7 @@ function encodePgRow(table: Table, cells: typeof Cells.Type, encoder: Database) 
   return result.row;
 }
 
-const projection = (table: Table) =>
+export const projection = (table: Table) =>
   `json_build_array(${columns[table]
     .map((name) => {
       const field = `r."${name}"`;

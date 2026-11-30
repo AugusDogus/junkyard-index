@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { Effect, Schema } from "effect";
+import { Cause, Effect, Result, Schema } from "effect";
 import { encodedRow } from "../turso-table.ts";
 
 export const tables = ["user", "account", "session", "verification"] as const;
@@ -63,7 +63,7 @@ export const kind = (name: string) => {
   return "text";
 };
 
-export class TransferFailure extends Schema.TaggedError<TransferFailure>()("TransferFailure", {
+class TransferFailure extends Schema.TaggedError<TransferFailure>()("TransferFailure", {
   message: Schema.String,
 }) {}
 
@@ -119,7 +119,7 @@ export function values(table: Table, row: string) {
 
 export const encoded = (table: Table) => encodedRow(columns[table].map((name) => ({ name })));
 
-function readSqlite(db: Database): Snapshot {
+export function readSqlite(db: Database): Snapshot {
   function read(table: Table) {
     const layout = db
       .query<{ name: string; pk: number }, []>(`PRAGMA table_info("${table}")`)
@@ -180,3 +180,15 @@ export function captureSqlite(path: string) {
     return db.transaction(() => readSqlite(db))();
   }, "Source capture failed. Supply a readable fenced SQLite backup with the reviewed auth tables.");
 }
+
+// Database errors can include bound credentials in their details. Keep only reviewed diagnostics.
+export const protectDatabase = (message: string) =>
+  Effect.catchCause((cause) => {
+    const error = Cause.findError(cause);
+
+    return Effect.fail(
+      Result.isSuccess(error) && error.success instanceof TransferFailure
+        ? error.success
+        : failed(message),
+    );
+  });
