@@ -54,6 +54,7 @@
     "@vercel/blob": "^2.8.2",
     "@vercel/flags-core": "^1.11.0",
     "@vercel/functions": "^3.11.1",
+    "@vercel/oidc": "3.8.4",
     "algoliasearch": "^5.49.0",
     "better-auth": "1.6.23",
     "class-variance-authority": "^0.7.1",

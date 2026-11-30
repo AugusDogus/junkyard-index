@@ -95,6 +95,10 @@ export const env = createEnv({
     PORTLESS_URL: z.string().url().optional(),
     VERCEL_PROJECT_PRODUCTION_URL: z.string().optional(),
     // Fixed Dec 1 observation sink. Store only the SHA-256 verifier on Vercel.
+    BRISTOL_LOG_PROBE_TOKEN_SHA256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     OBSERVATION_RECEIPT_TOKEN_SHA256: z
       .string()
       .regex(/^[0-9a-f]{64}$/)
@@ -169,6 +173,7 @@ export const env = createEnv({
     BLOB_READ_WRITE_TOKEN: process.env.BLOB_READ_WRITE_TOKEN,
     PORTLESS_URL: process.env.PORTLESS_URL,
     VERCEL_PROJECT_PRODUCTION_URL: process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    BRISTOL_LOG_PROBE_TOKEN_SHA256: process.env.BRISTOL_LOG_PROBE_TOKEN_SHA256,
     OBSERVATION_RECEIPT_TOKEN_SHA256:
       process.env.OBSERVATION_RECEIPT_TOKEN_SHA256,
     UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL,
