@@ -1,0 +1,11 @@
+{
+  "name": "@junkyard-index/inventory",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/projection.ts"
+  },
+  "dependencies": {
+    "effect": "4.1.4"
+  }
+}
