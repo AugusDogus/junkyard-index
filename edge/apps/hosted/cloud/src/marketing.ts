@@ -36,6 +36,8 @@ const documents = new Set([
   "/cars",
   "/chains",
   "/junkyards",
+  "/contact",
+  "/request-yard",
 ]);
 
 const routes = new Set([

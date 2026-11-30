@@ -1,0 +1,9 @@
+---
+import PublicLayout from "../layouts/PublicLayout.astro";
+import SiteHead from "../components/SiteHead.astro";
+import { SubmissionForm } from "../components/forms/SubmissionForm.tsx";
+---
+<PublicLayout mainClass="mx-auto w-full max-w-xl flex-1 px-4 py-12 sm:px-6 lg:px-8">
+  <SiteHead slot="head" pageTitle="Contact" canonicalPath="/contact" description="Questions, corrections, or a yard listing that looks wrong? Send Junkyard Index a message." />
+  <SubmissionForm kind="contact" client:load />
+</PublicLayout>
