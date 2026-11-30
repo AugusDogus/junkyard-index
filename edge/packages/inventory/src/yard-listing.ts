@@ -138,4 +138,4 @@ function display(
   return { makes, weekly: newAtYard <= total * 0.8 ? newInScope : null };
 }
 
-export const YardListing = { page, vehicle, display } as const;
+export const YardListing = { page, vehicle, display, arrival } as const;
