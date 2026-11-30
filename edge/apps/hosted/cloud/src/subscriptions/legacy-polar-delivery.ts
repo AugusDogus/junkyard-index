@@ -99,7 +99,7 @@ export const handledOnLegacy = Effect.fnUntraced(function* (event: PolarEvent) {
     return yield* hold("The legacy receipt has incomplete or uncertain effect evidence.");
 
   if (!exact) {
-    yield* sql`INSERT INTO billing.polar_delivery(delivery_id,digest,event,outcome) VALUES (${event.deliveryId},${event.digest},${JSON.stringify(event)}::jsonb,'repeated')`;
+    yield* sql`INSERT INTO billing.polar_delivery(delivery_id,digest,event,outcome,legacy_canonical_delivery_id) VALUES (${event.deliveryId},${event.digest},${JSON.stringify(event)}::jsonb,'repeated',${canonical.id})`;
   }
 
   return true;
