@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { ChesterfieldQuery, parseChesterfieldForm } from "./form.ts";
+import { type ChesterfieldDirectory, ChesterfieldQuery, parseChesterfieldForm } from "./form.ts";
 import { parseChesterfieldInventory } from "./inventory.ts";
 
 class RejectedChesterfieldPage extends Schema.TaggedError<RejectedChesterfieldPage>()(
@@ -7,7 +7,11 @@ class RejectedChesterfieldPage extends Schema.TaggedError<RejectedChesterfieldPa
   { message: Schema.String },
 ) {}
 
-export function readChesterfieldQuery(query: ChesterfieldQuery, body: string) {
+export function readChesterfieldQuery(
+  query: ChesterfieldQuery,
+  body: string,
+  directory?: typeof ChesterfieldDirectory.Type,
+) {
   return Effect.gen(function* () {
     const selected = yield* Schema.decodeUnknownEffect(ChesterfieldQuery)(query, {
       onExcessProperty: "error",
@@ -15,7 +19,20 @@ export function readChesterfieldQuery(query: ChesterfieldQuery, body: string) {
 
     return yield* Effect.try({
       try: () => {
-        parseChesterfieldForm(body, selected);
+        const page = parseChesterfieldForm(body, selected);
+
+        if (
+          directory &&
+          (page.lower !== directory.lower ||
+            page.upper !== directory.upper ||
+            page.makes.length !== directory.makes.length ||
+            page.makes.some(
+              (make) => !directory.makes.some((m) => m.id === make.id && m.label === make.label),
+            ))
+        )
+          throw new Error(
+            "Chesterfield native make directory or year range changed since enumeration.",
+          );
 
         return parseChesterfieldInventory(body);
       },

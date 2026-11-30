@@ -7,6 +7,24 @@ export const ChesterfieldQuery = Schema.Struct({ makeId: nativeId, modelId: nati
 
 export type ChesterfieldQuery = typeof ChesterfieldQuery.Type;
 
+const year = Schema.String.check(Schema.isPattern(/^\d{4}$/));
+
+export const ChesterfieldDirectory = Schema.Struct({
+  lower: year,
+  upper: year,
+  makes: Schema.Array(
+    Schema.Struct({ id: nativeId, label: Schema.NonEmptyString.check(Schema.isMaxLength(300)) }),
+  ).check(
+    Schema.isBetweenLength(1, 200),
+    Schema.makeFilter((makes) => new Set(makes.map((m) => m.id)).size === makes.length),
+  ),
+}).check(
+  Schema.makeFilter(
+    ({ lower, upper }) =>
+      Number(lower) >= 1886 && Number(upper) <= 2100 && Number(lower) < Number(upper),
+  ),
+);
+
 export function parseChesterfieldForm(raw: string, expected?: ChesterfieldQuery) {
   const html = document(raw);
 
