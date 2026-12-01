@@ -160,11 +160,12 @@ async function capReached(
  * The source's Kernel spend from `from` to `now`: each browser started since
  * `from`, billed for its seconds from create to delete at its mode's rate. A
  * browser not yet closed counts until `now`, at most its longest possible
- * life.
+ * life. `source` is a metered source or another `kernel_browser_usage`
+ * user, such as the provider link monitor.
  */
 async function spentSinceUsd(
   database: LibSQLDatabase,
-  source: MeteredKernelSource,
+  source: string,
   from: Date,
   now: Date,
 ): Promise<number> {
@@ -265,6 +266,7 @@ function metered(
 }
 
 export const KernelUsage = {
+  spentSinceUsd,
   monthToDateUsd,
   dayToDateUsd,
   capReached,
