@@ -25,6 +25,17 @@ describe("oeM Garage actual native donor graph", () => {
     expect(new Set(catalog.cards.map((c) => c.id)).size).toBe(258);
     expect(catalog.cards[0]?.id).toBe("636");
   });
+  test("either licensed Dawson Street premises proves the same physical owner", () => {
+    const before = oemgarageFixture("dov-oemgarage").body;
+    const after = oemgarageFixture("dov-oemgarage-20261201").body;
+    expect(after).toContain("5818/20 Dawson Street, Hollywood FL 33023");
+    expect(parseOemgarageOwner(after)).toBe(parseOemgarageOwner(before));
+    expect(() =>
+      parseOemgarageOwner(
+        after.replaceAll("5818/20 Dawson Street", "5900 Dawson Street"),
+      ),
+    ).toThrow("physical owner/address/contact changed");
+  });
   test("one remaining native part does not lose its donor identity", () => {
     const record = parseOemgarageDetail(
       oemgarageFixture("oemgarage-donor-223").body,
