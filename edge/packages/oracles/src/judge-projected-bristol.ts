@@ -79,7 +79,14 @@ export function judgeProjectedBristol(
 
     if (minimumGapMs === null || minimumGapMs < 0) unresolved.add("completion-to-next-send-pacing");
 
-    if (day !== "2026-12-01") unresolved.add("historical-rehearsal");
+    if (day === "2026-11-30") unresolved.add("historical-rehearsal");
+
+    if (
+      day === "2026-12-02" &&
+      (!ledger.nativeDeliveryReports ||
+        ledger.nativeDeliveryReports !== traffic.nativeDeliveryReports)
+    )
+      unresolved.add("native-dispatches-versus-r2");
 
     return {
       day,

@@ -7,7 +7,7 @@ export const LedgerIssue = Schema.Literals([
   "chunk-retry-or-open-history",
 ]);
 
-export const ObservationDay = Schema.Literals(["2026-11-30", "2026-12-01"]);
+export const ObservationDay = Schema.Literals(["2026-11-30", "2026-12-01", "2026-12-02"]);
 export const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const runCounts = Schema.Array(Schema.Natural).check(Schema.isMaxLength(16));
 
@@ -18,6 +18,7 @@ export const LedgerProjection = Schema.Struct({
   pagesByRun: runCounts,
   chunks: Schema.Natural,
   logClosed: Schema.Boolean,
+  nativeDeliveryReports: Schema.optional(Schema.Natural.check(Schema.isLessThanOrEqualTo(1000))),
   issues: Schema.Array(LedgerIssue),
   joinDigest: Digest,
 });
@@ -28,6 +29,7 @@ export const TrafficIssue = Schema.Literals([
   "report-upload-outside-manifest",
   "unexpected-bristol-host",
   "shared-host-contributor",
+  "native-dispatches-versus-r2",
   "send-or-completion-outside-chunk",
 ]);
 
@@ -60,6 +62,7 @@ export const TrafficProjection = Schema.Struct({
   minimumGapMs: Schema.NullOr(Schema.Int),
   reports: n,
   missingFailures: n,
+  nativeDeliveryReports: Schema.optional(n),
   outsideChunk: n,
   pagesByRun: Schema.Array(n).check(Schema.isMaxLength(16)),
   reportsByChunk: Schema.Array(n).check(Schema.isMaxLength(256)),

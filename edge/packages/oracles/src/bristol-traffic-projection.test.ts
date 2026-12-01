@@ -61,3 +61,34 @@ test("rejects altered receipts, raw bytes, private joins and extension fields", 
     expect(await Effect.runPromise(Effect.isFailure(effect))).toBe(true);
   }
 });
+
+test("checks every forward dispatch identifier, row count and physical count against independent R2 bodies", async () => {
+  const { raw, manifest, join } = await Effect.runPromise(fixture("2026-12-02"));
+  const native = join.nativeBatches;
+
+  if (!native?.[0]) throw Error("Missing fixture dispatch identity");
+
+  const project = (batches: typeof native) =>
+    Effect.runPromise(
+      projectBristolTraffic(
+        raw,
+        JSON.stringify(manifest),
+        fixtureBucket,
+        JSON.stringify({ ...join, nativeBatches: batches }),
+        fixtureKey,
+      ),
+    );
+
+  const valid = await project(native);
+  expect(valid.nativeDeliveryReports).toBe(2);
+  expect(valid.issues).toEqual([]);
+
+  for (const batch of [
+    native.slice(1),
+    [...native, { ...native[0], tag: "a".repeat(64) }],
+    native.map((b) => ({ ...b, rows: b.rows + 1 })),
+    native.map((b) => ({ ...b, dispatches: b.dispatches - 1 })),
+  ])
+    expect((await project(batch)).issues).toContain("native-dispatches-versus-r2");
+  await expect(project([native[0], native[0]])).rejects.toThrow();
+});

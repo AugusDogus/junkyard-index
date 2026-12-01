@@ -13,6 +13,15 @@ export const PrivateBristolJoin = Schema.Struct({
     Schema.Struct({ run: Schema.Natural, start: Schema.Natural, end: Schema.Natural }),
   ).check(Schema.isMaxLength(256)),
   failedReports: Schema.Array(Digest).check(Schema.isMaxLength(1000)),
+  nativeBatches: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        tag: Digest,
+        rows: Schema.Natural.check(Schema.isBetween({ minimum: 1, maximum: 256 })),
+        dispatches: Schema.Natural,
+      }),
+    ).check(Schema.isMaxLength(1000)),
+  ),
 });
 
 export const sha256 = (bytes: string) => createHash("sha256").update(bytes).digest("hex");
@@ -30,6 +39,7 @@ export function projectBristolLedger(
   input: typeof BristolDayEvidence.Type,
   deployments: ReadonlySet<string>,
   secret: Redacted.Redacted<string>,
+  native?: readonly { id: string; rows: number; dispatches: number }[],
 ) {
   return Effect.gen(function* () {
     const day = yield* Schema.decodeUnknownEffect(ObservationDay)(input.day);
@@ -43,6 +53,20 @@ export function projectBristolLedger(
     if (start === null || input.runs.length > 16 || input.failedReportIds.length > 1000)
       return yield* new CaptureFailed({
         message: "Bristol source ledger exceeds its fixed observation bounds.",
+      });
+
+    if ((day === "2026-12-02") !== (native !== undefined))
+      return yield* new CaptureFailed({
+        message:
+          "The forward Bristol day requires native dispatch and terminal receipts from every workflow chunk.",
+      });
+
+    if (
+      native &&
+      (native.length > 1000 || new Set(native.map((batch) => batch.id)).size !== native.length)
+    )
+      return yield* new CaptureFailed({
+        message: "The Bristol dispatch manifest repeats a report or exceeds 1000 reports.",
       });
     const index = new Map(input.runs.map(({ run }, i) => [run.runId, i]));
 
@@ -74,6 +98,11 @@ export function projectBristolLedger(
       runCount: index.size,
       steps: windows,
       failedReports: input.failedReportIds.map((id) => reportTag(secret, day, id)),
+      nativeBatches: native?.map(({ id, rows, dispatches }) => ({
+        tag: reportTag(secret, day, id),
+        rows,
+        dispatches,
+      })),
     } satisfies typeof PrivateBristolJoin.Type;
 
     const ledger = {
@@ -85,6 +114,7 @@ export function projectBristolLedger(
       ).length,
       pagesByRun: input.runs.map(({ run }) => run.pages),
       chunks: windows.length,
+      nativeDeliveryReports: native?.length,
       logClosed:
         input.logUntil >= start + dayMs + deliveryHorizonMs && input.capturedAt >= input.logUntil,
       issues: [...unresolved].sort(),
