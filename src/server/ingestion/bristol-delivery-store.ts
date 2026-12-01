@@ -7,6 +7,7 @@ import {
   bristolStepPrefix,
   reconcileBristolDeliveries,
   type BristolStep,
+  type BristolBatch,
 } from "./bristol-delivery-receipt";
 
 type Client = {
@@ -101,6 +102,7 @@ export async function captureBristolDeliveries(
   let totalObjects = 0;
   const files = new Map<string, Uint8Array>();
   const results = [];
+  const sourceReports: (BristolBatch & { owner: BristolStep })[] = [];
   for (const step of steps) {
     const prefix = bristolStepPrefix(step);
     const receipts = [];
@@ -155,6 +157,10 @@ export async function captureBristolDeliveries(
           throw Error(
             "Private Bristol receipt differs from the producer's canonical JSON",
           );
+        if (value.kind === "plan") {
+          for (const batch of value.batches)
+            sourceReports.push({ ...batch, owner: step });
+        }
         files.set(listed.pathname, bytes);
         receipts.push({ pathname: listed.pathname, body: value });
       }
@@ -170,7 +176,11 @@ export async function captureBristolDeliveries(
     } while (cursor);
     results.push({ prefix, receipts });
   }
-  return { deliveries: reconcileBristolDeliveries(results), files };
+  return {
+    deliveries: reconcileBristolDeliveries(results),
+    files,
+    sourceReports,
+  };
 }
 
 export async function readBristolDeliveries(

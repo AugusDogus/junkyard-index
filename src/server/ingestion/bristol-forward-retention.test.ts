@@ -14,7 +14,7 @@ test("day close requires an existing creation-time mirror and restores the archi
   const body = Buffer.from('{"kind":"plan","batches":[]}');
   const files = new Map([[path, body]]);
   const deliveries = { reports: [], failedReportIds: [] };
-  const capture = async () => ({ files, deliveries });
+  const capture = async () => ({ files, deliveries, sourceReports: [] });
   const seed = Buffer.alloc(32, 42);
   const config = bristolMirrorConfig(
     "https://junkyard-index-bristol-archive.augusdogus.workers.dev",
