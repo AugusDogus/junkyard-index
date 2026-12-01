@@ -223,7 +223,18 @@ export function privateStageStore(
       if (!result) return null;
       if (result.statusCode !== 200)
         throw Error("Incomplete private source-stage response for " + pathname);
-      const { blob, stream } = result;
+      const { blob, headers, stream } = result;
+      // The SDK reports a successful ranged GET as statusCode 200 as well.
+      if (
+        headers.has("content-range") ||
+        (headers.get("content-encoding") ?? "identity").toLowerCase() !==
+          "identity"
+      ) {
+        await stream.cancel();
+        throw Error(
+          "Expected a complete identity representation for " + pathname,
+        );
+      }
       if (
         blob.pathname !== pathname ||
         blob.contentType.split(";")[0]?.trim().toLowerCase() !==

@@ -41,3 +41,36 @@ test("archives exact JSON bytes and the strong ETag from a compression-negotiati
   });
   expect(copy).toEqual({ bytes, etag });
 });
+
+test("rejects a partial Blob even when its bytes form a complete JSON object", async () => {
+  await expect(
+    readFixture(
+      () =>
+        new Response(bytes, {
+          status: 206,
+          headers: {
+            "content-type": "application/json",
+            "content-range": `bytes 0-${bytes.length - 1}/${bytes.length + 1}`,
+            "content-length": String(bytes.length),
+            etag,
+          },
+        }),
+    ),
+  ).rejects.toThrow("representation");
+});
+
+test("rejects a compressed Blob when the origin ignores identity negotiation", async () => {
+  await expect(
+    readFixture(
+      () =>
+        new Response(compressed, {
+          headers: {
+            "content-type": "application/json",
+            "content-encoding": "br",
+            "content-length": String(compressed.length),
+            etag,
+          },
+        }),
+    ),
+  ).rejects.toThrow("representation");
+});
