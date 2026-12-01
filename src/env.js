@@ -11,6 +11,12 @@ const betterStackApiTokenSchema =
     ? z.string().min(1)
     : z.string().min(1).optional();
 
+const optionalSha256 = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/)
+  .optional();
+const nextSearchStart = z.literal("2026-12-03T00:00:00Z").optional();
+
 export const env = createEnv({
   /**
    * Specify your server-side environment variables schema here. This way you can ensure the app
@@ -113,6 +119,11 @@ export const env = createEnv({
       .optional(),
     CANDIDATE_RELAY_API_VERSION: z.string().uuid().optional(),
     CANDIDATE_RELAY_API_ORIGIN: z.string().url().optional(),
+    OBSERVATION_RECEIPT_TOKEN_SHA256_DEC03: optionalSha256,
+    CANDIDATE_RELAY_TOKEN_SHA256_DEC03: optionalSha256,
+    BUYER_HOUR_EXPORT_NEXT_TOKEN_SHA256: optionalSha256,
+    SSR_HOUR_EXPORT_NEXT_TOKEN_SHA256: optionalSha256,
+    BUYER_SSR_WITNESS_NEXT_START_UTC: nextSearchStart,
     // Upstash Redis (rate limiting and immutable receipt digests)
     UPSTASH_REDIS_REST_URL: z.string().url(),
     UPSTASH_REDIS_REST_TOKEN: z.string(),
@@ -134,6 +145,7 @@ export const env = createEnv({
     // Algolia (public, safe to expose)
     NEXT_PUBLIC_ALGOLIA_APP_ID: z.string(),
     NEXT_PUBLIC_STATUS_PAGE_URL: z.string().url().optional(),
+    NEXT_PUBLIC_BUYER_SHADOW_NEXT_START_UTC: nextSearchStart,
     NEXT_PUBLIC_BUYER_SHADOW_START_UTC: z.string().optional(),
   },
 
@@ -190,6 +202,18 @@ export const env = createEnv({
     CANDIDATE_RELAY_API_BEARER: process.env.CANDIDATE_RELAY_API_BEARER,
     CANDIDATE_RELAY_API_VERSION: process.env.CANDIDATE_RELAY_API_VERSION,
     CANDIDATE_RELAY_API_ORIGIN: process.env.CANDIDATE_RELAY_API_ORIGIN,
+    OBSERVATION_RECEIPT_TOKEN_SHA256_DEC03:
+      process.env.OBSERVATION_RECEIPT_TOKEN_SHA256_DEC03,
+    CANDIDATE_RELAY_TOKEN_SHA256_DEC03:
+      process.env.CANDIDATE_RELAY_TOKEN_SHA256_DEC03,
+    BUYER_HOUR_EXPORT_NEXT_TOKEN_SHA256:
+      process.env.BUYER_HOUR_EXPORT_NEXT_TOKEN_SHA256,
+    SSR_HOUR_EXPORT_NEXT_TOKEN_SHA256:
+      process.env.SSR_HOUR_EXPORT_NEXT_TOKEN_SHA256,
+    BUYER_SSR_WITNESS_NEXT_START_UTC:
+      process.env.BUYER_SSR_WITNESS_NEXT_START_UTC,
+    NEXT_PUBLIC_BUYER_SHADOW_NEXT_START_UTC:
+      process.env.NEXT_PUBLIC_BUYER_SHADOW_NEXT_START_UTC,
     UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL,
     UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN,
     ADMIN_USER_IDS: process.env.ADMIN_USER_IDS,
