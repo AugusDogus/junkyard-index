@@ -137,3 +137,55 @@ test("rejects absent cursors, missing, cross-step, oversized or replaced objects
       ),
     ).rejects.toThrow();
 });
+
+test("receipt creation starts the independent mirror even if native Blob fails", async () => {
+  const failures: { path: string; bytes: string }[] = [];
+  const write = bristolDeliveryWriter(
+    step,
+    "fixture",
+    {
+      async put() {
+        throw Error("Synthetic Blob failure");
+      },
+    },
+    (path, bytes) => {
+      failures.push({ path, bytes: Buffer.from(bytes).toString("utf8") });
+    },
+  );
+  await write({ kind: "plan", batches: [batch] });
+  await write({ kind: "terminal", id, attempts: [201] });
+  expect(failures).toHaveLength(2);
+  expect(
+    failures.map((row) => row.path.slice(row.path.lastIndexOf("/") + 1)),
+  ).toEqual(["plan.json", id + ".json"]);
+  expect(failures.map((row) => JSON.parse(row.bytes))).toEqual([
+    { kind: "plan", batches: [batch] },
+    { kind: "terminal", id, attempts: [201] },
+  ]);
+});
+
+test("a rejected mirror scheduler still persists the primary and completes the source step", async () => {
+  let writes = 0;
+  const write = bristolDeliveryWriter(
+    step,
+    "fixture",
+    {
+      async put(path) {
+        writes++;
+        return {
+          pathname: path,
+          url: path,
+          downloadUrl: path,
+          contentType: "application/json",
+          contentDisposition: "inline",
+          etag: "test",
+        };
+      },
+    },
+    () => {
+      throw Error("Synthetic schedule failure");
+    },
+  );
+  await write({ kind: "plan", batches: [] });
+  expect(writes).toBe(1);
+});

@@ -53,6 +53,7 @@ export function bristolDeliveryWriter(
   step: BristolStep,
   token: string,
   client: Pick<Client, "put"> = blob,
+  mirror?: (pathname: string, bytes: Uint8Array) => void,
 ) {
   const invocation = randomUUID();
   return async (value: BristolReceipt) => {
@@ -60,6 +61,15 @@ export function bristolDeliveryWriter(
       const prefix = bristolStepPrefix(step);
       const body = JSON.stringify(BristolReceipt.parse(value));
       const path = prefix + invocation + "/" + bristolReceiptName(value);
+      if (mirror) {
+        try {
+          mirror(path, Buffer.from(body));
+        } catch {
+          console.error(
+            "Could not schedule a Bristol archive readback. Exclude this source step until its mirror verifies.",
+          );
+        }
+      }
       const stored = await client.put(path, body, {
         ...options(token),
         access: "private",
