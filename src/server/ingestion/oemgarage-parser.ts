@@ -9,6 +9,7 @@ import {
   prattText,
 } from "./pratt-html";
 import {
+  OEMGARAGE_LICENSED_PREMISES,
   OEMGARAGE_MAX_BYTES,
   OEMGARAGE_ORIGIN,
   OEMGARAGE_YARD,
@@ -76,13 +77,11 @@ function document(raw: string): string {
       "oeM Garage response is incomplete, oversized or contains access-control content",
     );
   const footer = prattElements(html, "footer");
+  const contact = prattText(footer[0]?.body ?? "");
   if (
     footer.length !== 1 ||
-    ![
-      "5808 Dawson Street, Hollywood FL 33023",
-      "Sales@oe-mgarage.com",
-      "954-882-3346",
-    ].every((v) => prattText(footer[0]?.body ?? "").includes(v))
+    !OEMGARAGE_LICENSED_PREMISES.some((v) => contact.includes(v)) ||
+    !["Sales@oe-mgarage.com", "954-882-3346"].every((v) => contact.includes(v))
   )
     throw new Error("oeM Garage native physical owner/address/contact changed");
   return html;
