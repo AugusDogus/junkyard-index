@@ -8,6 +8,7 @@ import {
   WRITE_END,
 } from "../rewrite-receipts/receipt";
 import {
+  createReceipt,
   readReceipt,
   type ReceiptStorage,
   sha256,
@@ -15,6 +16,11 @@ import {
 import { slotPath, type SlotLedger } from "./ledger";
 import { CandidateCommand, replayRequest } from "./request";
 import { envelope, REPLY_BYTES, replySchema, type Stage } from "./stage";
+import {
+  confirmSupplement,
+  SUPPLEMENT_BYTES,
+  supplementPath,
+} from "./supplement";
 
 export const PREFIX =
   "https://junkyardindex.com/api/internal/rewrite/candidate/v1/" +
@@ -117,6 +123,74 @@ async function replay(c: CandidateCommand, deps: Relay, signal: AbortSignal) {
   return answer(200, saved);
 }
 
+const admission = CandidateCommand.pick({
+  version: true,
+  windowStart: true,
+  index: true,
+  buyerSha256: true,
+});
+const jsonRequest = (request: Request) =>
+  request.headers.get("content-type") === "application/json" &&
+  (request.headers.get("content-encoding") ?? "identity") === "identity";
+const utf8 = (bytes: Uint8Array) =>
+  new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+
+async function admit(request: Request, deps: Relay) {
+  if (request.method !== "POST") return answer(405);
+  if (!jsonRequest(request)) return answer(415);
+  const bytes = await boundedBody(request, 192);
+  if (!bytes) return answer(413);
+  const record = admission.safeParse(compactJson(utf8(bytes)));
+  if (!record.success) return answer(400);
+  const { index, buyerSha256 } = record.data;
+  const receipt = { kind: "buyer", index } as const;
+  if (!acceptsWrite(receipt, deps.now())) return answer(409);
+  const buyer = await readReceipt(deps.storage(), filename(receipt));
+  if (!buyer || sha256(buyer) !== buyerSha256) return answer(409);
+  // Only the first positively acknowledged claim may authorize expensive SQL.
+  try {
+    const granted = await deps.ledger().admit(index, buyerSha256);
+    return answer(granted && acceptsWrite(receipt, deps.now()) ? 201 : 409);
+  } catch {
+    return answer(409);
+  }
+}
+
+async function supplement(request: Request, deps: Relay, index: number) {
+  const key = supplementPath(index);
+  if (request.method === "GET") {
+    const bytes = await readReceipt(deps.storage(), key);
+    if (deps.now() >= WRITE_END) return answer(410);
+    return bytes === null ? answer(404) : answer(200, bytes);
+  }
+  if (request.method !== "PUT") return answer(405);
+  if (request.headers.get("if-none-match") !== "*") return answer(428);
+  if (!jsonRequest(request)) return answer(415);
+  const bytes = await boundedBody(request, SUPPLEMENT_BYTES);
+  if (!bytes) return answer(413);
+  const receipt = { kind: "buyer", index } as const;
+  const storage = deps.storage(),
+    ledger = deps.ledger();
+  const buyer = await readReceipt(storage, filename(receipt));
+  if (!buyer) return answer(409);
+  const slots = await ledger.digests(index);
+  const admitted = await ledger.admitted(index, sha256(buyer));
+  if (
+    !confirmSupplement(
+      utf8(bytes),
+      index,
+      buyer,
+      slots,
+      deps.stage().version,
+      deps.now(),
+      admitted,
+    )
+  )
+    return answer(400);
+  if (!acceptsWrite(receipt, deps.now())) return answer(410);
+  return answer(await createReceipt(storage, key, bytes));
+}
+
 export async function serveCandidate(
   request: Request,
   deps: Relay,
@@ -126,12 +200,17 @@ export async function serveCandidate(
   if (deps.now() >= WRITE_END) return answer(410);
   const path = request.url.slice(PREFIX.length);
   try {
-    const fixed = /^(buyer|slots)\/([0-3][0-9]|4[0-7])\.json$/.exec(path);
+    if (path === "admit") return await admit(request, deps);
+    const fixed = /^(buyer|slots|candidate)\/([0-3][0-9]|4[0-7])\.json$/.exec(
+      path,
+    );
     if (fixed) {
-      if (request.method !== "GET") return answer(405);
       const index = Number(fixed[2]),
         receipt = { kind: "buyer", index } as const;
       if (!acceptsWrite(receipt, deps.now())) return answer(409);
+      if (fixed[1] === "candidate")
+        return await supplement(request, deps, index);
+      if (request.method !== "GET") return answer(405);
       const body =
         fixed[1] === "buyer"
           ? await readReceipt(deps.storage(), filename(receipt))

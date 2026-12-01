@@ -17,6 +17,7 @@ function fixture() {
     ["buyer/00.json", hour],
   ]);
   const claims = new Map<number, { owner: string; digest: string | null }>();
+  const admissions = new Map<number, string>();
   const unavailable = async (): Promise<never> => {
     throw Error("unexpected ordinary write");
   };
@@ -33,6 +34,12 @@ function fixture() {
     commit: unavailable,
   };
   const ledger: SlotLedger = {
+    admit: async (index, buyer) => {
+      if (admissions.has(index)) return false;
+      admissions.set(index, buyer);
+      return true;
+    },
+    admitted: async (index, buyer) => admissions.get(index) === buyer,
     reserve: async (_i, s, c) => {
       const prev = claims.get(s);
       if (prev)
@@ -206,4 +213,50 @@ test("checks audience, exact paths, compact bounded bodies, eligibility and expi
   expect(() =>
     pinnedStage("https://foreign.invalid", version, token),
   ).toThrow();
+});
+
+test("admits one independent SQL measurement per sealed buyer even after an uncertain acknowledgement", async () => {
+  const f = fixture();
+  const { version, windowStart, index, buyerSha256 } = f.cmd;
+  const command = { version, windowStart, index, buyerSha256 };
+  const post = (value: unknown) =>
+    f.ask("admit", {
+      method: "POST",
+      headers: f.headers,
+      body: JSON.stringify(value),
+    });
+  expect((await post({ ...command, query: "extra" })).status).toBe(400);
+  expect((await post({ ...command, buyerSha256: "d".repeat(64) })).status).toBe(
+    409,
+  );
+  expect(
+    (
+      await f.ask("admit", {
+        method: "POST",
+        headers: { ...f.headers, authorization: "Bearer " + "0".repeat(64) },
+        body: JSON.stringify(command),
+      })
+    ).status,
+  ).toBe(401);
+  const apply = f.ledger.admit;
+  f.ledger.admit = async (...args) => {
+    await apply(...args);
+    throw Error("lost acknowledgement");
+  };
+  expect((await post(command)).status).toBe(409);
+  f.ledger.admit = apply;
+  expect((await post(command)).status).toBe(409);
+  const fresh = fixture();
+  const batch = await Promise.all(
+    Array.from({ length: 8 }, () =>
+      fresh.ask("admit", {
+        method: "POST",
+        headers: fresh.headers,
+        body: JSON.stringify(command),
+      }),
+    ),
+  );
+  expect(batch.filter((r) => r.status === 201)).toHaveLength(1);
+  expect(batch.filter((r) => r.status === 409)).toHaveLength(7);
+  expect(fresh.calls).toHaveLength(0);
 });
