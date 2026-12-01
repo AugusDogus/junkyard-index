@@ -191,6 +191,36 @@ export function iisDirectory(
     );
   return controls;
 }
+/** The arrivals shortcode's render when its date window holds no vehicle: it
+ * still emits its inquiry modal but omits the whole listing (filter, vehicle
+ * count and card deck). Eagle's window, which had listed only six cars entered
+ * 2026-10-01, rendered this on 2026-12-01. A page without that modal, or with
+ * any part of the listing, is not this state. */
+function arrivalsListingOmitted(html: string) {
+  const tags = [...html.matchAll(/<[a-z][^>]*>/gi)]
+    .map(([tag]) => tag)
+    .filter((tag) =>
+      /inquireModal|dev-table-filter|vehicleCount|card-deck|card-price|car-details|aps-la-card/i.test(
+        tag,
+      ),
+    );
+  return (
+    tags.filter((tag) => attr(tag, "id") === "inquireModal").length === 1 &&
+    !tags.some(
+      (tag) =>
+        ["dev-table-filter", "vehicleCount", "filteredvehicleCount"].includes(
+          attr(tag, "id") ?? "",
+        ) ||
+        [
+          "card-deck",
+          "card-price",
+          "car-details",
+          "aps-la-card-premium",
+          "aps-la-car-details",
+        ].some((name) => cls(tag, name)),
+    )
+  );
+}
 export function iisCards(
   raw: string,
   site: UrgiisSite,
@@ -221,7 +251,8 @@ export function iisCards(
   const empty =
     /No Results(?: Found)?[.\s]*Try Browsing Our Parts Or Search Again/i.test(
       text(html),
-    );
+    ) ||
+    (surface === "arrivals" && arrivalsListingOmitted(html));
   if ((!blocks.length && !empty) || (blocks.length && empty))
     throw new Error(
       "IIS donor cards missing or contradict explicit empty result",
