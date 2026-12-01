@@ -192,6 +192,8 @@ export function inspectCandidateHour(
 
     return {
       candidate,
+      witness: data,
+      requests: plan.requests,
       logs: hour.logs.logs,
       confirmed,
       corroboratedSlots,
