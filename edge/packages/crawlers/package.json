@@ -21,6 +21,7 @@
     "./urgiis-tenant": "./src/urgiis/tenant.ts",
     "./urgiis-census": "./src/urgiis/census.ts",
     "./urgiis-snapshot": "./src/urgiis/snapshot.ts",
+    "./autorecycler-request": "./src/autorecycler/request.ts",
     "./autorecycler-daily": "./src/autorecycler/daily.ts",
     "./autorecycler-mirrors": "./src/autorecycler/mirrors.ts",
     "./autorecycler-census": "./src/autorecycler/census.ts",
