@@ -8,11 +8,19 @@ Run `edge/packages/oracles/candidate-reader.sql` through the trusted branch owne
 
 The login can read 12 columns on `search.vehicle` and four columns across `inventory.seed`, `inventory.reconciliation`, and `inventory.crawl_publication`. The independent comparison starts a repeatable-read, read-only transaction. A second checkpoint follows all measurements. The observer refuses unexpected effective column reads, application-table writes, user schema creation, sequence privileges, role memberships, administrative role attributes and executable user-schema security-definer routines. It records the effective PUBLIC privileges for temporary objects, large-object creation and notifications. Standard Postgres grants those capabilities to ordinary logins. Keep this credential with the dedicated observer.
 
-Set `CANDIDATE_WITNESS_READER_URL` and `CANDIDATE_RELAY_TOKEN` inside that observer. Verify the private candidate API version and preview hostname against provider metadata before activation. Record the verified version alongside the evidence. Source, relay and receipt endpoints are bound to `https://junkyardindex.com`. The relay sends searches only to the version preview of the allowlisted project API. Requests and responses never follow redirects.
+On the dedicated VM, create the owned mode-0700 directory `/home/user/candidate-observation-roles`. The mode-0600 file `reader` contains the exact verified branch URL with the SQL-managed login, port 6432, database `postgres`, and only `?sslmode=verify-full`. The mode-0600 file `relay` contains the 64 lower-case hex characters of the candidate token. Both files are newline-free. The observer connects only to `us-east-1.pg.psdb.cloud` and `junkyardindex.com`. Verify the private candidate API version and preview hostname against provider metadata. Record the version alongside the evidence. The relay sends searches only to that version preview. Requests and responses never follow redirects.
 
 ## Capture and inspect
 
-From `edge/packages/oracles`, run the command on Boat with a private, mode-0700 evidence directory, a two-digit hour from 00 to 47, the source SHA-256 and the verified Worker version. The primary source must already be stored in that directory as a regular mode-0600 file named `buyer-NN.json`.
+From `edge/packages/oracles`, run the command on Boat with an owned mode-0700 evidence directory and the verified Worker version.
+
+```sh
+bun run sync:candidate-witness due "$evidence" "$worker_version"
+```
+
+The observer fetches the sealed buyer bytes and any previously published supplement from the project. For an hour with eligible queries, it checks the SQL role, persists a private intent and requires a fresh project-wide scan admission. A lost admission acknowledgement leaves the measurement unknown. After a lost supplement acknowledgement, the observer verifies the existing project bytes and each independently retrieved slot digest. It writes the supplement and slot ledger privately. Missing, contradictory and late evidence retains its original provenance and measurement times.
+
+Each wake checks the newest due hour, then rotates through earlier outstanding hours. An explicit two-digit index selects one hour. To additionally pin the expected buyer bytes, use the original manual command. Both commands use the same scan admission.
 
 ```sh
 bun run capture:candidate-witness "$evidence" "$hour" "$buyer_sha256" "$worker_version"
