@@ -1,3 +1,5 @@
+import { bristolDeliveryWriter } from "./bristol-delivery-store";
+import type { BristolStep } from "./bristol-delivery-receipt";
 import { EntityConflictError } from "workflow/internal/errors";
 import { VIN_CANONICAL_SEARCH_SCHEMA_VERSION } from "~/lib/search-index-schema";
 import { SearchIndexSchemaMarker } from "./search-index-schema-marker";
@@ -160,6 +162,7 @@ export function attachDurableIngestionWorkflow(
 
 async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
   cursor: DurableCursorFor<Source>,
+  step?: BristolStep,
 ) {
   const url = env.CRAWL_EVIDENCE_URL;
   const key = env.CRAWL_EVIDENCE_KEY;
@@ -177,7 +180,17 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
       fetchDurableSourceChunk(cursor),
     );
   } finally {
-    await deliverCrawlEvidence({ url, key }, cursor.source, traffic.rows());
+    const record =
+      cursor.source === "alshned" && step
+        ? bristolDeliveryWriter(step, env.BLOB_READ_WRITE_TOKEN)
+        : undefined;
+    await deliverCrawlEvidence(
+      { url, key },
+      cursor.source,
+      traffic.rows(),
+      fetch,
+      record,
+    );
   }
 }
 
@@ -186,6 +199,7 @@ export async function runDurableSourceChunk<
 >(params: {
   runId: string;
   cursor: DurableCursorFor<Source>;
+  bristolStep?: BristolStep;
   /** Whether the run may fetch from `cursor`'s hosts; absent, it always may. */
   mayFetch?: (cursor: DurableCursorFor<Source>) => boolean;
 }): Promise<
@@ -202,36 +216,37 @@ export async function runDurableSourceChunk<
   if (params.mayFetch && !params.mayFetch(params.cursor))
     return { status: "unadmitted", cursor: params.cursor };
 
-  const fetched = await fetchWithCrawlEvidence(params.cursor).catch(
-    async (error: unknown) => {
-      const deferral = ProviderChunkClock.deferralOf(error);
-      if (deferral)
-        return {
-          status: "deferred" as const,
-          cursor: params.cursor,
-          message: `${params.cursor.source}: ${ProviderChunkClock.deferredChunkMessage(deferral)}`,
-          cooldown: ProviderChunkClock.cooldownOf(deferral),
-        };
-      const rejection = validationRejectionKind(error);
-      if (rejection === null) throw error;
-      return repository.markSourceFailed({
-        runId: params.runId,
-        source: params.cursor.source,
-        message:
-          error instanceof Error
+  const fetched = await fetchWithCrawlEvidence(
+    params.cursor,
+    params.bristolStep,
+  ).catch(async (error: unknown) => {
+    const deferral = ProviderChunkClock.deferralOf(error);
+    if (deferral)
+      return {
+        status: "deferred" as const,
+        cursor: params.cursor,
+        message: `${params.cursor.source}: ${ProviderChunkClock.deferredChunkMessage(deferral)}`,
+        cooldown: ProviderChunkClock.cooldownOf(deferral),
+      };
+    const rejection = validationRejectionKind(error);
+    if (rejection === null) throw error;
+    return repository.markSourceFailed({
+      runId: params.runId,
+      source: params.cursor.source,
+      message:
+        error instanceof Error
+          ? error.message
+          : typeof error === "object" &&
+              error !== null &&
+              "message" in error &&
+              typeof error.message === "string"
             ? error.message
-            : typeof error === "object" &&
-                error !== null &&
-                "message" in error &&
-                typeof error.message === "string"
-              ? error.message
-              : "Provider validation rejected the frozen crawl; inspect the saved source evidence before retrying.",
-        // A transient rejection fails the source like any failure, so it
-        // retries after the usual delay; a deterministic one ends its day.
-        validationRejected: rejection === "deterministic",
-      });
-    },
-  );
+            : "Provider validation rejected the frozen crawl; inspect the saved source evidence before retrying.",
+      // A transient rejection fails the source like any failure, so it
+      // retries after the usual delay; a deterministic one ends its day.
+      validationRejected: rejection === "deterministic",
+    });
+  });
   if (!("vehicles" in fetched)) return fetched;
   const result = await repository.checkpointChunk({
     runId: params.runId,

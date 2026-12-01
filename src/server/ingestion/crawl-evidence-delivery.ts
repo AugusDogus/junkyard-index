@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { BristolReceipt } from "./bristol-delivery-receipt";
 import type { CrawlTraffic } from "./crawl-traffic";
 
 export type CrawlCollector = {
@@ -12,16 +13,36 @@ export async function deliverCrawlEvidence(
   source: string,
   rows: ReturnType<CrawlTraffic["rows"]>,
   post: (input: string, init: RequestInit) => Promise<Response> = fetch,
+  record?: (value: BristolReceipt) => Promise<void>,
 ) {
-  for (let offset = 0; offset < rows.length; offset += 256) {
-    const id = randomUUID();
+  const batches = Array.from(
+    { length: Math.ceil(rows.length / 256) },
+    (_, i) => ({
+      id: randomUUID(),
+      rows: rows.slice(i * 256, (i + 1) * 256),
+    }),
+  );
+  if (record)
+    await record({
+      kind: "plan",
+      batches: batches.map(({ id, rows }) => ({
+        id,
+        rows: rows.length,
+        dispatches: rows.reduce(
+          (n, row) => (row.outcome.kind === "cached" ? n : n + row.count),
+          0,
+        ),
+      })),
+    });
+  for (const { id, rows: batch } of batches) {
     const body = JSON.stringify({
       id,
       stack: "vercel",
       source,
-      rows: rows.slice(offset, offset + 256),
+      rows: batch,
     });
     let failure: string = "transport failure";
+    const attempts: (number | "transport")[] = [];
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const response = await post(collector.url, {
@@ -35,6 +56,7 @@ export async function deliverCrawlEvidence(
           redirect: "error",
         });
         await response.body?.cancel();
+        attempts.push(response.status);
         if (response.status === 201 || response.status === 204) {
           failure = "";
           break;
@@ -42,9 +64,11 @@ export async function deliverCrawlEvidence(
         failure = `HTTP ${response.status}`;
         if (response.status < 500) break;
       } catch {
+        attempts.push("transport");
         failure = "transport failure";
       }
     }
+    if (record) await record({ kind: "terminal", id, attempts });
     if (failure) {
       console.error(
         `Crawl evidence delivery failed for ${source}, report ${id} (${failure}). Exclude this observation period from rate comparisons and check the collector. The crawl result is preserved.`,

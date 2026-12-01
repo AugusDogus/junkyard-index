@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { deliverCrawlEvidence } from "./crawl-evidence-delivery";
 import { CrawlTraffic } from "./crawl-traffic";
+import { z } from "zod/v4";
+import type { BristolReceipt } from "./bristol-delivery-receipt";
 
 test("delivery retries the identical report after a lost acknowledgement", async () => {
   const traffic = new CrawlTraffic();
@@ -43,4 +45,74 @@ test("keeps all physical sends when the per-chunk timing allowance is full", () 
   expect(rows.filter((row) => !("timing" in row)).map((r) => r.count)).toEqual([
     4,
   ]);
+});
+
+test("records all planned reports before sending and each terminal after final acknowledgement", async () => {
+  const traffic = new CrawlTraffic();
+  for (let i = 0; i < 257; i++) {
+    traffic.dispatch(
+      "host" + i,
+      "http",
+      0,
+    )(i === 0 ? { kind: "cached" } : { kind: "unanswered" });
+  }
+  const evidence: BristolReceipt[] = [];
+  const changes: string[] = [];
+  const ids: string[] = [];
+  const statuses = [503, 201, 403];
+  await deliverCrawlEvidence(
+    { url: "https://collector.example", key: "fixture" },
+    "alshned",
+    traffic.rows(),
+    async (_, init) => {
+      if (typeof init.body !== "string") throw Error("Expected a report");
+      const body = z.object({ id: z.uuid() }).parse(JSON.parse(init.body));
+      ids.push(body.id);
+      changes.push("send");
+      return new Response(null, { status: statuses.shift() });
+    },
+    async (value) => {
+      evidence.push(value);
+      changes.push(value.kind);
+    },
+  );
+  expect(changes).toEqual([
+    "plan",
+    "send",
+    "send",
+    "terminal",
+    "send",
+    "terminal",
+  ]);
+  expect(ids[0]).toBe(ids[1]);
+  const [first, , second] = ids;
+  if (!first || !second)
+    throw Error("Missing the two fixture report identities");
+  expect(evidence).toEqual([
+    {
+      kind: "plan",
+      batches: [
+        { id: first, rows: 256, dispatches: 255 },
+        { id: second, rows: 1, dispatches: 1 },
+      ],
+    },
+    { kind: "terminal", id: first, attempts: [503, 201] },
+    { kind: "terminal", id: second, attempts: [403] },
+  ]);
+});
+
+test("emits a zero-report plan when the source makes no requests", async () => {
+  const receipts: unknown[] = [];
+  await deliverCrawlEvidence(
+    { url: "https://collector.example", key: "fixture" },
+    "alshned",
+    [],
+    async () => {
+      throw Error("Unexpected post");
+    },
+    async (value) => {
+      receipts.push(value);
+    },
+  );
+  expect(receipts).toEqual([{ kind: "plan", batches: [] }]);
 });
