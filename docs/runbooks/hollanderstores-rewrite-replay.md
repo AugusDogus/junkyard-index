@@ -66,3 +66,16 @@ The generated archive smoke also runs the full pinned connector through both pri
 ```sh
 bash scripts/rewrite/hollanderstores-synthetic-golden-boat.sh "$boat_id" /home/user/hollander/edge
 ```
+
+## Stricker Basic Container replay
+
+Build the private parser on the offloaded VM. Pass the immutable local image ID and a fresh legacy golden directory to the comparison. The image runs as the Bun user with one quarter of a CPU, 1 GiB of RAM, a read-only root filesystem and loopback networking.
+
+```sh
+bash edge/packages/crawlers/stricker-daily/build.sh
+docker build -t hollander-stricker-local edge/packages/crawlers/dist/stricker-daily
+image_id=$(docker image inspect --format '{{.Id}}' hollander-stricker-local)
+unshare -Urn bash scripts/rewrite/hollanderstores-stricker-container-replay.sh "$private_root/golden" "$image_id"
+```
+
+A fresh replay of the pinned qualification routed the Stricker opening and closing HTML through the Container. Both directions checked the exact bytes and SHA-256. The source reused 63 immutable openings and processed 421 logical make batches. All 63 yards, 76,132 published vehicles, 1,041 rejected rows, 858 protected VINs and 1,903,300 ordered fields matched the legacy oracle. Altered request and response digests each failed. The run made zero live requests and counted toward 0 of 3 accepted live days.

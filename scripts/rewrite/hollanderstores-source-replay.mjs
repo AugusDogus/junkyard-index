@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { parseHistoricalStricker } from "./hollanderstores-stricker-container-client.mjs";
 import { rosterBytes } from "./hollanderstores-golden-archive.mjs";
 
 export async function observeHollanderSource({
@@ -10,6 +11,7 @@ export async function observeHollanderSource({
   entries,
   stageYard,
   pinnedBatches,
+  strickerContainer,
   year,
 }) {
   const runId = randomUUID();
@@ -24,6 +26,26 @@ export async function observeHollanderSource({
   let closing = 0;
   let reusedOpenings = 0;
   let restoredLookups = 0;
+  const containerParses = { opening: 0, closing: 0 };
+
+  async function consumeArchivedPost(yard, url, form, mime) {
+    assert.ok(
+      pending &&
+        pending.code === yard &&
+        pending.entry.url === url &&
+        String(form) === "hdnChangeDisplay=card" &&
+        mime === "text/html",
+      "Unexpected transport request outside the archived roster.",
+    );
+    const { entry, phase } = pending;
+    pending = undefined;
+    const receipt = entry[phase];
+    const body = await rosterBytes(root, yard, receipt);
+    if (phase === "opening") opening++;
+    else closing++;
+    return { body, receipt };
+  }
+
   const result = await run({
     runId,
     startedAt: Date.now(),
@@ -99,22 +121,24 @@ export async function observeHollanderSource({
         pending = undefined;
       }
     },
-    transport: async ({ yard, url, init }) => {
+    readStricker: strickerContainer === undefined ? undefined : async (phase, post, signal) => {
+      signal.throwIfAborted();
       assert.ok(
-        pending &&
-          pending.code === yard &&
-          pending.entry.url === url &&
-          init.method === "POST" &&
-          String(init.body) === "hdnChangeDisplay=card" &&
-          init.redirect === "manual" &&
-          init.headers.accept === "text/html",
-        "Unexpected transport request outside the archived roster.",
+        pending?.phase === phase &&
+          post.yard === "strickerauto" &&
+          post.maxBytes === 50 * 1024 * 1024,
+        "Unexpected Stricker archive placement.",
       );
-      const { entry, phase, code } = pending;
-      pending = undefined;
-      const body = await rosterBytes(root, code, entry[phase]);
-      if (phase === "opening") opening++;
-      else closing++;
+      const { body, receipt } = await consumeArchivedPost(post.yard, post.url, post.body, post.mime);
+      const page = parseHistoricalStricker(strickerContainer, body, receipt);
+      signal.throwIfAborted();
+      containerParses[phase]++;
+      return page;
+    },
+    transport: async ({ yard, url, init }) => {
+      assert.ok(init.method === "POST" && init.redirect === "manual");
+      assert.ok(strickerContainer === undefined || yard !== "strickerauto", "Stricker skipped the private parser.");
+      const { body } = await consumeArchivedPost(yard, url, init.body, init.headers.accept);
       return new Response(body, {
         headers: {
           "content-type": "text/html",
@@ -129,12 +153,14 @@ export async function observeHollanderSource({
       reusedOpenings === entries.size,
   );
   assert.equal(seenBatches.size, Object.keys(pinnedBatches).length);
+  if (strickerContainer !== undefined) assert.deepEqual(containerParses, { opening: 1, closing: 1 });
   return {
     result,
     observer: {
       opening,
       closing,
       reusedOpenings,
+      ...(strickerContainer !== undefined && { strickerContainerParses: containerParses }),
       missingBatches: seenBatches.size,
       restoredLookups,
     },
