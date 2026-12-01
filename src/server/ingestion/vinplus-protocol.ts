@@ -205,16 +205,38 @@ function parseSearch(
     })
     .strict()
     .parse(JSON.parse(raw));
-  if (
-    response.match_count !== response.matches.length ||
-    (duplicateStocks === "reject" &&
-      new Set(response.matches.map((record) => record.stock)).size !==
-        response.matches.length)
-  )
+  if (response.match_count !== response.matches.length)
     throw new Error(
-      "VinPlus search returned a partial match count or duplicate native stock",
+      `VinPlus search reported match_count ${response.match_count} but returned ${response.matches.length} matches; the response is partial, so this query was rejected`,
     );
+  if (duplicateStocks === "reject") {
+    const duplicates = duplicateStockRows(response.matches);
+    if (duplicates)
+      throw new Error(
+        `VinPlus search returned duplicate native stock ${duplicates}; the stock identity is ambiguous, so this query was rejected`,
+      );
+  }
   return response.matches;
+}
+
+/** Describes each repeated stock with its rows' year and VIN, or null. */
+function duplicateStockRows(records: readonly VinplusRecord[]): string | null {
+  const byStock = new Map<string, VinplusRecord[]>();
+  for (const record of records)
+    byStock.set(record.stock, [...(byStock.get(record.stock) ?? []), record]);
+  const repeated = [...byStock].filter(([, rows]) => rows.length > 1);
+  if (repeated.length === 0) return null;
+  return repeated
+    .map(
+      ([stock, rows]) =>
+        `${stock} (${rows
+          .map(
+            (row) =>
+              `${row.year} VIN ${typeof row.vin === "string" ? row.vin : "missing"}`,
+          )
+          .join("; ")})`,
+    )
+    .join(", ");
 }
 
 export function parseVinplusAnalytics(raw: string, maxStocks: number) {

@@ -65,6 +65,38 @@ test("VinPlus rejects within-response duplicate stocks", () => {
     ),
   ).toThrow("duplicate");
 });
+test("VinPlus duplicate stock rejection names the stock and its differing rows", () => {
+  const stale = {
+    ...jolietTestRecord,
+    stock: "STK077069",
+    year: 2001,
+    vin: "1FTRF17W01NA00001",
+  };
+  const current = {
+    ...jolietTestRecord,
+    stock: "STK077069",
+    year: 2004,
+    vin: "1FTRF17W04NA00002",
+  };
+  expect(() =>
+    parseVinplusSearch(
+      jolietTestSearch([stale, jolietTestRecord, current]),
+      scope,
+      pair,
+    ),
+  ).toThrow(
+    "VinPlus search returned duplicate native stock STK077069 (2001 VIN 1FTRF17W01NA00001; 2004 VIN 1FTRF17W04NA00002)",
+  );
+});
+test("VinPlus partial response rejection states match_count and matches length", () => {
+  expect(() =>
+    parseVinplusSearch(
+      jolietTestSearch().replace('"match_count":1', '"match_count":3'),
+      scope,
+      pair,
+    ),
+  ).toThrow("VinPlus search reported match_count 3 but returned 1 matches");
+});
 test.each([
   (body: string) => body.replace('"current_count":1', '"current_count":2'),
   (body: string) => body.replace('"year":"2014"', '"year":"Unknown"'),
