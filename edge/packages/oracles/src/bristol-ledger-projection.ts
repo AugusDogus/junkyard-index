@@ -4,7 +4,12 @@ import { BristolDayEvidence, dayMs, deliveryHorizonMs, utcStart } from "./bristo
 import { sourceWindows } from "./bristol-source-windows.ts";
 import { CaptureFailed } from "./private-capture.ts";
 
-import { Digest, ObservationDay, LedgerProjection } from "./bristol-projection-contract.ts";
+import {
+  BristolRetentionArchive,
+  Digest,
+  ObservationDay,
+  LedgerProjection,
+} from "./bristol-projection-contract.ts";
 
 export const PrivateBristolJoin = Schema.Struct({
   day: ObservationDay,
@@ -35,11 +40,26 @@ export const reportTag = (
     .update(JSON.stringify(["bristol-report-v1", day, id]))
     .digest("hex");
 
+// Returned by the Vercel retention adapter after decrypting and comparing its day archive.
+export type RetainedBristolWindow = {
+  deliveries: {
+    reports: readonly { id: string; rows: number; dispatches: number }[];
+    failedReportIds: readonly string[];
+  };
+  archive: {
+    day: string;
+    objects: number;
+    bytes: number;
+    manifestSha256: string;
+    ciphertextSha256: string;
+  };
+};
+
 export function projectBristolLedger(
   input: typeof BristolDayEvidence.Type,
   deployments: ReadonlySet<string>,
   secret: Redacted.Redacted<string>,
-  native?: readonly { id: string; rows: number; dispatches: number }[],
+  retained?: RetainedBristolWindow,
 ) {
   return Effect.gen(function* () {
     const day = yield* Schema.decodeUnknownEffect(ObservationDay)(input.day);
@@ -50,7 +70,10 @@ export function projectBristolLedger(
         message: "The Bristol projection requires a project-owned HMAC key of at least 32 bytes.",
       });
 
-    if (start === null || input.runs.length > 16 || input.failedReportIds.length > 1000)
+    const failedReportIds = retained?.deliveries.failedReportIds ?? input.failedReportIds;
+    const native = retained?.deliveries.reports;
+
+    if (start === null || input.runs.length > 16 || failedReportIds.length > 1000)
       return yield* new CaptureFailed({
         message: "Bristol source ledger exceeds its fixed observation bounds.",
       });
@@ -68,6 +91,13 @@ export function projectBristolLedger(
       return yield* new CaptureFailed({
         message: "The Bristol dispatch manifest repeats a report or exceeds 1000 reports.",
       });
+
+    const archive = retained
+      ? yield* Schema.decodeUnknownEffect(BristolRetentionArchive)(retained.archive, {
+          onExcessProperty: "error",
+        })
+      : undefined;
+
     const index = new Map(input.runs.map(({ run }, i) => [run.runId, i]));
 
     if (index.size !== input.runs.length)
@@ -97,7 +127,7 @@ export function projectBristolLedger(
       day,
       runCount: index.size,
       steps: windows,
-      failedReports: input.failedReportIds.map((id) => reportTag(secret, day, id)),
+      failedReports: failedReportIds.map((id) => reportTag(secret, day, id)),
       nativeBatches: native?.map(({ id, rows, dispatches }) => ({
         tag: reportTag(secret, day, id),
         rows,
@@ -115,13 +145,14 @@ export function projectBristolLedger(
       pagesByRun: input.runs.map(({ run }) => run.pages),
       chunks: windows.length,
       nativeDeliveryReports: native?.length,
-      nativeDeliveryFailures: native ? input.failedReportIds.length : undefined,
+      nativeDeliveryFailures: native ? failedReportIds.length : undefined,
+      archive,
       logClosed:
         input.logUntil >= start + dayMs + deliveryHorizonMs && input.capturedAt >= input.logUntil,
       issues: [...unresolved].sort(),
       joinDigest: sha256(JSON.stringify(join)),
     } satisfies typeof LedgerProjection.Type;
 
-    return { ledger, join };
+    return { ledger: yield* Schema.decodeUnknownEffect(LedgerProjection)(ledger), join };
   });
 }

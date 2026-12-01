@@ -104,11 +104,23 @@ export const fixture = Effect.fnUntraced(function* (
     new Set([fixtureDeployment]),
     fixtureKey,
     day === "2026-12-02"
-      ? reports.map(({ report }) => ({
-          id: report.id,
-          rows: report.rows.length,
-          dispatches: report.rows.length,
-        }))
+      ? {
+          deliveries: {
+            reports: reports.map(({ report }) => ({
+              id: report.id,
+              rows: report.rows.length,
+              dispatches: report.rows.length,
+            })),
+            failedReportIds: evidence.failedReportIds,
+          },
+          archive: {
+            day,
+            objects: runs.length + reports.length,
+            bytes: 432,
+            manifestSha256: sha256("fixture retained manifest"),
+            ciphertextSha256: sha256("fixture retained ciphertext"),
+          },
+        }
       : undefined,
   );
 

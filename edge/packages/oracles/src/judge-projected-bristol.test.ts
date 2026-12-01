@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { Effect } from "effect";
 import { closeBristolDay } from "./bristol-day-close.ts";
 import type { BristolDayEvidence } from "./bristol-day-evidence.ts";
@@ -319,10 +319,73 @@ test("a forward limit requires two signed sources and the complete native termin
   expect(good.nativeDeliveryFailures).toBe(2);
   expect(good.limits?.hostCeiling).toBe(5);
 
+  const archive = valid.ledger.archive;
+
+  if (!archive) throw new Error("Forward fixture is missing retention proof");
+  expect(good.archive).toEqual(archive);
+
   for (const ledger of [
     { ...valid.ledger, nativeDeliveryFailures: undefined },
-    { ...valid.ledger, nativeDeliveryReports: 1 },
+    {
+      ...valid.ledger,
+      nativeDeliveryReports: 1,
+      archive: { ...archive, objects: archive.objects - 1 },
+    },
     { ...valid.ledger, nativeDeliveryFailures: 3 },
   ])
     expect((await inspect(ledger)).limits).toBeNull();
+});
+
+test("the Dec 2 judge rejects stripped or inconsistent retention metadata even from the ledger signer", async () => {
+  const day = "2026-12-02";
+  const valid = await Effect.runPromise(fixture(day));
+  const archive = valid.ledger.archive;
+
+  if (!archive) throw new Error("Forward fixture is missing retention proof");
+
+  const traffic = await Effect.runPromise(
+    projectBristolTraffic(
+      valid.raw,
+      JSON.stringify(valid.manifest),
+      fixtureBucket,
+      JSON.stringify(valid.join),
+      fixtureKey,
+    ),
+  );
+
+  const trafficWire = await Effect.runPromise(signBristolProjection(traffic, r2.privateKey));
+
+  const ledgerWire = await Effect.runPromise(
+    signBristolProjection(valid.ledger, vercel.privateKey),
+  );
+
+  const rejected = (wire: string) =>
+    Effect.runPromise(
+      Effect.isFailure(
+        judgeProjectedBristol(day, wire, trafficWire, vercel.publicKey, r2.publicKey),
+      ),
+    );
+
+  // Altering a valid digest after signing must invalidate the source signature.
+  expect(await rejected(ledgerWire.replace(archive.ciphertextSha256, "9".repeat(64)))).toBe(true);
+
+  for (const modified of [
+    undefined,
+    { ...archive, day: "2026-12-01" },
+    { ...archive, objects: archive.objects + 1 },
+    { ...archive, bytes: archive.objects - 1 },
+    { ...archive, bytes: 2 * 1024 * 1024 + 1 },
+    { ...archive, manifestSha256: archive.manifestSha256.toUpperCase() },
+    { ...archive, ciphertextSha256: undefined },
+  ]) {
+    // Sign independently of the production encoder to exercise the judge's own validation.
+    const body = JSON.stringify({ ...valid.ledger, archive: modified });
+
+    const bytes = Buffer.from(
+      JSON.stringify(["junkyard-index/bristol-observation/v1", valid.ledger.kind, day, body]),
+    );
+
+    const signature = sign(null, bytes, vercel.privateKey).toString("base64url");
+    expect(await rejected(JSON.stringify({ body, signature }))).toBe(true);
+  }
 });

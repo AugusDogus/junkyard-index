@@ -1,7 +1,7 @@
 import { createAnalytics } from "@workflow/world-vercel";
 import { Clock, Config, ConfigProvider, Effect, Redacted, Schema } from "effect";
 import { BristolRun, chunkName, dayMs, deliveryHorizonMs } from "./bristol-day-evidence.ts";
-import { projectBristolLedger } from "./bristol-ledger-projection.ts";
+import { projectBristolLedger, type RetainedBristolWindow } from "./bristol-ledger-projection.ts";
 import { bristolSourceRunsQuery } from "./bristol-source-runs.ts";
 import { nativeBristolSteps } from "./bristol-native-steps.ts";
 import { nativeBristolDeployments } from "./bristol-promotion-coverage.ts";
@@ -148,10 +148,7 @@ export const decemberBristolVercelSource = Effect.gen(function* () {
 
 type ReadNativeBristolReceipts = (
   expected: readonly { runId: string; stepId: string; attempt: number }[],
-) => Promise<{
-  reports: readonly { id: string; rows: number; dispatches: number }[];
-  failedReportIds: readonly string[];
-}>;
+) => Promise<RetainedBristolWindow>;
 
 // The production Function supplies the native Blob adapter directly. Its input
 // is derived only from independently enumerated Turso runs and workflow events.
@@ -216,9 +213,9 @@ export const forwardBristolVercelSource = (readNative: ReadNativeBristolReceipts
     });
 
     return yield* projectBristolLedger(
-      { ...evidence, failedReportIds: native.failedReportIds },
+      evidence,
       pins,
       yield* Config.Redacted("BRISTOL_PROJECTION_HMAC_KEY"),
-      native.reports,
+      native,
     );
   });

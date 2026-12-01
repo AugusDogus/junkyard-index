@@ -11,6 +11,14 @@ export const ObservationDay = Schema.Literals(["2026-11-30", "2026-12-01", "2026
 export const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const runCounts = Schema.Array(Schema.Natural).check(Schema.isMaxLength(16));
 
+export const BristolRetentionArchive = Schema.Struct({
+  day: Schema.Literal("2026-12-02"),
+  objects: Schema.Natural.check(Schema.isBetween({ minimum: 1, maximum: 1256 })),
+  bytes: Schema.Natural.check(Schema.isBetween({ minimum: 1, maximum: 2 * 1024 * 1024 })),
+  manifestSha256: Digest,
+  ciphertextSha256: Digest,
+}).check(Schema.makeFilter(({ bytes, objects }) => bytes >= objects && bytes <= objects * 16384));
+
 export const LedgerProjection = Schema.Struct({
   kind: Schema.Literal("bristol-ledger-v1"),
   day: ObservationDay,
@@ -20,9 +28,20 @@ export const LedgerProjection = Schema.Struct({
   logClosed: Schema.Boolean,
   nativeDeliveryReports: Schema.optional(Schema.Natural.check(Schema.isLessThanOrEqualTo(1000))),
   nativeDeliveryFailures: Schema.optional(Schema.Natural.check(Schema.isLessThanOrEqualTo(1000))),
+  archive: Schema.optional(BristolRetentionArchive),
   issues: Schema.Array(LedgerIssue),
   joinDigest: Digest,
-});
+}).check(
+  Schema.makeFilter((ledger) =>
+    ledger.day === "2026-12-02"
+      ? ledger.archive !== undefined &&
+        ledger.chunks > 0 &&
+        ledger.chunks <= 256 &&
+        ledger.nativeDeliveryReports !== undefined &&
+        ledger.archive.objects === ledger.chunks + ledger.nativeDeliveryReports
+      : ledger.archive === undefined,
+  ),
+);
 
 const n = Schema.Natural;
 
