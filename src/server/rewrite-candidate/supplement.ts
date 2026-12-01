@@ -1,11 +1,8 @@
 import { z } from "zod/v4";
 import { compactJson } from "../rewrite-receipts/logs";
-import {
-  DIGEST,
-  HOUR,
-  validatedBuyerHour,
-  WINDOW_START,
-} from "../rewrite-receipts/receipt";
+import { DIGEST, HOUR, validatedBuyerHour } from "../rewrite-receipts/receipt";
+import { windowStartSchema } from "../rewrite-receipts/window";
+import type { SearchWindowStart } from "~/lib/search-observation-period";
 import { sha256 } from "../rewrite-receipts/storage";
 import { replySchema, uuid } from "./stage";
 import { num } from "./ledger";
@@ -73,7 +70,7 @@ const measured = z.strictObject({
 });
 const witness = z.strictObject({
   version: z.literal(1),
-  windowStart: z.literal(WINDOW_START),
+  windowStart: windowStartSchema,
   index,
   buyerSha256: sha,
   workerVersion: z.string().regex(uuid),
@@ -113,33 +110,43 @@ const witness = z.strictObject({
   }),
 });
 
-export function confirmSupplement(
+export function parseSupplement(
   text: string,
   hour: number,
+  start: SearchWindowStart,
+) {
+  const parsed = witness.safeParse(compactJson(text));
+  if (!parsed.success) return null;
+  const r = parsed.data;
+  return r.windowStart === start &&
+    r.index === hour &&
+    r.candidate.hourIndex === hour
+    ? r
+    : null;
+}
+
+export function confirmSupplement(
+  r: z.infer<typeof witness>,
   buyer: Uint8Array,
   slots: readonly (string | null)[],
   workerVersion: string,
   now: number,
   admitted: boolean,
 ) {
-  const result = witness.safeParse(compactJson(text));
-  if (!result.success) return false;
-  const r = result.data;
   if (
-    r.index !== hour ||
-    r.candidate.hourIndex !== hour ||
     sha256(buyer) !== r.buyerSha256 ||
     r.workerVersion !== workerVersion ||
     (r.measured.length > 0 && !admitted)
   )
     return false;
   const source = validatedBuyerHour(
-    hour,
+    r.index,
     compactJson(new TextDecoder("utf-8", { fatal: true }).decode(buyer)),
     now,
+    r.windowStart,
   );
   if (!source) return false;
-  const closed = WINDOW_START + (hour + 1) * HOUR;
+  const closed = r.windowStart + (r.index + 1) * HOUR;
   if (
     r.archivedAt !==
       Math.max(

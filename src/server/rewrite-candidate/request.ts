@@ -5,17 +5,14 @@ import {
   type ShadowSubmission,
 } from "~/lib/search-shadow-batch";
 import { compactJson } from "../rewrite-receipts/logs";
-import {
-  DIGEST,
-  validatedBuyerHour,
-  WINDOW_START,
-} from "../rewrite-receipts/receipt";
+import { DIGEST, validatedBuyerHour } from "../rewrite-receipts/receipt";
+import { windowStartSchema } from "../rewrite-receipts/window";
 import { sha256 } from "../rewrite-receipts/storage";
 
 const hash = z.string().regex(DIGEST);
 export const CandidateCommand = z.strictObject({
   version: z.literal(1),
-  windowStart: z.literal(WINDOW_START),
+  windowStart: windowStartSchema,
   index: z.int().min(0).max(47),
   buyerSha256: hash,
   slot: z.int().min(0).max(15),
@@ -110,6 +107,7 @@ export function replayRequest(
       new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
     ),
     now,
+    c.windowStart,
   );
   const record = hour?.redis.bucket.records[c.record],
     log = hour?.logs.logs[c.logRow];

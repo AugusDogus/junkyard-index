@@ -1,7 +1,8 @@
 import { z } from "zod/v4";
 import { INGESTION_SOURCES } from "~/lib/ingestion-source";
 import { boundedBody } from "../rewrite-receipts/http";
-import { DIGEST, WINDOW_START } from "../rewrite-receipts/receipt";
+import { DIGEST } from "../rewrite-receipts/receipt";
+import { windowStartSchema } from "../rewrite-receipts/window";
 import type { CandidateCommand, CandidateRequest } from "./request";
 
 export const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -21,7 +22,7 @@ const measured = z.object({
 });
 export const replySchema = z.strictObject({
   version: z.literal(1),
-  windowStart: z.literal(WINDOW_START),
+  windowStart: windowStartSchema,
   index: z.int().min(0).max(47),
   buyerSha256: z.string().regex(DIGEST),
   slot: z.int().min(0).max(15),
@@ -109,7 +110,7 @@ export function envelope(
 ): Reply {
   return {
     version: 1,
-    windowStart: WINDOW_START,
+    windowStart: c.windowStart,
     index: c.index,
     buyerSha256: c.buyerSha256,
     slot: c.slot,

@@ -1,3 +1,5 @@
+import type { SearchWindowStart } from "~/lib/search-observation-period";
+import { receiptWindow } from "../rewrite-receipts/window";
 import { authorized, boundedBody } from "../rewrite-receipts/http";
 import { compactJson } from "../rewrite-receipts/logs";
 import {
@@ -5,7 +7,6 @@ import {
   DIGEST,
   filename,
   WINDOW_START,
-  WRITE_END,
 } from "../rewrite-receipts/receipt";
 import {
   createReceipt,
@@ -18,14 +19,14 @@ import { CandidateCommand, replayRequest } from "./request";
 import { envelope, REPLY_BYTES, replySchema, type Stage } from "./stage";
 import {
   confirmSupplement,
+  parseSupplement,
   SUPPLEMENT_BYTES,
   supplementPath,
 } from "./supplement";
 
-export const PREFIX =
-  "https://junkyardindex.com/api/internal/rewrite/candidate/v1/" +
-  WINDOW_START +
-  "/";
+export const candidatePrefix = (start: SearchWindowStart) =>
+  "https://junkyardindex.com/api/internal/rewrite/candidate/v1/" + start + "/";
+export const PREFIX = candidatePrefix(WINDOW_START);
 export type Relay = {
   verifier?: string;
   now: () => number;
@@ -44,6 +45,7 @@ const answer = (status: number, bytes?: Uint8Array<ArrayBuffer> | string) =>
   });
 
 async function replay(c: CandidateCommand, deps: Relay, signal: AbortSignal) {
+  const { writeEnd } = receiptWindow(c.windowStart);
   const storage = deps.storage(),
     ledger = deps.ledger(),
     stage = deps.stage();
@@ -53,7 +55,7 @@ async function replay(c: CandidateCommand, deps: Relay, signal: AbortSignal) {
   const req = replayRequest(bytes, c, deps.now());
   if (!req) return answer(409);
   const claim = sha256(JSON.stringify([c, stage.version]));
-  if (!acceptsWrite(receipt, deps.now())) return answer(409);
+  if (!acceptsWrite(receipt, deps.now(), c.windowStart)) return answer(409);
   const state = await ledger.reserve(
     c.index,
     c.slot,
@@ -65,13 +67,13 @@ async function replay(c: CandidateCommand, deps: Relay, signal: AbortSignal) {
   let saved = await storage.read(key);
   if (!saved && state === "fresh") {
     const startedAt = deps.now();
-    if (!acceptsWrite(receipt, startedAt)) return answer(409);
+    if (!acceptsWrite(receipt, startedAt, c.windowStart)) return answer(409);
     const result = await stage.search(
       req,
       AbortSignal.any([signal, AbortSignal.timeout(4000)]),
     );
     const finishedAt = deps.now();
-    if (finishedAt < startedAt || finishedAt >= WRITE_END) return answer(409);
+    if (finishedAt < startedAt || finishedAt >= writeEnd) return answer(409);
     const reply = Buffer.from(
       JSON.stringify(envelope(c, stage.version, startedAt, finishedAt, result)),
     );
@@ -104,15 +106,16 @@ async function replay(c: CandidateCommand, deps: Relay, signal: AbortSignal) {
   if (!parsed.success) throw Error("Invalid stored candidate receipt.");
   const r = parsed.data;
   if (
+    r.windowStart !== c.windowStart ||
     r.index !== c.index ||
     r.slot !== c.slot ||
     r.buyerSha256 !== c.buyerSha256 ||
     r.challenge !== c.challenge ||
     r.requestSha256 !== c.requestSha256 ||
     r.workerVersion !== stage.version ||
-    !acceptsWrite(receipt, r.startedAt) ||
+    !acceptsWrite(receipt, r.startedAt, c.windowStart) ||
     r.finishedAt < r.startedAt ||
-    r.finishedAt >= WRITE_END ||
+    r.finishedAt >= writeEnd ||
     r.finishedAt > deps.now() ||
     r.result.hits.length > Math.min(req.spec.hitsPerPage, r.result.nbHits) ||
     JSON.stringify(r) !== text
@@ -135,32 +138,40 @@ const jsonRequest = (request: Request) =>
 const utf8 = (bytes: Uint8Array) =>
   new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 
-async function admit(request: Request, deps: Relay) {
+async function admit(request: Request, deps: Relay, start: SearchWindowStart) {
   if (request.method !== "POST") return answer(405);
   if (!jsonRequest(request)) return answer(415);
   const bytes = await boundedBody(request, 192);
   if (!bytes) return answer(413);
   const record = admission.safeParse(compactJson(utf8(bytes)));
-  if (!record.success) return answer(400);
+  if (!record.success || record.data.windowStart !== start) return answer(400);
   const { index, buyerSha256 } = record.data;
   const receipt = { kind: "buyer", index } as const;
-  if (!acceptsWrite(receipt, deps.now())) return answer(409);
+  if (!acceptsWrite(receipt, deps.now(), start)) return answer(409);
   const buyer = await readReceipt(deps.storage(), filename(receipt));
   if (!buyer || sha256(buyer) !== buyerSha256) return answer(409);
   // Only the first positively acknowledged claim may authorize expensive SQL.
   try {
     const granted = await deps.ledger().admit(index, buyerSha256);
-    return answer(granted && acceptsWrite(receipt, deps.now()) ? 201 : 409);
+    return answer(
+      granted && acceptsWrite(receipt, deps.now(), start) ? 201 : 409,
+    );
   } catch {
     return answer(409);
   }
 }
 
-async function supplement(request: Request, deps: Relay, index: number) {
+async function supplement(
+  request: Request,
+  deps: Relay,
+  index: number,
+  start: SearchWindowStart,
+) {
   const key = supplementPath(index);
+  const { writeEnd } = receiptWindow(start);
   if (request.method === "GET") {
     const bytes = await readReceipt(deps.storage(), key);
-    if (deps.now() >= WRITE_END) return answer(410);
+    if (deps.now() >= writeEnd) return answer(410);
     return bytes === null ? answer(404) : answer(200, bytes);
   }
   if (request.method !== "PUT") return answer(405);
@@ -169,6 +180,8 @@ async function supplement(request: Request, deps: Relay, index: number) {
   const bytes = await boundedBody(request, SUPPLEMENT_BYTES);
   if (!bytes) return answer(413);
   const receipt = { kind: "buyer", index } as const;
+  const witness = parseSupplement(utf8(bytes), index, start);
+  if (!witness) return answer(400);
   const storage = deps.storage(),
     ledger = deps.ledger();
   const buyer = await readReceipt(storage, filename(receipt));
@@ -177,8 +190,7 @@ async function supplement(request: Request, deps: Relay, index: number) {
   const admitted = await ledger.admitted(index, sha256(buyer));
   if (
     !confirmSupplement(
-      utf8(bytes),
-      index,
+      witness,
       buyer,
       slots,
       deps.stage().version,
@@ -187,35 +199,38 @@ async function supplement(request: Request, deps: Relay, index: number) {
     )
   )
     return answer(400);
-  if (!acceptsWrite(receipt, deps.now())) return answer(410);
+  if (!acceptsWrite(receipt, deps.now(), start)) return answer(410);
   return answer(await createReceipt(storage, key, bytes));
 }
 
 export async function serveCandidate(
   request: Request,
   deps: Relay,
+  start: SearchWindowStart = WINDOW_START,
 ): Promise<Response> {
-  if (!request.url.startsWith(PREFIX)) return answer(404);
+  const prefix = candidatePrefix(start);
+  const { writeEnd } = receiptWindow(start);
+  if (!request.url.startsWith(prefix)) return answer(404);
   if (!authorized(request, deps.verifier)) return answer(401);
-  if (deps.now() >= WRITE_END) return answer(410);
-  const path = request.url.slice(PREFIX.length);
+  if (deps.now() >= writeEnd) return answer(410);
+  const path = request.url.slice(prefix.length);
   try {
-    if (path === "admit") return await admit(request, deps);
+    if (path === "admit") return await admit(request, deps, start);
     const fixed = /^(buyer|slots|candidate)\/([0-3][0-9]|4[0-7])\.json$/.exec(
       path,
     );
     if (fixed) {
       const index = Number(fixed[2]),
         receipt = { kind: "buyer", index } as const;
-      if (!acceptsWrite(receipt, deps.now())) return answer(409);
+      if (!acceptsWrite(receipt, deps.now(), start)) return answer(409);
       if (fixed[1] === "candidate")
-        return await supplement(request, deps, index);
+        return await supplement(request, deps, index, start);
       if (request.method !== "GET") return answer(405);
       const body =
         fixed[1] === "buyer"
           ? await readReceipt(deps.storage(), filename(receipt))
           : JSON.stringify(await deps.ledger().digests(index));
-      if (deps.now() >= WRITE_END) return answer(410);
+      if (deps.now() >= writeEnd) return answer(410);
       return body === null ? answer(404) : answer(200, body);
     }
     if (path !== "replay") return answer(404);
@@ -232,11 +247,13 @@ export async function serveCandidate(
         new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body),
       ),
     );
-    if (!c.success) return answer(400);
-    if (!acceptsWrite({ kind: "buyer", index: c.data.index }, deps.now()))
+    if (!c.success || c.data.windowStart !== start) return answer(400);
+    if (
+      !acceptsWrite({ kind: "buyer", index: c.data.index }, deps.now(), start)
+    )
       return answer(409);
     const result = await replay(c.data, deps, request.signal);
-    return deps.now() >= WRITE_END ? answer(410) : result;
+    return deps.now() >= writeEnd ? answer(410) : result;
   } catch {
     return answer(503);
   }

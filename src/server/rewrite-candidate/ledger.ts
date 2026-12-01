@@ -1,19 +1,17 @@
+import type { SearchWindowStart } from "~/lib/search-observation-period";
+import { receiptWindow } from "../rewrite-receipts/window";
 import { z } from "zod/v4";
-import {
-  AUDIT_END,
-  DIGEST,
-  HOUR,
-  WRITE_END,
-  WINDOW_START,
-} from "../rewrite-receipts/receipt";
+import { DIGEST, HOUR, WINDOW_START } from "../rewrite-receipts/receipt";
 
 export const num = (i: number) => String(i).padStart(2, "0");
 export const slotPath = (i: number, s: number) =>
   "candidate-slots/" + num(i) + "/" + num(s) + ".json";
-export const ledgerKey = (i: number) =>
-  "junkyard-index:rewrite:candidate:v1:" + WINDOW_START + ":" + num(i);
-export const admissionKey = (i: number) => ledgerKey(i) + ":scan";
-const auditSeconds = AUDIT_END / 1000;
+export const ledgerKey = (i: number, start: SearchWindowStart = WINDOW_START) =>
+  "junkyard-index:rewrite:candidate:v1:" + start + ":" + num(i);
+export const admissionKey = (
+  i: number,
+  start: SearchWindowStart = WINDOW_START,
+) => ledgerKey(i, start) + ":scan";
 
 export const admitScript = `
 local now = redis.call('TIME')
@@ -83,24 +81,24 @@ export type SlotLedger = {
   ) => Promise<boolean>;
   digests: (index: number) => Promise<(string | null)[]>;
 };
-export function slotLedger(evalScript: Eval): SlotLedger {
+export function slotLedger(
+  evalScript: Eval,
+  start: SearchWindowStart = WINDOW_START,
+): SlotLedger {
+  const { writeEnd, auditEnd } = receiptWindow(start);
+  const auditSeconds = auditEnd / 1000;
   const field = (s: number) => "slot:" + s;
   return {
     admit: async (i, buyer) =>
       (await evalScript(
         admitScript,
-        [admissionKey(i)],
-        [
-          buyer,
-          WINDOW_START + (i + 1) * HOUR + 720000,
-          WRITE_END,
-          auditSeconds,
-        ],
+        [admissionKey(i, start)],
+        [buyer, start + (i + 1) * HOUR + 720000, writeEnd, auditSeconds],
       )) === 1,
     admitted: async (i, buyer) =>
       (await evalScript(
         "return redis.call('GET',KEYS[1])",
-        [admissionKey(i)],
+        [admissionKey(i, start)],
         [],
       )) === buyer,
     reserve: async (i, s, id, predicate) =>
@@ -112,13 +110,13 @@ export function slotLedger(evalScript: Eval): SlotLedger {
         .parse(
           await evalScript(
             reserveScript,
-            [ledgerKey(i)],
+            [ledgerKey(i, start)],
             [
               field(s),
               id,
               predicate,
-              WINDOW_START + (i + 1) * HOUR + 720000,
-              WRITE_END,
+              start + (i + 1) * HOUR + 720000,
+              writeEnd,
               auditSeconds,
             ],
           ),
@@ -126,7 +124,7 @@ export function slotLedger(evalScript: Eval): SlotLedger {
     finish: async (i, s, id, digest) =>
       (await evalScript(
         finishScript,
-        [ledgerKey(i)],
+        [ledgerKey(i, start)],
         [field(s), id, digest],
       )) === 1,
     digests: async (i) =>
@@ -135,7 +133,7 @@ export function slotLedger(evalScript: Eval): SlotLedger {
           z.union([z.string().regex(DIGEST), z.literal("pending"), z.null()]),
         )
         .length(16)
-        .parse(await evalScript(slotsScript, [ledgerKey(i)], []))
+        .parse(await evalScript(slotsScript, [ledgerKey(i, start)], []))
         .map((v) => (v === "pending" ? null : v)),
   };
 }
