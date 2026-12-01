@@ -12,7 +12,7 @@ import {
   createSubscriptionCheckout,
   type SubscriptionCheckoutBlocked,
 } from "~/server/subscription-checkout";
-import { rememberPlanTierFromSnapshot } from "~/server/billing/user-plan";
+import { beginTierSnapshot } from "~/server/billing/user-plan";
 
 function checkoutBlockedMessage(result: SubscriptionCheckoutBlocked): string {
   switch (result.reason) {
@@ -91,16 +91,17 @@ export const subscriptionRouter = createTRPCRouter({
 
   getAccountOverview: protectedProcedure.query(async ({ ctx }) => {
     try {
+      using snapshot = beginTierSnapshot(ctx.user.id, null);
       const overview = await polarBillingGateway.getAccountOverview(
         ctx.user.id,
       );
       if (overview.kind === "active") {
-        rememberPlanTierFromSnapshot(ctx.user.id, overview.tier);
+        snapshot.remember(overview.tier);
       } else if (
         overview.kind === "none" ||
         overview.kind === "needs_attention"
       ) {
-        rememberPlanTierFromSnapshot(ctx.user.id, "free");
+        snapshot.remember("free");
       }
       return overview;
     } catch (cause) {

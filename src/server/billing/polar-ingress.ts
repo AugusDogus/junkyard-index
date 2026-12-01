@@ -4,6 +4,8 @@ import {
   resolvePlanTierFromCustomerState,
   type EntitlementProduct,
 } from "./plan-tier";
+import type { PlanTierService } from "./plan-tier-service";
+import { polarTime } from "./polar-admission-event";
 import type { admitPolarEvent, PolarEvent } from "./polar-admission";
 import type {
   PolarEffectClaim,
@@ -18,6 +20,7 @@ interface Receiver {
   organizationId: string;
   secret: string;
   products: readonly EntitlementProduct[];
+  beginTierSnapshot: PlanTierService["beginTierSnapshot"];
   admit(event: PolarEvent, tier: PlanTier): ReturnType<typeof admitPolarEvent>;
   claim(
     delivery: string,
@@ -74,7 +77,14 @@ export async function receivePolarWebhook(
     );
     if (tier.kind !== "resolved") return conflict();
 
+    const stateAt = polarTime(event.occurredAt);
+    if (!stateAt) return conflict();
+    using snapshot =
+      event.type === "customer.state_changed"
+        ? receiver.beginTierSnapshot(event.externalId, stateAt)
+        : undefined;
     const admission = await receiver.admit(event, tier.tier);
+    if (admission.status === "applied") snapshot?.remember(tier.tier);
     if (admission.status === "conflict") return conflict();
     if (!("effectDeliveryId" in admission)) return retry();
     const delivery = admission.effectDeliveryId;

@@ -102,6 +102,42 @@ describe("getPlanTier caching", () => {
     expect(polar.calls()).toBe(2);
   });
 
+  test("a Polar read already in flight cannot re-cache paid access after an admitted downgrade", async () => {
+    const result = Promise.withResolvers<CustomerStateLike>();
+    const service = createPlanTierService({
+      fetchCustomerState: () => result.promise,
+      resolveTier: () => "full",
+    });
+    const read = service.getAuthoritativePlanTier("owner");
+    {
+      using downgrade = service.beginTierSnapshot(
+        "owner",
+        "2026-11-30T12:30:00.123456Z",
+      );
+      downgrade.remember("free");
+    }
+    result.resolve(LITE_STATE);
+    await read;
+    expect(await service.getPlanTier("owner")).toBe("free");
+  });
+
+  test("a committed downgrade replaces an older paid read that returned during admission", async () => {
+    const result = Promise.withResolvers<CustomerStateLike>();
+    const service = createPlanTierService({
+      fetchCustomerState: () => result.promise,
+      resolveTier: () => "full",
+    });
+    const read = service.getAuthoritativePlanTier("owner");
+    using downgrade = service.beginTierSnapshot(
+      "owner",
+      "2026-11-30T12:30:00.123456Z",
+    );
+    result.resolve(LITE_STATE);
+    expect(await read).toBe("full");
+    downgrade.remember("free");
+    expect(await service.getPlanTier("owner")).toBe("free");
+  });
+
   test("reuses a tier resolved from an existing customer snapshot", async () => {
     const test = createTestService(createFakePolar(LITE_STATE));
 

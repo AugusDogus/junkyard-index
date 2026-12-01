@@ -7,6 +7,7 @@ import { admitPolarEvent } from "./polar-admission";
 import { claimPolarEffect, finishPolarEffect } from "./polar-admission-outbox";
 import { deliverPolarEffect } from "./polar-effects";
 import { receivePolarWebhook } from "./polar-ingress";
+import { beginTierSnapshot } from "./user-plan";
 
 export const readLegacyPolarCustomer = (externalId: string) =>
   polarClient.customers.getExternal(
@@ -42,6 +43,7 @@ export function receiveLegacyWebhook(request: Request, generation: string) {
     organizationId: scope.organizationId,
     secret: env.POLAR_WEBHOOK_SECRET,
     products: entitlementBillingProducts,
+    beginTierSnapshot,
     admit: (event, tier) =>
       admitPolarEvent(db, scope, event, tier, readLegacyPolarCustomer),
     claim: (delivery, kind, token) =>
