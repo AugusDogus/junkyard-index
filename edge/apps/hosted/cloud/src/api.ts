@@ -103,8 +103,8 @@ export default Api.make(
   Effect.gen(function* () {
     const database = yield* requestDatabase;
 
-    return {
-      fetch: Effect.gen(function* () {
+    const handle = (caller: "http" | "marketing") =>
+      Effect.gen(function* () {
         const req = yield* HttpServerRequest.HttpServerRequest;
 
         const url = new URL(req.originalUrl);
@@ -138,7 +138,10 @@ export default Api.make(
         )
           return HttpServerResponse.empty({ status: 404 });
 
-        if (!(yield* hasOracleAccess(req.headers.authorization)))
+        if (caller === "marketing" && !(guestSearch || browse || yard || catalog || slug))
+          return HttpServerResponse.empty({ status: 404 });
+
+        if (caller === "http" && !(yield* hasOracleAccess(req.headers.authorization)))
           return HttpServerResponse.empty({ status: 401 });
 
         if (guestSearch)
@@ -167,6 +170,25 @@ export default Api.make(
           Effect.tapCause(reportFailure("api.read")),
           Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
         );
+      });
+
+    return {
+      fetch: handle("http"),
+      ...Api.of({
+        readInventory: (request) =>
+          handle("marketing").pipe(
+            Effect.tapCause(reportFailure("api.read")),
+            Effect.catchTag("SqlError", () =>
+              Effect.succeed(HttpServerResponse.empty({ status: 503 })),
+            ),
+            Effect.provideService(
+              HttpServerRequest.HttpServerRequest,
+              HttpServerRequest.fromWeb(request),
+            ),
+            Effect.map((response) =>
+              HttpServerResponse.toWeb(response, { withoutBody: request.method === "HEAD" }),
+            ),
+          ),
       }),
     };
   }),
