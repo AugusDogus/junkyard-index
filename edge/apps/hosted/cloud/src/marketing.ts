@@ -1,3 +1,4 @@
+import { permitsRolloutRead, readRolloutGrant } from "./infrastructure/rollout-read-grant.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { ingressBindings } from "../alchemy.ingress.ts";
 import { readStage, isBuyerRead, rehearsalOwner } from "./infrastructure/marketing-ingress.ts";
@@ -9,7 +10,7 @@ import { buyerTelemetryResponse } from "./telemetry/posthog.ts";
 import { buyerTelemetry, telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
-import { Config, Effect, Option, Predicate, Schema } from "effect";
+import { Clock, Config, Effect, Option, Predicate, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { getSessionCookie } from "better-auth/cookies";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
@@ -99,7 +100,17 @@ const serve = Effect.fnUntraced(function* (
   const stage = readStage(Schema.is(Schema.String)(setting) ? setting : undefined, url.origin);
 
   if (stage === "private") {
-    if (!(yield* hasOracleAccess(request.headers.authorization)))
+    if (
+      !(yield* hasOracleAccess(request.headers.authorization)) &&
+      !permitsRolloutRead(
+        readRolloutGrant(env.JUNKYARD_ROLLOUT_READ_GRANT),
+        url,
+        request.method,
+        request.headers.cookie,
+        request.headers.authorization,
+        yield* Clock.currentTimeMillis,
+      )
+    )
       return HttpServerResponse.empty({ status: 401 });
   } else {
     if (request.method !== "GET" && request.method !== "HEAD")
