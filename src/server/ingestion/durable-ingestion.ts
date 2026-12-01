@@ -39,6 +39,9 @@ import { validateDurableSourceRuns } from "./durable-source-validation";
 import { CrawlTraffic, crawlTraffic } from "./crawl-traffic";
 import { observeCrawlHttp } from "./crawl-http-observer";
 import { deliverCrawlEvidence } from "./crawl-evidence-delivery";
+import { collectPypNative, pypArchiveWriter } from "./pyp-native-capture";
+import { observePypNativeChunk } from "./pyp-native-observer";
+import type { SealPypChunk } from "./pyp-native-checkpoint";
 import { fetchDurableSourceChunk } from "./durable-source-fetch";
 import { IngestionDay } from "./ingestion-day";
 import type { IngestionPassPlan } from "./ingestion-pass-orchestrator";
@@ -202,7 +205,22 @@ export async function runDurableSourceChunk<
   if (params.mayFetch && !params.mayFetch(params.cursor))
     return { status: "unadmitted", cursor: params.cursor };
 
-  const fetched = await fetchWithCrawlEvidence(params.cursor).catch(
+  let sealPypChunk: SealPypChunk | undefined;
+  const fetchChunk = async () => {
+    const key = env.PYP_NATIVE_ARCHIVE_KEY;
+    if (params.cursor.source !== "pyp" || !key)
+      return fetchWithCrawlEvidence(params.cursor);
+    const collector = collectPypNative(
+      params.runId,
+      pypArchiveWriter(key, params.runId),
+    );
+    const observed = await observePypNativeChunk(collector.capture, () =>
+      fetchWithCrawlEvidence(params.cursor),
+    );
+    if (observed.complete) sealPypChunk = collector.seal;
+    return observed.value;
+  };
+  const fetched = await fetchChunk().catch(
     async (error: unknown) => {
       const deferral = ProviderChunkClock.deferralOf(error);
       if (deferral)
@@ -237,6 +255,7 @@ export async function runDurableSourceChunk<
     runId: params.runId,
     requestedCursor: params.cursor,
     fetched,
+    sealPypChunk,
   });
   if (process.env.VERCEL_ENV === "production") {
     try {
