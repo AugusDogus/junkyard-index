@@ -6,7 +6,8 @@ import { test } from "node:test";
 import { z } from "zod";
 import { observeCrawlHttp } from "./crawl-http-observer";
 import { CrawlTraffic, crawlTraffic } from "./crawl-traffic";
-import { permittedYardGet } from "./permitted-yard-get";
+import type { CrawlDocumentAttempt } from "./crawl-permit";
+import { permittedCrawlDocument, permittedYardGet } from "./permitted-yard-get";
 
 async function listen(server: Server) {
   server.listen(0, "127.0.0.1");
@@ -259,6 +260,171 @@ test("Bristol fallback sends only after admission for its new run and UTC day", 
       })
       .parse(JSON.parse(requests[1]?.body ?? ""));
     assert.equal(JSON.parse(requests[2]?.body ?? "").id, accepted.attempt.id);
+  } finally {
+    for (const server of [yard, authority]) {
+      server.closeAllConnections();
+      if (server.listening)
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+});
+
+test("admitted GET and POST documents bind the exact socket, result and challenge observation", async () => {
+  const acceptance = z.object({
+    id: z.string().uuid(),
+    destination: z.object({
+      kind: z.string(),
+      method: z.string().optional(),
+      localYard: z.string().optional(),
+      url: z.string(),
+    }),
+  });
+  const completion = z.object({
+    id: z.string().uuid(),
+    outcome: z.object({
+      kind: z.string(),
+      status: z.number().optional(),
+      challenge: z.boolean().optional(),
+    }),
+  });
+  const admissions: string[] = [];
+  const completions: string[] = [];
+  const upstream: {
+    method: string | undefined;
+    path: string | undefined;
+    body: Buffer;
+  }[] = [];
+  const yard = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    upstream.push({
+      method: req.method,
+      path: req.url,
+      body: Buffer.concat(chunks),
+    });
+    assert.equal(req.headers.authorization, undefined);
+    if (req.url === "/reset") {
+      req.socket.destroy();
+      return;
+    }
+    if (req.url === "/redirect") {
+      res.writeHead(307, { location: "/never-follow" }).end();
+      return;
+    }
+    if (req.url === "/body-block") {
+      res.writeHead(404).end("challenge");
+      return;
+    }
+    if (req.url === "/header-block") {
+      res.writeHead(200, { "cf-mitigated": "challenge" }).end("fixture");
+      return;
+    }
+    res.end("complete");
+  });
+  const authority = createServer(async (req, res) => {
+    assert.equal(req.headers.authorization, "Bearer loopback");
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString();
+    if (req.url === "/v1/vercel/finish") {
+      completions.push(body);
+      res.writeHead(204).end();
+      return;
+    }
+    assert.equal(req.url, "/v1/vercel/admit");
+    admissions.push(body);
+    res.end(JSON.stringify({ decision: "send", validForMs: 1000 }));
+  });
+  try {
+    const origin = await listen(yard);
+    const budget = { origin: await listen(authority), key: "loopback" };
+    const exact = ' { "MakeID": 12, "value": "café" }\n';
+    const post = (path: string): CrawlDocumentAttempt => ({
+      source: "pullapart",
+      destination: { kind: "inventory", localYard: "3", url: origin + path },
+      wire: { method: "POST", body: exact },
+    });
+    const call = (attempt: CrawlDocumentAttempt) =>
+      permittedCrawlDocument(
+        budget,
+        attempt,
+        { "content-type": "application/json" },
+        AbortSignal.timeout(2000),
+        async (response, { id, receivedAt, markChallenge }) => {
+          assert.equal(
+            id,
+            acceptance.parse(JSON.parse(admissions.at(-1) ?? "{}")).id,
+          );
+          assert.ok(
+            Number.isSafeInteger(receivedAt) &&
+              Math.abs(Date.now() - receivedAt) < 2000,
+          );
+          assert.equal(completions.length, admissions.length - 1);
+          const body = await new Response(response.body).text();
+          if (body === "challenge") markChallenge();
+          return { status: response.status, body };
+        },
+      );
+    const discovery = {
+      kind: "discovery",
+      method: "GET",
+      url: origin + "/locations",
+    } as const;
+    assert.deepEqual(
+      await call({
+        source: "pullapart",
+        destination: discovery,
+        wire: { method: "GET" },
+      }),
+      { status: 200, body: "complete" },
+    );
+    assert.deepEqual(
+      acceptance.parse(JSON.parse(admissions[0] ?? "{}")).destination,
+      discovery,
+    );
+    assert.deepEqual(await call(post("/search")), {
+      status: 200,
+      body: "complete",
+    });
+    assert.equal((await call(post("/redirect"))).status, 307);
+    await assert.rejects(call(post("/reset")), /reached socket dispatch/);
+    for (const path of ["/body-block", "/header-block"])
+      await assert.rejects(call(post(path)), /challenged admitted crawl/);
+    assert.deepEqual(
+      upstream.map((r) => [r.method, r.path]),
+      [
+        ["GET", "/locations"],
+        ["POST", "/search"],
+        ["POST", "/redirect"],
+        ["POST", "/reset"],
+        ["POST", "/body-block"],
+        ["POST", "/header-block"],
+      ],
+    );
+    for (const row of upstream.slice(1))
+      assert.deepEqual(row.body, Buffer.from(exact));
+    const actual = completions.map((body) =>
+      completion.parse(JSON.parse(body)),
+    );
+    assert.deepEqual(
+      actual.map((row) => row.id),
+      admissions.map((body) => acceptance.parse(JSON.parse(body)).id),
+    );
+    assert.deepEqual(
+      actual.map((row) => [
+        row.outcome.kind,
+        row.outcome.status,
+        row.outcome.challenge,
+      ]),
+      [
+        ["response", 200, false],
+        ["response", 200, false],
+        ["response", 307, false],
+        ["unanswered", undefined, undefined],
+        ["response", 404, true],
+        ["response", 200, true],
+      ],
+    );
   } finally {
     for (const server of [yard, authority]) {
       server.closeAllConnections();

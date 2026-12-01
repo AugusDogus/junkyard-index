@@ -4,7 +4,8 @@ import { Client, DecoratorHandler, fetch as wireFetch } from "undici/index.js";
 import type { BristolRun } from "./bristol-run";
 import { bristolRequestOrigin, withCrawlYard } from "./crawl-traffic";
 import {
-  admitYardGet,
+  admitCrawlDocument,
+  type CrawlDocumentAttempt,
   finishYardGet,
   type AttemptOutcome,
   type CrawlBudget,
@@ -16,7 +17,27 @@ export type CrawlDocumentResponse = Pick<
   "status" | "headers" | "url" | "redirected" | "body"
 >;
 
-export async function permittedYardGet<T>(
+export type CrawlDocumentReceipt = {
+  readonly id: string;
+  readonly receivedAt: number;
+  readonly markChallenge: () => void;
+};
+type DocumentReader<T> = (
+  response: CrawlDocumentResponse,
+  receipt: CrawlDocumentReceipt,
+) => Promise<T>;
+
+export function permittedCrawlDocument<T>(
+  budget: CrawlBudget,
+  attempt: CrawlDocumentAttempt,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  read: DocumentReader<T>,
+): Promise<T> {
+  return sendDocument(budget, attempt, headers, signal, read);
+}
+
+export function permittedYardGet<T>(
   budget: CrawlBudget,
   attempt: YardAttempt & { readonly bristolOrigin?: string },
   headers: Record<string, string>,
@@ -24,14 +45,65 @@ export async function permittedYardGet<T>(
   read: (response: CrawlDocumentResponse) => Promise<T>,
   fallback?: BristolRun,
 ): Promise<T> {
-  const client = new Client(new URL(attempt.url).origin, {
+  return sendDocument(
+    budget,
+    {
+      source: attempt.source,
+      destination: {
+        kind: "inventory",
+        localYard: attempt.yard,
+        url: attempt.url,
+      },
+      wire: { method: "GET" },
+    },
+    headers,
+    signal,
+    read,
+    { origin: attempt.bristolOrigin, fallback },
+  );
+}
+
+async function sendDocument<T>(
+  budget: CrawlBudget,
+  attempt: CrawlDocumentAttempt,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  read: DocumentReader<T>,
+  bristol?: { origin: string | undefined; fallback: BristolRun | undefined },
+): Promise<T> {
+  const { destination, wire } = attempt;
+  if (
+    (destination.kind !== "inventory" && destination.kind !== "discovery") ||
+    (destination.kind === "discovery" &&
+      (destination.method !== "GET" || wire.method !== "GET")) ||
+    (wire.method !== "GET" &&
+      (wire.method !== "POST" || typeof wire.body !== "string"))
+  )
+    throw new Error(
+      "Unsupported physical crawl request. Inventory accepts GET or POST; discovery accepts GET.",
+    );
+  const { url } = destination;
+  const yard =
+    destination.kind === "inventory" ? destination.localYard : undefined;
+  // Snapshot the bytes and headers before asynchronous admission.
+  const method = wire.method;
+  const payload = wire.method === "POST" ? wire.body : undefined;
+  const requestHeaders = { ...headers };
+  const client = new Client(new URL(url).origin, {
     pipelining: 0,
     allowH2: false,
   });
   let attemptId: string | undefined;
-  let outcome: AttemptOutcome = { kind: "unanswered" };
+  const observation: { outcome: AttemptOutcome; receivedAt?: number } = {
+    outcome: { kind: "unanswered" },
+  };
   try {
-    const grant = await admitYardGet(budget, attempt, signal, fallback);
+    const grant = await admitCrawlDocument(
+      budget,
+      attempt,
+      signal,
+      bristol?.fallback,
+    );
     attemptId = grant.id;
     let used = false;
     const dispatcher = client.compose(
@@ -74,12 +146,17 @@ export async function permittedYardGet<T>(
                       value.toString("latin1"),
                     );
                 }
-                outcome = {
+                const retryAfter = observed.get("retry-after");
+                observation.receivedAt = Date.now();
+                observation.outcome = {
                   kind: "response",
                   status,
                   challenge:
                     observed.get("cf-mitigated")?.toLowerCase() === "challenge",
-                  retryAfter: observed.get("retry-after"),
+                  retryAfter:
+                    retryAfter && retryAfter.length > 256
+                      ? "invalid overlength Retry-After"
+                      : retryAfter,
                 };
               }
               return (
@@ -90,34 +167,73 @@ export async function permittedYardGet<T>(
         ),
     );
     const send = () =>
-      withCrawlYard(attempt.url, attempt.yard, () =>
-        wireFetch(attempt.url, {
-          method: "GET",
-          headers,
+      withCrawlYard(url, yard, () =>
+        wireFetch(url, {
+          method,
+          body: payload,
+          headers: requestHeaders,
           redirect: "manual",
           signal,
           dispatcher,
         }),
       );
-    const response = await (attempt.bristolOrigin === undefined
-      ? send()
-      : bristolRequestOrigin.run(attempt.bristolOrigin, send));
+    const response = await (
+      bristol?.origin === undefined
+        ? send()
+        : bristolRequestOrigin.run(bristol.origin, send)
+    ).catch((cause: unknown) => {
+      if (!used)
+        throw new Error(
+          "Crawl attempt " + grant.id + " did not reach socket dispatch.",
+          { cause },
+        );
+      throw new Error(
+        "Crawl attempt " +
+          grant.id +
+          " reached socket dispatch but no complete response was returned. Reconcile the attempt before retrying.",
+        { cause },
+      );
+    });
     const body = response.body;
     if (body !== null && !(body instanceof ReadableStream))
       throw new Error(
         "The crawler transport returned an unsupported response stream.",
       );
-    return await read({
-      status: response.status,
-      redirected: response.redirected,
-      url: response.url,
-      headers: new Headers([...response.headers]),
-      body,
-    });
+    const received = observation.outcome;
+    const receivedAt = observation.receivedAt;
+    if (received.kind !== "response" || receivedAt === undefined)
+      throw new Error(
+        "No terminal headers recorded for crawl attempt " +
+          grant.id +
+          ". Reconcile the attempt.",
+      );
+    const result = await read(
+      {
+        status: response.status,
+        redirected: response.redirected,
+        url: response.url,
+        headers: new Headers([...response.headers]),
+        body,
+      },
+      {
+        id: grant.id,
+        receivedAt,
+        markChallenge() {
+          received.challenge = true;
+        },
+      },
+    );
+    if (!bristol && received.challenge)
+      throw new Error(
+        "The origin challenged admitted crawl attempt " +
+          grant.id +
+          ". Wait for its shared cooldown.",
+      );
+    return result;
   } finally {
     // Wait for terminal transport cleanup before releasing the shared scopes.
     await client.destroy();
     if (attemptId !== undefined)
-      await finishYardGet(budget, attemptId, outcome);
+      await finishYardGet(budget, attemptId, observation.outcome);
   }
 }
