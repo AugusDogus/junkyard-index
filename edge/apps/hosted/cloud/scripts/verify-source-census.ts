@@ -1,0 +1,222 @@
+import assert from "node:assert/strict";
+import { PgClient } from "@effect/sql-pg";
+import { Config, Effect, Redacted, Result, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import type {
+  CensusPart,
+  CensusPlan,
+  CensusVehicle,
+  CensusYard,
+} from "../src/publication/contracts.ts";
+import {
+  censusPartDigest,
+  seedSourceCensusBaseline,
+  openSourceCensus,
+  stageSourceCensusPart,
+  publishSourceCensus,
+  readSourceCensusPlan,
+  previousSourceYardCounts,
+  previousSourceCensus,
+  scopedSourcePrior,
+} from "../src/publication/source.ts";
+
+const start = Date.parse("2026-08-11T09:00:00Z");
+
+const id = {
+  source: "pyp",
+  day: "2026-08-11",
+  runId: "fixture-run",
+  closureSha256: "c".repeat(64),
+} as const;
+
+const yard = (code: string): CensusYard => ({
+  source: "pyp",
+  code,
+  name: code,
+  operator: null,
+  address: null,
+  city: "Dayton",
+  state: "OH",
+  postalCode: null,
+  lat: null,
+  lng: null,
+  websiteUrl: null,
+  phone: null,
+  email: null,
+});
+
+const vehicle = (i: number): CensusVehicle => ({
+  source: "pyp",
+  year: 2000,
+  make: "Ford",
+  model: "Focus",
+  vin: "VIN" + String(i).padStart(5, "0"),
+  locationCode: i % 2 === 0 ? "A" : "B",
+  locationName: i % 2 === 0 ? "A" : "B",
+  locationCity: "Dayton",
+  state: "Ohio",
+  stateAbbr: "OH",
+  lat: 40,
+  lng: -80,
+  color: null,
+  stockNumber: null,
+  imageUrl: null,
+  detailsUrl: null,
+  partsUrl: null,
+  pricesUrl: null,
+  section: null,
+  row: null,
+  space: null,
+  engine: null,
+  trim: null,
+  transmission: null,
+  availableDate: i === 0 ? "2026-08-10" : null,
+});
+
+const parts: CensusPart[] = Array.from({ length: 5 }, (_, ordinal) => {
+  const vehicles = Array.from({ length: 1000 }, (_, i) => vehicle(ordinal * 1000 + i));
+
+  return {
+    ordinal,
+    yards: ordinal === 0 ? [yard("A"), yard("B"), yard("empty")] : [],
+    vehicles,
+    observed: vehicles.map((v) => ({ vin: v.vin, locationCode: v.locationCode })),
+    raw: 1000,
+    processed: 1000,
+    rejected: 0,
+  };
+});
+
+const duplicate = { ...vehicle(0), locationCode: "B", locationName: "B" };
+
+parts.push({
+  ordinal: 5,
+  yards: [],
+  vehicles: [duplicate],
+  observed: [{ vin: duplicate.vin, locationCode: "B" }],
+  raw: 1,
+  processed: 1,
+  rejected: 0,
+});
+
+const [firstPart, ...remainingParts] = parts;
+
+assert(firstPart);
+
+const plan: CensusPlan = {
+  ...id,
+  startedAt: start,
+  parts: [censusPartDigest(firstPart), ...remainingParts.map(censusPartDigest)],
+  priorAccepted: 5000,
+  yards: [
+    { code: "A", disposition: "accepted" },
+    { code: "B", disposition: "accepted" },
+    { code: "empty", disposition: "accepted" },
+    { code: "sealed", disposition: "preserved" },
+  ],
+  expected: { raw: 5001, processed: 5001, rejected: 0, unique: 5000 },
+};
+
+const verify = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`INSERT INTO inventory.publication_bootstrap VALUES(true,repeat('b',64),12,0,0,0)`;
+  assert(Result.isFailure(yield* Effect.result(openSourceCensus(plan))));
+  yield* seedSourceCensusBaseline({
+    source: "pyp",
+    runId: "legacy",
+    publishedAt: start - 86400000,
+    accepted: 5000,
+    sha256: "b".repeat(64),
+    yards: [
+      { code: "A", accepted: 2500 },
+      { code: "B", accepted: 2500 },
+    ],
+  });
+  assert.equal((yield* previousSourceCensus("pyp")).accepted, 5000);
+  assert.equal(yield* scopedSourcePrior("pyp", plan.yards), 5000);
+  yield* openSourceCensus(plan);
+  assert.deepEqual(yield* readSourceCensusPlan(id), plan);
+  assert(
+    Result.isFailure(yield* Effect.result(openSourceCensus({ ...plan, priorAccepted: 4999 }))),
+  );
+
+  for (const part of remainingParts.toReversed()) yield* stageSourceCensusPart(id, part);
+  assert(Result.isFailure(yield* Effect.result(publishSourceCensus(id))));
+  assert.deepEqual(yield* sql`SELECT vin FROM inventory.vehicle`, []);
+  assert(
+    Result.isFailure(yield* Effect.result(stageSourceCensusPart(id, { ...firstPart, raw: 0 }))),
+  );
+  yield* stageSourceCensusPart(id, firstPart);
+  yield* stageSourceCensusPart(id, firstPart);
+  // Fail at facet refresh after projecting the inventory, then retry exactly the same staged pages.
+  yield* sql`ALTER TABLE search.facet_count ADD CONSTRAINT fixture_late_failure CHECK (source<>'pyp')`;
+  assert(Result.isFailure(yield* Effect.result(publishSourceCensus(id))));
+  assert.deepEqual(
+    yield* sql`SELECT (SELECT count(*) FROM inventory.vehicle)::integer AS inventory,(SELECT count(*) FROM search.vehicle)::integer AS projected,(SELECT count(*) FROM inventory.crawl_publication)::integer AS published`,
+    [{ inventory: 0, projected: 0, published: 0 }],
+  );
+  yield* sql`ALTER TABLE search.facet_count DROP CONSTRAINT fixture_late_failure`;
+  const r = yield* publishSourceCensus(id);
+  assert.deepEqual(
+    yield* sql`SELECT code,disposition,accepted FROM inventory.source_census_published_yard WHERE code IN ('empty','sealed') ORDER BY code`,
+    [
+      { code: "empty", disposition: "accepted", accepted: 0 },
+      { code: "sealed", disposition: "preserved", accepted: 0 },
+    ],
+  );
+  assert.deepEqual(yield* sql`SELECT sum(vehicles)::integer AS n FROM search.facet_count`, [
+    { n: 5000 },
+  ]);
+  assert.deepEqual(
+    yield* sql`SELECT count(*)::integer AS n FROM inventory.vehicle WHERE first_sighting='yard_backfill'`,
+    [{ n: 5000 }],
+  );
+  assert.equal(r.accepted, 5000);
+  assert.equal(r.observed, 5000);
+  assert.equal(r.yards, 3);
+  assert.deepEqual(yield* publishSourceCensus(id), r);
+  const counts = yield* sql<{ n: number }>`SELECT count(*)::integer AS n FROM search.vehicle`;
+  assert.equal(counts[0]?.n, 5000);
+  assert.deepEqual(yield* previousSourceYardCounts("pyp"), [
+    { code: "A", accepted: 2500 },
+    { code: "B", accepted: 2500 },
+    { code: "empty", accepted: 0 },
+  ]);
+  assert.deepEqual(
+    yield* sql`SELECT location_code,first_sighting,observed_arrival_at FROM inventory.vehicle WHERE vin='VIN00000'`,
+    [{ location_code: "A", first_sighting: "yard_backfill", observed_arrival_at: null }],
+  );
+  assert.deepEqual(yield* sql`SELECT count(*)::integer AS n FROM inventory.source_census_vehicle`, [
+    { n: 0 },
+  ]);
+  yield* Effect.logInfo(
+    "Verified 5,000 first-owner VINs, 5,000 search projections, out-of-order pages, idempotence, empty/preserved yards and rollback.",
+  );
+});
+
+await Effect.runPromise(
+  Effect.gen(function* () {
+    const path = yield* Config.String("TEST_PG_SOCKET").pipe(
+      Effect.flatMap(
+        Schema.decodeUnknownEffect(
+          Schema.String.check(Schema.isPattern(/^\/tmp\/jyi-postgres\.[a-zA-Z0-9]+$/u)),
+        ),
+      ),
+    );
+
+    yield* verify.pipe(
+      Effect.provide(
+        PgClient.layer({
+          url: Redacted.make(
+            "postgresql://" +
+              (yield* Config.String("USER")) +
+              "@localhost/postgres?host=" +
+              encodeURIComponent(path),
+          ),
+          prepare: false,
+          maxConnections: 1,
+        }),
+      ),
+    );
+  }),
+);
