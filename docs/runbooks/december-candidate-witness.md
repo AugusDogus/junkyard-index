@@ -28,6 +28,14 @@ bun run capture:candidate-witness "$evidence" "$hour" "$buyer_sha256" "$worker_v
 
 Each candidate reply records a fresh observer challenge, source and normalized request digests, immutable Worker version, measured times, VINs, sources and count. The challenge originates after the SQL snapshot. A previously consumed slot cannot qualify for a different snapshot. The replayed restricted query preserves effective page size, offset and hidden sources. The private receipt reports delays from the source hour close. Later measurements establish the state observed at replay time.
 
+## Arm the candidate wake
+
+Install the shared `scripts/rewrite/boat-window/wake.sh`, the existing `junkyard-observations@.service` and `junkyard-observations@candidate.timer` as described in the buyer collector runbook. The candidate instance uses its own lock, marker, VM and two role files. On the trusted scheduler create `~/.local/state/junkyard-candidate-observations` with mode 0700. Put the dedicated small VM ID in `vm-id` and the verified immutable Worker version in `worker-version`, each on one line and mode 0600.
+
+Prepare a private resumable VM named `junkyard-index-candidate-dec01` with account environment and monitoring disabled. Install the reviewed edge source and frozen dependencies under `/home/user/repo/edge` and Bun 1.4.4 under `/home/user/.bun/bin/bun`. Use `/home/user/candidate-observations` as the owned mode-0700 evidence directory. Before provisioning the two roles, restrict outbound to exactly `junkyardindex.com` and `us-east-1.pg.psdb.cloud`, with Boat-only inbound and an empty inbound allowlist. Confirm the provider reports the rules as enforced.
+
+After the candidate relay and scoped login are deployed, enable the candidate timer. It starts December 1 at 01:16 UTC, four minutes after the first primary capture. The wake resumes with `--no-env`, confirms the enforced policy, runs at most two due hours and confirms the VM has stopped. Following the final hour, a credential-free judge runs with private networking. A complete capture marker records 48 verified hours. Preserve any missing or delayed measurements in the gate report.
+
 For offline evaluation, provide all 48 primary receipts plus whichever `candidate-NN.json` and `slots-NN.json` files were preserved. The latter is an independently fetched array of 16 nulls or immutable stage response digests. Pass the Worker versions whose deployment provenance was verified.
 
 ```sh
@@ -40,7 +48,7 @@ The report counts globally corroborated requests, stable replays, missing supple
 
 On a clean Boat VM, `bun run check:candidate-witness` starts a disposable loopback Postgres container, applies the real migrations and projection, verifies four denied operations and five privilege regressions, and measures a synthetic search over HTTP. The container is removed and its absence checked.
 
-Candidate measurement expires December 6 at 00:00 UTC. Archive the private files, verify their digests, disable the candidate schedule and close the observer connection. Revoke the candidate relay credential. Revoke the explicit SQL grants and drop only the dedicated witness login from the project branch. Confirm its absence through the trusted branch owner. Do not change shared PUBLIC privileges.
+Candidate measurement expires December 6 at 00:00 UTC. Copy the buyer receipts, candidate supplements, independent slot ledgers and final aggregate to the private project archive. Compare the archive digests with the originals and rerun the offline judge. Count any missing hour explicitly. Once retention is verified, disable the candidate schedule, close the observer connection, revoke the candidate relay credential and revoke the explicit SQL grants. Drop only the dedicated witness login and confirm its absence through the trusted branch owner. Delete the dedicated VM and its private resumable snapshots, then verify the Boat deletion operation. No named snapshots are needed.
 
 The implementation adds $0/month in fixed recurring spend. The maximum for 48 completed hours is 768 stage Worker searches and 96 independent SQL predicate scans, exclusive of scoped metadata and receipt operations. The immutable project-side store and disposable compute use the existing service plans.
 
