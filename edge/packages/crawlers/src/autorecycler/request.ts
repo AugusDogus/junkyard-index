@@ -1,7 +1,7 @@
 import { createHash, createCipheriv, pbkdf2Sync } from "node:crypto";
 import { Schema } from "effect";
 import type { AutoRecyclerDocument } from "./daily.ts";
-import { arioLocationCode, ARIO_CUSTOMER_YARDS } from "./yards.ts";
+import { arioLocationCode, ARIO_CUSTOMER_YARDS, AUTORECYCLER_LOOKUP_PREFIX } from "./yards.ts";
 import template from "./inventory-search.json" with { type: "json" };
 
 const app = "https://app.autorecycler.io";
@@ -26,12 +26,10 @@ type Destination =
   | { kind: "legacy-catalog" }
   | { kind: "legacy-organizations"; ids: readonly string[] };
 
-export interface AutoRecyclerPhysicalRequest {
-  url: string;
-  method: "GET" | "POST";
-  scope: Destination;
-  init: RequestInit;
-}
+export type AutoRecyclerPhysicalRequest = { url: string; scope: Destination } & (
+  | { method: "GET"; init: RequestInit & { method: "GET"; body?: never } }
+  | { method: "POST"; init: RequestInit & { method: "POST"; body: string } }
+);
 
 function digest(data: string) {
   return createHash("sha256").update(data).digest("hex");
@@ -52,6 +50,38 @@ export function autoRecyclerDocumentKey(request: AutoRecyclerDocument) {
     return "legacy/organizations/" + digest(request.ids.join("\n"));
 
   return ["legacy", request.kind, request.asOf, request.before ?? "opening"].join("/");
+}
+
+export function autoRecyclerScope(request: AutoRecyclerDocument): Destination {
+  if (request.kind === "ranks")
+    return { kind: "ario-ranks", quota: arioQuota, yards: request.yards.map(arioLocationCode) };
+
+  if (request.kind === "directory") return { kind: "ario-directory", quota: arioQuota };
+
+  if (request.kind === "organizations") return { kind: "legacy-organizations", ids: request.ids };
+
+  return { kind: "legacy-catalog" };
+}
+
+export function autoRecyclerLocalYards(scope: Destination) {
+  if (scope.kind === "ario-ranks") return [...scope.yards].sort();
+
+  if (scope.kind === "legacy-organizations")
+    return scope.ids.map((id) => AUTORECYCLER_LOOKUP_PREFIX + id).sort();
+
+  return [];
+}
+
+export function autoRecyclerDestination(request: AutoRecyclerDocument) {
+  if (request.kind === "ranks")
+    return { method: "POST", url: api + "/functions/v1/search-inventory" } as const;
+
+  if (request.kind === "directory") return { method: "GET", url: directory } as const;
+
+  return {
+    method: "POST",
+    url: app + "/elasticsearch/" + (request.kind === "organizations" ? "mget" : "msearch"),
+  } as const;
 }
 
 function bubbleBody(plain: string, now: number) {
@@ -138,7 +168,7 @@ export function nativeAutoRecyclerRequest(
       return {
         url: directory,
         method: "GET",
-        scope: { kind: "ario-directory", quota: arioQuota },
+        scope: autoRecyclerScope(request),
         init: { method: "GET", headers, redirect: "manual" },
       };
     const yards = request.yards;
@@ -175,7 +205,7 @@ export function nativeAutoRecyclerRequest(
     return {
       url: api + "/functions/v1/search-inventory",
       method: "POST",
-      scope: { kind: "ario-ranks", quota: arioQuota, yards: yards.map(arioLocationCode) },
+      scope: autoRecyclerScope(request),
       init: { method: "POST", headers, body, redirect: "manual" },
     };
   }
@@ -194,9 +224,7 @@ export function nativeAutoRecyclerRequest(
   return {
     url: app + "/elasticsearch/" + (organizations ? "mget" : "msearch"),
     method: "POST",
-    scope: organizations
-      ? { kind: "legacy-organizations", ids: request.ids }
-      : { kind: "legacy-catalog" },
+    scope: autoRecyclerScope(request),
     init: {
       method: "POST",
       redirect: "manual",

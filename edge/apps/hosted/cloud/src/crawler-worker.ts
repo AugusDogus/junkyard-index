@@ -1,6 +1,7 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
+import { autoRecyclerSchedule } from "./infrastructure/autorecycler-schedule.ts";
 import { BristolCrawl } from "./infrastructure/bristol-workflow.ts";
 import { BristolDaily } from "./infrastructure/bristol-daily.ts";
 import { PypDaily } from "./infrastructure/pyp-workflow.ts";
@@ -20,6 +21,7 @@ export default Crawler.make(
     };
   }),
   Effect.gen(function* () {
+    yield* autoRecyclerSchedule;
     yield* BristolCrawl;
     yield* BristolDaily;
     yield* PypDaily;
