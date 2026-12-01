@@ -28,6 +28,7 @@
     "capture:candidate-witness": "bun src/capture-candidate-witness.ts",
     "sync:candidate-witness": "bun src/sync-candidate-witness.ts",
     "judge:candidate-witness": "bun src/judge-candidate-witness.ts",
+    "judge:search-release": "bun src/judge-search-release.ts",
     "verify:candidate-witness": "bun src/verify-candidate-witness.ts",
     "verify:candidate-reader": "bun src/verify-candidate-reader.ts",
     "check:candidate-witness": "bash check-candidate-witness.sh",
