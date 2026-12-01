@@ -20,6 +20,20 @@ export TEST_CANDIDATE_PG="postgresql://postgres@127.0.0.1:$port/postgres"
 PG_MIGRATION_URL="$TEST_CANDIDATE_PG" bun run --cwd ../../apps/hosted/cloud migrate
 db=(docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres)
 "${db[@]}" < candidate-reader.sql
+# The table owner can issue these grants. A role with table access can produce
+# warnings and zero effective grants when its target lacks grant options.
+"${db[@]}" -v ON_ERROR_STOP=1 <<'SQL'
+CREATE ROLE fixture_grantor;
+GRANT USAGE ON SCHEMA inventory, search TO fixture_grantor;
+GRANT SELECT ON ALL TABLES IN SCHEMA inventory, search TO fixture_grantor;
+SQL
+if grant_output=$( { printf '%s\n' 'SET ROLE fixture_grantor;'; cat candidate-reader-grants.sql; } |
+    "${db[@]}" 2>&1); then
+  echo 'A grant without permission from the table owner passed.' >&2
+  exit 1
+fi
+[[ $grant_output == *'Candidate reader grant verification failed'* ]]
+"${db[@]}" < candidate-reader-grants.sql
 "${db[@]}" <<'SQL'
 BEGIN;
 INSERT INTO inventory.seed(singleton, sha256, yards, vehicles) VALUES(true, repeat('a',64), 1, 1);
