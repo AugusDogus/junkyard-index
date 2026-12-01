@@ -1,7 +1,11 @@
+import {
+  FIRST_SEARCH_WINDOW,
+  type SearchWindowStart,
+} from "~/lib/search-observation-period";
+import { receiptWindow } from "./window";
 import { authorized, boundedBody } from "./http";
 import {
   acceptsWrite,
-  WRITE_END,
   byteLimit,
   filename,
   receiptAt,
@@ -32,22 +36,24 @@ const response = (status: number, bytes?: Uint8Array<ArrayBuffer>) =>
 export async function collectReceipt(
   request: Request,
   deps: Dependencies,
+  start: SearchWindowStart = FIRST_SEARCH_WINDOW,
 ): Promise<Response> {
   if (!authorized(request, deps.verifier)) return response(401);
   const url = new URL(request.url);
-  const receipt = !url.search && receiptAt(url.pathname);
+  const receipt = !url.search && receiptAt(url.pathname, start);
   if (!receipt) return response(404);
   if (request.method !== "GET" && request.method !== "PUT")
     return response(405);
-  if (deps.now() >= WRITE_END) return response(410);
+  const { writeEnd } = receiptWindow(start);
+  if (deps.now() >= writeEnd) return response(410);
   const key = filename(receipt);
   try {
     if (request.method === "GET") {
       const stored = await readReceipt(deps.storage(), key);
-      if (deps.now() >= WRITE_END) return response(410);
+      if (deps.now() >= writeEnd) return response(410);
       return stored === null ? response(404) : response(200, stored);
     }
-    if (!acceptsWrite(receipt, deps.now())) return response(409);
+    if (!acceptsWrite(receipt, deps.now(), start)) return response(409);
     if (request.headers.get("if-none-match") !== "*") return response(428);
     if (
       request.headers
@@ -70,8 +76,8 @@ export async function collectReceipt(
       return response(400);
     }
     const now = deps.now();
-    if (!acceptsWrite(receipt, now)) return response(409);
-    const parsed = validateReceipt(receipt, text, now);
+    if (!acceptsWrite(receipt, now, start)) return response(409);
+    const parsed = validateReceipt(receipt, text, now, start);
     if (!parsed) return response(400);
     const storage = deps.storage();
     if (
