@@ -6,6 +6,12 @@ export interface PlanTierService {
   getPlanTier(userId: string): Promise<PlanTier>;
   getAuthoritativePlanTier(userId: string): Promise<PlanTier>;
   rememberPlanTierFromSnapshot(userId: string, tier: PlanTier): void;
+  beginTierSnapshot(
+    userId: string,
+    stateAt: string | null,
+  ): Disposable & {
+    remember(tier: PlanTier): void;
+  };
 }
 
 export function createPlanTierService(options: {
@@ -26,14 +32,45 @@ export function createPlanTierService(options: {
   } = options;
   const cache = createTierCache(ttlMs);
 
-  const fetchResolved = async (userId: string): Promise<PlanTier> =>
-    resolveTier(await fetchCustomerState(userId));
+  // The ledger orders non-overlapping deliveries. Only concurrent callbacks need a local watermark.
+  const pending = new Map<
+    string,
+    { operations: number; latestEventAt: string | null }
+  >();
+
+  function beginTierSnapshot(userId: string, eventAt: string | null) {
+    const state = pending.get(userId) ?? { operations: 0, latestEventAt: null };
+    const eventAtStart = state.latestEventAt;
+    pending.set(userId, state);
+    state.operations++;
+    return {
+      [Symbol.dispose]() {
+        if (--state.operations === 0) pending.delete(userId);
+      },
+      remember(tier: PlanTier) {
+        if (eventAt === null) {
+          // Polar reads have no event time. A committed signed change takes precedence.
+          if (state.latestEventAt !== eventAtStart) return;
+        } else {
+          if (state.latestEventAt !== null && eventAt <= state.latestEventAt)
+            return;
+          state.latestEventAt = eventAt;
+        }
+        cache.set(userId, tier);
+      },
+    };
+  }
+
+  async function fetchResolved(userId: string): Promise<PlanTier> {
+    using snapshot = beginTierSnapshot(userId, null);
+    const tier = resolveTier(await fetchCustomerState(userId));
+    snapshot.remember(tier);
+    return tier;
+  }
 
   const resolveAuthoritative = async (userId: string): Promise<PlanTier> => {
     try {
-      const tier = await fetchResolved(userId);
-      cache.set(userId, tier);
-      return tier;
+      return await fetchResolved(userId);
     } catch (error) {
       onError(userId, error);
       throw error;
@@ -45,17 +82,14 @@ export function createPlanTierService(options: {
       const cached = cache.get(userId);
       if (cached !== null) return cached;
       try {
-        const tier = await fetchResolved(userId);
-        cache.set(userId, tier);
-        return tier;
+        return await fetchResolved(userId);
       } catch (error) {
         onError(userId, error);
         return "free";
       }
     },
     getAuthoritativePlanTier: resolveAuthoritative,
-    rememberPlanTierFromSnapshot(userId, tier) {
-      cache.set(userId, tier);
-    },
+    rememberPlanTierFromSnapshot: cache.set,
+    beginTierSnapshot,
   };
 }

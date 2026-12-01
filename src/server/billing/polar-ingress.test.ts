@@ -3,6 +3,7 @@ import { admitPolarEvent } from "./polar-admission";
 import { claimPolarEffect, finishPolarEffect } from "./polar-admission-outbox";
 import { describe, expect, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
+import { createPlanTierService } from "./plan-tier-service";
 import { receivePolarWebhook } from "./polar-ingress";
 import { verifyIngress } from "./polar-ingress-wire";
 
@@ -125,6 +126,7 @@ function receiver(overrides: Partial<Receiver> = {}): Receiver {
   return {
     organizationId: customer.organization_id,
     secret: key,
+    beginTierSnapshot: () => ({ remember() {}, [Symbol.dispose]() {} }),
     products: [{ productId: product.id, tier: "full" }],
     admit: async () => ({ status: "duplicate", effectDeliveryId: "canonical" }),
     claim: async () => ({ status: "confirmed" }),
@@ -139,6 +141,103 @@ function receiver(overrides: Partial<Receiver> = {}): Receiver {
 }
 
 describe("pinned Polar webhook", () => {
+  test("refreshes the process tier cache only for a committed customer state before dispatch", async () => {
+    const service = createPlanTierService({
+      fetchCustomerState: async () => ({ activeSubscriptions: [] }),
+      resolveTier: () => "free",
+    });
+    const deliver = (
+      fixture: typeof snapshot | typeof created,
+      admit: Receiver["admit"],
+    ) =>
+      receivePolarWebhook(
+        request(JSON.stringify(fixture)),
+        receiver({
+          beginTierSnapshot: service.beginTierSnapshot,
+          admit,
+          claim: async () => ({ status: "busy" }),
+        }),
+      );
+    for (const status of ["duplicate", "repeated", "stale"] as const) {
+      await deliver(snapshot, async () => ({
+        status,
+        effectDeliveryId: "canonical",
+      }));
+      expect(await service.getPlanTier(customer.external_id)).toBe("free");
+    }
+    for (const status of [
+      "inactive",
+      "fenced",
+      "pending",
+      "conflict",
+    ] as const) {
+      await deliver(snapshot, async () => ({ status }));
+      expect(await service.getPlanTier(customer.external_id)).toBe("free");
+    }
+    await deliver(snapshot, async () => {
+      throw Error("transaction rejected");
+    });
+    await deliver(created, async () => ({
+      status: "applied",
+      effectDeliveryId: "sub",
+    }));
+    expect(await service.getPlanTier(customer.external_id)).toBe("free");
+
+    const result = await deliver(snapshot, async () => ({
+      status: "applied",
+      effectDeliveryId: "state",
+    }));
+    expect(result.status).toBe(503);
+    expect(await service.getPlanTier(customer.external_id)).toBe("full");
+  });
+
+  test("a delayed paid admission cannot supersede a newer committed downgrade", async () => {
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const service = createPlanTierService({
+      fetchCustomerState: async () => ({ activeSubscriptions: [] }),
+      resolveTier: () => "lite",
+    });
+    const data = receiver({
+      beginTierSnapshot: service.beginTierSnapshot,
+      admit: async (event) => {
+        if (event.deliveryId === "paid") {
+          entered.resolve();
+          await resume.promise;
+        }
+        return { status: "applied", effectDeliveryId: event.deliveryId };
+      },
+    });
+    const paid = JSON.stringify({
+      ...snapshot,
+      timestamp: "2026-11-30T13:34:56.123455+01:00",
+    });
+    const free = JSON.stringify({
+      ...snapshot,
+      data: { ...snapshot.data, active_subscriptions: [] },
+    });
+    const delayed = receivePolarWebhook(
+      request(paid, sign(paid, undefined, "paid")),
+      data,
+    );
+    await entered.promise;
+    try {
+      expect(
+        (
+          await receivePolarWebhook(
+            request(free, sign(free, undefined, "free")),
+            data,
+          )
+        ).status,
+      ).toBe(200);
+      expect(await service.getPlanTier(customer.external_id)).toBe("free");
+    } finally {
+      resume.resolve();
+      await delayed;
+    }
+    expect(await service.getPlanTier(customer.external_id)).toBe("free");
+  });
+
   test("validates signed bytes, nested subscription identity and exact event time", async () => {
     for (const fixture of [snapshot, created]) {
       const body = JSON.stringify(fixture, null, 2);
