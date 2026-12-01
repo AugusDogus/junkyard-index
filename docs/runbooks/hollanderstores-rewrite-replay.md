@@ -8,7 +8,7 @@ The positive make catalog must include the verified legacy NHTSA seed and valida
 
 ## Archived qualification
 
-The raw judge uses the pinned legacy connector and its serialized checkpoints, 63 opening and 63 closing body receipts, the pinned positive seed and the recorded negative decodes. The 126 HTTP receipts declare 597,793,840 uncompressed bytes. Thirty-three pairs have identical body hashes. The Kramer closing file predates the named opening file, and eight pairs lack comparable start times. Named phases reproduce the archived qualification. Its capture cohorts do not establish the chronology of a single production run.
+The raw judge uses the pinned legacy connector and its serialized checkpoints, 63 opening and 63 closing body receipts, the pinned positive seed and the recorded negative decodes. The 126 HTTP receipts declare 597,793,840 uncompressed bytes. Thirty-three pairs have identical body hashes. Four pairs record an opening finish before the closing start. The Kramer closing file predates its named opening file. The other 58 pairs lack enough explicit start and finish evidence for this chronology check. Named phases reproduce the archived qualification. Its capture cohorts do not establish the chronology of a single production run.
 
 Run the following in an authorized private environment with both checkouts and their frozen dependencies already installed. The two output directories must be new, owner-only paths outside both checkouts. The harness stores every VIN and vehicle privately. Only the count, receipt digest and difference summary are suitable for a PR.
 
@@ -19,6 +19,30 @@ bash scripts/rewrite/hollanderstores-golden.sh compare "$private_root/golden"
 ```
 
 The judge verifies raw body digests, strict tenant ownership, yard metadata, all 25 fields for every emitted vehicle in order, protected rejected VINs, warnings, per-yard tallies, preserved reasons, accounting and logical request totals. The qualification uses a fixed 2026 clock and an empty prior publication baseline. The ongoing live crawl still requires the actual previous inventory of the publishing yards.
+
+## Measured historical publication
+
+An isolated Boat observer retrieved the public pinned repository at `564e6ffc2515cf14820ade8c9c727e0bf88ec004`. Its outbound policy denied all network during the replay. Ten original request ledgers contained the complete named archive. The available timestamps span November 15 through November 18, 2026. The expected publication SHA-256 was `a493ecbdda775f22d145383857a1a12d5b7bb4f2237e9fa94703b6669aca4cbd`.
+
+| Check | Measured result |
+| --- | --- |
+| Pinned connector through serialized checkpoints | 69 chunks, 63 named openings, 63 named closings and 421 logical make batches. |
+| Original publishing identity | Seven frozen qualification censuses agreed on all 63 publishing yards. Each emitted parts and details link belonged to its original host and numeric tenant. Zero ownership differences. |
+| Inventory | 77,173 processed, 76,132 published, 1,041 rejected, 0 duplicates, 0 excluded and 858 protected VINs. Both the census and the normal source matched all 1,903,300 ordered vehicle fields and all per-yard tallies. |
+| Decoder evidence | 488 archived government HTTP bodies contained 23,693 distinct VIN results and 85,714,128 bytes. 482 recorded original batch membership. Among 21,682 lookup values used by the legacy oracle, 20,806 matched raw response records and 876 matched only the frozen normalized audit. Zero missing or conflicting values. |
+| Candidate source transport | The normal source consumed each of the 126 HTTP roster receipts once, then reused all 63 saved openings. The pinned positive seed satisfied 420 logical batches. One batch reused its original ordered result containing a decoder miss. |
+
+From the same isolated, private environment, generate a fresh golden with this version of the harness. Then run the source and independent qualification checks.
+
+```sh
+bash scripts/rewrite/hollanderstores-golden.sh generate "$private_root/golden"
+bash scripts/rewrite/hollanderstores-golden.sh source "$private_root/golden"
+fixtures="$PWD/.reference/junkyard-index/src/server/ingestion/hollanderstores-test-fixtures"
+bun scripts/rewrite/hollanderstores-qualification.mjs "$fixtures" "$private_root/golden"
+node scripts/rewrite/hollanderstores-lookup-evidence.mjs "$fixtures" "$private_root/golden"
+```
+
+The November 30 00:00–15:00 UTC traffic export independently recorded two successful responses at each of the same 63 yard hosts. It lacks response digests and physical send times. Complete before-and-after daily rate comparisons and accepted Cloudflare days both remain at zero. This offline run made zero yard requests and added $0/month fixed cost.
 
 ## Synthetic comparison
 
