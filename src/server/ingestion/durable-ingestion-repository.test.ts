@@ -708,19 +708,28 @@ describe("durable ingestion repository", () => {
         status: "waiting",
         retryAt: now.getTime() + IngestionSchedule.retryDelayMs,
       });
-      let retryAt = now.getTime();
-      for (
-        let attempt = 2;
-        attempt <= IngestionSchedule.maxAttemptsPerDay;
-        attempt += 1
-      ) {
-        retryAt += IngestionSchedule.retryDelayAfter(attempt - 1);
-        const retry = startedRun(
-          await repository.prepareWakeup(new Date(retryAt), ["row52", "pyp"]),
-        );
-        expect((await repository.getRun(retry)).source).toBe("pyp");
-        await finish(retry, "published_degraded");
-      }
+      const hour = 60 * 60 * 1000;
+      const secondStart = now.getTime() + 2 * hour;
+      const second = startedRun(
+        await repository.prepareWakeup(new Date(secondStart), ["row52", "pyp"]),
+      );
+      expect((await repository.getRun(second)).source).toBe("pyp");
+      await finish(second, "published_degraded");
+      // The last attempt waits 4 hours after the second, not 2.
+      expect(
+        await repository.prepareWakeup(new Date(secondStart + 2 * hour), [
+          "row52",
+          "pyp",
+        ]),
+      ).toEqual({ status: "waiting", retryAt: secondStart + 4 * hour });
+      const third = startedRun(
+        await repository.prepareWakeup(new Date(secondStart + 4 * hour), [
+          "row52",
+          "pyp",
+        ]),
+      );
+      expect((await repository.getRun(third)).source).toBe("pyp");
+      await finish(third, "published_degraded");
       // pyp used its attempts, so today's pass is complete.
       expect(
         await repository.prepareWakeup(

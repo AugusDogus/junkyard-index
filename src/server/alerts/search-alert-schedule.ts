@@ -1,8 +1,10 @@
 import { IngestionDay } from "~/server/ingestion/ingestion-day";
 
-// 18:00 UTC. Passes usually finish by 16:00 UTC, including a failing
-// source's third attempt; the deadline keeps a stuck source from holding
-// back everyone's alerts.
+// 18:00 UTC. Most passes finish by 16:00 UTC. A source that fails twice
+// waits 4 hours before its third attempt (IngestionSchedule), which can keep
+// the pass open past 18:00; the deadline keeps that source from holding back
+// everyone's alerts, and what it publishes later reaches the next day's
+// digest.
 const DEADLINE_OFFSET_MS = 11 * 60 * 60 * 1000;
 
 /** When the daily saved-search alert check is due and when it is stuck. */
