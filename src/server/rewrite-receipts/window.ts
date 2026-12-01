@@ -25,17 +25,10 @@ export function receiptWindow(start: SearchWindowStart) {
   };
 }
 
-type Verifiers = {
-  OBSERVATION_RECEIPT_TOKEN_SHA256?: string;
-  CANDIDATE_RELAY_TOKEN_SHA256?: string;
-  OBSERVATION_RECEIPT_TOKEN_SHA256_DEC03?: string;
-  CANDIDATE_RELAY_TOKEN_SHA256_DEC03?: string;
-};
-
 export function windowVerifier(
   start: SearchWindowStart,
   role: "receipt" | "candidate",
-  env: Verifiers,
+  env: Partial<NodeJS.ProcessEnv> = process.env,
 ) {
   const legacyReceipt = env.OBSERVATION_RECEIPT_TOKEN_SHA256;
   const legacyCandidate = env.CANDIDATE_RELAY_TOKEN_SHA256;
@@ -44,11 +37,15 @@ export function windowVerifier(
   const receipt = env.OBSERVATION_RECEIPT_TOKEN_SHA256_DEC03;
   const candidate = env.CANDIDATE_RELAY_TOKEN_SHA256_DEC03;
   const verifier = role === "receipt" ? receipt : candidate;
-  if (
-    receipt === candidate ||
-    verifier === legacyReceipt ||
-    verifier === legacyCandidate
-  )
-    return undefined;
-  return verifier;
+  const otherRoles = [
+    legacyReceipt,
+    legacyCandidate,
+    role === "receipt" ? candidate : receipt,
+    env.BUYER_HOUR_EXPORT_TOKEN_SHA256,
+    env.SSR_HOUR_EXPORT_TOKEN_SHA256,
+    env.BUYER_HOUR_EXPORT_NEXT_TOKEN_SHA256,
+    env.SSR_HOUR_EXPORT_NEXT_TOKEN_SHA256,
+    env.BRISTOL_LOG_PROBE_TOKEN_SHA256,
+  ];
+  return otherRoles.includes(verifier) ? undefined : verifier;
 }

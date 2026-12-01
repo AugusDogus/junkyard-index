@@ -36,7 +36,7 @@ export async function candidateObservation(
   return serveCandidate(
     request,
     {
-      verifier: windowVerifier(start, "candidate", env),
+      verifier: windowVerifier(start, "candidate"),
       now: Date.now,
       storage: () => vercelReceiptStorage(start),
       ledger: () => vercelSlotLedger(start),

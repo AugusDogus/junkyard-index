@@ -314,6 +314,26 @@ test("requires independent receipt and relay credentials to opt into December 3"
         : legacy.CANDIDATE_RELAY_TOKEN_SHA256,
     );
   }
+  for (const name of [
+    "BUYER_HOUR_EXPORT_TOKEN_SHA256",
+    "SSR_HOUR_EXPORT_TOKEN_SHA256",
+    "BUYER_HOUR_EXPORT_NEXT_TOKEN_SHA256",
+    "SSR_HOUR_EXPORT_NEXT_TOKEN_SHA256",
+    "BRISTOL_LOG_PROBE_TOKEN_SHA256",
+  ]) {
+    expect(
+      windowVerifier(NEXT_SEARCH_WINDOW, "receipt", {
+        ...configured,
+        [name]: configured.OBSERVATION_RECEIPT_TOKEN_SHA256_DEC03,
+      }),
+    ).toBeUndefined();
+    expect(
+      windowVerifier(NEXT_SEARCH_WINDOW, "candidate", {
+        ...configured,
+        [name]: configured.CANDIDATE_RELAY_TOKEN_SHA256_DEC03,
+      }),
+    ).toBeUndefined();
+  }
   for (const reused of Object.values(legacy)) {
     expect(
       windowVerifier(NEXT_SEARCH_WINDOW, "receipt", {
