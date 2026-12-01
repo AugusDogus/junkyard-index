@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { brotliDecompressSync } from "node:zlib";
+import { z } from "zod";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 import { UrgiisReplayArchive } from "./urgiis-replay-archive";
 import { iisCards } from "./urgiis-catalog";
@@ -45,4 +48,46 @@ test("saved purchase dates remain distinct from entry dates and bound the arriva
   } finally {
     archive.close();
   }
+});
+
+test("Eagle's arrivals page without a listing is the plugin's empty window", () => {
+  const tenant = URGIIS_TENANTS.find((t) => t.code === "eagle");
+  if (!tenant) throw new Error("Missing Eagle qualification");
+  const capture = z
+    .object({ url: z.string(), capturedAt: z.string(), html: z.string() })
+    .parse(
+      JSON.parse(
+        brotliDecompressSync(
+          readFileSync(
+            new URL(
+              "./urgiis-test-fixtures/eagle-empty-arrivals.json.br",
+              import.meta.url,
+            ),
+          ),
+        ).toString(),
+      ),
+    );
+  expect(capture.url).toBe(tenant.origin + tenant.arrivalsPath);
+  const page = iisCards(capture.html, tenant, "arrivals");
+  expect(page.records).toEqual([]);
+  expect(page.nativeEmpty).toBe(true);
+  // Without the plugin's inquiry modal the shortcode did not render at all.
+  expect(() =>
+    iisCards(
+      capture.html.replace('id="inquireModal"', 'id="otherModal"'),
+      tenant,
+      "arrivals",
+    ),
+  ).toThrow("IIS donor cards missing or contradict explicit empty result");
+  // A rendered listing with no cards is still a contradiction.
+  expect(() =>
+    iisCards(
+      capture.html.replace(
+        '<div class="modal fade" id="inquireModal"',
+        '<div class="card-deck"></div><div class="modal fade" id="inquireModal"',
+      ),
+      tenant,
+      "arrivals",
+    ),
+  ).toThrow("IIS donor cards missing or contradict explicit empty result");
 });
