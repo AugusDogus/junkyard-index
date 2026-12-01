@@ -1,6 +1,6 @@
 import { z } from "zod/v4";
 import type { env } from "~/env";
-import { BUYER_WINDOW_START } from "./search-hour-log";
+import { FIRST_SEARCH_WINDOW } from "~/lib/search-observation-period";
 import { shadowCheckpointQuery } from "./search-hour-checkpoint";
 import { privateStageObjects } from "./search-hour-blob";
 import { projectStore, type HourEval } from "./search-hour-store";
@@ -73,12 +73,12 @@ export function searchHourConnection(
   };
   const readers: ProjectReaders = {
     now: Date.now,
-    bucket: async (kind, index) => {
+    bucket: async (kind, index, windowStart = FIRST_SEARCH_WINDOW) => {
       const prefix =
         "junkyard-index:rewrite:" +
         (kind === "buyer" ? "buyer-shadow" : "server-search") +
         ":v1:{" +
-        BUYER_WINDOW_START +
+        windowStart +
         ":" +
         index +
         "}";

@@ -1,13 +1,14 @@
+import type { SourceSlot } from "./search-hour-blob";
+import type { SearchWindowStart } from "~/lib/search-observation-period";
 import { HourUnavailable } from "./search-hour-transfer";
 import { SHADOW_BYTES } from "~/lib/search-shadow-batch";
 import { decodeSsrHour, summarizeObservedHour } from "./search-hour-bucket";
 import { projectCheckpoint } from "./search-hour-checkpoint";
 import {
   buyerBounds,
-  BUYER_EXPIRY,
+  windowExpiry,
   BUYER_HOUR,
-  BUYER_WINDOW_END,
-  BUYER_WINDOW_START,
+  windowEnd,
   finishLogSlice,
   projectLogPage,
   readProjectedPage,
@@ -16,7 +17,11 @@ import { type HourKind } from "./search-hour-store";
 
 export type ProjectReaders = {
   now: () => number;
-  bucket: (kind: HourKind, index: number) => Promise<unknown>;
+  bucket: (
+    kind: HourKind,
+    index: number,
+    windowStart?: SearchWindowStart,
+  ) => Promise<unknown>;
   logPage: (offset: number) => Promise<unknown>;
   checkpoint: () => Promise<unknown>;
 };
@@ -27,17 +32,21 @@ const decodeStored = (value: string): unknown => JSON.parse(value);
 const receiptBytes = (value: unknown) =>
   Buffer.byteLength(JSON.stringify(value));
 
-async function browserBucket(index: number, readers: ProjectReaders) {
-  const start = BUYER_WINDOW_START + index * BUYER_HOUR;
+async function browserBucket(
+  index: number,
+  windowStart: SearchWindowStart,
+  readers: ProjectReaders,
+) {
+  const start = windowStart + index * BUYER_HOUR;
   const { records, limits } = summarizeObservedHour(
-    await readers.bucket("buyer", index),
+    await readers.bucket("buyer", index, windowStart),
   );
   for (const { receivedAt, submission } of records) {
     if (
       receivedAt < start ||
       receivedAt >= start + BUYER_HOUR ||
-      submission.sentAt < BUYER_WINDOW_START ||
-      submission.sentAt >= BUYER_WINDOW_END ||
+      submission.sentAt < windowStart ||
+      submission.sentAt >= windowEnd(windowStart) ||
       Math.abs(receivedAt - submission.sentAt) > 600000 ||
       receiptBytes(submission) > SHADOW_BYTES
     )
@@ -52,7 +61,12 @@ async function browserBucket(index: number, readers: ProjectReaders) {
   });
 }
 
-async function logSlice(index: number, stage: Stage, readers: ProjectReaders) {
+async function logSlice(
+  index: number,
+  windowStart: SearchWindowStart,
+  stage: Stage,
+  readers: ProjectReaders,
+) {
   const pages = [];
   for (let i = 0; i < 3; i++) {
     const bytes = await stage("log-" + i, async () => {
@@ -60,7 +74,7 @@ async function logSlice(index: number, stage: Stage, readers: ProjectReaders) {
       const capturedAt = readers.now();
       return JSON.stringify({
         capturedAt,
-        page: projectLogPage(raw, index, capturedAt),
+        page: projectLogPage(raw, index, capturedAt, windowStart),
       });
     });
     const captured = readProjectedPage(bytes);
@@ -77,39 +91,43 @@ async function logSlice(index: number, stage: Stage, readers: ProjectReaders) {
     index,
     pages.map((p) => p.page),
     last.capturedAt,
+    windowStart,
   );
 }
 
 export async function captureSearchHour(
-  kind: HourKind,
-  index: number,
+  { kind, index, windowStart }: Required<SourceSlot>,
   stage: Stage,
   readers: ProjectReaders,
 ) {
-  const base = { version: 1, windowStart: BUYER_WINDOW_START, index };
+  const base = { version: 1, windowStart, index };
   if (kind === "ssr")
     return stage("ssr", async () => {
-      const start = BUYER_WINDOW_START + index * BUYER_HOUR;
-      const evidence = decodeSsrHour(await readers.bucket(kind, index), start);
+      const start = windowStart + index * BUYER_HOUR;
+      const evidence = decodeSsrHour(
+        await readers.bucket(kind, index, windowStart),
+        start,
+      );
       if (
         evidence.records.some(
           (r) =>
-            r.receivedAt >= BUYER_WINDOW_END || receiptBytes(r) > SHADOW_BYTES,
+            r.receivedAt >= windowEnd(windowStart) ||
+            receiptBytes(r) > SHADOW_BYTES,
         )
       )
         throw Error("Invalid server receipt time or size");
       return JSON.stringify({ ...base, ...evidence });
     });
   const redis = decodeStored(
-    await stage("redis", () => browserBucket(index, readers)),
+    await stage("redis", () => browserBucket(index, windowStart, readers)),
   );
-  const logs = await logSlice(index, stage, readers);
+  const logs = await logSlice(index, windowStart, stage, readers);
   const source = decodeStored(
     await stage("source", async () => {
       const checkpoint = projectCheckpoint(await readers.checkpoint());
       if (
-        checkpoint.capturedAt < buyerBounds(index).eligible ||
-        checkpoint.capturedAt >= BUYER_EXPIRY ||
+        checkpoint.capturedAt < buyerBounds(index, windowStart).eligible ||
+        checkpoint.capturedAt >= windowExpiry(windowStart) ||
         checkpoint.capturedAt > readers.now()
       )
         throw Error("Checkpoint outside the eligible period");

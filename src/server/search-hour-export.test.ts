@@ -1,8 +1,9 @@
+import { NEXT_SEARCH_WINDOW } from "~/lib/search-observation-period";
 import { validateReceipt } from "./rewrite-receipts/receipt";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { INGESTION_SOURCES } from "~/lib/ingestion-source";
-import { exportSearchHour } from "./search-hour-export";
+import { exportSearchHour, sourceHourRoles } from "./search-hour-export";
 import {
   BUYER_EXPIRY,
   BUYER_WINDOW_END,
@@ -14,6 +15,8 @@ import type { HourKind, ProjectStore } from "./search-hour-store";
 
 const token = "b".repeat(64),
   digest = createHash("sha256").update(token).digest("hex");
+const nextToken = "c".repeat(64),
+  nextDigest = createHash("sha256").update(nextToken).digest("hex");
 const eligible = buyerBounds(0).eligible;
 const sample = {
   capturedAt: eligible,
@@ -101,11 +104,12 @@ function fixture(input: Partial<ProjectReaders> = {}) {
       kind: HourKind = "buyer",
       at = time,
       hash: string | undefined = digest,
+      next?: string,
     ) =>
       exportSearchHour(
         request,
         kind,
-        hash,
+        { first: hash, next },
         async () => {
           calls.connect++;
           return { store, readers };
@@ -142,6 +146,9 @@ test("preserves original clocks, absent bucket evidence and fixed read counts on
   const first = await f.send(req()),
     bytes = await first.text();
   expect(first.status).toBe(200);
+  expect(createHash("sha256").update(bytes).digest("hex")).toBe(
+    "73b83eea76662ded5b2408fad25dea99935e1f5eccacca58f39beaa89a0a828d",
+  );
   expect(first.headers.get("cache-control")).toBe("private, no-store");
   expect(JSON.parse(bytes)).toMatchObject({
     version: 1,
@@ -233,7 +240,11 @@ test("exports only the requested SSR bucket after close, including explicit empt
   f.advance(BUYER_WINDOW_END - eligible);
   const res = await f.send(req(), "ssr");
   expect(res.status).toBe(200);
-  expect(await res.json()).toEqual({
+  const bytes = await res.text();
+  expect(createHash("sha256").update(bytes).digest("hex")).toBe(
+    "590a87f6df478864e141f75a904364cf268824412bcd10fb91dcd62e5271010e",
+  );
+  expect(JSON.parse(bytes)).toEqual({
     version: 1,
     windowStart: BUYER_WINDOW_START,
     index: 0,
@@ -287,6 +298,137 @@ test("both source projections pass the independent sink decoder for every hour",
       expect(
         validateReceipt({ kind, index }, await response.text(), now),
       ).toEqual({ kind: "hour" });
+    }
+  }
+});
+
+test("only a distinct production verifier enables the second source role", () => {
+  const config: NodeJS.ProcessEnv = {
+    NODE_ENV: "test",
+    VERCEL_ENV: "production",
+    BUYER_HOUR_EXPORT_TOKEN_SHA256: digest,
+    BUYER_HOUR_EXPORT_NEXT_TOKEN_SHA256: nextDigest,
+  };
+  expect(sourceHourRoles("buyer", config)).toEqual({
+    first: digest,
+    next: nextDigest,
+  });
+  expect(sourceHourRoles("ssr", config).next).toBeUndefined();
+  expect(
+    sourceHourRoles("buyer", { ...config, VERCEL_ENV: "preview" }),
+  ).toEqual({});
+  for (const role of [
+    "BUYER_HOUR_EXPORT_TOKEN_SHA256",
+    "SSR_HOUR_EXPORT_TOKEN_SHA256",
+    "SSR_HOUR_EXPORT_NEXT_TOKEN_SHA256",
+    "OBSERVATION_RECEIPT_TOKEN_SHA256_DEC03",
+    "CANDIDATE_RELAY_TOKEN_SHA256_DEC03",
+  ]) {
+    expect(
+      sourceHourRoles("buyer", { ...config, [role]: nextDigest }).next,
+    ).toBeUndefined();
+  }
+});
+
+test("window bodies, capabilities and clocks are checked before opening a source", async () => {
+  const f = fixture(),
+    now = buyerBounds(0, NEXT_SEARCH_WINDOW).eligible;
+  const next = JSON.stringify({ index: 0, windowStart: NEXT_SEARCH_WINDOW });
+  const request = (body: string, secret: string) =>
+    req(body, { auth: "Bearer " + secret });
+  for (const [body, secret, expected] of [
+    [next, token, 404],
+    ['{"index":0}', nextToken, 404],
+    ['{"index":0,"windowStart":"1796256000000"}', nextToken, 400],
+    ['{"index":0,"windowStart":1796083200000}', token, 400],
+    ['{"index":0,"windowStart":1796256000001}', nextToken, 400],
+    ['{"index":48,"windowStart":1796256000000}', nextToken, 400],
+  ] as const)
+    expect(
+      (await f.send(request(body, secret), "buyer", now, digest, nextDigest))
+        .status,
+    ).toBe(expected);
+  const send = (kind: HourKind, at: number) =>
+    f.send(request(next, nextToken), kind, at, digest, nextDigest);
+  expect((await f.send(request(next, nextToken), "buyer", now)).status).toBe(
+    404,
+  );
+  expect((await send("buyer", now - 1)).status).toBe(425);
+  expect(
+    (await send("ssr", NEXT_SEARCH_WINDOW + 48 * 3600000 - 1)).status,
+  ).toBe(425);
+  expect((await send("ssr", NEXT_SEARCH_WINDOW + 120 * 3600000)).status).toBe(
+    410,
+  );
+  expect(f.calls.connect).toBe(0);
+});
+
+test("each December 3 hour projects only that window's records and log brackets", async () => {
+  for (let index = 0; index < 48; index++) {
+    const sentAt = NEXT_SEARCH_WINDOW + index * 3600000,
+      at = NEXT_SEARCH_WINDOW + 49 * 3600000;
+    const { from, to } = buyerBounds(index, NEXT_SEARCH_WINDOW);
+    const f = fixture({
+      now: () => at,
+      bucket: async (kind, slot, start) => {
+        expect(slot).toBe(index);
+        expect(start).toBe(NEXT_SEARCH_WINDOW);
+        const batch = { version: 1, kind: "unpaired", sentAt };
+        return [
+          [
+            kind === "buyer"
+              ? {
+                  provenance: "browser-reported",
+                  receivedAt: sentAt,
+                  submission: batch,
+                }
+              : {
+                  version: 1,
+                  path: "signed-in-ssr",
+                  sentAt,
+                  receivedAt: sentAt,
+                  batch,
+                },
+          ],
+          ["batch", "1"],
+        ];
+      },
+      logPage: async () => ({
+        logs: [to, sentAt, from - 1].map((t) => ({
+          ...fixtureRow,
+          timestamp: new Date(t).toISOString(),
+        })),
+      }),
+      checkpoint: async () => ({ ...sample, capturedAt: at }),
+    });
+    for (const kind of ["buyer", "ssr"] as const) {
+      const send = () =>
+        f.send(
+          req(JSON.stringify({ index, windowStart: NEXT_SEARCH_WINDOW }), {
+            auth: "Bearer " + nextToken,
+          }),
+          kind,
+          at,
+          digest,
+          nextDigest,
+        );
+      const res = await send();
+      expect(res.status).toBe(200);
+      const bytes = await res.text();
+      expect(JSON.parse(bytes)).toMatchObject({
+        version: 1,
+        windowStart: NEXT_SEARCH_WINDOW,
+        index,
+        ...(kind === "ssr"
+          ? { from: sentAt }
+          : {
+              logs: {
+                lowerBracket: new Date(from - 1).toISOString(),
+                upperBracket: new Date(to).toISOString(),
+              },
+            }),
+      });
+      expect(await (await send()).text()).toBe(bytes);
     }
   }
 });

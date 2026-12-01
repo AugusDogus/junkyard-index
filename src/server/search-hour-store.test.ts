@@ -1,3 +1,4 @@
+import { NEXT_SEARCH_WINDOW } from "~/lib/search-observation-period";
 import { expect, test } from "bun:test";
 import { spawn, execFile } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -60,13 +61,22 @@ test.skipIf(!server || !cli)(
       }
       // Substitute a future expiry only in this isolated fixture so it works after December.
       let expiry = Date.now() + 300000;
+      const nextExpiry = expiry + 48 * 3600000;
       const run: HourEval = (script, keys, args) =>
         command(
           "EVAL",
           script,
           String(keys.length),
           ...keys,
-          ...args.map((v) => String(v === BUYER_EXPIRY ? expiry : v)),
+          ...args.map((v) =>
+            String(
+              v === BUYER_EXPIRY
+                ? expiry
+                : v === BUYER_EXPIRY + 48 * 3600000
+                  ? nextExpiry
+                  : v,
+            ),
+          ),
         );
       const bytes = new Map<string, string>();
       const objects: StageObjects = {
@@ -115,6 +125,50 @@ test.skipIf(!server || !cli)(
       if (typeof original !== "string") throw Error("Missing retained stage");
       expect(original).toMatch(/^sealed:\d+:18:[0-9a-f]{64}$/);
       expect(original).not.toContain("capturedAt");
+      const nextSlot = { ...slot, windowStart: NEXT_SEARCH_WINDOW } as const;
+      const nextKey =
+        "junkyard-index:rewrite:source-export:v1:{1796256000000:buyer:1}";
+      expect(
+        (
+          await Promise.all(
+            Array.from({ length: 12 }, () => store.admit(nextSlot)),
+          )
+        ).filter(Boolean),
+      ).toHaveLength(8);
+      expect(await command("PEXPIRETIME", nextKey)).toBe(nextExpiry);
+      const nextLog = sourceStagePath(nextSlot, "log-0");
+      expect(sourceStagePath(slot, "log-0")).toBe(
+        "rewrite/2026-12-01/source-stages/v1/buyer/01/log-0.json",
+      );
+      expect(nextLog).toBe(
+        "rewrite/2026-12-03/source-stages/v1/buyer/01/log-0.json",
+      );
+      expect(
+        new Set([
+          ...sourceStagePaths(),
+          ...sourceStagePaths(NEXT_SEARCH_WINDOW),
+        ]).size,
+      ).toBe(576);
+      const pending = Promise.withResolvers<string>(),
+        requested = Promise.withResolvers<void>();
+      const log = store.stage(nextSlot, "log-0", () => {
+        requested.resolve();
+        return pending.promise;
+      });
+      await requested.promise;
+      await expect(
+        otherProcess.stage(nextSlot, "log-0", repeat),
+      ).rejects.toMatchObject({ status: 409 });
+      pending.resolve('{"rows":0}');
+      expect(await log).toBe('{"rows":0}');
+      expect(await otherProcess.stage(nextSlot, "log-0", repeat)).toBe(
+        '{"rows":0}',
+      );
+      bytes.set(sourceStagePath(nextSlot, "redis"), '{"capturedAt":123}');
+      await command("HSET", nextKey, "redis", original);
+      await expect(
+        otherProcess.stage(nextSlot, "redis", repeat),
+      ).rejects.toMatchObject({ reason: "invalid-stage" });
       bytes.set(sourceStagePath(slot, "log-0"), '{"capturedAt":123}');
       await command("HSET", key, "log-0", original);
       await expect(

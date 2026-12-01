@@ -1,3 +1,7 @@
+import {
+  FIRST_SEARCH_WINDOW,
+  type SearchWindowStart,
+} from "~/lib/search-observation-period";
 import { get, put } from "@vercel/blob";
 import { boundedText } from "./search-hour-transfer";
 import type { HourKind } from "./search-hour-store";
@@ -7,9 +11,16 @@ const fields = {
   ssr: ["ssr"],
 };
 export const SOURCE_STAGE_BYTES = 768 * 1024;
-export type SourceSlot = { kind: HourKind; index: number };
+export type SourceSlot = {
+  kind: HourKind;
+  index: number;
+  windowStart?: SearchWindowStart;
+};
 
-export function sourceStagePath({ kind, index }: SourceSlot, field: string) {
+export function sourceStagePath(
+  { kind, index, windowStart = FIRST_SEARCH_WINDOW }: SourceSlot,
+  field: string,
+) {
   if (
     !Number.isInteger(index) ||
     index < 0 ||
@@ -18,7 +29,9 @@ export function sourceStagePath({ kind, index }: SourceSlot, field: string) {
   )
     throw Error("Invalid source stage");
   return (
-    "rewrite/2026-12-01/source-stages/v1/" +
+    "rewrite/" +
+    new Date(windowStart).toISOString().slice(0, 10) +
+    "/source-stages/v1/" +
     kind +
     "/" +
     String(index).padStart(2, "0") +
@@ -27,10 +40,14 @@ export function sourceStagePath({ kind, index }: SourceSlot, field: string) {
     ".json"
   );
 }
-export function sourceStagePaths(): string[] {
+export function sourceStagePaths(
+  windowStart: SearchWindowStart = FIRST_SEARCH_WINDOW,
+): string[] {
   return (["buyer", "ssr"] as const).flatMap((kind) =>
     Array.from({ length: 48 }, (_, index) =>
-      fields[kind].map((field) => sourceStagePath({ kind, index }, field)),
+      fields[kind].map((field) =>
+        sourceStagePath({ kind, index, windowStart }, field),
+      ),
     ).flat(),
   );
 }

@@ -1,3 +1,4 @@
+import { NEXT_SEARCH_WINDOW } from "~/lib/search-observation-period";
 import { expect, test } from "bun:test";
 import { shadowCheckpointQuery } from "./search-hour-checkpoint";
 import { BUYER_WINDOW_START } from "./search-hour-log";
@@ -77,6 +78,25 @@ test("one Redis EVAL reads only each fixed hour's records and counters", async (
       prefix + ":records",
       prefix + ":counts",
       i === 0 ? 5 : 2,
+    ]);
+  }
+});
+
+test("the Dec 3 reader addresses the same slot in its new Redis namespace", async () => {
+  const { readers, calls } = fixture(() => Response.json({ result: [[], []] }));
+  for (const kind of ["buyer", "ssr"] as const) {
+    await readers.bucket(kind, 0, NEXT_SEARCH_WINDOW);
+    const prefix =
+      "junkyard-index:rewrite:" +
+      (kind === "buyer" ? "buyer-shadow" : "server-search") +
+      ":v1:{1796256000000:0}";
+    expect(await calls.at(-1)?.json()).toEqual([
+      "EVAL",
+      expect.any(String),
+      2,
+      prefix + ":records",
+      prefix + ":counts",
+      kind === "buyer" ? 5 : 2,
     ]);
   }
 });
