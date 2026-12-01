@@ -69,7 +69,7 @@ Repo: AugusDogus/junkyard-index (primary checkout /home/augie/dev/junkyard-index
 ## Standing authority (act, then report; do not ask first)
 You have the same authority the owner gave during the Nov 28-29 benchmarks. Use it without asking:
 - Accounts and access:
-  - Cloudflare: personal account 2eb48085dd191ee2016d4a0d28498a68 through Executor (create API tokens there; a token showing up in a transcript is fine) and Alchemy.
+  - Cloudflare: use Executor only for initial provisioning of the project API tokens on personal account 2eb48085dd191ee2016d4a0d28498a68. Deploy Cloudflare resources with the repository’s native Alchemy stack and providers. Alchemy owns the deployment state, as in executor.sh.
   - PlanetScale: org augie-luebbers through the pscale CLI. Always run it as `DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent BROWSER=/bin/true ~/.local/bin/pscale ...`, or pscale pops GNOME keyring dialogs on the owner's screen.
   - Vercel: the vercel CLI for project augies-projects.
   - Prod Turso: read freely. Write only for migration and cutover steps in this plan.
