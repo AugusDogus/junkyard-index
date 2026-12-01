@@ -78,10 +78,10 @@ python3 "$control" deploy "$release" "$pin"
 
 ## Invoke and destroy
 
-Record the deployed Worker name and Container application ID from the native outputs and project stage state. With the trusted account credentials, submit exactly one `POST /accounts/{account_id}/workflows/junkyard-index-rewrite-stricker-synthetic-canary/instances` with this body. On a conflict, inspect the existing fixed instance. Poll the instance URL ending in `/instances/stricker-synthetic-12456-v1` until terminal. [Workflow API](https://developers.cloudflare.com/api/resources/workflows/subresources/instances/methods/create/)
+Record the deployed Worker name and Container application ID from the native outputs and project stage state. With the trusted account credentials, submit exactly one `POST /accounts/{account_id}/workflows/junkyard-index-rewrite-stricker-synthetic-canary/instances` with this body. Check that the returned `result.id` equals `stricker-synthetic-12456-v1`. On a conflict, inspect the existing fixed instance. Poll the instance URL ending in `/instances/stricker-synthetic-12456-v1` until terminal. [Workflow API](https://developers.cloudflare.com/api/resources/workflows/subresources/instances/methods/create/)
 
 ```json
-{"id":"stricker-synthetic-12456-v1","params":{"mode":"synthetic"}}
+{"instance_id":"stricker-synthetic-12456-v1","params":{"mode":"synthetic"}}
 ```
 
 The required receipt is `status=passed`, `synthetic=true`, source `hollanderstores`, yard `strickerauto`, 47,899,239 body bytes, 12,456 rows, 12,330 emitted, 126 protected, 126 roster POSTs and a nonnegative integer elapsed time. Preserve the aggregate receipt. On failure or timeout, record the terminal diagnostic and destroy the stage. Confirm the account's Worker script, Workflow and Container application lookups return absence for the recorded names and ID. Restore the pinned state if a destroy is interrupted.
