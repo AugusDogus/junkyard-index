@@ -83,7 +83,9 @@ test("adds Colorado through a complete native Ario census with check digits and 
     );
     expect(vehicle.stateAbbr).toBe("CO");
     expect(vehicle.locationCity).toBe("Englewood");
-    expect(vehicle.detailsUrl).toContain(`yard=${slug}&inv=`);
+    expect(vehicle.detailsUrl).toStartWith(
+      `https://ario.autorecycler.io/yard/${slug}?inventory=`,
+    );
   }
 });
 

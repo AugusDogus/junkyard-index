@@ -692,3 +692,46 @@ for (const source of ["meeks", "pyp"] as const)
     }
     expect(discord.url).toBeUndefined();
   });
+
+describe("Ario vehicle links", () => {
+  const working =
+    "https://ario.autorecycler.io/yard/ez-pull-n-pay-birmingham?inventory=5488528";
+
+  test("stored marketplace search links open the vehicle on its yard's page", async () => {
+    const legacy =
+      "https://ario.autorecycler.io/search?yard=ez-pull-n-pay-birmingham&inv=5488528";
+    expect(
+      VehicleDestination.resolve({
+        source: "autorecycler",
+        detailsUrl: legacy,
+      }),
+    ).toEqual({ kind: "inventory", href: working, label: "View vehicle" });
+    const restored = roundTripNotification(vehicle("autorecycler", legacy));
+    const { card, email, discord } = await renderSurfaces(restored);
+    for (const html of [card, email]) {
+      expect(html).not.toContain("/search?yard=");
+      expect(html).toContain(`href="${working}"`);
+      expect(html).toContain("View vehicle");
+    }
+    expect(discord.url).toBe(working);
+  });
+
+  test("yard page vehicle links are kept and labelled as the vehicle", () => {
+    expect(
+      VehicleDestination.resolve({
+        source: "autorecycler",
+        detailsUrl: working,
+      }),
+    ).toEqual({ kind: "inventory", href: working, label: "View vehicle" });
+  });
+
+  test.each([
+    "https://ario.autorecycler.io/search?yard=ez-pull-n-pay-birmingham",
+    "https://ario.autorecycler.io/search?inv=5488528",
+    "https://example.com/search?yard=ez-pull-n-pay-birmingham&inv=5488528",
+  ])("other links are not rewritten: %s", (detailsUrl) => {
+    expect(
+      VehicleDestination.resolve({ source: "autorecycler", detailsUrl }),
+    ).toMatchObject({ kind: "inventory", href: detailsUrl });
+  });
+});
