@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-mode=${1:?Pass inventory, generate, or compare and a private directory}
+mode=${1:?Pass inventory, generate, compare, or source and a private directory}
 private=$(realpath -m -- "${2:?Pass a private directory outside the repository}")
 repo=$(git rev-parse --show-toplevel)
 ref="$repo/.reference/junkyard-index"
@@ -19,12 +19,12 @@ case "$mode" in
     script=pinned
     args=("$repo" "$private" "$mode" "$rev")
     ;;
-  compare)
+  compare|source)
     cd "$repo/edge/packages/crawlers"
     script=compare
-    args=("$repo" "$private" "$rev")
+    args=("$repo" "$private" "$rev" "$mode")
     ;;
-  *) echo 'Use inventory, generate, or compare.' >&2; exit 2 ;;
+  *) echo 'Use inventory, generate, compare, or source.' >&2; exit 2 ;;
 esac
 # Library exceptions can contain source rows. Keep diagnostics with the private capture.
 diagnostics=$(mktemp -- "$private/$mode-XXXXXXXX.log")

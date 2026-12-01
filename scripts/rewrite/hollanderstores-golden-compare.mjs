@@ -9,7 +9,7 @@ import { hollanderCensus } from "./src/hollanderstores/census.ts";
 import { collectHollanderPage } from "./src/hollanderstores/census-page.ts";
 import { HOLLANDER_YARDS } from "./src/hollanderstores/yards.ts";
 
-const [repo, dir, revision] = process.argv.slice(2);
+const [repo, dir, revision, mode = "compare"] = process.argv.slice(2);
 const root = join(
   repo,
   ".reference/junkyard-index/src/server/ingestion/hollanderstores-test-fixtures",
@@ -56,36 +56,60 @@ const read = (phase, yard) =>
   );
 let emitted = 0;
 const staged = [];
-const result = await Effect.runPromise(
-  hollanderCensus({
-    nowYear: 2026,
-    previousAcceptedCount: null,
-    previousLiveCount: async () => 0,
-    readOpening: (yard) => read("opening", yard),
-    readClosing: (yard) => read("closing", yard),
-    decodedMake: (vin) => (Object.hasOwn(makes, vin) ? makes[vin] : undefined),
-    stageYard: async (batch) => {
-      staged.push(batch.code);
-      for (const row of batch.vehicles) {
-        const pinned = expected.vehicles[emitted];
-        const label = "ordered vehicle " + emitted + " (yard " + batch.code + ")";
-        if (!isDeepStrictEqual(row, pinned)) {
-          if (!pinned) throw new Error("Unexpected extra Hollander " + label);
-          const fields = new Set([...Object.keys(row), ...Object.keys(pinned)]);
-          const differing = [...fields].filter(
-            (key) =>
-              Object.hasOwn(row, key) !== Object.hasOwn(pinned, key) ||
-              !isDeepStrictEqual(row[key], pinned[key]),
-          );
-          throw new Error(
-            "Hollander golden mismatch at " + label + ", fields " + differing.join(", "),
-          );
-        }
-        emitted++;
-      }
-    },
-  }),
-);
+const stageYard = async (batch) => {
+  staged.push(batch.code);
+  for (const row of batch.vehicles) {
+    const pinned = expected.vehicles[emitted];
+    const label = "ordered vehicle " + emitted + " (yard " + batch.code + ")";
+    if (!isDeepStrictEqual(row, pinned)) {
+      if (!pinned) throw new Error("Unexpected extra Hollander " + label);
+      const fields = new Set([...Object.keys(row), ...Object.keys(pinned)]);
+      const differing = [...fields].filter(
+        (key) =>
+          Object.hasOwn(row, key) !== Object.hasOwn(pinned, key) ||
+          !isDeepStrictEqual(row[key], pinned[key]),
+      );
+      throw new Error(
+        "Hollander golden mismatch at " +
+          label +
+          ", fields " +
+          differing.join(", "),
+      );
+    }
+    emitted++;
+  }
+};
+let result, observer;
+if (mode === "source") {
+  const { runHollanderSource } =
+    await import("./src/hollanderstores/source.ts");
+  const { observeHollanderSource } = await import(
+    pathToFileURL(
+      join(repo, "scripts/rewrite/hollanderstores-source-replay.mjs"),
+    )
+  );
+  ({ result, observer } = await observeHollanderSource({
+    run: (args) => Effect.runPromise(runHollanderSource(args)),
+    root,
+    entries,
+    stageYard,
+    pinnedBatches: await verified("lookupSteps"),
+    year: expected.year,
+  }));
+} else {
+  result = await Effect.runPromise(
+    hollanderCensus({
+      nowYear: 2026,
+      previousAcceptedCount: null,
+      previousLiveCount: async () => 0,
+      readOpening: (yard) => read("opening", yard),
+      readClosing: (yard) => read("closing", yard),
+      decodedMake: (vin) =>
+        Object.hasOwn(makes, vin) ? makes[vin] : undefined,
+      stageYard,
+    }),
+  );
+}
 same(staged, expected.acceptedYards, "staged yard order");
 same(emitted, expected.vehicles.length, "staged vehicle count");
 for (const field of [
@@ -99,7 +123,7 @@ for (const field of [
   "requests",
 ])
   same(result[field], expected[field], field);
-for (const yard of manifest.yards) {
+if (mode !== "source") for (const yard of manifest.yards) {
   same(reads.opening.get(yard.code), 2, yard.code + " opening archive reads");
   same(reads.closing.get(yard.code), 1, yard.code + " closing archive reads");
 }
@@ -114,5 +138,6 @@ console.log(
     requests: result.requests,
     expectedSha256: receipt.expected,
     unexplainedDifferences: 0,
+    observer,
   }),
 );

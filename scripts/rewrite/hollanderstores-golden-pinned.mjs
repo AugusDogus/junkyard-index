@@ -56,6 +56,7 @@ setSystemTime(new Date(runClock));
 const knownMisses = new Set(hollanderstoresExpected.failedMakeVins);
 const drifted = new Set();
 const makes = Object.create(null);
+const lookupSteps = Object.create(null);
 const vehicles = [],
   yards = [];
 const requests = { opening: 0, closing: 0, lookupBatches: 0, total: 0 };
@@ -124,6 +125,17 @@ while (cursor.phase !== "complete") {
             values[vin] = hollanderstoresSeed[vin] ?? null;
             makes[vin] = values[vin];
           }
+          const key = sha(vins.join(";"));
+          assert.ok(
+            !Object.hasOwn(lookupSteps, key),
+            "Repeated ordered decode batch.",
+          );
+          lookupSteps[key] = {
+            fromSeed: vins.every((vin) =>
+              Object.hasOwn(hollanderstoresSeed, vin),
+            ),
+            values: vins.map((vin) => values[vin]),
+          };
           return values;
         }),
       onBatch: (batch) =>
@@ -188,6 +200,7 @@ await save("receipt.json", {
   revision,
   manifest: manifestHash,
   makes: makesHash,
+  lookupSteps: await save("lookupSteps.json", lookupSteps),
   expected: expectedHash,
   chunks,
   runClock,
