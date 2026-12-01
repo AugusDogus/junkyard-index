@@ -99,10 +99,7 @@ export const fixture = Effect.fnUntraced(function* (
     failedReportIds: reports.map((item) => item.report.id),
   };
 
-  const ledger = yield* projectBristolLedger(
-    evidence,
-    new Set([fixtureDeployment]),
-    fixtureKey,
+  const retained =
     day === "2026-12-02"
       ? {
           deliveries: {
@@ -122,12 +119,18 @@ export const fixture = Effect.fnUntraced(function* (
             ciphertextSha256: sha256("fixture retained ciphertext"),
           },
         }
-      : undefined,
+      : undefined;
+
+  const ledger = yield* projectBristolLedger(
+    evidence,
+    new Set([fixtureDeployment]),
+    fixtureKey,
+    retained,
   );
 
   const archived = fixtureArchive(capture);
 
-  return { evidence, capture, ...archived, ...ledger };
+  return { evidence, capture, retained, ...archived, ...ledger };
 });
 
 export function fixtureArchive(input: typeof CrawlCapture.Type) {

@@ -389,3 +389,56 @@ test("the Dec 2 judge rejects stripped or inconsistent retention metadata even f
     expect(await rejected(JSON.stringify({ body, signature }))).toBe(true);
   }
 });
+
+test("forward raw IDs and report bodies agree with both verified sources for complete and corrupted days", async () => {
+  const source = await Effect.runPromise(fixture("2026-12-02"));
+  const deploys = new Set([fixtureDeployment]);
+  const ledger = await Effect.runPromise(signBristolProjection(source.ledger, vercel.privateKey));
+  await expect(
+    Effect.runPromise(closeBristolDay(source.evidence, source.capture, deploys)),
+  ).rejects.toThrow();
+  const reports = source.capture.reports;
+  const first = reports[0];
+  const last = reports[1];
+
+  if (!first || !last || !source.retained)
+    throw Error("Forward oracle requires two native source steps");
+
+  for (const input of [
+    reports,
+    reports.slice(0, 1),
+    [
+      { ...first, uploadedAt: last.uploadedAt },
+      { ...last, uploadedAt: first.uploadedAt },
+    ],
+    [{ ...first, report: { ...first.report, rows: first.report.rows.slice(1) } }, last],
+  ]) {
+    const capture = { ...source.capture, reports: input };
+    const archived = fixtureArchive(capture);
+
+    const original = await Effect.runPromise(
+      closeBristolDay(source.evidence, capture, deploys, source.retained),
+    );
+
+    const traffic = await Effect.runPromise(
+      projectBristolTraffic(
+        archived.raw,
+        JSON.stringify(archived.manifest),
+        fixtureBucket,
+        JSON.stringify(source.join),
+        fixtureKey,
+      ),
+    );
+
+    const wire = await Effect.runPromise(signBristolProjection(traffic, r2.privateKey));
+
+    const reconstructed = await Effect.runPromise(
+      judgeProjectedBristol("2026-12-02", ledger, wire, vercel.publicKey, r2.publicKey),
+    );
+
+    expect(original).toEqual(reconstructed);
+
+    if (input === reports) expect(original.limits?.hostCeiling).toBe(5);
+    else expect(original.unresolved).toContain("native-dispatches-versus-r2");
+  }
+});
