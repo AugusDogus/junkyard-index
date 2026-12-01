@@ -36,3 +36,9 @@ bash scripts/rewrite/hollanderstores-synthetic-boat.sh "$boat_id" /home/user/hol
 Changing a single candidate prices URL failed comparison on the first affected vehicle. Basic archive tests also rejected a corrupt body, wrong HTTP ownership, and a reused receipt. A separate synthetic comparison detected a changed model in the first staged vehicle.
 
 The generated and historical qualification workloads count toward **0 of 3 accepted live days**. Enable scheduled production reads only after shared per-host capacity, source placement and immutable attempt recording have been verified for the deployed transport. New recurring cost for these source and replay modules is $0 per month.
+
+The generated archive smoke also runs the full pinned connector through both private replay programs. Its synthetic HTTP receipt ledger and empty lookup seed yield one published yard, Branson with 21 vehicles, 62 preserved yards, 127 logical requests, and 16 serialized checkpoint round trips.
+
+```sh
+bash scripts/rewrite/hollanderstores-synthetic-golden-boat.sh "$boat_id" /home/user/hollander/edge
+```
