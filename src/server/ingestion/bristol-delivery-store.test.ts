@@ -20,7 +20,7 @@ const record = (name: string, value: unknown) => {
     downloadUrl: "https://private.example/" + pathname,
     size: Buffer.byteLength(body),
     uploadedAt: new Date(),
-    etag: "content-etag",
+    etag: '"content-etag"',
   };
   return { body, metadata };
 };

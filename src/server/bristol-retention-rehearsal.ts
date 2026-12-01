@@ -1,3 +1,4 @@
+import { bristolIdentityReadback } from "./ingestion/bristol-blob-identity";
 import type { get, put } from "@vercel/blob";
 import {
   bristolReceiptName,
@@ -109,13 +110,15 @@ export async function rehearseBristolRetention(
         access: "private",
         token: blobToken,
         useCache: false,
+        headers: { "accept-encoding": "identity" },
         abortSignal: signal(),
       });
       checkTime();
       if (
         copy?.statusCode !== 200 ||
         copy.blob.pathname !== path ||
-        copy.blob.size !== bytes.length
+        copy.blob.size !== bytes.length ||
+        !bristolIdentityReadback(copy.headers, copy.blob.etag, created?.etag)
       ) {
         await copy?.stream?.cancel();
         throw Error("Unexpected rehearsal source object");

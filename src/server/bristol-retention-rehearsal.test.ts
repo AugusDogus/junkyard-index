@@ -27,13 +27,21 @@ type Fault =
   | "missing"
   | "wrong-path"
   | "wrong-size"
+  | "unknown-size"
+  | "bare-put-etag"
+  | "weak-put-etag"
+  | "weak-get-etag"
+  | "wrong-etag"
   | "short"
   | "long"
   | "different"
   | "lost-terminal"
   | "corrupt-archive";
 
-function fixture(fault?: Fault, expireAt?: Stage) {
+function fixture(
+  fault?: Fault,
+  { expireAt, encoding }: { expireAt?: Stage; encoding?: string } = {},
+) {
   const blobs = new Map<string, Buffer>();
   const archived = new Map<string, Uint8Array>();
   const stages: Stage[] = [];
@@ -73,7 +81,12 @@ function fixture(fault?: Fault, expireAt?: Stage) {
         downloadUrl: path,
         contentType: "application/json",
         contentDisposition: "inline",
-        etag: "fixture",
+        etag:
+          fault === "bare-put-etag"
+            ? "fixture"
+            : fault === "weak-put-etag"
+              ? 'W/"fixture"'
+              : '"fixture"',
       };
     },
     async get(path, options) {
@@ -82,6 +95,7 @@ function fixture(fault?: Fault, expireAt?: Stage) {
         access: "private",
         token: "fixture-blob",
         useCache: false,
+        headers: { "accept-encoding": "identity" },
       });
       const original = blobs.get(path);
       if (
@@ -96,7 +110,9 @@ function fixture(fault?: Fault, expireAt?: Stage) {
       if (fault === "different") body = Buffer.alloc(original.length, 65);
       return {
         statusCode: 200,
-        headers: new Headers(),
+        headers: new Headers(
+          encoding ? { "content-encoding": encoding } : undefined,
+        ),
         stream: new ReadableStream<Uint8Array>({
           start(controller) {
             controller.enqueue(body);
@@ -105,12 +121,20 @@ function fixture(fault?: Fault, expireAt?: Stage) {
         }),
         blob: {
           pathname: fault === "wrong-path" ? "wrong" : path,
-          size: original.length + Number(fault === "wrong-size"),
+          size:
+            fault === "unknown-size"
+              ? 0
+              : original.length + Number(fault === "wrong-size"),
           url: path,
           downloadUrl: path,
           contentType: "application/json",
           contentDisposition: "inline",
-          etag: "fixture",
+          etag:
+            fault === "weak-get-etag"
+              ? 'W/"fixture"'
+              : fault === "wrong-etag"
+                ? '"other"'
+                : '"fixture"',
           uploadedAt: new Date(),
           cacheControl: "",
         },
@@ -172,6 +196,41 @@ test("only the two canned receipts are retained and decrypted on fresh writes an
     { kind: "terminal", id, attempts: [201] },
   ]);
   expect(archived.size).toBe(2);
+});
+
+test("accepts identity readbacks when the PUT ETag is quoted or bare", async () => {
+  for (const fault of [undefined, "bare-put-etag"] as const) {
+    const { deps, archived } = fixture(fault, { encoding: "identity" });
+    const response = await rehearseBristolRetention(request(), deps);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      result: "verified",
+      verifiedObjects: 2,
+      noCredit: true,
+    });
+    expect(archived.size).toBe(2);
+  }
+});
+
+test("rejects compressed responses even if decoded bytes and metadata match", async () => {
+  for (const fault of [
+    undefined,
+    "unknown-size",
+    "wrong-path",
+    "different",
+    "short",
+    "long",
+  ] as const) {
+    const { deps, archived } = fixture(fault, { encoding: "br" });
+    const response = await rehearseBristolRetention(request(), deps);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({
+      result: "incomplete",
+      verifiedObjects: 0,
+      noCredit: true,
+    });
+    expect(archived.size).toBe(0);
+  }
 });
 
 test("rejects invalid routes, input, credentials and expired requests before project I/O", async () => {
@@ -240,6 +299,10 @@ test("fails closed on bad source acknowledgements, readback or ciphertext with a
     "missing",
     "wrong-path",
     "wrong-size",
+    "unknown-size",
+    "weak-put-etag",
+    "weak-get-etag",
+    "wrong-etag",
     "short",
     "long",
     "different",
@@ -269,7 +332,7 @@ test("expiry at each network boundary prevents the next side effect and success"
     "archive-get",
   ] as const;
   for (const stage of ordered) {
-    const { deps, stages } = fixture(undefined, stage);
+    const { deps, stages } = fixture(undefined, { expireAt: stage });
     const response = await rehearseBristolRetention(request(), deps);
     expect(response.status).toBe(410);
     expect(await response.json()).toEqual({
