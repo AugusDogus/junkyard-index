@@ -9,7 +9,7 @@ const decode = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ requests: Schema.Array(wire) })),
 );
 
-const locationOptions = ["aroundLatLngViaIP", "getRankingInfo"] as const;
+export const locationOptions = ["aroundLatLngViaIP", "getRankingInfo"];
 
 function hasLocationOptions(request: ArchivedRequest) {
   const params = Schema.is(Schema.String)(request.params)
