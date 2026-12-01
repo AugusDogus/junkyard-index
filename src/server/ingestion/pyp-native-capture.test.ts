@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { CrawlTraffic, crawlTraffic } from "./crawl-traffic";
 import { createHash } from "node:crypto";
 import { collectPypNative, pypArchiveWriter } from "./pyp-native-capture";
 import type { PypNativeCheckpoint } from "./pyp-native-checkpoint";
@@ -150,4 +151,21 @@ test("the writer pins the project origin and requires a matching immutable readb
       );
     expect(calls).toBe(1);
   }
+});
+
+test("archive dispatch exits the ordinary yard traffic scope", async () => {
+  const expected = digest(bytes);
+  const traffic = new CrawlTraffic();
+  const write = pypArchiveWriter("1".repeat(64), runId, async () => {
+    await Promise.resolve();
+    expect(crawlTraffic.getStore()).toBeUndefined();
+    return new Response(null, {
+      status: 204,
+      headers: { etag: '"' + expected + '"' },
+    });
+  });
+  await crawlTraffic.run(traffic, async () => {
+    await write(day, "bodies", expected, bytes);
+    expect(crawlTraffic.getStore()).toBe(traffic);
+  });
 });

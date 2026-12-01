@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { crawlTraffic } from "./crawl-traffic";
 import type { PypNativeResponse } from "./pyp-native-observer";
 import type {
   PypNativeCheckpoint,
@@ -33,9 +34,9 @@ export function pypArchiveWriter(
   return async (day, kind, hash, body) => {
     if (!/^[0-9a-f]{64}$/.test(key) || !uuid.test(runId))
       throw new Error("Invalid PYP archive credential or ordinary run UUID.");
-    const result = await send(
-      origin + "/v1/pyp/" + day + "/" + runId + "/" + kind + "/" + hash,
-      {
+    // Archive transport must never enter per-yard dispatch totals.
+    const result = await crawlTraffic.exit(() =>
+      send(origin + "/v1/pyp/" + day + "/" + runId + "/" + kind + "/" + hash, {
         method: "PUT",
         headers: {
           authorization: "Bearer " + key,
@@ -44,7 +45,7 @@ export function pypArchiveWriter(
         body: new Uint8Array(body),
         redirect: "error",
         signal: AbortSignal.timeout(5000),
-      },
+      }),
     );
     await result.body?.cancel();
     if (
