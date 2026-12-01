@@ -12,11 +12,21 @@ export interface IngestionSourceDay {
 }
 
 const MAX_ATTEMPTS_PER_DAY = 3;
+/** The wait after a source's first failed attempt of the day. */
 const RETRY_DELAY_MS = 2 * 60 * 60 * 1000;
+
+/** The wait after `attempts` attempts: 2 hours, then 4 before the last. A
+ * provider outage fails each attempt within minutes, so even waits spent all
+ * three within about 4.5 hours (URG's AWS balancer, Dec 1: 503 from 07:33
+ * to about 11:40 UTC, last attempt 11:35). */
+function retryDelayMs(attempts: number): number {
+  return RETRY_DELAY_MS * 2 ** Math.max(0, attempts - 1);
+}
 
 function retryAt(day: IngestionSourceDay): number {
   return (
-    Math.max(day.lastStartedAt ?? 0, day.lastCompletedAt ?? 0) + RETRY_DELAY_MS
+    Math.max(day.lastStartedAt ?? 0, day.lastCompletedAt ?? 0) +
+    retryDelayMs(day.attempts)
   );
 }
 
@@ -25,7 +35,9 @@ function retryAt(day: IngestionSourceDay): number {
 // attempt.
 export const IngestionSchedule = {
   maxAttemptsPerDay: MAX_ATTEMPTS_PER_DAY,
+  /** The wait after a first failed attempt; later waits double. */
   retryDelayMs: RETRY_DELAY_MS,
+  retryDelayAfter: retryDelayMs,
 
   /**
    * Enabled sources to start now: those that have not published today, have

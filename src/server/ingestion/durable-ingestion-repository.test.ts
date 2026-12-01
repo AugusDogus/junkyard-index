@@ -708,18 +708,15 @@ describe("durable ingestion repository", () => {
         status: "waiting",
         retryAt: now.getTime() + IngestionSchedule.retryDelayMs,
       });
+      let retryAt = now.getTime();
       for (
         let attempt = 2;
         attempt <= IngestionSchedule.maxAttemptsPerDay;
         attempt += 1
       ) {
+        retryAt += IngestionSchedule.retryDelayAfter(attempt - 1);
         const retry = startedRun(
-          await repository.prepareWakeup(
-            new Date(
-              now.getTime() + (attempt - 1) * IngestionSchedule.retryDelayMs,
-            ),
-            ["row52", "pyp"],
-          ),
+          await repository.prepareWakeup(new Date(retryAt), ["row52", "pyp"]),
         );
         expect((await repository.getRun(retry)).source).toBe("pyp");
         await finish(retry, "published_degraded");

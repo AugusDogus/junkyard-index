@@ -54,6 +54,31 @@ describe("IngestionSchedule.dueSources", () => {
     expect(due(failed(1, 2))).toEqual(["pullnsave"]);
     expect(due(failed(IngestionSchedule.maxAttemptsPerDay, 10))).toEqual([]);
   });
+
+  test("waits twice as long before the last attempt", () => {
+    // Dec 1: URG's AWS balancer answered 503 from 07:33 to about 11:40 UTC.
+    // Each attempt failed in a minute, so 2-hour retries spent all three by
+    // 11:35; a 4-hour wait before the last one would have reached 13:35.
+    const days = [
+      {
+        source: "aviation",
+        published: false,
+        attempts: 2,
+        lastStartedAt: hoursAgo(3),
+        lastCompletedAt: hoursAgo(3),
+        validationRejected: false,
+      },
+    ];
+    const params = { days, enabledSources: ["aviation"] as const };
+    expect(IngestionSchedule.dueSources({ ...params, now })).toEqual([]);
+    expect(IngestionSchedule.nextRetryAt(params)).toBe(hoursAgo(-1));
+    expect(
+      IngestionSchedule.dueSources({
+        ...params,
+        now: new Date(hoursAgo(-1)),
+      }),
+    ).toEqual(["aviation"]);
+  });
 });
 
 describe("IngestionSchedule.passComplete", () => {

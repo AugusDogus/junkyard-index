@@ -38,7 +38,7 @@ describe("StopRunDetails", () => {
       "Vehicles it already published stay; its unpublished crawl data and any temporary search copy are discarded.",
     );
     expect(text).toContain(
-      "Hollander Stores's next scheduled retry comes 2 hours after the stop while it has attempts left today (3 a day), otherwise in tomorrow's daily pass. Today's ingestion pass starts that retry on the code the pass started on, which may be older than current code.",
+      "Hollander Stores's next scheduled retry comes 2 hours after the stop (4 before the day's last attempt) while it has attempts left today (3 a day), otherwise in tomorrow's daily pass. Today's ingestion pass starts that retry on the code the pass started on, which may be older than current code.",
     );
     expect(text).toContain(
       "Stop and run again starts a fresh run of Hollander Stores on current code right away instead",
