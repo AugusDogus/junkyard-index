@@ -101,9 +101,14 @@ def prepare(archive, output):
             raise ValueError("Invalid photo address.")
         paths = [folder / (digest + ext) for folder in [source / "photos", policy / "current-photos"] for ext in [".jpg", ".png"]]
         path = next(p for p in paths if p.is_file())
-        if sha(path.read_bytes()) != digest:
-            raise ValueError("Preserved photo digest differs.")
-        (output / "photo" / digest).symlink_to(path.resolve())
+        path = path.resolve(strict=True)
+        if not path.is_relative_to(archive):
+            raise ValueError("Preserved photo path is outside the coverage archive.")
+        with path.open("rb") as photo:
+            body = photo.read(4_000_001)
+        if not 0 < len(body) <= 4_000_000 or sha(body) != digest:
+            raise ValueError("Preserved photo exceeds its byte limits or differs from its recorded digest.")
+        (output / "photo" / digest).write_bytes(body)
     reviewed = datetime.fromisoformat(read(policy / "current-connector-replay.json")["checkedAt"])
     manifest = {"catalog": {"asOfMs": round(reviewed.timestamp() * 1000), "previousAcceptedCount": None,
                 "appOrigin": "https://local-current-policy.invalid", "directory": {k: cursor[k] for k in ["lower","upper","makes"]}, "queries": cursor["queries"], "controls": cursor["controls"]},
