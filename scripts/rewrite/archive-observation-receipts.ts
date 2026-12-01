@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { link, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { del, get } from "@vercel/blob";
+import { del } from "@vercel/blob";
 import { Redis } from "@upstash/redis";
 import { z } from "zod/v4";
 import {
@@ -15,6 +15,8 @@ import {
   WINDOW_START,
   WRITE_END,
 } from "../../src/server/rewrite-receipts/receipt";
+
+import { readPrivateArchiveBlob } from "./private-archive-blob";
 
 const digest = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 const entries: Receipt[] = [{ kind: "smoke" }];
@@ -168,27 +170,12 @@ if (import.meta.main) {
   const store: RetentionStore = {
     states: async () =>
       Redis.fromEnv().mget<(string | null)[]>(...roster.map(statusKey)),
-    read: async (receipt) => {
-      const pathname = blobPrefix + filename(receipt);
-      const blob = await get(pathname, {
-        access: "private",
+    read: (receipt) =>
+      readPrivateArchiveBlob(
         token,
-        useCache: false,
-      });
-      if (!blob) return null;
-      if (
-        blob.statusCode !== 200 ||
-        blob.blob.pathname !== pathname ||
-        blob.blob.size > byteLimit(receipt)
-      )
-        throw Error("Private receipt metadata differs: " + pathname);
-      const bytes = new Uint8Array(
-        await new Response(blob.stream).arrayBuffer(),
-      );
-      if (bytes.byteLength !== blob.blob.size)
-        throw Error("Partial private receipt: " + pathname);
-      return { bytes, etag: blob.blob.etag };
-    },
+        blobPrefix + filename(receipt),
+        byteLimit(receipt),
+      ),
     remove: async (receipt, etag) =>
       del(blobPrefix + filename(receipt), { token, ifMatch: etag }),
   };
