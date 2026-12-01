@@ -115,6 +115,7 @@ export function projectBristolLedger(
       pagesByRun: input.runs.map(({ run }) => run.pages),
       chunks: windows.length,
       nativeDeliveryReports: native?.length,
+      nativeDeliveryFailures: native ? input.failedReportIds.length : undefined,
       logClosed:
         input.logUntil >= start + dayMs + deliveryHorizonMs && input.capturedAt >= input.logUntil,
       issues: [...unresolved].sort(),

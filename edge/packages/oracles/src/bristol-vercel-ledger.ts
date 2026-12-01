@@ -3,6 +3,7 @@ import { Clock, Config, ConfigProvider, Effect, Redacted, Schema } from "effect"
 import { BristolRun, chunkName, dayMs, deliveryHorizonMs } from "./bristol-day-evidence.ts";
 import { projectBristolLedger } from "./bristol-ledger-projection.ts";
 import { bristolSourceRunsQuery } from "./bristol-source-runs.ts";
+import { nativeBristolDeployments } from "./bristol-promotion-coverage.ts";
 import { sourceWindows } from "./bristol-source-windows.ts";
 import {
   readDecemberDeliveryFailures,
@@ -167,7 +168,14 @@ export const forwardBristolVercelSource = (readNative: ReadNativeBristolReceipts
       return yield* fail(
         "The full Bristol dispatch day and its 800-second delivery horizon are still open.",
       );
-    const pins = yield* approvedDeployments;
+
+    const pins = yield* nativeBristolDeployments(
+      yield* Config.String("BRISTOL_NATIVE_PROMOTION_COVERAGE"),
+      start,
+      end + deliveryHorizonMs,
+      capturedAt,
+    );
+
     const runs = yield* sourceRuns(start, end);
 
     const evidence = {

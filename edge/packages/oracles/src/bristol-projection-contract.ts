@@ -19,6 +19,7 @@ export const LedgerProjection = Schema.Struct({
   chunks: Schema.Natural,
   logClosed: Schema.Boolean,
   nativeDeliveryReports: Schema.optional(Schema.Natural.check(Schema.isLessThanOrEqualTo(1000))),
+  nativeDeliveryFailures: Schema.optional(Schema.Natural.check(Schema.isLessThanOrEqualTo(1000))),
   issues: Schema.Array(LedgerIssue),
   joinDigest: Digest,
 });

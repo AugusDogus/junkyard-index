@@ -84,6 +84,8 @@ export function judgeProjectedBristol(
     if (
       day === "2026-12-02" &&
       (!ledger.nativeDeliveryReports ||
+        ledger.nativeDeliveryFailures === undefined ||
+        ledger.nativeDeliveryFailures > ledger.nativeDeliveryReports ||
         ledger.nativeDeliveryReports !== traffic.nativeDeliveryReports)
     )
       unresolved.add("native-dispatches-versus-r2");
@@ -102,6 +104,7 @@ export function judgeProjectedBristol(
       acceptedSourceRuns: ledger.acceptedRuns,
       checkpointPages: ledger.pagesByRun.reduce((a, b) => a + b, 0),
       missingFailures,
+      nativeDeliveryFailures: ledger.nativeDeliveryFailures,
       outsideChunk,
       unresolved: [...unresolved].sort(),
       limits:

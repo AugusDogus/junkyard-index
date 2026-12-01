@@ -287,3 +287,42 @@ test("a complete historical rehearsal earns zero December gate credit", async ()
   expect(result.unresolved).toEqual(["historical-rehearsal"]);
   expect(result.limits).toBeNull();
 });
+
+test("a forward limit requires two signed sources and the complete native terminal count", async () => {
+  const valid = await Effect.runPromise(fixture("2026-12-02"));
+
+  const traffic = await Effect.runPromise(
+    projectBristolTraffic(
+      valid.raw,
+      JSON.stringify(valid.manifest),
+      fixtureBucket,
+      JSON.stringify(valid.join),
+      fixtureKey,
+    ),
+  );
+
+  const trafficWire = await Effect.runPromise(signBristolProjection(traffic, r2.privateKey));
+
+  const inspect = async (ledger: typeof valid.ledger) =>
+    Effect.runPromise(
+      judgeProjectedBristol(
+        "2026-12-02",
+        await Effect.runPromise(signBristolProjection(ledger, vercel.privateKey)),
+        trafficWire,
+        vercel.publicKey,
+        r2.publicKey,
+      ),
+    );
+
+  const good = await inspect(valid.ledger);
+  expect(good.unresolved).toEqual([]);
+  expect(good.nativeDeliveryFailures).toBe(2);
+  expect(good.limits?.hostCeiling).toBe(5);
+
+  for (const ledger of [
+    { ...valid.ledger, nativeDeliveryFailures: undefined },
+    { ...valid.ledger, nativeDeliveryReports: 1 },
+    { ...valid.ledger, nativeDeliveryFailures: 3 },
+  ])
+    expect((await inspect(ledger)).limits).toBeNull();
+});
