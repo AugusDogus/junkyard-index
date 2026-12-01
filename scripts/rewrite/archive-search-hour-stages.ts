@@ -215,6 +215,7 @@ export function privateStageStore(
     read: async (pathname) => {
       const result = await get(pathname, {
         access: "private",
+        headers: { "accept-encoding": "identity" },
         useCache: false,
         token,
         abortSignal: AbortSignal.timeout(15_000),
