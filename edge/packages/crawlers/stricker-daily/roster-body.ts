@@ -1,13 +1,10 @@
 import { createHash } from "node:crypto";
-import { hollanderBodyLimit } from "../src/hollanderstores/roster.ts";
-
-export const maxBytes = hollanderBodyLimit("strickerauto");
 
 export function sha256(bytes: Uint8Array) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-export function rosterClaim(headers: Headers) {
+export function rosterClaim(headers: Headers, maxBytes: number) {
   const size = headers.get("x-roster-bytes") ?? "";
   const digest = headers.get("x-roster-sha256") ?? "";
 
