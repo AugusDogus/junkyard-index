@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Schema } from "effect";
-import { ArchivedLog, compareShadowBatch } from "./shadow-log-page.ts";
+import { ArchivedLog, archivedPanelOrdinals, compareShadowBatch } from "./shadow-log-page.ts";
+import { sanitizedLog } from "./hourly-shadow-log.ts";
 
 import { PairedSubmission } from "./shadow-observation-page.ts";
 
@@ -75,4 +76,23 @@ test("uses the same physical ordinal, hidden-source clause, effective page and c
     expect(compareShadowBatch(batch, { ...raw, responseBody: changed })).toBe("different");
   expect(compareShadowBatch(batch, { ...raw, requestBody: '{"requests":[{' })).toBe("partial");
   expect(compareShadowBatch(batch, { ...raw, responseBody: '{"results":[{' })).toBe("partial");
+});
+
+test("rejects duplicate JSON properties before selecting a physical request", () => {
+  for (const duplicate of [
+    '"indexName":"wrong","indexName":"vehicles"',
+    '"indexName":"vehicles","indexName":"vehicles"',
+    String.raw`"\u0069ndexName":"wrong","indexName":"vehicles"`,
+  ]) {
+    const log = {
+      ...raw,
+      requestBody: raw.requestBody
+        .replace('"params":', '"getRankingInfo":false,"params":')
+        .replaceAll('"indexName":"vehicles"', duplicate),
+    };
+
+    expect(archivedPanelOrdinals(log)).toBeNull();
+    expect(compareShadowBatch(batch, log)).not.toBe("complete");
+    expect(sanitizedLog(log).requestBody).toBe("");
+  }
 });
