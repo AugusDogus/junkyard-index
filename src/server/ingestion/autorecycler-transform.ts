@@ -1,4 +1,4 @@
-import { AUTORECYCLER_ORIGIN } from "./autorecycler-client";
+import { AutorecyclerYardSearch } from "~/lib/autorecycler-yard-search";
 import {
   normalizeCanonicalColor,
   normalizeCanonicalEngine,
@@ -140,6 +140,6 @@ export function transformAutorecyclerMsearchHit(
     engine,
     trim: null,
     transmission: null,
-    detailsUrl: `${AUTORECYCLER_ORIGIN}/details/${inventoryId}`,
+    detailsUrl: AutorecyclerYardSearch.href(org, parts.make, parts.model),
   };
 }

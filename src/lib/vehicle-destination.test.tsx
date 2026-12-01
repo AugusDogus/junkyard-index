@@ -468,6 +468,58 @@ describe("working destinations", () => {
   );
 });
 
+describe("AutoRecycler catalog yards", () => {
+  test("stored vehicle pages, which AutoRecycler removed, are not linked", async () => {
+    const removed =
+      "https://app.autorecycler.io/details/1773935532436x438609238215098400";
+    const restored = roundTripNotification(vehicle("autorecycler", removed));
+    expect(VehicleDestination.resolve(restored)).toMatchObject({
+      kind: "unavailable",
+    });
+    const { card, email, discord } = await renderSurfaces(restored);
+    for (const html of [card, email]) {
+      expect(html).not.toContain("app.autorecycler.io");
+      expect(html).not.toContain("View inventory");
+    }
+    expect(discord.url).toBeUndefined();
+  });
+
+  test.each([
+    [
+      "https://a1-metals.com/inventory-v2/a1-metals?make=Ford&model=F-250%20Super%20Duty",
+      "More Info",
+    ],
+    ["https://ario.autorecycler.io/yard/jdm-automotive-recycling", "VIN"],
+  ])("yard search pages are manual searches: %s", async (href, step) => {
+    const restored = roundTripNotification(vehicle("autorecycler", href));
+    expect(VehicleDestination.resolve(restored)).toEqual({
+      kind: "manual-search",
+      href,
+      label: "Search provider inventory",
+      explanation: expect.stringContaining(step),
+    });
+    const { card, email, discord } = await renderSurfaces(restored);
+    for (const html of [card, email]) {
+      expect(html).toContain(`href="${href.replaceAll("&", "&amp;")}"`);
+      expect(html).toContain("Search provider inventory");
+    }
+    expect(discord.url).toBeUndefined();
+    expect(discord.description).toStartWith(
+      `[Search provider inventory](${href})`,
+    );
+  });
+
+  test.each([
+    "https://a1-metals.com/inventory-v2/a1-metals?make=Ford&model=F-250&row=3",
+    "https://a1-metals.com/inventory-v2/other?make=Ford&model=F-250",
+    "https://ario.autorecycler.io/yard/other-yard",
+  ])("other links are not taken for a yard search page: %s", (detailsUrl) => {
+    expect(
+      VehicleDestination.resolve({ source: "autorecycler", detailsUrl }),
+    ).toMatchObject({ kind: "inventory", href: detailsUrl });
+  });
+});
+
 describe("absent or unusable destinations", () => {
   test("Pocatello explains hidden vehicle search across cards and alerts", async () => {
     const href =

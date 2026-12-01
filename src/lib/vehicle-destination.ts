@@ -1,6 +1,7 @@
 import { ArioVehicleLink } from "./ario-vehicle-link";
 import { HiddenSources } from "./hidden-source";
 import type { DataSource, SearchVehicle } from "./types";
+import { AutorecyclerYardSearch } from "./autorecycler-yard-search";
 
 export type VehicleDestination =
   | { kind: "inventory"; href: string; label: string }
@@ -178,6 +179,12 @@ function resolve(
       explanation: manualSearchExplanation(vehicle.source),
     };
   }
+  // Also corrects removed vehicle pages in the index and queued alerts.
+  const autorecycler =
+    vehicle.source === "autorecycler" && yardUrl
+      ? AutorecyclerYardSearch.destination(yardUrl)
+      : null;
+  if (autorecycler) return autorecycler;
 
   if (
     vehicle.source === "byot" &&
