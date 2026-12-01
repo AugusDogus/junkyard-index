@@ -106,7 +106,8 @@ export const fixture = Effect.fnUntraced(function* (
     day === "2026-12-02"
       ? {
           deliveries: {
-            reports: reports.map(({ report }) => ({
+            reports: reports.map(({ report }, i) => ({
+              owner: { runId: "private-run-" + i, stepId: "private-chunk-" + i, attempt: 1 },
               id: report.id,
               rows: report.rows.length,
               dispatches: report.rows.length,

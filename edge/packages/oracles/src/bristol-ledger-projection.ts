@@ -22,6 +22,7 @@ export const PrivateBristolJoin = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         tag: Digest,
+        step: Schema.Natural.check(Schema.isLessThan(256)),
         rows: Schema.Natural.check(Schema.isBetween({ minimum: 1, maximum: 256 })),
         dispatches: Schema.Natural,
       }),
@@ -43,7 +44,12 @@ export const reportTag = (
 // Returned by the Vercel retention adapter after decrypting and comparing its day archive.
 export type RetainedBristolWindow = {
   deliveries: {
-    reports: readonly { id: string; rows: number; dispatches: number }[];
+    reports: readonly {
+      id: string;
+      rows: number;
+      dispatches: number;
+      owner: { runId: string; stepId: string; attempt: number };
+    }[];
     failedReportIds: readonly string[];
   };
   archive: {
@@ -123,16 +129,28 @@ export function projectBristolLedger(
         : Effect.succeed({ run, start: step.start, end: step.end });
     });
 
+    const stepIndexes = new Map(steps.map((step, i) => [JSON.stringify([step.run, step.id]), i]));
+
+    const nativeBatches = native
+      ? yield* Effect.forEach(native, ({ id, rows, dispatches, owner }) => {
+          const step = stepIndexes.get(JSON.stringify([owner.runId, owner.stepId]));
+
+          return step === undefined || owner.attempt !== 1
+            ? Effect.fail(
+                new CaptureFailed({
+                  message: "A Bristol plan refers to a foreign or retried native chunk.",
+                }),
+              )
+            : Effect.succeed({ tag: reportTag(secret, day, id), step, rows, dispatches });
+        })
+      : undefined;
+
     const join = {
       day,
       runCount: index.size,
       steps: windows,
       failedReports: failedReportIds.map((id) => reportTag(secret, day, id)),
-      nativeBatches: native?.map(({ id, rows, dispatches }) => ({
-        tag: reportTag(secret, day, id),
-        rows,
-        dispatches,
-      })),
+      nativeBatches,
     } satisfies typeof PrivateBristolJoin.Type;
 
     const ledger = {
