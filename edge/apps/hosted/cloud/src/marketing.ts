@@ -1,3 +1,4 @@
+import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { ingressBindings } from "../alchemy.ingress.ts";
 import { readStage, isBuyerRead, rehearsalOwner } from "./infrastructure/marketing-ingress.ts";
 import { savedSearchResponse } from "./account/saved-searches/route.ts";
@@ -8,7 +9,7 @@ import { buyerTelemetryResponse } from "./telemetry/posthog.ts";
 import { buyerTelemetry, telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
-import { Effect, Option, Predicate, Schema } from "effect";
+import { Config, Effect, Option, Predicate, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { getSessionCookie } from "better-auth/cookies";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
@@ -443,6 +444,7 @@ export default Marketing.make(
     return {
       main: import.meta.url,
       build: marketingBuild,
+      ...(yield* workerArtifact("MARKETING", "marketing.js")),
       compatibility: marketingCompatibility,
       workersDev: true,
       env: posthog ? { ...env, JUNKYARD_BUYER_POSTHOG: JSON.stringify(posthog) } : env,
@@ -456,13 +458,32 @@ export default Marketing.make(
     };
   }),
   Effect.gen(function* () {
-    const api = yield* Cloudflare.Workers.bindWorker(Api);
-    const account = yield* Cloudflare.Workers.bindWorker(Account);
-    const dashboard = yield* Cloudflare.Workers.bindWorker(Dashboard);
-
     const archive = yield* Cloudflare.R2.ReadBucket(dashboardAssets).pipe(
       Effect.provide(Cloudflare.R2.ReadBucketBinding),
     );
+
+    // The uploaded module already has its handlers. Bind each independently released
+    // service by its recorded name without replanning that service's Worker.
+    if (
+      !globalThis.__ALCHEMY_RUNTIME__ &&
+      Option.isSome(yield* Config.option(Config.NonEmptyString("JUNKYARD_MARKETING_ARTIFACT_DIR")))
+    ) {
+      const self = yield* Cloudflare.Worker;
+
+      for (const name of [Account.LogicalId, Api.LogicalId, Dashboard.LogicalId]) {
+        const target = yield* Cloudflare.Worker.ref(name);
+
+        yield* self.bind`${name}`({
+          bindings: [{ name, type: "service", service: target.workerName }],
+        });
+      }
+
+      return {};
+    }
+
+    const api = yield* Cloudflare.Workers.bindWorker(Api);
+    const account = yield* Cloudflare.Workers.bindWorker(Account);
+    const dashboard = yield* Cloudflare.Workers.bindWorker(Dashboard);
 
     return {
       fetch: serve(dashboard, account, api, archive).pipe(
