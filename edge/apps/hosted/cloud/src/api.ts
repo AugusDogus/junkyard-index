@@ -15,6 +15,7 @@ import { requestDatabase } from "./infrastructure/database.ts";
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
 
 import { workerBuild } from "./infrastructure/worker-build.ts";
+import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 
 import { Api } from "./infrastructure/api-worker.ts";
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
@@ -95,6 +96,7 @@ export default Api.make(
 
     return {
       ...props,
+      ...(yield* workerArtifact("API", "api.js")),
       placement: { region: yield* Config.NonEmptyString("CLOUD_PLACEMENT_REGION") },
     };
   }),
