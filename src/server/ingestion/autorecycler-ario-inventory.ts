@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { ARIO_ORIGIN, type ArioClient } from "./autorecycler-ario-client";
+import { ArioVehicleLink } from "~/lib/ario-vehicle-link";
+import type { ArioClient } from "./autorecycler-ario-client";
 import {
   arioLocationCode,
   requiresArioCheckDigit,
@@ -198,7 +199,7 @@ export function transformArioItem(
     engine: null,
     trim: null,
     transmission: null,
-    detailsUrl: `${ARIO_ORIGIN}/search?yard=${encodeURIComponent(item.yard)}&inv=${encodeURIComponent(item.id)}`,
+    detailsUrl: ArioVehicleLink.href(item.yard, item.id),
     partsUrl: null,
     pricesUrl: null,
   };

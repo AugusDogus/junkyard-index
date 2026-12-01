@@ -145,7 +145,9 @@ test("replays complete Ario customer inventories with no network, including supp
       expect(vehicle.locationCode).toBe(arioLocationCode(yard));
       expect(vehicle.stateAbbr).toBe(yard.state);
       expect(vehicle.locationCity).toBe(yard.city);
-      expect(vehicle.detailsUrl).toContain(`yard=${yard.slug}&inv=`);
+      expect(vehicle.detailsUrl).toStartWith(
+        `https://ario.autorecycler.io/yard/${yard.slug}?inventory=`,
+      );
       expect(vehicle.vin).not.toBe("");
     }
   }
@@ -493,4 +495,30 @@ test("a captured changed yard logs its counts and cannot make replay requests or
   expect(logged.join(" ")).toContain("a-a-auto-recycling");
   expect(logged.join(" ")).toContain("opening 1137 total / 100");
   expect(logged.join(" ")).toContain("observed 1138 total / 99");
+});
+
+test("Ario vehicles link to the yard's embed page, which opens the exact vehicle", () => {
+  const yard = ARIO_CUSTOMER_YARDS.find(
+    (candidate) => candidate.slug === "ez-pull-n-pay-birmingham",
+  );
+  if (!yard) throw new Error("Missing Birmingham Ario yard");
+  const vehicle = transformArioItem(
+    {
+      id: "5488528",
+      yard: yard.slug,
+      yard_id: yard.id,
+      item_rank: 1,
+      total_yard_inventory: 1,
+      vin: "1G1105S38JU149204",
+      year: "2018",
+      make: "Chevrolet",
+      model: "Impala",
+    },
+    arioGeo(yard, "Ez Pull N Pay Birmingham", 33.5, -86.8),
+  );
+  // ario.autorecycler.io/search?yard=&inv= now redirects to a marketplace
+  // homepage that ignores both parameters.
+  expect(vehicle?.detailsUrl).toBe(
+    "https://ario.autorecycler.io/yard/ez-pull-n-pay-birmingham?inventory=5488528",
+  );
 });

@@ -1,3 +1,4 @@
+import { ArioVehicleLink } from "./ario-vehicle-link";
 import { HiddenSources } from "./hidden-source";
 import type { DataSource, SearchVehicle } from "./types";
 
@@ -193,7 +194,12 @@ function resolve(
         "Select make and model, then match the VIN, stock number and yard row.",
     };
   }
-  const href = vehicle.detailsUrl?.trim();
+  const stored = vehicle.detailsUrl?.trim();
+  // Also corrects Ario links stored before ingestion moved to the yard page.
+  const href =
+    vehicle.source === "autorecycler" && stored
+      ? (ArioVehicleLink.fromLegacy(stored) ?? stored)
+      : stored;
   if (!href || !URL.canParse(href) || !/^https?:\/\//i.test(href)) {
     return {
       kind: "unavailable",
@@ -206,7 +212,8 @@ function resolve(
     kind: "inventory",
     href,
     label:
-      vehicle.source === "wrenchapart"
+      vehicle.source === "wrenchapart" ||
+      (vehicle.source === "autorecycler" && ArioVehicleLink.isVehicle(href))
         ? "View vehicle"
         : vehicle.source === "ipullupull" ||
             vehicle.source === "upullitwa" ||
