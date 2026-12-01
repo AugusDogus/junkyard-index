@@ -20,7 +20,12 @@
     "./chasencars-census": "./src/chasencars/census.ts",
     "./urgiis-tenant": "./src/urgiis/tenant.ts",
     "./urgiis-census": "./src/urgiis/census.ts",
-    "./urgiis-snapshot": "./src/urgiis/snapshot.ts"
+    "./urgiis-snapshot": "./src/urgiis/snapshot.ts",
+    "./autorecycler-mirrors": "./src/autorecycler/mirrors.ts",
+    "./autorecycler-census": "./src/autorecycler/census.ts",
+    "./autorecycler-ario": "./src/autorecycler/ario.ts",
+    "./autorecycler-legacy": "./src/autorecycler/legacy.ts",
+    "./autorecycler-yards": "./src/autorecycler/yards.ts"
   },
   "scripts": {
     "canary:build": "bash canary/build.sh",

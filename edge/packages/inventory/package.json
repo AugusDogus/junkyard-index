@@ -29,7 +29,8 @@
     "./yard-website": "./src/yard-website.ts",
     "./yard-service": "./src/yard-service.ts",
     "./photo-relay": "./src/photo-relay.ts",
-    "./region": "./src/region.ts"
+    "./region": "./src/region.ts",
+    "./vehicle-engine": "./src/vehicle-engine.ts"
   },
   "dependencies": {
     "effect": "4.1.4"
