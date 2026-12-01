@@ -9,6 +9,7 @@
     "deploy": "alchemy deploy --profile junkyard-index-rewrite"
   },
   "dependencies": {
+    "@effect/sql-pg": "4.1.4",
     "alchemy": "2.0.0-beta.80",
     "effect": "4.1.4"
   },
