@@ -1,9 +1,15 @@
 import { createAnalytics } from "@workflow/world-vercel";
 import { Clock, Config, ConfigProvider, Effect, Redacted, Schema } from "effect";
-import { BristolRun, chunkName } from "./bristol-day-evidence.ts";
+import { BristolRun, chunkName, dayMs, deliveryHorizonMs } from "./bristol-day-evidence.ts";
 import { projectBristolLedger } from "./bristol-ledger-projection.ts";
 import { bristolSourceRunsQuery } from "./bristol-source-runs.ts";
-import { readDecemberDeliveryFailures } from "./bristol-vercel-observation.ts";
+import { nativeBristolSteps } from "./bristol-native-steps.ts";
+import { nativeBristolDeployments } from "./bristol-promotion-coverage.ts";
+import { sourceWindows } from "./bristol-source-windows.ts";
+import {
+  readDecemberDeliveryFailures,
+  verifyBristolProject,
+} from "./bristol-vercel-observation.ts";
 import { CaptureFailed } from "./private-capture.ts";
 import { tursoReader } from "./turso-cursor.ts";
 
@@ -79,12 +85,7 @@ const workflowMetadata = Effect.fnUntraced(function* (run: string) {
   return events;
 });
 
-// Both halves stay at the owner until the direct project-to-project delivery
-// succeeds. Only the signed ledger may leave for the Boat judge.
-export const decemberBristolVercelSource = Effect.gen(function* () {
-  // Prove project log access before reading Turso or the workflow histories.
-  const failedReportIds = yield* readDecemberDeliveryFailures;
-
+const sourceRuns = Effect.fnUntraced(function* (start: number, end: number) {
   const address = yield* Config.String("BRISTOL_TURSO_DATABASE_URL"),
     token = yield* Config.Redacted("BRISTOL_TURSO_READ_TOKEN");
 
@@ -103,9 +104,10 @@ export const decemberBristolVercelSource = Effect.gen(function* () {
     rows.push(v),
   );
 
-  if (rows.length > 16) return yield* fail("More than 16 Bristol source runs overlap December 1.");
+  if (rows.length > 16)
+    return yield* fail("More than 16 Bristol source runs overlap the observation window.");
 
-  const runs = yield* Effect.forEach(rows, (raw) =>
+  return yield* Effect.forEach(rows, (raw) =>
     Effect.gen(function* () {
       const run = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(BristolRun))(raw, {
         onExcessProperty: "error",
@@ -114,14 +116,109 @@ export const decemberBristolVercelSource = Effect.gen(function* () {
       return { run, events: run.workflow ? yield* workflowMetadata(run.workflow) : [] };
     }),
   );
+});
 
-  const pin = yield* Schema.decodeUnknownEffect(
-    Schema.String.check(Schema.isPattern(/^dpl_[A-Za-z0-9]{20,64}$/u)),
-  )(yield* Config.String("BRISTOL_APPROVED_DEPLOYMENT_ID"));
+const approvedDeployments = Effect.gen(function* () {
+  const pins = yield* Schema.decodeUnknownEffect(
+    Schema.fromJsonString(
+      Schema.Array(Schema.String.check(Schema.isPattern(/^dpl_[A-Za-z0-9]{20,64}$/u))).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(32),
+      ),
+    ),
+  )(yield* Config.String("BRISTOL_APPROVED_DEPLOYMENTS"));
+
+  if (new Set(pins).size !== pins.length)
+    return yield* fail("Repeated Bristol production deployment pin.");
+
+  return new Set(pins);
+});
+
+// Both halves stay at the source until the project-to-project transfer succeeds.
+export const decemberBristolVercelSource = Effect.gen(function* () {
+  const failedReportIds = yield* readDecemberDeliveryFailures;
+  const runs = yield* sourceRuns(start, end);
 
   return yield* projectBristolLedger(
     { day, logUntil, capturedAt: yield* Clock.currentTimeMillis, runs, failedReportIds },
-    new Set([pin]),
+    yield* approvedDeployments,
     yield* Config.Redacted("BRISTOL_PROJECTION_HMAC_KEY"),
   );
 });
+
+type ReadNativeBristolReceipts = (
+  expected: readonly { runId: string; stepId: string; attempt: number }[],
+) => Promise<{
+  reports: readonly { id: string; rows: number; dispatches: number }[];
+  failedReportIds: readonly string[];
+}>;
+
+// The production Function supplies the native Blob adapter directly. Its input
+// is derived only from independently enumerated Turso runs and workflow events.
+export const forwardBristolVercelSource = (readNative: ReadNativeBristolReceipts) =>
+  Effect.gen(function* () {
+    yield* verifyBristolProject;
+    const day = "2026-12-02";
+
+    const start = Date.parse(day + "T00:00:00Z"),
+      end = start + dayMs;
+
+    const capturedAt = yield* Clock.currentTimeMillis;
+
+    if (capturedAt < end + deliveryHorizonMs)
+      return yield* fail(
+        "The full Bristol dispatch day and its 800-second delivery horizon are still open.",
+      );
+
+    const pins = yield* nativeBristolDeployments(
+      yield* Config.String("BRISTOL_NATIVE_PROMOTION_COVERAGE"),
+      start,
+      end + deliveryHorizonMs,
+      capturedAt,
+    );
+
+    const runs = yield* sourceRuns(start, end);
+
+    const evidence = {
+      day,
+      logUntil: end + deliveryHorizonMs,
+      capturedAt,
+      runs,
+      failedReportIds: [],
+    };
+
+    const { steps, unresolved } = sourceWindows(evidence, pins, start);
+
+    if (unresolved.size || !steps.length || steps.length > 256)
+      return yield* fail(
+        "Cannot establish the complete native Bristol chunk roster on approved production deployments.",
+      );
+
+    const analytics = createAnalytics();
+
+    const expected = yield* nativeBristolSteps(runs, steps, (runId, cursor) => {
+      const pagination: NonNullable<Parameters<typeof analytics.steps.list>[0]["pagination"]> = {
+        limit: 100,
+        sortOrder: "desc",
+      };
+
+      if (cursor !== null) pagination.cursor = cursor;
+
+      return analytics.steps.list({ runId, pagination });
+    });
+
+    const native = yield* Effect.tryPromise({
+      try: () => readNative(expected),
+      catch: () =>
+        fail(
+          "A Bristol chunk is missing a complete private dispatch plan or terminal delivery receipt.",
+        ),
+    });
+
+    return yield* projectBristolLedger(
+      { ...evidence, failedReportIds: native.failedReportIds },
+      pins,
+      yield* Config.Redacted("BRISTOL_PROJECTION_HMAC_KEY"),
+      native.reports,
+    );
+  });

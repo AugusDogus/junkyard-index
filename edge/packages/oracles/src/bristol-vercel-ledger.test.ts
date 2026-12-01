@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import { ConfigProvider, Effect } from "effect";
-import { decemberBristolVercelSource } from "./bristol-vercel-ledger.ts";
+import {
+  decemberBristolVercelSource,
+  forwardBristolVercelSource,
+} from "./bristol-vercel-ledger.ts";
 import { probeBristolVercelAccess } from "./bristol-vercel-observation.ts";
 
 test("the source and capability probe fail closed outside the trusted Vercel deployment", async () => {
@@ -8,6 +11,11 @@ test("the source and capability probe fail closed outside the trusted Vercel dep
 
   for (const task of [
     Effect.asVoid(decemberBristolVercelSource),
+    Effect.asVoid(
+      forwardBristolVercelSource(async () => {
+        throw new Error("A preview must never read private Bristol delivery receipts");
+      }),
+    ),
     Effect.asVoid(probeBristolVercelAccess),
   ]) {
     expect(

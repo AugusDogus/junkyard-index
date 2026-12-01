@@ -44,6 +44,16 @@ export function projectBristolTraffic(
     const reportsByChunk = join.steps.map(() => 0);
     const unresolved = new Set<typeof TrafficIssue.Type>();
     const tags = new Set<string>();
+    const pending = new Map(join.nativeBatches?.map((batch) => [batch.tag, batch]));
+
+    if (
+      (day === "2026-12-02") !== (join.nativeBatches !== undefined) ||
+      pending.size !== (join.nativeBatches?.length ?? 0)
+    )
+      return yield* new CaptureFailed({
+        message:
+          "The forward Bristol R2 projection needs the complete, unique native dispatch manifest.",
+      });
 
     let reports = 0,
       yard = 0,
@@ -59,7 +69,48 @@ export function projectBristolTraffic(
         unresolved.add("report-upload-outside-manifest");
       const ordinary = report.source === "alshned";
 
-      if (ordinary) tags.add(reportTag(secret, day, report.id));
+      if (ordinary) {
+        const tag = reportTag(secret, day, report.id);
+
+        if (join.nativeBatches && tags.has(tag)) unresolved.add("native-dispatches-versus-r2");
+        tags.add(tag);
+
+        if (join.nativeBatches) {
+          const expected = pending.get(tag);
+
+          if (expected) {
+            const physical = report.rows.reduce(
+              (total, row) => (row.outcome.kind === "cached" ? total : total + row.count),
+              0,
+            );
+
+            if (expected.rows !== report.rows.length || expected.dispatches !== physical)
+              unresolved.add("native-dispatches-versus-r2");
+            pending.delete(tag);
+          } else if (
+            report.rows.some((row) => row.utcDay === utcDay) ||
+            join.steps.some((window) => window.start <= at && at <= window.end)
+          )
+            unresolved.add("native-dispatches-versus-r2");
+
+          if (expected) {
+            pending.delete(tag);
+
+            const dispatches = report.rows.reduce(
+              (n, row) => (row.outcome.kind === "cached" ? n : n + row.count),
+              0,
+            );
+
+            if (expected.rows !== report.rows.length || expected.dispatches !== dispatches)
+              unresolved.add("native-dispatches-versus-r2");
+          } else if (
+            report.rows.some((row) => row.utcDay === utcDay) ||
+            join.steps.some((s) => s.start <= at && at <= s.end)
+          ) {
+            unresolved.add("native-dispatches-versus-r2");
+          }
+        }
+      }
 
       const rows = report.rows.filter(
         (row) => row.host === "alshnedauto.com" && row.outcome.kind !== "cached",
@@ -139,6 +190,8 @@ export function projectBristolTraffic(
           : [],
     );
 
+    if (pending.size) unresolved.add("native-dispatches-versus-r2");
+
     const projected = {
       kind: "bristol-traffic-v1",
       day,
@@ -153,6 +206,9 @@ export function projectBristolTraffic(
       unconfirmed,
       minimumGapMs: pacing?.minimumGapMs ?? null,
       reports,
+      nativeDeliveryReports: join.nativeBatches
+        ? join.nativeBatches.length - pending.size
+        : undefined,
       missingFailures: join.failedReports.filter((tagged) => !tags.has(tagged)).length,
       outsideChunk,
       pagesByRun,

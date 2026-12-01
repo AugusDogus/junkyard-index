@@ -238,3 +238,5 @@ export const readDecemberDeliveryFailures = Effect.gen(function* () {
 
   return result.failedReportIds;
 });
+
+export const verifyBristolProject = Effect.asVoid(machine);

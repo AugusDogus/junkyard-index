@@ -11,7 +11,7 @@ export const fixtureDeployment = "dpl_fixture";
 const rowsPerRun = [2, 3];
 
 export const fixture = Effect.fnUntraced(function* (
-  day: "2026-12-01" | "2026-11-30" = "2026-12-01",
+  day: "2026-12-01" | "2026-11-30" | "2026-12-02" = "2026-12-01",
 ) {
   const start = Date.parse(day + "T00:00:00Z"),
     end = start + dayMs + deliveryHorizonMs;
@@ -99,7 +99,19 @@ export const fixture = Effect.fnUntraced(function* (
     failedReportIds: reports.map((item) => item.report.id),
   };
 
-  const ledger = yield* projectBristolLedger(evidence, new Set([fixtureDeployment]), fixtureKey);
+  const ledger = yield* projectBristolLedger(
+    evidence,
+    new Set([fixtureDeployment]),
+    fixtureKey,
+    day === "2026-12-02"
+      ? reports.map(({ report }) => ({
+          id: report.id,
+          rows: report.rows.length,
+          dispatches: report.rows.length,
+        }))
+      : undefined,
+  );
+
   const archived = fixtureArchive(capture);
 
   return { evidence, capture, ...archived, ...ledger };
