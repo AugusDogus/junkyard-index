@@ -49,14 +49,16 @@ function closingDrift(before: readonly UrgiisControl[], after: readonly UrgiisCo
   return drift;
 }
 
-function checkModel(model: UrgiisControl, rows: number) {
+export function checkUrgiisModel(model: UrgiisControl, rows: number) {
   if (rows === 0 && model.count >= 2 && (model.count >= 500 || !brokenRoute(model)))
     throw new Error(
       `IIS model ${model.path} advertises ${model.count} donors but returned no cards; a fresh read is required`,
     );
 
   if (rows === 30 && model.count > 30)
-    throw new Error("Possible native 30-card truncation at " + model.path);
+    throw new Error(
+      `Possible native 30-card truncation at ${model.path}: the directory advertises ${model.count} donors. Preserve this yard until complete model evidence is available.`,
+    );
 }
 
 /** Consume one full native census, including fresh, ordered closing controls. */
@@ -132,7 +134,7 @@ export function readUrgiisEvidenceCensus(
       for (const model of models) {
         const records = yield* read({ kind: "model", model }, (receipt) => {
           const rows = evidenceRecords(receipt);
-          checkModel(model, rows.length);
+          checkUrgiisModel(model, rows.length);
 
           return rows;
         });
@@ -183,7 +185,7 @@ export function readUrgiisEvidenceCensus(
 
           if (!initial || rows === undefined)
             throw new Error("Missing opening evidence for " + control.path);
-          checkModel(control, rows);
+          checkUrgiisModel(control, rows);
           const growth = control.count - initial.count;
 
           if (growth > 0 && (control.count >= 500 || rows + growth >= 500))
