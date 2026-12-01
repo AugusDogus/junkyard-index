@@ -39,7 +39,10 @@ export function finalCandidateEvidence(
   matches: ReturnType<typeof corroborate>["matches"],
   hours: ReadonlyMap<
     number,
-    { report: typeof HourlyReport.Type; logs: readonly (typeof ArchivedLog.Type)[] }
+    {
+      report: Pick<typeof HourlyReport.Type, "candidate">;
+      logs: readonly (typeof ArchivedLog.Type)[];
+    }
   >,
 ) {
   let matchedPages = 0,

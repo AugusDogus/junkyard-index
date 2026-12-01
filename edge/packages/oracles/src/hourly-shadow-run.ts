@@ -12,7 +12,8 @@ import {
 } from "./hourly-shadow-inputs.ts";
 import { CaptureFailed, publishCapture } from "./private-capture.ts";
 import { LogSlice, unionLogSlices } from "./hourly-shadow-log.ts";
-import { ShadowBucket, ShadowExport, corroborate } from "./shadow-log-window.ts";
+import { windowFromBuckets } from "./hourly-shadow-window.ts";
+import { ShadowBucket, corroborate } from "./shadow-log-window.ts";
 import { readShadowCheckpoint, ShadowCheckpoint } from "./hourly-shadow-checkpoint.ts";
 import { HourlyReport, finalCandidateEvidence } from "./hourly-shadow-verdict.ts";
 import { compareHourlyCandidates } from "./hourly-shadow-candidate.ts";
@@ -64,21 +65,7 @@ function store<S extends Schema.ConstraintDecoder<unknown>, E, R>(
   });
 }
 
-const blankHour = {
-  limits: { batch: 0, clock: 0, invalid: 0, capacity: 0, oversized: 0 },
-  records: [],
-  coverage: {},
-};
-
-export function makeShadowWindow(buckets: ReadonlyMap<number, typeof ShadowBucket.Type>) {
-  return Schema.decodeUnknownEffect(ShadowExport)({
-    version: 1,
-    start: WINDOW_START,
-    end: WINDOW_END,
-    summary: { collectedHours: [...buckets.keys()] },
-    hours: Array.from({ length: 48 }, (_, n) => buckets.get(n) ?? blankHour),
-  });
-}
+export { windowFromBuckets as makeShadowWindow };
 
 export function dueHours(now: number, done: ReadonlySet<number>) {
   if (now >= EXPIRES) return [];
@@ -113,7 +100,7 @@ function captureHour(directory: string, index: number) {
       ShadowCheckpoint,
       readShadowCheckpoint.pipe(Effect.timeout("30 seconds")),
     );
-    const window = yield* makeShadowWindow(new Map([[index, bucket.bucket]]));
+    const window = yield* windowFromBuckets(new Map([[index, bucket.bucket]]));
     const logs = unionLogSlices([slice]);
     const candidate = yield* compareHourlyCandidates(window, logs, index);
     yield* publishCapture(
@@ -219,7 +206,7 @@ export function finalizeShadow(directory: string) {
       evidence.set(index, { report, logs: unionLogSlices([slice]) });
     }
 
-    const window = yield* makeShadowWindow(buckets);
+    const window = yield* windowFromBuckets(buckets);
     const logs = unionLogSlices(slices);
     const judged = corroborate(window, logs);
     const candidate = finalCandidateEvidence(window, logs, judged.matches, evidence);
