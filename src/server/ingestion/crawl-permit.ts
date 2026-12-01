@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { BristolRun } from "./bristol-run";
 import { crawlTraffic } from "./crawl-traffic";
 
 const BudgetOrigin = z
@@ -44,7 +45,7 @@ export function configuredCrawlBudget(): CrawlBudget | null {
 
 function post(
   budget: CrawlBudget,
-  command: "admit" | "finish",
+  command: "admit" | "finish" | "bristol/fallback-admit",
   body: string,
   signal: AbortSignal,
 ) {
@@ -67,10 +68,11 @@ export async function admitYardGet(
   budget: CrawlBudget,
   attempt: YardAttempt,
   signal: AbortSignal,
+  fallback?: BristolRun,
 ) {
   const id = crypto.randomUUID();
   const started = performance.now();
-  const body = JSON.stringify({
+  const request = {
     id,
     source: attempt.source,
     destination: {
@@ -78,12 +80,15 @@ export async function admitYardGet(
       localYard: attempt.yard,
       url: attempt.url,
     },
-  });
+  };
+  const body = JSON.stringify(
+    fallback ? { ...fallback, attempt: request } : request,
+  );
   let decision: z.infer<typeof Decision>;
   try {
     const response = await post(
       budget,
-      "admit",
+      fallback ? "bristol/fallback-admit" : "admit",
       body,
       AbortSignal.any([signal, AbortSignal.timeout(3000)]),
     );

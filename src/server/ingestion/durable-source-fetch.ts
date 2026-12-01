@@ -101,6 +101,7 @@ import { streamJimsimportInventoryFromProvider } from "./jimsimport-connector";
 import { streamLonestarimportsInventoryFromProvider } from "./lonestarimports-connector";
 import { streamHollanderstoresDurableInventory } from "./hollanderstores-durable";
 import { streamHollanderstoresInventoryFromProvider } from "./hollanderstores-provider";
+import type { BristolRun } from "./bristol-run";
 import { streamAlshnedInventory } from "./alshned-connector";
 import { streamOemInventoryFromProvider } from "./oem-connector";
 import { OEM_LOCATION, OEM_YARD } from "./oem-yard-metadata";
@@ -145,6 +146,7 @@ type OnVehicleBatch = (
 ) => Effect.Effect<void, never, never>;
 
 interface FetchContext {
+  bristolRun?: BristolRun;
   maxPages: number;
   onBatch: OnVehicleBatch;
   onYards: OnYards;
@@ -260,6 +262,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     toFetchedChunk(
       await runIngestionEffect(
         streamAlshnedInventory({
+          durableRun: context.bristolRun,
           startCursor: cursor,
           maxPages: context.maxPages,
           // Shared validation compares the prior published complete count.
@@ -1813,6 +1816,7 @@ export async function fetchDurableSourceChunk<
   Source extends DurableIngestionSource,
 >(
   cursor: DurableCursorFor<Source>,
+  bristolRun?: BristolRun,
 ): Promise<FetchedDurableSourceChunk<Source>> {
   const vehiclesByVin = new Map<string, CanonicalVehicle>();
   const yardsByCode = new Map<string, Yard>();
@@ -1829,6 +1833,7 @@ export async function fetchDurableSourceChunk<
     });
   const maxPages = getDurableSourceDefinition(cursor.source).maxPagesPerChunk;
   const fetched = await getDurableSourceFetcher(cursor.source)(cursor, {
+    bristolRun,
     maxPages,
     onBatch,
     onYards,

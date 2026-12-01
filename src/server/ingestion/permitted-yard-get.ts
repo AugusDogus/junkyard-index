@@ -1,6 +1,7 @@
 // Use the installed transport in both Node and Bun. Bun's built-in undici
 // shim lacks Client.compose and cannot guard the socket dispatch.
 import { Client, DecoratorHandler, fetch as wireFetch } from "undici/index.js";
+import type { BristolRun } from "./bristol-run";
 import { bristolRequestOrigin, withCrawlYard } from "./crawl-traffic";
 import {
   admitYardGet,
@@ -21,6 +22,7 @@ export async function permittedYardGet<T>(
   headers: Record<string, string>,
   signal: AbortSignal,
   read: (response: CrawlDocumentResponse) => Promise<T>,
+  fallback?: BristolRun,
 ): Promise<T> {
   const client = new Client(new URL(attempt.url).origin, {
     pipelining: 0,
@@ -29,7 +31,7 @@ export async function permittedYardGet<T>(
   let attemptId: string | undefined;
   let outcome: AttemptOutcome = { kind: "unanswered" };
   try {
-    const grant = await admitYardGet(budget, attempt, signal);
+    const grant = await admitYardGet(budget, attempt, signal, fallback);
     attemptId = grant.id;
     let used = false;
     const dispatcher = client.compose(

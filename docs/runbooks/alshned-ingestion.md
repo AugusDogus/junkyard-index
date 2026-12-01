@@ -21,3 +21,15 @@ bun run soak:sources -- --sources=alshned --cycles=1
 ```
 
 This command makes live requests. It is an operator diagnostic, not part of offline admission. Qualification does not enable `ingestion-source-alshned`.
+
+## Shared Bristol observations
+
+The scheduled Vercel run reads its durable ingestion UUID and original UTC start date when `BRISTOL_CRAWL_MODE` is set. Set both `CRAWL_BUDGET_ORIGIN` and `CRAWL_BUDGET_VERCEL_KEY` before configuring a mode. Leaving the mode unset preserves the existing crawler and its configured permit policy.
+
+- In `paired` mode, the connector sends each independently discovered URL and its ordinal to the shared authority, then checks the returned run, UTC day, ordinal, URL, attempt identifier, byte count and SHA-256 before parsing. The two closing listing pages use fresh ordinals. An unavailable or inconsistent observation leaves the saved checkpoint intact. A pending observation can defer the chunk and later retry the same ordinal.
+- In `fallback` mode, each native GET first requires explicit admission from the authority for that fallback run and UTC day. Configure the authority's Vercel-only day and start a new durable run before selecting this mode. An uncertain grant prevents physical dispatch. Fallback traffic uses the ordinary completion ledger and earns zero paired egress credit.
+- A paused checkpoint records its run, UTC day and chosen mode. Restore its original settings to resume. Switching its mode or reusing it in another run fails before a request is sent.
+
+Run `bun scripts/rewrite/verify-bristol-consumer.ts "$private_bristol_archive"` in the worktree. The loopback judge compares the complete publication with the archive's production golden. The November 15 replay consumed 48 ordinals and 17,388,082 bytes across ten chunks. It reproduced every field of 41 vehicles, all 43 observed VINs, the yard and all four accounting totals.
+
+Both modes require the corresponding shared authority implementation. Activation also requires the verified yard-attributed baseline, an explicit daily budget and per-attempt pacing evidence. This dormant adapter adds $0/month fixed charges. Enabled paired transport incurs one private authority request per demand or poll, plus the shared authority's storage and database usage. The loopback replay supplied no live gate day.

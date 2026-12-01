@@ -192,3 +192,78 @@ test("gates every physical GET and reports its terminal result separately from a
     }
   }
 });
+
+test("Bristol fallback sends only after admission for its new run and UTC day", async () => {
+  let sends = 0;
+  let admitted = false;
+  const requests: { path: string; body: string }[] = [];
+  const yard = createServer((_request, response) => {
+    sends++;
+    response.end("native body");
+  });
+  const authority = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push({
+      path: req.url ?? "",
+      body: Buffer.concat(chunks).toString(),
+    });
+    if (req.url === "/v1/vercel/finish") res.writeHead(204).end();
+    else if (req.url === "/v1/vercel/bristol/fallback-admit")
+      res.end(
+        JSON.stringify(
+          admitted
+            ? { decision: "send", validForMs: 1000 }
+            : { decision: "defer" },
+        ),
+      );
+    else res.writeHead(404).end();
+  });
+  try {
+    const url = (await listen(yard)) + "/catalog";
+    const budget = { origin: await listen(authority), key: "loopback" };
+    const run = { runId: crypto.randomUUID(), day: "2026-11-30" };
+    const get = () =>
+      permittedYardGet(
+        budget,
+        { source: "alshned", yard: "bristol", url },
+        {},
+        new AbortController().signal,
+        async (response) => {
+          await response.body?.cancel();
+          return response.status;
+        },
+        run,
+      );
+    await assert.rejects(get());
+    assert.equal(sends, 0);
+    admitted = true;
+    assert.equal(await get(), 200);
+    assert.equal(sends, 1);
+    assert.deepEqual(
+      requests.map((r) => r.path),
+      [
+        "/v1/vercel/bristol/fallback-admit",
+        "/v1/vercel/bristol/fallback-admit",
+        "/v1/vercel/finish",
+      ],
+    );
+    const accepted = z
+      .object({
+        day: z.literal(run.day),
+        runId: z.literal(run.runId),
+        attempt: z.object({
+          id: z.string().uuid(),
+          destination: z.object({ url: z.literal(url) }),
+        }),
+      })
+      .parse(JSON.parse(requests[1]?.body ?? ""));
+    assert.equal(JSON.parse(requests[2]?.body ?? "").id, accepted.attempt.id);
+  } finally {
+    for (const server of [yard, authority]) {
+      server.closeAllConnections();
+      if (server.listening)
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+});
