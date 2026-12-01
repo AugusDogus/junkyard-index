@@ -1,3 +1,8 @@
+import {
+  FIRST_SEARCH_WINDOW,
+  type SearchWindowStart,
+} from "~/lib/search-observation-period";
+import { SHADOW_DURATION, SHADOW_RETENTION } from "~/lib/search-shadow-window";
 import { createHash } from "node:crypto";
 import { z } from "zod/v4";
 import {
@@ -27,12 +32,18 @@ const requests = z.object({
 });
 const answers = z.object({ results: z.array(z.unknown()) });
 const source = z.enum(INGESTION_SOURCES);
-export const BUYER_WINDOW_START = Date.UTC(2026, 11, 1);
+export const BUYER_WINDOW_START = FIRST_SEARCH_WINDOW;
 export const BUYER_HOUR = 3600000;
-export const BUYER_WINDOW_END = BUYER_WINDOW_START + 48 * BUYER_HOUR;
-export const BUYER_EXPIRY = BUYER_WINDOW_END + 72 * BUYER_HOUR;
-export function buyerBounds(index: number) {
-  const closedAt = BUYER_WINDOW_START + (index + 1) * BUYER_HOUR;
+export const windowEnd = (start: SearchWindowStart) => start + SHADOW_DURATION;
+export const windowExpiry = (start: SearchWindowStart) =>
+  windowEnd(start) + SHADOW_RETENTION;
+export const BUYER_WINDOW_END = windowEnd(FIRST_SEARCH_WINDOW);
+export const BUYER_EXPIRY = windowExpiry(FIRST_SEARCH_WINDOW);
+export function buyerBounds(
+  index: number,
+  windowStart: SearchWindowStart = FIRST_SEARCH_WINDOW,
+) {
+  const closedAt = windowStart + (index + 1) * BUYER_HOUR;
   return {
     from: closedAt - BUYER_HOUR - 601000,
     to: closedAt + 601000,
@@ -124,8 +135,9 @@ export function projectLogPage(
   value: unknown,
   index: number,
   capturedAt: number,
+  windowStart: SearchWindowStart = FIRST_SEARCH_WINDOW,
 ) {
-  const { from, to } = buyerBounds(index);
+  const { from, to } = buyerBounds(index, windowStart);
   const { logs } = logPage.parse(value);
   const within = [];
   let lower: ReturnType<typeof redact> | null = null,
@@ -145,8 +157,9 @@ export function finishLogSlice(
   index: number,
   pages: readonly ReturnType<typeof projectLogPage>[],
   capturedAt: number,
+  windowStart: SearchWindowStart = FIRST_SEARCH_WINDOW,
 ) {
-  const { from, to } = buyerBounds(index);
+  const { from, to } = buyerBounds(index, windowStart);
   const lower = pages
     .flatMap((p) => (p.lower ? [p.lower] : []))
     .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))[0];

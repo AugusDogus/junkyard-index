@@ -1,3 +1,4 @@
+import { FIRST_SEARCH_WINDOW } from "~/lib/search-observation-period";
 import { HourUnavailable } from "./search-hour-transfer";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
@@ -6,7 +7,7 @@ import {
   type SourceSlot,
   type StageObjects,
 } from "./search-hour-blob";
-import { BUYER_EXPIRY, BUYER_WINDOW_START } from "./search-hour-log";
+import { windowExpiry } from "./search-hour-log";
 
 export type HourKind = "buyer" | "ssr";
 export type ProjectStore = {
@@ -46,9 +47,13 @@ export type HourEval = (
   keys: string[],
   args: (number | string)[],
 ) => Promise<unknown>;
-const keyFor = ({ kind, index }: SourceSlot) =>
+const keyFor = ({
+  kind,
+  index,
+  windowStart = FIRST_SEARCH_WINDOW,
+}: SourceSlot) =>
   "junkyard-index:rewrite:source-export:v1:{" +
-  BUYER_WINDOW_START +
+  windowStart +
   ":" +
   kind +
   ":" +
@@ -91,7 +96,11 @@ export function projectStore(
   };
   return {
     admit: async (slot) => {
-      const result = await run(quota, [keyFor(slot)], [BUYER_EXPIRY]);
+      const result = await run(
+        quota,
+        [keyFor(slot)],
+        [windowExpiry(slot.windowStart ?? FIRST_SEARCH_WINDOW)],
+      );
       if (result !== 0 && result !== 1)
         throw new HourUnavailable(503, "invalid-access-counter");
       return result === 1;
@@ -99,8 +108,9 @@ export function projectStore(
     stage: async (slot, field, read) => {
       const path = sourceStagePath(slot, field),
         key = keyFor(slot),
-        now = Date.now();
-      const reply = await run(claim, [key], [field, now, BUYER_EXPIRY]);
+        now = Date.now(),
+        expiry = windowExpiry(slot.windowStart ?? FIRST_SEARCH_WINDOW);
+      const reply = await run(claim, [key], [field, now, expiry]);
       if (
         !Array.isArray(reply) ||
         reply.length !== 2 ||
@@ -119,7 +129,7 @@ export function projectStore(
         throw new HourUnavailable(503, "charged-stage-unavailable");
       }
       const mark = (state: string) =>
-        run(finish, [key], [field, "busy:" + now, state, BUYER_EXPIRY]);
+        run(finish, [key], [field, "busy:" + now, state, expiry]);
       let value: string;
       try {
         value = await read();
