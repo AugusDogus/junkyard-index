@@ -28,6 +28,7 @@ const ADMIN_TEST_SCHEMA = `
     acceptance_status text not null default 'pending',
     validation_errors text, errors text,
     snapshot_chunks text not null default '[]',
+    pyp_native_receipt_head text,
     started_at integer not null, completed_at integer
   );
   create table yard_inventory (

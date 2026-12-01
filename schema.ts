@@ -784,6 +784,8 @@ export const ingestionSourceRun = sqliteTable(
     errors: text("errors"), // JSON array of error strings
     // JSON array of Blob pathnames, one per checkpointed snapshot chunk.
     snapshotChunks: text("snapshot_chunks").default("[]").notNull(),
+    // Digest of the winning ordinary PYP checkpoint chain, retained past Blob cleanup.
+    pypNativeReceiptHead: text("pyp_native_receipt_head"),
     startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
     completedAt: integer("completed_at", { mode: "timestamp_ms" }),
   },

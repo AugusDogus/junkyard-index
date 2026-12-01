@@ -2,6 +2,8 @@ import { createClient, type Client } from "@libsql/client";
 import { describe, expect, test } from "bun:test";
 import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
+import { readMigrationFiles } from "drizzle-orm/migrator";
+import { createHash } from "node:crypto";
 import {
   cp,
   mkdtemp,
@@ -13,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { migrateRelease } from "../../scripts/migrate";
 
 const LEGACY_SCHEMA = `
   create table user (
@@ -1016,6 +1019,160 @@ test.each(["production", "preview"])(
     } finally {
       client.close();
       await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each(["main", "polar-first", "pyp-first"] as const)(
+  "restacks the Polar and PYP drafts from %s without losing old rows",
+  async (order) => {
+    const folder = await mkdtemp(join(tmpdir(), "junkyard-restack-"));
+    const client = createClient({ url: ":memory:" });
+    try {
+      const journalPath = "meta/_journal.json";
+      const journal = z
+        .object({
+          entries: z.array(
+            z.object({ tag: z.string(), when: z.number() }).passthrough(),
+          ),
+        })
+        .passthrough()
+        .parse(
+          JSON.parse(
+            await readFile(join(MIGRATIONS_FOLDER, journalPath), "utf8"),
+          ),
+        );
+      await cp(MIGRATIONS_FOLDER, folder, { recursive: true });
+      const through = async (last: string) => {
+        const end = journal.entries.findIndex((entry) => entry.tag === last);
+        expect(end).toBeGreaterThan(0);
+        await writeFile(
+          join(folder, journalPath),
+          JSON.stringify({
+            ...journal,
+            entries: journal.entries.slice(0, end + 1),
+          }),
+        );
+        await migrate(drizzle(client), { migrationsFolder: folder });
+      };
+
+      await client.executeMultiple(LEGACY_SCHEMA);
+      await through("0037_search_notification_intent_created_index");
+      await client.executeMultiple(`
+        INSERT INTO user (id, name, email) VALUES ('u', 'Before release', 'old@example.org');
+        INSERT INTO ingestion_run (id, source, status, stage, started_at, last_progress_at)
+          VALUES ('r', 'pyp', 'running', 'sources', 1, 1);
+        INSERT INTO ingestion_source_run (id, run_id, source, status, started_at)
+          VALUES ('s', 'r', 'pyp', 'running', 1);
+      `);
+
+      // Pin the bytes of the two original PRs. Their first entries shared a
+      // timestamp, so Drizzle skips the other PR's first SQL on deployment.
+      const draft = async (tag: string, hash: string, when: number) => {
+        const sql = (
+          await readFile(join(folder, tag + ".sql"), "utf8")
+        ).replaceAll(" IF NOT EXISTS", "");
+        expect(createHash("sha256").update(sql).digest("hex")).toBe(hash);
+        await writeFile(join(folder, "draft.sql"), sql);
+        await writeFile(
+          join(folder, journalPath),
+          JSON.stringify({
+            entries: [{ tag: "draft", when, breakpoints: true }],
+          }),
+        );
+        await migrate(drizzle(client), { migrationsFolder: folder });
+      };
+      const polar = async () => {
+        await draft(
+          "0039_polar_admission",
+          "d72926cb5023a098e2a7f7bc645691c6f0d7fbff77475b07e8eec5cf31c5e861",
+          1796486400001,
+        );
+        await draft(
+          "0040_polar_signup_roster",
+          "78647c02fe33dfe47425cbe576a1aa6475d1eea8e3c56915eec8083c9dd9d7d6",
+          1796486400002,
+        );
+      };
+      const pyp = () =>
+        draft(
+          "0041_pyp_native_receipt_head",
+          "c18e48f959ff4437503675c7f0ef232e4feca0bc9136037436eceacf3013eb33",
+          1796486400001,
+        );
+      if (order === "polar-first") {
+        await polar();
+        await client.execute(
+          "INSERT INTO polar_admission_customer (user_id, tier) VALUES ('u', 'free')",
+        );
+        await pyp();
+      } else if (order === "pyp-first") {
+        await pyp();
+        await client.execute(
+          "UPDATE ingestion_source_run SET pyp_native_receipt_head = 'draft-receipt' WHERE id = 's'",
+        );
+        // A receipt alone cannot authorize skipping a missing column.
+        await client.execute(
+          "ALTER TABLE ingestion_source_run RENAME COLUMN pyp_native_receipt_head TO hidden_for_test",
+        );
+        await expect(migrateRelease(client, MIGRATIONS_FOLDER)).rejects.toThrow(
+          "nullable receipt column does not match",
+        );
+        await client.execute(
+          "ALTER TABLE ingestion_source_run RENAME COLUMN hidden_for_test TO pyp_native_receipt_head",
+        );
+        await polar();
+      }
+
+      await through("0038_provider_link_check");
+      await client.execute(
+        "INSERT INTO provider_link_check VALUES ('pyp', 'pass', 1, 1, 1, '[]')",
+      );
+      const before = await appliedMigrations(client);
+      const expected = readMigrationFiles({
+        migrationsFolder: MIGRATIONS_FOLDER,
+      })
+        .filter((entry) => entry.folderMillis > 1796572800000)
+        .map((entry) => [entry.hash, entry.folderMillis]);
+      await migrateRelease(client, MIGRATIONS_FOLDER);
+      await migrateRelease(client, MIGRATIONS_FOLDER);
+      expect(await appliedMigrations(client)).toEqual([...before, ...expected]);
+      expect(
+        (await client.execute("SELECT source FROM provider_link_check")).rows[0]
+          ?.source,
+      ).toBe("pyp");
+      expect(
+        (await client.execute("SELECT name FROM user WHERE id='u'")).rows[0]
+          ?.name,
+      ).toBe("Before release");
+      expect(
+        (
+          await client.execute(
+            "SELECT pyp_native_receipt_head FROM ingestion_source_run WHERE id='s'",
+          )
+        ).rows[0]?.pyp_native_receipt_head,
+      ).toBe(order === "pyp-first" ? "draft-receipt" : null);
+      expect(
+        (
+          await client.execute(
+            "SELECT count(*) AS n FROM polar_admission_customer",
+          )
+        ).rows[0]?.n,
+      ).toBe(order === "polar-first" ? 1 : 0);
+      await client.executeMultiple(`
+        INSERT INTO polar_admission_generation VALUES (1,'test','sandbox','org','now','active','grant');
+        INSERT INTO user (id, name, email) VALUES ('new', 'New', 'new@example.org');
+      `);
+      expect(
+        (
+          await client.execute(
+            "SELECT tier FROM polar_admission_customer WHERE user_id='new'",
+          )
+        ).rows[0]?.tier,
+      ).toBe("free");
+    } finally {
+      client.close();
+      await rm(folder, { recursive: true, force: true });
     }
   },
 );

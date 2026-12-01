@@ -26,7 +26,11 @@ import {
   type DurableCursorFor,
   type DurableIngestionSource,
 } from "./durable-source";
-import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
+import {
+  IngestionSnapshotStore,
+  type IngestionSnapshotChunk,
+} from "./ingestion-snapshot-store";
+import { nextPypNativeHead, type SealPypChunk } from "./pyp-native-checkpoint";
 import {
   IngestionSnapshotCleanup,
   parseSnapshotChunks,
@@ -813,6 +817,7 @@ export function createDurableIngestionRepository(
       runId: string;
       requestedCursor: DurableCursorFor<Source>;
       fetched: FetchedDurableSourceChunk<NoInfer<Source>>;
+      sealPypChunk?: SealPypChunk;
     }): Promise<DurableSourceChunkResult<Source>> {
       const source = params.requestedCursor.source;
       if (params.fetched.cursor.source !== source) {
@@ -934,6 +939,10 @@ export function createDurableIngestionRepository(
         }
       };
       let statePathname: string | null = null;
+      let inventorySnapshot: {
+        pathname: string;
+        chunk: IngestionSnapshotChunk;
+      } | null = null;
       let next: DurableCursorFor<Source>;
       let nextCursor: string;
       try {
@@ -943,18 +952,19 @@ export function createDurableIngestionRepository(
           yardChecks.length > 0 ||
           params.fetched.restart
         ) {
-          staged.push(
-            await snapshotStore.put({
-              runId: params.runId,
-              source,
-              chunk: {
-                vehicles: params.fetched.vehicles,
-                observedVins,
-                ...(yardChecks.length > 0 ? { yardChecks } : {}),
-                ...(params.fetched.restart ? { restart: true } : {}),
-              },
-            }),
-          );
+          const chunk: IngestionSnapshotChunk = {
+            vehicles: params.fetched.vehicles,
+            observedVins,
+            ...(yardChecks.length > 0 ? { yardChecks } : {}),
+            ...(params.fetched.restart ? { restart: true } : {}),
+          };
+          const pathname = await snapshotStore.put({
+            runId: params.runId,
+            source,
+            chunk,
+          });
+          staged.push(pathname);
+          inventorySnapshot = { pathname, chunk };
         }
         if (params.fetched.checkpointState !== undefined) {
           statePathname = await snapshotStore.putCheckpointState({
@@ -1030,6 +1040,15 @@ export function createDurableIngestionRepository(
           ? withoutSuperseded
           : `json_insert(${withoutSuperseded}${", '$[#]', ?".repeat(staged.length)})`;
       const checkpointStatementIndex = statements.length;
+      const nativeHead =
+        source === "pyp"
+          ? await nextPypNativeHead(
+              params.sealPypChunk,
+              current,
+              params.fetched,
+              inventorySnapshot,
+            )
+          : null;
       statements.push({
         sql: `
           update ingestion_source_run
@@ -1043,6 +1062,7 @@ export function createDurableIngestionRepository(
               errors = ?,
               validation_errors = ?,
               snapshot_chunks = ${registeredChunks},
+              ${source === "pyp" ? "pyp_native_receipt_head = ?," : ""}
               completed_at = ?
           where id = ?
             and run_id = ?
@@ -1068,6 +1088,7 @@ export function createDurableIngestionRepository(
             : null,
           ...(supersededState === null ? [] : [supersededState]),
           ...staged,
+          ...(source === "pyp" ? [nativeHead] : []),
           terminal ? Date.now() : null,
           id,
           params.runId,

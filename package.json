@@ -23,7 +23,7 @@
     "typecheck": "SKIP_ENV_VALIDATION=1 next typegen && tsc --noEmit",
     "db:generate": "drizzle-kit generate",
     "inventory:project": "bun scripts/project-inventory.ts",
-    "db:migrate": "drizzle-kit migrate",
+    "db:migrate": "bun scripts/migrate.ts",
     "db:studio": "drizzle-kit studio",
     "workflow:inspect": "workflow inspect runs",
     "workflow:web": "workflow web"
