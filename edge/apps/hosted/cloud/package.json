@@ -6,7 +6,9 @@
   "main": "./alchemy.run.ts",
   "scripts": {
     "plan": "alchemy plan --profile junkyard-index-rewrite",
-    "deploy": "alchemy deploy --profile junkyard-index-rewrite"
+    "deploy": "alchemy deploy --profile junkyard-index-rewrite",
+    "migrate": "bun src/migrate.ts",
+    "seed:inventory": "bun src/seed-inventory.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
