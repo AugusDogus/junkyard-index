@@ -196,9 +196,16 @@ export async function runDurableSourceChunkStep<
     source: cursor.source,
   });
   const requestedCursor = await resolveDurableWorkflowCursor(runId, cursor);
+  const step =
+    cursor.source === "alshned" && process.env.VERCEL_ENV === "production"
+      ? getStepMetadata()
+      : undefined;
   const result = await runDurableSourceChunk<Source>({
     runId,
     cursor: requestedCursor,
+    ...(step
+      ? { bristolStep: { runId, stepId: step.stepId, attempt: step.attempt } }
+      : {}),
     ...(admitted
       ? {
           mayFetch: (at: DurableSourceCursor) =>
