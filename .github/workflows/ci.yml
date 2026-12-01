@@ -51,6 +51,7 @@ jobs:
           bun run --cwd apps/hosted/cloud check:reconciliation
           bun run --cwd apps/hosted/cloud check:yard-context
           bun run --cwd apps/hosted/cloud check:alert-handoff
+          bun run --cwd apps/hosted/cloud check:alert-inbox-worker
           bun run --cwd apps/hosted/cloud check:auth-schema
           bun run --cwd apps/hosted/cloud check:account-worker
           bun run --cwd apps/hosted/cloud check:model-catalog
