@@ -1,5 +1,6 @@
 import { buyerTelemetry } from "./alchemy.telemetry.ts";
 import * as Command from "alchemy/Command";
+import { fromEffect } from "alchemy/Output";
 import { PgClient } from "@effect/sql-pg";
 import { ChainPages } from "@junkyard-index/inventory/chain-directory";
 import { MakePages } from "@junkyard-index/inventory/make-pages";
@@ -12,7 +13,7 @@ import { MakeBoard } from "@junkyard-index/inventory/car-catalog";
 import { Config, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
-export const marketingSite = Effect.gen(function* () {
+const siteEnvironment = Effect.gen(function* () {
   const origin = PgClient.layer({
     host: yield* Config.NonEmptyString("PG_ORIGIN_HOST"),
     port: 6432,
@@ -69,19 +70,21 @@ export const marketingSite = Effect.gen(function* () {
 
   const telemetry = yield* buyerTelemetry;
 
-  return yield* Command.Build("Site", {
-    cwd: "../../..",
-    command: "bun run build:site",
-    outdir: "apps/hosted/cloud/.generated/site",
-    env: {
-      PUBLIC_JUNKYARD_TELEMETRY_TOKEN: telemetry?.token ?? "",
-      VITE_JUNKYARD_TELEMETRY_TOKEN: telemetry?.token ?? "",
-      LANDING_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.landing)),
-      MODEL_CATALOG_SHA256: yield* storeMakeBuildInput(catalog.modelCatalog),
-      MAKE_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.makes)),
-      CARS_MAKE_BOARD: JSON.stringify(catalog.board),
-      CHAIN_PAGES: JSON.stringify(catalog.chains),
-      REGION_PAGES: JSON.stringify(catalog.regions),
-    },
-  });
+  return {
+    PUBLIC_JUNKYARD_TELEMETRY_TOKEN: telemetry?.token ?? "",
+    VITE_JUNKYARD_TELEMETRY_TOKEN: telemetry?.token ?? "",
+    LANDING_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.landing)),
+    MODEL_CATALOG_SHA256: yield* storeMakeBuildInput(catalog.modelCatalog),
+    MAKE_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.makes)),
+    CARS_MAKE_BOARD: JSON.stringify(catalog.board),
+    CHAIN_PAGES: JSON.stringify(catalog.chains),
+    REGION_PAGES: JSON.stringify(catalog.regions),
+  };
 }).pipe(Effect.orDie);
+
+export const marketingSite = Command.Build("Site", {
+  cwd: "../../..",
+  command: "bun run build:site",
+  outdir: "apps/hosted/cloud/.generated/site",
+  env: fromEffect(siteEnvironment),
+});
