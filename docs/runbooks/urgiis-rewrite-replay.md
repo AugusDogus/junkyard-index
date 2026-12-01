@@ -53,3 +53,61 @@ The November 30 production capture from 00:00 to 15:00 UTC records 188 sends to 
 Both stacks must charge every physical attempt, including retries, to one shared yard budget per host, respect its cooldown, and allow at least 3,500 ms from response completion to the next send. The legacy incremental estimates project 184.3 and 218.1 requests per day respectively during the first week. Derive daily ceilings from complete production host-day receipts and verify both stacks together before allowing independent yard traffic.
 
 Local replay adds $0/month to Cloudflare, PlanetScale, Vercel, Turso and Algolia. It creates no remote resources.
+
+## Remaining active tenants
+
+The pinned legacy source at `564e6ffc2515cf14820ade8c9c727e0bf88ec004` registers nine site-attributed tenants. The seven below retain complete native qualification graphs in `src/server/ingestion/urgiis-test-fixtures`. The legacy generator runs the pinned connector to completion in chunks of at most three reads. The edge collector independently follows opening ownership, native model directories and closing controls. Both read archived HTML. The legacy generator also records the URL and body digest of each later probe used in a replay.
+
+| Tenant | Physical yard | Legacy reads | Legacy accepted | Edge result |
+| --- | --- | ---: | ---: | --- |
+| Eagle, EE52 | eagle-martinsburg | 364 | 1,450 | Held at response 94, Chevrolet Equinox |
+| Linder's, MA09 | linders | 513 | 3,274 | Exact match |
+| Chuckran, MA23 | chuckran | 498 | 3,671 | Exact match |
+| Ace Auto Parts, MN25 | ace-st-paul | 423 | 3,070 | Exact match |
+| Chuck's, PP42 | chucks | 502 | 2,623 | Exact match |
+| Higgins, CA22 | higgins | 317 | 1,477 | Held at response 121, Ford Escape |
+| R. Stroud's, NC62 | stroud | 529 | 3,280 | Exact match |
+
+The five matching historical censuses contain 15,918 vehicles and 397,950 vehicle fields. The complete yard records, publication order, protected VIN lists and accounting also matched. Repeating the comparison from serialized checkpoints yielded the same results. Ace and Chuck's each use two successful literal-ampersand probes. Eagle's legacy replay includes the original empty Atlas response and its separately captured retry. These probes earn no same-day dispatch credit.
+
+Eagle's Equinox badge advertised 52 donors and its model page returned 30. Twelve other Eagle models also returned exactly 30 against larger badges. Higgins' Escape advertised 34 and returned 30. Both legacy publications passed their own gates. The candidate holds each yard at its first such response and retains the model receipt. A checkpoint retry consumed zero additional native documents. A complete, independently attributable response or enumeration for the affected models is still needed.
+
+Run in a credential-free environment with dependencies installed in both checkouts and network disabled. The output path must be new. The second command exits 1 for the two held yards and reports all seven results.
+
+```sh
+bash scripts/rewrite/urgiis-active-golden.sh "$private_output"
+bun run --cwd edge/packages/oracles judge:urgiis-crawl "$private_output" \
+  eagle linders chuckran ace-st-paul chucks higgins stroud
+```
+
+All nine generic yards have **0 of 3 consecutive accepted daily runs** on the new stack. These comparisons use archived qualification data, across multiple collection dates. A daily incremental run, shared dispatch receipts and publication to the independent database still require separate evidence.
+
+## Bespoke IIS source attribution
+
+The pinned active-source registry, the native clients and the physical yard configurations identify seventeen additional source IDs with their own collectors. Sixteen hosts appear in `shared-provider-host.ts`. Washington U-Pull-It also consumes the IIS U-Pull table on `go2upullit.com`. Together these sources own 22 physical yards. The table records code-level attribution only.
+
+| Source ID | Native evidence and physical yard codes |
+| --- | --- |
+| allied | KK25, weare |
+| aplus | QQ91, nicholasville |
+| aviation | Tucson owner/contact and stock-bound az30 images, tucson |
+| calton | MM28, elkridge |
+| central | DD15, franklin |
+| chaz | MD08, taneytown |
+| denton | KS12, yard KS12. The Autoland alias belongs to the same Carbondale yard. |
+| jimsimport | NN38, sebring-import |
+| northwest | AK01 and native home declaration, anchorage |
+| oem | OH40, bluffton |
+| pratt | AR18, hoxie |
+| scotts | The native declaration is `CC68,XX00`. Own-yard evidence binds CC68 to fort-collins. |
+| alln1 | MO42, Kansas City |
+| grandpajohns | WI25, Green Bay |
+| midway | MO38 Muncie, MO09 Liberty, OO95 Tulsa. The shared mo06 photo bucket spans yards. |
+| pickapartva | TT87 Fredericksburg, UU81 Stafford |
+| upullitwa | JJ65 Pasco, UU43 Yakima, UU44 Kennewick |
+
+The 17 separate collectors have their own pagination, donor identity, continuation and closing rules. For example, the Pick-A-Part Virginia archive retains one of six date-tie search responses for its November 12 census. Its test constructs the remaining searches. Those constructed responses cannot establish archived publication parity. Washington's checked-in single-page fixture cannot close its three-yard census.
+
+Chesterfield's Richmond, Fort Lee and Southside catalog and YardSmart photos belong to its separate handoff. Chase N Cars owns the separate Tulsa paired workflow. Midway OO95 is a distinct physical yard. Vander Haag's uses shared HTML helpers with its own inventory-card grammar. The eleven cut generic tenants, including Lentini's former seller-attributed Ringoes and Port Murray yards, are excluded from the active roster.
+
+Monthly recurring cost for these archive replays is $0. The runner provisions no production resources.
