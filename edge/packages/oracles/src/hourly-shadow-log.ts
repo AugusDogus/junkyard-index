@@ -3,12 +3,7 @@ import { Option, Schema } from "effect";
 import { ArchivedLog, archivedPanelOrdinals, decodedWire } from "./shadow-log-page.ts";
 import { PublicVin } from "./shadow-observation-page.ts";
 import { recordedFirstHit } from "./recorded-first-hit.ts";
-
-const req = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({ requests: Schema.Array(Schema.Record(Schema.String, Schema.Json)) }),
-  ),
-);
+import { archivedRequests } from "./shadow-request-batch.ts";
 
 const res = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ results: Schema.Array(Schema.Json) })),
@@ -58,7 +53,7 @@ export function sanitizedLog(log: typeof ArchivedLog.Type): typeof ArchivedLog.T
   if (!multi) return { ...metadata, requestBody: "", responseBody: "" };
 
   const scope = archivedPanelOrdinals(log),
-    requests = req(log.requestBody),
+    requests = archivedRequests(log.requestBody),
     answers = res(log.responseBody);
 
   const included = new Set(scope);
