@@ -24,7 +24,7 @@ import { env } from "~/env";
 import { withDistanceSort } from "~/lib/algolia-distance-sort";
 import { HiddenSources } from "~/lib/hidden-source";
 import { SearchQueryMeter, searchQueryMeter } from "~/lib/search-query-meter";
-import { shadowStart } from "~/lib/search-shadow-window";
+import { browserShadowSchedule, shadowStart } from "~/lib/search-shadow-window";
 import {
   browserMounts,
   browserShadowRequester,
@@ -75,11 +75,11 @@ async function liteSearchClient(): Promise<{
       {
         // Reading `window.localStorage` can throw; the memo catches it.
         requester: SearchRequestMemo.create(
-          env.NEXT_PUBLIC_BUYER_SHADOW_START_UTC
+          browserShadowSchedule
             ? browserShadowRequester(
                 metered.requester,
                 browserSearchKey,
-                env.NEXT_PUBLIC_BUYER_SHADOW_START_UTC,
+                browserShadowSchedule,
               )
             : metered.requester,
           {
@@ -122,7 +122,7 @@ const keyedSearchClient: Pick<LiteClient, "search" | "addAlgoliaAgent"> & {
   ) {
     const run = (client: LiteClient, key: string | null, retry = false) => {
       const send = () => client.search<T>(searchMethodParams, requestOptions);
-      const start = env.NEXT_PUBLIC_BUYER_SHADOW_START_UTC;
+      const start = browserShadowSchedule;
       if (key === null || !start) return send();
       // A request that started before the window can still overlap a physical
       // dispatch inside it. Track the overlap without giving that call credit.

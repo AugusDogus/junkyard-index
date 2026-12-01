@@ -2,7 +2,7 @@ import { signedByGrantIssuer } from "./search-grant-issuer";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Requester } from "@algolia/client-common";
 import { projectAnsweredBatch, SHADOW_BYTES } from "~/lib/search-shadow-batch";
-import { shadowStart } from "~/lib/search-shadow-window";
+import { shadowStart, type ShadowSchedule } from "~/lib/search-shadow-window";
 import type { ServerSearchWitness } from "~/lib/server-search-witness";
 import type { SearchKeyGrant } from "~/lib/search-key-grant";
 import { verifyShadowCredential } from "./search-shadow-credential";
@@ -11,7 +11,7 @@ export function createSsrWitness(options: {
   appId: string;
   serverKey: string;
   parentKey: string;
-  start: string;
+  start: ShadowSchedule;
   now: () => number;
   after: (task: () => Promise<void>) => void;
   store: (start: number, sentAt: number, value: string) => Promise<void>;

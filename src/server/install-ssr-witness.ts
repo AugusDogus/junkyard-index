@@ -2,11 +2,15 @@ import { after } from "next/server";
 import { Redis } from "@upstash/redis";
 import { env } from "~/env";
 import { installServerSearchWitness } from "~/lib/server-search-witness";
-import { SHADOW_DURATION, SHADOW_RETENTION } from "~/lib/search-shadow-window";
+import {
+  SHADOW_DURATION,
+  SHADOW_RETENTION,
+  type ShadowSchedule,
+} from "~/lib/search-shadow-window";
 import { SHADOW_APPEND, SHADOW_BUCKET_LIMIT } from "./search-shadow-collector";
 import { createSsrWitness } from "./search-ssr-witness";
 
-export function installSsrWitness(start: string) {
+export function installSsrWitness(start: ShadowSchedule) {
   const parentKey = env.ALGOLIA_SEARCH_PARENT_API_KEY;
   if (!parentKey) return;
   let redis: Redis | undefined;
