@@ -1,7 +1,8 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import * as Cloudflare from "alchemy/Cloudflare";
-import { Config, Effect, Redacted, Schema } from "effect";
-import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import { search, SearchSpec } from "@junkyard-index/search";
+import { ByteSize, Config, Effect, Option, Redacted, Schema } from "effect";
+import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { requestDatabase } from "./infrastructure/database.ts";
 
@@ -29,6 +30,25 @@ const queryReady = Effect.gen(function* () {
   return HttpServerResponse.empty({ status: 204 });
 });
 
+const querySearch = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+
+  const spec = yield* request.json.pipe(
+    Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(32)),
+    Effect.flatMap((input) =>
+      Schema.decodeUnknownEffect(SearchSpec)(input, { onExcessProperty: "error" }),
+    ),
+    Effect.option,
+  );
+
+  if (Option.isNone(spec)) return HttpServerResponse.empty({ status: 400 });
+  const result = yield* search(spec.value);
+
+  return yield* HttpServerResponse.json(result, {
+    headers: { "cache-control": "private, no-store" },
+  });
+});
+
 export default Api.make(
   Effect.gen(function* () {
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
@@ -47,8 +67,11 @@ export default Api.make(
       fetch: Effect.gen(function* () {
         const req = yield* HttpServerRequest.HttpServerRequest;
 
-        if (req.method !== "GET" || new URL(req.originalUrl).pathname !== "/internal/ready")
-          return HttpServerResponse.empty({ status: 404 });
+        const path = new URL(req.originalUrl).pathname;
+        const ready = req.method === "GET" && path === "/internal/ready";
+        const searching = req.method === "POST" && path === "/internal/search";
+
+        if (!ready && !searching) return HttpServerResponse.empty({ status: 404 });
         const expected = yield* key.pipe(Effect.orDie);
 
         if (
@@ -59,7 +82,7 @@ export default Api.make(
         )
           return HttpServerResponse.empty({ status: 401 });
 
-        return yield* queryReady.pipe(
+        return yield* (ready ? queryReady : querySearch).pipe(
           Effect.provide(database),
           Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
         );
