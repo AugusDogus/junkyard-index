@@ -61,10 +61,23 @@ const witness = {
   measured: [measurement],
   candidate,
 };
-const verifies = (w: unknown, digests: readonly (string | null)[] = slots) =>
-  confirmSupplement(JSON.stringify(w), 0, buyer, digests, version, ready);
+const verifies = (
+  w: unknown,
+  digests: readonly (string | null)[] = slots,
+  admitted = true,
+) =>
+  confirmSupplement(
+    JSON.stringify(w),
+    0,
+    buyer,
+    digests,
+    version,
+    ready,
+    admitted,
+  );
 test("binds compact observer supplements to the sealed buyer, time, Worker, and exact completed slots", () => {
   expect(verifies(witness)).toBe(true);
+  expect(verifies(witness, slots, false)).toBe(false);
   for (const update of [
     { buyerSha256: "b".repeat(64) },
     { workerVersion: "00000000-0000-0000-0000-000000000000" },

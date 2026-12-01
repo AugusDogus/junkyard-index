@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { z } from "zod/v4";
 import {
+  admitScript,
   reserveScript,
   slotLedger,
 } from "../../src/server/rewrite-candidate/ledger";
@@ -37,6 +38,12 @@ try {
       values[4] = now + 120000;
       values[5] = Math.ceil(now / 1000) + 240;
     }
+    if (script === admitScript) {
+      const now = Date.now();
+      values[1] = active ? now - 10000 : now + 60000;
+      values[2] = now + 120000;
+      values[3] = Math.ceil(now / 1000) + 240;
+    }
     const raw = await docker(
       "exec",
       id,
@@ -58,6 +65,13 @@ try {
   const concurrent = await Promise.all(
     Array.from({ length: 24 }, () => ledger.reserve(0, 0, claim, predicate)),
   );
+  const scanAdmissions = await Promise.all(
+    Array.from({ length: 24 }, () => ledger.admit(0, claim)),
+  );
+  assert.equal(scanAdmissions.filter(Boolean).length, 1);
+  assert.equal(await ledger.admitted(0, claim), true);
+  assert.equal(await ledger.admitted(0, next), false);
+  assert.equal(await ledger.admit(0, next), false);
   assert.equal(concurrent.filter((r) => r === "fresh").length, 1);
   assert.equal(concurrent.filter((r) => r === "pending").length, 23);
   assert.equal(await ledger.reserve(0, 0, third, predicate), "refused");
@@ -81,10 +95,12 @@ try {
   assert.ok(again.every((r) => r !== "fresh"));
   assert.deepEqual(await ledger.digests(0), [digest, ...Array(15).fill(null)]);
   active = false;
+  assert.equal(await ledger.admit(1, claim), false);
   assert.equal(await ledger.reserve(1, 0, claim, predicate), "refused");
   console.log(
     JSON.stringify({
       racingClaims: 24,
+      firstScanAdmissions: 1,
       firstWins: 1,
       maxPhysicalSlots: 16,
       maxPredicates: 2,

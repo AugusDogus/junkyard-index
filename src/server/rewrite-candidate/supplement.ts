@@ -120,6 +120,7 @@ export function confirmSupplement(
   slots: readonly (string | null)[],
   workerVersion: string,
   now: number,
+  admitted: boolean,
 ) {
   const result = witness.safeParse(compactJson(text));
   if (!result.success) return false;
@@ -128,7 +129,8 @@ export function confirmSupplement(
     r.index !== hour ||
     r.candidate.hourIndex !== hour ||
     sha256(buyer) !== r.buyerSha256 ||
-    r.workerVersion !== workerVersion
+    r.workerVersion !== workerVersion ||
+    (r.measured.length > 0 && !admitted)
   )
     return false;
   const source = validatedBuyerHour(

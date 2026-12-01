@@ -12,7 +12,16 @@ export const slotPath = (i: number, s: number) =>
   "candidate-slots/" + num(i) + "/" + num(s) + ".json";
 export const ledgerKey = (i: number) =>
   "junkyard-index:rewrite:candidate:v1:" + WINDOW_START + ":" + num(i);
+export const admissionKey = (i: number) => ledgerKey(i) + ":scan";
 const auditSeconds = AUDIT_END / 1000;
+
+export const admitScript = `
+local now = redis.call('TIME')
+local ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+if ms < tonumber(ARGV[2]) or ms >= tonumber(ARGV[3]) then return 0 end
+if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'EXAT', ARGV[4]) then return 1 end
+return 0
+`;
 
 // Run before dispatch. The slot survives interrupted or timed-out Worker calls.
 // The Redis server's clock guards admission if the request crossed expiry in transit.
@@ -58,6 +67,8 @@ type Eval = (
   args: (number | string)[],
 ) => Promise<unknown>;
 export type SlotLedger = {
+  admit: (index: number, buyer: string) => Promise<boolean>;
+  admitted: (index: number, buyer: string) => Promise<boolean>;
   reserve: (
     index: number,
     slot: number,
@@ -75,6 +86,23 @@ export type SlotLedger = {
 export function slotLedger(evalScript: Eval): SlotLedger {
   const field = (s: number) => "slot:" + s;
   return {
+    admit: async (i, buyer) =>
+      (await evalScript(
+        admitScript,
+        [admissionKey(i)],
+        [
+          buyer,
+          WINDOW_START + (i + 1) * HOUR + 720000,
+          WRITE_END,
+          auditSeconds,
+        ],
+      )) === 1,
+    admitted: async (i, buyer) =>
+      (await evalScript(
+        "return redis.call('GET',KEYS[1])",
+        [admissionKey(i)],
+        [],
+      )) === buyer,
     reserve: async (i, s, id, predicate) =>
       z
         .union([
