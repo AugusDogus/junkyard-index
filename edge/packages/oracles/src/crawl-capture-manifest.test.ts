@@ -110,3 +110,10 @@ test("rejects the first byte or object beyond the daily budget before reading an
   expect(await Effect.runPromise(Effect.isFailure(extra.manifest))).toBe(true);
   expect(extra.calls).toHaveLength(41);
 });
+
+test("rejects an oversized R2 response even when every returned key is outside the dispatch window", async () => {
+  const contents = Array.from({ length: 1001 }, (_, i) => item(i, 1, from - 1));
+  const sample = pass([page(contents, "unused"), page([])]);
+  expect(await Effect.runPromise(Effect.isFailure(sample.manifest))).toBe(true);
+  expect(sample.calls).toHaveLength(1);
+});

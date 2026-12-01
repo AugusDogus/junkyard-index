@@ -4,6 +4,8 @@ import { CaptureFailed } from "./private-capture.ts";
 
 const failure = (message: string) => new CaptureFailed({ message });
 
+const maxKeys = 1000;
+
 const ObjectEntry = Schema.Struct({
   key: Schema.NonEmptyString,
   lastModified: Schema.String,
@@ -12,8 +14,8 @@ const ObjectEntry = Schema.Struct({
 });
 
 const Listing = Schema.Struct({
-  contents: Schema.optional(Schema.Array(ObjectEntry)),
-  keyCount: Schema.Natural,
+  contents: Schema.optional(Schema.Array(ObjectEntry).check(Schema.isMaxLength(maxKeys))),
+  keyCount: Schema.Natural.check(Schema.isLessThanOrEqualTo(maxKeys)),
   isTruncated: Schema.Boolean,
   nextContinuationToken: Schema.optional(Schema.NonEmptyString),
 });
@@ -39,7 +41,7 @@ export function listCaptureManifest(
         return yield* failure(
           "Daily capture exceeded its listing budget. Inspect the immutable prefix and partition the reads before retrying.",
         );
-      const options: Bun.S3ListObjectsOptions = { prefix, maxKeys: 1000 };
+      const options: Bun.S3ListObjectsOptions = { prefix, maxKeys };
 
       if (continuationToken) options.continuationToken = continuationToken;
 
