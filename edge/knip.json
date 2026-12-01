@@ -1,3 +1,7 @@
 {
-  "ignore": [".agents/**", "tools/oxlint/anti-slop/**"]
+  "ignore": [".agents/**", "tools/oxlint/anti-slop/**"],
+  "workspaces": {
+    ".": { "entry": [".dependency-cruiser.cjs"] },
+    "tools/boundaries": {}
+  }
 }

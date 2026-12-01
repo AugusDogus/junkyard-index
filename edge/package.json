@@ -9,17 +9,18 @@
   ],
   "type": "module",
   "scripts": {
+    "postinstall": "bun install --cwd tools/boundaries --frozen-lockfile",
     "lint": "oxlint --deny-warnings .",
     "format:check": "oxfmt --check .",
-    "boundaries": "depcruise --config .dependency-cruiser.cjs .",
+    "boundaries": "node tools/boundaries/check.ts",
     "check": "bun run lint && bun run format:check && bun run boundaries && knip && bun run typecheck && bun run test",
     "typecheck": "tsc --noEmit",
-    "test": "bun test ./packages ./apps"
+    "test": "bun test ./packages ./apps ./tools/boundaries"
   },
   "devDependencies": {
     "@oxlint/plugins": "1.83.0",
     "@types/bun": "1.4.1",
-    "dependency-cruiser": "18.9.0",
+    "@types/node": "26.6.11",
     "knip": "6.49.0",
     "oxfmt": "0.68.0",
     "oxlint": "1.83.0",
