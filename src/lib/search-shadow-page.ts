@@ -137,9 +137,10 @@ export function canonical(value: z.core.util.JSONType): string {
   return JSON.stringify(value);
 }
 
+const geoFlags = ["aroundLatLngViaIP", "getRankingInfo"];
+
 export function decodeWire(body: Record<string, z.core.util.JSONType>) {
-  const { params, ...fields } = body;
-  if (params === undefined) return fields;
+  const { params = "", ...fields } = body;
   if (typeof params !== "string") return null;
   for (const [key, value] of new URLSearchParams(params)) {
     if (
@@ -152,6 +153,7 @@ export function decodeWire(body: Record<string, z.core.util.JSONType>) {
       /^\d{1,6}$/.test(value)
     )
       fields[key] = Number(value);
+    else if (geoFlags.includes(key) && value === "false") fields[key] = false;
     else if (
       value.startsWith("[") ||
       (key === "advancedSyntax" && value === "true")
@@ -164,6 +166,11 @@ export function decodeWire(body: Record<string, z.core.util.JSONType>) {
         return null;
       }
     } else fields[key] = value;
+  }
+  // The search page sends false for disabled geo options. Strip them only
+  // after merging params so duplicate flags still fail the check above.
+  for (const key of geoFlags) {
+    if (fields[key] === false) delete fields[key];
   }
   return fields;
 }

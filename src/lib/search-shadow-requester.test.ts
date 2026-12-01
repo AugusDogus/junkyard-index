@@ -87,7 +87,16 @@ test("the browser memo and grant rotation retain the credential used for each co
   const client = liteClient("APP", free.apiKey, {
     requester: SearchRequestMemo.create(observed, { now: () => sentAt }),
   });
-  const req1 = { requests: [{ ...query, filters: 'NOT source:"pyp"' }] };
+  const req1 = {
+    requests: [
+      {
+        ...query,
+        filters: 'NOT source:"pyp"',
+        aroundLatLngViaIP: false,
+        getRankingInfo: false,
+      },
+    ],
+  };
   const running = client.search(req1);
   await sent.promise;
   keys.renewFor("full");
@@ -131,6 +140,61 @@ test("the browser memo and grant rotation retain the credential used for each co
     "local fixture",
   ])
     expect(json).not.toContain(value);
+});
+test("only exact disabled geo flags project to the ordinary reviewed page", () => {
+  const flags = { aroundLatLngViaIP: false, getRankingInfo: false };
+  const observe = (extra: Record<string, unknown>, known = true) =>
+    projectPhysicalBatch(
+      sentAt,
+      known
+        ? {
+            credential: "secured",
+            tier: "free",
+            hiddenSources: [],
+            visibleLimit: "unknown",
+          }
+        : null,
+      JSON.stringify({ requests: [{ ...query, ...extra }] }),
+      answer.content,
+    );
+  const ordinary = observe({});
+  expect(ordinary).toMatchObject({
+    outsidePanel: 0,
+    pages: [{ request: query }],
+  });
+  for (const key of Object.keys(flags)) {
+    expect(observe({ [key]: false })).toEqual(ordinary);
+    expect(observe({ params: key + "=false" })).toEqual(ordinary);
+    for (const extra of [
+      { ...flags, [key]: true },
+      { [key]: "false" },
+      { [key]: [false] },
+      { [key]: { value: false } },
+      { params: key + "=true" },
+      { params: key + "=[false]" },
+      { params: key + "=0" },
+      { params: key + "=false&" + key + "=false" },
+      { [key]: false, params: key + "=true" },
+    ]) {
+      expect(observe(extra)).toMatchObject({ outsidePanel: 1, pages: [] });
+    }
+  }
+  expect(observe(flags)).toEqual(ordinary);
+  expect(
+    observe({ params: "aroundLatLngViaIP=false&getRankingInfo=false" }),
+  ).toEqual(ordinary);
+  expect(observe(flags, false)).toMatchObject({ unknownGrant: 1, pages: [] });
+  for (const extra of [
+    { aroundLatLng: "1,2" },
+    { filters: 'locationName:"private"' },
+    { query: "private" },
+    { unreviewed: false },
+  ]) {
+    expect(observe({ ...flags, ...extra })).toMatchObject({
+      outsidePanel: 1,
+      pages: [],
+    });
+  }
 });
 test("coverage counts unsupported, missing grants, oversized and auxiliary observations separately", () => {
   const known = {
