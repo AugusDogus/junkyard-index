@@ -1,3 +1,5 @@
+import { ingressBindings } from "../alchemy.ingress.ts";
+import { readStage, isBuyerRead, rehearsalOwner } from "./infrastructure/marketing-ingress.ts";
 import { savedSearchResponse } from "./account/saved-searches/route.ts";
 import type { BillingOverview } from "./subscriptions/billing-overview.ts";
 import { unsubscribeResponse } from "./subscriptions/unsubscribe-route.ts";
@@ -20,7 +22,7 @@ import { readDocumentApi } from "./dashboard/document.ts";
 import { Dashboard, type DashboardRenderer } from "./infrastructure/dashboard-worker.ts";
 import { Account, type ViewerService } from "./infrastructure/account-worker.ts";
 import { protectedRoute, sessionCookie } from "./account/guest-route.ts";
-import { Api } from "./infrastructure/api-worker.ts";
+import { Api, type InventoryReader } from "./infrastructure/api-worker.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
 import { serveModelPage } from "./infrastructure/model-page-route.ts";
 import { serveMakePage } from "./infrastructure/make-page-route.ts";
@@ -66,20 +68,13 @@ const redirect = (location: string) =>
 
 const decodeBinding = Schema.decodeUnknownEffect(FetchBinding);
 
-const fetchBinding = (
-  target: typeof FetchBinding.Type,
-  url: URL,
-  method: string,
-  authorization?: string,
-  cookie?: string,
-) =>
+const fetchBinding = (target: typeof FetchBinding.Type, url: URL, method: string) =>
   Effect.tryPromise({
     try: () =>
       target.fetch(
         new Request(url, {
           method,
           redirect: "manual",
-          headers: { ...(authorization && { authorization }), ...(cookie && { cookie }) },
         }),
       ),
     catch: () => new AssetUnavailable(),
@@ -88,18 +83,52 @@ const fetchBinding = (
 const serve = Effect.fnUntraced(function* (
   dashboard: DashboardRenderer,
   account: ViewerService,
+  api: InventoryReader,
   archive: ReadBucketClient,
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
 
-  if (new URL(request.originalUrl).pathname === "/api/buyer-telemetry")
-    return yield* buyerTelemetryResponse;
-
-  if (!(yield* hasOracleAccess(request.headers.authorization)))
-    return HttpServerResponse.empty({ status: 401 });
-
   const url = new URL(request.originalUrl);
   const path = url.pathname;
+  const env = yield* Cloudflare.WorkerEnvironment;
+
+  if (path === "/api/buyer-telemetry") return yield* buyerTelemetryResponse;
+
+  const setting = env.JUNKYARD_READ_INGRESS;
+  const stage = readStage(Schema.is(Schema.String)(setting) ? setting : undefined, url.origin);
+
+  if (stage === "private") {
+    if (!(yield* hasOracleAccess(request.headers.authorization)))
+      return HttpServerResponse.empty({ status: 401 });
+  } else {
+    if (request.method !== "GET" && request.method !== "HEAD")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
+    const route = path.endsWith("/") && path !== "/" ? path.slice(0, -1) : path;
+
+    if (stage === "verification") {
+      const destination = rehearsalOwner(url);
+
+      if (destination)
+        return HttpServerResponse.empty({
+          status: 307,
+          headers: { location: destination, "referrer-policy": "no-referrer" },
+        });
+    }
+
+    if (!isBuyerRead(route, routes)) {
+      if (
+        path.startsWith("/api/") ||
+        path.startsWith("/internal/") ||
+        path.startsWith("/build-data/")
+      )
+        return HttpServerResponse.empty({ status: 404 });
+      const assets = yield* decodeBinding(env.ASSETS);
+
+      return yield* fetchBinding(assets, new URL("/404.html", url), request.method).pipe(
+        Effect.map(HttpServerResponse.setStatus(404)),
+      );
+    }
+  }
 
   if (path === "/api/dashboard/saved-searches") return yield* savedSearchResponse(account);
 
@@ -107,7 +136,6 @@ const serve = Effect.fnUntraced(function* (
     return yield* formResponse(path, account);
 
   if (path === "/unsubscribe" || path === "/api/unsubscribe" || path === "/api/unsubscribe-all") {
-    const env = yield* Cloudflare.WorkerEnvironment;
     const assets = yield* decodeBinding(env.ASSETS);
 
     return yield* unsubscribeResponse(account, (kind) =>
@@ -225,8 +253,6 @@ const serve = Effect.fnUntraced(function* (
       ? HttpServerResponse.empty({ status: 200, headers: { "content-type": "application/json" } })
       : yield* HttpServerResponse.json({ ok: false });
 
-  const env = yield* Cloudflare.WorkerEnvironment;
-
   const auth = AuthPage.fromPath(path);
 
   if (path === "/search" || subscribe || auth || savedPage) {
@@ -239,8 +265,11 @@ const serve = Effect.fnUntraced(function* (
     }
 
     if (overview) headers.set("x-jyi-billing-overview", overview);
-    const api = yield* decodeBinding(env[Api.LogicalId]);
-    const read = readDocumentApi(url.origin, request.headers.authorization ?? "", api);
+    const context = yield* Effect.context<never>();
+
+    const read = readDocumentApi(url.origin, (request) =>
+      Effect.runPromiseWith(context)(api.readInventory(request)),
+    );
 
     let response = yield* dashboard.render(
       new Request(auth ? AuthPage.documentUrl(url) : url, { headers }),
@@ -285,12 +314,16 @@ const serve = Effect.fnUntraced(function* (
     } else if (path === "/api/dashboard/search-filters")
       url.pathname = "/internal/dashboard-search-filters";
 
-    return yield* fetchBinding(
-      yield* decodeBinding(env[Api.LogicalId]),
-      url,
-      "GET",
-      request.headers.authorization,
-      path === "/api/dashboard/search-browse" ? undefined : sessionCookie(request.headers.cookie),
+    const cookie =
+      path === "/api/dashboard/search-browse" ? undefined : sessionCookie(request.headers.cookie);
+
+    return HttpServerResponse.fromWeb(
+      yield* api.readInventory(
+        new Request(url, {
+          headers: cookie ? { cookie } : {},
+          redirect: "manual",
+        }),
+      ),
     );
   }
 
@@ -299,11 +332,8 @@ const serve = Effect.fnUntraced(function* (
   const slug = legacyInventorySlug(path);
 
   if (sitemapKind(path) || slug) {
-    const lookup = yield* fetchBinding(
-      yield* decodeBinding(env[Api.LogicalId]),
-      url,
-      request.method,
-      request.headers.authorization,
+    const lookup = HttpServerResponse.fromWeb(
+      yield* api.readInventory(new Request(url, { method: request.method, redirect: "manual" })),
     );
 
     if (!slug) return lookup;
@@ -320,19 +350,7 @@ const serve = Effect.fnUntraced(function* (
   const assets = yield* decodeBinding(env.ASSETS);
 
   if (YardDetailRoute.parse(path)) {
-    const api = yield* decodeBinding(env[Api.LogicalId]);
-
-    const lookup = yield* Effect.tryPromise({
-      try: () =>
-        api.fetch(
-          new Request(url, {
-            method: "GET",
-            redirect: "manual",
-            headers: { authorization: request.headers.authorization ?? "" },
-          }),
-        ),
-      catch: () => new AssetUnavailable(),
-    });
+    const lookup = yield* api.readInventory(new Request(url, { redirect: "manual" }));
 
     if (lookup.status === 200) {
       const wire = yield* Effect.tryPromise({
@@ -417,6 +435,7 @@ export default Marketing.make(
     const posthog = yield* buyerTelemetry;
 
     const env = {
+      ...(yield* ingressBindings),
       ...(yield* telemetryBindings),
       [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
     };
@@ -437,7 +456,7 @@ export default Marketing.make(
     };
   }),
   Effect.gen(function* () {
-    yield* Cloudflare.Workers.bindWorker(Api);
+    const api = yield* Cloudflare.Workers.bindWorker(Api);
     const account = yield* Cloudflare.Workers.bindWorker(Account);
     const dashboard = yield* Cloudflare.Workers.bindWorker(Dashboard);
 
@@ -446,7 +465,7 @@ export default Marketing.make(
     );
 
     return {
-      fetch: serve(dashboard, account, archive).pipe(
+      fetch: serve(dashboard, account, api, archive).pipe(
         Effect.tapCause(reportFailure("marketing.fetch")),
         Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
         Effect.map(HttpServerResponse.setHeader("cache-control", "private, no-store")),
