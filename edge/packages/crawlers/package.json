@@ -21,6 +21,9 @@
     "./urgiis-snapshot": "./src/urgiis/snapshot.ts"
   },
   "scripts": {
+    "runtime:hollander-build": "bun build scripts/hollander-workerd-worker.ts --target=node --format=esm --outfile=dist/hollander-runtime.mjs",
+    "runtime:hollander-origin": "bun scripts/hollander-workerd-origin.ts",
+    "runtime:hollander-container": "bun scripts/hollander-container-profile.ts",
     "runtime:build": "bun build scripts/runtime/worker.ts --target=node --format=esm --outfile=dist/crawl-runtime.mjs",
     "runtime:origin": "bun scripts/runtime/origin.ts"
   },
