@@ -40,7 +40,8 @@
     "judge:chasencars-crawl": "bun src/judge-chasencars-crawl.ts",
     "judge:urgiis-crawl": "bun src/judge-urgiis-crawl.ts",
     "judge:chesterfield-day": "bun src/judge-chesterfield-day.ts",
-    "judge:pullapart-replay": "bun src/judge-pullapart-replay.ts"
+    "judge:pullapart-replay": "bun src/judge-pullapart-replay.ts",
+    "judge:pullapart-yard-counts": "bun src/judge-pullapart-yard-counts.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
