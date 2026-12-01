@@ -6,9 +6,11 @@
     "capture:algolia": "bun src/capture-algolia.ts",
     "test": "bun test src",
     "capture:turso": "bun src/capture-turso.ts",
-    "capture:inventory": "bun src/capture-inventory.ts"
+    "capture:inventory": "bun src/capture-inventory.ts",
+    "judge:projection": "bun src/judge-projection.ts"
   },
   "dependencies": {
+    "@junkyard-index/inventory": "workspace:*",
     "effect": "4.1.4"
   }
 }
