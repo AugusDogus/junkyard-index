@@ -5,6 +5,7 @@
   "sideEffects": false,
   "main": "./alchemy.run.ts",
   "scripts": {
+    "check:stricker-stage": "bun scripts/check-stricker-stage.ts",
     "check:crawl-budget": "bash scripts/with-test-postgres.sh bun scripts/verify-crawl-budget.ts",
     "verify:bristol-days": "bun scripts/verify-bristol-days.ts",
     "verify:search-visibility": "bun scripts/verify-search-visibility.ts",
