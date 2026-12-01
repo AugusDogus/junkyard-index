@@ -3,6 +3,7 @@ import { Clock, Config, ConfigProvider, Effect, Redacted, Schema } from "effect"
 import { BristolRun, chunkName, dayMs, deliveryHorizonMs } from "./bristol-day-evidence.ts";
 import { projectBristolLedger } from "./bristol-ledger-projection.ts";
 import { bristolSourceRunsQuery } from "./bristol-source-runs.ts";
+import { nativeBristolSteps } from "./bristol-native-steps.ts";
 import { nativeBristolDeployments } from "./bristol-promotion-coverage.ts";
 import { sourceWindows } from "./bristol-source-windows.ts";
 import {
@@ -193,8 +194,21 @@ export const forwardBristolVercelSource = (readNative: ReadNativeBristolReceipts
         "Cannot establish the complete native Bristol chunk roster on approved production deployments.",
       );
 
+    const analytics = createAnalytics();
+
+    const expected = yield* nativeBristolSteps(runs, steps, (runId, cursor) => {
+      const pagination: NonNullable<Parameters<typeof analytics.steps.list>[0]["pagination"]> = {
+        limit: 100,
+        sortOrder: "desc",
+      };
+
+      if (cursor !== null) pagination.cursor = cursor;
+
+      return analytics.steps.list({ runId, pagination });
+    });
+
     const native = yield* Effect.tryPromise({
-      try: () => readNative(steps.map((s) => ({ runId: s.run, stepId: s.id, attempt: 1 }))),
+      try: () => readNative(expected),
       catch: () =>
         fail(
           "A Bristol chunk is missing a complete private dispatch plan or terminal delivery receipt.",
