@@ -1,3 +1,4 @@
+import { scheduleBristolMirror } from "./bristol-forward-retention";
 import { bristolDeliveryWriter } from "./bristol-delivery-store";
 import type { BristolStep } from "./bristol-delivery-receipt";
 import { EntityConflictError } from "workflow/internal/errors";
@@ -182,7 +183,15 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
   } finally {
     const record =
       cursor.source === "alshned" && step
-        ? bristolDeliveryWriter(step, env.BLOB_READ_WRITE_TOKEN)
+        ? bristolDeliveryWriter(
+            step,
+            env.BLOB_READ_WRITE_TOKEN,
+            undefined,
+            process.env.VERCEL_ENV === "production" &&
+              process.env.VERCEL === "1"
+              ? scheduleBristolMirror
+              : undefined,
+          )
         : undefined;
     await deliverCrawlEvidence(
       { url, key },
