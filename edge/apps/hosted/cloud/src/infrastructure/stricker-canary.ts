@@ -1,7 +1,6 @@
 import * as Cloudflare from "alchemy/Cloudflare";
-import * as Command from "alchemy/Command";
 import { RuntimeContext } from "alchemy";
-import { Effect, Schema } from "effect";
+import { Config, ConfigProvider, Effect, Schema } from "effect";
 import { HttpClientRequest } from "effect/http";
 import {
   StrickerResult,
@@ -13,14 +12,18 @@ import {
 class StrickerImage extends Cloudflare.Container<StrickerImage>()(
   "StrickerImage",
   Effect.gen(function* () {
-    const build = yield* Command.Build("StrickerImageContext", {
-      cwd: "../../..",
-      command: "cd packages/crawlers && bash canary/build.sh",
-      outdir: "packages/crawlers/dist/stricker-canary",
-    });
+    // Worker runtime resolves only the DO binding. Alchemy folds away the release inputs.
+    if (globalThis.__ALCHEMY_RUNTIME__) return {};
+
+    const digest = yield* Config.schema(
+      Schema.String.check(Schema.isPattern(/^sha256:[a-f0-9]{64}$/)),
+      "STRICKER_IMAGE_DIGEST",
+    ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv()));
 
     return {
-      context: build.outdir,
+      image:
+        "registry.cloudflare.com/2eb48085dd191ee2016d4a0d28498a68/junkyard-index-stricker-canary@" +
+        digest,
       instanceType: "basic" as const,
       instances: 0,
       maxInstances: 1,
