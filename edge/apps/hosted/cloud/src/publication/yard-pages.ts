@@ -1,0 +1,97 @@
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import { keepsBristolVin } from "../bristol/owners.ts";
+import { CensusVehicle, CensusYard, type CensusPlan } from "./contracts.ts";
+import { conflict } from "./source-policy.ts";
+import { reconcileYardInventory, refreshYardFacets } from "./reconcile-yard.ts";
+
+function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: number | null) {
+  if (missing !== null) return false;
+
+  switch (source) {
+    case "row52":
+      return false;
+    case "pyp":
+      return old === "row52";
+    case "pullapart":
+      return old === "row52" || old === "pyp";
+    case "hollanderstores":
+      return old === "alshned" || keepsBristolVin(old, missing);
+  }
+}
+
+export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPlan, now: number) {
+  const sql = yield* SqlClient.SqlClient;
+  const key = sql`(source,day,run_id)=(${plan.source},${plan.day}::date,${plan.runId})`;
+  // Freeze all donor memberships before moving a VIN between two accepted yards.
+  yield* sql`CREATE TEMP TABLE census_membership(code text COLLATE "C",vin text COLLATE "C",PRIMARY KEY(code,vin)) ON COMMIT DROP`;
+  yield* sql`INSERT INTO census_membership
+    SELECT location_code,vin FROM inventory.vehicle WHERE source=${plan.source} AND location_code IN(
+      SELECT v->>'code' FROM jsonb_array_elements(${JSON.stringify(plan.yards)}::jsonb) v WHERE v->>'disposition'='accepted')
+    UNION SELECT code,vin FROM inventory.source_census_observation WHERE ${key}`;
+  const affected = new Map<string, { code: string; source: string }>();
+
+  for (const entry of plan.yards) {
+    if (entry.disposition !== "accepted") continue;
+
+    const [yard] = yield* Schema.decodeUnknownEffect(
+      Schema.Tuple([Schema.Struct({ data: CensusYard })]),
+    )(
+      yield* sql`SELECT data FROM inventory.source_census_yard WHERE ${key} AND code=${entry.code}`,
+    );
+
+    const [status] = yield* sql<{ baselined: boolean; renamed: boolean }>`SELECT
+      EXISTS(SELECT 1 FROM inventory.yard_arrival_baseline WHERE source=${plan.source} AND location_code=${entry.code}) AS baselined,
+      EXISTS(SELECT 1 FROM inventory.yard WHERE source=${plan.source} AND code=${entry.code} AND
+        (name,city,operator) IS DISTINCT FROM (${yard.data.name},${yard.data.city},${yard.data.operator})) AS renamed`;
+
+    if (!status) return yield* conflict("Unable to read the publishing yard's prior state.");
+    let after = "";
+
+    while (true) {
+      const members = yield* sql<{ vin: string; present: boolean; data: unknown }>`SELECT m.vin,
+        EXISTS(SELECT 1 FROM inventory.source_census_observation o WHERE (o.source,o.day,o.run_id,o.vin)=
+          (${plan.source},${plan.day}::date,${plan.runId},m.vin)) AS present,v.data
+        FROM census_membership m LEFT JOIN inventory.source_census_vehicle v ON (v.source,v.day,v.run_id,v.code,v.vin)=
+          (${plan.source},${plan.day}::date,${plan.runId},m.code,m.vin)
+        WHERE m.code=${entry.code} AND m.vin>${after} ORDER BY m.vin LIMIT 500`;
+
+      const vehicles = yield* Schema.decodeUnknownEffect(Schema.Array(CensusVehicle))(
+        members.flatMap((m) => (m.data === null ? [] : [m.data])),
+      );
+
+      const change = yield* reconcileYardInventory(
+        {
+          yards: [yard.data],
+          vehicles,
+          observedVins: members.filter((m) => m.present).map((m) => m.vin),
+        },
+        now,
+        {
+          source: plan.source,
+          code: entry.code,
+          keepsOwner: (old, missing) => protectsLiveOwner(plan.source, old, missing),
+        },
+        {
+          vins: members.map((m) => m.vin),
+          baselined: status.baselined,
+          reprojectYard: status.renamed,
+        },
+      );
+
+      for (const item of change.changedYards)
+        affected.set(JSON.stringify([item.source, item.code]), item);
+      const last = members.at(-1);
+
+      if (members.length < 500 || !last) break;
+      after = last.vin;
+    }
+
+    affected.set(JSON.stringify([plan.source, entry.code]), {
+      source: plan.source,
+      code: entry.code,
+    });
+  }
+
+  yield* refreshYardFacets([...affected.values()]);
+});
