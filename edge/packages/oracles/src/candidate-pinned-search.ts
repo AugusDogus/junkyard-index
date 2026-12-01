@@ -83,5 +83,7 @@ export async function readBoundedBody(body: ReadableStream<Uint8Array>, max: num
     reader.releaseLock();
   }
 
-  return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size));
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+    Buffer.concat(chunks, size),
+  );
 }
