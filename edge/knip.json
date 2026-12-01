@@ -8,7 +8,7 @@
       }
     },
     "packages/crawlers": {
-      "entry": ["scripts/runtime/worker.ts"]
+      "entry": ["scripts/runtime/worker.ts", "scripts/hollander-workerd-worker.ts"]
     }
   }
 }

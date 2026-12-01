@@ -118,3 +118,48 @@ export function normalizeCanonicalMake(value: string): string {
 
   return VehicleName.makeName(MAKE_DISPLAY_OVERRIDES.get(normalized) ?? toTitleCase(trimmed));
 }
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const CANONICAL_MAKE_PREFIX_PATTERNS = [
+  ...CANONICAL_MAKES,
+  "Datsun - Nissan",
+  "Nissan/Datsun",
+  "American Motors",
+]
+  .sort((left, right) => right.length - left.length)
+  .map((make) => ({
+    make,
+    pattern: new RegExp(
+      `^${make
+        .split(/[-\s]+/)
+        .map((part) => escapeRegex(part))
+        .join("[-\\s]+")}(?:\\s+|$)`,
+      "i",
+    ),
+  }));
+
+const MAX_MAKE_PARSE_INPUT_LENGTH = 100;
+
+export function matchCanonicalMakePrefix(value: string): { make: string; end: number } | null {
+  const trimmed = value.trim();
+
+  if (trimmed.length === 0 || trimmed.length > MAX_MAKE_PARSE_INPUT_LENGTH) {
+    return null;
+  }
+
+  for (const { make, pattern } of CANONICAL_MAKE_PREFIX_PATTERNS) {
+    const match = pattern.exec(trimmed);
+
+    if (match) {
+      return {
+        make: normalizeCanonicalMake(make),
+        end: match[0].length,
+      };
+    }
+  }
+
+  return null;
+}
