@@ -10,11 +10,19 @@ import { restoreBristolArchive } from "./bristol-delivery-backup";
 
 test("day close requires an existing creation-time mirror and restores the archive from R2", async () => {
   const step = { runId: "run", stepId: "step", attempt: 1 };
-  const path = bristolStepPrefix(step) + randomUUID() + "/plan.json";
-  const body = Buffer.from('{"kind":"plan","batches":[]}');
-  const files = new Map([[path, body]]);
-  const deliveries = { reports: [], failedReportIds: [] };
-  const capture = async () => ({ files, deliveries, sourceReports: [] });
+  const prefix = bristolStepPrefix(step) + randomUUID() + "/";
+  const batch = { id: randomUUID(), rows: 1, dispatches: 2 };
+  const plan = Buffer.from(JSON.stringify({ kind: "plan", batches: [batch] }));
+  const terminal = Buffer.from(
+    JSON.stringify({ kind: "terminal", id: batch.id, attempts: [403] }),
+  );
+  const files = new Map([
+    [prefix + "plan.json", plan],
+    [prefix + batch.id + ".json", terminal],
+  ]);
+  const deliveries = { reports: [batch], failedReportIds: [batch.id] };
+  const sourceReports = [{ ...batch, owner: step }];
+  const capture = async () => ({ files, deliveries, sourceReports });
   const seed = Buffer.alloc(32, 42);
   const config = bristolMirrorConfig(
     "https://junkyard-index-bristol-archive.augusdogus.workers.dev",
@@ -47,11 +55,19 @@ test("day close requires an existing creation-time mirror and restores the archi
   const close = () =>
     retainBristolDeliveryWindow(config, day, [step], "test", capture, send);
   await expect(close()).rejects.toThrow();
-  expect(calls).toEqual(["GET receipt"]);
-  await verifyBristolMirror(config, "receipt", path, body, send);
+  expect(calls).toEqual(["GET receipt", "GET receipt"]);
+  for (const [path, body] of files)
+    await verifyBristolMirror(config, "receipt", path, body, send);
   const result = await close();
-  expect(result.deliveries).toEqual(deliveries);
-  expect(result.archive).toMatchObject({ day, objects: 1, bytes: body.length });
+  expect(result.deliveries).toEqual({
+    reports: sourceReports,
+    failedReportIds: [batch.id],
+  });
+  expect(result.archive).toMatchObject({
+    day,
+    objects: 2,
+    bytes: plan.length + terminal.length,
+  });
   const dayObject = [...store].find(([name]) => name.includes("/day/"));
   if (!dayObject) throw Error("Missing day ciphertext");
   expect(
@@ -64,7 +80,11 @@ test("day close requires an existing creation-time mirror and restores the archi
   ).toEqual(files);
   expect(calls).toEqual([
     "GET receipt",
+    "GET receipt",
     "PUT receipt",
+    "GET receipt",
+    "PUT receipt",
+    "GET receipt",
     "GET receipt",
     "GET receipt",
     "PUT day",

@@ -36,7 +36,7 @@ export async function retainBristolDeliveryWindow(
   capture = captureBristolDeliveries,
   send: (url: URL, init: RequestInit) => Promise<Response> = fetch,
 ) {
-  const { deliveries, files } = await capture(steps, token);
+  const { deliveries, files, sourceReports } = await capture(steps, token);
   const entries = [...files];
   // Close only reads mirrors. A missed creation cannot be repaired retroactively for gate credit.
   for (let i = 0; i < entries.length; i += 4) {
@@ -52,5 +52,11 @@ export async function retainBristolDeliveryWindow(
     config.recoveryKey,
     bristolMirrorDayTransport(config, day, send),
   );
-  return { deliveries, archive };
+  return {
+    deliveries: {
+      reports: sourceReports,
+      failedReportIds: deliveries.failedReportIds,
+    },
+    archive,
+  };
 }
