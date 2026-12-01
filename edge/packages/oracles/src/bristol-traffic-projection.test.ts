@@ -86,6 +86,8 @@ test("checks every forward dispatch identifier, row count and physical count aga
   for (const batch of [
     native.slice(1),
     [...native, { ...native[0], tag: "a".repeat(64) }],
+    native.map((b) => ({ ...b, step: 1 - b.step })),
+    native.map((b) => ({ ...b, step: 200 })),
     native.map((b) => ({ ...b, rows: b.rows + 1 })),
     native.map((b) => ({ ...b, dispatches: b.dispatches - 1 })),
   ])

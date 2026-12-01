@@ -79,12 +79,20 @@ export function projectBristolTraffic(
           const expected = pending.get(tag);
 
           if (expected) {
+            const owner = join.steps[expected.step];
+
             const physical = report.rows.reduce(
               (total, row) => (row.outcome.kind === "cached" ? total : total + row.count),
               0,
             );
 
-            if (expected.rows !== report.rows.length || expected.dispatches !== physical)
+            if (
+              !owner ||
+              at < owner.start ||
+              at > owner.end ||
+              expected.rows !== report.rows.length ||
+              expected.dispatches !== physical
+            )
               unresolved.add("native-dispatches-versus-r2");
             pending.delete(tag);
           } else if (
@@ -92,23 +100,6 @@ export function projectBristolTraffic(
             join.steps.some((window) => window.start <= at && at <= window.end)
           )
             unresolved.add("native-dispatches-versus-r2");
-
-          if (expected) {
-            pending.delete(tag);
-
-            const dispatches = report.rows.reduce(
-              (n, row) => (row.outcome.kind === "cached" ? n : n + row.count),
-              0,
-            );
-
-            if (expected.rows !== report.rows.length || expected.dispatches !== dispatches)
-              unresolved.add("native-dispatches-versus-r2");
-          } else if (
-            report.rows.some((row) => row.utcDay === utcDay) ||
-            join.steps.some((s) => s.start <= at && at <= s.end)
-          ) {
-            unresolved.add("native-dispatches-versus-r2");
-          }
         }
       }
 

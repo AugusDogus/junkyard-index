@@ -105,6 +105,7 @@ export function judgeProjectedBristol(
       checkpointPages: ledger.pagesByRun.reduce((a, b) => a + b, 0),
       missingFailures,
       nativeDeliveryFailures: ledger.nativeDeliveryFailures,
+      archive: ledger.archive,
       outsideChunk,
       unresolved: [...unresolved].sort(),
       limits:

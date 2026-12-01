@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { Effect } from "effect";
 import { closeBristolDay } from "./bristol-day-close.ts";
 import type { BristolDayEvidence } from "./bristol-day-evidence.ts";
@@ -319,10 +319,126 @@ test("a forward limit requires two signed sources and the complete native termin
   expect(good.nativeDeliveryFailures).toBe(2);
   expect(good.limits?.hostCeiling).toBe(5);
 
+  const archive = valid.ledger.archive;
+
+  if (!archive) throw new Error("Forward fixture is missing retention proof");
+  expect(good.archive).toEqual(archive);
+
   for (const ledger of [
     { ...valid.ledger, nativeDeliveryFailures: undefined },
-    { ...valid.ledger, nativeDeliveryReports: 1 },
+    {
+      ...valid.ledger,
+      nativeDeliveryReports: 1,
+      archive: { ...archive, objects: archive.objects - 1 },
+    },
     { ...valid.ledger, nativeDeliveryFailures: 3 },
   ])
     expect((await inspect(ledger)).limits).toBeNull();
+});
+
+test("the Dec 2 judge rejects stripped or inconsistent retention metadata even from the ledger signer", async () => {
+  const day = "2026-12-02";
+  const valid = await Effect.runPromise(fixture(day));
+  const archive = valid.ledger.archive;
+
+  if (!archive) throw new Error("Forward fixture is missing retention proof");
+
+  const traffic = await Effect.runPromise(
+    projectBristolTraffic(
+      valid.raw,
+      JSON.stringify(valid.manifest),
+      fixtureBucket,
+      JSON.stringify(valid.join),
+      fixtureKey,
+    ),
+  );
+
+  const trafficWire = await Effect.runPromise(signBristolProjection(traffic, r2.privateKey));
+
+  const ledgerWire = await Effect.runPromise(
+    signBristolProjection(valid.ledger, vercel.privateKey),
+  );
+
+  const rejected = (wire: string) =>
+    Effect.runPromise(
+      Effect.isFailure(
+        judgeProjectedBristol(day, wire, trafficWire, vercel.publicKey, r2.publicKey),
+      ),
+    );
+
+  // Altering a valid digest after signing must invalidate the source signature.
+  expect(await rejected(ledgerWire.replace(archive.ciphertextSha256, "9".repeat(64)))).toBe(true);
+
+  for (const modified of [
+    undefined,
+    { ...archive, day: "2026-12-01" },
+    { ...archive, objects: archive.objects + 1 },
+    { ...archive, bytes: archive.objects - 1 },
+    { ...archive, bytes: 2 * 1024 * 1024 + 1 },
+    { ...archive, manifestSha256: archive.manifestSha256.toUpperCase() },
+    { ...archive, ciphertextSha256: undefined },
+  ]) {
+    // Sign independently of the production encoder to exercise the judge's own validation.
+    const body = JSON.stringify({ ...valid.ledger, archive: modified });
+
+    const bytes = Buffer.from(
+      JSON.stringify(["junkyard-index/bristol-observation/v1", valid.ledger.kind, day, body]),
+    );
+
+    const signature = sign(null, bytes, vercel.privateKey).toString("base64url");
+    expect(await rejected(JSON.stringify({ body, signature }))).toBe(true);
+  }
+});
+
+test("forward raw IDs and report bodies agree with both verified sources for complete and corrupted days", async () => {
+  const source = await Effect.runPromise(fixture("2026-12-02"));
+  const deploys = new Set([fixtureDeployment]);
+  const ledger = await Effect.runPromise(signBristolProjection(source.ledger, vercel.privateKey));
+  await expect(
+    Effect.runPromise(closeBristolDay(source.evidence, source.capture, deploys)),
+  ).rejects.toThrow();
+  const reports = source.capture.reports;
+  const first = reports[0];
+  const last = reports[1];
+
+  if (!first || !last || !source.retained)
+    throw Error("Forward oracle requires two native source steps");
+
+  for (const input of [
+    reports,
+    reports.slice(0, 1),
+    [
+      { ...first, uploadedAt: last.uploadedAt },
+      { ...last, uploadedAt: first.uploadedAt },
+    ],
+    [{ ...first, report: { ...first.report, rows: first.report.rows.slice(1) } }, last],
+  ]) {
+    const capture = { ...source.capture, reports: input };
+    const archived = fixtureArchive(capture);
+
+    const original = await Effect.runPromise(
+      closeBristolDay(source.evidence, capture, deploys, source.retained),
+    );
+
+    const traffic = await Effect.runPromise(
+      projectBristolTraffic(
+        archived.raw,
+        JSON.stringify(archived.manifest),
+        fixtureBucket,
+        JSON.stringify(source.join),
+        fixtureKey,
+      ),
+    );
+
+    const wire = await Effect.runPromise(signBristolProjection(traffic, r2.privateKey));
+
+    const reconstructed = await Effect.runPromise(
+      judgeProjectedBristol("2026-12-02", ledger, wire, vercel.publicKey, r2.publicKey),
+    );
+
+    expect(original).toEqual(reconstructed);
+
+    if (input === reports) expect(original.limits?.hostCeiling).toBe(5);
+    else expect(original.unresolved).toContain("native-dispatches-versus-r2");
+  }
 });

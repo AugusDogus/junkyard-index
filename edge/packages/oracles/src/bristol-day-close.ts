@@ -1,3 +1,5 @@
+import { checkRawBristolDispatches } from "./bristol-forward-raw.ts";
+import type { RetainedBristolWindow } from "./bristol-ledger-projection.ts";
 import { Effect } from "effect";
 import { BristolDayEvidence, dayMs, deliveryHorizonMs, utcStart } from "./bristol-day-evidence.ts";
 import { CrawlCapture, summarizeTraffic } from "./crawl-traffic-summary.ts";
@@ -12,6 +14,7 @@ export function closeBristolDay(
   evidence: Evidence,
   capture: Capture,
   deployments: ReadonlySet<string>,
+  retained?: RetainedBristolWindow,
 ) {
   return Effect.gen(function* () {
     const start = utcStart(evidence.day);
@@ -26,6 +29,18 @@ export function closeBristolDay(
 
     const { steps, unresolved: sourceIssues } = sourceWindows(evidence, deployments, start);
     const unresolved = new Set<string>(sourceIssues);
+
+    if ((evidence.day === "2026-12-02") !== (retained !== undefined))
+      return yield* new CaptureFailed({
+        message:
+          "The forward Bristol raw reference requires the privately restored native dispatch archive.",
+      });
+
+    const native = retained
+      ? yield* checkRawBristolDispatches(retained, capture, steps, utcDay)
+      : undefined;
+
+    if (native?.mismatch) unresolved.add("native-dispatches-versus-r2");
 
     const open = Date.parse(capture.from),
       close = Date.parse(capture.until);
@@ -120,7 +135,10 @@ export function closeBristolDay(
       }
     }
 
-    const missingFailures = evidence.failedReportIds.filter((id) => !ids.has(id)).length;
+    const missingFailures = (
+      retained?.deliveries.failedReportIds ?? evidence.failedReportIds
+    ).filter((id) => !ids.has(id)).length;
+
     const host = pacing?.observed ?? 0;
 
     if (missingFailures) unresolved.add("unreconciled-delivery-failures");
@@ -143,7 +161,7 @@ export function closeBristolDay(
 
     if (gap === null || gap < 0) unresolved.add("completion-to-next-send-pacing");
 
-    return {
+    const result = {
       day: evidence.day,
       host,
       yard,
@@ -173,5 +191,13 @@ export function closeBristolDay(
               completionGapMs: Math.max(2500, gap),
             },
     };
+
+    return native
+      ? {
+          ...result,
+          nativeDeliveryFailures: native.nativeDeliveryFailures,
+          archive: native.archive,
+        }
+      : result;
   });
 }
