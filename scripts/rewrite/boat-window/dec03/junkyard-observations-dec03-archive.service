@@ -1,0 +1,9 @@
+[Unit]
+Description=Retain the December 3 Junkyard Index observation evidence
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 -I %h/.local/libexec/junkyard-observations-dec03/archive.py 2026-12-03T00:00:00Z
+TimeoutStartSec=50min
+TimeoutStopSec=5min

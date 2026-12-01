@@ -19,8 +19,15 @@ import zlib
 from pathlib import Path
 
 
-WINDOW = 1796083200000
-EXPIRES = 1796515200
+DEC01 = 1796083200000
+DEC03 = 1796256000000
+WINDOW = DEC01
+if __name__ == "__main__" and sys.argv[1:]:
+    if sys.argv[1:] != ["2026-12-03T00:00:00Z"]:
+        sys.exit("Unsupported archive window. Use the installed unit for the intended window.")
+    WINDOW = DEC03
+EXPIRES = WINDOW // 1000 + 5 * 86400
+ARCHIVE_END = DEC03 // 1000 + 19 * 86400  # Dec 22 00:00 UTC
 KINDS = ("buyer", "ssr")
 CAP = {"buyer": 3 * 1024 * 1024, "ssr": 540672}
 CHUNK = 24 * 1024  # At most 32 KiB of base64 per exec frame.
@@ -149,7 +156,7 @@ def numeric_summary(kind, value):
 def valid_manifest(kind, data):
     value = json.loads(data)
     hashes = value.get("hourSha256")
-    expected = {"version": 1, "windowStart": 1796083200000, "kind": kind, "hourSha256": hashes,
+    expected = {"version": 1, "windowStart": WINDOW, "kind": kind, "hourSha256": hashes,
                 "hours": 48, "gateDays": 0}
     if (type(hashes) is not list or len(hashes) != 48 or
         not all(type(h) is str and re.fullmatch("[a-f0-9]{64}", h) for h in hashes) or
@@ -203,14 +210,15 @@ print(json.dumps(result))
 
 
 def boat(*args, timeout=60, reply=True):
-    run = subprocess.run([str(BOAT), "--no-update", *args], stdin=subprocess.DEVNULL,
+    scope = ["--org", "personal"] if WINDOW == DEC03 else []
+    run = subprocess.run([str(BOAT), "--no-update", *scope, *args], stdin=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=timeout)
     require(run.returncode == 0, "Boat " + args[0] + " failed.")
     return json.loads(run.stdout) if reply else None
 
 
 def remote(vm, script, *args):
-    source = REMOTE_READER + inspect.getsource(numeric_summary) + "\n" + inspect.getsource(valid_manifest) + "\n" + script
+    source = f"WINDOW = {WINDOW}\n" + REMOTE_READER + inspect.getsource(numeric_summary) + "\n" + inspect.getsource(valid_manifest) + "\n" + script
     cmd = shlex.join(["python3", "-I", "-c", source, *args])
     out = boat("exec", "--json", "--timeout", "45", vm, "--", "sh", "-c", cmd + " 2>/dev/null")
     require(out["success"] is True and out["exitCode"] == 0 and out["stdoutTruncated"] is False,
@@ -243,10 +251,12 @@ def identity(vm):
     # Boat has no host to enforce the saved policy while the snapshot is stopped.
     sealed = policy.get("status") == "enforced" or (box.get("state") in ("stopped", "stopping") and
         policy.get("status") == "pending" and policy.get("pendingReason") == "host")
-    require(box.get("id") == vm and box.get("name") == "junkyard-index-observation-dec01" and
+    name = "junkyard-index-observation-dec03" if WINDOW == DEC03 else "junkyard-index-observation-dec01"
+    require(box.get("id") == vm and box.get("name") == name and
+            (WINDOW == DEC01 or box.get("type") == "small") and
             box.get("holdsCreatorLogins") is False and box.get("monitoring") is False and box.get("snapshots") is True and
             policy.get("allow") == ["junkyardindex.com"] and policy.get("mode") == "allow" and
-            policy.get("inbound") == "boat-only" and sealed and
+            policy.get("inbound") == "boat-only" and not policy.get("inboundAllow") and sealed and
             policy.get("source") == "sandbox", "Dedicated collector identity or network policy mismatch.")
     return box["state"]
 
@@ -347,6 +357,8 @@ def retire(control, fd, vm, confirmation, authorization):
 
 
 def archive(control, fd):
+    if WINDOW == DEC03 and not archive_due():
+        return
     binding = local(control, "vm-id", 100)
     require(binding is not None and re.fullmatch(rb"bx_[A-Za-z0-9]+\n?", binding), "Invalid VM binding.")
     vm = binding.decode().strip()
@@ -381,7 +393,9 @@ def archive(control, fd):
             stop(vm)
             phase = "stopped"
         require(phase == "stopped", "Archive requires the dedicated stopped collector.")
-        boat("resume", "--no-env", "--ttl", "1200", "--json", vm, timeout=150, reply=False)
+        ttl = min(1200, ARCHIVE_END - int(time.time())) if WINDOW == DEC03 else 1200
+        require(ttl > 0, "The archive schedule expired. Preserve the stopped collector.")
+        boat("resume", "--no-env", "--ttl", str(ttl), "--json", vm, timeout=150, reply=False)
         # A resumed machine can briefly report its host policy as pending.
         # No evidence command may run until an active host confirms enforcement.
         deadline = time.monotonic() + 60
@@ -413,12 +427,19 @@ def interrupted(*_):
     raise ArchiveError("Collector archive interrupted.")
 
 
+def archive_due():
+    return DEC03 // 1000 + 48 * 3600 + 35 * 60 <= time.time() < ARCHIVE_END
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupted)
     try:
-        with directory((".local", "state", "junkyard-observations")) as control:
+        if WINDOW == DEC03 and not archive_due():
+            sys.exit(0)
+        control_name = "junkyard-observations-dec03" if WINDOW == DEC03 else "junkyard-observations"
+        with directory((".local", "state", control_name)) as control:
             lock = os.open("wake.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=control)
             with os.fdopen(lock, "rb") as held:
                 require(stat.S_ISREG(os.fstat(lock).st_mode) and os.fstat(lock).st_uid == os.getuid() and
