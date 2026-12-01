@@ -114,7 +114,12 @@ case "$phase" in
     if (( ttl > 900 )); then ttl=900; fi
     timeout -k 5 150 "$boat" --no-update resume --no-env --ttl "$ttl" "$vm" >/dev/null 2>&1 ||
       fail 'Boat could not resume the observation VM.'
-    phase=$(state) || fail 'Could not verify the resumed observation VM.' ;;
+    until=$((SECONDS + 60))
+    while (( SECONDS < until )); do
+      phase=$(state) || phase=unverified
+      [[ $phase == idle || $phase == running ]] && break
+      sleep 2
+    done ;;
 esac
 [[ $phase == idle || $phase == running ]] || fail 'Observation VM is outside a runnable state.'
 

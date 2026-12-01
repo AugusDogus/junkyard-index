@@ -23,6 +23,7 @@ class Boat:
         self.folder = remote
         self.phase = "stopped"
         self.creator_logins = False
+        self.pending = False
         self.calls = []
         self.drop = False
 
@@ -30,12 +31,15 @@ class Boat:
         action = args[0]
         self.calls.append(action)
         if action == "info":
+            waiting = self.phase == "stopped" or self.pending
+            self.pending = False
             return {"sandbox": {"id": VM, "name": "junkyard-index-observation-dec01",
                 "holdsCreatorLogins": self.creator_logins, "monitoring": False, "snapshots": True,
                 "state": self.phase, "network": {"allow": ["junkyardindex.com"], "mode": "allow",
-                "inbound": "boat-only", "status": "pending" if self.phase == "stopped" else "enforced",
-                "pendingReason": "host" if self.phase == "stopped" else None, "source": "sandbox"}}}
+                "inbound": "boat-only", "status": "pending" if waiting else "enforced",
+                "pendingReason": "host" if waiting else None, "source": "sandbox"}}}
         if action == "resume":
+            self.pending = True
             assert self.phase == "stopped" and "--no-env" in args and VM in args
             self.phase = "idle"
         elif action == "exec":

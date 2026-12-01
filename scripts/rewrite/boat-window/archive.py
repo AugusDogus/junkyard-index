@@ -382,7 +382,18 @@ def archive(control, fd):
             phase = "stopped"
         require(phase == "stopped", "Archive requires the dedicated stopped collector.")
         boat("resume", "--no-env", "--ttl", "1200", "--json", vm, timeout=150, reply=False)
-        require(identity(vm) in ("idle", "running"), "Collector did not resume.")
+        # A resumed machine can briefly report its host policy as pending.
+        # No evidence command may run until an active host confirms enforcement.
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            try:
+                if identity(vm) in ("idle", "running"):
+                    break
+            except ArchiveError:
+                pass
+            time.sleep(2)
+        else:
+            raise ArchiveError("The resumed collector did not confirm its private network policy.")
         receipt = evidence(fd, vm, True)
         require(receipt == evidence(fd, vm, False), "Local post-extraction verification failed.")
         require(remote(vm, REMOTE_VERIFY) == json.loads(receipt)["manifestSha256"],
