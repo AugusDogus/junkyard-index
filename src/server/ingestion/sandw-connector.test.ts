@@ -228,6 +228,16 @@ describe("S&W complete native report", () => {
     expect(() => parseSandwOwner(fixture.owner.slice(0, -30))).toThrow();
   });
 
+  test("accepts the December 1 inventory heading copy", () => {
+    // Native copy observed 2026-12-01 under "U-Pull Vehicle Inventory".
+    const december = fixture.scope.replace(
+      "Inventory is updated daily. If you see your vehicle here, come on down to pull your part at",
+      "Listings come from the daily yard report. Confirm availability before visiting",
+    );
+    expect(december).not.toBe(fixture.scope);
+    expect(() => parseSandwScope(december)).not.toThrow();
+  });
+
   test("checkpoint alteration and fake phase progression are rejected", () => {
     const state = SandwCursor.initial();
     expect(() => SandwCursor.parse({ ...state, phase: "complete" })).toThrow(

@@ -91,7 +91,6 @@ export function parseSandwScope(raw: string): void {
       "Search U-Pull Vehicles",
       "Listings come from the daily CRUSH yard report.",
       "U-Pull Vehicle Inventory",
-      "If you see your vehicle here, come on down to pull your part",
     ].every((value) => body.includes(value))
   )
     throw new Error(
