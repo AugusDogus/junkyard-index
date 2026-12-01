@@ -12,6 +12,7 @@ const endpoint =
   "postgresql://jyi_buyer_witness_dec01.3nd492ai74xz:fixture@us-east-1.pg.psdb.cloud:6432/postgres?sslmode=verify-full";
 
 const json = (b: string) => new Response(b, { headers: { "content-type": "application/json" } });
+const currentAddresses = () => Promise.resolve(["34.204.145.167", "35.153.56.113", "18.208.36.32"]);
 
 test("pins the branch, principal, verified TLS and owned private role files", async () => {
   expect(Redacted.value(candidateReaderUrl(endpoint))).toBe(endpoint);
@@ -33,9 +34,17 @@ test("pins the branch, principal, verified TLS and owned private role files", as
     await chmod(dir, 0o700);
     await writeFile(join(dir, "reader"), endpoint, { mode: 0o600 });
     await writeFile(join(dir, "relay"), Redacted.value(token), { mode: 0o600 });
-    expect(Redacted.value((await candidateRoles(dir)).relay)).toBe(Redacted.value(token));
+    expect(Redacted.value((await candidateRoles(dir, currentAddresses)).relay)).toBe(
+      Redacted.value(token),
+    );
+    await expect(
+      candidateRoles(dir, async () => ["192.0.2.1", "35.153.56.113", "18.208.36.32"]),
+    ).rejects.toThrow("gateway addresses changed");
+    await expect(
+      candidateRoles(dir, async () => ["35.153.56.113", "18.208.36.32"]),
+    ).rejects.toThrow("gateway addresses changed");
     await chmod(join(dir, "reader"), 0o644);
-    await expect(candidateRoles(dir)).rejects.toThrow();
+    await expect(candidateRoles(dir, currentAddresses)).rejects.toThrow();
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -15,7 +15,7 @@ case "$mode" in
     first=1796087760; final_due=1796256960 # Dec 1 01:16 to Dec 3 00:16 UTC
     control="$HOME/.local/state/junkyard-candidate-observations"
     vm_name=junkyard-index-candidate-dec01
-    destinations='["junkyardindex.com","us-east-1.pg.psdb.cloud"]'
+    destinations='["junkyardindex.com","us-east-1.pg.psdb.cloud","18.208.36.32","34.204.145.167","35.153.56.113"]'
     ;;
   *) fail 'Expected buyer, ssr or candidate.' ;;
 esac

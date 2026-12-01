@@ -19,7 +19,8 @@ cmd = args[0]
 with (p / "calls").open("a") as f:
     print(json.dumps(args), file=f)
 if cmd == "info":
-    net = {"allow": ["us-east-1.pg.psdb.cloud", "junkyardindex.com"], "mode": "allow",
+    net = {"allow": ["us-east-1.pg.psdb.cloud", "junkyardindex.com", "18.208.36.32",
+                     "34.204.145.167", "35.153.56.113"], "mode": "allow",
            "inbound": "boat-only", "inboundAllow": [], "status": "enforced", "source": "sandbox"}
     if (p / "bad-network").exists():
         net["inboundAllow"] = ["192.0.2.1"]

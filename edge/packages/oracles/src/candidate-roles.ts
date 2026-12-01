@@ -1,3 +1,4 @@
+import { lookup } from "node:dns/promises";
 import { join } from "node:path";
 import { Redacted } from "effect";
 import { readPrivate, requirePrivateDirectory } from "./observation-files.ts";
@@ -10,6 +11,10 @@ const fail = () =>
 
 const host = "us-east-1.pg.psdb.cloud";
 const login = "jyi_buyer_witness_dec01.3nd492ai74xz";
+const approvedAddresses = new Set(["18.208.36.32", "34.204.145.167", "35.153.56.113"]);
+
+const resolveDatabase = async () =>
+  (await lookup(host, { all: true })).map((record) => record.address);
 
 export function candidateReaderUrl(value: string) {
   try {
@@ -35,8 +40,18 @@ export function candidateReaderUrl(value: string) {
   }
 }
 
-export async function candidateRoles(directory: string) {
+export async function candidateRoles(directory: string, resolve = resolveDatabase) {
   await requirePrivateDirectory(directory);
+  const addresses = new Set(await resolve());
+
+  if (
+    addresses.size !== approvedAddresses.size ||
+    [...addresses].some((ip) => !approvedAddresses.has(ip))
+  )
+    throw new CaptureFailed({
+      message:
+        "The PlanetScale gateway addresses changed. Recheck the branch, TLS identity and Boat egress rules before replay.",
+    });
   const reader = await readPrivate(join(directory, "reader"), 2048);
   const relay = await readPrivate(join(directory, "relay"), 64);
 
