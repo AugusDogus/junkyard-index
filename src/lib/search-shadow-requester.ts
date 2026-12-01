@@ -1,6 +1,6 @@
 import type { Requester } from "@algolia/client-common";
 import { browserSearchKey, type BrowserSearchKey } from "./browser-search-key";
-import { shadowStart } from "./search-shadow-window";
+import { shadowStart, type ShadowSchedule } from "./search-shadow-window";
 import type { ShadowSubmission } from "./search-shadow-batch";
 
 import { createMountObserver, MOUNT_GRACE_MS } from "./search-shadow-mount";
@@ -10,7 +10,7 @@ export const browserMounts = createMountObserver(browserSearchKey.generation);
 export function observeSearchRequester(
   base: Requester,
   input: {
-    start: string;
+    start: ShadowSchedule;
     now: () => number;
     grantFor: BrowserSearchKey["evidenceFor"];
     captureMounts?: (
@@ -94,7 +94,7 @@ export function observeSearchRequester(
 export function browserShadowRequester(
   base: Requester,
   keys: BrowserSearchKey,
-  start: string,
+  start: ShadowSchedule,
 ) {
   return observeSearchRequester(base, {
     start,

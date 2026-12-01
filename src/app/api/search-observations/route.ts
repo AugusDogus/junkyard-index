@@ -1,4 +1,5 @@
 import { Redis } from "@upstash/redis";
+import { browserShadowSchedule } from "~/lib/search-shadow-window";
 import { env } from "~/env";
 import {
   collectObservation,
@@ -10,7 +11,7 @@ export const maxDuration = 5;
 let redis: Redis | undefined;
 export async function POST(request: Request) {
   return collectObservation(request, {
-    start: env.NEXT_PUBLIC_BUYER_SHADOW_START_UTC,
+    start: browserShadowSchedule,
     now: Date.now,
     origin: new URL(env.NEXT_PUBLIC_APP_URL).origin,
     record: async ({ bucket, expiry, entry }) => {

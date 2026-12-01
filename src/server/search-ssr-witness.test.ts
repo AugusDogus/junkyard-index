@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import type { Requester, EndRequest } from "@algolia/client-common";
 import { liteClient } from "algoliasearch/lite";
+import { NEXT_SEARCH_WINDOW } from "~/lib/search-observation-period";
+import {
+  shadowSchedule,
+  type ShadowSchedule,
+} from "~/lib/search-shadow-window";
 import { HiddenSources } from "~/lib/hidden-source";
 import { SearchApiKey } from "./search-api-key";
 import {
@@ -15,29 +20,31 @@ const parent = "test-parent",
   serverKey = "test-server-key",
   appId = "FIXTURE";
 const vin = "1FAFP40431F100001";
-function issue(tier: "lite" | "full", sources: string[] = []) {
+function issue(tier: "lite" | "full", sources: string[] = [], issuedAt = now) {
   return attestIssuedSearchGrant(
     parent,
     SearchApiKey.mint({
       tier,
       visitor: "never-store-this",
-      nowMs: now,
+      nowMs: issuedAt,
       parentApiKey: parent,
       hidden: HiddenSources.of(sources),
     }),
   );
 }
-function installation() {
+function installation(schedule: ShadowSchedule = start, clock = now) {
   const records: string[] = [],
     pending: Array<() => Promise<void>> = [];
   const witness = createSsrWitness({
     appId,
     serverKey,
     parentKey: parent,
-    start,
-    now: () => now,
+    start: schedule,
+    now: () => clock,
     after: (cb) => pending.push(cb),
-    store: async (_window, _sent, value) => {
+    store: async (window, sent, value) => {
+      expect(window).toBe(clock - 1000);
+      expect(sent).toBe(clock);
       records.push(value);
     },
   });
@@ -56,8 +63,14 @@ test("issuer binds the tier and key before handing a render across bundles", () 
   );
   expect(issue("lite").issuerProof).not.toBe(lite.issuerProof);
 });
-test("a real Node SDK multiquery captures one approved complete result after the existing successful socket request", async () => {
-  const { witness, records, flush } = installation();
+test.each([
+  { schedule: start, clock: now },
+  {
+    schedule: shadowSchedule(start, "2026-12-03T00:00:00Z"),
+    clock: NEXT_SEARCH_WINDOW + 1000,
+  },
+])("records a physical SSR result at $clock", async ({ schedule, clock }) => {
+  const { witness, records, flush } = installation(schedule, clock);
   let requests = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -97,7 +110,7 @@ test("a real Node SDK multiquery captures one approved complete result after the
     const client = liteClient(appId, serverKey, { requester });
     witness.attach(client.transporter.requester);
     witness.attach(client.transporter.requester);
-    const grant = issue("full", ["pyp"]);
+    const grant = issue("full", ["pyp"], clock);
     const queries = {
       requests: [
         {

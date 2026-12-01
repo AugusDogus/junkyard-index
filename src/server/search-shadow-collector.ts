@@ -1,6 +1,7 @@
 import { ShadowSubmission, SHADOW_BYTES } from "~/lib/search-shadow-batch";
 import {
   shadowStart,
+  type ShadowSchedule,
   SHADOW_DURATION,
   SHADOW_RETENTION,
 } from "~/lib/search-shadow-window";
@@ -65,7 +66,7 @@ const answer = (status: number) =>
 export async function collectObservation(
   request: Request,
   options: {
-    start: string | undefined;
+    start: ShadowSchedule;
     now: () => number;
     origin: string;
     record: RecordObservation;

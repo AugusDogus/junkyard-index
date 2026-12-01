@@ -1,8 +1,7 @@
 "use client";
 
-import { env } from "~/env";
 import { browserMounts } from "~/lib/search-shadow-requester";
-import { shadowStart } from "~/lib/search-shadow-window";
+import { browserShadowSchedule, shadowStart } from "~/lib/search-shadow-window";
 import { ArrivalWindow } from "~/lib/arrival-window";
 import { SearchArea } from "~/lib/search-area";
 import { combineSearchFilters } from "~/lib/compile-search-expression";
@@ -763,7 +762,7 @@ function AlgoliaSearchInner({
     () =>
       hits.flatMap((hit) => {
         const vehicle = algoliaHitToSearchVehicle(hit, resolvedUserLocation);
-        if (vehicle && env.NEXT_PUBLIC_BUYER_SHADOW_START_UTC)
+        if (vehicle && browserShadowSchedule)
           browserMounts.mapHit(hit, vehicle);
         return vehicle ? [vehicle] : [];
       }),
@@ -1722,7 +1721,7 @@ function AlgoliaSearchInner({
       observeCards:
         typeof window !== "undefined" &&
         status === "idle" &&
-        shadowStart(env.NEXT_PUBLIC_BUYER_SHADOW_START_UTC, Date.now()) !== null
+        shadowStart(browserShadowSchedule, Date.now()) !== null
           ? browserMounts.capturePage(
               currentPageHits,
               hits,

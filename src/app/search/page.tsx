@@ -1,6 +1,6 @@
 import { env } from "~/env";
 import { attestIssuedSearchGrant } from "~/server/search-grant-issuer";
-import { shadowStart } from "~/lib/search-shadow-window";
+import { shadowStart, ssrShadowSchedule } from "~/lib/search-shadow-window";
 import { geolocation } from "@vercel/functions";
 import { type Metadata } from "next";
 import { headers } from "next/headers";
@@ -130,7 +130,7 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
     isLoggedIn &&
     searchKey.credential === "secured" &&
     env.ALGOLIA_SEARCH_PARENT_API_KEY &&
-    shadowStart(process.env.BUYER_SSR_WITNESS_START_UTC, renderedAt) !== null
+    shadowStart(ssrShadowSchedule(), renderedAt) !== null
       ? attestIssuedSearchGrant(env.ALGOLIA_SEARCH_PARENT_API_KEY, searchKey)
       : searchKey;
   return (
