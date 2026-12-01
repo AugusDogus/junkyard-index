@@ -1,8 +1,11 @@
+import { handledOnCandidate, verifyCheckoutOwner } from "./polar-canonical.ts";
+import { handledOnLegacy } from "./legacy-polar-delivery.ts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 
 import { PolarConflict, type PolarEvent } from "./polar-event.ts";
 import { applyFencedBillingChanges } from "./polar-fenced-effects.ts";
+import { requireCandidateWriter } from "./polar-writer.ts";
 
 const conflict = (message: string) => new PolarConflict({ message });
 
@@ -17,6 +20,8 @@ const project = Effect.fnUntraced(function* (
   environment: "sandbox" | "production",
 ) {
   const sql = yield* SqlClient.SqlClient;
+
+  if (environment === "production") yield* requireCandidateWriter(event.organizationId);
 
   // The generation is also the ordering lock. Candidate billing is low-volume and a
   // single lock covers duplicate IDs that claim different customers or subscriptions.
@@ -38,6 +43,10 @@ const project = Effect.fnUntraced(function* (
 
     return "duplicate" as const;
   }
+
+  if (environment === "production" && (yield* handledOnLegacy(event))) return "repeated" as const;
+
+  if (yield* handledOnCandidate(event)) return "repeated" as const;
 
   const [customer] = yield* sql<{
     tier: Tier;
@@ -87,12 +96,19 @@ const project = Effect.fnUntraced(function* (
   let outcome: Outcome = "applied";
 
   if (event.type === "subscription.created") {
-    const [subscription] = yield* sql<{ matches: boolean }>`SELECT
+    yield* verifyCheckoutOwner(event);
+
+    const [subscription] = yield* sql<{
+      matches: boolean;
+      from_baseline: boolean;
+    }>`SELECT baseline_status IS NOT NULL AS from_baseline,
       user_id=${event.externalId} AND customer_id=${event.customerId} AND product_id=${event.productId} AS matches
       FROM billing.polar_subscription WHERE subscription_id=${event.subscriptionId}`;
 
-    if (subscription && !subscription.matches)
-      return yield* conflict("Subscription identity differs from the recorded owner or product.");
+    if (subscription && (!subscription.matches || !subscription.from_baseline))
+      return yield* conflict(
+        "Subscription ownership differs or a non-baseline subscription has no canonical receipt.",
+      );
 
     if (subscription) outcome = "repeated";
     else if (generation.period === "before" || customer.older)
@@ -116,8 +132,8 @@ const project = Effect.fnUntraced(function* (
     yield* sql`UPDATE billing.polar_customer SET tier=${tier},state_at=${event.occurredAt}::timestamptz,
       state_products=${JSON.stringify(products)}::jsonb WHERE user_id=${event.externalId}`;
 
-  yield* sql`INSERT INTO billing.polar_delivery(delivery_id,digest,event,outcome)
-    VALUES(${event.deliveryId},${event.digest},${JSON.stringify(event)}::jsonb,${outcome})`;
+  yield* sql`INSERT INTO billing.polar_delivery(delivery_id,digest,event,outcome,canonical_delivery_id)
+    VALUES(${event.deliveryId},${event.digest},${JSON.stringify(event)}::jsonb,${outcome},${event.deliveryId})`;
 
   if (outcome !== "applied") return outcome;
 

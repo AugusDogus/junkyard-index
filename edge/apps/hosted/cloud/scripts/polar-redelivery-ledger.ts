@@ -20,7 +20,7 @@ const same = (a: readonly string[], b: readonly string[]) =>
 
 const hold = (reason: string) => ({ decision: "hold" as const, reason });
 
-const admission = Effect.fnUntraced(function* (
+export const admission = Effect.fnUntraced(function* (
   envelope: Envelope,
   proof: Completion | null,
   expectedGeneration: string,
@@ -120,7 +120,11 @@ const admission = Effect.fnUntraced(function* (
   if (candidate) {
     const outbox = yield* sql<{
       kind: string;
-    }>`SELECT kind FROM billing.polar_effect WHERE delivery_id=${candidate.delivery_id}`;
+      disposition: string | null;
+      evidence: string | null;
+    }>`SELECT e.kind,s.disposition,s.evidence_sha256 AS evidence FROM billing.polar_effect e
+      LEFT JOIN billing.polar_settlement s USING(delivery_id,kind)
+      WHERE e.delivery_id=${candidate.delivery_id} ORDER BY e.kind COLLATE "C"`;
 
     if (
       !same(
@@ -129,6 +133,33 @@ const admission = Effect.fnUntraced(function* (
       )
     )
       return hold("incomplete-candidate-ledger");
+
+    const stored = outbox.some((row) => row.disposition !== null);
+
+    if (stored) {
+      for (const [index, row] of outbox.entries()) {
+        if (
+          !row.evidence ||
+          !/^[a-f0-9]{64}$/u.test(row.evidence) ||
+          !(
+            row.disposition === "confirmed" ||
+            (row.kind === "conversion" && row.disposition === "disabled")
+          )
+        )
+          return hold("incomplete-candidate-settlement");
+        const claim = proof?.effects[index];
+
+        if (
+          proof &&
+          (claim?.kind !== row.kind ||
+            claim.disposition !== row.disposition ||
+            claim.evidenceSha256 !== row.evidence)
+        )
+          return hold("conflicting-candidate-settlement");
+      }
+
+      if (!proof) return { decision: "suppress" as const, reason: "candidate-settled" };
+    }
 
     if (!proof) return hold("candidate-effects-unsettled");
   }

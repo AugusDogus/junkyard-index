@@ -1,3 +1,5 @@
+import { verifyCandidateCanonical } from "./verify-polar-canonical.ts";
+import { verifyLegacyReceipt } from "./verify-polar-legacy-receipt.ts";
 import type { PolarEvent } from "../src/subscriptions/polar-event.ts";
 import assert from "node:assert/strict";
 import { PgClient } from "@effect/sql-pg";
@@ -92,8 +94,8 @@ const creation = (
 const verify = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`INSERT INTO auth."user"(id,name,email,discord_id,discord_app_installed) VALUES(${user},'Fixture','fixture@example.invalid','123',true)`;
-  yield* sql`INSERT INTO alerts.saved_search(id,user_id,name,query,filters,email_alerts_enabled,discord_alerts_enabled)
-   VALUES('search',${user},'Fixture','ford','{}',true,true)`;
+  yield* sql`INSERT INTO alerts.saved_search(id,user_id,name,query,filters,email_alerts_enabled,discord_alerts_enabled,updated_at)
+   VALUES('search',${user},'Fixture','ford','{}',true,true,'2020-01-01Z')`;
   yield* sql`INSERT INTO alerts.legacy_ingestion_run VALUES('run','{"id":"run"}')`;
   yield* sql`INSERT INTO alerts.search_notification_intent(id,run_id,publication_sequence,saved_search_id,user_id,channel,search_match_version,channel_config_version,payload)
    VALUES ('new','run',1,'search',${user},'discord',1,1,'{}'),('sent','run',2,'search',${user},'email',1,1,'{}')`;
@@ -149,7 +151,8 @@ const verify = Effect.gen(function* () {
   assert.deepEqual(yield* sql`SELECT count(*)::int AS n FROM billing.polar_effect`, [{ n: 3 }]);
 
   // Separate, disposable production-mode rehearsal. The real signer and service are never consulted.
-  yield* sql`TRUNCATE billing.polar_generation,billing.polar_customer,billing.polar_subscription,billing.polar_product,billing.polar_effect,billing.polar_delivery,billing.polar_unbound_customer`;
+  yield* verifyCandidateCanonical;
+  yield* sql`TRUNCATE billing.polar_generation,billing.polar_customer,billing.polar_subscription,billing.polar_product,billing.polar_effect,billing.polar_settlement,billing.polar_delivery,billing.polar_unbound_customer`;
   yield* sql`CREATE SCHEMA auth_transfer`;
   yield* sql`CREATE TABLE auth_transfer.baseline(singleton boolean PRIMARY KEY,generation text NOT NULL)`;
   yield* sql`CREATE TABLE auth_transfer.event(ordinal bigint PRIMARY KEY)`;
@@ -161,6 +164,14 @@ const verify = Effect.gen(function* () {
   assert(Result.isFailure(yield* Effect.result(importPolarReceipt(liveFixture))));
   yield* sql`UPDATE billing.operation_generation SET source_backup_sha256=${digest("backup")}`;
   assert.equal((yield* importPolarReceipt(liveFixture)).products, 5);
+  yield* verifyLegacyReceipt({
+    ...scope,
+    type: "customer.state_changed",
+    deliveryId: "legacy-old",
+    digest: digest("legacy-old"),
+    occurredAt: at("00.123456"),
+    productIds: ["C"],
+  });
   assert(Result.isFailure(yield* Effect.result(applyPolarEvent(downgrade))));
   assert(
     Result.isFailure(
@@ -189,13 +200,14 @@ const verify = Effect.gen(function* () {
     { state: "checkout_completed" },
   ]);
   assert.deepEqual(
-    yield* sql`SELECT email_alerts_enabled,discord_alerts_enabled,email_config_version,discord_config_version FROM alerts.saved_search`,
+    yield* sql`SELECT email_alerts_enabled,discord_alerts_enabled,email_config_version,discord_config_version,updated_at > '2020-01-01Z' AS updated FROM alerts.saved_search`,
     [
       {
         email_alerts_enabled: false,
         discord_alerts_enabled: false,
         email_config_version: 2,
         discord_config_version: 2,
+        updated: true,
       },
     ],
   );

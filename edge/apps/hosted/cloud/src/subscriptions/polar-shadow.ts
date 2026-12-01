@@ -27,7 +27,7 @@ const eventTime = Schema.String.check(
   }),
 );
 
-const envelope = Schema.Struct({ type: id, timestamp: eventTime, data: Schema.Unknown });
+export const polarPayload = Schema.Struct({ type: id, timestamp: eventTime, data: Schema.Unknown });
 
 const owner = Schema.Struct({ id, organization_id: id, external_id: id });
 
@@ -71,15 +71,23 @@ export const verifyPolarDelivery = Effect.fnUntraced(function* (
     catch: () => new InvalidPolarDelivery(),
   });
 
-  const delivery = yield* Schema.decodeUnknownEffect(envelope)(payload).pipe(
+  const delivery = yield* Schema.decodeUnknownEffect(polarPayload)(payload).pipe(
     Effect.mapError(() => new InvalidPolarDelivery()),
   );
 
-  const receipt = {
+  return yield* decodeAuthenticatedPolarPayload(delivery, {
     deliveryId: signed["webhook-id"],
     digest: createHash("sha256").update(new Uint8Array(bytes)).digest("hex"),
-    occurredAt: delivery.timestamp,
-  };
+  });
+});
+
+// The webhook verifies the Polar signature. Offline settlement authenticates the
+// original bytes against both the applied database receipt and a signed effect receipt.
+export const decodeAuthenticatedPolarPayload = Effect.fnUntraced(function* (
+  delivery: typeof polarPayload.Type,
+  identity: Pick<PolarEvent, "deliveryId" | "digest">,
+): Effect.fn.Return<PolarEvent | null, InvalidPolarDelivery> {
+  const receipt = { ...identity, occurredAt: delivery.timestamp };
 
   if (delivery.type === "customer.state_changed") {
     const customer = yield* Schema.decodeUnknownEffect(state)(delivery.data).pipe(
