@@ -26,6 +26,7 @@
     "./vehicle-destination": "./src/vehicle-destination.ts",
     "./vehicle-card-details": "./src/vehicle-card-details.ts",
     "./vehicle-name": "./src/vehicle-name.ts",
+    "./yard-website": "./src/yard-website.ts",
     "./yard-service": "./src/yard-service.ts",
     "./photo-relay": "./src/photo-relay.ts",
     "./region": "./src/region.ts"
