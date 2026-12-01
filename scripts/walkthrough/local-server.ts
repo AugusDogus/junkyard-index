@@ -49,11 +49,13 @@ export const SCAFFOLD: readonly ScaffoldEdit[] = [
     from: "    isLoggedIn\n      ? api.subscription.getAccountOverview.prefetch()",
     to: "    session?.user\n      ? api.subscription.getAccountOverview.prefetch()",
   },
-  // ...and never runs a server search for the fake one.
+  // ...and never runs a server search for the fake one (which also keeps the
+  // signed-in render grant, gated on serverSearch === "search", unissued).
+  // No leading indent, so moving the call does not break the anchor.
   {
     file: "src/app/search/page.tsx",
-    from: '                    visitor: isLoggedIn ? "signed-in" : "guest",',
-    to: '                    visitor: session?.user ? "signed-in" : "guest",',
+    from: 'visitor: isLoggedIn ? "signed-in" : "guest",',
+    to: 'visitor: session?.user ? "signed-in" : "guest",',
   },
   // The header shows the fake buyer's avatar menu.
   {
@@ -93,6 +95,8 @@ const SAFE_ENV: Record<string, string> = {
   HYPERBROWSER_API_KEY: "walkthrough-not-a-key",
   DISCORD_BOT_TOKEN: "walkthrough-not-a-token",
   BETTERSTACK_HEARTBEAT_URL: "https://walkthrough.invalid/heartbeat",
+  // Off: no SSR search witness and no signed-in render grant.
+  BUYER_SSR_WITNESS_START_UTC: "",
   // Empty wins over .env files, so the build uploads no source maps.
   SENTRY_AUTH_TOKEN: "",
   NEXT_TELEMETRY_DISABLED: "1",
