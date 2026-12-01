@@ -192,7 +192,7 @@ export const TERMINAL_CURSOR_FIXTURES: {
   oemgarage: {
     kind: "wire",
     terminal:
-      '{"source":"oemgarage","version":1,"scope":"ed46e3d3a842521dad6b2b96f2ea57bff59929358097687c395fe6559f0cc186","phase":"complete","checksum":"3c5e9ad27646da0e28e8c862ef08e85a45bf43cbe324fa69cfe122f450583a6b"}',
+      '{"source":"oemgarage","version":1,"scope":"50525864af9f8e98c8c5fd9239ed785e4b85faffa1ad63c8d439bc76a1c66044","phase":"complete","checksum":"d34e97db9eb0bca6c3bf8465a914ca1acd8ed8477c3b4940460ac18cad3e667b"}',
   },
   hagerman: { kind: "connector-test", file: "hagerman-connector.test.ts" },
   kandr: {
