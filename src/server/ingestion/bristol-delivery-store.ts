@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { get, list, put } from "@vercel/blob";
+import { bristolIdentityReadback } from "./bristol-blob-identity";
 import {
   BristolReceipt,
   bristolReceiptName,
@@ -53,6 +54,7 @@ export function bristolDeliveryWriter(
   step: BristolStep,
   token: string,
   client: Pick<Client, "put"> = blob,
+  mirror?: (pathname: string, bytes: Uint8Array) => void,
 ) {
   const invocation = randomUUID();
   return async (value: BristolReceipt) => {
@@ -60,6 +62,15 @@ export function bristolDeliveryWriter(
       const prefix = bristolStepPrefix(step);
       const body = JSON.stringify(BristolReceipt.parse(value));
       const path = prefix + invocation + "/" + bristolReceiptName(value);
+      if (mirror) {
+        try {
+          mirror(path, Buffer.from(body));
+        } catch {
+          console.error(
+            "Could not schedule a Bristol archive readback. Exclude this source step until its mirror verifies.",
+          );
+        }
+      }
       const stored = await client.put(path, body, {
         ...options(token),
         access: "private",
@@ -109,6 +120,7 @@ export async function captureBristolDeliveries(
           !listed.pathname.startsWith(prefix) ||
           !Number.isSafeInteger(listed.size) ||
           !listed.etag ||
+          listed.etag.startsWith("W/") ||
           listed.size < 1 ||
           listed.size > maxBytes
         )
@@ -120,25 +132,31 @@ export async function captureBristolDeliveries(
           ...options(token),
           access: "private",
           useCache: false,
+          headers: { "accept-encoding": "identity" },
         });
         if (
           !stored ||
           stored.statusCode !== 200 ||
           stored.blob.pathname !== listed.pathname ||
+          !bristolIdentityReadback(stored.headers, stored.blob.etag) ||
           stored.blob.size !== listed.size ||
           stored.blob.etag !== listed.etag
-        )
+        ) {
+          await stored?.stream?.cancel();
           throw Error(
             "Private Bristol receipt changed between listing and readback",
           );
+        }
         const bytes = await receiptBytes(stored.stream, listed.size);
+        const value = BristolReceipt.parse(
+          JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
+        );
+        if (!Buffer.from(JSON.stringify(value)).equals(bytes))
+          throw Error(
+            "Private Bristol receipt differs from the producer's canonical JSON",
+          );
         files.set(listed.pathname, bytes);
-        receipts.push({
-          pathname: listed.pathname,
-          body: JSON.parse(
-            new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-          ),
-        });
+        receipts.push({ pathname: listed.pathname, body: value });
       }
       if (!page.hasMore) {
         if (page.cursor)
