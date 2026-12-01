@@ -23,10 +23,10 @@ const options = (token: string) => ({
 const maxBytes = 16384;
 const maxWindowBytes = 2 * 1024 * 1024;
 
-async function receiptBody(
+async function receiptBytes(
   stream: ReadableStream<Uint8Array>,
   size: number,
-): Promise<unknown> {
+): Promise<Uint8Array> {
   const bytes = new Uint8Array(size);
   const reader = stream.getReader();
   let offset = 0;
@@ -46,7 +46,7 @@ async function receiptBody(
   }
   if (offset !== size)
     throw Error("Truncated private Bristol delivery receipt");
-  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  return bytes;
 }
 
 export function bristolDeliveryWriter(
@@ -79,7 +79,7 @@ export function bristolDeliveryWriter(
   };
 }
 
-export async function readBristolDeliveries(
+export async function captureBristolDeliveries(
   steps: readonly BristolStep[],
   token: string,
   client: Pick<Client, "get" | "list"> = blob,
@@ -88,6 +88,7 @@ export async function readBristolDeliveries(
     throw Error("Expected 1 to 256 native Bristol chunk attempts");
   let totalBytes = 0;
   let totalObjects = 0;
+  const files = new Map<string, Uint8Array>();
   const results = [];
   for (const step of steps) {
     const prefix = bristolStepPrefix(step);
@@ -130,9 +131,13 @@ export async function readBristolDeliveries(
           throw Error(
             "Private Bristol receipt changed between listing and readback",
           );
+        const bytes = await receiptBytes(stored.stream, listed.size);
+        files.set(listed.pathname, bytes);
         receipts.push({
           pathname: listed.pathname,
-          body: await receiptBody(stored.stream, listed.size),
+          body: JSON.parse(
+            new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+          ),
         });
       }
       if (!page.hasMore) {
@@ -147,5 +152,13 @@ export async function readBristolDeliveries(
     } while (cursor);
     results.push({ prefix, receipts });
   }
-  return reconcileBristolDeliveries(results);
+  return { deliveries: reconcileBristolDeliveries(results), files };
+}
+
+export async function readBristolDeliveries(
+  steps: readonly BristolStep[],
+  token: string,
+  client: Pick<Client, "get" | "list"> = blob,
+) {
+  return (await captureBristolDeliveries(steps, token, client)).deliveries;
 }
