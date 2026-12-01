@@ -89,6 +89,7 @@ if (mode === "source") {
     )
   );
   ({ result, observer } = await observeHollanderSource({
+    strickerContainer: process.env.HOLLANDER_STRICKER_CONTAINER_ID,
     run: (args) => Effect.runPromise(runHollanderSource(args)),
     root,
     entries,

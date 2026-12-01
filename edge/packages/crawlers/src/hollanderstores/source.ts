@@ -24,6 +24,11 @@ interface Source extends Pick<
 > {
   transport: HollanderTransport;
   makeStore: HollanderMakeStore;
+  readStricker?: (
+    phase: Phase,
+    request: ReturnType<typeof rosterPost>,
+    signal: AbortSignal,
+  ) => Promise<HollanderPage>;
   runId: string;
   startedAt: number;
   // Completed workflow steps return the original immutable receipt. A failed
@@ -56,7 +61,11 @@ export function runHollanderSource(input: Source) {
         const receipt = await input.capture(key, async () => {
           if (phase === "opening" && openedAt !== undefined)
             throw new Error("Required Hollander opening receipt is missing.");
-          const page = await read(yard);
+
+          const page =
+            yard.code === "strickerauto" && input.readStricker
+              ? await input.readStricker(phase, rosterPost(yard, 1), signal)
+              : await read(yard);
 
           return { key, capturedAt: Date.now(), page };
         });
