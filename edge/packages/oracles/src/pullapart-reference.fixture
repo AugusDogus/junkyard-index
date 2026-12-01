@@ -1,0 +1,93 @@
+// Run on stdin from the pinned legacy checkout. Only private local archive files are read.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const archive = process.argv[2];
+assert(archive && process.argv.length === 3, "Pass the prepared Pull-A-Part archive directory.");
+const pin = "564e6ffc2515cf14820ade8c9c727e0bf88ec004";
+assert.equal(execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(), pin);
+execFileSync("git", ["diff", "--quiet", "HEAD", "--", "src", "schema.ts", "tsconfig.json", "package.json"]);
+globalThis.fetch = () => { throw Error("The pinned inventory oracle accepts local files only."); };
+
+const { Schema } = await import("effect");
+const { PullapartMakeSchema, PullapartVehicleSearchGroupSchema } =
+  await import("./src/server/ingestion/pullapart-client.ts");
+const { transformPullapartVehicle } = await import("./src/server/ingestion/pullapart-transform.ts");
+const { shouldRefreshPullapartEnrichment } = await import("./src/server/ingestion/pullapart-enrichment-cache.ts");
+
+const manifest = JSON.parse(readFileSync(join(archive, "manifest.json"), "utf8"));
+assert.equal(manifest.version, 1);
+function readDocument(name) {
+  const body = readFileSync(join(archive, name));
+  const entry = manifest.documents[name];
+  assert.equal(body.length, entry.bytes, name);
+  assert.equal(createHash("sha256").update(body).digest("hex"), entry.sha256, name);
+  return body.toString("utf8");
+}
+function rows(name, values) {
+  assert(Array.isArray(values) && values.length === manifest.documents[name].rows, name);
+  return values;
+}
+
+const previous = new Map();
+for (const line of rows("previous.ndjson", readDocument("previous.ndjson").trimEnd().split("\n"))) {
+  const v = JSON.parse(line);
+  assert(v.source === "pullapart" && !previous.has(v.vin), "Ambiguous previous inventory row.");
+  previous.set(v.vin, v);
+}
+const yardRows = rows("yards.json", JSON.parse(readDocument("yards.json")));
+const yards = new Map(yardRows.map(y => [y.locationCode, y]));
+assert.equal(yards.size, yardRows.length);
+
+const output = new Map();
+const decodeMakes = Schema.decodeUnknownSync(Schema.Array(PullapartMakeSchema));
+const decodeSearch = Schema.decodeUnknownSync(Schema.Array(PullapartVehicleSearchGroupSchema));
+for (const [code, selectedMakes] of [["42", [16, 24]], ["43", [16, 24, 27, 56]]]) {
+  const yard = yards.get(code);
+  assert(yard && ["Pull-A-Part", "U-Pull-&-Pay"].includes(yard.operator), "Unknown publishing yard.");
+  assert(Number.isFinite(yard.lat) && Number.isFinite(yard.lng), "Missing published coordinates.");
+  const makeFile = `makes-${code}.json`;
+  const makeRows = rows(makeFile, decodeMakes(JSON.parse(readDocument(makeFile))));
+  const makes = new Set(makeRows.map(m => m.makeID));
+  assert.equal(makes.size, makeRows.length);
+  for (const make of selectedMakes) {
+    assert(makes.has(make), "Recorded search make is absent from its own yard roster.");
+    const name = `search-${code}-${make}.json`;
+    const groups = decodeSearch(JSON.parse(readDocument(name)));
+    const group = groups.find(g => g.locationID === Number(code));
+    assert(group && groups.length === 1, "Expected one recorded search group for its publishing yard.");
+    for (const row of rows(name, [...group.exact, ...group.other])) {
+      const vin = row.vin.trim();
+      assert(row.makeID === make && row.locID === Number(code) && vin && !output.has(vin),
+        "Unexpected or duplicate vehicle identity in the six retained pages.");
+      // The archive contains public yard facts, not a GetLocations or ZIP response.
+      const location = {
+        locationID: Number(code), locationName: row.locName, cityName: yard.locationCity,
+        stateName: yard.state, zipCode: yard.postalCode, siteTypeID: yard.operator === "U-Pull-&-Pay" ? 5 : 0,
+      };
+      const base = transformPullapartVehicle(row, location, { lat: yard.lat, lng: yard.lng });
+      assert(base && base.vin === vin, "Pinned transformer rejected a recorded vehicle.");
+      const prior = previous.get(vin);
+      assert(prior && prior.locationCode === code && prior.stockNumber === String(row.ticketID),
+        "Previous inventory has no matching VIN, stock and yard for cache replay.");
+      // The pinned cached branch preserves the base when a nullable text enrichment is absent.
+      const cached = {
+        ...base, color: prior.color ?? base.color, imageUrl: prior.imageUrl,
+        engine: prior.engine ?? base.engine, trim: prior.trim ?? base.trim,
+        transmission: prior.transmission ?? base.transmission,
+      };
+      const refresh = [];
+      for (let day = 0; day < 7; day++) {
+        if (shouldRefreshPullapartEnrichment(vin, new Date(day * 86_400_000))) refresh.push(day);
+      }
+      assert.equal(refresh.length, 1, "Expected one refresh in seven UTC epoch days.");
+      output.set(vin, { vin, base, cached, refreshCohort: refresh[0] });
+    }
+  }
+}
+assert.equal(output.size, manifest.rawVins);
+assert(output.size > 0, "Missing recorded vehicles.");
+for (const vin of [...output.keys()].sort()) console.log(JSON.stringify(output.get(vin)));
