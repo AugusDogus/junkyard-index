@@ -1,4 +1,6 @@
-import { Schema } from "effect";
+import { Config, Effect, Schema } from "effect";
+import { CaptureFailed } from "./private-capture.ts";
+import { cursorReader } from "./turso-cursor.ts";
 
 export const pypRunId = Schema.String.check(Schema.isUUID(4), Schema.isPattern(/^[a-f0-9-]+$/));
 export const pypDigest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
@@ -41,3 +43,32 @@ export function publicationQuery(input: string) {
     WHERE s.id='${id}:pyp' AND r.id='${id}' AND s.source='pyp' AND s.status='success'
     AND s.acceptance_status='accepted' AND r.inventory_published_at IS NOT NULL` as const;
 }
+
+export const readPypPublication = Effect.gen(function* () {
+  const read = cursorReader(
+    new URL("https://junkyardindex-augusdogus.aws-us-east-1.turso.io"),
+    yield* Config.Redacted("PYP_CLOSE_TURSO_READ_TOKEN"),
+  );
+
+  return (id: string) =>
+    Effect.gen(function* () {
+      const rows: string[] = [];
+      yield* read(publicationQuery(id), "one accepted PYP publication", (row) => {
+        rows.push(row);
+      });
+
+      const [publication] = yield* Schema.decodeUnknownEffect(
+        Schema.Tuple([Schema.fromJsonString(PypPublication)]),
+      )(rows).pipe(
+        Effect.mapError(
+          () =>
+            new CaptureFailed({
+              message:
+                "No unique accepted PYP source row with a winning receipt head. Check the ordinary run UUID, acceptance, and migration.",
+            }),
+        ),
+      );
+
+      return publication;
+    });
+});
