@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
+import { cards } from "./documents.ts";
+import { directory } from "./discovery.ts";
 import { readUrgiisCensus } from "./census.ts";
 import { URGIIS_TENANTS } from "./tenant.ts";
 
@@ -156,4 +158,30 @@ test("rejects mixed donor templates and orphan donor identity regions", async ()
     `<div id="iiscont">${card}<div class="aps-la-car-details"></div></div>`,
   );
   expect((await failure(rows)).message).toContain("outside accounted donor cards");
+});
+
+test("accepts Higgins' qualified arrivals title only on its own site", () => {
+  const tenant = URGIIS_TENANTS.higgins;
+
+  const html = document(site.arrivalsPath, empty)
+    .html.replace("Latest Arrivals", "New Arrivals, Recycled Vehicles - Higgins Auto Parts")
+    .replace(site.urgid, tenant.urgid);
+
+  expect(cards(html, tenant, "arrivals")).toEqual([]);
+  expect(() => cards(html.replace(tenant.urgid, site.urgid), site, "arrivals")).toThrow("title");
+  expect(() => cards(html.replace("Higgins Auto Parts", "Other Yard"), tenant, "arrivals")).toThrow(
+    "title",
+  );
+});
+
+test("normalizes Stroud's slashless used-parts make without changing the model path", () => {
+  const tenant = URGIIS_TENANTS.stroud;
+  const asStroud = (html: string) => html.replace(site.urgid, tenant.urgid);
+  const make = { path: "/used-parts/ACURA/", label: "ACURA", count: 1 };
+  const root = menu(tenant.makesPath, 'class="iisMakesMenu"', "/used-parts/ACURA", "ACURA", 1);
+  expect(directory(asStroud(root.html), tenant)).toEqual([make]);
+  const model = menu(make.path, 'id="menumodellist"', "/used-parts/ACURA/MDX", "MDX", 1);
+  expect(directory(asStroud(model.html), tenant, make)).toEqual([
+    { path: "/used-parts/ACURA/MDX", label: "MDX", count: 1 },
+  ]);
 });

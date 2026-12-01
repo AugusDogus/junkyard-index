@@ -103,7 +103,13 @@ export function cards(raw: string, site: UrgiisTenant, surface: "model" | "arriv
     const titles = elements(html, "title");
     const title = text(titles[0]?.body ?? "");
 
-    if (titles.length !== 1 || !/\b(?:recent|latest)(?: vehicle)? arrivals\b/i.test(title))
+    const higginsTitle =
+      site.code === "higgins" && title === "New Arrivals, Recycled Vehicles - Higgins Auto Parts";
+
+    if (
+      titles.length !== 1 ||
+      (!higginsTitle && !/\b(?:recent|latest)(?: vehicle)? arrivals\b/i.test(title))
+    )
       throw new Error("IIS native arrivals title is missing or changed");
   }
 

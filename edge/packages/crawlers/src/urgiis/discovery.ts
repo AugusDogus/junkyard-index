@@ -14,7 +14,12 @@ function browsePath(raw: string, depth: number, site: UrgiisTenant) {
   const url = urgiisOwnedUrl(raw, site);
   const parts = url?.pathname.split("/").filter(Boolean);
 
-  return url && parts?.length === depth + 1 && parts[0] === site.pathStyle ? url.pathname : null;
+  if (!url || parts?.length !== depth + 1 || parts[0] !== site.pathStyle) return null;
+
+  // WordPress serves the used-parts make directory with a trailing slash.
+  return site.pathStyle === "used-parts" && depth === 1
+    ? url.pathname.replace(/\/?$/, "/")
+    : url.pathname;
 }
 
 export function directory(
