@@ -9,6 +9,7 @@ import { crawlReceipts } from "./infrastructure/crawl-receipts.ts";
 import { admit, admitBristolFallback, finish } from "./crawl-budget/authority.ts";
 import { Admission, Completion, Stack } from "./crawl-budget/protocol.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
+import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
 
 export class CrawlBudget extends Cloudflare.Worker<CrawlBudget, {}>()("CrawlBudget") {}
@@ -50,6 +51,7 @@ export default CrawlBudget.make(
     return {
       main: import.meta.url,
       build: workerBuild,
+      ...(yield* workerArtifact("CRAWL_BUDGET", "crawl-budget-worker.js")),
       workersDev: true,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
       placement: { region: yield* Config.NonEmptyString("CLOUD_PLACEMENT_REGION") },
