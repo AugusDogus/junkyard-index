@@ -1,4 +1,3 @@
-import { env } from "~/env";
 import { parseSearchWindowStart } from "~/lib/search-observation-period";
 import { collectReceipt } from "~/server/rewrite-receipts/collector";
 import { vercelReceiptStorage } from "~/server/rewrite-receipts/vercel-storage";
@@ -16,7 +15,7 @@ async function serve(
   return collectReceipt(
     request,
     {
-      verifier: windowVerifier(start, "receipt", env),
+      verifier: windowVerifier(start, "receipt"),
       now: Date.now,
       storage: () => vercelReceiptStorage(start),
     },
