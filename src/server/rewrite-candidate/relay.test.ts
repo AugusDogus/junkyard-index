@@ -1,8 +1,14 @@
 import { expect, test } from "bun:test";
 import { sha256, type ReceiptStorage } from "../rewrite-receipts/storage";
-import { WRITE_END } from "../rewrite-receipts/receipt";
+import {
+  NEXT_SEARCH_WINDOW,
+  FIRST_SEARCH_WINDOW,
+  type SearchWindowStart,
+} from "~/lib/search-observation-period";
+import { receiptWindow } from "../rewrite-receipts/window";
+import { WRITE_END, HOUR } from "../rewrite-receipts/receipt";
 import { sampleHour, sampleCommand, ready, vin, spec } from "./fixtures";
-import { PREFIX, serveCandidate } from "./relay";
+import { candidatePrefix, serveCandidate } from "./relay";
 import type { SlotLedger } from "./ledger";
 import { pinnedStage } from "./stage";
 
@@ -10,9 +16,10 @@ const version = "ced72539-0a83-4719-b30e-faabf4ce19a2",
   token = "e".repeat(64);
 const origin =
   "https://junkyard-index-rewrite-api-parallel-example.augusdogus.workers.dev";
-function fixture() {
-  const hour = Buffer.from(JSON.stringify(sampleHour())),
-    cmd = sampleCommand();
+function fixture(start: SearchWindowStart = FIRST_SEARCH_WINDOW) {
+  const source = sampleHour(start),
+    hour = Buffer.from(JSON.stringify(source)),
+    cmd = sampleCommand(source);
   const bodies = new Map<string, Uint8Array<ArrayBuffer>>([
     ["buyer/00.json", hour],
   ]);
@@ -57,7 +64,7 @@ function fixture() {
       Array.from({ length: 16 }, (_, s) => claims.get(s)?.digest ?? null),
   };
   const calls: { url: URL; options: RequestInit }[] = [];
-  let time = ready;
+  let time = source.source.capturedAt;
   let broken = false;
   const stage = pinnedStage(
     origin,
@@ -74,13 +81,17 @@ function fixture() {
     },
   );
   const ask = (path: string, init: RequestInit) =>
-    serveCandidate(new Request(PREFIX + path, init), {
-      now: () => time,
-      verifier: sha256(token),
-      storage: () => storage,
-      ledger: () => ledger,
-      stage: () => stage,
-    });
+    serveCandidate(
+      new Request(candidatePrefix(start) + path, init),
+      {
+        now: () => time,
+        verifier: sha256(token),
+        storage: () => storage,
+        ledger: () => ledger,
+        stage: () => stage,
+      },
+      start,
+    );
   const headers = {
     authorization: "Bearer " + token,
     "content-type": "application/json",
@@ -259,4 +270,108 @@ test("admits one independent SQL measurement per sealed buyer even after an unce
   expect(batch.filter((r) => r.status === 201)).toHaveLength(1);
   expect(batch.filter((r) => r.status === 409)).toHaveLength(7);
   expect(fresh.calls).toHaveLength(0);
+});
+
+test("December 3 replays only its sealed hour and spends a single slot across retries", async () => {
+  const f = fixture(NEXT_SEARCH_WINDOW);
+  const next = receiptWindow(NEXT_SEARCH_WINDOW);
+  const firstCommand = sampleCommand();
+  f.setTime(next.start + HOUR + 719999);
+  expect((await f.post()).status).toBe(409);
+  f.setTime(next.start + HOUR + 720000);
+  expect((await f.post(firstCommand)).status).toBe(400);
+  const { version, index, buyerSha256 } = firstCommand;
+  expect(
+    (
+      await f.ask("admit", {
+        method: "POST",
+        headers: f.headers,
+        body: JSON.stringify({
+          version,
+          index,
+          buyerSha256,
+          windowStart: FIRST_SEARCH_WINDOW,
+        }),
+      })
+    ).status,
+  ).toBe(400);
+  expect(
+    (await f.post({ ...f.cmd, buyerSha256: firstCommand.buyerSha256 })).status,
+  ).toBe(409);
+  expect(f.calls).toHaveLength(0);
+  const replies = await Promise.all([f.post(), f.post()]);
+  expect(replies.some((r) => r.status === 200)).toBe(true);
+  const bytes = await (await f.post()).text();
+  expect(JSON.parse(bytes).windowStart).toBe(next.start);
+  expect(
+    await (await f.ask("slots/00.json", { headers: f.headers })).json(),
+  ).toEqual([sha256(bytes), ...Array(15).fill(null)]);
+  f.setTime(next.writeEnd);
+  expect((await f.post()).status).toBe(410);
+  expect((await f.ask("buyer/00.json", { headers: f.headers })).status).toBe(
+    410,
+  );
+  expect(f.calls).toHaveLength(1);
+});
+
+test("foreign window URLs and commands never open the candidate dependencies", async () => {
+  const start = NEXT_SEARCH_WINDOW;
+  let opened = 0;
+  const unexpected = (): never => {
+    opened++;
+    throw Error("unexpected candidate dependency");
+  };
+  const token = "a".repeat(64);
+  const deps = {
+    verifier: sha256(token),
+    now: () => start + 2 * HOUR,
+    storage: unexpected,
+    ledger: unexpected,
+    stage: unexpected,
+  };
+  const headers = {
+    authorization: "Bearer " + token,
+    "content-type": "application/json",
+    "if-none-match": "*",
+  };
+  const origin = candidatePrefix(start);
+  const other = candidatePrefix(FIRST_SEARCH_WINDOW);
+  for (const url of [
+    other + "buyer/00.json",
+    origin.replace(String(start), "1796256000001") + "slots/00.json",
+  ]) {
+    expect(
+      (await serveCandidate(new Request(url, { headers }), deps, start)).status,
+    ).toBe(404);
+  }
+  const command = sampleCommand();
+  for (const [path, body, method] of [
+    ["replay", JSON.stringify(command), "POST"],
+    [
+      "admit",
+      JSON.stringify({
+        version: 1,
+        windowStart: command.windowStart,
+        index: 0,
+        buyerSha256: command.buyerSha256,
+      }),
+      "POST",
+    ],
+    [
+      "candidate/00.json",
+      JSON.stringify({ windowStart: command.windowStart }),
+      "PUT",
+    ],
+  ] as const) {
+    expect(
+      (
+        await serveCandidate(
+          new Request(origin + path, { headers, method, body }),
+          deps,
+          start,
+        )
+      ).status,
+    ).toBe(400);
+  }
+  expect(opened).toBe(0);
 });

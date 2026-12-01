@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
+import { NEXT_SEARCH_WINDOW } from "~/lib/search-observation-period";
 import { sha256 } from "../rewrite-receipts/storage";
 import { sampleCommand, sampleHour, ready, vin } from "./fixtures";
 import { envelope } from "./stage";
-import { confirmSupplement } from "./supplement";
+import { confirmSupplement, parseSupplement } from "./supplement";
 
 const version = "ced72539-0a83-4719-b30e-faabf4ce19a2";
 const buyer = Buffer.from(JSON.stringify(sampleHour()));
@@ -65,16 +66,13 @@ const verifies = (
   w: unknown,
   digests: readonly (string | null)[] = slots,
   admitted = true,
-) =>
-  confirmSupplement(
-    JSON.stringify(w),
-    0,
-    buyer,
-    digests,
-    version,
-    ready,
-    admitted,
+) => {
+  const parsed = parseSupplement(JSON.stringify(w), 0, cmd.windowStart);
+  return (
+    !!parsed &&
+    confirmSupplement(parsed, buyer, digests, version, ready, admitted)
   );
+};
 test("binds compact observer supplements to the sealed buyer, time, Worker, and exact completed slots", () => {
   expect(verifies(witness)).toBe(true);
   expect(verifies(witness, slots, false)).toBe(false);
@@ -125,4 +123,43 @@ test("binds compact observer supplements to the sealed buyer, time, Worker, and 
       },
     }),
   ).toBe(true);
+});
+
+test("a quiet December 3 hour can retain a supplement with no scan admission or Worker receipts", () => {
+  const source = sampleHour(NEXT_SEARCH_WINDOW);
+  source.redis.bucket.records = [];
+  source.redis.bucket.limits.batch = 0;
+  source.redis.bucket.coverage.sourcePresence =
+    "no-retained-records-or-counters";
+  source.logs.logs = [];
+  source.logs.archivedRows = 0;
+  const bytes = Buffer.from(JSON.stringify(source));
+  const time = source.source.capturedAt;
+  const body = JSON.stringify({
+    ...witness,
+    windowStart: NEXT_SEARCH_WINDOW,
+    buyerSha256: sha256(bytes),
+    archivedAt: time,
+    startedAt: time,
+    finishedAt: time,
+    measured: [],
+    readerSurface: null,
+    candidate: { ...candidate, matchedPages: 0, status: "no-supported-replay" },
+  });
+  expect(parseSupplement(body, 0, cmd.windowStart)).toBeNull();
+  const parsed = parseSupplement(body, 0, NEXT_SEARCH_WINDOW);
+  if (!parsed) throw Error("Valid December 3 supplement was rejected");
+  expect(
+    confirmSupplement(
+      parsed,
+      bytes,
+      Array(16).fill(null),
+      version,
+      time,
+      false,
+    ),
+  ).toBe(true);
+  expect(confirmSupplement(parsed, buyer, slots, version, time, true)).toBe(
+    false,
+  );
 });

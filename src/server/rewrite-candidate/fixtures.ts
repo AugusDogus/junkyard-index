@@ -1,3 +1,4 @@
+import type { SearchWindowStart } from "~/lib/search-observation-period";
 import { INGESTION_SOURCES } from "~/lib/ingestion-source";
 import { HOUR, WINDOW_START } from "../rewrite-receipts/receipt";
 import { sha256 } from "../rewrite-receipts/storage";
@@ -7,8 +8,9 @@ export const vin = "1HGCM82633A004352";
 export const ready = WINDOW_START + HOUR + 720000;
 const iso = (ms: number) => new Date(ms).toISOString();
 
-export function sampleHour() {
-  const sentAt = WINDOW_START + 100000;
+export function sampleHour(start: SearchWindowStart = WINDOW_START) {
+  const ready = start + HOUR + 720000;
+  const sentAt = start + 100000;
   const request = {
     indexName: "vehicles",
     hitsPerPage: 24,
@@ -64,7 +66,7 @@ export function sampleHour() {
   };
   return {
     version: 1,
-    windowStart: WINDOW_START,
+    windowStart: start,
     index: 0,
     redis: {
       capturedAt: iso(ready),
@@ -77,8 +79,8 @@ export function sampleHour() {
       },
     },
     logs: {
-      from: iso(WINDOW_START - 601000),
-      to: iso(WINDOW_START + HOUR + 601000),
+      from: iso(start - 601000),
+      to: iso(start + HOUR + 601000),
       capturedAt: iso(ready),
       physicalPages: 1,
       archivedRows: 1,
@@ -125,7 +127,7 @@ export const spec = {
 export function sampleCommand(receipt = sampleHour()): CandidateCommand {
   return {
     version: 1,
-    windowStart: WINDOW_START,
+    windowStart: receipt.windowStart,
     index: 0,
     buyerSha256: sha256(JSON.stringify(receipt)),
     slot: 0,
