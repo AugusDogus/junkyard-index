@@ -1,10 +1,12 @@
 import { get, put } from "@vercel/blob";
 import { Redis } from "@upstash/redis";
 import { env } from "~/env";
-import { AUDIT_END, blobPrefix, statusKey } from "./receipt";
+import {
+  FIRST_SEARCH_WINDOW,
+  type SearchWindowStart,
+} from "~/lib/search-observation-period";
+import { receiptWindow } from "./window";
 import type { ReceiptStorage } from "./storage";
-
-const expireAt = AUDIT_END / 1000;
 
 // An acknowledgement can be lost after either service writes. A retry may only
 // complete the original reservation, and only after reading those exact bytes.
@@ -16,8 +18,11 @@ redis.call('SET', KEYS[1], 'stored:' .. ARGV[1], 'EXAT', ARGV[2])
 return 1
 `;
 
-let storage: ReceiptStorage | undefined;
-export function vercelReceiptStorage(): ReceiptStorage {
+const stores = new Map<SearchWindowStart, ReceiptStorage>();
+export function vercelReceiptStorage(
+  start: SearchWindowStart = FIRST_SEARCH_WINDOW,
+): ReceiptStorage {
+  const storage = stores.get(start);
   if (storage) return storage;
   const redis = new Redis({
     url: env.UPSTASH_REDIS_REST_URL,
@@ -25,7 +30,9 @@ export function vercelReceiptStorage(): ReceiptStorage {
     retry: { retries: 0 },
     signal: () => AbortSignal.timeout(5000),
   });
-  storage = {
+  const { statusKey, blobPrefix, auditEnd } = receiptWindow(start);
+  const expireAt = auditEnd / 1000;
+  const scoped: ReceiptStorage = {
     reserve: async (key, digest) =>
       (await redis.set(statusKey(key), "pending:" + digest, {
         nx: true,
@@ -62,5 +69,6 @@ export function vercelReceiptStorage(): ReceiptStorage {
       return new Uint8Array(await new Response(result.stream).arrayBuffer());
     },
   };
-  return storage;
+  stores.set(start, scoped);
+  return scoped;
 }

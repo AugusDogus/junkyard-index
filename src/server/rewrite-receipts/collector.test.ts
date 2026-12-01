@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { NEXT_SEARCH_WINDOW } from "~/lib/search-observation-period";
+import { receiptWindow, windowVerifier } from "./window";
 import { collectReceipt } from "./collector";
 import {
   AUDIT_END,
@@ -195,4 +197,135 @@ test("the collector bearer cannot read a stored receipt across the December 6 cu
   expect(expired.status).toBe(410);
   expect(reads).toBe(1);
   expect(f.blobs.size).toBe(1);
+});
+
+test("binds every December 3 receipt to its URL before opening storage", async () => {
+  const first = receiptWindow(WINDOW_START);
+  const next = receiptWindow(NEXT_SEARCH_WINDOW);
+  expect(first.end).toBe(next.start);
+  expect(next.blobPrefix).toBe("rewrite-observations/v1/1796256000000/");
+  expect(next.statusKey("smoke.json")).toBe(
+    "junkyard-index:rewrite:receipt:v1:1796256000000:smoke.json",
+  );
+  expect(next.auditEnd).toBe(Date.UTC(2026, 11, 12));
+
+  const f = fixture();
+  let opens = 0;
+  const put = (
+    name: string,
+    value: unknown,
+    time: number,
+    prefix = next.receiptPrefix,
+  ) =>
+    collectReceipt(
+      new Request("https://fixture.invalid" + prefix + name, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify(value),
+      }),
+      {
+        now: () => time,
+        verifier: sha256(token),
+        storage: () => {
+          opens++;
+          return f.storage;
+        },
+      },
+      next.start,
+    );
+  const sample = {
+    version: 1,
+    kind: "receipt-sink-smoke",
+    windowStart: next.start,
+    probe: "first",
+  };
+  expect(
+    (await put("smoke.json", sample, next.start, first.receiptPrefix)).status,
+  ).toBe(404);
+  expect(
+    (
+      await put(
+        "smoke.json",
+        { ...sample, windowStart: first.start },
+        next.start,
+      )
+    ).status,
+  ).toBe(400);
+  const ssr = {
+    version: 1,
+    windowStart: next.start,
+    index: 0,
+    from: next.start,
+    capacity: 0,
+    records: [],
+  };
+  expect((await put("ssr/00.json", ssr, next.end - 1)).status).toBe(409);
+  expect(
+    (await put("ssr/00.json", { ...ssr, from: first.start }, next.end)).status,
+  ).toBe(400);
+  expect(
+    (await put("ssr/00.json", { ...ssr, windowStart: first.start }, next.end))
+      .status,
+  ).toBe(400);
+  expect((await put("ssr/00.json", ssr, next.writeEnd)).status).toBe(410);
+  const manifest = {
+    version: 1,
+    kind: "ssr",
+    windowStart: first.start,
+    hours: 48,
+    gateDays: 0,
+    hourSha256: Array(48).fill("0".repeat(64)),
+  };
+  expect((await put("ssr-final.json", manifest, next.end)).status).toBe(400);
+  expect(opens).toBe(0);
+  expect((await put("smoke.json", sample, next.start)).status).toBe(201);
+  expect((await put("ssr/00.json", ssr, next.end)).status).toBe(201);
+  expect((await put("ssr/00.json", ssr, next.writeEnd - 1)).status).toBe(412);
+  expect(f.blobs.size).toBe(2);
+});
+
+test("requires independent receipt and relay credentials to opt into December 3", () => {
+  const legacy = {
+    OBSERVATION_RECEIPT_TOKEN_SHA256: "1".repeat(64),
+    CANDIDATE_RELAY_TOKEN_SHA256: "2".repeat(64),
+  };
+  const configured = {
+    ...legacy,
+    OBSERVATION_RECEIPT_TOKEN_SHA256_DEC03: "3".repeat(64),
+    CANDIDATE_RELAY_TOKEN_SHA256_DEC03: "4".repeat(64),
+  };
+  for (const role of ["receipt", "candidate"] as const) {
+    expect(windowVerifier(NEXT_SEARCH_WINDOW, role, legacy)).toBeUndefined();
+    expect(windowVerifier(NEXT_SEARCH_WINDOW, role, configured)).toBe(
+      role === "receipt"
+        ? configured.OBSERVATION_RECEIPT_TOKEN_SHA256_DEC03
+        : configured.CANDIDATE_RELAY_TOKEN_SHA256_DEC03,
+    );
+    expect(
+      windowVerifier(NEXT_SEARCH_WINDOW, role, {
+        ...configured,
+        CANDIDATE_RELAY_TOKEN_SHA256_DEC03:
+          configured.OBSERVATION_RECEIPT_TOKEN_SHA256_DEC03,
+      }),
+    ).toBeUndefined();
+    expect(windowVerifier(WINDOW_START, role, configured)).toBe(
+      role === "receipt"
+        ? legacy.OBSERVATION_RECEIPT_TOKEN_SHA256
+        : legacy.CANDIDATE_RELAY_TOKEN_SHA256,
+    );
+  }
+  for (const reused of Object.values(legacy)) {
+    expect(
+      windowVerifier(NEXT_SEARCH_WINDOW, "receipt", {
+        ...configured,
+        OBSERVATION_RECEIPT_TOKEN_SHA256_DEC03: reused,
+      }),
+    ).toBeUndefined();
+    expect(
+      windowVerifier(NEXT_SEARCH_WINDOW, "candidate", {
+        ...configured,
+        CANDIDATE_RELAY_TOKEN_SHA256_DEC03: reused,
+      }),
+    ).toBeUndefined();
+  }
 });
