@@ -38,6 +38,10 @@
     {
       "path": "/api/cron/search-projector",
       "schedule": "5-55/10 * * * *"
+    },
+    {
+      "path": "/api/cron/provider-links",
+      "schedule": "30 16 * * *"
     }
   ]
 }

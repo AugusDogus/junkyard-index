@@ -1137,3 +1137,31 @@ export const kernelBrowserUsage = sqliteTable(
     ),
   ],
 );
+
+/**
+ * The latest provider link check per source (src/server/provider-links): the
+ * daily monitor overwrites each row, counting in `streak` how many runs in a
+ * row ended with the same `outcome` (since `since`). `samples` holds that
+ * run's checked links with their evidence as JSON. /api/status/provider-links
+ * reads it.
+ */
+export const providerLinkCheck = sqliteTable(
+  "provider_link_check",
+  {
+    source: text("source").primaryKey(),
+    outcome: text("outcome", {
+      enum: ["pass", "partial", "degraded", "fail", "inconclusive", "skipped"],
+    }).notNull(),
+    streak: integer("streak").notNull(),
+    since: integer("since", { mode: "timestamp_ms" }).notNull(),
+    checkedAt: integer("checked_at", { mode: "timestamp_ms" }).notNull(),
+    samples: text("samples").notNull(),
+  },
+  () => [
+    check(
+      "provider_link_check_outcome_check",
+      sql`outcome in ('pass', 'partial', 'degraded', 'fail', 'inconclusive', 'skipped')`,
+    ),
+    check("provider_link_check_streak_check", sql`streak >= 1`),
+  ],
+);
