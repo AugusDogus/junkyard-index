@@ -1,0 +1,289 @@
+import { expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
+import { Effect } from "effect";
+import { closeBristolDay } from "./bristol-day-close.ts";
+import type { BristolDayEvidence } from "./bristol-day-evidence.ts";
+import { projectBristolLedger } from "./bristol-ledger-projection.ts";
+import {
+  fixture,
+  fixtureArchive,
+  fixtureBucket,
+  fixtureDeployment,
+  fixtureKey,
+} from "./bristol-projection-fixtures.test-support.ts";
+import { signBristolProjection } from "./bristol-projection-signature.ts";
+import { projectBristolTraffic } from "./bristol-traffic-projection.ts";
+import type { CrawlCapture } from "./crawl-traffic-summary.ts";
+import { judgeProjectedBristol } from "./judge-projected-bristol.ts";
+
+const vercel = generateKeyPairSync("ed25519"),
+  r2 = generateKeyPairSync("ed25519");
+
+type Day = typeof BristolDayEvidence.Type;
+
+type Raw = typeof CrawlCapture.Type;
+
+type Scenario = {
+  label: string;
+  evidence?: (d: Day) => Day;
+  capture?: (c: Raw) => Raw;
+  deploy?: string;
+  reason?: string;
+};
+
+const scenarios: readonly Scenario[] = [
+  { label: "closed independent day" },
+  {
+    label: "same daily total in the wrong runs",
+    evidence: (d) => ({
+      ...d,
+      runs: d.runs.map((r, i) => ({ ...r, run: { ...r.run, pages: i === 0 ? 3 : 2 } })),
+    }),
+    reason: "checkpoint-pages-versus-physical-sends",
+  },
+  {
+    label: "short log horizon",
+    evidence: (d) => ({ ...d, logUntil: d.logUntil - 1 }),
+    reason: "dispatch-day-or-late-upload-window",
+  },
+  {
+    label: "short R2 window",
+    capture: (c) => ({ ...c, until: new Date(Date.parse(c.until) - 1).toISOString() }),
+    reason: "dispatch-day-or-late-upload-window",
+  },
+  {
+    label: "unreconciled log delivery failure",
+    evidence: (d) => ({ ...d, failedReportIds: [...d.failedReportIds, "private-missing"] }),
+    reason: "unreconciled-delivery-failures",
+  },
+  {
+    label: "open source run",
+    evidence: (d) => ({
+      ...d,
+      runs: d.runs.map((r) => ({ ...r, run: { ...r.run, publishedAt: null } })),
+    }),
+    reason: "source-run-publication",
+  },
+  {
+    label: "deployment pin mismatch",
+    deploy: "dpl_unapproved",
+    reason: "workflow-history-or-deployment",
+  },
+  {
+    label: "missing workflow history",
+    evidence: (d) => ({ ...d, runs: d.runs.map((r) => ({ ...r, events: [] })) }),
+    reason: "missing-chunk-steps",
+  },
+  {
+    label: "retried step",
+    evidence: (d) => ({
+      ...d,
+      runs: d.runs.map((r) => ({
+        ...r,
+        events: r.events.flatMap((e) =>
+          e.eventType === "step_started"
+            ? [e, { ...e, eventId: "retry", eventType: "step_retried" }]
+            : [e],
+        ),
+      })),
+    }),
+    reason: "chunk-retry-or-open-history",
+  },
+  {
+    label: "receipt uploaded after its chunk",
+    capture: (c) => ({ ...c, reports: c.reports.map((r) => ({ ...r, uploadedAt: c.until })) }),
+    reason: "report-upload-outside-manifest",
+  },
+  {
+    label: "no R2 reports",
+    capture: (c) => ({ ...c, reports: [] }),
+    reason: "missing-ordinary-traffic",
+  },
+  {
+    label: "overlapping scopes",
+    evidence: (d) => ({
+      ...d,
+      runs: d.runs.map((r) => ({
+        ...r,
+        events: r.events.map((e) =>
+          e.eventType === "step_completed"
+            ? { ...e, createdAt: new Date(d.capturedAt - 1000).toISOString() }
+            : e,
+        ),
+      })),
+    }),
+    reason: "chunk-report-coverage",
+  },
+  {
+    label: "open body",
+    capture: (c) => ({
+      ...c,
+      reports: c.reports.map((r) => ({
+        ...r,
+        report: {
+          ...r.report,
+          rows: r.report.rows.map((row) => ({ ...row, timing: [row.timing?.[0] ?? 0, null] })),
+        },
+      })),
+    }),
+    reason: "send-or-completion-outside-chunk",
+  },
+  {
+    label: "challenged response",
+    capture: (c) => ({
+      ...c,
+      reports: c.reports.map((r) => ({
+        ...r,
+        report: {
+          ...r.report,
+          rows: r.report.rows.map((row) => ({
+            ...row,
+            outcome: { kind: "response", status: 200, challenge: true },
+          })),
+        },
+      })),
+    }),
+    reason: "physical-attempt-attribution",
+  },
+  {
+    label: "legacy shared-host emitter",
+    capture: (c) => ({
+      ...c,
+      reports: c.reports.map((r) => ({
+        ...r,
+        report: {
+          ...r.report,
+          source: "other",
+          rows: r.report.rows.map(({ timing: _timing, ...row }) => row),
+        },
+      })),
+    }),
+    reason: "shared-host-contributor",
+  },
+  {
+    label: "new ordinary host",
+    capture: (c) => ({
+      ...c,
+      reports: c.reports.map((r) => ({
+        ...r,
+        report: {
+          ...r.report,
+          rows: r.report.rows.map(({ timing: _timing, ...row }) => ({
+            ...row,
+            host: "other.example.com",
+          })),
+        },
+      })),
+    }),
+    reason: "unexpected-bristol-host",
+  },
+];
+
+for (const scenario of scenarios) {
+  test("raw and signed projections agree for " + scenario.label, async () => {
+    const data = await Effect.runPromise(fixture());
+
+    const evidence = scenario.evidence?.(data.evidence) ?? data.evidence,
+      capture = scenario.capture?.(data.capture) ?? data.capture;
+
+    const deploy = new Set([scenario.deploy ?? fixtureDeployment]);
+    const { raw, manifest } = fixtureArchive(capture);
+
+    const [original, projected] = await Effect.runPromise(
+      Effect.gen(function* () {
+        const original = yield* closeBristolDay(evidence, capture, deploy);
+        const { ledger, join } = yield* projectBristolLedger(evidence, deploy, fixtureKey);
+
+        const traffic = yield* projectBristolTraffic(
+          raw,
+          JSON.stringify(manifest),
+          fixtureBucket,
+          JSON.stringify(join),
+          fixtureKey,
+        );
+
+        const lw = yield* signBristolProjection(ledger, vercel.privateKey);
+        const tw = yield* signBristolProjection(traffic, r2.privateKey);
+
+        return [
+          original,
+          yield* judgeProjectedBristol("2026-12-01", lw, tw, vercel.publicKey, r2.publicKey),
+        ] as const;
+      }),
+    );
+
+    expect(original).toEqual(projected);
+
+    if (scenario.reason) expect(projected.unresolved).toContain(scenario.reason);
+    else expect(projected.limits?.yardCeiling).toBe(5);
+  });
+}
+
+test("refuses cross-role, cross-slot, mismatched join, malformed and tampered source envelopes", async () => {
+  const { raw, manifest, ledger, join } = await Effect.runPromise(fixture());
+
+  const traffic = await Effect.runPromise(
+    projectBristolTraffic(
+      raw,
+      JSON.stringify(manifest),
+      fixtureBucket,
+      JSON.stringify(join),
+      fixtureKey,
+    ),
+  );
+
+  const lw = await Effect.runPromise(signBristolProjection(ledger, vercel.privateKey));
+  const tw = await Effect.runPromise(signBristolProjection(traffic, r2.privateKey));
+
+  const wrongJoin = await Effect.runPromise(
+    signBristolProjection({ ...traffic, joinDigest: "0".repeat(64) }, r2.privateKey),
+  );
+
+  const count = await Effect.runPromise(
+    signBristolProjection({ ...ledger, chunks: 0 }, vercel.privateKey),
+  );
+
+  const scenarios = [
+    judgeProjectedBristol("2026-11-30", lw, tw, vercel.publicKey, r2.publicKey),
+    judgeProjectedBristol("2026-12-01", lw, tw, vercel.publicKey, vercel.publicKey),
+    judgeProjectedBristol("2026-12-01", lw, tw, r2.publicKey, vercel.publicKey),
+    judgeProjectedBristol("2026-12-01", tw, lw, vercel.publicKey, r2.publicKey),
+    judgeProjectedBristol(
+      "2026-12-01",
+      lw.replace("ledger-v1", "ledger-v2"),
+      tw,
+      vercel.publicKey,
+      r2.publicKey,
+    ),
+    judgeProjectedBristol("2026-12-01", lw, wrongJoin, vercel.publicKey, r2.publicKey),
+    judgeProjectedBristol("2026-12-01", count, tw, vercel.publicKey, r2.publicKey),
+    judgeProjectedBristol("2026-12-01", "{}", tw, vercel.publicKey, r2.publicKey),
+  ];
+
+  for (const scenario of scenarios)
+    expect(await Effect.runPromise(Effect.isFailure(scenario))).toBe(true);
+});
+
+test("a complete historical rehearsal earns zero December gate credit", async () => {
+  const { raw, manifest, ledger, join } = await Effect.runPromise(fixture("2026-11-30"));
+
+  const traffic = await Effect.runPromise(
+    projectBristolTraffic(
+      raw,
+      JSON.stringify(manifest),
+      fixtureBucket,
+      JSON.stringify(join),
+      fixtureKey,
+    ),
+  );
+
+  const lw = await Effect.runPromise(signBristolProjection(ledger, vercel.privateKey));
+  const tw = await Effect.runPromise(signBristolProjection(traffic, r2.privateKey));
+
+  const result = await Effect.runPromise(
+    judgeProjectedBristol("2026-11-30", lw, tw, vercel.publicKey, r2.publicKey),
+  );
+
+  expect(result.unresolved).toEqual(["historical-rehearsal"]);
+  expect(result.limits).toBeNull();
+});
