@@ -134,14 +134,46 @@ describe("autorecycler transform", () => {
     expect(v!.vin).toBe("3N1CB51D7YL308709");
     expect(v!.source).toBe("autorecycler");
     expect(v!.imageUrl).toBe("https://cdn.example/img.jpg");
-    expect(v!.detailsUrl).toContain(
-      "/details/1774437931255x929776907807752400",
-    );
+    // AutoRecycler's /details/<id> pages now 404, and no other page opens
+    // this yard's vehicles.
+    expect(v!.detailsUrl).toBeNull();
     expect(v!.lat).toBe(36.1);
     expect(v!.lng).toBe(-80.2);
     expect(v!.locationName).toBe("Foss Winston-Salem");
     expect(v!.locationCity).toBe("Winston-Salem");
     expect(v!.stateAbbr).toBe("NC");
     expect(v!.color).toBe("Gray");
+  });
+
+  test.each([
+    [
+      "1348695171700984260__LOOKUP__1672882562847x152496749538181120",
+      "2007 Ford F-250 Super Duty",
+      "https://a1-metals.com/inventory-v2/a1-metals?make=Ford&model=F-250%20Super%20Duty",
+    ],
+    [
+      "1348695171700984260__LOOKUP__1727808874603x499378618447920300",
+      "1998 Pontiac Firebird",
+      "https://ario.autorecycler.io/yard/jdm-automotive-recycling",
+    ],
+  ])("links yard %s to its search page", (org, name, href) => {
+    const v = transformAutorecyclerMsearchHit(
+      {
+        vin_text: "2G2FS22K1W2230348",
+        inventory_id_text: "1727809277891x762467637828916300",
+        name_text: name,
+        organization_custom_organization: org,
+      },
+      {
+        orgLookup: org,
+        lat: 1,
+        lng: 1,
+        locationName: "Yard",
+        locationCity: "City",
+        state: "North Carolina",
+        stateAbbr: "NC",
+      },
+    );
+    expect(v?.detailsUrl).toBe(href);
   });
 });
