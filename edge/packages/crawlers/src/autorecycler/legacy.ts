@@ -261,3 +261,23 @@ export function assessLegacyHit(
     },
   } as const;
 }
+
+export function legacyDateEvidence(
+  dates: Map<string, boolean>,
+  hit: Hit,
+  owners: ReadonlyMap<string, Owner>,
+) {
+  const src = hit._source;
+
+  if (!src) return;
+  const code = text(src, "organization_custom_organization");
+
+  if (!code || !bare(code) || owners.get(bare(code) ?? "")?.kind === "direct") return;
+
+  if (!text(src, "vin_text") && bare(text(src, "inventory_id_text"))) return;
+  const date = number(src, "added_date_date");
+  dates.set(
+    code,
+    dates.get(code) === true || (date !== null && Number.isFinite(new Date(date).getTime())),
+  );
+}

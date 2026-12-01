@@ -94,3 +94,66 @@ for (const name of ["legacy-active-0.json.gz","legacy-active-1.json.gz","legacy-
 if (before !== null || summary.legacyVehicles !== 723 || summary.legacyRejected !== 26 || summary.legacyExcluded !== 3)
   throw Error("The scoped legacy replay differs from pinned publication accounting");
 console.log(JSON.stringify(summary));
+
+// The original Ario windows span several qualification dates. Regroup them for
+// the normal source without presenting the composite as one physical HTTP run.
+const { runAutoRecyclerDay, encodeArioWindow } = await import("../../edge/packages/crawlers/src/autorecycler/daily.ts");
+const { Effect: EdgeEffect } = createRequire(resolve(import.meta.dirname, "../../edge/packages/crawlers/package.json"))("effect");
+const sourceClock = Date.parse("2026-11-15T21:55:00Z");
+const files = new Map();
+for(const yard of ARIO_CUSTOMER_YARDS) files.set(yard.slug, await load(yard.slug+".json.gz"));
+async function runComposite(mutation) {
+  const windows = new Map();
+  const staged = new Map();
+  const reads = new Map();
+  let origin = 0;
+  let protectedVins = 0;
+  const runId = crypto.randomUUID();
+  const get = async request => {
+    const key = JSON.stringify(request);
+    if(reads.has(key)) return reads.get(key);
+    let body;
+    if(request.kind==="directory") body=rawDirectory;
+    if(request.kind==="organizations") body=owners;
+    if(request.kind==="ranks") {
+      const rank = request.phase==="closing"?"closing":String(request.offset);
+      const pages=request.yards.map(yard=>files.get(yard.slug)[rank]);
+      if(pages.some(page=>!page))throw Error("Missing recorded rank window");
+      body={items:pages.flatMap(page=>page.items),total:pages.reduce((sum,p)=>sum+p.total,0),yards_meta:pages.flatMap(page=>page.yards_meta)};
+      if(mutation==="owner" && request.phase==="closing") body.items=body.items.map((item,index)=>index===0?{...item,yard_id:ARIO_CUSTOMER_YARDS[1].id}:item);
+    }
+    if(request.kind==="legacy"||request.kind==="freshness") {
+      const suffix=request.kind==="legacy"?"active":"fresh";
+      const total=suffix==="active"?3:2;
+      let prior=null;
+      for(let index=0;index<total;index++){
+        const filename="legacy-"+suffix+"-"+index+(suffix==="active"&&index<2?".json.gz":".json");
+        const candidate=await load(filename);
+        if(index===0 ? request.before===null : request.before===prior) { body=candidate; break; }
+        prior=candidate.responses[0].hits.hits.at(-1)?._id;
+      }
+      if(mutation==="terminal" && request.kind==="legacy" && body?.responses[0].hits.hits.length===0)throw Error("Missing empty legacy receipt");
+    }
+    if(!body)throw Error("Native request has no saved body");
+    origin++;
+    const value=JSON.stringify(body);reads.set(key,value);return value;
+  };
+  const run = {
+    runId, asOf:sourceClock, previous:new Map(), read:get,
+    saveWindow:async(key,window)=>{const encoded=encodeArioWindow(window);if(windows.has(key)&&windows.get(key)!==encoded)throw Error("Conflicting saved window");windows.set(key,encoded);},
+    readWindow:async key=>{if(!windows.has(key))throw Error("Missing saved window");return windows.get(key);},
+    stage:async(key,vehicles,observations)=>{ staged.set(key,vehicles);protectedVins+=observations.length; },
+  };
+  const verdict = await EdgeEffect.runPromise(runAutoRecyclerDay(run));
+  const count=origin;
+  const repeated=await EdgeEffect.runPromise(runAutoRecyclerDay(run));
+  if(origin!==count || !isDeepStrictEqual(repeated,verdict))throw Error("Run replay changed the closed verdict");
+  return {vehicles:verdict.vehicles,duplicate:verdict.duplicates,rejected:verdict.rejected,excluded:verdict.excluded,
+    eligible:verdict.eligible.length,preserved:verdict.preserved.length,distinctReadDescriptors:count,windows:windows.size,protectedVins:protectedVins/2};
+}
+console.log(JSON.stringify({regroupedScopedCensus:await runComposite(null)}));
+for(const mutation of ["owner","terminal"]){
+  let refused=false;
+  try {await runComposite(mutation);} catch(error) {refused=String(error).includes(mutation==="owner"?"Contradictory Ario rank":"Missing empty legacy receipt");}
+  if(!refused)throw Error("Source accepted a broken "+mutation+" receipt");
+}
