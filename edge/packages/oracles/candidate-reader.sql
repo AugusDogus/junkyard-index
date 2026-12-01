@@ -1,5 +1,5 @@
--- Run once as the project database owner. Set the login password through the
--- trusted PlanetScale control plane before using this short-lived role.
+-- Run once with the trusted project database owner. For a SQL-managed role,
+-- set its password through the trusted psql session before using the login.
 BEGIN;
 CREATE ROLE jyi_buyer_witness_dec01 LOGIN NOINHERIT NOSUPERUSER NOCREATEDB
   NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 1

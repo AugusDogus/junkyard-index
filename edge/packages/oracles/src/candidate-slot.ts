@@ -21,10 +21,18 @@ const identity = {
   buyerSha256: sha,
 };
 
-const command = Schema.Struct({
+const receiptKey = {
   ...identity,
   slot,
   challenge: sha,
+};
+
+const command = Schema.Struct({
+  ...receiptKey,
+  record: Schema.Natural.check(Schema.isLessThanOrEqualTo(63)),
+  ordinal: Schema.Natural.check(Schema.isLessThanOrEqualTo(63)),
+  logRow: Schema.Natural,
+  requestSha256: sha,
 });
 
 export type CandidateSlot = typeof command.Type;
@@ -44,7 +52,7 @@ export const WorkerPage = Schema.Struct({
 });
 
 export const CandidateReply = Schema.Struct({
-  ...command.fields,
+  ...receiptKey,
   requestSha256: sha,
   workerVersion: Schema.String.check(
     Schema.isPattern(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u),
@@ -56,8 +64,71 @@ export const CandidateReply = Schema.Struct({
 
 export type CandidateReply = typeof CandidateReply.Type;
 
+export function encodeCandidateReply(r: CandidateReply) {
+  const {
+    version,
+    windowStart,
+    index,
+    buyerSha256,
+    slot,
+    challenge,
+    requestSha256,
+    workerVersion,
+    startedAt,
+    finishedAt,
+    result,
+  } = r;
+
+  return JSON.stringify({
+    version,
+    windowStart,
+    index,
+    buyerSha256,
+    slot,
+    challenge,
+    requestSha256,
+    workerVersion,
+    startedAt,
+    finishedAt,
+    result: {
+      nbHits: result.nbHits,
+      hits: result.hits.map(({ objectID, source }) => ({ objectID, source })),
+      elapsedMs: result.elapsedMs,
+    },
+  });
+}
+
 export function requestDigest(request: Pick<CandidateRequest, "spec" | "hidden">) {
-  return digest(JSON.stringify([request.spec, request.hidden]));
+  const {
+    terms,
+    makes,
+    models,
+    yardNames,
+    service,
+    earliestArrival,
+    minimumYear,
+    maximumYear,
+    page,
+    hitsPerPage,
+  } = request.spec;
+
+  return digest(
+    JSON.stringify([
+      {
+        terms,
+        makes,
+        models,
+        yardNames,
+        service,
+        earliestArrival,
+        minimumYear,
+        maximumYear,
+        page,
+        hitsPerPage,
+      },
+      request.hidden,
+    ]),
+  );
 }
 
 const fail = (message: string) => new CaptureFailed({ message });
@@ -145,6 +216,13 @@ export function serveCandidateSlot(
     if (!request) return yield* fail("The sealed buyer receipt has no replay in this slot.");
 
     const requestSha256 = requestDigest(request);
+
+    const ref = request.references.find(
+      (r) => r.record === c.record && r.ordinal === c.ordinal && r.logRow === c.logRow,
+    );
+
+    if (!ref || requestSha256 !== c.requestSha256)
+      return yield* fail("The candidate locator disagrees with its stored buyer page.");
     const decode = Schema.decodeUnknownEffect(CandidateReply);
 
     if ((yield* read(() => storage.reserve(c.index, c.slot))) === "existing") {
@@ -179,7 +257,19 @@ export function serveCandidateSlot(
     }).pipe(Effect.timeout("4 seconds"));
 
     const reply = yield* decode(
-      { ...c, requestSha256, workerVersion, startedAt, finishedAt: clock(), result: page },
+      {
+        version: c.version,
+        windowStart: c.windowStart,
+        index: c.index,
+        buyerSha256: c.buyerSha256,
+        slot: c.slot,
+        challenge: c.challenge,
+        requestSha256,
+        workerVersion,
+        startedAt,
+        finishedAt: clock(),
+        result: page,
+      },
       strict,
     );
 

@@ -3,6 +3,7 @@ import { Effect, Redacted } from "effect";
 import { pinnedSearch, readBoundedBody } from "./candidate-pinned-search.ts";
 import {
   digest,
+  encodeCandidateReply,
   serveCandidateSlot,
   type CandidateSlot,
   type SlotStore,
@@ -48,7 +49,7 @@ export function candidateRelay(
         { signal: request.signal },
       );
 
-      return new Response(JSON.stringify(reply), { headers });
+      return new Response(encodeCandidateReply(reply), { headers });
     } catch {
       // The underlying schema or transport cause may contain private fields.
       return empty(409);

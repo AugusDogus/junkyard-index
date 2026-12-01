@@ -23,6 +23,26 @@ const command = {
   index: 0,
   slot: 0,
   buyerSha256: digest(bytes),
+  record: 0,
+  ordinal: 0,
+  logRow: 0,
+  requestSha256: digest(
+    JSON.stringify([
+      {
+        terms: ["audi"],
+        makes: [],
+        models: [],
+        yardNames: [],
+        service: null,
+        earliestArrival: null,
+        minimumYear: null,
+        maximumYear: null,
+        page: 0,
+        hitsPerPage: 24,
+      },
+      [],
+    ]),
+  ),
   challenge: "0".repeat(64),
 };
 

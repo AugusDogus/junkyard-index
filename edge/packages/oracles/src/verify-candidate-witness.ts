@@ -119,7 +119,10 @@ try {
   const observed = await run(readUrl);
   assert.equal(observed.candidate.status, "candidate-checkpoint-stable");
   assert.equal(observed.candidate.comparisons.length, 1);
-  assert.deepEqual(observed.candidate.comparisons[0]?.candidatePageVins, [vin]);
+  assert.deepEqual(
+    observed.measured[0]?.result.hits.map((hit) => hit.objectID),
+    [vin],
+  );
   assert.equal(observed.candidate.comparisons[0]?.currentEligibilityAgrees, true);
   assert.equal(observed.measured.length, 1);
   assert.equal(observed.candidate.gatedDays, 0);

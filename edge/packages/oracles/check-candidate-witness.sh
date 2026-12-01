@@ -42,3 +42,4 @@ for denied in 'SELECT id FROM account.private_test' 'SELECT email FROM inventory
   fi
 done
 bun run verify:candidate-witness
+bun run verify:candidate-reader

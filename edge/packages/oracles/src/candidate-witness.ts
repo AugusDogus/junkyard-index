@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { PgClient } from "@effect/sql-pg";
 import { Config, Effect, Schema } from "effect";
-import { SqlClient } from "effect/sql";
+import { attestCandidateReader, type CandidateReader } from "./candidate-reader.ts";
 import type { candidateSearch } from "./candidate-search.ts";
 import {
   CandidateReply,
   type CandidateSlot,
   digest,
+  encodeCandidateReply,
   requestDigest,
   sealedCandidatePlan,
 } from "./candidate-slot.ts";
@@ -18,22 +19,6 @@ import { CaptureFailed } from "./private-capture.ts";
 type Relay = (command: CandidateSlot, signal: AbortSignal) => Promise<string>;
 
 const fail = (message: string) => new CaptureFailed({ message });
-
-const reader = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-
-  const rows =
-    yield* sql`SELECT current_user AS login, current_setting('transaction_read_only') AS mode`;
-
-  yield* Schema.decodeUnknownEffect(
-    Schema.Tuple([
-      Schema.Struct({
-        login: Schema.Literal("jyi_buyer_witness_dec01"),
-        mode: Schema.Literal("on"),
-      }),
-    ]),
-  )(rows).pipe(Effect.mapError(() => fail("Use the dedicated read-only candidate witness login.")));
-});
 
 export function observeCandidate(
   body: string,
@@ -53,10 +38,13 @@ export function observeCandidate(
       startedAt,
     );
 
+    let readerSurface: typeof CandidateReader.Type | null = null;
+
     const measured: Array<
       Pick<CandidateReply, "slot" | "requestSha256" | "startedAt" | "finishedAt" | "challenge"> & {
         elapsedMs: number;
         receiptSha256: string;
+        result: CandidateReply["result"];
       }
     > = [];
 
@@ -75,6 +63,10 @@ export function observeCandidate(
           if (slot === undefined)
             return yield* fail("Candidate request is outside the sealed hour.");
 
+          const ref = plan.requests[slot]?.references[0];
+
+          if (!ref) return yield* fail("Candidate request has no sealed source locator.");
+
           const command: CandidateSlot = {
             version: 1,
             windowStart: WINDOW_START,
@@ -82,6 +74,10 @@ export function observeCandidate(
             buyerSha256,
             slot,
             challenge,
+            record: ref.record,
+            ordinal: ref.ordinal,
+            logRow: ref.logRow,
+            requestSha256: sha256,
           };
 
           const value = yield* Effect.tryPromise({
@@ -97,6 +93,7 @@ export function observeCandidate(
           ).pipe(Effect.mapError(() => fail("Invalid candidate relay measurement.")));
 
           if (
+            value !== encodeCandidateReply(r) ||
             r.index !== index ||
             r.buyerSha256 !== buyerSha256 ||
             r.challenge !== challenge ||
@@ -113,6 +110,7 @@ export function observeCandidate(
             slot,
             challenge,
             receiptSha256: digest(value),
+            result: r.result,
             requestSha256: sha256,
             startedAt: r.startedAt,
             finishedAt: r.finishedAt,
@@ -128,7 +126,12 @@ export function observeCandidate(
         // Never consult PG_MIGRATION_URL in the observer.
         const url = yield* Config.Redacted("CANDIDATE_WITNESS_READER_URL");
 
-        return yield* reader.pipe(
+        return yield* attestCandidateReader.pipe(
+          Effect.tap((v) =>
+            Effect.sync(() => {
+              readerSurface = v;
+            }),
+          ),
           Effect.andThen(measureCandidateRequests(requests, worker)),
           Effect.provide(PgClient.layer({ url, maxConnections: 1, prepare: false })),
         );
@@ -141,6 +144,24 @@ export function observeCandidate(
       return yield* fail("The candidate witness finished outside its observation window.");
     const closedAt = WINDOW_START + (index + 1) * HOUR_MS;
 
+    const byPosition = new Map(
+      plan.requests.flatMap((req, slot) =>
+        req.references.map(
+          (ref) => [ref.record + "/" + ref.ordinal + "/" + ref.logRow, slot] as const,
+        ),
+      ),
+    );
+
+    const comparisons = [];
+
+    for (const row of candidate.comparisons) {
+      const { candidatePageVins: _page, ...fields } = row;
+      const slot = byPosition.get(row.record + "/" + row.ordinal + "/" + row.logRow);
+
+      if (slot === undefined) return yield* fail("Candidate result has no bounded source slot.");
+      comparisons.push({ ...fields, slot });
+    }
+
     return {
       version: 1,
       windowStart: WINDOW_START,
@@ -152,8 +173,9 @@ export function observeCandidate(
       finishedAt,
       delayFromHourCloseMs: startedAt - closedAt,
       crossedNextHourClose: finishedAt >= closedAt + HOUR_MS,
+      readerSurface,
       measured,
-      candidate,
+      candidate: { ...candidate, comparisons },
     };
   });
 }
