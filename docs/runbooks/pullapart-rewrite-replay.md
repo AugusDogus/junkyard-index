@@ -47,6 +47,8 @@ The private aggregate certificate has SHA-256 `9018728d3f4009dc405c0717256df71d7
 | 18 and 19 | 100 | 1,198–1,298 | 1,009–1,109 |
 | 27 and 29 | 133 | 789–922 | 1,420–1,553 |
 
-The initial accepted per-yard database seed requires all 35 counts. This archive leaves that gate closed. A complete immutable copy of a later accepted run's stage chunks and their authoritative pointers would supply the missing kind of evidence.
+The 29 exact yard counts cover 35,359 vehicles. The three pairs account for 2,965, 2,307 and 2,342 respectively. These logs alone leave six individual yard counts unresolved.
+
+The separate database reconstruction establishes all 35 seed counts. The named production run accepted only `pullapart`, claimed its commit at `1796024121324` and published successfully at `1796024172776`. The missing-vehicle sweep and later commit stamps establish that the 42,973 distinct fresh VINs in the frozen export were accepted at their recorded yards. All 29 exact counts and all three paired totals agree with the independent workflow evidence. Yards 7 and 8 had 1,268 and 1,697 accepted vehicles, yards 18 and 19 had 1,224 and 1,083, and yards 27 and 29 had 861 and 1,481. This establishes the November 30 seed. Daily matched crawls and attributed request counts still require live observations. [Reproduce the database proof](pullapart-baseline-proof.md)
 
 Verify the private capture using `summarize:crawl-reports` in the oracles package and select `sourceHostYardDays` for `source=="pullapart"`. The capture SHA-256 is `ef794368f54381a53940f09fb53b704e787dc4620d49d736521562741c6f9f64`. The underlying capture and normalized vehicle data stay in project-controlled storage. The offline replay adds $0/month.
