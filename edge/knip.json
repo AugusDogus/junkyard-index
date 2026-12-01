@@ -1,3 +1,8 @@
 {
-  "ignore": [".agents/**", "tools/oxlint/anti-slop/**"]
+  "ignore": [".agents/**", "tools/oxlint/anti-slop/**"],
+  "workspaces": {
+    "apps/hosted/cloud": {
+      "entry": ["alchemy.bristol-archive.ts"]
+    }
+  }
 }
