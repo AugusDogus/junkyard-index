@@ -27,3 +27,5 @@ The archive lives in the mode-0700 project cache directory ~/.cache/junkyard-ind
 When outstanding candidate work has finished, the project operator writes the SHA-256 of confirmation.json followed by a newline into the mode-0600 control file retire-<vm-id>-1796083200000. The archive job rechecks the retained data, the bound VM identity and its stopped state before requesting deletion. It records and verifies the deletion operation. A lost deletion acknowledgement requires locating the original Boat operation. The script preserves its submitted intent to avoid reissuing deletion.
 
 The production project retires the three verifier roles December 6 at 00:00 UTC. Retention for the 288 separate source-stage keys and the 99 receipt-store keys runs inside the trusted project environment. Those Blob capabilities stay with the project. Each object present gets a private verified backup before the project's December 10 cleanup.
+
+The separate candidate instance uses its own Boat VM, role files, host allowlist and control directory. Its hourly timer starts at 01:16 UTC. [Candidate setup, capture and retention](../../../docs/runbooks/december-candidate-witness.md)

@@ -3,15 +3,23 @@ set -euo pipefail
 umask 077
 
 fail() { printf '%s\n' "$1" >&2; exit 1; }
-[[ $# == 1 ]] || fail 'Expected buyer or ssr.'
+[[ $# == 1 ]] || fail 'Expected buyer, ssr or candidate.'
 mode=$1
+control="$HOME/.local/state/junkyard-observations"
+vm_name=junkyard-index-observation-dec01
+destinations='["junkyardindex.com"]'
 case "$mode" in
   buyer) first=1796087520; final_due=1796256720 ;; # Dec 1 01:12 to Dec 3 00:12 UTC
   ssr)   first=1796256300; final_due=$first ;;    # Dec 3 00:05 UTC
-  *) fail 'Expected buyer or ssr.' ;;
+  candidate)
+    first=1796087760; final_due=1796256960 # Dec 1 01:16 to Dec 3 00:16 UTC
+    control="$HOME/.local/state/junkyard-candidate-observations"
+    vm_name=junkyard-index-candidate-dec01
+    destinations='["junkyardindex.com","us-east-1.pg.psdb.cloud","18.208.36.32","34.204.145.167","35.153.56.113"]'
+    ;;
+  *) fail 'Expected buyer, ssr or candidate.' ;;
 esac
 expires=1796515200 # 2026-12-06 00:00 UTC
-control="$HOME/.local/state/junkyard-observations"
 boat="$HOME/.local/bin/boat"
 now=$(date +%s)
 (( now >= first && now < expires )) || exit 0
@@ -35,6 +43,15 @@ binding="$control/vm-id"
 mapfile -t ids < "$binding"
 [[ ${#ids[@]} == 1 && ${ids[0]} =~ ^bx_[a-zA-Z0-9]+$ ]] || fail 'Invalid observation VM ID.'
 vm=${ids[0]}
+if [[ $mode == candidate ]]; then
+  pin="$control/worker-version"
+  [[ -f $pin && ! -L $pin && -O $pin && $(stat -c %a "$pin") == 600 ]] ||
+    fail 'Missing or unsafe verified stage version file.'
+  mapfile -t versions < "$pin"
+  [[ ${#versions[@]} == 1 && ${versions[0]} =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]] ||
+    fail 'Invalid immutable stage Worker version.'
+  version=${versions[0]}
+fi
 marker="$control/$vm-1796083200000-$mode.verified"
 if [[ -f $marker && ! -L $marker && -O $marker && $(<"$marker") == 'durableHours=48 final=verified' ]]; then
   retire_timer
@@ -43,11 +60,12 @@ fi
 
 state() {
   timeout -k 3 20 "$boat" --no-update info --json "$vm" 2>/dev/null |
-    jq -er --arg id "$vm" --arg reason "${1:-capture}" '
-      .sandbox | select(.id == $id and .name == "junkyard-index-observation-dec01") |
+    jq -er --arg id "$vm" --arg name "$vm_name" --argjson destinations "$destinations" --arg reason "${1:-capture}" '
+      .sandbox | select(.id == $id and .name == $name) |
       select($reason == "stop" or (
         .holdsCreatorLogins == false and .monitoring == false and .snapshots == true and
-        .network.mode == "allow" and .network.allow == ["junkyardindex.com"] and
+        .network.mode == "allow" and (.network.allow | sort) == ($destinations | sort) and
+        ((.network.inboundAllow // []) | length) == 0 and
         .network.inbound == "boat-only" and .network.source == "sandbox" and
         (.network.status == "enforced" or (
           (.state == "stopped" or .state == "stopping") and
@@ -98,11 +116,12 @@ finish() {
   exit "$result"
 }
 
-phase=$(state) || fail 'The bound observation VM identity or network policy could not be verified.'
+state stop >/dev/null || fail 'The bound observation VM identity could not be verified.'
 trap finish EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+phase=$(state) || fail 'The bound observation VM network policy could not be verified.'
 if [[ $phase == stopping ]]; then
   stop_and_confirm || fail 'Previous observation VM stop is incomplete.'
   phase=stopped
@@ -134,7 +153,17 @@ edge=/home/user/repo/edge
 bun=/home/user/toolchain/node_modules/.bin/bun
 cli=packages/oracles/src/observation-command.ts
 data=/home/user/observations
-remote 540 "umask 077; cd $edge && $bun --no-env-file $cli capture $mode $data >$data/$mode-last-capture.log 2>&1" ||
+roles=/home/user/observation-roles
+capture="$bun --no-env-file $cli capture $mode $data"
+judge="$bun --no-env-file $edge/$cli judge $mode $data"
+if [[ $mode == candidate ]]; then
+  bun=/home/user/.bun/bin/bun
+  roles=/home/user/candidate-observation-roles
+  data=/home/user/candidate-observations
+  capture="$bun --no-env-file packages/oracles/src/sync-candidate-witness.ts due $data $version"
+  judge="$bun --no-env-file $edge/packages/oracles/src/judge-candidate-witness.ts $data $version"
+fi
+remote 540 "umask 077; cd $edge && $capture >$data/$mode-last-capture.log 2>&1" ||
   fail 'Observation capture failed. The next scheduled wake retries outstanding slots.'
 
 # Exit 42 is emitted only when this capture has no verified final. The judge runs
@@ -142,8 +171,8 @@ remote 540 "umask 077; cd $edge && $bun --no-env-file $cli capture $mode $data >
 rc=0
 remote 120 "umask 077; if ! test -f $data/$mode-final.verified; then exit 42; fi
   sudo -n systemd-run --quiet --pipe --wait --collect -p User=user -p PrivateNetwork=yes \
-    -p InaccessiblePaths=/home/user/observation-roles -p WorkingDirectory=$edge -p UMask=0077 \
-    $bun --no-env-file $edge/$cli judge $mode $data >$data/$mode-last-judge.log 2>&1 || exit 1" || rc=$?
+    -p InaccessiblePaths=$roles -p WorkingDirectory=$edge -p UMask=0077 \
+    $judge >$data/$mode-last-judge.log 2>&1 || exit 1" || rc=$?
 case "$rc" in
   0) judged=1 ;;
   42)
