@@ -34,6 +34,8 @@ import { createFormInbox } from "./migrations/form-inbox.ts";
 
 import { createAlertHandoff } from "./migrations/alert-handoff.ts";
 
+import { createBillingHandoff } from "./migrations/billing-handoff.ts";
+
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
     "1_inventory": createInventory,
@@ -63,6 +65,7 @@ const migrate = PgMigrator.run({
     "25_tulsa_pairing": createTulsaPairing,
     "26_default_count_receipt": createDefaultCountReceipt,
     "27_alert_handoff": createAlertHandoff,
+    "28_billing_handoff": createBillingHandoff,
   }),
 });
 

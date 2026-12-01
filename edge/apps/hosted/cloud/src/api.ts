@@ -1,3 +1,5 @@
+import { sandboxWebhook, sandboxWebhookKey } from "./subscriptions/polar-shadow.ts";
+import { receiveShadowDelivery } from "./subscriptions/polar-shadow-route.ts";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
 import { AlchemyContext } from "alchemy/AlchemyContext";
@@ -86,12 +88,19 @@ export default Api.make(
 
     const { dev } = yield* AlchemyContext;
 
+    const webhook = yield* sandboxWebhook.pipe(Effect.orDie);
+
+    const env = {
+      ...(yield* telemetryBindings),
+      [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
+    };
+
     const props = {
       main: import.meta.url,
       build: workerBuild,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat" as const] },
       workersDev: true,
-      env: { ...(yield* telemetryBindings), [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
+      env: Option.isSome(webhook) ? { ...env, [sandboxWebhookKey]: webhook.value } : env,
     };
 
     if (dev) return props;
@@ -124,6 +133,7 @@ export default Api.make(
           req.method === "POST" &&
           (path === "/internal/search" || path === "/internal/buyer-search");
 
+        const shadow = req.method === "POST" && path === "/internal/polar/shadow";
         const matching = req.method === "POST" && path === "/internal/alert-match";
 
         const read = req.method === "GET" || req.method === "HEAD";
@@ -139,6 +149,7 @@ export default Api.make(
           !ready &&
           !searching &&
           !matching &&
+          !shadow &&
           !catalog &&
           !slug
         )
@@ -165,6 +176,12 @@ export default Api.make(
                 }),
               ),
             ),
+          );
+
+        if (shadow)
+          return yield* receiveShadowDelivery.pipe(
+            Effect.provide(database),
+            Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
           );
 
         const directory = yard
