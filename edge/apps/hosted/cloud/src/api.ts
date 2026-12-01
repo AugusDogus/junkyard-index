@@ -1,3 +1,4 @@
+import { inboxKey, inboxKeyName, runInboxTick } from "./alert-inbox/route.ts";
 import { sandboxWebhook, sandboxWebhookKey } from "./subscriptions/polar-shadow.ts";
 import { receiveShadowDelivery } from "./subscriptions/polar-shadow-route.ts";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
@@ -90,17 +91,23 @@ export default Api.make(
 
     const webhook = yield* sandboxWebhook.pipe(Effect.orDie);
 
+    const inbox = yield* inboxKey.pipe(Effect.orDie);
+
     const env = {
       ...(yield* telemetryBindings),
       [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
     };
+
+    const protectedEnv = Option.isSome(inbox) ? { ...env, [inboxKeyName]: inbox.value } : env;
 
     const props = {
       main: import.meta.url,
       build: workerBuild,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat" as const] },
       workersDev: true,
-      env: Option.isSome(webhook) ? { ...env, [sandboxWebhookKey]: webhook.value } : env,
+      env: Option.isSome(webhook)
+        ? { ...protectedEnv, [sandboxWebhookKey]: webhook.value }
+        : protectedEnv,
     };
 
     if (dev) return props;
@@ -134,6 +141,7 @@ export default Api.make(
           (path === "/internal/search" || path === "/internal/buyer-search");
 
         const shadow = req.method === "POST" && path === "/internal/polar/shadow";
+        const inbox = req.method === "POST" && path === "/internal/alerts/test-inbox";
         const matching = req.method === "POST" && path === "/internal/alert-match";
 
         const read = req.method === "GET" || req.method === "HEAD";
@@ -149,6 +157,7 @@ export default Api.make(
           !ready &&
           !searching &&
           !matching &&
+          !inbox &&
           !shadow &&
           !catalog &&
           !slug
@@ -167,6 +176,19 @@ export default Api.make(
                 path === "/internal/dashboard-search" ? "search" : "filters",
               ),
             ),
+            Effect.provide(database),
+            Effect.catch(() =>
+              Effect.succeed(
+                HttpServerResponse.empty({
+                  status: 503,
+                  headers: { "cache-control": "private, no-store" },
+                }),
+              ),
+            ),
+          );
+
+        if (inbox)
+          return yield* runInboxTick.pipe(
             Effect.provide(database),
             Effect.catch(() =>
               Effect.succeed(

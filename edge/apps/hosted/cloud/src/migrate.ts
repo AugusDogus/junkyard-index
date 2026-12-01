@@ -42,6 +42,8 @@ import { createPolarWriter } from "./migrations/polar-writer.ts";
 
 import { recordPolarDeliveryOrder } from "./migrations/polar-delivery-order.ts";
 
+import { createAlertInbox } from "./migrations/alert-inbox.ts";
+
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
     "1_inventory": createInventory,
@@ -75,6 +77,7 @@ const migrate = PgMigrator.run({
     "29_polar_admission": createPolarAdmission,
     "30_polar_writer": createPolarWriter,
     "31_polar_delivery_order": recordPolarDeliveryOrder,
+    "32_alert_test_inbox": createAlertInbox,
   }),
 });
 
