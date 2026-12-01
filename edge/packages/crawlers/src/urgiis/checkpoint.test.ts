@@ -249,3 +249,49 @@ test("keeps exactly one full response of headroom at the source budget boundarie
   expect(hasUrgiisReadBudget(URGIIS_SOURCE_REQUESTS, 0)).toBe(false);
   expect(hasUrgiisReadBudget(0, URGIIS_SOURCE_BYTES - URGIIS_DOCUMENT_BYTES + 1)).toBe(false);
 });
+
+test("a capped model receipt stops new and resumed checkpoints before another read", async () => {
+  const capped = [
+    ...rows.slice(0, 3),
+    page(
+      make,
+      '<div id="iiscont"><div id="menumodellist"><a href="' +
+        model +
+        '">MODEL<span class="badge">52</span></a></div></div>',
+    ),
+    page(
+      model,
+      '<div id="iiscont">' +
+        '<div class="card-price"><div class="car-details"></div></div>'.repeat(30) +
+        "</div>",
+    ),
+    ...rows.slice(5),
+  ];
+
+  const saved = new Map<number, UrgiisEvidence>();
+  const sent: number[] = [];
+
+  const storage = {
+    ...reservations(),
+    read: (ordinal: number) => Promise.resolve(saved.get(ordinal)),
+    append: async (ordinal: number, receipt: UrgiisEvidence) => {
+      saved.set(ordinal, receipt);
+    },
+  };
+
+  const read = async (ordinal: number) => {
+    sent.push(ordinal);
+
+    return capped[ordinal];
+  };
+
+  for (let run = 0; run < 2; run++) {
+    const failure = await Effect.runPromise(
+      Effect.flip(advanceUrgiisCheckpoint(tenant, firstCheckpoint, read, storage)),
+    );
+
+    expect(failure.message).toContain("30-card");
+    expect(saved.has(4)).toBe(true);
+    expect(sent).toEqual([0, 1, 2, 3, 4]);
+  }
+});

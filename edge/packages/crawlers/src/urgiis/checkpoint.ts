@@ -2,12 +2,14 @@ import { Effect, Schema } from "effect";
 import { hasUrgiisReadBudget, URGIIS_SOURCE_BYTES, URGIIS_SOURCE_REQUESTS } from "./limits.ts";
 import {
   evidenceControls,
+  evidenceRecords,
   parseEvidence,
   taskUrl,
   type SavedUrgiisDocument,
   type UrgiisEvidence,
   type UrgiisTask,
 } from "./evidence.ts";
+import { checkUrgiisModel } from "./census.ts";
 import { UrgiisControl } from "./record.ts";
 import type { UrgiisTenant } from "./tenant.ts";
 
@@ -153,6 +155,9 @@ export function advanceUrgiisCheckpoint(
           if (receipt.url !== url || receipt.kind !== task.kind)
             throw new Error("Saved IIS receipt differs from the expected native route");
         }
+
+        // A stored response must reach the same verdict after a lost write acknowledgement.
+        if (task.kind === "model") checkUrgiisModel(task.model, evidenceRecords(receipt).length);
 
         const makes = opening && task.kind === "makes" ? evidenceControls(receipt) : state.makes;
 
