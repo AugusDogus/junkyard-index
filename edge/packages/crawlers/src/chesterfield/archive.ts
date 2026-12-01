@@ -179,7 +179,27 @@ export function readChesterfieldArchive(root: string) {
         },
       });
 
-      return { census, catalog, manifestSha256: digest(raw) };
+      const formUrl = (make: string) =>
+        "https://chesterfieldauto.com/search-our-inventory-by-location?SelectedMake.Id=" + make;
+
+      const response = (method: "GET" | "POST", url: string, bodySha256: string) => ({
+        method,
+        urlSha256: digest(Buffer.from(url)),
+        bodySha256,
+      });
+
+      const nativeResponses = [
+        response("GET", formUrl("298"), input.opening["298"].sha256),
+        response("GET", "https://chesterfieldauto.com/newest-cars", input.newest.sha256),
+        ...Object.entries(input.models).map(([make, receipt]) =>
+          response("GET", formUrl(make), receipt.sha256),
+        ),
+        ...Object.entries(input.pages).map(([query, receipt]) =>
+          response("POST", formUrl(query.slice(0, query.indexOf("/"))), receipt.sha256),
+        ),
+      ];
+
+      return { census, catalog, manifestSha256: digest(raw), nativeResponses };
     }),
   );
 }

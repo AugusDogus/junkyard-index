@@ -35,6 +35,7 @@ const Attempt = Schema.Struct({
       kind: Schema.Literal("response"),
       status: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 })),
       locationSha256: Schema.NullOr(Digest),
+      bodySha256: Schema.optionalKey(Digest),
     }),
   ]),
 });
