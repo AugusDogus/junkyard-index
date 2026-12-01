@@ -1,6 +1,6 @@
 import { URGIIS_TENANTS, urgiisModelRoute } from "../../src/urgiis/tenant.ts";
 
-export type Yard = keyof typeof URGIIS_TENANTS;
+export type Yard = keyof typeof profiles;
 
 export type Scenario = "complete" | "closing-drift" | "oversized";
 
