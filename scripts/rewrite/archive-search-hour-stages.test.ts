@@ -1,3 +1,4 @@
+import { NEXT_SEARCH_WINDOW } from "../../src/lib/search-observation-period";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
@@ -170,6 +171,85 @@ test("checks deletion at origin and resumes after interrupted conditional cleanu
     expect(removed).toEqual([first, last]);
     expect(await readFile(fileFor(dir, first))).toEqual(bytes);
     expect(await readFile(fileFor(dir, last))).toEqual(bytes);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the Dec 3 manifest, deadlines and conditional cleanup belong to its own 288 paths", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "source-stage-dec03-"));
+  const { files, store, removed } = fixture();
+  const paths = sourceStagePaths(NEXT_SEARCH_WINDOW);
+  const path = sourceStagePath(
+    { windowStart: NEXT_SEARCH_WINDOW, kind: "ssr", index: 47 },
+    "ssr",
+  );
+  const reads: string[] = [];
+  files.set(path, { bytes, etag: tag });
+  const watched = {
+    ...store,
+    read: async (name: string) => {
+      reads.push(name);
+      return store.read(name);
+    },
+  };
+  const run = (mode: "archive" | "verify" | "remove-verified", now: number) =>
+    retainSearchHourStages(mode, dir, watched, now, NEXT_SEARCH_WINDOW);
+  const end = Date.UTC(2026, 11, 8),
+    prune = Date.UTC(2026, 11, 12);
+  try {
+    await expect(run("archive", end - 1)).rejects.toThrow("collection window");
+    expect(reads).toHaveLength(0);
+    expect(await run("archive", end)).toEqual({
+      checked: 288,
+      retained: 1,
+      absent: 287,
+    });
+    expect(reads).toEqual([...paths, ...paths]);
+    const manifestPath = join(dir, "manifest.json");
+    const manifest = await readFile(manifestPath, "utf8");
+    expect(JSON.parse(manifest)).toMatchObject({
+      windowStart: NEXT_SEARCH_WINDOW,
+      files: paths.map((path) => ({ path })),
+    });
+    expect(await readFile(join(dir, "287.json"))).toEqual(bytes);
+    reads.length = 0;
+    await expect(
+      retainSearchHourStages("archive", dir, watched, prune),
+    ).rejects.toThrow("another window");
+    await expect(
+      retainSearchHourStages("remove-verified", dir, watched, prune),
+    ).rejects.toThrow("another window");
+    await expect(run("remove-verified", prune - 1)).rejects.toThrow(
+      "audit window",
+    );
+    expect(reads).toHaveLength(0);
+    expect(removed).toEqual([]);
+    expect(await readFile(manifestPath, "utf8")).toBe(manifest);
+    expect(await run("verify", prune)).toEqual({
+      checked: 288,
+      retained: 1,
+      absent: 287,
+    });
+    files.set(path, { bytes, etag: '"changed"' });
+    await expect(run("remove-verified", prune)).rejects.toThrow(
+      "differs from retained backup",
+    );
+    expect(removed).toEqual([]);
+    files.set(path, { bytes, etag: tag });
+    expect(await run("remove-verified", prune)).toEqual({
+      checked: 288,
+      retained: 1,
+      removed: 1,
+    });
+    expect(await run("remove-verified", prune)).toEqual({
+      checked: 288,
+      retained: 1,
+      removed: 0,
+    });
+    expect(removed).toEqual([path]);
+    expect(files.has(first)).toBe(true);
+    expect(files.has(last)).toBe(true);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

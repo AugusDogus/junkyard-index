@@ -8,14 +8,16 @@ import {
   SOURCE_STAGE_BYTES,
   sourceStagePaths,
 } from "../../src/server/search-hour-blob";
+import { windowExpiry } from "../../src/server/search-hour-log";
 import {
-  BUYER_EXPIRY,
-  BUYER_WINDOW_START,
-} from "../../src/server/search-hour-log";
+  FIRST_SEARCH_WINDOW,
+  NEXT_SEARCH_WINDOW,
+  type SearchWindowStart,
+} from "../../src/lib/search-observation-period";
 
 import { archiveEtag, readPrivateArchiveBlob } from "./private-archive-blob";
 
-const pruneAfter = Date.UTC(2026, 11, 10);
+const auditDuration = 9 * 24 * 3_600_000;
 const stamp = z.strictObject({
   sha256: z.string().regex(/^[a-f0-9]{64}$/u),
   bytes: z.number().int().positive(),
@@ -23,7 +25,7 @@ const stamp = z.strictObject({
 });
 const archive = z.strictObject({
   version: z.literal(1),
-  windowStart: z.literal(BUYER_WINDOW_START),
+  windowStart: z.literal([FIRST_SEARCH_WINDOW, NEXT_SEARCH_WINDOW]),
   files: z
     .array(z.strictObject({ path: z.string(), stored: stamp.nullable() }))
     .max(768),
@@ -86,9 +88,11 @@ export async function retainSearchHourStages(
   directory: string,
   store: SourceStageStore,
   now: number,
+  windowStart: SearchWindowStart = FIRST_SEARCH_WINDOW,
 ) {
   return retainFixedBlobs(mode, directory, store, now, {
-    paths: sourceStagePaths(),
+    windowStart,
+    paths: sourceStagePaths(windowStart),
     count: 288,
     limit: SOURCE_STAGE_BYTES,
   });
@@ -109,22 +113,37 @@ export async function retainFixedBlobs(
   store: SourceStageStore,
   now: number,
   collection: {
+    windowStart?: SearchWindowStart;
     paths: readonly string[];
     count: number;
     limit: number;
     verifyStamp?: (index: number, digest: string | null) => void;
   },
 ) {
-  if (now < BUYER_EXPIRY)
+  const windowStart = collection.windowStart ?? FIRST_SEARCH_WINDOW;
+  if (now < windowExpiry(windowStart))
     throw Error("The source-stage collection window is still open.");
-  if (mode === "remove-verified" && now < pruneAfter)
+  if (mode === "remove-verified" && now < windowStart + auditDuration)
     throw Error("The source-stage audit window is still open.");
   await privateDirectory(directory, mode === "archive");
   const { paths, count, limit } = collection;
   if (paths.length !== count || new Set(paths).size !== count)
     throw Error("Incomplete fixed blob roster.");
   const manifestPath = join(directory, "manifest.json");
-  let manifest: z.infer<typeof archive>;
+  // Resolve the selected manifest before touching stage files. A backup from
+  // another window cannot authorize an archive retry or conditional deletion.
+  let manifest: z.infer<typeof archive> | undefined;
+  try {
+    manifest = archive.parse(
+      JSON.parse((await diskCopy(manifestPath, 192 * 1024)).toString("utf8")),
+    );
+    if (manifest.windowStart !== windowStart)
+      throw Error(
+        "Archive manifest belongs to another window. Use its own private directory.",
+      );
+  } catch (error) {
+    if (mode !== "archive" || !hasCode(error, "ENOENT")) throw error;
+  }
   if (mode === "archive") {
     const files = [];
     for (const [i, path] of paths.entries()) {
@@ -137,16 +156,12 @@ export async function retainFixedBlobs(
     }
     manifest = archive.parse({
       version: 1,
-      windowStart: BUYER_WINDOW_START,
+      windowStart,
       files,
     });
-  } else {
-    manifest = archive.parse(
-      JSON.parse((await diskCopy(manifestPath, 192 * 1024)).toString("utf8")),
-    );
   }
   const removal: { path: string; etag: string }[] = [];
-  if (manifest.files.length !== count)
+  if (!manifest || manifest.files.length !== count)
     throw Error("Incomplete archive manifest.");
   let retained = 0;
   // Finish the entire disk and remote preflight before the first deletion.
@@ -221,8 +236,12 @@ export function privateStageStore(
 }
 
 if (import.meta.main) {
-  const [mode, directory] = z
-    .tuple([modes, z.string().min(1)])
+  const [mode, directory, next] = z
+    .tuple([
+      modes,
+      z.string().min(1),
+      z.literal("2026-12-03T00:00:00Z").optional(),
+    ])
     .parse(process.argv.slice(2));
   const token = z.string().min(1).parse(process.env.BLOB_READ_WRITE_TOKEN);
   console.log(
@@ -231,6 +250,7 @@ if (import.meta.main) {
       directory,
       privateStageStore(token),
       Date.now(),
+      next ? NEXT_SEARCH_WINDOW : FIRST_SEARCH_WINDOW,
     ),
   );
 }
