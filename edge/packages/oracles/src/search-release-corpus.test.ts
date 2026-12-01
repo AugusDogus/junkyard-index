@@ -99,7 +99,7 @@ test("joins a historical tie to the two actual VINs and the measured offset", as
     }),
     rosters: [
       {
-        roster: rawFile({ ...identity, vins: [first, other] }),
+        roster: rawFile({ ...identity, vins: [other, first] }),
         receipt: rawFile({
           ...identity,
           countPrecision: "exact",
@@ -300,4 +300,41 @@ test("contradictory replay and response precision fails on the captured request"
   );
 
   expect(judged).toMatchObject({ failed: 1, passed: 0, unknown: 0 });
+});
+
+test("reconciled turnover on a partial page leaves the new roster digest unknown", async () => {
+  const corpus = rawFile([
+    {
+      ...recorded,
+      requestHitCount: "2",
+      responseBody: JSON.stringify({ hits: [{ vin: first, objectID: first }], nbHits: 2 }),
+    },
+  ]);
+
+  const replay = rawFile({
+    results: [{ ...candidate, expected: 2, actual: 2, scanned: 2, responseCountMatches: true }],
+  });
+
+  const receipt = rawFile({
+    ...identity,
+    countPrecision: "exact",
+    historical: 2,
+    recordedCount: 2,
+    indexed: 2,
+    shared: 1,
+    departed: 1,
+    laterArrivals: 1,
+    otherAdditions: 0,
+    retainedOutsideResult: 0,
+    scan: { n: 2, missing: 0, unexpected: 0 },
+    missingRecordedIds: 0,
+    recordedIds: 1,
+  });
+
+  const rosters = [{ roster: rawFile({ ...identity, vins: [other, first] }), receipt }];
+  const result = await Effect.runPromise(judgeSearchReleaseCorpus({ corpus, replay, rosters }));
+  expect(result.rows[0]).toMatchObject({
+    state: "passed",
+    response: { nbHits: 2, orderedVins: [first], eligibleSha256: null },
+  });
 });
