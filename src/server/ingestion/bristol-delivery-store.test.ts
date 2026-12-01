@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { ListBlobResult, PutBlobResult } from "@vercel/blob";
 import {
   bristolDeliveryWriter,
+  captureBristolDeliveries,
   readBristolDeliveries,
 } from "./bristol-delivery-store";
 import { bristolStepPrefix } from "./bristol-delivery-receipt";
@@ -105,6 +106,16 @@ test("reads both receipt pages with exact scope, size and object provenance", as
     { reports: [batch], failedReportIds: [] },
   );
   expect(pages).toHaveLength(0);
+});
+
+test("retains the native source attempt that contributed each verified dispatch", async () => {
+  const actual = await captureBristolDeliveries(
+    [step],
+    "fixture",
+    source([{ blobs: [plan.metadata, terminal.metadata], hasMore: false }]),
+  );
+  expect(actual.sourceReports).toEqual([{ ...batch, owner: step }]);
+  expect(actual.deliveries.reports).toEqual([batch]);
 });
 
 test("rejects absent cursors, missing, cross-step, oversized or replaced objects and partial bodies", async () => {
