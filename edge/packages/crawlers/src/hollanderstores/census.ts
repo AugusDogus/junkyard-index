@@ -16,6 +16,7 @@ import { hollanderVin } from "./vin.ts";
 import { HOLLANDER_YARDS, hollanderPageCount, type HollanderYard } from "./yards.ts";
 
 interface Inputs {
+  startedAt?: number;
   nowYear: number;
   previousAcceptedCount: number | null;
   previousLiveCount: (publishing: readonly string[]) => Promise<number>;
@@ -50,7 +51,7 @@ async function load(yard: HollanderYard, read: Inputs["readOpening"]) {
 function checkLifetime(startedAt: number) {
   const age = Date.now() - startedAt;
 
-  if (age < 0 || age > 2 * 60 * 60 * 1000)
+  if (!Number.isSafeInteger(startedAt) || age < 0 || age > 2 * 60 * 60 * 1000)
     throw new Error(
       "Two-hour census lifetime expired; preserve inventory and restart after inspecting freshness",
     );
@@ -138,7 +139,7 @@ export function hollanderCensus(options: Inputs) {
       });
     }
 
-    const startedAt = Date.now();
+    const startedAt = options.startedAt ?? Date.now();
     const index = yield* indexOpenings(options, startedAt);
 
     const requests = {
