@@ -1,0 +1,11 @@
+[Unit]
+Description=Capture December 3 Junkyard Index %i search observations on Boat
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/bash %h/.local/libexec/junkyard-observations-dec03/wake.sh %i 2026-12-03T00:00:00Z
+TimeoutStartSec=45min
+TimeoutStopSec=5min
+Restart=on-failure
+RestartSec=15min
