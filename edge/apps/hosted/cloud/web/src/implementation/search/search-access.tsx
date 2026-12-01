@@ -10,7 +10,7 @@ const userAgent = createIsomorphicFn()
 
 // Match the production guest policy, including Cubot phones whose names contain "bot".
 const nonPerson =
-  /(?<!cu)bot\b|(?<!cu)bot[/_]|crawl|spider|slurp|facebookexternalhit|embedly|whatsapp|preview|inspectiontool|lighthouse|headless|curl\/|wget\/|python-|scrapy|okhttp|java\/|go-http-client|axios\/|node-fetch|undici/i;
+  /(?:^|[^u]|(?:^|[^c])u)bot(?:\b|[/_])|crawl|spider|slurp|facebookexternalhit|embedly|whatsapp|preview|inspectiontool|lighthouse|headless|curl\/|wget\/|python-|scrapy|okhttp|java\/|go-http-client|axios\/|node-fetch|undici/i;
 
 export function isCrawler() {
   const agent = userAgent()?.trim();

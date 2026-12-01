@@ -124,20 +124,23 @@ function softenCaps(name: string): string {
 
   return name
     .replace(/\b[A-Z]{4,}\b/g, titleCase)
-    .replace(/(?<!\S)[A-Z]{2,3}(?!\S)/g, (word: string, offset: number, whole: string) => {
-      const before = whole.slice(0, offset).trim();
-      const after = whole.slice(offset + word.length).trim();
+    .replace(
+      /(^|\s)([A-Z]{2,3})(?=\s|$)/g,
+      (match: string, space: string, word: string, offset: number, whole: string) => {
+        const before = whole.slice(0, offset).trim();
+        const after = whole.slice(offset + match.length).trim();
 
-      if (word === "AND" && before && after) return "and";
+        if (word === "AND" && before && after) return space + "and";
 
-      if (before && SHORT_WORDS_AFTER.has(word)) return titleCase(word);
+        if (before && SHORT_WORDS_AFTER.has(word)) return space + titleCase(word);
 
-      if (!before && after && SHORT_WORDS_OPENING.has(word)) return titleCase(word);
+        if (!before && after && SHORT_WORDS_OPENING.has(word)) return space + titleCase(word);
 
-      if (!before && word === "LE" && LE_MODELS.test(after)) return titleCase(word);
+        if (!before && word === "LE" && LE_MODELS.test(after)) return space + titleCase(word);
 
-      return word;
-    });
+        return match;
+      },
+    );
 }
 
 // Values providers put in the model field that name no model.
@@ -197,7 +200,7 @@ function withoutLabels(model: string): string {
   }
 
   // A door count glued to the model ("CIVIC4DR").
-  const last = (words[end - 1] ?? "").replace(/\.$/, "").replace(/(?<=[A-Za-z])[2-5]DR$/i, "");
+  const last = (words[end - 1] ?? "").replace(/\.$/, "").replace(/([A-Za-z])[2-5]DR$/i, "$1");
 
   if (end === words.length && last === words[end - 1]) return model.trim();
 

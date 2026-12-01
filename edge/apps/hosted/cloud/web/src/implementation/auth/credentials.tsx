@@ -85,16 +85,9 @@ export function Credentials({ page, destination, ready }: Props) {
         additionalData: signup ? { termsVersion } : undefined,
       });
 
-      const url = result.data?.url && URL.parse(result.data.url);
+      const url = AuthPage.discordAuthorization(result.data?.url);
 
-      if (
-        url &&
-        url.origin === "https://discord.com" &&
-        !url.username &&
-        !url.password &&
-        url.pathname === "/api/oauth2/authorize"
-      )
-        window.location.assign(url.href);
+      if (url) window.location.assign(url);
       else setError(result.error?.message || "Could not connect to Discord. Try again.");
     } catch {
       setError("An unexpected error occurred");
