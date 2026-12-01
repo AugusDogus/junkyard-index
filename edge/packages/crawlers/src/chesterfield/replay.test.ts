@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { Effect, Schema } from "effect";
-import { join } from "node:path";
-import { createHash } from "node:crypto";
-import { discoverChesterfield } from "./discovery.ts";
-import { gunzipSync } from "node:zlib";
+import { readChesterfieldArchive } from "./archive.ts";
 import {
   type ChesterfieldEvidence,
   ChesterfieldEvidenceError,
@@ -13,21 +14,6 @@ import {
 } from "./census.ts";
 
 const archive = process.env.CHESTERFIELD_REPLAY;
-const digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
-
-const nativeReceipt = Schema.Struct({
-  bytes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 8_000_000 })),
-  sha256: digest,
-});
-
-const manifest = Schema.Struct({
-  catalog: ChesterfieldCatalog,
-  pages: Schema.Record(Schema.String, nativeReceipt),
-  photos: Schema.Record(Schema.String, digest),
-  opening: Schema.Record(Schema.String, nativeReceipt),
-  models: Schema.Record(Schema.String, nativeReceipt),
-  newest: nativeReceipt,
-});
 
 const controls = ["Richmond", "Fort Lee", "Southside"].map((yard) => ({
   yard,
@@ -74,124 +60,96 @@ test("refuses duplicate queries and missing or corrupt archived responses before
   expect(reads).toBe(1);
 });
 
+test("refuses a symlink or oversized manifest before parsing the archive", async () => {
+  const root = await mkdtemp(join(tmpdir(), "chesterfield-manifest-"));
+
+  try {
+    const manifest = join(root, "manifest.json");
+    await writeFile(join(root, "other"), "{}");
+    await symlink("other", manifest);
+
+    const linked = await Effect.runPromise(readChesterfieldArchive(root).pipe(Effect.flip));
+    expect(linked.message).toContain("nonregular or oversized");
+
+    await rm(manifest);
+    await writeFile(manifest, Buffer.alloc(8_000_001));
+    const oversized = await Effect.runPromise(readChesterfieldArchive(root).pipe(Effect.flip));
+    expect(oversized.message).toContain("nonregular or oversized");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(!archive)(
   "replays the complete dated catalog, verified photos and canonical publication",
   async () => {
     if (!archive) throw new Error("Set CHESTERFIELD_REPLAY to the private archive.");
 
-    const input = Schema.decodeUnknownSync(manifest)(
-      await Bun.file(join(archive, "manifest.json")).json(),
+    const { census, catalog, manifestSha256 } = await Effect.runPromise(
+      readChesterfieldArchive(archive),
     );
 
-    let pages = 0,
-      photos = 0;
+    const manifestBytes = await readFile(join(archive, "manifest.json"));
 
-    const evidence: ChesterfieldEvidence = {
-      page: (query) =>
-        Effect.tryPromise({
-          try: async () => {
-            const receipt = input.pages[query.makeId + "/" + query.modelId];
-
-            if (!receipt) throw new Error("Missing query receipt.");
-
-            const bytes = gunzipSync(
-              await Bun.file(join(archive, "native", receipt.sha256 + ".html.gz")).arrayBuffer(),
-              { maxOutputLength: receipt.bytes },
-            );
-
-            pages++;
-
-            return { bytes, sha256: receipt.sha256, length: receipt.bytes };
-          },
-          catch: () =>
-            new ChesterfieldEvidenceError({ message: "Missing or oversized archived inventory." }),
-        }),
-      photo: (blob) =>
-        Effect.tryPromise({
-          try: async () => {
-            const sha256 = input.photos[blob];
-
-            if (!sha256) throw new Error("Missing photo binding.");
-            const file = Bun.file(join(archive, "photo", sha256));
-
-            if (file.size > 4_000_000) throw new Error("Oversize.");
-            photos++;
-
-            return { bytes: new Uint8Array(await file.arrayBuffer()), sha256 };
-          },
-          catch: () =>
-            new ChesterfieldEvidenceError({ message: "Missing archived photo binding or bytes." }),
-        }),
-    };
-
-    const rawDiscovery = (r: typeof nativeReceipt.Type | undefined) =>
-      Effect.tryPromise({
-        try: async () => {
-          if (!r) throw new Error("Missing native discovery receipt.");
-
-          const bytes = gunzipSync(
-            await Bun.file(join(archive, "native", r.sha256 + ".html.gz")).arrayBuffer(),
-            { maxOutputLength: r.bytes },
-          );
-
-          assert.equal(bytes.length, r.bytes);
-          assert.equal(createHash("sha256").update(bytes).digest("hex"), r.sha256);
-
-          return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-        },
-        catch: () =>
-          new ChesterfieldEvidenceError({
-            message: "Archived discovery receipt is missing or corrupt.",
-          }),
-      });
-
-    const discovery = await Effect.runPromise(
-      discoverChesterfield({
-        session: rawDiscovery(Object.values(input.opening)[0]),
-        newest: rawDiscovery(input.newest),
-        models: (make) => rawDiscovery(input.models[make]),
-      }),
+    const expected = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(
+      await readFile(join(archive, "expected.json"), "utf8"),
     );
 
-    assert.deepEqual(discovery.directory, input.catalog.directory);
-    assert.deepEqual(discovery.queries, input.catalog.queries);
-    assert.deepEqual(discovery.controls, input.catalog.controls);
-    assert.equal(discovery.yards.length, 3);
-    const result = await Effect.runPromise(replayChesterfield(input.catalog, evidence));
+    assert.deepEqual(census.vehicles, expected);
+    expect(manifestSha256).toBe(createHash("sha256").update(manifestBytes).digest("hex"));
+    expect(catalog.queries).toHaveLength(2138);
+    expect(census.vehicles.filter((vehicle) => vehicle.imageUrl !== null)).toHaveLength(2226);
+    expect(census.observedVins).toEqual([]);
+    expect(census.recordsProcessed).toBe(2269);
+    expect(census.recordsRejected).toBe(7);
+    expect(census.duplicateVehicles).toBe(25);
 
-    const expected: Schema.Json = Schema.decodeUnknownSync(Schema.Json)(
-      await Bun.file(join(archive, "expected.json")).json(),
-    );
+    const scratch = await mkdtemp(join(tmpdir(), "chesterfield-replay-"));
 
-    assert.deepEqual(result.vehicles, expected);
-    expect(pages).toBe(2138);
-    expect(photos).toBe(2226);
-    expect(result.observedVins).toEqual([]);
-    expect(result.recordsProcessed).toBe(2269);
-    expect(result.recordsRejected).toBe(7);
-    expect(result.duplicateVehicles).toBe(25);
+    try {
+      const manifest = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(
+        manifestBytes.toString("utf8"),
+      );
 
-    const tampered = {
-      ...evidence,
-      photo: (id: string) =>
-        evidence.photo(id).pipe(Effect.map((photo) => ({ ...photo, sha256: "0".repeat(64) }))),
-    };
+      const photos = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String))(
+        manifest.photos,
+      );
 
-    const brokenPhoto = await Effect.runPromise(
-      replayChesterfield(input.catalog, tampered).pipe(Effect.flip),
-    );
+      const wrongHash = "0".repeat(64);
 
-    expect(brokenPhoto.message).toContain("Preserved Chesterfield photo");
+      const damaged = {
+        ...manifest,
+        photos: Object.fromEntries(Object.keys(photos).map((id) => [id, wrongHash])),
+      };
 
-    const controls = input.catalog.controls.map((row, i) =>
-      i === 0 ? { ...row, identity: "0".repeat(64) } : row,
-    );
+      await cp(join(archive, "native"), join(scratch, "native"), { recursive: true });
+      await mkdir(join(scratch, "photo"));
+      await writeFile(join(scratch, "photo", wrongHash), "damaged photo");
+      await writeFile(join(scratch, "manifest.json"), JSON.stringify(damaged));
 
-    const absentControl = await Effect.runPromise(
-      replayChesterfield({ ...input.catalog, controls }, evidence).pipe(Effect.flip),
-    );
+      const brokenPhoto = await Effect.runPromise(
+        readChesterfieldArchive(scratch).pipe(Effect.flip),
+      );
 
-    expect(absentControl.message).toContain("newest-car control");
+      expect(brokenPhoto.message).toContain("Preserved Chesterfield photo");
+
+      const controls = catalog.controls.map((row, i) =>
+        i === 0 ? { ...row, identity: wrongHash } : row,
+      );
+
+      await writeFile(
+        join(scratch, "manifest.json"),
+        JSON.stringify({ ...manifest, catalog: { ...catalog, controls } }),
+      );
+
+      const absentControl = await Effect.runPromise(
+        readChesterfieldArchive(scratch).pipe(Effect.flip),
+      );
+
+      expect(absentControl.message).toContain("newest-car control");
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   },
   300_000,
 );
