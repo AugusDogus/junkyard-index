@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
 import { Effect, Result } from "effect";
 import { closePullapartYard } from "./closure.ts";
-import { crawlPullapartMake, pullapartGeo, pullapartLocations, pullapartMakes } from "./crawl.ts";
+import {
+  crawlPullapartMake,
+  planPullapartMake,
+  pullapartGeo,
+  pullapartLocations,
+  pullapartMakes,
+} from "./crawl.ts";
 import type { PullapartRequest } from "./request.ts";
 import type { PullapartRead } from "./crawl-document.ts";
 import type { PullapartRow } from "./wire.ts";
@@ -136,9 +142,21 @@ test("a complete make with verified negative enrichment and an eligible cache hi
     transmission: null,
   };
 
-  const page = await Effect.runPromise(
-    crawlPullapartMake(unit, read, () => Effect.succeed([stored])),
+  const loadCached = () => Effect.succeed([stored]);
+
+  const plan = await Effect.runPromise(
+    planPullapartMake(
+      { day: unit.day, locationId: location.locationID, makeId: make.makeID },
+      read,
+      loadCached,
+    ),
   );
+
+  expect(requested.splice(0)).toEqual(["search"]);
+  expect(plan.enrichments).toEqual([
+    { locID: row.locID, ticketID: row.ticketID, lineID: row.lineID },
+  ]);
+  const page = await Effect.runPromise(crawlPullapartMake(unit, read, loadCached));
 
   expect(requested).toEqual(["search", "detail", "image"]);
   expect(page.vehicles.map((v) => v.vin)).toEqual([row.vin, second.vin]);
