@@ -157,7 +157,9 @@ const serve = Effect.fnUntraced(function* (
 
   const viewerRequest = path === "/api/dashboard/viewer";
 
-  if (viewerRequest && request.method !== "GET")
+  const mapPreferenceRequest = path === "/api/map/location-preference";
+
+  if ((viewerRequest || mapPreferenceRequest) && request.method !== "GET")
     return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
 
   if (request.method !== "GET" && request.method !== "HEAD")
@@ -166,6 +168,12 @@ const serve = Effect.fnUntraced(function* (
   const route = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
 
   if (path !== route && !path.startsWith("//")) return redirect(route + url.search);
+
+  if (mapPreferenceRequest) {
+    const cookie = sessionCookie(request.headers.cookie);
+
+    return yield* HttpServerResponse.json(cookie ? yield* account.mapPreference(cookie) : null);
+  }
 
   const protectedPage = protectedRoute(url);
 

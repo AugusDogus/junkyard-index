@@ -34,6 +34,7 @@ const publicApis = new Set([
   "/api/dashboard/viewer",
   "/api/dashboard/zip",
   "/api/visitor-location",
+  "/api/map/location-preference",
 ]);
 
 export const isBuyerRead = (path: string, documents: ReadonlySet<string>) =>

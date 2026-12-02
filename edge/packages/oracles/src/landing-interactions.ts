@@ -20,6 +20,8 @@ async function loadAssets(page: Page, dist: string, location: { lat: number; lng
 
     if (url.pathname === "/api/visitor-location") return route.fulfill({ json: { location } });
 
+    if (url.pathname === "/api/map/location-preference") return route.fulfill({ json: null });
+
     if (url.pathname === "/api/dashboard/viewer") return route.fulfill({ json: { kind: "guest" } });
 
     if (url.pathname === "/search")
@@ -122,6 +124,30 @@ export async function checkLandingInteractions(
     await page.goto(origin + "/map");
     const yards = await mapInteractions(page, mobile, nearest);
     equal(yards, recorded.length);
+
+    if (!mobile) {
+      const saved = recorded.find((yard) => yard.lat !== first.lat && yard.lng !== first.lng);
+      ok(saved);
+      const list = page.getByRole("list", { name: "Yard directory results" });
+      const firstYard = list.getByRole("listitem").first();
+      await page.evaluate((yard) => {
+        localStorage.setItem(
+          "junkyard-index:location-preference",
+          JSON.stringify({
+            mode: "zip",
+            zipCode: "10001",
+            lat: yard.lat,
+            lng: yard.lng,
+          }),
+        );
+      }, first);
+      await page.route("**/api/map/location-preference", (route) =>
+        route.fulfill({ json: { origin: { lat: saved.lat, lng: saved.lng } } }),
+      );
+      await page.goto(origin + "/map");
+      await firstYard.getByTitle(saved.name, { exact: true }).waitFor();
+    }
+
     await page.goto(origin);
     await page.waitForFunction(() => !document.querySelector("astro-island[ssr]"));
     const cards = page.locator("#recent-vehicles .recent-vehicles a");

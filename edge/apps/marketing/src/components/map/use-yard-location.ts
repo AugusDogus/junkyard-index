@@ -5,6 +5,7 @@ import {
   parseStoredLocationPreference,
   type StoredLocationPreference,
 } from "./map-location.ts";
+import { useAccountMapPreference } from "./use-account-map-preference.ts";
 import type { YardLocation } from "./yard-directory.ts";
 
 type LocationRequest =
@@ -27,13 +28,16 @@ export function useYardLocation(approximateLocation: YardLocation | null) {
     }
   }, []);
 
-  const preference = localPreference;
+  const accountPreference = useAccountMapPreference();
 
-  const savedLocation =
-    preference?.mode === "zip" && preference.zipCode && hasFiniteCoordinates(preference)
-      ? { lat: preference.lat, lng: preference.lng }
+  const localLocation =
+    localPreference?.mode === "zip" &&
+    localPreference.zipCode &&
+    hasFiniteCoordinates(localPreference)
+      ? { lat: localPreference.lat, lng: localPreference.lng }
       : null;
 
+  const savedLocation = accountPreference === null ? localLocation : accountPreference.origin;
   const location = browserLocation ?? savedLocation ?? approximateLocation;
 
   const requestLocation = () => {

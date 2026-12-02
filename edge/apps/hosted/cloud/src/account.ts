@@ -1,3 +1,4 @@
+import { readMapPreference } from "./account/map-preference.ts";
 import { readSavedSearches, writeSavedSearch } from "./account/saved-searches/service.ts";
 import {
   sandboxBilling,
@@ -14,6 +15,7 @@ import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { accountSession, sessionIdentity } from "./account/session.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { Account } from "./infrastructure/account-worker.ts";
+import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { accountBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
 
 const keyName = "PARALLEL_AUTH_SECRET";
@@ -48,6 +50,7 @@ export default Account.make(
       main: import.meta.url,
       workersDev: false,
       build: accountBuild,
+      ...(yield* workerArtifact("ACCOUNT", "account.js")),
       compatibility: marketingCompatibility,
       env: Option.isSome(billingConfig)
         ? { ...env, [sandboxBillingKey]: billingConfig.value }
@@ -87,6 +90,16 @@ export default Account.make(
           Effect.flatMap((secret) => unsubscribe(input, secret)),
           Effect.provide(database),
           Effect.mapError(() => unavailable("unsubscribe")),
+        ),
+      mapPreference: (cookie) =>
+        signer.pipe(
+          Effect.flatMap((secret) => accountSession(cookie, secret)),
+          Effect.flatMap((userId) =>
+            userId === null ? Effect.succeed(null) : readMapPreference(userId),
+          ),
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.mapPreference")),
+          Effect.mapError(() => unavailable("mapPreference")),
         ),
       formEmail: (cookie) =>
         signer.pipe(

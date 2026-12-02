@@ -8,7 +8,8 @@ type Operation =
   | "api.read"
   | "api.search"
   | "dashboard.render"
-  | "account.viewer";
+  | "account.viewer"
+  | "account.mapPreference";
 
 const knownFailure = Schema.decodeUnknownOption(
   Schema.Struct({
