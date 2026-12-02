@@ -23,6 +23,7 @@ class Boat:
         self.folder = remote
         self.phase = "stopped"
         self.creator_logins = False
+        self.name = "junkyard-index-observation-dec01"
         self.pending = False
         self.calls = []
         self.drop = False
@@ -33,7 +34,7 @@ class Boat:
         if action == "info":
             waiting = self.phase == "stopped" or self.pending
             self.pending = False
-            return {"sandbox": {"id": VM, "name": "junkyard-index-observation-dec01",
+            return {"sandbox": {"id": VM, "name": self.name, "type": "small",
                 "holdsCreatorLogins": self.creator_logins, "monitoring": False, "snapshots": True,
                 "state": self.phase, "network": {"allow": ["junkyardindex.com"], "mode": "allow",
                 "inbound": "boat-only", "status": "pending" if waiting else "enforced",
@@ -189,6 +190,38 @@ class ArchiveTest(unittest.TestCase):
         (self.dest / p.name).symlink_to(p)
         with self.assertRaises(OSError):
             a.keep(self.fd, p.name, data)
+
+    def test_dec03_rejects_old_markers_identity_and_manifest(self):
+        self.prepare()  # Only Dec1 stream markers and manifests exist.
+        with patch.object(a, "WINDOW", a.DEC03), patch.object(a, "EXPIRES", 1796688000), \
+             patch.object(a.time, "time", return_value=1796431000):
+            a.archive(self.control, self.fd)
+            self.assertEqual(self.boat.calls, [])
+            for kind in a.KINDS:
+                a.keep(self.control, f"{VM}-{a.WINDOW}-{kind}.verified", b"durableHours=48 final=verified\n")
+            with self.assertRaisesRegex(a.ArchiveError, "identity"):
+                a.archive(self.control, self.fd)
+            self.assertEqual(self.boat.calls, ["info"])
+            self.boat.name = "junkyard-index-observation-dec03"
+            with self.assertRaisesRegex(a.ArchiveError, "evidence command"):
+                a.archive(self.control, self.fd)
+            self.assertEqual(self.boat.phase, "stopped")
+            self.assertFalse(list(self.dest.iterdir()))
+            self.prepare()
+            a.archive(self.control, self.fd)
+            receipt = json.loads((self.dest / "confirmation.json").read_bytes())
+            self.assertEqual((receipt["windowStart"], receipt["hours"]), (a.DEC03, 96))
+            self.authorize()  # Old window's filename, even with the new receipt digest.
+            self.boat.calls.clear()
+            a.archive(self.control, self.fd)
+            self.assertEqual(self.boat.calls, [])
+
+    def test_dec03_archive_outside_retention_schedule_never_reads_binding(self):
+        with patch.object(a, "WINDOW", a.DEC03):
+            for now in (1796428800, a.ARCHIVE_END):
+                with patch.object(a.time, "time", return_value=now):
+                    a.archive(-1, -1)
+        self.assertEqual(self.boat.calls, [])
 
 
 if __name__ == "__main__":

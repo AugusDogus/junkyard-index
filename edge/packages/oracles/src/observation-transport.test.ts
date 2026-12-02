@@ -22,7 +22,7 @@ test("the receipt sink compares exact bytes after an interrupted conditional cre
 
     const client = transport(roles, async (url, init) => {
       expect(url.href).toBe(
-        "https://junkyardindex.com/api/internal/rewrite/receipts/v1/1796083200000/ssr/00.json",
+        `https://junkyardindex.com/api/internal/rewrite/receipts/v1/${WINDOW_START}/ssr/00.json`,
       );
       expect(init.redirect).toBe("error");
       expect(new Headers(init.headers).get("authorization")).toBe("Bearer " + roles.receipts);

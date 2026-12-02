@@ -1,0 +1,14 @@
+[Unit]
+Description=Wake the December 3 Junkyard Index candidate observation service
+
+[Timer]
+OnCalendar=2026-12-03 01..23:16:00 UTC
+OnCalendar=2026-12-04 *:16:00 UTC
+OnCalendar=2026-12-05 00:16:00 UTC
+OnCalendar=2026-12-05..07 03,06,09,12,15,18,21:16:00 UTC
+OnCalendar=2026-12-07 23:50:00 UTC
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

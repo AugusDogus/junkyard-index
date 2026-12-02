@@ -19,7 +19,18 @@ port=$(docker inspect --format '{{(index (index .NetworkSettings.Ports "5432/tcp
 export TEST_CANDIDATE_PG="postgresql://postgres@127.0.0.1:$port/postgres"
 PG_MIGRATION_URL="$TEST_CANDIDATE_PG" bun run --cwd ../../apps/hosted/cloud migrate
 db=(docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres)
+starts=(2026-12-01T00:00:00Z 2026-12-03T00:00:00Z)
+roles=(jyi_buyer_witness_dec01 jyi_buyer_witness_dec03)
+# Keep the original unparameterized stdin invocation for the first window.
 "${db[@]}" < candidate-reader.sql
+"${db[@]}" -v window_start="${starts[1]}" < candidate-reader.sql
+for file in candidate-reader.sql candidate-reader-grants.sql; do
+  if rejected=$("${db[@]}" -v window_start=2026-12-02T00:00:00Z < "$file" 2>&1); then
+    echo "Unregistered window accepted by $file." >&2
+    exit 1
+  fi
+  [[ $rejected == *'no rows returned for'* ]]
+done
 # The table owner can issue these grants. A role with table access can produce
 # warnings and zero effective grants when its target lacks grant options.
 "${db[@]}" -v ON_ERROR_STOP=1 <<'SQL'
@@ -27,13 +38,18 @@ CREATE ROLE fixture_grantor;
 GRANT USAGE ON SCHEMA inventory, search TO fixture_grantor;
 GRANT SELECT ON ALL TABLES IN SCHEMA inventory, search TO fixture_grantor;
 SQL
-if grant_output=$( { printf '%s\n' 'SET ROLE fixture_grantor;'; cat candidate-reader-grants.sql; } |
-    "${db[@]}" 2>&1); then
-  echo 'A grant without permission from the table owner passed.' >&2
-  exit 1
-fi
-[[ $grant_output == *'Candidate reader grant verification failed'* ]]
-"${db[@]}" < candidate-reader-grants.sql
+for i in "${!starts[@]}"; do
+  window=()
+  if [[ $i != 0 ]]; then window=(-v window_start="${starts[i]}"); fi
+  if grant_output=$( { printf '%s\n' 'SET ROLE fixture_grantor;'; cat candidate-reader-grants.sql; } |
+      "${db[@]}" "${window[@]}" 2>&1); then
+    echo 'A grant without permission from the table owner passed.' >&2
+    exit 1
+  fi
+  [[ $grant_output == *'Candidate reader grant verification failed'* ]]
+  "${db[@]}" "${window[@]}" < candidate-reader-grants.sql
+  "${db[@]}" "${window[@]}" < candidate-reader-grants.sql
+done
 "${db[@]}" <<'SQL'
 BEGIN;
 INSERT INTO inventory.seed(singleton, sha256, yards, vehicles) VALUES(true, repeat('a',64), 1, 1);
@@ -47,13 +63,15 @@ CREATE TABLE account.private_test(id integer);
 COMMIT;
 SQL
 PG_MIGRATION_URL="$TEST_CANDIDATE_PG" bun run --cwd ../../apps/hosted/cloud build:search
-for denied in 'SELECT id FROM account.private_test' 'SELECT email FROM inventory.yard' \
-  'SELECT first_seen FROM search.vehicle' 'UPDATE inventory.seed SET yards = 5'; do
-  if docker exec "$container" psql -X -v ON_ERROR_STOP=1 -U jyi_buyer_witness_dec01 -d postgres \
-    -c "$denied" >/dev/null 2>&1; then
-    echo 'Candidate reader exceeded its approved grants.' >&2
-    exit 1
-  fi
+for i in "${!starts[@]}"; do
+  for denied in 'SELECT id FROM account.private_test' 'SELECT email FROM inventory.yard' \
+    'SELECT first_seen FROM search.vehicle' 'UPDATE inventory.seed SET yards = 5'; do
+    if docker exec "$container" psql -X -v ON_ERROR_STOP=1 -U "${roles[i]}" -d postgres \
+      -c "$denied" >/dev/null 2>&1; then
+      echo 'Candidate reader exceeded its approved grants.' >&2
+      exit 1
+    fi
+  done
+  JYI_SEARCH_WINDOW_START="${starts[i]}" bun run verify:candidate-witness
+  JYI_SEARCH_WINDOW_START="${starts[i]}" bun run verify:candidate-reader
 done
-bun run verify:candidate-witness
-bun run verify:candidate-reader

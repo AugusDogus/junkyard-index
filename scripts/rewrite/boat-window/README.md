@@ -29,3 +29,5 @@ When outstanding candidate work has finished, the project operator writes the SH
 The production project retires the three verifier roles December 6 at 00:00 UTC. Retention for the 288 separate source-stage keys and the 99 receipt-store keys runs inside the trusted project environment. Those Blob capabilities stay with the project. Each object present gets a private verified backup before the project's December 10 cleanup.
 
 The separate candidate instance uses its own Boat VM, role files, host allowlist and control directory. Its hourly timer starts at 01:16 UTC. [Candidate setup, capture and retention](../../../docs/runbooks/december-candidate-witness.md)
+
+The next 48 hours have separate installation, credentials, VM bindings and calendars. [December 3 and 4 observation templates](dec03/README.md)

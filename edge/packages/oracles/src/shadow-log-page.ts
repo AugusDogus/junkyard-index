@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Option, Schema } from "effect";
 import { recordedFirstHit } from "./recorded-first-hit.ts";
+import { archivedRequests, locationOptions, type ArchivedRequest } from "./shadow-request-batch.ts";
 
 import {
   ObservedRequest,
@@ -29,12 +30,6 @@ export const ArchivedLog = Schema.Struct({
   observedSubqueryCount: Schema.optional(natural),
 });
 
-const wire = Schema.Record(Schema.String, Schema.Json);
-
-const requestBatch = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ requests: Schema.Array(wire) })),
-);
-
 const responseBatch = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ results: Schema.Array(Schema.Json) })),
 );
@@ -52,19 +47,18 @@ const answer = Schema.decodeUnknownOption(
 
 const json = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json));
 
-export function decodedWire(raw: typeof wire.Type) {
+export function decodedWire(raw: ArchivedRequest) {
   const { params, ...explicit } = raw;
   const fields = new Map(Object.entries(explicit));
 
-  if (params === undefined) return explicit;
-
-  if (!Schema.is(Schema.String)(params)) return null;
+  if (params !== undefined && !Schema.is(Schema.String)(params)) return null;
 
   for (const [key, value] of new URLSearchParams(params)) {
     if (fields.has(key) || ["__proto__", "prototype", "constructor"].includes(key)) return null;
 
     if (["page", "hitsPerPage", "maxValuesPerFacet"].includes(key) && /^\d{1,6}$/u.test(value))
       fields.set(key, Number(value));
+    else if (locationOptions.includes(key) && value === "false") fields.set(key, false);
     else if (value.startsWith("[") || (key === "advancedSyntax" && value === "true")) {
       const parsed = json(value);
 
@@ -73,12 +67,15 @@ export function decodedWire(raw: typeof wire.Type) {
     } else fields.set(key, value);
   }
 
+  // Keep disabled options in the map until all duplicate keys have been checked.
+  for (const key of locationOptions) if (fields.get(key) === false) fields.delete(key);
+
   return Object.fromEntries(fields);
 }
 
 function matchesRequest(
   p: typeof ObservedPage.Type,
-  raw: typeof wire.Type,
+  raw: ArchivedRequest,
   hidden: readonly IngestionSource[],
 ) {
   const fields = decodedWire(raw);
@@ -141,7 +138,7 @@ export function compareShadowBatch(b: typeof PairedSubmission.Type, log: typeof 
     (log.observedSubqueryCount !== undefined && log.observedSubqueryCount !== b.batchSize)
   )
     return "different";
-  const requests = requestBatch(log.requestBody);
+  const requests = archivedRequests(log.requestBody);
 
   if (
     Option.isSome(requests) &&
@@ -201,7 +198,7 @@ export function compareShadowBatch(b: typeof PairedSubmission.Type, log: typeof 
 const panelRequest = Schema.decodeUnknownOption(ObservedRequest, { onExcessProperty: "error" });
 
 export function archivedPanelOrdinals(log: typeof ArchivedLog.Type) {
-  const batch = requestBatch(log.requestBody);
+  const batch = archivedRequests(log.requestBody);
 
   if (Option.isNone(batch)) return null;
   const ordinals = [];

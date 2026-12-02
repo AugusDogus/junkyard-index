@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { CaptureFailed } from "./private-capture.ts";
+import { observationPeriod } from "./search-observation-period.ts";
 import { WINDOW_START } from "./hourly-shadow-inputs.ts";
 
 export type Stream = "buyer" | "ssr";
@@ -148,7 +149,9 @@ export function transport(roles: Roles, request: Request = fetch) {
     const response = await send(sourcePath + stream + "-hour", roles[stream], {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ index }),
+      body: JSON.stringify(
+        observationPeriod.label === "dec01" ? { index } : { index, windowStart: WINDOW_START },
+      ),
     });
 
     return expectBytes(response, sizeLimit(stream));

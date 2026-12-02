@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { Redacted } from "effect";
 import { readPrivate, requirePrivateDirectory } from "./observation-files.ts";
 import { CaptureFailed } from "./private-capture.ts";
+import { observationPeriod } from "./search-observation-period.ts";
 
 const fail = () =>
   new CaptureFailed({
@@ -10,7 +11,7 @@ const fail = () =>
   });
 
 const host = "us-east-1.pg.psdb.cloud";
-const login = "jyi_buyer_witness_dec01.3nd492ai74xz";
+const login = observationPeriod.readerRole + ".3nd492ai74xz";
 const approvedAddresses = new Set(["18.208.36.32", "34.204.145.167", "35.153.56.113"]);
 
 const resolveDatabase = async () =>

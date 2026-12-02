@@ -5,10 +5,12 @@ import { ArchivedLog } from "./shadow-log-page.ts";
 import { sanitizedLog } from "./hourly-shadow-log.ts";
 import { ShadowBucket } from "./shadow-log-window.ts";
 
-export const WINDOW_START = Date.UTC(2026, 11, 1);
+import { observationPeriod } from "./search-observation-period.ts";
+
+export const WINDOW_START = observationPeriod.start;
 export const HOUR_MS = 3_600_000;
 export const WINDOW_END = WINDOW_START + 48 * HOUR_MS;
-export const EXPIRES = WINDOW_END + 72 * HOUR_MS;
+export const EXPIRES = observationPeriod.expires;
 const overlap = 601_000;
 
 type LogBrackets = { lower: typeof ArchivedLog.Type | null; upper: typeof ArchivedLog.Type | null };

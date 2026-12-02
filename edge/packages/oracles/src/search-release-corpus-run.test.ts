@@ -63,7 +63,7 @@ const archive = <A>(observations: A[]) =>
 const run = (
   input?: CorpusFile,
   versions: readonly string[] = [workerVersion],
-  from = WINDOW_START,
+  from: number = WINDOW_START,
   to = from + 24 * HOUR_MS,
 ) => Effect.runPromise(readCorpusRun(input, corpusSha256, versions, from, to));
 

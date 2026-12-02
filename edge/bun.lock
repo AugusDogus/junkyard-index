@@ -79,6 +79,7 @@
         "@xmldom/xmldom": "0.9.12",
         "cheerio": "1.2.0",
         "effect": "4.1.4",
+        "jsonc-parser": "3.3.1",
       },
       "devDependencies": {
         "fast-check": "4.9.0",
