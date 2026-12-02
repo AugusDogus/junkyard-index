@@ -1,3 +1,9 @@
+import {
+  acceptedWrenchApartChunks,
+  wrenchApartVinYardDigest,
+  type WrenchApartAcceptedArchive,
+  type WrenchApartChunkReceipt,
+} from "./wrenchapart-observed";
 import type {
   ChesterfieldAcceptedSnapshot,
   ChesterfieldChunkReceipt,
@@ -62,6 +68,10 @@ export async function validateDurableSourceRuns(params: {
   database: LibSQLDatabase;
   batchClient: Pick<Client, "batch">;
   snapshotStore: IngestionSnapshotStore;
+  retainWrenchApart?: {
+    day: string;
+    retain: (value: WrenchApartAcceptedArchive) => Promise<void>;
+  };
   retainChesterfield?: (value: ChesterfieldAcceptedSnapshot) => Promise<void>;
   /** Defaults to the current time. */
   now?: Date;
@@ -105,7 +115,13 @@ export async function validateDurableSourceRuns(params: {
   let retainAccepted:
     | ((acceptedAt: number, duplicateVehicles: number) => Promise<void>)
     | undefined;
+  let retainWrenchApart:
+    | ((acceptedAt: number, uniqueVehicles: number) => Promise<void>)
+    | undefined;
   for (const row of sourceRows) {
+    const wrenchApart =
+      row.source === "wrenchapart" ? params.retainWrenchApart : undefined;
+    const wrenchApartWinners: (WrenchApartChunkReceipt | null)[] = [];
     const winners: (ChesterfieldChunkReceipt | null)[] = [];
     const retain =
       row.source === "chesterfield" ? params.retainChesterfield : undefined;
@@ -114,8 +130,35 @@ export async function validateDurableSourceRuns(params: {
       row.snapshotChunks,
       retain
         ? (chunk) => winners.push(chunk.chesterfieldReceipt ?? null)
-        : undefined,
+        : wrenchApart
+          ? (chunk) => wrenchApartWinners.push(chunk.wrenchApartReceipt ?? null)
+          : undefined,
     );
+    if (
+      wrenchApart &&
+      row.startedAt.toISOString().slice(0, 10) === wrenchApart.day
+    ) {
+      const chunks = acceptedWrenchApartChunks(
+        wrenchApart.day,
+        row.pagesProcessed,
+        wrenchApartWinners,
+      );
+      if (chunks)
+        retainWrenchApart = (acceptedAt, uniqueVehicles) =>
+          wrenchApart.retain({
+            version: 1,
+            source: "wrenchapart",
+            runId: params.runId,
+            sourceRunId: row.id,
+            day: wrenchApart.day,
+            startedAt: row.startedAt.getTime(),
+            acceptedAt,
+            pages: row.pagesProcessed,
+            uniqueVehicles,
+            vinYardSha256: wrenchApartVinYardDigest(snapshot.vehicles.values()),
+            chunks,
+          });
+    }
     if (retain)
       retainAccepted = (acceptedAt, duplicateVehicles) =>
         retain({
@@ -444,6 +487,23 @@ export async function validateDurableSourceRuns(params: {
         "Chesterfield accepted checkpoint retention failed for " +
           params.runId +
           ". Hold its daily comparison.",
+      );
+    }
+  }
+  const wrenchApartAccepted = validations.find(
+    (v) => v.source === "wrenchapart" && v.status === "accepted",
+  );
+  if (wrenchApartAccepted && params.retainWrenchApart) {
+    try {
+      if (!retainWrenchApart)
+        throw new Error("The winning chunk receipt chain is incomplete.");
+      await retainWrenchApart(now, wrenchApartAccepted.uniqueVehicles);
+    } catch (error) {
+      console.error(
+        "Wrench-A-Part accepted checkpoint could not be retained for " +
+          params.runId +
+          ". Hold its daily comparison.",
+        error,
       );
     }
   }

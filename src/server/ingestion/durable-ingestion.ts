@@ -1,3 +1,12 @@
+import {
+  retainWrenchApartAccepted,
+  retainWrenchApartChunk,
+} from "./wrenchapart-archive-writer";
+import {
+  captureWrenchApartChunk,
+  wrenchApartCaptureDay,
+  wrenchApartConfiguredDay,
+} from "./wrenchapart-observed";
 import { pypFieldDay } from "./pyp-field-step";
 import { collectPypNative, pypArchiveWriter } from "./pyp-native-capture";
 import { observePypNativeChunk } from "./pyp-native-observer";
@@ -51,6 +60,7 @@ import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
   getDurableSourceDefinition,
   type DurableCursorFor,
+  type DurableSourceCursor,
   type DurableIngestionSource,
 } from "./durable-source";
 import { reconcileDurableIngestionRun } from "./durable-reconciliation";
@@ -320,13 +330,27 @@ export async function runDurableSourceChunk<
     config && scheduled?.scheduleKey === config.day
       ? { ...config, runId: params.runId, schedule: scheduled.scheduleKey }
       : undefined;
-  const fetchChunk = () =>
+  const fetchExisting = () =>
     fetchWithCrawlEvidence(
       params.cursor,
       params.deliveryStep,
       row52Run,
       urgiisRun,
     );
+  const fetchChunk = async () => {
+    const cursor: DurableSourceCursor = params.cursor;
+    const day =
+      cursor.source === "wrenchapart" && process.env.VERCEL_ENV === "production"
+        ? wrenchApartCaptureDay()
+        : undefined;
+    if (!day || cursor.source !== "wrenchapart") return fetchExisting();
+    const { value, receipt } = await captureWrenchApartChunk(
+      { day, runId: params.runId, afterLocationId: cursor.afterLocationId },
+      (archive) => retainWrenchApartChunk(archive, env.BLOB_READ_WRITE_TOKEN),
+      fetchExisting,
+    );
+    return receipt ? { ...value, wrenchApartReceipt: receipt } : value;
+  };
   let sealPypChunk: SealPypChunk | undefined;
   const capture = async () => {
     const key = env.PYP_NATIVE_ARCHIVE_KEY;
@@ -446,11 +470,22 @@ export async function reconcileDurableIngestion(
 }
 
 export function validateDurableIngestionSources(runId: string) {
+  const wrenchApartDay =
+    process.env.VERCEL_ENV === "production"
+      ? wrenchApartConfiguredDay()
+      : undefined;
   return validateDurableSourceRuns({
     runId,
     database: db,
     batchClient: dbClient,
     snapshotStore,
+    retainWrenchApart: wrenchApartDay
+      ? {
+          day: wrenchApartDay,
+          retain: (value) =>
+            retainWrenchApartAccepted(value, env.BLOB_READ_WRITE_TOKEN),
+        }
+      : undefined,
     retainChesterfield:
       process.env.CHESTERFIELD_PASSIVE_CAPTURE === "true"
         ? (value) =>

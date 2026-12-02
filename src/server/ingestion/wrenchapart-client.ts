@@ -5,6 +5,8 @@ import {
   type ProviderRetryPolicy,
 } from "./provider-http-client";
 
+import { wrenchApartBodyObserver } from "./wrenchapart-observed";
+
 export const WRENCHAPART_API_ORIGIN = "https://api.wrenchapart.com";
 
 export class WrenchApartProviderError extends Data.TaggedError(
@@ -72,8 +74,10 @@ function fetchCatalog<A, I>(
   requestGate?: ProviderRequestGate,
   yard?: string,
 ) {
+  const url = `${WRENCHAPART_API_ORIGIN}${path}`;
   return fetchProviderJson({
-    url: `${WRENCHAPART_API_ORIGIN}${path}`,
+    url,
+    onBodyBytes: wrenchApartBodyObserver(url),
     yard,
     context: `Wrench-A-Part GET ${path}`,
     schema,

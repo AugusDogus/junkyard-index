@@ -1,4 +1,4 @@
-import { get, put } from "@vercel/blob";
+import { retainPrivateCrawlBlob } from "./private-crawl-blob";
 import type { ChesterfieldAcceptedSnapshot } from "./chesterfield-chunk-receipt";
 import type { CapturePorts } from "./chesterfield-observed";
 import { wireHash } from "./chesterfield-wire";
@@ -63,85 +63,15 @@ export function configuredChesterfieldArchive(
         "-" +
         sha +
         ".json";
-      await retainPrivateBytes(path, bytes, blobToken);
+      await retainPrivateCrawlBlob(
+        path,
+        bytes,
+        blobToken,
+        "application/json",
+        "Chesterfield",
+      );
     },
   };
-}
-
-// The Blob SDK can sleep inside a retry even after abort. Bound observation
-// time so a failed private write cannot exhaust the next checkpoint's budget.
-async function retainPrivateBytes(path: string, bytes: Buffer, token: string) {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      writeAndRead(path, bytes, token, controller.signal),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          controller.abort();
-          reject(
-            Error("Timed out retaining Chesterfield evidence. Hold its day."),
-          );
-        }, 5000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function writeAndRead(
-  path: string,
-  bytes: Buffer,
-  token: string,
-  signal: AbortSignal,
-) {
-  const written = await put(path, bytes, {
-    token,
-    access: "private",
-    addRandomSuffix: false,
-    allowOverwrite: false,
-    contentType: "application/json",
-    abortSignal: signal,
-  });
-  if (written.pathname !== path)
-    throw Error("Unexpected Chesterfield evidence pathname.");
-  const stored = await get(path, {
-    token,
-    access: "private",
-    useCache: false,
-    abortSignal: signal,
-    headers: { "accept-encoding": "identity" },
-  });
-  if (
-    stored?.statusCode !== 200 ||
-    stored.blob.pathname !== path ||
-    stored.blob.size !== bytes.length
-  ) {
-    await stored?.stream?.cancel();
-    throw Error(
-      "Chesterfield evidence metadata differs on readback. Hold its day.",
-    );
-  }
-  const reader = stored.stream.getReader();
-  let offset = 0;
-  try {
-    while (true) {
-      const part = await reader.read();
-      if (part.done) break;
-      if (
-        !bytes.subarray(offset, offset + part.value.length).equals(part.value)
-      ) {
-        await reader.cancel();
-        throw Error("Chesterfield evidence differs on readback. Hold its day.");
-      }
-      offset += part.value.length;
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  if (offset !== bytes.length)
-    throw Error("Chesterfield evidence readback was truncated. Hold its day.");
 }
 
 export async function retainChesterfieldAccepted(
@@ -151,5 +81,11 @@ export async function retainChesterfieldAccepted(
   const bytes = Buffer.from(JSON.stringify(value));
   const day = new Date(value.ordinary.acceptedAt).toISOString().slice(0, 10);
   const path = `chesterfield-accepted/${day}/${value.ordinary.legacyRunId}/${wireHash(bytes)}.json`;
-  await retainPrivateBytes(path, bytes, token);
+  await retainPrivateCrawlBlob(
+    path,
+    bytes,
+    token,
+    "application/json",
+    "Chesterfield",
+  );
 }

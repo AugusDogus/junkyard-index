@@ -371,10 +371,26 @@ export function fetchProviderBody<A>(
   });
 }
 
+type ProviderTextParams = ProviderRequestParams & {
+  responseError?: (response: Response) => Error;
+  onBodyBytes?: (response: Response, bytes: Uint8Array) => void;
+};
+
+function readText(
+  response: Response,
+  signal: AbortSignal,
+  observe: ProviderTextParams["onBodyBytes"],
+) {
+  if (!observe) return response.text();
+  return response.arrayBuffer().then((buffer) => {
+    const bytes = new Uint8Array(buffer);
+    if (!signal.aborted) observe(response, bytes);
+    return new TextDecoder().decode(bytes);
+  });
+}
+
 export function fetchProviderText(
-  params: ProviderRequestParams & {
-    responseError?: (response: Response) => Error;
-  },
+  params: ProviderTextParams,
 ): Effect.Effect<string, Error> {
   return fetchProviderBody({
     ...params,
@@ -392,8 +408,7 @@ export function fetchProviderText(
         const abort = () => reject(signal.reason);
         if (signal.aborted) return abort();
         signal.addEventListener("abort", abort, { once: true });
-        response
-          .text()
+        readText(response, signal, params.onBodyBytes)
           .then(resolve, (cause: unknown) =>
             reject(
               new Error(
@@ -408,9 +423,8 @@ export function fetchProviderText(
 }
 
 export function fetchProviderJson<A, I, R>(
-  params: ProviderRequestParams & {
+  params: ProviderTextParams & {
     schema: Schema.Schema<A, I, R>;
-    responseError?: (response: Response) => Error;
   },
 ): Effect.Effect<A, Error, R> {
   return fetchProviderText(params).pipe(
