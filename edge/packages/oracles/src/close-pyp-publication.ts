@@ -120,7 +120,7 @@ await Effect.runPromise(
           }),
       });
 
-      yield* Effect.logInfo("Verified PYP source close", result);
+      console.log(JSON.stringify(result));
     }),
   ),
 );

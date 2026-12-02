@@ -19,6 +19,7 @@ const PypPublication = Schema.Struct({
   acceptance: Schema.Literal("accepted"),
   runId: pypRunId,
   sourceRunId: Schema.NonEmptyString,
+  workflowRunId: Schema.NullOr(Schema.NonEmptyString),
   startedAt: Schema.Natural,
   completedAt: Schema.Natural,
   publishedAt: Schema.Natural,
@@ -32,13 +33,18 @@ const PypPublication = Schema.Struct({
 
 export type PypPublication = typeof PypPublication.Type;
 
-export function publicationQuery(input: string) {
+export function publicationQuery(input: string, storage: "cursor" | "column" = "cursor") {
   const id = Schema.decodeUnknownSync(pypRunId)(input);
 
+  const head =
+    storage === "column"
+      ? "s.pyp_native_receipt_head"
+      : "json_extract(s.next_cursor, '$.nativeReceiptHead')";
+
   return `SELECT json_object('source',s.source,'status',s.status,'acceptance',s.acceptance_status,
-    'runId',r.id,'sourceRunId',s.id,'startedAt',s.started_at,'completedAt',s.completed_at,
-    'publishedAt',r.inventory_published_at,'head',s.pyp_native_receipt_head,'pages',s.pages_processed,
-    'unique',s.unique_vehicles,'cursor',json(s.next_cursor),'paths',json(s.snapshot_chunks),'activeSlot',r.active_slot)
+    'runId',r.id,'workflowRunId',r.workflow_run_id,'sourceRunId',s.id,'startedAt',s.started_at,'completedAt',s.completed_at,
+    'publishedAt',r.inventory_published_at,'head',${head},'pages',s.pages_processed,
+    'unique',s.unique_vehicles,'cursor',json_set(s.next_cursor,'$.source',s.source),'paths',json(s.snapshot_chunks),'activeSlot',r.active_slot)
     FROM ingestion_source_run s JOIN ingestion_run r ON r.id=s.run_id
     WHERE s.id='${id}:pyp' AND r.id='${id}' AND s.source='pyp' AND s.status='success'
     AND s.acceptance_status='accepted' AND r.inventory_published_at IS NOT NULL` as const;
@@ -50,10 +56,16 @@ export const readPypPublication = Effect.gen(function* () {
     yield* Config.Redacted("PYP_CLOSE_TURSO_READ_TOKEN"),
   );
 
+  const storage = yield* Config.schema(
+    Schema.Literals(["cursor", "column"]),
+    "PYP_CLOSE_HEAD_STORAGE",
+  ).pipe(Config.withDefault("cursor" as const));
+
   return (id: string) =>
     Effect.gen(function* () {
       const rows: string[] = [];
-      yield* read(publicationQuery(id), "one accepted PYP publication", (row) => {
+
+      yield* read(publicationQuery(id, storage), "one accepted PYP publication", (row) => {
         rows.push(row);
       });
 

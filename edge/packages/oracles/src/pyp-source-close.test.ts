@@ -184,6 +184,7 @@ function fixture(rewrite?: (link: PypCheckpoint, index: number) => PypCheckpoint
   if (!prior) throw new Error("Missing test checkpoint head.");
 
   const published: PypPublication = {
+    workflowRunId: "wrun_fixture",
     source: "pyp",
     status: "success",
     acceptance: "accepted",

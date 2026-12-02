@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Effect } from "effect";
 import { PypDailyError, type PypVehicle, runPypDaily } from "@junkyard-index/crawlers/pyp-daily";
 import { failPypClose, loadPypChain, pypHash, type ReadPypObject } from "./pyp-checkpoint-chain.ts";
+import { expectedPypWorker } from "./pyp-worker-witness.ts";
 import type { PypPublication } from "./pyp-publication.ts";
 
 type Work<A> = Effect.Effect<A, PypDailyError>;
@@ -56,6 +57,9 @@ export function closePypSource(day: string, runId: string, ports: ClosePorts) {
   return Effect.gen(function* () {
     const trusted = yield* ports.publication();
     const { links, manifest, prefix } = yield* loadPypChain(day, runId, trusted, ports.read);
+    const json = JSON.stringify(manifest);
+    const manifestSha256 = pypHash(json);
+    const worker = expectedPypWorker(manifest, manifestSha256);
     let chunk = 0;
     let snapshot = snapshotDigest();
     let unique = 0;
@@ -73,8 +77,9 @@ export function closePypSource(day: string, runId: string, ports: ClosePorts) {
             return yield* failPypClose(
               "PYP native directory differs from the ordinary terminal cursor.",
             );
+          worker.directory(index, yards);
         }),
-      stagePage: (ordinal, _yard, _page, rows) =>
+      stagePage: (ordinal, yard, page, rows, raw) =>
         Effect.gen(function* () {
           const link = links[chunk]?.checkpoint;
 
@@ -82,6 +87,7 @@ export function closePypSource(day: string, runId: string, ports: ClosePorts) {
             return yield* failPypClose(
               "PYP canonical page lies outside its winning ordinary checkpoint.",
             );
+          worker.page(ordinal, yard, page, raw, rows);
           unique += yield* ports.rememberVins(snapshot.page(rows));
 
           if (ordinal + 1 === link.priorPages + link.pages) {
@@ -117,8 +123,6 @@ export function closePypSource(day: string, runId: string, ports: ClosePorts) {
       return yield* failPypClose(
         "The trusted PYP publication changed before the manifest could be committed.",
       );
-    const json = JSON.stringify(manifest);
-    const manifestSha256 = pypHash(json);
     const key = prefix + "/manifest/" + manifestSha256;
     yield* ports.putManifestIfAbsent(key, json);
     const readback = yield* ports.read(key, Buffer.byteLength(json));
@@ -128,6 +132,12 @@ export function closePypSource(day: string, runId: string, ports: ClosePorts) {
         "Immutable PYP manifest readback differs from the independently verified close.",
       );
 
-    return { ...summary, unique, manifestSha256 };
+    return {
+      ...summary,
+      unique,
+      manifestSha256,
+      workflowRunId: trusted.workflowRunId,
+      expectedWorker: worker.finish(summary),
+    };
   });
 }
