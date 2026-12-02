@@ -1,6 +1,6 @@
-// Active sources above Bristol in the pinned reconciliation priority list.
+// Active sources in the pinned reconciliation priority list.
 // Retired sources can transfer a VIN even while its last listing is live.
-const aboveChesterfield = [
+const aboveWrenchApart = [
   "row52",
   "pyp",
   "pullapart",
@@ -8,6 +8,10 @@ const aboveChesterfield = [
   "gopullit",
   "pullnsave",
   "tearapart",
+];
+
+const aboveChesterfield = [
+  ...aboveWrenchApart,
   "wrenchapart",
   "upullrparts",
   "ipullupull",
@@ -114,6 +118,10 @@ const retiredMirrorYards = new Set([
   "1761071936952x676404213301774700",
   "1757515768480x772759259987457800",
 ]);
+
+export function keepsWrenchApartVin(source: string) {
+  return aboveWrenchApart.includes(source);
+}
 
 export function keepsChesterfieldVin(source: string) {
   return aboveChesterfield.includes(source);
