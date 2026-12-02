@@ -65,7 +65,7 @@ export const previousSourceCensus = Effect.fnUntraced(function* (source: typeof 
       }),
     ),
   )(
-    yield* sql`SELECT * FROM (SELECT (receipt->>'accepted')::integer AS accepted,(receipt->>'committedAt')::float8 AS "publishedAt",
+    yield* sql`SELECT * FROM (SELECT (receipt->>'accepted')::integer AS accepted,coalesce(plan#>>'{ordinaryClock,publishedAt}',receipt->>'committedAt')::float8 AS "publishedAt",
       run_id AS "runId",closure_sha256 AS digest FROM inventory.source_census WHERE source=${source} AND receipt IS NOT NULL
       UNION ALL SELECT accepted,published_at::float8,source_run_id,sha256 FROM inventory.source_census_baseline WHERE source=${source}) q
       ORDER BY "publishedAt" DESC LIMIT 1`,
