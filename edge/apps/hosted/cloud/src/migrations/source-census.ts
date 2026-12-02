@@ -35,3 +35,18 @@ export const createSourceCensus = Effect.gen(function* () {
     CHECK(disposition IN ('accepted','preserved')), accepted integer NOT NULL CHECK(accepted>=0), observed integer NOT NULL CHECK(observed>=accepted),
     PRIMARY KEY(source,day,code), FOREIGN KEY(source,day,run_id) REFERENCES inventory.source_census)`;
 });
+
+// Serving CrawlBudget applied 34 and 35 on a branch without migration 33.
+// The migrator skips earlier IDs. Install the census tables after those IDs
+// when this database has not seen the independent publisher migration.
+export const catchUpSourceCensus = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const relations = yield* sql`SELECT name FROM unnest(ARRAY[
+    'source_census_baseline', 'source_census', 'source_census_part', 'source_census_yard',
+    'source_census_vehicle', 'source_census_observation', 'source_census_published_yard'
+  ]) AS name WHERE to_regclass('inventory.' || name) IS NOT NULL`;
+
+  if (relations.length === 0) yield* createSourceCensus;
+  else if (relations.length !== 7)
+    return yield* Effect.die(new Error("The existing source census schema is incomplete."));
+});
