@@ -3,6 +3,18 @@ import { SqlClient } from "effect/sql";
 
 export const createNativeYardDirectory = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+
+  const missing = yield* sql<{ id: number }>`SELECT id FROM generate_series(1,37) id
+    WHERE NOT EXISTS(SELECT FROM effect_sql_migrations WHERE migration_id=id) ORDER BY id`;
+
+  if (missing.length)
+    return yield* Effect.fail(
+      new Error(
+        "Before native_yard_directory, apply missing migrations " +
+          missing.map((row) => row.id).join(", "),
+      ),
+    );
+
   yield* sql`CREATE TABLE inventory.native_yard_directory (
     singleton boolean PRIMARY KEY CHECK (singleton) REFERENCES inventory.yard_page_publication(singleton),
     inputs jsonb NOT NULL CHECK (jsonb_typeof(inputs)='array'),
