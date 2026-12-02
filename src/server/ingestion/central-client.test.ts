@@ -2,6 +2,17 @@ import { afterEach, expect, test } from "bun:test";
 import { Effect, Fiber } from "effect";
 import { fetchCentralPage } from "./central-client";
 import { CENTRAL_ROOT } from "./central-yard-metadata";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
+import {
+  deferralForRefusal,
+  deferralForTimeout,
+  SHARED_REFUSALS,
+} from "./provider-refusal-test-support";
+import { SHARED_LANE_DEFERRAL_COOLDOWN } from "./shared-provider-host";
 
 const original = globalThis.fetch;
 afterEach(() => {
@@ -216,4 +227,42 @@ test("Central does not fetch hidden inventory failures, donor details, images or
       "outside the finite",
     );
   expect(requests).toBe(0);
+});
+
+// Dec 1: Central answered 500, 502 and 503 on the URG AWS lane and timed out
+// at 20 s, failing four attempts. These now defer the chunk through the
+// shared client with the shared-lane cooldown.
+test.each(SHARED_REFUSALS)(
+  "Central $label defers through the shared refusal path",
+  async (refusal) => {
+    const { deferral, requests, released } = await deferralForRefusal(
+      fetchCentralPage(CENTRAL_ROOT),
+      refusal,
+    );
+    expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+    if (!(deferral instanceof ProviderRefusedDeferred)) return;
+    expect(deferral.failure).toBeInstanceOf(ProviderFailure);
+    expect(deferral.failure.fault).toEqual(refusal.fault);
+    expect(ProviderChunkClock.cooldownOf(deferral)).toEqual({
+      ...SHARED_LANE_DEFERRAL_COOLDOWN,
+      retryAfterMs: refusal.fault.retryAfterMs ?? 0,
+    });
+    expect(requests).toBe(1);
+    expect(released).toBe(true);
+  },
+);
+
+test("a Central page that does not answer in 20 s defers through the shared timeout path", async () => {
+  const { deferral, requests, aborted } = await deferralForTimeout(
+    fetchCentralPage(CENTRAL_ROOT),
+    20_000,
+  );
+  expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(deferral?.message).toContain("timed out");
+  expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
+    ...SHARED_LANE_DEFERRAL_COOLDOWN,
+    retryAfterMs: 0,
+  });
+  expect(requests).toBe(1);
+  expect(aborted).toBe(true);
 });

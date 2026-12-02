@@ -409,6 +409,36 @@ describe("provider HTTP refusals", () => {
     expect(seen.signal).not.toBeNull();
     expect(seen.signal?.aborted).toBe(true);
   });
+
+  test("interrupting a request whose headers already arrived releases its unread body", async () => {
+    let announce = () => {};
+    const fetched = new Promise<void>((resolve) => {
+      announce = resolve;
+    });
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    globalThis.fetch = Object.assign(
+      async () => {
+        announce();
+        return new Response(stream);
+      },
+      { preconnect: originalFetch.preconnect },
+    );
+    const fiber = Effect.runFork(
+      fetchProviderResponse({
+        url: "https://provider.example/inventory",
+        context: "Example inventory",
+        retry: { retryLimit: 0 },
+      }),
+    );
+    await fetched;
+    await Effect.runPromise(Fiber.interrupt(fiber));
+    expect(cancelled).toBe(true);
+  });
 });
 
 describe("provider HTTP refusal deferrals", () => {

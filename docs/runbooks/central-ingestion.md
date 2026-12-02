@@ -72,7 +72,11 @@ automatic retries. The 2 MiB bound applies while streaming, before full-body
 materialization. Request and body share a 20-second deadline.
 Caller interruption aborts transport and waits for body-reader release. Refused
 responses attempt unread-body cancellation. A cleanup failure preserves both
-the original HTTP refusal and the cleanup error.
+the original HTTP refusal and the cleanup error. Requests go through the shared
+provider client: HTTP 429, a 5xx or the 20-second deadline defers the chunk
+with the shared-lane cooldown (retries at 5 and 15 minutes, honoring
+Retry-After) instead of failing it, and a chunk that already validated pages
+returns that checkpoint first.
 
 Closing controls repeat ownership, the make directory and every model read this
 run whose card count differs from its badge or falls below its expected count

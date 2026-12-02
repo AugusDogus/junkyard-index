@@ -1,7 +1,15 @@
-import { sharedProviderHostSlot } from "./shared-provider-host";
+import {
+  sharedProviderHostSlot,
+  URG_LANE_REQUEST_RETRY,
+} from "./shared-provider-host";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
+import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  fetchProviderResponse,
+  withProviderDeadline,
+} from "./provider-http-client";
 import {
   CENTRAL_MAKES,
   CENTRAL_ROOT,
@@ -22,15 +30,10 @@ export class CentralProviderError extends Data.TaggedError(
 }
 
 async function readCentralDocument(
+  response: Response,
   url: string,
   signal: AbortSignal,
 ): Promise<string> {
-  const response = await fetch(url, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: { "User-Agent": "Mozilla/5.0", Accept: "text/html" },
-  });
   if (
     response.status !== 200 ||
     response.redirected ||
@@ -67,7 +70,9 @@ async function readCentralDocument(
 }
 
 /** One native page inside its URG host slot. The caller's own pacing gate
- * belongs outside the shared host turn, so it does not hold the lane. */
+ * belongs outside the shared host turn, so it does not hold the lane. HTTP
+ * 429, a 5xx and a 20 s timeout defer the chunk through the shared client
+ * (`URG_LANE_REQUEST_RETRY`), so it keeps its validated pages. */
 export function fetchCentralPage(url: string) {
   return Effect.suspend(() => {
     if (
@@ -78,41 +83,47 @@ export function fetchCentralPage(url: string) {
       return Effect.fail(
         new Error("Destination is outside the finite Central browse graph"),
       );
-    const lifetime = new AbortController();
-    const deadline = AbortSignal.timeout(20_000);
-    let pending: Promise<string> | null = null;
-    return Effect.tryPromise({
-      try: (interruption) => {
-        pending = readCentralDocument(
-          url,
-          AbortSignal.any([lifetime.signal, interruption, deadline]),
-        );
-        return pending;
-      },
-      catch: (cause) => cause,
+    return Effect.gen(function* () {
+      const response = yield* fetchProviderResponse({
+        url,
+        context: "Central " + url,
+        redirect: "manual",
+        headers: { "User-Agent": "Mozilla/5.0", Accept: "text/html" },
+        retry: URG_LANE_REQUEST_RETRY,
+      });
+      let pending: Promise<string> | null = null;
+      return yield* Effect.tryPromise({
+        try: (interruption) => {
+          pending = readCentralDocument(response, url, interruption);
+          return pending;
+        },
+        catch: (cause) => cause,
+      }).pipe(
+        Effect.ensuring(
+          Effect.promise(async () => {
+            // The request effect owns its failure. Cleanup awaits body
+            // release on interruption without replacing that original failure.
+            if (pending)
+              await pending.then(
+                () => undefined,
+                () => undefined,
+              );
+          }),
+        ),
+      );
     }).pipe(
-      Effect.ensuring(
-        Effect.promise(async () => {
-          lifetime.abort();
-          // The request effect owns its failure. Cleanup awaits transport/body
-          // release on interruption without replacing that original failure.
-          if (pending)
-            await pending.then(
-              () => undefined,
-              () => undefined,
-            );
-        }),
+      withProviderDeadline(
+        "Central " + url,
+        20_000,
+        URG_LANE_REQUEST_RETRY.cooldown,
       ),
-      Effect.timeoutFail({
-        duration: "20 seconds",
-        onTimeout: () =>
-          new Error("Combined request/body deadline exceeded 20 seconds"),
-      }),
     );
   }).pipe(
     sharedProviderHostSlot(url),
-    Effect.mapError(
-      (cause) => new CentralProviderError({ operation: url, cause }),
+    Effect.mapError((cause) =>
+      ProviderChunkClock.isDeferral(cause)
+        ? cause
+        : new CentralProviderError({ operation: url, cause }),
     ),
   );
 }

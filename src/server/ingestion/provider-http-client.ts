@@ -216,7 +216,16 @@ export function fetchProviderResponse(
             ]),
           },
           params.yard,
-        ),
+        ).then((response) => {
+          // Headers can arrive just before an interruption lands, and then
+          // nothing reads this body: release it instead of holding the
+          // connection. After the request resumes, its caller owns the body.
+          const release = () =>
+            void response.body?.cancel().catch(() => undefined);
+          if (interruption.aborted) release();
+          else interruption.addEventListener("abort", release, { once: true });
+          return response;
+        }),
       catch: (cause) =>
         cause instanceof DOMException && cause.name === "TimeoutError"
           ? new ProviderFailure({
