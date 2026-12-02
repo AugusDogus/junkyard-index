@@ -1,3 +1,6 @@
+import { donorPhotos } from "./photos/bucket.ts";
+import { photoPrefix } from "./photos/donor-photo.ts";
+import { preservedPhotoResponse } from "./photos/photo-response.ts";
 import { permitsRolloutRead, readRolloutGrant } from "./infrastructure/rollout-read-grant.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { ingressBindings } from "../alchemy.ingress.ts";
@@ -87,17 +90,15 @@ const serve = Effect.fnUntraced(function* (
   account: ViewerService,
   api: InventoryReader,
   archive: ReadBucketClient,
+  photos: ReadBucketClient,
+  request: HttpServerRequest.HttpServerRequest,
+  url: URL,
+  stage: ReturnType<typeof readStage>,
 ) {
-  const request = yield* HttpServerRequest.HttpServerRequest;
-
-  const url = new URL(request.originalUrl);
   const path = url.pathname;
   const env = yield* Cloudflare.WorkerEnvironment;
 
   if (path === "/api/buyer-telemetry") return yield* buyerTelemetryResponse;
-
-  const setting = env.JUNKYARD_READ_INGRESS;
-  const stage = readStage(Schema.is(Schema.String)(setting) ? setting : undefined, url.origin);
 
   if (stage === "private") {
     if (
@@ -141,6 +142,9 @@ const serve = Effect.fnUntraced(function* (
       );
     }
   }
+
+  if (path.startsWith(photoPrefix) && !path.endsWith("/"))
+    return yield* preservedPhotoResponse(path, photos);
 
   if (path === "/api/dashboard/saved-searches") return yield* savedSearchResponse(account);
 
@@ -501,6 +505,10 @@ export default Marketing.make(
       Effect.provide(Cloudflare.R2.ReadBucketBinding),
     );
 
+    const photos = yield* Cloudflare.R2.ReadBucket(donorPhotos).pipe(
+      Effect.provide(Cloudflare.R2.ReadBucketBinding),
+    );
+
     // The uploaded module already has its handlers. Bind each independently released
     // service by its recorded name without replanning that service's Worker.
     if (!globalThis.__ALCHEMY_RUNTIME__ && process.env.JUNKYARD_MARKETING_ARTIFACT_DIR) {
@@ -522,11 +530,39 @@ export default Marketing.make(
     const dashboard = yield* Cloudflare.Workers.bindWorker(Dashboard);
 
     return {
-      fetch: serve(dashboard, account, api, archive).pipe(
-        Effect.tapCause(reportFailure("marketing.fetch")),
-        Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
-        Effect.map(HttpServerResponse.setHeader("cache-control", "private, no-store")),
-      ),
+      fetch: Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const url = new URL(request.originalUrl);
+        const setting = (yield* Cloudflare.WorkerEnvironment).JUNKYARD_READ_INGRESS;
+
+        const stage = readStage(
+          Schema.is(Schema.String)(setting) ? setting : undefined,
+          url.origin,
+        );
+
+        const response = yield* serve(
+          dashboard,
+          account,
+          api,
+          archive,
+          photos,
+          request,
+          url,
+          stage,
+        ).pipe(
+          Effect.tapCause(reportFailure("marketing.fetch")),
+          Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
+        );
+
+        if (
+          stage === "production" &&
+          url.pathname.startsWith(photoPrefix) &&
+          response.headers["cache-control"]
+        )
+          return response;
+
+        return HttpServerResponse.setHeader(response, "cache-control", "private, no-store");
+      }),
     };
   }),
 );

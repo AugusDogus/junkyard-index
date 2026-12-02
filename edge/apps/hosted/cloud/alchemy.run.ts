@@ -7,6 +7,7 @@ import CrawlerLive, { Crawler } from "./src/crawler-worker.ts";
 import AccountLive from "./src/account.ts";
 import ApiLive from "./src/api.ts";
 import { Api } from "./src/infrastructure/api-worker.ts";
+import { donorPhotos } from "./src/photos/bucket.ts";
 import { databaseConnection } from "./alchemy.database.ts";
 import CrawlBudgetLive, { CrawlBudget } from "./src/crawl-budget-worker.ts";
 import CrawlEvidenceLive, { CrawlEvidence } from "./src/crawl-evidence.ts";
@@ -24,6 +25,7 @@ export default Alchemy.Stack(
   },
   Effect.gen(function* () {
     yield* databaseConnection;
+    yield* donorPhotos;
     const collector = yield* CrawlEvidence;
     yield* Crawler;
 
