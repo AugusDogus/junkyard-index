@@ -1,3 +1,4 @@
+import { photoPrefix } from "../photos/donor-photo.ts";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { protectedRoute } from "../account/guest-route.ts";
 import { Schema } from "effect";
@@ -40,6 +41,7 @@ const publicApis = new Set([
 export const isBuyerRead = (path: string, documents: ReadonlySet<string>) =>
   documents.has(path) ||
   publicApis.has(path) ||
+  path.startsWith(photoPrefix) ||
   path === "/search" ||
   /^\/(?:cars|chains|junkyards|inventory|assets|_astro)\//u.test(path);
 
