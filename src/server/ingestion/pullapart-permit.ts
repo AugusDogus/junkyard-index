@@ -41,11 +41,23 @@ const query = z
   })
   .strict();
 
-export function pullapartAttemptFor(
+type PullapartLocator =
+  | { kind: "locations" }
+  | { kind: "geo"; zip: string }
+  | { kind: "makes"; locationId: number }
+  | { kind: "search"; locationId: number; makeId: number }
+  | {
+      kind: "detail" | "image";
+      locationId: number;
+      ticketId: number;
+      lineId: number;
+    };
+
+export function pullapartRouteFor(
   url: string,
   init: RequestInit,
   yard?: string,
-): CrawlDocumentAttempt {
+): { attempt: CrawlDocumentAttempt; locator: PullapartLocator } {
   const refuse = () =>
     new Error(
       "Pull-A-Part permit requires a canonical public read bound to its publishing yard and exact request bytes.",
@@ -60,9 +72,15 @@ export function pullapartAttemptFor(
       /^https:\/\/api\.zippopotam\.us\/us\/\d{5}$/u.test(url))
   ) {
     return {
-      source: "pullapart",
-      destination: { kind: "discovery", method: "GET", url },
-      wire: { method: "GET" },
+      locator:
+        url === locations
+          ? { kind: "locations" }
+          : { kind: "geo", zip: url.slice(-5) },
+      attempt: {
+        source: "pullapart",
+        destination: { kind: "discovery", method: "GET", url },
+        wire: { method: "GET" },
+      },
     };
   }
   if (!yard || !/^[1-9]\d*$/u.test(yard) || !Number.isSafeInteger(Number(yard)))
@@ -81,9 +99,16 @@ export function pullapartAttemptFor(
     )
       throw refuse();
     return {
-      source: "pullapart",
-      destination,
-      wire: { method: "POST", body: init.body },
+      locator: {
+        kind: "search",
+        locationId: Number(yard),
+        makeId: parsed.data.MakeID,
+      },
+      attempt: {
+        source: "pullapart",
+        destination,
+        wire: { method: "POST", body: init.body },
+      },
     };
   }
   if (!get) throw refuse();
@@ -94,7 +119,10 @@ export function pullapartAttemptFor(
     /^[1-9]\d*$/u.test(text) &&
     Number.isSafeInteger(Number(text));
   if (url === inventory + "/Make/OnYard?locations=" + yard)
-    return { source: "pullapart", destination, wire: { method: "GET" } };
+    return {
+      locator: { kind: "makes", locationId: Number(yard) },
+      attempt: { source: "pullapart", destination, wire: { method: "GET" } },
+    };
   const parts = parsed.pathname.split("/");
   const ticketId = parts[3] ?? null,
     lineId = parts[4] ?? null;
@@ -110,7 +138,23 @@ export function pullapartAttemptFor(
     url ===
       `https://imageservice.pullapart.com/img/retrieveimage/?locID=${yard}&ticketID=${imageTicket}&lineID=${imageLine}&programID=35&imageIndex=1`;
   if (!detail && !image) throw refuse();
-  return { source: "pullapart", destination, wire: { method: "GET" } };
+  return {
+    locator: {
+      kind: detail ? "detail" : "image",
+      locationId: Number(yard),
+      ticketId: Number(detail ? ticketId : imageTicket),
+      lineId: Number(detail ? lineId : imageLine),
+    },
+    attempt: { source: "pullapart", destination, wire: { method: "GET" } },
+  };
+}
+
+export function pullapartAttemptFor(
+  url: string,
+  init: RequestInit,
+  yard?: string,
+) {
+  return pullapartRouteFor(url, init, yard).attempt;
 }
 
 // A normal 404 from image or detail is valid no-data. Other HTTP errors stay with

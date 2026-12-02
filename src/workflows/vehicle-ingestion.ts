@@ -26,6 +26,7 @@ import {
   type StartedRun,
 } from "~/server/ingestion/ingestion-pass-orchestrator";
 import {
+  type DurableIngestionOperations,
   commitDurableIngestion,
   recordingFailure,
   stageDurableIngestion,
@@ -348,9 +349,17 @@ async function runSourceIngestion(
   await attachDurableIngestionWorkflowStep(runId, workflowRunId);
   const markRunFailed = (failedRunId: string, message: string) =>
     markDurableIngestionFailedStep(failedRunId, message);
+  const runChunk: DurableIngestionOperations["runChunk"] = (
+    id,
+    cursor,
+    admitted,
+  ) =>
+    cursor.source === "pullapart"
+      ? runDurableSourceChunkStep(id, cursor, admitted, workflowRunId)
+      : runDurableSourceChunkStep(id, cursor, admitted);
   const operations = {
     initialize: initializeDurableIngestionStep,
-    runChunk: runDurableSourceChunkStep,
+    runChunk,
     sleepUntil: (time: number) => sleep(new Date(time)),
     markFailed: markDurableSourceFailedStep,
     validateSources: validateDurableIngestionSourcesStep,
