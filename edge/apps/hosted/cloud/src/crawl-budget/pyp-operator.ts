@@ -12,6 +12,7 @@ export const openPypDay = (booking: PypBooking, time = databaseTime) =>
   Effect.gen(function* () {
     const { day, deploymentId, writerFrom, writerUntil, host, stores } = booking;
     const start = utcDay(day);
+
     if (
       !Number.isFinite(start) ||
       new Date(start).toISOString().slice(0, 10) !== day ||
@@ -23,30 +24,37 @@ export const openPypDay = (booking: PypBooking, time = databaseTime) =>
       return false;
 
     const sql = yield* SqlClient.SqlClient;
+
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         const now = yield* time;
+
         if (now >= writerFrom) return false;
 
         const scopes = [
           { id: pypHostScope, yard: null, ...host },
           ...stores.map(({ yard, policy }) => ({ id: pypYardScope(yard), yard, ...policy })),
         ];
+
         const scopeIds = scopes.map(({ id }) => id);
+
         const pending = yield* sql`SELECT 1 FROM crawl_budget.attempt a
           WHERE a.finished_at IS NULL AND
             (a.host_scope IN ${sql.in(aliasScopes)} OR a.yard_scope IN ${sql.in(scopeIds)})
           UNION ALL SELECT 1 FROM crawl_budget.scope
           WHERE id IN ${sql.in(scopeIds)} AND pending_group IS NOT NULL LIMIT 1`;
+
         const aliasCooldown = yield* sql`SELECT 1 FROM crawl_budget.scope
           WHERE id IN ${sql.in(aliasScopes.filter((id) => id !== pypHostScope))}
             AND next_send_at > ${new Date(start).toISOString()}::timestamptz LIMIT 1`;
+
         if (pending.length || aliasCooldown.length) return false;
 
         const inserted = yield* sql`INSERT INTO crawl_budget.pyp_day
           (day, deployment_id, writer_from, writer_until)
           VALUES (${day}::date, ${deploymentId}, ${writerFrom}, ${writerUntil})
           ON CONFLICT DO NOTHING RETURNING day`;
+
         if (!inserted.length) return false;
 
         yield* Effect.forEach(scopes, ({ id, yard, dailyLimit, pacingMs, blockMs }) =>
@@ -63,6 +71,7 @@ export const openPypDay = (booking: PypBooking, time = databaseTime) =>
               FROM crawl_budget.scope WHERE id = ${id}`;
           }),
         );
+
         return true;
       }),
     );
@@ -71,11 +80,13 @@ export const openPypDay = (booking: PypBooking, time = databaseTime) =>
 export const sealPypDay = (day: string, time = databaseTime) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         // Admission and finish also lock the pooled host before changing the day.
         yield* sql`SELECT id FROM crawl_budget.scope WHERE id = ${pypHostScope} FOR UPDATE`;
         const now = yield* time;
+
         if (!(now >= utcDay(day) + msPerDay + graceMs)) return false;
 
         const sealed = yield* sql`UPDATE crawl_budget.pyp_day d SET sealed_at = ${now}
@@ -87,6 +98,7 @@ export const sealPypDay = (day: string, time = databaseTime) =>
             WHERE s.day = d.day AND (q.pending_group IS NOT NULL
               OR q.next_send_at = 'infinity' OR s.opening_next_send_at = 'infinity'))
           RETURNING day`;
+
         if (!sealed.length) return false;
 
         yield* sql`UPDATE crawl_budget.pyp_day_scope s SET closing_next_send_at =
@@ -94,6 +106,7 @@ export const sealPypDay = (day: string, time = databaseTime) =>
               THEN s.opening_next_send_at ELSE q.next_send_at END
           FROM crawl_budget.scope q, crawl_budget.pyp_day d
           WHERE s.scope_id = q.id AND s.day = d.day AND s.day::text = ${day}`;
+
         return true;
       }),
     );
@@ -112,9 +125,11 @@ const capturedRow = Schema.Struct({
 export const readPypDay = (day: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
+
         const [record] = yield* Schema.decodeUnknownEffect(Schema.Array(capturedRow))(
           yield* sql`
           WITH selected AS (
@@ -170,6 +185,7 @@ export const readPypDay = (day: string) =>
             ) AS ledger
           FROM selected d`,
         );
+
         return record ?? null;
       }),
     );

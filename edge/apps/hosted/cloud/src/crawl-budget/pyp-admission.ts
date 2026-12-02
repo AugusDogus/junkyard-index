@@ -11,6 +11,7 @@ export const pypBookingUntil = (request: PypAdmission, at: number) =>
 
     const sql = yield* SqlClient.SqlClient;
     const scope = request.yard === null ? pypHostScope : pypYardScope(request.yard);
+
     const [row] = yield* booking(
       yield* sql`
       SELECT d.writer_until::float8 AS until
@@ -30,6 +31,7 @@ export const pypBookingUntil = (request: PypAdmission, at: number) =>
           (h.daily_limit, h.pacing_ms, h.block_ms, h.daily_limit)
       FOR UPDATE OF d`,
     );
+
     return row?.until ?? null;
   });
 

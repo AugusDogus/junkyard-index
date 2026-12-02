@@ -31,6 +31,7 @@ const charge = (
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const { destination } = request;
+
     if (isPypAlias(destination.url.hostname) !== (pyp !== null))
       return { decision: "defer" } as const;
 
@@ -54,6 +55,7 @@ const charge = (
         const day = at.slice(0, 10);
 
         const pypEnd = pyp ? yield* pypBookingUntil(pyp, ms) : null;
+
         if (pyp && (pypEnd === null || ms >= pypEnd)) return { decision: "defer" } as const;
 
         const available = yield* sql`SELECT id FROM crawl_budget.scope
@@ -73,10 +75,13 @@ const charge = (
                 THEN (extract(epoch FROM max(next_send_at)) * 1000)::float8 END AS until
               FROM crawl_budget.scope WHERE id IN ${sql.in(ids)}`,
             );
+
             const until = hold?.until;
+
             if (until && until > ms && until < pypEnd)
               return { decision: "defer", waitMs: until - ms } as const;
           }
+
           return { decision: "defer" } as const;
         }
 

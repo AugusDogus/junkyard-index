@@ -33,6 +33,7 @@ export const verifyPypLedger = Effect.gen(function* () {
   const deploymentId = "dpl_fixture";
   const workflowRunId = "wrun_fixture";
   const policy = { dailyLimit: 5, pacingMs: 10, blockMs: 20 };
+
   const booking = {
     day: "2026-11-29",
     deploymentId,
@@ -44,6 +45,7 @@ export const verifyPypLedger = Effect.gen(function* () {
       policy: { ...policy, dailyLimit: 2, pacingMs: 25, blockMs: 40 },
     })),
   } satisfies PypBooking;
+
   const attempt = (alias: string, yard: string | null, day = booking.day): PypAdmission => ({
     id: crypto.randomUUID(),
     day,
@@ -61,8 +63,10 @@ export const verifyPypLedger = Effect.gen(function* () {
             "&filter=&page=0&pageSize=500"),
     ),
   });
+
   const defer = { decision: "defer" };
   const send = { decision: "send", validForMs: 1000 };
+
   const terminal = (a: PypAdmission, outcome: Completion["outcome"]) =>
     finish("vercel", { id: a.id, outcome }, time);
 
@@ -77,6 +81,7 @@ export const verifyPypLedger = Effect.gen(function* () {
     VALUES ('yard:unrelated-pyp', 10, 0, 1, 1), ('host:outside-pyp.invalid', 10, 0, 1, 1)`;
   yield* sql`INSERT INTO crawl_budget.inventory_route VALUES
     ('other', '1', 'host:outside-pyp.invalid', 'yard:pyp:1')`;
+
   const otherStore = {
     source: "other",
     id: crypto.randomUUID(),
@@ -86,6 +91,7 @@ export const verifyPypLedger = Effect.gen(function* () {
       url: new URL("https://outside-pyp.invalid/inventory"),
     },
   };
+
   assert.deepEqual(yield* admit("cloudflare", otherStore, time), defer);
 
   for (const alias of pypAliases) {
@@ -93,6 +99,7 @@ export const verifyPypLedger = Effect.gen(function* () {
     yield* sql`INSERT INTO crawl_budget.scope (id, daily_limit, vercel_reserve, pacing_ms, block_ms)
       VALUES (${host}, 10, 0, 1, 1) ON CONFLICT DO NOTHING`;
     yield* sql`INSERT INTO crawl_budget.inventory_route VALUES ('other', '1', ${host}, 'yard:unrelated-pyp')`;
+
     for (const stack of ["vercel", "cloudflare"] as const)
       assert.deepEqual(
         yield* admit(
@@ -107,6 +114,7 @@ export const verifyPypLedger = Effect.gen(function* () {
         defer,
       );
   }
+
   assert.deepEqual(
     yield* admitPyp({ ...attempt(pypAliases[0], null), deploymentId: "dpl_other" }, time),
     defer,
@@ -118,11 +126,13 @@ export const verifyPypLedger = Effect.gen(function* () {
   );
 
   const contenders = pypAliases.map((alias) => attempt(alias, "1"));
+
   const grants = yield* Effect.forEach(
     contenders,
     (request) => admitPyp(request, time).pipe(Effect.map((decision) => ({ request, decision }))),
     { concurrency: "unbounded" },
   );
+
   const [win, ...extra] = grants.filter(({ decision }) => decision.decision === "send");
   assert.ok(win);
   assert.equal(extra.length, 0);
@@ -135,6 +145,7 @@ export const verifyPypLedger = Effect.gen(function* () {
   assert.equal(yield* terminal(win.request, response(429, "2")), true);
   assert.equal(yield* terminal(win.request, response(429, "2")), true);
   assert.equal(yield* terminal(win.request, response(200, null)), false);
+
   for (const alias of pypAliases)
     assert.deepEqual(yield* admitPyp(attempt(alias, "2"), time), { ...defer, waitMs: 2000 });
 
@@ -169,6 +180,7 @@ export const verifyPypLedger = Effect.gen(function* () {
   yield* sql`GRANT SELECT ON crawl_budget.pyp_day, crawl_budget.pyp_day_scope,
     crawl_budget.pyp_attempt, crawl_budget.attempt, crawl_budget.attempt_yard TO pyp_custody`;
   const socket = yield* Config.String("TEST_PG_SOCKET");
+
   const independent = PgClient.layer({
     path: socket + "/.s.PGSQL.5432",
     username: "pyp_custody",
@@ -176,6 +188,7 @@ export const verifyPypLedger = Effect.gen(function* () {
     maxConnections: 1,
     prepare: false,
   });
+
   const readback = yield* readPypDay(booking.day).pipe(Effect.provide(independent));
   assert.ok(readback);
   assert.equal(readback.attempts, 4);
@@ -240,6 +253,7 @@ export const verifyPypLedger = Effect.gen(function* () {
     writerFrom: end + 7 * hours,
     writerUntil: end + 24 * hours,
   };
+
   assert.equal(yield* openPypDay(next, time), true);
   yield* clock.setTime(next.writerFrom);
   const opening = attempt(pypAliases[0], "2", next.day);

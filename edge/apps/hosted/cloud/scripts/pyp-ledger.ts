@@ -8,6 +8,7 @@ import { PypBooking, pypAliases } from "../src/crawl-budget/pyp-protocol.ts";
 
 const [mode, input, output] = process.argv.slice(2);
 const dayFormat = /^\d{4}-\d{2}-\d{2}$/u;
+
 if (
   !input ||
   (mode === "open" && output) ||
@@ -21,18 +22,22 @@ if (
 }
 
 const credentials = mode === "read" ? "PYP_LEDGER_READ_URL" : "PYP_LEDGER_WRITE_URL";
+
 const url = await Effect.runPromise(
   Effect.gen(function* () {
     return yield* Config.Redacted(credentials);
   }),
 );
+
 const database = PgClient.layer({ url, maxConnections: 1, prepare: false });
 
 if (mode === "open") {
   const booking = Schema.decodeUnknownSync(Schema.fromJsonString(PypBooking), {
     onExcessProperty: "error",
   })(await Bun.file(input).text());
+
   const opened = await Effect.runPromise(openPypDay(booking).pipe(Effect.provide(database)));
+
   if (!opened)
     throw new Error(
       "PYP reservation refused. Check UTC boundaries, existing reservations and outstanding alias attempts.",
@@ -40,6 +45,7 @@ if (mode === "open") {
   console.log(JSON.stringify({ day: booking.day, opened }));
 } else if (mode === "seal") {
   const sealed = await Effect.runPromise(sealPypDay(input).pipe(Effect.provide(database)));
+
   if (!sealed)
     throw new Error(
       "PYP day could not seal. Check the late window, outstanding attempts and indefinite alias cooldown.",
@@ -47,11 +53,13 @@ if (mode === "open") {
   console.log(JSON.stringify({ day: input, sealed }));
 } else if (output) {
   const raw = await Effect.runPromise(readPypDay(input).pipe(Effect.provide(database)));
+
   if (!raw) throw new Error("The PYP day has no sealed reservation with a bound sender.");
 
   const bytes = JSON.stringify(raw.ledger) + "\n";
   const { ledger: _ledger, deploymentId, capturedAt, ...counts } = raw;
   const start = Date.parse(input + "T00:00:00Z");
+
   const manifest = {
     day: input,
     from: new Date(start).toISOString(),
@@ -62,6 +70,7 @@ if (mode === "open") {
     rawSha256: createHash("sha256").update(bytes).digest("hex"),
     ...counts,
   };
+
   const options = { mode: 0o600, flag: "wx" };
   await writeFile(join(output, "authority.original.json"), JSON.stringify(raw) + "\n", options);
   await writeFile(join(output, "ledger.json"), bytes, options);

@@ -30,11 +30,14 @@ export type PypAdmission = typeof PypAdmission.Type;
 export const validPypTarget = ({ url, yard }: PypAdmission) => {
   if (url.protocol !== "https:" || !isPypAlias(url.host)) return false;
   const base = url.origin;
+
   if (yard === null) return url.href === base + "/inventory/";
 
   const page = url.searchParams.get("page");
+
   if (page === null || !/^(?:0|[1-9]\d{0,5})$/u.test(page)) return false;
   const query = new URLSearchParams({ store: yard, filter: "", page, pageSize: "500" });
+
   return url.href === base + "/DesktopModules/pyp_api/api/Inventory/Filter?" + query;
 };
 
