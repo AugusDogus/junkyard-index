@@ -1,11 +1,12 @@
 import type { SqlClient, Statement } from "effect/sql";
 import type { BuyerAccess } from "./buyer-access.ts";
 
-// Only the default guest query has this pair of counts. A single SQL statement
-// reads the receipt, the chosen count source, and the ordered cards together.
-export function defaultGuestCountRows(
+// Both branches use the same snapshot as the page. An invalidated receipt
+// selects the exact vehicle counts until publication verifies the totals again.
+export function defaultCountRows(
   sql: SqlClient.SqlClient,
   hiddenSources: BuyerAccess["hiddenSources"],
+  receiptTotals: Statement.Fragment,
   exactVehicleCounts: Statement.Fragment,
 ) {
   const visible = hiddenSources.length ? sql`WHERE source NOT IN ${sql.in(hiddenSources)}` : sql``;
@@ -14,8 +15,7 @@ export function defaultGuestCountRows(
       SELECT groups FROM search.default_count_receipt WHERE singleton AND valid
     )
     SELECT f.* FROM (
-      SELECT coalesce(sum(vehicles) FILTER (WHERE service IN ('self_service','both')),0)::int AS "nbHits",
-        coalesce(sum(vehicles) FILTER (WHERE service='full_service'),0)::int AS "extraFullServiceCount"
+      SELECT ${receiptTotals}
         FROM receipt, jsonb_to_recordset(receipt.groups) AS counts(source text,service text,vehicles int) ${visible}
     ) f WHERE EXISTS (SELECT FROM receipt)
     UNION ALL
