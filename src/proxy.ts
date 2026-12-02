@@ -1,5 +1,6 @@
 import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
+import { killeenDocument } from "./lib/killeen-slice";
 
 /**
  * Signed-in visitors start at search, not the landing page. Checking only
@@ -8,7 +9,18 @@ import { NextResponse, type NextRequest } from "next/server";
  * which works signed out too. Signed-in visitors see the yard map at /map,
  * which this proxy does not match.
  */
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
+  if (request.nextUrl.pathname.startsWith("/junkyards/")) {
+    const document = killeenDocument(request);
+    if (!document) return NextResponse.next();
+
+    try {
+      const { serveKilleenSlice } = await import("./server/killeen-slice");
+      return (await serveKilleenSlice(document)) ?? NextResponse.next();
+    } catch {
+      return NextResponse.next();
+    }
+  }
   if (request.nextUrl.pathname.startsWith("/settings")) {
     const requestHeaders = new Headers(request.headers);
     requestHeaders.set(
@@ -23,4 +35,22 @@ export function proxy(request: NextRequest) {
   return NextResponse.next();
 }
 
-export const config = { matcher: ["/", "/settings/:path*"] };
+export const config = {
+  matcher: [
+    "/",
+    "/settings/:path*",
+    // Next strips Flight headers and `_rsc` before Proxy sees the request.
+    // Matcher predicates run on the original request.
+    {
+      source: "/junkyards/texas/195-used-auto-parts-killeen/:page(page/2)?",
+      missing: [
+        { type: "header", key: "rsc" },
+        { type: "header", key: "next-router-prefetch" },
+        { type: "header", key: "next-router-segment-prefetch" },
+        { type: "header", key: "next-router-state-tree" },
+        { type: "header", key: "next-url" },
+        { type: "query", key: "_rsc" },
+      ],
+    },
+  ],
+};
