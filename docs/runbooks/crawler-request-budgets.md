@@ -141,6 +141,7 @@ The ordinary Vercel transports and the candidate transports still need
 pre-dispatch integration, including browser subrequests and redirects. Production
 dispatch logs must verify those paths and the combined daily ceilings before
 enabling candidate crawls.
+
 ## Share one bounded upload capture
 
 The ordinary R2 key is `v1/vercel/<source>/<report UUID>.json`. All source
@@ -173,3 +174,54 @@ of the listing and the SHA-256 of the raw capture. Keep it with the raw
 and summary files. Hashes and manifests establish what R2 received.
 Reconcile delivery failures, transports and source executions before
 using the counts for yard admission.
+
+## Close a Tulsa dispatch day
+
+The operator captures the whole Vercel R2 prefix with the reader from #621
+and the bounded manifest reader. A closed UTC day includes the following
+800 seconds of uploads. The operator also retains the indexed source
+publication, complete native Workflow event and step listings, and each
+Tulsa step's planned and acknowledged report IDs from private Blob. All
+raw files stay in the owner-only acquisition directory.
+
+Build the following operator bundles on the scoped Boat checkout. Use
+the production recorder branch's `scripts/read-tulsa-receipts.ts` at
+`1c4d6a2967f6cc5adebd76974750060ccccbb40e`. The other two entry points
+live under `edge/packages/oracles/src` on this branch. Use Bun's
+`build --target=bun --outfile=<output> <entry>` for each.
+
+| Output | Entry |
+| --- | --- |
+| r2.js | capture-crawl-reports.ts |
+| ledger.js | capture-tulsa-runs.ts |
+| receipts.js | read-tulsa-receipts.ts |
+
+Retain the three SHA-256 digests in the artifact directory's
+`hashes.json`, keyed by output filename. The project operator uses its
+linked production Vercel directory and the pinned Workflow 5.4.0 CLI.
+Invoke the date-specific service after the upload horizon.
+
+```sh
+python3 scripts/rewrite/tulsa/capture.py "$day" "$private" "$project" "$artifacts" "$cloudflare_profile" "$bun" "$vercel" "$workflow"
+python3 scripts/rewrite/tulsa/boat_judge.py "$boat" "$day" "$private"
+```
+
+The promotion owner and operator must reconcile the complete production
+alias history through the upload horizon, the recorder and collector
+bindings for each serving version, and older pinned workflows. Retain the
+raw control-plane receipts privately. Write the verified coverage to
+`promotions.json` in the private directory with `project` (project ID),
+`day`, `through` (UTC epoch milliseconds), `priorProducersDrained`, and
+`active` in promotion order. Each entry contains `deploymentId`, `commit`,
+`promotedAt`, `controlPlaneSha256`, `TULSA_CRAWL_TIMING` (string),
+`collectorVerified` and `nativeReceiptsVerified`. Include the last
+assignment before midnight and all subsequent assignments through close.
+An absent coverage receipt leaves the day unresolved.
+
+Only the fixed numeric projection goes to a private, network-denied,
+no-env Boat fork. The judge requires one published six-control run, six
+owned unchallenged HTTP 200s, at least 1,600 ms between completion and the
+next send, and strictly less than three minutes across the traversal.
+Physical host and yard totals both must equal six. A passing receipt
+reserves all six requests for the ordinary run. Candidate acceptance
+requires its own paired publications and independent comparisons.
