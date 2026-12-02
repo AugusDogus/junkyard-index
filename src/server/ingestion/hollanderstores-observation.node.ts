@@ -113,6 +113,15 @@ for (const [code, large] of [
         }
         assert.equal(sends, 2);
         assert.equal(uploads, 2);
+
+        // Capture is optional. Reading the ordinary response without it must
+        // keep the source POST and neither attempt nor require an archive write.
+        assert.equal(
+          await Effect.runPromise(fetchHollanderstoresPage(yard, (r) => r, 1)),
+          text,
+        );
+        assert.equal(sends, 3);
+        assert.equal(uploads, 2);
       } finally {
         setGlobalDispatcher(old);
         await agent.close();
