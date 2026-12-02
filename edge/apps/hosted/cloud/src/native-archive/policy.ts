@@ -119,6 +119,9 @@ const json = (limit: number, optional404 = false): Policy => ({
 
 const emptyBodySha256 = sha256("");
 
+const legacyDetailsInit =
+  /^https:\/\/app\.autorecycler\.io\/api\/1\.1\/init\/data\?location=https%3A%2F%2Fapp\.autorecycler\.io%2Fdetails%2F\d+x\d+$/;
+
 function autoRecycler(a: NativeAttempt, u: URL, passive: boolean): Policy | null {
   const limit = 16 * 1024 * 1024;
   const api = "https://zqfzqcyteuemzbnwtmcr.supabase.co";
@@ -129,6 +132,11 @@ function autoRecycler(a: NativeAttempt, u: URL, passive: boolean): Policy | null
 
   const legacyId = /^1348695171700984260__LOOKUP__\d+x\d+$/;
   const arioId = /^ario:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+
+  const singleLegacyYard = a.localYards.length === 1 && legacyId.test(a.localYards[0] ?? "");
+
+  if (passive && singleLegacyYard && a.method === "GET" && legacyDetailsInit.test(u.href))
+    return { ...json(limit), retain: false };
 
   if (a.method === "GET" && !a.localYards.length) {
     if (u.href === directory) return json(limit);
@@ -148,12 +156,7 @@ function autoRecycler(a: NativeAttempt, u: URL, passive: boolean): Policy | null
   if (u.href === "https://app.autorecycler.io/elasticsearch/msearch") {
     if (!a.localYards.length) return json(limit);
 
-    if (
-      passive &&
-      a.localYards.length === 1 &&
-      legacyId.test(a.localYards[0] ?? "") &&
-      a.requestBodySha256 !== emptyBodySha256
-    )
+    if (passive && singleLegacyYard && a.requestBodySha256 !== emptyBodySha256)
       return { ...json(limit), retain: false };
   }
 
