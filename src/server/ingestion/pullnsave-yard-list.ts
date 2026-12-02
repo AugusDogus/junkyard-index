@@ -1,5 +1,6 @@
 import { Data, Effect, Schedule, Schema } from "effect";
 import { PULLNSAVE_INVENTORY_PAGE_URL } from "./pullnsave-config";
+import { observePullNSaveDocument } from "./pullnsave-observation";
 import {
   fetchProviderText,
   type ProviderRequestGate,
@@ -95,6 +96,7 @@ export function parsePullNSaveYardList(html: string) {
 export function fetchPullNSaveYardList(requestGate: ProviderRequestGate) {
   return fetchProviderText({
     url: PULLNSAVE_INVENTORY_PAGE_URL,
+    dispatch: observePullNSaveDocument,
     context: "Pull-N-Save current public yard list",
     headers: { "User-Agent": "JunkyardIndex/1.0" },
     requestGate,

@@ -1,3 +1,4 @@
+import { PullNSaveChunk } from "./pullnsave-receipt";
 import { ChesterfieldChunkReceipt } from "./chesterfield-chunk-receipt";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { BlobServiceRateLimited, del, get, put } from "@vercel/blob";
@@ -21,6 +22,7 @@ export interface IngestionSnapshotChunk {
   /** Per-yard results; chunks staged before they existed have none. */
   yardChecks?: YardCheckReport[];
   chesterfieldReceipt?: ChesterfieldChunkReceipt;
+  pullNSaveReceipt?: PullNSaveChunk;
   checkpointState?: unknown;
   /** The source crawl started over here: earlier chunks of this source run
    * no longer describe its inventory. */
@@ -123,6 +125,7 @@ const SnapshotChunkSchema = z.object({
     )
     .optional(),
   chesterfieldReceipt: ChesterfieldChunkReceipt.optional(),
+  pullNSaveReceipt: PullNSaveChunk.optional(),
   checkpointState: z.unknown().optional(),
   restart: z.literal(true).optional(),
 });

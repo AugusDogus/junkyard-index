@@ -1,3 +1,4 @@
+import type { PullNSaveChunk } from "./pullnsave-receipt";
 import type { ChesterfieldChunkReceipt } from "./chesterfield-chunk-receipt";
 import type { YardCheckReport } from "~/lib/yard-check";
 import type { ConnectorChunkStatus } from "./connector-chunk";
@@ -121,6 +122,7 @@ export interface FetchedDurableSourceChunk<
   /** See `ConnectorChunkResult.yardChecks`. */
   yardChecks?: YardCheckReport[];
   chesterfieldReceipt?: ChesterfieldChunkReceipt;
+  pullNSaveReceipt?: PullNSaveChunk;
   checkpointState?: unknown;
   /** See `ConnectorChunkResult.restart`. */
   restart?: true;

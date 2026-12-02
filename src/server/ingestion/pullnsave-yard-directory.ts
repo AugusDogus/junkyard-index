@@ -17,6 +17,8 @@ import {
 import { pullnsaveYard } from "./yard-metadata";
 import { fetchPullNSaveYardList } from "./pullnsave-yard-list";
 
+import { observePullNSaveDocument } from "./pullnsave-observation";
+
 const DIRECTORY_URL = "https://www.pullnsave.com/wp-admin/admin-ajax.php";
 const HEADERS = { "User-Agent": "JunkyardIndex/1.0" };
 const DirectoryRowSchema = Schema.Struct({
@@ -96,6 +98,7 @@ export function createPullNSaveYardResolver(
                 const security = directory.nonce;
                 const response = yield* fetchProviderJson({
                   url: DIRECTORY_URL,
+                  dispatch: observePullNSaveDocument,
                   yard: code,
                   context: `Pull-N-Save public yard metadata for store ${yardNumber}`,
                   method: "POST",
