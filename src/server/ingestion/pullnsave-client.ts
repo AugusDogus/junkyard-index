@@ -5,6 +5,8 @@ import {
   type ProviderRetryPolicy,
 } from "./provider-http-client";
 import { PULLNSAVE_ORIGIN } from "./pullnsave-config";
+import { observePullNSaveDocument } from "./pullnsave-observation";
+import { PULLNSAVE_SEARCH_URL } from "./pullnsave-receipt";
 
 export class PullNSaveProviderError extends Data.TaggedError(
   "PullNSaveProviderError",
@@ -62,7 +64,8 @@ export function fetchPullNSavePage(params: {
   requestGate?: ProviderRequestGate;
 }): Effect.Effect<PullNSaveSearchPage, Error> {
   return fetchProviderJson({
-    url: `${PULLNSAVE_ORIGIN}/v1/Vehicles/Search`,
+    url: PULLNSAVE_SEARCH_URL,
+    dispatch: observePullNSaveDocument,
     context: `Pull-N-Save vehicle search page ${params.pageNumber}`,
     method: "POST",
     body: JSON.stringify({
