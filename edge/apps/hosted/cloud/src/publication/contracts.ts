@@ -4,6 +4,7 @@ export const CensusSource = Schema.Literals([
   "row52",
   "pyp",
   "pullapart",
+  "pullnsave",
   "hollanderstores",
   "chesterfield",
 ]);

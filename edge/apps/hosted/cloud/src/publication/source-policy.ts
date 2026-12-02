@@ -1,5 +1,6 @@
 import { CHESTERFIELD_YARDS } from "@junkyard-index/crawlers/chesterfield-yards";
 import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
+import { pullNSaveYards } from "@junkyard-index/crawlers/pullnsave-yards";
 import { Schema } from "effect";
 import type { CensusSource, CensusPlan } from "./contracts.ts";
 
@@ -15,6 +16,7 @@ const sourceFloors = {
   row52: 10_000,
   pyp: 5_000,
   pullapart: 5_000,
+  pullnsave: 5_000,
   hollanderstores: 25_359,
 } satisfies Record<typeof CensusSource.Type, number>;
 
@@ -49,6 +51,13 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
       !Object.keys(CHESTERFIELD_YARDS).every((code) => accepted.has(code)))
   )
     return "Chesterfield requires an accepted census from Richmond, Fort Lee and Southside.";
+
+  if (
+    plan.source === "pullnsave" &&
+    (plan.yards.length !== pullNSaveYards.length ||
+      pullNSaveYards.some(({ yard }) => !accepted.has(yard.code)))
+  )
+    return "Pull-N-Save requires a complete census for its eight reviewed yards.";
 
   if (unique < floor || unique < Math.floor(plan.priorAccepted / 2))
     return "Source census is below its absolute or previous accepted count floor.";
