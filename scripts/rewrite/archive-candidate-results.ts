@@ -1,13 +1,13 @@
+import {
+  FIRST_SEARCH_WINDOW,
+  NEXT_SEARCH_WINDOW,
+  type SearchWindowStart,
+} from "../../src/lib/search-observation-period";
+import { receiptWindow } from "../../src/server/rewrite-receipts/window";
 import { Redis } from "@upstash/redis";
 import { join } from "node:path";
 import { z } from "zod/v4";
-import {
-  AUDIT_END,
-  blobPrefix,
-  DIGEST,
-  statusKey,
-  WRITE_END,
-} from "../../src/server/rewrite-receipts/receipt";
+import { DIGEST } from "../../src/server/rewrite-receipts/receipt";
 import {
   admissionKey,
   ledgerKey,
@@ -57,13 +57,22 @@ export async function retainCandidateResults(
   readState: ReadState,
   now: number,
   clock = () => now,
+  windowStart: SearchWindowStart = FIRST_SEARCH_WINDOW,
 ) {
-  if (now < WRITE_END)
-    throw Error("Candidate collection window is still open.");
-  if (mode === "archive" && now >= AUDIT_END)
+  const { writeEnd, auditEnd, blobPrefix } = receiptWindow(windowStart);
+  if (now < writeEnd) throw Error("Candidate collection window is still open.");
+  if (mode === "archive" && now >= auditEnd)
     throw Error("Candidate Redis state expired before archival.");
   await privateDirectory(directory, mode === "archive");
   const file = join(directory, "candidate-ledger.json");
+  const codec = z.strictObject({
+    windowStart: z.literal(windowStart),
+    rows: saved,
+  });
+  const encode = (rows: z.infer<typeof saved>) =>
+    windowStart === FIRST_SEARCH_WINDOW
+      ? saved.parse(rows)
+      : codec.parse({ windowStart, rows });
   if (mode === "archive") {
     const rows = [];
     for (const i of hours) {
@@ -81,13 +90,17 @@ export async function retainCandidateResults(
         }),
       );
     }
-    if (clock() >= AUDIT_END)
+    if (clock() >= auditEnd)
       throw Error("Candidate Redis state expired during archival.");
-    await preserve(file, Buffer.from(JSON.stringify(saved.parse(rows))));
+    await preserve(file, Buffer.from(JSON.stringify(encode(rows))));
   }
-  const ledger = saved.parse(
-    JSON.parse((await diskCopy(file, 192 * 1024)).toString("utf8")),
+  const data: unknown = JSON.parse(
+    (await diskCopy(file, 192 * 1024)).toString("utf8"),
   );
+  const ledger =
+    windowStart === FIRST_SEARCH_WINDOW
+      ? saved.parse(data)
+      : codec.parse(data).rows;
   const slotSeries = kind === "slots";
   const paths = hours.flatMap((i) =>
     slotSeries
@@ -109,6 +122,7 @@ export async function retainCandidateResults(
       );
   };
   return retainFixedBlobs(mode, directory, store, now, {
+    windowStart,
     count: slotSeries ? 768 : 48,
     paths,
     limit: slotSeries ? REPLY_BYTES : SUPPLEMENT_BYTES,
@@ -116,9 +130,16 @@ export async function retainCandidateResults(
   });
 }
 if (import.meta.main) {
-  const [mode, kind, directory] = z
-    .tuple([modes, series, z.string().min(1)])
+  const [mode, kind, directory, next] = z
+    .tuple([
+      modes,
+      series,
+      z.string().min(1),
+      z.literal("2026-12-03T00:00:00Z").optional(),
+    ])
     .parse(process.argv.slice(2));
+  const start = next ? NEXT_SEARCH_WINDOW : FIRST_SEARCH_WINDOW;
+  const { statusKey } = receiptWindow(start);
   const token = z.string().min(1).parse(process.env.BLOB_READ_WRITE_TOKEN);
   const redis =
     mode === "archive"
@@ -134,8 +155,8 @@ if (import.meta.main) {
     if (!redis)
       throw Error("Redis is only read during the private archival window.");
     const [admission, slots, witness] = await Promise.all([
-      redis.get(admissionKey(i)),
-      redis.hgetall(ledgerKey(i)),
+      redis.get(admissionKey(i, start)),
+      redis.hgetall(ledgerKey(i, start)),
       redis.get(statusKey(supplementPath(i))),
     ]);
     return { admission, slots, witness };
@@ -152,6 +173,7 @@ if (import.meta.main) {
       readState,
       Date.now(),
       Date.now,
+      start,
     ),
   );
 }

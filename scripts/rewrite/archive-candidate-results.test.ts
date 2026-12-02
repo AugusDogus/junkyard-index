@@ -150,3 +150,57 @@ test("backs up all 48 supplement paths separately and refuses mismatched Redis a
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("retains the December 3 candidate ledger against all 816 isolated paths", async () => {
+  const { NEXT_SEARCH_WINDOW } =
+    await import("../../src/lib/search-observation-period");
+  const w = (
+    await import("../../src/server/rewrite-receipts/window")
+  ).receiptWindow(NEXT_SEARCH_WINDOW);
+  for (const kind of ["witness", "slots"] as const) {
+    const dir = await mkdtemp(join(tmpdir(), "next-candidate-"));
+    const path =
+      w.blobPrefix + (kind === "slots" ? slotPath(0, 0) : supplementPath(0));
+    const f = fixture(path);
+    try {
+      const n = kind === "slots" ? 768 : 48;
+      expect(
+        await retainCandidateResults(
+          "archive",
+          kind,
+          dir,
+          f.store,
+          f.readState,
+          w.writeEnd,
+          () => w.writeEnd,
+          NEXT_SEARCH_WINDOW,
+        ),
+      ).toEqual({ checked: n, retained: 1, absent: n - 1 });
+      await expect(
+        retainCandidateResults(
+          "remove-verified",
+          kind,
+          dir,
+          f.store,
+          f.readState,
+          w.auditEnd,
+        ),
+      ).rejects.toThrow();
+      expect(f.removed).toEqual([]);
+      expect(
+        await retainCandidateResults(
+          "remove-verified",
+          kind,
+          dir,
+          f.store,
+          f.readState,
+          w.auditEnd,
+          () => w.auditEnd,
+          NEXT_SEARCH_WINDOW,
+        ),
+      ).toEqual({ checked: n, retained: 1, removed: 1 });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});

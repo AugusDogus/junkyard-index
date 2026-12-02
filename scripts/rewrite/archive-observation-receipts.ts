@@ -1,3 +1,12 @@
+import {
+  FIRST_SEARCH_WINDOW,
+  NEXT_SEARCH_WINDOW,
+  type SearchWindowStart,
+} from "../../src/lib/search-observation-period";
+import {
+  receiptWindow,
+  windowStartSchema,
+} from "../../src/server/rewrite-receipts/window";
 import { createHash, randomUUID } from "node:crypto";
 import { link, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
@@ -5,15 +14,10 @@ import { del } from "@vercel/blob";
 import { Redis } from "@upstash/redis";
 import { z } from "zod/v4";
 import {
-  AUDIT_END,
-  blobPrefix,
   byteLimit,
   DIGEST,
   filename,
   type Receipt,
-  statusKey,
-  WINDOW_START,
-  WRITE_END,
 } from "../../src/server/rewrite-receipts/receipt";
 
 import { readPrivateArchiveBlob } from "./private-archive-blob";
@@ -28,7 +32,7 @@ const roster = entries.map(filename);
 const manifest = z
   .strictObject({
     version: z.literal(1),
-    windowStart: z.literal(WINDOW_START),
+    windowStart: windowStartSchema,
     files: z
       .array(
         z.strictObject({
@@ -86,21 +90,37 @@ export async function retainObservationReceipts(
   dir: string,
   store: RetentionStore,
   now: number,
+  windowStart: SearchWindowStart = FIRST_SEARCH_WINDOW,
 ) {
+  const { writeEnd, auditEnd } = receiptWindow(windowStart);
   if (!isAbsolute(dir))
     throw Error(
       "Use an absolute private archive directory on durable storage.",
     );
-  if (mode === "archive" && (now < WRITE_END || now >= AUDIT_END))
+  if (mode === "archive" && (now < writeEnd || now >= auditEnd))
     throw Error(
       "Archive after the last writes and before the Redis digest reservations expire.",
     );
-  if (mode === "remove-verified" && now < AUDIT_END)
+  if (mode === "remove-verified" && now < auditEnd)
     throw Error("The receipt audit window is still open.");
   await privateDirectory(dir);
   for (const series of ["buyer", "ssr"])
     await privateDirectory(join(dir, series));
   const manifestPath = join(dir, "manifest.json");
+  let backup: z.infer<typeof manifest> | undefined;
+  try {
+    backup = manifest.parse(
+      JSON.parse((await existingFile(manifestPath)).toString("utf8")),
+    );
+    if (backup.windowStart !== windowStart)
+      throw Error("Archive manifest belongs to another window.");
+  } catch (error) {
+    if (
+      mode !== "archive" ||
+      !(error instanceof Error && "code" in error && error.code === "ENOENT")
+    )
+      throw error;
+  }
   if (mode === "archive") {
     const states = await store.states();
     if (states.length !== roster.length)
@@ -121,18 +141,14 @@ export async function retainObservationReceipts(
     }
     await preserve(
       manifestPath,
-      Buffer.from(
-        JSON.stringify({ version: 1, windowStart: WINDOW_START, files }),
-      ),
+      Buffer.from(JSON.stringify({ version: 1, windowStart, files })),
     );
     return {
       archived: files.filter((f) => f.sha256 !== null).length,
       absent: files.filter((f) => f.sha256 === null).length,
     };
   }
-  const backup = manifest.parse(
-    JSON.parse((await existingFile(manifestPath)).toString("utf8")),
-  );
+  if (!backup) throw Error("Missing receipt archive manifest.");
   const removal: { entry: Receipt; etag: string }[] = [];
   for (const [index, entry] of entries.entries()) {
     const record = backup.files[index];
@@ -161,11 +177,15 @@ export async function retainObservationReceipts(
 }
 
 if (import.meta.main) {
-  const [mode, dir] = process.argv.slice(2);
-  if ((mode !== "archive" && mode !== "remove-verified") || !dir)
-    throw Error(
-      "Pass archive or remove-verified and the durable private archive directory.",
-    );
+  const [mode, dir, next] = z
+    .tuple([
+      z.enum(["archive", "remove-verified"]),
+      z.string().min(1),
+      z.literal("2026-12-03T00:00:00Z").optional(),
+    ])
+    .parse(process.argv.slice(2));
+  const start = next ? NEXT_SEARCH_WINDOW : FIRST_SEARCH_WINDOW;
+  const { blobPrefix, statusKey } = receiptWindow(start);
   const token = z.string().min(1).parse(process.env.BLOB_READ_WRITE_TOKEN);
   const store: RetentionStore = {
     states: async () =>
@@ -179,5 +199,7 @@ if (import.meta.main) {
     remove: async (receipt, etag) =>
       del(blobPrefix + filename(receipt), { token, ifMatch: etag }),
   };
-  console.log(await retainObservationReceipts(mode, dir, store, Date.now()));
+  console.log(
+    await retainObservationReceipts(mode, dir, store, Date.now(), start),
+  );
 }

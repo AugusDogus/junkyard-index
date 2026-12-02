@@ -63,3 +63,44 @@ test("requires a private verified backup of every surviving object before any co
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a retained December 3 sink cannot authorize retirement of the first window", async () => {
+  const { NEXT_SEARCH_WINDOW } =
+    await import("../../src/lib/search-observation-period");
+  const { receiptWindow } =
+    await import("../../src/server/rewrite-receipts/window");
+  const { writeEnd, auditEnd } = receiptWindow(NEXT_SEARCH_WINDOW);
+  const dir = await mkdtemp(join(tmpdir(), "next-receipt-"));
+  const store: RetentionStore = {
+    states: async () => Array.from({ length: 99 }, () => null),
+    read: async () => null,
+    remove: async () => {
+      throw Error("unexpected removal");
+    },
+  };
+  try {
+    expect(
+      await retainObservationReceipts(
+        "archive",
+        dir,
+        store,
+        writeEnd,
+        NEXT_SEARCH_WINDOW,
+      ),
+    ).toEqual({ archived: 0, absent: 99 });
+    await expect(
+      retainObservationReceipts("remove-verified", dir, store, auditEnd),
+    ).rejects.toThrow("another window");
+    expect(
+      await retainObservationReceipts(
+        "remove-verified",
+        dir,
+        store,
+        auditEnd,
+        NEXT_SEARCH_WINDOW,
+      ),
+    ).toEqual({ checked: 99, removed: 0 });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
