@@ -1,13 +1,9 @@
+import { MapCoordinates } from "@junkyard-index/inventory/map-location";
 import { Option, Schema } from "effect";
 
 export const LOCATION_PREFERENCE_STORAGE_KEY = "junkyard-index:location-preference";
 
-const Location = Schema.Struct({
-  lat: Schema.Number.check(Schema.isBetween({ minimum: -90, maximum: 90 })),
-  lng: Schema.Number.check(Schema.isBetween({ minimum: -180, maximum: 180 })),
-});
-
-export const hasFiniteCoordinates = Schema.is(Location);
+export const hasFiniteCoordinates = Schema.is(MapCoordinates);
 
 const stored = Schema.Struct({
   mode: Schema.Literals(["auto", "zip"]),
@@ -41,7 +37,7 @@ export function parseStoredLocationPreference(text: string): StoredLocationPrefe
 export const VisitorLocation = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      location: Schema.NullOr(Location),
+      location: Schema.NullOr(MapCoordinates),
     }),
   ),
 );
