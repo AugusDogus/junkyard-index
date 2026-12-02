@@ -1,3 +1,4 @@
+import { verifyPypTrafficArchive } from "./pyp-ordinary-traffic";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -102,6 +103,8 @@ export function judgePypField(files: {
   instance: unknown;
   manifest: Uint8Array;
   result: Uint8Array;
+  ordinary: Uint8Array;
+  ordinaryManifest: unknown;
 }) {
   const source = close.parse(files.close);
   const history = roster.parse(files.roster);
@@ -238,6 +241,14 @@ export function judgePypField(files: {
   return {
     day: raw.day,
     runId: raw.runId,
+    ordinaryReports: verifyPypTrafficArchive(
+      raw.day,
+      [...calls.values()].flatMap(({ call }) =>
+        call.physical === "sent" ? [call] : [],
+      ),
+      files.ordinary,
+      files.ordinaryManifest,
+    ),
     sourceSteps: receipts.length,
     workerSteps: steps.size,
     workflowVersion: deployed.versionId,
@@ -271,6 +282,8 @@ if (import.meta.main) {
     JSON.stringify(
       judgePypField({
         close: await json("close.json"),
+        ordinary: await read("ordinary.json"),
+        ordinaryManifest: await json("ordinary.json.manifest.json"),
         roster: await json("roster.json"),
         receipts: await json("receipts.json"),
         instance: await json("instance.json"),

@@ -23,6 +23,7 @@ Use a private operator directory. Preserve the original bytes and the provider A
 | `manifest.json` | Independent R2 GET of the exact manifest key named by the close. |
 | `roster.json` | From complete, paginated Vercel execution history, supply `{day, runId, workflowRunId, workerVersionId, steps: [{stepId, attempt}]}`. Include every PYP chunk attempt of that run, including failed, raced, cached and retried steps. Pin the expected Cloudflare version from the owner's native deployment receipt. |
 | `receipts.json` | Independently list the whole physical day prefix and read each immutable Blob. Supply `[{pathname, body}]` for this run. Account separately for any other run on the day. Re-list until the roster and object identities are stable. |
+| `ordinary.json`, `ordinary.json.manifest.json` | Whole-prefix ordinary Vercel crawl-report capture and its independent double-list custody receipt. Cover the entire UTC day and allow for late delivery. The judge reconciles every physical send to www.pyp.com by store, HTTP status and challenge state. |
 | `instance.json` | Cloudflare Workflows instance GET result for `pyp-<day>-<runId>` on the pinned PypDaily workflow. Archive all pages of native step history and the version ID. R2 writes alone cannot establish where the consumer ran. |
 | `result.json` | Independent, byte-preserving R2 GET of `staging/pyp/<day>/<runId>/result.json`. Its digest covers every yard and page piece. |
 

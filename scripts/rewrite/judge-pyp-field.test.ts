@@ -52,7 +52,41 @@ function fixture() {
     sha256: hash(result.toString()),
   };
   const step = { stepId, attempt };
+  const window = {
+    from: day + "T00:00:00.000Z",
+    until: "2026-12-04T00:15:00.000Z",
+  };
+  const ordinary = encode({
+    ...window,
+    stack: "vercel",
+    reports: [
+      {
+        report: {
+          id: randomUUID(),
+          stack: "vercel",
+          source: "pyp",
+          rows: [directory, retry, page].map((c) => ({
+            utcDay: Math.floor(startedAt / 86400000),
+            host: c.host,
+            transport: "http",
+            outcome: { kind: "response", status: c.status, challenge: false },
+            count: 1,
+            ...(c.yard ? { yard: c.yard } : {}),
+          })),
+        },
+      },
+    ],
+  });
+  const ordinaryManifest = {
+    ...window,
+    prefix: "v1/vercel/",
+    objects: 1,
+    matchedManifests: 2,
+    rawSha256: hash(ordinary.toString()),
+  };
   return {
+    ordinary,
+    ordinaryManifest,
     manifest,
     result,
     close: {
@@ -136,6 +170,23 @@ test("holds missing native attempts, mismatched winning identities, unknown send
   expect(() =>
     judgePypField({ ...data, instance: { ...data.instance, steps: [] } }),
   ).toThrow();
+  const missing = encode({
+    stack: "vercel",
+    from: data.ordinaryManifest.from,
+    until: data.ordinaryManifest.until,
+    reports: [],
+  });
+  expect(() =>
+    judgePypField({
+      ...data,
+      ordinary: missing,
+      ordinaryManifest: {
+        ...data.ordinaryManifest,
+        objects: 0,
+        rawSha256: hash(missing.toString()),
+      },
+    }),
+  ).toThrow("full ordinary host report");
   const capture = data.receipts[0];
   if (!capture) throw Error("Missing test receipt");
   const calls = capture.body.calls;
