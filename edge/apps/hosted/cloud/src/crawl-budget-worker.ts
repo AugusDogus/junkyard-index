@@ -2,6 +2,12 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { ByteSize, Config, Effect, Option, Redacted, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { receiveObservedAttempt } from "./native-archive/passive.ts";
+import { privateObservations } from "./native-archive/observation.ts";
+import { nativePath } from "./native-archive/contract.ts";
+import { nativeAuthority } from "./native-archive/authority.ts";
+import { nativeBucket } from "./native-archive/bucket.ts";
+import { receiveNativeAttempt } from "./native-archive/ingress.ts";
 import { storedObservation } from "./bristol/journal.ts";
 import { ordinaryDocument } from "./bristol/ordinary-document.ts";
 import { BristolDemand } from "./bristol/pairing.ts";
@@ -62,20 +68,28 @@ export default CrawlBudget.make(
   Effect.gen(function* () {
     const database = yield* requestDatabase;
 
-    const receipts = yield* Cloudflare.R2.ReadBucket(crawlReceipts).pipe(
-      Effect.provide(Cloudflare.R2.ReadBucketBinding),
+    const receipts = yield* Cloudflare.R2.ReadWriteBucket(crawlReceipts).pipe(
+      Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
     );
 
     return {
       fetch: Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
 
-        const path = new URL(request.originalUrl).pathname;
+        const target = new URL(request.originalUrl);
+        const path = target.pathname;
+
+        const native =
+          target.href === target.origin + path
+            ? Schema.decodeUnknownOption(nativePath)(path.split("/"))
+            : Option.none();
+
         const route = Schema.decodeUnknownOption(commands)(path.split("/"));
         const ordinary = path === "/v1/vercel/bristol/document";
         const fallback = path === "/v1/vercel/bristol/fallback-admit";
 
-        if (!ordinary && !fallback && Option.isNone(route)) return empty(404);
+        if (!ordinary && !fallback && Option.isNone(route) && Option.isNone(native))
+          return empty(404);
 
         if (request.method !== "POST") return empty(405);
 
@@ -93,6 +107,25 @@ export default CrawlBudget.make(
           )
         )
           return empty(401);
+
+        if (Option.isSome(native)) {
+          const [, , , source, , id, operation] = native.value;
+
+          if (operation === "observed")
+            return yield* Effect.flatMap(privateObservations, (store) =>
+              receiveObservedAttempt(request, source, id, store, nativeBucket(receipts)),
+            ).pipe(
+              Effect.provide(database),
+              Effect.catch(() => Effect.succeed(empty(503))),
+            );
+
+          return yield* Effect.flatMap(nativeAuthority, (authority) =>
+            receiveNativeAttempt(request, source, id, authority, nativeBucket(receipts)),
+          ).pipe(
+            Effect.provide(database),
+            Effect.catch(() => Effect.succeed(empty(503))),
+          );
+        }
 
         const body = request.json.pipe(
           Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(16)),
