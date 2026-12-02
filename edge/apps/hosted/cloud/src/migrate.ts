@@ -1,6 +1,7 @@
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { PgClient, PgMigrator } from "@effect/sql-pg";
+import { indexGuestPhraseFields } from "@junkyard-index/search/phrase-index";
 import { Config, Effect } from "effect";
 import { createAcceptedCensusBaseline } from "./migrations/accepted-census-baseline.ts";
 import { addMakeCatalog, addMakeBoard, createCarCatalog } from "./migrations/car-catalog.ts";
@@ -24,8 +25,34 @@ import { createSearchVisibility } from "./migrations/search-visibility.ts";
 
 import { createModelDocuments } from "./migrations/model-documents.ts";
 import { createBristolPairing } from "./migrations/bristol-pairing.ts";
+import { createAuth } from "./migrations/auth.ts";
+import { createTulsaPairing } from "./migrations/tulsa-pairing.ts";
+import { createAlertPreferences } from "./migrations/alert-preferences.ts";
+
+import { createDefaultCountReceipt } from "./migrations/default-count-receipt.ts";
+import { createFormInbox } from "./migrations/form-inbox.ts";
+
+import { createAlertHandoff } from "./migrations/alert-handoff.ts";
+
+import { createBillingHandoff } from "./migrations/billing-handoff.ts";
+
+import { createPolarAdmission } from "./migrations/polar-admission.ts";
+
+import { createPolarWriter } from "./migrations/polar-writer.ts";
+
+import { recordPolarDeliveryOrder } from "./migrations/polar-delivery-order.ts";
+
+import { createAlertInbox } from "./migrations/alert-inbox.ts";
 
 import { createSourceCensus } from "./migrations/source-census.ts";
+
+import { createGroupedCrawlBudget } from "./migrations/grouped-crawl-budget.ts";
+
+import { createPullapartJointDemand } from "./migrations/pullapart-joint-demand.ts";
+import { createNativeDocument } from "./migrations/native-document.ts";
+
+import { createProviderLinkCheck } from "./migrations/provider-link-check.ts";
+import { createNativeYardDirectory } from "./migrations/native-yard-directory.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -49,7 +76,24 @@ const migrate = PgMigrator.run({
     "18_model_catalog": addModelCatalog,
     "19_model_documents": createModelDocuments,
     "20_bristol_pairing": createBristolPairing,
+    "21_auth": createAuth,
+    "22_form_test_inbox": createFormInbox,
+    "23_guest_phrase_fields": indexGuestPhraseFields,
+    "24_alert_preferences": createAlertPreferences,
+    "25_tulsa_pairing": createTulsaPairing,
+    "26_default_count_receipt": createDefaultCountReceipt,
+    "27_alert_handoff": createAlertHandoff,
+    "28_billing_handoff": createBillingHandoff,
+    "29_polar_admission": createPolarAdmission,
+    "30_polar_writer": createPolarWriter,
+    "31_polar_delivery_order": recordPolarDeliveryOrder,
+    "32_alert_test_inbox": createAlertInbox,
     "33_source_census": createSourceCensus,
+    "34_grouped_crawl_budget": createGroupedCrawlBudget,
+    "35_native_document": createNativeDocument,
+    "36_pullapart_joint_demand": createPullapartJointDemand,
+    "37_provider_link_check": createProviderLinkCheck,
+    "38_native_yard_directory": createNativeYardDirectory,
   }),
 });
 

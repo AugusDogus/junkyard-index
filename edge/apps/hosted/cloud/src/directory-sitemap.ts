@@ -10,7 +10,7 @@ export const readDirectorySitemap = (kind: "chains" | "hubs" | "makes") =>
     const sql = yield* SqlClient.SqlClient;
 
     const [catalog] = yield* Schema.decodeUnknownEffect(Stored)(
-      yield* sql`SELECT entries FROM inventory.directory_sitemap WHERE kind=${kind}`,
+      yield* sql`SELECT entries FROM inventory.current_directory_sitemap WHERE kind=${kind}`,
     );
 
     return sitemapResponse(catalog.entries);

@@ -4,6 +4,7 @@ import { previousSourceCensus, scopedSourcePrior } from "./baseline.ts";
 import { CensusIdentity } from "./contracts.ts";
 import { conflict, sourceQuality } from "./source-policy.ts";
 import { lockSourceCensus } from "./stage.ts";
+import { publishYardDirectory } from "./directory.ts";
 import { reconcileCensusYards } from "./yard-pages.ts";
 
 export { censusPartDigest, openSourceCensus, stageSourceCensusPart } from "./stage.ts";
@@ -126,7 +127,7 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
         return yield* conflict(
           "A staged VIN is still owned by a preserved yard. Resolve its ownership before publishing.",
         );
-      yield* reconcileCensusYards(plan, time.ms);
+      const directory = yield* reconcileCensusYards(plan, time.ms);
 
       const [seen] = yield* sql<{
         n: number;
@@ -150,6 +151,7 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
       };
 
       yield* sql`UPDATE inventory.source_census SET receipt=${JSON.stringify(sealed)}::jsonb WHERE ${key}`;
+      yield* publishYardDirectory(directory);
       // The source's immutable archive and normalized part hashes survive release.
       yield* sql`DELETE FROM inventory.source_census_vehicle WHERE ${key}`;
       yield* sql`DELETE FROM inventory.source_census_observation WHERE ${key}`;
