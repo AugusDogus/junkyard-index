@@ -1,3 +1,4 @@
+import { singleCatalogSources } from "@junkyard-index/crawlers/single-catalog-source";
 import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
 import { Schema } from "effect";
 import type { CensusSource, CensusPlan } from "./contracts.ts";
@@ -14,6 +15,8 @@ const sourceFloors = {
   pyp: 5_000,
   pullapart: 5_000,
   hollanderstores: 25_359,
+  partsgalore: singleCatalogSources.partsgalore.minimum,
+  army: singleCatalogSources.army.minimum,
 } satisfies Record<typeof CensusSource.Type, number>;
 
 export function sourceQuality(plan: CensusPlan, latest: number | null) {
@@ -40,6 +43,12 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
         HOLLANDER_YARDS.some((y) => !plan.yards.some((v) => v.code === y.code))))
   )
     return "The source closure lacks a complete qualified publishing-yard roster.";
+
+  if (
+    (plan.source === "partsgalore" || plan.source === "army") &&
+    (plan.yards.length !== 1 || !accepted.has(singleCatalogSources[plan.source].yard.code))
+  )
+    return "A single-catalog source requires exactly its qualified yard.";
 
   if (unique < floor || unique < Math.floor(plan.priorAccepted / 2))
     return "Source census is below its absolute or previous accepted count floor.";

@@ -111,6 +111,14 @@ const retiredMirrorYards = new Set([
   "1757515768480x772759259987457800",
 ]);
 
+const publicationPriority = [...higherPriority];
+
+export function keepsSingleCatalogVin(source: string, old: string) {
+  const index = publicationPriority.indexOf(old);
+
+  return index >= 0 && index < publicationPriority.indexOf(source);
+}
+
 export function keepsBristolVin(source: string, missingSince: number | null) {
   return missingSince === null && higherPriority.has(source);
 }
