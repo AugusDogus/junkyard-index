@@ -82,7 +82,7 @@ export function receiveObservedAttempt<E, F>(
             archive,
           );
 
-    const policy = archivePolicy(attempt);
+    const policy = archivePolicy(attempt, "observe");
 
     if (rawDonor !== undefined ? !photo : !policy || h["x-native-redirect-from"] !== undefined)
       return reply(415);

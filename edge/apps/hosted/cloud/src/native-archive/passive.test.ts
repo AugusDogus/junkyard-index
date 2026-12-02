@@ -6,6 +6,7 @@ import { HttpServerRequest } from "effect/http";
 import { sha256 } from "./body.ts";
 import { provenance, type NativeAttempt } from "./contract.ts";
 import { readObservedAttempt, type Observation, type ObservationStore } from "./observation.ts";
+import { archivePolicy } from "./policy.ts";
 import { receiveObservedAttempt } from "./passive.ts";
 
 const catalog: NativeAttempt = {
@@ -502,4 +503,97 @@ test("replays each winning Hollander card POST only for its own tenant and phase
   }
 
   expect(f.objects.size).toBe(2);
+});
+
+test("records a single legacy yard's website search digest and timing without storing the response", async () => {
+  const f = fixture();
+  const yard = "1348695171700984260__LOOKUP__123x45";
+
+  const attempt: NativeAttempt = {
+    ...catalog,
+    source: "autorecycler",
+    url: "https://app.autorecycler.io/elasticsearch/msearch",
+    localYards: [yard],
+  };
+
+  const body = '{"responses":[{"hits":{"hits":[]}}]}';
+  const h = { "x-native-sha256": sha256(body), "x-native-size": String(body.length) };
+  expect(archivePolicy(attempt)).toBeNull();
+  expect(archivePolicy(attempt, "replay")).toBeNull();
+  expect(archivePolicy({ ...attempt, localYards: [] }, "observe")?.retain).toBe(true);
+
+  for (const invalid of [
+    { ...attempt, localYards: [yard, yard + "6"] },
+    { ...attempt, localYards: ["ario:26034db1-eadd-41b2-9aa3-99c376d13709"] },
+    { ...attempt, requestBodySha256: sha256("") },
+    { ...attempt, url: attempt.url + "?x=1" },
+  ])
+    expect((await f.send(invalid, "", "application/json", 200, h)).status).toBe(415);
+
+  expect((await f.send(attempt, body, "application/json", 200, h)).status).toBe(400);
+  expect((await f.send(attempt, "", "application/json", 200, h)).status).toBe(204);
+  expect((await f.send(attempt, "", "application/json", 200, h)).status).toBe(204);
+  const read = await f.read(attempt);
+  expect(Exit.isSuccess(read) && read.value).toMatchObject({
+    ...provenance(attempt),
+    kind: "observation",
+    status: 200,
+    sha256: sha256(body),
+    size: body.length,
+    sentAt: epoch,
+    receivedAt: epoch,
+    finishedAt: epoch,
+  });
+  expect(f.objects.size).toBe(0);
+});
+
+test("records only the canonical single-yard legacy details bootstrap as metadata", async () => {
+  const f = fixture();
+  const yard = "1348695171700984260__LOOKUP__123x45";
+  const base = "https://app.autorecycler.io/api/1.1/init/data?location=";
+  const page = "https://app.autorecycler.io/details/123x456";
+
+  const attempt: NativeAttempt = {
+    ...catalog,
+    source: "autorecycler",
+    method: "GET",
+    requestBodySha256: sha256(""),
+    url: base + encodeURIComponent(page),
+    localYards: [yard],
+  };
+
+  const body = '[{"type":"custom.organization"}]';
+  const h = { "x-native-sha256": sha256(body), "x-native-size": String(body.length) };
+  expect(archivePolicy(attempt)).toBeNull();
+  expect(archivePolicy(attempt, "replay")).toBeNull();
+
+  for (const invalid of [
+    { ...attempt, method: "POST" as const },
+    { ...attempt, localYards: [] },
+    { ...attempt, localYards: ["123x45"] },
+    { ...attempt, localYards: [yard, yard + "6"] },
+    { ...attempt, url: attempt.url + "&more=1" },
+    { ...attempt, url: base + page },
+    { ...attempt, url: attempt.url.replace("%3A", "%3a") },
+    { ...attempt, url: attempt.url.replace("123x456", "123") },
+    { ...attempt, url: attempt.url.replace("%2Fdetails", "%2Fadmin") },
+    { ...attempt, url: base + encodeURIComponent("https://example.org/details/123x456") },
+  ])
+    expect((await f.send(invalid, "", "application/json", 200, h)).status).toBe(415);
+
+  expect((await f.send(attempt, "", "text/html", 200, h)).status).toBe(415);
+  expect((await f.send(attempt, body, "application/json", 200, h)).status).toBe(400);
+  expect((await f.send(attempt, "", "application/json", 200, h)).status).toBe(204);
+  const read = await f.read(attempt);
+  expect(Exit.isSuccess(read) && read.value).toMatchObject({
+    ...provenance(attempt),
+    kind: "observation",
+    sha256: sha256(body),
+    size: body.length,
+  });
+
+  const conflict = { ...h, "x-native-sha256": sha256("other") };
+  expect((await f.send(attempt, "", "application/json", 200, conflict)).status).toBe(409);
+  expect(f.rows.size).toBe(1);
+  expect(f.objects.size).toBe(0);
 });
