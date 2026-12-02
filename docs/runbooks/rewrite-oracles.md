@@ -617,3 +617,19 @@ the yard directory, share links, zoom, Back and Forward, directions, carousel
 playback, reduced motion, FAQ and the home search form. A pass covers the recorded
 guest pages. Live Worker HTTP behavior, authenticated navigation, the photo relay
 and Lighthouse have separate gates.
+
+### Private mobile directory measurements
+
+For a browser measurement on the private Marketing Worker, set the rollout
+grant's optional `pages` array to the exact directory paths in the sample.
+For example, `["/pricing", "/cars/ford"]` permits those two documents for
+the grant's existing 15-minute lifetime. Directory entries may name one
+lowercase slug under `/cars`, `/junkyards` or `/chains`. Use an empty
+`queries` array for a directory-only run. Keep the bearer on the measurement
+VM and supply only its SHA-256 in the deployment configuration.
+
+Record both serving deployments and alternate five fresh browser profiles per
+side on the same idle VM. Retain the reports, scores and network results for
+each route. Compare medians only after verifying the requested HTML, stable
+assets, identical device settings and complete page loads. Revoke the grant
+and verify that the retired bearer receives HTTP 401.

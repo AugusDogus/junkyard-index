@@ -2,6 +2,10 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { Option, Schema } from "effect";
 import { SiteAssetPath } from "./dashboard-asset.ts";
 
+const directoryPage = Schema.String.check(
+  Schema.isPattern(/^\/(?:pricing|(?:cars|junkyards|chains)(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)?)$/u),
+);
+
 export const RolloutReadGrant = Schema.Struct({
   origin: Schema.String.check(
     Schema.isPattern(/^https:\/\/[a-z0-9-]+\.augusdogus\.workers\.dev$/u),
@@ -9,6 +13,7 @@ export const RolloutReadGrant = Schema.Struct({
   sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
   issuedAt: Schema.Int,
   queries: Schema.Array(Schema.String),
+  pages: Schema.optional(Schema.Array(directoryPage)),
 });
 
 export const readRolloutGrant = Schema.decodeUnknownOption(Schema.fromJsonString(RolloutReadGrant));
@@ -38,7 +43,7 @@ export function permitsRolloutRead(
 
   if (!authorization?.startsWith("Bearer ")) return false;
 
-  const { origin, issuedAt, sha256, queries } = grant.value;
+  const { origin, issuedAt, sha256, queries, pages } = grant.value;
 
   if (url.origin !== origin || now < issuedAt || now >= issuedAt + 15 * 60_000) return false;
 
@@ -47,7 +52,12 @@ export function permitsRolloutRead(
     parameters.sort();
 
     if (!queries.includes(parameters.toString())) return false;
-  } else if (url.search || !(documents.has(url.pathname) || asset(url.pathname))) return false;
+  } else if (
+    url.search ||
+    !(documents.has(url.pathname) || asset(url.pathname) || pages?.includes(url.pathname))
+  ) {
+    return false;
+  }
 
   return timingSafeEqual(
     createHash("sha256").update(authorization.slice(7)).digest(),
