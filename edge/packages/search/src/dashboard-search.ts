@@ -126,6 +126,8 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
         count(*) FILTER (WHERE service='full_service')::int AS "extraFullServiceCount"`
       : sql`count(*)::int AS "nbHits",0::int AS "extraFullServiceCount"`;
 
+    const yearSort = sort === "year-asc" || sort === "year-desc";
+
     const order = {
       newest: sql`known DESC,arrival_ts DESC,vin`,
       oldest: sql`known DESC,arrival_ts ASC,vin`,
@@ -144,19 +146,48 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
       page: query.page,
     });
 
+    const offset = pageNumber * hitsPerPage;
     const hits = sql`array_to_json(ARRAY(
-      SELECT ${card} FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage} OFFSET ${pageNumber * hitsPerPage}
+      SELECT ${card} FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage} OFFSET ${offset}
     ))`;
 
     const receiptTotals = sql`coalesce(sum(vehicles) FILTER (WHERE service IN ('self_service','both')),0)::int AS "nbHits",
       coalesce(sum(vehicles) FILTER (WHERE service='full_service'),0)::int AS "extraFullServiceCount"`;
     const exactCounts = sql`SELECT ${counts} FROM search.vehicle ${where}`;
-    const result =
-      params.size === 0 && selfService
-        ? sql`SELECT totals.*, ${hits} AS hits FROM (
-          ${defaultCountRows(sql, access.hiddenSources, receiptTotals, exactCounts)}
-        ) totals`
-        : sql`SELECT ${counts}, ${hits} AS hits FROM search.vehicle ${where}`;
+    let result = sql`SELECT ${counts}, ${hits} AS hits FROM search.vehicle ${where}`;
+
+    if (params.size === 0 && selfService) {
+      result = sql`SELECT totals.*, ${hits} AS hits FROM (
+        ${defaultCountRows(sql, access.hiddenSources, receiptTotals, exactCounts)}
+      ) totals`;
+    } else if (
+      (sort === "newest" || yearSort) &&
+      !distance &&
+      spec.terms.length > 0 &&
+      !query.keywords.exact.length &&
+      !query.keywords.alternatives.length
+    ) {
+      // Walking an ordered index takes about pageSize * relationRows / visibleHits
+      // entries to fill a page. Sort the text candidates when there are fewer.
+      // A stale relation estimate only changes which equivalent page is read.
+      // Year ties use the same keyword and phrase ranking as relevance.
+      const candidateColumns = yearSort
+        ? sql`year,words,make,make_aliases,color,vin,known,arrival_ts,card`
+        : sql`vin,known,arrival_ts,card`;
+
+      result = sql`WITH totals AS MATERIALIZED (${exactCounts})
+        SELECT totals.*, CASE WHEN "nbHits" <= ${offset} THEN '[]'::json WHEN
+          "nbHits"::bigint * ("nbHits"::bigint + "extraFullServiceCount") <= least("nbHits"::bigint, ${offset}::bigint + ${hitsPerPage}::bigint) *
+            (SELECT reltuples::bigint FROM pg_catalog.pg_class WHERE oid='search.vehicle'::regclass)
+        THEN (
+          WITH candidates AS MATERIALIZED (
+            SELECT ${candidateColumns} FROM search.vehicle ${shown}
+          )
+          SELECT array_to_json(ARRAY(
+            SELECT card FROM candidates ORDER BY ${order} LIMIT ${hitsPerPage} OFFSET ${offset}
+          ))
+        ) ELSE ${hits} END AS hits FROM totals`;
+    }
 
     const [page] = yield* Schema.decodeUnknownEffect(GuestPageRows)(yield* result);
 
