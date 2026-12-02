@@ -1,3 +1,5 @@
+import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
+import { collectHollanderPage } from "@junkyard-index/crawlers/hollander-page";
 import { expect, test } from "bun:test";
 import { Effect, Exit } from "effect";
 import { HttpServerRequest } from "effect/http";
@@ -315,4 +317,66 @@ test("limits catalog retention by actual bytes and excludes noncanonical operato
 
   expect((await f.send(newest, html, "text/html", 200)).status).toBe(204);
   expect(f.objects.size).toBe(1);
+});
+
+test("replays each winning Hollander card POST only for its own tenant and phase", async () => {
+  const [yard, other] = HOLLANDER_YARDS;
+  const f = fixture();
+  const form = sha256("hdnChangeDisplay=card");
+  const raw = `<html><a class="hpdcLogo">${yard.logo}</a><p>Showing 1 Vehicles in Inventory</p><div class="individualPartHolder"><span>&#39;17 Ford Focus</span><li>VIN 00000000200000001</li><li>Stock# XYZ</li><a href="/VehicleDealerShowParts/${yard.tenant}/1">parts</a></div></html>`;
+
+  const post: NativeAttempt = {
+    ...catalog,
+    source: "hollanderstores",
+    url: yard.websiteUrl + "VehicleDealerSearch",
+    localYards: [yard.code],
+    requestBodySha256: form,
+    logicalKeySha256: sha256(JSON.stringify(["hollanderstores", "opening", yard.code, 1])),
+  };
+
+  for (const invalid of [
+    { ...post, url: other.websiteUrl + "VehicleDealerSearch" },
+    { ...post, url: post.url + "?page=1" },
+    { ...post, localYards: [] },
+    { ...post, localYards: [yard.code, other.code].sort() },
+    { ...post, requestBodySha256: sha256("hdnChangeDisplay=list") },
+    { ...post, logicalKeySha256: sha256("unrelated operation") },
+  ])
+    expect((await f.send(invalid, raw, "text/html", 200)).status).toBe(415);
+
+  expect((await f.send(post, raw, "text/html", 200, { "content-length": "16777217" })).status).toBe(
+    413,
+  );
+  expect((await f.send(post, raw, "text/html", 200)).status).toBe(204);
+  expect((await f.send(post, raw, "text/html", 200)).status).toBe(204);
+
+  const closing = {
+    ...post,
+    logicalKeySha256: sha256(JSON.stringify(["hollanderstores", "closing", yard.code, 1])),
+  };
+
+  expect(Exit.isFailure(await f.read(closing))).toBe(true);
+  expect((await f.send(closing, raw, "text/html", 200)).status).toBe(409);
+  const separate = { ...closing, attemptId: crypto.randomUUID() };
+  expect((await f.send(separate, raw, "text/html", 200)).status).toBe(204);
+
+  for (const attempt of [post, separate]) {
+    const saved = await f.read(attempt);
+
+    if (!Exit.isSuccess(saved) || saved.value.kind !== "document")
+      throw new Error("Missing original card response");
+    const bytes = saved.value.bytes;
+
+    const page = await Effect.runPromise(
+      collectHollanderPage(yard, async () =>
+        new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      ),
+    );
+
+    expect(page.rows.map((r) => [r.stock, r.vin, r.model])).toEqual([
+      ["XYZ", "00000000200000001", "Focus"],
+    ]);
+  }
+
+  expect(f.objects.size).toBe(2);
 });
