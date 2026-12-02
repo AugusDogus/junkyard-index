@@ -20,7 +20,14 @@
     "./chasencars-census": "./src/chasencars/census.ts",
     "./urgiis-tenant": "./src/urgiis/tenant.ts",
     "./urgiis-census": "./src/urgiis/census.ts",
-    "./urgiis-snapshot": "./src/urgiis/snapshot.ts"
+    "./urgiis-snapshot": "./src/urgiis/snapshot.ts",
+    "./pullapart-wire": "./src/pullapart/wire.ts",
+    "./pullapart-vehicle": "./src/pullapart/vehicle.ts",
+    "./pullapart-cache": "./src/pullapart/cache.ts",
+    "./pullapart-request": "./src/pullapart/request.ts",
+    "./pullapart-crawl": "./src/pullapart/crawl.ts",
+    "./pullapart-closure": "./src/pullapart/closure.ts",
+    "./pullapart-crawl-document": "./src/pullapart/crawl-document.ts"
   },
   "scripts": {
     "canary:build": "bash canary/build.sh",

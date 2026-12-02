@@ -36,7 +36,9 @@
     "seed:make-pages": "bun src/seed-make-pages.ts",
     "seed:region-pages": "bun src/seed-region-pages.ts",
     "seed:bristol-accepted": "bun src/seed-bristol-accepted.ts",
-    "seed:publication-history": "bun src/seed-publication-history.ts"
+    "seed:publication-history": "bun src/seed-publication-history.ts",
+    "check:pullapart-budget": "bash scripts/with-test-postgres.sh bun run verify:pullapart-budget",
+    "verify:pullapart-budget": "bun scripts/check-pullapart-budget.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
