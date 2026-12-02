@@ -20,6 +20,24 @@ const Decision = z.discriminatedUnion("decision", [
 
 export type CrawlBudget = { origin: string; key: string };
 export type YardAttempt = { source: string; yard: string; url: string };
+export type CrawlDestination =
+  | {
+      readonly kind: "inventory";
+      readonly localYard: string;
+      readonly url: string;
+    }
+  | {
+      readonly kind: "discovery";
+      readonly method: "GET";
+      readonly url: string;
+    };
+export type CrawlDocumentAttempt = {
+  readonly source: string;
+  readonly destination: CrawlDestination;
+  readonly wire:
+    | { readonly method: "GET" }
+    | { readonly method: "POST"; readonly body: string };
+};
 export type AttemptOutcome =
   | { kind: "unanswered" }
   | {
@@ -64,9 +82,9 @@ function post(
   );
 }
 
-export async function admitYardGet(
+export async function admitCrawlDocument(
   budget: CrawlBudget,
-  attempt: YardAttempt,
+  attempt: CrawlDocumentAttempt,
   signal: AbortSignal,
   fallback?: BristolRun,
 ) {
@@ -75,12 +93,12 @@ export async function admitYardGet(
   const request = {
     id,
     source: attempt.source,
-    destination: {
-      kind: "inventory",
-      localYard: attempt.yard,
-      url: attempt.url,
-    },
+    destination: attempt.destination,
   };
+  const target =
+    attempt.destination.kind === "inventory"
+      ? attempt.destination.localYard
+      : new URL(attempt.destination.url).host;
   const body = JSON.stringify(
     fallback ? { ...fallback, attempt: request } : request,
   );
@@ -102,7 +120,7 @@ export async function admitYardGet(
       "Unknown admission for " +
         attempt.source +
         "/" +
-        attempt.yard +
+        target +
         " attempt " +
         id +
         ". No yard request sent. Reconcile the attempt before retrying.",
@@ -114,7 +132,7 @@ export async function admitYardGet(
       "Shared crawl budget deferred " +
         attempt.source +
         "/" +
-        attempt.yard +
+        target +
         ". Keep the checkpoint and retry after capacity or cooldown is available.",
     );
   return { id, expires: started + decision.validForMs };

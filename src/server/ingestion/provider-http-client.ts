@@ -42,6 +42,7 @@ type ProviderRequestParams = {
   body?: string;
   headers?: Record<string, string> | (() => Record<string, string>);
   requestGate?: ProviderRequestGate;
+  dispatch?: typeof fetchCrawlDocument;
   onResponse?: (response: Response) => void;
   retry?: Partial<ProviderRetryPolicy>;
 };
@@ -140,8 +141,8 @@ export function fetchProviderResponse(
     const requestHeaders =
       typeof params.headers === "function" ? params.headers() : params.headers;
     const response = yield* Effect.tryPromise({
-      try: () =>
-        fetchCrawlDocument(
+      try: (interruption) =>
+        (params.dispatch ?? fetchCrawlDocument)(
           params.url,
           {
             method: params.method ?? "GET",
@@ -152,7 +153,12 @@ export function fetchProviderResponse(
               Accept: "application/json,text/html;q=0.9,*/*;q=0.8",
               ...requestHeaders,
             },
-            signal: AbortSignal.timeout(policy.timeoutMs),
+            signal: params.dispatch
+              ? AbortSignal.any([
+                  interruption,
+                  AbortSignal.timeout(policy.timeoutMs),
+                ])
+              : AbortSignal.timeout(policy.timeoutMs),
           },
           params.yard,
         ),
