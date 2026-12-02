@@ -10,7 +10,7 @@ const sharedHosts = new Set([
   "lkqpickyourpart.com",
 ]);
 
-function website(raw: string | null): string | null {
+export function website(raw: string | null): string | null {
   const url = raw ? URL.parse(raw) : null;
 
   if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password)

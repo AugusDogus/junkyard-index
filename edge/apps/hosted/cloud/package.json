@@ -5,7 +5,10 @@
   "sideEffects": false,
   "main": "./alchemy.run.ts",
   "scripts": {
+    "publish:row52-day": "bun scripts/publish-row52-day.ts",
     "check:stricker-stage": "python3 scripts/check-stricker-lock.py && bun scripts/check-stricker-stage.ts",
+    "check:source-census": "bash scripts/with-test-postgres.sh bash scripts/check-source-census.sh",
+    "verify:source-census": "bun scripts/verify-source-census.ts",
     "check:crawl-budget": "bash scripts/with-test-postgres.sh bun scripts/verify-crawl-budget.ts",
     "verify:bristol-days": "bun scripts/verify-bristol-days.ts",
     "verify:search-visibility": "bun scripts/verify-search-visibility.ts",

@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./row52-native": "./src/row52-native.ts",
+    "./row52-catalog": "./src/row52-catalog.ts",
     "./pyp-daily": "./src/pyp/daily.ts",
     "./hollander-source": "./src/hollanderstores/source.ts",
     "./hollander-census": "./src/hollanderstores/census.ts",
