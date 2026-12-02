@@ -2,7 +2,7 @@ import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
 import { expect, test } from "bun:test";
 import { Schema } from "effect";
 import { CensusPlan } from "./contracts.ts";
-import { sourceQuality } from "./source-policy.ts";
+import { sourceQuality, urgiisYards } from "./source-policy.ts";
 
 const day = 86_400_000;
 const startedAt = Date.parse("2026-08-11T07:00:00Z");
@@ -74,4 +74,36 @@ test("Hollander uses only accepted yard floors and requires an explicit disposit
   expect(fails({ ...candidate, yards: [{ code: first.code, disposition: "accepted" }] })).toBe(
     true,
   );
+});
+
+test("URG admits only a complete roster with the floors of its publishing sites", () => {
+  const roster = urgiisYards.map(({ code }) => ({
+    code,
+    disposition: code === "higgins" ? ("accepted" as const) : ("preserved" as const),
+  }));
+
+  const candidate = Schema.decodeUnknownSync(CensusPlan)({
+    ...plan,
+    source: "urgiis",
+    yards: roster,
+    priorAccepted: 0,
+    expected: { raw: 492, processed: 492, unique: 492, rejected: 0 },
+  });
+
+  expect(fails(candidate)).toBe(false);
+  expect(fails({ ...candidate, expected: { ...candidate.expected, unique: 491 } })).toBe(true);
+  expect(
+    fails({
+      ...candidate,
+      yards: Schema.decodeUnknownSync(CensusPlan.fields.yards)(roster.slice(1)),
+    }),
+  ).toBe(true);
+  expect(
+    fails({
+      ...candidate,
+      yards: Schema.decodeUnknownSync(CensusPlan.fields.yards)(
+        roster.map((y) => ({ ...y, disposition: "preserved" })),
+      ),
+    }),
+  ).toBe(true);
 });

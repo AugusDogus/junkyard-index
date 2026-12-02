@@ -18,6 +18,7 @@
     "./chesterfield-archive": "./src/chesterfield/archive.ts",
     "./chasencars-documents": "./src/chasencars/documents.ts",
     "./chasencars-census": "./src/chasencars/census.ts",
+    "./urgiis-limits": "./src/urgiis/limits.ts",
     "./urgiis-tenant": "./src/urgiis/tenant.ts",
     "./urgiis-census": "./src/urgiis/census.ts",
     "./urgiis-snapshot": "./src/urgiis/snapshot.ts"

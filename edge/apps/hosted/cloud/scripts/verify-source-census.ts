@@ -1,3 +1,4 @@
+import { verifyUrgiisLimits } from "./verify-urgiis-limits.ts";
 import assert from "node:assert/strict";
 import { PgClient } from "@effect/sql-pg";
 import { Config, Effect, Redacted, Result, Schema } from "effect";
@@ -189,6 +190,7 @@ const verify = Effect.gen(function* () {
   assert.deepEqual(yield* sql`SELECT count(*)::integer AS n FROM inventory.source_census_vehicle`, [
     { n: 0 },
   ]);
+  yield* verifyUrgiisLimits(vehicle(0));
   yield* Effect.logInfo(
     "Verified 5,000 first-owner VINs, 5,000 search projections, out-of-order pages, idempotence, empty/preserved yards and rollback.",
   );

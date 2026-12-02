@@ -7,6 +7,7 @@
   "scripts": {
     "check:stricker-stage": "python3 scripts/check-stricker-lock.py && bun scripts/check-stricker-stage.ts",
     "check:source-census": "bash scripts/with-test-postgres.sh bash scripts/check-source-census.sh",
+    "verify:urgiis-publication": "bun scripts/verify-urgiis-publication.ts",
     "verify:source-census": "bun scripts/verify-source-census.ts",
     "check:crawl-budget": "bash scripts/with-test-postgres.sh bun scripts/verify-crawl-budget.ts",
     "verify:bristol-days": "bun scripts/verify-bristol-days.ts",

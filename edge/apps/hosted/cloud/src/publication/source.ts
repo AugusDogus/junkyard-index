@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { previousSourceCensus, scopedSourcePrior } from "./baseline.ts";
 import { CensusIdentity } from "./contracts.ts";
-import { conflict, sourceQuality } from "./source-policy.ts";
+import { conflict, sourceQuality, urgiisYards } from "./source-policy.ts";
 import { lockSourceCensus } from "./stage.ts";
 import { reconcileCensusYards } from "./yard-pages.ts";
 
@@ -114,6 +114,26 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
 
       if (missing.length)
         return yield* conflict("An existing source yard has no accepted or preserved disposition.");
+
+      if (source === "urgiis") {
+        const [short] = yield* sql<{
+          code: string;
+          accepted: number;
+          previous: number;
+          minimum: number;
+        }>`SELECT q.* FROM (
+          SELECT y.code,f.minimum,
+          (SELECT count(*)::integer FROM inventory.source_census_vehicle WHERE ${key} AND code=y.code) AS accepted,
+          (SELECT count(*)::integer FROM inventory.vehicle WHERE source=${source} AND location_code=y.code AND missing_since_at IS NULL) AS previous
+          FROM ${roster} JOIN jsonb_to_recordset(${JSON.stringify(urgiisYards)}::jsonb) AS f(code text,minimum integer) USING(code)
+          WHERE y.disposition='accepted'
+        ) q WHERE accepted<minimum OR accepted*2<previous LIMIT 1`;
+
+        if (short)
+          return yield* conflict(
+            `URG yard ${short.code} has ${short.accepted} distinct donors after deduplication, a floor of ${short.minimum} and ${short.previous} prior live donors. Inspect the native catalog before publishing.`,
+          );
+      }
 
       // A preserved yard keeps even a VIN claimed by an admitted sibling until its
       // own native handoff resolves the new owner. Reject the conflicting closure.
