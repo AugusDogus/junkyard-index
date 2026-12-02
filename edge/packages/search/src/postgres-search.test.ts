@@ -127,6 +127,21 @@ test("buyer counts follow source visibility across receipt invalidation and miss
   );
 });
 
+test("a single exact make word preserves the filtered count and paid page", async () => {
+  const access = { tier: "lite", hiddenSources: ["allied"] } as const;
+  const spec = { ...browse, makes: ["Toyota", "TOYOTA"], page: 1, hitsPerPage: 10 };
+  const filtered = await db.runPromise(searchForBuyer(access, spec));
+  expect(filtered.hits).toHaveLength(10);
+
+  for (const makes of [spec.makes, ["Toyota", "Ford"]]) {
+    const searched = await db.runPromise(
+      searchForBuyer(access, { ...spec, makes, terms: ["toyota"] }),
+    );
+
+    expect(searched).toEqual(filtered);
+  }
+});
+
 test("generated combinations of facets, year bounds and arrival dates preserve all eligible VINs", async () => {
   const generated = Arbitrary.schema(
     Schema.Struct({
