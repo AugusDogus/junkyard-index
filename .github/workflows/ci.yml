@@ -45,6 +45,7 @@ jobs:
           test -s apps/marketing/dist/cars/index.html
           bun run --cwd apps/hosted/cloud check:crawl-budget
           bun run --cwd apps/hosted/cloud check:pullapart-budget
+          bun run --cwd apps/hosted/cloud check:pullapart-joint
           bun run --cwd apps/hosted/cloud check:pullapart-publication
           bun run --cwd apps/hosted/cloud check:bristol-days
           bun run --cwd apps/hosted/cloud check:bristol-accepted

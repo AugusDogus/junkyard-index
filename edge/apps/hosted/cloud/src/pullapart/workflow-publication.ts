@@ -1,3 +1,5 @@
+import { SqlClient } from "effect/sql";
+import { workflowError } from "./workflow-run.ts";
 import { Effect } from "effect";
 import type { WorkflowContext } from "./workflow-context.ts";
 import type { YardResult } from "./workflow-fanout.ts";
@@ -43,7 +45,34 @@ export function publishWorkflow(
     return yield* checkpoint(
       step,
       "publish-source",
-      publishPullapart(opened).pipe(Effect.provide(context.database)),
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+
+        return yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const bound =
+              yield* sql`SELECT 1 FROM crawl_budget.pullapart_day WHERE day=${run.day}::date
+            AND mode='paired' AND ordinary_run IS NOT NULL AND (sealed_at IS NOT NULL OR (clock_timestamp() AT TIME ZONE 'UTC')::date=day) FOR UPDATE`;
+
+            if (!bound.length)
+              return yield* workflowError(
+                "Pull-A-Part publication is fenced or its acquisition day has expired.",
+              );
+
+            const open =
+              yield* sql`SELECT 1 FROM crawl_budget.pullapart_slot WHERE day=${run.day}::date AND accepted IS DISTINCT FROM TRUE LIMIT 1`;
+
+            if (open.length)
+              return yield* workflowError(
+                "Pull-A-Part has unresolved joint demands. Preserve the previous publication.",
+              );
+            const receipt = yield* publishPullapart(opened);
+            yield* sql`UPDATE crawl_budget.pullapart_day SET sealed_at=coalesce(sealed_at,clock_timestamp()) WHERE day=${run.day}::date`;
+
+            return receipt;
+          }),
+        );
+      }).pipe(Effect.provide(context.database)),
     );
   });
 }

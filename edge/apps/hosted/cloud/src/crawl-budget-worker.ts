@@ -2,6 +2,8 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { ByteSize, Config, Effect, Option, Redacted, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { decodeOrdinaryDemand, jointRelayResponse } from "./joint-demand/protocol.ts";
+import { jointDocument } from "./joint-demand/document.ts";
 import { receiveObservedAttempt } from "./native-archive/passive.ts";
 import { privateObservations } from "./native-archive/observation.ts";
 import { nativePath } from "./native-archive/contract.ts";
@@ -86,9 +88,10 @@ export default CrawlBudget.make(
 
         const route = Schema.decodeUnknownOption(commands)(path.split("/"));
         const ordinary = path === "/v1/vercel/bristol/document";
+        const joint = target.href === target.origin + "/v1/vercel/pullapart/document";
         const fallback = path === "/v1/vercel/bristol/fallback-admit";
 
-        if (!ordinary && !fallback && Option.isNone(route) && Option.isNone(native))
+        if (!joint && !ordinary && !fallback && Option.isNone(route) && Option.isNone(native))
           return empty(404);
 
         if (request.method !== "POST") return empty(405);
@@ -130,6 +133,24 @@ export default CrawlBudget.make(
         const body = request.json.pipe(
           Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(16)),
         );
+
+        if (joint) {
+          const decoded = yield* body.pipe(Effect.flatMap(decodeOrdinaryDemand), Effect.option);
+
+          if (Option.isNone(decoded)) return empty(400);
+          const demand = decoded.value;
+
+          return yield* jointDocument(
+            demand.day,
+            demand.request,
+            { side: "ordinary", demand },
+            nativeBucket(receipts),
+          ).pipe(
+            Effect.provide(database),
+            Effect.map((reply) => jointRelayResponse(demand, reply)),
+            Effect.catch(() => Effect.succeed(empty(503))),
+          );
+        }
 
         if (fallback) {
           const receipt = yield* body.pipe(

@@ -24,6 +24,7 @@ const charge = (
   request: Admission,
   time: typeof databaseTime,
   mode: BristolDispatch | null,
+  jointDay?: string,
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -32,6 +33,41 @@ const charge = (
 
     return yield* sql.withTransaction(
       Effect.gen(function* () {
+        // Claim the calendar policy before any scope lock, including legacy admissions.
+        // Installing a pair requires a new day with no independent admission.
+        const policyDay =
+          request.source === "pullapart" ? new Date(yield* time).toISOString().slice(0, 10) : null;
+
+        if (policyDay !== null) {
+          const day = policyDay;
+
+          if (!jointDay)
+            yield* sql`INSERT INTO crawl_budget.pullapart_day(day,mode) VALUES(${day}::date,'independent') ON CONFLICT DO NOTHING`;
+
+          const [policy] = yield* sql<{
+            mode: string;
+          }>`SELECT mode FROM crawl_budget.pullapart_day WHERE day=${day}::date FOR UPDATE`;
+
+          if (
+            jointDay
+              ? jointDay !== day || policy?.mode !== "paired"
+              : policy?.mode !== "independent"
+          )
+            return { decision: "defer" } as const;
+
+          if (jointDay) {
+            if (!("native" in request) || stack !== "cloudflare")
+              return { decision: "defer" } as const;
+
+            const held =
+              yield* sql`SELECT 1 FROM crawl_budget.pullapart_slot s JOIN crawl_budget.pullapart_day d USING(day)
+              WHERE s.day=${jointDay}::date AND s.logical_key=${request.native.logicalKeySha256}
+                AND s.attempt_id=${request.id}::uuid AND d.worker_run=${request.native.runId}::uuid
+                AND d.ordinary_run IS NOT NULL AND s.ordinary_checkpoint IS NOT NULL AND s.worker_demand AND s.accepted IS NULL`;
+
+            if (!held.length) return { decision: "defer" } as const;
+          }
+        } else if (jointDay) return { decision: "defer" } as const;
         const route = yield* resolveRoute(request, host);
 
         if (!route) return { decision: "defer" } as const;
@@ -44,13 +80,17 @@ const charge = (
         const at = new Date(ms).toISOString();
         const day = at.slice(0, 10);
 
+        const paired = mode?.kind === "paired" || jointDay !== undefined;
+
+        if (policyDay !== null && policyDay !== day) return { decision: "defer" } as const;
+
         const available = yield* sql`SELECT id FROM crawl_budget.scope
       WHERE id IN ${sql.in(ids)} AND pending_group IS NULL AND next_send_at <= ${at}::timestamptz
         AND (usage_day IS NULL OR usage_day <= ${day}::date)
         AND CASE WHEN usage_day = ${day}::date THEN used ELSE 0 END < daily_limit
-        AND (${stack === "vercel" || mode?.kind === "paired"} OR
+        AND (${stack === "vercel" || paired} OR
           CASE WHEN usage_day = ${day}::date THEN candidate_used ELSE 0 END < daily_limit - vercel_reserve)
-        AND (${mode?.kind !== "paired"} OR CASE WHEN usage_day=${day}::date THEN used-candidate_used ELSE 0 END < vercel_reserve)`;
+        AND (${!paired} OR CASE WHEN usage_day=${day}::date THEN used-candidate_used ELSE 0 END < vercel_reserve)`;
 
         if (scopes.length !== ids.length || available.length !== scopes.length)
           return { decision: "defer" } as const;
@@ -83,7 +123,7 @@ const charge = (
         yield* bindNative(route);
         yield* sql`UPDATE crawl_budget.scope SET
       used = CASE WHEN usage_day = ${day}::date THEN used ELSE 0 END + 1,
-      candidate_used = CASE WHEN usage_day = ${day}::date THEN candidate_used ELSE 0 END + ${Number(stack === "cloudflare" && mode?.kind !== "paired")},
+      candidate_used = CASE WHEN usage_day = ${day}::date THEN candidate_used ELSE 0 END + ${Number(stack === "cloudflare" && !paired)},
       usage_day = ${day}::date WHERE id IN ${sql.in(ids)}`;
 
         return { decision: "send", validForMs: Math.min(1000, end - ms) } as const;
@@ -93,6 +133,9 @@ const charge = (
 
 export const admit = (stack: Stack, request: Admission, time = databaseTime) =>
   charge(stack, request, time, null);
+
+export const admitPullapartPair = (request: Admission, day: string, time = databaseTime) =>
+  charge("cloudflare", request, time, null, day);
 
 export const admitBristolPair = (request: Admission, pair: Pair, time = databaseTime) =>
   charge("cloudflare", request, time, { ...pair, kind: "paired" });

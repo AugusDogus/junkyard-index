@@ -10,6 +10,8 @@ import { Config, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { admit, finish } from "../src/crawl-budget/authority.ts";
+import { createGroupedCrawlBudget } from "../src/migrations/grouped-crawl-budget.ts";
+import { createPullapartJointDemand } from "../src/migrations/pullapart-joint-demand.ts";
 import { createCrawlBudget } from "../src/migrations/crawl-budget.ts";
 import { admissionFor, complete, reserve } from "../src/pullapart/budget.ts";
 
@@ -23,6 +25,8 @@ const verify = Effect.gen(function* () {
   yield* clock.setTime(start);
   const time = clock.currentTimeMillis;
   yield* createCrawlBudget;
+  yield* createGroupedCrawlBudget;
+  yield* createPullapartJointDemand;
   yield* verifyPullapartReceipts;
 
   const locations = address(pullapartRequest.locations()),

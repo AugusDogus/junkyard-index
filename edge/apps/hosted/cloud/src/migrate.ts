@@ -48,6 +48,7 @@ import { createSourceCensus } from "./migrations/source-census.ts";
 
 import { createGroupedCrawlBudget } from "./migrations/grouped-crawl-budget.ts";
 
+import { createPullapartJointDemand } from "./migrations/pullapart-joint-demand.ts";
 import { createNativeDocument } from "./migrations/native-document.ts";
 
 const migrate = PgMigrator.run({
@@ -87,6 +88,7 @@ const migrate = PgMigrator.run({
     "33_source_census": createSourceCensus,
     "34_grouped_crawl_budget": createGroupedCrawlBudget,
     "35_native_document": createNativeDocument,
+    "36_pullapart_joint_demand": createPullapartJointDemand,
   }),
 });
 

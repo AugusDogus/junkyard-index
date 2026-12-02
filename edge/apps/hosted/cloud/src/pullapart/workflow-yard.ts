@@ -60,7 +60,7 @@ export function runPullapartYard(
     );
 
     const acquire = context.acquire(step, input);
-    const archive = context.archive(day);
+    const archive = context.archive(input);
 
     const acquireRead = (request: ReturnType<typeof pullapartRequest.makes>) =>
       Effect.gen(function* () {
@@ -85,7 +85,12 @@ export function runPullapartYard(
     const checked: MakeCheckpoint = (name, schema, effect) =>
       checkpoint(step, name, effect).pipe(Effect.flatMap(Schema.decodeUnknownEffect(schema)));
 
-    if (ids.length) {
+    const first = ids[0];
+
+    if (first !== undefined) {
+      // The ordinary connector requests its first make page before the yard ZIP.
+      const firstSearch = pullapartRequest.search(locationId, first);
+      const firstSeal = yield* acquire(firstSearch);
       const geoRead = yield* acquireRead(pullapartRequest.geo(location.zipCode));
       const geo = yield* checkpoint(step, "yard-zip", pullapartGeo(geoRead, location.zipCode));
 
@@ -94,7 +99,10 @@ export function runPullapartYard(
         const search = pullapartRequest.search(locationId, makeId);
 
         const digest = yield* runMakeSteps(day, locationId, makeId, checked, {
-          acquire,
+          acquire: (request) =>
+            request.kind === "search" && request.makeId === first
+              ? Effect.succeed(firstSeal)
+              : acquire(request),
           plan: (seal) =>
             planPullapartMake(
               { day, locationId, makeId },

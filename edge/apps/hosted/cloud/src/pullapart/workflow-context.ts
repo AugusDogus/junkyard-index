@@ -6,7 +6,9 @@ import { Config, Effect, Schema } from "effect";
 import { crawlReceipts } from "../infrastructure/crawl-receipts.ts";
 import { requestDatabase } from "../infrastructure/database.ts";
 import { loadPullapartCache } from "./cache.ts";
-import { archivePullapartDocument, pullapartDocument } from "./document.ts";
+import { archivedJointDocument, jointDocument, workerDocument } from "../joint-demand/document.ts";
+import { nativeBucket } from "../native-archive/bucket.ts";
+import { archivePullapartDocument } from "./document.ts";
 import { checkedSeal } from "./workflow-make.ts";
 import { requestHash } from "./receipt.ts";
 import { type PullapartDay, type PullapartYardRun, workflowError } from "./workflow-run.ts";
@@ -24,8 +26,12 @@ export const workflowContext = Effect.gen(function* () {
   const live = yield* liveEnabled;
   const store = workflowStore(bucket);
 
-  const archive = (day: string) => (request: PullapartRequest) =>
-    archivePullapartDocument(bucket, day, request);
+  const native = nativeBucket(bucket);
+
+  const archive = (input: PullapartDay) => (request: PullapartRequest) =>
+    input.mode === "archive"
+      ? archivePullapartDocument(bucket, input.day, request)
+      : archivedJointDocument(input.day, request, native).pipe(Effect.provide(database));
 
   const acquire = (step: PullapartStep, input: PullapartDay) => (request: PullapartRequest) =>
     Effect.gen(function* () {
@@ -40,7 +46,8 @@ export const workflowContext = Effect.gen(function* () {
         },
         input.day,
         "request-" + requestHash(input.day, request),
-        pullapartDocument(bucket, input.day, "live", request).pipe(
+        jointDocument(input.day, request, { side: "worker" }, native).pipe(
+          Effect.flatMap((reply) => workerDocument(request, reply)),
           Effect.flatMap(checkedSeal),
           Effect.provide(database),
         ),
