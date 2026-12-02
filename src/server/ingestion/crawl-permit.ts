@@ -54,7 +54,7 @@ export type CrawlDocumentAttempt = {
     }
 );
 export type AttemptOutcome =
-  | { kind: "unanswered" }
+  | { kind: "unanswered" | "unsent" }
   | {
       kind: "response";
       status: number;
@@ -76,9 +76,9 @@ export function configuredCrawlBudget(): CrawlBudget | null {
   return config.data;
 }
 
-function post(
+export function postCrawlBudget(
   budget: CrawlBudget,
-  command: "admit" | "finish" | "bristol/fallback-admit",
+  command: "admit" | "finish" | "bristol/fallback-admit" | "pyp/admit",
   body: string,
   signal: AbortSignal,
 ) {
@@ -140,7 +140,7 @@ export async function admitCrawlDocument(
   );
   let decision: z.infer<typeof Decision>;
   try {
-    const response = await post(
+    const response = await postCrawlBudget(
       budget,
       fallback ? "bristol/fallback-admit" : "admit",
       body,
@@ -185,7 +185,7 @@ export async function finishYardGet(
 ) {
   const body = JSON.stringify({ id, outcome });
   const finish = async () => {
-    const response = await post(
+    const response = await postCrawlBudget(
       budget,
       "finish",
       body,

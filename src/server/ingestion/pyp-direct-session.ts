@@ -4,8 +4,10 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import * as Sentry from "@sentry/nextjs";
 import { Effect, Scope } from "effect";
+import { z } from "zod/v4";
 import { API_ENDPOINTS } from "~/lib/constants";
 import type { Location } from "~/lib/types";
 import { crawlTraffic, type CrawlTraffic } from "./crawl-traffic";
@@ -20,7 +22,11 @@ import {
   recordPypCall,
   type PypCurlCall,
 } from "./pyp-field-step";
+import { activePypPermit } from "./pyp-permit";
+import { ProviderCapacityDeferred } from "./provider-chunk-clock";
 import { recordPypNativeResponse } from "./pyp-native-observer";
+
+export type PypSessionFailure = PypSessionError | ProviderCapacityDeferred;
 
 export interface PypSession {
   readonly locations: Location[];
@@ -28,7 +34,7 @@ export interface PypSession {
     storeCode: string,
     pageNumber: number,
     pageSize: number,
-  ): Effect.Effect<PypFilterResponse, PypSessionError>;
+  ): Effect.Effect<PypFilterResponse, PypSessionFailure>;
 }
 
 const USER_AGENT =
@@ -68,24 +74,46 @@ function curlFailure({ code }: ExecFileException, stderr: string): Error {
     : new Error(message);
 }
 
+const curlHeaders = z.record(z.string(), z.array(z.string()));
+
+function readCurlHeaders(raw: string | undefined) {
+  if (!raw) return null;
+  try {
+    return curlHeaders.parse(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
 function recordCurlAttempt(
   traffic: CrawlTraffic | undefined,
   call: Pick<PypCurlCall, "attemptId" | "startedAt" | "finishedAt">,
   url: string,
   yard: string | undefined,
   metadata: string,
-  receivedBody: boolean,
+  body: Buffer,
   error: ExecFileException | null,
 ) {
   const target = new URL(url);
-  const [code, size, mitigation] = metadata.split("\t");
+  const [code, size, rawHeaders] = metadata.split("\t", 3);
+  const headers = readCurlHeaders(rawHeaders);
+  const retryAfter = headers?.["retry-after"] ?? [];
+  const headerChallenge = headers?.["cf-mitigated"]?.some(
+    (value) => value.trim().toLowerCase() === "challenge",
+  );
+  const html = body.subarray(0, 8192).toString("utf8");
+  const challenge =
+    headerChallenge === true ||
+    (/^\s*</u.test(html) &&
+      /<title[^>]*>\s*(?:just a moment|access denied|attention required)|\/cdn-cgi\/challenge-platform\//iu.test(
+        html,
+      ));
   const requestBytes = size && /^\d+$/.test(size) ? Number(size) : null;
   const status = code && /^[2-5]\d\d$/.test(code) ? Number(code) : null;
-  const challenge = mitigation?.trim().toLowerCase() === "challenge";
-  const sent = status !== null || (requestBytes ?? 0) > 0 || receivedBody;
+  const sent = status !== null || (requestBytes ?? 0) > 0 || body.length > 0;
   const settledBeforeSend =
     requestBytes === 0 && (error?.code === 6 || error?.code === 7);
-  recordPypCall({
+  const evidence = {
     ...call,
     host: target.hostname,
     yard: yard ?? null,
@@ -95,31 +123,43 @@ function recordCurlAttempt(
     requestBytes,
     status,
     challenge,
+    retryAfter: retryAfter[0] ?? null,
     physical: sent ? "sent" : settledBeforeSend ? "unsent" : "unknown",
     failed: error !== null,
-  });
-  if (!traffic || !sent) return;
-  const settle = traffic.dispatch(
-    target.hostname,
-    "http",
-    call.startedAt,
-    yard,
-  );
-  if (status !== null) settle({ kind: "response", status, challenge });
+  } satisfies PypCurlCall;
+  recordPypCall(evidence);
+  if (traffic && sent) {
+    const settle = traffic.dispatch(
+      target.hostname,
+      "http",
+      call.startedAt,
+      yard,
+    );
+    if (status !== null) settle({ kind: "response", status, challenge });
+  }
+  return {
+    evidence,
+    completeHeaders: headers !== null && retryAfter.length <= 1,
+  };
 }
 
 async function requestOnce(
   context: CurlContext,
   path: string,
   headers: string[],
+  signal: AbortSignal,
   yard?: string,
 ): Promise<CurlResponse> {
   const url = `${context.baseUrl}${path}`;
   const traffic = crawlTraffic.getStore();
-  const observe = traffic !== undefined || observingPypCalls();
+  const permit = activePypPermit();
+  const observe =
+    traffic !== undefined || observingPypCalls() || permit !== undefined;
   const attemptId = randomUUID();
-  const startedAt = Date.now();
   const args = [
+    // One process represents one send. Avoid libcurl's HTTP/2 stream retries
+    // on the independently metered and baseline paths.
+    ...(permit || observingPypCalls() ? ["--disable", "--http1.1"] : []),
     "--max-time",
     "45",
     "--silent",
@@ -132,9 +172,22 @@ async function requestOnce(
     USER_AGENT,
     ...headers.flatMap((header) => ["--header", header]),
     "--write-out",
-    `%{stderr}${STATUS_MARKER}%{http_code}${observe ? "\t%{size_request}\t%header{cf-mitigated}" : ""}`,
+    `%{stderr}${STATUS_MARKER}%{http_code}${observe ? "\t%{size_request}\t%{header_json}" : ""}`,
     url,
   ];
+  const expires = await permit?.admit({
+    id: attemptId,
+    url,
+    yard: yard ?? null,
+    signal,
+  });
+  if (signal.aborted || (expires !== undefined && performance.now() >= expires))
+    throw new Error(
+      "PYP grant " +
+        attemptId +
+        " expired before curl started. No yard request was sent. Reconcile the pending attempt.",
+    );
+  const startedAt = Date.now();
   const { error, body, stderr } = await new Promise<{
     error: ExecFileException | null;
     body: Buffer;
@@ -143,7 +196,12 @@ async function requestOnce(
     execFile(
       "curl",
       args,
-      { timeout: 50_000, maxBuffer: 8 * 1024 * 1024, encoding: "buffer" },
+      {
+        timeout: 50_000,
+        maxBuffer: 8 * 1024 * 1024,
+        encoding: "buffer",
+        signal,
+      },
       (error, body, stderr) => resolve({ error, body, stderr }),
     );
   });
@@ -153,16 +211,45 @@ async function requestOnce(
   const [diagnostic = "", metadata = ""] = stderr
     .toString("utf8")
     .split(STATUS_MARKER, 2);
-  if (observe)
-    recordCurlAttempt(
-      traffic,
-      { attemptId, startedAt, finishedAt: receivedAt },
-      url,
-      yard,
-      metadata,
-      body.length > 0,
-      error,
+  const observed = observe
+    ? recordCurlAttempt(
+        traffic,
+        { attemptId, startedAt, finishedAt: receivedAt },
+        url,
+        yard,
+        metadata,
+        body,
+        error,
+      )
+    : null;
+  if (permit && observed) {
+    const { evidence, completeHeaders } = observed;
+    if (
+      evidence.physical === "unknown" ||
+      (evidence.status !== null && !completeHeaders)
+    )
+      throw new Error(
+        "PYP transfer " +
+          attemptId +
+          " lacks a conclusive curl observation. Reconcile the pending attempt before another send.",
+      );
+    await permit.finish(
+      attemptId,
+      evidence.status !== null
+        ? {
+            kind: "response",
+            status: evidence.status,
+            challenge: evidence.challenge,
+            retryAfter: evidence.retryAfter,
+          }
+        : { kind: evidence.physical === "unsent" ? "unsent" : "unanswered" },
     );
+    if (evidence.challenge || evidence.status === 403)
+      throw new ProviderCapacityDeferred({
+        provider: "PYP",
+        detail: "the response activated the shared block cooldown",
+      });
+  }
   if (error) throw curlFailure(error, diagnostic);
   const [status] = metadata.split("\t", 1);
   if (!status || !/^\d{3}$/.test(status))
@@ -180,11 +267,12 @@ async function request(
   context: CurlContext,
   path: string,
   headers: string[],
+  signal: AbortSignal,
   yard?: string,
 ): Promise<CurlResponse> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await requestOnce(context, path, headers, yard);
+      return await requestOnce(context, path, headers, signal, yard);
     } catch (cause) {
       const delay = RETRY_DELAYS_MS[attempt];
       if (!(cause instanceof RetryablePypRequestError) || delay === undefined) {
@@ -201,7 +289,7 @@ async function request(
       } catch (reportError) {
         console.error("Failed to report PYP HTTP retry", reportError);
       }
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      await sleep(delay, undefined, { signal });
     }
   }
 }
@@ -251,16 +339,24 @@ export function parsePypDirectoryHtml(html: string) {
   return { csrfToken, locations, locationJson };
 }
 
-async function loadDirectory(context: CurlContext): Promise<{
+async function loadDirectory(
+  context: CurlContext,
+  signal: AbortSignal,
+): Promise<{
   csrfToken: string;
   locations: Location[];
 }> {
   await rm(context.cookieFile, { force: true });
-  const response = await request(context, API_ENDPOINTS.LOCATION_PAGE, [
-    "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-    "Accept-Language: en-US,en;q=0.9",
-    `Referer: ${context.baseUrl}/`,
-  ]);
+  const response = await request(
+    context,
+    API_ENDPOINTS.LOCATION_PAGE,
+    [
+      "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+      "Accept-Language: en-US,en;q=0.9",
+      `Referer: ${context.baseUrl}/`,
+    ],
+    signal,
+  );
   const { csrfToken, locations, locationJson } = parsePypDirectoryHtml(
     response.body.toString("utf8"),
   );
@@ -281,6 +377,7 @@ async function loadDirectory(context: CurlContext): Promise<{
 async function openDirectState(options: {
   baseUrl: string;
   temporaryRoot: string;
+  signal: AbortSignal;
 }): Promise<DirectState> {
   const directory = await mkdtemp(join(options.temporaryRoot, "pyp-direct-"));
   const context = {
@@ -288,7 +385,7 @@ async function openDirectState(options: {
     cookieFile: join(directory, "cookies.txt"),
   };
   try {
-    const directoryData = await loadDirectory(context);
+    const directoryData = await loadDirectory(context, options.signal);
     return { directory, ...context, ...directoryData };
   } catch (cause) {
     await rm(directory, { recursive: true, force: true });
@@ -303,7 +400,7 @@ function directSession(state: DirectState): PypSession {
     pageSize: number,
   ) =>
     Effect.tryPromise({
-      try: async (): Promise<PypFilterResponse> => {
+      try: async (signal): Promise<PypFilterResponse> => {
         const query = new URLSearchParams({
           store: storeCode,
           filter: "",
@@ -320,6 +417,7 @@ function directSession(state: DirectState): PypSession {
             "X-Requested-With: XMLHttpRequest",
             `RequestVerificationToken: ${state.csrfToken}`,
           ],
+          signal,
           /^[a-zA-Z0-9_-]{1,128}$/.test(storeCode) ? storeCode : undefined,
         );
         const parsed = decodePypFilterResponse(
@@ -336,7 +434,7 @@ function directSession(state: DirectState): PypSession {
           }));
         return parsed;
       },
-      catch: (cause) => new PypSessionError({ phase: "fetch", cause }),
+      catch: (cause) => pypSessionFailure("fetch", cause),
     });
 
   return {
@@ -347,17 +445,27 @@ function directSession(state: DirectState): PypSession {
   };
 }
 
+function pypSessionFailure(
+  phase: "open" | "fetch",
+  cause: unknown,
+): PypSessionFailure {
+  return cause instanceof ProviderCapacityDeferred
+    ? cause
+    : new PypSessionError({ phase, cause });
+}
+
 export function acquireDirectPypSession(
   options: { baseUrl?: string; temporaryRoot?: string } = {},
-): Effect.Effect<PypSession, PypSessionError, Scope.Scope> {
+): Effect.Effect<PypSession, PypSessionFailure, Scope.Scope> {
   return Effect.acquireRelease(
     Effect.tryPromise({
-      try: () =>
+      try: (signal) =>
         openDirectState({
           baseUrl: options.baseUrl ?? API_ENDPOINTS.PYP_BASE,
           temporaryRoot: options.temporaryRoot ?? tmpdir(),
+          signal,
         }),
-      catch: (cause) => new PypSessionError({ phase: "open", cause }),
+      catch: (cause) => pypSessionFailure("open", cause),
     }),
     (state) =>
       Effect.tryPromise({

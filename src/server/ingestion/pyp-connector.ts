@@ -1,6 +1,6 @@
 import { ingestionValidation } from "./ingestion-validation";
 import { pypYard, type OnYards } from "./yard-metadata";
-import { Effect, Scope } from "effect";
+import { Effect, Option, Scope } from "effect";
 import type { Location } from "~/lib/types";
 import type { PypFilterResponse } from "./pyp-api";
 import { transformPypVehicle } from "./pyp-transform";
@@ -8,7 +8,11 @@ import type { CanonicalVehicle } from "./types";
 import { PypSessionError } from "./errors";
 import type { ConnectorChunkResult } from "./connector-chunk";
 import type { PypActiveCursor, PypStoreCursor } from "./durable-cursor";
-import { acquireDirectPypSession } from "./pyp-direct-session";
+import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  acquireDirectPypSession,
+  type PypSessionFailure,
+} from "./pyp-direct-session";
 
 const PAGE_SIZE = 500;
 
@@ -88,7 +92,7 @@ export function streamPypInventory<E, R>(options: {
   onYards?: OnYards;
   cursor: PypStoreCursor;
   maxPages?: number;
-}): Effect.Effect<PypStreamResult, PypSessionError | E, Scope.Scope | R> {
+}): Effect.Effect<PypStreamResult, PypSessionFailure | E, Scope.Scope | R> {
   return Effect.gen(function* () {
     const session = yield* acquireDirectPypSession();
     const storeCodes = yield* ingestionValidation({
@@ -135,9 +139,12 @@ export function streamPypInventory<E, R>(options: {
       const fetchResult = yield* session
         .fetchFilterPage(storeCode, pageNumber, PAGE_SIZE)
         .pipe(
+          ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
           Effect.map((data) => ({ ok: true as const, data })),
           Effect.catchAll((error) =>
-            Effect.succeed({ ok: false as const, error }),
+            ProviderChunkClock.isDeferral(error)
+              ? Effect.fail(error)
+              : Effect.succeed({ ok: false as const, error }),
           ),
         );
       if (!fetchResult.ok) {
@@ -147,7 +154,8 @@ export function streamPypInventory<E, R>(options: {
         break;
       }
 
-      const data = fetchResult.data;
+      if (Option.isNone(fetchResult.data)) break;
+      const data = fetchResult.data.value;
       if (!data.Success) {
         errors.push(
           `PYP store ${storeCode} page ${pageNumber}: ${data.Errors.join(", ")}`,

@@ -58,7 +58,12 @@ export function fixture(blocked?: BlockedRetry) {
     attempt = 1,
     invocation = randomUUID();
   const startedAt = Date.parse(day + "T07:00:00Z");
-  const call = (yard: string | null, page: number | null, time: number) => ({
+  const call = (
+    yard: string | null,
+    page: number | null,
+    time: number,
+    retryAfter: string | null = null,
+  ) => ({
     attemptId: randomUUID(),
     host: "www.pyp.com",
     yard,
@@ -69,6 +74,7 @@ export function fixture(blocked?: BlockedRetry) {
     status: 200,
     failed: false,
     challenge: false,
+    retryAfter,
     physical: "sent",
   });
   const directory = call(null, null, 0),
@@ -77,6 +83,7 @@ export function fixture(blocked?: BlockedRetry) {
       host: blocked ? "pyp.com" : "www.pyp.com",
       status: blocked?.status ?? 503,
       challenge: blocked?.challenge ?? false,
+      retryAfter: blocked?.retryAfter ?? null,
     },
     page = call("1", 0, 3 + (blocked?.waitMs ?? 1));
   const ref = (c: typeof page) => ({
@@ -161,6 +168,7 @@ export function fixture(blocked?: BlockedRetry) {
       source: "pyp",
       runId,
       workflowRunId: "native-legacy",
+      deploymentId,
     },
     writerFrom: startedAt,
     writerUntil: startedAt + 20000,
@@ -186,7 +194,7 @@ export function fixture(blocked?: BlockedRetry) {
         kind: "response",
         status: c.status,
         challenge: c.challenge,
-        retryAfter: c === retry ? (blocked?.retryAfter ?? null) : null,
+        retryAfter: c.retryAfter,
       },
     })),
   };

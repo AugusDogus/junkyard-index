@@ -3,13 +3,17 @@ import { createHash, randomUUID } from "node:crypto";
 import { put } from "@vercel/blob";
 import type { BristolStep } from "./bristol-delivery-receipt";
 
-export function pypFieldDay() {
-  const day = process.env.PYP_FIELD_DAY;
+function currentProductionDay(day: string | undefined) {
   return process.env.VERCEL_ENV === "production" &&
     day === new Date().toISOString().slice(0, 10)
     ? day
     : null;
 }
+
+export const pypFieldDay = () =>
+  currentProductionDay(process.env.PYP_FIELD_DAY);
+export const pypReceiptDay = () =>
+  pypFieldDay() ?? currentProductionDay(process.env.PYP_CENSUS_DAY);
 
 export type PypCurlCall = {
   attemptId: string;
@@ -21,6 +25,7 @@ export type PypCurlCall = {
   requestBytes: number | null;
   status: number | null;
   challenge: boolean;
+  retryAfter: string | null;
   physical: "sent" | "unsent" | "unknown";
   failed: boolean;
 };

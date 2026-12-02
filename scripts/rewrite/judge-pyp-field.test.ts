@@ -216,13 +216,16 @@ test("charges unanswered retries and distinguishes proved pre-send failures", ()
   const f = fixture();
   const calls = f.receipts[0]?.body.calls;
   const retry = calls?.[1];
-  if (!retry || !calls) throw Error("Missing retry.");
+  const last = calls?.at(-1);
+  if (!retry || !calls || !last) throw Error("Missing retry or last call.");
   const physical = { ...retry, status: null, failed: true };
   const unsent = {
     ...physical,
     attemptId: crypto.randomUUID(),
     physical: "unsent",
     requestBytes: 0,
+    startedAt: last.finishedAt + 1,
+    finishedAt: last.finishedAt + 2,
   };
   const saved = reportCapture(
     "vercel",
@@ -236,12 +239,37 @@ test("charges unanswered retries and distinguishes proved pre-send failures", ()
     ],
     f.window,
   );
-  const input = withLedger(f, {
-    ...f.ledgerData,
-    attempts: f.ledgerData.attempts.map((a, i) =>
-      i === 1 ? { ...a, outcome: { kind: "unanswered" } } : a,
-    ),
+  const policy = (p: typeof f.ledgerData.host) => ({
+    ...p,
+    dailyLimit: p.dailyLimit + 1,
+    closingNextSendAt: unsent.finishedAt + p.pacingMs,
   });
+  const input = withLedger(
+    f,
+    {
+      ...f.ledgerData,
+      host: policy(f.ledgerData.host),
+      stores: f.ledgerData.stores.map((s) => ({
+        ...s,
+        policy: policy(s.policy),
+      })),
+      attempts: [
+        ...f.ledgerData.attempts.map((a, i) =>
+          i === 1 ? { ...a, outcome: { kind: "unanswered" } } : a,
+        ),
+        {
+          id: unsent.attemptId,
+          stack: "vercel",
+          host: unsent.host,
+          yard: unsent.yard,
+          admittedAt: unsent.startedAt,
+          finishedAt: unsent.finishedAt,
+          outcome: { kind: "unsent" },
+        },
+      ],
+    },
+    4,
+  );
   const actual = judgePypField({
     ...input,
     ordinary: saved.bytes,
@@ -250,7 +278,7 @@ test("charges unanswered retries and distinguishes proved pre-send failures", ()
       ...r,
       body: {
         ...r.body,
-        calls: [...calls.slice(0, 1), unsent, physical, ...calls.slice(2)],
+        calls: [...calls.slice(0, 1), physical, ...calls.slice(2), unsent],
       },
     })),
   });
@@ -258,7 +286,7 @@ test("charges unanswered retries and distinguishes proved pre-send failures", ()
     physicalSends: 3,
     sameStepRepeatSends: 1,
     additionalPhysicalSends: 1,
-    sharedLedger: { attempts: 3, blocks: 0 },
+    sharedLedger: { attempts: 4, blocks: 0 },
   });
 });
 

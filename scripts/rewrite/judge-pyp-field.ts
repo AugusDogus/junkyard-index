@@ -41,6 +41,7 @@ const call = z.object({
   requestBytes: count.nullable(),
   status: z.int().min(200).max(599).nullable(),
   challenge: z.boolean(),
+  retryAfter: z.string().max(256).nullable(),
   failed: z.boolean(),
   physical: z.enum(["sent", "unsent"]),
 });
@@ -216,11 +217,18 @@ export function judgePypField(files: {
       );
       if (c.physical === "unsent")
         requireEvidence(
-          c.failed && !c.challenge && c.requestBytes === 0 && c.status === null,
+          c.failed &&
+            !c.challenge &&
+            c.requestBytes === 0 &&
+            c.status === null &&
+            c.retryAfter === null,
           "Unsent curl call contradicts its transfer evidence.",
         );
       else {
-        if (c.status === null && (!c.failed || c.challenge))
+        if (
+          c.status === null &&
+          (!c.failed || c.challenge || c.retryAfter !== null)
+        )
           throw Error("Unanswered PYP send contradicts its outcome.");
         counts.set(c.yard, (counts.get(c.yard) ?? 0) + 1);
         const target = JSON.stringify([c.yard, c.page]);
@@ -288,9 +296,9 @@ export function judgePypField(files: {
       files.cloudflareManifest,
     ),
     sharedLedger: verifyPypCooldownLedger(
-      source,
+      { ...source, deploymentId: history.listings.deploymentId },
       stores,
-      sends,
+      [...calls.values()].map(({ call }) => call),
       files.ledger,
       files.ledgerManifest,
     ),
