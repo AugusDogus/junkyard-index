@@ -74,29 +74,30 @@ type Unit = {
   makeId: number;
 };
 
-export const crawlPullapartMake = Effect.fnUntraced(function* <E, R, EC, RC>(
-  unit: Unit,
+type Make = { day: string; locationId: number; makeId: number };
+
+type LoadCache<E, R> = (
+  rows: readonly PullapartRow[],
+) => Effect.Effect<readonly PullapartStoredEnrichment[], E, R>;
+
+const prepareRows = Effect.fnUntraced(function* <E, R, EC, RC>(
+  { day, locationId, makeId }: Make,
   read: PullapartRead<E, R>,
-  loadCached: (
-    rows: readonly PullapartRow[],
-  ) => Effect.Effect<readonly PullapartStoredEnrichment[], EC, RC>,
+  loadCached: LoadCache<EC, RC>,
 ) {
-  const { runId, day, location, geo, makeId } = unit;
   const midnight = new Date(day + "T00:00:00.000Z");
 
   if (
-    !runId.trim() ||
     !/^\d{4}-\d{2}-\d{2}$/u.test(day) ||
     !Number.isFinite(midnight.valueOf()) ||
     midnight.toISOString().slice(0, 10) !== day ||
-    !checkPullapartIds([location.locationID]) ||
+    !checkPullapartIds([locationId]) ||
     !checkPullapartIds([makeId])
   )
     return yield* reject(
       "manifest",
-      "Pull-A-Part make work requires a run, yard, make and a valid UTC crawl day.",
+      "Pull-A-Part make work requires a yard, make and a valid UTC crawl day.",
     );
-  const locationId = location.locationID;
 
   const rows = yield* decodeRows(
     yield* requiredDocument(read, pullapartRequest.search(locationId, makeId)),
@@ -124,12 +125,43 @@ export const crawlPullapartMake = Effect.fnUntraced(function* <E, R, EC, RC>(
     cached.set(row.vin, row);
   }
 
-  const vehicles: PullapartCanonicalVehicle[] = [];
   const epochDay = midnight.valueOf() / 86_400_000;
 
+  return rows.map((row) => ({
+    row,
+    hit: reusablePullapartEnrichment(row, cached.get(row.vin.trim()), epochDay),
+  }));
+});
+
+export const planPullapartMake = Effect.fnUntraced(function* <E, R, EC, RC>(
+  make: Make,
+  read: PullapartRead<E, R>,
+  loadCached: LoadCache<EC, RC>,
+) {
+  const prepared = yield* prepareRows(make, read, loadCached);
+
+  return {
+    enrichments: prepared.flatMap(({ row, hit }) =>
+      hit ? [] : [{ locID: row.locID, ticketID: row.ticketID, lineID: row.lineID }],
+    ),
+  };
+});
+
+export const crawlPullapartMake = Effect.fnUntraced(function* <E, R, EC, RC>(
+  unit: Unit,
+  read: PullapartRead<E, R>,
+  loadCached: LoadCache<EC, RC>,
+) {
+  const { runId, day, location, geo, makeId } = unit;
+
+  if (!runId.trim())
+    return yield* reject("manifest", "Pull-A-Part make work requires an identified run.");
+  const locationId = location.locationID;
+  const prepared = yield* prepareRows({ day, locationId, makeId }, read, loadCached);
+  const vehicles: PullapartCanonicalVehicle[] = [];
+
   // Sequential enrichment prevents any further yard dispatch after a block or partial response.
-  for (const row of rows) {
-    const hit = reusablePullapartEnrichment(row, cached.get(row.vin.trim()), epochDay);
+  for (const { row, hit } of prepared) {
     let vehicle: PullapartCanonicalVehicle | null;
 
     if (hit) vehicle = pullapartVehicle(row, location, geo, { cached: hit });

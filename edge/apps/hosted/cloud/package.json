@@ -38,7 +38,10 @@
     "seed:bristol-accepted": "bun src/seed-bristol-accepted.ts",
     "seed:publication-history": "bun src/seed-publication-history.ts",
     "check:pullapart-budget": "bash scripts/with-test-postgres.sh bun run verify:pullapart-budget",
-    "verify:pullapart-budget": "bun scripts/check-pullapart-budget.ts"
+    "seed:pullapart-accepted": "bun src/seed-pullapart-accepted.ts",
+    "check:pullapart-publication": "bash scripts/with-test-postgres.sh bash scripts/check-pullapart-publication.sh",
+    "verify:pullapart-budget": "bun scripts/check-pullapart-budget.ts",
+    "verify:pullapart-publication": "bun scripts/verify-pullapart-publication.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
