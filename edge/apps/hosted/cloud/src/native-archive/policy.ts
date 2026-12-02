@@ -1,4 +1,5 @@
 import { hollanderCardPolicy } from "./hollander.ts";
+import { urgiisReceiptTenant } from "../urgiis/route.ts";
 import type { NativeAttempt } from "./contract.ts";
 
 const jsonLimit = 8 * 1024 * 1024;
@@ -178,6 +179,10 @@ export function archivePolicy(
   const u = new URL(a.url);
 
   if (a.source === "hollanderstores") return hollanderCardPolicy(a);
+  if (a.source === "urgiis")
+    return urgiisReceiptTenant(a)
+      ? { media: ["text/html"], limit: 4 * 1024 * 1024, retain: true, optional404: false }
+      : null;
 
   if (a.source === "autorecycler") return autoRecycler(a, u);
 

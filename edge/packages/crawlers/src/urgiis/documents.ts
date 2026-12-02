@@ -9,7 +9,7 @@ import {
 import type { UrgiisRecord } from "./record.ts";
 import type { UrgiisTenant } from "./tenant.ts";
 
-function nativeDocument(raw: string, site: UrgiisTenant) {
+export function nativeDocument(raw: string, site: UrgiisTenant) {
   if (Buffer.byteLength(raw) > 4 * 1024 * 1024) throw new Error("IIS document exceeds 4 MiB");
   const html = stripInventoryRawText(raw);
 
@@ -96,6 +96,29 @@ export function terminal(html: string) {
     throw new Error("IIS has unread continuation controls; preserve prior inventory");
 }
 
+// An empty arrivals window can omit every listing element while retaining the
+// plugin inquiry modal. Model pages always require their own inventory evidence.
+function omittedArrivals(html: string) {
+  const tags = html.match(/<[a-z][^>]*>/gi) ?? [];
+
+  return (
+    tags.filter((tag) => attr(tag, "id") === "inquireModal").length === 1 &&
+    !tags.some(
+      (tag) =>
+        ["dev-table-filter", "vehicleCount", "filteredvehicleCount"].includes(
+          attr(tag, "id") ?? "",
+        ) ||
+        [
+          "card-deck",
+          "card-price",
+          "car-details",
+          "aps-la-card-premium",
+          "aps-la-car-details",
+        ].some((name) => cls(tag, name)),
+    )
+  );
+}
+
 export function cards(raw: string, site: UrgiisTenant, surface: "model" | "arrivals" = "model") {
   const html = surface === "model" ? inventory(raw, site) : nativeDocument(raw, site);
 
@@ -121,9 +144,9 @@ export function cards(raw: string, site: UrgiisTenant, surface: "model" | "arriv
     throw new Error("IIS donor page mixes incompatible card layouts");
   const blocks = premium.length ? premium : legacy;
 
-  const empty = /No Results(?: Found)?[.\s]*Try Browsing Our Parts Or Search Again/i.test(
-    text(html),
-  );
+  const empty =
+    /No Results(?: Found)?[.\s]*Try Browsing Our Parts Or Search Again/i.test(text(html)) ||
+    (surface === "arrivals" && omittedArrivals(html));
 
   if ((!blocks.length && !empty) || (blocks.length && empty))
     throw new Error("IIS donor cards missing or contradict explicit empty result");

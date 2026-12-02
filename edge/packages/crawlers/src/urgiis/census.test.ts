@@ -185,3 +185,13 @@ test("normalizes Stroud's slashless used-parts make without changing the model p
     { path: "/used-parts/ACURA/MDX", label: "MDX", count: 1 },
   ]);
 });
+
+test("only an empty arrivals window may omit its listing shell around the inquiry modal", () => {
+  const modal = '<div id="inquireModal"></div>';
+  const html = (v: string) => document(site.arrivalsPath, v).html;
+  expect(cards(html(modal), site, "arrivals")).toEqual([]);
+
+  for (const extra of [modal, '<div id="vehicleCount">0</div>', '<div class="card-deck"></div>'])
+    expect(() => cards(html(modal + extra), site, "arrivals")).toThrow();
+  expect(() => cards(html('<div id="iiscont">' + modal + "</div>"), site, "model")).toThrow();
+});
