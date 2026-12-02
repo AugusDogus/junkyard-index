@@ -43,6 +43,7 @@ function publishedListing(
     indexVersion,
     decodes,
     storedSourceMake: original?.source_make ?? null,
+    previous: original,
   });
 
   return {

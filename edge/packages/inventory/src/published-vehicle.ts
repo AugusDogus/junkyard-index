@@ -38,6 +38,17 @@ type PublicationContext = {
   indexVersion: number;
   storedSourceMake: string | null;
   decodes: ReadonlyMap<string, typeof VinDecode.Type | null>;
+  previous?:
+    | {
+        source: string;
+        year: number;
+        make: string;
+        model: string;
+        trim: string | null;
+        source_make: string | null;
+        source_model: string | null;
+      }
+    | undefined;
 };
 
 const yearCodes = "ABCDEFGHJKLMNPRSTVWXY123456789";
@@ -62,7 +73,7 @@ function pattern(vin: string, year: number): string | null {
 
 function resolve(
   row: SourceVehicle,
-  { indexVersion, storedSourceMake, decodes }: PublicationContext,
+  { indexVersion, storedSourceMake, decodes, previous }: PublicationContext,
 ) {
   // Before schema 12 only rows previously visited by the VIN backfill use the cache.
   const canonical = indexVersion >= 12 || storedSourceMake !== null;
@@ -88,7 +99,25 @@ function resolve(
   const key = canonical ? pattern(row.vin, row.year) : null;
   const decode = key === null ? null : decodes.get(key);
 
-  if (!decode || decode.year !== row.year) return normalized;
+  if (!decode || decode.year !== row.year) {
+    // An unavailable cache does not replace an earlier winner's verified taxonomy.
+    if (
+      key === null ||
+      !previous ||
+      previous.source !== row.source ||
+      previous.year !== row.year ||
+      previous.source_make !== sourceMake ||
+      previous.source_model !== sourceModel
+    )
+      return normalized;
+
+    return {
+      ...normalized,
+      make: previous.make,
+      model: previous.model,
+      trim: row.trim?.trim() ? row.trim : previous.trim,
+    };
+  }
 
   const brand = ConsumerBrand.resolve(decode.make, decode.model, sourceMake);
 
