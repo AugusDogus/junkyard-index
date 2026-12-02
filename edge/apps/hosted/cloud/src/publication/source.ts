@@ -48,9 +48,15 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
         ms: number;
       }>`SELECT floor(extract(epoch FROM clock_timestamp())*1000)::float8 AS ms`;
 
+      const clock = plan.ordinaryClock;
+
       if (
         !time ||
         time.ms < plan.startedAt ||
+        (clock !== undefined &&
+          (clock.commitStartedAt < plan.startedAt ||
+            clock.publishedAt < clock.commitStartedAt ||
+            clock.publishedAt > time.ms)) ||
         previous.publishedAt >= plan.startedAt ||
         prior !== plan.priorAccepted ||
         new Date(plan.startedAt).toISOString().slice(0, 10) !== day
@@ -126,7 +132,7 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
         return yield* conflict(
           "A staged VIN is still owned by a preserved yard. Resolve its ownership before publishing.",
         );
-      yield* reconcileCensusYards(plan, time.ms);
+      yield* reconcileCensusYards(plan, clock?.commitStartedAt ?? time.ms);
 
       const [seen] = yield* sql<{
         n: number;
