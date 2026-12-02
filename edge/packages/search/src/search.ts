@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
+import { defaultCountRows } from "./default-count.ts";
 import { SearchPageRows } from "./search-page.ts";
 import { wordQuery } from "./word-query.ts";
 import { BuyerAccess, buyerPagination } from "./buyer-access.ts";
@@ -100,6 +101,7 @@ export function vehicleSelection(
     return {
       where,
       filtered: clauses.length > 0,
+      sourceExclusionsOnly: hiddenSources.length > 0 && clauses.length === 1,
       order: sql`${typoOrder} ${phraseOrder} known DESC, arrival_ts DESC, vin`,
     };
   });
@@ -108,11 +110,21 @@ export function vehicleSelection(
 function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"]) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const { where, order, filtered } = yield* vehicleSelection(spec, hiddenSources);
 
-    const count = filtered
-      ? sql`SELECT count(*)::integer FROM search.vehicle ${where}`
+    const { where, order, filtered, sourceExclusionsOnly } = yield* vehicleSelection(
+      spec,
+      hiddenSources,
+    );
+
+    const exact = sql`SELECT count(*)::integer FROM search.vehicle ${where}`;
+
+    let count = filtered
+      ? exact
       : sql`SELECT coalesce(sum(vehicles),0)::integer FROM search.facet_count`;
+
+    if (sourceExclusionsOnly) {
+      count = defaultCountRows(sql, hiddenSources, sql`coalesce(sum(vehicles),0)::integer`, exact);
+    }
 
     // Both subqueries share the statement snapshot. ARRAY retains the page order
     // and returns an empty array when the requested offset exceeds the total.
