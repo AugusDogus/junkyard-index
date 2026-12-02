@@ -43,7 +43,7 @@ export const KilleenDocumentProof = Schema.Struct({
   validUntil: milliseconds,
 });
 
-export const killeenProofHeader = "x-junkyard-yard-publication";
+const killeenProofHeader = "x-junkyard-yard-publication";
 
 export const documentSha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
