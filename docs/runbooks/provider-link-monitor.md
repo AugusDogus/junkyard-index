@@ -6,7 +6,8 @@ page (`manual-search`) or nothing (`unavailable`). A provider can change its
 URLs without notice. In November 2026 every Ario (AutoRecycler) link started
 redirecting to upullyards.com and nobody noticed for weeks. The monitor checks
 a sample of these links once a day, inside the production app, and fails a
-status endpoint when a source's links stop reaching its vehicles.
+status endpoint and reports to Sentry when a source's links stop reaching its
+vehicles.
 
 ## How it runs
 
@@ -17,6 +18,7 @@ status endpoint when a source's links stop reaching its vehicles.
 | Logic    | `src/server/provider-links/` (sample, check, fetch, browser, status) |
 | Results  | table `provider_link_check` (migration `0038_provider_link_check`)   |
 | Status   | `GET /api/status/provider-links`                                     |
+| Alerts   | Sentry, from `provider-link-alerts.ts` (record step and cron)        |
 | Local    | `scripts/check-provider-links.ts` (reads only; writes a report)      |
 
 1. **Sample** (one step). Every active source that is not hidden (hidden
@@ -52,7 +54,8 @@ status endpoint when a source's links stop reaching its vehicles.
    fails as `off_site`; other such links are inconclusive.
 4. **Record** (one step). One upsert writes every source's row; `streak`
    counts runs in a row with the same outcome. Writing the same `runAt`
-   again (a retried step) leaves the streak alone.
+   again (a retried step) leaves the streak alone. After the write, the step
+   sends the run's Sentry events (below).
 
 ## Verdicts
 
@@ -93,8 +96,40 @@ hours, from sources no longer checked) and every source with each link's
 evidence. Rows are cached for 10 minutes, like `/api/status`; responses are
 `Cache-Control: no-store`.
 
-Add the Better Stack monitor (expect 200) only after the first scheduled run,
-or it alerts on the empty table.
+Nothing polls it: the Better Stack plan is at its monitor and heartbeat cap,
+and its per-provider monitors are public status page resources. The same
+conditions go to Sentry instead.
+
+## Sentry alerts
+
+The record step reports, after its write, each source this run recorded that
+fails the endpoint. Nothing is sent for `pass`, `partial` or `skipped`
+sources, a first `degraded` run, or a first or second `inconclusive` run.
+
+| Event                                                  | Fingerprint                                 |
+| ------------------------------------------------------ | ------------------------------------------- |
+| `<source> provider links failing`                      | `provider-link`, `<source>`, `fail`         |
+| `<source> provider links degraded N runs in a row`     | `provider-link`, `<source>`, `degraded`     |
+| `<source> provider links inconclusive N runs in a row` | `provider-link`, `<source>`, `inconclusive` |
+| `Provider link monitor overdue: ...`                   | `provider-link`, `monitor`, `overdue`       |
+
+Each is level `error`, like `<source> ingestion rejected`, with tags
+`failure_category: provider-link`, `ingestion_source` and
+`provider_link_outcome`, and extra `runAt`, `runs`, `since`, and every
+sample's link, final URL, status, matched identifiers and excerpt. A source
+stays one issue across days; a fixed source stops adding events, so resolve
+its issue once the next run passes.
+
+Event ids come from the run's `runAt`, source and outcome, so a retried record
+step resends the same ids and Sentry drops them as duplicates. A Sentry error
+is logged and never fails the step: the recorded rows stand.
+
+The daily cron reports `overdue` (no run recorded in 30 hours, including
+before the first run) before it starts the day's run, reading the ~100 rows
+once. A run that never records is reported at the next day's cron, so up to
+about 48 hours after the last recorded run; one id per last run and UTC day
+keeps a repeated cron call from adding events. If the cron itself stops,
+nothing reports; Vercel's cron list shows it.
 
 ## When it fails
 
@@ -149,10 +184,11 @@ budget ran out, 1,737 s with the 10-second host gap). One run a day:
 | Kernel    | at most 4 headless browser-minutes ($0.06/hour): at most $0.004; caps $0.01/day, $0.15/month                                      | at most $0.124 |
 | Turso     | about 3.5K rows read (sample ~700, hidden-source check ~2.9K), ~110 rows written                                                  | negligible     |
 | Vercel    | ~9 steps, ~40 workflow events ($0.00002 each), ~30 minutes of mostly idle function time, ~1 minute of CPU                         | about $0.50    |
-| Status    | Better Stack every 10 minutes: 144 Runtime Cache reads and up to 144 writes of the ~170 KB body (~22 units each); ~15K Turso rows | about $0.42    |
+| Status    | Not polled. Each manual request: one Runtime Cache read, at most one write of the ~170 KB body and ~100 Turso rows per 10 minutes | about $0       |
+| Sentry    | one event per alerting source per run, plus one a day when overdue, on the existing plan; ~100 Turso rows read at the cron        | $0             |
 
 Kernel spend comes out of the existing $5 monthly credit, so the expected bill
-is the Vercel lines, about $0.92 a month.
+is the Vercel line, about $0.50 a month.
 
 The monitor's Kernel browsers are `kernel_browser_usage` rows with source
 `provider-link-monitor`, capped apart from ingestion
@@ -171,4 +207,5 @@ checker modules, which are plain `fetch` plus a CDP browser. `provider-link-chec
 `provider-link-status.ts` (evaluate/aggregate) and `provider-link-monitor.ts`
 (checkPlain/checkInBrowser/finish) have no Node or Vercel dependency and can move as they are; the browser could
 be Cloudflare Browser Rendering or the same Kernel API. Keep the verdict
-rules and the 503 conditions so the status monitor keeps its meaning.
+rules, the 503 conditions and the Sentry fingerprints so alerts keep their
+meaning and issues.

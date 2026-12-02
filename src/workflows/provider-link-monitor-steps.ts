@@ -1,5 +1,6 @@
 // Steps of the provider link monitor workflow. Each reads the database or
 // provider sites on its own, so a retried step never repeats another's work.
+import * as Sentry from "@sentry/nextjs";
 import { db } from "~/lib/db";
 import { env } from "~/env";
 import { ACTIVE_INGESTION_SOURCES } from "~/lib/ingestion-source";
@@ -8,6 +9,7 @@ import {
   ProviderLinkBrowser,
   RUN_BROWSER_BUDGET_MS,
 } from "~/server/provider-links/provider-link-browser";
+import { ProviderLinkAlerts } from "~/server/provider-links/provider-link-alerts";
 import { ProviderLinkFetch } from "~/server/provider-links/provider-link-fetch";
 import {
   ProviderLinkMonitor,
@@ -111,8 +113,10 @@ export async function browserCheckProviderLinksStep(
 }
 browserCheckProviderLinksStep.maxRetries = 1;
 
-/** Records the run, one row per source, and returns the status it gives.
- * Writing the same `runAt` again changes nothing but the samples. */
+/** Records the run, one row per source, reports each source that fails the
+ * status to Sentry, and returns the status it gives. Writing the same
+ * `runAt` again changes nothing but the samples, and its Sentry events keep
+ * their ids, so a retried step adds no events. */
 export async function recordProviderLinksStep(
   checked: readonly CheckedSource[],
   judged: readonly BrowserJudgement[],
@@ -126,6 +130,10 @@ export async function recordProviderLinksStep(
   const report = ProviderLinkStatus.evaluate(
     await ProviderLinkStatus.load(db),
     new Date(),
+  );
+  ProviderLinkAlerts.send(
+    ProviderLinkAlerts.forRun(report, new Date(runAt)),
+    Sentry.captureEvent,
   );
   return {
     status: report.status,
