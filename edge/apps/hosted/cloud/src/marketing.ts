@@ -10,7 +10,7 @@ import { buyerTelemetryResponse } from "./telemetry/posthog.ts";
 import { buyerTelemetry, telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
-import { Clock, Config, Effect, Option, Predicate, Schema } from "effect";
+import { Clock, Effect, Option, Predicate, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { getSessionCookie } from "better-auth/cookies";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
@@ -475,10 +475,7 @@ export default Marketing.make(
 
     // The uploaded module already has its handlers. Bind each independently released
     // service by its recorded name without replanning that service's Worker.
-    if (
-      !globalThis.__ALCHEMY_RUNTIME__ &&
-      Option.isSome(yield* Config.option(Config.NonEmptyString("JUNKYARD_MARKETING_ARTIFACT_DIR")))
-    ) {
+    if (!globalThis.__ALCHEMY_RUNTIME__ && process.env.JUNKYARD_MARKETING_ARTIFACT_DIR) {
       const self = yield* Cloudflare.Worker;
 
       for (const name of [Account.LogicalId, Api.LogicalId, Dashboard.LogicalId]) {
