@@ -1,6 +1,10 @@
 import { CHESTERFIELD_YARDS } from "@junkyard-index/crawlers/chesterfield-yards";
 import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
 import { pullNSaveYards } from "@junkyard-index/crawlers/pullnsave-yards";
+import {
+  VINPLUS_MINIMUM_INVENTORY,
+  VINPLUS_TENANTS,
+} from "@junkyard-index/crawlers/vinplus-roster";
 import { Schema } from "effect";
 import type { CensusSource, CensusPlan } from "./contracts.ts";
 
@@ -19,6 +23,7 @@ const sourceFloors = {
   pullapart: 5_000,
   pullnsave: 5_000,
   hollanderstores: 25_359,
+  vinplus: VINPLUS_MINIMUM_INVENTORY,
 } satisfies Record<typeof CensusSource.Type, number>;
 
 export function sourceQuality(plan: CensusPlan, latest: number | null) {
@@ -62,6 +67,13 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
 
   if (plan.source === "wrenchapart" && accepted.size !== plan.yards.length)
     return "Wrench-A-Part requires a complete catalog from every listed yard.";
+
+  if (
+    plan.source === "vinplus" &&
+    (plan.yards.length !== VINPLUS_TENANTS.length ||
+      !VINPLUS_TENANTS.every((tenant) => accepted.has(tenant.yard.code)))
+  )
+    return "VinPlus requires one accepted census covering all seven qualified yards.";
 
   if (unique < floor || unique < Math.floor(plan.priorAccepted / 2))
     return "Source census is below its absolute or previous accepted count floor.";
