@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { BuyerAccess } from "./buyer-access.ts";
 import { buyerPagination } from "./buyer-access.ts";
-import { defaultGuestCountRows } from "./default-guest-count.ts";
+import { defaultCountRows } from "./default-count.ts";
 import { dashboardQuery } from "./dashboard-query.ts";
 import { phraseFields } from "./phrase-index.ts";
 import { GuestPageRows } from "./search-page.ts";
@@ -135,8 +135,11 @@ export function searchGuest(
     let result = sql`SELECT ${counts}, ${hits} AS hits FROM search.vehicle ${where}`;
 
     if (params.size === 0 && selfService) {
+      const receiptTotals = sql`coalesce(sum(vehicles) FILTER (WHERE service IN ('self_service','both')),0)::int AS "nbHits",
+        coalesce(sum(vehicles) FILTER (WHERE service='full_service'),0)::int AS "extraFullServiceCount"`;
+
       result = sql`SELECT totals.*, ${hits} AS hits FROM (
-        ${defaultGuestCountRows(sql, hiddenSources, exactCounts)}
+        ${defaultCountRows(sql, hiddenSources, receiptTotals, exactCounts)}
       ) totals`;
     } else if (
       (sort === "newest" || yearSort) &&
