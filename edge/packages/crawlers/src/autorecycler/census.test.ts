@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { decodeArioGroup } from "./ario.ts";
+import { arioVehicle, decodeArioGroup } from "./ario.ts";
 import { splitArioWindow } from "./census.ts";
 import { decodeLegacyPage, legacyWindow } from "./legacy.ts";
 import { selectFeed } from "./selection.ts";
@@ -42,4 +42,34 @@ test("chooses the latest valid addition and gives Ario an exact tie", () => {
   expect(selectFeed(asOf - 60 * day - 1, null, asOf)).toBe("stale");
   expect(selectFeed(asOf + 1, asOf - day, asOf)).toBe("legacy");
   expect(selectFeed(asOf, asOf, asOf)).toBe("ario");
+});
+
+test("new Ario rows encode the yard and inventory ID as separate URL components", () => {
+  const vehicle = arioVehicle(
+    yard,
+    {
+      locationCode: "fixture",
+      locationName: "Fixture Yard",
+      locationCity: yard.city,
+      state: "Florida",
+      stateAbbr: yard.state,
+      lat: 27.5,
+      lng: -82.5,
+    },
+    {
+      id: "A+B /&?#%é",
+      yard: "North/South & Co",
+      yard_id: yard.id,
+      item_rank: 1,
+      total_yard_inventory: 1,
+      vin: "1G1105S38JU149204",
+      year: 2018,
+      make: "Chevrolet",
+      model: "Impala",
+    },
+  );
+
+  expect(vehicle?.detailsUrl).toBe(
+    "https://ario.autorecycler.io/yard/North%2FSouth%20%26%20Co?inventory=A%2BB%20%2F%26%3F%23%25%C3%A9",
+  );
 });

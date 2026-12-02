@@ -1,6 +1,6 @@
 import { YardPage } from "@junkyard-index/inventory/yard-page";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
-import { listingLink } from "./listing-link.ts";
+import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
 import { YardPhotoRelay } from "@junkyard-index/inventory/photo-relay";
 import { siteOrigin } from "../../content/site-origin.ts";
 
@@ -74,7 +74,8 @@ export function VehicleRow({
     .filter(Boolean)
     .join(", ");
 
-  const url = listingLink({ source, detailsUrl: v.detailsUrl });
+  const destination = VehicleDestination.resolve({ source, detailsUrl: v.detailsUrl });
+  const url = destination.kind === "inventory" ? destination.href : null;
   const thumb = v.imageUrl?.trim() ? photo(v.imageUrl) : null;
 
   return (

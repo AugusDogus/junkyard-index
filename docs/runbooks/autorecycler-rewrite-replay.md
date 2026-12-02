@@ -6,10 +6,10 @@ The private Alchemy Crawler checks the current and preceding ingestion day hourl
 
 ## Historical replay
 
-Use Bun 1.4.4 from the repository root. The pinned legacy checkout and edge workspace require their own frozen dependencies. The optional third argument is a file containing one physical yard code per active AutoRecycler vehicle from the independent inventory export. Keep native bodies, VINs and private production exports outside Git.
+Use Bun 1.4.4 from the repository root. The AutoRecycler production checkout pinned at the merged #604 revision and the edge workspace require their own frozen dependencies. The optional third argument is a file containing one physical yard code per active AutoRecycler vehicle from the independent inventory export. Keep native bodies, VINs and private production exports outside Git.
 
 ```sh
-bun scripts/rewrite/autorecycler-replay.mjs .reference/junkyard-index
+bun scripts/rewrite/autorecycler-replay.mjs .reference/autorecycler-production
 ```
 
 The November 15 to 17 qualification material yielded 417 retained Ario rank or closing windows across 34 configured yards. The pinned source selected 33 Ario yards and published 32,453 vehicles, rejected 552, counted zero duplicates and excluded 3,432 rows. Santa Maria was stale. The independent two-yard legacy capture published 723 vehicles, rejected 26 and excluded three. The candidate matched all 829,400 values across the 25 fields of the 33,176 ordered vehicles. Sixteen usable VIN observations were protected in the regrouped replay.

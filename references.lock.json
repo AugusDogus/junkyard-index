@@ -32,6 +32,12 @@
       "revision": "564e6ffc2515cf14820ade8c9c727e0bf88ec004"
     },
     {
+      "name": "autorecycler-production",
+      "role": "AutoRecycler publication oracle after the Ario yard link change",
+      "url": "git@github.com:AugusDogus/junkyard-index.git",
+      "revision": "08c4037db713f9c1a8de8964580477d1cb1be5e2"
+    },
+    {
       "name": "anti-slop",
       "role": "tooling",
       "url": "https://github.com/dmmulroy/anti-slop.git",

@@ -22,8 +22,11 @@ import {
   assessLegacyHit,
 } from "../../edge/packages/crawlers/src/autorecycler/legacy.ts";
 
-const pin = resolve(process.argv[2] ?? ".reference/junkyard-index");
-const revision = "564e6ffc2515cf14820ade8c9c727e0bf88ec004";
+const pin = resolve(process.argv[2] ?? ".reference/autorecycler-production");
+const lock = JSON.parse(await readFile(new URL("../../references.lock.json", import.meta.url), "utf8"));
+const revision = lock.references.find(
+  (reference) => reference.name === "autorecycler-production",
+)?.revision;
 if (execFileSync("git", ["-C", pin, "rev-parse", "HEAD"], { encoding: "utf8" }).trim() !== revision)
   throw Error("AutoRecycler oracle checkout differs from the pinned revision");
 const folder = join(pin, "src/server/ingestion");
