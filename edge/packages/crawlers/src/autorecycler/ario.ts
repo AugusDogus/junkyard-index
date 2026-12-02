@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { ArioVehicleLink } from "@junkyard-index/inventory/ario-vehicle-link";
 import { Region } from "@junkyard-index/inventory/region";
 import { normalizeCanonicalMake } from "@junkyard-index/inventory/canonical-make";
 import { normalizeCanonicalColor } from "../inventory-color.ts";
@@ -181,10 +182,6 @@ export function arioVehicle(config: ArioCustomerYard, geo: AutoRecyclerGeo, entr
     transmission: null,
     partsUrl: null,
     pricesUrl: null,
-    detailsUrl:
-      "https://ario.autorecycler.io/search?yard=" +
-      encodeURIComponent(entry.yard) +
-      "&inv=" +
-      encodeURIComponent(entry.id),
+    detailsUrl: ArioVehicleLink.href(entry.yard, entry.id),
   };
 }

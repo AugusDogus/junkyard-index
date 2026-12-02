@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/projection.ts",
+    "./ario-vehicle-link": "./src/ario-vehicle-link.ts",
     "./car-catalog": "./src/car-catalog.ts",
     "./directory-catalog": "./src/directory-catalog.ts",
     "./car-catalog-capture": "./src/car-catalog-capture.ts",
