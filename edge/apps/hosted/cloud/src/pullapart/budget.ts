@@ -31,6 +31,9 @@ const deferred = Effect.fnUntraced(function* (attempt: Admission, day: string, n
   const host = "host:" + attempt.destination.url.hostname;
   const dest = attempt.destination;
 
+  if (dest.kind === "group")
+    return yield* failure("Pull-A-Part independent diagnostics require a single route.");
+
   const route =
     dest.kind === "discovery"
       ? sql`SELECT NULL::text AS yard FROM crawl_budget.discovery_route

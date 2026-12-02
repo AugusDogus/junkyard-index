@@ -26,11 +26,29 @@ const discovery = Schema.Struct({
   url,
 });
 
-export const Admission = Schema.Struct({
+const single = Schema.Struct({
   id,
   source: name,
   destination: Schema.Union([inventory, discovery]),
 });
+
+const sha256 = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
+
+const grouped = Schema.Struct({
+  id,
+  source: name,
+  destination: Schema.Struct({
+    kind: Schema.Literal("group"),
+    url,
+    method: Schema.Literals(["GET", "POST"]),
+    localYards: Schema.Array(name).check(Schema.isMaxLength(256), Schema.isUnique()),
+  }),
+  native: Schema.Struct({ runId: id, logicalKeySha256: sha256, requestBodySha256: sha256 }),
+});
+
+export type GroupAdmission = typeof grouped.Type;
+
+export const Admission = Schema.Union([single, grouped]);
 
 export type Admission = typeof Admission.Type;
 

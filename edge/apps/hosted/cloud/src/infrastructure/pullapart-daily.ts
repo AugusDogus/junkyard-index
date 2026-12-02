@@ -76,7 +76,7 @@ export class PullapartDaily extends Cloudflare.Workflow<PullapartDaily>()(
 
         const read = sealedRead(
           day.day,
-          context.archive(day.day),
+          context.archive(day),
           new Map([[requestHash(day.day, directory), seal]]),
         );
 

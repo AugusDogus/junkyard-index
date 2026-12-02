@@ -141,3 +141,113 @@ The ordinary Vercel transports and the candidate transports still need
 pre-dispatch integration, including browser subrequests and redirects. Production
 dispatch logs must verify those paths and the combined daily ceilings before
 enabling candidate crawls.
+
+## Admit a native request for several yards
+
+Both stack credentials use the existing admit and finish endpoints. A native
+request supplies its physical attempt UUID, source, and a destination with
+`kind: "group"`, the HTTP method, URL, and complete `localYards` array. Use
+one entry for a single yard and an empty array for verified host-only reads.
+Supply `native.runId`, `native.logicalKeySha256`, and the SHA-256 of the exact
+request body in `native.requestBodySha256`. GET uses the empty byte sequence.
+A lost admission response leaves the attempt open for reconciliation. A
+transport retry after a known terminal outcome needs a new attempt UUID.
+
+Provision each source and host in `crawl_budget.native_host`. At enrollment,
+all reads for that source and host require the native protocol. Before
+enrollment, verify complete ordinary traffic and coordinate both transports
+and outstanding requests. For each allowed physical request, a trusted
+source policy installs the method, SHA-256 of the UTF-8 canonical URL
+(`new URL(destination).href`), body digest, and sorted, unique local yard
+codes in `native_route`. Each local yard also needs an `inventory_route`
+mapping for that host. An unknown body or an incomplete set defers. Install
+route evidence independently of the caller asking for admission.
+
+The transaction charges each distinct physical yard and the host once.
+When multiple hosts share a provider allowance, enroll each against the
+same `upstream` row. Ario's bootstrap and Supabase reads share a maximum of
+48 requests per 3,601 seconds, 2,200 ms after the previous completion, and
+a one-hour default on 429 without a positive Retry-After. Keep measured
+host and yard ceilings and reserves in place as well. The rolling window
+uses completion time so an unanswered request or a delayed dispatch cannot
+expire its charge early. An open attempt holds all its scopes across UTC
+midnight. Enroll each family when its own verified routes, budgets and
+transport coverage are ready.
+
+Migration 34 creates empty policy tables. Apply it only with the integrated
+migration sequence through 34 and a coordinated authority rollout. For
+archive lookup, join `native_attempt.attempt_id` to `attempt.id`. The
+former stores the source, method, target and body digests, canonical yard
+set, source run and logical request key digest. The latter records stack,
+admission time, completion time and immutable terminal outcome. An open
+attempt proves admission. A physical dispatch needs transport evidence.
+
+## Read a winning native response
+
+Migration 35 adds private response receipts. The durable source checkpoint
+selects an attempt by UUID, source run, logical key, method, target digest,
+original request body digest, sorted local yards, stack and UTC day. Import
+`readNativeArchive` from `src/native-archive/read.ts` in the hosted cloud app.
+Pass the request database layer and the read side of the CrawlReceipts bucket.
+An admitted reference carries the original NativeAttempt. An observed reference
+carries NativeIdentity and needs only the SHA-256 of the canonical target.
+Readers check the immutable receipt, object length and digest on every read.
+Keep chunk indexes, retries, cache-hit mappings and the accepted head in the
+ordinary source checkpoint. Only the pinned winner contributes to replay.
+
+Use the CrawlBudget origin and the existing Vercel budget bearer for
+`POST /v1/vercel/<source>/attempt/<UUID>/document` on an open grouped attempt.
+Upload before finishing the attempt. The in-process Cloudflare equivalent is
+`storeNativeDocument`. Only the matching finished, unchallenged HTTP response
+becomes readable. A permitted detail or image 404 for Pull-A-Part carries
+the original request identity and times with zero retained bytes.
+
+Use `POST /v1/vercel/<source>/attempt/<UUID>/observed` to archive an existing
+ordinary Vercel response. This path writes only private archive evidence.
+It never calls admit, finish or a source host. It has no standing to provision
+routes, claim budget coverage or establish a winning checkpoint.
+
+Both paths take the following headers. The suffixes in the table follow
+`x-native-`. Keep target URLs, Location, cookies, tokens and request headers
+out of logs. Upload only the explicitly listed metadata over the private
+authenticated transport.
+
+| Suffix | Value |
+| --- | --- |
+| day, run, logical-sha256 | UTC day, source run UUIDv4, SHA-256 of the source's stable logical request identifier |
+| method, target, target-sha256 | Physical GET or POST, canonical private URL, SHA-256 of its UTF-8 bytes |
+| request-sha256, yards | SHA-256 of the exact sent request body (empty for GET), comma-separated sorted native IDs or the empty string |
+| status, sha256 | Upstream status and SHA-256 of the retained bytes, or the empty digest for redirects and accepted 404s |
+| sent-at, received-at, finished-at | Passive observations require all three physical transport times in Unix milliseconds |
+
+Use the original normalized Content-Type for ordinary documents. Row52 and
+Pull-A-Part JSON allow 8 MiB. AutoRecycler JSON allows 16 MiB, including
+legacy Bubble results, the Ario directory and grouped ranks. For passive Ario
+bootstrap HTML and JavaScript supply the observed digest in `x-native-sha256`,
+the original byte count in `x-native-size` and an empty upload. Keep bootstrap
+bytes and browser keys with the source. PYP uses its existing source-owned
+checkpoint and private receiver. Only its extracted location JSON and
+original Filter bodies enter its archive.
+
+Chesterfield catalog GETs and form POSTs carry an empty yard list and accept
+text/html through 8,000,000 bytes. A photo GET names exactly one of Richmond,
+Fort Lee and Southside. Supply `x-native-donor` as JSON with yard, 12-digit
+stock, catalogAttemptId, catalogSha256 (response bytes) and originalTargetSha256.
+The first send must match the chosen signed YardSmart image in that donor's
+immutable catalog POST. For each later send supply `x-native-redirect-from`
+with its preceding attempt UUID. A 301, 302, 303, 307 or 308 uses an empty
+application/octet-stream upload and the private original `x-native-location`.
+The receiver hashes the resolved Location and checks it against the next
+target. Each chain allows four physical GETs. An optional PAP 404 also uses
+an empty application/octet-stream upload.
+
+The ordinary photo writer must first verify the complete terminal HTTP 200
+using DonorPhoto.read, including the full pixel decode. Send its independently
+computed digest in `x-native-decoded-sha256` and its unmodified JPEG or PNG
+bytes, at most 4,000,000. The archive checks the format envelope, digest and
+immutable readback. Cache hits produce zero physical attempts.
+
+A successful upload returns 204 and a quoted SHA-256 ETag. Retrying a passive
+upload with identical inputs is idempotent. A conflicting receipt returns 409.
+A failed or ambiguous upload holds the checkpoint. Never repeat the physical
+yard request to retry the private upload.
