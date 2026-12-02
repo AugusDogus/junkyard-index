@@ -9,7 +9,8 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-from day_projection import BUCKET, CHUNK, PROJECT, millis, project, require, window
+from day_projection import BUCKET, CHUNK, PROJECT, project, require, window
+from rolling_logs import closed_log_failures
 
 TEAM = "team_chGtHrLCr1eN8bDITt196H6s"
 SOURCE = "chasencars"
@@ -27,47 +28,6 @@ def read(path):
 
 def iso(at):
     return datetime.fromtimestamp(at / 1000, timezone.utc).isoformat(timespec="milliseconds")
-
-
-def log_failures(vercel, start, stop, dest):
-    cursor = None
-    cursors = set()
-    failures = set()
-    for index in range(10):
-        query = {"event": "vercel.log", "scope": {"ownerId": TEAM, "projectIds": [PROJECT]},
-                 "timeRange": {"start": iso(start), "end": iso(stop)},
-                 "filter": '(environment:"production") AND (("Crawl evidence delivery failed") OR ("Crawl evidence configuration is incomplete"))',
-                 "select": ["projectId", "environment", "message", "truncated"],
-                 "limit": 100, "order": "desc"}
-        if cursor:
-            query["cursor"] = cursor
-        response = subprocess.run([vercel, "api", "/v1/observability/events?teamId=" + TEAM,
-            "-X", "POST", "--input", "-", "--raw", "-H", "x-vercel-observability-query-reason: cli/logs-runtime",
-            "--scope", "augies-projects"], input=json.dumps(query).encode(),
-            stdout=subprocess.PIPE, check=True, timeout=40)
-        require(len(response.stdout) <= 1024**2, "Oversized log metadata page")
-        page = json.loads(response.stdout)
-        store(dest / f"log-{index}.json", page)
-        require(not page.get("meta", {}).get("excludedIntervals") and len(page["events"]) <= 100,
-                "Runtime log query excluded part of the interval")
-        for event in page["events"]:
-            require(event["projectId"] == PROJECT and event["environment"] == "production" and
-                    event["truncated"] is False and start <= millis(event["timestamp"]) < stop,
-                    "Incomplete or foreign runtime log")
-            message = event["message"]
-            require("Crawl evidence configuration is incomplete" not in message,
-                    "An ordinary producer lacked evidence configuration")
-            for occurrence in message.split("Crawl evidence delivery failed for ")[1:]:
-                m = re.match(r"([A-Za-z0-9_-]+), report ([a-f0-9-]{36}) \(", occurrence)
-                require(m, "Unidentified ordinary delivery failure")
-                failures.add(m.groups())
-        cursor = page["pagination"]["nextCursor"]
-        require(page["pagination"]["hasMore"] == bool(cursor), "Incomplete log pagination")
-        if not cursor:
-            return sorted(failures)
-        require(cursor not in cursors and page["events"], "Repeated or empty log cursor")
-        cursors.add(cursor)
-    raise ValueError("Runtime log scan exceeded ten pages")
 
 
 def main():
@@ -135,7 +95,7 @@ def main():
     store(dest / "roster.json", {"runId": run["runId"], "cursor": run["cursor"],
                                 "steps": [s["stepId"] for s in roster]})
     production("receipts.js", dest / "roster.json", dest / "receipts.json")
-    failures = log_failures(a.vercel, start, stop, dest)
+    failures = closed_log_failures(root / "logs", a.day)
     # The promotion owner supplies verified whole-window control-plane evidence after close.
     projected = project(a.day, raw.read_bytes(), read(Path(str(raw) + ".manifest.json")), runs,
                         lists["events"], lists["steps"], read(dest / "receipts.json"), failures,

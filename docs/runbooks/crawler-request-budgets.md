@@ -225,3 +225,15 @@ next send, and strictly less than three minutes across the traversal.
 Physical host and yard totals both must equal six. A passing receipt
 reserves all six requests for the ordinary run. Candidate acceptance
 requires its own paired publications and independent comparisons.
+
+Capture delivery-failure logs during the dispatch day. Vercel Pro rejects a
+single historical query that starts more than 24 hours before the read.
+Run `rolling_logs.py "$day" "$private/logs" "$vercel"` after each six-hour
+boundary, and after midnight plus 800 seconds for the final slice. Retry
+while the oldest needed instant is still retained. The source-only reader
+`closed_log_failures(directory, day)` checks every page hash, request,
+cursor, project, interval, truncation flag, and excluded interval before
+returning the deduplicated source/report identities. The four disjoint
+intervals cover midnight through the late-upload horizon. Other providers
+may reuse these private operator receipts. Missing or expired slices hold
+the day.
