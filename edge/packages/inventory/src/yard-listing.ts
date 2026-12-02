@@ -49,6 +49,10 @@ function vehicle(row: typeof Vehicle.Type) {
   };
 }
 
+function newestFirst(a: ReturnType<typeof vehicle>, b: ReturnType<typeof vehicle>) {
+  return b.addedAt - a.addedAt || (a.vin < b.vin ? -1 : a.vin > b.vin ? 1 : 0);
+}
+
 function matches(row: ReturnType<typeof vehicle>, scope: YardListingScope) {
   if (scope.kind === "yard") return true;
 
@@ -65,7 +69,7 @@ function page(rows: readonly (typeof Vehicle.Type)[], scope: YardListingScope, n
 
       return matches(value, scope) ? [value] : [];
     })
-    .sort((a, b) => b.addedAt - a.addedAt || (a.vin < b.vin ? -1 : a.vin > b.vin ? 1 : 0));
+    .sort(newestFirst);
 
   const pageCount = scope.kind === "model" ? 1 : Math.max(1, Math.ceil(vehicles.length / pageSize));
 
@@ -138,4 +142,4 @@ function display(
   return { makes, weekly: newAtYard <= total * 0.8 ? newInScope : null };
 }
 
-export const YardListing = { page, vehicle, display, arrival } as const;
+export const YardListing = { page, vehicle, display, arrival, newestFirst } as const;

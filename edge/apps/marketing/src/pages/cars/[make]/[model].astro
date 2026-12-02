@@ -58,11 +58,13 @@ const regionLabel = [
 const halfway = Math.ceil(regions.length / 2);
 const byYard = new Map(yards.map((y) => [y.source + ":" + y.code, y]));
 
-const arrivals = page.arrivals.map((row) => ({
-  row,
-  vehicle: YardListing.vehicle(row),
-  yard: byYard.get(row.source + ":" + row.location_code),
-}));
+const arrivals = page.arrivals
+  .map((row) => ({
+    row,
+    vehicle: YardListing.vehicle(row),
+    yard: byYard.get(row.source + ":" + row.location_code),
+  }))
+  .sort((a, b) => YardListing.newestFirst(a.vehicle, b.vehicle));
 
 const nodes = [
   {
