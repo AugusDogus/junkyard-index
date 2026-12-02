@@ -43,7 +43,10 @@ import {
   type JimsimportYard,
 } from "./jimsimport-yard-metadata";
 import { ModelCensus } from "./model-census";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  type ProviderChunkDeferral,
+} from "./provider-chunk-clock";
 import { sharedProviderHostTurn } from "./shared-provider-host";
 
 export interface JimsimportOptions<E, R> {
@@ -54,7 +57,9 @@ export interface JimsimportOptions<E, R> {
   previousCursor?: unknown;
   now?: () => number;
   maxPages?: number;
-  readPage: (url: string) => Effect.Effect<string, JimsimportProviderError>;
+  readPage: (
+    url: string,
+  ) => Effect.Effect<string, JimsimportProviderError | ProviderChunkDeferral>;
   /** Pacing around each page's shared host turn, after its lease is released.
    * Saved fixtures need none. */
   gate?: ProviderRequestGate;

@@ -1,8 +1,16 @@
-import { sharedProviderHostSlot } from "./shared-provider-host";
+import {
+  sharedProviderHostSlot,
+  URG_LANE_REQUEST_RETRY,
+} from "./shared-provider-host";
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
-import type { ProviderRequestGate } from "./provider-http-client";
+import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  fetchProviderResponse,
+  withProviderDeadline,
+  type ProviderRequestGate,
+} from "./provider-http-client";
 import { jimsimportControlPath } from "./jimsimport-parser";
 import {
   JIMSIMPORT_CATALOG,
@@ -28,16 +36,12 @@ export const jimsimportRequestGate: ProviderRequestGate = (request) =>
     request.pipe(Effect.ensuring(Effect.sleep("2500 millis"))),
   );
 
-async function document(url: string, signal: AbortSignal): Promise<string> {
-  const response = await fetch(url, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: {
-      "User-Agent": "JunkyardIndex/1.0",
-      Accept: "text/html",
-    },
-  });
+/** Owned complete HTML only: a refused envelope cancels its unread body. */
+async function document(
+  response: Response,
+  url: string,
+  signal: AbortSignal,
+): Promise<string> {
   const expected = "text/html";
   if (
     response.status !== 200 ||
@@ -72,7 +76,9 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
   );
 }
 
-/** No retries. Callers pace it with `jimsimportRequestGate` outside the
+/** No in-place retries: HTTP 429, a 5xx and a 20 s timeout defer the chunk
+ * through the shared client (`URG_LANE_REQUEST_RETRY`), so it keeps its
+ * validated pages. Callers pace it with `jimsimportRequestGate` outside the
  * shared host turn, so the gate does not hold the lane. */
 export function readJimsimportPage(url: string) {
   return Effect.suspend(() => {
@@ -89,43 +95,49 @@ export function readJimsimportPage(url: string) {
           "URL is outside the verified native inventory controls",
         ),
       );
-    const lifetime = new AbortController(),
-      deadline = AbortSignal.timeout(20_000);
-    let pending: Promise<string> | null = null;
-    return Effect.tryPromise({
-      try: (interruption) => {
-        pending = document(
-          url,
-          AbortSignal.any([lifetime.signal, deadline, interruption]),
-        );
-        return pending;
-      },
-      catch: (cause) =>
-        new JimsimportProviderError("request/body " + url, cause),
+    return Effect.gen(function* () {
+      const response = yield* fetchProviderResponse({
+        url,
+        context: "Jim's Import " + url,
+        redirect: "manual",
+        headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+        retry: URG_LANE_REQUEST_RETRY,
+      });
+      let pending: Promise<string> | null = null;
+      return yield* Effect.tryPromise({
+        try: (interruption) => {
+          pending = document(response, url, interruption);
+          return pending;
+        },
+        catch: (cause) => cause,
+      }).pipe(
+        // Interruption returns only after the body reader is released.
+        Effect.ensuring(
+          Effect.promise(async () => {
+            if (pending)
+              await pending.then(
+                () => undefined,
+                () => undefined,
+              );
+          }),
+        ),
+      );
     }).pipe(
-      Effect.ensuring(
-        Effect.promise(async () => {
-          lifetime.abort();
-          if (pending)
-            await pending.then(
-              () => undefined,
-              () => undefined,
-            );
-        }),
+      Effect.mapError((cause) =>
+        ProviderChunkClock.isDeferral(cause)
+          ? cause
+          : new JimsimportProviderError("request/body " + url, cause),
       ),
-      Effect.timeoutFail({
-        duration: "20 seconds",
-        onTimeout: () =>
-          new JimsimportProviderError(
-            "request/body " + url,
-            "Combined request and body deadline exceeded 20 seconds",
-          ),
-      }),
+      withProviderDeadline(
+        "Jim's Import " + url,
+        20_000,
+        URG_LANE_REQUEST_RETRY.cooldown,
+      ),
     );
   }).pipe(
     sharedProviderHostSlot(url),
     Effect.mapError((cause) =>
-      cause instanceof Error
+      cause instanceof Error && !ProviderChunkClock.isDeferral(cause)
         ? new JimsimportProviderError("shared host " + url, cause)
         : cause,
     ),
