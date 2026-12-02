@@ -1,3 +1,4 @@
+import { statusResponse } from "./provider-links/store.ts";
 import { AlchemyContext } from "alchemy/AlchemyContext";
 import { BuyerAccess, search, searchForBuyer, SearchSpec } from "@junkyard-index/search";
 import { AlertRequest, matchAlert } from "@junkyard-index/search/alert-match";
@@ -105,6 +106,10 @@ export default Api.make(
 
         const url = new URL(req.originalUrl);
         const path = url.pathname;
+
+        if (req.method === "GET" && path === "/api/status/provider-links")
+          return yield* statusResponse.pipe(Effect.provide(database));
+
         const guestSearch = req.method === "GET" && path === "/internal/dashboard-search";
         const ready = req.method === "GET" && path === "/internal/ready";
 

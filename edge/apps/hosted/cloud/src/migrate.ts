@@ -1,3 +1,4 @@
+import { createProviderLinkCheck } from "./migrations/provider-link-check.ts";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { PgClient, PgMigrator } from "@effect/sql-pg";
@@ -49,6 +50,7 @@ const migrate = PgMigrator.run({
     "19_model_documents": createModelDocuments,
     "20_bristol_pairing": createBristolPairing,
     "34_grouped_crawl_budget": createGroupedCrawlBudget,
+    "37_provider_link_check": createProviderLinkCheck,
   }),
 });
 
