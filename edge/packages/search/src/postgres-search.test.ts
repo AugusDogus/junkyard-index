@@ -288,7 +288,7 @@ test("guest search derives the cap, hides both counts and cards, and keeps free 
   expect(vins.hits.every((row) => String(row.vin).endsWith("2"))).toBe(true);
 });
 
-test("date-sorted keywords preserve inventory, service counts and ties across the guest page boundary", async () => {
+test("date- and year-sorted keywords preserve inventory, service counts and ties across the guest page boundary", async () => {
   await db.runPromise(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -302,7 +302,7 @@ test("date-sorted keywords preserve inventory, service counts and ties across th
             (row) => yardTypes === "all" || row.yardTypes.includes(yardTypes),
           );
 
-          for (const sort of ["oldest", "newest"]) {
+          for (const sort of ["oldest", "newest", "year-asc", "year-desc"] as const) {
             const page = yield* searchGuest(
               new URLSearchParams({ q: make, yardTypes, sort }),
               checkedSecond * 1000,
@@ -310,9 +310,11 @@ test("date-sorted keywords preserve inventory, service counts and ties across th
             );
 
             const direction = sort === "oldest" ? 1 : -1;
+            const yearDirection = { oldest: 0, newest: 0, "year-asc": 1, "year-desc": -1 }[sort];
 
             const ordered = shown.toSorted(
               (a, b) =>
+                yearDirection * (a.year - b.year) ||
                 b.arrivalDateKnown - a.arrivalDateKnown ||
                 direction * (a.availableDateTs - b.availableDateTs) ||
                 a.vin.localeCompare(b.vin),
