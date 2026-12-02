@@ -4,7 +4,7 @@ import { archiveNativeBytes, readNativeBody, sha256, type NativeArchive } from "
 import { nativeUpload, provenance, type NativeSource } from "./contract.ts";
 import { matchesPhoto, observedPhoto, resolvedLocation } from "./chesterfield.ts";
 import {
-  interval,
+  observedTimes,
   observedPath,
   redirectStatus,
   type ObservationStore,
@@ -52,21 +52,9 @@ export function receiveObservedAttempt<E, F>(
     const { attempt, response } = claim,
       h = request.headers;
 
-    const parsed = Schema.decodeUnknownOption(interval)({
-      sentAt: timestamp(h["x-native-sent-at"]),
-      receivedAt: timestamp(h["x-native-received-at"]),
-      finishedAt: timestamp(h["x-native-finished-at"]),
-    });
+    const times = observedTimes(h, attempt.day);
 
-    if (Option.isNone(parsed)) return reply(400);
-    const times = parsed.value;
-
-    if (
-      times.finishedAt < times.receivedAt ||
-      times.receivedAt < times.sentAt ||
-      new Date(times.sentAt).toISOString().slice(0, 10) !== attempt.day
-    )
-      return reply(400);
+    if (!times) return reply(400);
     const identity = provenance(attempt);
     const rawDonor = h["x-native-donor"];
 
