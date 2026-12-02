@@ -3,7 +3,9 @@ import { Option, Schema } from "effect";
 import { SiteAssetPath } from "./dashboard-asset.ts";
 
 const directoryPage = Schema.String.check(
-  Schema.isPattern(/^\/(?:pricing|(?:cars|junkyards|chains)(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)?)$/u),
+  Schema.isPattern(
+    /^\/(?:pricing|(?:cars|junkyards)(?:\/[a-z0-9]+(?:-[a-z0-9]+)*){0,2}|chains(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)?)$/u,
+  ),
 );
 
 export const RolloutReadGrant = Schema.Struct({

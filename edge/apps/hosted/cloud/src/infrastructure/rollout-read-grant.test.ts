@@ -78,6 +78,8 @@ test("a rollout grant can name exact directory and pricing pages", () => {
     "/chains/lkq-pick-your-part",
     "/cars/ford",
     "/junkyards/alabama",
+    "/junkyards/michigan/parts-galore-detroit",
+    "/cars/dodge/caravan-grand-caravan-rs",
   ];
 
   const read = (path: string, pages?: readonly string[]) =>
@@ -98,7 +100,14 @@ test("a rollout grant can name exact directory and pricing pages", () => {
 
   expect(read("/cars/honda", allowed)).toBe(false);
 
-  for (const page of ["/internal/ready", "/api/contact", "/junkyards/alabama/yard", "/cars/*"]) {
+  for (const page of [
+    "/internal/ready",
+    "/api/contact",
+    "/junkyards/alabama/yard/inventory",
+    "/chains/lkq/yard",
+    "/cars/ford/f-150/2020",
+    "/cars/*",
+  ]) {
     expect(read("/pricing", ["/pricing", page])).toBe(false);
   }
 });
