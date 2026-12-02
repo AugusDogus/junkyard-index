@@ -28,6 +28,7 @@ const owner = z.strictObject({
   stack: z.literal("vercel"),
   source: z.literal("pyp"),
   runId: z.uuidv4(),
+  deploymentId: z.string().min(1),
   workflowRunId: z.string().min(1),
 });
 const attempt = z.strictObject({
@@ -39,6 +40,7 @@ const attempt = z.strictObject({
   finishedAt: ms,
   outcome: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("unanswered") }),
+    z.strictObject({ kind: z.literal("unsent") }),
     z.strictObject({
       kind: z.literal("response"),
       status: z.int().min(100).max(599),
@@ -92,9 +94,17 @@ function charge(
 }
 
 export function verifyPypCooldownLedger(
-  source: { day: string; runId: string; workflowRunId: string },
+  source: {
+    day: string;
+    runId: string;
+    workflowRunId: string;
+    deploymentId: string;
+  },
   stores: ReadonlySet<string>,
-  sends: readonly PypSend[],
+  calls: readonly (PypSend & {
+    physical: "sent" | "unsent";
+    retryAfter: string | null;
+  })[],
   bytes: Uint8Array,
   manifest: unknown,
 ) {
@@ -121,6 +131,7 @@ export function verifyPypCooldownLedger(
     throw Error("Incomplete shared PYP ledger custody for the UTC day.");
   if (
     saved.sender.runId !== source.runId ||
+    saved.sender.deploymentId !== source.deploymentId ||
     saved.sender.workflowRunId !== source.workflowRunId ||
     saved.writerFrom < start ||
     saved.writerUntil > end ||
@@ -137,7 +148,7 @@ export function verifyPypCooldownLedger(
     [...stores].some((y) => !yards.has(y))
   )
     throw Error("Missing, extra or duplicate store budget in PYP ledger.");
-  const remaining = new Map(sends.map((s) => [s.attemptId, s]));
+  const remaining = new Map(calls.map((s) => [s.attemptId, s]));
   let blocks = 0;
   for (const row of saved.attempts.sort(
     (a, b) => a.admittedAt - b.admittedAt,
@@ -153,6 +164,8 @@ export function verifyPypCooldownLedger(
       row.admittedAt > call.startedAt ||
       row.finishedAt < call.finishedAt ||
       row.finishedAt >= saved.writerUntil ||
+      (row.outcome.kind === "unsent") !== (call.physical === "unsent") ||
+      (response?.retryAfter ?? null) !== call.retryAfter ||
       (response?.status ?? null) !== call.status ||
       (response?.challenge ?? false) !== call.challenge
     )
@@ -180,7 +193,7 @@ export function verifyPypCooldownLedger(
   }
   if (remaining.size)
     throw Error(
-      "Shared ledger omits a physical PYP send, retry or unanswered request.",
+      "Shared ledger omits a physical PYP send, retry, unanswered request or charged pre-send failure.",
     );
   for (const scope of [host, ...yards.values()])
     if (scope.next !== scope.policy.closingNextSendAt)

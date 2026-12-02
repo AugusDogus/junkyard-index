@@ -1,14 +1,18 @@
 import {
   observePypStep,
-  pypFieldDay,
+  pypReceiptDay,
   savePypStep,
 } from "~/server/ingestion/pyp-field-step";
+import {
+  configuredPypPermit,
+  withPypPermit,
+} from "~/server/ingestion/pyp-permit";
 import { observePullapartStep } from "~/server/ingestion/pullapart-wire-census";
 import { savePullapartCensus } from "~/server/ingestion/pullapart-census-store";
 import type { DurableWorkflowCursor } from "~/server/ingestion/durable-workflow-cursor";
 import { warmVinCacheBatch } from "~/server/ingestion/vin-cache-warmer";
 import type { VinCachePassState } from "~/server/ingestion/vin-cache-pass";
-import { FatalError, getStepMetadata } from "workflow";
+import { FatalError, getStepMetadata, getWorkflowMetadata } from "workflow";
 import { formatError, throwRetryableStepError } from "./step-errors";
 import { resumeHook } from "workflow/api";
 import { expireInventoryCaches } from "~/lib/inventory-cache-expiry";
@@ -210,7 +214,7 @@ export async function runDurableSourceChunkStep<
     process.env.VERCEL_ENV === "production"
       ? getStepMetadata()
       : undefined;
-  const runChunk = () =>
+  const fetchChunk = () =>
     runDurableSourceChunk<Source>({
       runId,
       cursor: requestedCursor,
@@ -233,7 +237,14 @@ export async function runDurableSourceChunkStep<
     process.env.PULLAPART_CENSUS_DAY ===
       new Date().toISOString().slice(0, 10) &&
     papCursor;
-  const pypDay = cursor.source === "pyp" ? pypFieldDay() : null;
+  const pypDay = cursor.source === "pyp" ? pypReceiptDay() : null;
+  const runChunk = async () => {
+    const permit =
+      cursor.source === "pyp"
+        ? configuredPypPermit(runId, () => getWorkflowMetadata().workflowRunId)
+        : null;
+    return permit ? withPypPermit(permit, fetchChunk) : fetchChunk();
+  };
   const result = await (
     pypDay
       ? observePypStep(runChunk, (census) => {

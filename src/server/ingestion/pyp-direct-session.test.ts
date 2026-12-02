@@ -400,3 +400,78 @@ test("counts a sent curl request with no response and excludes connection refusa
     server.close();
   }
 }, 10000);
+
+test("a budgeted curl settles Retry-After under the same ID before any retry", async () => {
+  const { withPypPermit } = await import("./pyp-permit");
+  const { ProviderCapacityDeferred } = await import("./provider-chunk-clock");
+  const permits: { id: string; yard: string | null }[] = [];
+  let calls = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      calls++;
+      return new Response("", {
+        status: 429,
+        headers: { "Retry-After": "90" },
+      });
+    },
+  });
+  const settled: { id: string; outcome: unknown }[] = [];
+  const receipts: PypCurlCall[] = [];
+  try {
+    const work = () =>
+      acquireDirectPypSession({ baseUrl: server.url.origin }).pipe(
+        Effect.scoped,
+        Effect.runPromise,
+      );
+    await expect(
+      observePypStep(
+        () =>
+          withPypPermit(
+            {
+              async admit({ id, yard }) {
+                permits.push({ id, yard });
+                if (settled.length) {
+                  throw new ProviderCapacityDeferred({
+                    provider: "PYP",
+                    detail: "test blocks retry",
+                  });
+                }
+                return performance.now() + 1000;
+              },
+              async finish(id, outcome) {
+                settled.push({ id, outcome });
+              },
+            },
+            work,
+          ),
+        async ({ calls }) => {
+          receipts.push(...calls);
+        },
+      ),
+    ).rejects.toThrow("test blocks retry");
+    expect(calls).toBe(1);
+    expect(permits).toHaveLength(2);
+    expect(settled).toEqual([
+      {
+        id: permits[0]?.id,
+        outcome: {
+          kind: "response",
+          status: 429,
+          challenge: false,
+          retryAfter: "90",
+        },
+      },
+    ]);
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]).toMatchObject({
+      attemptId: settled[0]?.id,
+      retryAfter: "90",
+      physical: "sent",
+    });
+    expect(permits[1]?.id).not.toBe(permits[0]?.id);
+  } finally {
+    server.stop(true);
+  }
+});
