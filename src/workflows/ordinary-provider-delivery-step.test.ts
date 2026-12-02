@@ -51,6 +51,7 @@ const script = `
     if (source === "calton") process.env.CALTON_PASSIVE_CAPTURE = "true";
     else if (source) process.env.ORDINARY_PROVIDER_RECEIPT_SOURCES = source;
   }
+  delete process.env.PARTSGALORE_CRAWL_OWNER;
   const withheld = { deliveryStep: null, enabled: false };
   const captured = { deliveryStep: { runId, ...metadata }, enabled: true };
   async function caseOf(source, selection, vercel, environment, expected) {
@@ -71,6 +72,8 @@ const script = `
   await caseOf("calton", "calton,central", "1", "production", withheld);
   await caseOf("oem", "oem", "1", "production", withheld);
   await caseOf("alshned", undefined, "1", "production", { deliveryStep: captured.deliveryStep, enabled: false });
+  process.env.PARTSGALORE_CRAWL_OWNER = "cloudflare";
+  await caseOf("partsgalore", "partsgalore", "1", "production", withheld);
   console.log(JSON.stringify({ cases: calls.length, metadataCalls, captures: calls.filter(row => row.enabled).length }));
 `;
 
@@ -92,7 +95,7 @@ test("the ordinary Workflow supplies collector identity per opted-in production 
 
   const line = result.stdout.toString().trim().split("\n").at(-1) ?? "null";
   expect(JSON.parse(line)).toEqual({
-    cases: 28,
+    cases: 29,
     metadataCalls: 7,
     captures: 6,
   });

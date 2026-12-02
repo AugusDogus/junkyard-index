@@ -1,5 +1,9 @@
 import { configuredProviderReceipts } from "./ordinary-provider-receipt-store";
 import {
+  sharesPartsGaloreCatalog,
+  type PartsGaloreRun,
+} from "./partsgalore-shared";
+import {
   retainWrenchApartAccepted,
   retainWrenchApartChunk,
 } from "./wrenchapart-archive-writer";
@@ -206,21 +210,22 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
   step?: BristolStep,
   row52Run?: Row52Run,
   urgiisRun?: UrgiisRun,
+  partsgaloreRun?: PartsGaloreRun,
 ) {
+  const fetchSource = () =>
+    fetchDurableSourceChunk(cursor, row52Run, step, urgiisRun, partsgaloreRun);
   const fetchChunk = async () => {
-    if (cursor.source !== "chesterfield" || !step)
-      return fetchDurableSourceChunk(cursor, row52Run, step, urgiisRun);
+    if (cursor.source !== "chesterfield" || !step) return fetchSource();
     const ports = configuredChesterfieldArchive(
       step.runId,
       env.BLOB_READ_WRITE_TOKEN,
     );
-    if (!ports)
-      return fetchDurableSourceChunk(cursor, row52Run, step, urgiisRun);
+    if (!ports) return fetchSource();
     const { value, receipt } = await captureChesterfieldChunk(
       step,
       wireHash(JSON.stringify(cursor)),
       ports,
-      () => fetchDurableSourceChunk(cursor, row52Run, step, urgiisRun),
+      fetchSource,
     );
     return receipt ? { ...value, chesterfieldReceipt: receipt } : value;
   };
@@ -331,12 +336,22 @@ export async function runDurableSourceChunk<
     config && scheduled?.scheduleKey === config.day
       ? { ...config, runId: params.runId, schedule: scheduled.scheduleKey }
       : undefined;
+  let partsgaloreRun: PartsGaloreRun | undefined;
+  if (params.cursor.source === "partsgalore" && sharesPartsGaloreCatalog()) {
+    const run = await repository.getRun(params.runId);
+    if (run.source !== "partsgalore" || !run.scheduleKey)
+      throw new Error(
+        "Parts Galore shared acquisition requires the scheduled single-source run.",
+      );
+    partsgaloreRun = { runId: params.runId, day: run.scheduleKey };
+  }
   const fetchExisting = () =>
     fetchWithCrawlEvidence(
       params.cursor,
       params.deliveryStep,
       row52Run,
       urgiisRun,
+      partsgaloreRun,
     );
   const fetchChunk = async () => {
     const cursor: DurableSourceCursor = params.cursor;

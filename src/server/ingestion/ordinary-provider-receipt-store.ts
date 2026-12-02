@@ -1,4 +1,5 @@
 import { ARMY_ORIGIN } from "./army-yard-metadata";
+import { sharesPartsGaloreCatalog } from "./partsgalore-shared";
 import { PARTSGALORE_INVENTORY_URL } from "./partsgalore-client";
 import type { BristolStep } from "./bristol-delivery-receipt";
 import { PRATT_ORIGIN } from "./pratt-html";
@@ -16,6 +17,7 @@ const ORIGINS = new Map([
 ]);
 
 export function providerReceiptEnabled(source: string): boolean {
+  if (source === "partsgalore" && sharesPartsGaloreCatalog()) return false;
   return (
     ORIGINS.has(source) &&
     process.env.VERCEL === "1" &&
