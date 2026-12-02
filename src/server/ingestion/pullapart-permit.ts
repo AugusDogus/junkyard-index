@@ -41,7 +41,7 @@ const query = z
   })
   .strict();
 
-function attemptFor(
+export function pullapartAttemptFor(
   url: string,
   init: RequestInit,
   yard?: string,
@@ -176,7 +176,7 @@ export function pullapartDispatch(
   permitted: typeof permittedCrawlDocument = permittedCrawlDocument,
 ): typeof fetchCrawlDocument {
   return async (url, init, yard) => {
-    const attempt = attemptFor(url, init, yard);
+    const attempt = pullapartAttemptFor(url, init, yard);
     if (!init.signal)
       throw new Error(
         "Pull-A-Part budgeted dispatch requires a request deadline.",
