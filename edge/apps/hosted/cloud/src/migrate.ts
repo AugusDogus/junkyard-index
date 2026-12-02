@@ -46,6 +46,8 @@ import { createAlertInbox } from "./migrations/alert-inbox.ts";
 
 import { createSourceCensus } from "./migrations/source-census.ts";
 
+import { createGroupedCrawlBudget } from "./migrations/grouped-crawl-budget.ts";
+
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
     "1_inventory": createInventory,
@@ -81,6 +83,7 @@ const migrate = PgMigrator.run({
     "31_polar_delivery_order": recordPolarDeliveryOrder,
     "32_alert_test_inbox": createAlertInbox,
     "33_source_census": createSourceCensus,
+    "34_grouped_crawl_budget": createGroupedCrawlBudget,
   }),
 });
 
