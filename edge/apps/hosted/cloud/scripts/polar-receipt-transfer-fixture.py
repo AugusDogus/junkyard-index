@@ -29,7 +29,9 @@ def legacy_source(oracle, legacy):
         db.execute("PRAGMA foreign_keys=ON")
         for domain in ("auth", "alert", "billing"):
             db.executescript((oracle / (domain + "-transfer") / "fixtures/legacy.sql").read_text())
-        db.executescript((legacy / "drizzle/0038_polar_admission.sql").read_text())
+        for suffix in ("polar_admission", "polar_signup_roster"):
+            [migration] = (legacy / "drizzle").glob(f"*_{suffix}.sql")
+            db.executescript(migration.read_text())
         db.executescript("""
           INSERT INTO user(id,name,email,created_at,updated_at) VALUES
             ('member','Member','member@example.invalid',1000,2000),

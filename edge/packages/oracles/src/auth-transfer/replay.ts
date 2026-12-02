@@ -15,19 +15,45 @@ import {
   type Snapshot,
 } from "./snapshot.ts";
 
+// SQLite stores the reviewed legacy roster trigger without IF NOT EXISTS.
+const polarSignupTrigger = [
+  "CREATE TRIGGER polar_admission_signup AFTER INSERT ON user",
+  "WHEN EXISTS ( SELECT 1 FROM polar_admission_generation",
+  "WHERE singleton = 1 AND mode = 'active' AND grant_id IS NOT NULL )",
+  "BEGIN INSERT INTO polar_admission_customer (user_id, customer_id, tier)",
+  "VALUES (NEW.id, NULL, 'free'); END",
+].join(" ");
+
+const AuthTrigger = Schema.Struct({
+  name: Schema.String,
+  tbl_name: Schema.String,
+  sql: Schema.NullOr(Schema.String),
+});
+
 export function replayAuthImage(
   db: AuthSqlite,
   baseline: string,
   events: readonly AuthEvent[],
   expected: string,
+  scope: "auth-only" | "fenced-polar" = "auth-only",
 ) {
-  const unreviewed = db
-    .prepare(
-      "SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name IN ('user','account','session','verification') LIMIT 1",
-    )
-    .get();
+  const triggers = Schema.decodeUnknownSync(Schema.Array(AuthTrigger))(
+    db
+      .prepare(
+        "SELECT name,tbl_name,sql FROM sqlite_schema WHERE type='trigger' AND tbl_name IN ('user','account','session','verification')",
+      )
+      .all(),
+  );
 
-  if (unreviewed)
+  if (
+    triggers.some(
+      (trigger) =>
+        scope !== "fenced-polar" ||
+        trigger.name !== "polar_admission_signup" ||
+        trigger.tbl_name !== "user" ||
+        trigger.sql?.replace(/\s+/gu, " ") !== polarSignupTrigger,
+    )
+  )
     throw failed(
       "An unreviewed SQLite trigger can modify records during replay. Inspect it before transferring writer ownership.",
     );

@@ -40,6 +40,8 @@ export function prepareAdmissionReplay(db: AuthSqlite, archive: Archive, next: I
   if (
     !current ||
     !frozen ||
+    current.mode !== "fenced" ||
+    frozen.mode !== "fenced" ||
     (marker &&
       (marker.baseline !== original.digest ||
         marker.barrier !== current.read_end ||

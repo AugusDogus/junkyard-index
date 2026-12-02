@@ -18,6 +18,7 @@ if [[ ${1:-} != inside ]]; then
     -subj /CN=rehearsal.turso.io -addext subjectAltName=DNS:rehearsal.turso.io >/dev/null 2>&1
   cp /etc/hosts hosts
   echo '127.0.0.1 rehearsal.turso.io' >>hosts
+  sed -E 's/^hosts:.*/hosts: files/' /etc/nsswitch.conf >nsswitch.conf
   export NODE_EXTRA_CA_CERTS="$PWD/cert.pem"
   unshare -Urnm bash "$JOINED_TOOLS/check-polar-signed-cutover.sh" inside
   exit
@@ -26,6 +27,8 @@ fi
 ip link set lo up
 cd "$JOINED_DIR"
 mount --bind "$PWD/hosts" /etc/hosts
+mount --bind "$PWD/nsswitch.conf" /etc/nsswitch.conf
+getent hosts rehearsal.turso.io | grep -q '^127.0.0.1 '
 test "$(ip -o link show | wc -l)" = 1
 export TURSO_DATABASE_URL=https://rehearsal.turso.io TURSO_AUTH_TOKEN=joined-fixture
 export POLAR_CONTROL_TURSO_ORIGIN=$TURSO_DATABASE_URL POLAR_CONTROL_TURSO_TOKEN_SHA256="$(printf %s "$TURSO_AUTH_TOKEN" | sha256sum | cut -d' ' -f1)"
