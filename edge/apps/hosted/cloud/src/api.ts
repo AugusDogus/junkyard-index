@@ -1,3 +1,4 @@
+import { killeenDocumentPath } from "./infrastructure/killeen-document.ts";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
 import { AlchemyContext } from "alchemy/AlchemyContext";
@@ -128,7 +129,12 @@ export default Api.make(
         const catalog = read ? sitemapKind(path) : null;
         const slug = read ? legacyInventorySlug(path) : undefined;
 
-        const yard = read ? YardDetailRoute.parse(path) : null;
+        const proofPath = killeenDocumentPath(path);
+
+        if (proofPath && (caller !== "marketing" || url.search || req.headers.cookie !== undefined))
+          return HttpServerResponse.empty({ status: 404 });
+
+        const yard = read ? YardDetailRoute.parse(proofPath ?? path) : null;
 
         if (
           !browse &&
@@ -160,7 +166,7 @@ export default Api.make(
           return yield* guestSearchResponse(url.searchParams).pipe(Effect.provide(database));
 
         const directory = yard
-          ? readYardPage(path, yard)
+          ? readYardPage(proofPath ?? path, yard, proofPath ? "proof" : "canonical")
           : slug
             ? readLegacyInventory(slug)
             : catalog === "cars"
