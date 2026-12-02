@@ -1,149 +1,6 @@
 import { expect, test } from "bun:test";
-import { createHash, randomUUID } from "node:crypto";
+import { fixture, encode, hash, reportCapture } from "./pyp-field-fixture";
 import { judgePypField } from "./judge-pyp-field";
-
-const hash = (input: string) =>
-  createHash("sha256").update(input).digest("hex");
-const encode = (input: unknown) => Buffer.from(JSON.stringify(input));
-function fixture() {
-  const day = "2026-12-03",
-    runId = randomUUID();
-  const stepId = "step-test",
-    attempt = 1,
-    invocation = randomUUID();
-  const startedAt = Date.parse(day + "T07:00:00Z");
-  const call = (yard: string | null, page: number | null, time: number) => ({
-    attemptId: randomUUID(),
-    host: "www.pyp.com",
-    yard,
-    page,
-    startedAt: startedAt + time,
-    finishedAt: startedAt + time + 1,
-    requestBytes: 100,
-    status: 200,
-    failed: false,
-    challenge: false,
-    physical: "sent",
-  });
-  const directory = call(null, null, 0),
-    retry = { ...call("1", 0, 2), status: 503 },
-    page = call("1", 0, 4);
-  const ref = (c: typeof page) => ({
-    attemptId: c.attemptId,
-    receivedAt: c.finishedAt,
-  });
-  const manifest = encode({
-    source: "pyp",
-    runId,
-    day,
-    chunks: [
-      {
-        directory: ref(directory),
-        pages: [{ yard: "1", page: 0, body: ref(page) }],
-      },
-    ],
-  });
-  const manifestSha256 = hash(manifest.toString());
-  const canonical = { key: "test/page", sha256: "b".repeat(64), bytes: 200 };
-  const result = encode({ manifestSha256, pages: [{ piece: canonical }] });
-  const piece = {
-    key: "staging/pyp/" + day + "/" + runId + "/result.json",
-    bytes: result.length,
-    sha256: hash(result.toString()),
-  };
-  const step = { stepId, attempt };
-  const window = {
-    from: day + "T00:00:00.000Z",
-    until: "2026-12-04T00:15:00.000Z",
-  };
-  const ordinary = encode({
-    ...window,
-    stack: "vercel",
-    reports: [
-      {
-        report: {
-          id: randomUUID(),
-          stack: "vercel",
-          source: "pyp",
-          rows: [directory, retry, page].map((c) => ({
-            utcDay: Math.floor(startedAt / 86400000),
-            host: c.host,
-            transport: "http",
-            outcome: { kind: "response", status: c.status, challenge: false },
-            count: 1,
-            ...(c.yard ? { yard: c.yard } : {}),
-          })),
-        },
-      },
-    ],
-  });
-  const ordinaryManifest = {
-    ...window,
-    prefix: "v1/vercel/",
-    objects: 1,
-    matchedManifests: 2,
-    rawSha256: hash(ordinary.toString()),
-  };
-  return {
-    ordinary,
-    ordinaryManifest,
-    manifest,
-    result,
-    close: {
-      workflowRunId: "native-legacy",
-      day,
-      runId,
-      pages: 1,
-      manifestSha256,
-      expectedWorker: { instanceId: "pyp-" + day + "-" + runId, result: piece },
-    },
-    instance: {
-      status: "complete",
-      success: true,
-      versionId: "deployed",
-      step_count: 1,
-      params: { day, runId, manifestSha256 },
-      output: { manifestSha256, result: piece },
-      steps: [
-        {
-          type: "step",
-          name: "pyp-page-0-1",
-          success: true,
-          output: JSON.stringify(canonical),
-        },
-      ],
-    },
-    roster: {
-      day,
-      runId,
-      workflowRunId: "native-legacy",
-      workerVersionId: "deployed",
-      steps: [step],
-    },
-    receipts: [
-      {
-        pathname:
-          "rewrite/pyp/physical/v1/" +
-          day +
-          "/" +
-          hash(JSON.stringify([runId, stepId, attempt])) +
-          "/" +
-          invocation +
-          ".json",
-        body: {
-          version: 1,
-          day,
-          runId,
-          source: "pyp",
-          invocation,
-          ...step,
-          overflow: 0,
-          calls: [directory, retry, page],
-        },
-      },
-    ],
-  };
-}
 
 test("joins original curl calls to the winning bytes and independent Worker outputs, counting retries", () => {
   expect(judgePypField(fixture())).toMatchObject({
@@ -170,21 +27,12 @@ test("holds missing native attempts, mismatched winning identities, unknown send
   expect(() =>
     judgePypField({ ...data, instance: { ...data.instance, steps: [] } }),
   ).toThrow();
-  const missing = encode({
-    stack: "vercel",
-    from: data.ordinaryManifest.from,
-    until: data.ordinaryManifest.until,
-    reports: [],
-  });
+  const missing = reportCapture("vercel", [], data.window);
   expect(() =>
     judgePypField({
       ...data,
-      ordinary: missing,
-      ordinaryManifest: {
-        ...data.ordinaryManifest,
-        objects: 0,
-        rawSha256: hash(missing.toString()),
-      },
+      ordinary: missing.bytes,
+      ordinaryManifest: missing.proof,
     }),
   ).toThrow("full ordinary host report");
   const capture = data.receipts[0];
@@ -212,4 +60,229 @@ test("holds missing native attempts, mismatched winning identities, unknown send
         ],
       }),
     ).toThrow();
+});
+
+test("reconciles the exact four destinations across stacks independently of the reporting source", () => {
+  const f = fixture();
+  for (const alias of f.ledgerManifest.aliases) {
+    for (const stack of ["vercel", "cloudflare"])
+      for (const source of ["other", "pyp"]) {
+        const report = {
+          ...f.hostReport,
+          id: crypto.randomUUID(),
+          stack,
+          source,
+          rows: f.hostReport.rows.map((r) => ({ ...r, host: alias })),
+        };
+        const saved = reportCapture(
+          stack,
+          stack === "vercel" ? [f.hostReport, report] : [report],
+          f.window,
+        );
+        const input =
+          stack === "vercel"
+            ? { ordinary: saved.bytes, ordinaryManifest: saved.proof }
+            : { cloudflare: saved.bytes, cloudflareManifest: saved.proof };
+        expect(() => judgePypField({ ...f, ...input })).toThrow();
+      }
+  }
+  const cached = {
+    ...f.hostReport,
+    stack: "cloudflare",
+    source: "other",
+    rows: f.hostReport.rows.map((r) => ({
+      ...r,
+      host: "lkqpickyourpart.com",
+      outcome: { kind: "cached" },
+    })),
+  };
+  const saved = reportCapture("cloudflare", [cached], f.window);
+  expect(
+    judgePypField({
+      ...f,
+      cloudflare: saved.bytes,
+      cloudflareManifest: saved.proof,
+    }).physicalSends,
+  ).toBe(3);
+});
+
+test("pins both independent whole-prefix listings, delivery grace, stack and body custody", () => {
+  const f = fixture();
+  for (const field of ["ordinaryManifest", "cloudflareManifest"] as const) {
+    for (const patch of [
+      { bucket: "wrong" },
+      { prefix: "v1/vercel/pyp/" },
+      { matchedManifests: 1 },
+      { firstListPages: 0 },
+      { objectBytes: 1 },
+      { capturedAt: f.window.from },
+      { until: f.ledgerManifest.until },
+      { manifestSha256: "0".repeat(64) },
+      { rawSha256: "0".repeat(64) },
+    ])
+      expect(() =>
+        judgePypField({ ...f, [field]: { ...f[field], ...patch } }),
+      ).toThrow();
+  }
+  const doubled = reportCapture(
+    "vercel",
+    [f.hostReport, f.hostReport],
+    f.window,
+  );
+  expect(() =>
+    judgePypField({
+      ...f,
+      ordinary: doubled.bytes,
+      ordinaryManifest: doubled.proof,
+    }),
+  ).toThrow("duplicate");
+  expect(() => judgePypField({ ...f, cloudflare: f.ordinary })).toThrow();
+});
+
+function withLedger(
+  f: ReturnType<typeof fixture>,
+  data: unknown,
+  attempts = f.ledgerManifest.attempts,
+) {
+  const ledger = encode(data);
+  return {
+    ...f,
+    ledger,
+    ledgerManifest: {
+      ...f.ledgerManifest,
+      rawSha256: hash(ledger.toString()),
+      attempts,
+    },
+  };
+}
+
+test("requires an exact shared writer, closed scope, and one terminal row per physical attempt", () => {
+  const f = fixture(),
+    l = f.ledgerData;
+  const [first, retry, last] = l.attempts;
+  if (!first || !retry || !last)
+    throw Error("Missing fixture ledger attempts.");
+  for (const patch of [
+    { sender: { ...l.sender, workflowRunId: "sibling" } },
+    { writerFrom: first.admittedAt + 1 },
+    { writerUntil: last.finishedAt },
+    { stores: [] },
+    { stores: [...l.stores, ...l.stores] },
+    { host: { ...l.host, dailyLimit: 2 } },
+    { host: { ...l.host, openingNextSendAt: first.admittedAt + 1 } },
+    { host: { ...l.host, closingNextSendAt: last.finishedAt } },
+    { host: { ...l.host, pacingMs: 2 } },
+    {
+      stores: l.stores.map((s) => ({
+        ...s,
+        policy: { ...s.policy, dailyLimit: 1 },
+      })),
+    },
+    {
+      stores: l.stores.map((s) => ({
+        ...s,
+        policy: { ...s.policy, openingNextSendAt: retry.admittedAt + 1 },
+      })),
+    },
+    { attempts: [first, { ...retry, stack: "cloudflare" }, last] },
+    { attempts: [first, { ...retry, host: "pyp.com" }, last] },
+    { attempts: [first, { ...retry, yard: null }, last] },
+    { attempts: [first, { ...retry, admittedAt: retry.admittedAt + 1 }, last] },
+    { attempts: [first, { ...retry, finishedAt: retry.finishedAt - 1 }, last] },
+    { attempts: [first, first, last] },
+  ])
+    expect(() => judgePypField(withLedger(f, { ...l, ...patch }))).toThrow();
+  expect(() =>
+    judgePypField(withLedger(f, { ...l, attempts: [first, last] }, 2)),
+  ).toThrow("omits a physical");
+  for (const patch of [
+    { aliases: f.ledgerManifest.aliases.slice(1) },
+    { stacks: ["vercel", "vercel"] },
+    { pendingAtOpen: 1 },
+    { pendingAtClose: 1 },
+    { unresolvedDeliveries: 1 },
+    { rawSha256: "0".repeat(64) },
+  ])
+    expect(() =>
+      judgePypField({
+        ...f,
+        ledgerManifest: { ...f.ledgerManifest, ...patch },
+      }),
+    ).toThrow();
+});
+
+test("charges unanswered retries and distinguishes proved pre-send failures", () => {
+  const f = fixture();
+  const calls = f.receipts[0]?.body.calls;
+  const retry = calls?.[1];
+  if (!retry || !calls) throw Error("Missing retry.");
+  const physical = { ...retry, status: null, failed: true };
+  const unsent = {
+    ...physical,
+    attemptId: crypto.randomUUID(),
+    physical: "unsent",
+    requestBytes: 0,
+  };
+  const saved = reportCapture(
+    "vercel",
+    [
+      {
+        ...f.hostReport,
+        rows: f.hostReport.rows.map((r, i) =>
+          i === 1 ? { ...r, outcome: { kind: "unanswered" } } : r,
+        ),
+      },
+    ],
+    f.window,
+  );
+  const input = withLedger(f, {
+    ...f.ledgerData,
+    attempts: f.ledgerData.attempts.map((a, i) =>
+      i === 1 ? { ...a, outcome: { kind: "unanswered" } } : a,
+    ),
+  });
+  const actual = judgePypField({
+    ...input,
+    ordinary: saved.bytes,
+    ordinaryManifest: saved.proof,
+    receipts: f.receipts.map((r) => ({
+      ...r,
+      body: {
+        ...r.body,
+        calls: [...calls.slice(0, 1), unsent, physical, ...calls.slice(2)],
+      },
+    })),
+  });
+  expect(actual).toMatchObject({
+    physicalSends: 3,
+    sameStepRepeatSends: 1,
+    additionalPhysicalSends: 1,
+    sharedLedger: { attempts: 3, blocks: 0 },
+  });
+});
+
+test("a blocked alias holds every alias, honoring Retry-After and the longer store or host block", () => {
+  function run(
+    status: number,
+    challenge: boolean,
+    retryAfter: string | null,
+    waitMs: number,
+    storeBlockMs: number,
+  ) {
+    return judgePypField(
+      fixture({ status, challenge, retryAfter, waitMs, storeBlockMs }),
+    );
+  }
+  for (const [status, challenge] of [
+    [429, false],
+    [403, false],
+    [200, true],
+  ] as const) {
+    expect(() => run(status, challenge, "2", 1999, 1000)).toThrow("cooldown");
+    expect(run(status, challenge, "2", 2000, 1000).sharedLedger.blocks).toBe(1);
+    expect(() => run(status, challenge, null, 2000, 2001)).toThrow("cooldown");
+    expect(() => run(status, challenge, "unknown", 1000, 1000)).toThrow(
+      "Retry-After",
+    );
+  }
 });
