@@ -51,6 +51,12 @@ export const OrdinaryProviderArchive = z.strictObject({
         receivedAt: time,
         finishedAt: time,
         status: z.number().int().min(200).max(599).nullable(),
+        browser: z
+          .strictObject({
+            requestId: z.string().min(1).max(200),
+            mimeType: z.string().min(1).max(200),
+          })
+          .optional(),
         document: z
           .strictObject({
             text: z.string().min(1).max(MAX_ORDINARY_PROVIDER_BODY_BYTES),
@@ -93,6 +99,7 @@ export function ordinaryProviderArchiveBytes(archive: OrdinaryProviderArchive) {
 function verifyAttempt(
   attempt: OrdinaryProviderArchive["attempts"][number],
   origin: string,
+  source: string,
 ) {
   const url = new URL(attempt.target);
   const { sentAt, receivedAt, finishedAt, status, document } = attempt;
@@ -103,6 +110,9 @@ function verifyAttempt(
     url.password ||
     url.search ||
     url.hash ||
+    (source === "northwest" &&
+      (attempt.method !== "GET" || (status !== null && !attempt.browser))) ||
+    (source !== "northwest" && attempt.browser !== undefined) ||
     (receivedAt === null) !== (status === null) ||
     (receivedAt !== null && receivedAt < sentAt) ||
     (finishedAt !== null && (receivedAt === null || finishedAt < receivedAt)) ||
@@ -111,6 +121,8 @@ function verifyAttempt(
         finishedAt === null ||
         status === null ||
         status > 299 ||
+        (source === "northwest" &&
+          (status !== 200 || attempt.browser?.mimeType !== "text/html")) ||
         Buffer.byteLength(document.text) !== document.bytes ||
         ordinaryProviderDigest(document.text) !== document.sha256))
   )
@@ -182,7 +194,7 @@ export function compileOrdinaryProviderArchive(
     let received = 0;
     let bytes = 0;
     for (const attempt of chunk.attempts) {
-      verifyAttempt(attempt, run.origin);
+      verifyAttempt(attempt, run.origin, run.source);
       if (attempt.document) {
         documents.push({
           target: attempt.target,

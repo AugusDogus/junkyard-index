@@ -1,12 +1,14 @@
 import type { BristolStep } from "./bristol-delivery-receipt";
 import { PRATT_ORIGIN } from "./pratt-html";
 import { CENTRAL_ORIGIN } from "./central-yard-metadata";
+import { NORTHWEST_ORIGIN } from "./northwest-yard-metadata";
 import { collectProviderReceipts } from "./ordinary-provider-receipts";
 import { retainPrivateCrawlBlob } from "./private-crawl-blob";
 
 const ORIGINS = new Map([
   ["central", CENTRAL_ORIGIN],
   ["pratt", PRATT_ORIGIN],
+  ["northwest", NORTHWEST_ORIGIN],
 ]);
 
 export function providerReceiptEnabled(source: string): boolean {
