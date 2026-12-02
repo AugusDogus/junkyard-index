@@ -4,9 +4,9 @@ import {
   RegionCapture,
   RegionPages,
   regionPages,
-  ArrivalGroup,
 } from "@junkyard-index/inventory/region-directory";
 import { DirectoryPublicationFailed, verifiedDirectoryYards } from "./verified-directory-yards.ts";
+import { readRegionArrivals } from "./region-arrivals.ts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Config, Effect, Schema } from "effect";
@@ -40,13 +40,7 @@ const seed = Effect.gen(function* () {
 
       const yards = yield* verifiedDirectoryYards(capture);
 
-      const arrivals = yield* Schema.decodeUnknownEffect(Schema.Array(ArrivalGroup))(
-        yield* sql`SELECT source, state_abbr AS state, available_date AS available,
-          observed_arrival_at::float8 AS observed, count(*)::int AS count
-          FROM inventory.vehicle WHERE missing_since_at IS NULL
-          AND (available_date IS NOT NULL OR observed_arrival_at IS NOT NULL)
-          GROUP BY 1,2,3,4`,
-      );
+      const arrivals = yield* readRegionArrivals;
 
       const pages = yield* Schema.decodeUnknownEffect(RegionPages)(
         regionPages({ ...capture, yards, arrivals }),
