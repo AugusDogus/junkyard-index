@@ -1,3 +1,7 @@
+import {
+  observeProviderDocument,
+  retainProviderDocument,
+} from "./ordinary-provider-receipts";
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Effect, Either } from "effect";
 import { carryRejection } from "./ingestion-validation";
@@ -72,12 +76,14 @@ function isTransientCause(cause: unknown): boolean {
 }
 
 async function document(url: string, signal: AbortSignal): Promise<string> {
-  const response = await fetch(url, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
-  });
+  const response = await observeProviderDocument(url, "GET", undefined, () =>
+    fetch(url, {
+      method: "GET",
+      redirect: "manual",
+      signal,
+      headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+    }),
+  );
   if (
     response.status !== 200 ||
     response.redirected ||
@@ -103,13 +109,15 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
     }
     throw failure;
   }
-  return readIPullUPullResponseText(
+  const body = await readIPullUPullResponseText(
     response,
     "Pratt " + url,
     signal,
     PRATT_MAX_BODY_BYTES,
     BodyCheck.enforce("document"),
   );
+  retainProviderDocument(response, body);
+  return body;
 }
 
 /** Direct fetch is intentional: the shared response helper does not propagate

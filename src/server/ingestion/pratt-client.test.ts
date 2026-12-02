@@ -1,4 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
+import { channel } from "node:diagnostics_channel";
+import { collectProviderReceipts } from "./ordinary-provider-receipts";
+import {
+  compileOrdinaryProviderArchive,
+  ordinaryProviderSnapshotDigest,
+} from "./ordinary-provider-archive";
 import { Clock, Effect, Either, Fiber, TestClock, TestContext } from "effect";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
@@ -68,6 +74,69 @@ test("Pratt adapter owns one GET with manual redirects, HTML acceptance and a re
   expect(calls[0]?.options?.redirect).toBe("manual");
   expect(calls[0]?.options?.signal?.aborted).toBe(true);
 });
+test("Pratt retains the winning bounded body without another supplier GET", async () => {
+  const runId = "2cf5963e-0e89-40e8-b1cf-8314f9114053";
+  const segments: Parameters<
+    typeof compileOrdinaryProviderArchive
+  >[1][number][] = [];
+  let sends = 0;
+  stub(async (target) => {
+    sends++;
+    const parsed = new URL(target);
+    const request = {
+      origin: parsed.origin,
+      path: parsed.pathname,
+      method: "GET",
+    };
+    channel("undici:request:create").publish({ request });
+    channel("undici:client:sendHeaders").publish({ request });
+    channel("undici:request:headers").publish({
+      request,
+      response: { statusCode: 200 },
+    });
+    channel("undici:request:trailers").publish({ request });
+    const response = new Response(complete, {
+      headers: { "content-type": "text/html" },
+    });
+    Object.defineProperty(response, "url", { value: target });
+    return response;
+  });
+  const capture = collectProviderReceipts(
+    "pratt",
+    PRATT_ORIGIN,
+    { runId, stepId: "native-control", attempt: 1 },
+    async (pathname, compressed) => {
+      segments.push({ pathname, compressed });
+    },
+  );
+
+  expect(
+    await capture.run(() => Effect.runPromise(readPrattPage(url, direct))),
+  ).toBe(complete);
+  expect(segments).toHaveLength(0);
+  await capture.checkpoint({
+    before: "start",
+    after: "terminal",
+    pagesBefore: 0,
+    pagesAfter: 1,
+    snapshotSha256: ordinaryProviderSnapshotDigest([], []),
+  });
+
+  const archive = compileOrdinaryProviderArchive(
+    {
+      source: "pratt",
+      origin: PRATT_ORIGIN,
+      runId,
+      pages: 1,
+      startCursor: "start",
+      terminalCursor: "terminal",
+    },
+    segments,
+  );
+  expect(archive.documents).toEqual([{ target: url, document: complete }]);
+  expect(sends).toBe(1);
+});
+
 test("Pratt adapter dispatches raw-ampersand model routes unchanged", async () => {
   const calls: string[] = [];
   stub(async (requestUrl) => {
