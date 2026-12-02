@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { IngestionSource } from "./source.ts";
+import { activeIngestionSources, IngestionSource } from "./source.ts";
 
 const timestamp = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
@@ -16,10 +16,6 @@ export const VisibilityCapture = Schema.Struct({
   publications: SourcePublications.check(Schema.isMinLength(1)),
 });
 
-const active = IngestionSource.literals.filter(
-  (source) => source !== "upullitne" && source !== "brandywine",
-);
-
 const hour = 3_600_000;
 
 export function catalogVisibility(
@@ -33,7 +29,7 @@ export function catalogVisibility(
   let stale = 0;
   let latest: number | null = null;
 
-  for (const source of active) {
+  for (const source of activeIngestionSources) {
     const at = published.get(source);
 
     if (at == null || capturedAt - at > 36 * hour) stale++;
@@ -44,7 +40,8 @@ export function catalogVisibility(
   }
 
   // A widespread ingestion outage holds automatically hidden inventory on the site.
-  if (stale < Math.ceil(active.length * 0.2)) for (const source of expired) hidden.add(source);
+  if (stale < Math.ceil(activeIngestionSources.length * 0.2))
+    for (const source of expired) hidden.add(source);
 
   return { hidden, latest };
 }

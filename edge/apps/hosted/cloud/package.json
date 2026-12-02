@@ -43,6 +43,7 @@
     "check:auth-schema": "bash scripts/with-test-postgres.sh bash scripts/check-auth-schema.sh",
     "check:account-session": "bash scripts/with-test-postgres.sh bash scripts/check-account-session.sh",
     "check:saved-search-worker": "bash scripts/with-test-postgres.sh python3 -B scripts/check-saved-search-worker.py",
+    "check:status-worker": "bash scripts/with-test-postgres.sh bash scripts/check-status-worker.sh",
     "check:account-worker": "bash scripts/with-test-postgres.sh bash scripts/check-account-worker.sh",
     "verify:account-session": "bun scripts/verify-account-session.ts",
     "check:form-inbox": "bash scripts/with-test-postgres.sh bun run verify:form-inbox",

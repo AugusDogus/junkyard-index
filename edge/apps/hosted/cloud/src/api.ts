@@ -26,6 +26,9 @@ import { readDirectorySitemap } from "./directory-sitemap.ts";
 import { readCarSitemap } from "./car-sitemap.ts";
 import { legacyInventorySlug } from "./infrastructure/legacy-inventory-route.ts";
 import { readLegacyInventory } from "./legacy-inventory.ts";
+import { statusPath } from "./status/path.ts";
+import { statusResponse } from "./status/response.ts";
+import { statusUnavailable } from "./status/unavailable.ts";
 
 const queryReady = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -87,12 +90,25 @@ export default Api.make(
 
     const { dev } = yield* AlchemyContext;
 
+    const stage = yield* Stage;
+
+    const alertsEnabled =
+      stage === "production" &&
+      (yield* Config.Boolean("JUNKYARD_CUSTOMER_ALERTS_ENABLED").pipe(
+        Config.withDefault(false),
+        Effect.orDie,
+      ));
+
     const props = {
       main: import.meta.url,
       build: workerBuild,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat" as const] },
-      workersDev: (yield* Stage) !== "production",
-      env: { ...(yield* telemetryBindings), [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
+      workersDev: stage !== "production",
+      env: {
+        ...(yield* telemetryBindings),
+        [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
+        JUNKYARD_CUSTOMER_ALERTS_ENABLED: String(alertsEnabled),
+      },
     };
 
     if (dev) return props;
@@ -128,6 +144,7 @@ export default Api.make(
         const matching = req.method === "POST" && path === "/internal/alert-match";
 
         const read = req.method === "GET" || req.method === "HEAD";
+        const status = read ? statusPath(path) : undefined;
         const catalog = read ? sitemapKind(path) : null;
         const slug = read ? legacyInventorySlug(path) : undefined;
 
@@ -141,15 +158,26 @@ export default Api.make(
           !searching &&
           !matching &&
           !catalog &&
-          !slug
+          !slug &&
+          !status
         )
           return HttpServerResponse.empty({ status: 404 });
 
-        if (caller === "marketing" && !(dashboardSearch || browse || yard || catalog || slug))
+        if (
+          caller === "marketing" &&
+          !(dashboardSearch || browse || yard || catalog || slug || status)
+        )
           return HttpServerResponse.empty({ status: 404 });
 
         if (caller === "http" && !(yield* hasOracleAccess(req.headers.authorization)))
           return HttpServerResponse.empty({ status: 401 });
+
+        if (status)
+          return yield* statusResponse(status).pipe(
+            Effect.provide(database),
+            Effect.tapCause(reportFailure("api.read")),
+            Effect.orElseSucceed(() => statusUnavailable),
+          );
 
         if (dashboardSearch)
           return yield* resolveSearchViewer(url.hostname, req.headers.cookie, account).pipe(
