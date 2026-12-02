@@ -26,9 +26,7 @@ const flatRequest = z.record(z.string(), z.json());
 export const requestBatch = z
   .object({ requests: z.array(flatRequest).max(64) })
   .strict();
-export const rawPage = z.object({
-  page: natural,
-  hitsPerPage: natural.max(1000),
+const responseHits = {
   nbHits: natural,
   exhaustiveNbHits: z.boolean().optional(),
   exhaustive: z.object({ nbHits: z.boolean().optional() }).optional(),
@@ -39,7 +37,41 @@ export const rawPage = z.object({
       }),
     )
     .max(1000),
+};
+export const rawPage = z.object({
+  page: natural,
+  hitsPerPage: natural.max(1000),
+  ...responseHits,
 });
+
+const offsetPage = z.object({
+  ...responseHits,
+  hits: responseHits.hits.max(24),
+  offset: z.literal(0),
+  length: z.literal(24),
+  page: z.never().optional(),
+  hitsPerPage: z.never().optional(),
+});
+
+// Free keys pin the same first 24 hits in both Algolia pagination formats.
+// Keep archived pages in their original receipt schema.
+export const physicalPage = z.union([
+  rawPage.extend({
+    offset: z.never().optional(),
+    length: z.never().optional(),
+  }),
+  offsetPage.transform(
+    ({ offset, length, nbHits, hits, exhaustive, exhaustiveNbHits }) => ({
+      page: offset,
+      hitsPerPage: length,
+      nbHits,
+      exhaustiveNbHits,
+      exhaustive,
+      hits,
+    }),
+  ),
+]);
+
 export const responseBatch = z.object({
   results: z.array(z.unknown()).max(64),
 });

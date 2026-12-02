@@ -398,3 +398,48 @@ test("oversized or failed mount evidence retains the original physical packet", 
     expect(await done.promise).toEqual(expected);
   }
 });
+
+test("retains the secured free page when Algolia answers with offset zero and length 24", () => {
+  const grant = {
+    credential: "secured",
+    tier: "free",
+    visibleLimit: "unknown",
+    hiddenSources: [],
+  } as const;
+  const request = JSON.stringify({ requests: [{ ...query, page: 1 }] });
+  const offset = {
+    offset: 0,
+    length: 24,
+    hits: hit.hits,
+    nbHits: hit.nbHits,
+    exhaustiveNbHits: hit.exhaustiveNbHits,
+  };
+  const project = (results: object[]) =>
+    projectPhysicalBatch(
+      sentAt,
+      { ...grant, hiddenSources: [] },
+      request,
+      JSON.stringify({ results }),
+    );
+
+  expect(project([offset])).toMatchObject({
+    kind: "paired",
+    invalidPages: 0,
+    pages: [
+      {
+        request: { page: 1 },
+        effectivePage: 0,
+        effectiveHitsPerPage: 24,
+        orderedVins: vins,
+        countPrecision: "exact",
+      },
+    ],
+  });
+  for (const other of [
+    { ...offset, offset: 1 },
+    { ...offset, length: 23 },
+    { ...offset, page: 0 },
+    { ...offset, hitsPerPage: 24 },
+  ])
+    expect(project([other])).toMatchObject({ invalidPages: 1, pages: [] });
+});

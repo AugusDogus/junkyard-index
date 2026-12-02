@@ -4,7 +4,7 @@ import {
   decodeWire,
   grant,
   precision,
-  rawPage,
+  physicalPage,
   requestBatch,
   responseBatch,
   wireShape,
@@ -172,7 +172,7 @@ export function projectAnsweredBatch<G extends ObservedGrant | null>(
       batch.outsidePanel++;
       continue;
     }
-    const hit = rawPage.safeParse(res.data.results[ordinal]);
+    const hit = physicalPage.safeParse(res.data.results[ordinal]);
     const countPrecision = hit.success ? precision(hit.data) : null;
     if (!hit.success || countPrecision === null) {
       batch.invalidPages++;
