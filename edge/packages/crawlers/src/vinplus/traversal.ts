@@ -16,7 +16,7 @@ import {
 /** Saved responses per physical yard, enforced by the cursor schema. */
 export const VINPLUS_MAX_YARD_REQUESTS = 1024;
 
-export const vinplusScope = (tenant: VinplusTenant): VinplusScope => ({
+const vinplusScope = (tenant: VinplusTenant): VinplusScope => ({
   yardId: tenant.yardId,
   yardName: tenant.inventory.kind === "crush" ? tenant.label : tenant.inventory.yardLocation,
   sourceSystem: tenant.inventory.kind,
@@ -35,7 +35,7 @@ export interface VinplusControl {
 
 type Counts = ReturnType<typeof parseVinplusAnalytics>;
 
-export interface VinplusRange {
+interface VinplusRange {
   min: number;
   max: number;
   make: string | null;

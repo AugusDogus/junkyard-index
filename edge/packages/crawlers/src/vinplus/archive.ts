@@ -12,7 +12,7 @@ import { VINPLUS_TENANTS } from "./roster.ts";
 import { VINPLUS_MAX_YARD_REQUESTS } from "./traversal.ts";
 
 export const VINPLUS_MAX_ARCHIVE_BYTES = 16 * 1024 * 1024;
-export const VinplusDigest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
+const VinplusDigest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 
 export const VinplusReplay = Schema.Struct({
   archiveDigest: VinplusDigest,
