@@ -15,6 +15,7 @@
     "./bristol-closure": "./src/alshned/closed.ts",
     "./bristol-census": "./src/alshned/run.ts",
     "./bristol-archive": "./src/alshned/archive.ts",
+    "./chesterfield-winning-catalog": "./src/chesterfield/winning-catalog.ts",
     "./chesterfield-inventory": "./src/chesterfield/inventory.ts",
     "./chesterfield-photo": "./src/chesterfield/photo.ts",
     "./chesterfield-archive": "./src/chesterfield/archive.ts",
