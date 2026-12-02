@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 from day_projection import BUCKET, CHUNK, PROJECT, project, require, window
 from rolling_logs import closed_log_failures
+from producer_window import closed_coverage
 
 TEAM = "team_chGtHrLCr1eN8bDITt196H6s"
 SOURCE = "chasencars"
@@ -96,10 +97,16 @@ def main():
                                 "steps": [s["stepId"] for s in roster]})
     production("receipts.js", dest / "roster.json", dest / "receipts.json")
     failures = closed_log_failures(root / "logs", a.day)
-    # The promotion owner supplies verified whole-window control-plane evidence after close.
+    coverage_file = root / "promotions.json"
+    if coverage_file.exists():
+        coverage = read(coverage_file)
+    else:
+        coverage = closed_coverage(a.day, root, dest, a.vercel, "node",
+                                   workflow.parents[2], lists["events"], read(dest / "receipts.json"), read(raw))
+        store(dest / "production-coverage.json", coverage)
     projected = project(a.day, raw.read_bytes(), read(Path(str(raw) + ".manifest.json")), runs,
                         lists["events"], lists["steps"], read(dest / "receipts.json"), failures,
-                        read(root / "promotions.json"))
+                        coverage)
     store(dest / "numeric.json", projected)
     final = root / "numeric.json"
     if final.exists():
