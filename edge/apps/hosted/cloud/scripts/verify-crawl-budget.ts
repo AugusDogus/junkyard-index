@@ -1,3 +1,4 @@
+import { verifyPypLedger } from "./verify-pyp-ledger.ts";
 import { verifyNativeArchive } from "./verify-native-archive.ts";
 import { verifyGroupedBudget } from "./verify-grouped-budget.ts";
 import { verifyBristolPairing, verifyBristolFallback } from "./verify-bristol-pairing.ts";
@@ -186,6 +187,7 @@ const verify = Effect.gen(function* () {
   yield* verifyBristolFallback;
   yield* verifyGroupedBudget;
   yield* verifyNativeArchive;
+  yield* verifyPypLedger;
 });
 
 await Effect.runPromise(

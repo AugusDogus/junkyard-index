@@ -251,3 +251,55 @@ A successful upload returns 204 and a quoted SHA-256 ETag. Retrying a passive
 upload with identical inputs is idempotent. A conflicting receipt returns 409.
 A failed or ambiguous upload holds the checkpoint. Never repeat the physical
 yard request to retry the private upload.
+
+## Pick Your Part writer reservation
+
+Apply the PYP ledger migration and the CrawlBudget Worker before releasing the
+Vercel permit client. The Worker reserves the four PYP aliases for the PYP
+route. The Vercel and Cloudflare generic routes defer these hosts. The native
+PypDaily Workflow consumes the archive and has no provider admission.
+
+The owner prepares a private booking file with `day`, `deploymentId`,
+`writerFrom`, `writerUntil`, `host` and `stores`. The timestamps are integer
+Unix milliseconds for a half-open window inside the selected UTC day. Each
+policy has a measured `dailyLimit`, `pacingMs` and `blockMs`. Set the host
+limit for the aliases combined, including directory requests. List every
+frozen store as a `{yard, policy}` entry. Use the independent ordinary traffic
+baseline to set the caps and leave the day unbooked while that baseline or the
+sole eligible Vercel deployment remains unverified.
+
+In the trusted operator checkout, run these commands from
+`edge/apps/hosted/cloud`.
+
+```sh
+bun run pyp-ledger open /private/pyp-booking.json
+bun run pyp-ledger seal YYYY-MM-DD
+bun run pyp-ledger read YYYY-MM-DD /private/pyp-evidence
+```
+
+Use the project database writer as `PYP_LEDGER_WRITE_URL` for booking and
+closure. The independent reader uses `PYP_LEDGER_READ_URL` with schema USAGE and
+SELECT access to `crawl_budget.pyp_day`, `pyp_day_scope`, `pyp_attempt`,
+`attempt` and `attempt_yard` only.
+The export runs in a read-only transaction, writes private files without
+overwrite, and pins the actual database capture time and ledger digest.
+
+Open before the booked start. Opening snapshots carry-in holds. The first
+successful grant pins the ordinary source run and workflow to the configured
+deployment for the full day. Retain that deployment's native run metadata
+independently. Before booking, reconcile all schedules, pending sends and
+deployed versions on both stacks. Do not change scope policies while the
+reservation is open.
+
+An expired grant, missing outcome, indeterminate curl or malformed blocking
+header holds the pooled scope. Reconcile the attempt using the raw curl and
+authority records before opening another day. Once the UTC day and
+800-second delivery window end, seal the actual closing scope states before
+the next booking. An open or ambiguous send cannot be bypassed by an alias or
+the UTC boundary. A completion received after the UTC boundary remains in the
+ledger and withholds field qualification.
+
+Fixed incremental cost is $0/month. Each curl grant adds an admission and
+terminal write to the existing Worker and database. Opening, sealing and
+reading a day add bounded database operations. Metered costs await a
+qualified ordinary run.
