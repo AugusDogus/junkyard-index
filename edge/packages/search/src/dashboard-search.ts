@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { BuyerAccess } from "./buyer-access.ts";
 import { buyerPagination } from "./buyer-access.ts";
-import { defaultGuestCountRows } from "./default-guest-count.ts";
+import { defaultCountRows } from "./default-count.ts";
 import { expressionFilter } from "./expression-filter.ts";
 import { dashboardQuery } from "./dashboard-query.ts";
 import { phraseFields } from "./phrase-index.ts";
@@ -148,10 +148,13 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
       SELECT ${card} FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage} OFFSET ${pageNumber * hitsPerPage}
     ))`;
 
+    const receiptTotals = sql`coalesce(sum(vehicles) FILTER (WHERE service IN ('self_service','both')),0)::int AS "nbHits",
+      coalesce(sum(vehicles) FILTER (WHERE service='full_service'),0)::int AS "extraFullServiceCount"`;
+    const exactCounts = sql`SELECT ${counts} FROM search.vehicle ${where}`;
     const result =
       params.size === 0 && selfService
         ? sql`SELECT totals.*, ${hits} AS hits FROM (
-          ${defaultGuestCountRows(sql, access.hiddenSources, sql`SELECT ${counts} FROM search.vehicle ${where}`)}
+          ${defaultCountRows(sql, access.hiddenSources, receiptTotals, exactCounts)}
         ) totals`
         : sql`SELECT ${counts}, ${hits} AS hits FROM search.vehicle ${where}`;
 
