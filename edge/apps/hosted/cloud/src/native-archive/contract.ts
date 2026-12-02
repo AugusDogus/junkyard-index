@@ -39,14 +39,25 @@ export const NativeAttempt = Schema.Struct({
 
 export type NativeAttempt = typeof NativeAttempt.Type;
 
-export const nativePath = Schema.Tuple([
-  Schema.Literal(""),
-  Schema.Literal("v1"),
-  Schema.Literal("vercel"),
-  NativeSource,
-  Schema.Literal("attempt"),
-  uuid,
-  Schema.Literals(["document", "observed"]),
+export const nativePath = Schema.Union([
+  Schema.Tuple([
+    Schema.Literal(""),
+    Schema.Literal("v1"),
+    Schema.Literal("vercel"),
+    NativeSource,
+    Schema.Literal("attempt"),
+    uuid,
+    Schema.Literals(["document", "observed"]),
+  ]),
+  Schema.Tuple([
+    Schema.Literal(""),
+    Schema.Literal("v1"),
+    Schema.Literal("vercel"),
+    Schema.Literal("hollanderstores"),
+    Schema.Literal("attempt"),
+    uuid,
+    Schema.Literal("large-card"),
+  ]),
 ]);
 
 const emptyDigest = sha256("");
