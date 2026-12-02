@@ -5,6 +5,17 @@ import { retainPrivateCrawlBlob } from "./private-crawl-blob";
 
 const ORIGINS = new Map([["central", CENTRAL_ORIGIN]]);
 
+export function providerReceiptEnabled(source: string): boolean {
+  return (
+    ORIGINS.has(source) &&
+    process.env.VERCEL === "1" &&
+    process.env.VERCEL_ENV === "production" &&
+    process.env.ORDINARY_PROVIDER_RECEIPT_SOURCES?.split(",").includes(
+      source,
+    ) === true
+  );
+}
+
 export function configuredProviderReceipts(
   source: string,
   runId: string,
@@ -16,11 +27,7 @@ export function configuredProviderReceipts(
     !origin ||
     !step ||
     step.runId !== runId ||
-    process.env.VERCEL !== "1" ||
-    process.env.VERCEL_ENV !== "production" ||
-    !process.env.ORDINARY_PROVIDER_RECEIPT_SOURCES?.split(",").includes(
-      source,
-    ) ||
+    !providerReceiptEnabled(source) ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
       runId,
     ) ||

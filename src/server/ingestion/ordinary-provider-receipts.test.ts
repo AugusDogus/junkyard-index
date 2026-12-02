@@ -19,7 +19,7 @@ test("certifies Central's winning cursor, without extra sends or changes with ca
     import { CENTRAL_MAKES, CENTRAL_ORIGIN, CENTRAL_ROOT } from "./src/server/ingestion/central-yard-metadata.ts";
     import { centralFixtureDirectory, centralFixtureMake, centralFixtureModel, centralFixtureModelPage, centralFixtureRecord, centralFixtureRoot } from "./src/server/ingestion/central-test-fixtures.ts";
     import { collectProviderReceipts } from "./src/server/ingestion/ordinary-provider-receipts.ts";
-    import { configuredProviderReceipts } from "./src/server/ingestion/ordinary-provider-receipt-store.ts";
+    import { configuredProviderReceipts, providerReceiptEnabled } from "./src/server/ingestion/ordinary-provider-receipt-store.ts";
     import { compileOrdinaryProviderArchive, OrdinaryProviderArchive, ordinaryProviderSnapshotDigest } from "./src/server/ingestion/ordinary-provider-archive.ts";
     import { fetchProviderBody } from "./src/server/ingestion/provider-http-client.ts";
     import { gunzipSync } from "node:zlib";
@@ -89,6 +89,7 @@ test("certifies Central's winning cursor, without extra sends or changes with ca
       const disabled=await crawl(false);
       assert.equal(segments.length,0);
       assert.equal(configuredProviderReceipts("central",step.runId,step,"unused"),null);
+      assert.equal(providerReceiptEnabled("central"),false);
       const actual=await crawl(true);
       assert.deepEqual(actual,disabled);
       assert.equal(actual.vehicles.length,2000);
@@ -101,6 +102,18 @@ test("certifies Central's winning cursor, without extra sends or changes with ca
       assert.throws(()=>compileOrdinaryProviderArchive(oracle,segments.slice(1)),/gap/);
       assert.throws(()=>compileOrdinaryProviderArchive(oracle,[...segments,segments[0]]),/gap|conflicting/);
       const count=segments.length;
+      process.env.VERCEL="1";
+      process.env.VERCEL_ENV="preview";
+      process.env.ORDINARY_PROVIDER_RECEIPT_SOURCES="central,unknown";
+      assert.equal(providerReceiptEnabled("central"),false);
+      process.env.VERCEL_ENV="production";
+      assert.equal(providerReceiptEnabled("central"),true);
+      assert.equal(providerReceiptEnabled("unknown"),false);
+      assert.equal(configuredProviderReceipts("central",step.runId,undefined,"unused"),null);
+      assert(configuredProviderReceipts("central",step.runId,step,"unused"));
+      delete process.env.VERCEL;
+      delete process.env.VERCEL_ENV;
+      delete process.env.ORDINARY_PROVIDER_RECEIPT_SOURCES;
       const retry=collectProviderReceipts("central",CENTRAL_ORIGIN,step,store);
       const result=await retry.run(()=>Effect.runPromise(fetchProviderBody({
         url:CENTRAL_ORIGIN+"/retry", context:"fixture", receipt:true, redirect:"manual",
