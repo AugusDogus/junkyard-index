@@ -81,6 +81,15 @@ with tempfile.TemporaryDirectory(prefix="jyi-account-worker-") as directory:
         try:
             wait_until_ready(server, port)
             auth = {"Authorization": "Bearer " + key, "X-Settings-Return-To": "//example.invalid"}
+            if os.getenv("CAR_SITEMAP_SHA256"):
+                car_map = "/cars/sitemap.xml"
+                assert request(port, car_map)[0] == 401
+                xml = (cloud / ".generated/site/cars/sitemap.xml").read_bytes()
+                for method in ("GET", "HEAD"):
+                    status, headers, body = request(port, car_map, method, auth)
+                    assert status == 200 and headers["content-type"].split(";")[0] == "application/xml"
+                    assert headers["cache-control"] == "private, no-store"
+                    assert body == (xml if method == "GET" else b"")
             for method in ("POST", "HEAD"):
                 status, headers, _ = request(port, "/api/dashboard/viewer", method, auth)
                 assert status == 405 and headers["allow"] == "GET"

@@ -3,6 +3,7 @@ set -euo pipefail
 
 cd "${JUNKYARD_SITE_ARTIFACT_DIR:?Pass the unpacked release directory}"
 test -s site/index.html
+test -s site/cars/sitemap.xml
 test -d site/assets
 test -d site/_astro
 test -z "$(find site ! -type f ! -type d -print -quit)"

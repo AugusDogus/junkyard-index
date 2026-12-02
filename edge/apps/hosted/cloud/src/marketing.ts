@@ -343,6 +343,15 @@ const serve = Effect.fnUntraced(function* (
   let missing = !routes.has(path) && !path.startsWith("/_astro/") && !path.startsWith("/assets/");
   const slug = legacyInventorySlug(path);
 
+  if (path === "/cars/sitemap.xml") {
+    const assets = yield* decodeBinding(env.ASSETS);
+    const xml = yield* fetchBinding(assets, new URL(path, url), request.method);
+
+    if (xml.status !== 200) return HttpServerResponse.empty({ status: 503 });
+
+    return HttpServerResponse.setHeader(xml, "content-type", "application/xml");
+  }
+
   if (sitemapKind(path) || slug) {
     const lookup = HttpServerResponse.fromWeb(
       yield* api.readInventory(new Request(url, { method: request.method, redirect: "manual" })),
