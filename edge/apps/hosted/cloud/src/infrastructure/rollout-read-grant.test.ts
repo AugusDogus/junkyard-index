@@ -59,3 +59,46 @@ test("a private browser grant admits only the recorded guest requests for fiftee
     ),
   ).toBe(false);
 });
+
+test("a rollout grant can name exact directory and pricing pages", () => {
+  const origin = "https://example.augusdogus.workers.dev";
+  const token = "page-reader";
+
+  const grant = {
+    origin,
+    issuedAt: 1,
+    sha256: createHash("sha256").update(token).digest("hex"),
+    queries: [],
+  };
+
+  const allowed = [
+    "/pricing",
+    "/cars",
+    "/junkyards",
+    "/chains/lkq-pick-your-part",
+    "/cars/ford",
+    "/junkyards/alabama",
+  ];
+
+  const read = (path: string, pages?: readonly string[]) =>
+    permitsRolloutRead(
+      readRolloutGrant(JSON.stringify({ ...grant, pages })),
+      new URL(path, origin),
+      "GET",
+      undefined,
+      "Bearer " + token,
+      2,
+    );
+
+  for (const page of allowed) {
+    expect(read(page, allowed)).toBe(true);
+    expect(read(page)).toBe(false);
+    expect(read(page + "?page=1", allowed)).toBe(false);
+  }
+
+  expect(read("/cars/honda", allowed)).toBe(false);
+
+  for (const page of ["/internal/ready", "/api/contact", "/junkyards/alabama/yard", "/cars/*"]) {
+    expect(read("/pricing", ["/pricing", page])).toBe(false);
+  }
+});
