@@ -5,6 +5,9 @@ import { Admission, Stack } from "../crawl-budget/protocol.ts";
 import { registerTulsaDemand, TulsaDemand } from "./pairing.ts";
 import { finishTulsaSlot, TulsaSlotResult } from "./receipts.ts";
 
+import type { NativeArchive } from "../native-archive/body.ts";
+import { tulsaDocument } from "./document.ts";
+
 const runId = Schema.String.check(Schema.isUUID(4));
 
 const Claim = Schema.Struct({
@@ -25,16 +28,21 @@ export const TulsaRoute = Schema.Tuple([
   Schema.Literal("v1"),
   Stack,
   Schema.Literal("tulsa"),
-  Schema.Literals(["demand", "claim", "finish", "fallback-admit"]),
+  Schema.Literals(["demand", "document", "claim", "finish", "fallback-admit"]),
 ]).check(
   Schema.makeFilter(
     ([, , stack, , cmd]) =>
       cmd === "demand" ||
+      (cmd === "document" && stack === "vercel") ||
       (stack === "vercel" ? cmd === "fallback-admit" : cmd === "claim" || cmd === "finish"),
   ),
 );
 
-export function tulsaBudgetRequest(route: typeof TulsaRoute.Type) {
+export function tulsaBudgetRequest<E, F>(
+  route: typeof TulsaRoute.Type,
+  archive: NativeArchive<E>,
+  start: (day: string, runId: string) => Effect.Effect<void, F>,
+) {
   return Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
 
@@ -49,6 +57,24 @@ export function tulsaBudgetRequest(route: typeof TulsaRoute.Type) {
     const [, , stack, , command] = route;
 
     switch (command) {
+      case "document": {
+        const origin = {
+          send: (url: string, init: RequestInit) => fetch(url, init),
+          mono: () => performance.now(),
+          wall: () => Date.now(),
+        };
+
+        const v = yield* parse(ordinary);
+
+        if (Option.isNone(v)) return bad;
+        const { demand, runId } = v.value;
+        const result = yield* tulsaDocument(demand, { side: "vercel", runId }, archive, origin);
+
+        if (demand.ordinal === 0 && result.status === 202) yield* start(demand.day, runId);
+
+        return result;
+      }
+
       case "claim": {
         const v = yield* parse(Claim);
 

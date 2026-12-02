@@ -14,7 +14,11 @@ export type TulsaDemand = typeof TulsaDemand.Type;
 
 export const TulsaPeer = Schema.Union([
   Schema.Struct({ side: Schema.Literal("vercel"), runId: Schema.String.check(Schema.isUUID(4)) }),
-  Schema.Struct({ side: Schema.Literal("cloudflare"), startedAt: Schema.Natural }),
+  Schema.Struct({
+    side: Schema.Literal("cloudflare"),
+    startedAt: Schema.Natural,
+    runId: Schema.optional(Schema.String.check(Schema.isUUID(4))),
+  }),
 ]);
 
 export type TulsaPeer = typeof TulsaPeer.Type;
@@ -60,6 +64,13 @@ export function registerTulsaDemand(input: TulsaDemand, peer: TulsaPeer, time = 
         );
 
         if (!r || r.mode !== "paired" || r.quarantine !== null) return fenced;
+
+        if (
+          identity.side === "cloudflare" &&
+          identity.runId !== undefined &&
+          identity.runId !== r.ordinary
+        )
+          return fenced;
         const ordinary = identity.side === "vercel" ? identity.runId : r.ordinary;
         const worker = identity.side === "cloudflare" ? identity.startedAt : r.worker;
 

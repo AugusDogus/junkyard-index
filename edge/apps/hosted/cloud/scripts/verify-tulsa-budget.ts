@@ -4,6 +4,7 @@ import { Config, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { createTulsaPairing } from "../src/migrations/tulsa-pairing.ts";
 
+import { verifyTulsaAcquisition } from "./verify-tulsa-acquisition.ts";
 import { verifyTulsaDays } from "./verify-tulsa-days.ts";
 
 const verify = Effect.gen(function* () {
@@ -24,6 +25,7 @@ const verify = Effect.gen(function* () {
     ),
   );
   yield* verifyTulsaDays;
+  yield* verifyTulsaAcquisition;
 });
 
 await Effect.runPromise(

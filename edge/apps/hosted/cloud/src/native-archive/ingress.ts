@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { HttpServerResponse, type HttpServerRequest } from "effect/http";
 import { readNativeBody, type NativeArchive } from "./body.ts";
-import { nativeUpload, type NativeSource } from "./contract.ts";
+import { nativeUpload, type NativeAttempt } from "./contract.ts";
 import { writeNativeAttempt } from "./store.ts";
 import type { ArchiveAuthority } from "./access.ts";
 
@@ -11,7 +11,7 @@ const reject = (status: number) => HttpServerResponse.empty({ status, headers })
 // Caller authenticates the Vercel budget credential before reaching this entry.
 export function receiveNativeAttempt<E, F>(
   request: HttpServerRequest.HttpServerRequest,
-  source: typeof NativeSource.Type,
+  source: NativeAttempt["source"],
   attemptId: string,
   authority: ArchiveAuthority<E>,
   archive: NativeArchive<F>,

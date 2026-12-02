@@ -1,7 +1,7 @@
 import { Effect, Option, Result, Schema, Stream } from "effect";
 import { HttpServerResponse, type HttpServerRequest } from "effect/http";
 import { archiveNativeBytes, readNativeBody, sha256, type NativeArchive } from "./body.ts";
-import { nativeUpload, provenance, type NativeSource } from "./contract.ts";
+import { nativeUpload, provenance, type NativeAttempt } from "./contract.ts";
 import { matchesPhoto, observedPhoto, resolvedLocation } from "./chesterfield.ts";
 import {
   interval,
@@ -39,7 +39,7 @@ function emptyUpload(request: HttpServerRequest.HttpServerRequest) {
 
 export function receiveObservedAttempt<E, F>(
   request: HttpServerRequest.HttpServerRequest,
-  source: typeof NativeSource.Type,
+  source: NativeAttempt["source"],
   id: string,
   store: ObservationStore<E>,
   archive: NativeArchive<F>,

@@ -73,7 +73,12 @@ const charge = (
         if (mode && (mode.yard === "tulsa") !== tulsa) return { decision: "defer" } as const;
 
         const end = yield* tulsa
-          ? tulsaDispatchDeadline(request, mode, day, route.yards.length === 1 ? route.yards[0] ?? null : null)
+          ? tulsaDispatchDeadline(
+              request,
+              mode,
+              day,
+              route.yards.length === 1 ? (route.yards[0] ?? null) : null,
+            )
           : dispatchDeadline(request, mode, day);
 
         if (end === null || ms >= end) return { decision: "defer" } as const;

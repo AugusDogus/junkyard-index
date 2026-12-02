@@ -2,7 +2,7 @@ import { Option, Schema } from "effect";
 import type { HttpServerRequest } from "effect/http";
 import { sha256 } from "./body.ts";
 
-export const NativeSource = Schema.Literals(["row52", "pullapart", "autorecycler", "chesterfield"]);
+const NativeSource = Schema.Literals(["row52", "pullapart", "autorecycler", "chesterfield"]);
 export const uuid = Schema.String.check(Schema.isUUID(4), Schema.isPattern(/^[a-f0-9-]+$/));
 export const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const day = Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/));
@@ -10,7 +10,7 @@ const yard = Schema.NonEmptyString.check(Schema.isMaxLength(128));
 
 const identity = {
   stack: Schema.Literals(["vercel", "cloudflare"]),
-  source: NativeSource,
+  source: Schema.Union([NativeSource, Schema.Literal("chasencars")]),
   day,
   runId: uuid,
   logicalKeySha256: digest,
@@ -84,9 +84,10 @@ export function provenance(a: NativeAttempt) {
 
 export function nativeUpload(
   request: HttpServerRequest.HttpServerRequest,
-  source: typeof NativeSource.Type,
+  source: NativeAttempt["source"],
   attemptId: string,
 ) {
+  if (!Schema.is(NativeSource)(source)) return null;
   const h = request.headers;
   const yards = h["x-native-yards"];
 
