@@ -15,6 +15,14 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
       return old === "row52";
     case "pullapart":
       return old === "row52" || old === "pyp";
+    case "pullnsave":
+      return (
+        old === "row52" ||
+        old === "pyp" ||
+        old === "pullapart" ||
+        old === "upullitdavie" ||
+        old === "gopullit"
+      );
     case "chesterfield":
       return keepsChesterfieldVin(old);
     case "hollanderstores":
