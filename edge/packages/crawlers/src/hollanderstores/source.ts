@@ -32,6 +32,7 @@ interface Source extends Pick<
   ) => Promise<HollanderPage>;
   runId: string;
   startedAt: number;
+  closedAt?: number;
   // Completed workflow steps return the original immutable receipt. A failed
   // step may only acquire another physical request through the shared budget.
   captureMakes: (key: string, load: () => Promise<SavedMakes>) => Promise<SavedMakes>;
@@ -60,6 +61,9 @@ export function runHollanderSource(input: Source) {
         const openedAt = saved.get(yard.code);
 
         const receipt = await input.capture(key, async () => {
+          if (input.closedAt !== undefined)
+            throw new Error("Archived Hollander replay requires its saved roster.");
+
           if (phase === "opening" && openedAt !== undefined)
             throw new Error("Required Hollander opening receipt is missing.");
 
@@ -75,7 +79,7 @@ export function runHollanderSource(input: Source) {
           receipt.key !== key ||
           !Number.isSafeInteger(receipt.capturedAt) ||
           receipt.capturedAt < input.startedAt ||
-          receipt.capturedAt > Date.now() ||
+          receipt.capturedAt > (input.closedAt ?? Date.now()) ||
           (openedAt !== undefined &&
             (phase === "opening" ? receipt.capturedAt !== openedAt : receipt.capturedAt < openedAt))
         )
@@ -99,10 +103,12 @@ export function runHollanderSource(input: Source) {
               const digest = createHash("sha256").update(vins.join(";")).digest("hex");
               const key = [input.runId, "makes", purpose, digest].join("/");
 
-              const receipt = await input.captureMakes(key, async () => ({
-                key,
-                values: await load(),
-              }));
+              const receipt = await input.captureMakes(key, async () => {
+                if (input.closedAt !== undefined)
+                  throw new Error("Archived Hollander replay requires its saved make lookup.");
+
+                return { key, values: await load() };
+              });
 
               if (receipt.key !== key)
                 throw new Error("Hollander make receipt belongs to a different run or batch.");

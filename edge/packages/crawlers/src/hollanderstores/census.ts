@@ -17,6 +17,8 @@ import { HOLLANDER_YARDS, hollanderPageCount, type HollanderYard } from "./yards
 
 interface Inputs {
   startedAt?: number;
+  // Immutable capture replay checks the original closing time. Live sources use the clock.
+  closedAt?: number;
   nowYear: number;
   previousAcceptedCount: number | null;
   previousLiveCount: (publishing: readonly string[]) => Promise<number>;
@@ -48,10 +50,16 @@ async function load(yard: HollanderYard, read: Inputs["readOpening"]) {
   return page;
 }
 
-function checkLifetime(startedAt: number) {
-  const age = Date.now() - startedAt;
+function checkLifetime(startedAt: number, closedAt = Date.now()) {
+  const age = closedAt - startedAt;
 
-  if (!Number.isSafeInteger(startedAt) || age < 0 || age > 2 * 60 * 60 * 1000)
+  if (
+    !Number.isSafeInteger(startedAt) ||
+    !Number.isSafeInteger(closedAt) ||
+    closedAt > Date.now() ||
+    age < 0 ||
+    age > 2 * 60 * 60 * 1000
+  )
     throw new Error(
       "Two-hour census lifetime expired; preserve inventory and restart after inspecting freshness",
     );
@@ -70,7 +78,7 @@ function indexOpenings(options: Inputs, startedAt: number) {
       bytes = 0;
 
     for (const yard of HOLLANDER_YARDS) {
-      checkLifetime(startedAt);
+      checkLifetime(startedAt, options.closedAt);
       const page = await load(yard, options.readOpening);
       total += page.total;
       opening += hollanderPageCount(yard, page.total);
@@ -168,7 +176,7 @@ export function hollanderCensus(options: Inputs) {
     for (const yard of HOLLANDER_YARDS) {
       // Only one yard's native rows and staged publication live here at once.
       const admission = yield* capture(async () => {
-        checkLifetime(startedAt);
+        checkLifetime(startedAt, options.closedAt);
         const opening = await load(yard, options.readOpening);
 
         if (hollanderPageFingerprint(opening).digest !== index.hashes.get(yard.code))
@@ -247,7 +255,7 @@ export function hollanderCensus(options: Inputs) {
         kind: "capture",
         message: "Hollander Stores census exceeds the 32 MiB serialized checkpoint bound",
       });
-    yield* capture(async () => checkLifetime(startedAt));
+    yield* capture(async () => checkLifetime(startedAt, options.closedAt));
 
     if (drifted === HOLLANDER_YARDS.length)
       return yield* new InvalidHollanderCensus({
