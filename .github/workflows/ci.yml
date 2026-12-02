@@ -54,7 +54,7 @@ jobs:
           bun run --cwd apps/hosted/cloud check:model-catalog
       - run: bun run lint
       - run: bun run typecheck
-      - run: bun test scripts/verify-test-shards.test.ts
+      - run: bun test scripts/verify-test-shards.test.ts scripts/rewrite/row52-checkpoint-custody.test.mjs
       # actions.lock pins every action to a commit; rerun gh actions-lock
       # after changing any uses: line.
       - name: Verify the actions lockfile
