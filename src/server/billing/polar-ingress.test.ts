@@ -463,3 +463,83 @@ test("a signed first purchase binds the new account through Polar and admits the
   expect(dispatch).toEqual(["subscription_created", "conversion"]);
   expect((await stored()).rows[0]?.customer_id).toBe(confirmedId);
 });
+
+test("a signed replay of a seeded subscription reserves its checkout against other subscriptions", async () => {
+  await using f = await polarAdmissionDatabase();
+  await f.client.execute(`INSERT INTO polar_admission_subscription VALUES
+    ('seeded','u1','customer1','full-month',NULL),
+    ('other-seeded','u1','customer1','full-month',NULL)`);
+  await f.client.executeMultiple(`
+    INSERT INTO billing_operation VALUES ('u2','checkout_open',NULL,0);
+    INSERT INTO polar_admission_checkout VALUES ('u2','other-owner-checkout');
+  `);
+  const scope = {
+    generation: "handoff-A",
+    environment: "sandbox",
+    organizationId: "org",
+  } as const;
+  const data = receiver({
+    organizationId: "org",
+    products: [{ productId: "full-month", tier: "full" }],
+    admit: (event, tier) => admitPolarEvent(f.db, scope, event, tier),
+    claim: (id, kind, token) => claimPolarEffect(f.db, scope, id, kind, token),
+    finish: (id, kind, token, status) =>
+      finishPolarEffect(f.db, scope, id, kind, token, status),
+    deliver: async ({ kind, token }) => {
+      const evidenceJson = JSON.stringify([kind, token]);
+      return {
+        status: "confirmed",
+        evidenceJson,
+        evidenceSha256: createHash("sha256").update(evidenceJson).digest("hex"),
+      };
+    },
+  });
+  const deliver = (
+    id: string,
+    subscriptionId: string,
+    checkoutId = "shared-checkout",
+  ) => {
+    const body = JSON.stringify({
+      ...created,
+      data: {
+        ...subscription,
+        id: subscriptionId,
+        checkout_id: checkoutId,
+        customer_id: "customer1",
+        product_id: "full-month",
+        customer: {
+          ...customer,
+          id: "customer1",
+          external_id: "u1",
+          organization_id: "org",
+        },
+        product: { ...product, id: "full-month", organization_id: "org" },
+      },
+    });
+    return receivePolarWebhook(request(body, sign(body, undefined, id)), data);
+  };
+
+  expect(
+    (await deliver("wrong-owner", "seeded", "other-owner-checkout")).status,
+  ).toBe(409);
+  for (const id of ["first", "first", "alias"])
+    expect((await deliver(id, "seeded")).status).toBe(200);
+  expect((await deliver("collision", "new-subscription")).status).toBe(409);
+  expect((await deliver("seeded-collision", "other-seeded")).status).toBe(409);
+  expect(
+    (
+      await f.client.execute(
+        "SELECT delivery_id,canonical_delivery_id FROM polar_admission_delivery ORDER BY delivery_id",
+      )
+    ).rows.map(({ delivery_id, canonical_delivery_id }) => ({
+      delivery_id,
+      canonical_delivery_id,
+    })),
+  ).toEqual([
+    { delivery_id: "alias", canonical_delivery_id: "first" },
+    { delivery_id: "first", canonical_delivery_id: "first" },
+  ]);
+  expect(
+    (await f.client.execute("SELECT * FROM polar_admission_effect")).rows,
+  ).toEqual([]);
+});
