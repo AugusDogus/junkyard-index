@@ -24,7 +24,8 @@
     "./urgiis-census": "./src/urgiis/census.ts",
     "./urgiis-snapshot": "./src/urgiis/snapshot.ts",
     "./pullnsave-archive": "./src/pullnsave/archive.ts",
-    "./pullnsave-yards": "./src/pullnsave/yard.ts"
+    "./pullnsave-yards": "./src/pullnsave/yard.ts",
+    "./pullnsave-ordinary": "./src/pullnsave/ordinary.ts"
   },
   "scripts": {
     "canary:build": "bash canary/build.sh",
