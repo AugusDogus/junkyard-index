@@ -20,6 +20,7 @@ export type PullapartDay = typeof PullapartDay.Type;
 
 export const PullapartRun = Schema.Struct({
   ...PullapartDay.fields,
+  workerRunId: Schema.optionalKey(Schema.String.check(Schema.isUUID(4))),
   runId: Schema.NonEmptyString,
   startedAt: Schema.Natural.check(Schema.isLessThanOrEqualTo(8_640_000_000_000_000)),
   rosterDigest: digest,

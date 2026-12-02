@@ -39,6 +39,7 @@ export function runPullapartYard(
           stored.runId !== runId ||
           stored.day !== day ||
           stored.mode !== input.mode ||
+          stored.workerRunId !== input.workerRunId ||
           stored.startedAt !== input.startedAt ||
           stored.rosterDigest !== rosterDigest
         )

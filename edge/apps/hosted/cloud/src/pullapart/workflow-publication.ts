@@ -52,7 +52,7 @@ export function publishWorkflow(
           Effect.gen(function* () {
             const bound =
               yield* sql`SELECT 1 FROM crawl_budget.pullapart_day WHERE day=${run.day}::date
-            AND mode='paired' AND ordinary_run IS NOT NULL AND (sealed_at IS NOT NULL OR (clock_timestamp() AT TIME ZONE 'UTC')::date=day) FOR UPDATE`;
+            AND mode='paired' AND worker_run=${run.workerRunId ?? null}::uuid AND ordinary_run IS NOT NULL AND (sealed_at IS NOT NULL OR (clock_timestamp() AT TIME ZONE 'UTC')::date=day) FOR UPDATE`;
 
             if (!bound.length)
               return yield* workflowError(

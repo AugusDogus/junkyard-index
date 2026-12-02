@@ -137,6 +137,7 @@ export function workerDocument(request: PullapartRequest, result: JointReply) {
 
 export function archivedJointDocument<E>(
   day: string,
+  workerRunId: string,
   request: PullapartRequest,
   archive: NativeArchive<E>,
 ) {
@@ -148,7 +149,7 @@ export function archivedJointDocument<E>(
       Schema.Tuple([Schema.Struct({ id: Schema.String, run: Schema.String })]),
     )(
       yield* sql`SELECT s.attempt_id::text AS id,d.worker_run::text AS run FROM crawl_budget.pullapart_slot s JOIN crawl_budget.pullapart_day d USING(day)
-        WHERE day=${day}::date AND logical_key=${b.logicalKeySha256} AND locator_sha256=${b.locatorSha256} AND accepted AND d.mode='paired'`,
+        WHERE day=${day}::date AND d.worker_run=${workerRunId}::uuid AND logical_key=${b.logicalKeySha256} AND locator_sha256=${b.locatorSha256} AND accepted AND d.mode='paired'`,
     );
 
     const document = yield* readWinner(

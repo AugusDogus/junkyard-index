@@ -52,31 +52,36 @@ export class PullapartDaily extends Cloudflare.Workflow<PullapartDaily>()(
             "Pull-A-Part source Workflow ID must match its UTC day and dispatch mode.",
           );
 
-        if (day.mode === "live")
-          yield* checkpoint(
-            step,
-            "shared-route-coverage",
-            Effect.gen(function* () {
-              const previous = yield* previousSourceYardCounts("pullapart");
-              const codes = new Set(previous.map((yard) => yard.code));
+        const workerRunId =
+          day.mode === "live"
+            ? yield* checkpoint(
+                step,
+                "shared-route-coverage",
+                Effect.gen(function* () {
+                  const previous = yield* previousSourceYardCounts("pullapart");
+                  const codes = new Set(previous.map((yard) => yard.code));
 
-              if (
-                codes.size !== pullapartYardIds.length ||
-                pullapartYardIds.some((id) => !codes.has(String(id)))
+                  if (
+                    codes.size !== pullapartYardIds.length ||
+                    pullapartYardIds.some((id) => !codes.has(String(id)))
+                  )
+                    return yield* workflowError(
+                      "Pull-A-Part requires an accepted source baseline covering all 35 verified yards.",
+                    );
+
+                  return yield* checkPullapartRoutes(day.day);
+                }).pipe(Effect.provide(context.database)),
               )
-                return yield* workflowError(
-                  "Pull-A-Part requires an accepted source baseline covering all 35 verified yards.",
-                );
-              yield* checkPullapartRoutes(day.day);
-            }).pipe(Effect.provide(context.database)),
-          );
+            : undefined;
+
+        const enrolled = workerRunId ? { ...day, workerRunId } : day;
 
         const directory = pullapartRequest.locations();
-        const seal = yield* context.acquire(step, day)(directory);
+        const seal = yield* context.acquire(step, enrolled)(directory);
 
         const read = sealedRead(
           day.day,
-          context.archive(day),
+          context.archive(enrolled),
           new Map([[requestHash(day.day, directory), seal]]),
         );
 
@@ -117,7 +122,7 @@ export class PullapartDaily extends Cloudflare.Workflow<PullapartDaily>()(
               return yield* workflowError(
                 "Pull-A-Part start receipt differs from the source day or directory.",
               );
-            const run = { ...day, runId, startedAt: start.startedAt, rosterDigest };
+            const run = { ...enrolled, runId, startedAt: start.startedAt, rosterDigest };
             yield* context.store.put(prefix + "/run.json", JSON.stringify(run));
 
             return run;
