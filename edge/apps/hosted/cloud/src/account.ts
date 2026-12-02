@@ -15,6 +15,7 @@ import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { accountSession, sessionIdentity } from "./account/session.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { Account } from "./infrastructure/account-worker.ts";
+import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { accountBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
 
 const keyName = "PARALLEL_AUTH_SECRET";
@@ -49,6 +50,7 @@ export default Account.make(
       main: import.meta.url,
       workersDev: false,
       build: accountBuild,
+      ...(yield* workerArtifact("ACCOUNT", "account.js")),
       compatibility: marketingCompatibility,
       env: Option.isSome(billingConfig)
         ? { ...env, [sandboxBillingKey]: billingConfig.value }
