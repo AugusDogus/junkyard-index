@@ -85,7 +85,7 @@ const native = Schema.Struct({
   yards: Schema.Literal(35),
 });
 
-export function completeRoster(codes: readonly string[]) {
+function completeRoster(codes: readonly string[]) {
   const found = new Set(codes);
 
   return (

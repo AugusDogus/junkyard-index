@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import { pullapartYardIds } from "./workflow-roster.ts";
 
-export class PullapartWorkflowError extends Schema.TaggedError<PullapartWorkflowError>()(
+class PullapartWorkflowError extends Schema.TaggedError<PullapartWorkflowError>()(
   "PullapartWorkflowError",
   { message: Schema.String },
 ) {}

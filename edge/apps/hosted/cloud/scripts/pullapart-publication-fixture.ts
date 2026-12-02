@@ -48,7 +48,7 @@ export function vehicle(locationId: number, index: number) {
   } satisfies PullapartYardArtifact["closure"]["vehicles"][number];
 }
 
-export function yardFixture(run: PullapartRun, id: number): PullapartYardArtifact {
+function yardFixture(run: PullapartRun, id: number): PullapartYardArtifact {
   const total =
     new Map([
       [3, 1001],
