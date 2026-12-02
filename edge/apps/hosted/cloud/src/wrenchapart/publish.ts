@@ -15,15 +15,20 @@ import {
   stageSourceCensusPart,
 } from "../publication/source.ts";
 
-const Manifest = Schema.fromJsonString(
-  Schema.Struct({
-    source: Schema.Literal("wrenchapart"),
-    day: CensusIdentity.fields.day,
-    runId: CensusIdentity.fields.runId,
-    startedAt: CensusPlan.fields.startedAt,
-    responses: WrenchApartResponses,
-  }),
-);
+export const WrenchApartManifest = Schema.Struct({
+  source: Schema.Literal("wrenchapart"),
+  day: CensusIdentity.fields.day,
+  runId: CensusIdentity.fields.runId,
+  startedAt: CensusPlan.fields.startedAt,
+  responses: WrenchApartResponses,
+  ordinary: Schema.optionalKey(
+    Schema.Struct({
+      ...CensusPlan.fields.ordinaryClock.schema.fields,
+      uniqueVehicles: CensusPlan.fields.expected.fields.unique,
+      vinYardSha256: CensusIdentity.fields.closureSha256,
+    }),
+  ),
+});
 
 function* yardParts(census: WrenchApartYardCensus, ordinal: number): Generator<CensusPart> {
   const { yard, rejected, duplicates } = census;
@@ -51,9 +56,12 @@ export const publishWrenchApartArchive = Effect.fnUntraced(function* (
   manifestJson: string,
   closureSha256: string,
 ) {
-  const manifest = yield* Schema.decodeUnknownEffect(Manifest)(manifestJson, {
-    onExcessProperty: "error",
-  });
+  const manifest = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(WrenchApartManifest))(
+    manifestJson,
+    {
+      onExcessProperty: "error",
+    },
+  );
 
   if (censusPartDigest(manifest) !== closureSha256)
     return yield* conflict("The Wrench-A-Part response manifest differs from the sealed day.");
@@ -62,7 +70,7 @@ export const publishWrenchApartArchive = Effect.fnUntraced(function* (
   const identity = { source, day, runId, closureSha256 };
   const yards: CensusPlan["yards"][number][] = [];
   const hashes: string[] = [];
-  const unique = new Set<string>();
+  const owners = new Map<string, string>();
   const totals = { raw: 0, rejected: 0, reportedDuplicates: 0 };
 
   // Verify the whole census before opening a run. Keep one yard in memory and
@@ -77,23 +85,48 @@ export const publishWrenchApartArchive = Effect.fnUntraced(function* (
       for (const part of yardParts(census, hashes.length)) {
         hashes.push(censusPartDigest(part));
 
-        for (const { vin } of part.vehicles) unique.add(vin);
+        for (const { vin, locationCode } of part.vehicles)
+          if (!owners.has(vin)) owners.set(vin, locationCode);
       }
     }),
   );
+
+  const { ordinary } = manifest;
+
+  if (
+    ordinary &&
+    (owners.size !== ordinary.uniqueVehicles ||
+      censusPartDigest([...owners].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) !==
+        ordinary.vinYardSha256)
+  )
+    return yield* conflict(
+      "Wrench-A-Part native VIN and yard membership differs from the accepted ordinary source run.",
+    );
 
   const roster = yield* Schema.decodeUnknownEffect(CensusPlan.fields.yards)(yards);
   const existing = yield* readSourceCensusPlan(identity);
   const priorAccepted = existing?.priorAccepted ?? (yield* scopedSourcePrior(source, roster));
 
-  const plan = yield* Schema.decodeUnknownEffect(CensusPlan)({
+  const base = {
     ...identity,
     startedAt,
-    expected: { ...totals, processed: totals.raw, unique: unique.size },
+    expected: { ...totals, processed: totals.raw, unique: owners.size },
     yards: roster,
     priorAccepted,
     parts: hashes,
-  });
+  };
+
+  const plan = yield* Schema.decodeUnknownEffect(CensusPlan)(
+    ordinary
+      ? {
+          ...base,
+          ordinaryClock: {
+            commitStartedAt: ordinary.commitStartedAt,
+            publishedAt: ordinary.publishedAt,
+          },
+        }
+      : base,
+  );
 
   yield* openSourceCensus(plan);
 

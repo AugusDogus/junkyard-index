@@ -69,12 +69,30 @@ function responses(yards: typeof roster) {
   }));
 }
 
+function ordinary(yards: typeof roster) {
+  const members = yards.flatMap(({ id, accepted: n }) =>
+    Array.from({ length: n }, (_, i) => [vin(id, i), String(id)]),
+  );
+
+  const vinYardSha256 = censusPartDigest(
+    members.sort(([a], [b]) => (a && b ? (a < b ? -1 : a > b ? 1 : 0) : 0)),
+  );
+
+  return {
+    commitStartedAt: startedAt + 60_000,
+    publishedAt: startedAt + 120_000,
+    uniqueVehicles: members.length,
+    vinYardSha256,
+  };
+}
+
 const manifest = {
   source: "wrenchapart",
   day: "2026-11-30",
   runId: "wrenchapart-rehearsal",
   startedAt,
   responses: responses(roster),
+  ordinary: ordinary(roster),
 };
 
 function publish(data: typeof manifest, unavailableOnRead: number | null = null) {
@@ -115,16 +133,29 @@ const verify = Effect.gen(function* () {
   yield* projectSearchRows(sql`inventory.vehicle v`);
   yield* publishFacetCounts;
 
+  const partialYards = roster.slice(0, -1);
+
   const partial = {
     ...manifest,
     runId: "partial-roster",
-    responses: responses(roster.slice(0, -1)),
+    responses: responses(partialYards),
+    ordinary: ordinary(partialYards),
   };
 
   const refused = yield* Effect.result(publish(partial));
   assert(Result.isFailure(refused));
   assert.match(refused.failure.message, /existing source yard/);
   assert.deepEqual(yield* sql`SELECT yard FROM inventory.crawl_publication`, []);
+
+  const unmatched = yield* Effect.result(
+    publish({
+      ...manifest,
+      ordinary: { ...manifest.ordinary, vinYardSha256: "0".repeat(64) },
+    }),
+  );
+
+  assert(Result.isFailure(unmatched));
+  assert.match(unmatched.failure.message, /membership differs/);
 
   const retry = yield* Effect.result(publish(manifest, 28));
   assert(Result.isFailure(retry));
@@ -143,6 +174,21 @@ const verify = Effect.gen(function* () {
   assert.equal(published.observed, accepted);
   assert.equal(published.yards, roster.length);
   assert.deepEqual(yield* publish(manifest), published);
+  assert.deepEqual(
+    yield* sql`SELECT first_seen_at::float8 AS stamp FROM inventory.vehicle WHERE vin=${vin(2, 2)}`,
+    [{ stamp: manifest.ordinary.commitStartedAt }],
+  );
+  assert.deepEqual(
+    yield* sql`SELECT plan->'ordinaryClock' AS clock FROM inventory.source_census WHERE run_id=${manifest.runId}`,
+    [
+      {
+        clock: {
+          commitStartedAt: manifest.ordinary.commitStartedAt,
+          publishedAt: manifest.ordinary.publishedAt,
+        },
+      },
+    ],
+  );
 
   assert.deepEqual(
     yield* sql`SELECT yard,accepted,observed FROM inventory.crawl_publication ORDER BY yard::integer`,
