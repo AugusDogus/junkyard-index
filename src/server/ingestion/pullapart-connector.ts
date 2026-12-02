@@ -106,7 +106,7 @@ export function streamPullapartInventoryWithRequestGate<E, R>(
           continue;
         }
         cursor = {
-          source: "pullapart",
+          ...startAfter,
           locationId: location.locationID,
           makeId: make.makeID,
         };
@@ -199,6 +199,13 @@ export function streamPullapartInventoryWithRequestGate<E, R>(
             }).pipe(
               Effect.catchAll((error) =>
                 Effect.gen(function* () {
+                  if (startAfter.pair)
+                    return yield* Effect.fail(
+                      new PullapartProviderError({
+                        cursor: cursorPrefix,
+                        cause: error,
+                      }),
+                    );
                   const message = `[Pull-A-Part] Vehicle enrichment failed loc=${row.locID} ticket=${row.ticketID} line=${row.lineID}: ${error.message}`;
                   yield* Effect.logWarning(message);
                   errors.push(message);

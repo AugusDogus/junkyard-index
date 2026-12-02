@@ -190,7 +190,12 @@ validateDurableIngestionSourcesStep.maxRetries = 2;
 
 export async function runDurableSourceChunkStep<
   Source extends DurableIngestionSource,
->(runId: string, cursor: DurableWorkflowCursor<Source>, admitted?: HostClaims) {
+>(
+  runId: string,
+  cursor: DurableWorkflowCursor<Source>,
+  admitted?: HostClaims,
+  workflowRunId?: string,
+) {
   "use step";
 
   console.info("[Workflow] Starting source chunk", {
@@ -209,8 +214,11 @@ export async function runDurableSourceChunkStep<
     runDurableSourceChunk<Source>({
       runId,
       cursor: requestedCursor,
+      workflowRunId,
       ...(step
-        ? { deliveryStep: { runId, stepId: step.stepId, attempt: step.attempt } }
+        ? {
+            deliveryStep: { runId, stepId: step.stepId, attempt: step.attempt },
+          }
         : {}),
       ...(admitted
         ? {

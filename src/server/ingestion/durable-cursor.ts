@@ -1,3 +1,4 @@
+import { pullapartPair } from "./pullapart-pair";
 import { AlsautoCursor } from "./alsauto-cursor";
 import { HarrysCursor } from "./harrys-cursor";
 import { BudgetCursor } from "./budget-cursor";
@@ -230,28 +231,18 @@ function defineScalarCursor<
   };
 }
 
-function definePairCursor<
-  Source extends IngestionSource,
-  Cursor extends SourceCursor<Source>,
->(
-  source: Source,
-  schema: z.ZodType<Cursor, z.ZodTypeDef, unknown>,
-  fromPair: (first: number, second: number) => Cursor,
-  toPair: (cursor: Cursor) => readonly [number, number],
-): DurableCursorDefinition<Cursor> {
-  return {
-    parse: (value) => {
-      const [first, second] = parsePair(value, source);
-      return parseWithSchema(source, schema, fromPair(first, second), value);
-    },
-    serialize: (cursor) => {
-      const [first, second] = toPair(
-        parseWithSchema(source, schema, cursor, JSON.stringify(cursor)),
-      );
-      return `${first}:${second}`;
-    },
-  };
-}
+const pullapartCursorSchema = z
+  .object({
+    source: z.literal("pullapart"),
+    locationId: NonNegativeIntegerSchema,
+    makeId: NonNegativeIntegerSchema,
+    pair: pullapartPair.optional(),
+  })
+  .strict();
+const pairedCursor = defineJsonCursor(
+  "pullapart",
+  pullapartCursorSchema.required({ pair: true }),
+);
 
 const PypInitialCursorSchema = z
   .object({
@@ -495,16 +486,19 @@ const DURABLE_CURSOR_DEFINITIONS = {
       return autorecyclerJsonCursor.parse(value);
     },
   },
-  pullapart: definePairCursor(
-    "pullapart",
-    z.object({
-      source: z.literal("pullapart"),
-      locationId: NonNegativeIntegerSchema,
-      makeId: NonNegativeIntegerSchema,
-    }),
-    (locationId, makeId) => ({ source: "pullapart", locationId, makeId }),
-    (cursor) => [cursor.locationId, cursor.makeId],
-  ),
+  pullapart: {
+    parse(value: string): z.infer<typeof pullapartCursorSchema> {
+      if (value.startsWith("{")) return pairedCursor.parse(value);
+      const [locationId, makeId] = parsePair(value, "pullapart");
+      return { source: "pullapart", locationId, makeId };
+    },
+    serialize(cursor: z.infer<typeof pullapartCursorSchema>) {
+      const parsed = pullapartCursorSchema.parse(cursor);
+      return parsed.pair
+        ? pairedCursor.serialize({ ...parsed, pair: parsed.pair })
+        : `${parsed.locationId}:${parsed.makeId}`;
+    },
+  },
   upullitne: defineScalarCursor(
     "upullitne",
     z.object({

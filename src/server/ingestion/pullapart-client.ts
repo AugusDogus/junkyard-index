@@ -1,3 +1,4 @@
+import { currentPullapartRelay } from "./pullapart-relay";
 import { observedPullapartFetch } from "./pullapart-wire-census";
 import { Data, Effect, Schema } from "effect";
 import {
@@ -44,15 +45,20 @@ function pullapartJsonRequest<T, I, R>(params: {
   requestGate?: PullapartRequestGate;
 }): Effect.Effect<T, Error, R> {
   return Effect.gen(function* () {
-    const budget = yield* Effect.try({
-      try: configuredPullapartBudget,
+    const dispatch = yield* Effect.try({
+      try: () => {
+        const relay = currentPullapartRelay();
+        if (relay) return relay;
+        const budget = configuredPullapartBudget();
+        return budget ? pullapartDispatch(budget) : observedPullapartFetch();
+      },
       catch: (cause) =>
         cause instanceof Error
           ? cause
           : new Error("Invalid Pull-A-Part budget configuration."),
     });
     return yield* fetchProviderJson({
-      dispatch: budget ? pullapartDispatch(budget) : observedPullapartFetch(),
+      dispatch,
       url: params.url,
       yard: params.yard,
       context: params.context,

@@ -1,3 +1,4 @@
+import { withPullapartRelay } from "./pullapart-relay";
 import { scheduleBristolMirror } from "./bristol-forward-retention";
 import { bristolDeliveryWriter } from "./bristol-delivery-store";
 import {
@@ -220,6 +221,7 @@ export async function runDurableSourceChunk<
   runId: string;
   cursor: DurableCursorFor<Source>;
   deliveryStep?: BristolStep;
+  workflowRunId?: string;
   /** Whether the run may fetch from `cursor`'s hosts; absent, it always may. */
   mayFetch?: (cursor: DurableCursorFor<Source>) => boolean;
 }): Promise<
@@ -236,9 +238,19 @@ export async function runDurableSourceChunk<
   if (params.mayFetch && !params.mayFetch(params.cursor))
     return { status: "unadmitted", cursor: params.cursor };
 
-  const fetched = await fetchWithCrawlEvidence(
-    params.cursor,
-    params.deliveryStep,
+  const fetchChunk = () =>
+    fetchWithCrawlEvidence(params.cursor, params.deliveryStep);
+  const cursor: import("./durable-cursor").DurableSourceCursor = params.cursor;
+  const fetched = await (
+    cursor.source === "pullapart" && cursor.pair
+      ? withPullapartRelay(
+          cursor.pair,
+          cursor,
+          params.workflowRunId,
+          await repository.getRun(params.runId),
+          fetchChunk,
+        )
+      : fetchChunk()
   ).catch(async (error: unknown) => {
     const deferral = ProviderChunkClock.deferralOf(error);
     if (deferral)
