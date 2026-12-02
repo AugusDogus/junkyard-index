@@ -1,3 +1,4 @@
+import { hollanderCardPolicy } from "./hollander.ts";
 import type { NativeAttempt } from "./contract.ts";
 
 const jsonLimit = 8 * 1024 * 1024;
@@ -160,6 +161,8 @@ function autoRecycler(a: NativeAttempt, u: URL): Policy | null {
 
 export function archivePolicy(a: NativeAttempt): Policy | null {
   const u = new URL(a.url);
+
+  if (a.source === "hollanderstores") return hollanderCardPolicy(a);
 
   if (a.source === "autorecycler") return autoRecycler(a, u);
 

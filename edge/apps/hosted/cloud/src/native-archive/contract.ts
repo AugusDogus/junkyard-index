@@ -2,7 +2,14 @@ import { Option, Schema } from "effect";
 import type { HttpServerRequest } from "effect/http";
 import { sha256 } from "./body.ts";
 
-export const NativeSource = Schema.Literals(["row52", "pullapart", "autorecycler", "chesterfield"]);
+export const NativeSource = Schema.Literals([
+  "row52",
+  "pullapart",
+  "autorecycler",
+  "chesterfield",
+  "hollanderstores",
+]);
+
 export const uuid = Schema.String.check(Schema.isUUID(4), Schema.isPattern(/^[a-f0-9-]+$/));
 export const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const day = Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/));
