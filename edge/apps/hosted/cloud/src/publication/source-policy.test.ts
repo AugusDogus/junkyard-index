@@ -91,3 +91,23 @@ test("Calton requires its sole reviewed yard and the accepted source floor", () 
     fails({ ...candidate, expected: { raw: 4_182, processed: 4_182, rejected: 0, unique: 4_182 } }),
   ).toBe(true);
 });
+
+test("Northwest qualifies only the Anchorage yard and holds inventories below 2229 donors", () => {
+  const candidate = Schema.decodeUnknownSync(CensusPlan)({
+    ...plan,
+    source: "northwest",
+    priorAccepted: 4458,
+    yards: [{ code: "anchorage", disposition: "accepted" }],
+    expected: { raw: 2229, processed: 2229, rejected: 0, unique: 2229 },
+  });
+
+  expect(fails(candidate)).toBe(false);
+  expect(fails({ ...candidate, yards: [{ code: "other", disposition: "accepted" }] })).toBe(true);
+  expect(
+    fails({
+      ...candidate,
+      priorAccepted: 1,
+      expected: { raw: 2228, processed: 2228, rejected: 0, unique: 2228 },
+    }),
+  ).toBe(true);
+});

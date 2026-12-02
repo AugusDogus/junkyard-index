@@ -20,6 +20,8 @@
     "./calton-census": "./src/calton/census.ts",
     "./calton-ordinary": "./src/calton/ordinary.ts",
     "./calton-yard": "./src/calton/yard.ts",
+    "./northwest-ordinary": "./src/northwest/ordinary.ts",
+    "./northwest-yard": "./src/northwest/yard.ts",
     "./chasencars-documents": "./src/chasencars/documents.ts",
     "./chasencars-census": "./src/chasencars/census.ts",
     "./wrenchapart-census": "./src/wrenchapart/census.ts",

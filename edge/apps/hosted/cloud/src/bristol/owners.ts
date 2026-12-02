@@ -24,7 +24,7 @@ const aboveChesterfield = [
   "vanderhaags",
 ];
 
-const aboveCalton = [
+const aboveNorthwest = [
   ...aboveChesterfield,
   "chesterfield",
   "utpap",
@@ -59,6 +59,10 @@ const aboveCalton = [
   "clearsalvage",
   "aplus",
   "central",
+];
+
+const aboveCalton = [
+  ...aboveNorthwest,
   "northwest",
   "coutu",
   "kodak",
@@ -129,6 +133,10 @@ export function keepsWrenchApartVin(source: string) {
 
 export function keepsChesterfieldVin(source: string) {
   return aboveChesterfield.includes(source);
+}
+
+export function keepsNorthwestVin(source: string) {
+  return aboveNorthwest.includes(source);
 }
 
 export function keepsCaltonVin(source: string) {

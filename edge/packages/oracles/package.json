@@ -39,6 +39,7 @@
     "capture:yard-context": "bun src/capture-yard-context.ts",
     "capture:calton-ordinary": "bun src/capture-calton-ordinary.ts",
     "judge:calton-ordinary": "bun src/judge-calton-ordinary.ts",
+    "stage:northwest-archive": "bun src/stage-northwest-archive.ts",
     "stage:calton-archive": "bun src/stage-calton-archive.ts",
     "judge:calton-crawl": "bun src/judge-calton-crawl.ts",
     "judge:chasencars-crawl": "bun src/judge-chasencars-crawl.ts",
