@@ -222,7 +222,7 @@ function records(count: number): AeroRecord[] {
 test("Aero blocks duplicate stock identities", async () => {
   const rows = records(2).map((r) => ({ ...r, stock: aeroTestRecord.stock }));
   mockInventory({ records: rows });
-  await expect(run()).rejects.toThrow("duplicate stock/VIN identities");
+  await expect(run()).rejects.toThrow("one stock number on more than one row");
 });
 
 test("Aero rejects every row of a VIN listed under different stocks and keeps the rest of the yard", async () => {

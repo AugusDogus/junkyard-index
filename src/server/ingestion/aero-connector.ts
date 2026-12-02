@@ -94,7 +94,9 @@ export function streamAeroInventoryWithRequestGate<E, R>(
           const vin = inventoryVin(record.vin, record.year);
           const stock = parseAeroStockNumber(record.stock);
           if (stock !== null && stocks.has(stock))
-            throw new Error("Aero catalog has duplicate stock/VIN identities");
+            throw new Error(
+              "Aero catalog lists one stock number on more than one row",
+            );
           if (stock) stocks.add(stock);
           if (vin !== null && vins.has(vin)) sharedVins.add(vin);
           if (vin) vins.add(vin);
