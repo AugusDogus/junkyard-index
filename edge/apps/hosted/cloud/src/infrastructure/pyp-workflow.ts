@@ -3,12 +3,12 @@ import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect } from "effect";
 import { PypDailyError } from "@junkyard-index/crawlers/pyp-daily";
 import { type PypArchiveStore, type PypReplay, replayPypArchive } from "../pyp/archive.ts";
-import { crawlReceipts } from "./crawl-receipts.ts";
+import { pypReceipts } from "./pyp-receipts.ts";
 
 export class PypDaily extends Cloudflare.Workflow<PypDaily>()(
   "PypDaily",
   Effect.gen(function* () {
-    const bucket = yield* Cloudflare.R2.ReadWriteBucket(crawlReceipts).pipe(
+    const bucket = yield* Cloudflare.R2.ReadWriteBucket(yield* pypReceipts).pipe(
       Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
     );
 

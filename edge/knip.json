@@ -1,6 +1,9 @@
 {
   "ignore": [".agents/**", "tools/oxlint/anti-slop/**"],
   "workspaces": {
+    "apps/hosted/cloud": {
+      "entry": ["alchemy.pyp.ts", "scripts/build-pyp-workers.ts"]
+    },
     "apps/hosted/cloud/web": {
       "entry": ["src/implementation/router.tsx"],
       "ignoreIssues": {

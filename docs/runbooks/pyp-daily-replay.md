@@ -4,7 +4,7 @@ The November 30 reconciled inventory contained 72,712 PYP vehicles at 60 physica
 
 ## Source contract
 
-The ordinary Vercel crawler can upload immutable native bodies and checkpoint links to the dedicated `junkyard-index-native-receipts` Worker. Provision the receiver with the parallel stack's named Alchemy profile and `--stage parallel`. The Worker exposes its workers.dev URL when `PYP_NATIVE_ARCHIVE_KEY` is set to a 32-byte lowercase hexadecimal secret. Configure the same secret on the ordinary crawler. An absent key leaves the receiver private.
+The ordinary Vercel crawler can upload immutable native bodies and checkpoint links to the dedicated `junkyard-index-native-receipts` Worker. Provision the receiver with the [private PYP stack](pyp-private-release.md). The Worker exposes its workers.dev URL when `PYP_NATIVE_ARCHIVE_KEY` is set to a 32-byte lowercase hexadecimal secret. Configure the same secret on the ordinary crawler. An absent key leaves the receiver private.
 
 The upload address is `https://junkyard-index-native-receipts.augusdogus.workers.dev/v1/pyp/<UTC-day>/<ordinary-run-UUID>/<kind>/<sha256>`. Send a bearer-authenticated PUT with the original bytes. The receiver accepts up to 8 MiB for `bodies` and 128 KiB for `checkpoints`. It writes once under `archive/pyp/` in CrawlReceipts, reads the object back and returns 204 with its quoted SHA-256 ETag. A source-owned day close must separately join the winning checkpoint chain to the accepted ordinary publication before it can write a trusted manifest.
 
@@ -20,4 +20,4 @@ Under `staging/pyp/<day>/<runId>/`, the Workflow claims the manifest, stages the
 
 Run `bash scripts/rewrite/pyp-sample.sh` from a checkout with the pinned references and frozen dependencies. The dated Riverside fixture preserves one location and two original vehicle rows from the first page. The legacy decoder and candidate agreed on all 13 yard fields and all 50 vehicle fields. The fixture supplies zero complete original pages, zero complete yard censuses and zero accepted live days.
 
-The full original requests, a sealed ordinary day, an independently reconciled per-yard Postgres publication and complete per-yard physical timing remain outstanding. The prospective Workflow can process such a day when its immutable source receipts are available. It was verified offline against a synthetic archive. Incremental fixed cost is $0/month until deployment.
+The full original requests, a sealed ordinary day, an independently reconciled per-yard Postgres publication and complete per-yard physical timing remain outstanding. The prospective Workflow can process such a day when its immutable source receipts are available. An isolated synthetic Cloudflare replay completed 20 page steps for 20 stores. Its result matched the independent ordinary-byte witness. This private replay adds $0 in fixed monthly infrastructure cost. Worker, Workflow and R2 usage are metered.
