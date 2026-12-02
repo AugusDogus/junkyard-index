@@ -103,6 +103,31 @@ export function fixture(blocked?: BlockedRetry) {
     sha256: hash(result.toString()),
   };
   const step = { stepId, attempt };
+  const deploymentId = "dpl_fixture",
+    workflowRunId = "native-legacy";
+  const chunk =
+    "step//./src/workflows/vehicle-steps//runDurableSourceChunkStep";
+  const originalSteps = [
+    { stepId, runId: workflowRunId, stepName: chunk, status: "completed" },
+  ];
+  const originalEvents = [
+    "run_created",
+    "step_created",
+    "step_started",
+    "step_completed",
+    "run_completed",
+  ].map((eventType, i) => ({
+    deploymentId,
+    runId: workflowRunId,
+    eventType,
+    eventId: "id-" + i,
+    createdAt: new Date(startedAt + i * 10000 - 20000).toISOString(),
+    correlationId: eventType.startsWith("step_") ? stepId : workflowRunId,
+    stepName: eventType === "step_created" ? chunk : null,
+  }));
+  const workflowSteps = encode(originalSteps),
+    workflowEvents = encode(originalEvents);
+
   const window = {
     from: day + "T00:00:00.000Z",
     until: "2026-12-01T00:13:20.000Z",
@@ -185,6 +210,10 @@ export function fixture(blocked?: BlockedRetry) {
     unresolvedDeliveries: 0,
   };
   return {
+    originalSteps,
+    originalEvents,
+    workflowSteps,
+    workflowEvents,
     ledgerData,
     hostReport,
     window,
@@ -225,6 +254,11 @@ export function fixture(blocked?: BlockedRetry) {
       runId,
       workflowRunId: "native-legacy",
       workerVersionId: "deployed",
+      listings: {
+        deploymentId,
+        stepsSha256: hash(workflowSteps.toString()),
+        eventsSha256: hash(workflowEvents.toString()),
+      },
       steps: [step],
     },
     receipts: [

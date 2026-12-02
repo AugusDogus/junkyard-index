@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { expect, test } from "bun:test";
 import { fixture, encode, hash, reportCapture } from "./pyp-field-fixture";
 import { judgePypField } from "./judge-pyp-field";
@@ -285,4 +286,121 @@ test("a blocked alias holds every alias, honoring Retry-After and the longer sto
       "Retry-After",
     );
   }
+});
+
+test("derives chunk ordinals from all-page Vercel starts and validates explicit attempts", () => {
+  const f = fixture();
+  const start = f.originalEvents[2];
+  const s = f.originalSteps[0];
+  if (!start || !s) throw Error("Missing test start.");
+  const retry = {
+    ...start,
+    eventType: "step_retrying",
+    eventId: "retry",
+    createdAt: "2026-11-30T07:00:02Z",
+    attempt: 1,
+  };
+  const second = {
+    ...start,
+    eventId: "second",
+    createdAt: "2026-11-30T07:00:03Z",
+    eventData: { attempt: 2 },
+  };
+  const verify = (
+    steps: unknown,
+    events: unknown,
+    projected?: typeof f.roster.steps,
+    receipts = f.receipts,
+  ) => {
+    const workflowSteps = encode(steps),
+      workflowEvents = encode(events);
+    return judgePypField({
+      ...f,
+      workflowSteps,
+      workflowEvents,
+      receipts,
+      roster: {
+        ...f.roster,
+        steps: projected,
+        listings: {
+          ...f.roster.listings,
+          stepsSha256: hash(workflowSteps.toString()),
+          eventsSha256: hash(workflowEvents.toString()),
+        },
+      },
+    });
+  };
+  expect(verify([{ ...s, attempt: null }], f.originalEvents).sourceSteps).toBe(
+    1,
+  );
+  expect(() =>
+    verify(
+      [s],
+      f.originalEvents.filter((e) => e !== start),
+    ),
+  ).toThrow("attempt history");
+  expect(() => verify([s], [...f.originalEvents, start])).toThrow("Duplicate");
+  expect(() =>
+    verify(
+      [s],
+      f.originalEvents.map((e) =>
+        e === start ? { ...e, deploymentId: "foreign" } : e,
+      ),
+    ),
+  ).toThrow("deployment");
+  expect(() =>
+    verify(
+      [s],
+      f.originalEvents.map((e) =>
+        e === start ? { ...e, correlationId: "missing" } : e,
+      ),
+    ),
+  ).toThrow("matching step");
+  expect(() =>
+    verify([{ ...s, attempt: 1 }], [...f.originalEvents, second, retry]),
+  ).toThrow("attempt history");
+  expect(() =>
+    verify([s], [...f.originalEvents, { ...second, attempt: 1 }, retry]),
+  ).toThrow("explicit attempt");
+  expect(() =>
+    verify(
+      [s],
+      [
+        ...f.originalEvents,
+        second,
+        { ...retry, createdAt: second.createdAt.replace("03Z", "05Z") },
+      ],
+    ),
+  ).toThrow("chronology");
+  expect(() =>
+    verify([s], [...f.originalEvents, second, retry], f.roster.steps),
+  ).toThrow("Projected roster");
+  expect(() => verify([s], [...f.originalEvents, second, retry])).toThrow(
+    "roster exceeds retained receipts",
+  );
+  const original = f.receipts[0];
+  if (!original) throw Error("Missing source receipt.");
+  const invocation = randomUUID(),
+    key = hash(JSON.stringify([f.roster.runId, s.stepId, 2]));
+  const emptyRetry = {
+    pathname:
+      "rewrite/pyp/physical/v1/" +
+      f.roster.day +
+      "/" +
+      key +
+      "/" +
+      invocation +
+      ".json",
+    body: { ...original.body, attempt: 2, invocation, calls: [] },
+  };
+  const reconciled = verify(
+    [{ ...s, attempt: 2 }],
+    [...f.originalEvents, second, retry],
+    undefined,
+    [original, emptyRetry],
+  );
+  expect(reconciled).toMatchObject({ sourceSteps: 2, physicalSends: 3 });
+  expect(() => judgePypField({ ...f, workflowEvents: encode([]) })).toThrow(
+    "digest",
+  );
 });

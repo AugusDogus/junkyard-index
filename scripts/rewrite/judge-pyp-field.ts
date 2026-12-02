@@ -1,3 +1,4 @@
+import { pypWorkflowAttempts, workflowListings } from "./pyp-workflow-attempts";
 import { verifyPypCooldownLedger } from "./pyp-cooldown-ledger";
 import { pypHost, verifyPypTrafficArchive } from "./pyp-ordinary-traffic";
 import { createHash } from "node:crypto";
@@ -70,7 +71,8 @@ const roster = z.object({
   day,
   workflowRunId: z.string().min(1),
   workerVersionId: z.string().min(1),
-  steps: z.array(step).min(1),
+  listings: workflowListings,
+  steps: z.array(step).min(1).optional(),
 });
 const worker = z.object({
   versionId: z.string().min(1),
@@ -100,6 +102,8 @@ function requireEvidence(ok: boolean, message: string): asserts ok {
 export function judgePypField(files: {
   close: unknown;
   roster: unknown;
+  workflowSteps: Uint8Array;
+  workflowEvents: Uint8Array;
   receipts: unknown;
   instance: unknown;
   manifest: Uint8Array;
@@ -156,11 +160,22 @@ export function judgePypField(files: {
     "Worker history lacks the exact output of every winning page step.",
   );
 
-  const pending = new Set(history.steps.map((s) => stepKey(raw.runId, s)));
-  requireEvidence(
-    pending.size === history.steps.length,
-    "Repeated step in native roster.",
+  const attempts = pypWorkflowAttempts(
+    source.workflowRunId,
+    history.listings,
+    files.workflowSteps,
+    files.workflowEvents,
   );
+  const pending = new Set(attempts.map((s) => stepKey(raw.runId, s)));
+  if (history.steps) {
+    const projected = new Set(history.steps.map((s) => stepKey(raw.runId, s)));
+    requireEvidence(
+      projected.size === history.steps.length &&
+        projected.size === pending.size &&
+        [...projected].every((k) => pending.has(k)),
+      "Projected roster differs from Vercel step_started events.",
+    );
+  }
   const calls = new Map<
     string,
     { step: string; index: number; call: z.infer<typeof call> }
@@ -324,6 +339,8 @@ if (import.meta.main) {
         ledgerManifest: await json("ledger.json.manifest.json"),
         ordinaryManifest: await json("ordinary.json.manifest.json"),
         roster: await json("roster.json"),
+        workflowSteps: await read("workflow-steps.original.json"),
+        workflowEvents: await read("workflow-events.original.json"),
         receipts: await json("receipts.json"),
         instance: await json("instance.json"),
         manifest: await read("manifest.json"),
