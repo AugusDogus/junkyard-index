@@ -3,10 +3,14 @@ import * as Cloudflare from "alchemy/Cloudflare";
 import { Config, Effect, Schema } from "effect";
 import { nativeReadBucket } from "../native-archive/bucket.ts";
 import { partsGaloreEnrollment, PartsGaloreDemand } from "../partsgalore/day.ts";
-import { readPartsGalore } from "../partsgalore/ordinary.ts";
+import { readPartsGalore } from "../partsgalore/reader.ts";
 import { partsGalorePublication } from "../partsgalore/publication.ts";
 import { conflict } from "../publication/source-policy.ts";
-import { openSourceCensus, publishSourceCensus, stageSourceCensusPart } from "../publication/source.ts";
+import {
+  openSourceCensus,
+  publishSourceCensus,
+  stageSourceCensusPart,
+} from "../publication/source.ts";
 import { connectRequestDatabase } from "./database.ts";
 
 const shared = { stack: "junkyard-index-rewrite", stage: "parallel" };
@@ -38,7 +42,9 @@ export class PartsGaloreDaily extends Cloudflare.Workflow<PartsGaloreDaily>()(
         const event = yield* Cloudflare.Workflows.WorkflowEvent;
 
         if (event.instanceId !== instanceId(demand))
-          return yield* conflict("Parts Galore Workflow instance must identify its enrolled day and run.");
+          return yield* conflict(
+            "Parts Galore Workflow instance must identify its enrolled day and run.",
+          );
 
         const step = yield* Cloudflare.Workflows.WorkflowStep;
         const { manifest, parts } = yield* partsGalorePublication(demand, archive).pipe(
@@ -47,7 +53,10 @@ export class PartsGaloreDaily extends Cloudflare.Workflow<PartsGaloreDaily>()(
 
         const { source, day, runId, closureSha256 } = manifest;
         const identity = { source, day, runId, closureSha256 };
-        yield* step.do({ name: "open", effect: openSourceCensus(manifest).pipe(Effect.provide(database)) });
+        yield* step.do({
+          name: "open",
+          effect: openSourceCensus(manifest).pipe(Effect.provide(database)),
+        });
 
         for (const part of parts)
           yield* step.do({
@@ -81,13 +90,17 @@ export const schedulePartsGalore = Effect.gen(function* () {
       const demand = { day, runId: enrollment.runId };
       const id = instanceId(demand);
 
-      yield* workflow.create({
-        id,
-        params: demand,
-        retention: { successRetention: "7 days", errorRetention: "14 days" },
-      }).pipe(
-        Effect.catchCause(() => workflow.get(id).pipe(Effect.tap((instance) => instance.status()))),
-      );
+      yield* workflow
+        .create({
+          id,
+          params: demand,
+          retention: { successRetention: "7 days", errorRetention: "14 days" },
+        })
+        .pipe(
+          Effect.catchCause(() =>
+            workflow.get(id).pipe(Effect.tap((instance) => instance.status())),
+          ),
+        );
     }
   });
 

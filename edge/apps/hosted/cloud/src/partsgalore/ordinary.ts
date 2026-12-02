@@ -3,30 +3,20 @@ import { HttpServerResponse } from "effect/http";
 import { admit, finish } from "../crawl-budget/authority.ts";
 import type { Completion } from "../crawl-budget/protocol.ts";
 import { type NativeArchive, sha256 } from "../native-archive/body.ts";
-import { readNativeAttempt } from "../native-archive/reader.ts";
+import { readPartsGalore } from "./reader.ts";
 import { storeNativeDocument } from "../native-archive/store.ts";
 import { previousSourceCensus } from "../publication/baseline.ts";
 import {
   type PartsGaloreDemand,
-  type PartsGaloreEnrollment,
   partsGalore,
   partsGaloreAttempt,
+  partsGaloreAttemptOutcome,
   partsGaloreEnrollment,
 } from "./day.ts";
 
 const privateHeaders = { "cache-control": "private, no-store, no-transform" };
 const empty = (status: number, headers = {}) =>
   HttpServerResponse.empty({ status, headers: { ...privateHeaders, ...headers } });
-
-export function readPartsGalore<E>(
-  enrollment: PartsGaloreEnrollment,
-  archive: Pick<NativeArchive<E>, "readIfSize">,
-) {
-  return readNativeAttempt(partsGaloreAttempt(enrollment), archive).pipe(
-    Effect.map((record) => (record.kind === "document" ? record : null)),
-    Effect.catchTag("NativeArchiveUnavailable", () => Effect.succeed(null)),
-  );
-}
 
 type Document = NonNullable<Effect.Success<ReturnType<typeof readPartsGalore<never>>>>;
 
@@ -91,13 +81,35 @@ function originOutcome(response: Response): Completion["outcome"] {
   };
 }
 
+function rejectedOrigin(status: number, retry: string | null) {
+  return empty(status === 429 ? 429 : 502, {
+    "x-origin-status": String(status),
+    ...(retry && retry.length <= 256 ? { "retry-after": retry } : {}),
+  });
+}
+
+function pagination(headers: Headers) {
+  return [
+    ...(headers.get("link") ?? "").matchAll(
+      /(?:^|;)\s*rel\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^;,\s]+))/gi,
+    ),
+  ].some((relation) =>
+    (relation[1] ?? relation[2] ?? relation[3] ?? "")
+      .replace(/\\(.)/g, "$1")
+      .split(/\s+/)
+      .some((value) => /^(next|prev|first|last)$/i.test(value)),
+  );
+}
+
 function completeHtml(response: Response) {
-  return response.status === 200 &&
+  return (
+    response.status === 200 &&
     response.url === partsGalore.url &&
     !response.redirected &&
     !response.headers.has("content-range") &&
-    !/\brel\s*=\s*"?[^";,]*\b(?:next|prev|first|last)\b/i.test(response.headers.get("link") ?? "") &&
-    response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() === "text/html";
+    !pagination(response.headers) &&
+    response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() === "text/html"
+  );
 }
 
 export function ordinaryPartsGalore<E>(
@@ -116,6 +128,14 @@ export function ordinaryPartsGalore<E>(
     const existing = yield* readPartsGalore(enrollment, archive);
 
     if (existing) return sharedResponse(existing);
+    const previous = yield* partsGaloreAttemptOutcome(enrollment.attemptId);
+
+    if (previous) {
+      if (previous.kind === "pending") return empty(425);
+      if (previous.kind === "unanswered") return empty(504);
+
+      return rejectedOrigin(previous.status, previous.retryAfter);
+    }
     if (new Date().toISOString().slice(0, 10) !== demand.day) return empty(409);
 
     const prior = yield* previousSourceCensus("partsgalore");
@@ -135,7 +155,12 @@ export function ordinaryPartsGalore<E>(
       {
         id: a.attemptId,
         source: a.source,
-        destination: { kind: "group", url: new URL(a.url), method: "GET", localYards: a.localYards },
+        destination: {
+          kind: "group",
+          url: new URL(a.url),
+          method: "GET",
+          localYards: a.localYards,
+        },
         native: {
           runId: a.runId,
           logicalKeySha256: a.logicalKeySha256,
@@ -170,12 +195,7 @@ export function ordinaryPartsGalore<E>(
 
       if (r.headers.get("cf-mitigated")?.toLowerCase() === "challenge" || !completeHtml(r)) {
         yield* Effect.tryPromise(async () => r.body?.cancel());
-        const retry = r.headers.get("retry-after");
-
-        return empty(r.status === 429 ? 429 : 502, {
-          "x-origin-status": String(r.status),
-          ...(retry && retry.length <= 256 ? { "retry-after": retry } : {}),
-        });
+        return rejectedOrigin(r.status, r.headers.get("retry-after"));
       }
       const bytes = yield* Effect.tryPromise(() => readCompleteHtml(r));
 
@@ -184,7 +204,9 @@ export function ordinaryPartsGalore<E>(
         { status: 200, contentType: "text/html", sha256: sha256(bytes) },
         bytes,
         archive,
-      )) === 204 ? null : empty(503);
+      )) === 204
+        ? null
+        : empty(503);
     }).pipe(Effect.catch(() => Effect.succeed(empty(503))));
 
     if (!(yield* finish(a.stack, { id: a.attemptId, outcome }))) return empty(409);

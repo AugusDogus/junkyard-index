@@ -7,7 +7,7 @@ if (!output) throw Error("Pass a new output directory for the single-catalog pub
 await buildPrivatePublisher(
   "SingleCatalogPublisher",
   "single-catalog-publisher",
-  "SingleCatalogDaily",
+  ["SingleCatalogDaily", "PartsGaloreDaily"],
   "junkyard-index-single-catalog",
   output,
 );

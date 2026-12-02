@@ -31,6 +31,8 @@
     "seed:yard-context": "bun src/seed-yard-context.ts",
     "seed:directory": "bun src/seed-directory.ts",
     "seed:search-visibility": "bun src/seed-search-visibility.ts",
+    "check:partsgalore-shared": "bash scripts/with-test-postgres.sh bash scripts/check-partsgalore-shared.sh",
+    "verify:partsgalore-shared": "bun scripts/verify-partsgalore-shared.ts",
     "check:single-catalog": "bash scripts/with-test-postgres.sh bash scripts/check-single-catalog.sh",
     "verify:single-catalog": "bun scripts/verify-single-catalog.ts",
     "build:single-catalog-publisher": "bun scripts/build-single-catalog-publisher.ts",

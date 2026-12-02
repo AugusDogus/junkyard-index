@@ -1,6 +1,7 @@
 import { singleCatalogSources } from "@junkyard-index/crawlers/single-catalog-source";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { Completion } from "../crawl-budget/protocol.ts";
 import { sha256 } from "../native-archive/body.ts";
 import { digest, uuid, type NativeAttempt } from "../native-archive/contract.ts";
 
@@ -44,4 +45,15 @@ export const partsGaloreAttempt = (enrollment: PartsGaloreEnrollment): NativeAtt
   localYards: [partsGalore.yard.code],
   logicalKeySha256: sha256("partsgalore/ordinary/v1/" + enrollment.day),
   requestBodySha256: sha256(""),
+});
+
+export const partsGaloreAttemptOutcome = Effect.fnUntraced(function* (attemptId: string) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql`SELECT outcome FROM crawl_budget.attempt
+    WHERE id=${attemptId}::uuid AND stack='cloudflare' AND host_scope=${"host:" + partsGaloreHost}`;
+  const [attempt] = yield* Schema.decodeUnknownEffect(
+    Schema.Array(Schema.Struct({ outcome: Schema.NullOr(Completion.fields.outcome) })),
+  )(rows);
+
+  return !attempt ? null : (attempt.outcome ?? { kind: "pending" as const });
 });

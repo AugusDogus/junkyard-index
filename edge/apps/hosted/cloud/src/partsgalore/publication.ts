@@ -5,7 +5,7 @@ import { previousSourceCensus, readSourceCensusPlan } from "../publication/basel
 import { conflict } from "../publication/source-policy.ts";
 import { prepareCatalogCensus } from "../single-catalog/publication.ts";
 import { type PartsGaloreDemand, partsGaloreEnrollment } from "./day.ts";
-import { readPartsGalore } from "./ordinary.ts";
+import { readPartsGalore } from "./reader.ts";
 
 export function partsGalorePublication<E>(
   demand: typeof PartsGaloreDemand.Type,
@@ -19,18 +19,22 @@ export function partsGalorePublication<E>(
     const response = yield* readPartsGalore(enrollment, archive);
 
     if (!response)
-      return yield* conflict("Parts Galore has no verified physical response. Prior inventory remains published.");
+      return yield* conflict(
+        "Parts Galore has no verified physical response. Prior inventory remains published.",
+      );
 
     const identity = {
       source: "partsgalore" as const,
       day: enrollment.day,
       runId: enrollment.attemptId,
-      closureSha256: sha256(JSON.stringify([
-        response.attemptId,
-        response.sha256,
-        enrollment.previousRunId,
-        enrollment.previousDigest,
-      ])),
+      closureSha256: sha256(
+        JSON.stringify([
+          response.attemptId,
+          response.sha256,
+          enrollment.previousRunId,
+          enrollment.previousDigest,
+        ]),
+      ),
     };
 
     if (!(yield* readSourceCensusPlan(identity))) {
@@ -46,8 +50,10 @@ export function partsGalorePublication<E>(
     }
 
     const snapshot = yield* Effect.try({
-      try: () => partsGaloreSnapshot(new TextDecoder("utf-8", { fatal: true }).decode(response.bytes)),
-      catch: (cause) => conflict("Parts Galore response rejected by the native inventory parser. " + String(cause)),
+      try: () =>
+        partsGaloreSnapshot(new TextDecoder("utf-8", { fatal: true }).decode(response.bytes)),
+      catch: (cause) =>
+        conflict("Parts Galore response rejected by the native inventory parser. " + String(cause)),
     });
 
     return yield* prepareCatalogCensus(

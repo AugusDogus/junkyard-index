@@ -1,4 +1,4 @@
-import { partsGaloreHost } from "../partsgalore/day.ts";
+import { partsGalore, partsGaloreHost } from "../partsgalore/day.ts";
 import { urgiisCeiling, urgiisReceiptTenant } from "../urgiis/route.ts";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
@@ -56,6 +56,10 @@ const charge = (
             destination.url.hostname !== partsGaloreHost ||
             !ownerDay ||
             !("native" in request) ||
+            request.destination.url.href !== partsGalore.url ||
+            request.destination.method !== "GET" ||
+            request.destination.localYards.length !== 1 ||
+            request.destination.localYards[0] !== partsGalore.yard.code ||
             route.yards.length !== 1
           )
             return { decision: "defer" } as const;
