@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { keepsBristolVin } from "../bristol/owners.ts";
+import { keepsBristolVin, keepsChesterfieldVin } from "../bristol/owners.ts";
 import { CensusVehicle, CensusYard, type CensusPlan } from "./contracts.ts";
 import { conflict } from "./source-policy.ts";
 import { reconcileYardInventory, refreshYardFacets } from "./reconcile-yard.ts";
@@ -15,6 +15,8 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
       return old === "row52";
     case "pullapart":
       return old === "row52" || old === "pyp";
+    case "chesterfield":
+      return keepsChesterfieldVin(old);
     case "hollanderstores":
       return old === "alshned" || keepsBristolVin(old, missing);
   }

@@ -27,7 +27,13 @@ bun run --cwd edge/packages/oracles judge:chesterfield-day \
 
 Exit 0 creates a mode-0600 handoff with canonical rows and a comparison receipt. Repeating a successful operation accepts an existing byte-identical handoff. Exit 2 reports a held comparison. Exit 1 covers invalid evidence or inability to publish. Use a new output filename per day. The receipt holds row counts and full-field differences per yard, per-host and per-yard physical counts, minimum start and idle gaps, unknown attempts, HTTP failures, unanswered attempts and the number of recorded candidate dispatches. The three-yard inventory comparison must be exact to write this handoff. Any unknown attribution, incomplete dispatch timing, increased count, or faster pacing holds the rate verdict.
 
-The handoff is input to a future database writer. It earns zero live gate days. A production writer must capture the ordinary day and close it alongside the zero-egress Cloudflare consumer's own run. Candidate publication to PlanetScale, database count verification, and three consecutive accepted daily runs still need independent evidence.
+### Private candidate publication
+
+Pass a fourth absolute output filename to `judge:chesterfield-day` to also write the candidate's publication. The closer emits its `publicationSha256` after verifying the ordinary accepted rows, native responses, both closed days and the candidate's zero source sends. Keep the close digest and publication digest in the operator's release record. The default three-argument handoff retains its original format.
+
+After provisioning the previous accepted source baseline and publisher migration 33 in the private database, upload the exact publication bytes under `archive/chesterfield/<day>/<candidateRunId>/publication/<publicationSha256>` in CrawlReceipts. Use a create-only write and verify its digest on readback. Run the private Alchemy Workflow `ChesterfieldDaily` with instance ID `chesterfield-<day>-<candidateRunId>` and input fields `source` (chesterfield), `day`, `runId` (candidate UUID), `closureSha256` (trusted day-close digest) and `publicationSha256`. The run reads the immutable object, stages batches of up to 500 vehicles and publishes all three yards through the shared Postgres publisher. A retry uses the same instance, digests and SQL run.
+
+The deployment requires the serialized Alchemy writer and a source-owned capture from the ordinary run. The Workflow is privately invoked after the UTC-day close. A separate candidate run must consume the ordinary archive during the day. Check the live inventory and search projections per yard against the accepted legacy publication, including any higher-priority VIN owners, before issuing daily credit. A local comparison, staged rows or an isolated Postgres test earns zero live days. No new migration or fixed monthly service is required. Meter private R2 reads, Workflow steps and database usage on the real run.
 
 ## Retained production evidence
 

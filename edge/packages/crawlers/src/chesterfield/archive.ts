@@ -5,7 +5,12 @@ import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { Effect, Schema } from "effect";
-import { ChesterfieldCatalog, ChesterfieldEvidenceError, replayChesterfield } from "./census.ts";
+import {
+  ChesterfieldCatalog,
+  ChesterfieldEvidenceError,
+  type ChesterfieldEvidence,
+  resumeChesterfield,
+} from "./census.ts";
 import { discoverChesterfield } from "./discovery.ts";
 
 const sha256 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
@@ -165,7 +170,7 @@ export function readChesterfieldArchive(root: string) {
       if (!isDeepStrictEqual(discovery.controls, catalog.controls))
         return yield* fail("Independent Chesterfield newest-car controls differ from the catalog.");
 
-      const census = yield* replayChesterfield(catalog, {
+      const evidence: ChesterfieldEvidence = {
         page: ({ makeId, modelId }) => nativeBytes(native, input.pages[makeId + "/" + modelId]),
         photo: (blob) => {
           const hash = Object.hasOwn(input.photos, blob) && input.photos[blob];
@@ -177,7 +182,25 @@ export function readChesterfieldArchive(root: string) {
             Effect.map((bytes) => ({ bytes, sha256: hash })),
           );
         },
-      });
+      };
+
+      let batch = yield* resumeChesterfield(catalog, evidence, null);
+      const vehicles = [...batch.vehicles];
+      const presence = [...batch.presence];
+
+      while (batch.checkpoint !== null) {
+        batch = yield* resumeChesterfield(catalog, evidence, batch.checkpoint);
+        vehicles.push(...batch.vehicles);
+        presence.push(...batch.presence);
+      }
+
+      const census = {
+        vehicles,
+        observedVins: presence.map((row) => row.vin),
+        recordsProcessed: batch.recordsProcessed,
+        recordsRejected: batch.recordsRejected,
+        duplicateVehicles: batch.duplicateVehicles,
+      };
 
       const formUrl = (make: string) =>
         "https://chesterfieldauto.com/search-our-inventory-by-location?SelectedMake.Id=" + make;
@@ -199,7 +222,14 @@ export function readChesterfieldArchive(root: string) {
         ),
       ];
 
-      return { census, catalog, manifestSha256: digest(raw), nativeResponses };
+      return {
+        census,
+        presence,
+        yards: discovery.yards,
+        catalog,
+        manifestSha256: digest(raw),
+        nativeResponses,
+      };
     }),
   );
 }
