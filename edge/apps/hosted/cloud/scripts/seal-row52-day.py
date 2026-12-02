@@ -44,9 +44,13 @@ def seal(root):
         raise ValueError("Row52 publication times disagree with the enclosing accepted run.")
     day = datetime.fromtimestamp(started / 1000, timezone.utc).date().isoformat()
     cursor = json.loads(source["next_cursor"])
-    if cursor["source"] != "row52":
+    if not isinstance(cursor, dict) or cursor.get("source", source["source"]) != "row52":
         raise ValueError("Terminal cursor belongs to another source.")
-    receipt = cursor["nativeReceipt"]
+    # The ordinary serializer stores the source discriminator on the accepted row.
+    cursor.setdefault("source", source["source"])
+    receipt = cursor.get("nativeReceipt")
+    if not isinstance(receipt, dict):
+        raise ValueError("The accepted Row52 cursor has no native checkpoint receipt. Retain a fresh ordinary run.")
     tail = receipt["sha256"]
     ordinal = receipt["ordinal"]
     if type(ordinal) is not int or not 0 <= ordinal < 4096:
