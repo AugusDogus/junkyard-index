@@ -4,7 +4,7 @@ import { cache } from "react";
 import { db } from "~/lib/db";
 import { retryTursoRead } from "~/lib/turso-read-retry";
 import { Region } from "~/lib/region";
-import { calculateDistance } from "~/lib/utils";
+import { nearbyYards } from "~/lib/yard-nearby";
 import { YardBrand, type Chain } from "~/lib/yard-brand";
 import type { YardPath } from "~/lib/yard-path";
 import { getDirectoryYards } from "~/lib/homepage-inventory";
@@ -428,8 +428,6 @@ export const getDormantYards = cacheShownInventory(
   ["dormant-yards-v1", YARD_SHAPE, ...RETIRED_INGESTION_SOURCES],
 );
 
-const NEARBY_YARDS = 6;
-
 /** A yard of a source, as the yard's cache entries are keyed. */
 type YardKey = { source: string; code: string };
 
@@ -532,14 +530,7 @@ const getYardContext = cacheShownInventory(
       ),
       checkUnknown: checkDates.yards[key] === null,
       lastArrivalAt: checks[0]?.lastArrivalAt?.toISOString() ?? null,
-      nearby: routed
-        .filter((other) => other.path.href !== yard.path.href)
-        .map((other) => ({
-          yard: other,
-          miles: calculateDistance(yard.lat, yard.lng, other.lat, other.lng),
-        }))
-        .sort((a, b) => a.miles - b.miles)
-        .slice(0, NEARBY_YARDS),
+      nearby: nearbyYards(yard, routed),
       chain: chain
         ? { name: chain.name, href: chain.href, yards: chain.yards.length }
         : null,
