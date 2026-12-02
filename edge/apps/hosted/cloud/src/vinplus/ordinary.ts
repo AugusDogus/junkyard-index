@@ -83,7 +83,10 @@ const columns = `json_object('legacyRunId',s.run_id,'startedAt',s.started_at,'co
 const publication = `FROM ingestion_source_run s JOIN ingestion_run r ON r.id=s.run_id
   WHERE s.source='vinplus' AND s.acceptance_status='accepted' AND s.status='success'
   AND r.inventory_outcome IN ('published','published_degraded') AND r.inventory_published_at IS NOT NULL
-  AND EXISTS (SELECT 1 FROM json_each(r.accepted_sources) item WHERE item.value=s.source)`;
+  AND EXISTS (WITH RECURSIVE entry(i) AS (
+    SELECT 0 WHERE json_type(r.accepted_sources)='array' AND json_array_length(r.accepted_sources) BETWEEN 1 AND 128
+    UNION ALL SELECT i+1 FROM entry WHERE i+1<json_array_length(r.accepted_sources))
+    SELECT 1 FROM entry WHERE json_extract(r.accepted_sources,'$['||i||']')=s.source)`;
 
 const findOrdinaryVinplus = `SELECT ${columns} ${publication}
   AND s.started_at>=? AND r.inventory_published_at>? ORDER BY s.started_at,r.publication_sequence LIMIT 2`;
