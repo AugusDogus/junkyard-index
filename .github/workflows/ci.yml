@@ -36,7 +36,12 @@ jobs:
           read -r MAKE_CATALOG_SHA256 _ < <(sha256sum "$fixture")
           export MAKE_CATALOG_SHA256
           mv "$fixture" "apps/marketing/.astro/$MAKE_CATALOG_SHA256.json"
+          echo '{"paths":["/cars/ford"],"published":1000}' > "$fixture"
+          read -r CAR_SITEMAP_SHA256 _ < <(sha256sum "$fixture")
+          export CAR_SITEMAP_SHA256
+          mv "$fixture" "apps/marketing/.astro/$CAR_SITEMAP_SHA256.json"
           bun run check
+          test -s apps/hosted/cloud/.generated/site/cars/sitemap.xml
           test -s apps/marketing/dist/chains/example/index.html
           test -s apps/marketing/dist/junkyards/index.html
           test -s apps/marketing/dist/junkyards/ohio/index.html
