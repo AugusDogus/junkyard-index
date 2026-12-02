@@ -1,3 +1,12 @@
+import {
+  observeHollanderCard,
+  type HollanderCardObservation,
+} from "./hollanderstores-observation";
+import { crawlTraffic } from "./crawl-traffic";
+import { HOLLANDERSTORES_YARDS } from "./hollanderstores-yard-metadata";
+import { retainHollanderCheckpoint } from "./hollanderstores-native-checkpoint";
+import { fetchHollanderstoresPage } from "./hollanderstores-client";
+import type { BristolStep } from "./bristol-delivery-receipt";
 import { retainRow52Checkpoint } from "./row52-checkpoint";
 import {
   row52Capture,
@@ -151,6 +160,7 @@ type OnVehicleBatch = (
 ) => Effect.Effect<void, never, never>;
 
 interface FetchContext {
+  deliveryStep?: BristolStep;
   row52Run?: Row52Run;
   maxPages: number;
   onBatch: OnVehicleBatch;
@@ -191,11 +201,40 @@ function toFetchedChunk<Source extends DurableIngestionSource, Cursor>(
 }
 
 const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
-  hollanderstores: async (cursor, context) =>
-    toFetchedChunk(
+  hollanderstores: async (cursor, context) => {
+    const selected = new Set(
+      process.env.HOLLANDER_NATIVE_YARDS?.split(",").map((code) => code.trim()),
+    );
+    const configured =
+      selected.size > 0 &&
+      [...selected].every((code) =>
+        HOLLANDERSTORES_YARDS.some((y) => y.code === code),
+      );
+    const step =
+      configured && context.maxPages === 1 ? context.deliveryStep : undefined;
+    let knownMakes: Readonly<Record<string, string>> | undefined;
+    let observation: HollanderCardObservation | undefined;
+    const next = toFetchedChunk<"hollanderstores", typeof cursor>(
       await runIngestionEffect(
         streamHollanderstoresDurableInventory(
           {
+            ...(step && {
+              onKnownMakes: (makes) => {
+                knownMakes = makes;
+              },
+              readPage: (yard, page, phase) => {
+                observation =
+                  selected.has(yard.code) && page === 1
+                    ? observeHollanderCard(yard, phase)
+                    : undefined;
+                return fetchHollanderstoresPage(
+                  yard,
+                  undefined,
+                  page,
+                  observation,
+                );
+              },
+            }),
             loadState: async (path) =>
               (
                 await IngestionSnapshotStore.vercelBlob(
@@ -214,7 +253,20 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+    return step
+      ? crawlTraffic.exit(() =>
+          retainHollanderCheckpoint(
+            step,
+            cursor,
+            next,
+            observation,
+            knownMakes,
+            env.BLOB_READ_WRITE_TOKEN,
+          ),
+        )
+      : next;
+  },
   lonestarimports: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(
@@ -1836,6 +1888,7 @@ export async function fetchDurableSourceChunk<
 >(
   cursor: DurableCursorFor<Source>,
   row52Run?: Row52Run,
+  deliveryStep?: BristolStep,
 ): Promise<FetchedDurableSourceChunk<Source>> {
   const vehiclesByVin = new Map<string, CanonicalVehicle>();
   const yardsByCode = new Map<string, Yard>();
@@ -1853,6 +1906,7 @@ export async function fetchDurableSourceChunk<
   const maxPages = getDurableSourceDefinition(cursor.source).maxPagesPerChunk;
   const fetched = await getDurableSourceFetcher(cursor.source)(cursor, {
     row52Run,
+    deliveryStep,
     maxPages,
     onBatch,
     onYards,

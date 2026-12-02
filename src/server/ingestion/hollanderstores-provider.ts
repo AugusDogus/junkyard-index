@@ -15,10 +15,7 @@ import {
 const prefix = "hollanderstores:vpic-make:v1:";
 /** Step-only transport wiring. Never import into workflow-side cursor modules. */
 export function streamHollanderstoresInventoryFromProvider<E, R>(
-  options: Omit<
-    HollanderstoresOptions<E, R>,
-    "decodeBatch" | "readPage" | "loadKnownMakes"
-  >,
+  options: Omit<HollanderstoresOptions<E, R>, "decodeBatch" | "loadKnownMakes">,
 ) {
   const redis = new Redis({
     url: env.UPSTASH_REDIS_REST_URL,
