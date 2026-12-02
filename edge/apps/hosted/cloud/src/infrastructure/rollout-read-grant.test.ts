@@ -60,7 +60,7 @@ test("a private browser grant admits only the recorded guest requests for fiftee
   ).toBe(false);
 });
 
-test("a rollout grant can name exact directory and pricing pages", () => {
+test("a rollout grant can name exact map, directory and pricing pages", () => {
   const origin = "https://example.augusdogus.workers.dev";
   const token = "page-reader";
 
@@ -72,6 +72,7 @@ test("a rollout grant can name exact directory and pricing pages", () => {
   };
 
   const allowed = [
+    "/map",
     "/pricing",
     "/cars",
     "/junkyards",
@@ -107,6 +108,7 @@ test("a rollout grant can name exact directory and pricing pages", () => {
     "/chains/lkq/yard",
     "/cars/ford/f-150/2020",
     "/cars/*",
+    "/map/tiles",
   ]) {
     expect(read("/pricing", ["/pricing", page])).toBe(false);
   }
