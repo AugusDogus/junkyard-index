@@ -5,11 +5,14 @@ import { join } from "node:path";
 import { Redacted } from "effect";
 import { candidateArchive, candidateCaps } from "./candidate-archive.ts";
 import { candidateRoles, candidateReaderUrl } from "./candidate-roles.ts";
+import { observationPeriod } from "./search-observation-period.ts";
 
 const token = Redacted.make("e".repeat(64));
 
 const endpoint =
-  "postgresql://jyi_buyer_witness_dec01.3nd492ai74xz:fixture@us-east-1.pg.psdb.cloud:6432/postgres?sslmode=verify-full";
+  "postgresql://" +
+  observationPeriod.readerRole +
+  ".3nd492ai74xz:fixture@us-east-1.pg.psdb.cloud:6432/postgres?sslmode=verify-full";
 
 const json = (b: string) => new Response(b, { headers: { "content-type": "application/json" } });
 const currentAddresses = () => Promise.resolve(["34.204.145.167", "35.153.56.113", "18.208.36.32"]);
@@ -20,6 +23,7 @@ test("pins the branch, principal, verified TLS and owned private role files", as
   for (const [from, to] of [
     ["6432", "5432"],
     ["3nd492ai74xz", "other"],
+    [observationPeriod.label, observationPeriod.label === "dec03" ? "dec01" : "dec03"],
     ["us-east-1", "us-west-2"],
     ["/postgres", "/other"],
     ["verify-full", "require"],
@@ -53,7 +57,9 @@ test("pins the branch, principal, verified TLS and owned private role files", as
 test("reads only fixed authenticated archive keys and preserves exact bounded bytes", async () => {
   const src = candidateArchive(token, async (url, options) => {
     expect(url.href).toBe(
-      "https://junkyardindex.com/api/internal/rewrite/candidate/v1/1796083200000/buyer/00.json",
+      "https://junkyardindex.com/api/internal/rewrite/candidate/v1/" +
+        observationPeriod.start +
+        "/buyer/00.json",
     );
     expect(options.redirect).toBe("error");
     expect(new Headers(options.headers).get("authorization")).toBe(

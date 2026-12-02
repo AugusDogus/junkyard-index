@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { CaptureFailed } from "./private-capture.ts";
+import { observationPeriod } from "./search-observation-period.ts";
 
 export const CandidateReader = Schema.Struct({
   scoped: Schema.Literal(true),
@@ -28,10 +29,10 @@ export const attestCandidateReader = Effect.gen(function* () {
       LEFT JOIN expected e ON e.nsp=app.nsp AND e.rel=app.rel
       WHERE app.relkind IN ('r','p','v','m','f') AND a.attnum>0 AND NOT a.attisdropped
     )
-    SELECT (r.rolname='jyi_buyer_witness_dec01' AND current_user=session_user
+    SELECT (r.rolname=${observationPeriod.readerRole} AND current_user=session_user
       AND current_setting('transaction_read_only')='on' AND NOT r.rolsuper AND NOT r.rolinherit
       AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication AND NOT r.rolbypassrls
-      AND r.rolconnlimit=1 AND r.rolvaliduntil <= '2026-12-06T00:00:00Z'::timestamptz
+      AND r.rolconnlimit=1 AND r.rolvaliduntil <= ${new Date(observationPeriod.expires).toISOString()}::timestamptz
       AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid)
       AND NOT has_database_privilege(current_database(),'CREATE')
       AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspname NOT LIKE 'pg\\_%'

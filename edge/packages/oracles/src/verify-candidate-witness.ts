@@ -6,6 +6,7 @@ import { buyerHourFixture, vin } from "./buyer-hour-fixture.ts";
 import { candidateRelay } from "./candidate-relay.ts";
 import { digest, type SlotStore } from "./candidate-slot.ts";
 import { observeCandidate } from "./candidate-witness.ts";
+import { observationPeriod } from "./search-observation-period.ts";
 
 const pg = process.env.TEST_CANDIDATE_PG;
 
@@ -78,7 +79,9 @@ try {
   );
 
   const endpoint =
-    "https://junkyardindex.com/api/internal/rewrite/candidate/v1/1796083200000/replay";
+    "https://junkyardindex.com/api/internal/rewrite/candidate/v1/" +
+    observationPeriod.start +
+    "/replay";
 
   assert.equal((await route(new Request(endpoint, { method: "POST" }))).status, 401);
   assert.equal(
@@ -105,7 +108,7 @@ try {
     return r.text();
   };
 
-  const readUrl = pg.replace("postgres@", "jyi_buyer_witness_dec01@");
+  const readUrl = pg.replace("postgres@", observationPeriod.readerRole + "@");
 
   const run = (url: string) =>
     Effect.runPromise(
