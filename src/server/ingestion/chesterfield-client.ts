@@ -1,3 +1,8 @@
+import {
+  catalogRead,
+  observeFetch,
+  recordNative,
+} from "./chesterfield-observed";
 import { ingestionValidation } from "./ingestion-validation";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
@@ -47,7 +52,7 @@ export const ChesterfieldSession = {
   ): Effect.Effect<ChesterfieldSession, ChesterfieldProviderError> {
     return Effect.gen(function* () {
       const cookies = new Map<string, string>();
-      function request(path: string, body?: string) {
+      function request(key: string, path: string, body?: string) {
         const url = CHESTERFIELD_ORIGIN + path;
         return gate(
           Effect.tryPromise({
@@ -56,26 +61,31 @@ export const ChesterfieldSession = {
                 signal,
                 AbortSignal.timeout(20_000),
               ]);
-              const response = await fetch(url, {
-                method: body === undefined ? "GET" : "POST",
-                body,
-                redirect: "error",
-                signal: timeout,
-                headers: {
-                  "User-Agent": "JunkyardIndex/1.0",
-                  Accept: "text/html",
-                  ...(cookies.size
-                    ? {
-                        Cookie: [...cookies]
-                          .map(([name, value]) => `${name}=${value}`)
-                          .join("; "),
-                      }
-                    : {}),
-                  ...(body === undefined
-                    ? {}
-                    : { "Content-Type": "application/x-www-form-urlencoded" }),
-                },
-              });
+              const read = catalogRead(url, key, body);
+              const response = await observeFetch(read, () =>
+                fetch(url, {
+                  method: body === undefined ? "GET" : "POST",
+                  body,
+                  redirect: "error",
+                  signal: timeout,
+                  headers: {
+                    "User-Agent": "JunkyardIndex/1.0",
+                    Accept: "text/html",
+                    ...(cookies.size
+                      ? {
+                          Cookie: [...cookies]
+                            .map(([name, value]) => `${name}=${value}`)
+                            .join("; "),
+                        }
+                      : {}),
+                    ...(body === undefined
+                      ? {}
+                      : {
+                          "Content-Type": "application/x-www-form-urlencoded",
+                        }),
+                  },
+                }),
+              );
               if (
                 response.status !== 200 ||
                 response.headers.has("content-range") ||
@@ -95,6 +105,13 @@ export const ChesterfieldSession = {
                 response,
                 "Chesterfield " + path,
                 timeout,
+                undefined,
+                undefined,
+                read
+                  ? (bytes) => {
+                      recordNative(read, { kind: "html", bytes });
+                    }
+                  : undefined,
               );
               for (const cookie of response.headers.getSetCookie()) {
                 const pair = /^([^=;\s]+)=([^;]*)/.exec(cookie);
@@ -115,6 +132,7 @@ export const ChesterfieldSession = {
         );
       }
       const initialHtml = yield* request(
+        "opening/298",
         "/search-our-inventory-by-location?SelectedMake.Id=298",
       );
       const initial = yield* ingestionValidation({
@@ -156,6 +174,7 @@ export const ChesterfieldSession = {
                 }),
               );
             const html = yield* request(
+              "directory/" + makeId,
               "/search-our-inventory-by-location?SelectedMake.Id=" + makeId,
             );
             return yield* ingestionValidation({
@@ -195,6 +214,7 @@ export const ChesterfieldSession = {
               __RequestVerificationToken: token,
             }).toString();
             const html = yield* request(
+              "page/" + query.makeId + "/" + query.modelId,
               "/search-our-inventory-by-location?SelectedMake.Id=" +
                 query.makeId,
               body,
@@ -213,7 +233,7 @@ export const ChesterfieldSession = {
           });
         },
         newest() {
-          return request("/newest-cars").pipe(
+          return request("newest", "/newest-cars").pipe(
             Effect.flatMap((html) =>
               ingestionValidation({
                 try: () => parseChesterfieldInventory(html, 3),

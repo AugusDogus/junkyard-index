@@ -15,7 +15,10 @@ import { INVENTORY_HIDDEN_AFTER_DAYS } from "~/lib/inventory-staleness";
 import { ingestionSourceRun, vehicle, yardInventory } from "~/schema";
 import { parseSnapshotChunks } from "./durable-ingestion-repository";
 import { SourcePublication } from "./source-publication";
-import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
+import {
+  IngestionSnapshotStore,
+  type IngestionSnapshotChunk,
+} from "./ingestion-snapshot-store";
 import { reconciliationSourcePriority } from "./reconciliation-policy";
 import type { CanonicalVehicle } from "./types";
 import {
@@ -150,6 +153,7 @@ async function loadReleasedPreservedYards(
 export async function loadSourceSnapshot(
   store: IngestionSnapshotStore,
   snapshotChunks: string,
+  onChunk?: (chunk: IngestionSnapshotChunk) => void,
 ): Promise<SourceSnapshot> {
   const snapshot: SourceSnapshot = {
     vehicles: new Map(),
@@ -161,6 +165,7 @@ export async function loadSourceSnapshot(
     // its own blobs still embed it and load whole.
     if (IngestionSnapshotStore.isCheckpointStatePath(pathname)) continue;
     const chunk = await store.load(pathname);
+    onChunk?.(chunk);
     if (chunk.restart) {
       snapshot.vehicles.clear();
       snapshot.observedVins.clear();
