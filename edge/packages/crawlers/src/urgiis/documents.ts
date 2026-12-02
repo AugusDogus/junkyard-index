@@ -44,7 +44,7 @@ export function inventory(raw: string, site: UrgiisTenant) {
   return region(nativeDocument(raw, site), (tag) => attr(tag, "id") === "iiscont");
 }
 
-function hasContinuation(raw: string) {
+export function hasIisContinuation(raw: string) {
   for (const match of raw.matchAll(/<(a|button)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi)) {
     const attrs = match[2] ?? "";
 
@@ -92,7 +92,7 @@ export function terminal(html: string) {
     },
   );
 
-  if (hasContinuation(bounded))
+  if (hasIisContinuation(bounded))
     throw new Error("IIS has unread continuation controls; preserve prior inventory");
 }
 

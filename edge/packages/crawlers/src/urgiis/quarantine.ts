@@ -8,7 +8,11 @@ const add = (groups: Groups, key: string, index: number) => {
   groups.set(key, group);
 };
 
-export function quarantineIisClaims(assessments: readonly IisAssessment[]) {
+type ClaimAssessment = Pick<IisAssessment, "nativeClaims" | "validVinClaims"> & {
+  reasons: readonly string[];
+};
+
+export function quarantineIisClaims(assessments: readonly ClaimAssessment[]) {
   const vins: Groups = new Map(),
     destinations: Groups = new Map();
 
