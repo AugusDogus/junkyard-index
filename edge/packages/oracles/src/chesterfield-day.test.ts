@@ -163,8 +163,8 @@ async function seal(sourceClosedAt = start + 40_000) {
   );
 }
 
-function run(pin: string, expectedExit: number) {
-  const result = spawnSync(process.execPath, [cli, root, pin, join(root, "output.json")], {
+function run(pin: string, expectedExit: number, ...args: string[]) {
+  const result = spawnSync(process.execPath, [cli, root, pin, join(root, "output.json"), ...args], {
     encoding: "utf8",
     timeout: 10_000,
     env: {},
@@ -205,6 +205,24 @@ test("publishes the verified private day and retries identical bytes", async () 
   expect((await lstat(out)).ino).toBe(first.ino);
   expect(await readFile(out, "utf8")).toBe(bytes);
 }, 15_000);
+
+test("exports publication bytes bound to the verified source close", async () => {
+  const pin = await seal();
+  const path = join(root, "publish.json");
+  const result = run(pin, 0, path);
+  const bytes = await readFile(path);
+  const report: unknown = JSON.parse(result.stdout);
+  const staged: unknown = JSON.parse(bytes.toString("utf8"));
+  expect(report).toHaveProperty(
+    "publicationSha256",
+    createHash("sha256").update(bytes).digest("hex"),
+  );
+  expect(staged).toHaveProperty("closureSha256", pin);
+  expect(staged).toHaveProperty("startedAt", start);
+  expect(staged).toHaveProperty("vehicles", data.ordinary.vehicles);
+  expect(staged).toHaveProperty("presence", []);
+  expect((await lstat(path)).mode & 0o777).toBe(0o600);
+});
 
 test("preserves a conflicting handoff", async () => {
   const pin = await seal();

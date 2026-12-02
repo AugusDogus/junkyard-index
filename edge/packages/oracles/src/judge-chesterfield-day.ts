@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { isAbsolute } from "node:path";
@@ -46,10 +47,18 @@ function verifyExisting(output: string, bytes: string) {
   });
 }
 
-const [input, seal, output] = process.argv.slice(2);
+const [input, seal, output, publicationOutput] = process.argv.slice(2);
 
 const program = Effect.gen(function* () {
-  if (!input || !seal || !output || !isAbsolute(input) || !isAbsolute(output))
+  if (
+    !input ||
+    !seal ||
+    !output ||
+    !isAbsolute(input) ||
+    !isAbsolute(output) ||
+    (publicationOutput !== undefined &&
+      (!isAbsolute(publicationOutput) || publicationOutput === output))
+  )
     return yield* new CaptureFailed({
       message:
         "Supply an absolute private archive directory, the independently retained day-close SHA-256 and an absolute output filename.",
@@ -63,9 +72,24 @@ const program = Effect.gen(function* () {
     return;
   }
 
-  const bytes = JSON.stringify(checked);
+  const { publication, ...handoff } = checked;
+  const bytes = JSON.stringify(handoff);
   yield* publishCapture(output, bytes).pipe(Effect.catch(() => verifyExisting(output, bytes)));
-  console.log(JSON.stringify(checked.report));
+
+  if (publicationOutput !== undefined) {
+    const data = JSON.stringify(publication);
+    yield* publishCapture(publicationOutput, data).pipe(
+      Effect.catch(() => verifyExisting(publicationOutput, data)),
+    );
+    console.log(
+      JSON.stringify({
+        ...checked.report,
+        publicationSha256: createHash("sha256").update(data).digest("hex"),
+      }),
+    );
+  } else {
+    console.log(JSON.stringify(checked.report));
+  }
 });
 
 await Effect.runPromise(

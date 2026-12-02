@@ -111,7 +111,7 @@ function readChesterfieldBatch(
       blobs = new Set<string>(),
       photos = new Set<string>();
 
-    const observedVins: string[] = [];
+    const presence: { vin: string; locationCode: keyof typeof CHESTERFIELD_YARDS }[] = [];
 
     const byYard = new Map(
       Object.keys(CHESTERFIELD_YARDS).map((name) => [name, { accepted: 0, rejected: 0 }]),
@@ -229,7 +229,7 @@ function readChesterfieldBatch(
           counts.rejected++;
           seen.set(key, { ...observed, status: "incomplete", vin });
 
-          if (vin) observedVins.push(vin);
+          if (vin) presence.push({ vin, locationCode: yard });
           continue;
         }
 
@@ -279,7 +279,8 @@ function readChesterfieldBatch(
 
     const result = {
       vehicles,
-      observedVins,
+      observedVins: presence.map((row) => row.vin),
+      presence,
       recordsProcessed,
       recordsRejected,
       duplicateVehicles,

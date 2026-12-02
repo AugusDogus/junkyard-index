@@ -269,7 +269,9 @@ export function evaluateChesterfieldDay(root: string, sealSha256: string) {
       published.acceptedAt !== seal.ordinaryAcceptedAt
     )
       return yield* invalid("Ordinary accepted publication does not match the source close.");
-    const { census, manifestSha256, nativeResponses } = yield* readChesterfieldArchive(root);
+
+    const { census, presence, yards, manifestSha256, nativeResponses } =
+      yield* readChesterfieldArchive(root);
 
     if (manifestSha256 !== seal.manifestSha256)
       return yield* invalid("Native archive does not match the source close.");
@@ -317,6 +319,20 @@ export function evaluateChesterfieldDay(root: string, sealSha256: string) {
     if (!dispatchMatches || !candidateMatches || !exact || rate.verdict !== "passed")
       return { status: "held", report } as const;
 
-    return { status: "verified", report, census } as const;
+    return {
+      status: "verified",
+      report,
+      census,
+      publication: {
+        source: seal.source,
+        day: seal.day,
+        runId: seal.candidateRunId,
+        closureSha256: pin,
+        startedAt: seal.sourceStartedAt,
+        yards,
+        presence,
+        ...census,
+      },
+    } as const;
   });
 }
