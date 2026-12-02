@@ -147,3 +147,35 @@ parser and request profile. This qualification does not claim a new live
 
 Run `bun test --timeout 15000 src/server/ingestion/northwest-*.test.ts` offline.
 An authorized read-only soak is available through `soak:sources -- --sources=northwest`.
+
+## Ordinary response retention for Edge replay
+
+Northwest can retain the parser input from the existing Vercel browser when
+`ORDINARY_PROVIDER_RECEIPT_SOURCES` includes `northwest`. The observer uses
+Chromium network events to identify a single remote GET and matching response.
+The existing bounded document reader establishes body completion. The source
+checkpoint transaction keeps the original cursor and accepted snapshot
+digests, and private Blob keeps only the winning checkpoint segments. A
+missing segment holds replay and leaves Vercel's ordinary publication intact.
+
+After a retained day publishes, run the read-only export while it is still
+the latest accepted Northwest day:
+
+```sh
+bun scripts/rewrite/northwest-accepted-archive.ts YYYY-MM-DD /private/northwest-day
+```
+
+The export verifies the terminal accepted VINs and source fields against
+Turso membership and ties every retained body to its winning checkpoint
+and read ordinal. Supply project Turso and private Blob access through the
+environment. Keep the output private.
+
+From `edge/`, verify the archive before uploading it or opening a candidate
+publication:
+
+```sh
+bun run --cwd packages/oracles stage:northwest-archive /private/northwest-day
+```
+
+This replay reads the archive locally. Production archive upload and
+candidate publication use the separate private R2 and Workflow controls.
