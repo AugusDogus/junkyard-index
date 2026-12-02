@@ -23,6 +23,7 @@
     "capture:algolia": "bun src/capture-algolia.ts",
     "test": "bun test src",
     "capture:turso": "bun src/capture-turso.ts",
+    "capture:yard-memberships": "bun src/capture-yard-memberships.ts",
     "capture:inventory": "bun src/capture-inventory.ts",
     "judge:projection": "bun src/judge-projection.ts",
     "replay:search": "bun src/replay-search.ts",
