@@ -1,3 +1,8 @@
+import {
+  observePypStep,
+  pypFieldDay,
+  savePypStep,
+} from "~/server/ingestion/pyp-field-step";
 import { observePullapartStep } from "~/server/ingestion/pullapart-wire-census";
 import { savePullapartCensus } from "~/server/ingestion/pullapart-census-store";
 import type { DurableWorkflowCursor } from "~/server/ingestion/durable-workflow-cursor";
@@ -210,7 +215,9 @@ export async function runDurableSourceChunkStep<
       runId,
       cursor: requestedCursor,
       ...(step
-        ? { deliveryStep: { runId, stepId: step.stepId, attempt: step.attempt } }
+        ? {
+            deliveryStep: { runId, stepId: step.stepId, attempt: step.attempt },
+          }
         : {}),
       ...(admitted
         ? {
@@ -226,22 +233,28 @@ export async function runDurableSourceChunkStep<
     process.env.PULLAPART_CENSUS_DAY ===
       new Date().toISOString().slice(0, 10) &&
     papCursor;
+  const pypDay = cursor.source === "pyp" ? pypFieldDay() : null;
   const result = await (
-    capture
-      ? observePullapartStep(runChunk, (census) => {
+    pypDay
+      ? observePypStep(runChunk, (census) => {
           const { stepId, attempt } = getStepMetadata();
-          return savePullapartCensus(
-            {
-              runId,
-              stepId,
-              attempt,
-              locationId: capture.locationId,
-              makeId: capture.makeId,
-            },
-            census,
-          );
+          return savePypStep(pypDay, { runId, stepId, attempt }, census);
         })
-      : runChunk()
+      : capture
+        ? observePullapartStep(runChunk, (census) => {
+            const { stepId, attempt } = getStepMetadata();
+            return savePullapartCensus(
+              {
+                runId,
+                stepId,
+                attempt,
+                locationId: capture.locationId,
+                makeId: capture.makeId,
+              },
+              census,
+            );
+          })
+        : runChunk()
   ).catch((error: unknown) => {
     try {
       Sentry.logger.warn("Vehicle ingestion source attempt failed", {

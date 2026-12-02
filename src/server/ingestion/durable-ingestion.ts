@@ -1,3 +1,7 @@
+import { pypFieldDay } from "./pyp-field-step";
+import { collectPypNative, pypArchiveWriter } from "./pyp-native-capture";
+import { observePypNativeChunk } from "./pyp-native-observer";
+import type { SealPypChunk } from "./pyp-native-checkpoint";
 import { row52CaptureConfig, type Row52Run } from "./row52-capture";
 import { scheduleBristolMirror } from "./bristol-forward-retention";
 import { bristolDeliveryWriter } from "./bristol-delivery-store";
@@ -247,11 +251,22 @@ export async function runDurableSourceChunk<
             .slice(0, 10),
         }
       : undefined;
-  const fetched = await fetchWithCrawlEvidence(
-    params.cursor,
-    params.deliveryStep,
-    row52Run,
-  ).catch(async (error: unknown) => {
+  const fetchChunk = () =>
+    fetchWithCrawlEvidence(params.cursor, params.deliveryStep, row52Run);
+  let sealPypChunk: SealPypChunk | undefined;
+  const capture = async () => {
+    const key = env.PYP_NATIVE_ARCHIVE_KEY;
+    if (params.cursor.source !== "pyp" || !key || !pypFieldDay())
+      return fetchChunk();
+    const collector = collectPypNative(
+      params.runId,
+      pypArchiveWriter(key, params.runId),
+    );
+    const observed = await observePypNativeChunk(collector.capture, fetchChunk);
+    if (observed.complete) sealPypChunk = collector.seal;
+    return observed.value;
+  };
+  const fetched = await capture().catch(async (error: unknown) => {
     const deferral = ProviderChunkClock.deferralOf(error);
     if (deferral)
       return {
@@ -284,6 +299,7 @@ export async function runDurableSourceChunk<
     runId: params.runId,
     requestedCursor: params.cursor,
     fetched,
+    sealPypChunk,
   });
   if (process.env.VERCEL_ENV === "production") {
     try {
