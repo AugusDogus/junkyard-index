@@ -141,3 +141,43 @@ The ordinary Vercel transports and the candidate transports still need
 pre-dispatch integration, including browser subrequests and redirects. Production
 dispatch logs must verify those paths and the combined daily ceilings before
 enabling candidate crawls.
+
+## Admit a native request for several yards
+
+Both stack credentials use the existing admit and finish endpoints. A native
+request supplies its physical attempt UUID, source, and a destination with
+`kind: "group"`, the HTTP method, URL, and complete `localYards` array. Use
+one entry for a single yard and an empty array for verified host-only reads.
+Supply `native.runId`, `native.logicalKeySha256`, and the SHA-256 of the exact
+request body in `native.requestBodySha256`. GET uses the empty byte sequence.
+A lost admission response leaves the attempt open for reconciliation. A
+transport retry after a known terminal outcome needs a new attempt UUID.
+
+Provision each source and host in `crawl_budget.native_host`. At enrollment,
+all reads for that source and host require the native protocol. Before
+enrollment, verify complete ordinary traffic and coordinate both transports
+and outstanding requests. For each allowed physical request, a trusted
+source policy installs the method, SHA-256 of the UTF-8 canonical URL
+(`new URL(destination).href`), body digest, and sorted, unique local yard
+codes in `native_route`. Each local yard also needs an `inventory_route`
+mapping for that host. An unknown body or an incomplete set defers. Install
+route evidence independently of the caller asking for admission.
+
+The transaction charges each distinct physical yard and the host once.
+When multiple hosts share a provider allowance, enroll each against the
+same `upstream` row. Ario's bootstrap and Supabase reads share a maximum of
+48 requests per 3,601 seconds, 2,200 ms after the previous completion, and
+a one-hour default on 429 without a positive Retry-After. Keep measured
+host and yard ceilings and reserves in place as well. The rolling window
+uses completion time so an unanswered request or a delayed dispatch cannot
+expire its charge early. An open attempt holds all its scopes across UTC
+midnight. Enroll each family when its own verified routes, budgets and
+transport coverage are ready.
+
+Migration 34 creates empty policy tables. Apply it only with the integrated
+migration sequence through 34 and a coordinated authority rollout. For
+archive lookup, join `native_attempt.attempt_id` to `attempt.id`. The
+former stores the source, method, target and body digests, canonical yard
+set, source run and logical request key digest. The latter records stack,
+admission time, completion time and immutable terminal outcome. An open
+attempt proves admission. A physical dispatch needs transport evidence.

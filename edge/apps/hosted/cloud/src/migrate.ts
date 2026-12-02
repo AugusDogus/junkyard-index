@@ -7,6 +7,7 @@ import { addMakeCatalog, addMakeBoard, createCarCatalog } from "./migrations/car
 import { addPublicationClock } from "./migrations/publication-clock.ts";
 import { createCrawlerPublication } from "./migrations/crawler-publication.ts";
 import { addModelCatalog } from "./migrations/model-catalog.ts";
+import { createGroupedCrawlBudget } from "./migrations/grouped-crawl-budget.ts";
 import { createCrawlBudget } from "./migrations/crawl-budget.ts";
 import {
   addLegacyInventoryPaths,
@@ -47,6 +48,7 @@ const migrate = PgMigrator.run({
     "18_model_catalog": addModelCatalog,
     "19_model_documents": createModelDocuments,
     "20_bristol_pairing": createBristolPairing,
+    "34_grouped_crawl_budget": createGroupedCrawlBudget,
   }),
 });
 

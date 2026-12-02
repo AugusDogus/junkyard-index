@@ -1,3 +1,4 @@
+import { verifyGroupedBudget } from "./verify-grouped-budget.ts";
 import { verifyBristolPairing, verifyBristolFallback } from "./verify-bristol-pairing.ts";
 import { verifyBristolCooldown } from "./verify-bristol-cooldown.ts";
 import { strict as assert } from "node:assert";
@@ -8,6 +9,7 @@ import { TestClock } from "effect/testing";
 import { admit, finish } from "../src/crawl-budget/authority.ts";
 import type { Admission, Completion } from "../src/crawl-budget/protocol.ts";
 import { createBristolPairing } from "../src/migrations/bristol-pairing.ts";
+import { createGroupedCrawlBudget } from "../src/migrations/grouped-crawl-budget.ts";
 import { createCrawlBudget } from "../src/migrations/crawl-budget.ts";
 
 const inventory = (source = "a", hostname = "one.invalid", localYard = "001"): Admission => ({
@@ -32,6 +34,7 @@ const response = (
 const verify = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* createCrawlBudget;
+  yield* createGroupedCrawlBudget;
   yield* createBristolPairing;
   yield* sql`INSERT INTO crawl_budget.scope(id, daily_limit, vercel_reserve, pacing_ms, block_ms)
     VALUES ('host:one.invalid',4,1,100,5000), ('host:two.invalid',4,1,100,5000),
@@ -180,6 +183,7 @@ const verify = Effect.gen(function* () {
   yield* verifyBristolCooldown;
   yield* verifyBristolPairing;
   yield* verifyBristolFallback;
+  yield* verifyGroupedBudget;
 });
 
 await Effect.runPromise(
