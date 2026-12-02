@@ -15,6 +15,7 @@
     "./bristol-closure": "./src/alshned/closed.ts",
     "./bristol-census": "./src/alshned/run.ts",
     "./bristol-archive": "./src/alshned/archive.ts",
+    "./chesterfield-yards": "./src/chesterfield/yard.ts",
     "./chesterfield-archive": "./src/chesterfield/archive.ts",
     "./chasencars-documents": "./src/chasencars/documents.ts",
     "./chasencars-census": "./src/chasencars/census.ts",

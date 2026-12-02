@@ -1,3 +1,4 @@
+import { CHESTERFIELD_YARDS } from "@junkyard-index/crawlers/chesterfield-yards";
 import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
 import { Schema } from "effect";
 import type { CensusSource, CensusPlan } from "./contracts.ts";
@@ -10,6 +11,7 @@ class SourceCensusConflict extends Schema.TaggedError<SourceCensusConflict>()(
 export const conflict = (message: string) => new SourceCensusConflict({ message });
 
 const sourceFloors = {
+  chesterfield: 703,
   row52: 10_000,
   pyp: 5_000,
   pullapart: 5_000,
@@ -40,6 +42,13 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
         HOLLANDER_YARDS.some((y) => !plan.yards.some((v) => v.code === y.code))))
   )
     return "The source closure lacks a complete qualified publishing-yard roster.";
+
+  if (
+    plan.source === "chesterfield" &&
+    (plan.yards.length !== 3 ||
+      !Object.keys(CHESTERFIELD_YARDS).every((code) => accepted.has(code)))
+  )
+    return "Chesterfield requires an accepted census from Richmond, Fort Lee and Southside.";
 
   if (unique < floor || unique < Math.floor(plan.priorAccepted / 2))
     return "Source census is below its absolute or previous accepted count floor.";
