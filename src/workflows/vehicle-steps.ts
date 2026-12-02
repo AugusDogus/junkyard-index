@@ -1,5 +1,6 @@
 import { arioOrdinaryCaptureEnabled } from "~/server/ingestion/autorecycler-ordinary-retention";
 import { providerReceiptEnabled } from "~/server/ingestion/ordinary-provider-receipt-store";
+import { pickapartvaCaptureEnabled } from "~/server/ingestion/pickapartva-observation";
 import { pullNSaveCaptureEnabled } from "~/server/ingestion/pullnsave-ordinary-archive";
 import {
   observePypStep,
@@ -211,6 +212,7 @@ export async function runDurableSourceChunkStep<
     ((cursor.source === "autorecycler" && arioOrdinaryCaptureEnabled()) ||
       (cursor.source === "calton" && caltonCaptureEnabled()) ||
       (cursor.source === "pullnsave" && pullNSaveCaptureEnabled()) ||
+      (cursor.source === "pickapartva" && pickapartvaCaptureEnabled()) ||
       cursor.source === "alshned" ||
       (cursor.source === "hollanderstores" &&
         !!process.env.HOLLANDER_NATIVE_YARDS) ||

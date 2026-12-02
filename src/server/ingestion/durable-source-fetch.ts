@@ -74,6 +74,7 @@ import { streamPickersCoverage } from "./pickers-coverage-connector";
 import { streamPipesInventory } from "./pipes-connector";
 import { streamUwrenchInventory } from "./uwrench-connector";
 import { streamMillerstownInventory } from "./millerstown-connector";
+import { configuredPickapartvaCapture } from "./pickapartva-observation";
 import { streamPickapartvaInventory } from "./pickapartva-connector";
 import { streamMccauleyInventory } from "./mccauley-connector";
 import { streamRustyhookInventory } from "./rustyhook-connector";
@@ -1225,20 +1226,29 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.vehiclesByVin,
       context.yardsByCode,
     ),
-  pickapartva: async (cursor, context) =>
-    toFetchedChunk(
-      await runIngestionEffect(
-        streamPickapartvaInventory({
-          startCursor: cursor,
-          maxPages: context.maxPages,
-          onBatch: context.onBatch,
-          onYards: context.onYards,
-        }),
-      ),
-      (next) => next,
+  pickapartva: async (cursor, context) => {
+    const capture = configuredPickapartvaCapture(
+      context.deliveryStep?.runId,
+      cursor,
+    );
+    const result = await runIngestionEffect(
+      streamPickapartvaInventory({
+        startCursor: cursor,
+        maxPages: context.maxPages,
+        onBatch: context.onBatch,
+        onYards: context.onYards,
+        capture,
+      }),
+    );
+    const next = capture ? await capture.close(result.cursor) : result.cursor;
+
+    return toFetchedChunk(
+      result,
+      () => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   millerstown: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(

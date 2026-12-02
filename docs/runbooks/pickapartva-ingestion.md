@@ -259,3 +259,57 @@ canonical vehicles and exact chunk accounting, and checks terminal replay makes
 zero reads/callbacks. The CLI has only saved transport and cannot fall through to
 live fetch. The exported soak driver delegates transport to its caller and has no
 database, Algolia or Blob persistence.
+
+## Parallel publication from archived ordinary responses
+
+On Vercel production, `PICKAPARTVA_PASSIVE_CAPTURE=true` retains complete
+ordinary GET responses when the private collector is configured. Keep the
+selector off until the serving receiver and readback pass custody checks. It records
+the Undici socket send, response headers and trailers and sends the capture
+to the private archive after the chunk releases its URG host lease. A failed
+archive write leaves the ordinary checkpoint eligible for legacy
+reconciliation. Only the references selected by the accepted terminal
+cursor can close the matching parallel day.
+
+The shared lease uses Pick-A-Part VA's own serial lane within the six-lane
+URG group. Catalog work still reserves one turn for up to 18 GETs, while
+each set-date search holds its own turn. The lease keeps its 3.5-second
+post-response or failure gap and the connector keeps its 1,600 ms pacing. The archive receiver and offline publisher perform
+zero supplier GETs or photo requests, including retries.
+
+The native reader follows the same bounded Catalog Next chain, Set Date
+recovery and closing controls. It uses the recorded response timestamps for
+the recovery window. Every read must match its expected URL and the
+authenticated observation for the ordinary run, including the complete
+response size and checksum. A partial replay leaves the existing inventory
+intact.
+
+The private day-close command uses `PICKAPARTVA_CLOSED_EXPORT` for the local
+archive root. Supply its independently captured `accepted.json` and
+`manifest.json` and the original observed response objects. Pin the first two
+files with `PICKAPARTVA_ACCEPTANCE_SHA256` and
+`PICKAPARTVA_MANIFEST_SHA256`. The acceptance file must come from an
+independent read of the accepted source run and both yards at that
+publication. Its `documentSha256` must come from the winning terminal
+cursor as `nativeEvidence.documentSha256`. Copy its `nativeEvidence.documents`
+array into the manifest. The digest covers the ordered JSON array of receipt tuples in
+`[attemptId, url, logicalKeySha256, sha256, bytes]` order.
+Each yard's `vinSha256` hashes the JSON array of its VINs sorted in ascending
+order. Keep these files private.
+
+After an independently verified source baseline has been imported, the private
+operator can run `bun run publish:pickapartva-day` in
+`edge/apps/hosted/cloud` with the scoped `PG_PICKAPARTVA_PUBLISH_URL`.
+Both yards must pass. Exact VIN membership, source accounting and the old
+inventory commit timestamp gate staged publication. The shared source publisher
+commits inventory, search, yard views and its receipt together. Repeating the
+same closure returns the stored receipt.
+
+On December 2, 2026 the independent Turso read recorded 7,088 active VINs,
+with 4,857 in Fredericksburg and 2,231 in Stafford. Both December 1 and
+December 2 ordinary runs accepted 7,088 of 7,095 native cards after five
+rejections and two duplicates. Their terminal cursors retained no source
+responses. The historical 39-response replay returned 7,440 donors
+using the November 12 catalog and a mix of original and synthetic recovery
+searches. The December runs have no paired replay or native acceptance
+credit.

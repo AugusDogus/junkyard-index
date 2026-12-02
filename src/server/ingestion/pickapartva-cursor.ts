@@ -146,6 +146,29 @@ const recoveries = z
     "Pick-A-Part VA set-date recovery checkpoint repeats a Set Date",
   );
 
+const nativeRequest = z
+  .object({
+    attemptId: z.string().uuid(),
+    url: z.string().max(512),
+    logicalKeySha256: hash,
+    sha256: hash,
+    bytes: z
+      .number()
+      .int()
+      .positive()
+      .max(4 * 1024 * 1024),
+  })
+  .strict();
+
+const nativeEvidence = z
+  .object({
+    documents: z.array(nativeRequest).min(1).max(256),
+    documentSha256: hash,
+  })
+  .strict();
+
+export type PickapartvaNativeRequest = z.infer<typeof nativeRequest>;
+
 export const PickapartvaCursorSchema = z
   .discriminatedUnion("phase", [
     z
@@ -158,6 +181,7 @@ export const PickapartvaCursorSchema = z
       .object({
         source: z.literal("pickapartva"),
         phase: z.literal("searches"),
+        nativeEvidence: nativeEvidence.optional(),
         // Censuses since the searches began that planned a date's searches
         // again. It never resets, so it bounds the attempt's re-plans.
         replans: z.number().int().min(0).max(PICKAPARTVA_MAX_REPLANS),
@@ -171,6 +195,7 @@ export const PickapartvaCursorSchema = z
       .object({
         source: z.literal("pickapartva"),
         phase: z.literal("pages"),
+        nativeEvidence: nativeEvidence.optional(),
         snapshotHash: hash,
         lastPage: z.number().int().min(2).max(PICKAPARTVA_MAX_PAGES),
         nextPage: z.number().int().min(2).max(PICKAPARTVA_MAX_PAGES),
@@ -211,6 +236,7 @@ export const PickapartvaCursorSchema = z
       .object({
         source: z.literal("pickapartva"),
         phase: z.literal("complete"),
+        nativeEvidence: nativeEvidence.optional(),
       })
       .strict(),
   ])
