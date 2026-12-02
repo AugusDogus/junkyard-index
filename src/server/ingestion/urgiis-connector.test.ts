@@ -1303,6 +1303,29 @@ test("HTTP 403 without Retry-After blocks only its tenant", async () => {
   expect(published).toEqual([healthy.code]);
 });
 
+test("a missing ordinary receipt stops its tenant before another read", async () => {
+  const { cursor, reads, published } = await crawl(
+    [tenant, healthy],
+    (index, current) =>
+      current.code === tenant.code && index === 1
+        ? Effect.fail({
+            ...urgiisError("ordinary receipt", "Missing UTC owner"),
+            kind: "receipt" as const,
+          })
+        : null,
+  );
+
+  expect(reads.get(tenant.code)).toBe(2);
+  expect(cursor.completed).toEqual([
+    {
+      code: tenant.code,
+      blocked: expect.stringContaining("Missing UTC owner"),
+    },
+    { code: healthy.code, accepted: 1 },
+  ]);
+  expect(published).toEqual([healthy.code]);
+});
+
 test("a page that keeps failing blocks only its tenant after three chunk attempts", async () => {
   const { cursor, reads, published, warnings } = await crawl(
     [tenant, healthy],

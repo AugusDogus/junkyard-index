@@ -35,6 +35,7 @@ test("one physical IIS send per winning slot and only private reads on redeliver
   });
   const ids = new Set<string>();
   let denyRead = false;
+  let denyOwner = false;
   const dto = z.object({
     attemptId: z.string().uuid(),
     url: z.string(),
@@ -83,7 +84,7 @@ test("one physical IIS send per winning slot and only private reads on redeliver
     if (path === "/v1/vercel/urgiis/ordinary") {
       assert.equal(a.stack, "cloudflare");
       assert.equal(req.headers["x-urgiis-session"], "urg_hv=1");
-      if (ids.has(a.attemptId)) {
+      if (denyOwner || ids.has(a.attemptId)) {
         res.writeHead(409).end();
         return;
       }
@@ -148,7 +149,10 @@ test("one physical IIS send per winning slot and only private reads on redeliver
       get("vercel", "e1-3", "2000-01-01"),
       UrgiisReceiptUnavailable,
     );
-    assert.deepEqual([sends, workers, reads, saves, finishes], [1, 1, 3, 1, 1]);
+    denyRead = false;
+    denyOwner = true;
+    await assert.rejects(get("cloudflare", "e1-4"), UrgiisReceiptUnavailable);
+    assert.deepEqual([sends, workers, reads, saves, finishes], [1, 1, 4, 1, 1]);
     assert.deepEqual(
       traffic.rows().map((r) => [r.yard, r.count]),
       [["chucks", 1]],
