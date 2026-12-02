@@ -1,23 +1,29 @@
 import { Effect } from "effect";
-import { parseStrickerCard } from "./card.ts";
-import { maxBytes, readRoster, rosterClaim, sha256 } from "./roster-body.ts";
+import { isHollanderBasicYard } from "../src/hollanderstores/placement.ts";
+import { hollanderBodyLimit } from "../src/hollanderstores/roster.ts";
+import { parseHollanderCard } from "./card.ts";
+import { readRoster, rosterClaim, sha256 } from "./roster-body.ts";
 
-export function makeStrickerHandler() {
+export function makeHollanderHandler() {
   let parsing = false;
 
   return async (request: Request) => {
     const url = new URL(request.url);
-    const ready = url.pathname === "/ready";
 
-    if (url.href.includes("?") || url.hash || (!ready && url.pathname !== "/v1/strickerauto/card"))
-      return new Response(null, { status: 404 });
-    const method = ready ? "GET" : "POST";
+    if (url.href.includes("?") || url.hash) return new Response(null, { status: 404 });
 
-    if (request.method !== method)
-      return new Response(null, { status: 405, headers: { allow: method } });
+    if (url.pathname === "/ready")
+      return request.method === "GET"
+        ? Response.json({ ready: true })
+        : new Response(null, { status: 405, headers: { allow: "GET" } });
+    const code = /^\/v1\/([a-z0-9]+)\/card$/.exec(url.pathname)?.[1];
 
-    if (ready) return Response.json({ ready: true });
-    const claim = rosterClaim(request.headers);
+    if (!isHollanderBasicYard(code)) return new Response(null, { status: 404 });
+
+    if (request.method !== "POST")
+      return new Response(null, { status: 405, headers: { allow: "POST" } });
+    const maxBytes = hollanderBodyLimit(code);
+    const claim = rosterClaim(request.headers, maxBytes);
 
     if (claim instanceof Response) return claim;
 
@@ -26,7 +32,7 @@ export function makeStrickerHandler() {
 
     try {
       const html = await readRoster(request, claim);
-      const card = await Effect.runPromise(parseStrickerCard(html));
+      const card = await Effect.runPromise(parseHollanderCard(code, html));
       const json = JSON.stringify(card);
 
       if (Buffer.byteLength(json) > maxBytes) return new Response(null, { status: 413 });
@@ -53,8 +59,8 @@ if (import.meta.main)
     hostname: "0.0.0.0",
     port: 8080,
     idleTimeout: 120,
-    maxRequestBodySize: maxBytes,
-    fetch: makeStrickerHandler(),
+    maxRequestBodySize: hollanderBodyLimit("strickerauto"),
+    fetch: makeHollanderHandler(),
     error() {
       return new Response(null, { status: 400 });
     },

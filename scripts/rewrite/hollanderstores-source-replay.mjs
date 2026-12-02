@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parseHistoricalStricker } from "./hollanderstores-stricker-container-client.mjs";
+import { historicalBasicYards, parseHistoricalBasic } from "./hollanderstores-stricker-container-client.mjs";
 import { rosterBytes } from "./hollanderstores-golden-archive.mjs";
 
 export async function observeHollanderSource({
@@ -26,8 +26,7 @@ export async function observeHollanderSource({
   let closing = 0;
   let reusedOpenings = 0;
   let restoredLookups = 0;
-  const containerParses = { opening: 0, closing: 0 };
-
+  const containerParses = new Map();
   async function consumeArchivedPost(yard, url, form, mime) {
     assert.ok(
       pending &&
@@ -121,23 +120,31 @@ export async function observeHollanderSource({
         pending = undefined;
       }
     },
-    readStricker: strickerContainer === undefined ? undefined : async (phase, post, signal) => {
+    readBasicRoster: strickerContainer === undefined ? undefined : async (phase, post, signal) => {
       signal.throwIfAborted();
       assert.ok(
         pending?.phase === phase &&
-          post.yard === "strickerauto" &&
-          post.maxBytes === 50 * 1024 * 1024,
-        "Unexpected Stricker archive placement.",
+          historicalBasicYards.includes(post.yard) &&
+          post.maxBytes === (post.yard === "strickerauto" ? 50 : 40) * 1024 * 1024,
+        "Unexpected Basic archive placement.",
       );
       const { body, receipt } = await consumeArchivedPost(post.yard, post.url, post.body, post.mime);
-      const page = parseHistoricalStricker(strickerContainer, body, receipt);
+      const normalized = parseHistoricalBasic(strickerContainer, post.yard, body, receipt);
+      const key = post.yard + "/" + phase;
+      assert.ok(!containerParses.has(key) && normalized.page.yard === post.yard);
+      containerParses.set(key, {
+        rawBytes: receipt.bytes,
+        rawSha256: receipt.sha256,
+        rows: normalized.page.total,
+        normalizedBytes: normalized.bytes,
+        normalizedSha256: normalized.sha256,
+      });
       signal.throwIfAborted();
-      containerParses[phase]++;
-      return page;
+      return normalized.page;
     },
     transport: async ({ yard, url, init }) => {
       assert.ok(init.method === "POST" && init.redirect === "manual");
-      assert.ok(strickerContainer === undefined || yard !== "strickerauto", "Stricker skipped the private parser.");
+      assert.ok(strickerContainer === undefined || !historicalBasicYards.includes(yard), "A Basic yard skipped the private parser.");
       const { body } = await consumeArchivedPost(yard, url, init.body, init.headers.accept);
       return new Response(body, {
         headers: {
@@ -153,14 +160,17 @@ export async function observeHollanderSource({
       reusedOpenings === entries.size,
   );
   assert.equal(seenBatches.size, Object.keys(pinnedBatches).length);
-  if (strickerContainer !== undefined) assert.deepEqual(containerParses, { opening: 1, closing: 1 });
+  if (strickerContainer !== undefined) {
+    const expected = historicalBasicYards.flatMap((yard) => [yard + "/opening", yard + "/closing"]);
+    assert.deepEqual([...containerParses.keys()].sort(), expected.sort());
+  }
   return {
     result,
     observer: {
       opening,
       closing,
       reusedOpenings,
-      ...(strickerContainer !== undefined && { strickerContainerParses: containerParses }),
+      ...(strickerContainer !== undefined && { basicContainerParses: Object.fromEntries(containerParses) }),
       missingBatches: seenBatches.size,
       restoredLookups,
     },

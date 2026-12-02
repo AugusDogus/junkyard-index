@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { makeStrickerHandler } from "./server.ts";
+import { HOLLANDER_YARDS } from "../src/hollanderstores/yards.ts";
+import { makeHollanderHandler } from "./server.ts";
 
 const url = "http://localhost/v1/strickerauto/card";
 const route = "/VehicleDealerShowParts/2364/31";
@@ -35,7 +36,7 @@ test("returns a complete native Stricker page and the hash of the exact returned
   const receipt = headers();
   receipt.set("content-length", String(content.length));
 
-  const response = await makeStrickerHandler()(
+  const response = await makeHollanderHandler()(
     new Request(url, { method: "POST", headers: receipt, body: content }),
   );
 
@@ -50,7 +51,7 @@ test("returns a complete native Stricker page and the hash of the exact returned
 });
 
 test("rejects malformed or unsupported envelope and bounded length", async () => {
-  const handler = makeStrickerHandler();
+  const handler = makeHollanderHandler();
 
   for (const [name, value, status] of [
     ["content-type", "text/html", 400],
@@ -75,7 +76,7 @@ test("rejects malformed or unsupported envelope and bounded length", async () =>
 });
 
 test("rejects unverified bytes, invalid UTF-8, a foreign tenant, and incomplete rows", async () => {
-  const handler = makeStrickerHandler();
+  const handler = makeHollanderHandler();
 
   for (const body of [
     new Uint8Array([0xff]),
@@ -110,7 +111,7 @@ test("rejects unverified bytes, invalid UTF-8, a foreign tenant, and incomplete 
 });
 
 test("holds one upload at a time and releases the slot after the sender aborts", async () => {
-  const handler = makeStrickerHandler();
+  const handler = makeHollanderHandler();
   const controller = new AbortController();
 
   const pending = handler(
@@ -131,8 +132,52 @@ test("holds one upload at a time and releases the slot after the sender aborts",
   expect((await post()).status).toBe(200);
 });
 
-test("exposes only readiness and the fixed internal parse route", async () => {
-  const handler = makeStrickerHandler();
+test("enforces the five compiled tenants and their individual byte ceilings", async () => {
+  const handler = makeHollanderHandler();
+  const allowed = ["aabcoautoparts", "flap", "nwaupiautoparts", "pascoauto", "strickerauto"];
+  const parsed: string[] = [];
+
+  for (const yard of HOLLANDER_YARDS) {
+    const endpoint = "http://localhost/v1/" + yard.code + "/card";
+    const destination = "/VehicleDealerShowParts/" + yard.tenant + "/31";
+
+    const body = new TextEncoder().encode(
+      html.replace("Stricker Auto Parts", yard.logo).replace(route, destination),
+    );
+
+    const post = (bytes: Uint8Array<ArrayBuffer>, claim = headers(bytes)) =>
+      handler(new Request(endpoint, { method: "POST", headers: claim, body: bytes }));
+
+    const response = await post(body);
+
+    if (!allowed.includes(yard.code)) {
+      expect(response.status).toBe(404);
+      continue;
+    }
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ...expected,
+      yard: yard.code,
+      rows: [{ ...expected.rows[0], url: new URL(destination, yard.websiteUrl).href }],
+    });
+    parsed.push(yard.code);
+
+    if (yard.code !== "strickerauto") {
+      const large = headers(body);
+      large.set("x-roster-bytes", String(40 * 1024 * 1024 + 1));
+      expect((await post(body, large)).status).toBe(413);
+      expect((await post(content)).status).toBe(422);
+      const crossed = new TextEncoder().encode(html.replace("Stricker Auto Parts", yard.logo));
+      expect((await post(crossed)).status).toBe(422);
+    }
+  }
+
+  expect(parsed.sort()).toEqual(allowed);
+});
+
+test("exposes only readiness and the compiled internal parse routes", async () => {
+  const handler = makeHollanderHandler();
   expect((await handler(new Request("http://localhost/ready"))).status).toBe(200);
   expect((await handler(new Request(url))).status).toBe(405);
 

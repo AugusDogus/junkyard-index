@@ -35,3 +35,19 @@ Run the constrained processes separately to measure the full Bun source.
 systemd-run --user --scope --quiet -p MemoryMax=1G -p MemorySwapMax=0 -p CPUQuota=100% -- bun packages/crawlers/scripts/hollander-container-profile.ts 12456
 systemd-run --user --scope --quiet -p MemoryMax=1G -p MemorySwapMax=0 -p CPUQuota=100% -- bun packages/crawlers/scripts/hollander-container-profile.ts 24920
 ```
+
+## Ordinary roster placement, December 2
+
+The archived workerd judge parsed both phases for 58 yards. Four other yards exhausted its heap on both phases. Those four and Stricker use the Basic parser. The December 1 private Cloudflare Stricker canary used a synthetic roster and made zero yard requests.
+
+On December 2 a Bun 1.4.4 Docker process with networking disabled, 0.25 vCPU and 1 GiB memory parsed the ten archived card responses below. Each response matched every ordered native field from the pinned legacy parser. The opening and closing files had separate HTTP receipts, including when their bytes matched.
+
+| Yard | Rows per phase | Opening ms | Closing ms |
+| --- | ---: | ---: | ---: |
+| AABCO | 5,333 | 5,154 | 4,578 |
+| FLAP | 5,737 | 3,905 | 3,883 |
+| Northwest | 7,576 | 4,888 | 5,164 |
+| Pasco | 6,179 | 4,286 | 4,871 |
+| Stricker | 12,456 | 9,846 | 11,172 |
+
+The ten responses contained 521,934 ordered native fields. The Container and its loopback upload client consumed 14.296 CPU seconds over 57.747 seconds of measured calls and peaked at 834,486,272 bytes. At the documented Basic rates for 1 GiB memory, 4 GB disk and active CPU, those intervals model $0.000447 per daily batch, about $0.0134 over 30 days before allowances. Cold start, idle time, Durable Objects, R2, Workflows and database traffic are additional. The run created no recurring resources.
