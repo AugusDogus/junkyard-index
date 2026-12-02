@@ -1,15 +1,13 @@
 import { Context, Effect, Schema } from "effect";
 import { readCaltonDirectory, readCaltonPage } from "./documents.ts";
 import { CALTON_MAX_BODY_BYTES, CALTON_ORIGIN, caltonOwnedUrl } from "./html.ts";
-import type { CaltonRecord } from "./record.ts";
-import { caltonSnapshot } from "./snapshot.ts";
-import { CALTON_YARD } from "./yard.ts";
+import { caltonObservation, caltonSnapshot } from "./snapshot.ts";
+import { CALTON_MINIMUM_INVENTORY, CALTON_YARD } from "./yard.ts";
 
 const root = CALTON_ORIGIN + "/";
 const directory = CALTON_ORIGIN + "/parts/";
 const maximumRequests = 2048;
 const maximumBytes = 256 * 1024 * 1024;
-const minimumInventory = 4183;
 
 export class CaltonReceiptUnavailable extends Schema.TaggedError<CaltonReceiptUnavailable>()(
   "CaltonReceiptUnavailable",
@@ -77,7 +75,16 @@ export function runCaltonCensus(capturedAt: Date, previousAcceptedCount: number 
         message: "Calton make directory exposes unread inventory continuation.",
       });
 
-    const records: CaltonRecord[] = [...arrivals.records];
+    const makesByLength = makes.controls
+      .map(({ label }) => label)
+      .sort((left, right) => right.length - left.length);
+
+    const latestModelYear = captured.getUTCFullYear() + 1;
+
+    const observations = arrivals.records.map((record) =>
+      caltonObservation(record, makesByLength, latestModelYear),
+    );
+
     let models = 0;
     let advertisedCards = 0;
     let observedBadgeCards = 0;
@@ -122,7 +129,8 @@ export function runCaltonCensus(capturedAt: Date, previousAcceptedCount: number 
             message: "Calton donor page exposes unread inventory continuation.",
           });
 
-        for (const record of page.records) records.push(record);
+        for (const record of page.records)
+          observations.push(caltonObservation(record, makesByLength, latestModelYear));
         models++;
         advertisedCards += model.count;
         observedBadgeCards += Math.min(model.count, page.records.length);
@@ -137,12 +145,7 @@ export function runCaltonCensus(capturedAt: Date, previousAcceptedCount: number 
       });
 
     const snapshot = yield* Effect.try({
-      try: () =>
-        caltonSnapshot(
-          records,
-          makes.controls.map(({ label }) => label),
-          captured.getUTCFullYear() + 1,
-        ),
+      try: () => caltonSnapshot(observations),
       catch: (cause) =>
         new RejectedCaltonCensus({
           message: cause instanceof Error ? cause.message : "Calton donor reconciliation failed.",
@@ -152,11 +155,12 @@ export function runCaltonCensus(capturedAt: Date, previousAcceptedCount: number 
     const { vehicles, accounting } = snapshot;
 
     if (
-      vehicles.length < minimumInventory ||
+      vehicles.length < CALTON_MINIMUM_INVENTORY ||
       (previous !== null && vehicles.length < previous * 0.5) ||
-      accounting.recordsRejected / records.length > 0.1 ||
-      accounting.duplicateVehicles / records.length > 0.25 ||
-      vehicles.length + accounting.recordsRejected + accounting.duplicateVehicles !== records.length
+      accounting.recordsRejected / observations.length > 0.1 ||
+      accounting.duplicateVehicles / observations.length > 0.25 ||
+      vehicles.length + accounting.recordsRejected + accounting.duplicateVehicles !==
+        observations.length
     )
       return yield* new RejectedCaltonCensus({
         message:

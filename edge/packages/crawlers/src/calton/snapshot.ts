@@ -48,17 +48,13 @@ function add(groups: Groups, value: string, index: number) {
   groups.set(value, group);
 }
 
-/** Compare the whole native union before display normalization or deduplication.
- * A contradictory appearance contaminates every connected VIN/destination. */
-
-export function caltonSnapshot(
-  records: readonly CaltonRecord[],
-  nativeMakes: readonly string[],
+// Discard parsed page evidence after producing compact whole-census claims.
+export function caltonObservation(
+  record: CaltonRecord,
+  makes: readonly string[],
   latestModelYear: number,
 ) {
-  const makes = [...nativeMakes].sort((a, b) => b.length - a.length);
-
-  const rows = records.map((record) => ({
+  return {
     assessment: assessCaltonRecord(record, makes, latestModelYear),
     claims: {
       years: record.years,
@@ -71,8 +67,12 @@ export function caltonSnapshot(
         return url ? [url.href] : [];
       }),
     },
-  }));
+  };
+}
 
+/** Compare the whole native union before display normalization or deduplication.
+ * A contradictory appearance contaminates every connected VIN/destination. */
+export function caltonSnapshot(rows: readonly ReturnType<typeof caltonObservation>[]) {
   const vins: Groups = new Map(),
     destinations: Groups = new Map();
 

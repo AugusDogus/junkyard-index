@@ -3,7 +3,7 @@ import {
   attribute as caltonAttribute,
   hasClass as caltonClass,
   inventoryHtmlAttribute,
-  visibleText as caltonText,
+  visibleText,
 } from "../inventory-html.ts";
 import {
   caltonContinuations,
@@ -31,8 +31,16 @@ function readDocument<A>(url: string, read: () => A) {
   });
 }
 
-const markers = (html: string, name: string) =>
-  [...html.matchAll(/<[a-z][\w-]*\b[^>]*>/gi)].filter(([tag]) => caltonClass(tag, name)).length;
+const detach = (value: string) => Buffer.from(value, "utf8").toString("utf8");
+const caltonText = (raw: string) => detach(visibleText(raw));
+
+function markers(html: string, name: string) {
+  let count = 0;
+
+  for (const [tag] of html.matchAll(/<[a-z][\w-]*\b[^>]*>/gi)) if (caltonClass(tag, name)) count++;
+
+  return count;
+}
 
 const browse = (raw: string, depth: 2 | 3) => {
   const url = caltonOwnedUrl(raw);
@@ -82,7 +90,7 @@ export function readCaltonDirectory(raw: string, context: CaltonDirectoryContext
         caltonClass(tag, "aps-make-link__count"),
       );
 
-      const literal = caltonAttribute(tag, "href") ?? "";
+      const literal = detach(caltonAttribute(tag, "href") ?? "");
       const path = browse(literal, context.kind === "makes" ? 2 : 3);
 
       const label = caltonText(labels[0]?.body ?? ""),
@@ -121,9 +129,17 @@ export function readCaltonDirectory(raw: string, context: CaltonDirectoryContext
   });
 }
 
+function detachedHref(tag: string) {
+  const value = inventoryHtmlAttribute(tag, "href");
+
+  return value === null ? null : detach(value);
+}
+
 const optionalAttribute = (tag: string, name: string) => {
   try {
-    return caltonAttribute(tag, name);
+    const value = caltonAttribute(tag, name);
+
+    return value === null ? null : detach(value);
   } catch {
     return null;
   }
@@ -228,7 +244,7 @@ export function readCaltonPage(raw: string, input: CaltonContext) {
         caltonClass(tag, "aps-la-card-link-premium") ||
         caltonClass(tag, "aps-la-parts-btn") ||
         /^See Parts\b/i.test(caltonText(body))
-          ? [{ literal: inventoryHtmlAttribute(tag, "href") }]
+          ? [{ literal: detachedHref(tag) }]
           : [],
       );
 

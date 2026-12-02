@@ -13,3 +13,5 @@ export const CALTON_YARD = {
   lng: -76.7697906,
   websiteUrl: "https://caltonautoparts.com/",
 } as const;
+
+export const CALTON_MINIMUM_INVENTORY = 4183;
