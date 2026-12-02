@@ -84,6 +84,14 @@ const higherPriority = new Set([
   "lonestarimports",
 ]);
 
+// Preserve the ordering used by the existing priority registry through Pick-A-Part VA.
+const priorityOrder = [...higherPriority];
+const beforePickapartva = new Set(priorityOrder.slice(0, priorityOrder.indexOf("pickapartva")));
+
+export function keepsPickapartvaVin(source: string) {
+  return source === "upullitne" || beforePickapartva.has(source);
+}
+
 // Verified AutoRecycler organizations whose inventory is now owned by direct providers.
 const retiredMirrorYards = new Set([
   "1761169592468x394558876247902400",

@@ -24,7 +24,9 @@
     "./chasencars-census": "./src/chasencars/census.ts",
     "./urgiis-tenant": "./src/urgiis/tenant.ts",
     "./urgiis-census": "./src/urgiis/census.ts",
-    "./urgiis-snapshot": "./src/urgiis/snapshot.ts"
+    "./urgiis-snapshot": "./src/urgiis/snapshot.ts",
+    "./pickapartva-census": "./src/pickapartva/census.ts",
+    "./pickapartva-yard": "./src/pickapartva/yard-metadata.ts"
   },
   "scripts": {
     "canary:build": "bash canary/build.sh",

@@ -37,7 +37,8 @@
     "seed:make-pages": "bun src/seed-make-pages.ts",
     "seed:region-pages": "bun src/seed-region-pages.ts",
     "seed:bristol-accepted": "bun src/seed-bristol-accepted.ts",
-    "seed:publication-history": "bun src/seed-publication-history.ts"
+    "seed:publication-history": "bun src/seed-publication-history.ts",
+    "publish:pickapartva-day": "bun scripts/publish-pickapartva-day.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
