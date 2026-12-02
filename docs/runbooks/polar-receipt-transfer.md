@@ -31,6 +31,15 @@ The command verifies the exact active product membership and subscription identi
 
 4. Compare the recovered counts and digests against the combined receipt, including `admission.digest`. Restore the recovery copy to fenced Turso. Verify the actual restored account, alert, billing and webhook rows there. Use the coordinator's release and the fresh Turso ledger readback to reserve a new legacy grant before enabling the old receiver. Confirm the old grant cannot activate the recovered writer. The transfer commands send zero external effects.
 
+Run the account readback against the recovered SQLite file and the exact Turso database proposed for restored service. Set `ACCOUNT_RESTORE_URL` to the HTTPS origin and `ACCOUNT_RESTORE_READ_TOKEN` to its read-only token. Keep both writers fenced for the read.
+
+```sh
+umask 077
+bun run verify:account-restore "$recovery_sqlite" > "$restored_receipt"
+```
+
+The command independently compares the account, alert, checkout, subscription and webhook ledger tables in a read-only transaction. It also checks the schema, foreign keys, restored publication and outbox allocation state, and the four replay markers. Turso returns row hashes. A missing table, a changed row with the same count, an orphan or a schema difference blocks release. Verify operator settings, yard requests, the inventory image and current external outcomes through their respective recovery procedures.
+
 ## Synthetic rehearsal
 
 Set `LEGACY_POLAR_ROOT` to the legacy release checkout containing its generated admission migration and `BILLING_RUNTIME_CLOUD` to the candidate release's `edge/apps/hosted/cloud`. Run the receipt rehearsal with PostgreSQL server binaries installed.
@@ -40,3 +49,5 @@ bun run --cwd edge/apps/hosted/cloud check:polar-receipt-transfer
 ```
 
 The rehearsal starts a temporary Unix-socket Postgres instance and uses synthetic SQLite images. It checks historical delivery aliases, exact microseconds, active product membership, incomplete effects, account and checkout changes, failed commits, matching retries and successive fenced revisions. Store the resulting counts, digests and refusal count with the release evidence.
+
+With `ACCOUNT_RESTORE_SQLD` set to a local sqld executable, run `bun run --cwd edge/apps/hosted/cloud check:account-restore`. The same rehearsal restores the recovered image to a loopback-only libSQL server and checks its actual HTTP readback twice. Synthetic post-switch changes cover a provider account update, session creation and revocation, an account deletion, a saved search and its delivery state, a searchable publication and a new subscription. The judge also rejects a changed session, an orphaned saved search and a missing unique index. This rehearsal allocates no hosted resources.

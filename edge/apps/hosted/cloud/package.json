@@ -43,6 +43,7 @@
     "verify:account-session": "bun scripts/verify-account-session.ts",
     "check:billing-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-billing-transfer.sh",
     "check:polar-receipt-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-polar-receipt-transfer.sh",
+    "check:account-restore": "bash scripts/with-test-postgres.sh bash scripts/check-polar-receipt-transfer.sh --readback",
     "check:polar-signed-cutover": "bash scripts/with-test-postgres.sh bash scripts/check-polar-signed-cutover.sh"
   },
   "dependencies": {

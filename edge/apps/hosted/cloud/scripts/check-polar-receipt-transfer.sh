@@ -161,3 +161,7 @@ test "$(sql 'SELECT count(*) FROM billing.polar_rollback_release')" = 2
 sql 'SELECT row_to_json(r) FROM billing.polar_rollback_release r WHERE writer_revision=5' >later-release.json
 python3 "$fixture" later
 sha256sum --check --status source.sha
+
+if [[ ${1:-} = --readback ]]; then
+  bash "$scripts/check-account-restore.sh" "$oracle" "$PWD/recovery.sqlite"
+fi

@@ -38,6 +38,12 @@ def legacy_source(oracle, legacy):
           INSERT INTO polar_admission_checkout VALUES ('member','old-checkout');
           INSERT INTO saved_search(id,user_id,name,query,filters,created_at,updated_at)
             VALUES ('guest-search','guest','Guest','ford','{}',1000,2000);
+          INSERT INTO account(id,account_id,provider_id,user_id,access_token,created_at,updated_at)
+            VALUES ('member-link','fixture','discord','member','synthetic-old',1000,2000);
+          INSERT INTO session(id,expires_at,token,created_at,updated_at,user_id)
+            VALUES ('revoked',4000,'synthetic-old',1000,2000,'member'),
+                   ('guest-session',4000,'synthetic-guest',1000,2000,'guest');
+          INSERT INTO sqlite_sequence(name,seq) VALUES ('vehicle_change_v2',23);
         """)
         db.execute("INSERT INTO polar_admission_generation VALUES (1,?,'production','fixture',?,'fenced',?)",
                    ("a" * 64, "2024-01-01T00:00:01.000000Z", GRANT))
@@ -126,7 +132,20 @@ def judge():
             WHERE delivery_id='create' ORDER BY kind""")] == [
                 (kind, "disabled" if kind == "conversion" else "confirmed", "e" * 64, None)
                 for kind in ("checkout_completion", "conversion", "subscription_created")]
-        assert db.execute("SELECT COUNT(*) FROM saved_search").fetchone()[0] == 0
+        assert tuple(db.execute("SELECT id,access_token,updated_at FROM account").fetchone()) == (
+            "member-link", "synthetic-new", 3071)
+        assert tuple(db.execute("SELECT id,expires_at,token FROM session").fetchone()) == (
+            "new-session", 8123, "synthetic-new")
+        assert db.execute("SELECT count(*) FROM session").fetchone()[0] == 1
+        assert tuple(db.execute("SELECT id,user_id,email_start_sequence FROM saved_search").fetchone()) == (
+            "member-search", "member", 1)
+        assert db.execute("SELECT count(*) FROM saved_search").fetchone()[0] == 1
+        assert tuple(db.execute("SELECT id,status,publication_sequence,delivered_at FROM search_notification_intent").fetchone()) == (
+            "member-intent", "delivered", 1, 3213)
+        assert tuple(db.execute("SELECT user_id,channel,delivered_at FROM search_notification_delivery").fetchone()) == (
+            "member", "email", 3213)
+        assert db.execute("SELECT max(publication_sequence) FROM ingestion_run").fetchone()[0] == 1
+        assert db.execute("SELECT seq FROM sqlite_sequence WHERE name='vehicle_change_v2'").fetchone()[0] == 23
         assert db.execute("SELECT COUNT(*) FROM user").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM billing_operation").fetchone()[0] == 0
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
