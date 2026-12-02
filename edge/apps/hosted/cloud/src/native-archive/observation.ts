@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { digest, NativeIdentity, uuid } from "./contract.ts";
 import { sha256, type NativeArchive } from "./body.ts";
@@ -6,6 +6,26 @@ import { NativeArchiveUnavailable } from "./reader.ts";
 
 const clock = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8_640_000_000_000_000 }));
 export const interval = Schema.Struct({ sentAt: clock, receivedAt: clock, finishedAt: clock });
+
+export function observedTimes(headers: Readonly<Record<string, string | undefined>>, day: string) {
+  const read = (h: string | undefined) => (h && /^\d{1,16}$/.test(h) ? Number(h) : null);
+
+  const parsed = Schema.decodeUnknownOption(interval)({
+    sentAt: read(headers["x-native-sent-at"]),
+    receivedAt: read(headers["x-native-received-at"]),
+    finishedAt: read(headers["x-native-finished-at"]),
+  });
+
+  if (Option.isNone(parsed)) return null;
+  const times = parsed.value;
+
+  return times.sentAt <= times.receivedAt &&
+    times.receivedAt <= times.finishedAt &&
+    new Date(times.sentAt).toISOString().slice(0, 10) === day
+    ? times
+    : null;
+}
+
 const positive = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 16_777_216 }));
 
 const retained = {

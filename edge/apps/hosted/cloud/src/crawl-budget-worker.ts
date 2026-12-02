@@ -5,11 +5,12 @@ import { ByteSize, Config, Effect, Option, Redacted, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { ordinaryOwner, ordinaryUrgiisDocument, recoverUrgiisDocument } from "./urgiis/ordinary.ts";
 import { urgiisReceiptTenant } from "./urgiis/route.ts";
+import { receiveLargeCard } from "./native-archive/hollander-large.ts";
 import { receiveObservedAttempt } from "./native-archive/passive.ts";
 import { privateObservations } from "./native-archive/observation.ts";
 import { NativeAttempt, nativePath } from "./native-archive/contract.ts";
 import { nativeAuthority } from "./native-archive/authority.ts";
-import { nativeBucket } from "./native-archive/bucket.ts";
+import { largeCardBucket, nativeBucket } from "./native-archive/bucket.ts";
 import { receiveNativeAttempt } from "./native-archive/ingress.ts";
 import { storedObservation } from "./bristol/journal.ts";
 import { ordinaryDocument } from "./bristol/ordinary-document.ts";
@@ -126,6 +127,9 @@ export default CrawlBudget.make(
 
         if (Option.isSome(native)) {
           const [, , , source, , id, operation] = native.value;
+
+          if (operation === "large-card")
+            return yield* receiveLargeCard(request, id, largeCardBucket(receipts));
 
           if (operation === "observed")
             return yield* Effect.flatMap(privateObservations, (store) =>
