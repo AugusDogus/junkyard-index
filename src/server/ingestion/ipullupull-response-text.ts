@@ -15,6 +15,7 @@ export async function readIPullUPullResponseText(
   signal: AbortSignal,
   maximumBytes = IPULLUPULL_MAX_RESPONSE_BYTES,
   check: BodyCheck = BodyCheck.logOnly,
+  received?: (bytes: Uint8Array) => void,
 ): Promise<string> {
   if (
     !Number.isSafeInteger(maximumBytes) ||
@@ -31,6 +32,7 @@ export async function readIPullUPullResponseText(
     maximumBytes,
     "utf-8-fatal",
     check,
+    received,
   );
 }
 
@@ -74,6 +76,7 @@ export async function readBoundedResponseText(
   maximumBytes: number,
   decoding: ResponseTextDecoding = "utf-8-fatal",
   check: BodyCheck = BodyCheck.logOnly,
+  received?: (bytes: Uint8Array) => void,
 ): Promise<string> {
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1)
     throw new Error(
@@ -115,9 +118,10 @@ export async function readBoundedResponseText(
           declaredLength: length,
         },
       });
+    const raw = Buffer.concat(chunks);
     let text: string;
     try {
-      text = decodeResponseText(Buffer.concat(chunks), decoding);
+      text = decodeResponseText(raw, decoding);
     } catch (cause) {
       throw new ProviderFailure({
         context,
@@ -135,6 +139,7 @@ export async function readBoundedResponseText(
       response.url ?? null,
     );
     if (verified instanceof ProviderFailure) throw verified;
+    received?.(raw);
     return verified;
   };
   let abort = () => {};

@@ -1,6 +1,13 @@
 import { Schema } from "effect";
 
-export const CensusSource = Schema.Literals(["row52", "pyp", "pullapart", "hollanderstores"]);
+export const CensusSource = Schema.Literals([
+  "row52",
+  "pyp",
+  "pullapart",
+  "hollanderstores",
+  "pickapartva",
+]);
+
 const key = Schema.NonEmptyString;
 const sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const natural = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));

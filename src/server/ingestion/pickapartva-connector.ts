@@ -1,3 +1,4 @@
+import type { PickapartvaCapture } from "./pickapartva-observation";
 import {
   ingestionValidation,
   transientRejection,
@@ -40,6 +41,7 @@ import { sharedProviderHostTurn } from "./shared-provider-host";
 
 interface PickapartvaOptions<E, R> {
   startCursor?: PickapartvaCursor;
+  capture?: PickapartvaCapture;
   /** Native raw-page emission partitions; the complete snapshot is checked first. */
   maxPages?: number;
   onBatch: (
@@ -91,6 +93,7 @@ function searchPickapartvaRecoveries(
   recoveries: readonly PickapartvaRecovery[],
   replans: number,
   gate: ProviderRequestGate,
+  capture: PickapartvaCapture | undefined,
 ) {
   return Effect.gen(function* () {
     const started = yield* Clock.currentTimeMillis;
@@ -117,7 +120,7 @@ function searchPickapartvaRecoveries(
           operation,
           "The pending search is outside the verified set-date search contract",
         );
-      const read = yield* fetchPickapartvaPage(url, gate).pipe(
+      const read = yield* fetchPickapartvaPage(url, gate, capture).pipe(
         sharedProviderHostTurn(url),
         ProviderChunkClock.unlessDeferred(advanced),
       );
@@ -200,6 +203,7 @@ export function streamPickapartvaInventoryWithRequestGate<E, R>(
           stored,
           parsed.data.replans,
           gate,
+          options.capture,
         ),
       } satisfies PickapartvaStreamResult;
     // The census is atomic: emitting any page depends on every later page, the
@@ -215,7 +219,7 @@ export function streamPickapartvaInventoryWithRequestGate<E, R>(
               "request budget",
               `${PICKAPARTVA_MAX_REQUESTS}-request chunk limit exceeded`,
             );
-          return yield* fetchPickapartvaPage(url, gate);
+          return yield* fetchPickapartvaPage(url, gate, options.capture);
         });
       const fetchPage = (url: string, ordinal: number) =>
         Effect.flatMap(read(url), (raw) =>

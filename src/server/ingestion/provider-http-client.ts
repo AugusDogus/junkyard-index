@@ -41,6 +41,7 @@ type ProviderRequestParams = {
   headers?: Record<string, string> | (() => Record<string, string>);
   requestGate?: ProviderRequestGate;
   onResponse?: (response: Response) => void;
+  dispatch?: (url: string, init: RequestInit) => Promise<Response>;
   retry?: Partial<ProviderRetryPolicy>;
 };
 
@@ -139,7 +140,7 @@ export function fetchProviderResponse(
       typeof params.headers === "function" ? params.headers() : params.headers;
     const response = yield* Effect.tryPromise({
       try: () =>
-        fetch(params.url, {
+        (params.dispatch ?? fetch)(params.url, {
           method: params.method ?? "GET",
           redirect: params.redirect,
           body: params.body,
