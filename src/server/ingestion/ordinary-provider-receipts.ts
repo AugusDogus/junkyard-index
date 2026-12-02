@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import type { BristolStep } from "./bristol-delivery-receipt";
+import type { BrowserDocumentTrace } from "./ordinary-browser-observation";
+import type { DocumentResponse } from "./document-transport";
 import { observeNativeSocket } from "./native-socket-observation";
 
 import {
@@ -17,7 +19,7 @@ type Witness = {
   target: string;
   method: "GET" | "POST";
   requestSha256: string;
-  trace: ReturnType<typeof observeNativeSocket<Response>>["trace"];
+  trace: BrowserDocumentTrace;
   body?: string;
 };
 
@@ -30,14 +32,54 @@ export type OrdinaryCheckpoint = {
 };
 
 type Scope = {
+  source: string;
   origin: string;
   invalid: boolean;
   bytes: number;
   attempts: Witness[];
-  responses: WeakMap<Response, Witness>;
+  responses: WeakMap<DocumentResponse, Witness>;
 };
 
 const observation = new AsyncLocalStorage<Scope>();
+
+export function ordinaryBrowserReceiptsEnabled() {
+  return observation.getStore()?.source === "northwest";
+}
+
+export async function observeProviderBrowserDocument(
+  target: string,
+  start: ((url: string) => BrowserDocumentTrace) | undefined,
+  send: () => Promise<DocumentResponse>,
+) {
+  const scope = observation.getStore();
+  if (!scope || scope.source !== "northwest") return send();
+  const url = URL.parse(target);
+  if (
+    scope.invalid ||
+    !start ||
+    scope.attempts.length === MAX_ORDINARY_PROVIDER_ATTEMPTS ||
+    !url ||
+    url.href !== target ||
+    url.origin !== scope.origin ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    scope.invalid = true;
+    return send();
+  }
+  const attempt: Witness = {
+    target,
+    method: "GET",
+    requestSha256: hash(""),
+    trace: start(target),
+  };
+  scope.attempts.push(attempt);
+  const response = await send();
+  scope.responses.set(response, attempt);
+  return response;
+}
 
 /** Observe the caller's original dispatch. The response still has one reader. */
 export function observeProviderDocument(
@@ -78,14 +120,18 @@ export function observeProviderDocument(
 }
 
 /** Record the parser input after the provider's original bounded reader succeeds. */
-export function retainProviderDocument(response: Response, text: string) {
+export function retainProviderDocument(
+  response: DocumentResponse,
+  text: string,
+) {
   const scope = observation.getStore();
   if (!scope || scope.invalid) return;
   const attempt = scope.responses.get(response);
   if (
     !attempt ||
     attempt.body !== undefined ||
-    !response.ok ||
+    response.status < 200 ||
+    response.status > 299 ||
     response.redirected ||
     response.url !== attempt.target ||
     attempt.trace.status !== response.status
@@ -100,6 +146,9 @@ export function retainProviderDocument(response: Response, text: string) {
   }
   scope.bytes += size;
   attempt.body = text;
+  // Chromium delivery events can arrive after in-page fetch has drained its
+  // reader. For a witnessed browser response the bounded reader closes custody.
+  if (attempt.trace.browser) attempt.trace.finishedAt = Date.now();
 }
 
 function archive(
@@ -130,7 +179,8 @@ function archive(
           finishedAt === undefined ||
           status === undefined ||
           status < 200 ||
-          status > 299))
+          status > 299 ||
+          (source === "northwest" && trace.browser?.mimeType !== "text/html")))
     )
       return null;
     if (body !== undefined) completed++;
@@ -142,6 +192,7 @@ function archive(
       receivedAt: receivedAt ?? null,
       finishedAt: finishedAt ?? null,
       status: status ?? null,
+      ...(trace.browser ? { browser: trace.browser } : {}),
       document:
         body === undefined
           ? null
@@ -172,6 +223,7 @@ export function collectProviderReceipts(
   write: (path: string, bytes: Buffer) => Promise<void>,
 ) {
   const scope: Scope = {
+    source,
     origin,
     bytes: 0,
     invalid: false,
