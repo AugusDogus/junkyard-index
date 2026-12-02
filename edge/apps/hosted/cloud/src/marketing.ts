@@ -4,7 +4,12 @@ import { preservedPhotoResponse } from "./photos/photo-response.ts";
 import { permitsRolloutRead, readRolloutGrant } from "./infrastructure/rollout-read-grant.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { ingressBindings } from "../alchemy.ingress.ts";
-import { readStage, isBuyerRead, rehearsalOwner } from "./infrastructure/marketing-ingress.ts";
+import {
+  readStage,
+  isBuyerRead,
+  isPhotoRead,
+  rehearsalOwner,
+} from "./infrastructure/marketing-ingress.ts";
 import { savedSearchResponse } from "./account/saved-searches/route.ts";
 import type { BillingOverview } from "./subscriptions/billing-overview.ts";
 import { unsubscribeResponse } from "./subscriptions/unsubscribe-route.ts";
@@ -18,6 +23,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { getSessionCookie } from "better-auth/cookies";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
+import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
 import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-location.ts";
 import { dashboardAssets, dashboardSite } from "../alchemy.dashboard-assets.ts";
@@ -264,6 +270,8 @@ const serve = Effect.fnUntraced(function* (
       ? HttpServerResponse.empty({ headers: { "content-type": "application/json" } })
       : yield* HttpServerResponse.json({ location });
   }
+
+  if (path.startsWith("/api/yard-photos/")) return yield* serveYardPhoto(path, request.method);
 
   if (path === "/api/dashboard/zip") {
     if (request.method !== "GET")
@@ -556,7 +564,7 @@ export default Marketing.make(
 
         if (
           stage === "production" &&
-          url.pathname.startsWith(photoPrefix) &&
+          isPhotoRead(url.pathname) &&
           response.headers["cache-control"]
         )
           return response;
