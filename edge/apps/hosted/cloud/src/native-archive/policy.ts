@@ -179,6 +179,7 @@ export function archivePolicy(
   const u = new URL(a.url);
 
   if (a.source === "hollanderstores") return hollanderCardPolicy(a);
+
   if (a.source === "urgiis")
     return urgiisReceiptTenant(a)
       ? { media: ["text/html"], limit: 4 * 1024 * 1024, retain: true, optional404: false }
