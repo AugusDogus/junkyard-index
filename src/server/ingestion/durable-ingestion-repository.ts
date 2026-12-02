@@ -1,3 +1,4 @@
+import { configuredPullapartPair, type PullapartPair } from "./pullapart-pair";
 import { loadIngestionSourceDays } from "./ingestion-source-days";
 import { createDurableWorkflowCursorStore } from "./durable-workflow-cursor-store";
 import { IngestionDay } from "./ingestion-day";
@@ -96,9 +97,14 @@ function sourceRunInsertStatement(
   runId: string,
   source: DurableIngestionSource,
   startedAt: Date,
+  pair?: PullapartPair,
 ): InStatement {
   const initialCursor = getDurableSourceDefinition(source).initialCursor;
-  const cursor = serializeDurableSourceCursor(initialCursor);
+  const cursor = serializeDurableSourceCursor(
+    initialCursor.source === "pullapart" && pair
+      ? { ...initialCursor, pair }
+      : initialCursor,
+  );
   return {
     sql: `
       insert into ingestion_source_run (
@@ -236,8 +242,16 @@ export function createDurableIngestionRepository(
     source: DurableIngestionSource,
     scheduleKey: string,
     now: Date,
+    scheduled: boolean,
   ): Promise<string | null> {
     const runId = crypto.randomUUID();
+    const policy =
+      source === "pullapart" && scheduled ? configuredPullapartPair() : null;
+    const pair =
+      policy?.day === scheduleKey &&
+      now.toISOString().slice(0, 10) === scheduleKey
+        ? { ...policy, ordinaryRunId: runId }
+        : undefined;
     const [created] = await batchClient.batch(
       [
         {
@@ -269,7 +283,7 @@ export function createDurableIngestionRepository(
             source,
           ],
         },
-        sourceRunInsertStatement(runId, source, now),
+        sourceRunInsertStatement(runId, source, now, pair),
       ],
       "write",
     );
@@ -417,7 +431,7 @@ export function createDurableIngestionRepository(
       }).filter((source) => !activeSources.has(source));
 
       for (const source of due) {
-        const runId = await startSourceRun(source, scheduleKey, now);
+        const runId = await startSourceRun(source, scheduleKey, now, true);
         // A concurrent wakeup that won the race resumes that source's run.
         if (runId !== null)
           runs.push({
@@ -480,7 +494,12 @@ export function createDurableIngestionRepository(
       source: DurableIngestionSource,
       now = new Date(),
     ): Promise<{ status: "started"; runId: string } | { status: "busy" }> {
-      const runId = await startSourceRun(source, IngestionDay.key(now), now);
+      const runId = await startSourceRun(
+        source,
+        IngestionDay.key(now),
+        now,
+        false,
+      );
       return runId === null ? { status: "busy" } : { status: "started", runId };
     },
 
