@@ -27,10 +27,20 @@ export const bristolDeliveryPrefix = "rewrite/bristol-deliveries/v1/";
 
 export const tulsaDeliveryPrefix = "rewrite/tulsa-deliveries/v1/";
 export const chesterfieldDeliveryPrefix = "rewrite/chesterfield-deliveries/v1/";
+export const hollanderDeliveryPrefix = "rewrite/hollander-deliveries/v1/";
 export type DeliveryPrefix =
+  | typeof hollanderDeliveryPrefix
   | typeof chesterfieldDeliveryPrefix
   | typeof bristolDeliveryPrefix
   | typeof tulsaDeliveryPrefix;
+
+export const sourceDeliveryPrefixes: ReadonlyMap<string, DeliveryPrefix> =
+  new Map([
+    ["alshned", bristolDeliveryPrefix],
+    ["chasencars", tulsaDeliveryPrefix],
+    ["chesterfield", chesterfieldDeliveryPrefix],
+    ["hollanderstores", hollanderDeliveryPrefix],
+  ]);
 
 export function bristolStepPrefix(
   { runId, stepId, attempt }: BristolStep,
