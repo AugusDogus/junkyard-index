@@ -6,6 +6,8 @@
   "main": "./alchemy.run.ts",
   "scripts": {
     "check:stricker-stage": "python3 scripts/check-stricker-lock.py && bun scripts/check-stricker-stage.ts",
+    "verify:provider-links": "bun scripts/verify-provider-links.ts",
+    "check:provider-links": "bun scripts/verify-provider-link-schedule.ts && bash scripts/with-test-postgres.sh bash scripts/check-provider-links.sh",
     "check:crawl-budget": "bash scripts/with-test-postgres.sh bun scripts/verify-crawl-budget.ts",
     "verify:bristol-days": "bun scripts/verify-bristol-days.ts",
     "verify:search-visibility": "bun scripts/verify-search-visibility.ts",
@@ -37,6 +39,7 @@
     "seed:publication-history": "bun src/seed-publication-history.ts"
   },
   "dependencies": {
+    "@cloudflare/puppeteer": "2.0.1",
     "@effect/sql-pg": "4.1.4",
     "@junkyard-index/crawl-evidence": "workspace:*",
     "@junkyard-index/crawlers": "workspace:*",

@@ -1,4 +1,4 @@
-import { statusResponse } from "./provider-links/store.ts";
+import { cachedProviderLinkStatus } from "./provider-links/store.ts";
 import { AlchemyContext } from "alchemy/AlchemyContext";
 import { BuyerAccess, search, searchForBuyer, SearchSpec } from "@junkyard-index/search";
 import { AlertRequest, matchAlert } from "@junkyard-index/search/alert-match";
@@ -99,6 +99,7 @@ export default Api.make(
   }),
   Effect.gen(function* () {
     const database = yield* requestDatabase;
+    const statusResponse = cachedProviderLinkStatus();
 
     return {
       fetch: Effect.gen(function* () {

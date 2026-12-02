@@ -3,6 +3,18 @@ import { SqlClient } from "effect/sql";
 
 export const createProviderLinkCheck = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+
+  const missing = yield* sql<{ id: number }>`SELECT id FROM generate_series(1,36) id
+    WHERE NOT EXISTS (SELECT 1 FROM effect_sql_migrations WHERE migration_id=id) ORDER BY id`;
+
+  if (missing.length)
+    return yield* Effect.fail(
+      new Error(
+        "Before provider_link_check, apply missing migrations " +
+          missing.map((row) => row.id).join(", "),
+      ),
+    );
+
   yield* sql`CREATE TABLE inventory.provider_link_check (
     source text PRIMARY KEY,
     outcome text NOT NULL CHECK (outcome IN ('pass','partial','degraded','fail','inconclusive','skipped')),

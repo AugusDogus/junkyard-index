@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Result, Schema } from "effect";
 
 const Evidence = Schema.Struct({
   via: Schema.Literals(["http", "browser"]),
@@ -41,7 +41,7 @@ const Verdict = Schema.Union([
 
 const rowFields = { vin: Schema.String, locationCode: Schema.String, locationName: Schema.String };
 
-const Result = Schema.Struct({
+const SourceResult = Schema.Struct({
   source: Schema.NonEmptyString,
   outcome: Schema.Literals(["pass", "partial", "degraded", "fail", "inconclusive", "skipped"]),
   detail: Schema.Union([
@@ -65,16 +65,27 @@ const Result = Schema.Struct({
   ]),
 });
 
-export type SourceResult = typeof Result.Type;
+export type SourceResult = typeof SourceResult.Type;
 
 export const RecordedSource = Schema.Struct({
-  ...Result.fields,
+  ...SourceResult.fields,
   streak: Schema.Int.check(Schema.isGreaterThan(0)),
   since: Schema.DateFromString,
   checkedAt: Schema.DateFromString,
 });
 
 export type RecordedSource = typeof RecordedSource.Type;
+
+// Old or damaged sample evidence does not erase the recorded source outcome.
+export const storedSource = Schema.Struct({ ...RecordedSource.fields, detail: Schema.Unknown });
+
+export function readDetail(value: (typeof storedSource.Type)["detail"]): RecordedSource["detail"] {
+  const decoded = Schema.decodeUnknownResult(RecordedSource.fields.detail)(value);
+
+  return Result.isSuccess(decoded)
+    ? decoded.success
+    : { kind: "unreadable", error: decoded.failure.message.slice(0, 500) };
+}
 
 export function evaluate(sources: readonly RecordedSource[], now: Date) {
   const failing: string[] = [];
