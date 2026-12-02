@@ -1,3 +1,4 @@
+import { urgiisCeiling, urgiisReceiptTenant } from "../urgiis/route.ts";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { Admission, Completion, Stack } from "./protocol.ts";
@@ -24,6 +25,7 @@ const charge = (
   request: Admission,
   time: typeof databaseTime,
   mode: BristolDispatch | null,
+  ownerDay?: string,
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -43,6 +45,29 @@ const charge = (
         const ms = yield* time;
         const at = new Date(ms).toISOString();
         const day = at.slice(0, 10);
+
+        if (ownerDay !== undefined && day !== ownerDay) return { decision: "defer" } as const;
+
+        if (request.source === "urgiis" && "native" in request) {
+          const site = urgiisReceiptTenant({
+            source: request.source,
+            ...request.destination,
+            url: request.destination.url.href,
+          });
+
+          if (
+            !site ||
+            !ownerDay ||
+            route.yards.length !== 1 ||
+            (site.code === "lambert" && route.upstream !== "urg:66.42.115.19")
+          )
+            return { decision: "defer" } as const;
+
+          const policy = yield* sql`SELECT id FROM crawl_budget.scope WHERE id IN ${sql.in(ids)}
+            AND daily_limit <= ${urgiisCeiling[site.code]} AND pacing_ms >= ${Math.max(3500, site.pacingMs)}`;
+
+          if (policy.length !== ids.length) return { decision: "defer" } as const;
+        }
 
         const available = yield* sql`SELECT id FROM crawl_budget.scope
       WHERE id IN ${sql.in(ids)} AND pending_group IS NULL AND next_send_at <= ${at}::timestamptz
@@ -91,8 +116,8 @@ const charge = (
     );
   });
 
-export const admit = (stack: Stack, request: Admission, time = databaseTime) =>
-  charge(stack, request, time, null);
+export const admit = (stack: Stack, request: Admission, time = databaseTime, ownerDay?: string) =>
+  charge(stack, request, time, null, ownerDay);
 
 export const admitBristolPair = (request: Admission, pair: Pair, time = databaseTime) =>
   charge("cloudflare", request, time, { ...pair, kind: "paired" });
