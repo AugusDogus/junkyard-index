@@ -1,0 +1,282 @@
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod/v4";
+
+const digest = z.string().regex(/^[0-9a-f]{64}$/);
+const count = z.int().nonnegative();
+const id = z.uuidv4();
+const day = z.iso.date();
+const piece = z.object({ key: z.string(), bytes: count, sha256: digest });
+const step = z.object({
+  stepId: z.string().min(1),
+  attempt: z.int().positive(),
+});
+const ref = z.object({ attemptId: id, receivedAt: count });
+const manifest = z.object({
+  source: z.literal("pyp"),
+  runId: id,
+  day,
+  chunks: z
+    .array(
+      z.object({
+        directory: ref,
+        pages: z
+          .array(z.object({ yard: z.string().min(1), page: count, body: ref }))
+          .min(1),
+      }),
+    )
+    .min(1),
+});
+const call = z.object({
+  attemptId: id,
+  host: z.literal("www.pyp.com"),
+  yard: z.string().min(1).nullable(),
+  page: count.nullable(),
+  startedAt: count,
+  finishedAt: count,
+  requestBytes: count.nullable(),
+  status: z.int().min(200).max(599).nullable(),
+  challenge: z.boolean(),
+  failed: z.boolean(),
+  physical: z.enum(["sent", "unsent"]),
+});
+const receipt = step.extend({
+  source: z.literal("pyp"),
+  version: z.literal(1),
+  runId: id,
+  day,
+  invocation: id,
+  overflow: z.literal(0),
+  calls: z.array(call).max(256),
+});
+const stepKey = (run: string, value: z.infer<typeof step>) =>
+  hash(JSON.stringify([run, value.stepId, value.attempt]));
+const hash = (value: string | Uint8Array) =>
+  createHash("sha256").update(value).digest("hex");
+
+const close = z.object({
+  runId: id,
+  day,
+  manifestSha256: digest,
+  pages: count,
+  workflowRunId: z.string().min(1),
+  expectedWorker: z.object({ instanceId: z.string(), result: piece }),
+});
+const roster = z.object({
+  runId: id,
+  day,
+  workflowRunId: z.string().min(1),
+  workerVersionId: z.string().min(1),
+  steps: z.array(step).min(1),
+});
+const worker = z.object({
+  versionId: z.string().min(1),
+  status: z.literal("complete"),
+  success: z.literal(true),
+  params: z.object({ day, runId: id, manifestSha256: digest }),
+  output: z.object({ manifestSha256: digest, result: piece }),
+  step_count: count,
+  steps: z.array(
+    z.object({
+      name: z.string(),
+      success: z.literal(true),
+      type: z.literal("step"),
+      output: z.string().transform((json) => piece.parse(JSON.parse(json))),
+    }),
+  ),
+});
+const result = z.object({
+  manifestSha256: digest,
+  pages: z.array(z.object({ piece })),
+});
+
+function requireEvidence(ok: boolean, message: string): asserts ok {
+  if (!ok) throw new Error(message);
+}
+
+export function judgePypField(files: {
+  close: unknown;
+  roster: unknown;
+  receipts: unknown;
+  instance: unknown;
+  manifest: Uint8Array;
+  result: Uint8Array;
+}) {
+  const source = close.parse(files.close);
+  const history = roster.parse(files.roster);
+  const deployed = worker.parse(files.instance);
+  const expected = source.expectedWorker;
+  const text = new TextDecoder("utf-8", { fatal: true });
+  const raw = manifest.parse(JSON.parse(text.decode(files.manifest)));
+  const staged = result.parse(JSON.parse(text.decode(files.result)));
+  requireEvidence(
+    hash(files.manifest) === source.manifestSha256 &&
+      raw.runId === source.runId &&
+      raw.day === source.day &&
+      history.workflowRunId === source.workflowRunId &&
+      history.workerVersionId === deployed.versionId &&
+      history.runId === source.runId &&
+      history.day === source.day,
+    "Source close, immutable manifest and native step roster differ.",
+  );
+  requireEvidence(
+    expected.instanceId === "pyp-" + raw.day + "-" + raw.runId &&
+      deployed.params.runId === raw.runId &&
+      deployed.params.day === raw.day &&
+      [
+        deployed.params.manifestSha256,
+        deployed.output.manifestSha256,
+        staged.manifestSha256,
+      ].every((v) => v === source.manifestSha256) &&
+      isDeepStrictEqual(deployed.output.result, expected.result) &&
+      files.result.byteLength === expected.result.bytes &&
+      hash(files.result) === expected.result.sha256 &&
+      expected.result.key ===
+        "staging/pyp/" + raw.day + "/" + raw.runId + "/result.json",
+    "Cloudflare Workflow or independent R2 result differs from the ordinary replay.",
+  );
+  const steps = new Map(deployed.steps.map((s) => [s.name, s.output]));
+  requireEvidence(
+    deployed.step_count === source.pages &&
+      deployed.steps.length === source.pages &&
+      steps.size === source.pages &&
+      staged.pages.length === source.pages &&
+      staged.pages.every((p, i) =>
+        isDeepStrictEqual(steps.get("pyp-page-" + i + "-1"), p.piece),
+      ),
+    "Worker history lacks the exact output of every winning page step.",
+  );
+
+  const pending = new Set(history.steps.map((s) => stepKey(raw.runId, s)));
+  requireEvidence(
+    pending.size === history.steps.length,
+    "Repeated step in native roster.",
+  );
+  const calls = new Map<
+    string,
+    { step: string; index: number; call: z.infer<typeof call> }
+  >();
+  const receipts = z
+    .array(z.object({ pathname: z.string(), body: receipt }))
+    .parse(files.receipts);
+  const counts = new Map<string | null, number>();
+  const start = Date.parse(raw.day + "T00:00:00Z");
+  const stores = new Set(raw.chunks.flatMap((c) => c.pages.map((p) => p.yard)));
+  for (const { pathname, body } of receipts) {
+    const key = stepKey(raw.runId, body);
+    requireEvidence(
+      body.runId === raw.runId &&
+        body.day === raw.day &&
+        pending.delete(key) &&
+        pathname ===
+          "rewrite/pyp/physical/v1/" +
+            raw.day +
+            "/" +
+            key +
+            "/" +
+            body.invocation +
+            ".json",
+      "Missing, duplicated or foreign native step receipt.",
+    );
+    for (const [index, c] of body.calls.entries()) {
+      requireEvidence(
+        !calls.has(c.attemptId) &&
+          c.startedAt >= start &&
+          c.startedAt <= c.finishedAt &&
+          c.finishedAt < start + 86400000 &&
+          (c.yard === null) === (c.page === null) &&
+          (c.yard === null || stores.has(c.yard)),
+        "Curl call has an ambiguous route, identity or time interval.",
+      );
+      if (c.physical === "unsent")
+        requireEvidence(
+          c.failed && c.requestBytes === 0 && c.status === null,
+          "Unsent curl call contradicts its transfer evidence.",
+        );
+      else counts.set(c.yard, (counts.get(c.yard) ?? 0) + 1);
+      calls.set(c.attemptId, { step: key, index, call: c });
+    }
+  }
+  requireEvidence(
+    !pending.size,
+    "Native step roster exceeds retained receipts.",
+  );
+  const winning = new Set<string>();
+  const winningSteps = new Set<string>();
+  for (const part of raw.chunks) {
+    const owner = calls.get(part.directory.attemptId)?.step;
+    requireEvidence(
+      owner !== undefined && !winningSteps.has(owner),
+      "Winning chunks lack distinct native source steps.",
+    );
+    winningSteps.add(owner);
+    let prior = -1;
+    for (const [body, yard, page] of [
+      [part.directory, null, null] as const,
+      ...part.pages.map((p) => [p.body, p.yard, p.page] as const),
+    ]) {
+      const hit = calls.get(body.attemptId);
+      requireEvidence(
+        hit !== undefined &&
+          !winning.has(body.attemptId) &&
+          hit.step === owner &&
+          hit.index > prior &&
+          hit.call.physical === "sent" &&
+          !hit.call.failed &&
+          !hit.call.challenge &&
+          hit.call.status === 200 &&
+          hit.call.finishedAt === body.receivedAt &&
+          hit.call.yard === yard &&
+          hit.call.page === page,
+        "Winning PYP body differs from its physical curl attempt.",
+      );
+      winning.add(body.attemptId);
+      prior = hit.index;
+    }
+  }
+  return {
+    day: raw.day,
+    runId: raw.runId,
+    sourceSteps: receipts.length,
+    workerSteps: steps.size,
+    workflowVersion: deployed.versionId,
+    winningResponses: winning.size,
+    host: "www.pyp.com",
+    physicalSends: [...counts.values()].reduce((a, b) => a + b, 0),
+    directorySends: counts.get(null) ?? 0,
+    stores: [...stores].map((yard) => ({ yard, sends: counts.get(yard) ?? 0 })),
+    liveGateDays: 0,
+  };
+}
+
+if (import.meta.main) {
+  const dir = process.argv[2];
+  if (!dir) throw Error("Pass the private PYP readback directory.");
+  const read = async (name: string) => {
+    const bytes = await Bun.file(join(dir, name))
+      .slice(0, 16 * 1024 * 1024 + 1)
+      .bytes();
+    requireEvidence(
+      bytes.length > 0 && bytes.length <= 16 * 1024 * 1024,
+      "Missing or oversized " + name,
+    );
+    return bytes;
+  };
+  const json = async (name: string): Promise<unknown> =>
+    JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(await read(name)),
+    );
+  console.log(
+    JSON.stringify(
+      judgePypField({
+        close: await json("close.json"),
+        roster: await json("roster.json"),
+        receipts: await json("receipts.json"),
+        instance: await json("instance.json"),
+        manifest: await read("manifest.json"),
+        result: await read("result.json"),
+      }),
+    ),
+  );
+}
