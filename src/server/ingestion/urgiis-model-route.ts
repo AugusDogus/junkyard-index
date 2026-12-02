@@ -16,3 +16,9 @@ export function urgiisModelRoute(path: string, tenant: UrgiisTenant) {
     donorPath: withModel(model.replaceAll("_-and_", "_and__")),
   };
 }
+
+export function urgiisWireUrl(path: string, tenant: UrgiisTenant) {
+  return new URL(urgiisModelRoute(path, tenant).requestPath, tenant.origin).href
+    .replaceAll("(", "%28")
+    .replaceAll(")", "%29");
+}

@@ -50,6 +50,7 @@ export type CrawlDocumentAttempt = {
       readonly native: {
         readonly runId: string;
         readonly logicalKeySha256: string;
+        readonly attemptId?: string;
       };
     }
 );
@@ -115,7 +116,7 @@ export async function admitCrawlDocument(
   signal: AbortSignal,
   fallback?: BristolRun,
 ) {
-  const id = crypto.randomUUID();
+  const id = attempt.native?.attemptId ?? crypto.randomUUID();
   const started = performance.now();
   const request = {
     id,
