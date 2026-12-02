@@ -73,18 +73,26 @@ async function sendDocument<T>(
 ): Promise<T> {
   const { destination, wire } = attempt;
   if (
-    (destination.kind !== "inventory" && destination.kind !== "discovery") ||
+    (destination.kind !== "inventory" &&
+      destination.kind !== "discovery" &&
+      destination.kind !== "group") ||
+    (destination.kind === "group" &&
+      (!attempt.native || destination.method !== wire.method)) ||
     (destination.kind === "discovery" &&
       (destination.method !== "GET" || wire.method !== "GET")) ||
     (wire.method !== "GET" &&
       (wire.method !== "POST" || typeof wire.body !== "string"))
   )
     throw new Error(
-      "Unsupported physical crawl request. Inventory accepts GET or POST; discovery accepts GET.",
+      "Unsupported crawl request. Check the destination kind, wire method and native request identity.",
     );
   const { url } = destination;
   const yard =
-    destination.kind === "inventory" ? destination.localYard : undefined;
+    destination.kind === "inventory"
+      ? destination.localYard
+      : destination.kind === "group" && destination.localYards.length === 1
+        ? destination.localYards[0]
+        : undefined;
   // Snapshot the bytes and headers before asynchronous admission.
   const method = wire.method;
   const payload = wire.method === "POST" ? wire.body : undefined;

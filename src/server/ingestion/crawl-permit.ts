@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { BristolRun } from "./bristol-run";
 import { crawlTraffic } from "./crawl-traffic";
@@ -31,13 +32,27 @@ export type CrawlDestination =
       readonly method: "GET";
       readonly url: string;
     };
+type GroupDestination = {
+  readonly kind: "group";
+  readonly method: "GET" | "POST";
+  readonly localYards: readonly string[];
+  readonly url: string;
+};
 export type CrawlDocumentAttempt = {
   readonly source: string;
-  readonly destination: CrawlDestination;
   readonly wire:
     | { readonly method: "GET" }
     | { readonly method: "POST"; readonly body: string };
-};
+} & (
+  | { readonly destination: CrawlDestination; readonly native?: never }
+  | {
+      readonly destination: GroupDestination;
+      readonly native: {
+        readonly runId: string;
+        readonly logicalKeySha256: string;
+      };
+    }
+);
 export type AttemptOutcome =
   | { kind: "unanswered" }
   | {
@@ -82,6 +97,18 @@ function post(
   );
 }
 
+export class CrawlAdmissionError extends Error {
+  constructor(
+    readonly reason: "deferred" | "unknown",
+    readonly attemptId: string,
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = "CrawlAdmissionError";
+  }
+}
+
 export async function admitCrawlDocument(
   budget: CrawlBudget,
   attempt: CrawlDocumentAttempt,
@@ -94,6 +121,15 @@ export async function admitCrawlDocument(
     id,
     source: attempt.source,
     destination: attempt.destination,
+    ...(attempt.native && {
+      native: {
+        runId: attempt.native.runId,
+        logicalKeySha256: attempt.native.logicalKeySha256,
+        requestBodySha256: createHash("sha256")
+          .update(attempt.wire.method === "POST" ? attempt.wire.body : "")
+          .digest("hex"),
+      },
+    }),
   };
   const target =
     attempt.destination.kind === "inventory"
@@ -116,7 +152,9 @@ export async function admitCrawlDocument(
     }
     decision = Decision.parse(await response.json());
   } catch (cause) {
-    throw new Error(
+    throw new CrawlAdmissionError(
+      "unknown",
+      id,
       "Unknown admission for " +
         attempt.source +
         "/" +
@@ -128,7 +166,9 @@ export async function admitCrawlDocument(
     );
   }
   if (decision.decision === "defer")
-    throw new Error(
+    throw new CrawlAdmissionError(
+      "deferred",
+      id,
       "Shared crawl budget deferred " +
         attempt.source +
         "/" +

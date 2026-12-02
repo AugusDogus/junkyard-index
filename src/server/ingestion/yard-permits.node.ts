@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
@@ -6,7 +7,7 @@ import { test } from "node:test";
 import { z } from "zod";
 import { observeCrawlHttp } from "./crawl-http-observer";
 import { CrawlTraffic, crawlTraffic } from "./crawl-traffic";
-import type { CrawlDocumentAttempt } from "./crawl-permit";
+import { CrawlAdmissionError, type CrawlDocumentAttempt } from "./crawl-permit";
 import { permittedCrawlDocument, permittedYardGet } from "./permitted-yard-get";
 
 async function listen(server: Server) {
@@ -104,8 +105,16 @@ test("gates every physical GET and reports its terminal result separately from a
           },
         ),
       );
-    for (mode of ["defer", "invalid", "lost", "expired"])
-      await assert.rejects(get("/denied"));
+    for (mode of ["defer", "invalid", "lost"]) {
+      await assert.rejects(get("/denied"), (error: unknown) => {
+        assert.ok(error instanceof CrawlAdmissionError);
+        assert.equal(error.reason, mode === "defer" ? "deferred" : "unknown");
+        assert.equal(error.attemptId, JSON.parse(permits.at(-1) ?? "{}").id);
+        return true;
+      });
+    }
+    mode = "expired";
+    await assert.rejects(get("/denied"));
     assert.deepEqual(received, []);
     assert.equal(finishes.length, 1);
     mode = "send";
@@ -425,6 +434,59 @@ test("admitted GET and POST documents bind the exact socket, result and challeng
         ["response", 200, true],
       ],
     );
+    const native = {
+      runId: crypto.randomUUID(),
+      logicalKeySha256: "f".repeat(64),
+    };
+    for (const method of ["GET", "POST"] as const) {
+      const destination = {
+        kind: "group" as const,
+        method,
+        url: origin + "/group",
+        localYards: ["b", "a"],
+      };
+      const attempt: CrawlDocumentAttempt = {
+        source: "fixture",
+        native,
+        destination,
+        wire: method === "GET" ? { method } : { method, body: exact },
+      };
+      const before = upstream.length;
+      await assert.rejects(
+        call({
+          ...attempt,
+          destination: {
+            ...destination,
+            method: method === "GET" ? "POST" : "GET",
+          },
+        }),
+        /Unsupported crawl request/,
+      );
+      assert.equal(upstream.length, before);
+      assert.equal(admissions.length, before);
+      await call(attempt);
+      const last = upstream.at(-1);
+      assert.ok(last);
+      const wire = method === "GET" ? "" : exact;
+      assert.deepEqual(last, {
+        method,
+        path: "/group",
+        body: Buffer.from(wire),
+      });
+      const id = completion.parse(JSON.parse(completions.at(-1) ?? "{}")).id;
+      assert.deepEqual(JSON.parse(admissions.at(-1) ?? "{}"), {
+        id,
+        source: "fixture",
+        destination,
+        native: {
+          ...native,
+          requestBodySha256: createHash("sha256")
+            .update(last.body)
+            .digest("hex"),
+        },
+      });
+      assert.equal(upstream.length, before + 1);
+    }
   } finally {
     for (const server of [yard, authority]) {
       server.closeAllConnections();
