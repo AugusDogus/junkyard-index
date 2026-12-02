@@ -16,7 +16,8 @@
         "alchemy.vinplus.ts",
         "alchemy.calton.ts",
         "alchemy.pratt.ts",
-        "alchemy.northwest.ts"
+        "alchemy.northwest.ts",
+        "alchemy.single-catalog.ts"
       ]
     },
     "apps/hosted/cloud/web": {

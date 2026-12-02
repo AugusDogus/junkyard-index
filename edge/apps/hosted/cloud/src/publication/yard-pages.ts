@@ -2,11 +2,13 @@ import { YardPath } from "@junkyard-index/inventory/yard-path";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import {
+  keepsArmyVin,
   keepsBristolVin,
   keepsCaltonVin,
   keepsChesterfieldVin,
   keepsPrattVin,
   keepsNorthwestVin,
+  keepsPartsGaloreVin,
   keepsWrenchApartVin,
 } from "../bristol/owners.ts";
 import { CensusVehicle, CensusYard, type CensusPlan } from "./contracts.ts";
@@ -45,6 +47,10 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
       return keepsPrattVin(old);
     case "northwest":
       return keepsNorthwestVin(old);
+    case "partsgalore":
+      return keepsPartsGaloreVin(old);
+    case "army":
+      return keepsArmyVin(old);
     case "calton":
       return keepsCaltonVin(old);
     case "wrenchapart":
