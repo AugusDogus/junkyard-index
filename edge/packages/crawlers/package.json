@@ -17,7 +17,9 @@
     "./calton-ordinary": "./src/calton/ordinary.ts",
     "./calton-yard": "./src/calton/yard.ts",
     "./pratt-archive": "./src/pratt/archive.ts",
-    "./pratt-yard": "./src/pratt/yard.ts"
+    "./pratt-yard": "./src/pratt/yard.ts",
+    "./northwest-ordinary": "./src/northwest/ordinary.ts",
+    "./northwest-yard": "./src/northwest/yard.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
