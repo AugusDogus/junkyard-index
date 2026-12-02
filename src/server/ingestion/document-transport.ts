@@ -1,3 +1,11 @@
+import {
+  observeOrdinaryBrowserPage,
+  type BrowserDocumentTrace,
+} from "./ordinary-browser-observation";
+import {
+  observeProviderBrowserDocument,
+  ordinaryBrowserReceiptsEnabled,
+} from "./ordinary-provider-receipts";
 import { observeCrawlPage } from "./crawl-browser-observer";
 import { Hyperbrowser } from "@hyperbrowser/sdk";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
@@ -106,6 +114,7 @@ export interface InPageDocument {
 
 /** The Playwright page surface the browser transport uses. */
 export interface BrowserDocumentPage {
+  ordinaryReceipt?: (url: string) => BrowserDocumentTrace;
   url(): string;
   goto(
     url: string,
@@ -292,7 +301,7 @@ function browser(
   mode: BrowserDocumentMode,
   requestTimeoutMs = BROWSER_REQUEST_TIMEOUT_MS,
 ): DocumentTransport {
-  return (url, init) =>
+  const read: DocumentTransport = (url, init) =>
     abortable(init.signal, async () => {
       const target = new URL(url).origin;
       if (
@@ -343,6 +352,10 @@ function browser(
         );
       return navigationDocument(response);
     });
+  return (url, init) =>
+    observeProviderBrowserDocument(url, page.ordinaryReceipt, () =>
+      read(url, init),
+    );
 }
 
 /** Why a browser transport has no session: the session lease or the plan's
@@ -577,8 +590,18 @@ async function connectPage(
     const context = connected.contexts()[0] ?? (await connected.newContext());
     const page = context.pages()[0] ?? (await context.newPage());
     await observeCrawlPage(page);
+    const prepared = await preparePage(page, subresources);
+    if (ordinaryBrowserReceiptsEnabled()) {
+      try {
+        prepared.ordinaryReceipt = await observeOrdinaryBrowserPage(page);
+      } catch {
+        console.error(
+          "Northwest browser evidence could not attach. The ordinary crawl will continue without a replay archive.",
+        );
+      }
+    }
     return {
-      page: await preparePage(page, subresources),
+      page: prepared,
       close: () => connected.close(),
     };
   } catch (cause) {
