@@ -181,3 +181,73 @@ former stores the source, method, target and body digests, canonical yard
 set, source run and logical request key digest. The latter records stack,
 admission time, completion time and immutable terminal outcome. An open
 attempt proves admission. A physical dispatch needs transport evidence.
+
+## Read a winning native response
+
+Migration 35 adds private response receipts. The durable source checkpoint
+selects an attempt by UUID, source run, logical key, method, target digest,
+original request body digest, sorted local yards, stack and UTC day. Import
+`readNativeArchive` from `src/native-archive/read.ts` in the hosted cloud app.
+Pass the request database layer and the read side of the CrawlReceipts bucket.
+An admitted reference carries the original NativeAttempt. An observed reference
+carries NativeIdentity and needs only the SHA-256 of the canonical target.
+Readers check the immutable receipt, object length and digest on every read.
+Keep chunk indexes, retries, cache-hit mappings and the accepted head in the
+ordinary source checkpoint. Only the pinned winner contributes to replay.
+
+Use the CrawlBudget origin and the existing Vercel budget bearer for
+`POST /v1/vercel/<source>/attempt/<UUID>/document` on an open grouped attempt.
+Upload before finishing the attempt. The in-process Cloudflare equivalent is
+`storeNativeDocument`. Only the matching finished, unchallenged HTTP response
+becomes readable. A permitted detail or image 404 for Pull-A-Part carries
+the original request identity and times with zero retained bytes.
+
+Use `POST /v1/vercel/<source>/attempt/<UUID>/observed` to archive an existing
+ordinary Vercel response. This path writes only private archive evidence.
+It never calls admit, finish or a source host. It has no standing to provision
+routes, claim budget coverage or establish a winning checkpoint.
+
+Both paths take the following headers. The suffixes in the table follow
+`x-native-`. Keep target URLs, Location, cookies, tokens and request headers
+out of logs. Upload only the explicitly listed metadata over the private
+authenticated transport.
+
+| Suffix | Value |
+| --- | --- |
+| day, run, logical-sha256 | UTC day, source run UUIDv4, SHA-256 of the source's stable logical request identifier |
+| method, target, target-sha256 | Physical GET or POST, canonical private URL, SHA-256 of its UTF-8 bytes |
+| request-sha256, yards | SHA-256 of the exact sent request body (empty for GET), comma-separated sorted native IDs or the empty string |
+| status, sha256 | Upstream status and SHA-256 of the retained bytes, or the empty digest for redirects and accepted 404s |
+| sent-at, received-at, finished-at | Passive observations require all three physical transport times in Unix milliseconds |
+
+Use the original normalized Content-Type for ordinary documents. Row52 and
+Pull-A-Part JSON allow 8 MiB. AutoRecycler JSON allows 16 MiB, including
+legacy Bubble results, the Ario directory and grouped ranks. For passive Ario
+bootstrap HTML and JavaScript supply the observed digest in `x-native-sha256`,
+the original byte count in `x-native-size` and an empty upload. Keep bootstrap
+bytes and browser keys with the source. PYP uses its existing source-owned
+checkpoint and private receiver. Only its extracted location JSON and
+original Filter bodies enter its archive.
+
+Chesterfield catalog GETs and form POSTs carry an empty yard list and accept
+text/html through 8,000,000 bytes. A photo GET names exactly one of Richmond,
+Fort Lee and Southside. Supply `x-native-donor` as JSON with yard, 12-digit
+stock, catalogAttemptId, catalogSha256 (response bytes) and originalTargetSha256.
+The first send must match the chosen signed YardSmart image in that donor's
+immutable catalog POST. For each later send supply `x-native-redirect-from`
+with its preceding attempt UUID. A 301, 302, 303, 307 or 308 uses an empty
+application/octet-stream upload and the private original `x-native-location`.
+The receiver hashes the resolved Location and checks it against the next
+target. Each chain allows four physical GETs. An optional PAP 404 also uses
+an empty application/octet-stream upload.
+
+The ordinary photo writer must first verify the complete terminal HTTP 200
+using DonorPhoto.read, including the full pixel decode. Send its independently
+computed digest in `x-native-decoded-sha256` and its unmodified JPEG or PNG
+bytes, at most 4,000,000. The archive checks the format envelope, digest and
+immutable readback. Cache hits produce zero physical attempts.
+
+A successful upload returns 204 and a quoted SHA-256 ETag. Retrying a passive
+upload with identical inputs is idempotent. A conflicting receipt returns 409.
+A failed or ambiguous upload holds the checkpoint. Never repeat the physical
+yard request to retry the private upload.
