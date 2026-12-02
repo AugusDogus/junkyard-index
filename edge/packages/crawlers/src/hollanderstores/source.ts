@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Effect, Schema } from "effect";
+import { isHollanderBasicYard } from "./placement.ts";
 import { hollanderCensus } from "./census.ts";
 import { collectHollanderPage } from "./census-page.ts";
 import type { HollanderPage } from "./roster.ts";
@@ -24,7 +25,7 @@ interface Source extends Pick<
 > {
   transport: HollanderTransport;
   makeStore: HollanderMakeStore;
-  readStricker?: (
+  readBasicRoster?: (
     phase: Phase,
     request: ReturnType<typeof rosterPost>,
     signal: AbortSignal,
@@ -63,8 +64,8 @@ export function runHollanderSource(input: Source) {
             throw new Error("Required Hollander opening receipt is missing.");
 
           const page =
-            yard.code === "strickerauto" && input.readStricker
-              ? await input.readStricker(phase, rosterPost(yard, 1), signal)
+            isHollanderBasicYard(yard.code) && input.readBasicRoster
+              ? await input.readBasicRoster(phase, rosterPost(yard, 1), signal)
               : await read(yard);
 
           return { key, capturedAt: Date.now(), page };
