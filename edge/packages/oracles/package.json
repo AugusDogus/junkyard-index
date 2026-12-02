@@ -24,6 +24,7 @@
     "replay:alert-state": "bun src/replay-alert-state.ts",
     "capture:alert-state": "bun src/capture-alert-state.ts",
     "capture:auth": "bun src/capture-auth.ts",
+    "verify:account-restore": "bun src/verify-account-restore.ts",
     "capture:turso": "bun src/capture-turso.ts",
     "capture:inventory": "bun src/capture-inventory.ts",
     "judge:projection": "bun src/judge-projection.ts",
