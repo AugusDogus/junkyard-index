@@ -972,6 +972,7 @@ export function createDurableIngestionRepository(
         if (
           params.fetched.chesterfieldReceipt !== undefined ||
           params.fetched.wrenchApartReceipt !== undefined ||
+          params.fetched.pullNSaveReceipt !== undefined ||
           params.fetched.vehicles.length > 0 ||
           observedVins.length > 0 ||
           yardChecks.length > 0 ||
@@ -987,6 +988,9 @@ export function createDurableIngestionRepository(
             }),
             ...(params.fetched.wrenchApartReceipt
               ? { wrenchApartReceipt: params.fetched.wrenchApartReceipt }
+              : {}),
+            ...(params.fetched.pullNSaveReceipt
+              ? { pullNSaveReceipt: params.fetched.pullNSaveReceipt }
               : {}),
             observedVins,
             ...(yardChecks.length > 0 ? { yardChecks } : {}),

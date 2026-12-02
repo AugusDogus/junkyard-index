@@ -9,6 +9,11 @@ import {
   wrenchApartCaptureDay,
   wrenchApartConfiguredDay,
 } from "./wrenchapart-observed";
+import { capturePullNSaveChunk } from "./pullnsave-observation";
+import {
+  pullNSaveCaptureEnabled,
+  retainPublishedPullNSave,
+} from "./pullnsave-ordinary-archive";
 import { pypFieldDay } from "./pyp-field-step";
 import { collectPypNative, pypArchiveWriter } from "./pyp-native-capture";
 import { observePypNativeChunk } from "./pyp-native-observer";
@@ -208,6 +213,18 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
   urgiisRun?: UrgiisRun,
 ) {
   const fetchChunk = async () => {
+    const sourceCursor: DurableSourceCursor = cursor;
+    if (
+      sourceCursor.source === "pullnsave" &&
+      step &&
+      pullNSaveCaptureEnabled()
+    ) {
+      const { value, receipt } = await capturePullNSaveChunk(
+        sourceCursor.page,
+        () => fetchDurableSourceChunk(cursor, row52Run, step, urgiisRun),
+      );
+      return receipt ? { ...value, pullNSaveReceipt: receipt } : value;
+    }
     if (cursor.source !== "chesterfield" || !step)
       return fetchDurableSourceChunk(cursor, row52Run, step, urgiisRun);
     const ports = configuredChesterfieldArchive(
@@ -477,7 +494,7 @@ export async function reconcileDurableIngestion(
   const makeAliasesReady =
     (await SearchIndexSchemaMarker.version(db, ALGOLIA_INDEX_NAME)) >=
     VIN_CANONICAL_SEARCH_SCHEMA_VERSION;
-  return reconcileDurableIngestionRun({
+  const result = await reconcileDurableIngestionRun({
     runId,
     database: db,
     batchClient: dbClient,
@@ -488,6 +505,25 @@ export async function reconcileDurableIngestion(
       : (rows) => canonicalizeBackfilledVinVehicles(db, rows),
     budgetMs: 60_000,
   });
+  if (
+    result.status === "complete" &&
+    result.result.counts.pullnsave > 0 &&
+    pullNSaveCaptureEnabled()
+  ) {
+    try {
+      await retainPublishedPullNSave(
+        db,
+        snapshotStore,
+        runId,
+        env.BLOB_READ_WRITE_TOKEN,
+      );
+    } catch {
+      console.warn(
+        `[Ingestion] Pull-N-Save archive unavailable for run ${runId}. Hold the rewrite publication pending complete winning receipts.`,
+      );
+    }
+  }
+  return result;
 }
 
 export function validateDurableIngestionSources(runId: string) {

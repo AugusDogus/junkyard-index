@@ -1,4 +1,5 @@
 import { WrenchApartChunkReceipt } from "./wrenchapart-observed";
+import { PullNSaveChunk } from "./pullnsave-receipt";
 import { ChesterfieldChunkReceipt } from "./chesterfield-chunk-receipt";
 import {
   UrgiisReceiptRef,
@@ -30,6 +31,7 @@ export interface IngestionSnapshotChunk {
   yardChecks?: YardCheckReport[];
   chesterfieldReceipt?: ChesterfieldChunkReceipt;
   wrenchApartReceipt?: WrenchApartChunkReceipt;
+  pullNSaveReceipt?: PullNSaveChunk;
   checkpointState?: unknown;
   /** The source crawl started over here: earlier chunks of this source run
    * no longer describe its inventory. */
@@ -136,6 +138,7 @@ const SnapshotChunkSchema = z.object({
     .optional(),
   chesterfieldReceipt: ChesterfieldChunkReceipt.optional(),
   wrenchApartReceipt: WrenchApartChunkReceipt.optional(),
+  pullNSaveReceipt: PullNSaveChunk.optional(),
   checkpointState: z.unknown().optional(),
   restart: z.literal(true).optional(),
 });

@@ -1,4 +1,5 @@
 import type { WrenchApartChunkReceipt } from "./wrenchapart-observed";
+import type { PullNSaveChunk } from "./pullnsave-receipt";
 import type { ChesterfieldChunkReceipt } from "./chesterfield-chunk-receipt";
 import type { UrgiisChunkReceipt } from "./urgiis-receipt";
 import type { YardCheckReport } from "~/lib/yard-check";
@@ -126,6 +127,7 @@ export interface FetchedDurableSourceChunk<
   yardChecks?: YardCheckReport[];
   chesterfieldReceipt?: ChesterfieldChunkReceipt;
   wrenchApartReceipt?: WrenchApartChunkReceipt;
+  pullNSaveReceipt?: PullNSaveChunk;
   checkpointState?: unknown;
   /** See `ConnectorChunkResult.restart`. */
   restart?: true;
