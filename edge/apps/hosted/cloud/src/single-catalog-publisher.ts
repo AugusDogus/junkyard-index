@@ -1,3 +1,4 @@
+import { PartsGaloreDaily, partsGaloreSchedule, schedulePartsGalore } from "./infrastructure/partsgalore-workflow.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
@@ -14,6 +15,7 @@ export default SingleCatalogPublisher.make(
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
 
     return {
+      env: { PARTSGALORE_NATIVE_SCHEDULE: String(yield* partsGaloreSchedule) },
       name: "junkyard-index-single-catalog-publisher",
       main: import.meta.url,
       build: workerBuild,
@@ -24,6 +26,8 @@ export default SingleCatalogPublisher.make(
   }),
   Effect.gen(function* () {
     yield* SingleCatalogDaily;
+    yield* PartsGaloreDaily;
+    if (yield* partsGaloreSchedule) yield* schedulePartsGalore;
 
     return { fetch: Effect.succeed(HttpServerResponse.empty({ status: 404 })) };
   }),

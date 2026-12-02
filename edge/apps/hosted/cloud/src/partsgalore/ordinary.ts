@@ -1,0 +1,196 @@
+import { Effect } from "effect";
+import { HttpServerResponse } from "effect/http";
+import { admit, finish } from "../crawl-budget/authority.ts";
+import type { Completion } from "../crawl-budget/protocol.ts";
+import { type NativeArchive, sha256 } from "../native-archive/body.ts";
+import { readNativeAttempt } from "../native-archive/reader.ts";
+import { storeNativeDocument } from "../native-archive/store.ts";
+import { previousSourceCensus } from "../publication/baseline.ts";
+import {
+  type PartsGaloreDemand,
+  type PartsGaloreEnrollment,
+  partsGalore,
+  partsGaloreAttempt,
+  partsGaloreEnrollment,
+} from "./day.ts";
+
+const privateHeaders = { "cache-control": "private, no-store, no-transform" };
+const empty = (status: number, headers = {}) =>
+  HttpServerResponse.empty({ status, headers: { ...privateHeaders, ...headers } });
+
+export function readPartsGalore<E>(
+  enrollment: PartsGaloreEnrollment,
+  archive: Pick<NativeArchive<E>, "readIfSize">,
+) {
+  return readNativeAttempt(partsGaloreAttempt(enrollment), archive).pipe(
+    Effect.map((record) => (record.kind === "document" ? record : null)),
+    Effect.catchTag("NativeArchiveUnavailable", () => Effect.succeed(null)),
+  );
+}
+
+type Document = NonNullable<Effect.Success<ReturnType<typeof readPartsGalore<never>>>>;
+
+const sharedResponse = (document: Document) =>
+  HttpServerResponse.uint8Array(document.bytes, {
+    headers: {
+      ...privateHeaders,
+      "content-type": "application/octet-stream",
+      "x-partsgalore-attempt": document.attemptId,
+      "x-partsgalore-sha256": document.sha256,
+      "x-origin-status": "200",
+    },
+  });
+
+async function readCompleteHtml(response: Response) {
+  const length = response.headers.get("content-length");
+  const compressed = response.headers.has("content-encoding");
+  const declared = length === null || compressed ? null : Number(length);
+
+  if (
+    declared !== null &&
+    (!Number.isSafeInteger(declared) || declared < 1 || declared > partsGalore.maximumBytes)
+  ) {
+    await response.body?.cancel();
+    throw new Error("Parts Galore returned an invalid or over-limit document length.");
+  }
+  const stream = response.body?.getReader();
+
+  if (!stream) throw new Error("Parts Galore returned an empty document.");
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+
+  try {
+    for (;;) {
+      const part = await stream.read();
+
+      if (part.done) break;
+      size += part.value.length;
+      if (size > partsGalore.maximumBytes)
+        throw new Error("Parts Galore exceeded the retained document limit.");
+      chunks.push(part.value);
+    }
+  } finally {
+    await stream.cancel();
+    stream.releaseLock();
+  }
+
+  if (!size || (declared !== null && declared !== size))
+    throw new Error("Parts Galore returned an incomplete document.");
+
+  return Buffer.concat(chunks, size);
+}
+
+function originOutcome(response: Response): Completion["outcome"] {
+  const retryAfter = response.headers.get("retry-after");
+
+  return {
+    kind: "response",
+    status: response.status,
+    challenge: response.headers.get("cf-mitigated")?.toLowerCase() === "challenge",
+    retryAfter: retryAfter && retryAfter.length > 256 ? "invalid Retry-After length" : retryAfter,
+  };
+}
+
+function completeHtml(response: Response) {
+  return response.status === 200 &&
+    response.url === partsGalore.url &&
+    !response.redirected &&
+    !response.headers.has("content-range") &&
+    !/\brel\s*=\s*"?[^";,]*\b(?:next|prev|first|last)\b/i.test(response.headers.get("link") ?? "") &&
+    response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() === "text/html";
+}
+
+export function ordinaryPartsGalore<E>(
+  demand: typeof PartsGaloreDemand.Type,
+  archive: NativeArchive<E>,
+  send: (url: string, init: RequestInit) => Promise<Response> = fetch,
+) {
+  return Effect.gen(function* () {
+    const day = Date.parse(demand.day + "T00:00:00Z");
+
+    if (!Number.isFinite(day) || new Date(day).toISOString().slice(0, 10) !== demand.day)
+      return empty(400);
+    const enrollment = yield* partsGaloreEnrollment(demand.day);
+
+    if (!enrollment || enrollment.runId !== demand.runId) return empty(409);
+    const existing = yield* readPartsGalore(enrollment, archive);
+
+    if (existing) return sharedResponse(existing);
+    if (new Date().toISOString().slice(0, 10) !== demand.day) return empty(409);
+
+    const prior = yield* previousSourceCensus("partsgalore");
+
+    if (
+      prior.runId !== enrollment.previousRunId ||
+      prior.digest !== enrollment.previousDigest ||
+      prior.publishedAt !== enrollment.previousPublishedAt ||
+      prior.accepted !== enrollment.previousAccepted
+    )
+      return empty(409);
+
+    const a = partsGaloreAttempt(enrollment);
+    const start = performance.now();
+    const grant = yield* admit(
+      a.stack,
+      {
+        id: a.attemptId,
+        source: a.source,
+        destination: { kind: "group", url: new URL(a.url), method: "GET", localYards: a.localYards },
+        native: {
+          runId: a.runId,
+          logicalKeySha256: a.logicalKeySha256,
+          requestBodySha256: a.requestBodySha256,
+        },
+      },
+      undefined,
+      demand.day,
+    );
+
+    if (grant.decision !== "send") return empty(409);
+    let outcome: Completion["outcome"] = { kind: "unanswered" };
+
+    const result = yield* Effect.gen(function* () {
+      if (
+        performance.now() >= start + grant.validForMs ||
+        new Date().toISOString().slice(0, 10) !== demand.day
+      )
+        return empty(409);
+      const r = yield* Effect.tryPromise(() =>
+        send(a.url, {
+          method: "GET",
+          redirect: "manual",
+          cache: "no-store",
+          signal: AbortSignal.timeout(20_000),
+          headers: { "user-agent": "JunkyardIndex/1.0", accept: "text/html" },
+        }),
+      );
+
+      const observed = originOutcome(r);
+      outcome = observed;
+
+      if (r.headers.get("cf-mitigated")?.toLowerCase() === "challenge" || !completeHtml(r)) {
+        yield* Effect.tryPromise(async () => r.body?.cancel());
+        const retry = r.headers.get("retry-after");
+
+        return empty(r.status === 429 ? 429 : 502, {
+          "x-origin-status": String(r.status),
+          ...(retry && retry.length <= 256 ? { "retry-after": retry } : {}),
+        });
+      }
+      const bytes = yield* Effect.tryPromise(() => readCompleteHtml(r));
+
+      return (yield* storeNativeDocument(
+        a,
+        { status: 200, contentType: "text/html", sha256: sha256(bytes) },
+        bytes,
+        archive,
+      )) === 204 ? null : empty(503);
+    }).pipe(Effect.catch(() => Effect.succeed(empty(503))));
+
+    if (!(yield* finish(a.stack, { id: a.attemptId, outcome }))) return empty(409);
+    if (result) return result;
+    const sealed = yield* readPartsGalore(enrollment, archive);
+
+    return sealed ? sharedResponse(sealed) : empty(503);
+  });
+}

@@ -29,6 +29,32 @@ export function prepareSingleCatalogPublication(
         "The accepted ordinary predecessor differs from the candidate baseline.",
       );
 
+    const { manifest, parts } = yield* prepareCatalogCensus(
+      {
+        ...singleCatalogPublicationIdentity(release),
+        startedAt: ordinary.startedAt,
+        ordinaryClock: ordinary.ordinaryClock,
+        priorAccepted,
+      },
+      snapshot,
+    );
+
+    return {
+      manifest,
+      parts,
+      previousPublishedAt: ordinary.predecessor.publishedAt,
+      evidence: { requests: 1, bytes: ordinary.document.bytes },
+    };
+  });
+}
+
+type Snapshot = Effect.Success<ReturnType<typeof replaySingleCatalogOrdinary>>["snapshot"];
+
+export function prepareCatalogCensus(
+  identity: CensusIdentity & Pick<CensusPlan, "startedAt" | "ordinaryClock" | "priorAccepted">,
+  snapshot: Snapshot,
+) {
+  return Effect.gen(function* () {
     const { yard, vehicles, observedVins, accounting } = snapshot;
     const accepted = new Set(vehicles.map(({ vin }) => vin));
 
@@ -62,10 +88,7 @@ export function prepareSingleCatalogPublication(
     if (!first) return yield* conflict("The verified catalog has no staging parts.");
 
     const manifest = {
-      ...singleCatalogPublicationIdentity(release),
-      startedAt: ordinary.startedAt,
-      ordinaryClock: ordinary.ordinaryClock,
-      priorAccepted,
+      ...identity,
       parts: [censusPartDigest(first), ...rest.map(censusPartDigest)],
       yards: [{ code: yard.code, disposition: "accepted" }],
       expected: {
@@ -81,11 +104,6 @@ export function prepareSingleCatalogPublication(
 
     if (quality) return yield* conflict(quality);
 
-    return {
-      manifest,
-      parts,
-      previousPublishedAt: ordinary.predecessor.publishedAt,
-      evidence: { requests: 1, bytes: ordinary.document.bytes },
-    };
+    return { manifest, parts };
   });
 }

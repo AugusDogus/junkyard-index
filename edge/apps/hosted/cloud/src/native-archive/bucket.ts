@@ -8,6 +8,12 @@ export function nativeBucket(bucket: R2.ReadWriteBucketClient) {
       bucket
         .put(key, bytes, { onlyIf: { etagDoesNotMatch: "*" } })
         .pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom)),
+    ...nativeReadBucket(bucket),
+  };
+}
+
+export function nativeReadBucket(bucket: R2.ReadBucketClient) {
+  return {
     readIfSize: (key: string, bytes: number) =>
       Effect.gen(function* () {
         const object = yield* bucket.get(key);

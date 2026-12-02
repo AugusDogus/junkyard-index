@@ -1,3 +1,5 @@
+import { PartsGaloreDemand } from "./partsgalore/day.ts";
+import { ordinaryPartsGalore } from "./partsgalore/ordinary.ts";
 import { storeUrgiisChunk } from "./urgiis/chunk.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import * as Cloudflare from "alchemy/Cloudflare";
@@ -92,6 +94,7 @@ export default CrawlBudget.make(
         const chunk = published || (path === "/v1/vercel/urgiis/chunk" && !target.search);
         const recover = path === "/v1/vercel/urgiis/recover" && !target.search;
         const urg = recover || (path === "/v1/vercel/urgiis/ordinary" && !target.search);
+        const partsgalore = path === "/v1/vercel/partsgalore/ordinary" && !target.search;
         const ordinary = path === "/v1/vercel/bristol/document";
         const fallback = path === "/v1/vercel/bristol/fallback-admit";
 
@@ -99,6 +102,7 @@ export default CrawlBudget.make(
           !chunk &&
           !urg &&
           !ordinary &&
+          !partsgalore &&
           !fallback &&
           Option.isNone(route) &&
           Option.isNone(native)
@@ -146,6 +150,20 @@ export default CrawlBudget.make(
         const body = request.json.pipe(
           Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(16)),
         );
+
+        if (partsgalore) {
+          const demand = yield* body.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(PartsGaloreDemand, strict)),
+            Effect.option,
+          );
+
+          if (Option.isNone(demand)) return empty(400);
+
+          return yield* ordinaryPartsGalore(demand.value, nativeBucket(receipts)).pipe(
+            Effect.provide(database),
+            Effect.catch(() => Effect.succeed(empty(503))),
+          );
+        }
 
         if (urg) {
           return yield* body.pipe(
