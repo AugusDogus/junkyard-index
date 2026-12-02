@@ -12,6 +12,10 @@ import { inspectVinplusEvidence } from "./vinplus-parser";
 import { readVinplusControl } from "./vinplus-client";
 import { vinplusCensus } from "./vinplus-test-fixtures";
 import { runWithQueuedHost } from "./provider-host-test-support";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
 import { IngestionSourceFlags } from "./ingestion-source-flags";
 import {
   isDurableSourceCursorTerminal,
@@ -432,4 +436,57 @@ test("a crawl at a request limit rejects as transient instead of retrying the st
     "u_pull_auto_parts_pocatello: 1024, ryan_s_pick_a_part: 1024 requests",
   );
   expect(validationRejectionKind(source)).toBe("transient");
+});
+
+test("a VinPlus 429 after validated controls returns that checkpoint, and before one defers the chunk", async () => {
+  // Dec 1 afternoon: the rate window refused a lone retry mid-crawl. The chunk
+  // keeps the controls it validated instead of failing the attempt.
+  const bodies = vinplusCensus().flat();
+  let requests = 0;
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const body = bodies[requests];
+      if (requests++ > 0 || body === undefined)
+        return new Response("rate limited", {
+          status: 429,
+          headers: { "retry-after": "600" },
+        });
+      return new Response(body, {
+        headers: {
+          "Content-Type": String(input).startsWith(
+            "https://vinplus.texnrewards.com/",
+          )
+            ? "text/html"
+            : "application/json",
+        },
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const chunk = () =>
+    Effect.runPromise(
+      Effect.either(
+        streamVinplusInventory({
+          startCursor: VinplusCursor.initial(),
+          maxPages: 8,
+          readControl: (control) =>
+            readVinplusControl(control, (effect) => effect),
+          onBatch: () => Effect.void,
+        }),
+      ),
+    );
+  const advanced = await chunk();
+  if (Either.isLeft(advanced)) throw advanced.left;
+  expect(advanced.right.pagesProcessed).toBe(1);
+  expect(advanced.right.status).toBe("paused");
+  expect(requests).toBe(2);
+  const deferred = await chunk();
+  expect(Either.isLeft(deferred)).toBe(true);
+  if (Either.isRight(deferred)) return;
+  const deferral = ProviderChunkClock.deferralOf(deferred.left);
+  expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toMatchObject({
+    retryAfterMs: 600_000,
+  });
+  expect(requests).toBe(3);
 });

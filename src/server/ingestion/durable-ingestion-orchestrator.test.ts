@@ -19,6 +19,7 @@ import type {
   DurableWorkflowChunkDeferral,
   DurableWorkflowChunkResult,
 } from "./durable-workflow-cursor";
+import { VINPLUS_REQUEST_RETRY } from "./vinplus-client";
 
 function pypCursorFromBoundary(): DurableSourceCursor {
   return { source: "pyp", storeCodes: null, storeIndex: 0, page: 0 };
@@ -829,6 +830,71 @@ describe("chunks deferred by a deep shared host queue", () => {
     // before the three-hour default; Nov 26 outages lasted under 5 minutes.
     // Doubling pauses retry at 5, 15, 35 and 45 minutes.
     expect(chunks).toBe(5);
+  });
+
+  test("keep one VinPlus attempt alive through its rate window while chunks advance between refusals", async () => {
+    // Dec 1: lone afternoon retries hit the VinPlus API's hourly rate window
+    // and each failed a daily attempt. A refusal now waits inside the attempt;
+    // every advancing chunk restarts the pause, so a crawl larger than the
+    // window spends no attempts, and an hour with no advance still stops.
+    const vinplusCursor = getDurableSourceDefinition("vinplus").initialCursor;
+    const refused: DurableWorkflowChunkDeferral<"vinplus"> = {
+      status: "deferred",
+      cursor: vinplusCursor,
+      message: "vinplus: VinPlus answered HTTP 429 Too Many Requests.",
+      cooldown: { ...VINPLUS_REQUEST_RETRY.cooldown, retryAfterMs: 0 },
+    };
+    const advanced: DurableWorkflowChunkResult<"vinplus"> = {
+      cursor: vinplusCursor,
+      status: "paused",
+      count: 0,
+      pagesProcessed: 1,
+      errors: [],
+    };
+    const run = async (outcomes: (typeof refused | typeof advanced)[]) => {
+      const waits: number[] = [];
+      const now = spyOn(Date, "now");
+      let clock = 0;
+      now.mockImplementation(() => clock);
+      try {
+        const result = await ingestDurableSource({
+          runId: "run-1",
+          initialCursor: vinplusCursor,
+          operations: {
+            sleepUntil: async (time) => {
+              waits.push(time - clock);
+              clock = time;
+            },
+            runChunk: async () =>
+              outcomes.shift() ?? { ...advanced, status: "complete" },
+            markFailed: async (_runId, _source, message) => ({
+              cursor: vinplusCursor,
+              status: "failed",
+              count: 0,
+              pagesProcessed: 0,
+              errors: [message],
+            }),
+          },
+        });
+        return { result, waits };
+      } finally {
+        now.mockRestore();
+      }
+    };
+    // Six windows, 160 minutes in all: longer than the hour limit.
+    const windows = await run(
+      Array.from({ length: 6 }, () => [refused, refused, advanced]).flat(),
+    );
+    expect(windows.result.status).toBe("complete");
+    expect(windows.waits).toEqual(
+      Array.from({ length: 6 }, () => [600_000, 1_200_000]).flat(),
+    );
+    const stuck = await run(Array.from({ length: 10 }, () => refused));
+    expect(stuck.result.status).toBe("failed");
+    expect(stuck.result.errors[0]).toContain(
+      "No chunk advanced for 60 minutes",
+    );
+    expect(stuck.waits).toEqual([600_000, 1_200_000, 1_800_000]);
   });
 
   test("wait the pause a deferral's cause asks for and stop at its limit", async () => {

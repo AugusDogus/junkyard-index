@@ -222,7 +222,19 @@ headers, bounded complete body processing and a further 1.6-second pause,
 including failures. Current Firefox headers are used, with no automatic retries
 or redirect following. Every response requires exact HTTP 200, expected MIME,
 the verified URL, no content-range and valid complete UTF-8. One 20-second
-signal covers headers and body and propagates interruption.
+deadline covers headers and body and propagates interruption.
+
+Requests go through the shared provider client. The API answers HTTP 429 once
+a client passes its rate window (about 700 requests an hour; on Dec 1 lone
+afternoon retries ran into it at 12:36 and 15:36 and each failed a daily
+attempt). A 429, a 5xx or the 20-second deadline defers the chunk instead of
+failing it. A chunk that already validated controls returns that checkpoint,
+and the next chunk resends the refused control at once (the first Retry-After
+is not yet carried on a returned checkpoint). A chunk that defers before
+advancing makes the attempt wait 10, 20 and then 30 minutes (at least any
+Retry-After) before retrying the same control. Every advancing chunk restarts that pause,
+so a crawl larger than the window finishes in one attempt; an hour with no
+advance stops the attempt and leaves the published inventory in place.
 
 Chunks default to eight controls, allow at most sixteen, and have a three-minute
 deadline. No new control starts after 150 seconds. Cumulative limits are 2,048

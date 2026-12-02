@@ -17,7 +17,10 @@ import { vinplusSnapshot } from "./vinplus-snapshot";
 import type { CanonicalVehicle } from "./types";
 import type { Yard } from "~/lib/yard";
 import type { ConnectorChunkResult } from "./connector-chunk";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  type ProviderChunkDeferral,
+} from "./provider-chunk-clock";
 import { sharedProviderHostTurn } from "./shared-provider-host";
 
 export interface VinplusOptions<E, R> {
@@ -27,7 +30,7 @@ export interface VinplusOptions<E, R> {
   asOf?: number;
   readControl?: (
     control: VinplusControl,
-  ) => Effect.Effect<string, VinplusError>;
+  ) => Effect.Effect<string, VinplusError | ProviderChunkDeferral>;
   onBatch: (vehicles: CanonicalVehicle[]) => Effect.Effect<void, E, R>;
   onYards?: (yards: Yard[]) => Effect.Effect<void, E, R>;
 }

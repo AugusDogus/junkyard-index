@@ -1,0 +1,118 @@
+import { afterEach, expect, test } from "bun:test";
+import { Effect } from "effect";
+import {
+  CrawlTraffic,
+  crawlTraffic,
+  crawlYardForOrigin,
+} from "./crawl-traffic";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
+import {
+  deferralForBodyStall,
+  deferralForRefusal,
+  deferralForTimeout,
+  SHARED_REFUSALS,
+} from "./provider-refusal-test-support";
+import { readVinplusControl } from "./vinplus-client";
+import { VINPLUS_API, VINPLUS_TENANTS } from "./vinplus-configuration";
+import type { VinplusControl } from "./vinplus-parser";
+
+const originalFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+});
+
+const tenant = VINPLUS_TENANTS[0];
+if (!tenant) throw new Error("Missing VinPlus tenant");
+const search: VinplusControl = {
+  url: VINPLUS_API + "/searchVehicleHttp",
+  mime: "application/json",
+  body: JSON.stringify({ yard: tenant.yardId }),
+  yard: tenant.yard.code,
+};
+const ungated = <A, E, R>(request: Effect.Effect<A, E, R>) => request;
+
+// Dec 1 12:36 and 15:36: lone afternoon retries ran at full pace into the
+// VinPlus API's rate window (about 700 requests an hour) and failed on HTTP
+// 429, each burning a daily attempt. A refusal now defers the chunk for long
+// enough that the window rolls, inside the same attempt.
+test.each(SHARED_REFUSALS)(
+  "VinPlus $label defers through the shared refusal path with the rate-window cooldown",
+  async (refusal) => {
+    const { deferral, requests, released } = await deferralForRefusal(
+      readVinplusControl(search, ungated),
+      refusal,
+    );
+    expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+    if (!(deferral instanceof ProviderRefusedDeferred)) return;
+    expect(deferral.failure).toBeInstanceOf(ProviderFailure);
+    expect(deferral.failure.fault).toEqual(refusal.fault);
+    expect(ProviderChunkClock.cooldownOf(deferral)).toEqual({
+      delayMs: 10 * 60_000,
+      doubling: true,
+      limitMs: 60 * 60_000,
+      retryAfterMs: refusal.fault.retryAfterMs ?? 0,
+    });
+    // No in-place retry sends a second request into the window.
+    expect(requests).toBe(1);
+    expect(released).toBe(true);
+  },
+);
+
+test("a VinPlus control that does not answer in 20 s defers through the shared timeout path", async () => {
+  const { deferral, requests, aborted } = await deferralForTimeout(
+    readVinplusControl(search, ungated),
+    20_000,
+  );
+  expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(deferral?.message).toContain("timed out");
+  expect(requests).toBe(1);
+  expect(aborted).toBe(true);
+});
+
+// The fetch's own timer also aborts the body, so it must not fire before the
+// control deadline: a body that stalls past 20 s defers like a header timeout.
+test("a VinPlus control whose body stalls past 20 s defers through the shared timeout path", async () => {
+  const { deferral, error } = await deferralForBodyStall(
+    readVinplusControl(search, ungated),
+    "application/json",
+  );
+  expect(error).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(deferral?.message).toContain("timed out");
+  expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
+    delayMs: 10 * 60_000,
+    doubling: true,
+    limitMs: 60 * 60_000,
+    retryAfterMs: 0,
+  });
+}, 30_000);
+
+test("a VinPlus search keeps its POST body, headers, manual redirects and publishing yard", async () => {
+  const seen: { init?: RequestInit; yard?: string }[] = [];
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      seen.push({ init, yard: crawlYardForOrigin(url.origin) });
+      return new Response('{"ok":true}', {
+        headers: { "content-type": "application/json" },
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const body = await crawlTraffic.run(new CrawlTraffic(), () =>
+    Effect.runPromise(readVinplusControl(search, ungated)),
+  );
+  expect(body).toBe('{"ok":true}');
+  expect(seen).toHaveLength(1);
+  const init = seen[0]?.init;
+  expect(init?.method).toBe("POST");
+  expect(init?.body).toBe(search.body);
+  expect(init?.redirect).toBe("manual");
+  const headers = new Headers(init?.headers);
+  expect(headers.get("content-type")).toBe("application/json");
+  expect(headers.get("user-agent")).toContain("Firefox/");
+  expect(seen[0]?.yard).toBe(tenant.yard.code);
+});
