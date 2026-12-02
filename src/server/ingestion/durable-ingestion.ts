@@ -22,8 +22,7 @@ import { wireHash } from "./chesterfield-wire";
 import { scheduleBristolMirror } from "./bristol-forward-retention";
 import { bristolDeliveryWriter } from "./bristol-delivery-store";
 import {
-  chesterfieldDeliveryPrefix,
-  tulsaDeliveryPrefix,
+  sourceDeliveryPrefixes,
   type BristolStep,
 } from "./bristol-delivery-receipt";
 import { retainUrgiisCompletion } from "./urgiis-completion";
@@ -244,30 +243,21 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
   try {
     fetched = await crawlTraffic.run(traffic, fetchChunk);
   } finally {
+    const prefix = sourceDeliveryPrefixes.get(cursor.source);
     const record =
-      cursor.source === "alshned" && step
+      step && prefix
         ? bristolDeliveryWriter(
             step,
             env.BLOB_READ_WRITE_TOKEN,
             undefined,
-            process.env.VERCEL_ENV === "production" &&
+            cursor.source === "alshned" &&
+              process.env.VERCEL_ENV === "production" &&
               process.env.VERCEL === "1"
               ? scheduleBristolMirror
               : undefined,
+            prefix,
           )
-        : (cursor.source === "chasencars" ||
-              cursor.source === "chesterfield") &&
-            step
-          ? bristolDeliveryWriter(
-              step,
-              env.BLOB_READ_WRITE_TOKEN,
-              undefined,
-              undefined,
-              cursor.source === "chesterfield"
-                ? chesterfieldDeliveryPrefix
-                : tulsaDeliveryPrefix,
-            )
-          : undefined;
+        : undefined;
     reports = await deliverCrawlEvidence(
       { url, key },
       cursor.source,
