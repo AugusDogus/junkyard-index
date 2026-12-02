@@ -16,7 +16,6 @@ const Lookup = Schema.Tuple([
 ]);
 
 export const readYardPage = Effect.fnUntraced(function* (
-  path: string,
   route: NonNullable<ReturnType<typeof YardDetailRoute.parse>>,
 ) {
   const sql = yield* SqlClient.SqlClient;
@@ -38,7 +37,7 @@ export const readYardPage = Effect.fnUntraced(function* (
 
   if (!resolved) return HttpServerResponse.empty({ status: 404 });
 
-  if (path !== resolved.canonical)
+  if (route.path !== resolved.canonical)
     return HttpServerResponse.empty({ status: 308, headers: { location: resolved.canonical } });
 
   const model = YardPage.document(
