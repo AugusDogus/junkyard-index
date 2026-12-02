@@ -1,4 +1,5 @@
 import { ArioVehicleLink } from "./ario-vehicle-link.ts";
+import { parseProviderUrl } from "./provider-url.ts";
 import type { IngestionSource } from "./source.ts";
 
 export type VehicleDestination =
@@ -128,7 +129,7 @@ function resolve(vehicle: {
   }
 
   if (vehicle.source === "budget") {
-    const url = yardUrl ? URL.parse(yardUrl) : null;
+    const url = yardUrl ? parseProviderUrl(yardUrl) : null;
 
     const owned =
       url &&
@@ -179,7 +180,9 @@ function resolve(vehicle: {
     };
   }
 
-  if (!yardUrl || !URL.canParse(yardUrl) || !/^https?:\/\//i.test(yardUrl)) {
+  const url = yardUrl && /^https?:\/\//i.test(yardUrl) ? parseProviderUrl(yardUrl) : null;
+
+  if (!yardUrl || !url) {
     return {
       kind: "unavailable",
       explanation: "Provider link unavailable. Use the VIN and yard to identify this vehicle.",
@@ -187,7 +190,7 @@ function resolve(vehicle: {
   }
 
   if (vehicle.source === "autorecycler") {
-    const ario = ArioVehicleLink.resolve(yardUrl);
+    const ario = ArioVehicleLink.resolve(yardUrl, url);
 
     if (ario) return { kind: "inventory", href: ario, label: "View vehicle" };
   }

@@ -7,10 +7,8 @@ function href(yard: string, inventoryId: string): string {
 }
 
 /** Old rows carry the marketplace search URL. The yard page opens the vehicle panel directly. */
-function resolve(stored: string): string | null {
-  const url = URL.parse(stored);
-
-  if (!url || url.origin !== origin || url.username || url.password) return null;
+function resolve(stored: string, url: URL): string | null {
+  if (url.origin !== origin || url.username || url.password) return null;
 
   // URLSearchParams silently replaces malformed escapes, which can change the vehicle ID.
   try {
