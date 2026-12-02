@@ -60,9 +60,8 @@ export const CrawlReport = Schema.Struct({
       const [sentAt, finishedAt] = row.timing;
 
       return (
-        source === "alshned" &&
-        row.yard === "bristol" &&
-        row.host === "alshnedauto.com" &&
+        ((source === "alshned" && row.yard === "bristol" && row.host === "alshnedauto.com") ||
+          (source === "chasencars" && row.yard === "tulsa" && row.host === "chasencarsauto.com")) &&
         row.transport === "http" &&
         row.count === 1 &&
         row.outcome.kind !== "cached" &&

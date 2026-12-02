@@ -106,3 +106,17 @@ test.each([
     ),
   ).toBe(true);
 });
+
+test("accepts Tulsa physical timings only for its recorded source, host and yard", async () => {
+  const tulsa = { ...attempt, host: "chasencarsauto.com", yard: "tulsa" };
+  const input = { ...measured, source: "chasencars", rows: [tulsa] };
+  expect(await Effect.runPromise(decodeReport(input))).toEqual(input);
+
+  for (const wrong of [
+    { ...input, source: "alshned" },
+    { ...input, rows: [{ ...tulsa, host: "alshnedauto.com" }] },
+    { ...input, rows: [{ ...tulsa, yard: "bristol" }] },
+  ]) {
+    expect(await Effect.runPromise(Effect.isFailure(decodeReport(wrong)))).toBe(true);
+  }
+});
