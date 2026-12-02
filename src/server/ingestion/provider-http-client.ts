@@ -71,6 +71,7 @@ type ProviderRequestParams = {
   body?: string;
   headers?: Record<string, string> | (() => Record<string, string>);
   requestGate?: ProviderRequestGate;
+  dispatch?: typeof fetchCrawlDocument;
   /** Runs on a response that is not a refusal: HTTP 429 and 5xx fail as a
    * `ProviderFailure` before it is called. */
   onResponse?: (response: Response) => void;
@@ -199,7 +200,7 @@ export function fetchProviderResponse(
     const response = yield* Effect.tryPromise({
       // Interrupting the request aborts the fetch as well as the timeout.
       try: (interruption) =>
-        fetchCrawlDocument(
+        (params.dispatch ?? fetchCrawlDocument)(
           params.url,
           {
             method: params.method ?? "GET",

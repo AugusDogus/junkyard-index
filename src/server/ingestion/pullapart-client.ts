@@ -1,4 +1,9 @@
+import { observedPullapartFetch } from "./pullapart-wire-census";
 import { Data, Effect, Schema } from "effect";
+import {
+  configuredPullapartBudget,
+  pullapartDispatch,
+} from "./pullapart-permit";
 import { API_ENDPOINTS } from "~/lib/constants";
 import {
   fetchProviderJson,
@@ -38,25 +43,35 @@ function pullapartJsonRequest<T, I, R>(params: {
   notFoundIsNoData?: boolean;
   requestGate?: PullapartRequestGate;
 }): Effect.Effect<T, Error, R> {
-  return fetchProviderJson({
-    url: params.url,
-    yard: params.yard,
-    context: params.context,
-    schema: params.schema,
-    method: params.method,
-    body: params.body,
-    headers: {
-      Accept: "application/json",
-      ...(params.body ? { "Content-Type": "application/json" } : {}),
-    },
-    requestGate: params.requestGate,
-    retry: PULLAPART_RETRY_POLICY,
-    responseError: (response) => {
-      if (response.status === 404 && params.notFoundIsNoData) {
-        return new PullapartNoDataError({ context: params.context });
-      }
-      return new Error(`${params.context} API error: ${response.status}`);
-    },
+  return Effect.gen(function* () {
+    const budget = yield* Effect.try({
+      try: configuredPullapartBudget,
+      catch: (cause) =>
+        cause instanceof Error
+          ? cause
+          : new Error("Invalid Pull-A-Part budget configuration."),
+    });
+    return yield* fetchProviderJson({
+      dispatch: budget ? pullapartDispatch(budget) : observedPullapartFetch(),
+      url: params.url,
+      yard: params.yard,
+      context: params.context,
+      schema: params.schema,
+      method: params.method,
+      body: params.body,
+      headers: {
+        Accept: "application/json",
+        ...(params.body ? { "Content-Type": "application/json" } : {}),
+      },
+      requestGate: params.requestGate,
+      retry: PULLAPART_RETRY_POLICY,
+      responseError: (response) => {
+        if (response.status === 404 && params.notFoundIsNoData) {
+          return new PullapartNoDataError({ context: params.context });
+        }
+        return new Error(`${params.context} API error: ${response.status}`);
+      },
+    });
   });
 }
 
