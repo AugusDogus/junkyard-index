@@ -1,3 +1,4 @@
+import { configuredProviderReceipts } from "./ordinary-provider-receipt-store";
 import {
   retainWrenchApartAccepted,
   retainWrenchApartChunk,
@@ -364,7 +365,14 @@ export async function runDurableSourceChunk<
     if (observed.complete) sealPypChunk = collector.seal;
     return observed.value;
   };
-  const fetched = await capture().catch(async (error: unknown) => {
+  const ordinary = configuredProviderReceipts(
+    params.cursor.source,
+    params.runId,
+    params.deliveryStep,
+    env.BLOB_READ_WRITE_TOKEN,
+  );
+  const fetchObserved = ordinary ? () => ordinary.run(capture) : capture;
+  const fetched = await fetchObserved().catch(async (error: unknown) => {
     const deferral = ProviderChunkClock.deferralOf(error);
     if (deferral)
       return {
@@ -406,6 +414,7 @@ export async function runDurableSourceChunk<
         }
       : fetched,
     sealPypChunk,
+    recordOrdinaryCheckpoint: ordinary?.checkpoint,
   });
   if (process.env.VERCEL_ENV === "production") {
     try {
