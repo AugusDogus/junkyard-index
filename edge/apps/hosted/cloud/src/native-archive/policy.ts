@@ -1,3 +1,4 @@
+import { urgiisReceiptTenant } from "../urgiis/route.ts";
 import type { NativeAttempt } from "./contract.ts";
 
 const jsonLimit = 8 * 1024 * 1024;
@@ -160,6 +161,11 @@ function autoRecycler(a: NativeAttempt, u: URL): Policy | null {
 
 export function archivePolicy(a: NativeAttempt): Policy | null {
   const u = new URL(a.url);
+
+  if (a.source === "urgiis")
+    return urgiisReceiptTenant(a)
+      ? { media: ["text/html"], limit: 4 * 1024 * 1024, retain: true, optional404: false }
+      : null;
 
   if (a.source === "autorecycler") return autoRecycler(a, u);
 

@@ -1,10 +1,13 @@
+import { storeUrgiisChunk } from "./urgiis/chunk.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { ByteSize, Config, Effect, Option, Redacted, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { ordinaryOwner, ordinaryUrgiisDocument, recoverUrgiisDocument } from "./urgiis/ordinary.ts";
+import { urgiisReceiptTenant } from "./urgiis/route.ts";
 import { receiveObservedAttempt } from "./native-archive/passive.ts";
 import { privateObservations } from "./native-archive/observation.ts";
-import { nativePath } from "./native-archive/contract.ts";
+import { NativeAttempt, nativePath } from "./native-archive/contract.ts";
 import { nativeAuthority } from "./native-archive/authority.ts";
 import { nativeBucket } from "./native-archive/bucket.ts";
 import { receiveNativeAttempt } from "./native-archive/ingress.ts";
@@ -85,10 +88,21 @@ export default CrawlBudget.make(
             : Option.none();
 
         const route = Schema.decodeUnknownOption(commands)(path.split("/"));
+        const published = path === "/v1/vercel/urgiis/published" && !target.search;
+        const chunk = published || (path === "/v1/vercel/urgiis/chunk" && !target.search);
+        const recover = path === "/v1/vercel/urgiis/recover" && !target.search;
+        const urg = recover || (path === "/v1/vercel/urgiis/ordinary" && !target.search);
         const ordinary = path === "/v1/vercel/bristol/document";
         const fallback = path === "/v1/vercel/bristol/fallback-admit";
 
-        if (!ordinary && !fallback && Option.isNone(route) && Option.isNone(native))
+        if (
+          !chunk &&
+          !urg &&
+          !ordinary &&
+          !fallback &&
+          Option.isNone(route) &&
+          Option.isNone(native)
+        )
           return empty(404);
 
         if (request.method !== "POST") return empty(405);
@@ -107,6 +121,8 @@ export default CrawlBudget.make(
           )
         )
           return empty(401);
+
+        if (chunk) return yield* storeUrgiisChunk(request, nativeBucket(receipts), published);
 
         if (Option.isSome(native)) {
           const [, , , source, , id, operation] = native.value;
@@ -130,6 +146,23 @@ export default CrawlBudget.make(
         const body = request.json.pipe(
           Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(16)),
         );
+
+        if (urg) {
+          return yield* body.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(NativeAttempt, strict)),
+            Effect.flatMap((input) =>
+              recover
+                ? recoverUrgiisDocument(input, nativeBucket(receipts))
+                : ordinaryUrgiisDocument(
+                    input,
+                    nativeBucket(receipts),
+                    request.headers["x-urgiis-session"] ?? null,
+                  ),
+            ),
+            Effect.provide(database),
+            Effect.catch(() => Effect.succeed(empty(503))),
+          );
+        }
 
         if (fallback) {
           const receipt = yield* body.pipe(
@@ -173,7 +206,34 @@ export default CrawlBudget.make(
 
           if (Option.isNone(attempt)) return empty(400);
 
-          return yield* admit(stack, attempt.value).pipe(
+          const a = attempt.value;
+
+          const ownerDay =
+            a.source === "urgiis" ? new Date().toISOString().slice(0, 10) : undefined;
+
+          if (ownerDay) {
+            if (stack !== "vercel" || !("native" in a)) return empty(409);
+
+            const site = urgiisReceiptTenant({
+              source: "urgiis",
+              ...a.destination,
+              url: a.destination.url.href,
+            });
+
+            if (
+              !site ||
+              !(yield* ordinaryOwner(
+                nativeBucket(receipts),
+                ownerDay,
+                a.native.runId,
+                site.yard.code,
+                stack,
+              ).pipe(Effect.catch(() => Effect.succeed(false))))
+            )
+              return empty(409);
+          }
+
+          return yield* admit(stack, attempt.value, undefined, ownerDay).pipe(
             Effect.provide(database),
             Effect.flatMap((result) =>
               HttpServerResponse.json(result, { headers: privateHeaders }),
