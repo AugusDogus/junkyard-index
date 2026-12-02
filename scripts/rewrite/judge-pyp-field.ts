@@ -1,4 +1,6 @@
-import { verifyPypTrafficArchive } from "./pyp-ordinary-traffic";
+import { pypWorkflowAttempts, workflowListings } from "./pyp-workflow-attempts";
+import { verifyPypCooldownLedger } from "./pyp-cooldown-ledger";
+import { pypHost, verifyPypTrafficArchive } from "./pyp-ordinary-traffic";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -31,7 +33,7 @@ const manifest = z.object({
 });
 const call = z.object({
   attemptId: id,
-  host: z.literal("www.pyp.com"),
+  host: pypHost,
   yard: z.string().min(1).nullable(),
   page: count.nullable(),
   startedAt: count,
@@ -69,7 +71,8 @@ const roster = z.object({
   day,
   workflowRunId: z.string().min(1),
   workerVersionId: z.string().min(1),
-  steps: z.array(step).min(1),
+  listings: workflowListings,
+  steps: z.array(step).min(1).optional(),
 });
 const worker = z.object({
   versionId: z.string().min(1),
@@ -99,12 +102,18 @@ function requireEvidence(ok: boolean, message: string): asserts ok {
 export function judgePypField(files: {
   close: unknown;
   roster: unknown;
+  workflowSteps: Uint8Array;
+  workflowEvents: Uint8Array;
   receipts: unknown;
   instance: unknown;
   manifest: Uint8Array;
   result: Uint8Array;
   ordinary: Uint8Array;
   ordinaryManifest: unknown;
+  cloudflare: Uint8Array;
+  cloudflareManifest: unknown;
+  ledger: Uint8Array;
+  ledgerManifest: unknown;
 }) {
   const source = close.parse(files.close);
   const history = roster.parse(files.roster);
@@ -151,11 +160,22 @@ export function judgePypField(files: {
     "Worker history lacks the exact output of every winning page step.",
   );
 
-  const pending = new Set(history.steps.map((s) => stepKey(raw.runId, s)));
-  requireEvidence(
-    pending.size === history.steps.length,
-    "Repeated step in native roster.",
+  const attempts = pypWorkflowAttempts(
+    source.workflowRunId,
+    history.listings,
+    files.workflowSteps,
+    files.workflowEvents,
   );
+  const pending = new Set(attempts.map((s) => stepKey(raw.runId, s)));
+  if (history.steps) {
+    const projected = new Set(history.steps.map((s) => stepKey(raw.runId, s)));
+    requireEvidence(
+      projected.size === history.steps.length &&
+        projected.size === pending.size &&
+        [...projected].every((k) => pending.has(k)),
+      "Projected roster differs from Vercel step_started events.",
+    );
+  }
   const calls = new Map<
     string,
     { step: string; index: number; call: z.infer<typeof call> }
@@ -163,6 +183,7 @@ export function judgePypField(files: {
   const receipts = z
     .array(z.object({ pathname: z.string(), body: receipt }))
     .parse(files.receipts);
+  let sameStepRepeatSends = 0;
   const counts = new Map<string | null, number>();
   const start = Date.parse(raw.day + "T00:00:00Z");
   const stores = new Set(raw.chunks.flatMap((c) => c.pages.map((p) => p.yard)));
@@ -182,6 +203,7 @@ export function judgePypField(files: {
             ".json",
       "Missing, duplicated or foreign native step receipt.",
     );
+    const targets = new Set<string>();
     for (const [index, c] of body.calls.entries()) {
       requireEvidence(
         !calls.has(c.attemptId) &&
@@ -194,10 +216,17 @@ export function judgePypField(files: {
       );
       if (c.physical === "unsent")
         requireEvidence(
-          c.failed && c.requestBytes === 0 && c.status === null,
+          c.failed && !c.challenge && c.requestBytes === 0 && c.status === null,
           "Unsent curl call contradicts its transfer evidence.",
         );
-      else counts.set(c.yard, (counts.get(c.yard) ?? 0) + 1);
+      else {
+        if (c.status === null && (!c.failed || c.challenge))
+          throw Error("Unanswered PYP send contradicts its outcome.");
+        counts.set(c.yard, (counts.get(c.yard) ?? 0) + 1);
+        const target = JSON.stringify([c.yard, c.page]);
+        if (targets.has(target)) sameStepRepeatSends++;
+        targets.add(target);
+      }
       calls.set(c.attemptId, { step: key, index, call: c });
     }
   }
@@ -238,22 +267,43 @@ export function judgePypField(files: {
       prior = hit.index;
     }
   }
+  const sends = [...calls.values()].flatMap(({ call }) =>
+    call.physical === "sent" ? [call] : [],
+  );
   return {
     day: raw.day,
     runId: raw.runId,
     ordinaryReports: verifyPypTrafficArchive(
+      "vercel",
       raw.day,
-      [...calls.values()].flatMap(({ call }) =>
-        call.physical === "sent" ? [call] : [],
-      ),
+      sends,
       files.ordinary,
       files.ordinaryManifest,
     ),
+    cloudflareReports: verifyPypTrafficArchive(
+      "cloudflare",
+      raw.day,
+      [],
+      files.cloudflare,
+      files.cloudflareManifest,
+    ),
+    sharedLedger: verifyPypCooldownLedger(
+      source,
+      stores,
+      sends,
+      files.ledger,
+      files.ledgerManifest,
+    ),
+    sameStepRepeatSends,
+    additionalPhysicalSends: sends.length - winning.size,
     sourceSteps: receipts.length,
     workerSteps: steps.size,
     workflowVersion: deployed.versionId,
     winningResponses: winning.size,
     host: "www.pyp.com",
+    hosts: Object.fromEntries(
+      pypHost.options.map((h) => [h, sends.filter((s) => s.host === h).length]),
+    ),
     physicalSends: [...counts.values()].reduce((a, b) => a + b, 0),
     directorySends: counts.get(null) ?? 0,
     stores: [...stores].map((yard) => ({ yard, sends: counts.get(yard) ?? 0 })),
@@ -264,12 +314,12 @@ export function judgePypField(files: {
 if (import.meta.main) {
   const dir = process.argv[2];
   if (!dir) throw Error("Pass the private PYP readback directory.");
-  const read = async (name: string) => {
+  const read = async (name: string, maxBytes = 16 * 1024 * 1024) => {
     const bytes = await Bun.file(join(dir, name))
-      .slice(0, 16 * 1024 * 1024 + 1)
+      .slice(0, maxBytes + 1)
       .bytes();
     requireEvidence(
-      bytes.length > 0 && bytes.length <= 16 * 1024 * 1024,
+      bytes.length > 0 && bytes.length <= maxBytes,
       "Missing or oversized " + name,
     );
     return bytes;
@@ -282,9 +332,15 @@ if (import.meta.main) {
     JSON.stringify(
       judgePypField({
         close: await json("close.json"),
-        ordinary: await read("ordinary.json"),
+        ordinary: await read("ordinary.json", 112 * 1024 * 1024),
+        cloudflare: await read("cloudflare.json", 112 * 1024 * 1024),
+        cloudflareManifest: await json("cloudflare.json.manifest.json"),
+        ledger: await read("ledger.json"),
+        ledgerManifest: await json("ledger.json.manifest.json"),
         ordinaryManifest: await json("ordinary.json.manifest.json"),
         roster: await json("roster.json"),
+        workflowSteps: await read("workflow-steps.original.json"),
+        workflowEvents: await read("workflow-events.original.json"),
         receipts: await json("receipts.json"),
         instance: await json("instance.json"),
         manifest: await read("manifest.json"),
