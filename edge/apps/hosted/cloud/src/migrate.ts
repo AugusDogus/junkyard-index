@@ -44,6 +44,8 @@ import { recordPolarDeliveryOrder } from "./migrations/polar-delivery-order.ts";
 
 import { createAlertInbox } from "./migrations/alert-inbox.ts";
 
+import { createSourceCensus } from "./migrations/source-census.ts";
+
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
     "1_inventory": createInventory,
@@ -78,6 +80,7 @@ const migrate = PgMigrator.run({
     "30_polar_writer": createPolarWriter,
     "31_polar_delivery_order": recordPolarDeliveryOrder,
     "32_alert_test_inbox": createAlertInbox,
+    "33_source_census": createSourceCensus,
   }),
 });
 
