@@ -16,7 +16,13 @@ import { conflict, sourceQuality } from "../publication/source-policy.ts";
 export const publishPullNSaveArchive = Effect.fnUntraced(function* (
   ...input: Parameters<typeof replayPullNSaveArchive>
 ) {
-  const archive = yield* replayPullNSaveArchive(...input);
+  return yield* publishPullNSaveCensus(yield* replayPullNSaveArchive(...input));
+});
+
+export const publishPullNSaveCensus = Effect.fnUntraced(function* (
+  archive: Effect.Success<ReturnType<typeof replayPullNSaveArchive>>,
+  ordinaryClock?: CensusPlan["ordinaryClock"],
+) {
   const { source, day, runId, closureSha256, startedAt } = archive;
   const id = { source, day, runId, closureSha256 };
 
@@ -61,7 +67,7 @@ export const publishPullNSaveArchive = Effect.fnUntraced(function* (
   const existing = yield* readSourceCensusPlan(id);
   const priorAccepted = existing?.priorAccepted ?? (yield* scopedSourcePrior(source, yards));
 
-  const plan: CensusPlan = {
+  const base: CensusPlan = {
     ...id,
     startedAt,
     priorAccepted,
@@ -76,6 +82,7 @@ export const publishPullNSaveArchive = Effect.fnUntraced(function* (
     },
   };
 
+  const plan = ordinaryClock === undefined ? base : { ...base, ordinaryClock };
   const quality = sourceQuality(plan, null);
 
   if (quality) return yield* conflict(quality);
