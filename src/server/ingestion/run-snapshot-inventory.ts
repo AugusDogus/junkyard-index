@@ -1,3 +1,4 @@
+import { isUrgiisReceiptOnly } from "./urgiis-receipt";
 import { parseDurableSourceCursor } from "./durable-cursor";
 import { urgiisPublication, urgiisYardChecks } from "./urgiis-publication";
 import {
@@ -159,7 +160,11 @@ export async function loadSourceSnapshot(
   for (const pathname of parseSnapshotChunks(snapshotChunks)) {
     // Checkpoint state carries no inventory. Chunks staged before it moved to
     // its own blobs still embed it and load whole.
-    if (IngestionSnapshotStore.isCheckpointStatePath(pathname)) continue;
+    if (
+      isUrgiisReceiptOnly(pathname) ||
+      IngestionSnapshotStore.isCheckpointStatePath(pathname)
+    )
+      continue;
     const chunk = await store.load(pathname);
     if (chunk.restart) {
       snapshot.vehicles.clear();

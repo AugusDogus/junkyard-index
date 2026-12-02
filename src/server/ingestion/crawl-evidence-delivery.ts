@@ -13,6 +13,8 @@ export async function deliverCrawlEvidence(
   rows: ReturnType<CrawlTraffic["rows"]>,
   post: (input: string, init: RequestInit) => Promise<Response> = fetch,
 ) {
+  const delivered: string[] = [];
+  let complete = true;
   for (let offset = 0; offset < rows.length; offset += 256) {
     const id = randomUUID();
     const body = JSON.stringify({
@@ -45,10 +47,13 @@ export async function deliverCrawlEvidence(
         failure = "transport failure";
       }
     }
+    if (!failure) delivered.push(id);
     if (failure) {
+      complete = false;
       console.error(
         `Crawl evidence delivery failed for ${source}, report ${id} (${failure}). Exclude this observation period from rate comparisons and check the collector. The crawl result is preserved.`,
       );
     }
   }
+  return complete ? delivered : null;
 }
