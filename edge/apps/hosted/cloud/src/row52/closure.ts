@@ -34,6 +34,7 @@ export const Row52Manifest = Schema.Struct({
   sourceRunId: Schema.NonEmptyString,
   trafficSha256: digest,
   startedAt: timestamp,
+  commitStartedAt: timestamp,
   publishedAt: timestamp,
   prior: Schema.Struct({ runId: uuid, publishedAt: timestamp, accepted: count }),
   counts: Schema.Struct({
@@ -132,7 +133,8 @@ export function verifyManifest(head: typeof DayHead.Type, manifest: Row52Manifes
     manifest.day !== head.day ||
     manifest.runId !== head.runId ||
     new Date(startedAt).toISOString().slice(0, 10) !== head.day ||
-    publishedAt < startedAt ||
+    manifest.commitStartedAt < startedAt ||
+    publishedAt < manifest.commitStartedAt ||
     prior.publishedAt >= startedAt ||
     !prior.accepted ||
     !counts.unique ||

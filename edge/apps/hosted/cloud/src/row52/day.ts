@@ -189,6 +189,10 @@ export function publishRow52Day<E, F>(
     const plan = {
       ...identity,
       startedAt: manifest.startedAt,
+      ordinaryClock: {
+        commitStartedAt: manifest.commitStartedAt,
+        publishedAt: manifest.publishedAt,
+      },
       priorAccepted: manifest.prior.accepted,
       parts: [first, ...rest] as const,
       yards: manifest.yards.map(({ code, disposition }) => ({ code, disposition })),
@@ -200,7 +204,10 @@ export function publishRow52Day<E, F>(
         yield* sql`SELECT pg_advisory_xact_lock(hashtext('inventory.source_census'),hashtext('row52'))`;
         const prior = yield* previousSourceCensus("row52");
 
-        if (prior.runId !== head.runId && prior.runId !== manifest.prior.runId)
+        if (
+          prior.runId !== head.runId &&
+          (prior.runId !== manifest.prior.runId || prior.publishedAt !== manifest.prior.publishedAt)
+        )
           return yield* refuse(
             "Row52 prior publication identity differs from the authenticated ordinary baseline.",
           );

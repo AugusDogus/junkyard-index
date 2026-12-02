@@ -6,7 +6,7 @@ Use the private operator runner to export one complete, closed UTC baseline day 
 
 Use a fresh private directory for one run. Collect these inputs before sealing it.
 
-- `source-run.json` contains the accepted Turso `ingestion_source_run` row in database column names with its serialized `next_cursor`. Confirm its enclosing ingestion run committed.
+- `source-run.json` contains the accepted Turso `ingestion_source_run` row in database column names with its serialized `next_cursor`. Join the enclosing committed `ingestion_run` by `run_id` and include its `started_at`, nullable `commit_started_at` and `inventory_published_at` in epoch milliseconds. These are the parent run timestamps.
 - `ordinary-publication.json` contains that enclosing `runId`, `startedAt` and `publishedAt` in epoch milliseconds, the authenticated previous `prior` with `runId`, `publishedAt` and scoped `accepted` count, plus all `yards`. For each source yard export `code`, its ordinary `disposition` of `accepted` or `preserved`, and `presentVins`. Read the publication before a later commit changes ownership. Include empty and preserved yards.
 - `checkpoints/<sha256>.json` contains the byte-for-byte private Blob objects from `row52-native/v1/<day>/<runId>/`. Start at the terminal cursor and follow only its predecessors.
 - `archive/` is a byte-exact export of pinned R2 objects at their original keys. The publisher independently joins every object to its PG native physical receipt.
@@ -19,7 +19,7 @@ python3 scripts/seal-row52-day.py "$ROW52_CLOSED_EXPORT"
 bun run publish:row52-day
 ```
 
-The sealer binds the manifest to the ordinary source run and winning cursor. The publisher validates cursor progression, directory and vehicle bytes, first VIN ownership, empty and preserved yards, source counters, and both traffic windows. It verifies the final PG per-yard VIN membership inside the publication transaction. An identical replay is idempotent.
+The sealer binds the manifest to the ordinary source run and winning cursor. The publisher validates cursor progression, directory and vehicle bytes, first VIN ownership, empty and preserved yards, source counters, and both traffic windows. It verifies the final PG per-yard VIN membership inside the publication transaction. A delayed replay evaluates missing vehicles at the recorded commit claim, falling back to the parent start when the claim was null. The next run compares against the ordinary inventory publication time. The receipt records when PostgreSQL committed the replay. An identical replay is idempotent.
 
 Apply production migrations using the ordered migration release. A rehearsal on a disposable database earns zero production days. The Dec 1 historical report had 98 Row52 sends with no yard attribution. With a clean prospective baseline on Dec 3 UTC, the first comparable full day is Dec 4 and closes after Dec 5 00:00 UTC and receipt drain.
 

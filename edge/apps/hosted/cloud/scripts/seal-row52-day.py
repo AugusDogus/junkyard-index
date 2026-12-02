@@ -32,7 +32,17 @@ def seal(root):
         or comparison["runId"] != run_id
     ):
         raise ValueError("Export does not identify one accepted ordinary Row52 run.")
-    day = datetime.fromtimestamp(comparison["startedAt"] / 1000, timezone.utc).date().isoformat()
+    if not {"started_at", "commit_started_at", "inventory_published_at"} <= source.keys():
+        raise ValueError("Export the enclosing ingestion run's start, commit claim and inventory publication.")
+    started = source["started_at"]
+    claim = source["commit_started_at"]
+    commit = started if claim is None else claim
+    published = source["inventory_published_at"]
+    if (any(type(t) is not int for t in (started, commit, published))
+            or not 0 <= started <= commit <= published
+            or (started, published) != (comparison["startedAt"], comparison["publishedAt"])):
+        raise ValueError("Row52 publication times disagree with the enclosing accepted run.")
+    day = datetime.fromtimestamp(started / 1000, timezone.utc).date().isoformat()
     cursor = json.loads(source["next_cursor"])
     if cursor["source"] != "row52":
         raise ValueError("Terminal cursor belongs to another source.")
@@ -64,7 +74,7 @@ def seal(root):
                      "presentVinSha256": digest(encode(vins))})
     identity = {"version": 1, "source": "row52", "day": day, "runId": run_id}
     manifest = encode({
-        **identity, "sourceRunId": source["id"], "startedAt": comparison["startedAt"],
+        **identity, "sourceRunId": source["id"], "startedAt": started, "commitStartedAt": commit,
         "publishedAt": comparison["publishedAt"], "prior": comparison["prior"],
         "counts": {"pages": source["pages_processed"], "processed": source["vehicles_processed"],
                    "unique": source["unique_vehicles"], "duplicates": source["duplicate_vehicles"],
