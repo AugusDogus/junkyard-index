@@ -19,21 +19,25 @@ test("the production client pins the workflow and declaration on every grant and
     authorization: string | null;
   }[] = [];
   const send = spyOn(globalThis, "fetch").mockImplementation(
-    async (input, init) => {
-      const request = new Request(input, init);
-      const path = new URL(request.url).pathname;
-      requests.push({
-        path,
-        body: await request.json(),
-        authorization: request.headers.get("authorization"),
-      });
-      if (path.endsWith("/finish")) return new Response(null, { status: 204 });
-      return Response.json(
-        requests.length === 1
-          ? { decision: "defer", waitMs: 1 }
-          : { decision: "send", validForMs: 1000 },
-      );
-    },
+    Object.assign(
+      async (input: URL | RequestInfo, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const path = new URL(request.url).pathname;
+        requests.push({
+          path,
+          body: await request.json(),
+          authorization: request.headers.get("authorization"),
+        });
+        if (path.endsWith("/finish"))
+          return new Response(null, { status: 204 });
+        return Response.json(
+          requests.length === 1
+            ? { decision: "defer", waitMs: 1 }
+            : { decision: "send", validForMs: 1000 },
+        );
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
   );
 
   try {

@@ -453,9 +453,12 @@ test("a budgeted curl settles Retry-After under the same ID before any retry", a
     ).rejects.toThrow("test blocks retry");
     expect(calls).toBe(1);
     expect(permits).toHaveLength(2);
+    const [first, retry] = permits;
+    if (!first || !retry)
+      throw new Error("Expected distinct first and retry grants.");
     expect(settled).toEqual([
       {
-        id: permits[0]?.id,
+        id: first.id,
         outcome: {
           kind: "response",
           status: 429,
@@ -470,7 +473,7 @@ test("a budgeted curl settles Retry-After under the same ID before any retry", a
       retryAfter: "90",
       physical: "sent",
     });
-    expect(permits[1]?.id).not.toBe(permits[0]?.id);
+    expect(retry.id).not.toBe(first.id);
   } finally {
     server.stop(true);
   }
