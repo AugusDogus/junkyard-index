@@ -21,7 +21,11 @@ previous accepted source and per-yard counts before the first publication.
 
 The publisher has its own Alchemy stack in `alchemy.vinplus.ts`. Its default
 HTTP handler returns 404. It uses the existing crawl bucket and Hyperdrive
-bindings. Historical replay has no origin sends and does not count as a live
+bindings. From `edge/apps/hosted/cloud`, run
+`bun scripts/build-vinplus-publisher.ts <new-output-directory>` in an isolated
+builder. The build prints checksums for the Worker and its source map. Set
+`JUNKYARD_VINPLUS_PUBLISHER_ARTIFACT_DIR` to that release's `VinplusPublisher`
+directory when running the Alchemy provider. Historical replay has no origin sends and does not count as a live
 daily gate. The shared Cloud Run host is also used by Joliet, Littleton,
 Pickers, Pipes and Uwrench, so independent live scheduling requires a common
 physical dispatch ledger across all six sources and both stacks.
