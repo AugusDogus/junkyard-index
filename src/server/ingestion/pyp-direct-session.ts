@@ -1,4 +1,6 @@
+import { isUtf8 } from "node:buffer";
 import { execFile, type ExecFileException } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +15,12 @@ import {
   decodePypLocations,
   type PypFilterResponse,
 } from "./pyp-api";
+import {
+  observingPypCalls,
+  recordPypCall,
+  type PypCurlCall,
+} from "./pyp-field-step";
+import { recordPypNativeResponse } from "./pyp-native-observer";
 
 export interface PypSession {
   readonly locations: Location[];
@@ -36,6 +44,12 @@ interface CurlContext {
   cookieFile: string;
 }
 
+interface CurlResponse {
+  attemptId: string;
+  receivedAt: number;
+  body: Buffer;
+}
+
 interface DirectState extends CurlContext {
   directory: string;
   csrfToken: string;
@@ -55,29 +69,43 @@ function curlFailure({ code }: ExecFileException, stderr: string): Error {
 }
 
 function recordCurlAttempt(
-  traffic: CrawlTraffic,
+  traffic: CrawlTraffic | undefined,
+  call: Pick<PypCurlCall, "attemptId" | "startedAt" | "finishedAt">,
   url: string,
   yard: string | undefined,
-  startedAt: number,
   metadata: string,
   receivedBody: boolean,
+  error: ExecFileException | null,
 ) {
-  const host = URL.parse(url)?.hostname;
-  if (!host) return;
-  const [code, requestBytes, mitigation] = metadata.split("\t");
-  const status = Number(code);
-  const answered = Number.isInteger(status) && status >= 200 && status <= 599;
-  // A killed process may omit write-out. A partial response body still proves a send.
-  const sent = Number(requestBytes) > 0 || receivedBody;
-  if (!answered && !sent) return;
-  const settle = traffic.dispatch(host, "http", startedAt, yard);
-  if (answered) {
-    settle({
-      kind: "response",
-      status,
-      challenge: mitigation?.trim().toLowerCase() === "challenge",
-    });
-  }
+  const target = new URL(url);
+  const [code, size, mitigation] = metadata.split("\t");
+  const requestBytes = size && /^\d+$/.test(size) ? Number(size) : null;
+  const status = code && /^[2-5]\d\d$/.test(code) ? Number(code) : null;
+  const challenge = mitigation?.trim().toLowerCase() === "challenge";
+  const sent = status !== null || (requestBytes ?? 0) > 0 || receivedBody;
+  const settledBeforeSend =
+    requestBytes === 0 && (error?.code === 6 || error?.code === 7);
+  recordPypCall({
+    ...call,
+    host: target.hostname,
+    yard: yard ?? null,
+    page: target.searchParams.has("page")
+      ? Number(target.searchParams.get("page"))
+      : null,
+    requestBytes,
+    status,
+    challenge,
+    physical: sent ? "sent" : settledBeforeSend ? "unsent" : "unknown",
+    failed: error !== null,
+  });
+  if (!traffic || !sent) return;
+  const settle = traffic.dispatch(
+    target.hostname,
+    "http",
+    call.startedAt,
+    yard,
+  );
+  if (status !== null) settle({ kind: "response", status, challenge });
 }
 
 async function requestOnce(
@@ -85,9 +113,11 @@ async function requestOnce(
   path: string,
   headers: string[],
   yard?: string,
-): Promise<string> {
+): Promise<CurlResponse> {
   const url = `${context.baseUrl}${path}`;
   const traffic = crawlTraffic.getStore();
+  const observe = traffic !== undefined || observingPypCalls();
+  const attemptId = randomUUID();
   const startedAt = Date.now();
   const args = [
     "--max-time",
@@ -102,26 +132,37 @@ async function requestOnce(
     USER_AGENT,
     ...headers.flatMap((header) => ["--header", header]),
     "--write-out",
-    `%{stderr}${STATUS_MARKER}%{http_code}${traffic ? "\t%{size_request}\t%header{cf-mitigated}" : ""}`,
+    `%{stderr}${STATUS_MARKER}%{http_code}${observe ? "\t%{size_request}\t%header{cf-mitigated}" : ""}`,
     url,
   ];
   const { error, body, stderr } = await new Promise<{
     error: ExecFileException | null;
-    body: string;
-    stderr: string;
+    body: Buffer;
+    stderr: Buffer;
   }>((resolve) => {
     execFile(
       "curl",
       args,
-      { timeout: 50_000, maxBuffer: 8 * 1024 * 1024 },
+      { timeout: 50_000, maxBuffer: 8 * 1024 * 1024, encoding: "buffer" },
       (error, body, stderr) => resolve({ error, body, stderr }),
     );
   });
   // curl writes metadata even on transfer errors. Keep it off the body channel
   // and out of retry diagnostics, which can reach logs.
-  const [diagnostic = "", metadata = ""] = stderr.split(STATUS_MARKER, 2);
-  if (traffic)
-    recordCurlAttempt(traffic, url, yard, startedAt, metadata, body.length > 0);
+  const receivedAt = Date.now();
+  const [diagnostic = "", metadata = ""] = stderr
+    .toString("utf8")
+    .split(STATUS_MARKER, 2);
+  if (observe)
+    recordCurlAttempt(
+      traffic,
+      { attemptId, startedAt, finishedAt: receivedAt },
+      url,
+      yard,
+      metadata,
+      body.length > 0,
+      error,
+    );
   if (error) throw curlFailure(error, diagnostic);
   const [status] = metadata.split("\t", 1);
   if (!status || !/^\d{3}$/.test(status))
@@ -132,7 +173,7 @@ async function requestOnce(
       ? new RetryablePypRequestError(message)
       : new Error(message);
   }
-  return body;
+  return { attemptId, receivedAt, body };
 }
 
 async function request(
@@ -140,7 +181,7 @@ async function request(
   path: string,
   headers: string[],
   yard?: string,
-): Promise<string> {
+): Promise<CurlResponse> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await requestOnce(context, path, headers, yard);
@@ -165,7 +206,7 @@ async function request(
   }
 }
 
-function readJsonArray(html: string, start: number): unknown {
+function readJsonArray(html: string, start: number): string {
   if (html[start] !== "[") throw new Error("PYP location list is not an array");
   let depth = 0;
   let quoted = false;
@@ -182,16 +223,13 @@ function readJsonArray(html: string, start: number): unknown {
     else if (char === "[") depth++;
     else if (char === "]") {
       depth--;
-      if (depth === 0) return JSON.parse(html.slice(start, index + 1));
+      if (depth === 0) return html.slice(start, index + 1);
     }
   }
   throw new Error("PYP location list did not close");
 }
 
-export function parsePypDirectoryHtml(html: string): {
-  csrfToken: string;
-  locations: Location[];
-} {
+export function parsePypDirectoryHtml(html: string) {
   const tokenInput = (html.match(/<input\b[^>]*>/gi) ?? []).find((tag) =>
     /\bname\s*=\s*["']__RequestVerificationToken["']/i.test(tag),
   );
@@ -200,15 +238,17 @@ export function parsePypDirectoryHtml(html: string): {
 
   const assignment = /\bvar\s+_locationList\s*=\s*/.exec(html);
   if (!assignment) throw new Error("PYP inventory page omitted location list");
-  const locations = decodePypLocations(
-    readJsonArray(html, assignment.index + assignment[0].length),
+  const locationJson = readJsonArray(
+    html,
+    assignment.index + assignment[0].length,
   );
+  const locations = decodePypLocations(JSON.parse(locationJson));
   if (locations.length < 20) {
     throw new Error(
       `PYP direct inventory page returned ${locations.length} valid locations; expected at least 20`,
     );
   }
-  return { csrfToken, locations };
+  return { csrfToken, locations, locationJson };
 }
 
 async function loadDirectory(context: CurlContext): Promise<{
@@ -216,12 +256,26 @@ async function loadDirectory(context: CurlContext): Promise<{
   locations: Location[];
 }> {
   await rm(context.cookieFile, { force: true });
-  const html = await request(context, API_ENDPOINTS.LOCATION_PAGE, [
+  const response = await request(context, API_ENDPOINTS.LOCATION_PAGE, [
     "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
     "Accept-Language: en-US,en;q=0.9",
     `Referer: ${context.baseUrl}/`,
   ]);
-  return parsePypDirectoryHtml(html);
+  const { csrfToken, locations, locationJson } = parsePypDirectoryHtml(
+    response.body.toString("utf8"),
+  );
+  await recordPypNativeResponse(() => {
+    // Only a lossless decode reproduces the native array bytes. The new
+    // allocation deliberately keeps the HTML and session token inaccessible.
+    if (!isUtf8(response.body)) throw new Error("PYP directory is not UTF-8");
+    return {
+      kind: "directory",
+      attemptId: response.attemptId,
+      receivedAt: response.receivedAt,
+      body: new TextEncoder().encode(locationJson),
+    };
+  });
+  return { csrfToken, locations };
 }
 
 async function openDirectState(options: {
@@ -243,20 +297,20 @@ async function openDirectState(options: {
 }
 
 function directSession(state: DirectState): PypSession {
-  const fetchRawFilterPage = (
+  const fetchFilterPage = (
     storeCode: string,
     pageNumber: number,
     pageSize: number,
   ) =>
     Effect.tryPromise({
-      try: async (): Promise<unknown> => {
+      try: async (): Promise<PypFilterResponse> => {
         const query = new URLSearchParams({
           store: storeCode,
           filter: "",
           page: String(pageNumber),
           pageSize: String(pageSize),
         });
-        const body = await request(
+        const response = await request(
           state,
           `${API_ENDPOINTS.PYP_FILTER_INVENTORY}?${query}`,
           [
@@ -268,7 +322,19 @@ function directSession(state: DirectState): PypSession {
           ],
           /^[a-zA-Z0-9_-]{1,128}$/.test(storeCode) ? storeCode : undefined,
         );
-        return JSON.parse(body);
+        const parsed = decodePypFilterResponse(
+          JSON.parse(response.body.toString("utf8")),
+        );
+        if (parsed.Success)
+          await recordPypNativeResponse(() => ({
+            attemptId: response.attemptId,
+            receivedAt: response.receivedAt,
+            body: new Uint8Array(response.body),
+            kind: "page",
+            yard: storeCode,
+            page: pageNumber,
+          }));
+        return parsed;
       },
       catch: (cause) => new PypSessionError({ phase: "fetch", cause }),
     });
@@ -277,15 +343,7 @@ function directSession(state: DirectState): PypSession {
     get locations() {
       return state.locations;
     },
-    fetchFilterPage: (storeCode, pageNumber, pageSize) =>
-      fetchRawFilterPage(storeCode, pageNumber, pageSize).pipe(
-        Effect.flatMap((raw) =>
-          Effect.try({
-            try: (): PypFilterResponse => decodePypFilterResponse(raw),
-            catch: (cause) => new PypSessionError({ phase: "fetch", cause }),
-          }),
-        ),
-      ),
+    fetchFilterPage,
   };
 }
 
