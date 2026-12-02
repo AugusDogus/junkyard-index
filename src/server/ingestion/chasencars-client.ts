@@ -1,7 +1,22 @@
+import { configuredCrawlBudget, CrawlAdmissionError } from "./crawl-permit";
+import {
+  permittedCrawlDocument,
+  permittedYardGet,
+  type CrawlDocumentResponse,
+} from "./permitted-yard-get";
+import {
+  readTulsaObservation,
+  tulsaControlUrls,
+  tulsaKey,
+  tulsaMode,
+  type TulsaTransport,
+} from "./tulsa-transport";
 import { Effect } from "effect";
+import { fetchCrawlDocument } from "./crawl-traffic";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
+  CHASENCARS_YARD,
   CHASENCARS_YARD_URL,
   CHASENCARS_CATALOG,
   CHASENCARS_OWNER,
@@ -26,19 +41,80 @@ export const chasencarsRequestGate: ProviderRequestGate = (request) =>
     request.pipe(Effect.ensuring(Effect.sleep("1600 millis"))),
   );
 
-async function document(url: string, signal: AbortSignal): Promise<string> {
-  const response = await fetch(url, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: {
-      "User-Agent": "JunkyardIndex/1.0",
-      Accept: "text/html",
-    },
-  });
+type Bound = { transport: TulsaTransport; ordinal: number };
+async function document(
+  url: string,
+  signal: AbortSignal,
+  bound?: Bound,
+): Promise<string> {
+  const budget = configuredCrawlBudget();
+  if (
+    tulsaMode() !== bound?.transport.mode ||
+    (bound && (!budget || tulsaControlUrls[bound.ordinal] !== url))
+  )
+    throw Error(
+      "Configured Tulsa transport requires its exact durable run, control and admission service.",
+    );
+  const headers = { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" };
+  const read = (response: CrawlDocumentResponse) =>
+    readHtml(response, url, signal);
+  if (budget && bound) {
+    const { transport, ordinal } = bound;
+    if (transport.mode === "paired")
+      return readTulsaObservation(
+        budget,
+        { day: transport.day, runId: transport.runId },
+        ordinal,
+        url,
+        signal,
+      );
+    return permittedCrawlDocument(
+      budget,
+      {
+        source: "chasencars",
+        destination: {
+          kind: "group",
+          method: "GET",
+          localYards: ["tulsa"],
+          url,
+        },
+        wire: { method: "GET" },
+        native: {
+          runId: transport.runId,
+          logicalKeySha256: tulsaKey(transport.day, ordinal),
+        },
+      },
+      headers,
+      signal,
+      read,
+      { day: transport.day, runId: transport.runId },
+    );
+  }
+  if (budget)
+    return permittedYardGet(
+      budget,
+      { source: "chasencars", yard: "tulsa", url },
+      headers,
+      signal,
+      read,
+    );
+  return read(
+    await fetchCrawlDocument(
+      url,
+      { method: "GET", redirect: "manual", signal, headers },
+      CHASENCARS_YARD.code,
+    ),
+  );
+}
+async function readHtml(
+  response: CrawlDocumentResponse,
+  url: string,
+  signal: AbortSignal,
+) {
   const expected = "text/html";
   if (
     response.status !== 200 ||
+    response.headers.get("cf-mitigated")?.toLowerCase() === "challenge" ||
     response.redirected ||
     (response.url && response.url !== url) ||
     response.headers.has("content-range") ||
@@ -73,6 +149,7 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
 export function readChasencarsPage(
   url: string,
   gate: ProviderRequestGate = chasencarsRequestGate,
+  bound?: Bound,
 ) {
   return gate(
     Effect.suspend(() => {
@@ -95,11 +172,14 @@ export function readChasencarsPage(
           pending = document(
             url,
             AbortSignal.any([lifetime.signal, deadline, interruption]),
+            bound,
           );
           return pending;
         },
         catch: (cause) =>
-          new ChasencarsProviderError("request/body " + url, cause),
+          cause instanceof CrawlAdmissionError
+            ? cause
+            : new ChasencarsProviderError("request/body " + url, cause),
       }).pipe(
         Effect.ensuring(
           Effect.promise(async () => {

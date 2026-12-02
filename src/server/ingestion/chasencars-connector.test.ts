@@ -243,3 +243,50 @@ test("Chase N Cars checksum, phase/accounting, wire bounds and previous-count bi
   }
   expect(reader.calls).toEqual([]);
 });
+
+test("a resumed Tulsa control stays bound to its run, day and configured mode", async () => {
+  const run = { day: "2026-12-03", runId: crypto.randomUUID() };
+  const reader = chasencarsReader();
+  const original = process.env.TULSA_CRAWL_MODE;
+  const step = (startCursor: unknown, durableRun = run) =>
+    streamChasencarsInventory({
+      previousAcceptedCount: null,
+      startCursor,
+      durableRun,
+      maxPages: 1,
+      readPage: reader.readPage,
+      onBatch: () => Effect.void,
+    });
+  try {
+    delete process.env.TULSA_CRAWL_MODE;
+    const legacy = await Effect.runPromise(step(undefined));
+    const legacyWire = ChasencarsCursor.serialize(legacy.cursor);
+    expect(ChasencarsCursor.fromWire(legacyWire).requests).toBe(1);
+    process.env.TULSA_CRAWL_MODE = "paired";
+    expect(
+      (await Effect.runPromise(Effect.either(step(legacy.cursor))))._tag,
+    ).toBe("Left");
+    const first = await Effect.runPromise(step(undefined));
+    expect(first.cursor.transport).toEqual({ ...run, mode: "paired" });
+    const second = await Effect.runPromise(
+      step(ChasencarsCursor.fromWire(ChasencarsCursor.serialize(first.cursor))),
+    );
+    expect(second.cursor.requests).toBe(2);
+    for (const other of [
+      { ...run, day: "2026-12-04" },
+      { ...run, runId: crypto.randomUUID() },
+    ])
+      expect(
+        (await Effect.runPromise(Effect.either(step(second.cursor, other))))
+          ._tag,
+      ).toBe("Left");
+    process.env.TULSA_CRAWL_MODE = "fallback";
+    expect(
+      (await Effect.runPromise(Effect.either(step(second.cursor))))._tag,
+    ).toBe("Left");
+    expect(reader.calls).toHaveLength(3);
+  } finally {
+    if (original === undefined) delete process.env.TULSA_CRAWL_MODE;
+    else process.env.TULSA_CRAWL_MODE = original;
+  }
+});

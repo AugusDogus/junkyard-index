@@ -33,8 +33,16 @@ export function permittedCrawlDocument<T>(
   headers: Record<string, string>,
   signal: AbortSignal,
   read: DocumentReader<T>,
+  fallback?: BristolRun,
 ): Promise<T> {
-  return sendDocument(budget, attempt, headers, signal, read);
+  return sendDocument(
+    budget,
+    attempt,
+    headers,
+    signal,
+    read,
+    fallback ? { origin: undefined, fallback } : undefined,
+  );
 }
 
 export function permittedYardGet<T>(
