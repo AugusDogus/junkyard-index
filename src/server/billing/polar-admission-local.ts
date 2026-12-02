@@ -18,16 +18,6 @@ export async function applyPolarLocal(
   let changed: number[];
   if (event.type === "subscription.created") {
     kind = "checkout_completion";
-    // A subscription may originate outside a checkout. It must never complete another owner's checkout.
-    const binding =
-      event.checkoutId === null
-        ? null
-        : await oneRow<{ user_id: string }>(
-            tx,
-            sql`SELECT user_id FROM polar_admission_checkout WHERE checkout_id=${event.checkoutId}`,
-          );
-    if (binding && binding.user_id !== event.externalId)
-      throw new PolarAdmissionConflict();
     const current = await oneRow<{ state: string; checkout_id: string | null }>(
       tx,
       sql`SELECT b.state,c.checkout_id FROM billing_operation b LEFT JOIN polar_admission_checkout c ON c.user_id=b.user_id WHERE b.user_id=${event.externalId}`,
