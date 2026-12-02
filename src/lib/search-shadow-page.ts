@@ -105,6 +105,7 @@ const template = z
           "model",
           "color",
           "year",
+          "state",
           "stateAbbr",
           "locationName",
           "source",
