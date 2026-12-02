@@ -3,8 +3,49 @@
  * for Docker builds.
  */
 import "./src/env.js";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { withSentryConfig } from "@sentry/nextjs";
 import { withWorkflow } from "workflow/next";
+
+// The privacy document and its dependencies are byte-for-byte Astro Site outputs
+// from 5a1e2a0cd. Keep the Next page if its policy source or the bundle changes.
+const astroPrivacy = "/_rewrite/privacy/2026-08-24.html";
+const astroPrivacyFiles = new Map([
+  [
+    "src/app/privacy/page.tsx",
+    "0cce2b20d9ae8b04af19e57b2a999a98764b3fb2e5bc1845d81518beb42edc96",
+  ],
+  [
+    `public${astroPrivacy}`,
+    "b59064765f287360fd16431f9993033471b4b7e2b8c131852707c64ce3cd7360",
+  ],
+  [
+    "public/_astro/IoskeleyMono-Medium.BIFrFakf.woff2",
+    "97fe22bace43d95ba6725bb9d4080447423cd4ab79e7ac77d1c9495bf5b5fae9",
+  ],
+  [
+    "public/_astro/IoskeleyMono-Regular.BQBQpo9E.woff2",
+    "1931a0a4afb04f7b6e299f002be2238afd653fa6fbf2ca3203d1f868ada5adda",
+  ],
+  [
+    "public/_astro/public.DGx0QqMK.css",
+    "7de3142ca1f2f57070502cc724d69ee2629dedee73b3b48ba03da64a3bacbae9",
+  ],
+]);
+
+function hasAstroPrivacy() {
+  try {
+    for (const [path, sha256] of astroPrivacyFiles) {
+      const file = readFileSync(new URL(path, import.meta.url));
+      if (createHash("sha256").update(file).digest("hex") !== sha256)
+        return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** @type {import("next").NextConfig} */
 const config = {
@@ -18,6 +59,27 @@ const config = {
   async redirects() {
     // Old directory URL that still gets visits.
     return [{ source: "/yards", destination: "/junkyards", permanent: true }];
+  },
+  async rewrites() {
+    if (!hasAstroPrivacy()) return [];
+
+    // Next Router navigation and requests with an existing session use Next.
+    return {
+      beforeFiles: [
+        {
+          source: "/privacy",
+          destination: astroPrivacy,
+          missing: [
+            { type: "header", key: "rsc" },
+            { type: "query", key: "_rsc" },
+            { type: "cookie", key: "better-auth.session_token" },
+            { type: "cookie", key: "__Secure-better-auth.session_token" },
+            { type: "cookie", key: "better-auth-session_token" },
+            { type: "cookie", key: "__Secure-better-auth-session_token" },
+          ],
+        },
+      ],
+    };
   },
   async headers() {
     return [
