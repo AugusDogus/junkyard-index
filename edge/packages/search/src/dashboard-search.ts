@@ -110,6 +110,8 @@ export function searchGuest(
         count(*) FILTER (WHERE service='full_service')::int AS "extraFullServiceCount"`
       : sql`count(*)::int AS "nbHits",0::int AS "extraFullServiceCount"`;
 
+    const yearSort = sort === "year-asc" || sort === "year-desc";
+
     const order = {
       newest: sql`known DESC,arrival_ts DESC,vin`,
       oldest: sql`known DESC,arrival_ts ASC,vin`,
@@ -137,22 +139,27 @@ export function searchGuest(
         ${defaultGuestCountRows(sql, hiddenSources, exactCounts)}
       ) totals`;
     } else if (
-      sort === "newest" &&
+      (sort === "newest" || yearSort) &&
       !distance &&
       spec.terms.length > 0 &&
       !query.keywords.exact.length &&
       !query.keywords.alternatives.length
     ) {
-      // Walking the newest index takes about pageSize * relationRows / visibleHits
+      // Walking an ordered index takes about pageSize * relationRows / visibleHits
       // entries to fill a page. Sort the text candidates when there are fewer.
       // A stale relation estimate only changes which equivalent page is read.
+      // Year ties use the same keyword and phrase ranking as relevance.
+      const candidateColumns = yearSort
+        ? sql`year,words,make,make_aliases,color,vin,known,arrival_ts,card`
+        : sql`vin,known,arrival_ts,card`;
+
       result = sql`WITH totals AS MATERIALIZED (${exactCounts})
         SELECT totals.*, CASE WHEN "nbHits" = 0 THEN '[]'::json WHEN
           "nbHits"::bigint * ("nbHits"::bigint + "extraFullServiceCount") <= ${hitsPerPage}::bigint *
             (SELECT reltuples::bigint FROM pg_catalog.pg_class WHERE oid='search.vehicle'::regclass)
         THEN (
           WITH candidates AS MATERIALIZED (
-            SELECT vin,known,arrival_ts,card FROM search.vehicle ${shown}
+            SELECT ${candidateColumns} FROM search.vehicle ${shown}
           )
           SELECT array_to_json(ARRAY(
             SELECT card FROM candidates ORDER BY ${order} LIMIT ${hitsPerPage}
