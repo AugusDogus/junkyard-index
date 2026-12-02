@@ -12,17 +12,23 @@ import {
   readSourceCensusPlan,
   stageSourceCensusPart,
 } from "../publication/source.ts";
-import { crawlReceipts } from "./crawl-receipts.ts";
-import { requestDatabase } from "./database.ts";
+
+import { connectRequestDatabase } from "./database.ts";
+
+const shared = { stack: "junkyard-index-rewrite", stage: "parallel" };
 
 export class ChesterfieldDaily extends Cloudflare.Workflow<ChesterfieldDaily>()(
   "ChesterfieldDaily",
   Effect.gen(function* () {
-    const bucket = yield* Cloudflare.R2.ReadBucket(crawlReceipts).pipe(
+    const receipts = yield* Cloudflare.R2.Bucket.ref("CrawlReceipts", shared);
+
+    const bucket = yield* Cloudflare.R2.ReadBucket(receipts).pipe(
       Effect.provide(Cloudflare.R2.ReadBucketBinding),
     );
 
-    const database = yield* requestDatabase;
+    const database = yield* connectRequestDatabase(
+      yield* Cloudflare.Hyperdrive.Connection.ref("DatabaseConnection", shared),
+    );
 
     return (input: typeof ChesterfieldRelease.Type) =>
       Effect.gen(function* () {
