@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./pyp-daily": "./src/pyp/daily.ts",
+    "./hollander-archive": "./src/hollanderstores/archive.ts",
     "./hollander-placement": "./src/hollanderstores/placement.ts",
     "./hollander-source": "./src/hollanderstores/source.ts",
     "./hollander-census": "./src/hollanderstores/census.ts",

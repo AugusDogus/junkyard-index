@@ -12,7 +12,17 @@ export default Alchemy.Stack(
     state: Alchemy.localState(),
   },
   Effect.gen(function* () {
-    if ((yield* Stage) === "stricker-canary") {
+    const stage = yield* Stage;
+
+    if (stage === "hollander-daily") {
+      const { hollanderYardsWorker } = yield* Effect.promise(
+        () => import("./alchemy.hollander.ts"),
+      );
+
+      return yield* hollanderYardsWorker;
+    }
+
+    if (stage === "stricker-canary") {
       const { strickerCanary } = yield* Effect.promise(() => import("./alchemy.stricker.ts"));
 
       return yield* strickerCanary;
