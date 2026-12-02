@@ -41,6 +41,7 @@ import { IngestionSchedule } from "./ingestion-schedule";
 import { SourcePublication } from "./source-publication";
 import { CommitLease } from "./commit-lease";
 import { RunAbandonment, type RunAbandonmentResult } from "./run-abandonment";
+import { PausedChunkWait } from "./paused-chunk-wait";
 import {
   loadSourceFreshness,
   type IngestionSourceFreshness,
@@ -170,7 +171,18 @@ function toChunkResult<Source extends DurableIngestionSource>(
     rejectedVehicles: row.rejectedVehicles,
     pagesProcessed: row.pagesProcessed,
     errors: parseIngestionErrors(row.errors),
+    ...pausedWaitOf(row),
   };
+}
+
+/** A paused checkpoint's refusal wait, so a step retried after the
+ * checkpoint committed still waits it out (`getCheckpoint`). */
+function pausedWaitOf(row: typeof ingestionSourceRun.$inferSelect): {
+  pausedWait?: PausedChunkWait;
+} {
+  if (row.status !== "running") return {};
+  const pausedWait = PausedChunkWait.parse(row.pausedWait, row.id);
+  return pausedWait === null ? {} : { pausedWait };
 }
 
 export { parseSnapshotChunks } from "./ingestion-snapshot-cleanup";
@@ -897,6 +909,11 @@ export function createDurableIngestionRepository(
       const pagesProcessed =
         current.pagesProcessed + params.fetched.pagesProcessed;
       const terminal = params.fetched.status !== "paused";
+      // Only a paused checkpoint waits; any other one clears the stored wait.
+      const pausedWait =
+        params.fetched.status === "paused"
+          ? params.fetched.pausedWait
+          : undefined;
       const status: SourceRunStatus =
         params.fetched.status === "paused"
           ? "running"
@@ -1079,6 +1096,7 @@ export function createDurableIngestionRepository(
               errors = ?,
               validation_errors = ?,
               snapshot_chunks = ${registeredChunks},
+              paused_wait = ?,
               completed_at = ?
           where id = ?
             and run_id = ?
@@ -1104,6 +1122,7 @@ export function createDurableIngestionRepository(
             : null,
           ...(supersededState === null ? [] : [supersededState]),
           ...staged,
+          pausedWait === undefined ? null : JSON.stringify(pausedWait),
           terminal ? Date.now() : null,
           id,
           params.runId,
@@ -1159,6 +1178,7 @@ export function createDurableIngestionRepository(
           rejectedVehicles,
           pagesProcessed,
           errors,
+          ...(pausedWait === undefined ? {} : { pausedWait }),
         };
       }
       if (checkpointResult.rowsAffected !== 0) {

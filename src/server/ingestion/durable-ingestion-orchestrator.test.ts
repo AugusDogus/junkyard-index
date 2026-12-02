@@ -20,6 +20,7 @@ import type {
   DurableWorkflowChunkResult,
 } from "./durable-workflow-cursor";
 import { VINPLUS_REQUEST_RETRY } from "./vinplus-client";
+import { SHARED_LANE_DEFERRAL_COOLDOWN } from "./shared-provider-host";
 
 function pypCursorFromBoundary(): DurableSourceCursor {
   return { source: "pyp", storeCodes: null, storeIndex: 0, page: 0 };
@@ -895,6 +896,116 @@ describe("chunks deferred by a deep shared host queue", () => {
       "No chunk advanced for 60 minutes",
     );
     expect(stuck.waits).toEqual([600_000, 1_200_000, 1_800_000]);
+  });
+
+  describe("a refusal that ended an advanced chunk early", () => {
+    // Aviation, Chaz and VinPlus return their validated checkpoint when a
+    // request is refused after the chunk advanced. Without the refusal's
+    // wait the next chunk resent the refused request at once.
+    const aviationCursor = getDurableSourceDefinition("aviation").initialCursor;
+    const refusedAt = (retryAfterMs: number) => ({
+      message: "aviation: Aviation page answered HTTP 429 Too Many Requests.",
+      cooldown: { ...SHARED_LANE_DEFERRAL_COOLDOWN, retryAfterMs },
+    });
+    const pausedAfterRefusal = (
+      retryAfterMs: number,
+    ): DurableWorkflowChunkResult<"aviation"> => ({
+      cursor: aviationCursor,
+      status: "paused",
+      count: 0,
+      pagesProcessed: 1,
+      errors: [],
+      pausedWait: refusedAt(retryAfterMs),
+    });
+    const refusedAgain: DurableWorkflowChunkDeferral<"aviation"> = {
+      status: "deferred",
+      cursor: aviationCursor,
+      ...refusedAt(0),
+    };
+    const advanced: DurableWorkflowChunkResult<"aviation"> = {
+      cursor: aviationCursor,
+      status: "paused",
+      count: 0,
+      pagesProcessed: 1,
+      errors: [],
+    };
+    const run = async (
+      outcomes: (
+        | DurableWorkflowChunkResult<"aviation">
+        | DurableWorkflowChunkDeferral<"aviation">
+      )[],
+    ) => {
+      const waits: number[] = [];
+      const now = spyOn(Date, "now");
+      let clock = 0;
+      now.mockImplementation(() => clock);
+      try {
+        const result = await ingestDurableSource({
+          runId: "run-1",
+          initialCursor: aviationCursor,
+          operations: {
+            sleepUntil: async (time) => {
+              waits.push(time - clock);
+              clock = time;
+            },
+            runChunk: async () =>
+              outcomes.shift() ?? { ...advanced, status: "complete" },
+            markFailed: async (_runId, _source, message) => ({
+              cursor: aviationCursor,
+              status: "failed",
+              count: 0,
+              pagesProcessed: 0,
+              errors: [message],
+            }),
+          },
+        });
+        return { result, waits };
+      } finally {
+        now.mockRestore();
+      }
+    };
+
+    test("waits its cooldown before the next chunk, which doubles if that chunk is refused too", async () => {
+      const { result, waits } = await run([
+        pausedAfterRefusal(0),
+        refusedAgain,
+        advanced,
+      ]);
+      expect(result.status).toBe("complete");
+      expect(waits).toEqual([300_000, 600_000]);
+    });
+
+    test("waits at least its Retry-After", async () => {
+      const { result, waits } = await run([pausedAfterRefusal(7 * 60_000)]);
+      expect(result.status).toBe("complete");
+      expect(waits).toEqual([420_000]);
+    });
+
+    // Before the chunk kept the wait, it resent the request at once and a 200
+    // continued the crawl, so a long Retry-After must not stop the source.
+    test("waits a Retry-After longer than its limit only up to the limit, then continues", async () => {
+      const { result, waits } = await run([pausedAfterRefusal(20 * 60_000)]);
+      expect(result.status).toBe("complete");
+      expect(waits).toEqual([15 * 60_000]);
+    });
+
+    test("starts a fresh no-advance window at the refusal, and stops at its limit", async () => {
+      const outcomes = [
+        pausedAfterRefusal(0),
+        ...Array.from({ length: 5 }, () => refusedAgain),
+      ];
+      const { result, waits } = await run(outcomes);
+      // The paused chunk and two refused ones: the first refused chunk
+      // already waits the doubled pause.
+      expect(outcomes).toHaveLength(3);
+      expect(result.status).toBe("failed");
+      expect(result.errors[0]).toContain(
+        "Aviation page answered HTTP 429 Too Many Requests.",
+      );
+      expect(result.errors[0]).toContain("No chunk advanced for 15 minutes");
+      // 5 and 10 minutes, cut short at the 15-minute limit.
+      expect(waits).toEqual([300_000, 600_000]);
+    });
   });
 
   test("wait the pause a deferral's cause asks for and stop at its limit", async () => {

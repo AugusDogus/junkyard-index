@@ -11,6 +11,7 @@ import type { Yard } from "~/lib/yard";
 import type { CanonicalVehicle } from "./types";
 import type { ValidationRejectionKind } from "./ingestion-validation";
 import type { DeferralWait } from "./provider-chunk-clock";
+import type { PausedChunkWait } from "./paused-chunk-wait";
 
 export type InitializeDurableIngestionResult =
   | {
@@ -82,6 +83,9 @@ export interface DurableSourceChunkResult<
   uniqueVehicles?: number;
   duplicateVehicles?: number;
   rejectedVehicles?: number;
+  /** Set only on a paused chunk a provider refusal ended early: the source
+   * waits this out before its next chunk. */
+  pausedWait?: PausedChunkWait;
 }
 
 /**
@@ -122,6 +126,8 @@ export interface FetchedDurableSourceChunk<
   restart?: true;
   /** See `ConnectorChunkResult.failureKind`. */
   failureKind?: ValidationRejectionKind;
+  /** See `DurableSourceChunkResult.pausedWait`. */
+  pausedWait?: PausedChunkWait;
 }
 
 /**

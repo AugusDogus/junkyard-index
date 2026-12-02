@@ -323,7 +323,15 @@ export async function runDurableSourceChunk<
   const result = await repository.checkpointChunk({
     runId: params.runId,
     requestedCursor: params.cursor,
-    fetched,
+    fetched: fetched.pausedWait
+      ? {
+          ...fetched,
+          pausedWait: {
+            ...fetched.pausedWait,
+            message: `${params.cursor.source}: ${fetched.pausedWait.message}`,
+          },
+        }
+      : fetched,
     sealPypChunk,
   });
   if (process.env.VERCEL_ENV === "production") {

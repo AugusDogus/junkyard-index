@@ -9,6 +9,7 @@ import {
   Runtime,
 } from "effect";
 import type { ProviderFailure } from "./provider-failure";
+import { PausedChunkWait } from "./paused-chunk-wait";
 
 /**
  * Time accounting for one connector chunk.
@@ -340,8 +341,10 @@ export const ProviderChunkClock = {
    * For a request site where the chunk can stop and return a validated
    * checkpoint: any deferral (turn, capacity, not ready or refused) becomes
    * `Option.none()` once the chunk has `advanced`, and the caller returns its
-   * checkpoint without the request; the next chunk resends it. Before any
-   * advance the deferral still fails, deferring the whole chunk.
+   * checkpoint without the request; the next chunk resends it. A refusal
+   * records its wait (`PausedChunkWait`), so the source waits it out before
+   * that chunk. Before any advance the deferral still fails, deferring the
+   * whole chunk.
    */
   unlessDeferred:
     (advanced: boolean) =>
@@ -355,9 +358,21 @@ export const ProviderChunkClock = {
         Effect.catchIf(
           (error: E): boolean => advanced && isDeferral(error),
           (error) =>
-            Effect.logWarning(
-              `${isDeferral(error) ? error.message : String(error)} Returning this chunk's validated checkpoint so the next chunk resends this request.`,
-            ).pipe(Effect.as(Option.none<A>())),
+            Effect.gen(function* () {
+              if (error instanceof ProviderRefusedDeferred) {
+                yield* PausedChunkWait.record({
+                  message: error.failure.message,
+                  cooldown: error.wait,
+                });
+                yield* Effect.logWarning(
+                  `${error.failure.message}. Returning this chunk's validated checkpoint; the source waits out this refusal before the next chunk resends this request.`,
+                );
+              } else
+                yield* Effect.logWarning(
+                  `${isDeferral(error) ? error.message : String(error)} Returning this chunk's validated checkpoint so the next chunk resends this request.`,
+                );
+              return Option.none<A>();
+            }),
         ),
       ),
 

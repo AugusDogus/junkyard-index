@@ -176,8 +176,29 @@ export async function ingestDurableSource<
           `Source ${source} returned a ${result.cursor.source} cursor`,
         );
       }
-      if (result.status === "deferred") {
-        const cooldown = result.cooldown ?? DEFAULT_DEFERRAL_COOLDOWN;
+      if (result.status !== "deferred") {
+        deferredSince = null;
+        longestLimitMs = 0;
+        cooldownKey = "";
+        if (result.status !== "paused") return result;
+        // The pass starts the run again from this checkpoint once the hosts
+        // its next chunk needs are free.
+        if (admittedClaims && result.needsClaims) return result;
+        cursor = result.cursor;
+      }
+      // A deferred chunk waits before it is retried. So does the chunk after
+      // one a refusal ended early, which would otherwise resend the refused
+      // request at once; the chunk advanced, so its wait starts a fresh
+      // no-advance window, as the first deferral of it.
+      const paused = result.status !== "deferred";
+      const wait = !paused
+        ? {
+            message: result.message,
+            cooldown: result.cooldown ?? DEFAULT_DEFERRAL_COOLDOWN,
+          }
+        : (result.pausedWait ?? null);
+      if (wait) {
+        const { cooldown } = wait;
         const now = Date.now();
         deferredSince ??= now;
         longestLimitMs = Math.max(longestLimitMs, cooldown.limitMs);
@@ -195,18 +216,21 @@ export async function ingestDurableSource<
           ) - now;
         if (remainingMs <= 0)
           throw new Error(
-            `${result.message} No chunk advanced for ${waited} minutes, so the source stopped retrying its deferred chunk. Prior inventory is preserved; the source retries after its usual delay. If this repeats, fix the deferral cause named above.`,
+            `${wait.message} No chunk advanced for ${waited} minutes, so the source stopped retrying its deferred chunk. Prior inventory is preserved; the source retries after its usual delay. If this repeats, fix the deferral cause named above.`,
           );
-        if (cooldown.retryAfterMs > remainingMs)
+        // A paused chunk advanced, and without its wait the next chunk would
+        // resend at once, so a long Retry-After never stops the source here:
+        // the wait ends at the limit and the next chunk's own refusal stops it.
+        if (cooldown.retryAfterMs > remainingMs && !paused)
           throw new Error(
-            `${result.message} The provider asked to wait ${Math.round(cooldown.retryAfterMs / 60_000)} minutes, past this attempt's ${Math.round(cooldown.limitMs / 60_000)}-minute deferral limit (${waited} minutes used), so the source stopped instead of waiting. Prior inventory is preserved; the source retries after its usual delay.`,
+            `${wait.message} The provider asked to wait ${Math.round(cooldown.retryAfterMs / 60_000)} minutes, past this attempt's ${Math.round(cooldown.limitMs / 60_000)}-minute deferral limit (${waited} minutes used), so the source stopped instead of waiting. Prior inventory is preserved; the source retries after its usual delay.`,
           );
         if (!sleepUntil)
           throw new Error(
-            `Source ${source} needs a durable wait before retrying a deferred chunk: ${result.message}`,
+            `Source ${source} needs a durable wait before retrying a deferred chunk: ${wait.message}`,
           );
         // A doubled pause is cut short at the limit, so the last retry falls
-        // on it; a Retry-After is never cut short.
+        // on it; a deferred chunk's Retry-After is never cut short.
         const pauseMs = Math.min(
           cooldown.doubling
             ? cooldown.delayMs * 2 ** deferrals
@@ -214,17 +238,11 @@ export async function ingestDurableSource<
           remainingMs,
         );
         deferrals++;
-        await sleepUntil(now + Math.max(pauseMs, cooldown.retryAfterMs));
-        continue;
+        const waitMs = Math.max(pauseMs, cooldown.retryAfterMs);
+        await sleepUntil(
+          now + (paused ? Math.min(waitMs, remainingMs) : waitMs),
+        );
       }
-      deferredSince = null;
-      longestLimitMs = 0;
-      cooldownKey = "";
-      if (result.status !== "paused") return result;
-      // The pass starts the run again from this checkpoint once the hosts
-      // its next chunk needs are free.
-      if (admittedClaims && result.needsClaims) return result;
-      cursor = result.cursor;
     }
   } catch (error) {
     return markFailed(

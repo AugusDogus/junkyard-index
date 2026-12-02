@@ -243,6 +243,75 @@ describe("durable ingestion repository", () => {
     }
   });
 
+  // A chunk step that fails after its checkpoint commits is retried from
+  // getCheckpoint, which must still carry the refusal's wait, or the next
+  // chunk resends the refused request at once.
+  test("keeps a paused checkpoint's refusal wait for a step retried after it commits, and clears it at the next checkpoint", async () => {
+    const testDatabase = createTestClient();
+    const { client } = testDatabase;
+    try {
+      await client.executeMultiple(TEST_SCHEMA);
+      const repository = createDurableIngestionRepository(
+        drizzle(client),
+        client,
+        IngestionSnapshotStore.memory(),
+      );
+      await repository.initialize("run-1");
+      const pausedWait = {
+        message: "pyp: Example page answered HTTP 429 Too Many Requests",
+        cooldown: {
+          delayMs: 300_000,
+          doubling: true,
+          limitMs: 900_000,
+          retryAfterMs: 600_000,
+        },
+      };
+      const fetched = {
+        cursor: pypCursorFromBoundary(),
+        status: "paused" as const,
+        pagesProcessed: 1,
+        vehiclesProcessed: 1,
+        uniqueVehicles: 1,
+        duplicateVehicles: 0,
+        rejectedVehicles: 0,
+        errors: [],
+        vehicles: [makeVehicle()],
+        yards: [],
+        pausedWait,
+      };
+      const first = await repository.checkpointChunk({
+        runId: "run-1",
+        requestedCursor: initialPypCursor,
+        fetched,
+      });
+      expect(first.pausedWait).toEqual(pausedWait);
+      const retried = await repository.getCheckpoint({
+        runId: "run-1",
+        requestedCursor: initialPypCursor,
+      });
+      expect(retried?.pausedWait).toEqual(pausedWait);
+
+      const next = await repository.checkpointChunk({
+        runId: "run-1",
+        requestedCursor: pypCursorFromBoundary(),
+        fetched: {
+          ...fetched,
+          cursor: pypCursorFromBoundary(2),
+          vehicles: [],
+          pausedWait: undefined,
+        },
+      });
+      expect(next.pausedWait).toBeUndefined();
+      const nextRetried = await repository.getCheckpoint({
+        runId: "run-1",
+        requestedCursor: pypCursorFromBoundary(),
+      });
+      expect(nextRetried?.pausedWait).toBeUndefined();
+    } finally {
+      testDatabase.cleanup();
+    }
+  });
+
   test("checkpoints once on replay and preserves a failed execution for resumption", async () => {
     const testDatabase = createTestClient();
     const { client } = testDatabase;

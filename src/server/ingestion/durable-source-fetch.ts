@@ -34,6 +34,7 @@ import { ALLIED_CONTRACT } from "./allied-configuration";
 import type { Yard } from "~/lib/yard";
 import type { OnYards } from "./yard-metadata";
 import { Effect } from "effect";
+import { PausedChunkWait } from "./paused-chunk-wait";
 import { streamWrenchApartInventory } from "./wrenchapart-connector";
 import { streamUpullRPartsInventory } from "./upullrparts-connector";
 import { streamIPullUPullInventory } from "./ipullupull-connector";
@@ -1904,17 +1905,20 @@ export async function fetchDurableSourceChunk<
       }
     });
   const maxPages = getDurableSourceDefinition(cursor.source).maxPagesPerChunk;
-  const fetched = await getDurableSourceFetcher(cursor.source)(cursor, {
-    row52Run,
-    deliveryStep,
-    maxPages,
-    onBatch,
-    onYards,
-    yardsByCode,
-    vehiclesByVin,
-  });
+  const { result: fetched, wait } = await PausedChunkWait.around(() =>
+    getDurableSourceFetcher(cursor.source)(cursor, {
+      row52Run,
+      deliveryStep,
+      maxPages,
+      onBatch,
+      onYards,
+      yardsByCode,
+      vehiclesByVin,
+    }),
+  );
   return {
     ...fetched,
+    ...(wait && fetched.status === "paused" ? { pausedWait: wait } : {}),
     yardChecks:
       fetched.yardChecks ??
       YardCheckPolicy.chunkReports(cursor.source, fetched.vehicles),

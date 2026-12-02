@@ -2,6 +2,7 @@ import { Effect, Layer, ManagedRuntime } from "effect";
 import { db } from "~/lib/db";
 import { env } from "~/env";
 import { Config, Database } from "./context";
+import { PausedChunkWait } from "./paused-chunk-wait";
 
 export { Config, Database } from "./context";
 
@@ -18,8 +19,10 @@ const runtime = ManagedRuntime.make(IngestionLayer);
 
 /**
  * Run an ingestion Effect program to a Promise.
- * Used at the boundary between workflow steps and Effect internals.
+ * Used at the boundary between workflow steps and Effect internals. Inside a
+ * durable source chunk it records the refusals the chunk returns a checkpoint
+ * for (`PausedChunkWait`).
  */
 export const runIngestionEffect = <A, E>(
   effect: Effect.Effect<A, E, Layer.Layer.Success<typeof IngestionLayer>>,
-): Promise<A> => runtime.runPromise(effect);
+): Promise<A> => runtime.runPromise(PausedChunkWait.bind(effect));

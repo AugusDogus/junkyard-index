@@ -85,7 +85,7 @@ ${readFileSync(new URL("../../../drizzle/0008_vehicle_observations.sql", import.
     rejected_vehicles integer not null default 0,
     acceptance_status text not null default 'pending',
     validation_errors text,
-    errors text, snapshot_chunks text not null default '[]',
+    errors text, snapshot_chunks text not null default '[]', paused_wait text,
     started_at integer not null, completed_at integer,
     foreign key (run_id) references ingestion_run(id) on delete cascade
   );

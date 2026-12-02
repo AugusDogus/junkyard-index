@@ -35,6 +35,8 @@ import {
 } from "./durable-source";
 import type { AviationRecord } from "./aviation-parser";
 import { MODEL_CENSUS_DAY_MS } from "./model-census";
+import { PausedChunkWait } from "./paused-chunk-wait";
+import { SHARED_LANE_DEFERRAL_COOLDOWN } from "./shared-provider-host";
 import {
   queuedHostPacing,
   runWithQueuedHost,
@@ -587,4 +589,37 @@ test("Aviation confirms a model read with fewer cards than its badge at closing"
   ).rejects.toThrow("Closing Aviation model list ILX");
   expect(callbacks).toBe(0);
   expect(native.urls.slice(before)).toEqual([modelUrl]);
+});
+
+test("Aviation refused after its chunk advanced returns the checkpoint with the refusal's wait", async () => {
+  transport();
+  const served = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) =>
+      ++requests === 2
+        ? new Response("slow down", {
+            status: 429,
+            headers: { "content-type": "text/html", "retry-after": "600" },
+          })
+        : served(input, init),
+    { preconnect: originalFetch.preconnect },
+  );
+  const { result, wait } = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      PausedChunkWait.bind(
+        streamAviationInventoryWithRequestGate(
+          { onBatch: () => Effect.void },
+          gate,
+        ),
+      ),
+    ),
+  );
+  expect(result.status).toBe("paused");
+  expect(result.pagesProcessed).toBe(1);
+  expect(requests).toBe(2);
+  expect(wait?.cooldown).toEqual({
+    ...SHARED_LANE_DEFERRAL_COOLDOWN,
+    retryAfterMs: 600_000,
+  });
 });
