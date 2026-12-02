@@ -206,17 +206,25 @@ python3 scripts/rewrite/tulsa/capture.py "$day" "$private" "$project" "$artifact
 python3 scripts/rewrite/tulsa/boat_judge.py "$boat" "$day" "$private"
 ```
 
-The promotion owner and operator must reconcile the complete production
-alias history through the upload horizon, the recorder and collector
-bindings for each serving version, and older pinned workflows. Retain the
-raw control-plane receipts privately. Write the verified coverage to
-`promotions.json` in the private directory with `project` (project ID),
-`day`, `through` (UTC epoch milliseconds), `priorProducersDrained`, and
-`active` in promotion order. Each entry contains `deploymentId`, `commit`,
-`promotedAt`, `controlPlaneSha256`, `TULSA_CRAWL_TIMING` (string),
-`collectorVerified` and `nativeReceiptsVerified`. Include the last
-assignment before midnight and all subsequent assignments through close.
-An absent coverage receipt leaves the day unresolved.
+Before midnight, run `producer_window.py "$day" "$private" "$vercel" "$node" "$modules"`
+from the clean linked project. Use the pinned production Workflow package
+directory for `$modules`. The operator records the serving alias, its last
+assignment, enabled cron owner, build metadata, timing flag and complete
+pending and running Workflow roster. The automatic close verifies an
+uninterrupted assignment and follows all production run activity through
+the late-upload horizon. Each older ingestion producer needs a terminal
+event before the dispatch day. The producing deployment must own the
+ordinary run, the Blob receipts and the timed reports on the pinned receiver.
+
+If the production assignment changed, reconcile the entire promotion
+history and pinned producers using operator control-plane evidence.
+Write verified coverage to `promotions.json` in the private directory
+with `project`, `day`, `through` (UTC epoch milliseconds),
+`priorProducersDrained` and `active` in promotion order. Each serving
+entry contains `deploymentId`, `commit`, `promotedAt`, `controlPlaneSha256`,
+`TULSA_CRAWL_TIMING` (string), `collectorVerified` and `nativeReceiptsVerified`.
+Include the last assignment before midnight and all subsequent assignments
+through close. An unresolved assignment or producer holds the day.
 
 Only the fixed numeric projection goes to a private, network-denied,
 no-env Boat fork. The judge requires one published six-control run, six
