@@ -219,17 +219,54 @@ function records(count: number): AeroRecord[] {
   });
 }
 
-test.each(["stock", "vin"] as const)(
-  "Aero blocks duplicate %s identities",
-  async (field) => {
-    const rows = records(2).map((r) => ({
-      ...r,
-      [field]: aeroTestRecord[field],
-    }));
-    mockInventory({ records: rows });
-    await expect(run()).rejects.toThrow("duplicate stock/VIN identities");
-  },
-);
+test("Aero blocks duplicate stock identities", async () => {
+  const rows = records(2).map((r) => ({ ...r, stock: aeroTestRecord.stock }));
+  mockInventory({ records: rows });
+  await expect(run()).rejects.toThrow("duplicate stock/VIN identities");
+});
+
+test("Aero rejects every row of a VIN listed under different stocks and keeps the rest of the yard", async () => {
+  // Native rows from Dec 2: a silver and a blue 2012 Fusion share one VIN, so
+  // neither row can own that identity.
+  const shared = {
+    year: "2012",
+    make: "FORD",
+    model: "FUSION",
+    vin: "3FAHP0JG4CR205163",
+  };
+  const rows: AeroRecord[] = [
+    ...records(18),
+    {
+      ...shared,
+      engine: "V6, 3.0L; GOOD M/T",
+      color: "SILVER",
+      stock: "STK007224",
+      row: "12",
+      arrived: "11/27/26",
+      images: ["/inventoryphotos/STK007224.jpeg"],
+    },
+    {
+      ...shared,
+      engine: "V6, 3.0L; GOOD TRANS",
+      color: "BLUE",
+      stock: "STK007242",
+      row: "14",
+      arrived: "11/30/26",
+      images: ["/inventoryphotos/STK007242.jpeg"],
+    },
+  ];
+  mockInventory({ records: rows });
+  const vehicles: AeroCanonicalVehicle[] = [];
+  const result = await run((batch) =>
+    Effect.sync(() => {
+      vehicles.push(...batch);
+    }),
+  );
+  expect(result.count).toBe(18);
+  expect(result.accounting?.recordsRejected).toBe(2);
+  expect(result.observedVins).toEqual([shared.vin]);
+  expect(vehicles.some((vehicle) => vehicle.vin === shared.vin)).toBe(false);
+});
 
 test.each(["", "Unknown"])(
   "Aero admits repeated optional stock %j and recovers every homepage control",

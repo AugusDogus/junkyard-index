@@ -85,16 +85,18 @@ export function streamAeroInventoryWithRequestGate<E, R>(
         const records = parseAeroCatalog(html);
         const stocks = new Set<string>();
         const vins = new Set<string>();
+        // A VIN on more than one row (Dec 2: a silver and a blue Fusion under
+        // STK007224 and STK007242) cannot name either car. Every such row is
+        // rejected against the 10% limit and its VIN stays presence only.
+        const sharedVins = new Set<string>();
         const keys = new Map<string, number>();
         for (const record of records) {
           const vin = inventoryVin(record.vin, record.year);
           const stock = parseAeroStockNumber(record.stock);
-          if (
-            (stock !== null && stocks.has(stock)) ||
-            (vin !== null && vins.has(vin))
-          )
+          if (stock !== null && stocks.has(stock))
             throw new Error("Aero catalog has duplicate stock/VIN identities");
           if (stock) stocks.add(stock);
+          if (vin !== null && vins.has(vin)) sharedVins.add(vin);
           if (vin) vins.add(vin);
           const key = controlKey(record);
           keys.set(key, (keys.get(key) ?? 0) + 1);
@@ -112,14 +114,20 @@ export function streamAeroInventoryWithRequestGate<E, R>(
           keys.set(key, remaining - 1);
         }
         const vehicles: AeroCanonicalVehicle[] = [];
-        const observedVins: string[] = [];
+        const observedVins = new Set<string>();
         let rejected = 0;
         for (const record of records) {
           const result = transformAeroRecord(record);
-          if (result.status === "available") vehicles.push(result.vehicle);
+          if (
+            result.status === "available" &&
+            !sharedVins.has(result.vehicle.vin)
+          )
+            vehicles.push(result.vehicle);
           else {
             rejected++;
-            if (result.vin) observedVins.push(result.vin);
+            const vin =
+              result.status === "available" ? result.vehicle.vin : result.vin;
+            if (vin) observedVins.add(vin);
           }
         }
         if (
@@ -137,7 +145,7 @@ export function streamAeroInventoryWithRequestGate<E, R>(
         return {
           yard,
           vehicles,
-          observedVins,
+          observedVins: [...observedVins],
           rejected,
           processed: records.length,
         };
