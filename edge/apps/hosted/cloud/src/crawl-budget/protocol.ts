@@ -60,6 +60,7 @@ export const Completion = Schema.Struct({
       kind: Schema.Literal("response"),
       status: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 })),
       challenge: Schema.Boolean,
+      blocked: Schema.optional(Schema.Boolean),
       retryAfter: Schema.NullOr(Schema.String.check(Schema.isMaxLength(256))),
     }),
   ]),

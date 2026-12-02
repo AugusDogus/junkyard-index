@@ -62,12 +62,19 @@ const fetchBinding = (
 const serve = Effect.fnUntraced(function* (dashboard: DashboardRenderer) {
   const request = yield* HttpServerRequest.HttpServerRequest;
 
+  const url = new URL(request.originalUrl);
+
+  if (url.pathname === "/api/status/provider-links" && request.method === "GET") {
+    const env = yield* Cloudflare.WorkerEnvironment;
+
+    return yield* fetchBinding(yield* decodeBinding(env[Api.LogicalId]), url, "GET");
+  }
+
   if (!(yield* hasOracleAccess(request.headers.authorization)))
     return HttpServerResponse.empty({ status: 401 });
 
   if (request.method !== "GET" && request.method !== "HEAD")
     return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
-  const url = new URL(request.originalUrl);
   const path = url.pathname;
 
   const route = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;

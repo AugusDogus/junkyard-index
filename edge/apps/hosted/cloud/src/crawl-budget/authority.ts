@@ -139,7 +139,10 @@ export const finish = (stack: Stack, request: Completion, time = databaseTime) =
 
         const blocked =
           observation.kind === "response" &&
-          (observation.status === 403 || observation.status === 429 || observation.challenge);
+          (observation.status === 403 ||
+            observation.status === 429 ||
+            observation.challenge ||
+            observation.blocked === true);
 
         const retryAt = blocked ? retryAfterDate(observation.retryAfter, ms) : at;
 
