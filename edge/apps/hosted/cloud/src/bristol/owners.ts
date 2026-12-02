@@ -10,12 +10,16 @@ const aboveWrenchApart = [
   "tearapart",
 ];
 
-const aboveChesterfield = [
+const abovePartsGalore = [
   ...aboveWrenchApart,
   "wrenchapart",
   "upullrparts",
   "ipullupull",
   "upullitwa",
+];
+
+const aboveChesterfield = [
+  ...abovePartsGalore,
   "partsgalore",
   "rtp",
   "nvpap",
@@ -24,7 +28,7 @@ const aboveChesterfield = [
   "vanderhaags",
 ];
 
-const aboveCalton = [
+const aboveArmy = [
   ...aboveChesterfield,
   "chesterfield",
   "utpap",
@@ -36,6 +40,10 @@ const aboveCalton = [
   "rivervalley",
   "fenix",
   "importapart",
+];
+
+const aboveCalton = [
+  ...aboveArmy,
   "army",
   "idipull",
   "bigd",
@@ -125,6 +133,14 @@ const retiredMirrorYards = new Set([
 
 export function keepsWrenchApartVin(source: string) {
   return aboveWrenchApart.includes(source);
+}
+
+export function keepsPartsGaloreVin(source: string) {
+  return abovePartsGalore.includes(source);
+}
+
+export function keepsArmyVin(source: string) {
+  return aboveArmy.includes(source);
 }
 
 export function keepsChesterfieldVin(source: string) {

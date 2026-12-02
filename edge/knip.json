@@ -15,6 +15,7 @@
         "alchemy.calton.ts",
         "alchemy.chesterfield.ts",
         "alchemy.vinplus.ts",
+        "alchemy.single-catalog.ts",
         "scripts/build-chesterfield-publisher.ts",
         "scripts/build-vinplus-publisher.ts"
       ]
