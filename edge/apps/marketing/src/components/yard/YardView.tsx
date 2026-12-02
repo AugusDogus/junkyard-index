@@ -10,10 +10,54 @@ const link = "board-step text-ink hover:text-signal underline underline-offset-4
 const button =
   "board-step border-rule-strong inline-flex min-h-11 items-center justify-center gap-2 border px-4 font-medium";
 
+const contactButton =
+  "board-step inline-flex h-12 shrink-0 items-center justify-center gap-2 border px-4 text-sm font-medium whitespace-nowrap outline-none active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid focus-visible:outline-focus";
+
+const contactOutline =
+  contactButton + " border-rule-strong text-ink hover:border-ink active:bg-paper-2";
+
+const makeChip =
+  "board-step border-rule-strong -mt-px -ml-px flex h-11 items-center gap-2 border px-3 text-sm whitespace-nowrap tabular-nums outline-none focus-visible:relative focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-focus sm:h-10";
+
 const serviceLabels = new Map([
   ["Self-service", "Self-service, bring tools"],
   ["Full-service", "Full-service, call first"],
 ]);
+
+function MapPin() {
+  return (
+    <svg
+      aria-hidden="true"
+      className="mt-0.5 size-4 shrink-0"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0" />
+      <circle cx="12" cy="10" r="3" />
+    </svg>
+  );
+}
+
+function ExternalArrow() {
+  return (
+    <svg
+      aria-hidden="true"
+      className="pointer-events-none size-4 shrink-0"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M7 7h10v10M7 17 17 7" />
+    </svg>
+  );
+}
 
 function Contact({ model: p }: { model: Page }) {
   const y = p.yard,
@@ -22,7 +66,7 @@ function Contact({ model: p }: { model: Page }) {
   return (
     <div className="sm:border-rule-strong sm:bg-paper-3 sm:border sm:p-6 lg:col-span-5 xl:col-span-4">
       <address className="text-ink flex items-start gap-2.5 text-[0.9375rem] leading-snug not-italic">
-        <span aria-hidden="true" className="icon-map-pin size-4" />
+        <MapPin />
         {[y.address, y.city + ", " + y.state, y.postalCode].filter(Boolean).join(", ")}
       </address>
       {phone && (
@@ -40,18 +84,32 @@ function Contact({ model: p }: { model: Page }) {
           href={y.mapsUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className={button + " bg-ink text-paper"}
+          className={
+            contactButton +
+            " border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover"
+          }
         >
           Directions
-          <span aria-hidden="true" className="icon-arrow-up-right size-4" />
+          <ExternalArrow />
         </a>
-        <a href={y.appleMapsUrl} target="_blank" rel="noopener noreferrer" className={button}>
+        <a
+          href={y.appleMapsUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={contactOutline}
+        >
           Apple Maps
+          <ExternalArrow />
         </a>
         {y.website && (
-          <a href={y.website.href} target="_blank" rel="noopener noreferrer" className={button}>
+          <a
+            href={y.website.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={contactOutline}
+          >
             {y.website.kind === "provider" ? "Chain website" : "Yard website"}
-            <span aria-hidden="true" className="icon-arrow-up-right size-4" />
+            <ExternalArrow />
           </a>
         )}
       </div>
@@ -155,20 +213,24 @@ function YardView({ model: p }: { model: Page }) {
             {v.page === 1 ? "Newest first" : `Page ${v.page}, newest first`}
           </h2>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
-            {!dormant && (
-              <p className="text-ink-2 text-sm">
-                {updated == null ? (
-                  "Update time unknown"
-                ) : p.stale ? (
-                  p.stale + ", so some listings may be gone."
-                ) : (
-                  <>
+            {!dormant &&
+              (updated == null ? (
+                <p className="text-ink-2 text-sm">Update time unknown</p>
+              ) : p.stale ? (
+                <p className="border-warning text-warning inline-block border px-2.5 py-1 text-sm font-medium text-pretty">
+                  {p.stale}, so some listings may be gone.
+                </p>
+              ) : (
+                <p className="text-ink-2 flex items-center gap-x-2.5 text-sm">
+                  <span className="size-2.5 shrink-0 bg-signal" aria-hidden="true" />
+                  <span>
                     Updated{" "}
-                    <time dateTime={new Date(updated).toISOString()}>{YardPage.date(updated)}</time>
-                  </>
-                )}
-              </p>
-            )}
+                    <time className="text-ink" dateTime={new Date(updated).toISOString()}>
+                      {YardPage.date(updated)}
+                    </time>
+                  </span>
+                </p>
+              ))}
             {p.noArrivals && <p className="text-ink-2 text-sm">{p.noArrivals}</p>}
             {v.total > 0 && (
               <p className="text-ink text-sm font-medium tabular-nums">
@@ -180,20 +242,25 @@ function YardView({ model: p }: { model: Page }) {
         </div>
         {v.page === 1 && p.makes.length > 1 && (
           <nav aria-label="Narrow by make" className="mt-5">
-            <ul className="-mx-4 flex overflow-x-auto px-4 pt-1.5 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:py-0">
+            <ul className="-mx-4 flex overflow-x-auto px-4 pt-1.5 pb-1 pl-[calc(1rem+1px)] [scrollbar-width:thin] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:py-0 sm:pt-px sm:pr-0 sm:pl-px">
               {[{ slug: null, key: null, name: "All makes", count: null }, ...p.makes].map((m) => (
                 <li className="shrink-0" key={m.slug ?? "all"}>
                   <a
                     href={y.path.href + (m.slug ? "/make/" + m.slug : "")}
                     aria-current={m.key === activeMake ? "page" : undefined}
                     className={
-                      button +
-                      " " +
-                      (m.key === activeMake ? "bg-ink text-paper" : "hover:bg-paper-2")
+                      makeChip +
+                      (m.key === activeMake
+                        ? " bg-ink text-paper font-medium"
+                        : " text-ink hover:bg-paper-2 active:bg-paper-2")
                     }
                   >
                     {m.name}
-                    {m.count !== null && <span>{m.count}</span>}
+                    {m.count !== null && (
+                      <span className={m.key === activeMake ? "font-medium" : "text-ink-3"}>
+                        {m.count}
+                      </span>
+                    )}
                   </a>
                 </li>
               ))}
