@@ -265,6 +265,20 @@ const serve = Effect.fnUntraced(function* (
       ? HttpServerResponse.empty({ status: 200, headers: { "content-type": "application/json" } })
       : yield* HttpServerResponse.json({ ok: false });
 
+  const readBrowseAsset = Effect.gen(function* () {
+    const assets = yield* decodeBinding(env.ASSETS);
+
+    const response = yield* fetchBinding(
+      assets,
+      new URL("/build-data/search-browse.json", url.origin),
+      "GET",
+    );
+
+    if (response.status !== 200) return HttpServerResponse.empty({ status: 503 });
+
+    return HttpServerResponse.setHeader(response, "content-type", "application/json");
+  });
+
   const auth = AuthPage.fromPath(path);
 
   if (path === "/search" || subscribe || auth || savedPage) {
@@ -277,10 +291,9 @@ const serve = Effect.fnUntraced(function* (
     }
 
     if (overview) headers.set("x-jyi-billing-overview", overview);
-    const context = yield* Effect.context<never>();
 
-    const read = readDocumentApi(url.origin, (request) =>
-      Effect.runPromiseWith(context)(api.readInventory(request)),
+    const read = readDocumentApi(url.origin, () =>
+      Effect.runPromise(readBrowseAsset.pipe(Effect.map(HttpServerResponse.toWeb))),
     );
 
     let response = yield* dashboard.render(
@@ -307,27 +320,25 @@ const serve = Effect.fnUntraced(function* (
       : document;
   }
 
-  if (
-    path === "/api/dashboard/search" ||
-    path === "/api/dashboard/search-browse" ||
-    path === "/api/dashboard/search-filters"
-  ) {
+  if (path === "/api/dashboard/search-browse") {
     if (request.method !== "GET")
       return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
 
-    // TanStack revalidates browse links on client navigation. Accept the same
-    // fixed, parameter-free browse read that the SSR callback receives.
-    if (path === "/api/dashboard/search-browse" && url.search)
-      return HttpServerResponse.empty({ status: 404 });
+    if (url.search) return HttpServerResponse.empty({ status: 404 });
+
+    return yield* readBrowseAsset;
+  }
+
+  if (path === "/api/dashboard/search" || path === "/api/dashboard/search-filters") {
+    if (request.method !== "GET")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
 
     if (path === "/api/dashboard/search") {
       applyAutomaticOrigin(url.searchParams, readEdgeLocation(request.source));
       url.pathname = "/internal/dashboard-search";
-    } else if (path === "/api/dashboard/search-filters")
-      url.pathname = "/internal/dashboard-search-filters";
+    } else url.pathname = "/internal/dashboard-search-filters";
 
-    const cookie =
-      path === "/api/dashboard/search-browse" ? undefined : sessionCookie(request.headers.cookie);
+    const cookie = sessionCookie(request.headers.cookie);
 
     return HttpServerResponse.fromWeb(
       yield* api.readInventory(

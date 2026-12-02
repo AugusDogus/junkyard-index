@@ -7,11 +7,8 @@ type HeldRead = DocumentRead & { dup?: () => HeldRead; [Symbol.dispose]?: () => 
 
 const searchBrowsePath = "/api/dashboard/search-browse";
 
-// SSR can request only the parameter-free browse response from the private binding.
-export function readDocumentApi(
-  origin: string,
-  read: (request: Request) => Promise<Response>,
-): DocumentRead {
+// SSR can request only the parameter-free browse response from the Site release.
+export function readDocumentApi(origin: string, read: () => Promise<Response>): DocumentRead {
   return (input, { method }) => {
     const target = URL.parse(input, origin);
 
@@ -27,7 +24,7 @@ export function readDocumentApi(
     )
       return Promise.resolve(new Response(null, { status: 404 }));
 
-    return read(new Request(target, { redirect: "manual" }));
+    return read();
   };
 }
 
