@@ -28,6 +28,7 @@ export type DirectoryChange = {
   readonly accepted: ReadonlySet<string>;
   readonly arrivals: ReadonlyMap<string, number>;
   readonly committedAt: number;
+  readonly ordinaryCheckedAt?: number;
 };
 
 export const refreshDirectoryInputs = Effect.fnUntraced(function* (
@@ -59,7 +60,18 @@ export const refreshDirectoryInputs = Effect.fnUntraced(function* (
     const key = YardPath.key(row);
     const prior = inputs.get(key);
     const count = counts.get(key) ?? 0;
-    const at = prior?.check?.at ?? null;
+    const published = accepted.has(key);
+    const at = (published ? change.ordinaryCheckedAt : undefined) ?? prior?.check?.at ?? null;
+
+    if (
+      published &&
+      change.ordinaryCheckedAt !== undefined &&
+      Math.max(prior?.publishedAt ?? 0, prior?.check?.at ?? 0) > change.ordinaryCheckedAt
+    )
+      return yield* new DirectoryPublicationFailed({
+        message: `Yard ${key} already has a newer ordinary check. Keep its current directory output.`,
+      });
+
     const arrival = arrivals.get(key);
 
     const lastArrivalAt =
@@ -78,7 +90,7 @@ export const refreshDirectoryInputs = Effect.fnUntraced(function* (
         count,
         check,
         departedAt: null,
-        publishedAt: accepted.has(key) ? now : (prior?.publishedAt ?? null),
+        publishedAt: published ? (change.ordinaryCheckedAt ?? now) : (prior?.publishedAt ?? null),
       });
     } else if (prior) {
       inputs.set(key, {
