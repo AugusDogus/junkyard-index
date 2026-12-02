@@ -69,9 +69,18 @@ Pass the printed SHA-256 to the seed command. The private environment file suppl
 the candidate migration role through `PG_MIGRATION_URL`.
 
 ```sh
-bun --env-file="$candidate_database_env" edge/apps/hosted/cloud/src/migrate.ts
+bun run --cwd edge/apps/hosted/cloud migrate:operator check "$candidate_database_env"
+bun run --cwd edge/apps/hosted/cloud migrate:operator apply "$candidate_database_env"
 bun --env-file="$candidate_database_env" edge/apps/hosted/cloud/src/seed-inventory.ts "$output_dir/inventory-$stamp.ndjson" "$snapshot_sha256"
 ```
+
+The operator command defaults to
+`~/.cache/junkyard-index/rewrite-deploy/database.env`, checks that only its owner
+can access it, and passes the migration binding directly to the migration process.
+It reports status without echoing the binding or process output. Inspect schema
+and migration history through the read-only connection. Keep
+`pg-migrations.json` limited to role metadata and never print an environment
+file, a connection URL, or a provider password response.
 
 The seed transaction locks the inventory tables, imports the snapshot in batches,
 then reads both tables back in primary-key order. It compares row counts and
