@@ -1,3 +1,4 @@
+import { observedPullapartFetch } from "./pullapart-wire-census";
 import { Data, Effect, Schema } from "effect";
 import {
   configuredPullapartBudget,
@@ -51,7 +52,7 @@ function pullapartJsonRequest<T, I, R>(params: {
           : new Error("Invalid Pull-A-Part budget configuration."),
     });
     return yield* fetchProviderJson({
-      dispatch: budget ? pullapartDispatch(budget) : undefined,
+      dispatch: budget ? pullapartDispatch(budget) : observedPullapartFetch(),
       url: params.url,
       yard: params.yard,
       context: params.context,
