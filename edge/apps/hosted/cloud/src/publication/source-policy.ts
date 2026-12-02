@@ -13,6 +13,7 @@ export const conflict = (message: string) => new SourceCensusConflict({ message 
 
 const sourceFloors = {
   chesterfield: 703,
+  wrenchapart: 9_000,
   row52: 10_000,
   pyp: 5_000,
   pullapart: 5_000,
@@ -58,6 +59,9 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
       pullNSaveYards.some(({ yard }) => !accepted.has(yard.code)))
   )
     return "Pull-N-Save requires a complete census for its eight reviewed yards.";
+
+  if (plan.source === "wrenchapart" && accepted.size !== plan.yards.length)
+    return "Wrench-A-Part requires a complete catalog from every listed yard.";
 
   if (unique < floor || unique < Math.floor(plan.priorAccepted / 2))
     return "Source census is below its absolute or previous accepted count floor.";

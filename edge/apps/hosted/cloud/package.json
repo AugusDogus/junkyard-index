@@ -6,6 +6,8 @@
   "main": "./alchemy.run.ts",
   "scripts": {
     "check:stricker-stage": "python3 scripts/check-stricker-lock.py && bun scripts/check-stricker-stage.ts",
+    "check:wrenchapart-publication": "bash scripts/with-test-postgres.sh bash scripts/check-wrenchapart-publication.sh",
+    "verify:wrenchapart-publication": "bun scripts/verify-wrenchapart-publication.ts",
     "check:source-census": "bash scripts/with-test-postgres.sh bash scripts/check-source-census.sh",
     "verify:source-census": "bun scripts/verify-source-census.ts",
     "publish:pullnsave-archive": "bun scripts/publish-pullnsave-archive.ts",

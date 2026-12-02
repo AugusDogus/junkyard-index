@@ -7,6 +7,7 @@ export const CensusSource = Schema.Literals([
   "pullnsave",
   "hollanderstores",
   "chesterfield",
+  "wrenchapart",
 ]);
 
 const key = Schema.NonEmptyString;
@@ -74,6 +75,9 @@ export const CensusIdentity = Schema.Struct({
 export const CensusPlan = Schema.Struct({
   ...CensusIdentity.fields,
   startedAt: natural.check(Schema.isLessThanOrEqualTo(8_640_000_000_000_000)),
+  ordinaryClock: Schema.optionalKey(
+    Schema.Struct({ commitStartedAt: natural, publishedAt: natural }),
+  ),
   priorAccepted: natural,
   parts: Schema.NonEmptyArray(sha),
   yards: Schema.NonEmptyArray(
