@@ -15,6 +15,7 @@ export async function readIPullUPullResponseText(
   signal: AbortSignal,
   maximumBytes = IPULLUPULL_MAX_RESPONSE_BYTES,
   check: BodyCheck = BodyCheck.logOnly,
+  onVerifiedBytes?: (body: Uint8Array) => void,
 ): Promise<string> {
   if (
     !Number.isSafeInteger(maximumBytes) ||
@@ -31,6 +32,7 @@ export async function readIPullUPullResponseText(
     maximumBytes,
     "utf-8-fatal",
     check,
+    onVerifiedBytes,
   );
 }
 

@@ -1,3 +1,11 @@
+import {
+  catalogDonor,
+  observeFetch,
+  photoRead,
+  photoStoreOperation,
+  recordCached,
+  recordNative,
+} from "./chesterfield-observed";
 import { fetchCrawlDocument } from "./crawl-traffic";
 import type { ChesterfieldYardName } from "./chesterfield-donor";
 import { Effect } from "effect";
@@ -67,6 +75,7 @@ export function preserveChesterfieldPhoto(
   store: DonorPhotoStore,
   gate: ProviderRequestGate,
   yard?: ChesterfieldYardName,
+  stock?: string,
 ) {
   return Effect.gen(function* () {
     if (!chesterfieldPhotoIdentity(raw))
@@ -75,12 +84,17 @@ export function preserveChesterfieldPhoto(
           "Chesterfield donor photo has no verified native blob identity",
         ),
       );
+    const donor = catalogDonor(yard, stock, raw);
+    let predecessor: string | null = null;
     const cached = yield* Effect.tryPromise({
-      try: () => store.findByUrl(raw),
+      try: () => photoStoreOperation(() => store.findByUrl(raw)),
       catch: (cause) =>
         cause instanceof Error ? cause : new Error(String(cause)),
     });
-    if (cached !== null) return cached;
+    if (cached !== null) {
+      recordCached(donor, cached);
+      return cached;
+    }
     let current = new URL(raw);
     for (let hop = 0; hop < 4; hop++) {
       if (!allowedHop(current))
@@ -92,17 +106,23 @@ export function preserveChesterfieldPhoto(
       const result = yield* gate(
         Effect.tryPromise({
           try: async (signal) => {
-            const response = await fetchCrawlDocument(
-              current.href,
-              {
-                redirect: "manual",
-                headers: {
-                  "User-Agent": "JunkyardIndex/1.0",
-                  Accept: "image/jpeg, image/png",
+            const read = photoRead(current.href, donor, hop, predecessor);
+            const response = await observeFetch(read, () =>
+              fetchCrawlDocument(
+                current.href,
+                {
+                  redirect: "manual",
+                  headers: {
+                    "User-Agent": "JunkyardIndex/1.0",
+                    Accept: "image/jpeg, image/png",
+                  },
+                  signal: AbortSignal.any([
+                    signal,
+                    AbortSignal.timeout(20_000),
+                  ]),
                 },
-                signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-              },
-              yard,
+                yard,
+              ),
             );
             if ([301, 302, 303, 307, 308].includes(response.status)) {
               const location = response.headers.get("location");
@@ -112,12 +132,21 @@ export function preserveChesterfieldPhoto(
                 throw new Error(
                   "Chesterfield photo redirect has an unverified destination",
                 );
+              if (location)
+                predecessor = recordNative(read, {
+                  kind: "redirect",
+                  location,
+                });
               return { kind: "redirect" as const, next };
             }
-            return {
-              kind: "photo" as const,
-              photo: await DonorPhoto.read(response),
-            };
+            const photo = await DonorPhoto.read(response);
+            recordNative(read, {
+              kind: "image",
+              bytes: photo.bytes,
+              mime: photo.mime,
+              decoded: photo.hash,
+            });
+            return { kind: "photo" as const, photo };
           },
           catch: (cause) =>
             cause instanceof Error ? cause : new Error(String(cause)),
@@ -126,7 +155,7 @@ export function preserveChesterfieldPhoto(
       if (result.kind === "redirect") current = result.next;
       else {
         const hash = yield* Effect.tryPromise({
-          try: () => store.save(result.photo.bytes),
+          try: () => photoStoreOperation(() => store.save(result.photo.bytes)),
           catch: (cause) =>
             cause instanceof Error ? cause : new Error(String(cause)),
         });
@@ -137,7 +166,7 @@ export function preserveChesterfieldPhoto(
             ),
           );
         yield* Effect.tryPromise({
-          try: () => store.rememberUrl(raw, hash),
+          try: () => photoStoreOperation(() => store.rememberUrl(raw, hash)),
           catch: (cause) =>
             cause instanceof Error ? cause : new Error(String(cause)),
         });

@@ -207,6 +207,8 @@ export async function runDurableSourceChunkStep<
     (cursor.source === "alshned" ||
       (cursor.source === "hollanderstores" &&
         !!process.env.HOLLANDER_NATIVE_YARDS) ||
+      (cursor.source === "chesterfield" &&
+        process.env.CHESTERFIELD_PASSIVE_CAPTURE === "true") ||
       (cursor.source === "chasencars" &&
         process.env.TULSA_CRAWL_TIMING === "true")) &&
     process.env.VERCEL_ENV === "production"
