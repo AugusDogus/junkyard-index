@@ -101,6 +101,32 @@ test("buyer grants apply source exclusions before counting, sorting and paging",
   expect(full.hits.map((r) => r.vin)).toEqual(ordered.slice(100, 200).map((r) => r.vin));
 });
 
+test("buyer counts follow source visibility across receipt invalidation and missing receipts", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const access = { tier: "lite", hiddenSources: ["allied", "allied"] } as const;
+      const count = searchForBuyer(access, { ...browse, hitsPerPage: 0 });
+      const visible = records.filter((card) => card.source !== "allied").length;
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT buyer_counts`;
+          expect(yield* count).toEqual({ nbHits: visible, hits: [] });
+          yield* sql`UPDATE search.default_count_receipt SET valid=false,groups=NULL`;
+          yield* sql`DELETE FROM search.vehicle WHERE vin = (
+            SELECT min(vin) FROM search.vehicle WHERE source != 'allied'
+          )`;
+          expect(yield* count).toEqual({ nbHits: visible - 1, hits: [] });
+          yield* sql`DELETE FROM search.default_count_receipt`;
+          expect(yield* count).toEqual({ nbHits: visible - 1, hits: [] });
+          yield* sql`ROLLBACK TO SAVEPOINT buyer_counts`;
+        }),
+      );
+    }),
+  );
+});
+
 test("generated combinations of facets, year bounds and arrival dates preserve all eligible VINs", async () => {
   const generated = Arbitrary.schema(
     Schema.Struct({
