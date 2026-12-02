@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-from day_projection import BUCKET, CHUNK, PROJECT, project, require, window
+from day_projection import BUCKET, PROJECT, project, require, window, workflow_chunks
 from rolling_logs import closed_log_failures
 from producer_window import closed_coverage
 
@@ -90,11 +90,8 @@ def main():
         lists[resource] = read(source)
         require(isinstance(lists[resource], list) and len(lists[resource]) <= 10000,
                 "Incomplete workflow metadata list")
-    roster = [s for s in lists["steps"] if s.get("stepName") == CHUNK]
-    require(1 <= len(roster) <= 6 and all(s["runId"] == run["workflow"] and s["attempt"] == 1
-            and s["status"] == "completed" for s in roster), "Unclosed or retried native chunk")
-    store(dest / "roster.json", {"runId": run["runId"], "cursor": run["cursor"],
-                                "steps": [s["stepId"] for s in roster]})
+    roster = workflow_chunks(run, lists["events"], lists["steps"])
+    store(dest / "roster.json", {"runId": run["runId"], "cursor": run["cursor"], "steps": list(roster)})
     production("receipts.js", dest / "roster.json", dest / "receipts.json")
     failures = closed_log_failures(root / "logs", a.day)
     coverage_file = root / "promotions.json"

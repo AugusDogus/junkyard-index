@@ -108,6 +108,34 @@ class CloseTests(unittest.TestCase):
                 if field == "phase": f["runs"][0]["acceptance"] = "pending"
                 close(f)
 
+    def test_events_establish_attempts_across_the_cli_page_boundary(self):
+        f = fixture()
+        del f["steps"][0]["attempt"]
+        f["steps"][1]["attempt"] = None
+        # The operator retains the one array emitted by inspect --all --limit 100.
+        extras = [dict(f["events"][0], eventId="other-" + str(i), eventType="wait_completed")
+                  for i in range(101)]
+        f["events"][5:5] = extras
+        self.assertEqual(len(close(f)["attempts"]), 6)
+        started = next(e for e in f["events"] if e["eventType"] == "step_started")
+        for mutation in ("missing", "repeated", "duplicate-id", "deployment", "step-deployment",
+                         "foreign-name", "null-id", "ambiguous-correlation", "explicit", "event-attempt"):
+            with self.subTest(mutation=mutation):
+                g = copy.deepcopy(f)
+                event = next(e for e in g["events"] if e["eventId"] == started["eventId"])
+                if mutation == "missing": g["events"].remove(event)
+                if mutation == "repeated": g["events"].append(dict(event, eventId="retry"))
+                if mutation == "duplicate-id": g["events"].append(dict(event))
+                if mutation == "deployment": event["deploymentId"] = "other"
+                if mutation == "step-deployment": g["steps"][0]["deploymentId"] = "other"
+                if mutation == "foreign-name": event["stepName"] = "another step"
+                if mutation == "null-id": event["eventId"] = None
+                if mutation == "ambiguous-correlation": event["correlationId"] = None
+                if mutation == "explicit": g["steps"][0]["attempt"] = True
+                if mutation == "event-attempt": event["attempt"] = 2
+                with self.assertRaises(ValueError):
+                    close(g)
+
     def test_judge_boundaries(self):
         p = close(fixture())
         p["attempts"][1][0] -= 1

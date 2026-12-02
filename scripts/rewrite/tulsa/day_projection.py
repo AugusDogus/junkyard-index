@@ -29,30 +29,39 @@ def window(day):
     return start, start + DAY + LATE
 
 
-def workflow_chunks(run, events, steps, deployments):
+def workflow_chunks(run, events, steps, deployments=None):
     workflow = run["workflow"]
     require(workflow and 0 < len(events) <= 10000 and 0 < len(steps) <= 10000,
             "Missing or oversized workflow history")
-    require(len({e["eventId"] for e in events}) == len(events) and
-            all(e["runId"] == workflow and e["deploymentId"] in deployments for e in events)
-            and len({e["deploymentId"] for e in events}) == 1,
+    pin = events[0]["deploymentId"]
+    require(isinstance(pin, str) and pin and (deployments is None or pin in deployments)
+            and all(isinstance(e["eventId"], str) and e["eventId"] and
+                    e["runId"] == workflow and e["deploymentId"] == pin for e in events)
+            and len({e["eventId"] for e in events}) == len(events),
             "Workflow deployment or event identity is unverified")
     lifecycle = [e for e in events if e["eventType"].startswith("run_")]
     kinds = Counter(e["eventType"] for e in lifecycle)
     require(kinds["run_created"] == kinds["run_completed"] == 1 and kinds["run_started"] <= 1
             and set(kinds) <= {"run_created", "run_started", "run_completed"},
             "Unclosed or retried workflow")
-    require(len({s["stepId"] for s in steps}) == len(steps) and
-            all(s["runId"] == workflow and s["stepName"] for s in steps),
+    step_ids = {s["stepId"] for s in steps}
+    require(len(step_ids) == len(steps) and
+            all(isinstance(s["stepId"], str) and s["stepId"] and s["runId"] == workflow and s["stepName"]
+                and s.get("deploymentId") in (None, pin) for s in steps),
             "Duplicate or foreign workflow step")
     roster = {s["stepId"]: s for s in steps if s["stepName"] == CHUNK}
     # Some event kinds carry only the correlation id. Do not drop retry/failure events.
+    require(all(e.get("correlationId") in step_ids for e in events if e["eventType"] == "step_started"),
+            "Workflow start has no matching step")
     require(roster and len(roster) <= 6 and all(e["correlationId"] in roster for e in events
             if e.get("stepName") == CHUNK), "Native chunk event absent from step list")
     result = {}
     for sid, step in roster.items():
         history = [e for e in events if e.get("correlationId") == sid]
-        require(step["status"] == "completed" and step["attempt"] == 1 and
+        explicit = [r["attempt"] for r in [step, *history] if r.get("attempt") is not None]
+        require(step["status"] == "completed" and
+                all(type(n) is int and n == 1 for n in explicit) and
+                all(e.get("stepName") in (None, CHUNK) for e in history) and
                 Counter(e["eventType"] for e in history) ==
                 {"step_created": 1, "step_started": 1, "step_completed": 1},
                 "Incomplete or retried native source chunk")
