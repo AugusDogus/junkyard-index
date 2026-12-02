@@ -462,6 +462,9 @@ and CNAME records. Both returned cname.vercel-dns-016.com for the wildcard.
 The apex resolved to Vercel and the production robots response returned HTTP
 200 with Vercel's server and request ID headers.
 
+The [DNS cutover runbook](rewrite-dns-cutover.md) records the later certificate
+preparation and hostname rehearsal.
+
 ### Published make inventory
 
 The cars catalog bootstrap groups the parallel database's live vehicles by
