@@ -1,3 +1,4 @@
+import type { PickapartvaCapture } from "./pickapartva-observation";
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Effect } from "effect";
 import {
@@ -23,18 +24,24 @@ export class PickapartvaProviderError extends Data.TaggedError(
     return `Pick-A-Part VA ${this.operation}: ${detail}. No advanced checkpoint accepted; previous inventory is preserved. Inspect the native catalog before restarting.`;
   }
 }
-export function fetchPickapartvaPage(url: string, gate: ProviderRequestGate) {
+export function fetchPickapartvaPage(
+  url: string,
+  gate: ProviderRequestGate,
+  capture?: PickapartvaCapture,
+) {
   return Effect.gen(function* () {
     if (
       pickapartvaPageUrl(url) !== url &&
       pickapartvaSearchTarget(url) === null
     )
       return yield* Effect.fail(new Error("Unverified native catalog URL"));
+    const observed = capture?.observe(url);
     const response = yield* fetchProviderResponse({
       url,
       context: "Pick-A-Part VA " + url,
       redirect: "manual",
       requestGate: gate,
+      ...(observed ? { dispatch: observed.dispatch } : {}),
       retry: { timeoutMs: 25_000, retryLimit: 0, retryNetworkErrors: false },
       onResponse: (result) => {
         if (
@@ -66,6 +73,7 @@ export function fetchPickapartvaPage(url: string, gate: ProviderRequestGate) {
           AbortSignal.timeout(25_000),
           IPULLUPULL_MAX_RESPONSE_BYTES,
           BodyCheck.enforce("document"),
+          observed?.received,
         ),
       catch: (cause) => cause,
     });

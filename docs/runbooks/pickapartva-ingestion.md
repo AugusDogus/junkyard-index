@@ -262,6 +262,20 @@ database, Algolia or Blob persistence.
 
 ## Parallel publication from archived ordinary responses
 
+When the private collector is configured, `PICKAPARTVA_PASSIVE_CAPTURE=true`
+retains the complete responses of the existing ordinary GETs. It records
+the Undici socket send, response headers and trailers and sends the capture
+to the private archive after the chunk releases its URG host lease. A failed
+archive write leaves the ordinary checkpoint eligible for legacy
+reconciliation. Only the references selected by the accepted terminal
+cursor can close the matching parallel day.
+
+The shared lease uses Pick-A-Part VA's own serial lane within the six-lane
+URG group. Catalog work still reserves one turn for up to 18 GETs, while
+each set-date search holds its own turn. The lease keeps its 3.5-second
+post-response or failure gap and the connector keeps its 1,600 ms pacing. The archive receiver and offline publisher perform
+zero supplier GETs or photo requests, including retries.
+
 The native reader follows the same bounded Catalog Next chain, Set Date
 recovery and closing controls. It uses the recorded response timestamps for
 the recovery window. Every read must match its expected URL and the
@@ -276,7 +290,8 @@ files with `PICKAPARTVA_ACCEPTANCE_SHA256` and
 `PICKAPARTVA_MANIFEST_SHA256`. The acceptance file must come from an
 independent read of the accepted source run and both yards at that
 publication. Its `documentSha256` must come from the winning terminal
-cursor. The digest covers the ordered JSON array of receipt tuples in
+cursor as `nativeEvidence.documentSha256`. Copy its `nativeEvidence.documents`
+array into the manifest. The digest covers the ordered JSON array of receipt tuples in
 `[attemptId, url, logicalKeySha256, sha256, bytes]` order.
 Each yard's `vinSha256` hashes the JSON array of its VINs sorted in ascending
 order. Keep these files private.

@@ -158,23 +158,27 @@ export function attachDurableIngestionWorkflow(
   return repository.attachWorkflowRun(runId, workflowRunId);
 }
 
-async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
-  cursor: DurableCursorFor<Source>,
-) {
+async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>({
+  runId,
+  cursor,
+}: {
+  runId: string;
+  cursor: DurableCursorFor<Source>;
+}) {
   const url = env.CRAWL_EVIDENCE_URL;
   const key = env.CRAWL_EVIDENCE_KEY;
-  if (!url && !key) return fetchDurableSourceChunk(cursor);
+  if (!url && !key) return fetchDurableSourceChunk(cursor, runId);
   if (!url || !key) {
     console.error(
       "Crawl evidence configuration is incomplete. Set both CRAWL_EVIDENCE_URL and CRAWL_EVIDENCE_KEY before measuring request rates.",
     );
-    return fetchDurableSourceChunk(cursor);
+    return fetchDurableSourceChunk(cursor, runId);
   }
   observeCrawlHttp();
   const traffic = new CrawlTraffic();
   try {
     return await crawlTraffic.run(traffic, () =>
-      fetchDurableSourceChunk(cursor),
+      fetchDurableSourceChunk(cursor, runId),
     );
   } finally {
     await deliverCrawlEvidence({ url, key }, cursor.source, traffic.rows());
@@ -202,7 +206,7 @@ export async function runDurableSourceChunk<
   if (params.mayFetch && !params.mayFetch(params.cursor))
     return { status: "unadmitted", cursor: params.cursor };
 
-  const fetched = await fetchWithCrawlEvidence(params.cursor).catch(
+  const fetched = await fetchWithCrawlEvidence(params).catch(
     async (error: unknown) => {
       const deferral = ProviderChunkClock.deferralOf(error);
       if (deferral)

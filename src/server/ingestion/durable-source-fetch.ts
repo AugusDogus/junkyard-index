@@ -56,6 +56,7 @@ import { streamPickersCoverage } from "./pickers-coverage-connector";
 import { streamPipesInventory } from "./pipes-connector";
 import { streamUwrenchInventory } from "./uwrench-connector";
 import { streamMillerstownInventory } from "./millerstown-connector";
+import { configuredPickapartvaCapture } from "./pickapartva-observation";
 import { streamPickapartvaInventory } from "./pickapartva-connector";
 import { streamMccauleyInventory } from "./mccauley-connector";
 import { streamRustyhookInventory } from "./rustyhook-connector";
@@ -145,6 +146,7 @@ type OnVehicleBatch = (
 ) => Effect.Effect<void, never, never>;
 
 interface FetchContext {
+  runId?: string;
   maxPages: number;
   onBatch: OnVehicleBatch;
   onYards: OnYards;
@@ -1120,20 +1122,26 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.vehiclesByVin,
       context.yardsByCode,
     ),
-  pickapartva: async (cursor, context) =>
-    toFetchedChunk(
-      await runIngestionEffect(
-        streamPickapartvaInventory({
-          startCursor: cursor,
-          maxPages: context.maxPages,
-          onBatch: context.onBatch,
-          onYards: context.onYards,
-        }),
-      ),
-      (next) => next,
+  pickapartva: async (cursor, context) => {
+    const capture = configuredPickapartvaCapture(context.runId, cursor);
+    const result = await runIngestionEffect(
+      streamPickapartvaInventory({
+        startCursor: cursor,
+        maxPages: context.maxPages,
+        onBatch: context.onBatch,
+        onYards: context.onYards,
+        capture,
+      }),
+    );
+    const next = capture ? await capture.close(result.cursor) : result.cursor;
+
+    return toFetchedChunk(
+      result,
+      () => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   millerstown: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(
@@ -1813,6 +1821,7 @@ export async function fetchDurableSourceChunk<
   Source extends DurableIngestionSource,
 >(
   cursor: DurableCursorFor<Source>,
+  runId?: string,
 ): Promise<FetchedDurableSourceChunk<Source>> {
   const vehiclesByVin = new Map<string, CanonicalVehicle>();
   const yardsByCode = new Map<string, Yard>();
@@ -1829,6 +1838,7 @@ export async function fetchDurableSourceChunk<
     });
   const maxPages = getDurableSourceDefinition(cursor.source).maxPagesPerChunk;
   const fetched = await getDurableSourceFetcher(cursor.source)(cursor, {
+    runId,
     maxPages,
     onBatch,
     onYards,
