@@ -1,3 +1,8 @@
+import {
+  UrgiisReceiptRef,
+  urgiisReceiptPath,
+  isUrgiisReceiptOnly,
+} from "./urgiis-receipt";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { BlobServiceRateLimited, del, get, put } from "@vercel/blob";
 import { z } from "zod";
@@ -15,6 +20,8 @@ import type { CanonicalVehicle } from "./types";
  * database so a run's writes scale with inventory changes, not inventory size.
  */
 export interface IngestionSnapshotChunk {
+  urgiisReceipt?: UrgiisReceiptRef;
+  urgiisManifest?: UrgiisReceiptRef[];
   vehicles: CanonicalVehicle[];
   observedVins: string[];
   /** Per-yard results; chunks staged before they existed have none. */
@@ -42,6 +49,7 @@ export interface IngestionSnapshotStore {
     runId: string;
     source: DurableIngestionSource;
     state: unknown;
+    urgiisManifest?: UrgiisReceiptRef[];
   }): Promise<string>;
   load(pathname: string): Promise<IngestionSnapshotChunk>;
   delete(
@@ -110,6 +118,8 @@ const CanonicalVehicleSchema = z.object({
   transmission: nullableText,
 }) satisfies z.ZodType<CanonicalVehicle>;
 const SnapshotChunkSchema = z.object({
+  urgiisReceipt: UrgiisReceiptRef.optional(),
+  urgiisManifest: z.array(UrgiisReceiptRef).optional(),
   vehicles: z.array(CanonicalVehicleSchema),
   observedVins: z.array(z.string().min(1)),
   yardChecks: z
@@ -404,11 +414,17 @@ export const IngestionSnapshotStore = {
     };
     return {
       put: ({ runId, source, chunk }) =>
-        putBlob(`${BLOB_PREFIX}/${runId}/${source}/chunk.json.gz`, chunk),
-      putCheckpointState: ({ runId, source, state }) =>
+        putBlob(
+          `${BLOB_PREFIX}/${runId}/${source}/${urgiisReceiptPath(chunk.urgiisReceipt)}chunk.json.gz`,
+          chunk,
+        ),
+      putCheckpointState: ({ runId, source, state, urgiisManifest }) =>
         putBlob(
           `${BLOB_PREFIX}/${runId}/${source}/${CHECKPOINT_STATE_FOLDER}/state.json.gz`,
-          checkpointStateChunk(state),
+          {
+            ...checkpointStateChunk(state),
+            ...(urgiisManifest && { urgiisManifest }),
+          },
         ),
       async load(pathname) {
         const cached = cachedChunk(shared, cacheKey(pathname));
@@ -432,7 +448,8 @@ export const IngestionSnapshotStore = {
         cacheChunk(shared, cacheKey(pathname), body);
         return chunk;
       },
-      async delete(pathnames, policy) {
+      async delete(registered, policy) {
+        const pathnames = registered.filter((p) => !isUrgiisReceiptOnly(p));
         for (const pathname of pathnames)
           uncacheChunk(shared, cacheKey(pathname));
         for (
@@ -453,13 +470,19 @@ export const IngestionSnapshotStore = {
     const blobs = new Map<string, Uint8Array>();
     return {
       async put({ runId, source, chunk }) {
-        const pathname = `${BLOB_PREFIX}/${runId}/${source}/${crypto.randomUUID()}.json.gz`;
+        const pathname = `${BLOB_PREFIX}/${runId}/${source}/${urgiisReceiptPath(chunk.urgiisReceipt)}${crypto.randomUUID()}.json.gz`;
         blobs.set(pathname, encode(chunk));
         return pathname;
       },
-      async putCheckpointState({ runId, source, state }) {
+      async putCheckpointState({ runId, source, state, urgiisManifest }) {
         const pathname = `${BLOB_PREFIX}/${runId}/${source}/${CHECKPOINT_STATE_FOLDER}/${crypto.randomUUID()}.json.gz`;
-        blobs.set(pathname, encode(checkpointStateChunk(state)));
+        blobs.set(
+          pathname,
+          encode({
+            ...checkpointStateChunk(state),
+            ...(urgiisManifest && { urgiisManifest }),
+          }),
+        );
         return pathname;
       },
       async load(pathname) {
