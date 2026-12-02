@@ -87,6 +87,10 @@ export const tursoReader = Effect.gen(function* () {
     });
   }
 
+  return cursorReader(url, token);
+});
+
+export function cursorReader(url: URL, token: Redacted.Redacted<string>) {
   const cursor = new URL("/v3/cursor", url);
 
   return (sql: ReadQuery, operation: string, accept: (text: string) => void) =>
@@ -115,4 +119,4 @@ export const tursoReader = Effect.gen(function* () {
 
       yield* readCursor(response.body, accept, operation);
     });
-});
+}

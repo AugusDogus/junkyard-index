@@ -33,6 +33,7 @@
     "judge:bristol-identity": "bun src/judge-bristol-identity.ts",
     "judge:bristol-crawl": "bun src/judge-bristol-crawl.ts",
     "capture:bristol-accepted": "bun src/capture-bristol-accepted.ts",
+    "close:pyp-publication": "bun src/close-pyp-publication.ts",
     "capture:publication-history": "bun src/capture-publication-history.ts",
     "judge:model-assets": "bun src/judge-model-assets.ts",
     "judge:yard-listings": "bun src/judge-yard-listings.ts",

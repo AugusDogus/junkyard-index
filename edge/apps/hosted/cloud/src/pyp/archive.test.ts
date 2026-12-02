@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { Effect } from "effect";
-import { PypDailyError } from "@junkyard-index/crawlers/pyp-daily";
+import { Effect, Schema } from "effect";
+import { expectedPypWorker } from "../../../../../packages/oracles/src/pyp-worker-witness.ts";
+import { PypDailyError, runPypDaily, PypDayManifest } from "@junkyard-index/crawlers/pyp-daily";
 import { replayPypArchive, type PypArchiveStore } from "./archive.ts";
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -164,7 +165,7 @@ function setup() {
 
   const run = (params = input, id = instance) => replayPypArchive(params, id, store, step);
 
-  return { objects, keysWritten, manifest, steps, pin, input, run };
+  return { objects, keysWritten, manifest, steps, pin, input, run, store };
 }
 
 test("stages all canonical pages and complete yard metadata, then seals a retry-stable result", async () => {
@@ -250,4 +251,23 @@ test("wrong instance, source day, manifest digest or claim cannot create a stage
   data.objects.set(archive + "/manifest/" + data.input.manifestSha256, "{}");
   await Effect.runPromise(Effect.flip(data.run()));
   expect(data.keysWritten).toEqual([]);
+});
+
+test("ordinary replay predicts the byte-exact deployed result and page references", async () => {
+  const data = setup();
+  const manifest = Schema.decodeUnknownSync(PypDayManifest)(data.manifest);
+  const witness = expectedPypWorker(manifest, data.input.manifestSha256);
+
+  const summary = await Effect.runPromise(
+    runPypDaily(manifest, {
+      read: (ref) => data.store.read(archive + "/bodies/" + ref.sha256, ref.bytes),
+      stageYards: (index, yards) => Effect.sync(() => witness.directory(index, yards)),
+      stagePage: (ordinal, yard, page, rows, raw) =>
+        Effect.sync(() => witness.page(ordinal, yard, page, raw, rows)),
+      step: (_index, work) => work,
+    }),
+  );
+
+  const deployed = await Effect.runPromise(data.run());
+  expect(witness.finish(summary).result).toEqual(deployed.result);
 });

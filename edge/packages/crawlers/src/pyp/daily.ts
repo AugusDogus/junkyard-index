@@ -59,6 +59,7 @@ export interface PypDailyPorts {
     yard: string,
     page: number,
     vehicles: readonly PypVehicle[],
+    raw: number,
   ) => Work<void>;
   step: (ordinal: number, work: Work<PypPageResult>) => Work<PypPageResult>;
 }
@@ -139,7 +140,7 @@ function pageWork(
       return canonical ? [canonical] : [];
     });
 
-    yield* ports.stagePage(ordinal, requested.yard, requested.page, rows);
+    yield* ports.stagePage(ordinal, requested.yard, requested.page, rows, Vehicles.length);
 
     return { raw: Vehicles.length, vehicles: rows.length };
   });
