@@ -64,6 +64,16 @@ export function modelRoutes(
   pages: typeof MakePages.Type,
   history: typeof UrlHistory.Type,
 ): Catalog {
+  return modelRoutesFromRetired(
+    pages,
+    Object.fromEntries(history.filter(([from]) => from.split("/").length === 4)),
+  );
+}
+
+export function modelRoutesFromRetired(
+  pages: typeof MakePages.Type,
+  retired: Catalog["retired"],
+): Catalog {
   const makes = pages.map((make) => ({
     key: make.key,
     name: make.name,
@@ -74,8 +84,6 @@ export function modelRoutes(
       return key ? [{ key, slug: m.slug }] : [];
     }),
   }));
-
-  const retired = Object.fromEntries(history.filter(([from]) => from.split("/").length === 4));
 
   return { makes, retired };
 }

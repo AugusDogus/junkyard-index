@@ -1,18 +1,14 @@
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import { PgClient } from "@effect/sql-pg";
-import {
-  ModelYardContext,
-  modelDetail,
-  vehicleModelKey,
-} from "@junkyard-index/inventory/model-detail";
+import { ModelYardContext } from "@junkyard-index/inventory/model-detail";
 import { UrlHistory, modelRoutes } from "@junkyard-index/inventory/model-route";
 import { MakePages } from "@junkyard-index/inventory/make-pages";
-import { Vehicle } from "@junkyard-index/inventory";
+import { projectModelDocuments } from "./project-model-documents.ts";
 import { YardDirectoryCapture } from "@junkyard-index/inventory/yard-directory";
 import { catalogVisibility } from "@junkyard-index/inventory/source-visibility";
 import { publishModelDocuments } from "./model-publication.ts";
 import { createHash } from "node:crypto";
-import { Config, Effect, Schema, Stream } from "effect";
+import { Config, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { DirectoryPublicationFailed } from "./verified-directory-yards.ts";
 
@@ -40,8 +36,6 @@ const checkedFile = Effect.fnUntraced(function* (path: string, digest: string) {
 
   return text;
 });
-
-const vehicleRows = Schema.Array(Schema.Struct({ doc: Vehicle }));
 
 const seed = Effect.gen(function* () {
   const [directory, directorySha, historyFile, historySha] = process.argv.slice(2);
@@ -106,54 +100,7 @@ const seed = Effect.gen(function* () {
         contexts.map(({ context }) => [context.yard.source + ":" + context.yard.code, context]),
       );
 
-      const groups = new Map<string, (typeof Vehicle.Type)[]>();
-
-      const vehicles = sql`SELECT to_jsonb(v) AS doc FROM inventory.vehicle v
-        WHERE missing_since_at IS NULL`;
-
-      yield* Stream.runForEachArray(vehicles.stream, (batch) =>
-        Effect.gen(function* () {
-          const chunk = yield* Schema.decodeUnknownEffect(vehicleRows)(batch);
-
-          for (const { doc } of chunk) {
-            if (hidden.has(doc.source) || doc.source === "upullitne" || doc.source === "brandywine")
-              continue;
-            const key = vehicleModelKey(doc);
-
-            if (!key) continue;
-            const group = groups.get(key);
-
-            if (group) group.push(doc);
-            else groups.set(key, [doc]);
-          }
-        }),
-      );
-
-      const pages = [];
-
-      for (const make of makes)
-        for (const entry of make.models) {
-          const key = vehicleModelKey({ make: make.name, model: entry.name });
-          const rows = key && groups.get(key);
-          const page = rows && modelDetail(make, entry, rows, byYard, dates);
-
-          if (!page || !key)
-            return yield* fail(
-              "Parallel vehicles differ from the published inventory for /cars/" +
-                make.slug +
-                "/" +
-                entry.slug +
-                ". Refresh the make projection before publishing model pages.",
-            );
-          pages.push(page);
-          groups.delete(key);
-        }
-
-      if (groups.size)
-        return yield* fail(
-          "Parallel inventory contains models absent from the published make catalog. Refresh the make projection before publishing model pages.",
-        );
-
+      const pages = yield* projectModelDocuments(makes, byYard, dates, hidden);
       const routes = modelRoutes(makes, history);
       yield* publishModelDocuments(facts.capturedAt, pages, routes);
 

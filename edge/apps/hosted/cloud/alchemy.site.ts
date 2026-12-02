@@ -1,19 +1,11 @@
+import { readSiteCatalog } from "./src/site-catalog.ts";
 import { join } from "node:path";
 import { buyerTelemetry } from "./alchemy.telemetry.ts";
 import * as Command from "alchemy/Command";
 import { fromEffect } from "alchemy/Output";
 import { PgClient } from "@effect/sql-pg";
-import { ChainPages } from "@junkyard-index/inventory/chain-directory";
-import { MakePages } from "@junkyard-index/inventory/make-pages";
-import { MakeRoutes } from "@junkyard-index/inventory/make-route";
-import { landingInventory } from "./src/landing-inventory.ts";
-import { readModelBuildInput } from "./src/model-publication.ts";
 import { storeMakeBuildInput } from "./src/make-build-input.ts";
-import { RegionPages } from "@junkyard-index/inventory/region-directory";
-import { readSiteCarSitemap } from "./src/site-car-sitemap.ts";
-import { MakeBoard } from "@junkyard-index/inventory/car-catalog";
-import { Config, Effect, Option, Schema } from "effect";
-import { SqlClient } from "effect/sql";
+import { Config, Effect, Option } from "effect";
 
 const siteEnvironment = Effect.gen(function* () {
   const origin = PgClient.layer({
@@ -27,49 +19,7 @@ const siteEnvironment = Effect.gen(function* () {
     prepare: false,
   });
 
-  const catalog = yield* Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-
-    return yield* sql.withTransaction(
-      Effect.gen(function* () {
-        yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
-
-        const [facts] = yield* Schema.decodeUnknownEffect(
-          Schema.Tuple([
-            Schema.Struct({
-              board: MakeBoard,
-              chains: ChainPages,
-              regions: RegionPages,
-              makes: Schema.Struct({ pages: MakePages, routes: MakeRoutes }),
-            }),
-          ]),
-        )(
-          yield* sql`SELECT c.make_board AS board,d.chain_pages AS chains,h.region_pages AS regions,c.make_catalog AS makes FROM inventory.car_sitemap c
-        JOIN inventory.directory_sitemap d ON d.kind='chains' JOIN inventory.directory_sitemap h ON h.kind='hubs'`,
-        );
-
-        const inventory = yield* landingInventory;
-
-        const toLinks = (groups: typeof ChainPages.Type, prefix: string) =>
-          groups.map(({ name, slug, yards }) => ({
-            name,
-            href: prefix + slug,
-            yards: yards.length,
-          }));
-
-        return {
-          ...facts,
-          carSitemap: yield* readSiteCarSitemap,
-          modelCatalog: yield* readModelBuildInput,
-          landing: {
-            ...inventory,
-            regions: toLinks(facts.regions.regions, "/junkyards/"),
-            chains: toLinks(facts.chains, "/chains/"),
-          },
-        };
-      }),
-    );
-  }).pipe(Effect.provide(origin));
+  const catalog = yield* readSiteCatalog.pipe(Effect.provide(origin));
 
   const telemetry = yield* buyerTelemetry;
 

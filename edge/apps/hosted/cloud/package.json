@@ -19,6 +19,7 @@
     "verify:default-guest-page": "bun scripts/check-default-guest-page.ts",
     "check:default-count": "bash scripts/with-test-postgres.sh bash scripts/check-default-count.sh",
     "check:yard-context": "bash scripts/with-test-postgres.sh bash scripts/verify-yard-context.sh",
+    "verify:site-car-pages": "bun scripts/verify-site-car-pages.ts",
     "check:model-catalog": "bash scripts/with-test-postgres.sh bash scripts/check-model-catalog.sh",
     "check:marketing-build": "bun scripts/check-marketing-build.ts",
     "plan": "alchemy plan --profile junkyard-index-rewrite",

@@ -198,6 +198,17 @@ export function makePages(
   return pages.sort(byCount);
 }
 
+export function boardFromMakePages(pages: typeof MakePages.Type) {
+  return pages
+    .filter((page) => page.count > 1)
+    .map((page) => ({
+      name: page.name,
+      href: "/cars/" + page.slug,
+      count: page.count,
+      common: page.indexable,
+    }));
+}
+
 const makePath = Schema.String.check(Schema.isPattern(/^\/cars\/[a-z0-9-]+$/u));
 
 export const MakeHistory = Schema.Tuple([

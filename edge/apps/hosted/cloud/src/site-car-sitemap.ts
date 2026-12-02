@@ -1,13 +1,11 @@
 import { CarCount, carSitemapPaths } from "@junkyard-index/inventory/car-catalog";
-import { Clock, Effect, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { CarSitemap } from "./car-sitemap.ts";
-import { readHiddenSources } from "./search-visibility.ts";
 
 // The Site build reads this and the Astro page inputs in one repeatable-read transaction.
-export const readSiteCarSitemap = Effect.gen(function* () {
+export const readSiteCarSitemap = Effect.fnUntraced(function* (hidden: ReadonlySet<string>) {
   const sql = yield* SqlClient.SqlClient;
-  const hidden = yield* readHiddenSources(yield* Clock.currentTimeMillis);
 
   const [clock] = yield* Schema.decodeUnknownEffect(
     Schema.Tuple([Schema.Struct({ published: CarSitemap.fields.published })]),
@@ -24,7 +22,7 @@ export const readSiteCarSitemap = Effect.gen(function* () {
   );
 
   return yield* Schema.decodeUnknownEffect(CarSitemap)({
-    paths: carSitemapPaths(counts, new Set(hidden)),
+    paths: carSitemapPaths(counts, hidden),
     published: clock.published,
   });
 });

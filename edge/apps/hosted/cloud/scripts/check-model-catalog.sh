@@ -51,3 +51,21 @@ grep -Fq 'Refresh the make projection' "$TEST_PG_SOCKET/rejected-year.log"
 if seed >"$TEST_PG_SOCKET/rejected.log" 2>&1; then exit 1; fi
 grep -Fq 'Refresh the make projection' "$TEST_PG_SOCKET/rejected.log"
 test "$("${db[@]}" -c "SELECT md5(string_agg(document::text, '' ORDER BY position)) FROM inventory.model_document")" = "$receipt"
+
+# Retain the old two-key bootstrap and recover its make history before a native build.
+"${db[@]}" <<'SQL'
+UPDATE inventory.vehicle SET missing_since_at=NULL WHERE vin='vin';
+UPDATE inventory.car_sitemap SET make_board='[]',make_catalog=jsonb_set(make_catalog,'{routes}',
+  '{"live":[{"key":"FORD","slug":"ford"}],"retired":{"/cars/old":"/cars"}}');
+SQL
+make_capture="$TEST_PG_SOCKET/makes.json"
+echo '{"rollups":[["aero","yard","Ford","Focus",1,2001,2001]],"history":[["/cars/old","/cars/honda"]]}' > "$make_capture"
+attach_history() {
+  bun src/seed-make-pages.ts --history-only "$make_capture" "$(sha256sum "$make_capture" | cut -d' ' -f1)"
+}
+attach_history
+attach_history
+sed -i 's|/cars/honda|/cars|' "$make_capture"
+if attach_history >"$TEST_PG_SOCKET/rejected-history.log" 2>&1; then exit 1; fi
+grep -Fq 'Make redirect history differs' "$TEST_PG_SOCKET/rejected-history.log"
+bun run verify:site-car-pages

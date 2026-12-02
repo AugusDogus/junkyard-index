@@ -86,7 +86,7 @@ export function yardDirectory(capture: typeof YardDirectoryCapture.Type) {
   const routed = yards.flatMap((yard) => {
     const path = paths.get(YardPath.key(yard));
 
-    return path ? [{ ...yard, path }] : [];
+    return path ? [{ ...yard, path, headline: YardName.headline(yard.name, yard.operator) }] : [];
   });
 
   const publishGroup = (members: typeof routed) => {
@@ -110,7 +110,7 @@ export function yardDirectory(capture: typeof YardDirectoryCapture.Type) {
           : lastChecked(yard.check?.at ?? at, capture.capturedAt);
 
       published.push({
-        name: YardName.headline(yard.name, yard.operator),
+        name: yard.headline,
         href: yard.path.href,
         city: yard.city,
         state: yard.state,
