@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory(prefix="jyi-cutover-status-worker-") as directo
             assert request(api_port, "/api/status")[0] == 401
             assert request(market_port, "/api/status", "POST", {"Host": "localhost"})[0] == 405
             assert request(market_port, "/api/status/northwest", "HEAD", {"Host": "localhost"})[2] == b""
-            assert request(market_port, "/api/status", headers={"Authorization":"Bearer " + key})[0] == 200
+            assert request(market_port, "/api/status/northwest", headers={"Authorization":"Bearer " + key})[0] == 200
 
             def status(path, expected):
                 actual, headers, body = request(market_port, path, headers={
@@ -112,8 +112,35 @@ with tempfile.TemporaryDirectory(prefix="jyi-cutover-status-worker-") as directo
                 assert all(mark.encode() not in body for mark in markers), body
                 return json.loads(body)
 
+            assert status("/api/status", 503)["status"] == "unavailable"
+            sql("""
+              INSERT INTO inventory.source_pause VALUES
+                (true,fixture_clock(0),'["michigantruck","upullitne"]','[]');
+              UPDATE inventory.accepted_census_baseline SET published_at=fixture_clock(37)
+                WHERE source='michigantruck';
+            """)
+            incumbent_roster = status("/api/status", 200)
+            assert incumbent_roster["paused"] == ["michigantruck"], incumbent_roster
+            assert incumbent_roster["checked"] == 91 and incumbent_roster["outageAfterStale"] == 19, incumbent_roster
+            sql("""
+              UPDATE inventory.source_pause SET flag_paused='["upullrparts","michigantruck"]';
+              UPDATE inventory.accepted_census_baseline SET published_at=fixture_clock(37)
+                WHERE source='upullrparts';
+            """)
             sources = status("/api/status", 200)
             assert sources["status"] == "healthy" and sources["stale"] == [], sources
+            assert sources["paused"] == ["upullrparts", "michigantruck"], sources
+            assert sources["checked"] == len(json.loads(active)) - 2, sources
+            assert status("/api/status/michigantruck", 503)["fresh"] is False
+            sql("UPDATE inventory.source_pause SET captured_at=fixture_clock(1);")
+            assert "Source pause controls" in status("/api/status", 503)["error"]
+            sql("UPDATE inventory.source_pause SET captured_at=fixture_clock(-1);")
+            assert status("/api/status", 503)["status"] == "unavailable"
+            sql("""UPDATE inventory.source_pause SET captured_at=fixture_clock(0),
+                flag_paused='["michigantruck","michigantruck"]';""")
+            assert status("/api/status", 503)["status"] == "unavailable"
+            assert status("/api/status/northwest", 200)["fresh"]
+            sql("""UPDATE inventory.source_pause SET flag_paused='["upullrparts","michigantruck"]';""")
             assert status("/api/status/unknown-fixture", 404)["error"] == "Unknown ingestion source."
             assert status("/api/status/upullitne", 503)["retired"]
             assert status("/api/status/search", 200)["mode"] == "atomic"
@@ -135,7 +162,8 @@ with tempfile.TemporaryDirectory(prefix="jyi-cutover-status-worker-") as directo
             assert status("/api/status", 200)["stale"] == []
             sql("""UPDATE inventory.accepted_census_baseline SET published_at=fixture_clock(37)
               WHERE source IN (SELECT source FROM inventory.accepted_census_baseline
-                WHERE source<>'northwest' ORDER BY source LIMIT :'threshold'::int);""",
+                WHERE source NOT IN ('northwest','michigantruck','upullrparts')
+                ORDER BY source LIMIT :'threshold'::int);""",
                 threshold=str(sources["outageAfterStale"]))
             stale = status("/api/status", 503)
             assert stale["status"] == "stale" and len(stale["stale"]) == sources["outageAfterStale"], stale

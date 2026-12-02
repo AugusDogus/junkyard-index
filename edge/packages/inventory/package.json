@@ -9,6 +9,7 @@
     "./car-catalog-capture": "./src/car-catalog-capture.ts",
     "./source-visibility": "./src/source-visibility.ts",
     "./source": "./src/source.ts",
+    "./source-pause": "./src/source-pause.ts",
     "./chain-directory": "./src/chain-directory.ts",
     "./make-route": "./src/make-route.ts",
     "./model-detail": "./src/model-detail.ts",
