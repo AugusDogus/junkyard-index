@@ -157,7 +157,19 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
       };
 
       yield* sql`UPDATE inventory.source_census SET receipt=${JSON.stringify(sealed)}::jsonb WHERE ${key}`;
-      yield* publishYardDirectory({ ...directory, committedAt: time.ms });
+
+      const [count] = yield* sql<{
+        verified: boolean;
+      }>`SELECT search.verify_default_count() AS verified`;
+
+      if (!count?.verified)
+        return yield* conflict(
+          "The source census search projection disagrees with its default-count facets.",
+        );
+      const directoryCommit = { ...directory, committedAt: time.ms };
+      yield* publishYardDirectory(
+        clock ? { ...directoryCommit, ordinaryCheckedAt: clock.commitStartedAt } : directoryCommit,
+      );
       // The source's immutable archive and normalized part hashes survive release.
       yield* sql`DELETE FROM inventory.source_census_vehicle WHERE ${key}`;
       yield* sql`DELETE FROM inventory.source_census_observation WHERE ${key}`;

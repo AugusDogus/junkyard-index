@@ -181,9 +181,20 @@ const verify = Effect.gen(function* () {
   assert.deepEqual(yield* readDirectoryFixture, opening);
   assert.deepEqual(yield* sql`SELECT count(*)::int n FROM inventory.crawl_publication`, [{ n: 0 }]);
   yield* sql`ALTER TABLE inventory.native_yard_context DROP CONSTRAINT fixture_late_directory`;
+  yield* sql`INSERT INTO inventory.yard(source,code,name,city,state,updated_at)
+    VALUES('pullapart','certificate-fault','Certificate fault','Dayton','OH',0)`;
+  yield* sql`INSERT INTO search.facet_count(source,location_code,service,make,make_aliases,year,color,vehicles)
+    VALUES('pullapart','certificate-fault','self-service','Ford',ARRAY['Ford'],2000,NULL,1)`;
+  assert(Result.isFailure(yield* Effect.result(publishSourceCensus(id))));
+  assert.deepEqual(yield* sql`SELECT count(*)::int n FROM inventory.crawl_publication`, [{ n: 0 }]);
+  assert.deepEqual(yield* sql`SELECT valid FROM search.default_count_receipt`, [{ valid: false }]);
+  yield* sql`DELETE FROM search.facet_count WHERE location_code='certificate-fault'`;
+  yield* sql`DELETE FROM inventory.yard WHERE code='certificate-fault'`;
   const r = yield* publishSourceCensus(id);
+  assert.deepEqual(yield* sql`SELECT valid FROM search.default_count_receipt`, [{ valid: true }]);
   const closing = yield* readDirectoryFixture;
-  verifyDirectoryFixture(closing, r.committedAt);
+  assert(plan.ordinaryClock);
+  verifyDirectoryFixture(closing, plan.ordinaryClock.commitStartedAt);
   assert.deepEqual(
     yield* sql`SELECT code,disposition,accepted FROM inventory.source_census_published_yard WHERE code IN ('empty','sealed') ORDER BY code`,
     [
@@ -280,7 +291,6 @@ const verify = Effect.gen(function* () {
       index === 0 ? [{ vin: "ABSENT" }] : [],
     );
   }
-
 
   yield* Effect.logInfo(
     "Verified 5,000 first-owner VINs, 5,000 search projections, out-of-order pages, idempotence, empty/preserved yards and rollback.",
