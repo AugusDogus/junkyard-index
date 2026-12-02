@@ -44,6 +44,7 @@ export const PrattOrdinaryManifest = Schema.Struct({
   }),
   publicationSequence: Schema.Int.check(Schema.isGreaterThan(0)),
   cursorSha256: digest,
+  ordinarySnapshotSha256: digest,
   documentsSha256: digest,
   requests: Schema.Int.check(Schema.isBetween({ minimum: 3, maximum: PRATT_MAX_DOCUMENTS })),
   bytes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: PRATT_MAX_BYTES })),
@@ -139,6 +140,11 @@ export function replayPrattArchive(
 
     const { vehicles, accounting, evidence } = result;
     const vins = vehicles.map(({ vin }) => vin).sort();
+    const observed = [...new Set(result.observedVins)].sort();
+
+    const membership = vehicles
+      .map(({ vin, locationCode }) => JSON.stringify([vin, locationCode]))
+      .sort();
 
     if (
       evidence.requests !== manifest.requests ||
@@ -147,7 +153,8 @@ export function replayPrattArchive(
       accounting.recordsProcessed !== manifest.recordsProcessed ||
       accounting.recordsRejected !== manifest.recordsRejected ||
       accounting.duplicateVehicles !== manifest.duplicateVehicles ||
-      ordinarySha256(JSON.stringify(vins)) !== manifest.activeVinSha256
+      ordinarySha256(JSON.stringify(vins)) !== manifest.activeVinSha256 ||
+      ordinarySha256(JSON.stringify([membership, observed])) !== manifest.ordinarySnapshotSha256
     )
       return yield* invalid(
         "Pratt replay disagrees with accepted ordinary accounting or Hoxie VINs.",

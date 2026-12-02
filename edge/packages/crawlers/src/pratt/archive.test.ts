@@ -97,6 +97,9 @@ function prepare(
     },
     publicationSequence: 1,
     cursorSha256: ordinarySha256("synthetic winning cursor"),
+    ordinarySnapshotSha256: ordinarySha256(
+      JSON.stringify([expectedVins.map((vin) => JSON.stringify([vin, "hoxie"])), []]),
+    ),
     documentsSha256: ordinarySha256(
       JSON.stringify(documents.map(({ url, sha256, bytes }) => [url, sha256, bytes])),
     ),
