@@ -50,6 +50,11 @@ def seed_session(user):
 def compiled_workers(marker, target_db=database, *, public_reads=False):
     with tempfile.TemporaryDirectory(prefix="jyi-saved-search-worker-") as directory:
         fixture = Path(directory)
+        assets = fixture / "assets"
+        (assets / "build-data").mkdir(parents=True)
+        (assets / "build-data/search-browse.json").write_text(json.dumps({
+            "regions": [{"name": "Release Region", "href": "/junkyards/release-region"}], "makes": []
+        }))
         verification = {"environment": "verification", "release": "saved-search-rehearsal"}
         sink = "http://127.0.0.1:9"
         sentry = json.dumps(json.dumps({**verification, "dsn": "http://synthetic@127.0.0.1:9/1"}))
@@ -57,7 +62,7 @@ def compiled_workers(marker, target_db=database, *, public_reads=False):
         read_binding = '(name="JUNKYARD_READ_INGRESS",text="http://localhost"),' if public_reads else ""
         marketing = worker(fixture, "Marketing", f'''
           (name="Account",service="Account"),(name="Dashboard",service="Dashboard"),
-          (name="ASSETS",service="deny"),(name="Api",service="Api"),{read_binding}
+          (name="ASSETS",service="assets"),(name="Api",service="Api"),{read_binding}
           (name="JUNKYARD_WORKER_SENTRY",text={sentry}),
           (name="JUNKYARD_BUYER_POSTHOG",text={posthog}),
           (name="PARALLEL_ORACLE_KEY",text="{key}")''', outbound="fixtureOutbound")
@@ -113,7 +118,7 @@ def compiled_workers(marker, target_db=database, *, public_reads=False):
           const config :Workerd.Config = (services = [{marketing},{account},{dashboard},{api},
             (name="fixtureOutbound",worker=(compatibilityDate="2026-09-08",globalOutbound="deny",
               modules=[(name="fixture.js",esModule=embed "outbound.js")])),
-            (name="deny",network=(allow=[])),
+            (name="assets",disk=(path={json.dumps(str(assets))})),(name="deny",network=(allow=[])),
             (name="db",external=(address="unix:{pg_socket}/.s.PGSQL.5432",tcp=()))],
             sockets=[(name="http",address="127.0.0.1:{port}",http=(),service="Marketing"),
                      (name="api",address="127.0.0.1:{api_port}",http=(),service="Api")]);''')
@@ -268,9 +273,9 @@ with compiled_workers(nonce, public_reads=True) as (port, api_port):
     assert request(api_port, "/api/dashboard/search-browse")[0] == 401
     assert request(port, "/api/dashboard/search-browse")[0] == 401
     status, _, body = request(port, "/api/dashboard/search-browse", headers=public)
-    assert status == 200 and json.loads(body)["regions"][0]["name"] == "Fixture Region", (status, body)
+    assert status == 200 and json.loads(body)["regions"][0]["name"] == "Release Region", (status, body)
     status, _, body = request(port, "/search", headers=public)
-    assert status == 200 and b"Fixture Region" in body, (status, body[:160])
+    assert status == 200 and b"Release Region" in body and b"Fixture Region" not in body, (status, body[:160])
     for name, expected in ((None, 403), ("free", 403), ("full", 200)):
         headers = {**public, **({"cookie": cookies[name]} if name else {})}
         status, _, body = request(port, "/api/dashboard/search-filters", headers=headers)
