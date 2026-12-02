@@ -52,12 +52,13 @@ for i in "${!starts[@]}"; do
 done
 "${db[@]}" <<'SQL'
 BEGIN;
-INSERT INTO inventory.seed(singleton, sha256, yards, vehicles) VALUES(true, repeat('a',64), 1, 1);
+INSERT INTO inventory.seed(singleton, sha256, yards, vehicles) VALUES(true, repeat('a',64), 1, 2);
 INSERT INTO inventory.yard(source, code, name, city, state, updated_at)
 VALUES('row52', 'F', 'Fixture Yard', 'Fixture', 'OH', 1);
 INSERT INTO inventory.vehicle(vin, source, year, make, model, location_code, location_name,
   state, state_abbr, lat, lng, first_seen_at, last_seen_at)
-VALUES('1FTPW14596K123456', 'row52', 2010, 'Audi', 'A3', 'F', 'Fixture Yard', 'Ohio', 'OH', 0, 0, 1, 1);
+VALUES('1FTPW14596K123456', 'row52', 2010, 'Audi', 'A3', 'F', 'Fixture Yard', 'Ohio', 'OH', 0, 0, 1, 1),
+      ('1FTPW14596K123457', 'row52', 2009, 'Ford', 'F-150', 'F', 'Fixture Yard', 'Ohio', 'OH', 0, 0, 1, 1);
 CREATE SCHEMA account;
 CREATE TABLE account.private_test(id integer);
 COMMIT;

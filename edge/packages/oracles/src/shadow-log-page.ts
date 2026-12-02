@@ -1,17 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Option, Schema } from "effect";
+import { decodeArchivedAnswer } from "./shadow-log-answer.ts";
 import { recordedFirstHit } from "./recorded-first-hit.ts";
 import { archivedRequests, locationOptions, type ArchivedRequest } from "./shadow-request-batch.ts";
 
-import {
-  ObservedRequest,
-  ObservedPage,
-  PublicVin,
-  PairedSubmission,
-} from "./shadow-observation-page.ts";
+import { ObservedRequest, ObservedPage, PairedSubmission } from "./shadow-observation-page.ts";
 
-const optional = Schema.optionalKey;
 const natural = Schema.Natural;
 
 export const ArchivedLog = Schema.Struct({
@@ -32,17 +27,6 @@ export const ArchivedLog = Schema.Struct({
 
 const responseBatch = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ results: Schema.Array(Schema.Json) })),
-);
-
-const answer = Schema.decodeUnknownOption(
-  Schema.Struct({
-    page: natural,
-    hitsPerPage: natural,
-    nbHits: natural,
-    hits: Schema.Array(Schema.Struct({ objectID: PublicVin })),
-    exhaustiveNbHits: optional(Schema.Boolean),
-    exhaustive: optional(Schema.Struct({ nbHits: optional(Schema.Boolean) })),
-  }),
 );
 
 const json = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json));
@@ -102,7 +86,7 @@ function matchesAnswer(
   log: typeof ArchivedLog.Type,
   single: boolean,
 ) {
-  const parsed = answer(raw);
+  const parsed = decodeArchivedAnswer(raw);
 
   if (Option.isNone(parsed)) return null;
   const v = parsed.value;

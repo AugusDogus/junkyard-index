@@ -38,6 +38,16 @@ A file pin contains `file`, a basename, and `sha256`, its 64 lowercase hexadecim
 
 Each day may omit any unavailable input. An empty day is `{}`. The optional `corpus` object requires `corpus` and `replay` file pins. It also accepts `leads`, `ranks`, `history` and `pairs` pins plus an array of `rosters` entries, each with separate `roster` and `receipt` pins. `corpusRun` is the optional file pin for a dated corpus replay containing raw Worker and independent SQL measurements. The optional `goldens` object requires the fixed `legacy` capture pin and accepts its `candidate` replay pin. Store exactly the bytes produced by each capture. The judge verifies whether a dated replay or a measured buyer page supports the corresponding request.
 
+## Retain the first free-search page
+
+Algolia can return `offset: 0` and `length: 24` for the secured free request.
+The browser and archive projectors record the equivalent effective page zero
+with 24 hits per page. They require a complete answer with the ordered VINs and
+an unambiguous paging format. The text-free first 24 results from the newest
+replica replay with the primary arrival order after separately corroborating
+the original replica request. A clipped answer retains its available lead and
+leaves the full page uncorroborated.
+
 ## Explain a difference in a buyer page
 
 Pin one `published-search-rosters` artifact for each physical response ordinal needing an independent membership or ranking explanation. Its top-level fields are `version: 1`, `kind: "published-search-rosters"`, `buyerSha256`, `physicalSha256`, `requestSha256`, `receiptSha256`, `ordinal`, `observed` and `replay`. The four digests identify the sealed buyer receipt, the complete sanitized physical Algolia row, the normalized search with its effective hidden sources, and the canonical Worker slot response. Use the original zero-based subquery ordinal.

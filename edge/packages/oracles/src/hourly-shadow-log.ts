@@ -1,23 +1,13 @@
 import { createHash } from "node:crypto";
 import { Option, Schema } from "effect";
 import { ArchivedLog, archivedPanelOrdinals, decodedWire } from "./shadow-log-page.ts";
+import { decodeArchivedAnswer } from "./shadow-log-answer.ts";
 import { PublicVin } from "./shadow-observation-page.ts";
 import { recordedFirstHit } from "./recorded-first-hit.ts";
 import { archivedRequests } from "./shadow-request-batch.ts";
 
 const res = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ results: Schema.Array(Schema.Json) })),
-);
-
-const page = Schema.decodeUnknownOption(
-  Schema.Struct({
-    hits: Schema.Array(Schema.Struct({ objectID: PublicVin })).check(Schema.isMaxLength(1000)),
-    nbHits: Schema.Natural,
-    page: Schema.Natural,
-    hitsPerPage: Schema.Natural,
-    exhaustiveNbHits: Schema.optionalKey(Schema.Boolean),
-    exhaustive: Schema.optionalKey(Schema.Struct({ nbHits: Schema.optionalKey(Schema.Boolean) })),
-  }),
 );
 
 const date = Schema.String.check(Schema.makeFilter((t) => Number.isFinite(Date.parse(t))));
@@ -72,7 +62,7 @@ export function sanitizedLog(log: typeof ArchivedLog.Type): typeof ArchivedLog.T
   const responseBody = Option.isSome(answers)
     ? JSON.stringify({
         results: answers.value.results.map((raw, n) => {
-          const value = page(raw);
+          const value = decodeArchivedAnswer(raw);
 
           return scope !== null && included.has(n) && Option.isSome(value) ? value.value : {};
         }),

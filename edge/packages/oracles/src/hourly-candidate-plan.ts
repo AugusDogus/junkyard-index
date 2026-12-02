@@ -14,7 +14,15 @@ type Hidden = BuyerAccess["hiddenSources"];
 
 function effectiveSpec(page: Page, hidden: Hidden) {
   return Effect.gen(function* () {
-    if (page.request.indexName !== "vehicles") return "replica-sort";
+    // With no text, the newest virtual replica uses the same two arrival
+    // ranks as the primary. Only the observed first-24 shape is enrolled.
+    const firstNewest =
+      page.request.indexName === "vehicles_newest" &&
+      !page.request.query?.trim() &&
+      page.effectivePage === 0 &&
+      page.effectiveHitsPerPage === 24;
+
+    if (page.request.indexName !== "vehicles" && !firstNewest) return "replica-sort";
 
     if (hidden.length && page.effectiveHitsPerPage > 100) return "hidden-page-above-worker-limit";
 
