@@ -621,7 +621,7 @@ and Lighthouse have separate gates.
 ### Private Lighthouse measurements
 
 For a browser measurement on the private Marketing Worker, set the rollout
-grant's optional `pages` array to the exact directory paths in the sample.
+grant's optional `pages` array to the exact page paths in the sample.
 For example, `["/pricing", "/cars/ford"]` permits those two documents for
 the grant's existing 15-minute lifetime. For model and yard detail pages,
 name the complete path, such as `/junkyards/michigan/parts-galore-detroit`.
@@ -634,3 +634,20 @@ side on the same idle VM. Retain the reports, scores and network results for
 each route. Compare medians only after verifying the requested HTML, stable
 assets, identical device settings and complete page loads. Revoke the grant
 and verify that the retired bearer receives HTTP 401.
+
+For the signed-out map, use `pages: ["/map"]` and an empty query list.
+Compare the two live pages with fresh first-party browser profiles and the
+same unexpired OpenStreetMap tile responses from the ordinary mobile and
+desktop map views. Restrict the measurement VM to the two site origins
+during scoring. Preserve the tile response hashes, expiry times and sizes.
+For each scored load, verify every expected viewport tile completed with
+HTTP 200 and the original PNG byte count. Compare the map in the final
+Lighthouse screenshot with the ordinary browser screenshot. This measures
+a cold first-party load with cached map tiles. Record cold tile-service
+timings separately when available.
+
+On December 2, 2026 the signed-out map at Vercel revision `531f5f0cd`
+and the private Worker built from `3b9aad404` both scored 100 on mobile
+and 96 on desktop. Each median covers five runs on Lighthouse 13.6.0 and
+Chrome 145.0.7632.6. All 20 reports contained the complete map and every
+expected PNG, with 16 distinct tiles on mobile and 28 on desktop.
