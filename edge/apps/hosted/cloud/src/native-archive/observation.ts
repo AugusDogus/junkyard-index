@@ -32,7 +32,11 @@ const photo = {
 export const redirectStatus = Schema.Literals([301, 302, 303, 307, 308]);
 
 const outcome = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("document"), ...retained }),
+  Schema.Struct({
+    kind: Schema.Literal("document"),
+    ...retained,
+    chesterfieldCatalogTargetSha256: Schema.optionalKey(digest),
+  }),
   Schema.Struct({ kind: Schema.Literal("observation"), ...retained }),
   Schema.Struct({ kind: Schema.Literal("negative"), status: Schema.Literal(404) }),
   Schema.Struct({

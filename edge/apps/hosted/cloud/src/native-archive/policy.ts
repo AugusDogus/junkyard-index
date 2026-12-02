@@ -159,7 +159,22 @@ function autoRecycler(a: NativeAttempt, u: URL): Policy | null {
     : null;
 }
 
-export function archivePolicy(a: NativeAttempt): Policy | null {
+const chesterfieldCatalog = "https://chesterfieldauto.com/search-our-inventory-by-location";
+const selectedMake = /^\?SelectedMake\.Id=[1-9][0-9]{0,5}$/;
+
+export function isChesterfieldCatalog(a: NativeAttempt) {
+  return (
+    a.source === "chesterfield" &&
+    !a.localYards.length &&
+    a.url.startsWith(chesterfieldCatalog) &&
+    selectedMake.test(a.url.slice(chesterfieldCatalog.length))
+  );
+}
+
+export function archivePolicy(
+  a: NativeAttempt,
+  operation: "upload" | "replay" = "upload",
+): Policy | null {
   const u = new URL(a.url);
 
   if (a.source === "hollanderstores") return hollanderCardPolicy(a);
@@ -171,7 +186,8 @@ export function archivePolicy(a: NativeAttempt): Policy | null {
   if (
     a.source === "chesterfield" &&
     !a.localYards.length &&
-    (u.href === "https://chesterfieldauto.com/search-our-inventory-by-location" ||
+    (isChesterfieldCatalog(a) ||
+      (operation === "replay" && a.url === chesterfieldCatalog) ||
       (a.method === "GET" && u.href === "https://chesterfieldauto.com/newest-cars"))
   ) {
     return { media: ["text/html"], limit: 8_000_000, retain: true, optional404: false };

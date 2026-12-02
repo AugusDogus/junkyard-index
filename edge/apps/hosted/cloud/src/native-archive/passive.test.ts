@@ -16,7 +16,7 @@ const catalog: NativeAttempt = {
   attemptId: crypto.randomUUID(),
   logicalKeySha256: sha256("catalog:1:2"),
   method: "POST",
-  url: "https://chesterfieldauto.com/search-our-inventory-by-location",
+  url: "https://chesterfieldauto.com/search-our-inventory-by-location?SelectedMake.Id=298",
   requestBodySha256: sha256("form-with-rotating-test-token"),
   localYards: [],
 };
@@ -149,6 +149,129 @@ function fixture() {
       Effect.runPromiseExit(readObservedAttempt(provenance(a), store, archive)),
   };
 }
+
+test("archives only the exact catalog request sent for a selected make", async () => {
+  const f = fixture();
+  const base = "https://chesterfieldauto.com/search-our-inventory-by-location";
+
+  for (const method of ["GET", "POST"] as const) {
+    const request = {
+      ...catalog,
+      method,
+      requestBodySha256: method === "GET" ? sha256("") : catalog.requestBodySha256,
+    };
+
+    for (const query of [
+      "",
+      "?",
+      "?SelectedMake.Id=0",
+      "?SelectedMake.Id=000298",
+      "?SelectedMake.Id=1000000",
+      "?SelectedMake.Id=%32%39%38",
+      "?SelectedMake%2EId=298",
+      "?selectedmake.id=298",
+      "?SelectedMake.Id=298&SelectedMake.Id=298",
+      "?SelectedMake.Id=298&sort=1",
+      "?SelectedMake.Id=298&",
+    ]) {
+      expect((await f.send({ ...request, url: base + query }, html, "text/html", 200)).status).toBe(
+        415,
+      );
+    }
+
+    for (const make of ["1", "287", "298", "999999"]) {
+      const attempt = {
+        ...request,
+        attemptId: crypto.randomUUID(),
+        url: base + "?SelectedMake.Id=" + make,
+      };
+
+      expect((await f.send(attempt, html, "text/html", 200)).status).toBe(204);
+      expect(Exit.isSuccess(await f.read(attempt))).toBe(true);
+      expect(Exit.isFailure(await f.read({ ...attempt, requestBodySha256: sha256("other") }))).toBe(
+        true,
+      );
+    }
+  }
+});
+
+test("a photo requires its own run's authenticated catalog POST as parent", async () => {
+  const f = fixture();
+
+  const photo: NativeAttempt = {
+    ...catalog,
+    method: "GET",
+    url: photoUrl,
+    localYards: ["Fort Lee"],
+    requestBodySha256: sha256(""),
+    attemptId: crypto.randomUUID(),
+  };
+
+  const headers = {
+    "x-native-donor": JSON.stringify(donor),
+    "x-native-decoded-sha256": sha256(image),
+  };
+
+  expect((await f.send(photo, image, "image/png", 200, headers)).status).toBe(415);
+
+  for (const parent of [
+    { ...catalog, method: "GET" as const, requestBodySha256: sha256("") },
+    {
+      ...catalog,
+      method: "GET" as const,
+      url: "https://chesterfieldauto.com/newest-cars",
+      requestBodySha256: sha256(""),
+    },
+    { ...catalog, runId: crypto.randomUUID() },
+  ]) {
+    const attempt = { ...parent, attemptId: crypto.randomUUID() };
+    expect((await f.send(attempt, html, "text/html", 200)).status).toBe(204);
+    expect(
+      (
+        await f.send(photo, image, "image/png", 200, {
+          ...headers,
+          "x-native-donor": JSON.stringify({ ...donor, catalogAttemptId: attempt.attemptId }),
+        })
+      ).status,
+    ).toBe(415);
+  }
+
+  expect((await f.send(catalog, html, "text/html", 200)).status).toBe(204);
+  const parent = f.rows.get(catalog.attemptId);
+
+  if (!parent || parent.witness.outcome.kind !== "document")
+    throw new Error("Missing fixture catalog");
+
+  const legacy = {
+    ...parent,
+    witness: {
+      ...parent.witness,
+      outcome: {
+        kind: "document" as const,
+        status: 200 as const,
+        contentType: "text/html",
+        sha256: sha256(html),
+        size: Buffer.byteLength(html),
+      },
+    },
+  };
+
+  f.rows.set(catalog.attemptId, legacy);
+  expect(Exit.isSuccess(await f.read(catalog))).toBe(true);
+  expect((await f.send(photo, image, "image/png", 200, headers)).status).toBe(415);
+
+  for (const identity of [
+    { ...parent.identity, targetSha256: sha256("other") },
+    { ...parent.identity, attemptId: crypto.randomUUID() },
+    { ...parent.identity, source: "pullapart" as const },
+  ]) {
+    f.rows.set(catalog.attemptId, { ...parent, identity });
+    expect((await f.send(photo, image, "image/png", 200, headers)).status).toBe(415);
+  }
+
+  f.rows.set(catalog.attemptId, parent);
+  expect((await f.send(photo, image, "image/png", 200, headers)).status).toBe(204);
+});
 
 test("binds each physical redirect to the catalog donor, previous Location, run and terminal decoded bytes", async () => {
   for (const status of [301, 302, 303, 307, 308]) {

@@ -10,7 +10,7 @@ import {
   type ObservationStore,
   type Witness,
 } from "./observation.ts";
-import { archivePolicy } from "./policy.ts";
+import { archivePolicy, isChesterfieldCatalog } from "./policy.ts";
 
 const emptyHash = sha256("");
 
@@ -155,6 +155,12 @@ export function receiveObservedAttempt<E, F>(
     if (sha256(bytes) !== response.sha256 || (photo && !matchesPhoto(bytes, response.contentType)))
       return reply(400);
 
+    // The receipt identifies the catalog POST even after its private URL is discarded.
+    const catalog =
+      attempt.method === "POST" && isChesterfieldCatalog(attempt)
+        ? { chesterfieldCatalogTargetSha256: identity.targetSha256 }
+        : {};
+
     const fields = {
       status: 200 as const,
       contentType: response.contentType,
@@ -166,7 +172,7 @@ export function receiveObservedAttempt<E, F>(
     // upload stays unreadable until an identical retry verifies the stored bytes.
     const outcome = photo
       ? { kind: "photo" as const, ...fields, ...photo }
-      : { kind: "document" as const, ...fields };
+      : { kind: "document" as const, ...fields, ...catalog };
 
     if (!(yield* record(outcome))) return reply(409);
 

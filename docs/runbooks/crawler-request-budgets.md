@@ -229,8 +229,11 @@ bytes and browser keys with the source. PYP uses its existing source-owned
 checkpoint and private receiver. Only its extracted location JSON and
 original Filter bodies enter its archive.
 
-Chesterfield catalog GETs and form POSTs carry an empty yard list and accept
-text/html through 8,000,000 bytes. A photo GET names exactly one of Richmond,
+Chesterfield catalog GETs and form POSTs use the exact query `?SelectedMake.Id=<id>`
+on `/search-our-inventory-by-location`, where the make ID is one to six decimal
+digits with a nonzero first digit. Both carry an empty yard list and accept
+text/html through 8,000,000 bytes. The separate `/newest-cars` control uses GET.
+A photo GET names exactly one of Richmond,
 Fort Lee and Southside. Supply `x-native-donor` as JSON with yard, 12-digit
 stock, catalogAttemptId, catalogSha256 (response bytes) and originalTargetSha256.
 The first send must match the chosen signed YardSmart image in that donor's

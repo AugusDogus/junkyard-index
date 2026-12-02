@@ -228,3 +228,42 @@ test("AutoRecycler binds exact directory, grouped ranks and legacy lookup shapes
     archivePolicy({ ...base, url: "https://ario.autorecycler.io/assets/index-fixture.js" })?.retain,
   ).toBe(false);
 });
+
+test("a finished legacy Chesterfield catalog remains replayable by its original target", async () => {
+  const attempt: NativeAttempt = {
+    ...directory,
+    source: "chesterfield",
+    method: "POST",
+    url: "https://chesterfieldauto.com/search-our-inventory-by-location",
+    requestBodySha256: sha256("form"),
+  };
+
+  const bytes = new TextEncoder().encode("<table></table>");
+
+  const receipt = {
+    status: 200,
+    contentType: "text/html",
+    sha256: sha256(bytes),
+    bytes: bytes.length,
+  };
+
+  const authority: ArchiveAuthority<never> = {
+    pending: () => Effect.succeed(false),
+    accept: () => Effect.succeed(false),
+    finished: () =>
+      Effect.succeed({
+        status: 200,
+        admittedAt: "2026-12-01T00:00:00Z",
+        finishedAt: "2026-12-01T00:00:01Z",
+        document: receipt,
+      }),
+  };
+
+  expect(archivePolicy(attempt)).toBeNull();
+
+  const read = await Effect.runPromise(
+    readVerifiedNativeAttempt(attempt, authority, { readIfSize: () => Effect.succeed(bytes) }),
+  );
+
+  expect(read.kind).toBe("document");
+});
