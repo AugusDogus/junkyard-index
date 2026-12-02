@@ -1,3 +1,5 @@
+export const VINPLUS_MINIMUM_INVENTORY = 2498;
+
 export const VINPLUS_API = "https://inventory-search-api-581547763015.us-central1.run.app";
 
 type VinplusYard = {

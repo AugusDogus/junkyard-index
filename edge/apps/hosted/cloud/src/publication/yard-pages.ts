@@ -5,6 +5,16 @@ import { CensusVehicle, CensusYard, type CensusPlan } from "./contracts.ts";
 import { conflict } from "./source-policy.ts";
 import { reconcileYardInventory, refreshYardFacets } from "./reconcile-yard.ts";
 
+// The pinned legacy priority list puts these six immediately after Bristol and before VinPlus.
+const higherPriorityThanVinplus = new Set([
+  "alshned",
+  "hollanderstores",
+  "cstruck",
+  "heavytruckparts",
+  "allied",
+  "byot",
+]);
+
 function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: number | null) {
   if (missing !== null) return false;
 
@@ -29,6 +39,8 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
       return keepsChesterfieldVin(old);
     case "hollanderstores":
       return old === "alshned" || keepsBristolVin(old, missing);
+    case "vinplus":
+      return higherPriorityThanVinplus.has(old) || keepsBristolVin(old, missing);
   }
 }
 

@@ -1,6 +1,6 @@
 import { Context, Effect, Schema } from "effect";
 import { VinplusRejected } from "./error.ts";
-import { VINPLUS_TENANTS } from "./roster.ts";
+import { VINPLUS_MINIMUM_INVENTORY, VINPLUS_TENANTS } from "./roster.ts";
 import { vinplusSnapshot } from "./snapshot.ts";
 import {
   traverseVinplusYard,
@@ -11,7 +11,6 @@ import {
 export const VINPLUS_MAX_REQUESTS = 2048;
 export const VINPLUS_MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
 const VINPLUS_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
-const VINPLUS_MINIMUM_INVENTORY = 2498;
 
 export class VinplusReceiptUnavailable extends Schema.TaggedError<VinplusReceiptUnavailable>()(
   "VinplusReceiptUnavailable",
@@ -55,6 +54,7 @@ export function runVinplusCensus(startedAt: number, previousAcceptedCount: numbe
     const documents = yield* VinplusDocuments;
     const byVin = new Map<string, string>();
     const observedVins = new Set<string>();
+    const rejectedPresence: { vin: string; locationCode: string }[] = [];
 
     const accounting = {
       recordsProcessed: 0,
@@ -108,7 +108,10 @@ export function runVinplusCensus(startedAt: number, previousAcceptedCount: numbe
         vehicles.push(vehicle);
       }
 
-      for (const vin of snapshot.observedVins) observedVins.add(vin);
+      for (const vin of new Set(snapshot.observedVins)) {
+        observedVins.add(vin);
+        rejectedPresence.push({ vin, locationCode: code });
+      }
 
       accounting.recordsProcessed += snapshot.accounting.recordsProcessed;
       accounting.recordsRejected += snapshot.accounting.recordsRejected;
@@ -131,6 +134,7 @@ export function runVinplusCensus(startedAt: number, previousAcceptedCount: numbe
     return {
       vehicles,
       observedVins: [...observedVins].sort(),
+      rejectedPresence,
       yards: VINPLUS_TENANTS.map((tenant) => tenant.yard),
       accounting,
       warnings,
