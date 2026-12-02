@@ -62,6 +62,11 @@ When T3 Code thread orchestration is available and the repair can be separated f
 
 ## Parallel rewrite
 
+Run PlanetScale migrations with `bun run --cwd edge/apps/hosted/cloud migrate:operator apply`.
+Use its `check` operation to validate the protected binding. Inspect the database
+through the read-only connection. Keep connection URLs, environment file contents,
+and provider password responses out of chat and tool output.
+
 Read `docs/rewrite-plan.md` at the start of each phase. Run
 `bash scripts/rewrite/pull-references.sh` to populate the ignored
 `.reference/` directory at the revisions in `references.lock.json`.

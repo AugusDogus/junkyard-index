@@ -23,6 +23,7 @@
     "plan": "alchemy plan --profile junkyard-index-rewrite",
     "deploy": "alchemy deploy --profile junkyard-index-rewrite",
     "migrate": "bun src/migrate.ts",
+    "migrate:operator": "bun --no-env-file scripts/operator-migrate.ts",
     "seed:inventory": "bun src/seed-inventory.ts",
     "reconcile:inventory": "bun src/reconcile-inventory.ts",
     "seed:car-catalog": "bun src/seed-car-catalog.ts",
