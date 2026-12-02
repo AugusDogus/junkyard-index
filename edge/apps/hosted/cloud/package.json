@@ -40,7 +40,8 @@
     "verify:transferred-session": "bun scripts/verify-transferred-session.ts",
     "check:alert-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-alert-transfer.sh",
     "check:auth-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-auth-transfer.sh",
-    "verify:account-session": "bun scripts/verify-account-session.ts"
+    "verify:account-session": "bun scripts/verify-account-session.ts",
+    "check:billing-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-billing-transfer.sh"
   },
   "dependencies": {
     "@alchemy.run/better-auth": "2.0.0-beta.80",

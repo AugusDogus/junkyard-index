@@ -1,3 +1,7 @@
+import { requireUnarmedBilling } from "../billing-transfer/fence.ts";
+import type { BillingCapture } from "../billing-transfer/capture.ts";
+import { billingHistory } from "../billing-transfer/history.ts";
+import { prepareBillingReplay } from "../billing-transfer/replay.ts";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { openSqlite, type AuthSqlite } from "../auth-transfer/sqlite.ts";
@@ -63,12 +67,19 @@ export const replayAlerts = Effect.fnUntraced(function* (
   capture: Capture,
   auth: Snapshot,
   path: string,
+  billing?: BillingCapture,
 ) {
   const sql = yield* SqlClient.SqlClient;
 
   return yield* sql.withTransaction(
     Effect.gen(function* () {
       yield* lockForRollback;
+
+      if (billing && billing.authGeneration !== capture.authGeneration)
+        return yield* failed("Billing and alert archives belong to different account generations.");
+      const ledger = billing ? yield* billingHistory(billing) : null;
+
+      if (!ledger) yield* requireUnarmedBilling;
 
       const [base] = yield* sql<{
         generation: string;
@@ -161,6 +172,11 @@ export const replayAlerts = Effect.fnUntraced(function* (
                 throw failed("An alert cascade lost its explicit journal tombstone.");
             }
 
+            const restoreBilling =
+              billing && ledger
+                ? prepareBillingReplay(db, billing, ledger.history, ledger.final)
+                : null;
+
             const account = replayAuthImage(
               db,
               capture.authGeneration,
@@ -180,6 +196,7 @@ export const replayAlerts = Effect.fnUntraced(function* (
                 "Final alert readback, owner closure or publication cursor differs. Replay was rolled back.",
               );
             const watermark = events.at(-1)?.ordinal ?? 0;
+            const billingResult = restoreBilling?.();
             db.prepare(
               "INSERT INTO jyi_alert_replay VALUES(1,?,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET watermark=excluded.watermark,receipt=excluded.receipt,dependency=excluded.dependency,publication=excluded.publication",
             ).run(id, watermark, result, localDependencies(db), final.publication);
@@ -190,6 +207,7 @@ export const replayAlerts = Effect.fnUntraced(function* (
               applied: pending.length,
               publicationReceipts: future.length,
               authChanges: account.applied,
+              billing: billingResult,
               horizon: final,
               tables: alertReceipts(readAlerts(db)),
             };

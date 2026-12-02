@@ -1,3 +1,4 @@
+import { requireUnarmedBilling } from "../billing-transfer/fence.ts";
 import { openSqlite, type AuthSqlite } from "./sqlite.ts";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
@@ -98,6 +99,7 @@ export const replayAuth = Effect.fnUntraced(function* (baseline: Snapshot, targe
   return yield* sql.withTransaction(
     Effect.gen(function* () {
       yield* lockAuthTables("SHARE");
+      yield* requireUnarmedBilling;
 
       const [base] = yield* sql<{
         generation: string;
