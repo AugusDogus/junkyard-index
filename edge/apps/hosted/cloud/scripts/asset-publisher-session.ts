@@ -17,6 +17,7 @@ const session = Schema.Struct({
 export const assetPublisherSession = Effect.fnUntraced(function* (
   accountId: string,
   bucket: string,
+  purpose: "dashboard" | "donor-photos" = "dashboard",
 ) {
   if (accountId !== "2eb48085dd191ee2016d4a0d28498a68")
     return yield* new AssetSessionUnavailable({
@@ -44,7 +45,7 @@ export const assetPublisherSession = Effect.fnUntraced(function* (
     bucket,
     parentAccessKeyId: parent.id,
     permission: "object-read-write",
-    prefixes: ["v1/assets/", "v1/_astro/"],
+    prefixes: purpose === "dashboard" ? ["v1/assets/", "v1/_astro/"] : ["donor-photos/"],
     ttlSeconds: 900,
   }).pipe(
     withoutRetries,
