@@ -3,6 +3,7 @@ import { PgClient } from "@effect/sql-pg";
 import { ChainCapture } from "@junkyard-index/inventory/chain-directory";
 import { MakeCapture, MakePages, makePages } from "@junkyard-index/inventory/make-pages";
 import { makeRoutes } from "@junkyard-index/inventory/make-route";
+import { readMakeRollups } from "./make-rollups.ts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Config, Effect, Schema } from "effect";
@@ -50,29 +51,8 @@ const seed = Effect.gen(function* () {
       yield* sql`LOCK TABLE inventory.vehicle, inventory.yard IN SHARE MODE`;
       const yards = yield* verifiedDirectoryYards(directory);
 
-      const rows = yield* Schema.decodeUnknownEffect(
-        Schema.Array(
-          Schema.Struct({
-            source: Schema.String,
-            code: Schema.String,
-            make: Schema.String,
-            model: Schema.String,
-            count: Schema.Int,
-            lo: Schema.Int,
-            hi: Schema.Int,
-          }),
-        ),
-      )(
-        yield* sql`SELECT source, location_code as code, make, model, count(*)::int AS count,
-      min(year) AS lo, max(year) AS hi FROM inventory.vehicle WHERE missing_since_at IS NULL
-      GROUP BY source,location_code,make,model ORDER BY source COLLATE "C", location_code COLLATE "C", make COLLATE "C", model COLLATE "C"`,
-      );
-
       const pages = yield* Schema.decodeUnknownEffect(MakePages)(
-        makePages(
-          { ...directory, yards },
-          rows.map((row) => [row.source, row.code, row.make, row.model, row.count, row.lo, row.hi]),
-        ),
+        makePages({ ...directory, yards }, yield* readMakeRollups),
       );
 
       if (!isDeepStrictEqual(pages, expected))
