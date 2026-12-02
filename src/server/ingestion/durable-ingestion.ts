@@ -203,7 +203,8 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
       step.runId,
       env.BLOB_READ_WRITE_TOKEN,
     );
-    if (!ports) return fetchDurableSourceChunk(cursor, row52Run, step, urgiisRun);
+    if (!ports)
+      return fetchDurableSourceChunk(cursor, row52Run, step, urgiisRun);
     const { value, receipt } = await captureChesterfieldChunk(
       step,
       wireHash(JSON.stringify(cursor)),
@@ -320,7 +321,12 @@ export async function runDurableSourceChunk<
       ? { ...config, runId: params.runId, schedule: scheduled.scheduleKey }
       : undefined;
   const fetchChunk = () =>
-    fetchWithCrawlEvidence(params.cursor, params.deliveryStep, row52Run, urgiisRun);
+    fetchWithCrawlEvidence(
+      params.cursor,
+      params.deliveryStep,
+      row52Run,
+      urgiisRun,
+    );
   let sealPypChunk: SealPypChunk | undefined;
   const capture = async () => {
     const key = env.PYP_NATIVE_ARCHIVE_KEY;

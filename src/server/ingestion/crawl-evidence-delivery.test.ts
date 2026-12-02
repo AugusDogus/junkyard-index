@@ -19,7 +19,7 @@ test("delivery retries the identical report after a lost acknowledgement", async
     if (bodies.length === 1) throw new Error("acknowledgement lost");
     return new Response(null, { status: 204 });
   };
-  await deliverCrawlEvidence(
+  const delivered = await deliverCrawlEvidence(
     { url: "https://collector.example/v1/crawl-reports", key: "fixture" },
     "yard",
     traffic.rows(),
@@ -27,6 +27,8 @@ test("delivery retries the identical report after a lost acknowledgement", async
   );
   expect(bodies).toHaveLength(2);
   expect(bodies[0]).toBe(bodies[1]);
+  const body = z.object({ id: z.uuid() }).parse(JSON.parse(String(bodies[0])));
+  expect(delivered).toEqual([body.id]);
 });
 
 test("keeps all physical sends when the per-chunk timing allowance is full", () => {
@@ -60,7 +62,7 @@ test("records all planned reports before sending and each terminal after final a
   const changes: string[] = [];
   const ids: string[] = [];
   const statuses = [503, 201, 403];
-  await deliverCrawlEvidence(
+  const delivered = await deliverCrawlEvidence(
     { url: "https://collector.example", key: "fixture" },
     "alshned",
     traffic.rows(),
@@ -76,6 +78,7 @@ test("records all planned reports before sending and each terminal after final a
       changes.push(value.kind);
     },
   );
+  expect(delivered).toBeNull();
   expect(changes).toEqual([
     "plan",
     "send",
@@ -103,7 +106,7 @@ test("records all planned reports before sending and each terminal after final a
 
 test("emits a zero-report plan when the source makes no requests", async () => {
   const receipts: unknown[] = [];
-  await deliverCrawlEvidence(
+  const delivered = await deliverCrawlEvidence(
     { url: "https://collector.example", key: "fixture" },
     "alshned",
     [],
@@ -114,5 +117,6 @@ test("emits a zero-report plan when the source makes no requests", async () => {
       receipts.push(value);
     },
   );
+  expect(delivered).toEqual([]);
   expect(receipts).toEqual([{ kind: "plan", batches: [] }]);
 });
