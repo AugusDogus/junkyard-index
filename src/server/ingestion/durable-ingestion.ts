@@ -40,6 +40,7 @@ import { CrawlTraffic, crawlTraffic } from "./crawl-traffic";
 import { observeCrawlHttp } from "./crawl-http-observer";
 import { deliverCrawlEvidence } from "./crawl-evidence-delivery";
 import { configuredBristolMode, type BristolRun } from "./bristol-run";
+import { row52CaptureConfig, type Row52Run } from "./row52-capture";
 import { fetchDurableSourceChunk } from "./durable-source-fetch";
 import { IngestionDay } from "./ingestion-day";
 import type { IngestionPassPlan } from "./ingestion-pass-orchestrator";
@@ -162,21 +163,23 @@ export function attachDurableIngestionWorkflow(
 async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
   cursor: DurableCursorFor<Source>,
   bristolRun?: BristolRun,
+  row52Run?: Row52Run,
 ) {
   const url = env.CRAWL_EVIDENCE_URL;
   const key = env.CRAWL_EVIDENCE_KEY;
-  if (!url && !key) return fetchDurableSourceChunk(cursor, bristolRun);
+  if (!url && !key)
+    return fetchDurableSourceChunk(cursor, bristolRun, row52Run);
   if (!url || !key) {
     console.error(
       "Crawl evidence configuration is incomplete. Set both CRAWL_EVIDENCE_URL and CRAWL_EVIDENCE_KEY before measuring request rates.",
     );
-    return fetchDurableSourceChunk(cursor, bristolRun);
+    return fetchDurableSourceChunk(cursor, bristolRun, row52Run);
   }
   observeCrawlHttp();
   const traffic = new CrawlTraffic();
   try {
     return await crawlTraffic.run(traffic, () =>
-      fetchDurableSourceChunk(cursor, bristolRun),
+      fetchDurableSourceChunk(cursor, bristolRun, row52Run),
     );
   } finally {
     await deliverCrawlEvidence({ url, key }, cursor.source, traffic.rows());
@@ -213,35 +216,46 @@ export async function runDurableSourceChunk<
             .slice(0, 10),
         }
       : undefined;
-  const fetched = await fetchWithCrawlEvidence(params.cursor, bristolRun).catch(
-    async (error: unknown) => {
-      const deferral = ProviderChunkClock.deferralOf(error);
-      if (deferral)
-        return {
-          status: "deferred" as const,
-          cursor: params.cursor,
-          message: `${params.cursor.source}: ${deferral.message}`,
-        };
-      const rejection = validationRejectionKind(error);
-      if (rejection === null) throw error;
-      return repository.markSourceFailed({
-        runId: params.runId,
-        source: params.cursor.source,
-        message:
-          error instanceof Error
+  const row52Run =
+    params.cursor.source === "row52" && row52CaptureConfig()
+      ? {
+          runId: params.runId,
+          day: (await repository.getRun(params.runId)).startedAt
+            .toISOString()
+            .slice(0, 10),
+        }
+      : undefined;
+  const fetched = await fetchWithCrawlEvidence(
+    params.cursor,
+    bristolRun,
+    row52Run,
+  ).catch(async (error: unknown) => {
+    const deferral = ProviderChunkClock.deferralOf(error);
+    if (deferral)
+      return {
+        status: "deferred" as const,
+        cursor: params.cursor,
+        message: `${params.cursor.source}: ${deferral.message}`,
+      };
+    const rejection = validationRejectionKind(error);
+    if (rejection === null) throw error;
+    return repository.markSourceFailed({
+      runId: params.runId,
+      source: params.cursor.source,
+      message:
+        error instanceof Error
+          ? error.message
+          : typeof error === "object" &&
+              error !== null &&
+              "message" in error &&
+              typeof error.message === "string"
             ? error.message
-            : typeof error === "object" &&
-                error !== null &&
-                "message" in error &&
-                typeof error.message === "string"
-              ? error.message
-              : "Provider validation rejected the frozen crawl; inspect the saved source evidence before retrying.",
-        // A transient rejection fails the source like any failure, so it
-        // retries after the usual delay; a deterministic one ends its day.
-        validationRejected: rejection === "deterministic",
-      });
-    },
-  );
+            : "Provider validation rejected the frozen crawl; inspect the saved source evidence before retrying.",
+      // A transient rejection fails the source like any failure, so it
+      // retries after the usual delay; a deterministic one ends its day.
+      validationRejected: rejection === "deterministic",
+    });
+  });
   if (!("vehicles" in fetched)) return fetched;
   const result = await repository.checkpointChunk({
     runId: params.runId,

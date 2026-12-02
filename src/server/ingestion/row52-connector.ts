@@ -6,6 +6,7 @@ import type { Row52Image, Row52Location, Row52Vehicle } from "~/lib/types";
 import type { ConnectorChunkResult } from "./connector-chunk";
 import type { Row52DurableCursor } from "./durable-source";
 import { Row52ProviderError } from "./errors";
+import type { Row52Capture } from "./row52-capture";
 import { fetchRow52OData } from "./row52-transport";
 import {
   normalizeCanonicalColor,
@@ -135,10 +136,12 @@ export const Row52VehicleSchema = Schema.Struct({
 
 function fetchRow52LocationsEffect(
   excludedLocationIds: ReadonlySet<number>,
+  capture?: Row52Capture,
 ): Effect.Effect<Map<number, Row52Location>, Error> {
   const fetchPage = (skip: number) =>
     fetchRow52OData({
       endpoint: API_ENDPOINTS.ROW52_LOCATION_SEARCH,
+      dispatch: capture?.document([]),
       queryString: buildQuery({
         filter: { isPublishable: true },
         orderBy: "name asc",
@@ -269,10 +272,12 @@ function fetchVehiclePageEffect(
   includeCount: boolean,
   locationIds: ReadonlyArray<number>,
   chunkIndex: number,
+  capture?: Row52Capture,
 ): Effect.Effect<Row52VehiclesPage, Error> {
   const queryString = buildVehicleQuery(skip, includeCount, locationIds);
   return fetchRow52OData({
     endpoint: API_ENDPOINTS.ROW52_VEHICLES,
+    dispatch: capture?.document(locationIds),
     yard: locationIds.length === 1 ? locationIds[0]?.toString() : undefined,
     queryString,
     itemSchema: Row52VehicleSchema,
@@ -363,6 +368,7 @@ export function streamRow52Inventory<E, R>(options: {
   onYards?: OnYards;
   cursor?: Row52DurableCursor;
   excludedLocationIds?: ReadonlySet<number>;
+  capture?: Row52Capture;
   maxPages?: number;
 }): Effect.Effect<Row52StreamResult, Row52ProviderError | E, R> {
   return Effect.gen(function* () {
@@ -381,6 +387,7 @@ export function streamRow52Inventory<E, R>(options: {
     yield* Effect.logInfo("[Row52] Fetching locations...");
     const locationMap = yield* fetchRow52LocationsEffect(
       options.excludedLocationIds ?? new Set(),
+      options.capture,
     ).pipe(
       Effect.mapError((cause) => new Row52ProviderError({ skip: -1, cause })),
     );
@@ -439,6 +446,7 @@ export function streamRow52Inventory<E, R>(options: {
           pagesFetchedForGroup === 0,
           locationIds,
           groupIndex,
+          options.capture,
         ).pipe(
           Effect.mapError(
             (cause) =>
