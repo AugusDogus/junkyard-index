@@ -10,11 +10,11 @@ export type CrawlOutcome =
   | { readonly kind: "unanswered" }
   | { readonly kind: "cached" };
 
-type BristolAttempt = {
+type TimedAttempt = {
   readonly utcDay: number;
   readonly host: string;
   readonly transport: "http";
-  readonly yard: "bristol";
+  readonly yard: "bristol" | "tulsa";
   readonly count: 1;
   outcome: CrawlOutcome;
   timing: [number, number | null];
@@ -31,27 +31,27 @@ type TrafficRow = {
 };
 
 export class CrawlTraffic {
-  readonly #attempts: BristolAttempt[] = [];
+  readonly #attempts: TimedAttempt[] = [];
   readonly #rows = new Map<string, TrafficRow>();
 
-  rows(): readonly (TrafficRow | BristolAttempt)[] {
+  rows(): readonly (TrafficRow | TimedAttempt)[] {
     return [
       ...this.#rows.values(),
       ...this.#attempts.map(
-        (r): BristolAttempt => ({ ...r, timing: [r.timing[0], r.timing[1]] }),
+        (r): TimedAttempt => ({ ...r, timing: [r.timing[0], r.timing[1]] }),
       ),
     ];
   }
 
   /** Keep one report's worth of physical timings per chunk. Excess sends still count. */
-  bristolDispatch(host: string, sentAt: number) {
+  timedDispatch(host: string, yard: TimedAttempt["yard"], sentAt: number) {
     if (this.#attempts.length === 256)
       return { settle: this.dispatch(host, "http", sentAt) };
-    const row: BristolAttempt = {
+    const row: TimedAttempt = {
       utcDay: Math.floor(sentAt / 86_400_000),
       host,
       transport: "http",
-      yard: "bristol",
+      yard,
       count: 1,
       outcome: { kind: "unanswered" },
       timing: [sentAt, null],

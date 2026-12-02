@@ -1,4 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import { channel } from "node:diagnostics_channel";
+import { observeCrawlHttp } from "./crawl-http-observer";
+import { crawlTraffic, CrawlTraffic } from "./crawl-traffic";
 import { Clock, Effect, Fiber, TestClock, TestContext } from "effect";
 import {
   CHASENCARS_MAX_BODY_BYTES,
@@ -34,6 +37,52 @@ test("Chase N Cars performs one bounded manual GET and consumes its full native 
   expect(calls).toHaveLength(1);
   expect(calls[0]?.redirect).toBe("manual");
   expect(calls[0]?.signal?.aborted).toBe(true);
+});
+test("the ordinary Tulsa reader reports its own wire sends and optional completion times", async () => {
+  observeCrawlHttp();
+  const previous = process.env.TULSA_CRAWL_TIMING;
+  const traffic = new CrawlTraffic();
+  const origin = new URL(url).origin;
+  stub(async () => {
+    const own = { origin };
+    const foreign = { origin: "https://example.org" };
+    for (const request of [own, foreign]) {
+      channel("undici:request:create").publish({ request });
+      channel("undici:client:sendHeaders").publish({ request });
+      channel("undici:request:headers").publish({
+        request,
+        response: { statusCode: 200, headers: [] },
+      });
+      channel("undici:request:trailers").publish({ request });
+    }
+    return new Response("native", { headers: { "content-type": "text/html" } });
+  });
+  try {
+    for (const timing of ["false", "true"]) {
+      process.env.TULSA_CRAWL_TIMING = timing;
+      await crawlTraffic.run(traffic, () =>
+        Effect.runPromise(readChasencarsPage(url, direct)),
+      );
+    }
+    const own = traffic
+      .rows()
+      .filter((row) => row.host === "chasencarsauto.com");
+    expect(own).toHaveLength(2);
+    expect(own.every((row) => row.yard === "tulsa" && row.count === 1)).toBe(
+      true,
+    );
+    const timed = own.filter((row) => "timing" in row);
+    expect(timed).toHaveLength(1);
+    expect(timed[0]?.timing).toEqual([expect.any(Number), expect.any(Number)]);
+    const foreign = traffic.rows().filter((row) => row.host === "example.org");
+    expect(foreign).toHaveLength(1);
+    expect(foreign[0]).toMatchObject({ count: 2 });
+    expect(foreign[0]).not.toHaveProperty("yard");
+    expect(foreign[0]).not.toHaveProperty("timing");
+  } finally {
+    if (previous === undefined) delete process.env.TULSA_CRAWL_TIMING;
+    else process.env.TULSA_CRAWL_TIMING = previous;
+  }
 });
 test("Chase N Cars refuses foreign/detail destinations, denied/challenge/status boundaries, partial bytes and unknown outcomes without retry", async () => {
   let calls = 0;
