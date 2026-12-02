@@ -1,0 +1,149 @@
+import { z } from "zod";
+import { crawlTraffic } from "./crawl-traffic";
+
+const BudgetOrigin = z
+  .string()
+  .regex(
+    /^https:\/\/junkyard-index-rewrite-crawlbu[a-z0-9-]+\.augusdogus\.workers\.dev$/,
+  );
+const Key = z.string().regex(/^[0-9a-f]{64}$/);
+const Decision = z.discriminatedUnion("decision", [
+  z
+    .object({
+      decision: z.literal("send"),
+      validForMs: z.number().int().min(1).max(1000),
+    })
+    .strict(),
+  z.object({ decision: z.literal("defer") }).strict(),
+]);
+
+export type CrawlBudget = { origin: string; key: string };
+export type YardAttempt = { source: string; yard: string; url: string };
+export type AttemptOutcome =
+  | { kind: "unanswered" }
+  | {
+      kind: "response";
+      status: number;
+      challenge: boolean;
+      retryAfter: string | null;
+    };
+
+export function configuredCrawlBudget(): CrawlBudget | null {
+  const origin = process.env.CRAWL_BUDGET_ORIGIN;
+  const key = process.env.CRAWL_BUDGET_VERCEL_KEY;
+  if (origin === undefined && key === undefined) return null;
+  const config = z
+    .object({ origin: BudgetOrigin, key: Key })
+    .safeParse({ origin, key });
+  if (!config.success)
+    throw new Error(
+      "Crawler admission configuration is incomplete or invalid. Restore the parallel CrawlBudget origin and Vercel key before retrying.",
+    );
+  return config.data;
+}
+
+function post(
+  budget: CrawlBudget,
+  command: "admit" | "finish",
+  body: string,
+  signal: AbortSignal,
+) {
+  return crawlTraffic.exit(() =>
+    fetch(budget.origin + "/v1/vercel/" + command, {
+      method: "POST",
+      redirect: "error",
+      cache: "no-store",
+      signal,
+      headers: {
+        authorization: "Bearer " + budget.key,
+        "content-type": "application/json",
+      },
+      body,
+    }),
+  );
+}
+
+export async function admitYardGet(
+  budget: CrawlBudget,
+  attempt: YardAttempt,
+  signal: AbortSignal,
+) {
+  const id = crypto.randomUUID();
+  const started = performance.now();
+  const body = JSON.stringify({
+    id,
+    source: attempt.source,
+    destination: {
+      kind: "inventory",
+      localYard: attempt.yard,
+      url: attempt.url,
+    },
+  });
+  let decision: z.infer<typeof Decision>;
+  try {
+    const response = await post(
+      budget,
+      "admit",
+      body,
+      AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+    );
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      throw new Error("Admission returned HTTP " + response.status);
+    }
+    decision = Decision.parse(await response.json());
+  } catch (cause) {
+    throw new Error(
+      "Unknown admission for " +
+        attempt.source +
+        "/" +
+        attempt.yard +
+        " attempt " +
+        id +
+        ". No yard request sent. Reconcile the attempt before retrying.",
+      { cause },
+    );
+  }
+  if (decision.decision === "defer")
+    throw new Error(
+      "Shared crawl budget deferred " +
+        attempt.source +
+        "/" +
+        attempt.yard +
+        ". Keep the checkpoint and retry after capacity or cooldown is available.",
+    );
+  return { id, expires: started + decision.validForMs };
+}
+
+export async function finishYardGet(
+  budget: CrawlBudget,
+  id: string,
+  outcome: AttemptOutcome,
+) {
+  const body = JSON.stringify({ id, outcome });
+  const finish = async () => {
+    const response = await post(
+      budget,
+      "finish",
+      body,
+      AbortSignal.timeout(3000),
+    );
+    if (response.status === 204) return;
+    await response.body?.cancel();
+    throw new Error("Completion returned HTTP " + response.status);
+  };
+  try {
+    await finish();
+  } catch {
+    try {
+      await finish();
+    } catch (cause) {
+      throw new Error(
+        "Could not confirm crawl attempt " +
+          id +
+          ". Reconcile its terminal observation before another dispatch.",
+        { cause },
+      );
+    }
+  }
+}
