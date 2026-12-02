@@ -156,13 +156,11 @@ export function hollanderPublication(winner: HollanderWinner, archive: Archive) 
         "The terminal Hollander record counts disagree with its accepted per-yard accounting.",
       );
 
-    const preservedYards = [...registry.values()].filter((yard) => preserved.has(yard.code));
-
     // The generic publisher counts accepted VINs in their data parts. The last
     // part carries all remaining source records, including excluded preserved yards.
     const remainder = await write({
       ordinal: parts.length,
-      yards: preservedYards,
+      yards: [],
       vehicles: [],
       observed: [],
       raw: raw - unique,

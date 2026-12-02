@@ -122,9 +122,7 @@ test("stages bounded parts and reconciles preserved yards, protected VINs and al
   );
 
   expect(data.map((p) => p.vehicles.length)).toEqual([1000, 1, 32, 0]);
-  expect(data.flatMap((p) => p.yards.map((yard) => yard.code))).toEqual(
-    HOLLANDER_YARDS.map((yard) => yard.code),
-  );
+  expect(data.flatMap((p) => p.yards.map((yard) => yard.code))).toEqual([first.code, second.code]);
   expect(data.at(-1)).toMatchObject({ raw: 267, processed: 3, rejected: 2, reportedDuplicates: 1 });
 
   for (const part of data)
