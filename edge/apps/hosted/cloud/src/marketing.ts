@@ -4,7 +4,12 @@ import { preservedPhotoResponse } from "./photos/photo-response.ts";
 import { permitsRolloutRead, readRolloutGrant } from "./infrastructure/rollout-read-grant.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { ingressBindings } from "../alchemy.ingress.ts";
-import { readStage, isBuyerRead, rehearsalOwner } from "./infrastructure/marketing-ingress.ts";
+import {
+  readStage,
+  isBuyerRead,
+  isPhotoRead,
+  rehearsalOwner,
+} from "./infrastructure/marketing-ingress.ts";
 import { savedSearchResponse } from "./account/saved-searches/route.ts";
 import type { BillingOverview } from "./subscriptions/billing-overview.ts";
 import { unsubscribeResponse } from "./subscriptions/unsubscribe-route.ts";
@@ -559,7 +564,7 @@ export default Marketing.make(
 
         if (
           stage === "production" &&
-          url.pathname.startsWith(photoPrefix) &&
+          isPhotoRead(url.pathname) &&
           response.headers["cache-control"]
         )
           return response;

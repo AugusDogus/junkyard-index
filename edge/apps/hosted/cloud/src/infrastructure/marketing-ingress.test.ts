@@ -46,6 +46,7 @@ test("owner and service routes stay private", () => {
     "/search",
     "/api/dashboard/search",
     "/api/dashboard/search-browse",
+    "/api/yard-photos/ca22/images/26919/car.jpg",
     "/junkyards/ohio/dayton",
     "/pricing",
   ])

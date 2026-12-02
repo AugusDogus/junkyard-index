@@ -38,10 +38,13 @@ const publicApis = new Set([
   "/api/map/location-preference",
 ]);
 
+export const isPhotoRead = (path: string) =>
+  path.startsWith(photoPrefix) || path.startsWith("/api/yard-photos/");
+
 export const isBuyerRead = (path: string, documents: ReadonlySet<string>) =>
   documents.has(path) ||
   publicApis.has(path) ||
-  path.startsWith(photoPrefix) ||
+  isPhotoRead(path) ||
   path === "/search" ||
   /^\/(?:cars|chains|junkyards|inventory|assets|_astro)\//u.test(path);
 
