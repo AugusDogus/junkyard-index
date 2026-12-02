@@ -33,11 +33,13 @@
     "seed:yard-context": "bun src/seed-yard-context.ts",
     "seed:directory": "bun src/seed-directory.ts",
     "seed:search-visibility": "bun src/seed-search-visibility.ts",
+    "build:calton-publisher": "bun scripts/build-calton-publisher.ts",
     "build:search": "bun src/build-search.ts",
     "seed:chain-pages": "bun src/seed-chain-pages.ts",
     "seed:model-pages": "bun src/seed-model-pages.ts",
     "seed:make-pages": "bun src/seed-make-pages.ts",
     "seed:region-pages": "bun src/seed-region-pages.ts",
+    "seed:calton-baseline": "bun src/seed-calton-baseline.ts",
     "seed:bristol-accepted": "bun src/seed-bristol-accepted.ts",
     "seed:publication-history": "bun src/seed-publication-history.ts"
   },

@@ -37,6 +37,10 @@
     "judge:model-assets": "bun src/judge-model-assets.ts",
     "judge:yard-listings": "bun src/judge-yard-listings.ts",
     "capture:yard-context": "bun src/capture-yard-context.ts",
+    "capture:calton-ordinary": "bun src/capture-calton-ordinary.ts",
+    "judge:calton-ordinary": "bun src/judge-calton-ordinary.ts",
+    "stage:calton-archive": "bun src/stage-calton-archive.ts",
+    "judge:calton-crawl": "bun src/judge-calton-crawl.ts",
     "judge:chasencars-crawl": "bun src/judge-chasencars-crawl.ts",
     "judge:urgiis-crawl": "bun src/judge-urgiis-crawl.ts",
     "judge:chesterfield-day": "bun src/judge-chesterfield-day.ts"
