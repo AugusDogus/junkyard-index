@@ -141,3 +141,107 @@ The ordinary Vercel transports and the candidate transports still need
 pre-dispatch integration, including browser subrequests and redirects. Production
 dispatch logs must verify those paths and the combined daily ceilings before
 enabling candidate crawls.
+
+## Share one bounded upload capture
+
+The ordinary R2 key is `v1/vercel/<source>/<report UUID>.json`. All source
+observers can consume the same immutable raw capture. The date selects
+object upload time. Group its rows by `utcDay` to select the dispatch day.
+The late-upload interval can contain dispatches from the following day.
+
+Use the parallel project's existing Cloudflare account credential and its
+Alchemy CrawlReports bucket name. The Alchemy Cloudflare SDK verifies the
+account token and issues a one-hour, object-read-only session limited to
+this bucket's `v1/vercel/` prefix. Run the capture from the repository root
+in a new owner-only staging directory, then publish it once both files
+are present.
+
+```sh
+umask 077
+CRAWL_REPORT_BUCKET="$bucket" bun --env-file="$project_profile" edge/packages/oracles/src/capture-crawl-reports.ts vercel "$from" "$until" "$staging/ordinary.json" --ordinary-window
+bun edge/packages/oracles/src/summarize-crawl-reports.ts "$staging/ordinary.json" "$staging/traffic.json"
+```
+
+The longest permitted upload window is 24 hours and 800 seconds. Each
+manifest pass is limited to 128 LIST calls and the selected set to
+40,000 objects and 96 MiB. Crossing a limit stops this capture.
+Each body must match its listed size, ETag, schema and immutable key.
+The second complete listing must match the first for the chosen interval.
+
+`ordinary.json.manifest.json` records the account bucket, prefix, exact
+upload window, list-page and object counts, total body bytes, the SHA-256
+of the listing and the SHA-256 of the raw capture. Keep it with the raw
+and summary files. Hashes and manifests establish what R2 received.
+Reconcile delivery failures, transports and source executions before
+using the counts for yard admission.
+
+## Close a Tulsa dispatch day
+
+The operator captures the whole Vercel R2 prefix with the reader from #621
+and the bounded manifest reader. A closed UTC day includes the following
+800 seconds of uploads. The operator also retains the indexed source
+publication, complete native Workflow event and step listings, and each
+Tulsa step's planned and acknowledged report IDs from private Blob. All
+raw files stay in the owner-only acquisition directory.
+
+Build the following operator bundles on the scoped Boat checkout. Use
+the production recorder branch's `scripts/read-tulsa-receipts.ts` at
+`1c4d6a2967f6cc5adebd76974750060ccccbb40e`. The other two entry points
+live under `edge/packages/oracles/src` on this branch. Use Bun's
+`build --target=bun --outfile=<output> <entry>` for each.
+
+| Output | Entry |
+| --- | --- |
+| r2.js | capture-crawl-reports.ts |
+| ledger.js | capture-tulsa-runs.ts |
+| receipts.js | read-tulsa-receipts.ts |
+
+Retain the three SHA-256 digests in the artifact directory's
+`hashes.json`, keyed by output filename. The project operator uses its
+linked production Vercel directory and the pinned Workflow 5.4.0 CLI.
+Invoke the date-specific service after the upload horizon.
+
+```sh
+python3 scripts/rewrite/tulsa/capture.py "$day" "$private" "$project" "$artifacts" "$cloudflare_profile" "$bun" "$vercel" "$workflow"
+python3 scripts/rewrite/tulsa/boat_judge.py "$boat" "$day" "$private"
+```
+
+Before midnight, run `producer_window.py "$day" "$private" "$vercel" "$node" "$modules"`
+from the clean linked project. Use the pinned production Workflow package
+directory for `$modules`. The operator records the serving alias, its last
+assignment, enabled cron owner, build metadata, timing flag and complete
+pending and running Workflow roster. The automatic close verifies an
+uninterrupted assignment and follows all production run activity through
+the late-upload horizon. Each older ingestion producer needs a terminal
+event before the dispatch day. The producing deployment must own the
+ordinary run, the Blob receipts and the timed reports on the pinned receiver.
+
+If the production assignment changed, reconcile the entire promotion
+history and pinned producers using operator control-plane evidence.
+Write verified coverage to `promotions.json` in the private directory
+with `project`, `day`, `through` (UTC epoch milliseconds),
+`priorProducersDrained` and `active` in promotion order. Each serving
+entry contains `deploymentId`, `commit`, `promotedAt`, `controlPlaneSha256`,
+`TULSA_CRAWL_TIMING` (string), `collectorVerified` and `nativeReceiptsVerified`.
+Include the last assignment before midnight and all subsequent assignments
+through close. An unresolved assignment or producer holds the day.
+
+Only the fixed numeric projection goes to a private, network-denied,
+no-env Boat fork. The judge requires one published six-control run, six
+owned unchallenged HTTP 200s, at least 1,600 ms between completion and the
+next send, and strictly less than three minutes across the traversal.
+Physical host and yard totals both must equal six. A passing receipt
+reserves all six requests for the ordinary run. Candidate acceptance
+requires its own paired publications and independent comparisons.
+
+Capture delivery-failure logs during the dispatch day. Vercel Pro rejects a
+single historical query that starts more than 24 hours before the read.
+Run `rolling_logs.py "$day" "$private/logs" "$vercel"` after each six-hour
+boundary, and after midnight plus 800 seconds for the final slice. Retry
+while the oldest needed instant is still retained. The source-only reader
+`closed_log_failures(directory, day)` checks every page hash, request,
+cursor, project, interval, truncation flag, and excluded interval before
+returning the deduplicated source/report identities. The four disjoint
+intervals cover midnight through the late-upload horizon. Other providers
+may reuse these private operator receipts. Missing or expired slices hold
+the day.
