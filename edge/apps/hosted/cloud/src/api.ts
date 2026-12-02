@@ -1,4 +1,11 @@
-import { inboxKey, inboxKeyName, runInboxTick } from "./alert-inbox/route.ts";
+import { runInboxTick } from "./alert-inbox/route.ts";
+import { scheduleInbox } from "./alert-inbox/schedule.ts";
+import {
+  inboxCronEnabled,
+  inboxCronEnabledName,
+  inboxKey,
+  inboxKeyName,
+} from "./alert-inbox/settings.ts";
 import { sandboxWebhook, sandboxWebhookKey } from "./subscriptions/polar-shadow.ts";
 import { receiveShadowDelivery } from "./subscriptions/polar-shadow-route.ts";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
@@ -96,6 +103,7 @@ export default Api.make(
     const env = {
       ...(yield* telemetryBindings),
       [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
+      [inboxCronEnabledName]: String(yield* inboxCronEnabled.pipe(Effect.orDie)),
     };
 
     const protectedEnv = Option.isSome(inbox) ? { ...env, [inboxKeyName]: inbox.value } : env;
@@ -120,6 +128,7 @@ export default Api.make(
   Effect.gen(function* () {
     const database = yield* requestDatabase;
     const account = yield* Cloudflare.Workers.bindWorker(Account);
+    yield* scheduleInbox(database);
 
     return {
       fetch: Effect.gen(function* () {
@@ -231,5 +240,5 @@ export default Api.make(
         );
       }),
     };
-  }),
+  }).pipe(Effect.provide(Cloudflare.Workers.CronEventSourceLive)),
 );

@@ -143,3 +143,10 @@ export const captureInboxGroup = Effect.fnUntraced(function* (
     }),
   );
 });
+
+export const captureInboxGroups = Effect.fnUntraced(function* (nowMs: number) {
+  const email = yield* captureInboxGroup("email", nowMs);
+  const discord = yield* captureInboxGroup("discord", nowMs);
+
+  return { email, discord };
+});
