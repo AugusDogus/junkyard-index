@@ -1,7 +1,9 @@
 import { Effect } from "effect";
+import { fetchCrawlDocument } from "./crawl-traffic";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
+  CHASENCARS_YARD,
   CHASENCARS_YARD_URL,
   CHASENCARS_CATALOG,
   CHASENCARS_OWNER,
@@ -27,15 +29,19 @@ export const chasencarsRequestGate: ProviderRequestGate = (request) =>
   );
 
 async function document(url: string, signal: AbortSignal): Promise<string> {
-  const response = await fetch(url, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: {
-      "User-Agent": "JunkyardIndex/1.0",
-      Accept: "text/html",
+  const response = await fetchCrawlDocument(
+    url,
+    {
+      method: "GET",
+      redirect: "manual",
+      signal,
+      headers: {
+        "User-Agent": "JunkyardIndex/1.0",
+        Accept: "text/html",
+      },
     },
-  });
+    CHASENCARS_YARD.code,
+  );
   const expected = "text/html";
   if (
     response.status !== 200 ||

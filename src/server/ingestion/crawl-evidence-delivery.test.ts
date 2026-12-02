@@ -30,7 +30,11 @@ test("delivery retries the identical report after a lost acknowledgement", async
 test("keeps all physical sends when the per-chunk timing allowance is full", () => {
   const traffic = new CrawlTraffic();
   for (let i = 0; i < 260; i++) {
-    const attempt = traffic.bristolDispatch("alshnedauto.com", 1000 + i);
+    const attempt = traffic.timedDispatch(
+      "alshnedauto.com",
+      "bristol",
+      1000 + i,
+    );
     attempt.settle({ kind: "response", status: 200, challenge: false });
     attempt.finish?.(1020 + i);
   }

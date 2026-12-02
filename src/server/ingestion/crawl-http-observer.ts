@@ -22,7 +22,7 @@ const inFlight = new WeakMap<
     traffic: CrawlTraffic;
     host: string;
     yard: string | undefined;
-    bristol: boolean;
+    timedYard: "bristol" | "tulsa" | undefined;
     finish?: (at: number) => void;
     settle?: ReturnType<CrawlTraffic["dispatch"]>;
   }
@@ -57,24 +57,43 @@ export function observeCrawlHttp() {
     const origin = Origin.safeParse(message.data.request);
     if (!origin.success) return;
     const url = URL.parse(String(origin.data.origin));
-    if (url)
-      inFlight.set(message.data.request, {
-        traffic,
-        host: url.hostname,
-        yard: crawlYardForOrigin(url.origin),
-        bristol: bristolRequestOrigin.getStore() === url.origin,
-      });
+    if (!url) return;
+    const yard = crawlYardForOrigin(url.origin);
+    let timedYard: "bristol" | "tulsa" | undefined;
+    if (bristolRequestOrigin.getStore() === url.origin) timedYard = "bristol";
+    else if (
+      yard === "tulsa" &&
+      url.origin === "https://chasencarsauto.com" &&
+      process.env.TULSA_CRAWL_TIMING === "true"
+    )
+      timedYard = "tulsa";
+    inFlight.set(message.data.request, {
+      traffic,
+      host: url.hostname,
+      yard,
+      timedYard,
+    });
   });
   subscribe("undici:client:sendHeaders", (event) => {
     const message = RequestEvent.safeParse(event);
     if (!message.success) return;
     const sent = inFlight.get(message.data.request);
     if (!sent) return;
-    if (sent.bristol) {
-      const attempt = sent.traffic.bristolDispatch(sent.host, Date.now());
+    if (sent.timedYard) {
+      const attempt = sent.traffic.timedDispatch(
+        sent.host,
+        sent.timedYard,
+        Date.now(),
+      );
       sent.settle = attempt.settle;
       sent.finish = attempt.finish;
-    } else sent.settle = sent.traffic.dispatch(sent.host, "http", Date.now(), sent.yard);
+    } else
+      sent.settle = sent.traffic.dispatch(
+        sent.host,
+        "http",
+        Date.now(),
+        sent.yard,
+      );
   });
   const finish = (event: unknown) => {
     const message = RequestEvent.safeParse(event);
