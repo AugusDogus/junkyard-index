@@ -20,6 +20,9 @@ const Judge = Schema.Struct({
   readCompletedAt: Schema.String,
   sourceBackupSha256: Schema.NonEmptyString,
   receiptSha256: Schema.NonEmptyString,
+  activeProductsSha256: Schema.optional(Schema.NonEmptyString),
+  accountBindingsSha256: Schema.optional(Schema.NonEmptyString),
+  subscriptionBindingsSha256: Schema.optional(Schema.NonEmptyString),
 });
 
 export const checkoutFence = Effect.fnUntraced(function* (
@@ -37,11 +40,24 @@ export const checkoutFence = Effect.fnUntraced(function* (
 
   if (!expiries.length) return;
 
-  const path = yield* Config.NonEmptyString("BILLING_FENCED_POLAR_RECEIPT").pipe(
-    Effect.mapError(() =>
-      failed("An open checkout requires the private Polar reconciliation from this fence."),
-    ),
-  );
+  const summary = yield* readPolarFence(ids, sourceBackupSha256);
+
+  if (expiries.some((expiry) => expiry > Date.parse(summary.readStartedAt)))
+    return yield* failed("A captured open checkout has not expired at the Polar fence.");
+});
+
+export const readPolarFence = Effect.fnUntraced(function* (
+  ids: readonly string[],
+  sourceBackupSha256: string,
+  pathOverride?: string,
+) {
+  const path =
+    pathOverride ??
+    (yield* Config.NonEmptyString("BILLING_FENCED_POLAR_RECEIPT").pipe(
+      Effect.mapError(() =>
+        failed("An open checkout requires the private Polar reconciliation from this fence."),
+      ),
+    ));
 
   const scope = yield* Config.NonEmptyString("BILLING_POLAR_ENVIRONMENT");
   const organization = yield* Config.NonEmptyString("BILLING_POLAR_ORGANIZATION_ID");
@@ -85,10 +101,11 @@ export const checkoutFence = Effect.fnUntraced(function* (
     summary.owners !== digest(JSON.stringify(ids)) ||
     summary.sourceBackupSha256 !== sourceBackupSha256 ||
     from < started ||
-    to > Date.now() ||
-    expiries.some((expiry) => expiry > from)
+    to > Date.now()
   )
     return yield* failed(
       "Checkout clearance scope, exact backup, account IDs, expiry or verified interval differs. Keep billing fenced.",
     );
+
+  return summary;
 });

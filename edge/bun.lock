@@ -104,6 +104,7 @@
         "@junkyard-index/crawlers": "workspace:*",
         "@junkyard-index/inventory": "workspace:*",
         "@junkyard-index/search": "workspace:*",
+        "@libsql/client": "0.17.4",
         "@xmldom/xmldom": "0.9.12",
         "cheerio": "1.2.0",
         "effect": "4.1.4",

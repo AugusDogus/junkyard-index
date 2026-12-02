@@ -1,3 +1,6 @@
+import type { Archive } from "../polar-transfer/archive.ts";
+import { prepareAdmissionReplay } from "../polar-transfer/replay.ts";
+import { rollbackLedger, requireNoLedger } from "../polar-transfer/rollback-state.ts";
 import { requireUnarmedBilling } from "../billing-transfer/fence.ts";
 import type { BillingCapture } from "../billing-transfer/capture.ts";
 import { billingHistory } from "../billing-transfer/history.ts";
@@ -68,6 +71,7 @@ export const replayAlerts = Effect.fnUntraced(function* (
   auth: Snapshot,
   path: string,
   billing?: BillingCapture,
+  admission?: Archive,
 ) {
   const sql = yield* SqlClient.SqlClient;
 
@@ -80,6 +84,17 @@ export const replayAlerts = Effect.fnUntraced(function* (
       const ledger = billing ? yield* billingHistory(billing) : null;
 
       if (!ledger) yield* requireUnarmedBilling;
+
+      if (
+        admission &&
+        (!billing ||
+          billing.sourceBackupSha256 !== admission.backup ||
+          generation(auth) !== admission.auth)
+      )
+        return yield* failed("Webhook archive differs from the fenced billing or account backup.");
+      const webhook = admission ? yield* rollbackLedger(admission) : null;
+
+      if (!webhook) yield* requireNoLedger;
 
       const [base] = yield* sql<{
         generation: string;
@@ -112,7 +127,7 @@ export const replayAlerts = Effect.fnUntraced(function* (
       const accountEvents = yield* authHistory(encoder.db);
       const accountFinal = generation(yield* readPostgres(encoder.db));
 
-      return yield* safely(() => {
+      const result = yield* safely(() => {
         using file = openSqlite({ path, mode: "rw" });
         const db = file.db;
         db.exec("PRAGMA foreign_keys=ON");
@@ -172,9 +187,18 @@ export const replayAlerts = Effect.fnUntraced(function* (
                 throw failed("An alert cascade lost its explicit journal tombstone.");
             }
 
+            const restoreAdmission =
+              admission && webhook ? prepareAdmissionReplay(db, admission, webhook.image) : null;
+
             const restoreBilling =
               billing && ledger
-                ? prepareBillingReplay(db, billing, ledger.history, ledger.final)
+                ? prepareBillingReplay(
+                    db,
+                    billing,
+                    ledger.history,
+                    ledger.final,
+                    Boolean(restoreAdmission),
+                  )
                 : null;
 
             const account = replayAuthImage(
@@ -197,6 +221,7 @@ export const replayAlerts = Effect.fnUntraced(function* (
               );
             const watermark = events.at(-1)?.ordinal ?? 0;
             const billingResult = restoreBilling?.();
+            const admissionResult = restoreAdmission?.();
             db.prepare(
               "INSERT INTO jyi_alert_replay VALUES(1,?,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET watermark=excluded.watermark,receipt=excluded.receipt,dependency=excluded.dependency,publication=excluded.publication",
             ).run(id, watermark, result, localDependencies(db), final.publication);
@@ -208,12 +233,17 @@ export const replayAlerts = Effect.fnUntraced(function* (
               publicationReceipts: future.length,
               authChanges: account.applied,
               billing: billingResult,
+              admission: admissionResult,
               horizon: final,
               tables: alertReceipts(readAlerts(db)),
             };
           })
           .immediate();
       }, "Alert replay failed. The recovery image and its previous replay markers were preserved.");
+
+      if (webhook) yield* webhook.release;
+
+      return result;
     }),
   );
 });

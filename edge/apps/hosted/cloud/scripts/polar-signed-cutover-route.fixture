@@ -1,0 +1,25 @@
+mock.module("server-only", () => ({}));
+const { POST } = await import("./src/app/api/auth/[...all]/route");
+const id = process.env.JOINED_ID;
+const status = Number(process.env.JOINED_STATUS);
+const raw = JSON.stringify(snapshot)
+  .replaceAll('"sandbox-org"', '"fixture"')
+  .replaceAll('"owner"', '"member"')
+  .replaceAll('"full"', '"2"')
+  .replaceAll(timestamp, "2024-01-01T00:00:03.123456Z");
+const headers = sign(raw, undefined, id);
+await Bun.write(process.env.JOINED_DIR + "/" + id + ".json", JSON.stringify({
+  bodyBase64: Buffer.from(raw).toString("base64"),
+  headers,
+}));
+if (status !== 0) {
+  const result = await POST(new Request("https://rehearsal.invalid/api/auth/polar/webhooks", {
+    method: "POST",
+    headers,
+    body: raw,
+  }));
+  const response = await result.text();
+  console.log(JSON.stringify({ oldIngress: id, status: result.status, expected: status }));
+  assert.equal(result.status, status, response);
+  if (status === 200) assert.deepEqual(JSON.parse(response), {received:true});
+}

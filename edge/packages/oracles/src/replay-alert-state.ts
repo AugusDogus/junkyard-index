@@ -1,3 +1,4 @@
+import { openLedger } from "./polar-transfer/archive.ts";
 import { openBilling } from "./billing-transfer/capture.ts";
 import { PgClient } from "@effect/sql-pg";
 import { Config, Effect } from "effect";
@@ -8,7 +9,7 @@ import { failed, protectDatabase } from "./auth-transfer/snapshot.ts";
 
 await Effect.runPromise(
   Effect.gen(function* () {
-    const [archive, authArchive, target, billingArchive] = process.argv.slice(2);
+    const [archive, authArchive, target, billingArchive, admissionArchive] = process.argv.slice(2);
 
     if (!archive || !authArchive || !target)
       return yield* failed(
@@ -22,7 +23,11 @@ await Effect.runPromise(
       ? yield* openBilling(billingArchive, yield* Config.Redacted("AUTH_ARCHIVE_KEY"))
       : undefined;
 
-    const result = yield* replayAlerts(capture, auth, target, billing).pipe(
+    const admission = admissionArchive
+      ? yield* openLedger(admissionArchive, yield* Config.Redacted("AUTH_ARCHIVE_KEY"))
+      : undefined;
+
+    const result = yield* replayAlerts(capture, auth, target, billing, admission).pipe(
       Effect.provide(
         PgClient.layer({
           url: yield* Config.Redacted("PG_MIGRATION_URL"),
