@@ -14,6 +14,7 @@ import { resumeHook } from "workflow/api";
 import { expireInventoryCaches } from "~/lib/inventory-cache-expiry";
 import { YardSummaryStore } from "~/server/yard-summary-store";
 import { db } from "~/lib/db";
+import { caltonCaptureEnabled } from "~/server/ingestion/calton-ordinary-retention";
 import { SearchPublicationFlag } from "~/server/ingestion/search-publication-flag";
 import * as Sentry from "@sentry/nextjs";
 import {
@@ -204,7 +205,8 @@ export async function runDurableSourceChunkStep<
   });
   const requestedCursor = await resolveDurableWorkflowCursor(runId, cursor);
   const step =
-    (cursor.source === "alshned" ||
+    ((cursor.source === "calton" && caltonCaptureEnabled()) ||
+      cursor.source === "alshned" ||
       (cursor.source === "hollanderstores" &&
         !!process.env.HOLLANDER_NATIVE_YARDS) ||
       (cursor.source === "chesterfield" &&
