@@ -13,6 +13,7 @@ import {
 } from "./provider-http-client";
 import { CALTON_MAKES, CALTON_ROOT, CaltonError } from "./calton-contract";
 import { caltonOwnedUrl } from "./calton-html";
+import { CALTON_YARD } from "./calton-configuration";
 
 /** Saved census: largest observed body 1,240,697 bytes at 493 Accord cards.
  * This matches the capture's 2 MiB guard, not the small test graph. */
@@ -84,6 +85,7 @@ export function readCaltonPage(url: string) {
       );
     return fetchProviderBody({
       url,
+      yard: CALTON_YARD.code,
       context: "Calton " + url,
       redirect: "manual",
       headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
