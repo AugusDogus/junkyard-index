@@ -9,6 +9,9 @@
     },
     "packages/crawlers": {
       "entry": ["scripts/runtime/worker.ts", "scripts/hollander-workerd-worker.ts"]
+    },
+    "apps/hosted/cloud": {
+      "entry": ["alchemy.chesterfield.ts", "scripts/build-chesterfield-publisher.ts"]
     }
   }
 }
