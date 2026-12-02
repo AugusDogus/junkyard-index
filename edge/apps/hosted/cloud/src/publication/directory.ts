@@ -93,7 +93,10 @@ export const publishYardDirectory = Effect.fnUntraced(function* (change: Directo
     SELECT v #>> '{yard,path,href}',v #>> '{yard,source}',v #>> '{yard,code}',v
     FROM jsonb_array_elements(${JSON.stringify(contexts)}::jsonb) v
     ON CONFLICT(path) DO UPDATE SET context=excluded.context WHERE c.context IS DISTINCT FROM excluded.context`;
-  yield* sql`UPDATE inventory.native_yard_directory SET inputs=${JSON.stringify(inputs)}::jsonb,
-    committed_at=${change.committedAt},taxonomy=${JSON.stringify(taxa)}::jsonb,catalog=${JSON.stringify(catalog)}::jsonb
-    WHERE singleton`;
+
+  const values = sql`${JSON.stringify(inputs)}::jsonb,${change.committedAt},
+    ${JSON.stringify(taxa)}::jsonb,${JSON.stringify(catalog)}::jsonb`;
+
+  yield* sql`UPDATE inventory.native_yard_directory SET (inputs,committed_at,taxonomy,catalog)=(${values})
+    WHERE singleton AND (inputs,committed_at,taxonomy,catalog) IS DISTINCT FROM (${values})`;
 });
