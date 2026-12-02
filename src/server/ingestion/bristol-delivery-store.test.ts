@@ -5,7 +5,11 @@ import {
   bristolDeliveryWriter,
   readBristolDeliveries,
 } from "./bristol-delivery-store";
-import { bristolStepPrefix } from "./bristol-delivery-receipt";
+import {
+  bristolStepPrefix,
+  tulsaDeliveryPrefix,
+  reconcileBristolDeliveries,
+} from "./bristol-delivery-receipt";
 
 const step = { runId: "run", stepId: "step", attempt: 1 };
 const id = randomUUID();
@@ -188,4 +192,42 @@ test("a rejected mirror scheduler still persists the primary and completes the s
   );
   await write({ kind: "plan", batches: [] });
   expect(writes).toBe(1);
+});
+
+test("Tulsa plans and terminals cannot satisfy a Bristol step with the same identity", async () => {
+  const paths: string[] = [];
+  const write = bristolDeliveryWriter(
+    step,
+    "fixture",
+    {
+      async put(path) {
+        paths.push(path);
+        return {
+          pathname: path,
+          url: path,
+          downloadUrl: path,
+          contentType: "application/json",
+          contentDisposition: "inline",
+          etag: "test",
+        };
+      },
+    },
+    undefined,
+    tulsaDeliveryPrefix,
+  );
+  const plan = { kind: "plan", batches: [batch] } as const;
+  const terminal = { kind: "terminal", id, attempts: [201] } as const;
+  await write({ ...plan, batches: [...plan.batches] });
+  await write({ ...terminal, attempts: [...terminal.attempts] });
+  const [planned, closed] = paths;
+  if (!planned || !closed) throw Error("Missing Tulsa receipts");
+  const prefix = bristolStepPrefix(step, tulsaDeliveryPrefix);
+  const receipts = [
+    { pathname: planned, body: plan },
+    { pathname: closed, body: terminal },
+  ];
+  expect(
+    reconcileBristolDeliveries([{ prefix, receipts }], tulsaDeliveryPrefix),
+  ).toEqual({ reports: [batch], failedReportIds: [] });
+  expect(() => reconcileBristolDeliveries([{ prefix, receipts }])).toThrow();
 });
