@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect, Either } from "effect";
+import { createHash } from "node:crypto";
 import { CALTON_CONTRACT } from "./calton-configuration";
 import {
   streamCaltonInventory,
@@ -96,6 +97,38 @@ function harness() {
   };
   return { options, requests, batches, documents };
 }
+test("Calton terminal cursor seals the exact bodies read across durable chunks", async () => {
+  const { options, documents } = harness();
+  const observed = new Map<string, string>();
+  const capture = {
+    ...options,
+    maxPages: 2,
+    onDocument: (url: string, document: string) => observed.set(url, document),
+  };
+  const first = await Effect.runPromise(streamCaltonInventory(capture));
+  expect(first.status).toBe("paused");
+  expect(observed.size).toBe(2);
+  const wire = CaltonCursor.serialize(first.cursor, contract);
+  if (!wire.ok) throw new Error(wire.error.message);
+  const second = await Effect.runPromise(
+    streamCaltonInventory({ ...capture, startCursor: wire.value }),
+  );
+  expect(second.cursor.phase).toBe("complete");
+  if (second.cursor.phase !== "complete")
+    throw new Error("Calton did not close the fixture");
+  expect(observed).toEqual(documents);
+  expect(second.cursor.ordinaryArchive?.documents).toEqual(
+    [...documents].map(([url, body]) => ({
+      url,
+      bytes: Buffer.byteLength(body),
+      sha256: createHash("sha256").update(body).digest("hex"),
+    })),
+  );
+  expect(second.cursor.ordinaryArchive?.inventorySha256).toMatch(
+    /^[a-f0-9]{64}$/,
+  );
+  expect(CaltonCursor.serialize(second.cursor, contract).ok).toBe(true);
+});
 const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;

@@ -3,6 +3,7 @@ import type { ConnectorChunkAccounting } from "./connector-chunk";
 import {
   CaltonContract,
   CaltonError,
+  caltonInventoryDigest,
   type CaltonCanonicalVehicle,
 } from "./calton-contract";
 import {
@@ -40,6 +41,7 @@ export interface CaltonOptions<E, R> {
   /** Pacing around each page's shared host turn, after its lease is released.
    * Saved fixtures need none. */
   gate?: ProviderRequestGate;
+  onDocument?: (url: string, document: string) => void;
   onBatch: (vehicles: CaltonCanonicalVehicle[]) => Effect.Effect<void, E, R>;
 }
 export interface CaltonStreamResult {
@@ -136,6 +138,23 @@ export function streamCaltonInventory<E, R>(options: CaltonOptions<E, R>) {
               bytes: cursor.bytes,
               phase: "complete",
               census: census.census,
+              ...(options.onDocument
+                ? {
+                    ordinaryArchive: {
+                      documents: [
+                        cursor.arrivals,
+                        cursor.makes,
+                        ...cursor.menus.map(({ directory }) => directory),
+                        ...cursor.pages,
+                      ].map(({ sourceUrl, bytes, bodyHash }) => ({
+                        url: sourceUrl,
+                        sha256: bodyHash,
+                        bytes,
+                      })),
+                      inventorySha256: caltonInventoryDigest(snapshot.vehicles),
+                    },
+                  }
+                : {}),
             },
             contract,
           ),
@@ -170,6 +189,7 @@ export function streamCaltonInventory<E, R>(options: CaltonOptions<E, R>) {
         );
         if (Option.isNone(page)) break;
         cursor = yield* unwrap(caltonAdvance(cursor, page.value, contract));
+        options.onDocument?.(url, page.value);
         summary.pagesProcessed++;
       }
     }

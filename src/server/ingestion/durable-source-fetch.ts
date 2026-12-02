@@ -98,6 +98,11 @@ import { streamBrandywineInventory } from "./brandywine-connector";
 import { streamRmmdtpInventoryFromProvider } from "./rmmdtp-connector";
 import { RMMDTP_CONTRACT } from "./rmmdtp-configuration";
 import { streamCaltonInventoryFromProvider } from "./calton-connector";
+import {
+  caltonRetentionRun,
+  retainCaltonBodies,
+  type CaltonOrdinaryBody,
+} from "./calton-ordinary-retention";
 import { streamSandwInventoryFromProvider } from "./sandw-connector";
 import { streamBeaversInventory } from "./beavers-connector";
 import { streamIndianriverInventoryFromProvider } from "./indianriver-connector";
@@ -710,37 +715,49 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.vehiclesByVin,
       context.yardsByCode,
     ),
-  calton: async (cursor, context) =>
-    toFetchedChunk(
-      await runIngestionEffect(
-        streamCaltonInventoryFromProvider({
-          contract: CALTON_CONTRACT,
-          // Durable validation checks the previous published count before reconciliation.
-          previousUniqueInventory: null,
-          startCursor: cursor,
-          previousCursor:
-            cursor.phase !== "complete" && cursor.day === null
-              ? await loadPublishedSourceCursor(db, "calton")
-              : null,
-          maxPages: context.maxPages,
-          onBatch: context.onBatch,
-        }).pipe(
-          Effect.tap((result) =>
-            Effect.sync(() => {
-              for (const warning of result.warnings) console.warn(warning);
-            }),
-          ),
-          Effect.tap((result) =>
-            result.status === "complete"
-              ? context.onYards([CALTON_YARD])
-              : Effect.void,
-          ),
+  calton: async (cursor, context) => {
+    const archiveRun = caltonRetentionRun(context.deliveryStep);
+    const bodies: CaltonOrdinaryBody[] = [];
+    const result = await runIngestionEffect(
+      streamCaltonInventoryFromProvider({
+        contract: CALTON_CONTRACT,
+        // Durable validation checks the previous published count before reconciliation.
+        previousUniqueInventory: null,
+        startCursor: cursor,
+        previousCursor:
+          cursor.phase !== "complete" && cursor.day === null
+            ? await loadPublishedSourceCursor(db, "calton")
+            : null,
+        maxPages: context.maxPages,
+        onBatch: context.onBatch,
+        ...(archiveRun
+          ? {
+              onDocument: (url: string, document: string) =>
+                bodies.push({ url, document }),
+            }
+          : {}),
+      }).pipe(
+        Effect.tap((result) =>
+          Effect.sync(() => {
+            for (const warning of result.warnings) console.warn(warning);
+          }),
+        ),
+        Effect.tap((result) =>
+          result.status === "complete"
+            ? context.onYards([CALTON_YARD])
+            : Effect.void,
         ),
       ),
+    );
+    if (archiveRun)
+      await retainCaltonBodies(archiveRun, bodies, env.BLOB_READ_WRITE_TOKEN);
+    return toFetchedChunk(
+      result,
       (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   rmmdtp: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(

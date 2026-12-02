@@ -38,6 +38,14 @@ const CENSUS_AUTHORITY =
   "calton/literal-model-graph/root-arrivals-union/incremental-model-census-v3";
 const censusContract = (scope: string) => CENSUS_AUTHORITY + "/" + scope;
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
+const ordinaryDocument = z
+  .object({
+    url: z.string().max(1000),
+    sha256: hash,
+    bytes: z.number().int().min(1).max(CALTON_MAX_BODY_BYTES),
+  })
+  .strict();
+
 const controls = z.array(CaltonControlSchema).min(1).max(1536);
 const directory = z
   .object({
@@ -104,6 +112,13 @@ const schema = z.discriminatedUnion("phase", [
       phase: z.literal("complete"),
       // Pre-incremental terminal cursors stay readable but seed a cold census.
       census: CaltonCensusSchema.optional(),
+      ordinaryArchive: z
+        .object({
+          documents: z.array(ordinaryDocument).max(CALTON_MAX_REQUESTS),
+          inventorySha256: hash,
+        })
+        .strict()
+        .optional(),
     })
     .strict(),
 ]);
@@ -271,6 +286,26 @@ function validate(input: unknown, contract: CaltonContract): CaltonCursor {
       throw new Error(
         "Terminal checkpoint has invalid request/byte accounting",
       );
+    const ordinaryArchive = cursor.ordinaryArchive;
+    if (ordinaryArchive) {
+      const routes = new Set(ordinaryArchive.documents.map(({ url }) => url));
+      if (
+        routes.size !== cursor.requests ||
+        ordinaryArchive.documents.length !== cursor.requests ||
+        !routes.has(CALTON_ROOT) ||
+        !routes.has(CALTON_MAKES) ||
+        ordinaryArchive.documents.reduce(
+          (total, document) => total + document.bytes,
+          0,
+        ) !== cursor.bytes ||
+        ordinaryArchive.documents.some(
+          ({ url }) => caltonOwnedUrl(url)?.href !== url,
+        )
+      )
+        throw new Error(
+          "Terminal Calton ordinary document evidence does not cover the complete request graph",
+        );
+    }
     return cursor;
   }
   if (

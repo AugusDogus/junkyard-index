@@ -62,6 +62,22 @@ export function caltonBoundary<T>(
 }
 export const caltonHash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
+export function caltonInventoryDigest(rows: readonly CaltonCanonicalVehicle[]) {
+  return caltonHash(
+    [...rows]
+      .sort((left, right) =>
+        left.vin < right.vin ? -1 : left.vin > right.vin ? 1 : 0,
+      )
+      .map((vehicle) =>
+        Object.fromEntries(
+          Object.entries(vehicle).sort(([left], [right]) =>
+            left < right ? -1 : left > right ? 1 : 0,
+          ),
+        ),
+      ),
+  );
+}
+
 export const CALTON_ROOT = CALTON_ORIGIN + "/";
 export const CALTON_MAKES = CALTON_ORIGIN + "/parts/";
 
