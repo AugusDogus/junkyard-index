@@ -5,6 +5,18 @@ import {
   caltonRequestGate,
   readCaltonPage,
 } from "./calton-client";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
+import {
+  deferralForBodyStall,
+  deferralForRefusal,
+  deferralForTimeout,
+  SHARED_REFUSALS,
+} from "./provider-refusal-test-support";
+import { SHARED_LANE_DEFERRAL_COOLDOWN } from "./shared-provider-host";
 
 const originalFetch = globalThis.fetch;
 const url = "https://caltonautoparts.com/parts/CHEVROLET/CHEVROLET_PASS.";
@@ -21,21 +33,29 @@ function stub(run: (url: string, options?: RequestInit) => Promise<Response>) {
 // A read must be one complete HTML document (the shared document grammar).
 const saved = "<html><body>saved</body></html>";
 test("Calton preserves the exact literal dot control and owns one bounded manual GET", async () => {
-  const calls: { url: string; options?: RequestInit }[] = [];
+  const calls: { url: string; options?: RequestInit; response: Response }[] =
+    [];
   stub(async (url, options) => {
-    calls.push({ url, options });
-    return new Response(saved, {
+    const response = new Response(saved, {
       headers: {
         "content-type": "text/html",
         "content-length": String(saved.length),
       },
     });
+    calls.push({ url, options, response });
+    return response;
   });
   expect(await Effect.runPromise(readCaltonPage(url))).toBe(saved);
   expect(calls).toHaveLength(1);
   expect(calls[0]?.url).toBe(url);
   expect(calls[0]?.options?.redirect).toBe("manual");
-  expect(calls[0]?.options?.signal?.aborted).toBe(true);
+  expect(new Headers(calls[0]?.options?.headers).get("user-agent")).toBe(
+    "JunkyardIndex/1.0",
+  );
+  // The lifetime ends with the body read: its reader is released.
+  expect(calls[0]?.options?.signal).toBeInstanceOf(AbortSignal);
+  expect(calls[0]?.response.bodyUsed).toBe(true);
+  expect(calls[0]?.response.body?.locked).toBe(false);
 });
 test("Calton rejects unsupported URLs, response boundaries and incomplete bytes without retry", async () => {
   let calls = 0;
@@ -122,3 +142,53 @@ test("Calton shared request gate serializes callers with a 1.6-second gap", asyn
   expect(starts).toHaveLength(2);
   expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBe(1600);
 });
+// Dec 1: the URG AWS lane answered 503 from 07:33 to about 11:40 and Calton
+// failed its attempts; Calton pages also time out at 20 s. These defer the
+// chunk through the shared client with the shared-lane cooldown instead.
+test.each(SHARED_REFUSALS)(
+  "Calton $label defers through the shared refusal path",
+  async (refusal) => {
+    const { deferral, requests, released } = await deferralForRefusal(
+      readCaltonPage(url),
+      refusal,
+    );
+    expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+    if (!(deferral instanceof ProviderRefusedDeferred)) return;
+    expect(deferral.failure).toBeInstanceOf(ProviderFailure);
+    expect(deferral.failure.fault).toEqual(refusal.fault);
+    expect(ProviderChunkClock.cooldownOf(deferral)).toEqual({
+      ...SHARED_LANE_DEFERRAL_COOLDOWN,
+      retryAfterMs: refusal.fault.retryAfterMs ?? 0,
+    });
+    expect(requests).toBe(1);
+    expect(released).toBe(true);
+  },
+);
+test("a Calton page that does not answer in 20 s defers through the shared timeout path", async () => {
+  const { deferral, requests, aborted } = await deferralForTimeout(
+    readCaltonPage(url),
+    20_000,
+  );
+  expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(deferral?.message).toContain("timed out");
+  expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
+    ...SHARED_LANE_DEFERRAL_COOLDOWN,
+    retryAfterMs: 0,
+  });
+  expect(requests).toBe(1);
+  expect(aborted).toBe(true);
+});
+// The fetch's own timer also aborts the body, so it must not fire before the
+// page deadline: a body that stalls past 20 s defers like a header timeout.
+test("a Calton page whose body stalls past 20 s defers through the shared timeout path", async () => {
+  const { deferral, error } = await deferralForBodyStall(
+    readCaltonPage(url),
+    "text/html",
+  );
+  expect(error).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(deferral?.message).toContain("timed out");
+  expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
+    ...SHARED_LANE_DEFERRAL_COOLDOWN,
+    retryAfterMs: 0,
+  });
+}, 30_000);

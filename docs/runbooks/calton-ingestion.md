@@ -106,6 +106,10 @@ cursor is published only after the caller accepts the terminal batch.
 
 Requests are serialized with a 1.6-second pacing interval. Each request/body
 lifetime is limited to 20 seconds and 2 MiB, with no automatic retry or redirect.
+Requests go through the shared provider client: HTTP 429, a 5xx or a 20-second
+timeout (headers or body) defers the chunk with the shared-lane cooldown (retries at 5 and 15
+minutes, honoring Retry-After) instead of failing it, and a chunk that already
+validated pages returns that checkpoint first.
 The graph is bounded at 2,048 requests and 256 MiB; serialized cursor input is
 bounded at 64 MiB (`CALTON_MAX_CURSOR_BYTES`). In the historical full-read
 replay, before the incremental census, saved nonterminal checkpoints reached

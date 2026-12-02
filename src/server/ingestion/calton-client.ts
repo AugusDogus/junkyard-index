@@ -1,9 +1,17 @@
-import { sharedProviderHostSlot } from "./shared-provider-host";
+import {
+  sharedProviderHostSlot,
+  URG_LANE_REQUEST_RETRY,
+} from "./shared-provider-host";
 import { Effect } from "effect";
 import { carryRejection } from "./ingestion-validation";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
-import type { ProviderRequestGate } from "./provider-http-client";
+import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  fetchProviderResponse,
+  withProviderDeadline,
+  type ProviderRequestGate,
+} from "./provider-http-client";
 import { CALTON_MAKES, CALTON_ROOT, CaltonError } from "./calton-contract";
 import { caltonOwnedUrl } from "./calton-html";
 
@@ -17,13 +25,12 @@ export const caltonRequestGate: ProviderRequestGate = (request) =>
     request.pipe(Effect.ensuring(Effect.sleep("1600 millis"))),
   );
 
-async function document(url: string, signal: AbortSignal): Promise<string> {
-  const response = await fetch(url, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
-  });
+/** Owned complete HTML only: a refused envelope cancels its unread body. */
+async function document(
+  response: Response,
+  url: string,
+  signal: AbortSignal,
+): Promise<string> {
   if (
     response.status !== 200 ||
     response.redirected ||
@@ -57,9 +64,11 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
   );
 }
 
-/** One request/body lifetime, no retry, redirects or hidden detail endpoint.
- * Callers pace it with `caltonRequestGate` outside the shared host turn, so
- * the gate does not hold the lane. */
+/** One request/body lifetime with no in-place retry, redirects or hidden
+ * detail endpoint. HTTP 429, a 5xx and a 20 s timeout defer the chunk through
+ * the shared client (`URG_LANE_REQUEST_RETRY`), so it keeps its validated
+ * pages. Callers pace it with `caltonRequestGate` outside the shared host
+ * turn, so the gate does not hold the lane. */
 export function readCaltonPage(url: string) {
   return Effect.suspend(() => {
     const parsed = caltonOwnedUrl(url);
@@ -75,49 +84,55 @@ export function readCaltonPage(url: string) {
           "URL is outside the owned root/make/model graph: " + url,
         ),
       );
-    const lifetime = new AbortController(),
-      deadline = AbortSignal.timeout(CALTON_REQUEST_TIMEOUT_MS);
-    let pending: Promise<string> | null = null;
-    return Effect.tryPromise({
-      try: (interrupted) => {
-        pending = document(
-          url,
-          AbortSignal.any([lifetime.signal, interrupted, deadline]),
-        );
-        return pending;
-      },
-      catch: (cause) =>
-        carryRejection(
-          cause,
-          CaltonError.create(
-            "request/body " + url,
-            cause instanceof Error ? cause.message : String(cause),
-          ),
+    return Effect.gen(function* () {
+      const response = yield* fetchProviderResponse({
+        url,
+        context: "Calton " + url,
+        redirect: "manual",
+        headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+        retry: URG_LANE_REQUEST_RETRY,
+      });
+      let pending: Promise<string> | null = null;
+      return yield* Effect.tryPromise({
+        try: (interrupted) => {
+          pending = document(response, url, interrupted);
+          return pending;
+        },
+        catch: (cause) => cause,
+      }).pipe(
+        // Interruption returns only after the body reader is released.
+        Effect.ensuring(
+          Effect.promise(async () => {
+            if (pending)
+              await pending.then(
+                () => undefined,
+                () => undefined,
+              );
+          }),
         ),
+      );
     }).pipe(
-      Effect.ensuring(
-        Effect.promise(async () => {
-          lifetime.abort();
-          if (pending)
-            await pending.then(
-              () => undefined,
-              () => undefined,
-            );
-        }),
+      Effect.mapError((cause) =>
+        ProviderChunkClock.isDeferral(cause)
+          ? cause
+          : carryRejection(
+              cause,
+              CaltonError.create(
+                "request/body " + url,
+                cause instanceof Error ? cause.message : String(cause),
+              ),
+            ),
       ),
-      Effect.timeoutFail({
-        duration: "20 seconds",
-        onTimeout: () =>
-          CaltonError.create(
-            "request/body " + url,
-            "Combined request and body deadline exceeded 20 seconds",
-          ),
-      }),
+      withProviderDeadline(
+        "Calton " + url,
+        CALTON_REQUEST_TIMEOUT_MS,
+        URG_LANE_REQUEST_RETRY.cooldown,
+      ),
     );
   }).pipe(
     sharedProviderHostSlot(url),
     Effect.mapError((cause) =>
-      cause instanceof Error
+      cause instanceof Error && !ProviderChunkClock.isDeferral(cause)
         ? CaltonError.create("shared host " + url, cause.message)
         : cause,
     ),

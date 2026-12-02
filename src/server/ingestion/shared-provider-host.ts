@@ -1,5 +1,6 @@
 import type { Effect } from "effect";
 import type { DeferralCooldown } from "./provider-chunk-clock";
+import type { ProviderRetryPolicy } from "./provider-http-client";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 import {
   providerHostSlot,
@@ -46,6 +47,25 @@ export const SHARED_LANE_DEFERRAL_COOLDOWN = {
   doubling: true,
   limitMs: 15 * 60_000,
 } as const satisfies DeferralCooldown;
+
+/** The shared request policy for a native page on a URG lane that other
+ * sources share (Calton and Scott's on `urg:aws`, Central and Jim's Import on
+ * `urg:aws-2`). No request is retried in place, so the source's own gate stays
+ * its only pacing. HTTP 429, a 5xx and a 20 s timeout defer the chunk with
+ * the shared-lane cooldown instead of failing it: on Dec 1 the URG AWS
+ * balancer answered 503 from 07:33 to about 11:40, Central also answered 500
+ * and 502, and Calton and Jim's pages time out at 20 s, each failing the
+ * attempt after two step retries seconds apart. Each client bounds its
+ * headers and body with a 20 s `withProviderDeadline`, which defers; the
+ * request's own timer also aborts the body and fails, so it only backstops
+ * that deadline and must fire after it. */
+export const URG_LANE_REQUEST_RETRY = {
+  timeoutMs: 25_000,
+  retryLimit: 0,
+  retryNetworkErrors: false,
+  deferStatuses: [429, 500, 502, 503, 504],
+  cooldown: SHARED_LANE_DEFERRAL_COOLDOWN,
+} as const satisfies Partial<ProviderRetryPolicy>;
 
 /** URG hosts that share an origin server, by lane. Response times correlate
  * within a server but not across them, and DNS resolves each set to the same

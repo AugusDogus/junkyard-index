@@ -18,7 +18,10 @@ import {
 } from "./calton-client";
 import { caltonAdvance, caltonNextUrl } from "./calton-traversal";
 import { CaltonSnapshot } from "./calton-snapshot";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  type ProviderChunkDeferral,
+} from "./provider-chunk-clock";
 import { sharedProviderHostTurn } from "./shared-provider-host";
 
 export interface CaltonOptions<E, R> {
@@ -31,7 +34,9 @@ export interface CaltonOptions<E, R> {
   now?: () => number;
   maxPages?: number;
   /** Complete bounded HTTP 200 documents, or saved fixtures. No retry here. */
-  readPage: (url: string) => Effect.Effect<string, CaltonError>;
+  readPage: (
+    url: string,
+  ) => Effect.Effect<string, CaltonError | ProviderChunkDeferral>;
   /** Pacing around each page's shared host turn, after its lease is released.
    * Saved fixtures need none. */
   gate?: ProviderRequestGate;

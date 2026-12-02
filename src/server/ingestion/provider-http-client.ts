@@ -281,7 +281,9 @@ export function fetchProviderResponse(
  * One deadline over a request and its body read, for a client that reads the
  * body itself. Pass the body read the interruption signal of its
  * `Effect.tryPromise`, so the deadline aborts it. A miss defers the chunk with
- * `cooldown`, like a request timeout in `fetchProviderResponse`.
+ * `cooldown`, like a request timeout in `fetchProviderResponse`. Give the
+ * request a longer `timeoutMs` than this deadline: its timer stays bound to
+ * the body, and a body it aborts first fails the read instead of deferring.
  */
 export function withProviderDeadline(
   context: string,

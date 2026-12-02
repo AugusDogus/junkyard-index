@@ -29,6 +29,10 @@ import {
   queuedHostPacing,
   runWithQueuedHost,
 } from "./provider-host-test-support";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
 
 const contract: Contract = {
   location: {
@@ -134,6 +138,44 @@ test("Calton's own 1.6 s gate runs after its shared host lease", async () => {
   expect(pacing.longestLeaseMs).toBeLessThanOrEqual(4_000);
   // The gap and the gate still both pass before the source's next request.
   expect(pacing.shortestGapMs).toBeGreaterThanOrEqual(5_000);
+}, 60_000);
+
+test("a Calton refusal after a validated page returns that checkpoint, and before one defers the chunk", async () => {
+  // Dec 1: the URG AWS lane answered 503 for hours; the chunk keeps the pages
+  // it validated and the source waits out the shared-lane cooldown.
+  const { documents } = harness();
+  let requests = 0;
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const body = documents.get(url);
+      if (requests++ > 0 || body === undefined)
+        return new Response("unavailable", { status: 503 });
+      return new Response(body, { headers: { "content-type": "text/html" } });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const read = () =>
+    runWithQueuedHost(
+      streamCaltonInventoryFromProvider({
+        contract,
+        previousUniqueInventory: null,
+        maxPages: 8,
+        onBatch: () => Effect.void,
+      }),
+      { turnWaitMs: 0 },
+    );
+  const advanced = await read();
+  if (Either.isLeft(advanced.result)) throw advanced.result.left;
+  expect(advanced.result.right.pagesProcessed).toBe(1);
+  expect(advanced.result.right.status).toBe("paused");
+  expect(requests).toBe(2);
+  const deferred = await read();
+  expect(Either.isLeft(deferred.result)).toBe(true);
+  if (Either.isRight(deferred.result)) return;
+  expect(ProviderChunkClock.deferralOf(deferred.result.left)).toBeInstanceOf(
+    ProviderRefusedDeferred,
+  );
 }, 60_000);
 
 test("Calton contract requires an explicit qualified minimum and valid location", () => {
