@@ -164,7 +164,10 @@ const verify = Effect.gen(function* () {
 
   // Reset this disposable ledger to rehearse independent failure days.
   const reset = () =>
-    sql`TRUNCATE crawl_budget.attempt CASCADE`.pipe(
+    sql`DELETE FROM crawl_budget.native_document`.pipe(
+      Effect.andThen(sql`DELETE FROM crawl_budget.attempt_yard`),
+      Effect.andThen(sql`DELETE FROM crawl_budget.native_attempt`),
+      Effect.andThen(sql`DELETE FROM crawl_budget.attempt`),
       Effect.andThen(
         sql`UPDATE crawl_budget.scope SET usage_day=NULL,used=0,candidate_used=0,next_send_at='-infinity'`,
       ),

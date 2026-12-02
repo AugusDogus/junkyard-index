@@ -1,4 +1,5 @@
-import { PartsGaloreDemand } from "./partsgalore/day.ts";
+import { RuntimeContext } from "alchemy";
+import { partsGaloreEnrollment, PartsGaloreDemand } from "./partsgalore/day.ts";
 import { ordinaryPartsGalore } from "./partsgalore/ordinary.ts";
 import { storeUrgiisChunk } from "./urgiis/chunk.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -51,6 +52,9 @@ const commands = Schema.Tuple([
   Schema.Literals(["admit", "finish"]),
 ]);
 
+const acquirePartsGalore = Config.Boolean("PARTSGALORE_NATIVE_ACQUISITION").pipe(
+  Config.withDefault(false),
+);
 const privateHeaders = { "cache-control": "private, no-store" };
 const empty = (status: number) => HttpServerResponse.empty({ status, headers: privateHeaders });
 
@@ -65,6 +69,7 @@ export default CrawlBudget.make(
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
       placement: { region: yield* Config.NonEmptyString("CLOUD_PLACEMENT_REGION") },
       env: {
+        PARTSGALORE_NATIVE_ACQUISITION: String(yield* acquirePartsGalore),
         [keyName("vercel")]: yield* keyFor("vercel").pipe(Effect.orDie),
         [keyName("cloudflare")]: yield* keyFor("cloudflare").pipe(Effect.orDie),
       },
@@ -76,6 +81,30 @@ export default CrawlBudget.make(
     const receipts = yield* Cloudflare.R2.ReadWriteBucket(crawlReceipts).pipe(
       Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
     );
+
+    if (yield* acquirePartsGalore)
+      yield* Cloudflare.Workers.cron("15,45 7-23 * * *", () =>
+        Effect.gen(function* () {
+          const day = new Date().toISOString().slice(0, 10);
+          const enrollment = yield* partsGaloreEnrollment(day);
+
+          if (enrollment) {
+            const response = yield* ordinaryPartsGalore(
+              { day, runId: enrollment.runId },
+              nativeBucket(receipts),
+            );
+
+            yield* Effect.logInfo("Parts Galore shared acquisition", {
+              day,
+              status: response.status,
+            });
+          }
+        }).pipe(
+          Effect.provide(database),
+          Effect.provide(RuntimeContext.phantom),
+          Effect.catchCause(() => Effect.logWarning("Parts Galore shared acquisition held.")),
+        ),
+      ).pipe(Effect.provide(Cloudflare.Workers.CronEventSourceLive));
 
     return {
       fetch: Effect.gen(function* () {
