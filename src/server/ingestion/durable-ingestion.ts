@@ -172,18 +172,18 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
 ) {
   const url = env.CRAWL_EVIDENCE_URL;
   const key = env.CRAWL_EVIDENCE_KEY;
-  if (!url && !key) return fetchDurableSourceChunk(cursor, row52Run);
+  if (!url && !key) return fetchDurableSourceChunk(cursor, row52Run, step);
   if (!url || !key) {
     console.error(
       "Crawl evidence configuration is incomplete. Set both CRAWL_EVIDENCE_URL and CRAWL_EVIDENCE_KEY before measuring request rates.",
     );
-    return fetchDurableSourceChunk(cursor, row52Run);
+    return fetchDurableSourceChunk(cursor, row52Run, step);
   }
   observeCrawlHttp();
   const traffic = new CrawlTraffic();
   try {
     return await crawlTraffic.run(traffic, () =>
-      fetchDurableSourceChunk(cursor, row52Run),
+      fetchDurableSourceChunk(cursor, row52Run, step),
     );
   } finally {
     const record =

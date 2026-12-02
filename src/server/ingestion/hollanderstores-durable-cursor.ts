@@ -24,6 +24,10 @@ const referenceSchema = z
       .min(1)
       .max(HOLLANDERSTORES_YARDS.length)
       .optional(),
+    nativeReceipt: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     // Null exists only between fetching and the repository's atomic checkpoint.
     statePath: z.string().min(1).max(256).nullable(),
   })

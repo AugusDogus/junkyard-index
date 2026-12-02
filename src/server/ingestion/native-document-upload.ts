@@ -6,7 +6,7 @@ const sha256 = (body: string | Uint8Array) =>
   createHash("sha256").update(body).digest("hex");
 
 type SourceRequest = {
-  source: "row52";
+  source: "row52" | "hollanderstores";
   runId: string;
   day: string;
   attemptId: string;
