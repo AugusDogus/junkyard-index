@@ -54,6 +54,10 @@ export const env = createEnv({
     RESEND_FROM_EMAIL: z.string().email(),
     CONTACT_EMAIL: z.string().email(),
     CRON_SECRET: cronSecretSchema,
+    PYP_NATIVE_ARCHIVE_KEY: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     CRAWL_EVIDENCE_URL: z.string().url().startsWith("https://").optional(),
     CRAWL_EVIDENCE_KEY: z
       .string()
@@ -176,6 +180,7 @@ export const env = createEnv({
     RESEND_FROM_EMAIL: process.env.RESEND_FROM_EMAIL,
     CONTACT_EMAIL: process.env.CONTACT_EMAIL,
     CRON_SECRET: process.env.CRON_SECRET,
+    PYP_NATIVE_ARCHIVE_KEY: process.env.PYP_NATIVE_ARCHIVE_KEY,
     CRAWL_EVIDENCE_URL: process.env.CRAWL_EVIDENCE_URL,
     CRAWL_EVIDENCE_KEY: process.env.CRAWL_EVIDENCE_KEY,
     UNSUBSCRIBE_SECRET: process.env.UNSUBSCRIBE_SECRET,

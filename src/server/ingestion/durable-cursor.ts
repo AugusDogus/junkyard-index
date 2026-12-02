@@ -265,6 +265,10 @@ const PypActiveCursorSchema = z
   .object({
     source: z.literal("pyp"),
     storeCodes: z.array(z.string().min(1)).min(20),
+    nativeReceiptHead: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     storeIndex: NonNegativeIntegerSchema,
     page: NonNegativeIntegerSchema,
   })
