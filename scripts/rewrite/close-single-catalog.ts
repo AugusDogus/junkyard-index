@@ -25,7 +25,7 @@ const clock = z.number().int().positive().safe();
 const counts = z.number().int().nonnegative().safe();
 
 const runShape = z.object({
-  sourceRunId: z.uuid(),
+  sourceRunId: z.literal(`${legacyRunId}:${source}`),
   startedAt: clock,
   sourceStartedAt: clock,
   completedAt: clock,
@@ -67,12 +67,20 @@ try {
   });
   const [predecessor] = z
     .tuple([
-      z.object({
-        runId: z.uuid(),
-        sourceRunId: z.uuid(),
-        publishedAt: clock,
-        accepted: counts,
-      }),
+      z
+        .object({
+          runId: z.uuid(),
+          sourceRunId: z.string(),
+          publishedAt: clock,
+          accepted: counts,
+        })
+        .refine(
+          ({ runId, sourceRunId }) => sourceRunId === `${runId}:${source}`,
+          {
+            message:
+              "The predecessor source run does not match its parent and source.",
+          },
+        ),
     ])
     .parse(previous.rows);
   if ((await stat(archiveFile)).size > 8 * 1024 * 1024)
