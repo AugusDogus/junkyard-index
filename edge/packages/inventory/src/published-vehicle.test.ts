@@ -159,3 +159,41 @@ test("cache decoding accepts legacy absent series and rejects malformed identity
   expect(Schema.is(VinDecode)({ ...ford, year: "2006" })).toBe(false);
   expect(Schema.is(VinDecode)({ ...ford, series2: ["Super Duty"] })).toBe(false);
 });
+
+test("a scoped winner retains its prior decoded identity on a cache miss", () => {
+  const previous = {
+    source: row.source,
+    year: row.year,
+    make: "Ford",
+    model: "F-150",
+    source_make: row.make,
+    source_model: row.model,
+    trim: "XLT",
+  };
+
+  const empty = new Map<string, typeof ford>();
+
+  const context = {
+    indexVersion: 12,
+    storedSourceMake: previous.source_make,
+    decodes: empty,
+    previous,
+  };
+
+  expect(PublishedVehicle.resolve({ ...row, trim: null }, context)).toMatchObject({
+    model: "F-150",
+    trim: "XLT",
+    sourceModel: "TFORD150",
+  });
+  expect(PublishedVehicle.resolve(row, context).trim).toBe(row.trim);
+  expect(
+    PublishedVehicle.resolve({ ...row, source: "vinplus", trim: null }, context),
+  ).toMatchObject({
+    model: "TFORD150",
+    trim: null,
+  });
+  expect(PublishedVehicle.resolve({ ...row, model: "Ranger", trim: null }, context)).toMatchObject({
+    model: "Ranger",
+    trim: null,
+  });
+});

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { PgClient } from "@effect/sql-pg";
 import { Config, Effect, Redacted, Result, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { refreshVinTaxonomy } from "../src/publication/refresh-vin-taxonomy.ts";
+import { parseVinTaxonomyCapture } from "../src/publication/vin-taxonomy-capture.ts";
 import type {
   CensusPart,
   CensusPlan,
@@ -45,12 +47,14 @@ const yard = (code: string): CensusYard => ({
   email: null,
 });
 
+const decodedVin = "1FTPW14596K123456";
+
 const vehicle = (i: number): CensusVehicle => ({
   source: "pyp",
-  year: 2000,
+  year: i === 2 ? 2006 : 2000,
   make: "Ford",
   model: "Focus",
-  vin: "VIN" + String(i).padStart(5, "0"),
+  vin: i === 2 ? decodedVin : "VIN" + String(i).padStart(5, "0"),
   locationCode: i % 2 === 0 ? "A" : "B",
   locationName: i % 2 === 0 ? "A" : "B",
   locationCity: "Dayton",
@@ -190,6 +194,63 @@ const verify = Effect.gen(function* () {
   assert.deepEqual(yield* sql`SELECT count(*)::integer AS n FROM inventory.source_census_vehicle`, [
     { n: 0 },
   ]);
+
+  const snapshot = [
+    { source: "pyp", indexVersion: 12 },
+    {
+      vin: decodedVin,
+      year: 2006,
+      pattern: "v2:1FTPW1456K:2006",
+      updatedAt: start,
+      data: { make: "Ford", model: "F-150", year: 2006, trim: "XLT" },
+    },
+  ]
+    .map((row) => JSON.stringify(row))
+    .join("\n");
+
+  const taxonomy = yield* parseVinTaxonomyCapture(snapshot);
+
+  const storedTaxonomy = sql`SELECT v.model,v.source_model,v.trim,s.card->>'model' AS indexed_model,
+    s.card->>'trim' AS indexed_trim FROM inventory.vehicle v JOIN search.vehicle s USING(vin)
+    WHERE v.vin=${decodedVin}`;
+
+  yield* sql`ALTER TABLE search.facet_count ADD CONSTRAINT late_taxonomy_failure CHECK (source<>'pyp') NOT VALID`;
+  assert(Result.isFailure(yield* Effect.result(refreshVinTaxonomy(taxonomy))));
+  assert.deepEqual(yield* sql`SELECT pattern FROM inventory.vin_decode_cache`, []);
+  assert.deepEqual(yield* storedTaxonomy, [
+    {
+      model: "Focus",
+      source_model: "Focus",
+      trim: null,
+      indexed_model: "Focus",
+      indexed_trim: null,
+    },
+  ]);
+  yield* sql`ALTER TABLE search.facet_count DROP CONSTRAINT late_taxonomy_failure`;
+  assert.deepEqual(yield* refreshVinTaxonomy(taxonomy), {
+    source: "pyp",
+    cacheWritten: 1,
+    checked: 1,
+    changed: 1,
+    yards: 1,
+  });
+  assert.deepEqual(yield* refreshVinTaxonomy(taxonomy), {
+    source: "pyp",
+    cacheWritten: 0,
+    checked: 1,
+    changed: 0,
+    yards: 0,
+  });
+  assert.deepEqual(yield* storedTaxonomy, [
+    {
+      model: "F-150",
+      source_model: "Focus",
+      trim: "XLT",
+      indexed_model: "F-150",
+      indexed_trim: "XLT",
+    },
+  ]);
+  assert.deepEqual(yield* publishSourceCensus(id), r);
   const dayMs = 86_400_000;
   // Seed a previously missing vehicle whose grace period ends just after the next claim.
   const missingSince = start - 2 * dayMs + 120_000;
