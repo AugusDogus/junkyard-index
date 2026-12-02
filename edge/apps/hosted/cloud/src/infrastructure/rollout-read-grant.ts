@@ -30,6 +30,7 @@ const documents = new Set([
   "/api/dashboard/search-browse",
   "/api/dashboard/viewer",
   "/api/visitor-location",
+  "/api/map/location-preference",
   "/api/auth/ok",
 ]);
 

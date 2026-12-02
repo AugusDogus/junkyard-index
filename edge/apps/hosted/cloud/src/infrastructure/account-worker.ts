@@ -1,3 +1,4 @@
+import type { AccountMapPreference } from "@junkyard-index/inventory/map-location";
 import type { SavedSearchCommand } from "@junkyard-index/search/saved-search";
 import type { SavedListResult, SavedWriteResult } from "../account/saved-searches/service.ts";
 import type { BillingOverview } from "../subscriptions/billing-overview.ts";
@@ -18,6 +19,9 @@ export type ViewerService = {
   readonly unsubscribe: (
     input: typeof Unsubscribe.Type,
   ) => Effect.Effect<UnsubscribeState, RpcCallError>;
+  readonly mapPreference: (
+    cookie: string,
+  ) => Effect.Effect<typeof AccountMapPreference.Type, RpcCallError>;
   readonly formEmail: (cookie: string) => Effect.Effect<string | null, RpcCallError>;
   readonly receiveContact: (input: typeof Contact.Type) => Effect.Effect<void, RpcCallError>;
   readonly receiveYard: (

@@ -1,3 +1,4 @@
+import { readMapPreference } from "./account/map-preference.ts";
 import { readSavedSearches, writeSavedSearch } from "./account/saved-searches/service.ts";
 import {
   sandboxBilling,
@@ -87,6 +88,16 @@ export default Account.make(
           Effect.flatMap((secret) => unsubscribe(input, secret)),
           Effect.provide(database),
           Effect.mapError(() => unavailable("unsubscribe")),
+        ),
+      mapPreference: (cookie) =>
+        signer.pipe(
+          Effect.flatMap((secret) => accountSession(cookie, secret)),
+          Effect.flatMap((userId) =>
+            userId === null ? Effect.succeed(null) : readMapPreference(userId),
+          ),
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.mapPreference")),
+          Effect.mapError(() => unavailable("mapPreference")),
         ),
       formEmail: (cookie) =>
         signer.pipe(
