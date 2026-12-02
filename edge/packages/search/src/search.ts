@@ -45,7 +45,9 @@ export function vehicleSelection(
     const lower = (names: readonly string[]) =>
       names.map((name) => name.toLocaleLowerCase("en-US"));
 
-    if (spec.makes.length) clauses.push(sql`lower(make) IN ${sql.in(lower(spec.makes))}`);
+    const makes = lower(spec.makes);
+
+    if (makes.length) clauses.push(sql`lower(make) IN ${sql.in(makes)}`);
 
     if (spec.models.length)
       clauses.push(sql`lower(card->>'model') IN ${sql.in(lower(spec.models))}`);
@@ -64,7 +66,21 @@ export function vehicleSelection(
     const exactWords = [];
     const penalties = [];
 
-    for (const [i, term] of spec.terms.entries()) {
+    // The projection indexes the canonical make as the first word. If every
+    // allowed make already matches a single ASCII word exactly, its text
+    // predicate and typo rank are constant across the filtered rows.
+    const [firstTerm] = spec.terms;
+
+    const makeMatchesTerm =
+      spec.terms.length === 1 &&
+      firstTerm !== undefined &&
+      /^[a-z]+$/u.test(firstTerm) &&
+      makes.length > 0 &&
+      makes.every((make) => make === firstTerm);
+
+    const searchTerms = makeMatchesTerm ? [] : spec.terms;
+
+    for (const [i, term] of searchTerms.entries()) {
       if (term.length >= 8 && /\d/u.test(term)) {
         const normalized = term.toUpperCase();
         clauses.push(
@@ -73,7 +89,7 @@ export function vehicleSelection(
             : sql`search_vin >= ${normalized} AND search_vin < ${normalized + "\u{10ffff}"}`,
         );
       } else {
-        const word = wordQuery(term, i === spec.terms.length - 1);
+        const word = wordQuery(term, i === searchTerms.length - 1);
         words.push(word.all);
         exactWords.push(word.exact);
 
@@ -92,7 +108,7 @@ export function vehicleSelection(
     // Keep attribute boundaries. Flattening make and model would score them
     // as adjacent even when the phrase never appears in a single field.
     const phraseOrder =
-      exactWords.length > 1 && exactWords.length === spec.terms.length
+      exactWords.length > 1 && exactWords.length === searchTerms.length
         ? sql`EXISTS (SELECT FROM unnest(
             ARRAY[make, card->>'model', card->>'sourceModel', color, year::text] || make_aliases
           ) field WHERE to_tsvector('simple', field) @@ to_tsquery('simple', ${exactWords.join(" <-> ")})) DESC,`
