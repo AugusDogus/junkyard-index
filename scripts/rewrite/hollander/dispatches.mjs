@@ -14,9 +14,10 @@ export function dispatches(day, captures) {
   const hosts = new Map(
     HOLLANDER_YARDS.map((y) => [
       new URL(y.websiteUrl).hostname,
-      { yard: y.code, vercel: 0, cloudflare: 0, successful: 0 },
+      { yard: y.code, vercel: 0, cloudflare: 0, successful: 0, mislabeled: 0 },
     ]),
   );
+  const byCode = new Map([...hosts.values()].map((y) => [y.yard, y]));
   const seen = new Set(),
     coverage = {};
   const upstream = { tenant: 0, vpic: 0, cache: 0, blob: 0, other: 0 };
@@ -25,6 +26,15 @@ export function dispatches(day, captures) {
       { stack, reports, from, until } = capture;
     assert.ok(["vercel", "cloudflare"].includes(stack) && !Object.hasOwn(coverage, stack));
     assert.equal(manifest.rawSha256, sha(bytes));
+    assert.equal(manifest.version, 1);
+    assert.equal(manifest.readPermission, "object-read-only");
+    assert.match(manifest.manifestSha256, /^[a-f0-9]{64}$/);
+    assert.ok(
+      Number.isSafeInteger(manifest.firstListPages) &&
+        manifest.firstListPages > 0 &&
+        Number.isSafeInteger(manifest.secondListPages) &&
+        manifest.secondListPages > 0,
+    );
     assert.equal(manifest.prefix, "v1/" + stack + "/");
     assert.equal(manifest.from, from);
     assert.equal(manifest.until, until);
@@ -49,6 +59,8 @@ export function dispatches(day, captures) {
             ["response", "unanswered"].includes(row.outcome.kind),
         );
         const yard = hosts.get(row.host);
+        const label = byCode.get(row.yard);
+        if (label && label !== yard) label.mislabeled += row.count;
         if (yard) {
           yard[stack] += row.count;
           if (
@@ -77,10 +89,20 @@ export function dispatches(day, captures) {
       }
     }
   }
-  const yards = [...hosts.values()].map((y) => ({
-    ...y,
-    observedPair: y.vercel === 2 && y.successful === 2 && y.cloudflare === 0,
-  }));
+  const closed =
+    coverage.vercel?.throughDeliveryWindow && coverage.cloudflare?.throughDeliveryWindow;
+  const yards = [...hosts.values()].map((y) => {
+    const vercelPair = y.vercel === 2 && y.successful === 2;
+    return {
+      yard: y.yard,
+      vercel: coverage.vercel ? y.vercel : null,
+      cloudflare: coverage.cloudflare ? y.cloudflare : null,
+      successful: coverage.vercel ? y.successful : null,
+      reportedMislabeled: y.mislabeled,
+      vercelObservedPair: coverage.vercel ? vercelPair : null,
+      observedPair: closed ? vercelPair && y.cloudflare === 0 && y.mislabeled === 0 : null,
+    };
+  });
   // The R2 listing cannot see dropped reports, including those from a losing retry.
   return {
     day,
