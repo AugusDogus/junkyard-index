@@ -61,8 +61,9 @@ export const jolietPairKey = (pair: JolietPair): string =>
   JSON.stringify([pair.make, pair.model]);
 export const jolietQuery = (pair: JolietPair) =>
   vinplusQuery(nativeScope, pair);
+/** Retains repeated stocks; the connector excludes each ambiguous stock. */
 export const parseJolietSearch = (raw: string, pair: JolietPair) =>
-  parseVinplusSearch(raw, nativeScope, pair);
+  parseVinplusSearch(raw, nativeScope, pair, "retain");
 export const parseJolietAnalytics = (raw: string) =>
   parseVinplusAnalytics(raw, JOLIET_MAX_STOCKS);
 

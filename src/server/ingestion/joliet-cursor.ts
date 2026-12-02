@@ -39,6 +39,18 @@ const seenSchema = z.discriminatedUnion("status", [
       vin: vin.nullable(),
     })
     .strict(),
+  // VinPlus returned this stock as more than one row. None is published; each
+  // row's year still counts toward the API union, as analytics counts it.
+  z
+    .object({
+      stock: JolietStockSchema,
+      years: z.array(VinplusYearSchema).min(2),
+      hash,
+      firstQuery: stockFields.firstQuery,
+      status: z.literal("ambiguous"),
+      vin: z.null(),
+    })
+    .strict(),
 ]);
 export type JolietSeen = z.infer<typeof seenSchema>;
 /** Restarts one run may take after the official context changes mid-crawl.
@@ -67,7 +79,9 @@ function progressHash(
     pairCount: progress.pairCount,
     seen: progress.seen.map((entry) => ({
       stock: entry.stock,
-      year: entry.year,
+      ...(entry.status === "ambiguous"
+        ? { years: entry.years }
+        : { year: entry.year }),
       hash: entry.hash,
       firstQuery: entry.firstQuery,
       status: entry.status,

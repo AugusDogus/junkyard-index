@@ -34,6 +34,16 @@ export function jolietDisagreementFixture() {
     );
 }
 
+/** Live F-150 HERITAGE response saved 2026-12-02, minimized to its HERITAGE
+ * rows, one plain F-150 row and both rows VinPlus returned for STK077069 (a
+ * stale 2001 F-150 beside the 2004 the official table lists). */
+export function jolietDuplicateStockFixture(): string {
+  return readFileSync(
+    new URL("./joliet-test-fixtures/duplicate-stock.json", import.meta.url),
+    "utf8",
+  );
+}
+
 const embed = '<script>iframe.src = "' + JOLIET_EMBED_URL + '";</script>';
 const owner =
   '<footer>Joliet U-Pull-It 1014 E. Washington Street Joliet, IL 60433 <a href="tel:8157233011">(815) 723-3011</a>' +

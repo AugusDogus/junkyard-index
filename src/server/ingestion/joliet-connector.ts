@@ -30,7 +30,11 @@ import {
   JOLIET_YARD,
   type JolietYard,
 } from "./joliet-yard-metadata";
-import { vinplusOptionalText, vinplusSourceDate } from "./vinplus-protocol";
+import {
+  vinplusDuplicateStocks,
+  vinplusOptionalText,
+  vinplusSourceDate,
+} from "./vinplus-protocol";
 import type { ConnectorChunkResult } from "./connector-chunk";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { SourceValidationPolicy } from "./source-validation";
@@ -119,6 +123,7 @@ function resumeOrRestart(
   }
   const rows = new Map(context.rows.map((row) => [row.stock, row]));
   for (const entry of cursor.seen) {
+    if (entry.status === "ambiguous") continue;
     const row = rows.get(entry.stock);
     if (
       (row && row.year !== entry.year) ||
@@ -137,6 +142,10 @@ function resumeOrRestart(
  * show different rows or set dates for a while. That stock is quarantined:
  * its VIN keeps the prior listing present and the terminal 5% disagreement
  * limit counts it, so a systematic mismatch still fails.
+ *
+ * VinPlus can also return one stock as several rows (a stale vehicle left
+ * beside the current one). No row can be trusted, so the stock is excluded,
+ * every row is counted as excluded, and the terminal 5% limit counts it.
  */
 function applySearch(
   context: JolietContext,
@@ -150,10 +159,40 @@ function applySearch(
   const observedVins: string[] = [];
   const apiOnlyStocks: string[] = [];
   const conflicts: string[] = [];
+  const ambiguous: string[] = [];
   let excluded = 0,
     rejected = 0,
     newStocks = 0;
-  for (const record of records) {
+  const groups = new Map<string, JolietRecord[]>();
+  for (const record of records)
+    groups.set(record.stock, [...(groups.get(record.stock) ?? []), record]);
+  for (const [stock, group] of groups) {
+    const [record] = group;
+    if (!record) continue;
+    if (group.length > 1) {
+      const hash = jolietHash(
+        group.map((row) => jolietHash(jolietRecordIdentity(row))).sort(),
+      );
+      const prior = seen.get(stock);
+      if (prior && (prior.status !== "ambiguous" || prior.hash !== hash))
+        throw new Error(
+          "Repeated native stock changed its stable record or required identity: " +
+            stock,
+        );
+      excluded += group.length;
+      if (prior) continue;
+      seen.set(stock, {
+        stock,
+        years: group.map((row) => row.year).sort((a, b) => a - b),
+        hash,
+        firstQuery: index,
+        status: "ambiguous",
+        vin: null,
+      });
+      ambiguous.push(vinplusDuplicateStocks(group) ?? stock);
+      newStocks++;
+      continue;
+    }
     const row = rows.get(record.stock);
     if (row && row.year !== record.year)
       throw new Error(
@@ -257,6 +296,7 @@ function applySearch(
     newStocks,
     apiOnlyStocks,
     conflicts,
+    ambiguous,
   };
 }
 
@@ -408,6 +448,11 @@ export function streamJolietInventoryWithRequestGate<E, R>(
           "Joliet quarantined stocks whose native row or set date conflicts with the official table; their prior listings stay published: " +
             result.conflicts.join(", "),
         );
+      if (result.ambiguous.length)
+        warnings.push(
+          "Joliet excluded stocks VinPlus returned as more than one vehicle; none of their rows is published until the source resolves them: " +
+            result.ambiguous.join(", "),
+        );
       nextQuery++;
       summary.pagesProcessed++;
     }
@@ -445,8 +490,17 @@ export function streamJolietInventoryWithRequestGate<E, R>(
         const conflicting = [...seen.values()]
           .filter((entry) => entry.status === "conflict")
           .map((entry) => entry.stock);
+        // API-only ambiguous stocks are already counted as API-only.
+        const ambiguous = [...seen.values()]
+          .filter(
+            (entry) => entry.status === "ambiguous" && rows.has(entry.stock),
+          )
+          .map((entry) => entry.stock);
         if (
-          (htmlOnly.length + apiOnly.length + conflicting.length) /
+          (htmlOnly.length +
+            apiOnly.length +
+            conflicting.length +
+            ambiguous.length) /
             context.rows.length >
           JOLIET_MAX_DISAGREEMENT_RATIO
         )
@@ -456,7 +510,9 @@ export function streamJolietInventoryWithRequestGate<E, R>(
               "; API-only: " +
               apiOnly.join(", ") +
               "; row or set date conflicts: " +
-              conflicting.join(", "),
+              conflicting.join(", ") +
+              "; stocks returned as more than one vehicle: " +
+              ambiguous.join(", "),
           );
         if (htmlOnly.length) {
           processed += htmlOnly.length;
@@ -466,9 +522,11 @@ export function streamJolietInventoryWithRequestGate<E, R>(
               htmlOnly.join(", "),
           );
         }
-        // Quarantined conflicts cannot dilute the rejection denominator.
+        // Quarantined and ambiguous stocks cannot dilute the rejection denominator.
         const shared = [...seen.values()].filter(
-          (entry) => rows.has(entry.stock) && entry.status !== "conflict",
+          (entry) =>
+            rows.has(entry.stock) &&
+            (entry.status === "available" || entry.status === "incomplete"),
         );
         const totalRejected = shared.filter(
           (entry) => entry.status === "incomplete",
@@ -486,7 +544,15 @@ export function streamJolietInventoryWithRequestGate<E, R>(
           );
         // Drift retries the day; check it only once no deterministic rejection
         // would end the day anyway.
-        const union = jolietYearCounts(seen.values());
+        // Analytics counts every row VinPlus holds, including each row of an
+        // ambiguous stock.
+        const union = jolietYearCounts(
+          [...seen.values()].flatMap((entry) =>
+            entry.status === "ambiguous"
+              ? entry.years.map((year) => ({ year }))
+              : [entry],
+          ),
+        );
         if (JSON.stringify(union) !== JSON.stringify(context.counts))
           throw unionDrift(union, context.counts);
       });

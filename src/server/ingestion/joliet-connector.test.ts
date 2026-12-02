@@ -27,6 +27,7 @@ import {
   jolietTestRecord,
   jolietTestSearch,
   jolietDisagreementFixture,
+  jolietDuplicateStockFixture,
 } from "./joliet-test-fixtures";
 import type { JolietCanonicalVehicle } from "./joliet-transform";
 import { runWithQueuedHost } from "./provider-host-test-support";
@@ -617,6 +618,100 @@ test("Joliet quarantines a native row conflict the same way", async () => {
   );
 });
 
+/** Replays the 12-01/12-02 production failure: VinPlus returns STK077069 twice
+ * (a stale 2001 F-150 and the official 2004 F-150 HERITAGE) from both F-150
+ * queries, and its analytics count both rows. */
+function duplicateStockReplay(analyticsCountsBothRows = true) {
+  const heritage = { make: "FORD", model: "F-150 HERITAGE" };
+  const captured = parseJolietSearch(jolietDuplicateStockFixture(), heritage);
+  const stale = captured.find(
+    (record) => record.stock === "STK077069" && record.year === 2001,
+  );
+  const synthetic = [
+    jolietTestRecord,
+    second,
+    ...Array.from({ length: 30 }, (_, index) => ({
+      ...jolietTestRecord,
+      stock: "STK" + String(76000 + index).padStart(6, "0"),
+      vin: "1FAHP2J89EG" + String(118000 + index),
+    })),
+  ];
+  const table = [
+    ...synthetic,
+    ...captured.filter((record) => record !== stale),
+  ];
+  // The fixture table renders 08.19.26; give captured rows their real dates.
+  const setDates = captured.map((record) => {
+    const [year, month, day] = String(record.dateAdded).slice(0, 10).split("-");
+    return [
+      "<td>" + record.stock + "</td><td>" + String(record.vehicleRow) + "</td>",
+      `${month}.${day}.${year?.slice(2)}`,
+    ] as const;
+  });
+  mock({
+    records: table,
+    searches: new Map([
+      [jolietPairKey(heritage), captured],
+      [jolietPairKey({ make: "FORD", model: "F-150" }), captured],
+    ]),
+    rewrite: (body, kind) =>
+      kind === "inventory"
+        ? setDates.reduce(
+            (html, [cells, date]) =>
+              html.replace(
+                cells + "<td>08.19.26</td>",
+                cells + "<td>" + date + "</td>",
+              ),
+            body,
+          )
+        : kind === "analytics"
+          ? jolietTestAnalytics(
+              analyticsCountsBothRows ? [...synthetic, ...captured] : table,
+            )
+          : body,
+  });
+  return { table, captured };
+}
+
+test("Joliet excludes only an ambiguous duplicate VinPlus stock and keeps the rest of the yard", async () => {
+  const { table } = duplicateStockReplay();
+  const vehicles: JolietCanonicalVehicle[] = [];
+  const result = await soakJolietInventory((cursor) =>
+    run(
+      JolietCursorSchema.parse(JSON.parse(JSON.stringify(cursor))),
+      1,
+      (batch) =>
+        Effect.sync(() => {
+          vehicles.push(...batch);
+        }),
+    ),
+  );
+  expect(result.status).toBe("complete");
+  expect(result.count).toBe(table.length - 1);
+  expect(vehicles.map((vehicle) => vehicle.stockNumber)).not.toContain(
+    "STK077069",
+  );
+  // Both F-150 queries return the same five rows. The first excludes both
+  // STK077069 rows; the second excludes all five as agreeing repeats.
+  expect(result.accounting).toEqual({
+    recordsProcessed: 32 + 5 + 5,
+    recordsExcluded: 2 + 5,
+    recordsRejected: 0,
+    duplicateVehicles: 0,
+  });
+  expect(result.observedVins).toEqual([]);
+  expect(result.warnings?.join(" ")).toContain(
+    "STK077069 (2001 VIN 2FTRF18W51CA80995; 2004 VIN 2FTRF18W54CA80995)",
+  );
+});
+
+test("Joliet still reconciles an ambiguous stock's rows against analytics", async () => {
+  duplicateStockReplay(false);
+  await expect(
+    soakJolietInventory((cursor, budget) => run(cursor, budget)),
+  ).rejects.toThrow("year 2001: API union 1, counts 0");
+});
+
 test("Joliet still fails when conflicting stocks exceed the 5% disagreement limit", async () => {
   resetStockReplay(6);
   await expect(
@@ -657,11 +752,11 @@ test("Joliet rejects corrupted prior fingerprints and receipts before HTTP", asy
     { ...cursor, seen: [] },
     {
       ...cursor,
-      seen: cursor.seen.map((entry) => ({
-        ...entry,
-        vin: "11111111111111111",
-        hash: "f".repeat(64),
-      })),
+      seen: cursor.seen.map((entry) =>
+        entry.status === "ambiguous"
+          ? entry
+          : { ...entry, vin: "11111111111111111", hash: "f".repeat(64) },
+      ),
     },
     {
       ...cursor,

@@ -210,7 +210,7 @@ function parseSearch(
       `VinPlus search reported match_count ${response.match_count} but returned ${response.matches.length} matches; the response is partial, so this query was rejected`,
     );
   if (duplicateStocks === "reject") {
-    const duplicates = duplicateStockRows(response.matches);
+    const duplicates = vinplusDuplicateStocks(response.matches);
     if (duplicates)
       throw new Error(
         `VinPlus search returned duplicate native stock ${duplicates}; the stock identity is ambiguous, so this query was rejected`,
@@ -220,7 +220,9 @@ function parseSearch(
 }
 
 /** Describes each repeated stock with its rows' year and VIN, or null. */
-function duplicateStockRows(records: readonly VinplusRecord[]): string | null {
+export function vinplusDuplicateStocks(
+  records: readonly VinplusRecord[],
+): string | null {
   const byStock = new Map<string, VinplusRecord[]>();
   for (const record of records)
     byStock.set(record.stock, [...(byStock.get(record.stock) ?? []), record]);
