@@ -5,8 +5,6 @@ import { sha256, type NativeArchive } from "./body.ts";
 import { type NativeAttempt, uuid } from "./contract.ts";
 import { donor, observedPath, redirectStatus, type ObservationStore } from "./observation.ts";
 
-const catalog = sha256("https://chesterfieldauto.com/search-our-inventory-by-location");
-
 const allowed = (url: URL | null) =>
   !!url &&
   !url.username &&
@@ -51,6 +49,7 @@ export function observedPhoto<E, F>(
 
     if (
       !parent ||
+      parent.identity.attemptId !== predecessor ||
       parent.identity.stack !== a.stack ||
       parent.identity.source !== a.source ||
       parent.identity.runId !== a.runId ||
@@ -77,7 +76,7 @@ export function observedPhoto<E, F>(
       receipt.contentType !== "text/html" ||
       receipt.sha256 !== info.catalogSha256 ||
       parent.identity.method !== "POST" ||
-      parent.identity.targetSha256 !== catalog ||
+      receipt.chesterfieldCatalogTargetSha256 !== parent.identity.targetSha256 ||
       parent.identity.localYards.length ||
       info.originalTargetSha256 !== sha256(a.url) ||
       !chesterfieldPhotoIdentity(a.url)

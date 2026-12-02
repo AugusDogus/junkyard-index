@@ -18,7 +18,7 @@ export function readVerifiedNativeAttempt<E, F>(
   return Effect.gen(function* () {
     if (!validAttempt(attempt))
       return yield* new NativeArchiveUnavailable({ message: "Invalid source attempt identity." });
-    const policy = archivePolicy(attempt);
+    const policy = archivePolicy(attempt, "replay");
 
     if (!policy)
       return yield* new NativeArchiveUnavailable({
