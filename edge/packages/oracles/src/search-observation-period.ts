@@ -19,12 +19,18 @@ const following = {
 // An operator selects a single registered interval for an entire collector
 // process. Receipt bodies and HTTP parameters cannot select its authority.
 export function registeredObservationPeriod(configured: string | undefined) {
-  switch(configured) {
+  switch (configured) {
     case undefined:
-    case "2026-12-01T00:00:00Z": return first;
-    case "2026-12-03T00:00:00Z": return following;
-    default: throw new CaptureFailed({message:"Unknown search observation window. Use a registered UTC start from the project deployment record."});
+    case "2026-12-01T00:00:00Z":
+      return first;
+    case "2026-12-03T00:00:00Z":
+      return following;
+    default:
+      throw new CaptureFailed({
+        message:
+          "Unknown search observation window. Use a registered UTC start from the project deployment record.",
+      });
   }
 }
 
-export const observationPeriod=registeredObservationPeriod(process.env.JYI_SEARCH_WINDOW_START);
+export const observationPeriod = registeredObservationPeriod(process.env.JYI_SEARCH_WINDOW_START);

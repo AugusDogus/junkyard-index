@@ -82,6 +82,7 @@ export const ObservedRequest = Schema.Struct({
         "model",
         "color",
         "year",
+        "state",
         "stateAbbr",
         "locationName",
         "source",

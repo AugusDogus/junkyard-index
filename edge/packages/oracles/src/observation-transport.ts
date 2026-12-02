@@ -149,7 +149,9 @@ export function transport(roles: Roles, request: Request = fetch) {
     const response = await send(sourcePath + stream + "-hour", roles[stream], {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(observationPeriod.label==="dec01" ? {index} : {index,windowStart:WINDOW_START}),
+      body: JSON.stringify(
+        observationPeriod.label === "dec01" ? { index } : { index, windowStart: WINDOW_START },
+      ),
     });
 
     return expectBytes(response, sizeLimit(stream));
