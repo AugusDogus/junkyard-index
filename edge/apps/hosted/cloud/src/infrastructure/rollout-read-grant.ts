@@ -4,7 +4,7 @@ import { SiteAssetPath } from "./dashboard-asset.ts";
 
 const directoryPage = Schema.String.check(
   Schema.isPattern(
-    /^\/(?:pricing|(?:cars|junkyards)(?:\/[a-z0-9]+(?:-[a-z0-9]+)*){0,2}|chains(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)?)$/u,
+    /^\/(?:map|pricing|(?:cars|junkyards)(?:\/[a-z0-9]+(?:-[a-z0-9]+)*){0,2}|chains(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)?)$/u,
   ),
 );
 
