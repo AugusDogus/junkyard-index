@@ -1,5 +1,7 @@
+import { join } from "node:path";
 import { buyerTelemetry } from "./alchemy.telemetry.ts";
 import * as Command from "alchemy/Command";
+import { fromEffect } from "alchemy/Output";
 import { PgClient } from "@effect/sql-pg";
 import { ChainPages } from "@junkyard-index/inventory/chain-directory";
 import { MakePages } from "@junkyard-index/inventory/make-pages";
@@ -9,10 +11,10 @@ import { readModelBuildInput } from "./src/model-publication.ts";
 import { storeMakeBuildInput } from "./src/make-build-input.ts";
 import { RegionPages } from "@junkyard-index/inventory/region-directory";
 import { MakeBoard } from "@junkyard-index/inventory/car-catalog";
-import { Config, Effect, Schema } from "effect";
+import { Config, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
-export const marketingSite = Effect.gen(function* () {
+const siteEnvironment = Effect.gen(function* () {
   const origin = PgClient.layer({
     host: yield* Config.NonEmptyString("PG_ORIGIN_HOST"),
     port: 6432,
@@ -69,19 +71,34 @@ export const marketingSite = Effect.gen(function* () {
 
   const telemetry = yield* buyerTelemetry;
 
+  return {
+    PUBLIC_JUNKYARD_TELEMETRY_TOKEN: telemetry?.token ?? "",
+    VITE_JUNKYARD_TELEMETRY_TOKEN: telemetry?.token ?? "",
+    LANDING_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.landing)),
+    MODEL_CATALOG_SHA256: yield* storeMakeBuildInput(catalog.modelCatalog),
+    MAKE_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.makes)),
+    CARS_MAKE_BOARD: JSON.stringify(catalog.board),
+    CHAIN_PAGES: JSON.stringify(catalog.chains),
+    REGION_PAGES: JSON.stringify(catalog.regions),
+  };
+}).pipe(Effect.orDie);
+
+export const marketingSite = Effect.gen(function* () {
+  const artifact = yield* Config.option(Config.NonEmptyString("JUNKYARD_SITE_ARTIFACT_DIR"));
+
+  if (Option.isSome(artifact)) {
+    return yield* Command.Build("Site", {
+      command: "bash scripts/verify-site-artifact.sh",
+      env: { JUNKYARD_SITE_ARTIFACT_DIR: artifact.value },
+      outdir: join(artifact.value, "site"),
+      memo: { include: ["scripts/verify-site-artifact.sh", join(artifact.value, "site.sha256")] },
+    });
+  }
+
   return yield* Command.Build("Site", {
     cwd: "../../..",
     command: "bun run build:site",
     outdir: "apps/hosted/cloud/.generated/site",
-    env: {
-      PUBLIC_JUNKYARD_TELEMETRY_TOKEN: telemetry?.token ?? "",
-      VITE_JUNKYARD_TELEMETRY_TOKEN: telemetry?.token ?? "",
-      LANDING_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.landing)),
-      MODEL_CATALOG_SHA256: yield* storeMakeBuildInput(catalog.modelCatalog),
-      MAKE_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.makes)),
-      CARS_MAKE_BOARD: JSON.stringify(catalog.board),
-      CHAIN_PAGES: JSON.stringify(catalog.chains),
-      REGION_PAGES: JSON.stringify(catalog.regions),
-    },
+    env: fromEffect(siteEnvironment),
   });
 }).pipe(Effect.orDie);

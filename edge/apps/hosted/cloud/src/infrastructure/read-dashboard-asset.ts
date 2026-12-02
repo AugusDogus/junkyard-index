@@ -13,7 +13,19 @@ export const recoverDashboardAsset = Effect.fnUntraced(function* (
 ) {
   const key = dashboardAssetKey(path);
 
-  if (response.status !== 404 || key === null) return response;
+  if (key === null) return response;
+
+  // Workers Static Assets can omit Content-Length on a successful native HEAD.
+  // Publication already verified that the retained object has the same bytes.
+  if (method === "HEAD" && response.status === 200 && !response.headers["content-length"]) {
+    const info = yield* bucket.head(key).pipe(Effect.provide(RuntimeContext.phantom));
+
+    return info
+      ? HttpServerResponse.setHeader(response, "content-length", String(info.size))
+      : response;
+  }
+
+  if (response.status !== 404) return response;
 
   const contentType = dashboardAssetType(path);
 

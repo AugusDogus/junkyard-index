@@ -1,3 +1,4 @@
+import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportDashboardResponse, reportFailure } from "./telemetry/sentry.ts";
 import { Effect } from "effect";
@@ -18,6 +19,7 @@ export default Dashboard.make(
       main: import.meta.url,
       workersDev: false,
       build: dashboardBuild,
+      ...(yield* workerArtifact("DASHBOARD", "dashboard-dashboard.js")),
       env: { ...(yield* telemetryBindings), DASHBOARD_SITE_BUILD: site.hash },
       compatibility: marketingCompatibility,
     };
