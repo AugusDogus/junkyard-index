@@ -1,3 +1,4 @@
+import type { ChesterfieldChunkReceipt } from "./chesterfield-chunk-receipt";
 import type { YardCheckReport } from "~/lib/yard-check";
 import type { ConnectorChunkStatus } from "./connector-chunk";
 import type { IngestionSource } from "~/lib/ingestion-source";
@@ -115,6 +116,7 @@ export interface FetchedDurableSourceChunk<
   observedVins?: string[];
   /** See `ConnectorChunkResult.yardChecks`. */
   yardChecks?: YardCheckReport[];
+  chesterfieldReceipt?: ChesterfieldChunkReceipt;
   checkpointState?: unknown;
   /** See `ConnectorChunkResult.restart`. */
   restart?: true;

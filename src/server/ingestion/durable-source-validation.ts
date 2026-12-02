@@ -1,3 +1,7 @@
+import type {
+  ChesterfieldAcceptedSnapshot,
+  ChesterfieldChunkReceipt,
+} from "./chesterfield-chunk-receipt";
 import { VANDERHAAGS_MINIMUM_BY_YARD } from "./vanderhaags-yards";
 import { HARRYS_MINIMUM_BY_YARD } from "./harrys-yard-metadata";
 import { validateAutorecyclerPublishedInventory } from "./autorecycler-published-inventory";
@@ -58,6 +62,7 @@ export async function validateDurableSourceRuns(params: {
   database: LibSQLDatabase;
   batchClient: Pick<Client, "batch">;
   snapshotStore: IngestionSnapshotStore;
+  retainChesterfield?: (value: ChesterfieldAcceptedSnapshot) => Promise<void>;
   /** Defaults to the current time. */
   now?: Date;
 }): Promise<DurableSourceValidationSummary> {
@@ -97,11 +102,38 @@ export async function validateDurableSourceRuns(params: {
   const scopedLimits = new Map<string, { minimum: number; previous: number }>();
   const autorecyclerBaselines = new Map<string, number>();
   const unreportedYards = new Map<string, string[]>();
+  let retainAccepted:
+    | ((acceptedAt: number, duplicateVehicles: number) => Promise<void>)
+    | undefined;
   for (const row of sourceRows) {
+    const winners: (ChesterfieldChunkReceipt | null)[] = [];
+    const retain =
+      row.source === "chesterfield" ? params.retainChesterfield : undefined;
     const snapshot = await loadSourceSnapshot(
       params.snapshotStore,
       row.snapshotChunks,
+      retain
+        ? (chunk) => winners.push(chunk.chesterfieldReceipt ?? null)
+        : undefined,
     );
+    if (retain)
+      retainAccepted = (acceptedAt, duplicateVehicles) =>
+        retain({
+          version: 1,
+          winners,
+          pagesProcessed: row.pagesProcessed,
+          ordinary: {
+            source: "chesterfield",
+            status: "accepted",
+            legacyRunId: params.runId,
+            acceptedAt,
+            duplicateVehicles,
+            vehicles: [...snapshot.vehicles.values()],
+            observedVins: [...snapshot.observedVins],
+            recordsProcessed: row.vehiclesProcessed,
+            recordsRejected: row.rejectedVehicles,
+          },
+        });
     if (
       isIngestionSource(row.source) &&
       row.status === "success" &&
@@ -401,6 +433,20 @@ export async function validateDurableSourceRuns(params: {
   }
   if (checkpoint.rowsAffected === 0) return { status: "stopped" };
 
+  const accepted = validations.find(
+    (v) => v.source === "chesterfield" && v.status === "accepted",
+  );
+  if (retainAccepted && accepted) {
+    try {
+      await retainAccepted(now, accepted.duplicateVehicles);
+    } catch {
+      console.error(
+        "Chesterfield accepted checkpoint retention failed for " +
+          params.runId +
+          ". Hold its daily comparison.",
+      );
+    }
+  }
   return acceptedSources.length === 0
     ? { status: "released", acceptedSources: [], rejectedSources }
     : { status: "ready", acceptedSources, rejectedSources };

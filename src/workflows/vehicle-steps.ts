@@ -198,6 +198,8 @@ export async function runDurableSourceChunkStep<
   const requestedCursor = await resolveDurableWorkflowCursor(runId, cursor);
   const step =
     (cursor.source === "alshned" ||
+      (cursor.source === "chesterfield" &&
+        process.env.CHESTERFIELD_PASSIVE_CAPTURE === "true") ||
       (cursor.source === "chasencars" &&
         process.env.TULSA_CRAWL_TIMING === "true")) &&
     process.env.VERCEL_ENV === "production"

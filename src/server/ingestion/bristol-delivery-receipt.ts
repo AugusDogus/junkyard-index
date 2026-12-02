@@ -26,7 +26,9 @@ export type BristolStep = { runId: string; stepId: string; attempt: number };
 export const bristolDeliveryPrefix = "rewrite/bristol-deliveries/v1/";
 
 export const tulsaDeliveryPrefix = "rewrite/tulsa-deliveries/v1/";
+export const chesterfieldDeliveryPrefix = "rewrite/chesterfield-deliveries/v1/";
 export type DeliveryPrefix =
+  | typeof chesterfieldDeliveryPrefix
   | typeof bristolDeliveryPrefix
   | typeof tulsaDeliveryPrefix;
 

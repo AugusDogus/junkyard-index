@@ -342,6 +342,7 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
                       options.photoStore,
                       countedGate,
                       owner.code,
+                      record.stock,
                     ).pipe(
                       Effect.mapError((cause) =>
                         failure("photo preservation " + key, cause),

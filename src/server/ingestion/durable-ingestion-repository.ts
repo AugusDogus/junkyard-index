@@ -938,6 +938,7 @@ export function createDurableIngestionRepository(
       let nextCursor: string;
       try {
         if (
+          params.fetched.chesterfieldReceipt !== undefined ||
           params.fetched.vehicles.length > 0 ||
           observedVins.length > 0 ||
           yardChecks.length > 0 ||
@@ -949,6 +950,9 @@ export function createDurableIngestionRepository(
               source,
               chunk: {
                 vehicles: params.fetched.vehicles,
+                ...(params.fetched.chesterfieldReceipt
+                  ? { chesterfieldReceipt: params.fetched.chesterfieldReceipt }
+                  : {}),
                 observedVins,
                 ...(yardChecks.length > 0 ? { yardChecks } : {}),
                 ...(params.fetched.restart ? { restart: true } : {}),

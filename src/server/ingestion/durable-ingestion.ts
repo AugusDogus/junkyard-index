@@ -1,6 +1,13 @@
+import {
+  configuredChesterfieldArchive,
+  retainChesterfieldAccepted,
+} from "./chesterfield-archive-writer";
+import { captureChesterfieldChunk } from "./chesterfield-observed";
+import { wireHash } from "./chesterfield-wire";
 import { scheduleBristolMirror } from "./bristol-forward-retention";
 import { bristolDeliveryWriter } from "./bristol-delivery-store";
 import {
+  chesterfieldDeliveryPrefix,
   tulsaDeliveryPrefix,
   type BristolStep,
 } from "./bristol-delivery-receipt";
@@ -168,21 +175,35 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
   cursor: DurableCursorFor<Source>,
   step?: BristolStep,
 ) {
+  const fetchChunk = async () => {
+    if (cursor.source !== "chesterfield" || !step)
+      return fetchDurableSourceChunk(cursor);
+    const ports = configuredChesterfieldArchive(
+      step.runId,
+      env.BLOB_READ_WRITE_TOKEN,
+    );
+    if (!ports) return fetchDurableSourceChunk(cursor);
+    const { value, receipt } = await captureChesterfieldChunk(
+      step,
+      wireHash(JSON.stringify(cursor)),
+      ports,
+      () => fetchDurableSourceChunk(cursor),
+    );
+    return receipt ? { ...value, chesterfieldReceipt: receipt } : value;
+  };
   const url = env.CRAWL_EVIDENCE_URL;
   const key = env.CRAWL_EVIDENCE_KEY;
-  if (!url && !key) return fetchDurableSourceChunk(cursor);
+  if (!url && !key) return fetchChunk();
   if (!url || !key) {
     console.error(
       "Crawl evidence configuration is incomplete. Set both CRAWL_EVIDENCE_URL and CRAWL_EVIDENCE_KEY before measuring request rates.",
     );
-    return fetchDurableSourceChunk(cursor);
+    return fetchChunk();
   }
   observeCrawlHttp();
   const traffic = new CrawlTraffic();
   try {
-    return await crawlTraffic.run(traffic, () =>
-      fetchDurableSourceChunk(cursor),
-    );
+    return await crawlTraffic.run(traffic, () => fetchChunk());
   } finally {
     const record =
       cursor.source === "alshned" && step
@@ -195,13 +216,17 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
               ? scheduleBristolMirror
               : undefined,
           )
-        : cursor.source === "chasencars" && step
+        : (cursor.source === "chasencars" ||
+              cursor.source === "chesterfield") &&
+            step
           ? bristolDeliveryWriter(
               step,
               env.BLOB_READ_WRITE_TOKEN,
               undefined,
               undefined,
-              tulsaDeliveryPrefix,
+              cursor.source === "chesterfield"
+                ? chesterfieldDeliveryPrefix
+                : tulsaDeliveryPrefix,
             )
           : undefined;
     await deliverCrawlEvidence(
@@ -341,6 +366,11 @@ export function validateDurableIngestionSources(runId: string) {
     database: db,
     batchClient: dbClient,
     snapshotStore,
+    retainChesterfield:
+      process.env.CHESTERFIELD_PASSIVE_CAPTURE === "true"
+        ? (value) =>
+            retainChesterfieldAccepted(value, env.BLOB_READ_WRITE_TOKEN)
+        : undefined,
   });
 }
 
