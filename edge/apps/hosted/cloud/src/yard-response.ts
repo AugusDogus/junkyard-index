@@ -5,12 +5,12 @@ import { renderYardView } from "@junkyard-index/marketing/yard-view";
 import { Clock, Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
-import { StoredYardContext, YardTaxonomy } from "./yard/stored-context.ts";
+import { StoredYardContext, YardTaxon } from "./yard/stored-context.ts";
 
 const Lookup = Schema.Tuple([
   Schema.Struct({
     context: Schema.NullOr(StoredYardContext),
-    taxonomy: YardTaxonomy,
+    taxonomy: Schema.Array(YardTaxon),
     rows: Schema.Array(Vehicle),
   }),
 ]);
@@ -27,7 +27,7 @@ export const readYardPage = Effect.fnUntraced(function* (
     yield* sql`SELECT p.taxonomy,c.context,
       coalesce((SELECT jsonb_agg(to_jsonb(v)) FROM inventory.vehicle v
         WHERE v.source=c.source AND v.location_code=c.code AND v.missing_since_at IS NULL),'[]'::jsonb) AS rows
-      FROM inventory.yard_page_publication p LEFT JOIN inventory.yard_page_context c ON c.path=${route.yard}`,
+      FROM inventory.current_yard_taxonomy p LEFT JOIN inventory.current_yard_context c ON c.path=${route.yard}`,
   );
 
   if (!context) return HttpServerResponse.empty({ status: 404 });

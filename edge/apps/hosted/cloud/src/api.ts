@@ -1,14 +1,10 @@
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
-import { Stage } from "alchemy/Stage";
 import { AlchemyContext } from "alchemy/AlchemyContext";
 import { BuyerAccess, search, searchForBuyer, SearchSpec } from "@junkyard-index/search";
 import { AlertRequest, matchAlert } from "@junkyard-index/search/alert-match";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
-import * as Cloudflare from "alchemy/Cloudflare";
-import { Account } from "./infrastructure/account-worker.ts";
-import { resolveSearchViewer } from "./dashboard-viewer.ts";
-import { dashboardSearchResponse } from "./dashboard-search.ts";
+import { guestSearchResponse } from "./dashboard-search.ts";
 import { readYardPage } from "./yard-response.ts";
 import { ByteSize, Config, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -19,6 +15,7 @@ import { requestDatabase } from "./infrastructure/database.ts";
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
 
 import { workerBuild } from "./infrastructure/worker-build.ts";
+import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 
 import { Api } from "./infrastructure/api-worker.ts";
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
@@ -90,37 +87,24 @@ export default Api.make(
 
     const { dev } = yield* AlchemyContext;
 
-    const stage = yield* Stage;
-
-    const alertsEnabled =
-      stage === "production" &&
-      (yield* Config.Boolean("JUNKYARD_CUSTOMER_ALERTS_ENABLED").pipe(
-        Config.withDefault(false),
-        Effect.orDie,
-      ));
-
     const props = {
       main: import.meta.url,
       build: workerBuild,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat" as const] },
-      workersDev: stage !== "production",
-      env: {
-        ...(yield* telemetryBindings),
-        [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
-        JUNKYARD_CUSTOMER_ALERTS_ENABLED: String(alertsEnabled),
-      },
+      workersDev: true,
+      env: { ...(yield* telemetryBindings), [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
     };
 
     if (dev) return props;
 
     return {
       ...props,
+      ...(yield* workerArtifact("API", "api.js")),
       placement: { region: yield* Config.NonEmptyString("CLOUD_PLACEMENT_REGION") },
     };
   }),
   Effect.gen(function* () {
     const database = yield* requestDatabase;
-    const account = yield* Cloudflare.Workers.bindWorker(Account);
 
     const handle = (caller: "http" | "marketing") =>
       Effect.gen(function* () {
@@ -128,11 +112,7 @@ export default Api.make(
 
         const url = new URL(req.originalUrl);
         const path = url.pathname;
-
-        const dashboardSearch =
-          req.method === "GET" &&
-          (path === "/internal/dashboard-search" || path === "/internal/dashboard-search-filters");
-
+        const guestSearch = req.method === "GET" && path === "/internal/dashboard-search";
         const ready = req.method === "GET" && path === "/internal/ready";
 
         const browse = req.method === "GET" && path === "/api/dashboard/search-browse";
@@ -152,7 +132,7 @@ export default Api.make(
 
         if (
           !browse &&
-          !dashboardSearch &&
+          !guestSearch &&
           !yard &&
           !ready &&
           !searching &&
@@ -163,10 +143,7 @@ export default Api.make(
         )
           return HttpServerResponse.empty({ status: 404 });
 
-        if (
-          caller === "marketing" &&
-          !(dashboardSearch || browse || yard || catalog || slug || status)
-        )
+        if (caller === "marketing" && !(guestSearch || browse || yard || catalog || slug || status))
           return HttpServerResponse.empty({ status: 404 });
 
         if (caller === "http" && !(yield* hasOracleAccess(req.headers.authorization)))
@@ -179,25 +156,8 @@ export default Api.make(
             Effect.orElseSucceed(() => statusUnavailable),
           );
 
-        if (dashboardSearch)
-          return yield* resolveSearchViewer(url.hostname, req.headers.cookie, account).pipe(
-            Effect.flatMap((viewer) =>
-              dashboardSearchResponse(
-                url.searchParams,
-                viewer,
-                path === "/internal/dashboard-search" ? "search" : "filters",
-              ),
-            ),
-            Effect.provide(database),
-            Effect.catch(() =>
-              Effect.succeed(
-                HttpServerResponse.empty({
-                  status: 503,
-                  headers: { "cache-control": "private, no-store" },
-                }),
-              ),
-            ),
-          );
+        if (guestSearch)
+          return yield* guestSearchResponse(url.searchParams).pipe(Effect.provide(database));
 
         const directory = yard
           ? readYardPage(path, yard)
@@ -229,6 +189,10 @@ export default Api.make(
       ...Api.of({
         readInventory: (request) =>
           handle("marketing").pipe(
+            Effect.tapCause(reportFailure("api.read")),
+            Effect.catchTag("SqlError", () =>
+              Effect.succeed(HttpServerResponse.empty({ status: 503 })),
+            ),
             Effect.provideService(
               HttpServerRequest.HttpServerRequest,
               HttpServerRequest.fromWeb(request),
