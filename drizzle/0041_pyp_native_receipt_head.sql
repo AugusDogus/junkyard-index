@@ -1,0 +1,1 @@
+ALTER TABLE `ingestion_source_run` ADD `pyp_native_receipt_head` text;

@@ -30,7 +30,8 @@ ${readFileSync(new URL("../../../drizzle/0008_vehicle_observations.sql", import.
     rejected_vehicles integer not null default 0,
     acceptance_status text not null default 'pending',
     validation_errors text, errors text,
-    snapshot_chunks text not null default '[]', started_at integer not null,
+    snapshot_chunks text not null default '[]', pyp_native_receipt_head text,
+    started_at integer not null,
     completed_at integer
   );
   create table vehicle_snapshot (

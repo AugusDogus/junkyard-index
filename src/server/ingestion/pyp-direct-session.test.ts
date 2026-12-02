@@ -11,6 +11,10 @@ import {
   acquireDirectPypSession,
   parsePypDirectoryHtml,
 } from "./pyp-direct-session";
+import {
+  observePypNativeChunk,
+  type PypNativeResponse,
+} from "./pyp-native-observer";
 
 const location = {
   LocationCode: "1265",
@@ -64,6 +68,83 @@ test("rejects a Cloudflare challenge instead of treating it as inventory", () =>
   expect(() =>
     parsePypDirectoryHtml("<title>Just a moment...</title>"),
   ).toThrow("omitted CSRF token");
+});
+
+test("observes only the native directory array and successful page bytes without sending another request on archive failure", async () => {
+  const directory = JSON.stringify(
+    Array.from({ length: 20 }, (_, index) => ({
+      ...location,
+      Name: "Café ]",
+      LocationCode: String(1265 + index),
+    })),
+    null,
+    1,
+  );
+  // A replacement-decoded message still passes the legacy schema. Archiving
+  // the parsed JSON or a UTF-8 re-encoding would change the source bytes.
+  const page = Buffer.concat([
+    Buffer.from('{"Success":true,"Errors":[],"Messages":["'),
+    Buffer.from([0xff]),
+    Buffer.from(
+      '"],"ResponseData":{"Request":{"YardCode":["1265"],"Filter":"","PageSize":500,"PageNumber":1,"FilterDeals":false},"Vehicles":[]}}\n',
+    ),
+  ]);
+  let sends = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      sends++;
+      if (new URL(request.url).pathname === "/inventory/")
+        return new Response(
+          `<script>/* 雪 */ var _locationList = ${directory};</script><input name="__RequestVerificationToken" value="sensitive-bootstrap-token">`,
+          { headers: { "Set-Cookie": "sensitive-cookie=123" } },
+        );
+      return new Response(page);
+    },
+  });
+  const fetchPage = () =>
+    acquireDirectPypSession({ baseUrl: server.url.origin }).pipe(
+      Effect.flatMap((session) => session.fetchFilterPage("1265", 0, 500)),
+      Effect.scoped,
+      Effect.runPromise,
+    );
+  try {
+    const bodies: PypNativeResponse[] = [];
+    const start = Date.now();
+    const observed = await observePypNativeChunk(async (response) => {
+      bodies.push(response);
+    }, fetchPage);
+    expect(observed.complete).toBe(true);
+    expect(observed.value.Messages).toEqual(["�"]);
+    expect(bodies.map((response) => response.kind)).toEqual([
+      "directory",
+      "page",
+    ]);
+    const [bootstrap, result] = bodies;
+    if (!bootstrap || result?.kind !== "page")
+      throw new Error("Expected both native responses");
+    expect(new TextDecoder().decode(bootstrap.body.buffer)).toBe(directory);
+    expect(Buffer.from(result.body)).toEqual(page);
+    expect([result.yard, result.page]).toEqual(["1265", 0]);
+    expect(result.attemptId).not.toBe(bootstrap.attemptId);
+    for (const response of bodies) {
+      expect(response.attemptId).toMatch(
+        /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/,
+      );
+      expect(response.receivedAt).toBeGreaterThanOrEqual(start);
+      expect(response.receivedAt).toBeLessThanOrEqual(Date.now());
+    }
+    expect(sends).toBe(2);
+    const failed = await observePypNativeChunk(async (response) => {
+      if (response.kind === "page") throw new Error("Archive delivery failed");
+    }, fetchPage);
+    expect(failed.complete).toBe(false);
+    expect(failed.value).toEqual(observed.value);
+    expect(sends).toBe(4);
+  } finally {
+    server.stop(true);
+  }
 });
 
 test("curl carries session headers, retries transient failures, and rejects permanent errors", async () => {
