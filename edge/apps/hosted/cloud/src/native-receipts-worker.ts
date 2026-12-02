@@ -2,7 +2,8 @@ import { nativeBucket } from "./native-archive/bucket.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Config, Effect, Option, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
-import { crawlReceipts } from "./infrastructure/crawl-receipts.ts";
+import { pypReceipts } from "./infrastructure/pyp-receipts.ts";
+import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
 import { receivePypNative } from "./pyp/native-ingress.ts";
 
@@ -30,13 +31,14 @@ export default NativeReceipts.make(
       name: "junkyard-index-native-receipts",
       main: import.meta.url,
       build: workerBuild,
+      ...(yield* workerArtifact("PYP_RECEIVER", "native-receipts-worker.js")),
       workersDev: Option.isSome(key),
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
       env: Option.match(key, { onSome: (value) => ({ [secretName]: value }), onNone: () => ({}) }),
     };
   }),
   Effect.gen(function* () {
-    const bucket = yield* Cloudflare.R2.ReadWriteBucket(crawlReceipts).pipe(
+    const bucket = yield* Cloudflare.R2.ReadWriteBucket(yield* pypReceipts).pipe(
       Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
     );
 

@@ -1,0 +1,9 @@
+# Private PYP receiver and replay
+
+The `junkyard-index-pyp` Alchemy stack owns the authenticated `NativeReceipts` Worker, the private `PypReplayWorker` and its `PypDaily` Workflow. It references the existing parallel stack's `CrawlReceipts` bucket. The replay worker has no public route or schedule. Only the Workers control plane starts an instance. It reads the chosen archive and stages replay results in the same bucket.
+
+Build from the pinned edge lockfile on the restricted release VM with Bun 1.4.4. Run the edge check, then from `edge/apps/hosted/cloud` run `bun scripts/build-pyp-workers.ts <new-directory>`. Pin both JS modules and source maps by SHA-256. On the trusted operator set `JUNKYARD_PYP_RECEIVER_ARTIFACT_DIR` and `JUNKYARD_PYP_REPLAY_ARTIFACT_DIR` to the corresponding pinned directories. Supply the dedicated `PYP_NATIVE_ARCHIVE_KEY` privately.
+
+Hold the shared project release lock and back up the canonical Alchemy state. Run `alchemy plan --config alchemy.pyp.ts --stage parallel --profile junkyard-index-rewrite`. On first installation the plan must create only NativeReceipts, PypReplayWorker and PypDaily. Apply the same plan with `alchemy deploy` and verify that repeating the plan reports no changes. Independently compare both deployed modules, the bucket binding, the private workflow and every existing Worker version and workflow owner. Archive provider versions and the rollback plan before enabling any consumer.
+
+For a first-install rollback, destroy only the isolated PYP stack using its same config, state, stage and profile, after confirming there are no active PYP runs. The external bucket and shared Crawler are owned by the original parallel stack. For a later update, reapply the preceding verified PYP module set and secret binding. Keep Vercel field capture and candidate admissions disabled during release verification.
