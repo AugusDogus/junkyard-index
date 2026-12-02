@@ -6,13 +6,19 @@ import type { BristolStep } from "./bristol-delivery-receipt";
 
 export type CaltonOrdinaryBody = { url: string; document: string };
 
+export function caltonCaptureEnabled(): boolean {
+  return (
+    process.env.VERCEL === "1" &&
+    process.env.VERCEL_ENV === "production" &&
+    process.env.CALTON_PASSIVE_CAPTURE === "true"
+  );
+}
+
 export function caltonRetentionRun(
   step: BristolStep | undefined,
 ): string | null {
   return step &&
-    process.env.VERCEL === "1" &&
-    process.env.VERCEL_ENV === "production" &&
-    process.env.CALTON_PASSIVE_CAPTURE === "true" &&
+    caltonCaptureEnabled() &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
       step.runId,
     )
