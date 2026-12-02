@@ -116,6 +116,6 @@ export async function readTulsaObservation(
           "). Inspect the existing slot.",
       );
     }
-    return verifiedBytes(res, Number(size), hash, signal);
+    return verifiedBytes("Tulsa", res, Number(size), hash, signal);
   }
 }

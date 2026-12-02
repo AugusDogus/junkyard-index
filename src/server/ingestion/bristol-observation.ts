@@ -71,6 +71,7 @@ export async function readBristolObservation(
       );
     }
     return verifiedBytes(
+      "Bristol",
       response,
       receipt.data.bytes,
       receipt.data.digest,

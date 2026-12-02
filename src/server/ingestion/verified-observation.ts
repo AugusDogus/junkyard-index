@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 export async function verifiedBytes(
+  source: "Bristol" | "Tulsa",
   response: Response,
   length: number,
   digest: string,
@@ -8,7 +9,7 @@ export async function verifiedBytes(
 ) {
   if (!response.body)
     throw new Error(
-      "Paired observation has no body. Keep the current checkpoint.",
+      source + " observation has no body. Keep the current checkpoint.",
     );
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -31,7 +32,8 @@ export async function verifiedBytes(
     }
     if (count !== length || hash.digest("hex") !== digest)
       throw new Error(
-        "Paired observation byte count or digest differs. Keep the current checkpoint and reconcile the receipt.",
+        source +
+          " observation byte count or digest differs. Keep the current checkpoint and reconcile the receipt.",
       );
     return new TextDecoder("utf-8", { fatal: true }).decode(
       Buffer.concat(chunks, count),
