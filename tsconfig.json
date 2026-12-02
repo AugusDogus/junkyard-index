@@ -44,5 +44,5 @@
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts"
   ],
-  "exclude": ["node_modules", ".reference", "edge"]
+  "exclude": ["node_modules", ".reference", "edge", "public/_astro"]
 }
