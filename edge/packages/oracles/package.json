@@ -41,7 +41,9 @@
     "judge:model-assets": "bun src/judge-model-assets.ts",
     "judge:yard-listings": "bun src/judge-yard-listings.ts",
     "capture:yard-context": "bun src/capture-yard-context.ts",
-    "judge:calton-crawl": "bun src/judge-calton-crawl.ts"
+    "judge:calton-crawl": "bun src/judge-calton-crawl.ts",
+    "capture:calton-ordinary": "bun src/capture-calton-ordinary.ts",
+    "judge:calton-ordinary": "bun src/judge-calton-ordinary.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
