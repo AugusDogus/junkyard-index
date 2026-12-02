@@ -52,9 +52,9 @@ const witness = Schema.Struct({ ...interval.fields, outcome });
 
 export type Witness = typeof witness.Type;
 
-const row = Schema.Struct({ identity: NativeIdentity, witness });
+export const Observation = Schema.Struct({ identity: NativeIdentity, witness });
 
-export type Observation = typeof row.Type;
+export type Observation = typeof Observation.Type;
 
 export interface ObservationStore<E> {
   find: (id: string) => Effect.Effect<Observation | null, E>;
@@ -70,7 +70,7 @@ export const privateObservations = Effect.gen(function* () {
         yield* sql`SELECT identity,witness FROM crawl_budget.native_observation WHERE attempt_id=${id}::uuid`;
 
       if (!rows.length) return null;
-      const [value] = yield* Schema.decodeUnknownEffect(Schema.Tuple([row]))(rows);
+      const [value] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Observation]))(rows);
 
       return value;
     });
@@ -105,7 +105,7 @@ export const observedPath = (a: NativeIdentity) =>
 // cannot select a different run, POST body, logical request or donor yard.
 export function readObservedAttempt<E, F>(
   expected: NativeIdentity,
-  store: ObservationStore<E>,
+  store: Pick<ObservationStore<E>, "find">,
   archive: Pick<NativeArchive<F>, "readIfSize">,
 ) {
   return Effect.gen(function* () {
