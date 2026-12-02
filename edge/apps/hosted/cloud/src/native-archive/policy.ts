@@ -1,3 +1,4 @@
+import { sha256 } from "./body.ts";
 import { hollanderCardPolicy } from "./hollander.ts";
 import type { NativeAttempt } from "./contract.ts";
 
@@ -116,7 +117,9 @@ const json = (limit: number, optional404 = false): Policy => ({
   retain: true,
 });
 
-function autoRecycler(a: NativeAttempt, u: URL): Policy | null {
+const emptyBodySha256 = sha256("");
+
+function autoRecycler(a: NativeAttempt, u: URL, passive: boolean): Policy | null {
   const limit = 16 * 1024 * 1024;
   const api = "https://zqfzqcyteuemzbnwtmcr.supabase.co";
 
@@ -142,8 +145,17 @@ function autoRecycler(a: NativeAttempt, u: URL): Policy | null {
 
   if (a.method !== "POST") return null;
 
-  if (u.href === "https://app.autorecycler.io/elasticsearch/msearch" && !a.localYards.length)
-    return json(limit);
+  if (u.href === "https://app.autorecycler.io/elasticsearch/msearch") {
+    if (!a.localYards.length) return json(limit);
+
+    if (
+      passive &&
+      a.localYards.length === 1 &&
+      legacyId.test(a.localYards[0] ?? "") &&
+      a.requestBodySha256 !== emptyBodySha256
+    )
+      return { ...json(limit), retain: false };
+  }
 
   if (!a.localYards.length) return null;
 
@@ -173,13 +185,13 @@ export function isChesterfieldCatalog(a: NativeAttempt) {
 
 export function archivePolicy(
   a: NativeAttempt,
-  operation: "upload" | "replay" = "upload",
+  operation: "upload" | "observe" | "replay" = "upload",
 ): Policy | null {
   const u = new URL(a.url);
 
   if (a.source === "hollanderstores") return hollanderCardPolicy(a);
 
-  if (a.source === "autorecycler") return autoRecycler(a, u);
+  if (a.source === "autorecycler") return autoRecycler(a, u, operation === "observe");
 
   if (a.source === "row52") return row52(a, u) ? json(jsonLimit) : null;
 

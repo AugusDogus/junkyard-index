@@ -6,6 +6,7 @@ import { HttpServerRequest } from "effect/http";
 import { sha256 } from "./body.ts";
 import { provenance, type NativeAttempt } from "./contract.ts";
 import { readObservedAttempt, type Observation, type ObservationStore } from "./observation.ts";
+import { archivePolicy } from "./policy.ts";
 import { receiveObservedAttempt } from "./passive.ts";
 
 const catalog: NativeAttempt = {
@@ -502,4 +503,46 @@ test("replays each winning Hollander card POST only for its own tenant and phase
   }
 
   expect(f.objects.size).toBe(2);
+});
+
+test("records a single legacy yard's website search digest and timing without storing the response", async () => {
+  const f = fixture();
+  const yard = "1348695171700984260__LOOKUP__123x45";
+
+  const attempt: NativeAttempt = {
+    ...catalog,
+    source: "autorecycler",
+    url: "https://app.autorecycler.io/elasticsearch/msearch",
+    localYards: [yard],
+  };
+
+  const body = '{"responses":[{"hits":{"hits":[]}}]}';
+  const h = { "x-native-sha256": sha256(body), "x-native-size": String(body.length) };
+  expect(archivePolicy(attempt)).toBeNull();
+  expect(archivePolicy(attempt, "replay")).toBeNull();
+  expect(archivePolicy({ ...attempt, localYards: [] }, "observe")?.retain).toBe(true);
+
+  for (const invalid of [
+    { ...attempt, localYards: [yard, yard + "6"] },
+    { ...attempt, localYards: ["ario:26034db1-eadd-41b2-9aa3-99c376d13709"] },
+    { ...attempt, requestBodySha256: sha256("") },
+    { ...attempt, url: attempt.url + "?x=1" },
+  ])
+    expect((await f.send(invalid, "", "application/json", 200, h)).status).toBe(415);
+
+  expect((await f.send(attempt, body, "application/json", 200, h)).status).toBe(400);
+  expect((await f.send(attempt, "", "application/json", 200, h)).status).toBe(204);
+  expect((await f.send(attempt, "", "application/json", 200, h)).status).toBe(204);
+  const read = await f.read(attempt);
+  expect(Exit.isSuccess(read) && read.value).toMatchObject({
+    ...provenance(attempt),
+    kind: "observation",
+    status: 200,
+    sha256: sha256(body),
+    size: body.length,
+    sentAt: epoch,
+    receivedAt: epoch,
+    finishedAt: epoch,
+  });
+  expect(f.objects.size).toBe(0);
 });
