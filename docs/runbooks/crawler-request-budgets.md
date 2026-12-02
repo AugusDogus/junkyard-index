@@ -278,8 +278,9 @@ bun run pyp-ledger read YYYY-MM-DD /private/pyp-evidence
 ```
 
 Use the project database writer as `PYP_LEDGER_WRITE_URL` for booking and
-closure. The independent reader uses `PYP_LEDGER_READ_URL` with SELECT access
-to `crawl_budget.pyp_day`, `pyp_day_scope`, `pyp_attempt` and `attempt` only.
+closure. The independent reader uses `PYP_LEDGER_READ_URL` with schema USAGE and
+SELECT access to `crawl_budget.pyp_day`, `pyp_day_scope`, `pyp_attempt`,
+`attempt` and `attempt_yard` only.
 The export runs in a read-only transaction, writes private files without
 overwrite, and pins the actual database capture time and ledger digest.
 

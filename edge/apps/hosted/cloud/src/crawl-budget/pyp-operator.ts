@@ -28,8 +28,16 @@ export const openPypDay = (booking: PypBooking, time = databaseTime) =>
         const now = yield* time;
         if (now >= writerFrom) return false;
 
+        const scopes = [
+          { id: pypHostScope, yard: null, ...host },
+          ...stores.map(({ yard, policy }) => ({ id: pypYardScope(yard), yard, ...policy })),
+        ];
+        const scopeIds = scopes.map(({ id }) => id);
         const pending = yield* sql`SELECT 1 FROM crawl_budget.attempt a
-          WHERE a.host_scope IN ${sql.in(aliasScopes)} AND a.finished_at IS NULL LIMIT 1`;
+          WHERE a.finished_at IS NULL AND
+            (a.host_scope IN ${sql.in(aliasScopes)} OR a.yard_scope IN ${sql.in(scopeIds)})
+          UNION ALL SELECT 1 FROM crawl_budget.scope
+          WHERE id IN ${sql.in(scopeIds)} AND pending_group IS NOT NULL LIMIT 1`;
         const aliasCooldown = yield* sql`SELECT 1 FROM crawl_budget.scope
           WHERE id IN ${sql.in(aliasScopes.filter((id) => id !== pypHostScope))}
             AND next_send_at > ${new Date(start).toISOString()}::timestamptz LIMIT 1`;
@@ -41,10 +49,6 @@ export const openPypDay = (booking: PypBooking, time = databaseTime) =>
           ON CONFLICT DO NOTHING RETURNING day`;
         if (!inserted.length) return false;
 
-        const scopes = [
-          { id: pypHostScope, yard: null, ...host },
-          ...stores.map(({ yard, policy }) => ({ id: pypYardScope(yard), yard, ...policy })),
-        ];
         yield* Effect.forEach(scopes, ({ id, yard, dailyLimit, pacingMs, blockMs }) =>
           Effect.gen(function* () {
             yield* sql`INSERT INTO crawl_budget.scope (id, daily_limit, vercel_reserve, pacing_ms, block_ms)
@@ -77,9 +81,11 @@ export const sealPypDay = (day: string, time = databaseTime) =>
         const sealed = yield* sql`UPDATE crawl_budget.pyp_day d SET sealed_at = ${now}
           WHERE d.day::text = ${day} AND d.sealed_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM crawl_budget.attempt a
-            WHERE a.host_scope IN ${sql.in(aliasScopes)} AND a.finished_at IS NULL)
+            WHERE a.finished_at IS NULL AND (a.host_scope IN ${sql.in(aliasScopes)}
+              OR a.yard_scope IN (SELECT scope_id FROM crawl_budget.pyp_day_scope WHERE day = d.day)))
           AND NOT EXISTS (SELECT 1 FROM crawl_budget.pyp_day_scope s JOIN crawl_budget.scope q ON q.id = s.scope_id
-            WHERE s.day = d.day AND (q.next_send_at = 'infinity' OR s.opening_next_send_at = 'infinity'))
+            WHERE s.day = d.day AND (q.pending_group IS NOT NULL
+              OR q.next_send_at = 'infinity' OR s.opening_next_send_at = 'infinity'))
           RETURNING day`;
         if (!sealed.length) return false;
 
@@ -115,7 +121,7 @@ export const readPypDay = (day: string) =>
             SELECT * FROM crawl_budget.pyp_day
             WHERE day::text = ${day} AND sealed_at IS NOT NULL AND run_id IS NOT NULL
           ), snapshot AS (
-            SELECT s.yard, jsonb_build_object(
+            SELECT s.scope_id, s.yard, jsonb_build_object(
               'dailyLimit', s.daily_limit, 'pacingMs', s.pacing_ms, 'blockMs', s.block_ms,
               'openingNextSendAt', CASE WHEN isfinite(s.opening_next_send_at)
                 THEN extract(epoch FROM s.opening_next_send_at) * 1000 ELSE 0 END,
@@ -133,7 +139,10 @@ export const readPypDay = (day: string) =>
           ), audit AS (
             SELECT a.*
             FROM crawl_budget.attempt a CROSS JOIN selected d
-            WHERE a.host_scope IN ${sql.in(aliasScopes)}
+            WHERE (a.host_scope IN ${sql.in(aliasScopes)}
+              OR a.yard_scope IN (SELECT scope_id FROM snapshot)
+              OR EXISTS (SELECT 1 FROM crawl_budget.attempt_yard y JOIN snapshot s ON s.scope_id = y.yard_scope
+                WHERE y.attempt_id = a.id))
               AND a.admitted_at < (d.day + 1)::timestamp AT TIME ZONE 'UTC'
               AND (a.finished_at IS NULL OR a.finished_at >= d.day::timestamp AT TIME ZONE 'UTC')
           )
@@ -156,7 +165,7 @@ export const readPypDay = (day: string) =>
                 'runId', d.run_id, 'workflowRunId', d.workflow_run_id, 'deploymentId', d.deployment_id),
               'writerFrom', d.writer_from, 'writerUntil', d.writer_until,
               'host', (SELECT policy FROM snapshot WHERE yard IS NULL),
-              'stores', (SELECT jsonb_agg(snapshot ORDER BY yard) FROM snapshot WHERE yard IS NOT NULL),
+              'stores', (SELECT jsonb_agg(jsonb_build_object('yard', yard, 'policy', policy) ORDER BY yard) FROM snapshot WHERE yard IS NOT NULL),
               'attempts', (SELECT coalesce(jsonb_agg(rows ORDER BY "admittedAt", id), '[]') FROM rows)
             ) AS ledger
           FROM selected d`,

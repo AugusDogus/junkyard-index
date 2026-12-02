@@ -73,7 +73,26 @@ export const verifyPypLedger = Effect.gen(function* () {
   assert.deepEqual(yield* admitPyp(attempt(pypAliases[0], null), time), defer);
   yield* clock.adjust(1);
 
+  yield* sql`INSERT INTO crawl_budget.scope (id, daily_limit, vercel_reserve, pacing_ms, block_ms)
+    VALUES ('yard:unrelated-pyp', 10, 0, 1, 1), ('host:outside-pyp.invalid', 10, 0, 1, 1)`;
+  yield* sql`INSERT INTO crawl_budget.inventory_route VALUES
+    ('other', '1', 'host:outside-pyp.invalid', 'yard:pyp:1')`;
+  const otherStore = {
+    source: "other",
+    id: crypto.randomUUID(),
+    destination: {
+      kind: "inventory" as const,
+      localYard: "1",
+      url: new URL("https://outside-pyp.invalid/inventory"),
+    },
+  };
+  assert.deepEqual(yield* admit("cloudflare", otherStore, time), defer);
+
   for (const alias of pypAliases) {
+    const host = "host:" + alias;
+    yield* sql`INSERT INTO crawl_budget.scope (id, daily_limit, vercel_reserve, pacing_ms, block_ms)
+      VALUES (${host}, 10, 0, 1, 1) ON CONFLICT DO NOTHING`;
+    yield* sql`INSERT INTO crawl_budget.inventory_route VALUES ('other', '1', ${host}, 'yard:unrelated-pyp')`;
     for (const stack of ["vercel", "cloudflare"] as const)
       assert.deepEqual(
         yield* admit(
@@ -148,7 +167,7 @@ export const verifyPypLedger = Effect.gen(function* () {
   yield* sql`CREATE ROLE pyp_custody LOGIN`;
   yield* sql`GRANT USAGE ON SCHEMA crawl_budget TO pyp_custody`;
   yield* sql`GRANT SELECT ON crawl_budget.pyp_day, crawl_budget.pyp_day_scope,
-    crawl_budget.pyp_attempt, crawl_budget.attempt TO pyp_custody`;
+    crawl_budget.pyp_attempt, crawl_budget.attempt, crawl_budget.attempt_yard TO pyp_custody`;
   const socket = yield* Config.String("TEST_PG_SOCKET");
   const independent = PgClient.layer({
     path: socket + "/.s.PGSQL.5432",
@@ -233,6 +252,17 @@ export const verifyPypLedger = Effect.gen(function* () {
   assert.equal(yield* sealPypDay(next.day, time), true);
   const late = yield* readPypDay(next.day).pipe(Effect.provide(independent));
   assert.equal(late?.pendingAtClose, 1);
+
+  // An old transport may have reached a booked store through another host.
+  // The independent reader includes that shared scope even if current admission denies it.
+  const foreign = crypto.randomUUID();
+  const recordedAt = new Date(next.writerFrom + 1).toISOString();
+  yield* sql`INSERT INTO crawl_budget.attempt
+    (id, stack, host_scope, yard_scope, admitted_at, finished_at, outcome)
+    VALUES (${foreign}, 'cloudflare', 'host:outside-pyp.invalid', 'yard:pyp:1',
+      ${recordedAt}::timestamptz, ${recordedAt}::timestamptz, '{"kind":"unanswered"}')`;
+  const contaminated = yield* readPypDay(next.day).pipe(Effect.provide(independent));
+  assert.equal(contaminated?.unresolvedDeliveries, 1);
   yield* Effect.logInfo(
     "PYP authority verified all four aliases, single deployment and workflow, shared retry, store cap, midnight carry and read-only closure.",
   );
