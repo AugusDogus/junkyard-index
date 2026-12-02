@@ -91,11 +91,12 @@ export function publishBristol(input: typeof run.Type, raw: string, pairedDocume
             message:
               "Bristol crawl start is ahead of the publication clock. Inspect the native Workflow and database timestamps.",
           });
-        yield* reconcileBristolInventory(closed, ms);
 
         const [stored] = yield* Schema.decodeUnknownEffect(Schema.Tuple([receipt]))(
           yield* sql`INSERT INTO inventory.crawl_publication(source,yard,day,started_at,digest,committed_at,accepted,observed) VALUES('alshned','bristol',${day}::date,${startedAt},${digest},${ms},${closed.vehicles.length},${closed.observedVins.length}) RETURNING ${fields}`,
         );
+
+        yield* reconcileBristolInventory(closed, ms);
 
         return stored;
       }),

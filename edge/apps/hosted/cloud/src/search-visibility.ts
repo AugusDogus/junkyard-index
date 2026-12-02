@@ -14,7 +14,7 @@ export class VisibilityUnavailable extends Schema.TaggedError<VisibilityUnavaila
   },
 ) {}
 
-export function hiddenSourcesAt(
+function publicationFactsAt(
   now: number,
   capture: typeof VisibilityCapture.Type,
   parallel: typeof SourcePublications.Type,
@@ -47,28 +47,50 @@ export function hiddenSourcesAt(
       published.set(p.source, p.publishedAt);
   }
 
-  const { hidden } = catalogVisibility(
-    now,
-    Array.from(published, ([source, publishedAt]) => ({ source, publishedAt })),
-    capture.ownerHidden,
-  );
+  const publications = Array.from(published, ([source, publishedAt]) => ({ source, publishedAt }));
+  const { hidden } = catalogVisibility(now, publications, capture.ownerHidden);
 
-  return Effect.succeed(IngestionSource.literals.filter((source) => hidden.has(source)));
+  return Effect.succeed({
+    capturedAt: now,
+    publications,
+    ownerHidden: capture.ownerHidden,
+    hidden,
+  });
 }
 
-export const readHiddenSources = (now: number) =>
+export const hiddenSourcesAt = (
+  now: number,
+  capture: typeof VisibilityCapture.Type,
+  parallel: typeof SourcePublications.Type,
+) => publicationFactsAt(now, capture, parallel).pipe(Effect.map(hiddenSources));
+
+function hiddenSources(facts: { readonly hidden: ReadonlySet<string> }) {
+  return IngestionSource.literals.filter((source) => facts.hidden.has(source));
+}
+
+export const readSourcePublicationFacts = (now: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
-    const [capture] = yield* Schema.decodeUnknownEffect(Schema.Tuple([VisibilityCapture]))(
-      yield* sql`SELECT captured_at::float8 AS "capturedAt", owner_hidden AS "ownerHidden", publications
-      FROM inventory.search_visibility WHERE singleton`,
+    const [capture] = yield* Schema.decodeUnknownEffect(
+      Schema.Tuple([Schema.Struct({ ...VisibilityCapture.fields, accepted: SourcePublications })]),
+    )(
+      yield* sql`SELECT captured_at::float8 AS "capturedAt", owner_hidden AS "ownerHidden", publications,
+      (SELECT coalesce(jsonb_agg(publication),'[]'::jsonb) FROM (
+        SELECT source,max(committed_at)::float8 AS "publishedAt" FROM inventory.crawl_publication
+        WHERE committed_at IS NOT NULL GROUP BY source
+      ) publication) AS accepted FROM inventory.search_visibility WHERE singleton`,
     );
 
-    const accepted = yield* Schema.decodeUnknownEffect(SourcePublications)(
-      yield* sql`SELECT source,max(committed_at)::float8 AS "publishedAt" FROM inventory.crawl_publication
-      WHERE committed_at IS NOT NULL GROUP BY source`,
+    const facts = yield* publicationFactsAt(now, capture, capture.accepted);
+
+    const acceptedAt = capture.accepted.reduce<number | null>(
+      (latest, row) => (row.publishedAt === null ? latest : Math.max(latest ?? 0, row.publishedAt)),
+      null,
     );
 
-    return yield* hiddenSourcesAt(now, capture, accepted);
+    return { ...facts, baselineAt: capture.capturedAt, acceptedAt };
   });
+
+export const readHiddenSources = (now: number) =>
+  readSourcePublicationFacts(now).pipe(Effect.map(hiddenSources));
