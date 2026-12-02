@@ -101,6 +101,10 @@ export const IngestionSource = Schema.Literals(INGESTION_SOURCES);
 
 export type IngestionSource = typeof IngestionSource.Type;
 
+export const activeIngestionSources = IngestionSource.literals.filter(
+  (source) => source !== "upullitne" && source !== "brandywine",
+);
+
 export const sourceDisplayNames = {
   row52: "Row52",
   pyp: "LKQ Pick Your Part",

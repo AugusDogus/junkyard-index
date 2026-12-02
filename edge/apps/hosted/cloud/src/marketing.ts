@@ -41,6 +41,8 @@ import { legacyInventorySlug } from "./infrastructure/legacy-inventory-route.ts"
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
 import { marketingBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
+import { statusPath } from "./status/path.ts";
+import { statusUnavailable } from "./status/unavailable.ts";
 
 const FetchBinding = Schema.declare(
   (value): value is { readonly fetch: (request: Request) => Promise<Response> } =>
@@ -178,6 +180,17 @@ const serve = Effect.fnUntraced(function* (
   const route = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
 
   if (path !== route && !path.startsWith("//")) return redirect(route + url.search);
+
+  if (statusPath(path))
+    return yield* api
+      .readInventory(
+        new Request(new URL(path, url), { method: request.method, redirect: "manual" }),
+      )
+      .pipe(
+        Effect.map(HttpServerResponse.fromWeb),
+        Effect.tapCause(reportFailure("marketing.fetch")),
+        Effect.orElseSucceed(() => statusUnavailable),
+      );
 
   if (mapPreferenceRequest) {
     const cookie = sessionCookie(request.headers.cookie);

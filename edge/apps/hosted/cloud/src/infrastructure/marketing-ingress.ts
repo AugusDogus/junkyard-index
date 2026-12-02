@@ -2,6 +2,7 @@ import { photoPrefix } from "../photos/donor-photo.ts";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { protectedRoute } from "../account/guest-route.ts";
 import { Schema } from "effect";
+import { statusPath } from "../status/path.ts";
 
 const productionOrigins = new Set(["https://junkyardindex.com", "https://www.junkyardindex.com"]);
 
@@ -44,6 +45,7 @@ export const isPhotoRead = (path: string) =>
 export const isBuyerRead = (path: string, documents: ReadonlySet<string>) =>
   documents.has(path) ||
   publicApis.has(path) ||
+  statusPath(path) !== undefined ||
   isPhotoRead(path) ||
   path === "/search" ||
   /^\/(?:cars|chains|junkyards|inventory|assets|_astro)\//u.test(path);
