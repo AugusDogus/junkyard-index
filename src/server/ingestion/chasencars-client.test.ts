@@ -194,3 +194,119 @@ test("Chase N Cars shared gate serializes chunks with 1600ms padding, including 
   expect(starts).toHaveLength(2);
   expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBe(1600);
 });
+
+test("Tulsa paired reads stay on the private worker through a poll and a corrupt response", async () => {
+  const { createHash } = await import("node:crypto");
+  const origin =
+    "https://junkyard-index-rewrite-crawlbu-fixture.augusdogus.workers.dev";
+  const day = "2026-12-03",
+    runId = crypto.randomUUID();
+  const config = {
+    TULSA_CRAWL_MODE: "paired",
+    CRAWL_BUDGET_ORIGIN: origin,
+    CRAWL_BUDGET_VERCEL_KEY: "a".repeat(64),
+  };
+  const previous = Object.fromEntries(
+    Object.keys(config).map((k) => [k, process.env[k]]),
+  );
+  Object.assign(process.env, config);
+  const bound = {
+    transport: { day, runId, mode: "paired" as const },
+    ordinal: 2,
+  };
+  const calls: string[] = [];
+  let corrupt = false;
+  try {
+    stub(async (target, req) => {
+      calls.push(target);
+      expect(target).toBe(origin + "/v1/vercel/tulsa/document");
+      expect(req?.method).toBe("POST");
+      expect(JSON.parse(String(req?.body))).toEqual({
+        runId,
+        demand: { day, ordinal: 2, url },
+      });
+      if (calls.length === 1) return new Response(null, { status: 202 });
+      return new Response("body", {
+        headers: {
+          "content-type": "text/html",
+          "content-length": "4",
+          "x-tulsa-day": day,
+          "x-tulsa-run": runId,
+          "x-tulsa-url": url,
+          "x-tulsa-ordinal": "2",
+          "x-tulsa-attempt": crypto.randomUUID(),
+          "x-tulsa-sha256": createHash("sha256")
+            .update(corrupt ? "other" : "body")
+            .digest("hex"),
+        },
+      });
+    });
+    expect(
+      await Effect.runPromise(readChasencarsPage(url, direct, bound)),
+    ).toBe("body");
+    corrupt = true;
+    expect(
+      (
+        await Effect.runPromise(
+          Effect.either(readChasencarsPage(url, direct, bound)),
+        )
+      )._tag,
+    ).toBe("Left");
+    expect(
+      (
+        await Effect.runPromise(
+          Effect.either(
+            readChasencarsPage(url, direct, { ...bound, ordinal: 1 }),
+          ),
+        )
+      )._tag,
+    ).toBe("Left");
+    expect(
+      (await Effect.runPromise(Effect.either(readChasencarsPage(url, direct))))
+        ._tag,
+    ).toBe("Left");
+    expect(calls).toHaveLength(3);
+    process.env.TULSA_CRAWL_MODE = "fallback";
+    for (const decision of ["deferred", "unknown"]) {
+      stub(async (target, req) => {
+        calls.push(target);
+        expect(target).toBe(origin + "/v1/vercel/tulsa/fallback-admit");
+        expect(JSON.parse(String(req?.body))).toMatchObject({
+          day,
+          runId,
+          attempt: {
+            source: "chasencars",
+            native: { runId },
+            destination: {
+              kind: "group",
+              method: "GET",
+              localYards: ["tulsa"],
+              url,
+            },
+          },
+        });
+        return decision === "deferred"
+          ? Response.json({ decision: "defer" })
+          : new Response(null, { status: 503 });
+      });
+      const result = await Effect.runPromise(
+        Effect.either(
+          readChasencarsPage(url, direct, {
+            ordinal: 2,
+            transport: { day, runId, mode: "fallback" },
+          }),
+        ),
+      );
+      expect(result).toMatchObject({
+        _tag: "Left",
+        left: { name: "CrawlAdmissionError", reason: decision },
+      });
+    }
+    expect(calls).toHaveLength(5);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

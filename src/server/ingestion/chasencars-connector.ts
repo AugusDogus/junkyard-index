@@ -1,3 +1,6 @@
+import { boundTulsaTransport, type TulsaTransport } from "./tulsa-transport";
+import type { BristolRun as OrdinaryRun } from "./bristol-run";
+import type { CrawlAdmissionError } from "./crawl-permit";
 import { ingestionValidation } from "./ingestion-validation";
 import { Effect } from "effect";
 import {
@@ -24,8 +27,13 @@ import type { ChasencarsRecord } from "./chasencars-parser";
 export interface ChasencarsOptions<E, R> {
   previousAcceptedCount: number | null;
   startCursor?: unknown;
+  durableRun?: OrdinaryRun;
   maxPages?: number;
-  readPage: (url: string) => Effect.Effect<string, ChasencarsProviderError>;
+  readPage: (
+    url: string,
+    ordinal: number,
+    transport?: TulsaTransport,
+  ) => Effect.Effect<string, ChasencarsProviderError | CrawlAdmissionError>;
   onBatch: (vehicles: ChasencarsVehicle[]) => Effect.Effect<void, E, R>;
   onYards?: (yards: ChasencarsYard[]) => Effect.Effect<void, E, R>;
 }
@@ -73,6 +81,18 @@ export function streamChasencarsInventory<E, R>(
         options.previousAcceptedCount,
       ),
     );
+    const transport = yield* attempt("durable transport", () =>
+      boundTulsaTransport(
+        cursor.requests,
+        cursor.transport,
+        options.durableRun,
+      ),
+    );
+    if (transport && cursor.phase === "owner")
+      cursor = ChasencarsCursor.initial(
+        options.previousAcceptedCount,
+        transport,
+      );
     const summary: ChasencarsStreamResult = {
       source: "chasencars",
       status: "paused",
@@ -120,7 +140,7 @@ export function streamChasencarsInventory<E, R>(
         const url = yield* attempt("next native control", () =>
           chasencarsNextUrl(current),
         );
-        const raw = yield* options.readPage(url);
+        const raw = yield* options.readPage(url, current.requests, transport);
         cursor = yield* attempt("native opening/closing " + url, () =>
           chasencarsAdvance(current, raw),
         );
@@ -149,7 +169,8 @@ export function streamChasencarsInventoryWithRequestGate<E, R>(
 ) {
   return streamChasencarsInventory({
     ...options,
-    readPage: (url) => readChasencarsPage(url, gate),
+    readPage: (url, ordinal, transport) =>
+      readChasencarsPage(url, gate, transport && { ordinal, transport }),
   });
 }
 export function streamChasencarsInventoryFromProvider<E, R>(
@@ -157,6 +178,7 @@ export function streamChasencarsInventoryFromProvider<E, R>(
 ) {
   return streamChasencarsInventory({
     ...options,
-    readPage: readChasencarsPage,
+    readPage: (url, ordinal, transport) =>
+      readChasencarsPage(url, undefined, transport && { ordinal, transport }),
   });
 }

@@ -146,7 +146,7 @@ type OnVehicleBatch = (
 ) => Effect.Effect<void, never, never>;
 
 interface FetchContext {
-  bristolRun?: BristolRun;
+  ordinaryRun?: BristolRun;
   maxPages: number;
   onBatch: OnVehicleBatch;
   onYards: OnYards;
@@ -262,7 +262,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     toFetchedChunk(
       await runIngestionEffect(
         streamAlshnedInventory({
-          durableRun: context.bristolRun,
+          durableRun: context.ordinaryRun,
           startCursor: cursor,
           maxPages: context.maxPages,
           // Shared validation compares the prior published complete count.
@@ -453,6 +453,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     toFetchedChunk(
       await runIngestionEffect(
         streamChasencarsInventoryFromProvider({
+          durableRun: context.ordinaryRun,
           // Durable validation checks the prior published count before reconciliation.
           previousAcceptedCount: null,
           startCursor: cursor,
@@ -1816,7 +1817,7 @@ export async function fetchDurableSourceChunk<
   Source extends DurableIngestionSource,
 >(
   cursor: DurableCursorFor<Source>,
-  bristolRun?: BristolRun,
+  ordinaryRun?: BristolRun,
 ): Promise<FetchedDurableSourceChunk<Source>> {
   const vehiclesByVin = new Map<string, CanonicalVehicle>();
   const yardsByCode = new Map<string, Yard>();
@@ -1833,7 +1834,7 @@ export async function fetchDurableSourceChunk<
     });
   const maxPages = getDurableSourceDefinition(cursor.source).maxPagesPerChunk;
   const fetched = await getDurableSourceFetcher(cursor.source)(cursor, {
-    bristolRun,
+    ordinaryRun,
     maxPages,
     onBatch,
     onYards,

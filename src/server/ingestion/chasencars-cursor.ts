@@ -1,3 +1,4 @@
+import { TulsaTransport } from "./tulsa-transport";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
@@ -30,6 +31,7 @@ const scope = hash([
 const common = {
   source: z.literal("chasencars"),
   version: z.literal(1),
+  transport: TulsaTransport.optional(),
   scope: z.literal(scope),
   previousAcceptedCount: z.number().int().nonnegative().nullable(),
   bytes: z.number().int().nonnegative().max(CHASENCARS_MAX_TOTAL_BYTES),
@@ -91,6 +93,7 @@ const commonState = (cursor: ChasencarsCursor) => ({
   previousAcceptedCount: cursor.previousAcceptedCount,
   bytes: cursor.bytes,
   requests: cursor.requests,
+  ...(cursor.transport && { transport: cursor.transport }),
 });
 
 function checkpoint(
@@ -215,7 +218,10 @@ export function chasencarsAdvance(
   }
 }
 export const ChasencarsCursor = {
-  initial: (previousAcceptedCount: number | null): ChasencarsCursor =>
+  initial: (
+    previousAcceptedCount: number | null,
+    transport?: TulsaTransport,
+  ): ChasencarsCursor =>
     checkpoint({
       source: "chasencars",
       version: 1,
@@ -224,6 +230,7 @@ export const ChasencarsCursor = {
       bytes: 0,
       requests: 0,
       phase: "owner",
+      ...(transport && { transport }),
     }),
   parse,
   fromWire(

@@ -78,7 +78,11 @@ export function configuredCrawlBudget(): CrawlBudget | null {
 
 function post(
   budget: CrawlBudget,
-  command: "admit" | "finish" | "bristol/fallback-admit",
+  command:
+    | "admit"
+    | "finish"
+    | "bristol/fallback-admit"
+    | "tulsa/fallback-admit",
   body: string,
   signal: AbortSignal,
 ) {
@@ -142,7 +146,11 @@ export async function admitCrawlDocument(
   try {
     const response = await post(
       budget,
-      fallback ? "bristol/fallback-admit" : "admit",
+      fallback
+        ? attempt.source === "chasencars"
+          ? "tulsa/fallback-admit"
+          : "bristol/fallback-admit"
+        : "admit",
       body,
       AbortSignal.any([signal, AbortSignal.timeout(3000)]),
     );
