@@ -13,6 +13,7 @@
     "apps/hosted/cloud": {
       "entry": [
         "alchemy.calton.ts",
+        "alchemy.pratt.ts",
         "alchemy.chesterfield.ts",
         "alchemy.vinplus.ts",
         "scripts/build-chesterfield-publisher.ts",

@@ -41,7 +41,9 @@
     "seed:region-pages": "bun src/seed-region-pages.ts",
     "seed:calton-baseline": "bun src/seed-calton-baseline.ts",
     "seed:bristol-accepted": "bun src/seed-bristol-accepted.ts",
-    "seed:publication-history": "bun src/seed-publication-history.ts"
+    "seed:publication-history": "bun src/seed-publication-history.ts",
+    "build:pratt-publisher": "bun scripts/build-pratt-publisher.ts",
+    "seed:pratt-baseline": "bun src/seed-pratt-baseline.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
