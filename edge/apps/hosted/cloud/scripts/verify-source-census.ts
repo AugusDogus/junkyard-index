@@ -25,6 +25,10 @@ import {
   readDirectoryFixture,
   verifyDirectoryFixture,
 } from "./published-yard-directory.ts";
+import {
+  DirectoryReconciliation,
+  reconcileAcceptedYardDirectory,
+} from "../src/publication/reconcile-directory.ts";
 
 const start = Date.parse("2026-08-11T09:00:00Z");
 
@@ -163,6 +167,11 @@ const verify = Effect.gen(function* () {
   );
   yield* sql`ALTER TABLE search.facet_count DROP CONSTRAINT fixture_late_failure`;
   yield* seedYardDirectory(start - 86400000);
+
+  const [bootstrap] = yield* Schema.decodeUnknownEffect(
+    Schema.Tuple([Schema.Struct({ inputs: Schema.Json })]),
+  )(yield* sql`SELECT inputs FROM inventory.native_yard_directory`);
+
   const opening = yield* readDirectoryFixture;
   assert.deepEqual(opening.statuses, [200, 404, 404, 404]);
   assert.deepEqual(opening.entries, []);
@@ -207,6 +216,39 @@ const verify = Effect.gen(function* () {
   assert.deepEqual(yield* sql`SELECT count(*)::integer AS n FROM inventory.source_census_vehicle`, [
     { n: 0 },
   ]);
+
+  // Reproduce a receipt committed before the directory projector was deployed.
+  const ordinaryClock = { commitStartedAt: start + 1000, publishedAt: start + 2000 };
+  yield* sql`UPDATE inventory.source_census SET plan=plan || ${JSON.stringify({ ordinaryClock })}::jsonb
+    WHERE source=${id.source} AND day=${id.day}::date AND run_id=${id.runId}`;
+  yield* sql`DELETE FROM inventory.native_yard_context`;
+  yield* sql`UPDATE inventory.native_yard_directory SET
+    inputs=${JSON.stringify(bootstrap.inputs)}::jsonb, committed_at=NULL,taxonomy=NULL,catalog=NULL`;
+  const proof = yield* Schema.decodeUnknownEffect(DirectoryReconciliation)({ identity: id, parts });
+
+  const damaged = yield* Schema.decodeUnknownEffect(DirectoryReconciliation)({
+    identity: id,
+    parts: [{ ...firstPart, observed: [] }, ...remainingParts],
+  });
+
+  assert(Result.isFailure(yield* Effect.result(reconcileAcceptedYardDirectory(damaged))));
+  yield* sql`UPDATE inventory.vehicle SET location_code=CASE location_code WHEN 'A' THEN 'B' ELSE 'A' END
+    WHERE vin IN ('VIN00000','VIN00001')`;
+  assert(Result.isFailure(yield* Effect.result(reconcileAcceptedYardDirectory(proof))));
+  yield* sql`UPDATE inventory.vehicle SET location_code=CASE location_code WHEN 'A' THEN 'B' ELSE 'A' END
+    WHERE vin IN ('VIN00000','VIN00001')`;
+  const applied = yield* reconcileAcceptedYardDirectory(proof);
+  assert.equal(applied.vehicles, 5000);
+  const repaired = yield* readDirectoryFixture;
+  verifyDirectoryFixture(repaired, ordinaryClock.commitStartedAt);
+  const revision = yield* sql`SELECT xmin::text FROM inventory.native_yard_directory`;
+
+  assert.deepEqual(yield* reconcileAcceptedYardDirectory(proof), applied);
+  assert.deepEqual(yield* readDirectoryFixture, repaired);
+  assert.deepEqual(yield* sql`SELECT xmin::text FROM inventory.native_yard_directory`, revision);
+  yield* sql`UPDATE inventory.native_yard_directory SET committed_at=${r.committedAt + 1}`;
+  assert(Result.isFailure(yield* Effect.result(reconcileAcceptedYardDirectory(proof))));
+  assert.deepEqual(yield* readDirectoryFixture, repaired);
   yield* Effect.logInfo(
     "Verified 5,000 first-owner VINs, 5,000 search projections, out-of-order pages, idempotence, empty/preserved yards and rollback.",
   );
