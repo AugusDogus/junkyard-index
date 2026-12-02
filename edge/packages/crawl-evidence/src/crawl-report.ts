@@ -9,7 +9,20 @@ const Host = Schema.String.check(
   ),
 );
 
-const Identifier = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/));
+const identifier = /^[a-zA-Z0-9_-]{1,128}$/;
+const Identifier = Schema.String.check(Schema.isPattern(identifier));
+
+const isUuid = Schema.is(Schema.String.check(Schema.isUUID()));
+
+function acceptsYard(source: string, yard: string) {
+  if (identifier.test(yard)) return true;
+
+  if (source === "chesterfield") return yard === "Fort Lee";
+
+  if (source === "tearapart") return yard === "SALT LAKE CITY";
+
+  return source === "autorecycler" && yard.startsWith("ario:") && isUuid(yard.slice(5));
+}
 
 const Outcome = Schema.Union([
   Schema.Struct({
@@ -30,7 +43,7 @@ export const CrawlReport = Schema.Struct({
   rows: Schema.Array(
     Schema.Struct({
       utcDay: Schema.Natural.check(Schema.isLessThanOrEqualTo(100_000)),
-      yard: Schema.optional(Identifier),
+      yard: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(128))),
       host: Host,
       transport: Schema.Literals(["http", "browser"]),
       outcome: Outcome,
@@ -41,13 +54,14 @@ export const CrawlReport = Schema.Struct({
 }).check(
   Schema.makeFilter(({ source, rows }) =>
     rows.every((row) => {
+      if (row.yard !== undefined && !acceptsYard(source, row.yard)) return false;
+
       if (!row.timing) return true;
       const [sentAt, finishedAt] = row.timing;
 
       return (
-        source === "alshned" &&
-        row.yard === "bristol" &&
-        row.host === "alshnedauto.com" &&
+        ((source === "alshned" && row.yard === "bristol" && row.host === "alshnedauto.com") ||
+          (source === "chasencars" && row.yard === "tulsa" && row.host === "chasencarsauto.com")) &&
         row.transport === "http" &&
         row.count === 1 &&
         row.outcome.kind !== "cached" &&

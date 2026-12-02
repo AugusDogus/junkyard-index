@@ -75,3 +75,48 @@ test.each([
 ])("rejects unrelated or ambiguous timed attempts", async (input) => {
   expect(await Effect.runPromise(Effect.isFailure(decodeReport(input)))).toBe(true);
 });
+
+const ario = "ario:04ed1ce5-f1a6-4f90-b9ef-9568c78e5af2";
+
+test.each([
+  ["alpha", "south_YARD-2"],
+  ["chesterfield", "Fort Lee"],
+  ["tearapart", "SALT LAKE CITY"],
+  ["autorecycler", ario],
+])("preserves canonical yard identity for %s", async (source, yard) => {
+  const input = { ...report, source, rows: [{ ...row, yard }] };
+  expect(await Effect.runPromise(decodeReport(input))).toEqual(input);
+});
+
+test.each([
+  ["alpha", "Fort Lee"],
+  ["chesterfield", "FORT LEE"],
+  ["tearapart", "salt lake city"],
+  ["tearapart", "SALT LAKE CITY "],
+  ["autorecycler", "ario:not-a-uuid"],
+  ["autorecycler", ario + "/"],
+  ["alpha", ario],
+  ["alpha", "x".repeat(129)],
+  ["alpha", ""],
+  ["source with spaces", "south"],
+])("refuses ambiguous codes or unsupported source syntax for %s", async (source, yard) => {
+  expect(
+    await Effect.runPromise(
+      Effect.isFailure(decodeReport({ ...report, source, rows: [{ ...row, yard }] })),
+    ),
+  ).toBe(true);
+});
+
+test("accepts Tulsa physical timings only for its recorded source, host and yard", async () => {
+  const tulsa = { ...attempt, host: "chasencarsauto.com", yard: "tulsa" };
+  const input = { ...measured, source: "chasencars", rows: [tulsa] };
+  expect(await Effect.runPromise(decodeReport(input))).toEqual(input);
+
+  for (const wrong of [
+    { ...input, source: "alshned" },
+    { ...input, rows: [{ ...tulsa, host: "alshnedauto.com" }] },
+    { ...input, rows: [{ ...tulsa, yard: "bristol" }] },
+  ]) {
+    expect(await Effect.runPromise(Effect.isFailure(decodeReport(wrong)))).toBe(true);
+  }
+});
