@@ -48,3 +48,19 @@ test("preserves other providers' links and labels", () => {
     label: "View inventory",
   });
 });
+
+test.each([
+  ["https://app.autorecycler.io/details/1773935532436x438609238215098400", "unavailable"],
+  [
+    "https://a1-metals.com/inventory-v2/a1-metals?make=Ford&model=F-250%20Super%20Duty",
+    "manual-search",
+  ],
+  ["https://ario.autorecycler.io/yard/jdm-automotive-recycling", "manual-search"],
+  ["https://a1-metals.com/inventory-v2/a1-metals?make=Ford&model=F-250&row=3", "inventory"],
+  ["https://ario.autorecycler.io/yard/other-yard", "inventory"],
+] as const)("preserves the production AutoRecycler destination for %s", (detailsUrl, kind) => {
+  const destination = VehicleDestination.resolve({ source: "autorecycler", detailsUrl });
+  expect(destination.kind).toBe(kind);
+
+  if (destination.kind !== "unavailable") expect(destination.href).toBe(detailsUrl);
+});

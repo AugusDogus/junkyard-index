@@ -1,3 +1,4 @@
+import { autorecyclerYardSearch } from "./autorecycler-yard-search.ts";
 import { ArioVehicleLink } from "./ario-vehicle-link.ts";
 import { parseProviderUrl } from "./provider-url.ts";
 import type { IngestionSource } from "./source.ts";
@@ -190,6 +191,9 @@ function resolve(vehicle: {
   }
 
   if (vehicle.source === "autorecycler") {
+    const manual = autorecyclerYardSearch(url);
+
+    if (manual) return manual;
     const ario = ArioVehicleLink.resolve(yardUrl, url);
 
     if (ario) return { kind: "inventory", href: ario, label: "View vehicle" };
