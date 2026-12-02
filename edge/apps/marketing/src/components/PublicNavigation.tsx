@@ -39,25 +39,42 @@ const groups = [
 const linkClass =
   "board-step inline-flex min-h-11 items-center whitespace-nowrap text-ink underline decoration-transparent decoration-2 underline-offset-[0.3em] hover:text-signal hover:decoration-current sm:min-h-9";
 
-function MainLinks({ pathname }: { readonly pathname: string }) {
-  return links.map(([href, label]) => (
-    <a
-      key={href}
-      href={href}
-      aria-current={pathname === href ? "page" : undefined}
-      className="board-step text-ink-2 hover:text-signal focus-visible:outline-focus flex items-center border-b border-transparent aria-[current=page]:border-ink aria-[current=page]:text-ink px-1.5 text-[0.8125rem] font-medium whitespace-nowrap first:-ml-1.5 focus-visible:outline-2 focus-visible:-outline-offset-2 sm:px-3 sm:text-[0.9375rem] sm:first:-ml-3"
-    >
-      {label}
-    </a>
-  ));
+function MainLinks({
+  pathname,
+  activeSection,
+}: {
+  readonly pathname: string;
+  readonly activeSection: string | undefined;
+}) {
+  return links.map(([href, label]) => {
+    const current =
+      pathname === href
+        ? "page"
+        : pathname.startsWith(href + "/") || activeSection === href
+          ? "true"
+          : undefined;
+
+    return (
+      <a
+        key={href}
+        href={href}
+        aria-current={current}
+        className="board-step text-ink-2 hover:text-signal focus-visible:outline-focus flex items-center border-b border-transparent px-1.5 text-[0.8125rem] font-medium whitespace-nowrap first:-ml-1.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid aria-[current]:border-ink aria-[current]:text-ink sm:px-3 sm:text-[0.9375rem] sm:first:-ml-3"
+      >
+        {label}
+      </a>
+    );
+  });
 }
 
 export function PublicHeader({
   pathname,
   returnPath,
+  activeSection,
 }: {
   readonly pathname: string;
   readonly returnPath: string | null;
+  readonly activeSection?: string;
 }) {
   const signIn = returnPath
     ? "/auth/sign-in?returnTo=" + encodeURIComponent(returnPath)
@@ -82,7 +99,7 @@ export function PublicHeader({
               Junkyard Index
             </a>
             <nav aria-label="Main" className="hidden self-stretch md:flex">
-              <MainLinks pathname={pathname} />
+              <MainLinks pathname={pathname} activeSection={activeSection} />
             </nav>
             <div className="flex-1"></div>
             <a
@@ -100,7 +117,7 @@ export function PublicHeader({
           aria-label="Main"
           className="flex h-10 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
-          <MainLinks pathname={pathname} />
+          <MainLinks pathname={pathname} activeSection={activeSection} />
         </nav>
       </div>
     </>
