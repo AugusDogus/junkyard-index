@@ -11,6 +11,8 @@
     "verify:search-visibility": "bun scripts/verify-search-visibility.ts",
     "check:bristol-days": "bash scripts/with-test-postgres.sh bash scripts/check-bristol-days.sh",
     "check:bristol-accepted": "bash scripts/with-test-postgres.sh bash scripts/verify-bristol-accepted.sh",
+    "check:tulsa-publication": "bash scripts/with-test-postgres.sh bash scripts/check-tulsa-publication.sh",
+    "verify:tulsa-publication": "bun scripts/verify-tulsa-publication.ts",
     "check:bristol-publication": "bash scripts/with-test-postgres.sh bash scripts/check-bristol-publication.sh",
     "check:publication-history": "bash scripts/with-test-postgres.sh bash scripts/verify-publication-history.sh",
     "check:reconciliation": "bash scripts/with-test-postgres.sh bash scripts/verify-reconciliation.sh",
@@ -34,7 +36,9 @@
     "seed:make-pages": "bun src/seed-make-pages.ts",
     "seed:region-pages": "bun src/seed-region-pages.ts",
     "seed:bristol-accepted": "bun src/seed-bristol-accepted.ts",
-    "seed:publication-history": "bun src/seed-publication-history.ts"
+    "seed:publication-history": "bun src/seed-publication-history.ts",
+    "check:tulsa-budget": "bash scripts/with-test-postgres.sh bash scripts/check-tulsa-budget.sh",
+    "verify:tulsa-budget": "bun scripts/verify-tulsa-budget.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",

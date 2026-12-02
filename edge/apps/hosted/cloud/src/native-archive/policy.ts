@@ -1,3 +1,4 @@
+import { TulsaControlUrls } from "@junkyard-index/crawlers/tulsa-transcript";
 import type { NativeAttempt } from "./contract.ts";
 
 const jsonLimit = 8 * 1024 * 1024;
@@ -160,6 +161,15 @@ function autoRecycler(a: NativeAttempt, u: URL): Policy | null {
 
 export function archivePolicy(a: NativeAttempt): Policy | null {
   const u = new URL(a.url);
+
+  if (a.source === "chasencars")
+    return a.stack === "cloudflare" &&
+      a.method === "GET" &&
+      a.localYards.length === 1 &&
+      a.localYards[0] === "tulsa" &&
+      TulsaControlUrls.some((url) => url === u.href)
+      ? { media: ["text/html"], limit: 2 * 1024 * 1024, retain: true, optional404: false }
+      : null;
 
   if (a.source === "autorecycler") return autoRecycler(a, u);
 
