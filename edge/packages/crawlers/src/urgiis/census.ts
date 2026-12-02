@@ -11,10 +11,15 @@ import {
 import type { UrgiisControl, UrgiisModelPage } from "./record.ts";
 import type { UrgiisTenant } from "./tenant.ts";
 
+export { SavedUrgiisDocument } from "./evidence.ts";
+
 class InvalidUrgiisCensus extends Schema.TaggedError<InvalidUrgiisCensus>()("InvalidUrgiisCensus", {
+  reason: Schema.Literals(["invalid", "capped-model"]),
   url: Schema.String,
   message: Schema.String,
 }) {}
+
+class CappedUrgiisModel extends Error {}
 
 const document = Schema.is(SavedUrgiisDocument);
 
@@ -56,7 +61,7 @@ export function checkUrgiisModel(model: UrgiisControl, rows: number) {
     );
 
   if (rows === 30 && model.count > 30)
-    throw new Error(
+    throw new CappedUrgiisModel(
       `Possible native 30-card truncation at ${model.path}: the directory advertises ${model.count} donors. Preserve this yard until complete model evidence is available.`,
     );
 }
@@ -108,6 +113,7 @@ export function readUrgiisEvidenceCensus(
         },
         catch: (cause) =>
           new InvalidUrgiisCensus({
+            reason: cause instanceof CappedUrgiisModel ? "capped-model" : "invalid",
             url,
             message: cause instanceof Error ? cause.message : "Cannot read saved IIS response",
           }),
@@ -147,7 +153,11 @@ export function readUrgiisEvidenceCensus(
     }
 
     const fail = (message: string) =>
-      new InvalidUrgiisCensus({ url: new URL(tenant.makesPath, tenant.origin).href, message });
+      new InvalidUrgiisCensus({
+        reason: "invalid",
+        url: new URL(tenant.makesPath, tenant.origin).href,
+        message,
+      });
 
     const checkCoverage = (coverage: Coverage) =>
       coverage.unreachable * 100 > coverage.advertised
