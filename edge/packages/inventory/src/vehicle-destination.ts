@@ -1,3 +1,4 @@
+import { ArioVehicleLink } from "./ario-vehicle-link.ts";
 import { parseProviderUrl } from "./provider-url.ts";
 import type { IngestionSource } from "./source.ts";
 
@@ -179,18 +180,24 @@ function resolve(vehicle: {
     };
   }
 
-  const href = vehicle.detailsUrl?.trim();
+  const url = yardUrl && /^https?:\/\//i.test(yardUrl) ? parseProviderUrl(yardUrl) : null;
 
-  if (!href || !parseProviderUrl(href) || !/^https?:\/\//i.test(href)) {
+  if (!yardUrl || !url) {
     return {
       kind: "unavailable",
       explanation: "Provider link unavailable. Use the VIN and yard to identify this vehicle.",
     };
   }
 
+  if (vehicle.source === "autorecycler") {
+    const ario = ArioVehicleLink.resolve(yardUrl, url);
+
+    if (ario) return { kind: "inventory", href: ario, label: "View vehicle" };
+  }
+
   return {
     kind: "inventory",
-    href,
+    href: yardUrl,
     label:
       vehicle.source === "wrenchapart"
         ? "View vehicle"
