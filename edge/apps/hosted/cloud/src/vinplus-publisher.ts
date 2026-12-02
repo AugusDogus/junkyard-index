@@ -1,7 +1,9 @@
 import * as Cloudflare from "alchemy/Cloudflare";
-import { Effect } from "effect";
+import { Config, Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { VinplusDaily } from "./infrastructure/vinplus-workflow.ts";
+import { scheduleVinplus } from "./infrastructure/vinplus-schedule.ts";
+import { vinplusSchedule } from "./vinplus/ordinary.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
 
@@ -13,7 +15,20 @@ export default VinplusPublisher.make(
   Effect.gen(function* () {
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
 
+    const enabled = yield* vinplusSchedule;
+
+    const env = enabled
+      ? {
+          VINPLUS_ORDINARY_SCHEDULE: "true",
+          VINPLUS_ORDINARY_TURSO_URL: yield* Config.String("VINPLUS_ORDINARY_TURSO_URL"),
+          VINPLUS_ORDINARY_TURSO_READ_TOKEN: yield* Config.Redacted(
+            "VINPLUS_ORDINARY_TURSO_READ_TOKEN",
+          ),
+        }
+      : { VINPLUS_ORDINARY_SCHEDULE: "false" };
+
     return {
+      env,
       name: "junkyard-index-vinplus-publisher",
       main: import.meta.url,
       build: workerBuild,
@@ -24,6 +39,8 @@ export default VinplusPublisher.make(
   }),
   Effect.gen(function* () {
     yield* VinplusDaily;
+
+    if (yield* vinplusSchedule) yield* scheduleVinplus;
 
     return { fetch: Effect.succeed(HttpServerResponse.empty({ status: 404 })) };
   }),
