@@ -99,6 +99,44 @@ function pickersDrift(message: string): Error {
     ),
   );
 }
+/** The terminal rejection limit was crossed. When invalid required fields
+ * alone stay within it, the rest is native and public API disagreement: the
+ * yard posted arrivals and removed departures on its own site before the
+ * public API caught up (Longview rows 34 and 36 on 12-01). A fresh crawl can
+ * pass once the API catches up, so that case retries within the daily
+ * attempts; the limit itself is unchanged. */
+function terminalRejection(
+  state: PickersState,
+  proof: { processed: number; rejected: number },
+  limit: number,
+): Error {
+  const nativeOnly = state.missing.length;
+  const apiOnly = state.entries.filter(
+    (entry) => entry.disposition.status === "quarantined",
+  ).length;
+  const invalid = state.entries.filter(
+    (entry) => entry.disposition.status === "incomplete",
+  ).length;
+  const message =
+    proof.rejected +
+    " rejected of " +
+    proof.processed +
+    " unique stocks exceeds the unchanged 10% rejection limit: " +
+    nativeOnly +
+    " native stocks absent from the public API, " +
+    apiOnly +
+    " public API stocks absent from the native inventory, " +
+    invalid +
+    " with invalid required fields";
+  return invalid / proof.processed > limit
+    ? new Error(message)
+    : transientRejection(
+        new Error(
+          message +
+            ". Invalid fields alone are within the limit, so the public API is likely still catching up with the yard's own inventory; the source retries after the usual delay within its daily attempts",
+        ),
+      );
+}
 function addCost(state: PickersState, response: { bytes: number }): void {
   state.requests++;
   state.bytes += response.bytes;
@@ -551,20 +589,18 @@ export function streamPickersInventoryWithRequestGate<E, R>(
         const terminal = yield* pickersValidated(
           "terminal coverage and quality",
           () => {
-            const cursor = PickersCursor.complete(state);
+            // Checked before the cursor so the rejection names its causes.
             const result = pickersTerminal(state);
-            if (
-              !result.proof.emitted ||
-              result.proof.rejected / result.proof.processed >
-                SourceValidationPolicy.maximumRejectionRatio
-            )
+            if (!result.proof.emitted)
               throw new Error(
-                result.proof.rejected +
-                  " rejected of " +
+                "No valid donors among " +
                   result.proof.processed +
-                  " unique stocks exceeds the unchanged 10% rejection limit or leaves no valid donors",
+                  " unique stocks",
               );
-            return { cursor, ...result };
+            const limit = SourceValidationPolicy.maximumRejectionRatio;
+            if (result.proof.rejected / result.proof.processed > limit)
+              throw terminalRejection(state, result.proof, limit);
+            return { cursor: PickersCursor.complete(state), ...result };
           },
         );
         const count = terminal.vehicles.length;

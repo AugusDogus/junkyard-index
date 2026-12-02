@@ -313,11 +313,24 @@ describe("Pickers frozen corpus through actual connector and cursor", () => {
     }, 120_000);
 });
 
-function smallFixture(count = 40) {
+/** `rotated` adds that many native-only arrivals and public-API-only
+ * departures, the shape of a yard row rotation the public API has not caught
+ * up with yet. */
+function smallFixture(count = 40, rotated = 0) {
   const good = Array.from({ length: count }, (_, index) => ({
     ...pickersTestRecord,
     stock: "STK" + String(100000 + index),
     vin: "1FADP3E23EL" + String(100000 + index),
+  }));
+  const arrivals = Array.from({ length: rotated }, (_, index) => ({
+    ...pickersTestRecord,
+    stock: "STK" + String(400000 + index),
+    vin: "1FADP3E23EL" + String(400000 + index),
+  }));
+  const departures = Array.from({ length: rotated }, (_, index) => ({
+    ...pickersTestRecord,
+    stock: "STK" + String(500000 + index),
+    vin: "1FADP3E23EL" + String(500000 + index),
   }));
   const invalid = { ...pickersTestRecord, stock: "STK200000", vin: "invalid" };
   const missing = {
@@ -340,8 +353,9 @@ function smallFixture(count = 40) {
     invalid,
     missing,
     { ...metadata, model: "" },
+    ...arrivals,
   ];
-  const api = [...good, invalid, metadata, quarantined];
+  const api = [...good, invalid, metadata, quarantined, ...departures];
   const opening = pickersTestInventory(native, ["FORD"]);
   const body = pickersTestSearch(api);
   return {
@@ -973,7 +987,34 @@ test("read-only soak roundtrips terminal-only chunks and rejects a bad donor rat
   expect(vehicles).toBe(40);
   spyOn(globalThis, "fetch").mockRestore();
   transport(undefined, smallFixture(1));
-  await expect(run(16)).rejects.toThrow("rejection limit");
+  const invalid = await run(16).then(
+    () => {
+      throw new Error("Expected a Pickers rejection");
+    },
+    (error: unknown) => error,
+  );
+  expect(String(invalid)).toContain(
+    "4 rejected of 5 unique stocks exceeds the unchanged 10% rejection limit",
+  );
+  expect(validationRejectionKind(invalid)).toBe("deterministic");
+});
+
+// Production 12-02 Longview: rows 34 and 36 were rotated on 12-01. The
+// public API still listed 24 departed cars and lacked 28 arrivals, so 98 of
+// 901 stocks (10.9%) were rejected though only 44 had invalid fields (4.9%).
+// Hours later the API listed the arrivals and dropped the departures.
+test("a rejection limit crossed only by native and public API disagreement is transient lag, so the source retries the same day", async () => {
+  transport(undefined, smallFixture(40, 2));
+  const lag = await run(16).then(
+    () => {
+      throw new Error("Expected a Pickers rejection");
+    },
+    (error: unknown) => error,
+  );
+  expect(String(lag)).toContain(
+    "8 rejected of 48 unique stocks exceeds the unchanged 10% rejection limit: 3 native stocks absent from the public API, 3 public API stocks absent from the native inventory, 2 with invalid required fields",
+  );
+  expect(validationRejectionKind(lag)).toBe("transient");
 });
 
 test("callbacks can consume their inputs without changing terminal accounting or shared yard metadata", async () => {
