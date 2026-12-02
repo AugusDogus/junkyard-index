@@ -2,6 +2,10 @@ import { PRATT_MINIMUM_INVENTORY, PRATT_YARD } from "@junkyard-index/crawlers/pr
 import { CALTON_MINIMUM_INVENTORY, CALTON_YARD } from "@junkyard-index/crawlers/calton-yard";
 import { CHESTERFIELD_YARDS } from "@junkyard-index/crawlers/chesterfield-yards";
 import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
+import {
+  NORTHWEST_MINIMUM_INVENTORY,
+  NORTHWEST_YARD,
+} from "@junkyard-index/crawlers/northwest-yard";
 import { pullNSaveYards } from "@junkyard-index/crawlers/pullnsave-yards";
 import {
   VINPLUS_MINIMUM_INVENTORY,
@@ -28,6 +32,7 @@ const sourceFloors = {
   vinplus: VINPLUS_MINIMUM_INVENTORY,
   calton: CALTON_MINIMUM_INVENTORY,
   pratt: PRATT_MINIMUM_INVENTORY,
+  northwest: NORTHWEST_MINIMUM_INVENTORY,
 } satisfies Record<typeof CensusSource.Type, number>;
 
 export function sourceQuality(plan: CensusPlan, latest: number | null) {
@@ -84,6 +89,11 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
 
   if (plan.source === "pratt" && (plan.yards.length !== 1 || !accepted.has(PRATT_YARD.code)))
     return "Pratt requires one accepted census for its Hoxie yard.";
+  if (
+    plan.source === "northwest" &&
+    (plan.yards.length !== 1 || !accepted.has(NORTHWEST_YARD.code))
+  )
+    return "Northwest requires one accepted census for its Anchorage yard.";
 
   if (unique < floor || unique < Math.floor(plan.priorAccepted / 2))
     return "Source census is below its absolute or previous accepted count floor.";
