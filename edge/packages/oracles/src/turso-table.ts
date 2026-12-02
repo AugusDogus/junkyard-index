@@ -14,9 +14,16 @@ export function encodedRow(columns: readonly { readonly name: string }[]) {
   return `json_array(${cells.join(",")})`;
 }
 
-export function tableQuery(table: string, columns: readonly (typeof Column.Type)[]) {
+export function rowQuery(
+  table: string,
+  columns: readonly (typeof Column.Type)[],
+  encode: (row: string) => string,
+) {
   const keys = columns.filter((c) => c.pk > 0).toSorted((a, b) => a.pk - b.pk);
   const order = (keys.length ? keys : columns).map((c) => identifier(c.name));
 
-  return `SELECT lower(hex(sha256(${encodedRow(columns)}))) FROM ${identifier(table)} ORDER BY ${order.join(",")}` as const;
+  return `SELECT ${encode(encodedRow(columns))} AS row FROM ${identifier(table)} ORDER BY ${order.join(",")}` as const;
 }
+
+export const tableQuery = (table: string, columns: readonly (typeof Column.Type)[]) =>
+  rowQuery(table, columns, (row) => `lower(hex(sha256(${row})))`);

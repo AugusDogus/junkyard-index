@@ -7,7 +7,6 @@ scripts="$PWD/scripts"
 runtime="${BILLING_RUNTIME_CLOUD:-$PWD}"
 legacy="${LEGACY_POLAR_ROOT:-$PWD/../../../..}"
 fixture="$scripts/polar-receipt-transfer-fixture.py"
-test -r "$legacy/drizzle/0038_polar_admission.sql"
 export BILLING_RUNTIME_CLOUD="$runtime" BILLING_POLAR_ENVIRONMENT=production BILLING_POLAR_ORGANIZATION_ID=fixture
 export POLAR_LITE_PRODUCT_ID=0 POLAR_LITE_ANNUAL_PRODUCT_ID=1 POLAR_FULL_PRODUCT_ID=2 POLAR_FULL_ANNUAL_PRODUCT_ID=3
 export POLAR_PRODUCT_ID=4 POLAR_HANDOFF_ORGANIZATION_ID=fixture
@@ -125,6 +124,21 @@ refuses replay diverged.sqlite
 sha256sum --check --status diverged.sha
 test "$(sql 'SELECT count(*) FROM billing.polar_rollback_release')" = 0
 
+# A matching trigger name alone cannot authorize arbitrary writes during recovery.
+cp source.sqlite unknown-trigger.sqlite
+python3 - <<'PY'
+import sqlite3
+with sqlite3.connect("unknown-trigger.sqlite") as db:
+    db.executescript("""DROP TRIGGER polar_admission_signup;
+        CREATE TRIGGER polar_admission_signup AFTER INSERT ON user
+        BEGIN SELECT 1; END;""")
+PY
+sha256sum unknown-trigger.sqlite >unknown-trigger.sha
+refuses replay unknown-trigger.sqlite
+grep -q 'An unreviewed SQLite trigger' refused.log
+sha256sum --check --status unknown-trigger.sha
+test "$(sql 'SELECT count(*) FROM billing.polar_rollback_release')" = 0
+
 # A failed PG proof publication leaves a fully recovered but fenced SQLite image. Retry must publish the same proof.
 sql "ALTER TABLE billing.polar_rollback_release ADD CONSTRAINT fixture_no_release CHECK (false)"
 refuses replay recovery.sqlite
@@ -161,3 +175,7 @@ test "$(sql 'SELECT count(*) FROM billing.polar_rollback_release')" = 2
 sql 'SELECT row_to_json(r) FROM billing.polar_rollback_release r WHERE writer_revision=5' >later-release.json
 python3 "$fixture" later
 sha256sum --check --status source.sha
+
+if [[ ${1:-} = --readback ]]; then
+  bash "$scripts/check-account-restore.sh" "$oracle" "$PWD/recovery.sqlite"
+fi

@@ -206,6 +206,7 @@ export const replayAlerts = Effect.fnUntraced(function* (
               capture.authGeneration,
               accountEvents,
               accountFinal,
+              restoreAdmission ? "fenced-polar" : "auth-only",
             );
 
             const result = localAlerts(db);
