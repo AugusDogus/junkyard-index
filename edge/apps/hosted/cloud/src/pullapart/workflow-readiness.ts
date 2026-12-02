@@ -30,7 +30,7 @@ export const checkPullapartRoutes = Effect.fnUntraced(function* (day: string) {
     ) d LEFT JOIN crawl_budget.native_route r ON r.source='pullapart' AND r.host_scope=d.host AND r.method='GET' AND r.target_sha256=encode(sha256(convert_to(d.url,'UTF8')),'hex') AND cardinality(r.local_yards)=0 AND r.request_body_sha256=encode(sha256(''::bytea),'hex')
   ), scopes AS (
     SELECT host AS id FROM required UNION SELECT yard FROM required WHERE yard IS NOT NULL
-  ) SELECT EXISTS(SELECT 1 FROM crawl_budget.pullapart_day WHERE day=${day}::date AND mode='paired' AND sealed_at IS NULL) AND (SELECT bool_and(coalesce(zip ~ '^[0-9]{5}$',false)) FROM roster)
+  ) SELECT (SELECT worker_run::text FROM crawl_budget.pullapart_day WHERE day=${day}::date AND mode='paired' AND sealed_at IS NULL) AS worker, (SELECT bool_and(coalesce(zip ~ '^[0-9]{5}$',false)) FROM roster)
     AND (SELECT bool_and(mapped) FROM required)
     AND (SELECT bool_and(coalesce(s.vercel_reserve>0 AND s.daily_limit>=s.vercel_reserve
       AND (s.usage_day IS NULL OR s.usage_day<=${day}::date)
@@ -39,12 +39,19 @@ export const checkPullapartRoutes = Effect.fnUntraced(function* (day: string) {
       AND s.next_send_at<((${day}::date+1)::timestamp AT TIME ZONE 'UTC'),false))
       FROM scopes LEFT JOIN crawl_budget.scope s USING(id)) AS ready`;
 
-  const [{ ready }] = yield* Schema.decodeUnknownEffect(
-    Schema.Tuple([Schema.Struct({ ready: Schema.Boolean })]),
+  const [{ ready, worker }] = yield* Schema.decodeUnknownEffect(
+    Schema.Tuple([
+      Schema.Struct({
+        ready: Schema.NullOr(Schema.Boolean),
+        worker: Schema.NullOr(Schema.String.check(Schema.isUUID(4))),
+      }),
+    ]),
   )(rows);
 
-  if (!ready)
+  if (!ready || !worker)
     return yield* workflowError(
       "Pull-A-Part route coverage or shared request capacity is incomplete. Check all yard, discovery and ZIP budget scopes before dispatch.",
     );
+
+  return worker;
 });

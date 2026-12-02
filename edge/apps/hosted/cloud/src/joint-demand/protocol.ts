@@ -35,6 +35,7 @@ const checkpoint = Schema.Union([
 const envelope = Schema.Struct({
   source: Schema.Literal("pullapart"),
   day: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)),
+  workerRunId: Schema.String.check(Schema.isUUID(4), Schema.isPattern(/^[0-9a-f-]+$/)),
   ordinaryRunId: Schema.String.check(Schema.isUUID(4), Schema.isPattern(/^[0-9a-f-]+$/)),
   workflowRunId: Schema.String.check(Schema.isPattern(/^wrun_[A-Za-z0-9_-]{1,120}$/)),
   checkpoint,

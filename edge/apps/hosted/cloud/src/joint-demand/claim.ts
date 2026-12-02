@@ -7,7 +7,9 @@ import type { NativeAttempt } from "../native-archive/contract.ts";
 import type { JointBinding } from "./authority-contract.ts";
 import type { OrdinaryDemand } from "./protocol.ts";
 
-export type Caller = { side: "worker" } | { side: "ordinary"; demand: OrdinaryDemand };
+export type Caller =
+  | { side: "worker"; workerRunId: string }
+  | { side: "ordinary"; demand: OrdinaryDemand };
 
 type Claim =
   | { kind: "waiting" }
@@ -54,6 +56,8 @@ export function claimPullapart(binding: JointBinding, caller: Caller, time = dat
         if (
           policy?.mode !== "paired" ||
           !policy.worker ||
+          policy.worker !==
+            (caller.side === "worker" ? caller.workerRunId : caller.demand.workerRunId) ||
           new Date(yield* time).toISOString().slice(0, 10) !== day
         )
           return { kind: "fenced" };

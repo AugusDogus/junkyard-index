@@ -14,6 +14,7 @@ const verifyPullapartJoint = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const day = new Date().toISOString().slice(0, 10);
   const run = crypto.randomUUID();
+  const workerRunId = crypto.randomUUID();
   const blobs = new Map<string, Uint8Array>();
 
   const archive = {
@@ -40,7 +41,7 @@ const verifyPullapartJoint = Effect.gen(function* () {
     throw Error(
       "Joint dispatch requires an empty test day; run it in a fresh disposable database.",
     );
-  yield* sql`INSERT INTO crawl_budget.pullapart_day(day,mode,worker_run,baseline_sha256) VALUES(${day}::date,'paired',${crypto.randomUUID()}::uuid,${sha256("synthetic-census")})`;
+  yield* sql`INSERT INTO crawl_budget.pullapart_day(day,mode,worker_run,baseline_sha256) VALUES(${day}::date,'paired',${workerRunId}::uuid,${sha256("synthetic-census")})`;
   yield* sql`INSERT INTO crawl_budget.scope(id,daily_limit,vercel_reserve,pacing_ms,block_ms) VALUES('yard:joint-test',2,2,1,5000)`;
 
   for (const r of [directory, search, image]) {
@@ -59,6 +60,7 @@ const verifyPullapartJoint = Effect.gen(function* () {
       source: "pullapart",
       day,
       ordinaryRunId: run,
+      workerRunId,
       workflowRunId: "wrun_synthetic",
       checkpoint: { locationId: 0, makeId: 0 },
       locator,
@@ -85,8 +87,20 @@ const verifyPullapartJoint = Effect.gen(function* () {
     [image, { kind: "image", locationId: 7, ticketId: 1, lineId: 2 }],
   ] as const) {
     const demand = yield* client(r, locator);
+    const wrongWorker = { side: "worker" as const, workerRunId: crypto.randomUUID() };
+    assert.equal((yield* jointDocument(day, r, wrongWorker, archive, send)).kind, "fenced");
+    assert.equal(
+      (yield* jointDocument(
+        day,
+        r,
+        { side: "ordinary", demand: { ...demand, workerRunId: crypto.randomUUID() } },
+        archive,
+        send,
+      )).kind,
+      "fenced",
+    );
     const ordinary = jointDocument(day, r, { side: "ordinary", demand }, archive, send);
-    const worker = jointDocument(day, r, { side: "worker" }, archive, send);
+    const worker = jointDocument(day, r, { side: "worker", workerRunId }, archive, send);
     assert.equal((yield* ordinary).kind, "waiting");
     assert.equal(calls.includes(r.url), false);
     yield* Effect.all(
@@ -135,7 +149,8 @@ const verifyPullapartJoint = Effect.gen(function* () {
     "fenced",
   );
   assert.equal(
-    (yield* jointDocument(tomorrow, directory, { side: "worker" }, archive, send)).kind,
+    (yield* jointDocument(tomorrow, directory, { side: "worker", workerRunId }, archive, send))
+      .kind,
     "fenced",
   );
 

@@ -11,7 +11,12 @@ import { nativeBucket } from "../native-archive/bucket.ts";
 import { archivePullapartDocument } from "./document.ts";
 import { checkedSeal } from "./workflow-make.ts";
 import { requestHash } from "./receipt.ts";
-import { type PullapartDay, type PullapartYardRun, workflowError } from "./workflow-run.ts";
+import {
+  type PullapartDay,
+  type PullapartRun,
+  type PullapartYardRun,
+  workflowError,
+} from "./workflow-run.ts";
 import { checkpoint, pacedStep, type PullapartStep } from "./workflow-steps.ts";
 import { objectDigest, workflowStore } from "./workflow-store.ts";
 
@@ -28,31 +33,48 @@ export const workflowContext = Effect.gen(function* () {
 
   const native = nativeBucket(bucket);
 
-  const archive = (input: PullapartDay) => (request: PullapartRequest) =>
-    input.mode === "archive"
-      ? archivePullapartDocument(bucket, input.day, request)
-      : archivedJointDocument(input.day, request, native).pipe(Effect.provide(database));
+  const archive =
+    (input: PullapartDay & Pick<PullapartRun, "workerRunId">) => (request: PullapartRequest) =>
+      Effect.gen(function* () {
+        if (input.mode === "archive")
+          return yield* archivePullapartDocument(bucket, input.day, request);
 
-  const acquire = (step: PullapartStep, input: PullapartDay) => (request: PullapartRequest) =>
-    Effect.gen(function* () {
-      if (input.mode === "archive") return null;
+        if (!input.workerRunId)
+          return yield* workflowError("Missing enrolled Pull-A-Part Worker run UUID.");
 
-      if (!live) return yield* workflowError("Live Pull-A-Part dispatch is disabled.");
-
-      return yield* pacedStep(
-        {
-          run: (name, work) => checkpoint(step, name, work),
-          sleepUntil: (name, at) => step.sleepUntil(name, at),
-        },
-        input.day,
-        "request-" + requestHash(input.day, request),
-        jointDocument(input.day, request, { side: "worker" }, native).pipe(
-          Effect.flatMap((reply) => workerDocument(request, reply)),
-          Effect.flatMap(checkedSeal),
+        return yield* archivedJointDocument(input.day, input.workerRunId, request, native).pipe(
           Effect.provide(database),
-        ),
-      );
-    });
+        );
+      });
+
+  const acquire =
+    (step: PullapartStep, input: PullapartDay & Pick<PullapartRun, "workerRunId">) =>
+    (request: PullapartRequest) =>
+      Effect.gen(function* () {
+        if (input.mode === "archive") return null;
+
+        if (!live || !input.workerRunId)
+          return yield* workflowError("Live Pull-A-Part dispatch requires an enrolled Worker run.");
+
+        return yield* pacedStep(
+          {
+            run: (name, work) => checkpoint(step, name, work),
+            sleepUntil: (name, at) => step.sleepUntil(name, at),
+          },
+          input.day,
+          "request-" + requestHash(input.day, request),
+          jointDocument(
+            input.day,
+            request,
+            { side: "worker", workerRunId: input.workerRunId },
+            native,
+          ).pipe(
+            Effect.flatMap((reply) => workerDocument(request, reply)),
+            Effect.flatMap(checkedSeal),
+            Effect.provide(database),
+          ),
+        );
+      });
 
   return { acquire, archive, store, database, live };
 });
