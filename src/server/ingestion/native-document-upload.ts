@@ -34,7 +34,25 @@ export async function uploadNativeDocument(
 ) {
   const sha = sha256(response.bytes);
   const target = new URL(request.target).href;
-  const operation = receipt.kind === "observed" ? "observed" : "document";
+  const largeCard =
+    receipt.kind === "observed" &&
+    request.source === "hollanderstores" &&
+    response.bytes.byteLength > 16 * 1024 * 1024;
+  const operation = largeCard
+    ? "large-card"
+    : receipt.kind === "observed"
+      ? "observed"
+      : "document";
+  let offset = 0;
+  const stream = () =>
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset === response.bytes.length) return controller.close();
+        const chunk = response.bytes.subarray(offset, offset + 64 * 1024);
+        controller.enqueue(chunk);
+        offset += chunk.byteLength;
+      },
+    });
   const upload = await crawlTraffic.exit(() =>
     fetch(
       budget.origin +
@@ -48,10 +66,13 @@ export async function uploadNativeDocument(
         method: "POST",
         redirect: "error",
         cache: "no-store",
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(largeCard ? 30000 : 10000),
         headers: {
           authorization: "Bearer " + budget.key,
           "content-type": response.contentType,
+          ...(largeCard && {
+            "content-length": String(response.bytes.byteLength),
+          }),
           "x-native-method": request.wire.method,
           "x-native-status": String(response.status),
           "x-native-day": request.day,
@@ -70,7 +91,9 @@ export async function uploadNativeDocument(
             "x-native-finished-at": String(receipt.finishedAt),
           }),
         },
-        body: new Uint8Array(response.bytes),
+        ...(largeCard
+          ? { body: stream(), duplex: "half" }
+          : { body: new Uint8Array(response.bytes) }),
       },
     ),
   );
