@@ -34,13 +34,20 @@ export function expectedPypWorker(manifest: PypDayManifest, manifestSha256: stri
       vehicles: readonly PypVehicle[],
     ) {
       const output = { manifestSha256, ordinal, yard, page, raw, vehicles };
+
+      const { key, bytes, sha256 } = piece(
+        prefix + "/pages/" + ordinal + ".json",
+        JSON.stringify(output),
+      );
+
       pages.push({
         ordinal,
         yard,
         page,
         raw,
         vehicles: vehicles.length,
-        piece: piece(prefix + "/pages/" + ordinal + ".json", JSON.stringify(output)),
+        // WorkflowStep returns this reference through the canonical piece schema.
+        piece: { key, sha256, bytes },
       });
       const counts = stores.get(yard) ?? { pages: 0, raw: 0, canonical: 0 };
       counts.pages++;
