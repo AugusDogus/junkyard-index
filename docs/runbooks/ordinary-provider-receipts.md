@@ -9,10 +9,12 @@ retry classifications, body limits and ingestion acceptance still apply.
 Capture requires both code enrollment and the production Vercel
 `ORDINARY_PROVIDER_RECEIPT_SOURCES` allowlist. The default is off. Keep this
 setting empty until the ordinary evidence window is explicitly requested.
-The initial enrolled source is `central` on `https://centralautoliq.com`.
-A direct Node fetch can use the same observation and validated-body hooks
-without switching transport. Browser fetches require a separate physical
-evidence adapter.
+The enrolled sources are `central`, `pratt`, `northwest`, `partsgalore`
+and `army`. Northwest uses a Chrome DevTools request witness for its
+existing browser transport. Pratt uses the same validated-body hooks on its
+direct Node fetch. Calton uses its separate `CALTON_PASSIVE_CAPTURE=true`
+flag and existing writer. All collectors run inside the ordinary Workflow
+step. Existing crons and Vercel inventory ownership remain in place.
 
 After the ordinary cursor checkpoint wins its guarded update, the collector
 addresses one gzip segment under
