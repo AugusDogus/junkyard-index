@@ -7,6 +7,7 @@ import "../styles/public.css";
 interface Props {
   mainClass: string;
   returnPath?: string | null;
+  activeSection?: string;
 }
 
 const { mainClass } = Astro.props;
@@ -18,7 +19,7 @@ const { mainClass } = Astro.props;
     <script is:inline set:html={themeScript} />
   </head>
   <body class="flex min-h-dvh flex-col">
-    <PublicHeader returnPath={Astro.props.returnPath} />
+    <PublicHeader returnPath={Astro.props.returnPath} activeSection={Astro.props.activeSection} />
     <main id="main-content" tabindex="-1" class={mainClass}>
       <slot />
     </main>
