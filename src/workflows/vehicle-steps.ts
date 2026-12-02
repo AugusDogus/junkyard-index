@@ -1,3 +1,5 @@
+import { observePullapartStep } from "~/server/ingestion/pullapart-wire-census";
+import { savePullapartCensus } from "~/server/ingestion/pullapart-census-store";
 import type { DurableWorkflowCursor } from "~/server/ingestion/durable-workflow-cursor";
 import { warmVinCacheBatch } from "~/server/ingestion/vin-cache-warmer";
 import type { VinCachePassState } from "~/server/ingestion/vin-cache-pass";
@@ -203,19 +205,44 @@ export async function runDurableSourceChunkStep<
     process.env.VERCEL_ENV === "production"
       ? getStepMetadata()
       : undefined;
-  const result = await runDurableSourceChunk<Source>({
-    runId,
-    cursor: requestedCursor,
-    ...(step
-      ? { deliveryStep: { runId, stepId: step.stepId, attempt: step.attempt } }
-      : {}),
-    ...(admitted
-      ? {
-          mayFetch: (at: DurableSourceCursor) =>
-            HostClaims.covers(admitted, SourceHostClaims.ofCursor(at)),
-        }
-      : {}),
-  }).catch((error: unknown) => {
+  const runChunk = () =>
+    runDurableSourceChunk<Source>({
+      runId,
+      cursor: requestedCursor,
+      ...(step
+        ? { deliveryStep: { runId, stepId: step.stepId, attempt: step.attempt } }
+        : {}),
+      ...(admitted
+        ? {
+            mayFetch: (at: DurableSourceCursor) =>
+              HostClaims.covers(admitted, SourceHostClaims.ofCursor(at)),
+          }
+        : {}),
+    });
+  const sourceCursor: DurableSourceCursor = requestedCursor;
+  const papCursor = sourceCursor.source === "pullapart" ? sourceCursor : null;
+  const capture =
+    process.env.VERCEL_ENV === "production" &&
+    process.env.PULLAPART_CENSUS_DAY ===
+      new Date().toISOString().slice(0, 10) &&
+    papCursor;
+  const result = await (
+    capture
+      ? observePullapartStep(runChunk, (census) => {
+          const { stepId, attempt } = getStepMetadata();
+          return savePullapartCensus(
+            {
+              runId,
+              stepId,
+              attempt,
+              locationId: capture.locationId,
+              makeId: capture.makeId,
+            },
+            census,
+          );
+        })
+      : runChunk()
+  ).catch((error: unknown) => {
     try {
       Sentry.logger.warn("Vehicle ingestion source attempt failed", {
         runId,
