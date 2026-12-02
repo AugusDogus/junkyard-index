@@ -1,7 +1,12 @@
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import { PgClient } from "@effect/sql-pg";
 import { ChainCapture } from "@junkyard-index/inventory/chain-directory";
-import { MakeCapture, MakePages, makePages } from "@junkyard-index/inventory/make-pages";
+import {
+  MakeCapture,
+  MakePages,
+  boardFromMakePages,
+  makePages,
+} from "@junkyard-index/inventory/make-pages";
 import { makeRoutes } from "@junkyard-index/inventory/make-route";
 import { readMakeRollups } from "./make-rollups.ts";
 import { createHash } from "node:crypto";
@@ -28,6 +33,40 @@ const readInput = Effect.fnUntraced(function* (file: string, checksum: string) {
 
 const seed = Effect.gen(function* () {
   const [yardFile, yardHash, makeFile, makeHash] = process.argv.slice(2);
+
+  if (yardFile === "--history-only" && yardHash && makeFile && !makeHash) {
+    const captured = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(MakeCapture))(
+      yield* readInput(yardHash, makeFile),
+    );
+
+    const sql = yield* SqlClient.SqlClient;
+
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const [catalog] = yield* Schema.decodeUnknownEffect(
+          Schema.Tuple([Schema.Struct({ pages: MakePages })]),
+        )(
+          yield* sql`SELECT make_catalog->'pages' AS pages FROM inventory.car_sitemap WHERE singleton FOR UPDATE`,
+        );
+
+        const routes = JSON.stringify(makeRoutes(catalog.pages, captured.history));
+        const history = JSON.stringify(captured.history);
+
+        const saved = yield* sql`UPDATE inventory.car_sitemap
+        SET make_catalog=jsonb_set(make_catalog,'{history}',${history}::jsonb)
+        WHERE singleton AND make_catalog->'routes'=${routes}::jsonb
+          AND (NOT (make_catalog ? 'history') OR make_catalog->'history'=${history}::jsonb)
+        RETURNING singleton`;
+
+        if (saved.length !== 1)
+          return yield* failure(
+            "Make redirect history differs from the existing publication. Verify the original make capture and its SHA-256.",
+          );
+
+        return { history: captured.history.length };
+      }),
+    );
+  }
 
   if (!yardFile || !yardHash || !makeFile || !makeHash)
     return yield* failure(
@@ -60,7 +99,7 @@ const seed = Effect.gen(function* () {
           "Make pages differ from the Turso rollups. Compare counts, year ranges, yard rankings and visibility before publishing.",
         );
       const routes = makeRoutes(pages, captured.history);
-      const json = JSON.stringify({ pages, routes });
+      const json = JSON.stringify({ pages, routes, history: captured.history });
 
       const paths = pages
         .filter((page) => page.indexable)
@@ -76,18 +115,12 @@ const seed = Effect.gen(function* () {
         })
         .sort();
 
-      const board = pages
-        .filter((page) => page.count > 1)
-        .map((page) => ({
-          name: page.name,
-          href: "/cars/" + page.slug,
-          count: page.count,
-          common: page.indexable,
-        }));
+      const board = boardFromMakePages(pages);
 
       const result = yield* sql`UPDATE inventory.car_sitemap SET make_catalog=${json}::jsonb
       WHERE make_board=${JSON.stringify(board)}::jsonb AND to_jsonb(paths)=${JSON.stringify(paths)}::jsonb
-      AND (make_catalog IS NULL OR make_catalog=${json}::jsonb)
+      AND (make_catalog IS NULL OR make_catalog=${json}::jsonb OR
+        make_catalog=(${json}::jsonb - 'history'))
       RETURNING make_catalog=${json}::jsonb AS matched`;
 
       if (result.length !== 1 || result[0]?.matched !== true)
