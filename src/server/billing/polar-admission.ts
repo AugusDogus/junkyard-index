@@ -120,6 +120,27 @@ async function admitBoundEvent(
         );
         if (!customer) return { status: "unbound" };
         if (event.type === "subscription.created") {
+          // Census subscriptions have no checkout ID. Their first signed replay
+          // reserves the checkout through its canonical receipt.
+          if (
+            event.checkoutId !== null &&
+            (await oneRow<{ occupied: 1 }>(
+              tx,
+              sql`SELECT 1 AS occupied FROM polar_admission_checkout
+                WHERE checkout_id=${event.checkoutId} AND user_id!=${event.externalId}
+                UNION ALL
+                SELECT 1 AS occupied FROM polar_admission_subscription
+                WHERE checkout_id=${event.checkoutId} AND subscription_id!=${event.subscriptionId}
+                UNION ALL
+                SELECT 1 AS occupied FROM polar_admission_delivery
+                WHERE delivery_id=canonical_delivery_id AND outcome='repeated'
+                  AND json_extract(event,'$.type')='subscription.created'
+                  AND json_extract(event,'$.checkoutId')=${event.checkoutId}
+                  AND json_extract(event,'$.subscriptionId')!=${event.subscriptionId}
+                LIMIT 1`,
+            ))
+          )
+            throw new PolarAdmissionConflict();
           const sub = await oneRow<{
             user_id: string | null;
             customer_id: string;
@@ -139,13 +160,6 @@ async function admitBoundEvent(
               throw new PolarAdmissionConflict();
             outcome = "repeated";
           } else {
-            const checkoutSeen =
-              event.checkoutId &&
-              (await oneRow<{ subscription_id: string }>(
-                tx,
-                sql`SELECT subscription_id FROM polar_admission_subscription WHERE checkout_id=${event.checkoutId}`,
-              ));
-            if (checkoutSeen) throw new PolarAdmissionConflict();
             if (customer.state_at && customer.state_at > time)
               throw new PolarAdmissionConflict();
             await tx.run(
