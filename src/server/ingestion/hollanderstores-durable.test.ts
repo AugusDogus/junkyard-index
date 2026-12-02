@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
+import { retainHollanderCheckpoint } from "./hollanderstores-native-checkpoint";
 import { expect, test } from "bun:test";
 import { drizzle } from "drizzle-orm/libsql";
 import { Effect } from "effect";
@@ -245,4 +248,111 @@ test("the durable reference names every preserved yard within 2 KiB and must mat
         preserved: codes.map((code) => ({ code, reason: "drift" })),
       }),
     ).toThrow("preserved yard");
+});
+
+test("only the winning chunk links to retained cards and terminal state across ordinary cleanup", async () => {
+  const initial = HollanderstoresDurableCursor.initial();
+  const step = { runId: "fixture", stepId: "first", attempt: 1 };
+  const files = new Map<string, Uint8Array>();
+  const write = async (_run: string, bytes: Uint8Array) => {
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    files.set(digest, bytes);
+    return digest;
+  };
+  const next = {
+    ...initial,
+    phase: "opening" as const,
+    requests: 1,
+    checksum: "12345678",
+    statePath: null,
+  };
+  const fetched = {
+    cursor: next,
+    status: "paused" as const,
+    pagesProcessed: 1,
+    vehiclesProcessed: 0,
+    uniqueVehicles: 0,
+    duplicateVehicles: 0,
+    rejectedVehicles: 0,
+    errors: [],
+    vehicles: [],
+    yards: [],
+  };
+  const first = await retainHollanderCheckpoint(
+    step,
+    initial,
+    fetched,
+    undefined,
+    undefined,
+    "",
+    write,
+  );
+  const loser = await retainHollanderCheckpoint(
+    { ...step, attempt: 2 },
+    initial,
+    fetched,
+    undefined,
+    undefined,
+    "",
+    write,
+  );
+  if (first.cursor.phase === "initial" || loser.cursor.phase === "initial")
+    throw new Error("Missing opening.");
+  expect(first.cursor.nativeReceipt).toBeDefined();
+  expect(first.cursor.nativeReceipt).not.toBe(loser.cursor.nativeReceipt);
+  const carry = await retainHollanderCheckpoint(
+    step,
+    first.cursor,
+    { ...fetched, cursor: { ...next, requests: 2 } },
+    undefined,
+    undefined,
+    "",
+    write,
+  );
+  if (carry.cursor.phase === "initial")
+    throw new Error("Missing resumed cursor.");
+  expect(carry.cursor.nativeReceipt).toBe(first.cursor.nativeReceipt);
+  const complete = {
+    ...fetched,
+    status: "complete" as const,
+    cursor: { ...next, phase: "complete" as const, requests: 3 },
+    checkpointState: { phase: "complete", checksum: next.checksum },
+  };
+  const terminal = await retainHollanderCheckpoint(
+    { ...step, stepId: "last" },
+    carry.cursor,
+    complete,
+    undefined,
+    {},
+    "",
+    write,
+  );
+  if (terminal.cursor.phase !== "complete" || !terminal.cursor.nativeReceipt)
+    throw new Error("Missing terminal cursor.");
+  const read = (digest: string) => {
+    const bytes = files.get(digest);
+    if (!bytes) throw new Error("Missing retained digest.");
+    return Buffer.from(bytes);
+  };
+  const link = JSON.parse(read(terminal.cursor.nativeReceipt).toString());
+  expect(link.previous).toBe(first.cursor.nativeReceipt);
+  expect(JSON.parse(gunzipSync(read(link.terminal)).toString())).toEqual({
+    checkpoint: complete.checkpointState,
+    knownMakes: {},
+    vehicles: [],
+    observedVins: [],
+    yards: [],
+  });
+  const failed = await retainHollanderCheckpoint(
+    step,
+    carry.cursor,
+    complete,
+    undefined,
+    {},
+    "",
+    async () => {
+      throw new Error("storage unavailable");
+    },
+  );
+  expect(failed).toBe(complete);
 });

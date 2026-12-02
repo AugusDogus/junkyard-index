@@ -43,6 +43,7 @@ export interface HollanderstoresOptions<E, R> {
   readPage?: (
     yard: HollanderstoresYard,
     pageNumber: number,
+    phase: "opening" | "closing",
   ) => Effect.Effect<string, HollanderstoresProviderError>;
   decodeBatch: (
     vins: readonly string[],
@@ -50,6 +51,7 @@ export interface HollanderstoresOptions<E, R> {
     Record<string, string | null>,
     HollanderstoresProviderError
   >;
+  onKnownMakes?: (makes: Readonly<Record<string, string>>) => void;
   loadKnownMakes?: (
     vins: readonly string[],
   ) => Effect.Effect<Record<string, string>, HollanderstoresProviderError>;
@@ -186,7 +188,11 @@ export function streamHollanderstoresInventory<E, R>(
           ? current.pending.rows.length / 20 + 1
           : 1;
         const raw = yield* options.readPage
-          ? options.readPage(yard, pageNumber)
+          ? options.readPage(
+              yard,
+              pageNumber,
+              current.phase === "opening" ? "opening" : "closing",
+            )
           : fetchHollanderstoresPage(yard, undefined, pageNumber);
         next = yield* hollanderstoresAttempt(
           "complete native card view " + yard.code,
@@ -326,6 +332,7 @@ export function streamHollanderstoresInventory<E, R>(
           ),
         )
       : {};
+    options.onKnownMakes?.(known);
     const drifted = ready.preserved ?? [];
     const snapshot = yield* hollanderstoresAttempt(
       "whole-source and per-yard quality",

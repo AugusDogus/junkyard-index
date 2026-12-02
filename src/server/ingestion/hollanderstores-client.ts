@@ -1,3 +1,4 @@
+import type { HollanderCardObservation } from "./hollanderstores-observation";
 import { fetchCrawlDocument } from "./crawl-traffic";
 import { ingestionValidation } from "./ingestion-validation";
 import { Data, Effect, Schedule } from "effect";
@@ -40,6 +41,7 @@ function request(
   gate: ProviderRequestGate,
   maxBodyBytes = 4 * 1024 * 1024,
   yard?: string,
+  observe?: HollanderCardObservation,
 ) {
   const attempt = Effect.suspend(() => {
     const lifetime = new AbortController();
@@ -54,7 +56,7 @@ function request(
           deadline,
         ]);
         pending = (async () => {
-          const response = await fetchCrawlDocument(
+          const response = await (observe?.dispatch ?? fetchCrawlDocument)(
             url,
             {
               method: "POST",
@@ -92,6 +94,9 @@ function request(
             "Hollander Stores " + url,
             signal,
             maxBodyBytes,
+            undefined,
+            undefined,
+            observe?.received,
           );
         })();
         return pending;
@@ -129,6 +134,7 @@ export function fetchHollanderstoresPage(
   yard: HollanderstoresYard,
   gate = hollanderstoresRequestGate,
   pageNumber = 1,
+  observe?: HollanderCardObservation,
 ) {
   return request(
     yard.websiteUrl +
@@ -141,6 +147,7 @@ export function fetchHollanderstoresPage(
     gate,
     hollanderstoresBodyLimit(yard.code),
     yard.code,
+    observe,
   );
 }
 export const HOLLANDERSTORES_VPIC_URL =
