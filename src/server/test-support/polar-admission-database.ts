@@ -1,9 +1,19 @@
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
 export async function polarAdmissionDatabase() {
+  const migrations = new URL("../../../drizzle/", import.meta.url);
+  const polarMigrations = (await readdir(migrations))
+    .filter((name) => /^\d+_polar_(admission|signup_roster)\.sql$/u.test(name))
+    .sort();
+  if (polarMigrations.length !== 2)
+    throw Error(
+      "The Polar fixture needs both the admission and signup roster migrations.",
+    );
+
   const dir = await mkdtemp(join(tmpdir(), "polar-admission-"));
   const url = "file:" + join(dir, "source.sqlite");
   const client = createClient({ url });
@@ -18,15 +28,9 @@ export async function polarAdmissionDatabase() {
     INSERT INTO saved_search VALUES ('s','u1',1,1,2,5,0);
     INSERT INTO search_notification_intent VALUES ('n','u1','pending',0,NULL,NULL,NULL,NULL);
     `);
-  for (const migration of [
-    "0039_polar_admission",
-    "0040_polar_signup_roster",
-  ]) {
+  for (const migration of polarMigrations) {
     await client.executeMultiple(
-      await readFile(
-        new URL("../../../drizzle/" + migration + ".sql", import.meta.url),
-        "utf8",
-      ),
+      await readFile(new URL(migration, migrations), "utf8"),
     );
   }
   await client.executeMultiple(`

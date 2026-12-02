@@ -1,8 +1,14 @@
 # Polar ingress on Vercel
 
-Vercel owns user-facing billing while the stacks run in parallel. The legacy endpoint is `POST /api/auth/polar/webhooks`. Its existing Better Auth callback stays active until the production deployment is pinned to an admission generation. Migration 0039 can ship before the pin.
+Vercel owns user-facing billing while the stacks run in parallel. The legacy endpoint is `POST /api/auth/polar/webhooks`. Its existing Better Auth callback stays active until the production deployment is pinned to an admission generation. Apply the admission and signup roster migrations to the same database before pinning the receiver.
 
-Migration 0040 adds each new account to the active ledger as Free. After the signup plugin assigns its Polar external ID, Vercel reads the customer by that ID and verifies the organization before linking it. A first signed billing event retries an unresolved link. Before freezing the source, run `bun scripts/reconcile-polar-roster.ts` with the pinned production environment. The command prints aggregate counts and exits successfully only when every account has a verified link. Investigate holds and rerun after Polar makes the customer available. Freeze signups before the final census.
+The signup roster migration adds each new account to the active ledger as Free. After the signup plugin assigns its Polar external ID, Vercel reads the customer by that ID and verifies the organization before linking it. A first signed billing event retries an unresolved link. Before freezing the source, run `bun scripts/reconcile-polar-roster.ts` with the pinned production environment. The command prints aggregate counts and exits successfully only when every account has a verified link. Investigate holds and rerun after Polar makes the customer available. Freeze signups before the final census.
+
+## Prepare the release and its rollback
+
+Record the current production deployment ID, Git commit, Turso target and aliases before staging the new build. Verify the two generated migrations against a disposable copy and preserve the previous deployment. While the admission generation is unarmed, the previous deployment can serve the migrated database because the migrations add only ledger tables, indexes and a roster trigger that runs only for an active grant.
+
+Once the generation is armed, keep the pinned receiver for recovery. Hold deliveries, reconcile any in-flight effects and preserve the current grant and frozen ledger. An unpinned deployment would bypass the journal on queued retries. After candidate ownership, use the combined replay and live libSQL readback from the release paired with this build before restoring legacy ownership. The rollback rehearsal must load both generated migrations, including the signup trigger, and confirm that a fresh grant is required before the restored receiver accepts a retry.
 
 ## Arm the legacy ledger
 
