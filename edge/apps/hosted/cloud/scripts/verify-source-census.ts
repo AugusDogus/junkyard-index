@@ -20,6 +20,12 @@ import {
   scopedSourcePrior,
 } from "../src/publication/source.ts";
 
+import {
+  seedYardDirectory,
+  readDirectoryFixture,
+  verifyDirectoryFixture,
+} from "./published-yard-directory.ts";
+
 const start = Date.parse("2026-08-11T09:00:00Z");
 
 const id = {
@@ -157,7 +163,18 @@ const verify = Effect.gen(function* () {
     [{ inventory: 0, projected: 0, published: 0 }],
   );
   yield* sql`ALTER TABLE search.facet_count DROP CONSTRAINT fixture_late_failure`;
+  yield* seedYardDirectory(start - 86400000);
+  const opening = yield* readDirectoryFixture;
+  assert.deepEqual(opening.statuses, [200, 404, 404, 404]);
+  assert.deepEqual(opening.entries, []);
+  yield* sql`ALTER TABLE inventory.native_yard_context ADD CONSTRAINT fixture_late_directory CHECK(code<>'B')`;
+  assert(Result.isFailure(yield* Effect.result(publishSourceCensus(id))));
+  assert.deepEqual(yield* readDirectoryFixture, opening);
+  assert.deepEqual(yield* sql`SELECT count(*)::int n FROM inventory.crawl_publication`, [{ n: 0 }]);
+  yield* sql`ALTER TABLE inventory.native_yard_context DROP CONSTRAINT fixture_late_directory`;
   const r = yield* publishSourceCensus(id);
+  const closing = yield* readDirectoryFixture;
+  verifyDirectoryFixture(closing, r.committedAt);
   assert.deepEqual(
     yield* sql`SELECT code,disposition,accepted FROM inventory.source_census_published_yard WHERE code IN ('empty','sealed') ORDER BY code`,
     [
@@ -176,6 +193,7 @@ const verify = Effect.gen(function* () {
   assert.equal(r.observed, 5000);
   assert.equal(r.yards, 3);
   assert.deepEqual(yield* publishSourceCensus(id), r);
+  assert.deepEqual(yield* readDirectoryFixture, closing);
   const counts = yield* sql<{ n: number }>`SELECT count(*)::integer AS n FROM search.vehicle`;
   assert.equal(counts[0]?.n, 5000);
   assert.deepEqual(yield* previousSourceYardCounts("pyp"), [
