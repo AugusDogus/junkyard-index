@@ -133,6 +133,14 @@ const verify = Effect.gen(function* () {
   assert.equal(yield* Effect.promise(() => retained.text()), html);
   assert.equal(calls, 1);
 
+  // Simulate a lost completion between immutable archive acceptance and permit finish.
+  yield* sql`UPDATE crawl_budget.attempt SET finished_at=NULL,outcome=NULL WHERE id=${attemptId}::uuid`;
+  yield* sql`UPDATE crawl_budget.scope SET pending_group=${attemptId}::uuid WHERE id=${yard}`;
+  const recovered = yield* demand();
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.headers.get("x-partsgalore-sha256"), sha256(html));
+  assert.equal(calls, 1);
+
   // Native publication consumes the physical receipt directly, with its own predecessor.
   const { manifest, parts } = yield* partsGalorePublication(run, archive);
   const identity = {

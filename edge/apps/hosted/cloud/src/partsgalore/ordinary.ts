@@ -1,3 +1,6 @@
+import { documentPath } from "../native-archive/access.ts";
+import { nativeAuthority } from "../native-archive/authority.ts";
+import type { NativeAttempt } from "../native-archive/contract.ts";
 import { Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { admit, finish } from "../crawl-budget/authority.ts";
@@ -19,6 +22,39 @@ const empty = (status: number, headers = {}) =>
   HttpServerResponse.empty({ status, headers: { ...privateHeaders, ...headers } });
 
 type Document = NonNullable<Effect.Success<ReturnType<typeof readPartsGalore<never>>>>;
+
+const acceptedOutcome = {
+  kind: "response",
+  status: 200,
+  challenge: false,
+  retryAfter: null,
+} as const;
+
+function recoverPendingDocument<E>(
+  attempt: NativeAttempt,
+  archive: Pick<NativeArchive<E>, "readIfSize">,
+) {
+  return Effect.gen(function* () {
+    const authority = yield* nativeAuthority;
+    const document = yield* authority.pendingDocument(attempt);
+
+    if (
+      !document ||
+      document.status !== 200 ||
+      document.contentType !== "text/html" ||
+      document.bytes < 1 ||
+      document.bytes > partsGalore.maximumBytes
+    )
+      return false;
+
+    const bytes = yield* archive.readIfSize(documentPath(attempt), document.bytes);
+
+    if (!bytes || bytes.byteLength !== document.bytes || sha256(bytes) !== document.sha256)
+      return false;
+
+    return yield* finish(attempt.stack, { id: attempt.attemptId, outcome: acceptedOutcome });
+  });
+}
 
 const sharedResponse = (document: Document) =>
   HttpServerResponse.uint8Array(document.bytes, {
@@ -128,10 +164,16 @@ export function ordinaryPartsGalore<E>(
     const existing = yield* readPartsGalore(enrollment, archive);
 
     if (existing) return sharedResponse(existing);
-    const previous = yield* partsGaloreAttemptOutcome(enrollment.attemptId);
+    const a = partsGaloreAttempt(enrollment);
+    const previous = yield* partsGaloreAttemptOutcome(a.attemptId);
 
     if (previous) {
-      if (previous.kind === "pending") return empty(425);
+      if (previous.kind === "pending") {
+        yield* recoverPendingDocument(a, archive);
+        const recovered = yield* readPartsGalore(enrollment, archive);
+
+        return recovered ? sharedResponse(recovered) : empty(425);
+      }
       if (previous.kind === "unanswered") return empty(504);
 
       return rejectedOrigin(previous.status, previous.retryAfter);
@@ -148,7 +190,6 @@ export function ordinaryPartsGalore<E>(
     )
       return empty(409);
 
-    const a = partsGaloreAttempt(enrollment);
     const start = performance.now();
     const grant = yield* admit(
       a.stack,
@@ -198,6 +239,7 @@ export function ordinaryPartsGalore<E>(
         return rejectedOrigin(r.status, r.headers.get("retry-after"));
       }
       const bytes = yield* Effect.tryPromise(() => readCompleteHtml(r));
+      outcome = acceptedOutcome;
 
       return (yield* storeNativeDocument(
         a,
