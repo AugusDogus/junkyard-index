@@ -6,7 +6,7 @@ import {
 } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import {
@@ -28,7 +28,7 @@ export function fetchPickapartvaPage(url: string, gate: ProviderRequestGate) {
     const target = pickapartvaSearchTarget(url);
     if (pickapartvaPageUrl(url) !== url && target === null)
       return yield* Effect.fail(new Error("Unverified native catalog URL"));
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url,
       yard: target?.id === "ANY" ? undefined : target?.id,
       context: "Pick-A-Part VA " + url,
@@ -46,27 +46,23 @@ export function fetchPickapartvaPage(url: string, gate: ProviderRequestGate) {
             `Expected complete unredirected HTTP 200, received ${result.status}`,
           );
       },
-    });
-    if (
-      response.headers
-        .get("content-type")
-        ?.split(";")[0]
-        ?.trim()
-        .toLowerCase() !== "text/html"
-    )
-      return yield* Effect.fail(
-        new Error("Unexpected native inventory content type"),
-      );
-    return yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
+      read: async (response, signal) => {
+        if (
+          response.headers
+            .get("content-type")
+            ?.split(";")[0]
+            ?.trim()
+            .toLowerCase() !== "text/html"
+        )
+          throw new Error("Unexpected native inventory content type");
+        return readIPullUPullResponseText(
           response,
           "Pick-A-Part VA catalog " + url,
-          AbortSignal.timeout(25_000),
+          signal,
           IPULLUPULL_MAX_RESPONSE_BYTES,
           BodyCheck.enforce("document"),
-        ),
-      catch: (cause) => cause,
+        );
+      },
     });
   }).pipe(
     sharedProviderHostSlot(url),

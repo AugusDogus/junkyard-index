@@ -1,7 +1,7 @@
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { AWAP_ABOUT, awapCatalogPage } from "./awap-yard-metadata";
@@ -19,7 +19,6 @@ export class AwapProviderError extends Data.TaggedError("AwapProviderError")<{
 export function fetchAwapPage(url: string, gate: ProviderRequestGate) {
   return gate(
     Effect.suspend(() => {
-      const deadline = AbortSignal.timeout(20_000);
       return Effect.gen(function* () {
         if (url !== AWAP_ABOUT && awapCatalogPage(url) === null)
           return yield* Effect.fail(
@@ -27,7 +26,7 @@ export function fetchAwapPage(url: string, gate: ProviderRequestGate) {
               "Destination is outside the verified AWAP About and Cars at Yard graph",
             ),
           );
-        const response = yield* fetchProviderResponse({
+        const raw = yield* fetchProviderBody({
           url,
           method: "GET",
           redirect: "manual",
@@ -54,16 +53,13 @@ export function fetchAwapPage(url: string, gate: ProviderRequestGate) {
                   result.status,
               );
           },
-        });
-        const raw = yield* Effect.tryPromise({
-          try: () =>
+          read: (response, signal) =>
             readIPullUPullResponseText(
               response,
               "AWAP " + url,
-              deadline,
+              signal,
               2 * 1024 * 1024,
             ),
-          catch: (cause) => cause,
         });
         if (Buffer.byteLength(raw) > 2 * 1024 * 1024)
           return yield* Effect.fail(
@@ -72,15 +68,7 @@ export function fetchAwapPage(url: string, gate: ProviderRequestGate) {
             ),
           );
         return raw;
-      }).pipe(
-        Effect.timeoutFail({
-          duration: "20 seconds",
-          onTimeout: () =>
-            new Error(
-              "Combined AWAP request/body deadline exceeded 20 seconds",
-            ),
-        }),
-      );
+      });
     }),
   ).pipe(
     Effect.mapError(

@@ -6,6 +6,7 @@ import {
 } from "./provider-chunk-clock";
 import { fetchRohnerPage } from "./rohner-client";
 import { ROHNER_CATALOG } from "./rohner-yard-metadata";
+import { deferralForBodyStall } from "./provider-refusal-test-support";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -120,3 +121,14 @@ test("a Rohner catalog page that does not answer in 20 s defers through the shar
   expect(deferral?.message).toContain("Rohner " + ROHNER_CATALOG);
   expect(deferral?.message).toContain("timed out");
 });
+
+// The request's own timer also aborts the body, so it must not fire before
+// the page deadline: a body that stalls past 20 s defers like a header timeout.
+test("a Rohner catalog page whose body stalls past 20 s defers through the shared timeout path", async () => {
+  const { deferral, error } = await deferralForBodyStall(
+    fetchRohnerPage(ROHNER_CATALOG, gate),
+    "text/html",
+  );
+  expect(error).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(deferral?.message).toContain("timed out");
+}, 30_000);

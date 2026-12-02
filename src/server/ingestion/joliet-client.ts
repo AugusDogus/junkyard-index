@@ -6,7 +6,7 @@ import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import {
@@ -66,7 +66,7 @@ function read(
   body?: string,
 ) {
   return Effect.gen(function* () {
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url,
       context: "Joliet " + url,
       method: body === undefined ? "GET" : "POST",
@@ -97,15 +97,8 @@ function read(
               response.status,
           );
       },
-    });
-    return yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
-          response,
-          "Joliet " + url,
-          AbortSignal.timeout(20_000),
-        ),
-      catch: (cause) => cause,
+      read: (response, signal) =>
+        readIPullUPullResponseText(response, "Joliet " + url, signal),
     });
   }).pipe(
     sharedProviderHostSlot(url),

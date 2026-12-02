@@ -1,6 +1,6 @@
 import { Clock, Data, Effect } from "effect";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
@@ -37,7 +37,6 @@ export function fetchBrandywinePage(url: string, gate: ProviderRequestGate) {
       }),
     );
   return Effect.suspend(() => {
-    const deadline = AbortSignal.timeout(25_000);
     return Effect.gen(function* () {
       const stopAt = (yield* Clock.currentTimeMillis) + 25_000;
       const wires: BrandywineReceipt["wires"] = [];
@@ -47,7 +46,7 @@ export function fetchBrandywinePage(url: string, gate: ProviderRequestGate) {
         const result = yield* gate(
           Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis;
-            const response = yield* fetchProviderResponse({
+            return yield* fetchProviderBody({
               url: current,
               context: "Brandywine " + current,
               redirect: "manual",
@@ -60,9 +59,7 @@ export function fetchBrandywinePage(url: string, gate: ProviderRequestGate) {
                 retryLimit: 0,
                 retryNetworkErrors: false,
               },
-            });
-            return yield* Effect.tryPromise({
-              try: async () => {
+              read: async (response, signal) => {
                 if (
                   (response.status !== 200 && response.status !== 301) ||
                   response.redirected ||
@@ -90,7 +87,7 @@ export function fetchBrandywinePage(url: string, gate: ProviderRequestGate) {
                     : await readIPullUPullResponseText(
                         response,
                         "Brandywine " + current,
-                        deadline,
+                        signal,
                         maximum,
                       );
                 const body = brandywineBody(html);
@@ -107,7 +104,6 @@ export function fetchBrandywinePage(url: string, gate: ProviderRequestGate) {
                   );
                 return { status: 301 as const, target, body };
               },
-              catch: (cause) => cause,
             });
           }),
         );
@@ -127,6 +123,8 @@ export function fetchBrandywinePage(url: string, gate: ProviderRequestGate) {
         new Error("Native redirect did not terminate in complete HTML"),
       );
     }).pipe(
+      // Each hop's attempt timer gets what is left of this budget; this
+      // bounds the redirect gates between hops too.
       Effect.timeoutFail({
         duration: "25 seconds",
         onTimeout: () =>

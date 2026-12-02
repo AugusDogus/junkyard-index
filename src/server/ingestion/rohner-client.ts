@@ -1,8 +1,7 @@
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
-  fetchProviderResponse,
-  withProviderDeadline,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { ProviderChunkClock } from "./provider-chunk-clock";
@@ -33,45 +32,36 @@ export function fetchRohnerPage(url: string, gate: ProviderRequestGate) {
       }),
     );
   return gate(
-    Effect.gen(function* () {
-      const response = yield* fetchProviderResponse({
-        url,
-        context: "Rohner " + url,
-        redirect: "manual",
-        retry: {
-          timeoutMs: 20_000,
-          retryLimit: 0,
-          retryNetworkErrors: false,
-        },
-      });
-      return yield* Effect.tryPromise({
-        try: async (deadline) => {
-          if (
-            response.status !== 200 ||
-            response.redirected ||
-            response.headers.has("content-range") ||
-            (response.url && response.url !== url) ||
-            response.headers
-              .get("content-type")
-              ?.split(";")[0]
-              ?.trim()
-              .toLowerCase() !== "text/html"
-          ) {
-            await response.body?.cancel();
-            throw new Error(
-              `Expected complete, unredirected HTTP 200 HTML from ${url}, received ${response.status}`,
-            );
-          }
-          return readIPullUPullResponseText(
-            response,
-            "Rohner " + url,
-            deadline,
-            ROHNER_MAX_RESPONSE_BYTES,
+    fetchProviderBody({
+      url,
+      context: "Rohner " + url,
+      redirect: "manual",
+      retry: { timeoutMs: 20_000, retryLimit: 0, retryNetworkErrors: false },
+      read: async (response, signal) => {
+        if (
+          response.status !== 200 ||
+          response.redirected ||
+          response.headers.has("content-range") ||
+          (response.url && response.url !== url) ||
+          response.headers
+            .get("content-type")
+            ?.split(";")[0]
+            ?.trim()
+            .toLowerCase() !== "text/html"
+        ) {
+          await response.body?.cancel();
+          throw new Error(
+            `Expected complete, unredirected HTTP 200 HTML from ${url}, received ${response.status}`,
           );
-        },
-        catch: (cause) => cause,
-      });
-    }).pipe(withProviderDeadline("Rohner " + url, 20_000)),
+        }
+        return readIPullUPullResponseText(
+          response,
+          "Rohner " + url,
+          signal,
+          ROHNER_MAX_RESPONSE_BYTES,
+        );
+      },
+    }),
   ).pipe(
     Effect.mapError((cause) =>
       ProviderChunkClock.isDeferral(cause)

@@ -1,7 +1,7 @@
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { isRustyhookDonorUrl, rustyhookListingPage } from "./rustyhook-parser";
@@ -25,9 +25,8 @@ export function fetchRustyhookPage(url: string, gate: ProviderRequestGate) {
     );
   return gate(
     Effect.suspend(() => {
-      const deadline = AbortSignal.timeout(25_000);
       return Effect.gen(function* () {
-        const response = yield* fetchProviderResponse({
+        return yield* fetchProviderBody({
           url,
           context: "Rusty Hook Pittsburgh " + url,
           redirect: "manual",
@@ -52,25 +51,14 @@ export function fetchRustyhookPage(url: string, gate: ProviderRequestGate) {
                 `Expected complete, unredirected HTTP 200 HTML from ${url}, received ${result.status}`,
               );
           },
-        });
-        return yield* Effect.tryPromise({
-          try: () =>
+          read: (response, signal) =>
             readIPullUPullResponseText(
               response,
               "Rusty Hook Pittsburgh " + url,
-              deadline,
+              signal,
             ),
-          catch: (cause) => cause,
         });
-      }).pipe(
-        Effect.timeoutFail({
-          duration: "25 seconds",
-          onTimeout: () =>
-            new Error(
-              "Combined request and complete-body deadline exceeded 25 seconds",
-            ),
-        }),
-      );
+      });
     }),
   ).pipe(
     Effect.mapError(

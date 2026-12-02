@@ -2,7 +2,7 @@ import { ingestionValidation } from "./ingestion-validation";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { hasHttpPaginationLink } from "./provider-http-pagination";
@@ -35,55 +35,39 @@ export function fetchSpeedysPage(url: string, gate: ProviderRequestGate) {
       }),
     );
   return gate(
-    Effect.suspend(() => {
-      const signal = AbortSignal.timeout(20_000);
-      return Effect.gen(function* () {
-        const response = yield* fetchProviderResponse({
-          url,
-          context: "Speedys " + url,
-          redirect: "manual",
-          retry: {
-            timeoutMs: 20_000,
-            retryLimit: 0,
-            retryNetworkErrors: false,
-          },
-          onResponse: (response) => {
-            if (
-              response.status !== 200 ||
-              response.redirected ||
-              response.headers.has("content-range") ||
-              hasHttpPaginationLink(response.headers) ||
-              (response.url && response.url !== url) ||
-              response.headers
-                .get("content-type")
-                ?.split(";")[0]
-                ?.trim()
-                .toLowerCase() !== "text/html"
-            )
-              throw new Error(
-                `Expected complete unredirected HTTP 200 HTML without HTTP pagination from ${url}; received ${response.status}`,
-              );
-          },
-        });
-        return yield* Effect.tryPromise({
-          try: () =>
-            readIPullUPullResponseText(
-              response,
-              "Speedys " + url,
-              signal,
-              SPEEDYS_MAX_RESPONSE_BYTES,
-            ),
-          catch: (cause) => cause,
-        });
-      }).pipe(
-        Effect.timeoutFail({
-          duration: "20 seconds",
-          onTimeout: () =>
-            new Error(
-              "Combined request and complete-body deadline exceeded 20 seconds",
-            ),
-        }),
-      );
+    fetchProviderBody({
+      url,
+      context: "Speedys " + url,
+      redirect: "manual",
+      retry: {
+        timeoutMs: 20_000,
+        retryLimit: 0,
+        retryNetworkErrors: false,
+      },
+      onResponse: (response) => {
+        if (
+          response.status !== 200 ||
+          response.redirected ||
+          response.headers.has("content-range") ||
+          hasHttpPaginationLink(response.headers) ||
+          (response.url && response.url !== url) ||
+          response.headers
+            .get("content-type")
+            ?.split(";")[0]
+            ?.trim()
+            .toLowerCase() !== "text/html"
+        )
+          throw new Error(
+            `Expected complete unredirected HTTP 200 HTML without HTTP pagination from ${url}; received ${response.status}`,
+          );
+      },
+      read: (response, signal) =>
+        readIPullUPullResponseText(
+          response,
+          "Speedys " + url,
+          signal,
+          SPEEDYS_MAX_RESPONSE_BYTES,
+        ),
     }),
   ).pipe(
     Effect.mapError(

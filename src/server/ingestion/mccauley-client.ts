@@ -2,7 +2,7 @@ import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { isMccauleyDetailUrl } from "./mccauley-parser";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { MCCAULEY_CURRENT, MCCAULEY_INDEX } from "./mccauley-yard-metadata";
@@ -30,7 +30,7 @@ export function fetchMccauleyPage(url: string, gate: ProviderRequestGate) {
       return yield* Effect.fail(
         new Error("Destination is outside the published McCauley donor routes"),
       );
-    const response = yield* fetchProviderResponse({
+    const html = yield* fetchProviderBody({
       url,
       context: "McCauley " + url,
       redirect: "manual",
@@ -47,25 +47,21 @@ export function fetchMccauleyPage(url: string, gate: ProviderRequestGate) {
             `Expected complete unredirected HTTP 200, received ${result.status}`,
           );
       },
-    });
-    if (
-      response.headers
-        .get("content-type")
-        ?.split(";")[0]
-        ?.trim()
-        .toLowerCase() !== "text/html"
-    )
-      return yield* Effect.fail(
-        new Error("Unexpected McCauley inventory content type"),
-      );
-    const html = yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
+      read: async (response, signal) => {
+        if (
+          response.headers
+            .get("content-type")
+            ?.split(";")[0]
+            ?.trim()
+            .toLowerCase() !== "text/html"
+        )
+          throw new Error("Unexpected McCauley inventory content type");
+        return readIPullUPullResponseText(
           response,
           "McCauley inventory",
-          AbortSignal.timeout(20_000),
-        ),
-      catch: (cause) => cause,
+          signal,
+        );
+      },
     });
     if (Buffer.byteLength(html) > 2 * 1024 * 1024)
       return yield* Effect.fail(

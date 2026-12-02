@@ -1,6 +1,6 @@
 import { Data, Effect } from "effect";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
@@ -27,7 +27,7 @@ export function fetchAeroPage(
 ) {
   const url = AERO_ORIGIN + path;
   return Effect.gen(function* () {
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url,
       context: "Aero " + path,
       requestGate: gate,
@@ -48,25 +48,18 @@ export function fetchAeroPage(
             "Aero endpoint redirected away from its verified destination",
           );
       },
-    });
-    if (!response.ok)
-      return yield* Effect.fail(new Error("HTTP " + response.status));
-    if (
-      response.headers
-        .get("content-type")
-        ?.split(";")[0]
-        ?.trim()
-        .toLowerCase() !== "text/html"
-    )
-      return yield* Effect.fail(new Error("Unexpected Aero content type"));
-    return yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
-          response,
-          "Aero " + path,
-          AbortSignal.timeout(20_000),
-        ),
-      catch: (cause) => cause,
+      read: async (response, signal) => {
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        if (
+          response.headers
+            .get("content-type")
+            ?.split(";")[0]
+            ?.trim()
+            .toLowerCase() !== "text/html"
+        )
+          throw new Error("Unexpected Aero content type");
+        return readIPullUPullResponseText(response, "Aero " + path, signal);
+      },
     });
   }).pipe(
     Effect.mapError(

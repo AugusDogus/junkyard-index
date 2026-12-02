@@ -1,7 +1,7 @@
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import {
@@ -23,7 +23,7 @@ export class BigtruckpageProviderError extends Data.TaggedError(
 }
 function page(url: string, gate: ProviderRequestGate) {
   return Effect.gen(function* () {
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url,
       context: "BigTruckPage " + url,
       requestGate: gate,
@@ -40,25 +40,21 @@ function page(url: string, gate: ProviderRequestGate) {
             `Expected complete unredirected HTTP 200, received ${result.status}`,
           );
       },
-    });
-    if (
-      response.headers
-        .get("content-type")
-        ?.split(";")[0]
-        ?.trim()
-        .toLowerCase() !== "text/html"
-    )
-      return yield* Effect.fail(
-        new Error("Unexpected native inventory content type"),
-      );
-    return yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
+      read: async (response, signal) => {
+        if (
+          response.headers
+            .get("content-type")
+            ?.split(";")[0]
+            ?.trim()
+            .toLowerCase() !== "text/html"
+        )
+          throw new Error("Unexpected native inventory content type");
+        return readIPullUPullResponseText(
           response,
           "BigTruckPage inventory",
-          AbortSignal.timeout(25_000),
-        ),
-      catch: (cause) => cause,
+          signal,
+        );
+      },
     });
   }).pipe(
     Effect.mapError(

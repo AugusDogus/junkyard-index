@@ -11,7 +11,7 @@ import {
 } from "./ipullupull-client";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { hasHttpPaginationLink } from "./provider-http-pagination";
@@ -161,40 +161,38 @@ function fetchMediaPage(page: number, requestGate: ProviderRequestGate) {
   url.searchParams.set("ipull_inventory_pricing_sort", "stock_number");
   url.searchParams.set("ipull_inventory_pricing_order", "asc");
   url.searchParams.set("ipull_inventory_pricing_page", String(page));
-  return fetchProviderResponse({
+  return fetchProviderBody({
     url: url.href,
     context: `iPull-uPull media page ${page}`,
     requestGate,
     retry: IPULLUPULL_REQUEST_RETRY,
-  }).pipe(
-    Effect.flatMap((response) =>
-      Effect.tryPromise({
-        try: async (signal) => {
-          if (
-            response.status !== 200 ||
-            response.headers.has("content-range") ||
-            hasHttpPaginationLink(response.headers) ||
-            !response.headers
-              .get("content-type")
-              ?.toLowerCase()
-              .startsWith("text/html")
-          )
-            throw new Error(
-              `Media page ${page} returned HTTP ${response.status}, partial headers, or non-HTML content`,
-            );
-          return parseIPullUPullMediaPage(
-            await readIPullUPullResponseText(
-              response,
-              `media page ${page}`,
-              signal,
-            ),
-            page,
+    read: async (response, signal) => {
+      try {
+        if (
+          response.status !== 200 ||
+          response.headers.has("content-range") ||
+          hasHttpPaginationLink(response.headers) ||
+          !response.headers
+            .get("content-type")
+            ?.toLowerCase()
+            .startsWith("text/html")
+        )
+          throw new Error(
+            `Media page ${page} returned HTTP ${response.status}, partial headers, or non-HTML content`,
           );
-        },
-        catch: (cause) => new IPullUPullProviderError({ cause }),
-      }),
-    ),
-  );
+        return parseIPullUPullMediaPage(
+          await readIPullUPullResponseText(
+            response,
+            `media page ${page}`,
+            signal,
+          ),
+          page,
+        );
+      } catch (cause) {
+        throw new IPullUPullProviderError({ cause });
+      }
+    },
+  });
 }
 
 /** No per-vehicle requests. Keep all media inside the existing atomic checkpoint. */

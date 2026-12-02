@@ -1,7 +1,7 @@
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import type { PullsavewaYard } from "./pullsavewa-yard-metadata";
@@ -32,7 +32,7 @@ export function fetchPullsavewaPage(
       return yield* Effect.fail(
         new Error("URL is outside the pinned native yard controls"),
       );
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url,
       yard: yard.code,
       context: "Pull & Save " + yard.code,
@@ -54,23 +54,21 @@ export function fetchPullsavewaPage(
             "Native yard endpoint redirected away from its verified destination",
           );
       },
-    });
-    if (
-      response.headers
-        .get("content-type")
-        ?.split(";")[0]
-        ?.trim()
-        .toLowerCase() !== "text/html"
-    )
-      return yield* Effect.fail(new Error("Expected native HTML content type"));
-    return yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
+      read: async (response, signal) => {
+        if (
+          response.headers
+            .get("content-type")
+            ?.split(";")[0]
+            ?.trim()
+            .toLowerCase() !== "text/html"
+        )
+          throw new Error("Expected native HTML content type");
+        return readIPullUPullResponseText(
           response,
           "Pull & Save " + yard.code,
-          AbortSignal.timeout(20_000),
-        ),
-      catch: (cause) => cause,
+          signal,
+        );
+      },
     });
   }).pipe(
     Effect.mapError(

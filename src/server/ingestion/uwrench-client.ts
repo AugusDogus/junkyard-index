@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { parseVinplusAnalytics, parseVinplusSearch } from "./vinplus-protocol";
@@ -63,7 +63,7 @@ function read(
         cause:
           "The chunk limit of 24 requests was reached before completing controls",
       });
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url,
       context: "Tri-State U-Wrench " + url,
       method: body === undefined ? "GET" : "POST",
@@ -90,15 +90,12 @@ function read(
               response.status,
           );
       },
-    });
-    return yield* Effect.tryPromise({
-      try: () =>
+      read: (response, signal) =>
         readIPullUPullResponseText(
           response,
           "Tri-State U-Wrench " + url,
-          AbortSignal.timeout(20_000),
+          signal,
         ),
-      catch: (cause) => cause,
     });
   }).pipe(
     sharedProviderHostSlot(url),

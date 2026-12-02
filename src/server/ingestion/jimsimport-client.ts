@@ -7,8 +7,7 @@ import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
-  fetchProviderResponse,
-  withProviderDeadline,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { jimsimportControlPath } from "./jimsimport-parser";
@@ -95,43 +94,18 @@ export function readJimsimportPage(url: string) {
           "URL is outside the verified native inventory controls",
         ),
       );
-    return Effect.gen(function* () {
-      const response = yield* fetchProviderResponse({
-        url,
-        context: "Jim's Import " + url,
-        redirect: "manual",
-        headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
-        retry: URG_LANE_REQUEST_RETRY,
-      });
-      let pending: Promise<string> | null = null;
-      return yield* Effect.tryPromise({
-        try: (interruption) => {
-          pending = document(response, url, interruption);
-          return pending;
-        },
-        catch: (cause) => cause,
-      }).pipe(
-        // Interruption returns only after the body reader is released.
-        Effect.ensuring(
-          Effect.promise(async () => {
-            if (pending)
-              await pending.then(
-                () => undefined,
-                () => undefined,
-              );
-          }),
-        ),
-      );
+    return fetchProviderBody({
+      url,
+      context: "Jim's Import " + url,
+      redirect: "manual",
+      headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+      retry: URG_LANE_REQUEST_RETRY,
+      read: (response, signal) => document(response, url, signal),
     }).pipe(
       Effect.mapError((cause) =>
         ProviderChunkClock.isDeferral(cause)
           ? cause
           : new JimsimportProviderError("request/body " + url, cause),
-      ),
-      withProviderDeadline(
-        "Jim's Import " + url,
-        20_000,
-        URG_LANE_REQUEST_RETRY.cooldown,
       ),
     );
   }).pipe(

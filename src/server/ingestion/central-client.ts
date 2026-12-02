@@ -6,10 +6,7 @@ import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
 import { ProviderChunkClock } from "./provider-chunk-clock";
-import {
-  fetchProviderResponse,
-  withProviderDeadline,
-} from "./provider-http-client";
+import { fetchProviderBody } from "./provider-http-client";
 import {
   CENTRAL_MAKES,
   CENTRAL_ROOT,
@@ -83,41 +80,14 @@ export function fetchCentralPage(url: string) {
       return Effect.fail(
         new Error("Destination is outside the finite Central browse graph"),
       );
-    return Effect.gen(function* () {
-      const response = yield* fetchProviderResponse({
-        url,
-        context: "Central " + url,
-        redirect: "manual",
-        headers: { "User-Agent": "Mozilla/5.0", Accept: "text/html" },
-        retry: URG_LANE_REQUEST_RETRY,
-      });
-      let pending: Promise<string> | null = null;
-      return yield* Effect.tryPromise({
-        try: (interruption) => {
-          pending = readCentralDocument(response, url, interruption);
-          return pending;
-        },
-        catch: (cause) => cause,
-      }).pipe(
-        Effect.ensuring(
-          Effect.promise(async () => {
-            // The request effect owns its failure. Cleanup awaits body
-            // release on interruption without replacing that original failure.
-            if (pending)
-              await pending.then(
-                () => undefined,
-                () => undefined,
-              );
-          }),
-        ),
-      );
-    }).pipe(
-      withProviderDeadline(
-        "Central " + url,
-        20_000,
-        URG_LANE_REQUEST_RETRY.cooldown,
-      ),
-    );
+    return fetchProviderBody({
+      url,
+      context: "Central " + url,
+      redirect: "manual",
+      headers: { "User-Agent": "Mozilla/5.0", Accept: "text/html" },
+      retry: URG_LANE_REQUEST_RETRY,
+      read: (response, signal) => readCentralDocument(response, url, signal),
+    });
   }).pipe(
     sharedProviderHostSlot(url),
     Effect.mapError((cause) =>

@@ -14,7 +14,7 @@ import {
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import {
@@ -77,7 +77,7 @@ function read(
   body?: string,
 ) {
   return Effect.gen(function* () {
-    const response = yield* fetchProviderResponse({
+    const { response, text } = yield* fetchProviderBody({
       url,
       context: "Littleton " + url,
       method: body === undefined ? "GET" : "POST",
@@ -115,15 +115,14 @@ function read(
               response.status,
           );
       },
-    });
-    const text = yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
+      read: async (response, signal) => ({
+        response,
+        text: await readIPullUPullResponseText(
           response,
           "Littleton " + url,
-          AbortSignal.timeout(20_000),
+          signal,
         ),
-      catch: (cause) => cause,
+      }),
     });
     if (response.status !== SITEGROUND_CHALLENGE_STATUS) return text;
     if (siteGroundChallenge(response, text))

@@ -3,7 +3,7 @@ import { Data, Effect } from "effect";
 import { ProviderFailure } from "./provider-failure";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import type { TruckPartsCatalogRecord } from "./truck-parts-catalog";
@@ -121,7 +121,7 @@ function read(
   onRateLimited: WhitebradstreetRateLimitObserver,
 ) {
   return Effect.gen(function* () {
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url,
       context: "White & Bradstreet " + url,
       requestGate: gate,
@@ -157,15 +157,8 @@ function read(
               response.status,
           );
       },
-    });
-    return yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
-          response,
-          "White & Bradstreet HTML",
-          AbortSignal.timeout(20_000),
-        ),
-      catch: (cause) => cause,
+      read: (response, signal) =>
+        readIPullUPullResponseText(response, "White & Bradstreet HTML", signal),
     });
   }).pipe(
     Effect.mapError((cause) => {

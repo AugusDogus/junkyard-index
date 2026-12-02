@@ -7,7 +7,7 @@ import {
 import { parseDdautoRows, DDAUTO_QUERY_BODY } from "./ddauto-parser";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import {
@@ -43,7 +43,7 @@ function read(
   body?: string,
 ) {
   return Effect.gen(function* () {
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url,
       context: "DD Auto " + operation,
       method: body === undefined ? "GET" : "POST",
@@ -69,15 +69,8 @@ function read(
               r.status,
           );
       },
-    });
-    return yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
-          response,
-          "DD Auto " + operation,
-          AbortSignal.timeout(20_000),
-        ),
-      catch: (cause) => cause,
+      read: (response, signal) =>
+        readIPullUPullResponseText(response, "DD Auto " + operation, signal),
     });
   }).pipe(
     Effect.mapError((cause) => new DdautoProviderError({ operation, cause })),

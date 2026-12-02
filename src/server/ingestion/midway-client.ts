@@ -6,7 +6,7 @@ import {
 } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import {
@@ -32,7 +32,7 @@ export class MidwayProviderError extends Data.TaggedError(
 
 function page(url: string, gate: ProviderRequestGate, yard?: MidwayYardCode) {
   return Effect.gen(function* () {
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url,
       yard,
       context: "Midway " + url,
@@ -49,25 +49,23 @@ function page(url: string, gate: ProviderRequestGate, yard?: MidwayYardCode) {
             `Expected complete unredirected HTTP 200, received ${result.status}`,
           );
       },
-    });
-    if (
-      response.headers
-        .get("content-type")
-        ?.split(";")[0]
-        ?.trim()
-        .toLowerCase() !== "text/html"
-    )
-      return yield* Effect.fail(new Error("Unexpected inventory content type"));
-    return yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
+      read: async (response, signal) => {
+        if (
+          response.headers
+            .get("content-type")
+            ?.split(";")[0]
+            ?.trim()
+            .toLowerCase() !== "text/html"
+        )
+          throw new Error("Unexpected inventory content type");
+        return readIPullUPullResponseText(
           response,
           "Midway inventory " + url,
-          AbortSignal.timeout(25_000),
+          signal,
           IPULLUPULL_MAX_RESPONSE_BYTES,
           BodyCheck.enforce("document"),
-        ),
-      catch: (cause) => cause,
+        );
+      },
     });
   }).pipe(
     sharedProviderHostSlot(url),

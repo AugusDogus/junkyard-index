@@ -3,10 +3,7 @@ import {
   sharedProviderHostSlot,
 } from "./shared-provider-host";
 import { Data, Effect } from "effect";
-import {
-  fetchProviderResponse,
-  withProviderDeadline,
-} from "./provider-http-client";
+import { fetchProviderBody } from "./provider-http-client";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
   IPULLUPULL_MAX_RESPONSE_BYTES,
@@ -51,7 +48,7 @@ export function fetchAviationPage(url: string) {
       return yield* Effect.fail(
         new Error("Destination is outside the finite Aviation browse graph"),
       );
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url,
       context: "Aviation " + url,
       method: "GET",
@@ -79,24 +76,16 @@ export function fetchAviationPage(url: string) {
               response.status,
           );
       },
-    });
-    return yield* Effect.tryPromise({
-      try: (deadline) =>
+      read: (response, signal) =>
         readIPullUPullResponseText(
           response,
           "Aviation " + url,
-          deadline,
+          signal,
           IPULLUPULL_MAX_RESPONSE_BYTES,
           BodyCheck.enforce("document"),
         ),
-      catch: (cause) => cause,
     });
   }).pipe(
-    withProviderDeadline(
-      "Aviation " + url,
-      20_000,
-      SHARED_LANE_DEFERRAL_COOLDOWN,
-    ),
     sharedProviderHostSlot(url),
     Effect.mapError((cause) =>
       ProviderChunkClock.isDeferral(cause)

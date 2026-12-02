@@ -55,12 +55,10 @@ export const SHARED_LANE_DEFERRAL_COOLDOWN = {
  * the shared-lane cooldown instead of failing it: on Dec 1 the URG AWS
  * balancer answered 503 from 07:33 to about 11:40, Central also answered 500
  * and 502, and Calton and Jim's pages time out at 20 s, each failing the
- * attempt after two step retries seconds apart. Each client bounds its
- * headers and body with a 20 s `withProviderDeadline`, which defers; the
- * request's own timer also aborts the body and fails, so it only backstops
- * that deadline and must fire after it. */
+ * attempt after two step retries seconds apart. Each client reads its page
+ * with `fetchProviderBody`, so the 20 s timer bounds headers and body. */
 export const URG_LANE_REQUEST_RETRY = {
-  timeoutMs: 25_000,
+  timeoutMs: 20_000,
   retryLimit: 0,
   retryNetworkErrors: false,
   deferStatuses: [429, 500, 502, 503, 504],

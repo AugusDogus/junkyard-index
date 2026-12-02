@@ -13,8 +13,18 @@ const DEFAULT_RETRYABLE_STATUS_CODES = [429, 502, 503, 504] as const;
 /** A recorded Retry-After never exceeds a day, so a huge or overflowing value
  * stays finite and serializable. */
 const MAX_RECORDED_RETRY_AFTER_MS = 24 * 60 * 60_000;
+/** How long after its attempt's timer a request's own abort signal fires.
+ * The signal also aborts the body, so it must not beat the attempt's timer,
+ * which classifies a miss as a timeout instead of an unreadable body. */
+const REQUEST_ABORT_BACKSTOP_MS = 5_000;
 
 export type ProviderRetryPolicy = {
+  /** Bounds each attempt: the request, and under `fetchProviderBody` its
+   * body read as well. A miss is a `timeout` failure, retried in place and
+   * then deferred under `deferTimeouts`. A body read after
+   * `fetchProviderResponse` returns is bounded only by the request's abort
+   * signal, `REQUEST_ABORT_BACKSTOP_MS` later, and fails instead of
+   * deferring, so read it in `fetchProviderBody`. */
   timeoutMs: number;
   retryLimit: number;
   retryBaseDelayMs: number;
@@ -190,11 +200,29 @@ function buildRetrySchedule(policy: ProviderRetryPolicy) {
   );
 }
 
-export function fetchProviderResponse(
+type ProviderBodyParams<A> = ProviderRequestParams & {
+  /** Reads the body inside the attempt, under its `timeoutMs`. Honor
+   * `signal`: it aborts when the attempt times out or is interrupted, and the
+   * attempt ends only once this read settles, so the body is released. */
+  read: (response: Response, signal: AbortSignal) => Promise<A>;
+};
+
+const timedOut = (context: string, policy: ProviderRetryPolicy) =>
+  new ProviderFailure({
+    context,
+    fault: { kind: "timeout", afterMs: policy.timeoutMs },
+  });
+
+/** One request with the shared retry and deferral policy. Each attempt sends
+ * the request and then runs `read` with the rest of its `timeoutMs`. Time
+ * spent waiting at the request gate does not count. */
+function sendProviderRequest<A>(
   params: ProviderRequestParams,
-): Effect.Effect<Response, Error> {
+  read: (response: Response, timeLeftMs: number) => Effect.Effect<A, Error>,
+): Effect.Effect<A, Error> {
   const policy = resolveRetryPolicy(params.retry);
   const requestAttempt = Effect.gen(function* () {
+    const startedAt = yield* Clock.currentTimeMillis;
     const requestHeaders =
       typeof params.headers === "function" ? params.headers() : params.headers;
     const response = yield* Effect.tryPromise({
@@ -213,7 +241,7 @@ export function fetchProviderResponse(
             },
             signal: AbortSignal.any([
               interruption,
-              AbortSignal.timeout(policy.timeoutMs),
+              AbortSignal.timeout(policy.timeoutMs + REQUEST_ABORT_BACKSTOP_MS),
             ]),
           },
           params.yard,
@@ -229,12 +257,14 @@ export function fetchProviderResponse(
         }),
       catch: (cause) =>
         cause instanceof DOMException && cause.name === "TimeoutError"
-          ? new ProviderFailure({
-              context: params.context,
-              fault: { kind: "timeout", afterMs: policy.timeoutMs },
-            })
+          ? timedOut(params.context, policy)
           : new ProviderRequestError({ context: params.context, cause }),
-    });
+    }).pipe(
+      Effect.timeoutFail({
+        duration: Duration.millis(policy.timeoutMs),
+        onTimeout: () => timedOut(params.context, policy),
+      }),
+    );
 
     // Classify a refusal before onResponse, so a hook that rejects every
     // non-200 cannot turn a 429 or 5xx into a generic error.
@@ -259,13 +289,18 @@ export function fetchProviderResponse(
           new ProviderRequestError({ context: params.context, cause }),
       });
     }
-    return response;
+    return { response, startedAt };
   });
   const gatedRequest = params.requestGate
     ? params.requestGate(requestAttempt)
     : requestAttempt;
+  const attempt = Effect.flatMap(gatedRequest, ({ response, startedAt }) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      read(response, policy.timeoutMs - (now - startedAt)),
+    ),
+  );
 
-  return gatedRequest.pipe(
+  return attempt.pipe(
     Effect.retry(buildRetrySchedule(policy)),
     Effect.mapError((error) => {
       if (!(error instanceof ProviderFailure)) return error;
@@ -287,35 +322,53 @@ export function fetchProviderResponse(
   );
 }
 
+/** The response, once its headers arrive and it is not a refusal. Its
+ * caller reads the body, which only the request's abort signal bounds; read
+ * it in `fetchProviderBody` instead, so a stalled body defers. */
+export function fetchProviderResponse(
+  params: ProviderRequestParams,
+): Effect.Effect<Response, Error> {
+  return sendProviderRequest(params, (response) => Effect.succeed(response));
+}
+
 /**
- * One deadline over a request and its body read, for a client that reads the
- * body itself. Pass the body read the interruption signal of its
- * `Effect.tryPromise`, so the deadline aborts it. A miss defers the chunk with
- * `cooldown`, like a request timeout in `fetchProviderResponse`. Give the
- * request a longer `timeoutMs` than this deadline: its timer stays bound to
- * the body, and a body it aborts first fails the read instead of deferring.
+ * The request and its body read (`read`) as one attempt under the policy's
+ * `timeoutMs`: a body that stalls is a timeout like a request that does, so
+ * it is retried in place and then deferred under `deferTimeouts`, never
+ * failed as an unreadable body.
  */
-export function withProviderDeadline(
-  context: string,
-  timeoutMs: number,
-  cooldown: DeferralCooldown = DEFAULT_RETRY_POLICY.cooldown,
-) {
-  return <A, E, R>(
-    work: Effect.Effect<A, E, R>,
-  ): Effect.Effect<A, E | ProviderRefusedDeferred, R> =>
-    work.pipe(
+export function fetchProviderBody<A>(
+  params: ProviderBodyParams<A>,
+): Effect.Effect<A, Error> {
+  const policy = resolveRetryPolicy(params.retry);
+  return sendProviderRequest(params, (response, timeLeftMs) => {
+    let pending: Promise<A> | null = null;
+    return Effect.tryPromise({
+      try: (signal) => {
+        pending = params.read(response, signal);
+        return pending;
+      },
+      catch: (cause) =>
+        cause instanceof Error
+          ? cause
+          : new Error(`${params.context} body read failed: ${String(cause)}`),
+    }).pipe(
+      // Interruption returns only after the body reader is released.
+      Effect.ensuring(
+        Effect.promise(async () => {
+          if (pending)
+            await pending.then(
+              () => undefined,
+              () => undefined,
+            );
+        }),
+      ),
       Effect.timeoutFail({
-        duration: Duration.millis(timeoutMs),
-        onTimeout: () =>
-          new ProviderRefusedDeferred({
-            failure: new ProviderFailure({
-              context,
-              fault: { kind: "timeout", afterMs: timeoutMs },
-            }),
-            cooldown,
-          }),
+        duration: Duration.millis(Math.max(0, timeLeftMs)),
+        onTimeout: () => timedOut(params.context, policy),
       }),
     );
+  });
 }
 
 export function fetchProviderText(
@@ -323,23 +376,35 @@ export function fetchProviderText(
     responseError?: (response: Response) => Error;
   },
 ): Effect.Effect<string, Error> {
-  return fetchProviderResponse(params).pipe(
-    Effect.flatMap((response) => {
+  return fetchProviderBody({
+    ...params,
+    read: (response, signal) => {
       if (!response.ok) {
-        return Effect.fail(
+        void response.body?.cancel().catch(() => undefined);
+        return Promise.reject(
           params.responseError?.(response) ??
             new Error(`${params.context} returned HTTP ${response.status}`),
         );
       }
-      return Effect.tryPromise({
-        try: () => response.text(),
-        catch: (cause) =>
-          new Error(
-            `${params.context} returned an unreadable body: ${String(cause)}`,
-          ),
+      // `text()` takes no signal, so an abort settles the read at once; the
+      // request's abort signal then releases the body.
+      return new Promise<string>((resolve, reject) => {
+        const abort = () => reject(signal.reason);
+        if (signal.aborted) return abort();
+        signal.addEventListener("abort", abort, { once: true });
+        response
+          .text()
+          .then(resolve, (cause: unknown) =>
+            reject(
+              new Error(
+                `${params.context} returned an unreadable body: ${String(cause)}`,
+              ),
+            ),
+          )
+          .finally(() => signal.removeEventListener("abort", abort));
       });
-    }),
-  );
+    },
+  });
 }
 
 export function fetchProviderJson<A, I, R>(

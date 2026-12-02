@@ -2,7 +2,7 @@ import { ingestionValidation } from "./ingestion-validation";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { RIVERVALLEY_MAX_PAGES } from "./rivervalley-cursor";
@@ -32,7 +32,7 @@ export class RivervalleyProviderError extends Data.TaggedError(
 
 function read(url: string, gate: ProviderRequestGate) {
   return Effect.gen(function* () {
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url,
       context: "River Valley " + url,
       requestGate: gate,
@@ -54,15 +54,8 @@ function read(url: string, gate: ProviderRequestGate) {
               response.status,
           );
       },
-    });
-    return yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
-          response,
-          "River Valley HTML",
-          AbortSignal.timeout(20_000),
-        ),
-      catch: (cause) => cause,
+      read: (response, signal) =>
+        readIPullUPullResponseText(response, "River Valley HTML", signal),
     });
   }).pipe(
     Effect.mapError(

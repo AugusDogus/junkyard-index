@@ -10,7 +10,7 @@ import {
   parseUtpapXml,
 } from "./utpap-parser";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import {
@@ -43,7 +43,7 @@ function text(
 ) {
   const url = UTPAP_ORIGIN + path;
   return Effect.gen(function* () {
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url,
       yard,
       context: "Utah Pic-A-Part " + path,
@@ -60,24 +60,16 @@ function text(
               r.status,
           );
       },
-    });
-    const mime = response.headers
-      .get("content-type")
-      ?.split(";")[0]
-      ?.trim()
-      .toLowerCase();
-    if (mime !== (kind === "html" ? "text/html" : "text/xml"))
-      return yield* Effect.fail(
-        new Error("Unexpected Utah content type " + mime),
-      );
-    return yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
-          response,
-          "Utah " + path,
-          AbortSignal.timeout(20_000),
-        ),
-      catch: (cause) => cause,
+      read: async (response, signal) => {
+        const mime = response.headers
+          .get("content-type")
+          ?.split(";")[0]
+          ?.trim()
+          .toLowerCase();
+        if (mime !== (kind === "html" ? "text/html" : "text/xml"))
+          throw new Error("Unexpected Utah content type " + mime);
+        return readIPullUPullResponseText(response, "Utah " + path, signal);
+      },
     });
   }).pipe(
     Effect.mapError(

@@ -3,7 +3,7 @@ import { ingestionValidation } from "./ingestion-validation";
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Effect } from "effect";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import {
@@ -113,8 +113,7 @@ function read(url: string, gate: ProviderRequestGate, nonce: string | null) {
   return Effect.gen(function* () {
     const requestUrl = nonce === null ? url : alln1CacheBustUrl(url, nonce);
     // Started with the request, so the body gets only what headers left.
-    const deadline = AbortSignal.timeout(ALLN1_REQUEST_TIMEOUT_MS);
-    const response = yield* fetchProviderResponse({
+    const html = yield* fetchProviderBody({
       url: requestUrl,
       context: "All-N-1 " + requestUrl,
       requestGate: gate,
@@ -135,17 +134,14 @@ function read(url: string, gate: ProviderRequestGate, nonce: string | null) {
           );
         if (nonce !== null) assertUncached(response, requestUrl);
       },
-    });
-    const html = yield* Effect.tryPromise({
-      try: () =>
+      read: (response, signal) =>
         readIPullUPullResponseText(
           response,
           "All-N-1 " + requestUrl,
-          deadline,
+          signal,
           IPULLUPULL_MAX_RESPONSE_BYTES,
           BodyCheck.enforce("document"),
         ),
-      catch: (cause) => cause,
     });
     return html;
   }).pipe(

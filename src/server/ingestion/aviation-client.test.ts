@@ -7,6 +7,8 @@ import {
   ProviderRefusedDeferred,
 } from "./provider-chunk-clock";
 import { AVIATION_ROOT } from "./aviation-yard-metadata";
+import { deferralForBodyStall } from "./provider-refusal-test-support";
+import { SHARED_LANE_DEFERRAL_COOLDOWN } from "./shared-provider-host";
 
 const original = globalThis.fetch;
 afterEach(() => {
@@ -147,3 +149,18 @@ test("an Aviation page that does not answer in 20 s defers through the shared ti
   });
   expect(aborted).toBe(true);
 });
+
+// The request's own timer also aborts the body, so it must not fire before
+// the page deadline: a body that stalls past 20 s defers like a header timeout.
+test("an Aviation page whose body stalls past 20 s defers through the shared timeout path", async () => {
+  const { deferral, error } = await deferralForBodyStall(
+    fetchAviationPage(AVIATION_ROOT),
+    "text/html",
+  );
+  expect(error).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(deferral?.message).toContain("timed out");
+  expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
+    ...SHARED_LANE_DEFERRAL_COOLDOWN,
+    retryAfterMs: 0,
+  });
+}, 30_000);

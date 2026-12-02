@@ -8,14 +8,12 @@ import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
-  fetchProviderResponse,
-  withProviderDeadline,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { CALTON_MAKES, CALTON_ROOT, CaltonError } from "./calton-contract";
 import { caltonOwnedUrl } from "./calton-html";
 
-export const CALTON_REQUEST_TIMEOUT_MS = 20_000;
 /** Saved census: largest observed body 1,240,697 bytes at 493 Accord cards.
  * This matches the capture's 2 MiB guard, not the small test graph. */
 export const CALTON_MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -84,33 +82,13 @@ export function readCaltonPage(url: string) {
           "URL is outside the owned root/make/model graph: " + url,
         ),
       );
-    return Effect.gen(function* () {
-      const response = yield* fetchProviderResponse({
-        url,
-        context: "Calton " + url,
-        redirect: "manual",
-        headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
-        retry: URG_LANE_REQUEST_RETRY,
-      });
-      let pending: Promise<string> | null = null;
-      return yield* Effect.tryPromise({
-        try: (interrupted) => {
-          pending = document(response, url, interrupted);
-          return pending;
-        },
-        catch: (cause) => cause,
-      }).pipe(
-        // Interruption returns only after the body reader is released.
-        Effect.ensuring(
-          Effect.promise(async () => {
-            if (pending)
-              await pending.then(
-                () => undefined,
-                () => undefined,
-              );
-          }),
-        ),
-      );
+    return fetchProviderBody({
+      url,
+      context: "Calton " + url,
+      redirect: "manual",
+      headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+      retry: URG_LANE_REQUEST_RETRY,
+      read: (response, signal) => document(response, url, signal),
     }).pipe(
       Effect.mapError((cause) =>
         ProviderChunkClock.isDeferral(cause)
@@ -122,11 +100,6 @@ export function readCaltonPage(url: string) {
                 cause instanceof Error ? cause.message : String(cause),
               ),
             ),
-      ),
-      withProviderDeadline(
-        "Calton " + url,
-        CALTON_REQUEST_TIMEOUT_MS,
-        URG_LANE_REQUEST_RETRY.cooldown,
       ),
     );
   }).pipe(

@@ -3,7 +3,7 @@ import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { ProviderFailure } from "./provider-failure";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   parseRetryAfterMs,
   type ProviderRequestGate,
 } from "./provider-http-client";
@@ -54,7 +54,6 @@ function read<A>(
 ) {
   return gate(
     Effect.suspend(() => {
-      const signal = AbortSignal.timeout(20_000);
       return Effect.gen(function* () {
         if (
           (mime === "application/json"
@@ -69,7 +68,7 @@ function read<A>(
               "Destination is outside the verified Clear Salvage public inventory graph",
             ),
           );
-        const response = yield* fetchProviderResponse({
+        const { raw, headers } = yield* fetchProviderBody({
           url,
           context: "Clear Salvage " + url,
           method: "GET",
@@ -102,52 +101,41 @@ function read<A>(
                   response.status,
               );
           },
-        });
-        const blocked = blockedStatus(response.status);
-        if (blocked !== null) {
-          yield* Effect.tryPromise({
-            try: async () => {
-              await response.body?.cancel();
-            },
-            catch: (cause) =>
-              new ClearsalvageProviderError({
-                operation: "cancel refused response " + url,
-                cause,
-              }),
-          });
-          return yield* Effect.fail(
-            new ClearsalvageBlockedError({
-              url,
-              status: blocked,
-              retryAfterMs: parseRetryAfterMs(
-                response.headers.get("retry-after"),
-                Date.now(),
+          read: async (response, signal) => {
+            const blocked = blockedStatus(response.status);
+            if (blocked !== null) {
+              try {
+                await response.body?.cancel();
+              } catch (cause) {
+                throw new ClearsalvageProviderError({
+                  operation: "cancel refused response " + url,
+                  cause,
+                });
+              }
+              throw new ClearsalvageBlockedError({
+                url,
+                status: blocked,
+                retryAfterMs: parseRetryAfterMs(
+                  response.headers.get("retry-after"),
+                  Date.now(),
+                ),
+              });
+            }
+            return {
+              raw: await readIPullUPullResponseText(
+                response,
+                "Clear Salvage " + url,
+                signal,
+                maximumBytes,
               ),
-            }),
-          );
-        }
-        const raw = yield* Effect.tryPromise({
-          try: () =>
-            readIPullUPullResponseText(
-              response,
-              "Clear Salvage " + url,
-              signal,
-              maximumBytes,
-            ),
-          catch: (cause) => cause,
+              headers: response.headers,
+            };
+          },
         });
         return yield* clearsalvageValidated("native response " + url, () =>
-          parse(raw, response.headers),
+          parse(raw, headers),
         );
-      }).pipe(
-        Effect.timeoutFail({
-          duration: "20 seconds",
-          onTimeout: () =>
-            new Error(
-              "Combined Clear Salvage request/body deadline exceeded 20 seconds",
-            ),
-        }),
-      );
+      });
     }),
   ).pipe(
     Effect.mapError((cause) =>

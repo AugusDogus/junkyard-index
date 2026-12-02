@@ -6,7 +6,7 @@ import {
 } from "./ipullupull-response-text";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
   type ProviderRetryPolicy,
 } from "./provider-http-client";
@@ -105,38 +105,37 @@ export function parseIPullUPullCsv(text: string) {
 
 /** One unfiltered export, measured at 733 KB / 4,275 rows on 2026-09-15. */
 export function fetchIPullUPullCatalog(requestGate?: ProviderRequestGate) {
-  return fetchProviderResponse({
+  return fetchProviderBody({
     url: IPULLUPULL_EXPORT_URL,
     context: "iPull-uPull CSV export",
     headers: { Accept: "text/csv" },
     requestGate,
     retry: IPULLUPULL_REQUEST_RETRY,
+    read: async (response, signal) => {
+      try {
+        if (
+          response.status !== 200 ||
+          response.headers.has("content-range") ||
+          response.headers.has("link")
+        )
+          throw new Error(
+            `CSV returned HTTP ${response.status} or partial/paginated headers; no catalog was accepted.`,
+          );
+        if (
+          !response.headers
+            .get("content-type")
+            ?.toLowerCase()
+            .startsWith("text/csv")
+        )
+          throw new Error(
+            "Expected text/csv; inspect the endpoint for an error page or format change.",
+          );
+        return await readIPullUPullResponseText(response, "CSV", signal);
+      } catch (cause) {
+        throw new IPullUPullProviderError({ cause });
+      }
+    },
   }).pipe(
-    Effect.flatMap((response) =>
-      Effect.tryPromise({
-        try: async (signal) => {
-          if (
-            response.status !== 200 ||
-            response.headers.has("content-range") ||
-            response.headers.has("link")
-          )
-            throw new Error(
-              `CSV returned HTTP ${response.status} or partial/paginated headers; no catalog was accepted.`,
-            );
-          if (
-            !response.headers
-              .get("content-type")
-              ?.toLowerCase()
-              .startsWith("text/csv")
-          )
-            throw new Error(
-              "Expected text/csv; inspect the endpoint for an error page or format change.",
-            );
-          return readIPullUPullResponseText(response, "CSV", signal);
-        },
-        catch: (cause) => new IPullUPullProviderError({ cause }),
-      }),
-    ),
     Effect.mapError((cause) =>
       cause instanceof IPullUPullProviderError ||
       ProviderChunkClock.isDeferral(cause)

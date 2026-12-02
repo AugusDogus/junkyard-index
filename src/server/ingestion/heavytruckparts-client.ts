@@ -6,7 +6,7 @@ import {
 import { heavyTruckPartsHostSlot } from "./heavytruckparts-host-slot";
 import { BodyCheck } from "./provider-body";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 
@@ -28,7 +28,7 @@ export function fetchHeavyTruckPartsPage(
   return heavyTruckPartsRequestGate(
     gate(
       Effect.gen(function* () {
-        const response = yield* fetchProviderResponse({
+        return yield* fetchProviderBody({
           url,
           yard,
           context: label + " " + url,
@@ -40,44 +40,35 @@ export function fetchHeavyTruckPartsPage(
             retryNetworkErrors: false,
             retryableStatusCodes: [],
           },
-        });
-        if (
-          response.status !== 200 ||
-          response.redirected ||
-          response.headers.has("content-range") ||
-          (response.url && response.url !== url) ||
-          response.headers
-            .get("content-type")
-            ?.split(";")[0]
-            ?.trim()
-            .toLowerCase() !== "text/html"
-        ) {
-          yield* Effect.tryPromise({
-            try: async () => {
+          read: async (response, signal) => {
+            if (
+              response.status !== 200 ||
+              response.redirected ||
+              response.headers.has("content-range") ||
+              (response.url && response.url !== url) ||
+              response.headers
+                .get("content-type")
+                ?.split(";")[0]
+                ?.trim()
+                .toLowerCase() !== "text/html"
+            ) {
               await response.body?.cancel();
-            },
-            catch: (cause) => cause,
-          });
-          return yield* Effect.fail(
-            new Error(
-              `Expected complete unredirected HTML HTTP 200, received ${response.status}`,
-            ),
-          );
-        }
-        // A body cut off under gzip, where Content-Length cannot be compared,
-        // fails the document check as a retried request instead of reaching
-        // the parser's same-day rejection.
-        return yield* Effect.tryPromise({
-          try: () =>
-            readBoundedResponseText(
+              throw new Error(
+                `Expected complete unredirected HTML HTTP 200, received ${response.status}`,
+              );
+            }
+            // A body cut off under gzip, where Content-Length cannot be compared,
+            // fails the document check as a retried request instead of reaching
+            // the parser's same-day rejection.
+            return readBoundedResponseText(
               response,
               label + " " + url,
-              AbortSignal.timeout(25_000),
+              signal,
               2 * 1024 * 1024,
               decoding,
               BodyCheck.enforce("document"),
-            ),
-          catch: (cause) => cause,
+            );
+          },
         });
       }).pipe(
         // Keep the deployed host lease through the body and completed gap.

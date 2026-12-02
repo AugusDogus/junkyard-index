@@ -3,8 +3,7 @@ import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
-  fetchProviderResponse,
-  withProviderDeadline,
+  fetchProviderBody,
   type ProviderRequestGate,
   type ProviderRetryPolicy,
 } from "./provider-http-client";
@@ -28,14 +27,11 @@ export const vinplusRequestGate: ProviderRequestGate = (request) =>
  * a longer Retry-After) so the hour rolls, rather than the shared-lane 15
  * minutes (`SHARED_LANE_DEFERRAL_COOLDOWN`), which cannot outlast it. Every
  * chunk that advances restarts the pause, so a crawl larger than the window
- * finishes in one attempt. `readVinplusControl` bounds headers and body with
- * a `VINPLUS_CONTROL_DEADLINE_MS` deadline, which defers; the request's own
- * timer also aborts the body and fails, so it only backstops that deadline
- * and must fire after it.
+ * finishes in one attempt. `readVinplusControl` reads each control with
+ * `fetchProviderBody`, so the 20 s timer bounds headers and body.
  */
-export const VINPLUS_CONTROL_DEADLINE_MS = 20_000;
 export const VINPLUS_REQUEST_RETRY = {
-  timeoutMs: 25_000,
+  timeoutMs: 20_000,
   retryLimit: 0,
   retryNetworkErrors: false,
   deferStatuses: [429, 500, 502, 503, 504],
@@ -46,8 +42,8 @@ export const VINPLUS_REQUEST_RETRY = {
   },
 } as const satisfies Partial<ProviderRetryPolicy>;
 
-/** No in-place retries. One deadline covers headers, bounded UTF-8 body and
- * interruption. */
+/** No in-place retries. One 20 s attempt timer covers headers, bounded UTF-8
+ * body and interruption. */
 export function readVinplusControl(
   control: VinplusControl,
   gate: ProviderRequestGate = vinplusRequestGate,
@@ -74,43 +70,23 @@ export function readVinplusControl(
             "Control is outside the verified public tenant endpoints",
           ),
         );
-      return Effect.gen(function* () {
-        const response = yield* fetchProviderResponse({
-          url: control.url,
-          yard: control.yard,
-          context: "VinPlus " + control.url,
-          method: control.body === null ? "GET" : "POST",
-          body: control.body ?? undefined,
-          redirect: "manual",
-          headers: {
-            "User-Agent":
-              "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0",
-            Accept: "application/json,text/html;q=0.9,*/*;q=0.8",
-            ...(control.body === null
-              ? {}
-              : { "Content-Type": "application/json" }),
-          },
-          retry: VINPLUS_REQUEST_RETRY,
-        });
-        let pending: Promise<string> | null = null;
-        return yield* Effect.tryPromise({
-          try: (interrupted) => {
-            pending = document(control, response, interrupted);
-            return pending;
-          },
-          catch: (cause) => cause,
-        }).pipe(
-          // Interruption returns only after the body reader is released.
-          Effect.ensuring(
-            Effect.promise(async () => {
-              if (pending)
-                await pending.then(
-                  () => undefined,
-                  () => undefined,
-                );
-            }),
-          ),
-        );
+      return fetchProviderBody({
+        url: control.url,
+        yard: control.yard,
+        context: "VinPlus " + control.url,
+        method: control.body === null ? "GET" : "POST",
+        body: control.body ?? undefined,
+        redirect: "manual",
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0",
+          Accept: "application/json,text/html;q=0.9,*/*;q=0.8",
+          ...(control.body === null
+            ? {}
+            : { "Content-Type": "application/json" }),
+        },
+        retry: VINPLUS_REQUEST_RETRY,
+        read: (response, signal) => document(control, response, signal),
       }).pipe(
         Effect.mapError((cause) =>
           ProviderChunkClock.isDeferral(cause)
@@ -119,11 +95,6 @@ export function readVinplusControl(
                 "request/body " + control.url,
                 cause instanceof Error ? cause.message : String(cause),
               ),
-        ),
-        withProviderDeadline(
-          "VinPlus " + control.url,
-          VINPLUS_CONTROL_DEADLINE_MS,
-          VINPLUS_REQUEST_RETRY.cooldown,
         ),
       );
     }),

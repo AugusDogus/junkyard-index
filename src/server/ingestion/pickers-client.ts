@@ -6,7 +6,7 @@ import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { vinplusPublicQuery } from "./vinplus-public-enrichment";
@@ -65,8 +65,7 @@ function read<A>(
   comparisonHash?: (raw: string) => string,
 ) {
   return Effect.gen(function* () {
-    const signal = AbortSignal.timeout(20_000);
-    const response = yield* fetchProviderResponse({
+    const raw = yield* fetchProviderBody({
       url,
       yard: site.yard.code,
       context: "Pickers " + url,
@@ -93,10 +92,8 @@ function read<A>(
               response.status,
           );
       },
-    });
-    const raw = yield* Effect.tryPromise({
-      try: () => readIPullUPullResponseText(response, "Pickers " + url, signal),
-      catch: (cause) => cause,
+      read: (response, signal) =>
+        readIPullUPullResponseText(response, "Pickers " + url, signal),
     });
     return yield* pickersValidated("response validation at " + url, () => ({
       value: parse(raw),

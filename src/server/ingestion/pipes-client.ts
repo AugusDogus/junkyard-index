@@ -1,7 +1,7 @@
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Effect } from "effect";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
@@ -67,60 +67,44 @@ export function fetchPipesControl(
         operation: "control directory",
         cause: "Context index must be one of the four approved controls",
       });
-    // The gate covers both fetch and body consumption. The same deadline starts
-    // after admission and bounds their combined duration, rather than each half.
+    // The gate covers both fetch and body consumption. The attempt timer
+    // starts after admission and bounds their combined duration.
     return yield* gate(
-      Effect.suspend(() => {
-        const deadline = AbortSignal.timeout(20_000);
-        return Effect.gen(function* () {
-          const response = yield* fetchProviderResponse({
-            url,
-            context: "Pipes " + url,
-            method: body === undefined ? "GET" : "POST",
-            redirect: "manual",
-            body,
-            headers: contentType ? { "Content-Type": contentType } : {},
-            retry: {
-              timeoutMs: 20_000,
-              retryLimit: 0,
-              retryNetworkErrors: false,
-            },
-            onResponse: (response) => {
-              if (
-                response.status !== 200 ||
-                response.redirected ||
-                response.headers.has("content-range") ||
-                (response.url && response.url !== url) ||
-                response.headers
-                  .get("content-type")
-                  ?.split(";")[0]
-                  ?.trim()
-                  .toLowerCase() !== mime
-              )
-                throw new Error(
-                  "Expected complete HTTP 200 " +
-                    mime +
-                    " from " +
-                    url +
-                    ", received " +
-                    response.status,
-                );
-            },
-          });
-          return yield* Effect.tryPromise({
-            try: () =>
-              readIPullUPullResponseText(response, "Pipes " + url, deadline),
-            catch: (cause) => cause,
-          });
-        }).pipe(
-          Effect.timeoutFail({
-            duration: "20 seconds",
-            onTimeout: () =>
-              new Error(
-                "Combined request and complete-body deadline exceeded 20 seconds",
-              ),
-          }),
-        );
+      fetchProviderBody({
+        url,
+        context: "Pipes " + url,
+        method: body === undefined ? "GET" : "POST",
+        redirect: "manual",
+        body,
+        headers: contentType ? { "Content-Type": contentType } : {},
+        retry: {
+          timeoutMs: 20_000,
+          retryLimit: 0,
+          retryNetworkErrors: false,
+        },
+        onResponse: (response) => {
+          if (
+            response.status !== 200 ||
+            response.redirected ||
+            response.headers.has("content-range") ||
+            (response.url && response.url !== url) ||
+            response.headers
+              .get("content-type")
+              ?.split(";")[0]
+              ?.trim()
+              .toLowerCase() !== mime
+          )
+            throw new Error(
+              "Expected complete HTTP 200 " +
+                mime +
+                " from " +
+                url +
+                ", received " +
+                response.status,
+            );
+        },
+        read: (response, signal) =>
+          readIPullUPullResponseText(response, "Pipes " + url, signal),
       }).pipe(sharedProviderHostSlot(url)),
     );
   }).pipe(

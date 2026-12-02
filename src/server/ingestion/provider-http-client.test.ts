@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { Effect, Fiber, Random, Schema, TestClock, TestContext } from "effect";
 import { ProviderFailure } from "./provider-failure";
 import {
@@ -6,10 +8,13 @@ import {
   ProviderRefusedDeferred,
 } from "./provider-chunk-clock";
 import {
+  fetchProviderBody,
   fetchProviderJson,
   fetchProviderResponse,
-  withProviderDeadline,
+  fetchProviderText,
 } from "./provider-http-client";
+import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import { deferralForBodyStall } from "./provider-refusal-test-support";
 
 const originalFetch = globalThis.fetch;
 
@@ -251,7 +256,8 @@ describe("provider HTTP retries", () => {
             ),
           );
           yield* TestClock.adjust("1 millis");
-          expect([...(yield* TestClock.sleeps())]).toEqual([]);
+          // Only the attempt's own 30 s timer: no Retry-After wait.
+          expect([...(yield* TestClock.sleeps())]).toEqual([30_000]);
           return yield* Fiber.join(fiber);
         }).pipe(Effect.provide(TestContext.TestContext)),
       );
@@ -593,19 +599,52 @@ describe("provider HTTP timeouts", () => {
     );
   });
 
-  test("a deadline over request and body defers on a stalled body and aborts its read", async () => {
+  /** A provider that sends 200 headers and the first byte of a page, then
+   * stalls its body. */
+  const stallingBody = () => {
+    let requests = 0;
+    globalThis.fetch = Object.assign(
+      async () => {
+        requests++;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(" "));
+            },
+          }),
+          { headers: { "content-type": "text/html" } },
+        );
+      },
+      { preconnect: originalFetch.preconnect },
+    );
+    return () => requests;
+  };
+
+  /** A body read that settles only when its signal aborts. */
+  const readUntilAborted =
+    (seen: { signal: AbortSignal | null }) =>
+    (_response: Response, signal: AbortSignal) => {
+      seen.signal = signal;
+      return new Promise<string>((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        }),
+      );
+    };
+
+  test("a body read in the request attempt that stalls defers and aborts its read", async () => {
+    stallingBody();
     const seen: { signal: AbortSignal | null } = { signal: null };
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         const fiber = yield* Effect.fork(
           Effect.either(
-            Effect.tryPromise({
-              try: (signal) => {
-                seen.signal = signal;
-                return new Promise<string>(() => {});
-              },
-              catch: (cause) => cause,
-            }).pipe(withProviderDeadline("Example page", 20_000)),
+            fetchProviderBody({
+              url: "https://provider.example/page",
+              context: "Example page",
+              retry: { timeoutMs: 20_000, retryLimit: 0 },
+              read: readUntilAborted(seen),
+            }),
           ),
         );
         yield* TestClock.adjust("19999 millis");
@@ -621,14 +660,107 @@ describe("provider HTTP timeouts", () => {
     if (
       result._tag === "Left" &&
       result.left instanceof ProviderRefusedDeferred
-    )
+    ) {
+      expect(result.left.failure.fault).toEqual({
+        kind: "timeout",
+        afterMs: 20_000,
+      });
       expect(ProviderChunkClock.cooldownOf(result.left)).toEqual({
         delayMs: 5 * 60_000,
         doubling: true,
         limitMs: 60 * 60_000,
         retryAfterMs: 0,
       });
+    }
   });
+
+  test("a stalled body is retried in place like a stalled request", async () => {
+    const requests = stallingBody();
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          Effect.either(
+            fetchProviderBody({
+              url: "https://provider.example/page",
+              context: "Example page",
+              retry: { timeoutMs: 20_000, retryLimit: 1, jitter: false },
+              read: readUntilAborted({ signal: null }),
+            }),
+          ),
+        );
+        yield* TestClock.adjust("20 seconds");
+        expect(requests()).toBe(1);
+        yield* TestClock.adjust("1 second");
+        yield* TestClock.adjust("20 seconds");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    expect(requests()).toBe(2);
+    expect(result._tag === "Left" && result.left).toBeInstanceOf(
+      ProviderRefusedDeferred,
+    );
+  });
+
+  test("a caller that opts out keeps a stalled body as a timeout failure", async () => {
+    stallingBody();
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          Effect.either(
+            fetchProviderBody({
+              url: "https://provider.example/page",
+              context: "Example page",
+              retry: { timeoutMs: 20_000, retryLimit: 0, deferTimeouts: false },
+              read: readUntilAborted({ signal: null }),
+            }),
+          ),
+        );
+        yield* TestClock.adjust("20 seconds");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    expect(result._tag === "Left" && result.left).toBeInstanceOf(
+      ProviderFailure,
+    );
+    if (result._tag === "Left" && result.left instanceof ProviderFailure)
+      expect(result.left.fault).toEqual({ kind: "timeout", afterMs: 20_000 });
+  });
+
+  // The request's own abort signal also aborts the body. On real timers it
+  // must not beat the attempt's timer, or a stalled body fails as an
+  // unreadable body instead of deferring.
+  test.each([
+    {
+      label: "fetchProviderBody",
+      read: fetchProviderBody({
+        url: "https://provider.example/page",
+        context: "Example page",
+        retry: { timeoutMs: 1_000, retryLimit: 0, retryNetworkErrors: false },
+        read: (response, signal) =>
+          readIPullUPullResponseText(response, "Example page", signal),
+      }),
+    },
+    {
+      label: "fetchProviderText",
+      read: fetchProviderText({
+        url: "https://provider.example/page",
+        context: "Example page",
+        retry: { timeoutMs: 1_000, retryLimit: 0, retryNetworkErrors: false },
+      }),
+    },
+  ])(
+    "a body that stalls on real timers defers through $label",
+    async ({ read }) => {
+      const { deferral, error } = await deferralForBodyStall(read, "text/html");
+      expect(error).toBeInstanceOf(ProviderRefusedDeferred);
+      if (deferral instanceof ProviderRefusedDeferred)
+        expect(deferral.failure.fault).toEqual({
+          kind: "timeout",
+          afterMs: 1_000,
+        });
+    },
+    10_000,
+  );
 });
 
 describe("provider HTTP JSON decoding", () => {
@@ -715,4 +847,24 @@ describe("provider HTTP redirect policy", () => {
       }
     },
   );
+});
+
+// A body read after `fetchProviderResponse` is bounded only by the request's
+// abort signal, so a stalled body fails as unreadable instead of deferring.
+// Every provider client reads its body in `fetchProviderBody`, under the
+// attempt's own timer.
+test("no provider client reads a body outside the shared attempt timer", () => {
+  const readers = readdirSync(import.meta.dir)
+    .filter(
+      (file) =>
+        file.endsWith(".ts") &&
+        !file.endsWith(".test.ts") &&
+        file !== "provider-http-client.ts",
+    )
+    .filter((file) =>
+      /\bfetchProviderResponse\(/.test(
+        readFileSync(join(import.meta.dir, file), "utf8"),
+      ),
+    );
+  expect(readers).toEqual([]);
 });

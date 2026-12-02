@@ -1,6 +1,6 @@
 import { Data, Effect } from "effect";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
@@ -23,7 +23,7 @@ export class ArmyProviderError extends Data.TaggedError("ArmyProviderError")<{
 
 export function fetchArmyCatalog(gate: ProviderRequestGate) {
   return Effect.gen(function* () {
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url: ARMY_INVENTORY_URL,
       context: "Army complete inventory",
       requestGate: gate,
@@ -47,29 +47,19 @@ export function fetchArmyCatalog(gate: ProviderRequestGate) {
             "Army inventory redirected away from its verified destination",
           );
       },
-    });
-    if (response.status !== 200)
-      return yield* Effect.fail(
-        new Error("Army inventory returned HTTP " + response.status),
-      );
-    if (
-      response.headers
-        .get("content-type")
-        ?.split(";")[0]
-        ?.trim()
-        .toLowerCase() !== "text/html"
-    )
-      return yield* Effect.fail(
-        new Error("Unexpected Army inventory content type"),
-      );
-    return yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
-          response,
-          "Army inventory",
-          AbortSignal.timeout(20_000),
-        ),
-      catch: (cause) => cause,
+      read: async (response, signal) => {
+        if (response.status !== 200)
+          throw new Error("Army inventory returned HTTP " + response.status);
+        if (
+          response.headers
+            .get("content-type")
+            ?.split(";")[0]
+            ?.trim()
+            .toLowerCase() !== "text/html"
+        )
+          throw new Error("Unexpected Army inventory content type");
+        return readIPullUPullResponseText(response, "Army inventory", signal);
+      },
     });
   }).pipe(
     Effect.mapError(

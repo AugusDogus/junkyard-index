@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { parseTritownContext, parseTritownPage } from "./tritown-parser";
@@ -29,7 +29,7 @@ export class TritownProviderError extends Data.TaggedError(
 function read(path: string, mime: string, gate: ProviderRequestGate) {
   const url = TRITOWN_ORIGIN + path;
   return Effect.gen(function* () {
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url,
       context: "TriTown " + path,
       requestGate: gate,
@@ -52,15 +52,8 @@ function read(path: string, mime: string, gate: ProviderRequestGate) {
               response.status,
           );
       },
-    });
-    return yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
-          response,
-          "TriTown " + path,
-          AbortSignal.timeout(20_000),
-        ),
-      catch: (cause) => cause,
+      read: (response, signal) =>
+        readIPullUPullResponseText(response, "TriTown " + path, signal),
     });
   }).pipe(
     Effect.mapError(

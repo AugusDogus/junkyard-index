@@ -1,7 +1,7 @@
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import {
@@ -31,7 +31,7 @@ export function fetchRightwayPage(
 ) {
   const url = RIGHTWAY_ORIGIN + path;
   return Effect.gen(function* () {
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url,
       context: "Rightway " + path,
       requestGate: gate,
@@ -59,15 +59,8 @@ export function fetchRightwayPage(
               response.status,
           );
       },
-    });
-    return yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
-          response,
-          "Rightway " + path,
-          AbortSignal.timeout(20_000),
-        ),
-      catch: (cause) => cause,
+      read: (response, signal) =>
+        readIPullUPullResponseText(response, "Rightway " + path, signal),
     });
   }).pipe(
     Effect.mapError(

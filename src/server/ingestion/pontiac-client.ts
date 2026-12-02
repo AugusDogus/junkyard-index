@@ -2,7 +2,7 @@ import { ingestionValidation } from "./ingestion-validation";
 import { Data, Effect } from "effect";
 import { z } from "zod";
 import {
-  fetchProviderResponse,
+  fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
@@ -49,7 +49,7 @@ function request(
 ) {
   const url = PONTIAC_ORIGIN + path;
   return Effect.gen(function* () {
-    const response = yield* fetchProviderResponse({
+    return yield* fetchProviderBody({
       url,
       yard: PONTIAC_YARD.code,
       context: "Pontiac " + path,
@@ -74,33 +74,29 @@ function request(
             "Pontiac endpoint redirected away from its verified destination",
           );
       },
-    });
-    if (response.status === 404 && allowMissing) {
-      yield* Effect.promise(async () => {
-        await response.body?.cancel();
-      });
-      return null;
-    }
-    if (!response.ok)
-      return yield* Effect.fail(new Error("HTTP " + response.status));
-    const mime = response.headers
-      .get("content-type")
-      ?.split(";")[0]
-      ?.trim()
-      .toLowerCase();
-    if (mime !== (kind === "json" ? "application/json" : "text/html"))
-      return yield* Effect.fail(
-        new Error("Unexpected Pontiac content type " + mime),
-      );
-    return yield* Effect.tryPromise({
-      try: () =>
-        readIPullUPullResponseText(
+      read: async (response, signal) => {
+        if (response.status === 404 && allowMissing) {
+          await response.body?.cancel();
+          return null;
+        }
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        const mime = response.headers
+          .get("content-type")
+          ?.split(";")[0]
+          ?.trim()
+          .toLowerCase();
+        if (mime !== (kind === "json" ? "application/json" : "text/html"))
+          throw new Error("Unexpected Pontiac content type " + mime);
+        return readIPullUPullResponseText(
           response,
           "Pontiac " + path,
-          AbortSignal.timeout(20_000),
-        ),
-      catch: (cause) =>
-        new Error("Unreadable or incomplete Pontiac body: " + String(cause)),
+          signal,
+        ).catch((cause: unknown) => {
+          throw new Error(
+            "Unreadable or incomplete Pontiac body: " + String(cause),
+          );
+        });
+      },
     });
   }).pipe(
     Effect.mapError(
