@@ -9,9 +9,10 @@ import { iisBrowsePath, iisOwnedUrl } from "./urgiis-catalog";
 import { BodyCheck } from "./provider-body";
 import { ProviderFailure } from "./provider-failure";
 import { validationRejectionKind } from "./ingestion-validation";
+import { UrgiisReceiptUnavailable } from "./urgiis-ordinary";
 import { fetchCrawlDocument } from "./crawl-traffic";
 import type { UrgiisTenant } from "./urgiis-tenant";
-import { urgiisModelRoute } from "./urgiis-model-route";
+import { urgiisWireUrl } from "./urgiis-model-route";
 
 export type UrgiisError = {
   tag: "UrgiisError";
@@ -27,6 +28,7 @@ export type UrgiisError = {
   cause?: ProviderFailure;
 } & (
   | { kind: "failure" }
+  | { kind: "receipt" }
   | { kind: "identity" }
   /** Cloudflare served the page incomplete from its cache and it could not be
    * read past the cache: the cache-busted reread was cached too, or the
@@ -109,7 +111,11 @@ const cacheBustUrl = (requestUrl: string) =>
   "cb=" +
   randomBytes(8).toString("hex");
 export const URGIIS_MAX_BODY_BYTES = 4 * 1024 * 1024;
-export function readUrgiisPage(url: string, tenant: UrgiisTenant) {
+export function readUrgiisPage(
+  url: string,
+  tenant: UrgiisTenant,
+  document = fetchCrawlDocument,
+) {
   const owned = iisOwnedUrl(url, tenant);
   if (
     !owned ||
@@ -129,19 +135,14 @@ export function readUrgiisPage(url: string, tenant: UrgiisTenant) {
     );
   // Some WordPress filters reject literal parentheses in native model slugs.
   // Encode them for HTTP while retaining the published graph and checkpoints.
-  const requestUrl = new URL(
-    urgiisModelRoute(owned.pathname, tenant).requestPath,
-    tenant.origin,
-  ).href
-    .replaceAll("(", "%28")
-    .replaceAll(")", "%29");
+  const requestUrl = urgiisWireUrl(owned.pathname, tenant);
   /** One read of `target`. A cache-busted read must reach the origin. */
   const read = (target: string, busted: boolean) => {
     const request = Effect.tryPromise({
       try: async (signal) => {
         const timeout = AbortSignal.timeout(tenant.requestTimeoutMs);
         const combined = AbortSignal.any([signal, timeout]);
-        const response = await fetchCrawlDocument(
+        const response = await document(
           target,
           {
             signal: combined,
@@ -165,7 +166,13 @@ export function readUrgiisPage(url: string, tenant: UrgiisTenant) {
         );
         return { response, signal: combined };
       },
-      catch: (cause) => urgiisError("request/body " + url, cause),
+      catch: (cause): UrgiisError =>
+        cause instanceof UrgiisReceiptUnavailable
+          ? {
+              ...urgiisError("ordinary receipt " + url, cause),
+              kind: "receipt",
+            }
+          : urgiisError("request/body " + url, cause),
     }).pipe(
       Effect.flatMap(({ response, signal }) =>
         Effect.gen(function* () {
@@ -319,6 +326,7 @@ export function readUrgiisPage(url: string, tenant: UrgiisTenant) {
         while: (error) =>
           !(error instanceof ProviderTurnDeferred) &&
           error.kind !== "blocked" &&
+          error.kind !== "receipt" &&
           error.kind !== "cached" &&
           validationRejectionKind(error) === null,
       }),
