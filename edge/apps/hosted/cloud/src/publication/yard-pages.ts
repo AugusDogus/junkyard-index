@@ -5,6 +5,7 @@ import {
   keepsBristolVin,
   keepsCaltonVin,
   keepsChesterfieldVin,
+  keepsPrattVin,
   keepsWrenchApartVin,
 } from "../bristol/owners.ts";
 import { CensusVehicle, CensusYard, type CensusPlan } from "./contracts.ts";
@@ -39,6 +40,8 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
         old === "upullitdavie" ||
         old === "gopullit"
       );
+    case "pratt":
+      return keepsPrattVin(old);
     case "calton":
       return keepsCaltonVin(old);
     case "wrenchapart":

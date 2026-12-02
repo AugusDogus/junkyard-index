@@ -59,7 +59,9 @@
     "check:form-inbox": "bash scripts/with-test-postgres.sh bun run verify:form-inbox",
     "verify:form-inbox": "bun scripts/verify-form-inbox.ts",
     "build:calton-publisher": "bun scripts/build-calton-publisher.ts",
-    "seed:calton-baseline": "bun src/seed-calton-baseline.ts"
+    "seed:calton-baseline": "bun src/seed-calton-baseline.ts",
+    "build:pratt-publisher": "bun scripts/build-pratt-publisher.ts",
+    "seed:pratt-baseline": "bun src/seed-pratt-baseline.ts"
   },
   "dependencies": {
     "@alchemy.run/better-auth": "2.0.0-beta.80",

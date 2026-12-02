@@ -15,7 +15,9 @@
     "./vinplus-roster": "./src/vinplus/roster.ts",
     "./calton-census": "./src/calton/census.ts",
     "./calton-ordinary": "./src/calton/ordinary.ts",
-    "./calton-yard": "./src/calton/yard.ts"
+    "./calton-yard": "./src/calton/yard.ts",
+    "./pratt-archive": "./src/pratt/archive.ts",
+    "./pratt-yard": "./src/pratt/yard.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",

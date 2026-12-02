@@ -14,7 +14,8 @@
       "entry": [
         "alchemy.source-pause.ts",
         "alchemy.vinplus.ts",
-        "alchemy.calton.ts"
+        "alchemy.calton.ts",
+        "alchemy.pratt.ts"
       ]
     },
     "apps/hosted/cloud/web": {
