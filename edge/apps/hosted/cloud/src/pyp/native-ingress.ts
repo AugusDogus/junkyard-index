@@ -1,6 +1,13 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { Effect, Option, Redacted, Schema, Stream } from "effect";
+import { Effect, Option, Redacted, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
+
+import {
+  archiveNativeBytes,
+  readNativeBody,
+  sha256 as nativeSha256,
+  type NativeArchive,
+} from "../native-archive/body.ts";
 
 const sha256 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 
@@ -14,54 +21,9 @@ const route = Schema.Tuple([
   sha256,
 ]);
 
-interface NativeArchive<E> {
-  createIfAbsent: (key: string, bytes: Uint8Array) => Effect.Effect<void, E>;
-  readIfSize: (key: string, size: number) => Effect.Effect<Uint8Array | null, E>;
-}
-
 const hash = (body: string | Uint8Array) => createHash("sha256").update(body).digest();
 const privateHeaders = { "cache-control": "private, no-store" };
 const reject = (status: number) => HttpServerResponse.empty({ status, headers: privateHeaders });
-
-function readBody(request: HttpServerRequest.HttpServerRequest, limit: number) {
-  return Effect.gen(function* () {
-    const header = request.headers["content-length"];
-    const declared = header === undefined ? null : Number(header);
-
-    if (header !== undefined && (!/^\d+$/.test(header) || declared === 0))
-      return yield* Effect.fail(400);
-
-    if (declared !== null && declared > limit) return yield* Effect.fail(413);
-    let body = new Uint8Array(declared ?? 0);
-    let bytes = 0;
-
-    yield* request.stream.pipe(
-      Stream.mapError(() => 400),
-      Stream.runForEach((part) => {
-        const end = bytes + part.byteLength;
-
-        if (end > limit) return Effect.fail(413);
-
-        if (declared !== null && end > declared) return Effect.fail(400);
-
-        if (end > body.byteLength) {
-          const grown = new Uint8Array(Math.min(limit, Math.max(4096, body.byteLength * 2, end)));
-          grown.set(body);
-          body = grown;
-        }
-
-        body.set(part, bytes);
-        bytes = end;
-
-        return Effect.void;
-      }),
-    );
-
-    if (bytes === 0 || (declared !== null && bytes !== declared)) return yield* Effect.fail(400);
-
-    return body.subarray(0, bytes);
-  });
-}
 
 export function receivePypNative<E>(
   request: HttpServerRequest.HttpServerRequest,
@@ -87,21 +49,13 @@ export function receivePypNative<E>(
       )
     )
       return reject(401);
-    const bytes = yield* readBody(request, kind === "bodies" ? 8 * 1024 * 1024 : 128 * 1024);
+    const bytes = yield* readNativeBody(request, kind === "bodies" ? 8 * 1024 * 1024 : 128 * 1024);
 
-    if (hash(bytes).toString("hex") !== digest) return reject(400);
+    if (nativeSha256(bytes) !== digest) return reject(400);
     const objectKey = "archive/pyp/" + day + "/" + runId + "/" + kind + "/" + digest;
 
     return yield* Effect.gen(function* () {
-      yield* archive.createIfAbsent(objectKey, bytes);
-      const stored = yield* archive.readIfSize(objectKey, bytes.byteLength);
-
-      if (
-        !stored ||
-        stored.byteLength !== bytes.byteLength ||
-        hash(stored).toString("hex") !== digest
-      )
-        return reject(409);
+      if (!(yield* archiveNativeBytes(archive, objectKey, bytes, digest))) return reject(409);
 
       return HttpServerResponse.empty({
         status: 204,

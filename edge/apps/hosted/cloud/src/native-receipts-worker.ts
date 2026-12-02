@@ -1,4 +1,4 @@
-import { RuntimeContext } from "alchemy";
+import { nativeBucket } from "./native-archive/bucket.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Config, Effect, Option, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -51,20 +51,7 @@ export default NativeReceipts.make(
           });
         const request = yield* HttpServerRequest.HttpServerRequest;
 
-        return yield* receivePypNative(request, key.value, {
-          createIfAbsent: (path, bytes) =>
-            bucket
-              .put(path, bytes, { onlyIf: { etagDoesNotMatch: "*" } })
-              .pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom)),
-          readIfSize: (path, size) =>
-            Effect.gen(function* () {
-              const object = yield* bucket.get(path);
-
-              if (!object || object.size !== size) return null;
-
-              return yield* object.bytes();
-            }).pipe(Effect.provide(RuntimeContext.phantom)),
-        });
+        return yield* receivePypNative(request, key.value, nativeBucket(bucket));
       }),
     };
   }),
