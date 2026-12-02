@@ -477,6 +477,12 @@ const DURABLE_CURSOR_DEFINITIONS = {
     "row52",
     z.object({
       source: z.literal("row52"),
+      nativeReceipt: z
+        .object({
+          ordinal: z.number().int().nonnegative(),
+          sha256: z.string().regex(/^[0-9a-f]{64}$/),
+        })
+        .optional(),
       afterLocationId: NonNegativeIntegerSchema,
       locationIds: z.array(NonNegativeIntegerSchema),
       skip: NonNegativeIntegerSchema,
