@@ -1,3 +1,9 @@
+import { retainRow52Checkpoint } from "./row52-checkpoint";
+import {
+  row52Capture,
+  row52CaptureConfig,
+  type Row52Run,
+} from "./row52-capture";
 import { streamAlsautoInventoryFromProvider } from "./alsauto-connector";
 import { streamBigdInventory } from "./bigd-connector";
 import { streamHarrysInventory } from "./harrys-connector";
@@ -145,6 +151,7 @@ type OnVehicleBatch = (
 ) => Effect.Effect<void, never, never>;
 
 interface FetchContext {
+  row52Run?: Row52Run;
   maxPages: number;
   onBatch: OnVehicleBatch;
   onYards: OnYards;
@@ -1663,26 +1670,41 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.vehiclesByVin,
       context.yardsByCode,
     ),
-  row52: async (cursor, context) =>
-    toFetchedChunk(
-      await runIngestionEffect(
-        loadConfiguredRow52YardExclusionIds().pipe(
-          Effect.flatMap((excludedLocationIds) =>
-            streamRow52Inventory({
-              onBatch: context.onBatch,
-              onYards: context.onYards,
-              cursor,
-              excludedLocationIds,
-              maxPages: context.maxPages,
-            }),
-          ),
-          Effect.scoped,
-        ),
-      ),
-      (nextCursor) => nextCursor,
+  row52: async (cursor, context) => {
+    const run = context.row52Run;
+    const config = run && row52CaptureConfig();
+    const capture =
+      run && config ? row52Capture(config, run, cursor) : undefined;
+    const excludedLocationIds = await runIngestionEffect(
+      loadConfiguredRow52YardExclusionIds(),
+    );
+    const result = await runIngestionEffect(
+      streamRow52Inventory({
+        onBatch: context.onBatch,
+        onYards: context.onYards,
+        cursor,
+        excludedLocationIds,
+        maxPages: context.maxPages,
+        capture,
+      }).pipe(Effect.scoped),
+    );
+    const fetched = toFetchedChunk<"row52", typeof result.cursor>(
+      result,
+      (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+    return run && capture
+      ? retainRow52Checkpoint(
+          run,
+          cursor,
+          fetched,
+          excludedLocationIds,
+          capture,
+          env.BLOB_READ_WRITE_TOKEN,
+        )
+      : fetched;
+  },
   autorecycler: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(
@@ -1813,6 +1835,7 @@ export async function fetchDurableSourceChunk<
   Source extends DurableIngestionSource,
 >(
   cursor: DurableCursorFor<Source>,
+  row52Run?: Row52Run,
 ): Promise<FetchedDurableSourceChunk<Source>> {
   const vehiclesByVin = new Map<string, CanonicalVehicle>();
   const yardsByCode = new Map<string, Yard>();
@@ -1829,6 +1852,7 @@ export async function fetchDurableSourceChunk<
     });
   const maxPages = getDurableSourceDefinition(cursor.source).maxPagesPerChunk;
   const fetched = await getDurableSourceFetcher(cursor.source)(cursor, {
+    row52Run,
     maxPages,
     onBatch,
     onYards,

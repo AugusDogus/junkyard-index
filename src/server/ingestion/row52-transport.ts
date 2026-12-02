@@ -3,6 +3,8 @@ import { API_ENDPOINTS } from "~/lib/constants";
 import type { Row52ODataResponse } from "~/lib/types";
 import { fetchProviderJson } from "./provider-http-client";
 
+import type { fetchCrawlDocument } from "./crawl-traffic";
+
 const DEFAULT_RETRYABLE_STATUS_CODES = [429, 502, 503, 504] as const;
 
 function row52ODataResponseSchema<T, I, R>(itemSchema: Schema.Schema<T, I, R>) {
@@ -24,6 +26,7 @@ export function fetchRow52OData<T, I, R>(
   params: {
     endpoint: string;
     yard?: string;
+    dispatch?: typeof fetchCrawlDocument;
     queryString: string;
     itemSchema: Schema.Schema<T, I, R>;
   } & Row52FetchOptions,
@@ -34,6 +37,7 @@ export function fetchRow52OData<T, I, R>(
     url,
     context: params.endpoint,
     yard: params.yard,
+    dispatch: params.dispatch,
     schema: row52ODataResponseSchema(params.itemSchema),
     headers: { Accept: "application/json" },
     retry: {
