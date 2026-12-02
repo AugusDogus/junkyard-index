@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { get, list, put } from "@vercel/blob";
 import { bristolIdentityReadback } from "./bristol-blob-identity";
 import {
+  bristolDeliveryPrefix,
+  type DeliveryPrefix,
   BristolReceipt,
   bristolReceiptName,
   bristolStepPrefix,
@@ -55,11 +57,12 @@ export function bristolDeliveryWriter(
   token: string,
   client: Pick<Client, "put"> = blob,
   mirror?: (pathname: string, bytes: Uint8Array) => void,
+  namespace: DeliveryPrefix = bristolDeliveryPrefix,
 ) {
   const invocation = randomUUID();
   return async (value: BristolReceipt) => {
     try {
-      const prefix = bristolStepPrefix(step);
+      const prefix = bristolStepPrefix(step, namespace);
       const body = JSON.stringify(BristolReceipt.parse(value));
       const path = prefix + invocation + "/" + bristolReceiptName(value);
       if (mirror) {
@@ -84,7 +87,7 @@ export function bristolDeliveryWriter(
       // Failing a crawl here would retry the yard. The native workflow supplies the
       // expected step independently; the judge rejects a missing plan or outcome.
       console.error(
-        "Could not persist a Bristol delivery receipt. Exclude this source step until its complete private receipts verify.",
+        `Could not persist a delivery receipt in ${namespace}. Exclude this source step until its complete private receipts verify.`,
       );
     }
   };
@@ -94,6 +97,7 @@ export async function captureBristolDeliveries(
   steps: readonly BristolStep[],
   token: string,
   client: Pick<Client, "get" | "list"> = blob,
+  namespace: DeliveryPrefix = bristolDeliveryPrefix,
 ) {
   if (!steps.length || steps.length > 256)
     throw Error("Expected 1 to 256 native Bristol chunk attempts");
@@ -102,7 +106,7 @@ export async function captureBristolDeliveries(
   const files = new Map<string, Uint8Array>();
   const results = [];
   for (const step of steps) {
-    const prefix = bristolStepPrefix(step);
+    const prefix = bristolStepPrefix(step, namespace);
     const receipts = [];
     const cursors = new Set<string>();
     let cursor: string | undefined;
@@ -170,7 +174,7 @@ export async function captureBristolDeliveries(
     } while (cursor);
     results.push({ prefix, receipts });
   }
-  return { deliveries: reconcileBristolDeliveries(results), files };
+  return { deliveries: reconcileBristolDeliveries(results, namespace), files };
 }
 
 export async function readBristolDeliveries(

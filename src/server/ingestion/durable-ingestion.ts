@@ -1,6 +1,9 @@
 import { scheduleBristolMirror } from "./bristol-forward-retention";
 import { bristolDeliveryWriter } from "./bristol-delivery-store";
-import type { BristolStep } from "./bristol-delivery-receipt";
+import {
+  tulsaDeliveryPrefix,
+  type BristolStep,
+} from "./bristol-delivery-receipt";
 import { EntityConflictError } from "workflow/internal/errors";
 import { VIN_CANONICAL_SEARCH_SCHEMA_VERSION } from "~/lib/search-index-schema";
 import { SearchIndexSchemaMarker } from "./search-index-schema-marker";
@@ -192,7 +195,15 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
               ? scheduleBristolMirror
               : undefined,
           )
-        : undefined;
+        : cursor.source === "chasencars" && step
+          ? bristolDeliveryWriter(
+              step,
+              env.BLOB_READ_WRITE_TOKEN,
+              undefined,
+              undefined,
+              tulsaDeliveryPrefix,
+            )
+          : undefined;
     await deliverCrawlEvidence(
       { url, key },
       cursor.source,
@@ -208,7 +219,7 @@ export async function runDurableSourceChunk<
 >(params: {
   runId: string;
   cursor: DurableCursorFor<Source>;
-  bristolStep?: BristolStep;
+  deliveryStep?: BristolStep;
   /** Whether the run may fetch from `cursor`'s hosts; absent, it always may. */
   mayFetch?: (cursor: DurableCursorFor<Source>) => boolean;
 }): Promise<
@@ -227,7 +238,7 @@ export async function runDurableSourceChunk<
 
   const fetched = await fetchWithCrawlEvidence(
     params.cursor,
-    params.bristolStep,
+    params.deliveryStep,
   ).catch(async (error: unknown) => {
     const deferral = ProviderChunkClock.deferralOf(error);
     if (deferral)

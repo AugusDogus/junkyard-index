@@ -25,13 +25,21 @@ export type BristolStep = { runId: string; stepId: string; attempt: number };
 
 export const bristolDeliveryPrefix = "rewrite/bristol-deliveries/v1/";
 
-export function bristolStepPrefix({ runId, stepId, attempt }: BristolStep) {
+export const tulsaDeliveryPrefix = "rewrite/tulsa-deliveries/v1/";
+export type DeliveryPrefix =
+  | typeof bristolDeliveryPrefix
+  | typeof tulsaDeliveryPrefix;
+
+export function bristolStepPrefix(
+  { runId, stepId, attempt }: BristolStep,
+  namespace: DeliveryPrefix = bristolDeliveryPrefix,
+) {
   if (!runId || !stepId || !Number.isSafeInteger(attempt) || attempt < 1)
     throw Error("Missing native Bristol source step identity");
   const key = createHash("sha256")
     .update(JSON.stringify([runId, stepId, attempt]))
     .digest("hex");
-  return bristolDeliveryPrefix + key + "/";
+  return namespace + key + "/";
 }
 
 export function bristolReceiptName(value: BristolReceipt) {
@@ -48,6 +56,7 @@ export function reconcileBristolDeliveries(
     prefix: string;
     receipts: readonly { pathname: string; body: unknown }[];
   }[],
+  namespace: DeliveryPrefix = bristolDeliveryPrefix,
 ) {
   const seenSteps = new Set<string>();
   const reports = new Map<string, BristolBatch>();
@@ -56,7 +65,8 @@ export function reconcileBristolDeliveries(
     throw Error("Bristol delivery proof needs 1 to 256 native chunk attempts");
   for (const { prefix, receipts } of steps) {
     if (
-      !/^rewrite\/bristol-deliveries\/v1\/[a-f0-9]{64}\/$/.test(prefix) ||
+      !prefix.startsWith(namespace) ||
+      !/^[a-f0-9]{64}\/$/.test(prefix.slice(namespace.length)) ||
       seenSteps.has(prefix)
     )
       throw Error("Duplicate or invalid native Bristol step");
