@@ -6,6 +6,15 @@ import { observeNativeSocket } from "./native-socket-observation";
 import type { BristolStep } from "./bristol-delivery-receipt";
 import type { HollanderstoresYard } from "./hollanderstores-yard-metadata";
 
+// Match the five measured, size-bounded private Basic receiver placements.
+const largeMiB = new Map<string, number>([
+  ["aabcoautoparts", 24],
+  ["flap", 26],
+  ["nwaupiautoparts", 32],
+  ["pascoauto", 27],
+  ["strickerauto", 50],
+]);
+
 type Phase = "opening" | "closing";
 
 export function observeHollanderCard(yard: HollanderstoresYard, phase: Phase) {
@@ -53,7 +62,11 @@ export function observeHollanderCard(yard: HollanderstoresYard, phase: Phase) {
     // The ordinary reader owns validation, retries and its complete body. Capture
     // holds that same buffer only until the source has accepted the operation.
     received: (raw: Uint8Array) => {
-      if (eligible && raw.byteLength <= 16 * 1024 * 1024) bytes = raw;
+      if (
+        eligible &&
+        raw.byteLength <= (largeMiB.get(yard.code) ?? 16) * 1024 * 1024
+      )
+        bytes = raw;
     },
     async retain(budget: CrawlBudget, step: BristolStep) {
       if (
