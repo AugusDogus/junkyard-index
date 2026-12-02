@@ -10,6 +10,7 @@ import { landingInventory } from "./src/landing-inventory.ts";
 import { readModelBuildInput } from "./src/model-publication.ts";
 import { storeMakeBuildInput } from "./src/make-build-input.ts";
 import { RegionPages } from "@junkyard-index/inventory/region-directory";
+import { readSiteCarSitemap } from "./src/site-car-sitemap.ts";
 import { MakeBoard } from "@junkyard-index/inventory/car-catalog";
 import { Config, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
@@ -58,6 +59,7 @@ const siteEnvironment = Effect.gen(function* () {
 
         return {
           ...facts,
+          carSitemap: yield* readSiteCarSitemap,
           modelCatalog: yield* readModelBuildInput,
           landing: {
             ...inventory,
@@ -75,6 +77,7 @@ const siteEnvironment = Effect.gen(function* () {
     PUBLIC_JUNKYARD_TELEMETRY_TOKEN: telemetry?.token ?? "",
     VITE_JUNKYARD_TELEMETRY_TOKEN: telemetry?.token ?? "",
     LANDING_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.landing)),
+    CAR_SITEMAP_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.carSitemap)),
     MODEL_CATALOG_SHA256: yield* storeMakeBuildInput(catalog.modelCatalog),
     MAKE_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.makes)),
     CARS_MAKE_BOARD: JSON.stringify(catalog.board),
