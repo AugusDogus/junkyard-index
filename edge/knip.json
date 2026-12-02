@@ -1,15 +1,30 @@
 {
-  "ignore": [".agents/**", "tools/oxlint/anti-slop/**"],
+  "ignore": [
+    ".agents/**",
+    "tools/oxlint/anti-slop/**"
+  ],
   "workspaces": {
-    ".": { "entry": [".dependency-cruiser.cjs"] },
+    ".": {
+      "entry": [
+        ".dependency-cruiser.cjs"
+      ]
+    },
     "tools/boundaries": {},
     "apps/hosted/cloud": {
-      "entry": ["alchemy.source-pause.ts", "alchemy.vinplus.ts"]
+      "entry": [
+        "alchemy.source-pause.ts",
+        "alchemy.vinplus.ts",
+        "alchemy.calton.ts"
+      ]
     },
     "apps/hosted/cloud/web": {
-      "entry": ["src/implementation/router.tsx"],
+      "entry": [
+        "src/implementation/router.tsx"
+      ],
       "ignoreIssues": {
-        "src/implementation/routeTree.gen.ts": ["types"]
+        "src/implementation/routeTree.gen.ts": [
+          "types"
+        ]
       }
     }
   }
