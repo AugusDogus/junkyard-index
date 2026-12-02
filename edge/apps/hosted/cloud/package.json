@@ -29,6 +29,7 @@
     "migrate": "bun src/migrate.ts",
     "seed:inventory": "bun src/seed-inventory.ts",
     "reconcile:inventory": "bun src/reconcile-inventory.ts",
+    "reconcile:yard-directory": "bun src/reconcile-yard-directory.ts",
     "seed:car-catalog": "bun src/seed-car-catalog.ts",
     "seed:yard-context": "bun src/seed-yard-context.ts",
     "seed:directory": "bun src/seed-directory.ts",

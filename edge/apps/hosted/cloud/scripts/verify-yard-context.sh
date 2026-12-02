@@ -33,7 +33,11 @@ reject() {
   grep -qF "$2" "$TEST_PG_SOCKET/rejected"
 }
 seed "$context" | grep -q "status: .seeded"
+# Attach raw inputs to a pre-migration bootstrap and verify the repeat is identical.
+"${db[@]}" -c "DELETE FROM inventory.native_yard_directory"
 seed "$context" | grep -q "already-seeded"
+seed "$context" | grep -q "already-seeded"
+test "$("${db[@]}" -c "SELECT jsonb_array_length(inputs) FROM inventory.native_yard_directory WHERE committed_at IS NULL")" = 1
 sed 's/"publishedAt":1/"publishedAt":2/' "$context" > "$TEST_PG_SOCKET/future"
 reject "$TEST_PG_SOCKET/future" "postdates the directory visibility snapshot"
 sed 's/"source":"aero"/"source":"unlisted-provider"/' "$context" > "$TEST_PG_SOCKET/unknown"

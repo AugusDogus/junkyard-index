@@ -20,6 +20,16 @@ import {
   scopedSourcePrior,
 } from "../src/publication/source.ts";
 
+import {
+  seedYardDirectory,
+  readDirectoryFixture,
+  verifyDirectoryFixture,
+} from "./published-yard-directory.ts";
+import {
+  DirectoryReconciliation,
+  reconcileAcceptedYardDirectory,
+} from "../src/publication/reconcile-directory.ts";
+
 const start = Date.parse("2026-08-11T09:00:00Z");
 
 const id = {
@@ -157,7 +167,34 @@ const verify = Effect.gen(function* () {
     [{ inventory: 0, projected: 0, published: 0 }],
   );
   yield* sql`ALTER TABLE search.facet_count DROP CONSTRAINT fixture_late_failure`;
+  yield* seedYardDirectory(start - 86400000);
+
+  const [bootstrap] = yield* Schema.decodeUnknownEffect(
+    Schema.Tuple([Schema.Struct({ inputs: Schema.Json })]),
+  )(yield* sql`SELECT inputs FROM inventory.native_yard_directory`);
+
+  const opening = yield* readDirectoryFixture;
+  assert.deepEqual(opening.statuses, [200, 404, 404, 404]);
+  assert.deepEqual(opening.entries, []);
+  yield* sql`ALTER TABLE inventory.native_yard_context ADD CONSTRAINT fixture_late_directory CHECK(code<>'B')`;
+  assert(Result.isFailure(yield* Effect.result(publishSourceCensus(id))));
+  assert.deepEqual(yield* readDirectoryFixture, opening);
+  assert.deepEqual(yield* sql`SELECT count(*)::int n FROM inventory.crawl_publication`, [{ n: 0 }]);
+  yield* sql`ALTER TABLE inventory.native_yard_context DROP CONSTRAINT fixture_late_directory`;
+  yield* sql`INSERT INTO inventory.yard(source,code,name,city,state,updated_at)
+    VALUES('pullapart','certificate-fault','Certificate fault','Dayton','OH',0)`;
+  yield* sql`INSERT INTO search.facet_count(source,location_code,service,make,make_aliases,year,color,vehicles)
+    VALUES('pullapart','certificate-fault','self-service','Ford',ARRAY['Ford'],2000,NULL,1)`;
+  assert(Result.isFailure(yield* Effect.result(publishSourceCensus(id))));
+  assert.deepEqual(yield* sql`SELECT count(*)::int n FROM inventory.crawl_publication`, [{ n: 0 }]);
+  assert.deepEqual(yield* sql`SELECT valid FROM search.default_count_receipt`, [{ valid: false }]);
+  yield* sql`DELETE FROM search.facet_count WHERE location_code='certificate-fault'`;
+  yield* sql`DELETE FROM inventory.yard WHERE code='certificate-fault'`;
   const r = yield* publishSourceCensus(id);
+  assert.deepEqual(yield* sql`SELECT valid FROM search.default_count_receipt`, [{ valid: true }]);
+  const closing = yield* readDirectoryFixture;
+  assert(plan.ordinaryClock);
+  verifyDirectoryFixture(closing, plan.ordinaryClock.commitStartedAt);
   assert.deepEqual(
     yield* sql`SELECT code,disposition,accepted FROM inventory.source_census_published_yard WHERE code IN ('empty','sealed') ORDER BY code`,
     [
@@ -176,6 +213,7 @@ const verify = Effect.gen(function* () {
   assert.equal(r.observed, 5000);
   assert.equal(r.yards, 3);
   assert.deepEqual(yield* publishSourceCensus(id), r);
+  assert.deepEqual(yield* readDirectoryFixture, closing);
   const counts = yield* sql<{ n: number }>`SELECT count(*)::integer AS n FROM search.vehicle`;
   assert.equal(counts[0]?.n, 5000);
   assert.deepEqual(yield* previousSourceYardCounts("pyp"), [
@@ -190,6 +228,41 @@ const verify = Effect.gen(function* () {
   assert.deepEqual(yield* sql`SELECT count(*)::integer AS n FROM inventory.source_census_vehicle`, [
     { n: 0 },
   ]);
+
+  // Reproduce a receipt committed before the directory projector was deployed.
+  const ordinaryClock = { commitStartedAt: start + 1000, publishedAt: start + 2000 };
+  yield* sql`UPDATE inventory.source_census SET plan=plan || ${JSON.stringify({ ordinaryClock })}::jsonb
+    WHERE source=${id.source} AND day=${id.day}::date AND run_id=${id.runId}`;
+  yield* sql`DELETE FROM inventory.native_yard_context`;
+  yield* sql`UPDATE inventory.native_yard_directory SET
+    inputs=${JSON.stringify(bootstrap.inputs)}::jsonb, committed_at=NULL,taxonomy=NULL,catalog=NULL`;
+  const proof = yield* Schema.decodeUnknownEffect(DirectoryReconciliation)({ identity: id, parts });
+
+  const damaged = yield* Schema.decodeUnknownEffect(DirectoryReconciliation)({
+    identity: id,
+    parts: [{ ...firstPart, observed: [] }, ...remainingParts],
+  });
+
+  assert(Result.isFailure(yield* Effect.result(reconcileAcceptedYardDirectory(damaged))));
+  yield* sql`UPDATE inventory.vehicle SET location_code=CASE location_code WHEN 'A' THEN 'B' ELSE 'A' END
+    WHERE vin IN ('VIN00000','VIN00001')`;
+  assert(Result.isFailure(yield* Effect.result(reconcileAcceptedYardDirectory(proof))));
+  yield* sql`UPDATE inventory.vehicle SET location_code=CASE location_code WHEN 'A' THEN 'B' ELSE 'A' END
+    WHERE vin IN ('VIN00000','VIN00001')`;
+  const applied = yield* reconcileAcceptedYardDirectory(proof);
+  assert.equal(applied.vehicles, 5000);
+  const repaired = yield* readDirectoryFixture;
+  verifyDirectoryFixture(repaired, ordinaryClock.commitStartedAt);
+  const revision = yield* sql`SELECT xmin::text FROM inventory.native_yard_directory`;
+
+  assert.deepEqual(yield* reconcileAcceptedYardDirectory(proof), applied);
+  assert.deepEqual(yield* readDirectoryFixture, repaired);
+  assert.deepEqual(yield* sql`SELECT xmin::text FROM inventory.native_yard_directory`, revision);
+  yield* sql`UPDATE inventory.native_yard_directory SET committed_at=${r.committedAt + 1}`;
+  assert(Result.isFailure(yield* Effect.result(reconcileAcceptedYardDirectory(proof))));
+  assert.deepEqual(yield* readDirectoryFixture, repaired);
+  yield* sql`UPDATE inventory.native_yard_directory SET committed_at=${r.committedAt}`;
+
   const dayMs = 86_400_000;
   // Seed a previously missing vehicle whose grace period ends just after the next claim.
   const missingSince = start - 2 * dayMs + 120_000;
