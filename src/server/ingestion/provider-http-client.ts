@@ -1,3 +1,7 @@
+import {
+  observeProviderDocument,
+  retainProviderDocument,
+} from "./ordinary-provider-receipts";
 import { fetchCrawlDocument } from "./crawl-traffic";
 import { Clock, Duration, Effect, Schedule, Schema } from "effect";
 import { ProviderRequestError } from "./errors";
@@ -74,6 +78,8 @@ export interface ProviderRequestGate {
 
 type ProviderRequestParams = {
   url: string;
+  /** Opt in only for a complete bounded UTF-8 parser input. */
+  receipt?: true;
   yard?: string;
   context: string;
   method?: "GET" | "POST";
@@ -227,25 +233,33 @@ function sendProviderRequest<A>(
       typeof params.headers === "function" ? params.headers() : params.headers;
     const response = yield* Effect.tryPromise({
       // Interrupting the request aborts the fetch as well as the timeout.
-      try: (interruption) =>
-        (params.dispatch ?? fetchCrawlDocument)(
-          params.url,
-          {
-            method: params.method ?? "GET",
-            redirect: params.redirect,
-            body: params.body,
-            headers: {
-              "User-Agent": DEFAULT_USER_AGENT,
-              Accept: "application/json,text/html;q=0.9,*/*;q=0.8",
-              ...requestHeaders,
+      try: (interruption) => {
+        const method = params.method ?? "GET";
+        const send = () =>
+          (params.dispatch ?? fetchCrawlDocument)(
+            params.url,
+            {
+              method,
+              redirect: params.redirect,
+              body: params.body,
+              headers: {
+                "User-Agent": DEFAULT_USER_AGENT,
+                Accept: "application/json,text/html;q=0.9,*/*;q=0.8",
+                ...requestHeaders,
+              },
+              signal: AbortSignal.any([
+                interruption,
+                AbortSignal.timeout(
+                  policy.timeoutMs + REQUEST_ABORT_BACKSTOP_MS,
+                ),
+              ]),
             },
-            signal: AbortSignal.any([
-              interruption,
-              AbortSignal.timeout(policy.timeoutMs + REQUEST_ABORT_BACKSTOP_MS),
-            ]),
-          },
-          params.yard,
-        ).then((response) => {
+            params.yard,
+          );
+        const sent = params.receipt
+          ? observeProviderDocument(params.url, method, params.body, send)
+          : send();
+        return sent.then((response) => {
           // Headers can arrive just before an interruption lands, and then
           // nothing reads this body: release it instead of holding the
           // connection. After the request resumes, its caller owns the body.
@@ -254,7 +268,8 @@ function sendProviderRequest<A>(
           if (interruption.aborted) release();
           else interruption.addEventListener("abort", release, { once: true });
           return response;
-        }),
+        });
+      },
       catch: (cause) =>
         cause instanceof DOMException && cause.name === "TimeoutError"
           ? timedOut(params.context, policy)
@@ -367,6 +382,11 @@ export function fetchProviderBody<A>(
         duration: Duration.millis(Math.max(0, timeLeftMs)),
         onTimeout: () => timedOut(params.context, policy),
       }),
+      Effect.tap((body) =>
+        params.receipt && typeof body === "string"
+          ? Effect.sync(() => retainProviderDocument(response, body))
+          : Effect.void,
+      ),
     );
   });
 }

@@ -1,3 +1,5 @@
+import type { OrdinaryCheckpoint } from "./ordinary-provider-receipts";
+import { ordinaryProviderSnapshotDigest } from "./ordinary-provider-archive";
 import { urgiisReceiptOnly, urgiisWinningRefs } from "./urgiis-receipt";
 import { loadIngestionSourceDays } from "./ingestion-source-days";
 import { createDurableWorkflowCursorStore } from "./durable-workflow-cursor-store";
@@ -831,6 +833,9 @@ export function createDurableIngestionRepository(
       requestedCursor: DurableCursorFor<Source>;
       fetched: FetchedDurableSourceChunk<NoInfer<Source>>;
       sealPypChunk?: SealPypChunk;
+      recordOrdinaryCheckpoint?: (
+        checkpoint: OrdinaryCheckpoint,
+      ) => Promise<void>;
     }): Promise<DurableSourceChunkResult<Source>> {
       const source = params.requestedCursor.source;
       if (params.fetched.cursor.source !== source) {
@@ -1189,6 +1194,24 @@ export function createDurableIngestionRepository(
         // one: a replay of the old cursor gets this checkpoint back from
         // getCheckpoint before it fetches.
         await deleteSuperseded();
+        if (params.recordOrdinaryCheckpoint) {
+          try {
+            await params.recordOrdinaryCheckpoint({
+              before: expectedCursor,
+              after: nextCursor,
+              pagesBefore: current.pagesProcessed,
+              pagesAfter: pagesProcessed,
+              snapshotSha256: ordinaryProviderSnapshotDigest(
+                params.fetched.vehicles,
+                observedVins,
+              ),
+            });
+          } catch {
+            console.warn(
+              `Private ${source} receipt could not be retained for ${id}. Its daily comparison is incomplete.`,
+            );
+          }
+        }
         return {
           cursor: next,
           status: params.fetched.status,

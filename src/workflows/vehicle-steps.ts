@@ -1,3 +1,4 @@
+import { providerReceiptEnabled } from "~/server/ingestion/ordinary-provider-receipt-store";
 import {
   observePypStep,
   pypFieldDay,
@@ -210,7 +211,8 @@ export async function runDurableSourceChunkStep<
       (cursor.source === "chesterfield" &&
         process.env.CHESTERFIELD_PASSIVE_CAPTURE === "true") ||
       (cursor.source === "chasencars" &&
-        process.env.TULSA_CRAWL_TIMING === "true")) &&
+        process.env.TULSA_CRAWL_TIMING === "true") ||
+      providerReceiptEnabled(cursor.source)) &&
     process.env.VERCEL_ENV === "production"
       ? getStepMetadata()
       : undefined;

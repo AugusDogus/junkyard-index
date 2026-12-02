@@ -1,0 +1,43 @@
+import type { BristolStep } from "./bristol-delivery-receipt";
+import { CENTRAL_ORIGIN } from "./central-yard-metadata";
+import { collectProviderReceipts } from "./ordinary-provider-receipts";
+import { retainPrivateCrawlBlob } from "./private-crawl-blob";
+
+const ORIGINS = new Map([["central", CENTRAL_ORIGIN]]);
+
+export function providerReceiptEnabled(source: string): boolean {
+  return (
+    ORIGINS.has(source) &&
+    process.env.VERCEL === "1" &&
+    process.env.VERCEL_ENV === "production" &&
+    process.env.ORDINARY_PROVIDER_RECEIPT_SOURCES?.split(",").includes(
+      source,
+    ) === true
+  );
+}
+
+export function configuredProviderReceipts(
+  source: string,
+  runId: string,
+  step: BristolStep | undefined,
+  token: string,
+) {
+  const origin = ORIGINS.get(source);
+  if (
+    !origin ||
+    !step ||
+    step.runId !== runId ||
+    !providerReceiptEnabled(source) ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+      runId,
+    ) ||
+    !step.stepId ||
+    step.stepId.length > 256 ||
+    !Number.isSafeInteger(step.attempt) ||
+    step.attempt < 1
+  )
+    return null;
+  return collectProviderReceipts(source, origin, step, (path, bytes) =>
+    retainPrivateCrawlBlob(path, bytes, token, "application/gzip", source),
+  );
+}
