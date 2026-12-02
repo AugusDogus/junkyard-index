@@ -18,7 +18,7 @@ const following = {
 
 // An operator selects a single registered interval for an entire collector
 // process. Receipt bodies and HTTP parameters cannot select its authority.
-export function registeredObservationPeriod(configured: string | undefined) {
+function registeredObservationPeriod(configured: string | undefined) {
   switch (configured) {
     case undefined:
     case "2026-12-01T00:00:00Z":
