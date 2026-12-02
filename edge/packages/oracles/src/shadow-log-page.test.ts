@@ -180,3 +180,41 @@ test("keeps unsupported values, coordinates, unreviewed fields and duplicate opt
     expect(sanitizedLog(ambiguous).requestBody).toBe("");
   }
 });
+
+test("corroborates an exact first-window offset response at its physical ordinal", () => {
+  const answer = {
+    offset: 0,
+    length: 24,
+    nbHits: 1,
+    exhaustiveNbHits: true,
+    hits: [{ objectID: id, extra: "private" }],
+  };
+
+  const log = (v: Schema.Json) => ({
+    ...raw,
+    responseBody: JSON.stringify({ results: [{}, v] }),
+  });
+
+  expect(compareShadowBatch(batch, log(answer))).toBe("complete");
+
+  const projected = sanitizedLog(log(answer));
+
+  expect(projected.responseBody).not.toContain("private");
+  expect(compareShadowBatch(batch, projected)).toBe("complete");
+  expect(projected.responseBody).toBe(sanitizedLog(raw).responseBody);
+
+  for (const changed of [
+    { ...answer, offset: 24 },
+    { ...answer, length: 100 },
+    { ...answer, page: 0, hitsPerPage: 24 },
+  ]) {
+    expect(compareShadowBatch(batch, log(changed))).toBe("partial");
+    expect(sanitizedLog(log(changed)).responseBody).toBe('{"results":[{},{}]}');
+  }
+
+  const clipped = log(answer);
+
+  expect(
+    compareShadowBatch(batch, { ...clipped, responseBody: clipped.responseBody.slice(0, -5) }),
+  ).toBe("partial");
+});

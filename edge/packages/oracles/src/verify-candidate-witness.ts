@@ -3,6 +3,7 @@ import { PgClient } from "@effect/sql-pg";
 import { search, SearchSpec } from "@junkyard-index/search";
 import { ConfigProvider, Effect, Redacted, Schema } from "effect";
 import { buyerHourFixture, vin } from "./buyer-hour-fixture.ts";
+import { sanitizedLog } from "./hourly-shadow-log.ts";
 import { candidateRelay } from "./candidate-relay.ts";
 import { digest, type SlotStore } from "./candidate-slot.ts";
 import { observeCandidate } from "./candidate-witness.ts";
@@ -13,8 +14,43 @@ const pg = process.env.TEST_CANDIDATE_PG;
 if (!pg || !/^postgresql:\/\/postgres@127\.0\.0\.1:[0-9]+\/postgres$/u.test(pg))
   throw Error("Set TEST_CANDIDATE_PG to the disposable loopback Postgres fixture.");
 
-const body = JSON.stringify(buyerHourFixture(0));
-const now = buyerHourFixture(0).source.capturedAt + 2;
+const fixture = buyerHourFixture(0);
+const [log, ...brackets] = fixture.logs.logs;
+const record = fixture.redis.bucket.records[0];
+const page = record?.submission.pages[0];
+
+if (!log || !record || !page) throw Error("Missing physical Algolia fixture.");
+
+const request = {
+  ...page.request,
+  indexName: "vehicles_newest",
+  query: "",
+  numericFilters: ["year>=2010"],
+};
+
+const archived = sanitizedLog({
+  ...log,
+  requestBody: JSON.stringify({ requests: [request] }),
+  responseBody: JSON.stringify({
+    results: [
+      { offset: 0, length: 24, nbHits: 1, exhaustiveNbHits: true, hits: [{ objectID: vin }] },
+    ],
+  }),
+});
+
+const body = JSON.stringify({
+  ...fixture,
+  redis: {
+    ...fixture.redis,
+    bucket: {
+      ...fixture.redis.bucket,
+      records: [{ ...record, submission: { ...record.submission, pages: [{ ...page, request }] } }],
+    },
+  },
+  logs: { ...fixture.logs, logs: [archived, ...brackets] },
+});
+
+const now = fixture.source.capturedAt + 2;
 const version = "3b9273e6-f19e-4095-92df-1cc362cf9caa";
 const token = "ab".repeat(32);
 
@@ -37,6 +73,12 @@ const server = Bun.serve({
       onExcessProperty: "error",
     });
 
+    assert.deepEqual(spec.terms, []);
+    assert.equal(spec.minimumYear, 2010);
+    assert.deepEqual(
+      { page: spec.page, hitsPerPage: spec.hitsPerPage },
+      { page: 0, hitsPerPage: 24 },
+    );
     sent++;
 
     const result = await Effect.runPromise(
@@ -126,7 +168,18 @@ try {
     observed.measured[0]?.result.hits.map((hit) => hit.objectID),
     [vin],
   );
-  assert.equal(observed.candidate.comparisons[0]?.currentEligibilityAgrees, true);
+  const comparison = observed.candidate.comparisons[0];
+
+  assert.equal(comparison?.currentEligibilityAgrees, true);
+  assert.equal(comparison?.workerMatchesSqlPage, true);
+  assert.deepEqual(
+    {
+      n: comparison?.independent.n,
+      missing: comparison?.independent.missing,
+      unexpected: comparison?.independent.unexpected,
+    },
+    { n: 1, missing: 0, unexpected: 0 },
+  );
   assert.equal(observed.measured.length, 1);
   assert.equal(observed.candidate.gatedDays, 0);
   assert.equal(sent, 1);
