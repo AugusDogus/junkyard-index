@@ -17,6 +17,7 @@
     "./bristol-archive": "./src/alshned/archive.ts",
     "./chesterfield-yards": "./src/chesterfield/yard.ts",
     "./chesterfield-archive": "./src/chesterfield/archive.ts",
+    "./calton-census": "./src/calton/census.ts",
     "./chasencars-documents": "./src/chasencars/documents.ts",
     "./chasencars-census": "./src/chasencars/census.ts",
     "./wrenchapart-census": "./src/wrenchapart/census.ts",
