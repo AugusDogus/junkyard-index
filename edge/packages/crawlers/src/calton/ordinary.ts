@@ -1,4 +1,10 @@
-import { createHash } from "node:crypto";
+import {
+  ordinaryArchivePrefix,
+  OrdinaryArchiveRelease,
+  ordinaryDocumentPath,
+  ordinarySha256,
+  readOrdinaryDocument,
+} from "../ordinary-document.ts";
 import { Effect, Schema } from "effect";
 import { CaltonDocuments, CaltonReceiptUnavailable, runCaltonCensus } from "./census.ts";
 import { CALTON_MAX_BODY_BYTES, CALTON_ORIGIN, caltonOwnedUrl } from "./html.ts";
@@ -13,12 +19,7 @@ const positive = Schema.Int.check(
 const timestamp = positive.check(Schema.isLessThanOrEqualTo(8_640_000_000_000_000));
 const day = Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/));
 
-export const CaltonOrdinaryRelease = Schema.Struct({
-  day,
-  candidateRunId: uuid,
-  legacyRunId: uuid,
-  manifestSha256: digest,
-});
+export const CaltonOrdinaryRelease = OrdinaryArchiveRelease;
 
 export type CaltonOrdinaryRelease = typeof CaltonOrdinaryRelease.Type;
 
@@ -56,16 +57,15 @@ export const CaltonOrdinaryManifest = Schema.Struct({
 export type CaltonOrdinaryManifest = typeof CaltonOrdinaryManifest.Type;
 
 export const CALTON_MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
-const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+const sha256 = ordinarySha256;
 
-const prefix = (release: CaltonOrdinaryRelease) =>
-  `archive/calton/${release.day}/${release.legacyRunId}/`;
+const prefix = (release: CaltonOrdinaryRelease) => ordinaryArchivePrefix("calton", release);
 
 export const caltonManifestKey = (release: CaltonOrdinaryRelease) =>
   prefix(release) + "manifest/" + release.manifestSha256;
 
 export function caltonDocumentPath(document: typeof CaltonOrdinaryDocument.Type) {
-  return "document/" + sha256(document.url) + "/" + document.sha256;
+  return ordinaryDocumentPath(document);
 }
 
 export function caltonDocumentKey(
@@ -166,22 +166,11 @@ export function replayCaltonOrdinary(
                 message: "Calton accepted body is missing from the sealed roster.",
               });
 
-            const bytes = yield* read(caltonDocumentKey(release, document), document.bytes);
-
-            if (bytes.byteLength !== document.bytes || sha256(bytes) !== document.sha256)
-              return yield* new CaltonReceiptUnavailable({
-                url,
-                message: "Calton R2 body differs from the winning ordinary response.",
-              });
-
-            return yield* Effect.try({
-              try: () => text(bytes),
-              catch: () =>
-                new CaltonReceiptUnavailable({
-                  url,
-                  message: "Calton accepted body contains malformed UTF-8.",
-                }),
-            });
+            return yield* readOrdinaryDocument(
+              document,
+              read(caltonDocumentKey(release, document), document.bytes),
+              (message) => new InvalidCaltonArchive({ message }),
+            );
           }).pipe(
             Effect.mapError(
               (cause) => new CaltonReceiptUnavailable({ url, message: cause.message }),

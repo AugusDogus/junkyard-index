@@ -24,7 +24,7 @@ const aboveChesterfield = [
   "vanderhaags",
 ];
 
-const aboveCalton = [
+const abovePratt = [
   ...aboveChesterfield,
   "chesterfield",
   "utpap",
@@ -64,11 +64,9 @@ const aboveCalton = [
   "kodak",
   "six03",
   "rohner",
-  "pratt",
-  "cars4parts",
-  "meeks",
-  "rmmdtp",
 ];
+
+const aboveCalton = [...abovePratt, "pratt", "cars4parts", "meeks", "rmmdtp"];
 
 const higherPriority = new Set([
   ...aboveCalton,
@@ -129,6 +127,10 @@ export function keepsWrenchApartVin(source: string) {
 
 export function keepsChesterfieldVin(source: string) {
   return aboveChesterfield.includes(source);
+}
+
+export function keepsPrattVin(source: string) {
+  return source === "upullitne" || abovePratt.includes(source);
 }
 
 export function keepsCaltonVin(source: string) {
