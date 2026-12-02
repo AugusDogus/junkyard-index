@@ -82,3 +82,31 @@ test("resolves exact service conjunctions, grants and year bounds from the store
     effectiveRequest({ ...p, effectiveHitsPerPage: 0 }, [])?.spec.hitsPerPage,
   ).toBe(0);
 });
+
+test("replays the corroborated text-free first page on the newest replica", () => {
+  const page = sampleHour().redis.bucket.records[0]?.submission.pages[0];
+  if (!page) throw Error("Missing fixture page");
+  const newest = {
+    ...page,
+    mounted: undefined,
+    request: {
+      ...page.request,
+      query: "",
+      indexName: "vehicles_newest" as const,
+    },
+  };
+  expect(effectiveRequest(newest, ["pyp"])).toMatchObject({
+    spec: { terms: [], page: 0, hitsPerPage: 24 },
+    hidden: ["pyp"],
+  });
+  for (const unsupported of [
+    { ...newest, request: { ...newest.request, query: "audi" } },
+    {
+      ...newest,
+      request: { ...newest.request, indexName: "vehicles_oldest" as const },
+    },
+    { ...newest, effectivePage: 1 },
+    { ...newest, effectiveHitsPerPage: 100 },
+  ])
+    expect(effectiveRequest(unsupported, [])).toBeNull();
+});

@@ -29,8 +29,14 @@ type Page = Paired["pages"][number];
 
 export function effectiveRequest(page: Page, blocked: Hidden) {
   const { request } = page;
+  // A text-free first page on the newest replica has the primary arrival order.
+  const firstNewest =
+    request.indexName === "vehicles_newest" &&
+    !request.query?.trim() &&
+    page.effectivePage === 0 &&
+    page.effectiveHitsPerPage === 24;
   if (
-    request.indexName !== "vehicles" ||
+    (request.indexName !== "vehicles" && !firstNewest) ||
     page.effectivePage > 1000 ||
     (blocked.length > 0 && page.effectiveHitsPerPage > 100)
   )

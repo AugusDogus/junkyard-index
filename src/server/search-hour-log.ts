@@ -8,7 +8,7 @@ import { z } from "zod/v4";
 import {
   decodeWire,
   requestBatch,
-  rawPage,
+  physicalPage,
   wireShape,
 } from "~/lib/search-shadow-page";
 import { INGESTION_SOURCES } from "~/lib/ingestion-source";
@@ -122,7 +122,7 @@ function redact(row: z.infer<typeof entry>): z.infer<typeof retained> {
       ? JSON.stringify({
           results: ans.data.results.map((v, i) => {
             if (!panel?.[i]) return {};
-            const p = rawPage.safeParse(v);
+            const p = physicalPage.safeParse(v);
             return p.success ? p.data : {};
           }),
         })

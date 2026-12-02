@@ -167,3 +167,35 @@ test("preserves multiplicity, closest archive brackets and exhausted pagination"
     pageLimitReached: true,
   });
 });
+
+test("archives a complete first-24 offset answer without expanding the receipt format", () => {
+  const offset = {
+    offset: 0,
+    length: 24,
+    nbHits: 1,
+    hits: [{ objectID: vin, email: "private-email" }],
+    exhaustive: { nbHits: false },
+  };
+  const one = (answer: unknown) =>
+    projectLogPage(
+      {
+        logs: [
+          { ...row, answer: JSON.stringify({ results: [answer, {}, {}] }) },
+        ],
+      },
+      0,
+      eligible,
+    ).within[0];
+
+  const physical = one(offset);
+  expect(physical?.responseBody).toBe(
+    projectLogPage({ logs: [row] }, 0, eligible).within[0]?.responseBody,
+  );
+  expect(physical?.responseBody).not.toContain("private");
+  for (const other of [
+    { ...offset, offset: 24 },
+    { ...offset, length: 25 },
+    { ...offset, page: 0, hitsPerPage: 24 },
+  ])
+    expect(one(other)?.responseBody).toBe('{"results":[{},{},{}]}');
+});
