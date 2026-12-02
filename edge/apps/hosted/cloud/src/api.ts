@@ -172,7 +172,7 @@ export default Api.make(
           );
 
         const directory = yard
-          ? readYardPage(path, yard)
+          ? readYardPage(yard)
           : slug
             ? readLegacyInventory(slug)
             : catalog === "cars"

@@ -22,6 +22,7 @@ import { Clock, Effect, Option, Predicate, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { getSessionCookie } from "better-auth/cookies";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
+import { Slug } from "@junkyard-index/inventory/slug";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
@@ -401,8 +402,12 @@ const serve = Effect.fnUntraced(function* (
 
   const assets = yield* decodeBinding(env.ASSETS);
 
-  if (YardDetailRoute.parse(path)) {
-    const lookup = yield* api.readInventory(new Request(url, { redirect: "manual" }));
+  const yard = YardDetailRoute.parse(path);
+
+  if (yard) {
+    const lookupUrl = new URL(url);
+    lookupUrl.pathname = yard.path;
+    const lookup = yield* api.readInventory(new Request(lookupUrl, { redirect: "manual" }));
 
     if (lookup.status === 200) {
       const wire = yield* Effect.tryPromise({
@@ -451,8 +456,11 @@ const serve = Effect.fnUntraced(function* (
     if (page) return page;
   }
 
-  if (/^\/(?:chains|junkyards)\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(path)) {
-    url.pathname = path + "/index.html";
+  const directory = /^(\/(?:chains|junkyards)\/)([^/]+)$/u.exec(path);
+  const directorySlug = directory?.[2] && Slug.decodeUnreserved(directory[2]);
+
+  if (directory?.[1] && directorySlug && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(directorySlug)) {
+    url.pathname = directory[1] + directorySlug + "/index.html";
     const page = yield* fetchBinding(assets, url, request.method);
 
     if (page.status !== 404) return page;
