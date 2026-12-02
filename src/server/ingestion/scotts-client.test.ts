@@ -2,16 +2,27 @@ import { afterEach, expect, test } from "bun:test";
 import { Effect, Fiber } from "effect";
 import { fetchScottsPage } from "./scotts-client";
 import { SCOTTS_ROOT } from "./scotts-yard-metadata";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
+import {
+  deferralForRefusal,
+  deferralForTimeout,
+  SHARED_REFUSALS,
+} from "./provider-refusal-test-support";
+import { SHARED_LANE_DEFERRAL_COOLDOWN } from "./shared-provider-host";
 
 const original = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = original;
 });
 
-test("Scotts refuses denial, rate limit, redirect, partial body and invalid UTF-8 without retry", async () => {
+// HTTP 429 defers instead (see the shared refusal tests below).
+test("Scotts refuses denial, redirect, partial body and invalid UTF-8 without retry", async () => {
   const responses = [
     new Response("denied", { status: 403 }),
-    new Response("limited", { status: 429, headers: { "retry-after": "300" } }),
     new Response("moved", {
       status: 302,
       headers: { location: "https://example.com" },
@@ -91,4 +102,42 @@ test("Scotts interruption aborts transport and releases a stalled response reade
   expect(signal).toMatchObject({ aborted: true });
   expect(cancelled).toBe(true);
   expect(stream.locked).toBe(false);
+});
+
+// Dec 1: the URG AWS lane Scott's shares answered 503 from 07:33 to about
+// 11:40 and Scott's failed its attempts. HTTP 429, a 5xx and a 20 s timeout now
+// defer the chunk through the shared client with the shared-lane cooldown.
+test.each(SHARED_REFUSALS)(
+  "Scotts $label defers through the shared refusal path",
+  async (refusal) => {
+    const { deferral, requests, released } = await deferralForRefusal(
+      fetchScottsPage(SCOTTS_ROOT),
+      refusal,
+    );
+    expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+    if (!(deferral instanceof ProviderRefusedDeferred)) return;
+    expect(deferral.failure).toBeInstanceOf(ProviderFailure);
+    expect(deferral.failure.fault).toEqual(refusal.fault);
+    expect(ProviderChunkClock.cooldownOf(deferral)).toEqual({
+      ...SHARED_LANE_DEFERRAL_COOLDOWN,
+      retryAfterMs: refusal.fault.retryAfterMs ?? 0,
+    });
+    expect(requests).toBe(1);
+    expect(released).toBe(true);
+  },
+);
+
+test("a Scotts page that does not answer in 20 s defers through the shared timeout path", async () => {
+  const { deferral, requests, aborted } = await deferralForTimeout(
+    fetchScottsPage(SCOTTS_ROOT),
+    20_000,
+  );
+  expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(deferral?.message).toContain("timed out");
+  expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
+    ...SHARED_LANE_DEFERRAL_COOLDOWN,
+    retryAfterMs: 0,
+  });
+  expect(requests).toBe(1);
+  expect(aborted).toBe(true);
 });
