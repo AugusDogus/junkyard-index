@@ -1,4 +1,5 @@
 import { MakeRoutes, resolveMake } from "@junkyard-index/inventory/make-route";
+import { Slug } from "@junkyard-index/inventory/slug";
 import { Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 
@@ -18,22 +19,13 @@ export const fetchSiteAsset = (
     catch: () => new SiteAssetUnavailable(),
   });
 
-// Vercel normalizes percent-encoded unreserved characters before lookup.
-export function unreservedSegment(requested: string) {
-  return requested.replace(/%([0-9a-f]{2})/giu, (escape, hex: string) => {
-    const character = String.fromCharCode(Number.parseInt(hex, 16));
-
-    return /^[a-z0-9._~-]$/iu.test(character) ? character : escape;
-  });
-}
-
 export const serveMakePage = Effect.fnUntraced(function* (
   assets: { fetch(request: Request): Promise<Response> },
   url: URL,
   requested: string,
   method: string,
 ) {
-  const slug = unreservedSegment(requested);
+  const slug = Slug.decodeUnreserved(requested);
 
   if (/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(slug)) {
     const page = yield* fetchSiteAsset(assets, url, "/cars/" + slug + "/index.html", method);
