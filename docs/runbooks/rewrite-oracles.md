@@ -618,15 +618,16 @@ playback, reduced motion, FAQ and the home search form. A pass covers the record
 guest pages. Live Worker HTTP behavior, authenticated navigation, the photo relay
 and Lighthouse have separate gates.
 
-### Private mobile directory measurements
+### Private Lighthouse measurements
 
 For a browser measurement on the private Marketing Worker, set the rollout
 grant's optional `pages` array to the exact directory paths in the sample.
 For example, `["/pricing", "/cars/ford"]` permits those two documents for
-the grant's existing 15-minute lifetime. Directory entries may name one
-lowercase slug under `/cars`, `/junkyards` or `/chains`. Use an empty
-`queries` array for a directory-only run. Keep the bearer on the measurement
-VM and supply only its SHA-256 in the deployment configuration.
+the grant's existing 15-minute lifetime. For model and yard detail pages,
+name the complete path, such as `/junkyards/michigan/parts-galore-detroit`.
+A chain entry accepts one slug. Set `queries` to `[]` when measuring only
+public pages. Keep the bearer on the measurement VM and supply only its
+SHA-256 in the deployment configuration.
 
 Record both serving deployments and alternate five fresh browser profiles per
 side on the same idle VM. Retain the reports, scores and network results for
