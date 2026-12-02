@@ -1,3 +1,4 @@
+import { urgiisReceiptOnly, urgiisWinningRefs } from "./urgiis-receipt";
 import { loadIngestionSourceDays } from "./ingestion-source-days";
 import { createDurableWorkflowCursorStore } from "./durable-workflow-cursor-store";
 import { IngestionDay } from "./ingestion-day";
@@ -975,6 +976,9 @@ export function createDurableIngestionRepository(
             ...(params.fetched.chesterfieldReceipt
               ? { chesterfieldReceipt: params.fetched.chesterfieldReceipt }
               : {}),
+            ...(params.fetched.urgiisReceipt && {
+              urgiisReceipt: params.fetched.urgiisReceipt,
+            }),
             observedVins,
             ...(yardChecks.length > 0 ? { yardChecks } : {}),
             ...(params.fetched.restart ? { restart: true } : {}),
@@ -987,11 +991,23 @@ export function createDurableIngestionRepository(
           staged.push(pathname);
           inventorySnapshot = { pathname, chunk };
         }
+        if (!staged.length && params.fetched.urgiisReceipt)
+          staged.push(
+            urgiisReceiptOnly(params.runId, params.fetched.urgiisReceipt),
+          );
         if (params.fetched.checkpointState !== undefined) {
           statePathname = await snapshotStore.putCheckpointState({
             runId: params.runId,
             source,
             state: params.fetched.checkpointState,
+            ...(source === "urgiis" &&
+              terminal &&
+              params.fetched.urgiisReceipt && {
+                urgiisManifest: urgiisWinningRefs([
+                  ...parseSnapshotChunks(current.snapshotChunks),
+                  ...staged,
+                ]),
+              }),
           });
           staged.push(statePathname);
         }

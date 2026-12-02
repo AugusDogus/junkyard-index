@@ -85,6 +85,7 @@ export interface UrgiisStreamResult {
   observedVins: string[];
   accounting: ConnectorChunkAccounting;
   checkpointState?: UrgiisCensus;
+  seed?: { path: string; stateHash: string } | null;
 }
 function parseEntry(
   raw: string,
@@ -193,6 +194,14 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
       wallNow,
       options,
     );
+    if (cursor.startedAt === null)
+      result.seed =
+        resumed.cursor.statePath && resumed.cursor.stateHash
+          ? {
+              path: resumed.cursor.statePath,
+              stateHash: resumed.cursor.stateHash,
+            }
+          : null;
     cursor = resumed.cursor;
     const resumedCursor = cursor;
     let census = resumed.census;
@@ -562,6 +571,10 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
         if (Option.isNone(read)) break;
         const response = read.value;
         if (response._tag === "Left") {
+          if (response.left.kind === "receipt") {
+            yield* blockTenant(response.left.message, null);
+            break;
+          }
           const paused = yield* pauseFor(response.left);
           if (paused) return paused;
           yield* response.left.kind === "blocked"
@@ -761,7 +774,7 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
       const failRead = (error: UrgiisError, bytes: number) =>
         Effect.gen(function* () {
           const failedAt = now;
-          if (error.kind === "blocked")
+          if (error.kind === "blocked" || error.kind === "receipt")
             return yield* blockTenant(error.message, bytes);
           if (endsStreak)
             return yield* blockTenant(

@@ -16,6 +16,7 @@ import {
   tulsaDeliveryPrefix,
   type BristolStep,
 } from "./bristol-delivery-receipt";
+import { retainUrgiisCompletion } from "./urgiis-completion";
 import { EntityConflictError } from "workflow/internal/errors";
 import { VIN_CANONICAL_SEARCH_SCHEMA_VERSION } from "~/lib/search-index-schema";
 import { SearchIndexSchemaMarker } from "./search-index-schema-marker";
@@ -57,6 +58,11 @@ import { validateDurableSourceRuns } from "./durable-source-validation";
 import { CrawlTraffic, crawlTraffic } from "./crawl-traffic";
 import { observeCrawlHttp } from "./crawl-http-observer";
 import { deliverCrawlEvidence } from "./crawl-evidence-delivery";
+import {
+  saveUrgiisChunk,
+  urgiisOrdinaryConfig,
+  type UrgiisRun,
+} from "./urgiis-ordinary";
 import { fetchDurableSourceChunk } from "./durable-source-fetch";
 import { IngestionDay } from "./ingestion-day";
 import type { IngestionPassPlan } from "./ingestion-pass-orchestrator";
@@ -122,6 +128,14 @@ export async function prepareDurableIngestionWakeup(
 }
 
 export function startManualDurableIngestionRun(source: DurableIngestionSource) {
+  if (source === "urgiis") {
+    const day = urgiisOrdinaryConfig()?.day;
+    const now = new Date();
+    if (day === IngestionDay.key(now) || day === now.toISOString().slice(0, 10))
+      throw new Error(
+        "The scheduled URG run owns today's enrolled yards. Wait for its ordinary run to finish and the observation day to close.",
+      );
+  }
   return repository.startManualRun(source);
 }
 
@@ -180,25 +194,30 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
   cursor: DurableCursorFor<Source>,
   step?: BristolStep,
   row52Run?: Row52Run,
+  urgiisRun?: UrgiisRun,
 ) {
   const fetchChunk = async () => {
     if (cursor.source !== "chesterfield" || !step)
-      return fetchDurableSourceChunk(cursor, row52Run, step);
+      return fetchDurableSourceChunk(cursor, row52Run, step, urgiisRun);
     const ports = configuredChesterfieldArchive(
       step.runId,
       env.BLOB_READ_WRITE_TOKEN,
     );
-    if (!ports) return fetchDurableSourceChunk(cursor, row52Run, step);
+    if (!ports) return fetchDurableSourceChunk(cursor, row52Run, step, urgiisRun);
     const { value, receipt } = await captureChesterfieldChunk(
       step,
       wireHash(JSON.stringify(cursor)),
       ports,
-      () => fetchDurableSourceChunk(cursor, row52Run, step),
+      () => fetchDurableSourceChunk(cursor, row52Run, step, urgiisRun),
     );
     return receipt ? { ...value, chesterfieldReceipt: receipt } : value;
   };
   const url = env.CRAWL_EVIDENCE_URL;
   const key = env.CRAWL_EVIDENCE_KEY;
+  if (urgiisRun && (!url || !key))
+    throw new Error(
+      "URG ordinary ownership requires the independent Vercel crawl traffic collector.",
+    );
   if (!url && !key) return fetchChunk();
   if (!url || !key) {
     console.error(
@@ -208,8 +227,10 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
   }
   observeCrawlHttp();
   const traffic = new CrawlTraffic();
+  let fetched;
+  let reports;
   try {
-    return await crawlTraffic.run(traffic, () => fetchChunk());
+    fetched = await crawlTraffic.run(traffic, fetchChunk);
   } finally {
     const record =
       cursor.source === "alshned" && step
@@ -235,7 +256,7 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
                 : tulsaDeliveryPrefix,
             )
           : undefined;
-    await deliverCrawlEvidence(
+    reports = await deliverCrawlEvidence(
       { url, key },
       cursor.source,
       traffic.rows(),
@@ -243,6 +264,12 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
       record,
     );
   }
+  if (urgiisRun && fetched.urgiisChunk && reports)
+    fetched.urgiisReceipt = await saveUrgiisChunk(urgiisRun, {
+      ...fetched.urgiisChunk,
+      reportIds: reports,
+    });
+  return fetched;
 }
 
 export async function runDurableSourceChunk<
@@ -276,8 +303,24 @@ export async function runDurableSourceChunk<
             .slice(0, 10),
         }
       : undefined;
+  const config =
+    params.cursor.source === "urgiis" ? urgiisOrdinaryConfig() : null;
+  const scheduled = config ? await repository.getRun(params.runId) : null;
+  if (
+    config &&
+    (scheduled?.scheduleKey === config.day ||
+      new Date().toISOString().slice(0, 10) === config.day) &&
+    (scheduled?.source !== "urgiis" || scheduled.scheduleKey !== config.day)
+  )
+    throw new Error(
+      "URG ordinary receipts require a scheduled single-source run.",
+    );
+  const urgiisRun =
+    config && scheduled?.scheduleKey === config.day
+      ? { ...config, runId: params.runId, schedule: scheduled.scheduleKey }
+      : undefined;
   const fetchChunk = () =>
-    fetchWithCrawlEvidence(params.cursor, params.deliveryStep, row52Run);
+    fetchWithCrawlEvidence(params.cursor, params.deliveryStep, row52Run, urgiisRun);
   let sealPypChunk: SealPypChunk | undefined;
   const capture = async () => {
     const key = env.PYP_NATIVE_ARCHIVE_KEY;
@@ -469,14 +512,32 @@ export async function reportDurableProviderStatus(runId: string) {
   if (process.env.VERCEL_ENV !== "production") return;
   const run = await repository.getRun(runId);
   if (!isIngestionSource(run.source)) return;
+  const published =
+    run.inventoryPublishedAt !== null &&
+    parseAcceptedSources(run.acceptedSources).includes(run.source);
+  if (published && run.source === "urgiis") {
+    try {
+      const config = urgiisOrdinaryConfig();
+      if (config && run.scheduleKey === config.day) {
+        const source = (await repository.getSourceRuns(runId)).find(
+          (row) => row.source === "urgiis",
+        );
+        if (!source) throw new Error("Missing URG source run");
+        await retainUrgiisCompletion(run, source, snapshotStore, config.budget);
+      }
+    } catch (cause) {
+      console.error(
+        "Could not retain the accepted URG manifest for %s. Retry urgiis-published-digest.ts with --retain before the next publication.",
+        runId,
+        cause,
+      );
+    }
+  }
   if (!env.BETTERSTACK_API_TOKEN) {
     throw new Error(
       "BETTERSTACK_API_TOKEN is required to report provider status in production. Set it to a Better Stack Uptime API token.",
     );
   }
-  const published =
-    run.inventoryPublishedAt !== null &&
-    parseAcceptedSources(run.acceptedSources).includes(run.source);
   await BetterStackProviders.report({
     providers: betterStackProviders,
     apiToken: env.BETTERSTACK_API_TOKEN,

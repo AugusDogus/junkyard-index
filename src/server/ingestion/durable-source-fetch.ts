@@ -19,7 +19,9 @@ import { streamHarrysInventory } from "./harrys-connector";
 import { streamBudgetInventory } from "./budget-connector";
 import { streamHeavytruckpartsInventory } from "./heavytruckparts-connector";
 import { streamVinplusInventory } from "./vinplus-connector";
-import { streamUrgiisInventoryFromProvider } from "./urgiis-connector";
+import { captureUrgiisChunk, type UrgiisRun } from "./urgiis-ordinary";
+import { readUrgiisPage } from "./urgiis-client";
+import { streamUrgiisInventory } from "./urgiis-connector";
 import { streamCstruckInventory } from "./cstruck-connector";
 import { streamByotInventoryFromProvider } from "./byot-connector";
 import {
@@ -163,6 +165,7 @@ type OnVehicleBatch = (
 interface FetchContext {
   deliveryStep?: BristolStep;
   row52Run?: Row52Run;
+  urgiisRun?: UrgiisRun;
   maxPages: number;
   onBatch: OnVehicleBatch;
   onYards: OnYards;
@@ -844,36 +847,61 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.vehiclesByVin,
       context.yardsByCode,
     ),
-  urgiis: async (cursor, context) =>
-    toFetchedChunk(
-      await runIngestionEffect(
-        streamUrgiisInventoryFromProvider({
-          startCursor: cursor,
-          previousCursor:
-            cursor.startedAt === null
-              ? await loadUrgiisPublishedCursor(db)
-              : null,
-          loadCensus: async (path) =>
-            (
-              await IngestionSnapshotStore.vercelBlob(
-                env.BLOB_READ_WRITE_TOKEN,
-              ).load(path)
-            ).checkpointState,
-          maxPages: context.maxPages,
-          onBatch: context.onBatch,
-          onYards: context.onYards,
-        }).pipe(
-          Effect.tap((result) =>
-            Effect.sync(() => {
-              for (const warning of result.warnings) console.warn(warning);
-            }),
-          ),
+  urgiis: async (cursor, context) => {
+    const run = context.urgiisRun;
+    const capture = run ? captureUrgiisChunk(run, cursor.checksum) : undefined;
+    const result = await runIngestionEffect(
+      streamUrgiisInventory({
+        readPage: (url, tenant) =>
+          readUrgiisPage(url, tenant, capture?.document),
+        startCursor: cursor,
+        previousCursor:
+          cursor.startedAt === null
+            ? await loadUrgiisPublishedCursor(db)
+            : null,
+        loadCensus: async (path) =>
+          (
+            await IngestionSnapshotStore.vercelBlob(
+              env.BLOB_READ_WRITE_TOKEN,
+            ).load(path)
+          ).checkpointState,
+        maxPages: context.maxPages,
+        onBatch: context.onBatch,
+        onYards: context.onYards,
+      }).pipe(
+        Effect.tap((result) =>
+          Effect.sync(() => {
+            for (const warning of result.warnings) console.warn(warning);
+          }),
         ),
       ),
+    );
+    const fetched = toFetchedChunk<"urgiis", typeof cursor>(
+      result,
       (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+    if (!run || !capture) return fetched;
+    return {
+      ...fetched,
+      urgiisChunk: {
+        version: 1,
+        runId: run.runId,
+        schedule: run.schedule,
+        senders: run.senders,
+        ...(result.seed !== undefined && { seed: result.seed }),
+        before: cursor.checksum,
+        after: fetched.cursor.checksum,
+        beforeState: cursor.stateHash,
+        afterState: fetched.cursor.stateHash,
+        runKind: fetched.cursor.runKind ?? "incremental",
+        phase: fetched.cursor.phase,
+        completed: fetched.cursor.completed,
+        attempts: capture.attempts,
+      },
+    };
+  },
   allied: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(
@@ -1890,6 +1918,7 @@ export async function fetchDurableSourceChunk<
   cursor: DurableCursorFor<Source>,
   row52Run?: Row52Run,
   deliveryStep?: BristolStep,
+  urgiisRun?: UrgiisRun,
 ): Promise<FetchedDurableSourceChunk<Source>> {
   const vehiclesByVin = new Map<string, CanonicalVehicle>();
   const yardsByCode = new Map<string, Yard>();
@@ -1909,6 +1938,7 @@ export async function fetchDurableSourceChunk<
     getDurableSourceFetcher(cursor.source)(cursor, {
       row52Run,
       deliveryStep,
+      urgiisRun,
       maxPages,
       onBatch,
       onYards,

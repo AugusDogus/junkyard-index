@@ -582,3 +582,9 @@ across 433 files, then exits 143. Every one of those files subsequently passes i
 directory chunks, each with exit 0. Final affected checks cover the later tenant
 contracts, exact supplier literal and qualification fixtures. No test timeout or
 admission threshold was increased.
+
+## Ordinary Worker-origin qualification
+
+`URGIIS_ORDINARY_SENDERS` selects a UTC day and physical yard, for example `{"day":"YYYY-MM-DD","senders":{"stroud":"cloudflare"}}`. The scheduled connector still decides the frontier and owns the normal provider lease. Each selected request uses exactly one sender and requires matching ownership in CrawlReceipts plus both shared budgets. Choose `vercel` for a control day. A missing receipt can be recovered by its original attempt ID without taking another yard turn. An unavailable permit, owner or unconfirmed response holds the yard. The winning cursor CAS stores immutable receipt references. Its published terminal census selects the completion manifest.
+
+Compile the prior accepted route set locally with `bun scripts/rewrite/urgiis-policy.ts <accepted-state.json.gz> <accepted-cursor.json> <physical yard>`. Reconstruct the winning published digest on the operator host with `bun scripts/rewrite/urgiis-published-digest.ts <run UUID>` before the following publication prunes the old census. Use the native deployment's `docs/runbooks/urgiis-ordinary-origin.md` for the ownership write, closed-day evidence and budget limits. Coordinate production release with the scheduled owner. Keep Eagle and Higgins on their existing native publication holds.

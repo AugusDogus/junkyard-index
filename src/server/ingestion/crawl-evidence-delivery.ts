@@ -15,6 +15,8 @@ export async function deliverCrawlEvidence(
   post: (input: string, init: RequestInit) => Promise<Response> = fetch,
   record?: (value: BristolReceipt) => Promise<void>,
 ) {
+  const delivered: string[] = [];
+  let complete = true;
   const batches = Array.from(
     { length: Math.ceil(rows.length / 256) },
     (_, i) => ({
@@ -69,10 +71,13 @@ export async function deliverCrawlEvidence(
       }
     }
     if (record) await record({ kind: "terminal", id, attempts });
+    if (!failure) delivered.push(id);
     if (failure) {
+      complete = false;
       console.error(
         `Crawl evidence delivery failed for ${source}, report ${id} (${failure}). Exclude this observation period from rate comparisons and check the collector. The crawl result is preserved.`,
       );
     }
   }
+  return complete ? delivered : null;
 }

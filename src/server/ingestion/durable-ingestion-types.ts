@@ -1,4 +1,5 @@
 import type { ChesterfieldChunkReceipt } from "./chesterfield-chunk-receipt";
+import type { UrgiisChunkReceipt } from "./urgiis-receipt";
 import type { YardCheckReport } from "~/lib/yard-check";
 import type { ConnectorChunkStatus } from "./connector-chunk";
 import type { IngestionSource } from "~/lib/ingestion-source";
@@ -115,6 +116,8 @@ export interface FetchedDurableSourceChunk<
   duplicateVehicles: number;
   rejectedVehicles: number;
   errors: string[];
+  urgiisChunk?: Omit<UrgiisChunkReceipt, "reportIds">;
+  urgiisReceipt?: { sha256: string; size: number };
   vehicles: CanonicalVehicle[];
   yards: Yard[];
   observedVins?: string[];
