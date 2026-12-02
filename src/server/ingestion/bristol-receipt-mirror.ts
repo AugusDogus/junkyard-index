@@ -26,7 +26,7 @@ const receipt = new RegExp(
     ")\\.json$",
 );
 const rehearsal = new RegExp(
-  "^rewrite/bristol-rehearsal/v2/(?:plan|" + uuid + ")\\.json$",
+  "^rewrite/bristol-rehearsal/(?:v2|v3)/(?:plan|" + uuid + ")\\.json$",
 );
 const archiveOrigin =
   "https://junkyard-index-bristol-archive.augusdogus.workers.dev";

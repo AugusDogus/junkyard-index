@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+  decemberRehearsalPath,
   rehearseBristolRetention,
   rehearsalPath,
 } from "./bristol-retention-rehearsal";
@@ -342,4 +343,32 @@ test("expiry at each network boundary prevents the next side effect and success"
     });
     expect(stages).toEqual(ordered.slice(0, ordered.indexOf(stage) + 1));
   }
+});
+
+test("the December rehearsal has separate objects and never reopens the expired route", async () => {
+  const { deps, blobs, archived } = fixture();
+  deps.now = () => deadline + 1;
+  expect((await rehearseBristolRetention(request(), deps)).status).toBe(410);
+  expect((await rehearseBristolRetention(request(), deps, "v3")).status).toBe(
+    404,
+  );
+  expect(
+    (await rehearseBristolRetention(request(decemberRehearsalPath), deps))
+      .status,
+  ).toBe(404);
+  const run = () =>
+    rehearseBristolRetention(request(decemberRehearsalPath), deps, "v3");
+  expect(await (await run()).json()).toEqual({
+    result: "verified",
+    verifiedObjects: 2,
+    noCredit: true,
+  });
+  expect(
+    [...blobs.keys()].every((name) =>
+      name.startsWith("rewrite/bristol-rehearsal/v3/"),
+    ),
+  ).toBe(true);
+  expect(archived.size).toBe(2);
+  deps.now = () => Date.parse("2026-12-03T00:00:00Z");
+  expect((await run()).status).toBe(410);
 });

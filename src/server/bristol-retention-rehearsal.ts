@@ -13,7 +13,15 @@ import { boundedBody } from "./rewrite-receipts/http";
 
 export const rehearsalPath =
   "/api/internal/rewrite/bristol/v2/retention-rehearsal";
-const expires = Date.parse("2026-12-02T00:00:00Z");
+export const decemberRehearsalPath =
+  "/api/internal/rewrite/bristol/v3/retention-rehearsal";
+const rehearsals = {
+  v2: { path: rehearsalPath, expires: Date.parse("2026-12-02T00:00:00Z") },
+  v3: {
+    path: decemberRehearsalPath,
+    expires: Date.parse("2026-12-03T00:00:00Z"),
+  },
+} as const;
 const id = "a9000000-0000-4000-8000-000000000001";
 const samples: readonly BristolReceipt[] = [
   { kind: "plan", batches: [{ id, rows: 1, dispatches: 1 }] },
@@ -44,7 +52,9 @@ type Rehearsal = {
 export async function rehearseBristolRetention(
   request: Request,
   io: Rehearsal,
+  version: keyof typeof rehearsals = "v2",
 ) {
+  const { path, expires } = rehearsals[version];
   let verifiedObjects = 0;
   const result = (status: number, result: string) =>
     Response.json(
@@ -55,7 +65,7 @@ export async function rehearseBristolRetention(
   if (
     !io.production ||
     !fixedToken(request, io.verifier) ||
-    url.pathname !== rehearsalPath
+    url.pathname !== path
   )
     return result(404, "unavailable");
   if (
@@ -89,7 +99,7 @@ export async function rehearseBristolRetention(
     const archive = bristolMirrorConfig(origin, recoveryKey);
     failure = { status: 502, reason: "incomplete" };
     for (const sample of samples) {
-      const path = "rewrite/bristol-rehearsal/v2/" + bristolReceiptName(sample);
+      const path = `rewrite/bristol-rehearsal/${version}/${bristolReceiptName(sample)}`;
       const bytes = Buffer.from(JSON.stringify(sample));
       const abortSignal = signal();
       const created = await io
