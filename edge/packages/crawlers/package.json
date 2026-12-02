@@ -13,7 +13,9 @@
     "./pullnsave-yards": "./src/pullnsave/yard.ts",
     "./vinplus-archive": "./src/vinplus/archive.ts",
     "./vinplus-roster": "./src/vinplus/roster.ts",
-    "./calton-census": "./src/calton/census.ts"
+    "./calton-census": "./src/calton/census.ts",
+    "./calton-ordinary": "./src/calton/ordinary.ts",
+    "./calton-yard": "./src/calton/yard.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
