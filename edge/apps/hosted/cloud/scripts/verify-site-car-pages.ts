@@ -25,6 +25,8 @@ const verify = Effect.gen(function* () {
     VALUES ('chains','[]',1,100,repeat('b',64),'[]',NULL),
       ('hubs','[]',1,100,repeat('b',64),NULL,'{"regions":[],"current":0,"latest":null,"stale":null}')`;
   const bootstrap = yield* read;
+  assert.deepEqual(bootstrap.chains, []);
+  assert.deepEqual(bootstrap.regions.regions, []);
   assert.equal(bootstrap.makes.pages[0].count, 1);
   assert.equal(
     (yield* Schema.decodeUnknownEffect(modelInput)(bootstrap.modelCatalog)).capturedAt,
@@ -62,6 +64,33 @@ const verify = Effect.gen(function* () {
   const retained = yield* Schema.decodeUnknownEffect(modelInput)((yield* read).modelCatalog);
 
   assert.ok(retained.pages.every((p) => p.yards[0]?.checkedAt === 98 && !p.yards[0]?.checkUnknown));
+
+  yield* sql`UPDATE inventory.yard SET operator='Test Group' WHERE source='aero' AND code='yard'`;
+  yield* sql`INSERT INTO inventory.yard(source,code,name,city,state,operator,updated_at)
+    VALUES ('aero','east','East','Madison','WI','Test Group',202)`;
+  yield* sql`UPDATE inventory.vehicle SET location_code='east',observed_arrival_at=201
+    WHERE vin IN ('h1','h2')`;
+  yield* sql`UPDATE inventory.vehicle SET available_date='invalid' WHERE vin='h1'`;
+  const directory = yield* read;
+  const chain = directory.chains.find((row) => row.slug === "test-group");
+  const state = directory.regions.regions.find((row) => row.slug === "wisconsin");
+  assert.deepEqual(
+    chain?.yards.map((yard) => yard.count).toSorted((a, b) => a - b),
+    [2, 19],
+  );
+  assert.equal(state?.weekly, 2);
+  assert.deepEqual(directory.landing.chains, [
+    { name: "Test Group", href: "/chains/test-group", yards: 2 },
+  ]);
+  assert.equal(
+    directory.landing.regions.find((row) => row.href === "/junkyards/wisconsin")?.yards,
+    2,
+  );
+
+  yield* clock.adjust(7 * 86_400_000);
+  assert.equal((yield* read).regions.regions.find((row) => row.slug === "wisconsin")?.weekly, 0);
+  yield* sql`UPDATE inventory.vehicle SET missing_since_at=203 WHERE location_code='east'`;
+  assert.deepEqual((yield* read).chains, []);
 });
 
 await Effect.runPromise(

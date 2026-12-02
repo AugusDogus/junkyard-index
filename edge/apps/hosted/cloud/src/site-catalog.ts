@@ -3,10 +3,10 @@ import { readSiteCarPages } from "./site-car-pages.ts";
 import { readSiteYards } from "./site-yards.ts";
 import { landingInventory } from "./landing-inventory.ts";
 import { readSourcePublicationFacts } from "./search-visibility.ts";
-import { RegionPages } from "@junkyard-index/inventory/region-directory";
+import { readSiteDirectoryPages } from "./site-directory-pages.ts";
 import { readSiteCarSitemap } from "./site-car-sitemap.ts";
 import { SqlClient } from "effect/sql";
-import { Clock, Effect, Schema } from "effect";
+import { Clock, Effect } from "effect";
 
 export const readSiteCatalog = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -15,22 +15,11 @@ export const readSiteCatalog = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
 
-      const [facts] = yield* Schema.decodeUnknownEffect(
-        Schema.Tuple([
-          Schema.Struct({
-            chains: ChainPages,
-            regions: RegionPages,
-          }),
-        ]),
-      )(
-        yield* sql`SELECT d.chain_pages AS chains,h.region_pages AS regions FROM inventory.directory_sitemap d
-        JOIN inventory.directory_sitemap h ON h.kind='hubs' WHERE d.kind='chains'`,
-      );
-
       const now = yield* Clock.currentTimeMillis;
       const visibility = yield* readSourcePublicationFacts(now);
       const excluded = [...visibility.hidden, "upullitne", "brandywine"];
       const yards = yield* readSiteYards(excluded);
+      const facts = yield* readSiteDirectoryPages(visibility, yards);
       const dates = new Map(visibility.publications.map((p) => [p.source, p.publishedAt]));
       const inventory = yield* landingInventory(yards, excluded, dates, now);
 
