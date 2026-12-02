@@ -19,6 +19,21 @@ export class ArioRateLimit extends Error {
   }
 }
 
+/** Vercel's bot checkpoint on Ario's site. Retrying the same request will
+ * not pass it, so it must not be waited out like the hourly quota. */
+export class ArioChallenge extends Error {
+  constructor(readonly url: string) {
+    super(
+      `Ario ${new URL(url).pathname} returned Vercel's security checkpoint (HTTP 429, x-vercel-mitigated: challenge). Published inventory is preserved; open ${ARIO_ORIGIN} in a browser to confirm the checkpoint, then fix the request before the next run.`,
+    );
+  }
+}
+
+/** Ario's public browser key, captured December 2, 2026 while the bundle host
+ * served Vercel's checkpoint and the inventory API still accepted this key. */
+export const ARIO_PUBLISHABLE_KEY =
+  "sb_publishable_njLlN9YEWSrEvkZ4ZS2fdQ_l7vkJI-C";
+
 export const ARIO_HOURLY_REQUEST_BUDGET = 48;
 export interface ArioSession {
   key?: string;
@@ -71,6 +86,11 @@ export function createArioClient(
         },
         yard,
       );
+      if (
+        response.status === 429 &&
+        response.headers.get("x-vercel-mitigated") === "challenge"
+      )
+        throw new ArioChallenge(url);
       if (response.status === 429) {
         const now = Date.now();
         const delay = parseRetryAfterMs(
@@ -92,6 +112,17 @@ export function createArioClient(
   };
   const publishableKey = async () => {
     if (session.key) return session.key;
+    try {
+      session.key = await discoverPublishableKey();
+    } catch (error) {
+      if (!(error instanceof ArioChallenge)) throw error;
+      // The key is public and the API sits on another host, so a checkpoint
+      // on the site alone should not stop the inventory read.
+      session.key = ARIO_PUBLISHABLE_KEY;
+    }
+    return session.key;
+  };
+  const discoverPublishableKey = async () => {
     if (!session.bundle) {
       const html = await (await request(ARIO_ORIGIN)).text();
       const script = /<script\b[^>]*\bsrc="(\/assets\/index-[\w-]+\.js)"/.exec(
@@ -111,7 +142,6 @@ export function createArioClient(
       throw new Error(
         "Ario's public publishable key was not found in its inventory bundle. Inspect the updated embed before retrying.",
       );
-    session.key = discovered;
     return discovered;
   };
   const json = async (

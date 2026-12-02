@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   ARIO_HOURLY_REQUEST_BUDGET,
+  ARIO_PUBLISHABLE_KEY,
+  ArioChallenge,
   ArioRateLimit,
   createArioClient,
   type ArioSession,
@@ -124,4 +126,48 @@ test("saved live probes reject larger limits and retain stable grouped 100-rank 
       opening.items.some((first) => first.id === item.id),
     ),
   ).toBe(false);
+});
+
+test("a Vercel challenge on the bundle host falls back to the pinned public key instead of waiting as a rate limit", async () => {
+  const checkpoint = await Bun.file(
+    new URL("./fixtures/ario/vercel-checkpoint.html", import.meta.url),
+  ).text();
+  const seen: { path: string; apikey: string | null }[] = [];
+  const session: ArioSession = {};
+  const fetcher = async (url: string, init: RequestInit) => {
+    const { origin, pathname } = new URL(url);
+    seen.push({
+      path: pathname,
+      apikey: new Headers(init.headers).get("apikey"),
+    });
+    if (origin === "https://ario.autorecycler.io")
+      return new Response(checkpoint, {
+        status: 429,
+        headers: { "x-vercel-mitigated": "challenge" },
+      });
+    return Response.json([]);
+  };
+  await createArioClient(session, fetcher).yards();
+  expect(seen).toEqual([
+    { path: "/", apikey: null },
+    { path: "/rest/v1/yards", apikey: ARIO_PUBLISHABLE_KEY },
+  ]);
+  expect(session.key).toBe(ARIO_PUBLISHABLE_KEY);
+}, 15_000);
+
+test("a Vercel challenge on an inventory request fails instead of pausing as a rate limit", async () => {
+  const client = createArioClient(
+    { key: "offline-key" },
+    async () =>
+      new Response("", {
+        status: 429,
+        headers: { "x-vercel-mitigated": "challenge" },
+      }),
+  );
+  const error = await client.pages(["samson-auto-salvage"], 0).then(
+    () => undefined,
+    (cause: unknown) => cause,
+  );
+  expect(error).toBeInstanceOf(ArioChallenge);
+  expect(error).not.toBeInstanceOf(ArioRateLimit);
 });

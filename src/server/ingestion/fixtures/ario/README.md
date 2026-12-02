@@ -49,3 +49,8 @@ client 1004 authority. The yard has a 94-donor floor. Requests and rejected
 multi-state leads are retained in `../multistate/requests.json` and
 `../multistate/research.json.gz`; see
 `docs/runbooks/provider-coverage-multistate.md` for ranking and net state credits.
+
+`vercel-checkpoint.html` is the head of the HTTP 429 page that
+`https://ario.autorecycler.io` and its `/assets/index-*.js` bundle returned on
+December 2, 2026 with `x-vercel-mitigated: challenge` and no `Retry-After`.
+The Supabase API accepted the previously captured public key the same hour.
