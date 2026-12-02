@@ -1,3 +1,5 @@
+import { ARMY_ORIGIN } from "./army-yard-metadata";
+import { PARTSGALORE_INVENTORY_URL } from "./partsgalore-client";
 import type { BristolStep } from "./bristol-delivery-receipt";
 import { PRATT_ORIGIN } from "./pratt-html";
 import { CENTRAL_ORIGIN } from "./central-yard-metadata";
@@ -9,6 +11,8 @@ const ORIGINS = new Map([
   ["central", CENTRAL_ORIGIN],
   ["pratt", PRATT_ORIGIN],
   ["northwest", NORTHWEST_ORIGIN],
+  ["partsgalore", new URL(PARTSGALORE_INVENTORY_URL).origin],
+  ["army", ARMY_ORIGIN],
 ]);
 
 export function providerReceiptEnabled(source: string): boolean {

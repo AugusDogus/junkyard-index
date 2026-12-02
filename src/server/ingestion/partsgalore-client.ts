@@ -4,6 +4,7 @@ import {
   fetchProviderText,
   type ProviderRequestGate,
 } from "./provider-http-client";
+import { PARTSGALORE_YARD } from "./partsgalore-yard-metadata";
 import { parsePartsGaloreCatalog } from "./partsgalore-parser";
 
 export const PARTSGALORE_INVENTORY_URL = "https://parts-galore.com/inventory/";
@@ -24,6 +25,8 @@ export class PartsGaloreProviderError extends Data.TaggedError(
 export function fetchPartsGaloreCatalog(requestGate?: ProviderRequestGate) {
   return fetchProviderText({
     url: PARTSGALORE_INVENTORY_URL,
+    receipt: true,
+    yard: PARTSGALORE_YARD.code,
     context: "Parts Galore inventory",
     headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
     requestGate,

@@ -4,7 +4,7 @@ import {
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
-import { ARMY_INVENTORY_URL } from "./army-yard-metadata";
+import { ARMY_INVENTORY_URL, ARMY_YARD } from "./army-yard-metadata";
 
 export class ArmyProviderError extends Data.TaggedError("ArmyProviderError")<{
   operation: string;
@@ -25,6 +25,8 @@ export function fetchArmyCatalog(gate: ProviderRequestGate) {
   return Effect.gen(function* () {
     return yield* fetchProviderBody({
       url: ARMY_INVENTORY_URL,
+      receipt: true,
+      yard: ARMY_YARD.code,
       context: "Army complete inventory",
       requestGate: gate,
       headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
