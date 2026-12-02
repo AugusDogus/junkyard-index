@@ -22,3 +22,11 @@ bun run publish:row52-day
 The sealer binds the manifest to the ordinary source run and winning cursor. The publisher validates cursor progression, directory and vehicle bytes, first VIN ownership, empty and preserved yards, source counters, and both traffic windows. It verifies the final PG per-yard VIN membership inside the publication transaction. An identical replay is idempotent.
 
 Apply production migrations using the ordered migration release. A rehearsal on a disposable database earns zero production days. The Dec 1 historical report had 98 Row52 sends with no yard attribution. With a clean prospective baseline on Dec 3 UTC, the first comparable full day is Dec 4 and closes after Dec 5 00:00 UTC and receipt drain.
+
+For a passive day with a reviewed roster and no other provider aliases, derive counts directly from both raw report prefixes and the read-only PG ledger. The operator first verifies both prefix listings, the rolling delivery failure log, deployment coverage, directory identity and physical roster. Unresolved aliases need independent dispatch attribution before using this procedure.
+
+```sh
+python3 scripts/row52-observed-window.py "$ROW52_RAW_WINDOW" "$UTC_DAY" "$ROW52_ROSTER" > "$ROW52_WINDOW_PROPOSAL"
+```
+
+The proposal contains the window and the exact observed GET target digests and groups. It counts each physical send at the host and once per distinct physical yard. Use only the independently verified closures to assemble the baseline and ordinary entries of `traffic.json`. Keep candidate origin capacity at zero. The proposal never provisions routes.
