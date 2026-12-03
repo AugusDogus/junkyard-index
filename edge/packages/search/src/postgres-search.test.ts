@@ -482,6 +482,47 @@ test("default guest counts match the exact vehicle scan with visible or hidden s
   }
 });
 
+test("dashboard count receipts preserve source exclusions, yard scopes and the exact fallback", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const visible = records.filter((row) => row.source !== "allied");
+      const selfService = visible.filter((row) => row.yardTypes.includes("self_service"));
+      const fullService = visible.filter((row) => row.yardTypes.includes("full_service"));
+      const bothServices = visible.filter((row) => row.yardTypes.length > 0);
+      const extra = visible.filter((row) => row.yardServiceType === "full_service").length;
+
+      const queries = [
+        ["sort=oldest&page=1", selfService.length, extra],
+        ["yardTypes=all&page=1", visible.length, 0],
+        ["yardTypes=full_service&page=1", fullService.length, 0],
+        ["yardTypes=self_service,full_service&page=1", bothServices.length, 0],
+        ["yardTypes=all&sources[]=allied", 0, 0],
+      ] as const;
+
+      const read = (query: string) =>
+        searchDashboard(new URLSearchParams(query), checkedSecond * 1000, {
+          tier: "lite",
+          hiddenSources: ["allied"],
+        });
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT stale_facets`;
+          const verified = yield* Effect.forEach(queries, ([query]) => read(query));
+          yield* sql`DELETE FROM search.facet_count WHERE source='ipullupull'`;
+          const exact = yield* Effect.forEach(queries, ([query]) => read(query));
+          expect(exact).toEqual(verified);
+          expect(
+            exact.map(({ nbHits, extraFullServiceCount }) => [nbHits, extraFullServiceCount]),
+          ).toEqual(queries.map(([, count, extraCount]) => [count, extraCount]));
+          yield* sql`ROLLBACK TO SAVEPOINT stale_facets`;
+        }),
+      );
+    }),
+  );
+});
+
 test("paid dashboard pages retain every visible VIN in order and honor the catalog facets", async () => {
   const shown = records
     .filter((r) => r.source !== "allied")
@@ -499,6 +540,10 @@ test("paid dashboard pages retain every visible VIN in order and honor the catal
         hiddenSources: ["allied"],
       }),
     );
+
+  const distant = await query("yardTypes=all&q=ford&sort=year-desc&page=100000000", "lite");
+  expect(distant.nbHits).toBeGreaterThan(0);
+  expect(distant.hits).toEqual([]);
 
   for (const tier of ["lite", "full"] as const) {
     const vins = [];

@@ -42,6 +42,10 @@ export function vehicleSelection(
 
     if (hiddenSources.length) clauses.push(sql`source NOT IN ${sql.in(hiddenSources)}`);
 
+    if (spec.service !== null) clauses.push(sql`service IN (${spec.service},'both')`);
+
+    const visibilityClauses = clauses.length;
+
     const lower = (names: readonly string[]) =>
       names.map((name) => name.toLocaleLowerCase("en-US"));
 
@@ -61,7 +65,6 @@ export function vehicleSelection(
 
     if (spec.maximumYear !== null) clauses.push(sql`year <= ${spec.maximumYear}`);
 
-    if (spec.service !== null) clauses.push(sql`service IN (${spec.service},'both')`);
     const words = [];
     const exactWords = [];
     const penalties = [];
@@ -117,7 +120,7 @@ export function vehicleSelection(
     return {
       where,
       filtered: clauses.length > 0,
-      sourceExclusionsOnly: hiddenSources.length > 0 && clauses.length === 1,
+      receiptCoversFilters: clauses.length === visibilityClauses,
       order: sql`${typoOrder} ${phraseOrder} known DESC, arrival_ts DESC, vin`,
     };
   });
@@ -127,7 +130,7 @@ function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
-    const { where, order, filtered, sourceExclusionsOnly } = yield* vehicleSelection(
+    const { where, order, filtered, receiptCoversFilters } = yield* vehicleSelection(
       spec,
       hiddenSources,
     );
@@ -138,8 +141,13 @@ function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"
       ? exact
       : sql`SELECT coalesce(sum(vehicles),0)::integer FROM search.facet_count`;
 
-    if (sourceExclusionsOnly) {
-      count = defaultCountRows(sql, hiddenSources, sql`coalesce(sum(vehicles),0)::integer`, exact);
+    if (receiptCoversFilters && filtered) {
+      const total =
+        spec.service === null
+          ? sql`coalesce(sum(vehicles),0)::integer`
+          : sql`coalesce(sum(vehicles) FILTER (WHERE service IN (${spec.service},'both')),0)::integer`;
+
+      count = defaultCountRows(sql, hiddenSources, total, exact);
     }
 
     // Both subqueries share the statement snapshot. ARRAY retains the page order

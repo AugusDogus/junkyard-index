@@ -86,9 +86,6 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
         ),
       );
 
-    if (query.includeBothServices)
-      clauses.push(sql`service IN ('self_service','full_service','both')`);
-
     if (query.upperArrival !== null) clauses.push(sql`arrival_ts <= ${query.upperArrival}`);
 
     if (query.states.length) clauses.push(sql`lower(card->>'state') IN ${sql.in(query.states)}`);
@@ -112,6 +109,11 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
 
     if (distance && radius !== null)
       clauses.push(sql`${distance} <= ${Math.round(radius * 1609.344)}`);
+
+    const receiptCoversFilters = base.receiptCoversFilters && clauses.length === 0;
+    const combinedServices = sql`service IN ('self_service','full_service','both')`;
+
+    if (query.includeBothServices) clauses.push(combinedServices);
 
     const where = clauses.length
       ? sql`${base.where} ${base.filtered ? sql`AND` : sql`WHERE`} ${sql.and(clauses)}`
@@ -147,16 +149,27 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
     });
 
     const offset = pageNumber * hitsPerPage;
+
     const hits = sql`array_to_json(ARRAY(
       SELECT ${card} FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage} OFFSET ${offset}
     ))`;
 
-    const receiptTotals = sql`coalesce(sum(vehicles) FILTER (WHERE service IN ('self_service','both')),0)::int AS "nbHits",
-      coalesce(sum(vehicles) FILTER (WHERE service='full_service'),0)::int AS "extraFullServiceCount"`;
     const exactCounts = sql`SELECT ${counts} FROM search.vehicle ${where}`;
     let result = sql`SELECT ${counts}, ${hits} AS hits FROM search.vehicle ${where}`;
 
-    if (params.size === 0 && selfService) {
+    if (receiptCoversFilters) {
+      const serviceScope = query.includeBothServices
+        ? combinedServices
+        : spec.service === null
+          ? sql`TRUE`
+          : sql`service IN (${spec.service},'both')`;
+
+      const receiptTotals = selfService
+        ? sql`coalesce(sum(vehicles) FILTER (WHERE ${serviceScope}),0)::int AS "nbHits",
+          coalesce(sum(vehicles) FILTER (WHERE service='full_service'),0)::int AS "extraFullServiceCount"`
+        : sql`coalesce(sum(vehicles) FILTER (WHERE ${serviceScope}),0)::int AS "nbHits",
+          0::int AS "extraFullServiceCount"`;
+
       result = sql`SELECT totals.*, ${hits} AS hits FROM (
         ${defaultCountRows(sql, access.hiddenSources, receiptTotals, exactCounts)}
       ) totals`;
@@ -176,7 +189,7 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
         : sql`vin,known,arrival_ts,card`;
 
       result = sql`WITH totals AS MATERIALIZED (${exactCounts})
-        SELECT totals.*, CASE WHEN "nbHits" <= ${offset} THEN '[]'::json WHEN
+        SELECT totals.*, CASE WHEN "nbHits" <= ${offset}::bigint THEN '[]'::json WHEN
           "nbHits"::bigint * ("nbHits"::bigint + "extraFullServiceCount") <= least("nbHits"::bigint, ${offset}::bigint + ${hitsPerPage}::bigint) *
             (SELECT reltuples::bigint FROM pg_catalog.pg_class WHERE oid='search.vehicle'::regclass)
         THEN (
