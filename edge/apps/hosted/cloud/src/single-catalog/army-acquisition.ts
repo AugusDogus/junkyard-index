@@ -1,3 +1,4 @@
+import type { CrawlReport } from "@junkyard-index/crawl-evidence";
 import { singleCatalogSources } from "@junkyard-index/crawlers/single-catalog-source";
 import { Clock, Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
@@ -19,7 +20,12 @@ import { previousSourceCensus } from "../publication/baseline.ts";
 import { conflict } from "../publication/source-policy.ts";
 import { storeNativeDocument } from "../native-archive/store.ts";
 
-const { url, maximumBytes } = singleCatalogSources.army;
+export type ArmyReportWriter = (
+  report: typeof CrawlReport.Type,
+  attemptId: string,
+) => Effect.Effect<boolean>;
+
+const { url, maximumBytes, yard } = singleCatalogSources.army;
 const source = "army";
 const stack = "cloudflare";
 const noStore = { "cache-control": "private, no-store, no-transform" };
@@ -87,6 +93,7 @@ export function ordinaryArmyDocument<E>(
 export function scheduledArmyDocument<E>(
   day: string,
   archive: NativeArchive<E>,
+  writeReport: ArmyReportWriter,
   send: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ) {
   return Effect.gen(function* () {
@@ -113,7 +120,7 @@ export function scheduledArmyDocument<E>(
         "Army has a newer candidate baseline. Reconcile the original publication.",
       );
 
-    const result = yield* acquireDocument(demand, "cron", archive, send);
+    const result = yield* acquireDocument(demand, { writeReport }, archive, send);
 
     if (result.status !== 200)
       return yield* conflict(
@@ -124,12 +131,14 @@ export function scheduledArmyDocument<E>(
 
 function acquireDocument<E>(
   demand: ArmyAcquisitionDemand,
-  trigger: "ordinary" | "cron",
+  mode: "ordinary" | { writeReport: ArmyReportWriter },
   archive: NativeArchive<E>,
   send: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ) {
   return Effect.gen(function* () {
     const a = armyAttempt(demand);
+
+    const trigger = mode === "ordinary" ? "ordinary" : "cron";
 
     if (!validAttempt(a) || a.day !== today() || !(yield* ownsArmyDay(a.day, archive, trigger)))
       return empty(409);
@@ -154,6 +163,7 @@ function acquireDocument<E>(
     const saved = yield* Effect.gen(function* () {
       if (performance.now() >= opening + grant.validForMs || a.day !== today()) return false;
       const sentAt = Date.now();
+      const reportId = crypto.randomUUID();
       outcome = { kind: "unanswered" };
 
       const response = yield* Effect.tryPromise(() =>
@@ -164,20 +174,48 @@ function acquireDocument<E>(
           signal: AbortSignal.timeout(20_000),
           headers: { "user-agent": "JunkyardIndex/1.0", accept: "text/html" },
         }),
-      );
+      ).pipe(Effect.catch(() => Effect.succeed(null)));
 
       const receivedAt = Date.now();
-      const retry = response.headers.get("retry-after");
-      const challenge = response.headers.get("cf-mitigated")?.toLowerCase() === "challenge";
+      const challenge = response?.headers.get("cf-mitigated")?.toLowerCase() === "challenge";
 
-      outcome = {
-        kind: "response",
-        status: response.status,
-        challenge,
-        retryAfter: retry && retry.length > 256 ? "invalid overlength Retry-After" : retry,
-      };
+      const physicalOutcome = response
+        ? ({ kind: "response", status: response.status, challenge } as const)
+        : ({ kind: "unanswered" } as const);
+
+      if (physicalOutcome.kind === "response") {
+        const retry = response?.headers.get("retry-after") ?? null;
+        outcome = {
+          ...physicalOutcome,
+          retryAfter: retry && retry.length > 256 ? "invalid overlength Retry-After" : retry,
+        };
+      }
+
+      const reported =
+        mode === "ordinary" ||
+        (yield* mode.writeReport(
+          {
+            id: reportId,
+            source,
+            stack,
+            rows: [
+              {
+                utcDay: Math.floor(sentAt / 86_400_000),
+                host: request.destination.url.hostname,
+                yard: yard.code,
+                transport: "http",
+                outcome: physicalOutcome,
+                count: 1,
+              },
+            ],
+          },
+          a.attemptId,
+        ));
+
+      if (!response) return false;
 
       if (
+        !reported ||
         response.status !== 200 ||
         response.redirected ||
         response.url !== url ||
