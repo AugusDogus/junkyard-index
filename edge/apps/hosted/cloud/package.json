@@ -5,6 +5,8 @@
   "sideEffects": false,
   "main": "./alchemy.run.ts",
   "scripts": {
+    "check:polar-rehearsal": "bash scripts/with-test-postgres.sh bash scripts/check-polar-rehearsal.sh",
+    "verify:polar-rehearsal": "bun --no-env-file scripts/verify-polar-rehearsal.ts",
     "publish:donor-photos": "bun scripts/publish-donor-photos.ts",
     "publish:dashboard-assets": "bun scripts/publish-dashboard-assets.ts",
     "check:crawl-budget": "bash scripts/with-test-postgres.sh bun scripts/verify-crawl-budget.ts",
@@ -70,7 +72,8 @@
     "alchemy": "2.0.0-beta.80",
     "better-auth": "1.7.20",
     "effect": "4.1.4",
-    "kysely": "0.29.6"
+    "kysely": "0.29.6",
+    "standardwebhooks": "1.0.0"
   },
   "devDependencies": {
     "@distilled.cloud/cloudflare": "1.0.0-rc.13",

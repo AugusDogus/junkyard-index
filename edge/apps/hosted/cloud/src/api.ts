@@ -1,3 +1,10 @@
+import { replayFencedPolarEvent } from "./subscriptions/polar-apply.ts";
+import {
+  polarRehearsalPath,
+  polarRehearsalSigner,
+  polarRehearsalSignerName,
+  receivePolarRehearsal,
+} from "./subscriptions/polar-rehearsal-route.ts";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
 import { Stage } from "alchemy/Stage";
@@ -101,6 +108,11 @@ export default Api.make(
         Effect.orDie,
       ));
 
+    const replay =
+      stage === "parallel" ? yield* polarRehearsalSigner.pipe(Effect.orDie) : Option.none();
+
+    const authEnv = Option.isSome(replay) ? { [polarRehearsalSignerName]: replay.value } : {};
+
     const props = {
       main: import.meta.url,
       build: workerBuild,
@@ -108,6 +120,7 @@ export default Api.make(
       workersDev: stage !== "production",
       env: {
         ...(yield* telemetryBindings),
+        ...authEnv,
         [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
         JUNKYARD_CUSTOMER_ALERTS_ENABLED: String(alertsEnabled),
       },
@@ -144,6 +157,9 @@ export default Api.make(
           req.method === "POST" &&
           (path === "/internal/search" || path === "/internal/buyer-search");
 
+        const polarRehearsal =
+          req.method === "POST" && url.href === url.origin + polarRehearsalPath;
+
         const matching = req.method === "POST" && path === "/internal/alert-match";
 
         const read = req.method === "GET" || req.method === "HEAD";
@@ -165,6 +181,7 @@ export default Api.make(
           !ready &&
           !searching &&
           !matching &&
+          !polarRehearsal &&
           !catalog &&
           !slug &&
           !status
@@ -179,6 +196,11 @@ export default Api.make(
 
         if (caller === "http" && !(yield* hasOracleAccess(req.headers.authorization)))
           return HttpServerResponse.empty({ status: 401 });
+
+        if (polarRehearsal)
+          return yield* receivePolarRehearsal((event) =>
+            replayFencedPolarEvent(event).pipe(Effect.provide(database)),
+          );
 
         if (status)
           return yield* statusResponse(status).pipe(

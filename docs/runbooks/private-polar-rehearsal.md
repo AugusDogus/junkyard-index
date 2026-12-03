@@ -1,0 +1,11 @@
+# Private Polar admission rehearsal
+
+Use the existing transfer and rollback procedures in #562 and #699 with the Vercel receiver from #714. This PR exercises the same Postgres delivery, generation and receipt checks through the canonical native API.
+
+The optional `POST /internal/polar/rehearsal` route is configured only in the `parallel` stage. It requires the API oracle bearer and a separate `PARALLEL_POLAR_REHEARSAL_SIGNER`. Use a freshly generated rehearsal secret. Supply it only to an isolated API with disposable Postgres. Standard Webhooks verification checks the signature, timestamp and original request bytes. The route cannot submit checkout, payment, analytics or alert requests. The production-stage deploy does not bind the rehearsal secret.
+
+The writer must hold the exact production-mode generation within the rehearsal database. The transaction also checks the imported legacy ledger, customer and subscription bindings, catalog, checkout provenance and ordered delivery receipts. A valid replay with a missing or fenced writer returns 409. An unavailable store returns 503. Acknowledging a verified delivery records its local effects in the fenced transaction for rollback. The route does not dispatch its intents.
+
+Run `bun run --cwd edge/apps/hosted/cloud check:polar-rehearsal` with Postgres server binaries installed. The judge starts disposable Postgres over a Unix socket and runs the receiver in a loopback-only network namespace. `TEST_PG_TMPDIR` may point to an existing private directory with enough space for the temporary database. An optional `POLAR_REHEARSAL_EVENTS` file has an `events` array with `deliveryId` and `payload`. Use allowlisted fields from previously delivered events, replace identifying values consistently, and sign the scrubbed bodies locally. Keep the file outside Git.
+
+From the reviewed transfer branch, run `check:polar-signed-cutover` and `check:account-restore` against disposable Postgres and sqld. The account verifier reads the restored database over the same HTTP adapter as the legacy app and checks table counts, row checksums, schema, foreign keys and replay markers. Use a fenced source backup and a separately captured Polar census before a real cutover. A production read-only observation can measure current counts and checksums, but it cannot authorize seeding or ownership.
