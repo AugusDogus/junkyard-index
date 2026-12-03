@@ -1,3 +1,4 @@
+import { installCrawlOriginGuard } from "~/server/ingestion/crawl-origin-guard";
 import type { FetchedPage } from "./provider-link-check";
 
 /** What a buyer's desktop Chrome sends, so the page is the one they see. */
@@ -55,6 +56,7 @@ async function plain(
   request: typeof fetch = fetch,
 ): Promise<FetchedPage> {
   try {
+    installCrawlOriginGuard();
     const response = await request(url, {
       redirect: "follow",
       headers: BROWSER_HEADERS,

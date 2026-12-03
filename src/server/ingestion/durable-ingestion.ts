@@ -1,4 +1,5 @@
 import { configuredArioOrdinaryCapture } from "./autorecycler-ordinary-retention";
+import { installCrawlOriginGuard } from "./crawl-origin-guard";
 import { configuredProviderReceipts } from "./ordinary-provider-receipt-store";
 import {
   retainWrenchApartAccepted,
@@ -310,6 +311,7 @@ export async function runDurableSourceChunk<
     requestedCursor: params.cursor,
   });
   if (checkpoint) return checkpoint;
+  installCrawlOriginGuard();
   // A resumed run may stand at hosts the pass did not admit it for.
   if (params.mayFetch && !params.mayFetch(params.cursor))
     return { status: "unadmitted", cursor: params.cursor };

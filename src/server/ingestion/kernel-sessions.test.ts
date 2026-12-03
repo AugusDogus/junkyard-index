@@ -13,6 +13,7 @@ import {
   ProviderCapacityDeferred,
 } from "./provider-chunk-clock";
 import { Duration } from "effect";
+import { strFromU8, unzipSync } from "fflate";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -96,6 +97,85 @@ test("a browser is created stealth and headless with direct egress and the inact
     timeout_seconds: KERNEL_SESSION_TIMEOUT_SECONDS,
     proxy: { mode: "direct" },
   });
+});
+
+test("an enrolled ordinary host requires a Kernel Chromium fence before navigation", async () => {
+  const original = {
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    URGIIS_ORDINARY_SENDERS: process.env.URGIIS_ORDINARY_SENDERS,
+  };
+  process.env.VERCEL_ENV = "production";
+  process.env.URGIIS_ORDINARY_SENDERS = JSON.stringify({
+    day: new Date().toISOString().slice(0, 10),
+    senders: { stroud: "cloudflare" },
+  });
+  const fixture = (extensionResponse: Response) =>
+    recording((url, init) => {
+      if (init.method === "DELETE") return new Response(null, { status: 204 });
+      if (url.endsWith("/extensions")) return extensionResponse;
+      return json(200, {
+        session_id: "k1",
+        cdp_ws_url: "wss://browser.kernel/k1",
+      });
+    });
+  const good = fixture(new Response(null, { status: 201 }));
+  const refused = fixture(
+    json(400, { code: "invalid_request", message: "fixture" }),
+  );
+
+  try {
+    await expect(
+      KernelSessions.create("key", HEADLESS_DIRECT, good.request),
+    ).resolves.toEqual({ id: "k1", wsEndpoint: "wss://browser.kernel/k1" });
+    expect(good.requests.map(({ url }) => url)).toEqual([
+      "https://api.onkernel.com/browsers",
+      "https://api.onkernel.com/browsers/k1/extensions",
+    ]);
+    const form = good.requests[1]?.init.body;
+    if (!(form instanceof FormData))
+      throw new Error("Expected Kernel upload form");
+    expect(form.get("extensions.0.name")).toBe("jyi-crawl-fence");
+    const zip = form.get("extensions.0.zip_file");
+    if (!(zip instanceof Blob))
+      throw new Error("Expected Chromium extension archive");
+    const files = unzipSync(new Uint8Array(await zip.arrayBuffer()));
+    const rules = files["rules.json"];
+    if (!rules) throw new Error("Expected Chromium block rules");
+    expect(JSON.parse(strFromU8(rules))).toMatchObject([
+      {
+        action: { type: "block" },
+        condition: {
+          regexFilter:
+            "^(https?|wss?)://([^/?#@]*@)?rstroud[.]com[.]?(:[0-9]+)?([/?#]|$)",
+          resourceTypes: expect.arrayContaining([
+            "main_frame",
+            "xmlhttprequest",
+            "websocket",
+          ]),
+        },
+      },
+      {
+        action: { type: "block" },
+        condition: {
+          regexFilter:
+            "^(https?|wss?)://([^/?#@]*@)?www[.]rstroud[.]com[.]?(:[0-9]+)?([/?#]|$)",
+        },
+      },
+    ]);
+    await expect(
+      KernelSessions.create("key", HEADLESS_DIRECT, refused.request),
+    ).rejects.toThrow("install crawl fence returned HTTP 400");
+    expect(refused.requests.map((row) => row.init.method)).toEqual([
+      "POST",
+      "POST",
+      "DELETE",
+    ]);
+  } finally {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
 
 test("a headful browser on the stealth proxy is created with headless off and no direct egress", async () => {
