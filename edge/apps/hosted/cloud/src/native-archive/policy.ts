@@ -1,3 +1,4 @@
+import { singleCatalogSources } from "@junkyard-index/crawlers/single-catalog-source";
 import {
   pickapartvaDocumentYards,
   PICKAPARTVA_DOCUMENT_BYTES,
@@ -192,6 +193,18 @@ export function archivePolicy(
   if (a.source === "autorecycler") return autoRecycler(a, u);
 
   if (a.source === "row52") return row52(a, u) ? json(jsonLimit) : null;
+
+  if (a.source === "army") {
+    const army = singleCatalogSources.army;
+
+    return a.stack === "cloudflare" &&
+      a.method === "GET" &&
+      a.url === army.url &&
+      a.localYards.length === 1 &&
+      a.localYards[0] === army.yard.code
+      ? { media: ["text/html"], limit: army.maximumBytes, retain: true, optional404: false }
+      : null;
+  }
 
   if (a.source === "pickapartva") {
     const yards = pickapartvaDocumentYards(a.url);
