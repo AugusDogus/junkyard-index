@@ -1,3 +1,4 @@
+import { waitUntil } from "@vercel/functions";
 import pRetry from "p-retry";
 import { start } from "workflow/api";
 import { env } from "~/env";
@@ -20,6 +21,17 @@ export async function GET(request: Request) {
     )
   ) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  if (
+    env.KILLEEN_MARKETING_BEARER &&
+    (env.KILLEEN_MARKETING_GRANT_EXPIRES_AT ?? 0) > Date.now()
+  ) {
+    waitUntil(
+      import("~/server/killeen-slice")
+        .then(({ refreshKilleenSlice }) => refreshKilleenSlice())
+        .catch(() => null),
+    );
   }
 
   // Starts the projector only when it has work; the workflow reports its
