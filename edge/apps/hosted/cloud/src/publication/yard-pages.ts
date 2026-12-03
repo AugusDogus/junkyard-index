@@ -43,6 +43,7 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
     case "scotts":
     case "jimsimport":
     case "oem":
+    case "denton":
       return keepsModelCensusVin(source, old);
     case "wrenchapart":
       return keepsWrenchApartVin(old);

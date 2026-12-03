@@ -1,4 +1,4 @@
-# Replay ordinary Aviation, Scott's, Jim's Import and OEM Auto Recyclers censuses
+# Replay ordinary model censuses
 
 The existing Vercel connectors remain the physical senders. They share their
 existing URG host turns and cooldowns. Aviation reads its own owner, arrivals
@@ -10,17 +10,21 @@ require 97%, after accounting for falling badges. OEM Auto Recyclers binds
 the OH40 catalog to Bluffton. It unions arrivals with the full model graph,
 requires 82% badge coverage and re-reads its make directory during closing.
 The sealed previous census and arrivals identify departures that require a
-short-model re-read.
+short-model re-read. Denton binds KS12 in Carbondale, unions arrivals and
+closes its ownership pages, make directory and short model controls. Its
+receipt preserves the original slash HTTP 301 body and Location alongside
+the separate follow-up when the ordinary connector encounters one.
 
 After production enrollment is authorized, add the intended sources to
 `ORDINARY_PROVIDER_RECEIPT_SOURCES` using `aviation`, `scotts`,
-`jimsimport` and `oem`. The collector observes existing requests and stores winning
+`jimsimport`, `oem` and `denton`. The collector observes existing requests and stores winning
 checkpoint segments in private Blob. It does not add sends. A timeout,
 unavailable document or failed private write can hold the replay while the
 ordinary source continues its existing retry behavior. The existing physical
 pacing remains in force, including the shared lane gaps and per-provider
-completion gaps of 1.6, 5, 2.5 and 1.6 seconds respectively. OEM
-keeps its 40-second request/body deadline, with one physical send per read.
+completion gaps of 1.6, 5, 2.5, 1.6 and 1.6 seconds respectively. OEM
+keeps its 40-second request/body deadline. Denton keeps its 20-second
+request/body deadline, 2 MiB body cap and 2,048-request ceiling.
 
 Close a published day as follows.
 
@@ -51,8 +55,8 @@ closure custody and replay R2 reads. Measure actual bytes before enrollment.
 ## Evidence boundary
 
 Dec 2 ordinary parents accepted 2,342 Aviation donors from 457 pages, 978
-Scott's donors from 259 pages, 3,655 Jim's donors from 371 pages and 2,141
-OEM donors from 388 pages. Their
+Scott's donors from 259 pages, 3,655 Jim's donors from 371 pages, 2,141
+OEM donors from 388 pages and 2,240 Denton donors from 341 pages. Their
 accepted controls and model checkpoints were available in Turso. The private
 original response chains for those parents were unavailable.
 
@@ -65,10 +69,13 @@ with zero supplier requests. OEM's original 45-make directory, 27 Ford
 model controls, 60 arrivals and 85 F-150 cards matched the ordinary parser.
 The synthetic OEM proof exercised departure-triggered closing, replayed
 six documents and projected 801 Bluffton donors with zero supplier requests.
-These proofs yield zero qualified live days.
+Denton's original 39-make directory, 12 Kia controls, 16 arrivals and 21
+Forte cards matched the ordinary parser. The synthetic Denton proof verified
+two native slash redirects and their follow-ups, rejected changed redirect
+evidence, and projected 820 donors through disposable Postgres. These proofs
+yield zero qualified live days.
 
-Denton requires evidence of native slash HTTP 301s and their follow-up.
 City Motors and Six03 need physical browser request readback, with prior
 accepted skipped-detail rules. oeM Garage uses distinct owner, donor detail
 and closing contracts. Their recent ordinary accepted runs remain independent
-of these four replay adapters.
+of these five replay adapters.

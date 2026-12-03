@@ -1,13 +1,27 @@
 import { Schema } from "effect";
+import { DENTON_ORIGIN } from "./denton-html.ts";
+import { DENTON_YARD } from "./denton-yard-metadata.ts";
 import { OEM_ORIGIN } from "./oem-html.ts";
 import { OEM_YARD } from "./oem-yard-metadata.ts";
 import { AVIATION_ORIGIN, AVIATION_YARD } from "./aviation-yard-metadata.ts";
 import { SCOTTS_ORIGIN, SCOTTS_YARD } from "./scotts-yard-metadata.ts";
 import { JIMSIMPORT_ORIGIN, JIMSIMPORT_YARD } from "./jimsimport-yard-metadata.ts";
 
-export const DirectModelSource = Schema.Literals(["aviation", "scotts", "jimsimport", "oem"]);
+const standardSources = ["aviation", "scotts", "jimsimport"] as const;
+
+export const StandardDirectModelSource = Schema.Literals(standardSources);
+export const DirectModelSource = Schema.Literals([...standardSources, "oem", "denton"]);
 
 export const modelCensusSources = {
+  denton: {
+    origin: DENTON_ORIGIN,
+    yard: DENTON_YARD,
+    minimum: 765,
+    requests: 2048,
+    bytes: 2 * 1024 * 1024,
+    gap: 1600,
+    totalBytes: 256 * 1024 * 1024,
+  },
   oem: {
     origin: OEM_ORIGIN,
     yard: OEM_YARD,

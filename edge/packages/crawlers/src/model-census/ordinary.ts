@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { Effect, Schema } from "effect";
+import { Effect, Match, Schema } from "effect";
+import { DentonClosingEvidence, replayDentonModels } from "./denton-replay.ts";
 import { replayDirectModels } from "./direct.ts";
 import { OemClosingEvidence, replayOemModels } from "./oem-replay.ts";
-import { DirectModelSource, modelCensusSources } from "./source.ts";
+import { DirectModelSource, modelCensusSources, StandardDirectModelSource } from "./source.ts";
 import {
   InvalidModelCensus,
   modelDigest,
@@ -32,8 +33,9 @@ const document = Schema.Struct({
   sentAt: clock,
   receivedAt: clock,
   finishedAt: clock,
-  bytes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 * 1024 * 1024 })),
+  bytes: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4 * 1024 * 1024 })),
   sha256,
+  redirectTarget: Schema.optionalKey(url),
 });
 
 const attempt = Schema.Struct({
@@ -45,8 +47,7 @@ const attempt = Schema.Struct({
   bodySha256: Schema.NullOr(sha256),
 });
 
-export const DirectModelManifest = Schema.Struct({
-  source: DirectModelSource,
+const manifestFields = {
   day,
   legacyRunId: uuid,
   sourceRunId: Schema.String,
@@ -66,10 +67,19 @@ export const DirectModelManifest = Schema.Struct({
   processed: count,
   rejected: count,
   duplicates: count,
-  documents: Schema.NonEmptyArray(document).check(Schema.isMaxLength(1800)),
+  documents: Schema.NonEmptyArray(document).check(Schema.isMaxLength(2048)),
   attempts: Schema.NonEmptyArray(attempt).check(Schema.isMaxLength(2048)),
-  oem: Schema.optionalKey(OemClosingEvidence),
-});
+};
+
+export const DirectModelManifest = Schema.Union([
+  Schema.Struct({ ...manifestFields, source: StandardDirectModelSource }),
+  Schema.Struct({ ...manifestFields, source: Schema.Literal("oem"), oem: OemClosingEvidence }),
+  Schema.Struct({
+    ...manifestFields,
+    source: Schema.Literal("denton"),
+    denton: DentonClosingEvidence,
+  }),
+]);
 
 export const maxModelManifestBytes = 2 * 1024 * 1024;
 const digest = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
@@ -129,9 +139,16 @@ function witnessManifest(manifest: typeof DirectModelManifest.Type) {
 
     const document = manifest.documents[ordinal++];
 
+    const redirect =
+      manifest.source === "denton" &&
+      !claim.url.endsWith("/") &&
+      document?.redirectTarget === claim.url + "/";
+
     if (
       !document ||
-      status !== 200 ||
+      (redirect
+        ? status !== 301
+        : status !== 200 || document.redirectTarget !== undefined || document.bytes === 0) ||
       document.url !== claim.url ||
       document.sha256 !== bodySha256 ||
       document.sentAt !== sentAt ||
@@ -145,7 +162,8 @@ function witnessManifest(manifest: typeof DirectModelManifest.Type) {
   }
 
   if (
-    (manifest.source === "oem" && manifest.attempts.length !== ordinal) ||
+    ((manifest.source === "oem" || manifest.source === "denton") &&
+      manifest.attempts.length !== ordinal) ||
     ordinal !== manifest.documents.length ||
     ordinal > limit.requests ||
     totalBytes > limit.totalBytes
@@ -191,7 +209,10 @@ export function replayDirectModelArchive(
       new Date(startedAt).toISOString().slice(0, 10) !== manifest.day ||
       previous.day > today ||
       accepted < rules.minimum ||
-      accepted < predecessor.accepted * 0.5 ||
+      accepted <
+        (manifest.source === "denton"
+          ? Math.floor(predecessor.accepted / 2)
+          : predecessor.accepted / 2) ||
       accepted + manifest.rejected + manifest.duplicates !== manifest.processed
     )
       return yield* problem(
@@ -201,7 +222,7 @@ export function replayDirectModelArchive(
     const totalBytes = yield* verifyModelDocument(() => witnessManifest(manifest));
     let cursor = 0;
 
-    const readDocument = (url: string) =>
+    const readPhysical = (url: string) =>
       Effect.gen(function* () {
         const receipt = manifest.documents[cursor++];
 
@@ -217,16 +238,22 @@ export function replayDirectModelArchive(
             "Native model response bytes differ from the physical document receipt.",
           );
 
-        return yield* verifyModelDocument(() => decode(raw));
+        const body = yield* verifyModelDocument(() => decode(raw));
+
+        return { body, bytes: receipt.bytes, redirectTarget: receipt.redirectTarget };
       });
 
-    const snapshot = yield* manifest.source === "oem"
-      ? manifest.oem
-        ? replayOemModels(previous, today, readDocument, manifest.oem)
-        : Effect.fail(problem("OEM archive lacks its ordinary arrivals and closing evidence."))
-      : manifest.oem === undefined
-        ? replayDirectModels[manifest.source](previous, today, readDocument)
-        : Effect.fail(problem("Ordinary archive contains evidence from another provider."));
+    const readDocument = (url: string) => readPhysical(url).pipe(Effect.map(({ body }) => body));
+
+    const snapshot = yield* Match.value(manifest).pipe(
+      Match.when({ source: "denton" }, ({ denton }) =>
+        replayDentonModels(previous, today, readPhysical, denton),
+      ),
+      Match.when({ source: "oem" }, ({ oem }) =>
+        replayOemModels(previous, today, readDocument, oem),
+      ),
+      Match.orElse(({ source }) => replayDirectModels[source](previous, today, readDocument)),
+    );
 
     const membership = snapshot.vehicles
       .map(({ vin, locationCode }) => JSON.stringify([vin, locationCode]))
