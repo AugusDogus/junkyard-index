@@ -11,6 +11,22 @@ export const MAX_ORDINARY_PROVIDER_ATTEMPTS = 64;
 export const MAX_ORDINARY_PROVIDER_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_ORDINARY_PROVIDER_ARCHIVE_BYTES = 24 * 1024 * 1024;
 
+// iPull-uPull is one logical checkpoint, including the eligible yard directory,
+// one export and the media census. Bound the atomic evidence independently.
+export function ordinaryProviderLimits(source: string) {
+  return source === "ipullupull"
+    ? {
+        attempts: 224,
+        bodyBytes: 64 * 1024 * 1024,
+        archiveBytes: 96 * 1024 * 1024,
+      }
+    : {
+        attempts: MAX_ORDINARY_PROVIDER_ATTEMPTS,
+        bodyBytes: MAX_ORDINARY_PROVIDER_BODY_BYTES,
+        archiveBytes: MAX_ORDINARY_PROVIDER_ARCHIVE_BYTES,
+      };
+}
+
 export const ordinaryProviderDigest = (value: string | Uint8Array) =>
   createHash("sha256").update(value).digest("hex");
 
@@ -66,7 +82,7 @@ export const OrdinaryProviderArchive = z.strictObject({
         target: z.url(),
         yard: z
           .string()
-          .regex(/^[a-z0-9-]+$/)
+          .regex(/^(?:[a-z0-9-]+|IPULLUPULL-[A-Z-]+)$/)
           .optional(),
         method: z.enum(["GET", "POST"]),
         requestSha256: digest,
@@ -90,7 +106,7 @@ export const OrdinaryProviderArchive = z.strictObject({
           .nullable(),
       }),
     )
-    .max(MAX_ORDINARY_PROVIDER_ATTEMPTS),
+    .max(ordinaryProviderLimits("ipullupull").attempts),
 });
 
 export type OrdinaryProviderArchive = z.infer<typeof OrdinaryProviderArchive>;
@@ -115,7 +131,7 @@ export const ordinaryProviderDirectory = (
 
 export function ordinaryProviderArchiveBytes(archive: OrdinaryProviderArchive) {
   const raw = Buffer.from(JSON.stringify(archive));
-  if (raw.length > MAX_ORDINARY_PROVIDER_ARCHIVE_BYTES)
+  if (raw.length > ordinaryProviderLimits(archive.source).archiveBytes)
     throw new Error("Private provider archive exceeds its segment byte limit.");
   return raw;
 }
@@ -171,7 +187,10 @@ function verifyAttempt(
       );
   } else if (
     document &&
-    (run.source === "fenix" || run.source === "weberbrothers")
+    (run.source === "fenix" ||
+      run.source === "weberbrothers" ||
+      run.source === "byot" ||
+      run.source === "ipullupull")
   )
     throw new Error("Private provider archive lacks native UTF-8 evidence.");
 }
@@ -184,10 +203,11 @@ export function compileOrdinaryProviderArchive(
   segments: readonly Segment[],
 ) {
   const chunks = new Map<string, OrdinaryProviderArchive>();
+  const limits = ordinaryProviderLimits(run.source);
   for (const segment of segments) {
     const { pathname, compressed } = segment;
     const raw = gunzipSync(compressed, {
-      maxOutputLength: MAX_ORDINARY_PROVIDER_ARCHIVE_BYTES,
+      maxOutputLength: limits.archiveBytes,
     });
     const value = OrdinaryProviderArchive.safeParse(
       JSON.parse(raw.toString("utf8")),
@@ -205,6 +225,7 @@ export function compileOrdinaryProviderArchive(
     const actual = prefix + ordinaryProviderDigest(raw) + "-";
     if (
       chunk.source !== run.source ||
+      chunk.attempts.length > limits.attempts ||
       chunk.step.runId !== run.runId ||
       !pathname.startsWith(actual) ||
       !/^[a-f0-9-]{36}\.json\.gz$/.test(pathname.slice(actual.length))
@@ -261,10 +282,7 @@ export function compileOrdinaryProviderArchive(
         bytes += attempt.document.nativeUtf8?.bytes ?? attempt.document.bytes;
       }
     }
-    if (
-      received !== next.pagesAfter - pages ||
-      bytes > MAX_ORDINARY_PROVIDER_BODY_BYTES
-    )
+    if (received !== next.pagesAfter - pages || bytes > limits.bodyBytes)
       throw new Error(
         "Private provider bodies do not reconcile with the winning checkpoint.",
       );

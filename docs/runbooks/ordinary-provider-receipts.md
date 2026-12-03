@@ -137,3 +137,19 @@ bodies. The private write has a five-second deadline. After the day ends,
 wait through 00:13:20 UTC and reconcile the prefix with the independent
 ordinary Workflow attempt roster. A missing receipt, overflow, or unknown
 send outcome leaves the census incomplete.
+
+## BYOT and iPull-uPull
+
+Use the guarded `byot` and `ipullupull` selectors for an authorized capture
+window. BYOT records the original Location yard code, exact owned arrivals
+and search URLs, and bounded UTF-8 bodies. iPull-uPull records the original
+directory, CSV, yard metadata and media reads under its existing atomic
+checkpoint. Its receipt allows up to 224 attempts, 64 MiB of parser input and
+96 MiB uncompressed for that checkpoint. BYOT uses the usual chunk limits.
+
+Use `bun scripts/rewrite/close-multi-yard-census.ts <source> <accepted-run-id>
+<download-root> <private-output-dir>` with read-only Turso access. Preserve
+full receipt paths below the download root. For a resumed BYOT run include
+the failed attempt's exact prefix receipts as well as the accepted suffix.
+A missing attempt or body holds candidate replay. Keep the manifests and
+batches private.

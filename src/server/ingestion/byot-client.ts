@@ -1,4 +1,7 @@
-import { fetchCrawlDocument } from "./crawl-traffic";
+import {
+  fetchObservedProviderDocument,
+  verifiedProviderUtf8,
+} from "./ordinary-provider-receipts";
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import type { ProviderRequestGate } from "./provider-http-client";
@@ -29,7 +32,7 @@ async function document(
   const yard = BYOT_YARDS.find((yard) => yard.code === code);
   if (!yard) throw new Error("Unknown BYOT yard " + code);
   const wireUrl = url;
-  const response = await fetchCrawlDocument(
+  const response = await fetchObservedProviderDocument(
     wireUrl,
     {
       method: "GET",
@@ -76,6 +79,8 @@ async function document(
     "Byot " + url,
     signal,
     BYOT_MAX_BODY_BYTES,
+    undefined,
+    verifiedProviderUtf8(response),
   );
 }
 

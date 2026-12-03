@@ -10,6 +10,8 @@ export const BYOT_QUERIES = z
   )
   .min(1)
   .parse(directory);
+export const BYOT_ORIGIN = "https://api.byotautoparts.com";
+
 export function byotSearchUrl(code: string, index: number): string {
   const query = BYOT_QUERIES[index];
   if (!query)
@@ -17,9 +19,10 @@ export function byotSearchUrl(code: string, index: number): string {
       `BYOT search index ${index} is outside the qualified directory`,
     );
   return (
-    "https://api.byotautoparts.com/search/vehicles?" +
+    BYOT_ORIGIN +
+    "/search/vehicles?" +
     new URLSearchParams({ location: code, ...query, source: "website" })
   );
 }
 export const BYOT_ARRIVALS_URL =
-  "https://api.byotautoparts.com/inventory/yard/vehicles/recent-arrivals?limit=5000";
+  BYOT_ORIGIN + "/inventory/yard/vehicles/recent-arrivals?limit=5000";
