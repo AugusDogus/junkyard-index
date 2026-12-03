@@ -10,6 +10,7 @@ import {
   type PricingViewer,
   type Tier,
 } from "./plans.ts";
+import { trackPricingClicks } from "./pricing-telemetry.ts";
 import "./pricing.css";
 
 const viewerUrl = "/api/dashboard/viewer";
@@ -174,6 +175,12 @@ export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage })
 
     return () => controller.abort();
   }, []);
+
+  const analytics = viewer.kind === "guest" ? viewer.analytics : undefined;
+  useEffect(() => {
+    if (sourcePage === "pricing" && analytics && window.location.pathname === "/pricing")
+      return trackPricingClicks(analytics);
+  }, [analytics, sourcePage]);
 
   return (
     <div>
