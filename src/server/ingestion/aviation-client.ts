@@ -11,6 +11,7 @@ import {
 } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
 import {
+  AVIATION_YARD,
   AVIATION_CONTACT,
   AVIATION_MAKES,
   AVIATION_PARTS,
@@ -50,6 +51,8 @@ export function fetchAviationPage(url: string) {
       );
     return yield* fetchProviderBody({
       url,
+      receipt: true,
+      yard: AVIATION_YARD.code,
       context: "Aviation " + url,
       method: "GET",
       redirect: "manual",

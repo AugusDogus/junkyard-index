@@ -1,3 +1,6 @@
+import { AVIATION_ORIGIN } from "./aviation-yard-metadata";
+import { JIMSIMPORT_ORIGIN } from "./jimsimport-yard-metadata";
+import { SCOTTS_ORIGIN } from "./scotts-yard-metadata";
 import { ARMY_ORIGIN } from "./army-yard-metadata";
 import { PARTSGALORE_INVENTORY_URL } from "./partsgalore-client";
 import type { BristolStep } from "./bristol-delivery-receipt";
@@ -13,6 +16,9 @@ const ORIGINS = new Map([
   ["northwest", NORTHWEST_ORIGIN],
   ["partsgalore", new URL(PARTSGALORE_INVENTORY_URL).origin],
   ["army", ARMY_ORIGIN],
+  ["aviation", AVIATION_ORIGIN],
+  ["scotts", SCOTTS_ORIGIN],
+  ["jimsimport", JIMSIMPORT_ORIGIN],
 ]);
 
 export function providerReceiptEnabled(source: string): boolean {
