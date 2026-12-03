@@ -56,7 +56,7 @@ const readOwnerPauses = Effect.gen(function* () {
 
       const response = await fetch(new URL("/v2/pipeline", url), {
         method: "POST",
-        redirect: "error",
+        redirect: "manual",
         signal,
         headers: {
           authorization: `Bearer ${Redacted.value(token)}`,
@@ -163,6 +163,7 @@ const readFlagPauses = Effect.gen(function* () {
       const client = createClient(Redacted.value(token), {
         buildStep: false,
         disableMetrics: true,
+        fetch: fetch.bind(globalThis),
         polling: false,
         stream: false,
         vercel: false,

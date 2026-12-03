@@ -63,7 +63,10 @@ export default SourcePauseMirror.make(
           Effect.provide(database),
           Effect.provide(RuntimeContext.phantom),
           Effect.tapError((error) =>
-            Effect.logWarning("Source pause refresh held", { reason: error._tag }),
+            Effect.logWarning("Source pause refresh held", {
+              reason: error._tag,
+              upstream: "upstream" in error ? error.upstream : undefined,
+            }),
           ),
           Effect.mapError(
             () =>
