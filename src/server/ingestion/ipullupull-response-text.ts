@@ -15,7 +15,7 @@ export async function readIPullUPullResponseText(
   signal: AbortSignal,
   maximumBytes = IPULLUPULL_MAX_RESPONSE_BYTES,
   check: BodyCheck = BodyCheck.logOnly,
-  onVerifiedBytes?: (body: Uint8Array) => void,
+  onVerifiedBytes?: (body: Uint8Array, text: string) => void,
 ): Promise<string> {
   if (
     !Number.isSafeInteger(maximumBytes) ||
@@ -76,7 +76,7 @@ export async function readBoundedResponseText(
   maximumBytes: number,
   decoding: ResponseTextDecoding = "utf-8-fatal",
   check: BodyCheck = BodyCheck.logOnly,
-  onVerifiedBytes?: (bytes: Uint8Array) => void,
+  onVerifiedBytes?: (bytes: Uint8Array, text: string) => void,
 ): Promise<string> {
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1)
     throw new Error(
@@ -139,7 +139,7 @@ export async function readBoundedResponseText(
       response.url ?? null,
     );
     if (verified instanceof ProviderFailure) throw verified;
-    onVerifiedBytes?.(raw);
+    onVerifiedBytes?.(raw, verified);
     return verified;
   };
   let abort = () => {};

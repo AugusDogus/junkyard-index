@@ -1,9 +1,15 @@
 import type { BristolStep } from "./bristol-delivery-receipt";
 import { CENTRAL_ORIGIN } from "./central-yard-metadata";
+import { FENIX_ORIGIN } from "./fenix-yard-metadata";
+import { WEBERBROTHERS_ORIGIN } from "./weberbrothers-yard-metadata";
 import { collectProviderReceipts } from "./ordinary-provider-receipts";
 import { retainPrivateCrawlBlob } from "./private-crawl-blob";
 
-const ORIGINS = new Map([["central", CENTRAL_ORIGIN]]);
+const ORIGINS = new Map([
+  ["central", CENTRAL_ORIGIN],
+  ["fenix", FENIX_ORIGIN],
+  ["weberbrothers", WEBERBROTHERS_ORIGIN],
+]);
 
 export function providerReceiptEnabled(source: string): boolean {
   return (
