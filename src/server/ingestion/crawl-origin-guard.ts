@@ -4,7 +4,7 @@ import {
   setGlobalDispatcher,
   type Dispatcher,
 } from "undici-dispatcher";
-import { armyOrdinaryDay } from "./army-ordinary-selection";
+import { armyEnrollments } from "./army-ordinary-selection";
 import { ARMY_ORIGIN } from "./army-yard-metadata";
 import { urgiisOrdinarySelection } from "./urgiis-ordinary-selection";
 
@@ -23,8 +23,7 @@ function originRules() {
       from: "",
       through: selection.day,
     })) ?? [];
-  const day = armyOrdinaryDay();
-  if (day)
+  for (const { day } of armyEnrollments())
     rules.push({
       host: new URL(ARMY_ORIGIN).hostname,
       from: day,
