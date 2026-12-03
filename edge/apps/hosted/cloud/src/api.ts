@@ -5,7 +5,10 @@ import { AlchemyContext } from "alchemy/AlchemyContext";
 import { BuyerAccess, search, searchForBuyer, SearchSpec } from "@junkyard-index/search";
 import { AlertRequest, matchAlert } from "@junkyard-index/search/alert-match";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
-import { guestSearchResponse } from "./dashboard-search.ts";
+import * as Cloudflare from "alchemy/Cloudflare";
+import { Account } from "./infrastructure/account-worker.ts";
+import { resolveSearchViewer } from "./dashboard-viewer.ts";
+import { dashboardSearchResponse } from "./dashboard-search.ts";
 import { readYardPage } from "./yard-response.ts";
 import { ByteSize, Config, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -106,6 +109,7 @@ export default Api.make(
   }),
   Effect.gen(function* () {
     const database = yield* requestDatabase;
+    const account = yield* Cloudflare.Workers.bindWorker(Account);
 
     const handle = (caller: "http" | "marketing") =>
       Effect.gen(function* () {
@@ -113,7 +117,11 @@ export default Api.make(
 
         const url = new URL(req.originalUrl);
         const path = url.pathname;
-        const guestSearch = req.method === "GET" && path === "/internal/dashboard-search";
+
+        const dashboardSearch =
+          req.method === "GET" &&
+          (path === "/internal/dashboard-search" || path === "/internal/dashboard-search-filters");
+
         const ready = req.method === "GET" && path === "/internal/ready";
 
         const browse = req.method === "GET" && path === "/api/dashboard/search-browse";
@@ -138,7 +146,7 @@ export default Api.make(
 
         if (
           !browse &&
-          !guestSearch &&
+          !dashboardSearch &&
           !yard &&
           !ready &&
           !searching &&
@@ -149,7 +157,10 @@ export default Api.make(
         )
           return HttpServerResponse.empty({ status: 404 });
 
-        if (caller === "marketing" && !(guestSearch || browse || yard || catalog || slug || status))
+        if (
+          caller === "marketing" &&
+          !(dashboardSearch || browse || yard || catalog || slug || status)
+        )
           return HttpServerResponse.empty({ status: 404 });
 
         if (caller === "http" && !(yield* hasOracleAccess(req.headers.authorization)))
@@ -162,8 +173,25 @@ export default Api.make(
             Effect.orElseSucceed(() => statusUnavailable),
           );
 
-        if (guestSearch)
-          return yield* guestSearchResponse(url.searchParams).pipe(Effect.provide(database));
+        if (dashboardSearch)
+          return yield* resolveSearchViewer(url.hostname, req.headers.cookie, account).pipe(
+            Effect.flatMap((viewer) =>
+              dashboardSearchResponse(
+                url.searchParams,
+                viewer,
+                path === "/internal/dashboard-search" ? "search" : "filters",
+              ),
+            ),
+            Effect.provide(database),
+            Effect.catch(() =>
+              Effect.succeed(
+                HttpServerResponse.empty({
+                  status: 503,
+                  headers: { "cache-control": "private, no-store" },
+                }),
+              ),
+            ),
+          );
 
         const directory = yard
           ? readYardPage(proofPath ?? path, yard, proofPath ? "proof" : "canonical")
@@ -196,9 +224,6 @@ export default Api.make(
         readInventory: (request) =>
           handle("marketing").pipe(
             Effect.tapCause(reportFailure("api.read")),
-            Effect.catchTag("SqlError", () =>
-              Effect.succeed(HttpServerResponse.empty({ status: 503 })),
-            ),
             Effect.provideService(
               HttpServerRequest.HttpServerRequest,
               HttpServerRequest.fromWeb(request),
