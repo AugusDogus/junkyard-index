@@ -11,11 +11,7 @@ const noStore = {
   "vercel-cdn-cache-control": "no-store",
 };
 
-type ReleasedAsset = { sha256: string; bytes: number; type: string };
-type ReadAsset = (url: URL, options: RequestInit) => Promise<Response>;
-
-const assets: Readonly<Record<string, ReleasedAsset | undefined>> =
-  release.assets;
+type ReadDocument = (url: URL, options: RequestInit) => Promise<Response>;
 
 const matchesPlans = PLAN_TIERS.every((tier) => {
   const { name, monthlyPrice, annualPrice } = PLANS[tier];
@@ -57,13 +53,12 @@ function isPricingViewer(request: Request): boolean {
 }
 
 async function readReleasedBytes(
-  path: string,
-  file: ReleasedAsset,
   token: string,
-  read: ReadAsset,
+  read: ReadDocument,
 ): Promise<ArrayBuffer | null> {
+  const file = release.document;
   try {
-    const response = await read(new URL(path, release.origin), {
+    const response = await read(new URL(documentPath, release.origin), {
       headers: {
         authorization: `Bearer ${token}`,
         accept: file.type,
@@ -112,7 +107,7 @@ async function readReleasedBytes(
 export async function serveGuestPricing(
   request: Request,
   token = process.env.JUNKYARD_PRICING_READ_TOKEN,
-  read: ReadAsset = fetch,
+  read: ReadDocument = fetch,
 ): Promise<Response | null> {
   if (!matchesPlans || !token || !/^[0-9a-f]{64}$/u.test(token)) return null;
 
@@ -127,27 +122,26 @@ export async function serveGuestPricing(
         )
       : null;
 
-  if (request.method !== "GET" && request.method !== "HEAD") return null;
-  const document = path === documentPath;
-  const accept = request.headers.get("accept");
   if (
-    document &&
-    (!isAnonymous(request) ||
-      (accept && !accept.includes("text/html") && !accept.includes("*/*")))
+    path !== documentPath ||
+    (request.method !== "GET" && request.method !== "HEAD")
   )
     return null;
 
-  const file = document ? release.document : assets[path];
-  if (!file) return null;
-  const bytes = await readReleasedBytes(path, file, token, read);
+  const accept = request.headers.get("accept");
+  if (
+    !isAnonymous(request) ||
+    (accept && !accept.includes("text/html") && !accept.includes("*/*"))
+  )
+    return null;
+
+  const bytes = await readReleasedBytes(token, read);
   if (!bytes) return null;
 
   return new Response(request.method === "HEAD" ? null : bytes, {
     headers: {
-      ...(document
-        ? noStore
-        : { "cache-control": "public, max-age=31536000, immutable" }),
-      "content-type": document ? "text/html; charset=utf-8" : file.type,
+      ...noStore,
+      "content-type": "text/html; charset=utf-8",
       "content-length": String(bytes.byteLength),
       "x-content-type-options": "nosniff",
     },

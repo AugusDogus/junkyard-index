@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { serveGuestPricing } from "./guest-pricing";
 import release from "./guest-pricing-release.json";
 
 const token = "a".repeat(64);
 const origin = "https://junkyardindex.com";
 
-test("only eligible pricing documents and registered assets reach the Worker", async () => {
+test("only eligible pricing documents reach the Worker", async () => {
   const deny = () => {
     throw new Error("No network read was expected.");
   };
@@ -22,6 +23,7 @@ test("only eligible pricing documents and registered assets reach the Worker", a
       headers: { accept: "text/x-component" },
     }),
     new Request(origin + "/_astro/unknown.ABCDEF01.js"),
+    new Request(origin + Object.keys(release.assets)[0]),
     new Request(origin + "/subscribe"),
   ]) {
     let reads = 0;
@@ -96,5 +98,17 @@ test("wrong bytes, type, cookies and redirect responses return the incumbent rou
         return response;
       }),
     ).toBeNull();
+  }
+});
+
+test("the verified pricing assets are served independently of the Worker", async () => {
+  for (const [path, asset] of Object.entries(release.assets)) {
+    const file = Bun.file(new URL("../../public" + path, import.meta.url));
+    expect(file.size).toBe(asset.bytes);
+    expect(
+      createHash("sha256")
+        .update(await file.bytes())
+        .digest("hex"),
+    ).toBe(asset.sha256);
   }
 });
