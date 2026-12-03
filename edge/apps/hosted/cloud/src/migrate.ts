@@ -27,6 +27,7 @@ import { createSearchVisibility } from "./migrations/search-visibility.ts";
 import { createModelDocuments } from "./migrations/model-documents.ts";
 import { createBristolPairing } from "./migrations/bristol-pairing.ts";
 
+import { createVehicleObservation } from "./migrations/vehicle-observation.ts";
 import { createSourceCensus } from "./migrations/source-census.ts";
 
 const migrate = PgMigrator.run({
@@ -54,6 +55,7 @@ const migrate = PgMigrator.run({
     "33_source_census": createSourceCensus,
     "34_grouped_crawl_budget": createGroupedCrawlBudget,
     "35_native_document": createNativeDocument,
+    "42_vehicle_observation": createVehicleObservation,
   }),
 });
 
