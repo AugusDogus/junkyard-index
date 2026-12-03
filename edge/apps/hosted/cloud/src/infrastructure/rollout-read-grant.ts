@@ -26,16 +26,18 @@ export const RolloutReadGrant = Schema.Struct({
 export const readRolloutGrant = Schema.decodeUnknownOption(Schema.fromJsonString(RolloutReadGrant));
 const asset = Schema.is(SiteAssetPath);
 
-export const KilleenReadGrant = Schema.Struct({
+const expiringRead = {
   ...bearerGrant,
   issuedAt: Schema.Int,
   expiresAt: Schema.Int,
-}).check(
-  Schema.makeFilter(
-    ({ issuedAt, expiresAt }) =>
-      issuedAt >= 0 && expiresAt > issuedAt && expiresAt - issuedAt <= 30 * 86400000,
-  ),
+};
+
+const finiteReadWindow = Schema.makeFilter(
+  ({ issuedAt, expiresAt }: { issuedAt: number; expiresAt: number }) =>
+    issuedAt >= 0 && expiresAt > issuedAt && expiresAt - issuedAt <= 30 * 86400000,
 );
+
+export const KilleenReadGrant = Schema.Struct(expiringRead).check(finiteReadWindow);
 
 export const readKilleenGrant = Schema.decodeUnknownOption(Schema.fromJsonString(KilleenReadGrant));
 
@@ -73,6 +75,43 @@ export function permitsKilleenRead(
     url.origin === origin &&
     now >= issuedAt &&
     now < expiresAt &&
+    bearerMatches(authorization, sha256)
+  );
+}
+
+const PricingAssetPath = SiteAssetPath.check(Schema.isPattern(/^\/_astro\//u));
+
+export const PricingReadGrant = Schema.Struct({
+  ...expiringRead,
+  assets: Schema.Array(PricingAssetPath).check(Schema.isBetweenLength(1, 40)),
+}).check(finiteReadWindow);
+
+export const readPricingGrant = Schema.decodeUnknownOption(
+  Schema.fromJsonString(PricingReadGrant),
+  {
+    onExcessProperty: "error",
+  },
+);
+
+export function permitsPricingRead(
+  grant: Option.Option<typeof PricingReadGrant.Type>,
+  url: URL,
+  method: string,
+  cookie: string | undefined,
+  authorization: string | undefined,
+  now: number,
+) {
+  if (Option.isNone(grant) || cookie !== undefined || url.search) return false;
+
+  if (method !== "GET" && method !== "HEAD") return false;
+
+  const { origin, issuedAt, expiresAt, sha256, assets } = grant.value;
+
+  return (
+    url.origin === origin &&
+    now >= issuedAt &&
+    now < expiresAt &&
+    (url.pathname === "/pricing" || assets.includes(url.pathname)) &&
     bearerMatches(authorization, sha256)
   );
 }
