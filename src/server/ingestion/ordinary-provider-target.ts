@@ -1,3 +1,7 @@
+import {
+  vinplusPublicReceiptSource,
+  vinplusPublicReceiptTarget,
+} from "./vinplus-public-receipt-targets";
 import { DUTCHERS_SCOPE } from "./dutchers-yard-metadata";
 import { fenixPageUrl } from "./fenix-parser";
 import {
@@ -40,6 +44,12 @@ export function ordinaryProviderTargetAllowed(
   const url = URL.parse(target);
   if (!url || url.href !== target || url.username || url.password || url.hash)
     return false;
+
+  if (vinplusPublicReceiptSource(source))
+    return (
+      (method === "POST") === hasBody &&
+      vinplusPublicReceiptTarget(source, target, method) !== undefined
+    );
 
   const suppliers = truckSuppliers.get(source);
   if (suppliers)
@@ -98,4 +108,12 @@ function truckCatalogTarget(url: URL, suppliers: ReadonlySet<string>) {
     new Set(controls.map(([key]) => key)).size === controls.length &&
     controls.every(([key, value]) => catalogControls.get(key)?.test(value))
   );
+}
+
+export function ordinaryProviderCountsPage(
+  source: string,
+  target: string,
+  method: "GET" | "POST",
+) {
+  return vinplusPublicReceiptTarget(source, target, method) !== "guard";
 }

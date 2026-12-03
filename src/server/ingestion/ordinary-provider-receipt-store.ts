@@ -10,6 +10,8 @@ import { HTP_ORIGIN } from "./heavytruckparts-yard-metadata";
 import { collectProviderReceipts } from "./ordinary-provider-receipts";
 import { retainPrivateCrawlBlob } from "./private-crawl-blob";
 
+import { vinplusPublicReceiptSource } from "./vinplus-public-receipt-targets";
+
 const ORIGINS = new Map([
   ["central", CENTRAL_ORIGIN],
   ["pratt", PRATT_ORIGIN],
@@ -25,7 +27,7 @@ const ORIGINS = new Map([
 
 export function providerReceiptEnabled(source: string): boolean {
   return (
-    ORIGINS.has(source) &&
+    (ORIGINS.has(source) || vinplusPublicReceiptSource(source)) &&
     process.env.VERCEL === "1" &&
     process.env.VERCEL_ENV === "production" &&
     process.env.ORDINARY_PROVIDER_RECEIPT_SOURCES?.split(",").includes(
@@ -40,7 +42,9 @@ export function configuredProviderReceipts(
   step: BristolStep | undefined,
   token: string,
 ) {
-  const origin = ORIGINS.get(source);
+  const origin =
+    ORIGINS.get(source) ??
+    (vinplusPublicReceiptSource(source) ? "vinplus-public" : null);
   if (
     !origin ||
     !step ||

@@ -1,7 +1,11 @@
+import { vinplusPublicReceiptSource } from "./vinplus-public-receipt-targets";
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { z } from "zod/v4";
-import { ordinaryProviderTargetAllowed } from "./ordinary-provider-target";
+import {
+  ordinaryProviderCountsPage,
+  ordinaryProviderTargetAllowed,
+} from "./ordinary-provider-target";
 
 export const MAX_ORDINARY_PROVIDER_ATTEMPTS = 64;
 export const MAX_ORDINARY_PROVIDER_BODY_BYTES = 16 * 1024 * 1024;
@@ -131,6 +135,9 @@ function verifyAttempt(
       attempt.requestSha256 !== ordinaryProviderDigest(""),
       attempt.yard,
     ) ||
+    (vinplusPublicReceiptSource(source) &&
+      document !== null &&
+      status !== 200) ||
     (source === "northwest" &&
       (attempt.method !== "GET" || (status !== null && !attempt.browser))) ||
     (source !== "northwest" && attempt.browser !== undefined) ||
@@ -247,7 +254,10 @@ export function compileOrdinaryProviderArchive(
             ? { nativeUtf8: attempt.document.nativeUtf8 }
             : {}),
         });
-        received++;
+        if (
+          ordinaryProviderCountsPage(run.source, attempt.target, attempt.method)
+        )
+          received++;
         bytes += attempt.document.nativeUtf8?.bytes ?? attempt.document.bytes;
       }
     }

@@ -6,7 +6,10 @@ import type { BrowserDocumentTrace } from "./ordinary-browser-observation";
 import type { DocumentResponse } from "./document-transport";
 import { observeNativeSocket } from "./native-socket-observation";
 import { fetchCrawlDocument } from "./crawl-traffic";
-import { ordinaryProviderTargetAllowed } from "./ordinary-provider-target";
+import {
+  ordinaryProviderCountsPage,
+  ordinaryProviderTargetAllowed,
+} from "./ordinary-provider-target";
 
 import {
   MAX_ORDINARY_PROVIDER_ATTEMPTS,
@@ -227,7 +230,11 @@ function archive(
           (source === "northwest" && trace.browser?.mimeType !== "text/html")))
     )
       return null;
-    if (body !== undefined) completed++;
+    if (
+      body !== undefined &&
+      ordinaryProviderCountsPage(source, target, method)
+    )
+      completed++;
     attempts.push({
       target,
       ...(yard ? { yard } : {}),

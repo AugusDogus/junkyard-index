@@ -67,6 +67,7 @@ function read(
 ) {
   return Effect.gen(function* () {
     return yield* fetchProviderBody({
+      receipt: true,
       url,
       context: "Joliet " + url,
       method: body === undefined ? "GET" : "POST",

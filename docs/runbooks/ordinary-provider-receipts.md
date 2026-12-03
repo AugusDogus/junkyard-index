@@ -76,3 +76,30 @@ The December 1 ordinary roster counted 16 C&S sends, 100 Dutcher sends and 106
 marketplace sends. The shared writer adds at most one private Blob write and
 readback per winning checkpoint. Each checkpoint retains up to 16 MiB of
 decoded parser text before compression. Capture defaults off.
+
+## Public VinPlus API providers
+
+The `joliet`, `pickers`, `pipes`, and `uwrench` sources use the private
+ordinary capture allowlist. Keep these entries absent until a readback window
+is authorized. The capture adds no supplier traffic. It stores only bounded
+200 parser text and request hashes from the winning step, with no headers or
+request body. Each source has an exact request-method and endpoint roster.
+
+Pipes counts every completed control as a page. Joliet and Tri-State count
+their POST selectors, with additional native owner, configuration and
+analytics guard documents retained in order. Pickers counts its native
+make POSTs and exact VinPlus selectors. Its directory, app, owner and
+configuration GETs are guard documents.
+
+Download the private segments under their original Blob path. Run
+`bun scripts/rewrite/close-vinplus-public.ts <source> <ordinary-run-id>
+<download-root> <new-output-directory>` using the existing read-only Turso
+credential. The closer requires a scheduled, accepted source row with an
+ordinary publication timestamp and the actual terminal cursor. Keep the
+output private. The candidate consumes an independently approved manifest
+digest and its content-addressed bodies after importing the verified source
+baseline.
+
+The Dec 1 day had 2,482 sends across these sources. It had no accepted Joliet
+publication. Capture observes existing guards and retries. There is one private Blob write and readback per retained
+checkpoint. Actual storage and capture completeness need an ordinary window.

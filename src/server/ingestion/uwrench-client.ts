@@ -64,6 +64,7 @@ function read(
           "The chunk limit of 24 requests was reached before completing controls",
       });
     return yield* fetchProviderBody({
+      receipt: true,
       url,
       context: "Tri-State U-Wrench " + url,
       method: body === undefined ? "GET" : "POST",
