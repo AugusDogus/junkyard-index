@@ -37,6 +37,8 @@
     "seed:yard-context": "bun src/seed-yard-context.ts",
     "seed:directory": "bun src/seed-directory.ts",
     "seed:search-visibility": "bun src/seed-search-visibility.ts",
+    "seed:source-pause": "bun src/seed-source-pause.ts",
+    "source-pause:authority": "bun src/source-pause-operator.ts",
     "build:search": "bun src/build-search.ts",
     "seed:chain-pages": "bun src/seed-chain-pages.ts",
     "seed:model-pages": "bun src/seed-model-pages.ts",

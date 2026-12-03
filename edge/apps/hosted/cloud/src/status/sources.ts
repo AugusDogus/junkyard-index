@@ -48,11 +48,15 @@ export const readSourceHealth = (now: number) =>
 
 type SourceReading = Effect.Success<ReturnType<typeof readSourceHealth>>[number];
 
-export function aggregateSourceHealth(readings: readonly SourceReading[]) {
-  const checked = readings.length;
+export function aggregateSourceHealth(
+  readings: readonly SourceReading[],
+  pausedSources: ReadonlySet<IngestionSource>,
+) {
+  const runnable = readings.filter(({ source }) => !pausedSources.has(source));
+  const checked = runnable.length;
   const outageAfterStale = Math.max(1, Math.ceil(checked * 0.2));
 
-  const stale = readings.flatMap(({ source, name, lastPublishedAt, fresh }) =>
+  const stale = runnable.flatMap(({ source, name, lastPublishedAt, fresh }) =>
     fresh ? [] : [{ source, name, lastPublishedAt }],
   );
 
@@ -64,7 +68,7 @@ export function aggregateSourceHealth(readings: readonly SourceReading[]) {
     staleAfterHours: sourceStaleAfterHours,
     checked,
     outageAfterStale,
-    paused: [],
+    paused: readings.flatMap(({ source }) => (pausedSources.has(source) ? [source] : [])),
     stale,
   };
 }
