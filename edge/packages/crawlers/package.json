@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./model-census-source": "./src/model-census/source.ts",
+    "./model-census-ordinary": "./src/model-census/ordinary.ts",
     "./alshned": "./src/alshned/documents.ts",
     "./bristol-accepted-receipt": "./src/alshned/accepted-receipt.ts",
     "./bristol-closure": "./src/alshned/closed.ts",

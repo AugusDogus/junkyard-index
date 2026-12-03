@@ -1,0 +1,36 @@
+import { Schema } from "effect";
+import { AVIATION_ORIGIN, AVIATION_YARD } from "./aviation-yard-metadata.ts";
+import { SCOTTS_ORIGIN, SCOTTS_YARD } from "./scotts-yard-metadata.ts";
+import { JIMSIMPORT_ORIGIN, JIMSIMPORT_YARD } from "./jimsimport-yard-metadata.ts";
+
+export const DirectModelSource = Schema.Literals(["aviation", "scotts", "jimsimport"]);
+
+export const modelCensusSources = {
+  aviation: {
+    origin: AVIATION_ORIGIN,
+    yard: AVIATION_YARD,
+    minimum: 775,
+    requests: 650,
+    bytes: 4 * 1024 * 1024,
+    gap: 1600,
+    totalBytes: 512 * 1024 * 1024,
+  },
+  scotts: {
+    origin: SCOTTS_ORIGIN,
+    yard: SCOTTS_YARD,
+    minimum: 325,
+    requests: 600,
+    bytes: 2 * 1024 * 1024,
+    gap: 5000,
+    totalBytes: 512 * 1024 * 1024,
+  },
+  jimsimport: {
+    origin: JIMSIMPORT_ORIGIN,
+    yard: JIMSIMPORT_YARD,
+    minimum: 1216,
+    requests: 1024,
+    bytes: 2 * 1024 * 1024,
+    gap: 2500,
+    totalBytes: 128 * 1024 * 1024,
+  },
+} as const;

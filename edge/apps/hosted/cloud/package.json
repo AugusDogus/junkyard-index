@@ -5,6 +5,8 @@
   "sideEffects": false,
   "main": "./alchemy.run.ts",
   "scripts": {
+    "check:model-census": "bash scripts/with-test-postgres.sh bash scripts/check-model-census.sh",
+    "build:model-census-publisher": "bun scripts/build-model-census-publisher.ts",
     "publish:donor-photos": "bun scripts/publish-donor-photos.ts",
     "publish:dashboard-assets": "bun scripts/publish-dashboard-assets.ts",
     "check:crawl-budget": "bash scripts/with-test-postgres.sh bun scripts/verify-crawl-budget.ts",

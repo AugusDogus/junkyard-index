@@ -3,7 +3,14 @@
   "workspaces": {
     ".": { "entry": [".dependency-cruiser.cjs"] },
     "tools/boundaries": {},
-    "apps/hosted/cloud": { "entry": ["alchemy.vinplus.ts", "scripts/verify-source-census.ts"] },
+    "apps/hosted/cloud": {
+      "entry": [
+        "alchemy.vinplus.ts",
+        "alchemy.model-census.ts",
+        "scripts/verify-source-census.ts",
+        "scripts/verify-model-census.ts"
+      ]
+    },
     "apps/hosted/cloud/web": {
       "entry": ["src/implementation/router.tsx"],
       "ignoreIssues": {

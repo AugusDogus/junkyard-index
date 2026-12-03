@@ -1,3 +1,4 @@
+import { modelCensusSources } from "@junkyard-index/crawlers/model-census-source";
 import { CHESTERFIELD_YARDS } from "@junkyard-index/crawlers/chesterfield-yards";
 import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
 import { pullNSaveYards } from "@junkyard-index/crawlers/pullnsave-yards";
@@ -24,6 +25,9 @@ const sourceFloors = {
   pullnsave: 5_000,
   hollanderstores: 25_359,
   vinplus: VINPLUS_MINIMUM_INVENTORY,
+  aviation: modelCensusSources.aviation.minimum,
+  scotts: modelCensusSources.scotts.minimum,
+  jimsimport: modelCensusSources.jimsimport.minimum,
 } satisfies Record<typeof CensusSource.Type, number>;
 
 export function sourceQuality(plan: CensusPlan, latest: number | null) {
@@ -75,14 +79,24 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
   )
     return "VinPlus requires one accepted census covering all seven qualified yards.";
 
+  if (
+    (plan.source === "aviation" || plan.source === "scotts" || plan.source === "jimsimport") &&
+    (plan.yards.length !== 1 || !accepted.has(modelCensusSources[plan.source].yard.code))
+  )
+    return "An ordinary model census requires its exact qualified physical yard.";
+
   if (unique < floor || unique < Math.floor(plan.priorAccepted / 2))
     return "Source census is below its absolute or previous accepted count floor.";
 
   if (processed < unique || total <= 0 || duplicates / total > 0.25 || rejected / total > 0.1)
     return "Source census duplicate, rejection or processing totals violate the acceptance policy.";
 
-  if (latest !== null && plan.startedAt - latest > 30 * 86_400_000)
-    return "The newest qualifying arrival in this source census is older than 30 days.";
+  const maxDays = plan.source === "aviation" ? 60 : 30;
+
+  if (latest !== null && plan.startedAt - latest > maxDays * 86_400_000)
+    return (
+      "The newest qualifying arrival in this source census is older than " + maxDays + " days."
+    );
 
   return null;
 }

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+test -S "$TEST_PG_SOCKET/.s.PGSQL.5432"
+export PG_MIGRATION_URL="postgresql://$(id -un)@localhost/postgres?host=$TEST_PG_SOCKET"
+bun src/migrate.ts >/dev/null
+bun scripts/verify-model-census.ts "$1"

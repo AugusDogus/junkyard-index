@@ -119,6 +119,14 @@ const retiredMirrorYards = new Set([
   "1757515768480x772759259987457800",
 ]);
 
+const nativePriority = [...higherPriority];
+
+export function keepsModelCensusVin(source: "aviation" | "scotts" | "jimsimport", old: string) {
+  const prior = nativePriority.indexOf(old);
+
+  return prior >= 0 && prior < nativePriority.indexOf(source);
+}
+
 export function keepsWrenchApartVin(source: string) {
   return aboveWrenchApart.includes(source);
 }
