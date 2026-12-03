@@ -7,6 +7,11 @@ export type ArmyDemand = { day: string; runId: string };
 const hash = (bytes: string | Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
 
+export function armyDailyAttemptId(day: string) {
+  const key = hash("army/v1/" + day);
+  return `${key.slice(0, 8)}-${key.slice(8, 12)}-4${key.slice(13, 16)}-8${key.slice(17, 20)}-${key.slice(20, 32)}`;
+}
+
 function dispatchTime(value: string | null, day: string) {
   const ms = Number(value);
   const start = Date.parse(day + "T00:00:00Z");
@@ -42,8 +47,7 @@ export async function readArmyOrdinaryDocument(
       signal,
     }),
   );
-  const key = hash("army/v1/" + demand.day);
-  const attemptId = `${key.slice(0, 8)}-${key.slice(8, 12)}-4${key.slice(13, 16)}-8${key.slice(17, 20)}-${key.slice(20, 32)}`;
+  const attemptId = armyDailyAttemptId(demand.day);
   try {
     if (
       response.status !== 200 ||

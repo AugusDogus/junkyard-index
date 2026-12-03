@@ -55,13 +55,16 @@ function fixture() {
     "x-army-sha256": hash(html),
   };
   const paths: string[] = [];
-  const intercept = (reply: (path: string) => Response) => {
+  const intercept = (
+    reply: (path: string) => Response,
+    expectedRun: string = id,
+  ) => {
     globalThis.fetch = Object.assign(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const target = new URL(String(input));
         expect(target.origin).toBe(origin);
         expect(init?.redirect).toBe("error");
-        expect(init?.body).toBe(JSON.stringify({ day, runId: id }));
+        expect(init?.body).toBe(JSON.stringify({ day, runId: expectedRun }));
         paths.push(target.pathname);
         return reply(target.pathname);
       },
@@ -150,4 +153,35 @@ test("Army holds unscheduled, detached, and foreign source attempts", () => {
       "fixture",
     ),
   ).toThrow();
+});
+
+test("the first legacy step only recovers the native Cron's catalog under its daily ID", async () => {
+  const f = fixture();
+  const nativeId = f.headers["x-army-attempt"];
+  f.intercept(
+    () =>
+      new Response(html, { headers: { ...f.headers, "x-army-run": nativeId } }),
+    nativeId,
+  );
+  const capture = armyOrdinaryCapture(f.day, f.run, f.step, "fixture", "cron");
+  if (!capture)
+    throw Error("Scheduled Army must use the retained native catalog.");
+  const body = await capture.run(async () => selectedArmyCatalog()?.());
+  expect(body).toBe(html);
+  expect(f.paths).toEqual(["/v1/vercel/army/recover"]);
+});
+
+test("a missing native schedule response holds the first legacy step", async () => {
+  const f = fixture();
+  f.intercept(
+    () => new Response(null, { status: 409 }),
+    f.headers["x-army-attempt"],
+  );
+  const capture = armyOrdinaryCapture(f.day, f.run, f.step, "fixture", "cron");
+  if (!capture)
+    throw Error("Scheduled Army must use the retained native catalog.");
+  await expect(
+    capture.run(async () => selectedArmyCatalog()?.()),
+  ).rejects.toThrow("Army recover");
+  expect(f.paths).toEqual(["/v1/vercel/army/recover"]);
 });
