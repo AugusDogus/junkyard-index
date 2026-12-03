@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { collectHollanderPage, validateHollanderPage } from "./census-page.ts";
-import { HollanderRow } from "./roster.ts";
+import { HollanderRow, type HollanderPage } from "./roster.ts";
 import { HOLLANDER_YARDS } from "./yards.ts";
-import { isHollanderBasicYard } from "./placement.ts";
+import { streamHollanderRoster } from "./streaming-roster.ts";
 
 interface Run {
   day: string;
@@ -59,18 +59,20 @@ function ordinaryPageKey(winner: Run, receipt: RosterReceipt) {
   return `${prefix}/${receipt.phase}/${receipt.yard}/${receipt.attemptId}/${receipt.sha256}.page.json`;
 }
 
-export async function parseOrdinaryRoster(
-  archive: HollanderArchive,
+export async function parseStreamedRoster(
+  archive: Pick<HollanderArchive, "putIfAbsent">,
   winner: Run,
   receipt: RosterReceipt,
+  stream: ReadableStream<Uint8Array>,
 ) {
-  if (isHollanderBasicYard(receipt.yard))
-    throw new Error("Hollander receipt requires its verified Basic Container placement.");
+  const yard = HOLLANDER_YARDS.find((candidate) => candidate.code === receipt.yard);
 
-  return parseArchivedRoster(archive, winner, receipt);
+  if (!yard) throw new Error("Hollander archive parser requires a registered card yard.");
+
+  return storePage(archive, winner, receipt, await streamHollanderRoster(yard, stream, receipt));
 }
 
-export async function parseArchivedRoster(
+export async function parseOrdinaryRoster(
   archive: HollanderArchive,
   winner: Run,
   receipt: RosterReceipt,
@@ -93,6 +95,15 @@ export async function parseArchivedRoster(
     }),
   );
 
+  return storePage(archive, winner, receipt, page);
+}
+
+async function storePage(
+  archive: Pick<HollanderArchive, "putIfAbsent">,
+  winner: Run,
+  receipt: RosterReceipt,
+  page: HollanderPage,
+) {
   const body = new TextEncoder().encode(JSON.stringify(page));
   const key = ordinaryPageKey(winner, receipt);
 

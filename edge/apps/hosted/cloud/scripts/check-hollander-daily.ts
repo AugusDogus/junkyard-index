@@ -28,10 +28,7 @@ if (process.argv.length > 3) throw Error("Pass at most one new artifact output d
 const stage = "hollander-daily";
 const workerId = "HollanderParser";
 const workflowId = "HollanderDaily";
-const slotId = "HollanderCardSlot";
-const imageId = "HollanderCardImage";
 const scratch = await mkdtemp(join(tmpdir(), "hollander-stage-"));
-const imageDigest = "sha256:" + "a".repeat(64);
 const bucketName = "offline-parallel-receipts";
 const hyperdriveId = "db".repeat(16);
 
@@ -100,14 +97,12 @@ const check = evalStack(
         {
           HollanderParser: "Cloudflare.Worker",
           HollanderDaily: "Cloudflare.Workflow",
-          HollanderCardImage: "Cloudflare.Container",
         },
       );
       assert.deepEqual(Object.keys(compiled.actions), []);
       const worker = compiled.resources[workerId];
       const workflow = compiled.resources[workflowId];
-      const image = compiled.resources[imageId];
-      assert.ok(worker && workflow && image);
+      assert.ok(worker && workflow);
       const props: Cloudflare.WorkerProps = worker.Props;
       assert.equal(props.workersDev, false);
       assert.equal(props.routes, undefined);
@@ -119,7 +114,6 @@ const check = evalStack(
           .map(([name, exp]) => [name, exp.kind])
           .sort(),
         [
-          [slotId, "durableObject"],
           [workflowId, "workflow"],
           ["default", undefined],
         ],
@@ -127,47 +121,25 @@ const check = evalStack(
       assert.equal(workflow.Props.workflowName, "junkyard-index-hollander-daily");
       assert.equal(workflow.Props.className, workflowId);
       assert.equal(workflow.Props.schedules, undefined);
-      assert.equal(
-        image.Props.image,
-        "registry.cloudflare.com/2eb48085dd191ee2016d4a0d28498a68/junkyard-index-hollander-card@" +
-          imageDigest,
-      );
-      assert.equal(image.Props.context, undefined);
-      assert.equal(image.Props.instanceType, "basic");
-      assert.equal(image.Props.instances, 0);
-      assert.equal(image.Props.maxInstances, 1);
 
       const sources = {
         [workerId]: {
           workerName: "offline-private-worker",
-          durableObjectNamespaces: { [slotId]: "offline-namespace" },
         },
-        [imageId]: { hash: { image: "offline-hash" }, dev: undefined },
       };
 
       const bindings = yield* Output.evaluate(compiled.bindings, sources).pipe(
         Effect.provide(stored),
       );
 
-      assert.deepEqual(Object.keys(bindings).sort(), [workflowId, workerId, imageId].sort());
+      assert.deepEqual(Object.keys(bindings).sort(), [workflowId, workerId].sort());
       assert.deepEqual(bindings[workflowId], [
         { sid: workerId, data: { scriptName: "offline-private-worker" } },
-      ]);
-      assert.deepEqual(bindings[imageId], [
-        { sid: slotId, data: { durableObjects: { namespaceId: "offline-namespace" } } },
       ]);
       const hosted = bindings[workerId] ?? [];
       assert.deepEqual(
         hosted.map((entry) => entry.sid).sort(),
-        [
-          "CrawlReceipts",
-          "CrawlReceipts",
-          "DatabaseConnection",
-          workflowId,
-          imageId,
-          slotId,
-          slotId,
-        ].sort(),
+        ["CrawlReceipts", "DatabaseConnection", workflowId].sort(),
       );
 
       for (const entry of hosted) {
@@ -190,22 +162,6 @@ const check = evalStack(
                 workflowName: "junkyard-index-hollander-daily",
                 className: workflowId,
               },
-            ]);
-            break;
-          case slotId:
-            assert.deepEqual(entry.data.bindings, [
-              {
-                type: "durable_object_namespace",
-                name: slotId,
-                className: slotId,
-                scriptName: undefined,
-                transferredFrom: undefined,
-              },
-            ]);
-            break;
-          case imageId:
-            assert.deepEqual(entry.data.containers, [
-              { className: slotId, hash: "offline-hash", dev: undefined },
             ]);
             break;
         }
@@ -279,27 +235,20 @@ const noTransport = spyOn(globalThis, "fetch").mockImplementation(
   Object.assign(forbid, { preconnect: forbid }),
 );
 
-const previous = process.env.HOLLANDER_CARD_IMAGE_DIGEST;
-
-process.env.HOLLANDER_CARD_IMAGE_DIGEST = imageDigest;
-
 try {
   const { compatibility, ...bundle } = await Effect.runPromise(check);
   await checkHollanderWorkerd(scratch, compatibility);
   console.log(
     JSON.stringify({
       stage,
-      resources: 3,
+      resources: 2,
       actions: 0,
       workflows: 1,
-      durableObjects: 1,
       http404s: 3,
       ...bundle,
     }),
   );
 } finally {
-  if (previous === undefined) delete process.env.HOLLANDER_CARD_IMAGE_DIGEST;
-  else process.env.HOLLANDER_CARD_IMAGE_DIGEST = previous;
   noTransport.mockRestore();
   await rm(scratch, { recursive: true, force: true });
 }
