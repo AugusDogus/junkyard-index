@@ -16,7 +16,12 @@ These pins describe the captured private deployment at the listed revisions. Re-
 | VinplusPublisher before cron startup repair | `53a558ab463fbccd8b529951b74602c03c77781b` ([#735](https://github.com/AugusDogus/junkyard-index/pull/735)) | `675bb065-ab7a-4ace-8899-52970137f839`, `junkyard-index-vinplus-publisher`, `35 * * * *` |
 | VinplusPublisher with cron startup repair | `3fe2158f45162037186f840ca15e7fc8fca06b29` ([#766](https://github.com/AugusDogus/junkyard-index/pull/766)) | `f6ae0e4f-2bcc-443f-8418-4bd5c9754719`, existing `35 * * * *` |
 | SourcePauseMirror | `130f56dd07286161dee7584a7fcef8c7ef9aa284` | `d921e2be-21f0-45b1-9f37-b6a91c1db1c1`, `junkyard-index-source-pause-mirror`, `*/5 * * * *` |
-| Crawler | Source `c386840d10e153aa6b20c5602c2d547b9cf0193a`, deployment adapter `5f4fc7af9485187f54074ab3392da2a755bc0e6c` | `6e01fe36-7f9c-42d4-9be8-67b7b5f9e8d1`, entry SHA-256 `3dc9509ac44cb03a797de14a61bf3c7dd6d1eebfb00e6c53c38c9effb6f2e335` |
+| Account | `5a1e2a0cd1cb54e3a5820c5fb2de1c48ce39f7ea` | `117a1c38-6155-4dca-8b65-ae4670f5016e`, manifest `Account.json` |
+| Dashboard | `70c6a14e5c7e2f5a5c85874ca4d00df9add468dd` | `401c6a67-11b8-4fb6-b11f-98b87a971317`, manifest `Dashboard.json` |
+| Crawler | Source `c386840d10e153aa6b20c5602c2d547b9cf0193a`, deployment adapter `5f4fc7af9485187f54074ab3392da2a755bc0e6c` | `6e01fe36-7f9c-42d4-9be8-67b7b5f9e8d1`, manifest `Crawler.json` |
+| CrawlEvidence | `62b0940f40b15abdec51d547caaeefa9c246697a` | `300c18a9-4cdd-4bad-9964-b417acc62aab`, manifest `CrawlEvidence.json` |
+| ChesterfieldPublisher | `34a480f651aab0ff23860720a6ecbe97077cc6be` | `db9968a8-0098-48a3-b28b-ef71666bd698`, `junkyard-index-chesterfield-publisher` |
+| HollanderParser | `1981e02a205e423b5218e7ab36fb6bc70ec0ce54` ([#769](https://github.com/AugusDogus/junkyard-index/pull/769)) | `32e48a1a-3f50-4637-8ca9-469f76647b05`, `junkyard-index-rewrite-hollandyn7yctrxvjpn4gl5tipk4hfs` |
 | CrawlBudget | `3c6ab0f97d75d596b26fe1901e0db39d14ddfdb2` (Hollander streaming receiver) | `eda40bfe-0ca1-47d0-9759-23ffbd096152`, captured 2026-12-03 00:17 UTC |
 | CrawlBudget with Pick Your Part ledger | `0b52a01d88cceabb259c7952720f83c88799806c` | `f6743428-e201-4110-b762-9da5ee684e6b`, manifest `CrawlBudgetPyp.json` |
 | CrawlBudget with Pick Your Part and Pick-A-Part VA | `cbac6b7dd9fbbc6caeaac75c651c3ba0578e7559` | `7aea5d2e-5604-4dd6-9d09-9c1f1cff22c6`, manifest `CrawlBudgetPickapartva.json` |
@@ -27,7 +32,7 @@ These pins describe the captured private deployment at the listed revisions. Re-
 
 The pinned API exposes the serving guest search contract. The current #746 head retains the staged account-aware search and filter routes, including an Account service binding. Its API bundle intentionally fails the serving API checksum. The later source-pause release adds source pause truth to status and checks crawl admission for new Bristol runs. The integration includes those guards and preserves the staged API shape.
 
-The subsequent #762 pricing overlay added a 14-asset closure with SHA-256 `e48eae1a1909e6f5c8de8539a12622c55fa22b0929832c37a48a813725217459` and sealed pricing HTML SHA-256 `f50aee4d23a20f3b502880ce783899bcda8fb39467ae3e7ba57463441471e56d`. The #746 release also checked the prior and candidate static asset trees. It overlaid the served yard shell, added a compiled CSS asset and preserved unrelated bytes. Reproducing the whole asset tree requires the retained sealed incumbent tree and matching Killeen assets. The Worker module checks cover JavaScript and source maps.
+The subsequent #762 pricing overlay added a 14-asset closure with SHA-256 `e48eae1a1909e6f5c8de8539a12622c55fa22b0929832c37a48a813725217459` and sealed pricing HTML SHA-256 `f50aee4d23a20f3b502880ce783899bcda8fb39467ae3e7ba57463441471e56d`. The #746 release also checked the prior and candidate static asset trees. It overlaid the served yard shell, added a compiled CSS asset and preserved unrelated bytes. The final sealed pricing overlay includes the entire 7,313-file serving tree. Its `site.sha256` manifest has SHA-256 `f185ddcedfc2c853f4d04cfae351571b3921e371ada08529a994fbd8265fcb5a`. The verified Alchemy output hash `6a2899f23c73e883c542f44dd1432ac2c43bfb3ba78e56804133d93bc2d3fd36` matches the `Site` output and `Marketing` asset hashes in the serving state. `scripts/verify-site-artifact.sh` verifies every listed file and rejects extra paths. The Worker module checks cover JavaScript and source maps.
 
 ## Rebuild the serving modules
 
@@ -58,6 +63,8 @@ rm -r "$release_output"
 Repeat the API build at the source-pause revision and use `ApiSourcePause.json` as the expected manifest to reproduce that version. Use `CrawlBudget.json`, `CrawlBudgetPyp.json` and `CrawlBudgetPickapartva.json` for the three receiver revisions listed above. Use `SourcePauseMirror.json` for the mirror at its listed revision. The mirror deploys from its own stack and was sealed with the shared site build context recorded in the builder.
 
 The verifier checks the effective compatibility date and ordered flags, Alchemy bundle hash, entry point and the complete set of module names, byte lengths and SHA-256 hashes. The expected manifests in `release/parallel` hold only these fields.
+
+The same builder accepts `Account`, `Dashboard`, `Crawler` and `CrawlEvidence`. Use a separate detached checkout at the listed serving revision for each. Run `bun run build:dashboard` from that revision's `edge` directory before building the Dashboard modules. Clean builds reproduced all eight Account modules, six Dashboard modules, and both module pairs for Crawler and CrawlEvidence. Provider readback matched the runtime bytes and the source maps after Cloudflare's JSON normalization.
 
 For a captured plain Alchemy plan from the selected source, stage and target, verify the full summary and the exact resource actions from `edge/apps/hosted/cloud`. The final #746 API and Marketing plans each reported `no changes`. The forward Marketing plan reported three updates and one binding creation.
 
@@ -91,12 +98,30 @@ The isolated `alchemy.pyp.ts` stack retains `NativeReceipts`, `PypReplayWorker` 
 
 The isolated `alchemy.bristol-archive.ts` stack retains the `BristolArchive` Worker and its existing reference to the shared `CrawlReports` bucket. Its parallel plan reported `no changes` with the retained serving artifact supplied through `JUNKYARD_BRISTOL_ARCHIVE_ARTIFACT_DIR`.
 
-## Remaining integration
+## Chesterfield and Hollander publishers
 
-### VinPlus publisher
+`alchemy.chesterfield.ts` owns `ChesterfieldPublisher` and `ChesterfieldDaily` in the existing `junkyard-index-chesterfield` stack and `parallel` stage. It references the shared receipt bucket and database connection. At the pinned source, `bun scripts/build-chesterfield-publisher.ts <new-directory>` reproduced the sealed entry SHA-256 `318f6ef8c8df2b07ff918ee5cc043b2472e857f717d4439bdbd30aefaca250a1` and source map SHA-256 `6426cfb8d3e5e670dd2949bda340683353906fec9fdfaf2b2cc7231a7ace7350`. Set `JUNKYARD_CHESTERFIELD_PUBLISHER_ARTIFACT_DIR` to the sealed `ChesterfieldPublisher` module directory. The complete isolated stack plan reported `no changes`.
+
+The existing site stack dispatches `hollander-daily` to `alchemy.hollander.ts`, which owns the `HollanderParser` Worker and the `junkyard-index-hollander-daily` Workflow. The stage uses the parallel receipt bucket and database connection. The `HollanderParser` build at the pinned source reproduced the serving JavaScript SHA-256 `49244a524eec20d5c9b8710c37d8dc8c291e302f7baaa0fce5754af1368f9f13`. The original build embedded checkout paths in its source map. Use the retained sealed map with SHA-256 `b2bf4ac905fa2b63edeed9fe20cd9a99c69db120213cd9b2cb781b78e9a1558a` for an exact replay. The complete stage plan reported `no changes` with `JUNKYARD_HOLLANDER_PUBLISHER_ARTIFACT_DIR` set to that sealed module directory. Provider readback confirmed that both publishers have no public routes, workers.dev access or cron triggers.
+
+## VinPlus publisher
 
 The VinPlus publisher uses its existing independent `junkyard-index-vinplus` stack and its `VinplusDaily` Workflow in `parallel`. It refers to the shared `CrawlReceipts` bucket and `DatabaseConnection` without transferring ownership. The operator config option `VINPLUS_ORDINARY_SCHEDULE` remains disabled by default. Use the same rebuild procedure at the #735 commit with worker name `VinplusPublisher` to match its sealed historical module and source map. The integrated build retains shared vehicle naming, source visibility, directory and search-count changes from the current site, so its module and map have different digests.
 
 The startup repair is `3fe2158f45162037186f840ca15e7fc8fca06b29` ([#766](https://github.com/AugusDogus/junkyard-index/pull/766)). Its exact module pin is `release/parallel/VinplusPublisherCronRepair.json`. Keep the schedule flag and the new runtime mode as distinct plain-text bindings. The old flag configures Alchemy and the new mode configures the Worker. Cloudflare normalizes the deployed source map by removing the optional ignore list and reserializing the JSON. The local manifest pins the original bytes.
 
-The site graph is a buildable base for further integration. A full-stage release still requires the exact dormant Crawler build, Chesterfield reconciliation, the current Account and Dashboard artifact pins, and custody of the full serving asset tree. Verify the current staged graph with a combined plan before attempting a full-stage release.
+## Parallel stage preview
+
+Use a copy of the serving Alchemy state and the sealed Worker module directories from the pins above. Set `JUNKYARD_SITE_ARTIFACT_DIR` to the original retained site assembly and restore its recorded `DASHBOARD_RETAINED_SITES` list and read-grant configuration. Alchemy stores the Site output path relative to the current directory. Start the preview in an isolated checkout with the same relative path from its hosted cloud directory to the site assembly. The pricing release layout puts the checkout beside `rollout-handoff`, which contains `site-candidate/site`.
+
+Set `JUNKYARD_DASHBOARD_SITE_BUILD` to `769b39751ca5358f17baa26473f82af3f8200371c482f2c93267cb65ea4e42b8` when passing the sealed Dashboard module directory. Provider readback confirmed this is the live Dashboard binding from its separate rollout. A source build uses the current Site hash.
+
+With the sealed artifacts and recorded bindings, the combined preview below reported `no changes`, including `Site` and `DashboardAssetPublication`.
+
+```sh
+bun run plan --stage parallel --no-input \
+  --include Account --include Crawler --include CrawlBudget \
+  --include CrawlEvidence --include Dashboard --include Marketing
+```
+
+The unfiltered `parallel` preview reported one Worker update, one deletion and two new bindings. The staged API still declares `Account` and `JUNKYARD_CUSTOMER_ALERTS_ENABLED`. `DashboardAssetPublisher` is an interrupted account API token state row with status `creating` and no recorded provider identity. Resolve the API release and token custody before considering an unfiltered apply.

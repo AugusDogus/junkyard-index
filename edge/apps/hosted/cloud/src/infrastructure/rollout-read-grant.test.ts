@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   permitsKilleenRead,
+  permitsPricingRead,
   permitsRolloutRead,
   readKilleenGrant,
+  readPricingGrant,
   readRolloutGrant,
 } from "./rollout-read-grant.ts";
 
@@ -181,4 +183,61 @@ test("the document grant is limited to two cookie-free paths on the private orig
   expect(read(path, { cookie: "user=buyer" })).toBe(false);
   expect(read(path, { authorization: "Bearer other" })).toBe(false);
   expect(read(path, { configuration: "" })).toBe(false);
+});
+
+test("a pricing grant admits only the exact pricing page and its approved assets", () => {
+  const origin = "https://example.augusdogus.workers.dev";
+  const token = "fixture";
+  const asset = "/_astro/PricingPlans.ABCDEF01.js";
+
+  const configuration = {
+    origin,
+    issuedAt: 10,
+    expiresAt: 20,
+    sha256: createHash("sha256").update(token).digest("hex"),
+    assets: [asset],
+  };
+
+  const read = (
+    path: string,
+    method = "GET",
+    now = 10,
+    cookie?: string,
+    header = "Bearer " + token,
+    assets = [asset],
+  ) =>
+    permitsPricingRead(
+      readPricingGrant(JSON.stringify({ ...configuration, assets })),
+      new URL(path, origin),
+      method,
+      cookie,
+      header,
+      now,
+    );
+
+  expect(read("/pricing")).toBe(true);
+  expect(read(asset, "HEAD", 19)).toBe(true);
+
+  const bearer = "Bearer " + token;
+  expect(read("/pricing", "GET", 10, undefined, bearer, [])).toBe(true);
+  expect(read(asset, "GET", 10, undefined, bearer, [])).toBe(false);
+
+  for (const path of [
+    "/pricing/",
+    "/pricing?term=annual",
+    "/subscribe",
+    "/api/dashboard/viewer",
+    "/api/buyer-telemetry",
+    "/_astro/Other.ABCDEF02.js",
+    "https://other.augusdogus.workers.dev/pricing",
+  ])
+    expect(read(path)).toBe(false);
+  expect(read("/pricing", "POST")).toBe(false);
+  expect(read("/pricing", "GET", 9)).toBe(false);
+  expect(read("/pricing", "GET", 20)).toBe(false);
+  expect(read("/pricing", "GET", 10, "theme=dark")).toBe(false);
+  expect(read("/pricing", "GET", 10, undefined, "Bearer bad")).toBe(false);
+  expect(
+    read("/pricing", "GET", 10, undefined, "Bearer " + token, ["/assets/index-ABCDEF01.js"]),
+  ).toBe(false);
 });
