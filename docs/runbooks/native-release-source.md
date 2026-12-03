@@ -1,0 +1,61 @@
+# Native release source
+
+The hosted stack entry is `edge/apps/hosted/cloud/alchemy.run.ts`. Its site graph is in `alchemy.parallel.ts`, with database, site assets, telemetry and ingress in their existing split definitions. The stack name `junkyard-index-rewrite`, stage `parallel` and logical resource IDs are unchanged.
+
+## Serving pins
+
+These pins describe the captured private deployment at the listed revisions. Re-read provider versions and deployment assignments before relying on a pin for an operation.
+
+| Resource | Source | Deployed version or setting |
+| --- | --- | --- |
+| Api | `d92a6b501ff3fa5243e7b8ad457d72ea6f0b94bf` ([#746](https://github.com/AugusDogus/junkyard-index/pull/746)) | `3de24579-de79-4e79-9a63-cd032f49d897`, `junkyard-index-rewrite-api-parallel-cyjpvtea7bqn7ohh` |
+| Marketing | Same #746 source | `d02a4ff1-b526-4b9a-a20d-69b751fd16eb`, `junkyard-index-rewrite-marketiyjk5vy26bvktdysnj7xiotj5` |
+| Status routes | `f8db6cee5d91c91a4607650499ddec52635cd78d` ([#717](https://github.com/AugusDogus/junkyard-index/pull/717)), included in the #746 pair | API and Marketing, with no separate status Worker |
+| VinplusPublisher | `53a558ab463fbccd8b529951b74602c03c77781b` ([#735](https://github.com/AugusDogus/junkyard-index/pull/735)) | `2966b295-03b6-4858-bd8b-f13c36121552`, `junkyard-index-vinplus-publisher`, `35 * * * *` |
+| CrawlBudget | `3c6ab0f97d75d596b26fe1901e0db39d14ddfdb2` (Hollander streaming receiver) | `eda40bfe-0ca1-47d0-9759-23ffbd096152`, captured 2026-12-03 00:17 UTC |
+| Postgres | Migration 39 from `34de4a0cb739e9a31e2d86aa2977b814e929f344` | 1–39 confirmed at 2026-12-03 00:15 UTC. Migration 40, `source_pause`, is registered from `a5fa724106a57711a20562c09640c322ee5e621d` and verified on disposable Postgres. |
+
+The pinned API exposes the serving guest search contract. The current #746 head retains the staged account-aware search and filter routes, including an Account service binding. Its API bundle intentionally fails the serving API checksum. A source-pause API variant also exists at `c6fedce681dff959339dc75639a31ad7042e393f`. Its serving version has no pin in this receipt set.
+
+The #746 release also checked the prior and candidate static asset trees. It overlaid the served yard shell, added a compiled CSS asset and preserved unrelated bytes. Reproducing the whole asset tree requires the retained sealed incumbent tree and matching Killeen assets. The Worker module checks cover JavaScript and source maps.
+
+## Rebuild the serving modules
+
+Use Bun 1.4.4, the frozen lockfile and a clean detached worktree at the serving source. Copy only the release build scripts into its hosted scripts directory to use the verifier from this branch. Run these commands from the integration checkout.
+
+```sh
+source_checkout=$(mktemp -d)
+release_output=$(mktemp -d)
+proof_dir="$PWD/edge/apps/hosted/cloud"
+git worktree add --detach "$source_checkout" d92a6b501ff3fa5243e7b8ad457d72ea6f0b94bf
+bun install --cwd "$source_checkout/edge" --frozen-lockfile
+cp "$proof_dir/scripts/build-native-worker.ts" "$proof_dir/scripts/native-worker-modules.ts" \
+  "$source_checkout/edge/apps/hosted/cloud/scripts/"
+for worker in Api Marketing; do
+  (
+    cd "$source_checkout/edge/apps/hosted/cloud"
+    bun scripts/build-native-worker.ts "$worker" "$release_output/$worker"
+  )
+  (
+    cd "$proof_dir"
+    bun run check:native-worker "release/parallel/$worker.json" "$release_output/$worker"
+  )
+done
+git worktree remove --force "$source_checkout"
+rm -r "$release_output"
+```
+
+The verifier checks the effective compatibility date and ordered flags, Alchemy bundle hash, entry point and the complete set of module names, byte lengths and SHA-256 hashes. The expected manifests in `release/parallel` hold only these fields.
+
+For a captured plain Alchemy plan from the selected source, stage and target, verify the full summary and the exact resource actions from `edge/apps/hosted/cloud`. The final #746 API and Marketing plans each reported `no changes`. The forward Marketing plan reported three updates and one binding creation.
+
+```sh
+bun run check:native-plan plan.log 'no changes'
+bun run check:native-plan forward-plan.log '3 to update, 1 binding changes' \
+  '[DashboardAssetPublication] update' '[Marketing] update' \
+  '[Marketing/JUNKYARD_KILLEEN_READ_GRANT] create' '[Site] update'
+```
+
+## Remaining integration
+
+The site graph is a buildable base for further integration. A full-stage release still requires the actual CrawlBudget receiver source, the existing VinPlus, Chesterfield, PYP replay and native receipt definitions, the current Account and Dashboard artifact pins, and the acquisition Worker source and ownership receipts. Match the exact existing stack and resource IDs for each before a combined plan. The available release receipts establish scoped plans for the historical pair. They provide no combined plan for the current staged graph.
