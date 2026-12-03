@@ -1,3 +1,4 @@
+import { verifyArmyAcquisition } from "./verify-army-acquisition.ts";
 import { verifyUrgiisClose } from "./verify-urgiis-close.ts";
 import { verifyUrgiisOrdinary } from "./verify-urgiis-ordinary.ts";
 import { verifyNativeArchive } from "./verify-native-archive.ts";
@@ -190,6 +191,7 @@ const verify = Effect.gen(function* () {
   yield* verifyNativeArchive;
   yield* verifyUrgiisOrdinary;
   yield* verifyUrgiisClose;
+  yield* verifyArmyAcquisition;
 });
 
 await Effect.runPromise(
