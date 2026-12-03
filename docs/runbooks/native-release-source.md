@@ -59,6 +59,10 @@ bun run check:native-plan forward-plan.log '3 to update, 1 binding changes' \
 
 ## Remaining integration
 
+### VinPlus publisher
+
 The VinPlus publisher uses its existing independent `junkyard-index-vinplus` stack and its `VinplusDaily` Workflow in `parallel`. It refers to the shared `CrawlReceipts` bucket and `DatabaseConnection` without transferring ownership. The operator config option `VINPLUS_ORDINARY_SCHEDULE` remains disabled by default. Use the same rebuild procedure at the #735 commit with worker name `VinplusPublisher` to match its sealed historical module and source map. The integrated build retains shared vehicle naming, source visibility, directory and search-count changes from the current site, so its module and map have different digests.
+
+The startup repair is `3fe2158f45162037186f840ca15e7fc8fca06b29` ([#766](https://github.com/AugusDogus/junkyard-index/pull/766)). Its exact module pin is `release/parallel/VinplusPublisherCronRepair.json`. Keep the schedule flag and the new runtime mode as distinct plain-text bindings. The old flag configures Alchemy and the new mode configures the Worker. Cloudflare normalizes the deployed source map by removing the optional ignore list and reserializing the JSON. The local manifest pins the original bytes.
 
 The site graph is a buildable base for further integration. A full-stage release still requires the actual CrawlBudget receiver source, the existing Chesterfield, PYP replay and native receipt definitions, the current Account and Dashboard artifact pins, and the acquisition Worker source and ownership receipts. Match the exact existing stack and resource IDs for each before a combined plan. The available release receipts establish scoped plans for the historical pair. They provide no combined plan for the current staged graph.
