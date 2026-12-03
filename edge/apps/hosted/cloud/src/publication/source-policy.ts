@@ -23,6 +23,10 @@ const sourceFloors = {
   pullapart: 5_000,
   pullnsave: 5_000,
   hollanderstores: 25_359,
+  pipes: 178,
+  joliet: 464,
+  pickers: 642,
+  uwrench: 373,
   vinplus: VINPLUS_MINIMUM_INVENTORY,
 } satisfies Record<typeof CensusSource.Type, number>;
 
