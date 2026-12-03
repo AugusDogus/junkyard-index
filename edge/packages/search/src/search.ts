@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
+import { defaultCountRows } from "./default-count.ts";
 import { SearchPageRows } from "./search-page.ts";
 import { wordQuery } from "./word-query.ts";
 import { BuyerAccess, buyerPagination } from "./buyer-access.ts";
@@ -41,10 +42,16 @@ export function vehicleSelection(
 
     if (hiddenSources.length) clauses.push(sql`source NOT IN ${sql.in(hiddenSources)}`);
 
+    if (spec.service !== null) clauses.push(sql`service IN (${spec.service},'both')`);
+
+    const visibilityClauses = clauses.length;
+
     const lower = (names: readonly string[]) =>
       names.map((name) => name.toLocaleLowerCase("en-US"));
 
-    if (spec.makes.length) clauses.push(sql`lower(make) IN ${sql.in(lower(spec.makes))}`);
+    const makes = lower(spec.makes);
+
+    if (makes.length) clauses.push(sql`lower(make) IN ${sql.in(makes)}`);
 
     if (spec.models.length)
       clauses.push(sql`lower(card->>'model') IN ${sql.in(lower(spec.models))}`);
@@ -58,12 +65,25 @@ export function vehicleSelection(
 
     if (spec.maximumYear !== null) clauses.push(sql`year <= ${spec.maximumYear}`);
 
-    if (spec.service !== null) clauses.push(sql`service IN (${spec.service},'both')`);
     const words = [];
     const exactWords = [];
     const penalties = [];
 
-    for (const [i, term] of spec.terms.entries()) {
+    // The projection indexes the canonical make as the first word. If every
+    // allowed make already matches a single ASCII word exactly, its text
+    // predicate and typo rank are constant across the filtered rows.
+    const [firstTerm] = spec.terms;
+
+    const makeMatchesTerm =
+      spec.terms.length === 1 &&
+      firstTerm !== undefined &&
+      /^[a-z]+$/u.test(firstTerm) &&
+      makes.length > 0 &&
+      makes.every((make) => make === firstTerm);
+
+    const searchTerms = makeMatchesTerm ? [] : spec.terms;
+
+    for (const [i, term] of searchTerms.entries()) {
       if (term.length >= 8 && /\d/u.test(term)) {
         const normalized = term.toUpperCase();
         clauses.push(
@@ -72,7 +92,7 @@ export function vehicleSelection(
             : sql`search_vin >= ${normalized} AND search_vin < ${normalized + "\u{10ffff}"}`,
         );
       } else {
-        const word = wordQuery(term, i === spec.terms.length - 1);
+        const word = wordQuery(term, i === searchTerms.length - 1);
         words.push(word.all);
         exactWords.push(word.exact);
 
@@ -91,7 +111,7 @@ export function vehicleSelection(
     // Keep attribute boundaries. Flattening make and model would score them
     // as adjacent even when the phrase never appears in a single field.
     const phraseOrder =
-      exactWords.length > 1 && exactWords.length === spec.terms.length
+      exactWords.length > 1 && exactWords.length === searchTerms.length
         ? sql`EXISTS (SELECT FROM unnest(
             ARRAY[make, card->>'model', card->>'sourceModel', color, year::text] || make_aliases
           ) field WHERE to_tsvector('simple', field) @@ to_tsquery('simple', ${exactWords.join(" <-> ")})) DESC,`
@@ -100,6 +120,7 @@ export function vehicleSelection(
     return {
       where,
       filtered: clauses.length > 0,
+      receiptCoversFilters: clauses.length === visibilityClauses,
       order: sql`${typoOrder} ${phraseOrder} known DESC, arrival_ts DESC, vin`,
     };
   });
@@ -108,11 +129,26 @@ export function vehicleSelection(
 function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"]) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const { where, order, filtered } = yield* vehicleSelection(spec, hiddenSources);
 
-    const count = filtered
-      ? sql`SELECT count(*)::integer FROM search.vehicle ${where}`
+    const { where, order, filtered, receiptCoversFilters } = yield* vehicleSelection(
+      spec,
+      hiddenSources,
+    );
+
+    const exact = sql`SELECT count(*)::integer FROM search.vehicle ${where}`;
+
+    let count = filtered
+      ? exact
       : sql`SELECT coalesce(sum(vehicles),0)::integer FROM search.facet_count`;
+
+    if (receiptCoversFilters && filtered) {
+      const total =
+        spec.service === null
+          ? sql`coalesce(sum(vehicles),0)::integer`
+          : sql`coalesce(sum(vehicles) FILTER (WHERE service IN (${spec.service},'both')),0)::integer`;
+
+      count = defaultCountRows(sql, hiddenSources, total, exact);
+    }
 
     // Both subqueries share the statement snapshot. ARRAY retains the page order
     // and returns an empty array when the requested offset exceeds the total.
