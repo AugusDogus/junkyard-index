@@ -6,6 +6,7 @@ import {
   VINPLUS_MINIMUM_INVENTORY,
   VINPLUS_TENANTS,
 } from "@junkyard-index/crawlers/vinplus-roster";
+import { singleCatalogSources } from "@junkyard-index/crawlers/single-catalog-source";
 import { Schema } from "effect";
 import type { CensusSource, CensusPlan } from "./contracts.ts";
 
@@ -26,6 +27,8 @@ const sourceFloors = {
   hollanderstores: 25_359,
   vinplus: VINPLUS_MINIMUM_INVENTORY,
   calton: CALTON_MINIMUM_INVENTORY,
+  partsgalore: singleCatalogSources.partsgalore.minimum,
+  army: singleCatalogSources.army.minimum,
 } satisfies Record<typeof CensusSource.Type, number>;
 
 export function sourceQuality(plan: CensusPlan, latest: number | null) {
@@ -79,6 +82,12 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
 
   if (plan.source === "calton" && (plan.yards.length !== 1 || !accepted.has(CALTON_YARD.code)))
     return "Calton requires one accepted census for its Elkridge yard.";
+
+  if (
+    (plan.source === "partsgalore" || plan.source === "army") &&
+    (plan.yards.length !== 1 || !accepted.has(singleCatalogSources[plan.source].yard.code))
+  )
+    return "A single-catalog source requires exactly its qualified yard.";
 
   if (unique < floor || unique < Math.floor(plan.priorAccepted / 2))
     return "Source census is below its absolute or previous accepted count floor.";
