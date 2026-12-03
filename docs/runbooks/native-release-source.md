@@ -15,6 +15,7 @@ These pins describe the captured private deployment at the listed revisions. Re-
 | Status routes | `f8db6cee5d91c91a4607650499ddec52635cd78d` ([#717](https://github.com/AugusDogus/junkyard-index/pull/717)), included in the #746 pair | API and Marketing, with no separate status Worker |
 | VinplusPublisher before cron startup repair | `53a558ab463fbccd8b529951b74602c03c77781b` ([#735](https://github.com/AugusDogus/junkyard-index/pull/735)) | `675bb065-ab7a-4ace-8899-52970137f839`, `junkyard-index-vinplus-publisher`, `35 * * * *` |
 | VinplusPublisher with cron startup repair | `3fe2158f45162037186f840ca15e7fc8fca06b29` ([#766](https://github.com/AugusDogus/junkyard-index/pull/766)) | `f6ae0e4f-2bcc-443f-8418-4bd5c9754719`, existing `35 * * * *` |
+| VinplusPublisher with native observation timestamps | `f5868627e91f730c0ba48a128f2fd44d933bd7ba` ([#796](https://github.com/AugusDogus/junkyard-index/pull/796)) | `30a65825-6a73-4465-a345-1ddaae92ba14`, existing `35 * * * *` |
 | SourcePauseMirror | `130f56dd07286161dee7584a7fcef8c7ef9aa284` | `d921e2be-21f0-45b1-9f37-b6a91c1db1c1`, `junkyard-index-source-pause-mirror`, `*/5 * * * *` |
 | Account | `5a1e2a0cd1cb54e3a5820c5fb2de1c48ce39f7ea` | `117a1c38-6155-4dca-8b65-ae4670f5016e`, manifest `Account.json` |
 | Dashboard | `70c6a14e5c7e2f5a5c85874ca4d00df9add468dd` | `401c6a67-11b8-4fb6-b11f-98b87a971317`, manifest `Dashboard.json` |
@@ -109,6 +110,8 @@ The existing site stack dispatches `hollander-daily` to `alchemy.hollander.ts`, 
 The VinPlus publisher uses its existing independent `junkyard-index-vinplus` stack and its `VinplusDaily` Workflow in `parallel`. It refers to the shared `CrawlReceipts` bucket and `DatabaseConnection` without transferring ownership. The operator config option `VINPLUS_ORDINARY_SCHEDULE` remains disabled by default. Use the same rebuild procedure at the #735 commit with worker name `VinplusPublisher` to match its sealed historical module and source map. The integrated build retains shared vehicle naming, source visibility, directory and search-count changes from the current site, so its module and map have different digests.
 
 The startup repair is `3fe2158f45162037186f840ca15e7fc8fca06b29` ([#766](https://github.com/AugusDogus/junkyard-index/pull/766)). Its exact module pin is `release/parallel/VinplusPublisherCronRepair.json`. Keep the schedule flag and the new runtime mode as distinct plain-text bindings. The old flag configures Alchemy and the new mode configures the Worker. Cloudflare normalizes the deployed source map by removing the optional ignore list and reserializing the JSON. The local manifest pins the original bytes.
+
+At the #796 source, run `bun scripts/build-vinplus-publisher.ts <new-directory>` from the hosted cloud directory. The builder prints the manifest and writes both modules in the `VinplusPublisher` subdirectory. Compare the module sizes and SHA-256 digests with `release/parallel/VinplusPublisherTimestamps.json`. The publisher requires Postgres migration 42.
 
 ## Parallel stage preview
 
