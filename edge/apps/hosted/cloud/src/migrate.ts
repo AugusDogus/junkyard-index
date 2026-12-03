@@ -22,6 +22,7 @@ import { createReconciliations } from "./migrations/inventory-reconciliation.ts"
 import { indexSearchFilters } from "./migrations/search-filters.ts";
 import { createSearch } from "./migrations/search.ts";
 import { createSearchVisibility } from "./migrations/search-visibility.ts";
+import { createSourcePause } from "./migrations/source-pause.ts";
 
 import { createModelDocuments } from "./migrations/model-documents.ts";
 import { createBristolPairing } from "./migrations/bristol-pairing.ts";
@@ -63,6 +64,7 @@ const migrate = PgMigrator.run({
     "25_tulsa_pairing": createTulsaPairing,
     "26_default_count_receipt": createDefaultCountReceipt,
     "27_alert_handoff": createAlertHandoff,
+    "40_source_pause": createSourcePause,
   }),
 });
 
