@@ -1,3 +1,4 @@
+import { Slug } from "./slug.ts";
 import { VehicleName } from "./vehicle-name.ts";
 
 type Filter =
@@ -5,7 +6,7 @@ type Filter =
   | { kind: "make"; make: string }
   | { kind: "model"; make: string; model: string };
 
-type Route = { page: number; yard: string; filter: Filter };
+type Route = { path: string; page: number; yard: string; filter: Filter };
 
 type Taxon = { name: string; slug: string };
 
@@ -14,21 +15,25 @@ type Make = Taxon & { key: string; models: readonly Taxon[] };
 const sameSlug = (a: string, b: string) =>
   a.replaceAll("-", "").toLowerCase() === b.replaceAll("-", "").toLowerCase();
 
+const yardRoute =
+  /^\/junkyards\/([^/]+\/[^/]+)(?:\/make\/([^/]+)(?:\/model\/([^/]+))?)?(?:\/page\/([^/]+))?$/u;
+
 function parsePage(value: string | undefined) {
   if (value === undefined) return 1;
 
-  if (!/^[1-9]\d{0,3}$/u.test(value)) return null;
-
-  return Number(value);
+  return /^[1-9]\d{0,3}$/u.test(value) ? Number(value) : null;
 }
 
 function parse(path: string): Route | null {
-  const matched =
-    /^\/junkyards\/([a-z0-9-]+\/[a-z0-9-]+)(?:\/make\/([^/]+)(?:\/model\/([^/]+))?)?(?:\/page\/([^/]+))?$/u.exec(
-      path,
-    );
+  const raw = yardRoute.exec(path);
 
-  if (!matched?.[1]) return null;
+  if (!raw) return null;
+
+  // Next's dynamic yard model route accepts a second layer of unreserved escapes.
+  const decoded = Slug.decodeUnreserved(path, raw[3] ? "nested" : "single");
+  const matched = path === decoded ? raw : yardRoute.exec(decoded);
+
+  if (!matched?.[1] || !/^[a-z0-9-]+\/[a-z0-9-]+$/u.test(matched[1])) return null;
   const [, yard, make, model, number] = matched;
 
   if (model && number) return null;
@@ -42,7 +47,7 @@ function parse(path: string): Route | null {
       ? { kind: "model", make, model }
       : { kind: "make", make };
 
-  return { yard: "/junkyards/" + yard, filter, page };
+  return { path: decoded, yard: "/junkyards/" + yard, filter, page };
 }
 
 function resolve(route: Route, catalog: readonly Make[]) {
