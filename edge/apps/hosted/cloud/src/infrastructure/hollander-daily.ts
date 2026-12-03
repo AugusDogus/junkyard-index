@@ -76,6 +76,13 @@ export class HollanderDaily extends Cloudflare.Workflow<HollanderDaily>()(
           ),
         );
 
+        const ordinaryClock = manifest.ordinaryClock;
+
+        if (!ordinaryClock)
+          return yield* Effect.fail(
+            new Error("Missing accepted Vercel Hollander publication timestamps."),
+          );
+
         const terminal = yield* step.do({
           name: "winning-terminal-cursor",
           effect: Effect.tryPromise(async () => {
@@ -174,7 +181,7 @@ export class HollanderDaily extends Cloudflare.Workflow<HollanderDaily>()(
 
             if (prior === undefined) throw new Error("Missing Hollander scoped live baseline.");
 
-            return publication.close(verdict, manifest.startedAt, prior);
+            return publication.close(verdict, manifest.startedAt, prior, ordinaryClock);
           }),
         });
 

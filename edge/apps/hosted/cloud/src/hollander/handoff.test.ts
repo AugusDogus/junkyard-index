@@ -104,3 +104,22 @@ test("rejects an altered closure digest or repeated make batch", () => {
     decodeHollanderHandoff(bytes, { ...identity, manifestSha256: "6".repeat(64) }, value.closedAt),
   ).toThrow("digest");
 });
+
+test("retains the accepted publication clock and rejects a reordered or future clock", () => {
+  const value = fixture();
+  const ordinaryClock = {
+    commitStartedAt: value.closedAt + 1000,
+    publishedAt: value.closedAt + 2000,
+  };
+
+  expect(check({ ...value, ordinaryClock }, ordinaryClock.publishedAt).ordinaryClock).toEqual(
+    ordinaryClock,
+  );
+  expect(() => check({ ...value, ordinaryClock }, ordinaryClock.publishedAt - 1)).toThrow();
+  expect(() =>
+    check({
+      ...value,
+      ordinaryClock: { ...ordinaryClock, commitStartedAt: value.closedAt - 1 },
+    }),
+  ).toThrow();
+});

@@ -59,6 +59,7 @@ const manifest = Schema.Struct({
   ...identity,
   startedAt: time,
   closedAt: time,
+  ordinaryClock: Schema.optionalKey(Schema.Struct({ commitStartedAt: time, publishedAt: time })),
   rosters: Schema.Array(roster).check(Schema.isMinLength(126), Schema.isMaxLength(126)),
   fieldsSha256: digest,
   makes: Schema.Array(lookup).check(Schema.isMaxLength(5000)),
@@ -93,7 +94,11 @@ export function decodeHollanderHandoff(bytes: Uint8Array, winner: HollanderWinne
     value.closedAt < value.startedAt ||
     value.closedAt >= start + 86_400_000 ||
     value.closedAt > now ||
-    value.closedAt - value.startedAt > 2 * 60 * 60 * 1000
+    value.closedAt - value.startedAt > 2 * 60 * 60 * 1000 ||
+    (value.ordinaryClock !== undefined &&
+      (value.ordinaryClock.commitStartedAt < value.closedAt ||
+        value.ordinaryClock.publishedAt < value.ordinaryClock.commitStartedAt ||
+        value.ordinaryClock.publishedAt > now))
   )
     throw new Error("Hollander winning run, UTC day or two-hour source window changed.");
 
