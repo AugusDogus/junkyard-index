@@ -38,7 +38,9 @@ export default VinplusPublisher.make(
       name: "junkyard-index-vinplus-publisher",
       main: import.meta.url,
       build: workerBuild,
-      ...(yield* workerArtifact("VINPLUS_PUBLISHER", "vinplus-publisher.js")),
+      ...(yield* workerArtifact("VINPLUS_PUBLISHER", "vinplus-publisher.js", [
+        "vinplus-publisher.js.map",
+      ])),
       workersDev: false,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
     };

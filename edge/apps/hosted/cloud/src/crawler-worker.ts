@@ -15,7 +15,7 @@ export default Crawler.make(
     return {
       main: import.meta.url,
       build: workerBuild,
-      ...(yield* workerArtifact("CRAWLER", "crawler-worker.js")),
+      ...(yield* workerArtifact("CRAWLER", "crawler-worker.js", ["crawler-worker.js.map"])),
       workersDev: false,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
     };
