@@ -1,8 +1,12 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { Effect, Schema } from "effect";
-import { ordinaryVinplusReader, vinplusOrdinaryIdentity } from "./ordinary.ts";
+import { ConfigProvider, Effect, Schema } from "effect";
+import {
+  ordinaryVinplusReader,
+  vinplusOrdinaryIdentity,
+  vinplusRuntimeSchedule,
+} from "./ordinary.ts";
 import { VinplusPublication } from "./publication.ts";
 
 const first = "31000000-0000-4000-8000-000000000001";
@@ -52,7 +56,7 @@ function fixture() {
 
   const transport: (url: URL, init: RequestInit) => Promise<Response> = async (url, init) => {
     expect(String(url)).toBe("https://fixture.turso.io/v2/pipeline");
-    expect(init?.redirect).toBe("error");
+    expect(init?.redirect).toBe("manual");
 
     const {
       requests: [{ stmt }],
@@ -139,4 +143,18 @@ test("holds ambiguous or unpublished ordinary days without requesting any cursor
   } finally {
     sqlite.close();
   }
+});
+
+test("reads the deployed schedule mode from the Worker text binding", async () => {
+  const mode = (settings: Record<string, string>) =>
+    Effect.runPromise(
+      vinplusRuntimeSchedule.pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(settings))),
+      ),
+    );
+
+  expect(await mode({ VINPLUS_ORDINARY_MODE: "ordinary" })).toBe(true);
+  expect(await mode({ VINPLUS_ORDINARY_MODE: "disabled" })).toBe(false);
+  expect(await mode({ VINPLUS_ORDINARY_SCHEDULE: "true" })).toBe(false);
+  await expect(mode({ VINPLUS_ORDINARY_MODE: "true" })).rejects.toThrow();
 });
