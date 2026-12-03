@@ -3,8 +3,10 @@ import { photoPrefix } from "./photos/donor-photo.ts";
 import { preservedPhotoResponse } from "./photos/photo-response.ts";
 import {
   permitsKilleenRead,
+  permitsPricingRead,
   permitsRolloutRead,
   readKilleenGrant,
+  readPricingGrant,
   readRolloutGrant,
 } from "./infrastructure/rollout-read-grant.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
@@ -135,6 +137,14 @@ const serve = Effect.fnUntraced(function* (
       !(yield* hasOracleAccess(request.headers.authorization)) &&
       !permitsRolloutRead(
         readRolloutGrant(env.JUNKYARD_ROLLOUT_READ_GRANT),
+        url,
+        request.method,
+        request.headers.cookie,
+        request.headers.authorization,
+        yield* Clock.currentTimeMillis,
+      ) &&
+      !permitsPricingRead(
+        readPricingGrant(env.JUNKYARD_PRICING_READ_GRANT),
         url,
         request.method,
         request.headers.cookie,

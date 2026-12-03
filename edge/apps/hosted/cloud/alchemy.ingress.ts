@@ -2,7 +2,11 @@ import { Stage } from "alchemy/Stage";
 import { Config, Effect, Option, Schema } from "effect";
 import { RehearsalOrigin } from "./src/infrastructure/marketing-ingress.ts";
 
-import { KilleenReadGrant, RolloutReadGrant } from "./src/infrastructure/rollout-read-grant.ts";
+import {
+  KilleenReadGrant,
+  PricingReadGrant,
+  RolloutReadGrant,
+} from "./src/infrastructure/rollout-read-grant.ts";
 
 export const ingressBindings = Effect.gen(function* () {
   const stage = yield* Stage;
@@ -10,6 +14,7 @@ export const ingressBindings = Effect.gen(function* () {
   if (stage === "parallel") {
     const rollout = yield* Config.option(Config.NonEmptyString("JUNKYARD_ROLLOUT_READ_GRANT"));
     const killeen = yield* Config.option(Config.NonEmptyString("JUNKYARD_KILLEEN_READ_GRANT"));
+    const pricing = yield* Config.option(Config.NonEmptyString("JUNKYARD_PRICING_READ_GRANT"));
     const bindings: Record<string, string> = {};
 
     if (Option.isSome(rollout)) {
@@ -27,6 +32,15 @@ export const ingressBindings = Effect.gen(function* () {
       );
 
       bindings.JUNKYARD_KILLEEN_READ_GRANT = JSON.stringify(value);
+    }
+
+    if (Option.isSome(pricing)) {
+      const value = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(PricingReadGrant))(
+        pricing.value,
+        { onExcessProperty: "error" },
+      );
+
+      bindings.JUNKYARD_PRICING_READ_GRANT = JSON.stringify(value);
     }
 
     return bindings;
