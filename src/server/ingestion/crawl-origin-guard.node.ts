@@ -76,6 +76,7 @@ test("Army aliases are fenced for exactly the enrolled UTC day", (t) => {
     ARMY_ORDINARY_DAY: "2026-12-04",
   };
   delete process.env.URGIIS_ORDINARY_SENDERS;
+  delete process.env.ARMY_SCHEDULED_DAYS;
   try {
     assert.deepEqual([...protectedCrawlHosts()].sort(), [
       "armysauto.com",
@@ -85,6 +86,14 @@ test("Army aliases are fenced for exactly the enrolled UTC day", (t) => {
     assert.deepEqual([...protectedCrawlHosts()], []);
     process.env.ARMY_ORDINARY_DAY = "2026-12-03";
     assert.deepEqual([...protectedCrawlHosts()], []);
+    process.env.ARMY_SCHEDULED_DAYS = "2026-12-04,2026-12-05,2026-12-06";
+    assert.deepEqual([...protectedCrawlHosts()].sort(), [
+      "armysauto.com",
+      "www.armysauto.com",
+    ]);
+    process.env.ARMY_ORDINARY_DAY = "2026-12-05";
+    assert.throws(() => protectedCrawlHosts(), /duplicate enrollment/);
+    delete process.env.ARMY_SCHEDULED_DAYS;
     process.env.ARMY_ORDINARY_DAY = "invalid";
     assert.throws(() => protectedCrawlHosts());
   } finally {

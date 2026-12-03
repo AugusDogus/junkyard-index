@@ -3,8 +3,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { BristolStep } from "./bristol-delivery-receipt";
 import { configuredCrawlBudget } from "./crawl-permit";
-import { readArmyOrdinaryDocument } from "./army-ordinary-document";
-import { armyOrdinaryDay } from "./army-ordinary-selection";
+import {
+  armyDailyAttemptId,
+  readArmyOrdinaryDocument,
+} from "./army-ordinary-document";
+import { armyEnrollments } from "./army-ordinary-selection";
 import type { OrdinaryCheckpoint } from "./ordinary-provider-receipts";
 import { retainPrivateCrawlBlob } from "./private-crawl-blob";
 
@@ -12,7 +15,12 @@ const catalog = new AsyncLocalStorage<() => Promise<string>>();
 
 export function selectedArmyCatalog() {
   const read = catalog.getStore();
-  if (!read && armyOrdinaryDay() === new Date().toISOString().slice(0, 10))
+  if (
+    !read &&
+    armyEnrollments().some(
+      ({ day }) => day === new Date().toISOString().slice(0, 10),
+    )
+  )
     throw Error(
       "The scheduled Army run owns the catalog. Wait for its verified Worker response.",
     );
@@ -33,6 +41,7 @@ export function armyOrdinaryCapture(
   run: LedgerRun,
   step: BristolStep | undefined,
   token: string,
+  trigger: "ordinary" | "cron" = "ordinary",
 ) {
   const today = new Date().toISOString().slice(0, 10);
   if (today !== day && run.scheduleKey !== day) return null;
@@ -54,15 +63,25 @@ export function armyOrdinaryCapture(
     throw Error(
       "Army requires the active scheduled source, its original Workflow step and the shared budget. Hold the catalog request.",
     );
-  const demand = { day, runId: run.id };
+  const demand = {
+    day,
+    runId: trigger === "cron" ? armyDailyAttemptId(day) : run.id,
+  };
   let receipt:
     | Awaited<ReturnType<typeof readArmyOrdinaryDocument>>["receipt"]
     | undefined;
   const read = async () => {
     // A retried step or a later UTC day may only recover the original bytes.
-    const recover = () => readArmyOrdinaryDocument(budget, demand, "recover");
+    const recover = () =>
+      readArmyOrdinaryDocument(
+        budget,
+        demand,
+        trigger === "cron" ? "scheduled" : "recover",
+      );
     const first =
-      step.attempt === 1 && new Date().toISOString().slice(0, 10) === day;
+      trigger === "ordinary" &&
+      step.attempt === 1 &&
+      new Date().toISOString().slice(0, 10) === day;
     const result = first
       ? await readArmyOrdinaryDocument(budget, demand, "ordinary").catch(
           async (dispatchError: unknown) => {
@@ -93,7 +112,9 @@ export function armyOrdinaryCapture(
         );
       const body = Buffer.from(
         JSON.stringify({
-          ...demand,
+          day,
+          runId: run.id,
+          ...(trigger === "cron" ? { nativeRunId: demand.runId } : {}),
           step,
           workflowRunId: run.workflowRunId,
           receipt,

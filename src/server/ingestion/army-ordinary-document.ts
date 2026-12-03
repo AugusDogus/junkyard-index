@@ -1,11 +1,17 @@
 import { createHash } from "node:crypto";
 import type { CrawlBudget } from "./crawl-permit";
+import { ProviderNotReadyDeferred } from "./provider-chunk-clock";
 import { crawlTraffic } from "./crawl-traffic";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 
 export type ArmyDemand = { day: string; runId: string };
 const hash = (bytes: string | Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
+
+export function armyDailyAttemptId(day: string) {
+  const key = hash("army/v1/" + day);
+  return `${key.slice(0, 8)}-${key.slice(8, 12)}-4${key.slice(13, 16)}-8${key.slice(17, 20)}-${key.slice(20, 32)}`;
+}
 
 function dispatchTime(value: string | null, day: string) {
   const ms = Number(value);
@@ -26,11 +32,12 @@ function dispatchTime(value: string | null, day: string) {
 export async function readArmyOrdinaryDocument(
   budget: CrawlBudget,
   demand: ArmyDemand,
-  operation: "ordinary" | "recover",
+  operation: "ordinary" | "recover" | "scheduled",
 ) {
+  const path = operation === "scheduled" ? "recover" : operation;
   const signal = AbortSignal.timeout(35_000);
   const response = await crawlTraffic.exit(() =>
-    fetch(budget.origin + "/v1/vercel/army/" + operation, {
+    fetch(budget.origin + "/v1/vercel/army/" + path, {
       method: "POST",
       body: JSON.stringify(demand),
       headers: {
@@ -42,9 +49,16 @@ export async function readArmyOrdinaryDocument(
       signal,
     }),
   );
-  const key = hash("army/v1/" + demand.day);
-  const attemptId = `${key.slice(0, 8)}-${key.slice(8, 12)}-4${key.slice(13, 16)}-8${key.slice(17, 20)}-${key.slice(20, 32)}`;
+  const attemptId = armyDailyAttemptId(demand.day);
   try {
+    if (operation === "scheduled" && response.status === 409)
+      throw new ProviderNotReadyDeferred({
+        provider: "Army scheduled catalog",
+        detail:
+          "The original Worker catalog is not available for " +
+          demand.day +
+          ". Inspect the native Workflow if this persists.",
+      });
     if (
       response.status !== 200 ||
       response.headers.get("x-army-run") !== demand.runId ||
