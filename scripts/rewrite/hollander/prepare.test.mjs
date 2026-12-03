@@ -7,6 +7,7 @@ import { hollanderstoresSnapshot } from "../../../src/server/ingestion/hollander
 import { HollanderstoresCursor } from "../../../src/server/ingestion/hollanderstores-cursor.ts";
 import { HollanderstoresDurableCursor } from "../../../src/server/ingestion/hollanderstores-durable-cursor.ts";
 import { prepare } from "./prepare.mjs";
+import { verifyLargeObjectMetadata } from "./card-evidence.mjs";
 import { sha, source } from "./winning-links.mjs";
 
 const encode = (value) => Buffer.from(JSON.stringify(value));
@@ -214,4 +215,39 @@ test("rejects foreign archive custody and historical accepted rows without the w
   delete c.nativeReceipt;
   f.row.cursor = JSON.stringify(c);
   await expect(run(f)).rejects.toThrow();
+});
+
+test("uses exact listed and downloaded R2 versions when S3 omits the stored checksum", () => {
+  const key = "archive/observed-large/hollanderstores/attempt/body";
+  const size = 18 * 1024 * 1024;
+  const sha256 = sha("winning archive");
+  const proof = {
+    listedETag: "a".repeat(32),
+    readbackETag: "a".repeat(32),
+    listedLastModified: "2026-12-03T08:00:00Z",
+    bodyReadbackSha256: sha256,
+  };
+  const head = { key, size, checksums: { sha256: null }, proof };
+  expect(() =>
+    verifyLargeObjectMetadata(head, key, size, sha256),
+  ).not.toThrow();
+  expect(() =>
+    verifyLargeObjectMetadata({ ...head, proof: undefined }, key, size, sha256),
+  ).toThrow();
+  expect(() =>
+    verifyLargeObjectMetadata(
+      { ...head, proof: { ...proof, readbackETag: "b".repeat(32) } },
+      key,
+      size,
+      sha256,
+    ),
+  ).toThrow();
+  expect(() =>
+    verifyLargeObjectMetadata(
+      { ...head, checksums: { sha256: sha("wrong archive") } },
+      key,
+      size,
+      sha256,
+    ),
+  ).toThrow();
 });
