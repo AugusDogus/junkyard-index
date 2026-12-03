@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import { chromium, type Browser } from "playwright-core";
 import { kernelBrowserUsage } from "~/schema";
+import { protectCrawlBrowser } from "~/server/ingestion/crawl-origin-guard";
 import { KernelSessions } from "~/server/ingestion/kernel-sessions";
 import { KernelUsage } from "~/server/ingestion/kernel-usage";
 import type { FetchedPage } from "./provider-link-check";
@@ -133,6 +134,7 @@ async function load(browser: Browser, url: string): Promise<FetchedPage> {
   const context = browser.contexts()[0] ?? (await browser.newContext());
   const page = await context.newPage();
   try {
+    await protectCrawlBrowser(page);
     await page.route("**/*", (route) =>
       RENDERING_RESOURCE_TYPES.has(route.request().resourceType())
         ? route.abort()
