@@ -1,3 +1,5 @@
+import { tritownTarget } from "./tritown-target";
+import { TRITOWN_ORIGIN, TRITOWN_YARD } from "./tritown-yard-metadata";
 import {
   vinplusPublicReceiptSource,
   vinplusPublicReceiptTarget,
@@ -63,6 +65,15 @@ export function ordinaryProviderTargetAllowed(
 
   if (url.origin !== origin) return false;
 
+  if (source === "tritown")
+    return (
+      method === "GET" &&
+      !hasBody &&
+      origin === TRITOWN_ORIGIN &&
+      yard === TRITOWN_YARD.code &&
+      tritownTarget(target) !== null
+    );
+
   if (source === "weberbrothers")
     return (
       method === "GET" &&
@@ -115,5 +126,6 @@ export function ordinaryProviderCountsPage(
   target: string,
   method: "GET" | "POST",
 ) {
+  if (source === "tritown") return typeof tritownTarget(target) === "number";
   return vinplusPublicReceiptTarget(source, target, method) !== "guard";
 }

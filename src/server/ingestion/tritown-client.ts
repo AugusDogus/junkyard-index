@@ -8,7 +8,11 @@ import {
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { parseTritownContext, parseTritownPage } from "./tritown-parser";
-import { TRITOWN_ORIGIN } from "./tritown-yard-metadata";
+import {
+  fetchObservedProviderDocument,
+  verifiedProviderUtf8,
+} from "./ordinary-provider-receipts";
+import { TRITOWN_ORIGIN, TRITOWN_YARD } from "./tritown-yard-metadata";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class TritownProviderError extends Data.TaggedError(
@@ -28,13 +32,20 @@ export class TritownProviderError extends Data.TaggedError(
   }
 }
 
-function read(path: string, mime: string, gate: ProviderRequestGate) {
+function read(
+  path: string,
+  operation: string,
+  mime: string,
+  gate: ProviderRequestGate,
+) {
   const url = TRITOWN_ORIGIN + path;
   return Effect.gen(function* () {
     return yield* fetchProviderBody({
       url,
-      context: "TriTown " + path,
+      context: "TriTown " + operation,
       requestGate: gate,
+      dispatch: (target, init) =>
+        fetchObservedProviderDocument(target, init, TRITOWN_YARD.code),
       retry: { timeoutMs: 20_000, retryLimit: 0, retryNetworkErrors: false },
       onResponse: (response) => {
         if (
@@ -55,17 +66,24 @@ function read(path: string, mime: string, gate: ProviderRequestGate) {
           );
       },
       read: (response, signal) =>
-        readIPullUPullResponseText(response, "TriTown " + path, signal),
+        readIPullUPullResponseText(
+          response,
+          "TriTown " + operation,
+          signal,
+          undefined,
+          undefined,
+          verifiedProviderUtf8(response),
+        ),
     });
   }).pipe(
     ProviderChunkClock.wrapFailure(
-      (cause) => new TritownProviderError({ operation: path, cause }),
+      (cause) => new TritownProviderError({ operation, cause }),
     ),
   );
 }
 
 export function fetchTritownContext(gate: ProviderRequestGate) {
-  return read("/cars/", "text/html", gate).pipe(
+  return read("/cars/", "yard directory", "text/html", gate).pipe(
     Effect.flatMap((raw) =>
       ingestionValidation({
         try: () => parseTritownContext(raw),
@@ -85,7 +103,7 @@ export function fetchTritownPage(
   gate: ProviderRequestGate,
 ) {
   const path = tritownPagePath(page, nonce);
-  return read(path, "application/json", gate).pipe(
+  return read(path, "catalog page " + page, "application/json", gate).pipe(
     Effect.flatMap((raw) =>
       ingestionValidation({
         try: () => ({
