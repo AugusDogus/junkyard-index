@@ -1,5 +1,6 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, Schema } from "effect";
+import { storeCrawlReport } from "../crawl-report-store.ts";
 import { nativeBucket } from "../native-archive/bucket.ts";
 import { conflict } from "../publication/source-policy.ts";
 import { scheduledArmyDocument } from "../single-catalog/army-acquisition.ts";
@@ -27,6 +28,15 @@ export class ArmyDaily extends Cloudflare.Workflow<ArmyDaily>()(
       Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
     );
 
+    const reports = yield* Cloudflare.R2.Bucket.ref("CrawlReports", {
+      stack: "junkyard-index-rewrite",
+      stage: "parallel",
+    });
+
+    const reportBucket = yield* Cloudflare.R2.ReadWriteBucket(reports).pipe(
+      Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
+    );
+
     const archive = nativeBucket(bucket);
 
     const database = yield* armyDatabase;
@@ -48,7 +58,21 @@ export class ArmyDaily extends Cloudflare.Workflow<ArmyDaily>()(
           yield* step.do({
             name: "acquire-scheduled-catalog",
             retries: { limit: 2, delay: "15 seconds", backoff: "constant" },
-            effect: scheduledArmyDocument(demand.day, archive).pipe(Effect.provide(database)),
+            effect: scheduledArmyDocument(demand.day, archive, (report, attemptId) =>
+              storeCrawlReport(reportBucket, report, attemptId).pipe(
+                Effect.retry({ times: 2 }),
+                Effect.map((status) => status === 201 || status === 204),
+                Effect.catch(() => Effect.succeed(false)),
+                Effect.tap((saved) =>
+                  saved
+                    ? Effect.void
+                    : Effect.logError("Army dispatch report was not stored", {
+                        reportId: report.id,
+                        attemptId,
+                      }),
+                ),
+              ),
+            ).pipe(Effect.provide(database)),
           });
 
         // The catalog can exceed the Workflow payload limit. Only checkpoint its verified receipt.
