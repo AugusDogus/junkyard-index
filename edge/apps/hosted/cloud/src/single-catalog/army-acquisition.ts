@@ -1,99 +1,38 @@
 import { singleCatalogSources } from "@junkyard-index/crawlers/single-catalog-source";
-import { Effect, Schema } from "effect";
+import { Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { admit, finish } from "../crawl-budget/authority.ts";
 import type { Completion, GroupAdmission } from "../crawl-budget/protocol.ts";
 import { archiveNativeBytes, type NativeArchive, sha256 } from "../native-archive/body.ts";
-import { type NativeAttempt, uuid, validAttempt } from "../native-archive/contract.ts";
-import { readNativeAttempt } from "../native-archive/reader.ts";
+import { validAttempt } from "../native-archive/contract.ts";
+import {
+  type ArmyAcquisitionDemand,
+  armyAttempt,
+  armyClockPath,
+  ownsArmyDay,
+  readArmyClock,
+  readArmyDocument,
+} from "./army-document.ts";
 import { storeNativeDocument } from "../native-archive/store.ts";
 
-const { url, yard, maximumBytes } = singleCatalogSources.army;
+const { url, maximumBytes } = singleCatalogSources.army;
 const source = "army";
 const stack = "cloudflare";
 const noStore = { "cache-control": "private, no-store, no-transform" };
 const empty = (status: number) => HttpServerResponse.empty({ status, headers: noStore });
 const today = () => new Date().toISOString().slice(0, 10);
 
-export const ArmyAcquisitionDemand = Schema.Struct({
-  day: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)),
-  runId: uuid,
-});
-
-type ArmyAcquisitionDemand = typeof ArmyAcquisitionDemand.Type;
-
-function attempt({ day, runId }: ArmyAcquisitionDemand): NativeAttempt {
-  // All run IDs for one UTC date share the same permanent admission ID.
-  // Only the winning run can recover the associated immutable response.
-  const id = sha256("army/v1/" + day);
-
-  return {
-    attemptId: `${id.slice(0, 8)}-${id.slice(8, 12)}-4${id.slice(13, 16)}-8${id.slice(17, 20)}-${id.slice(20, 32)}`,
-    stack,
-    source,
-    day,
-    runId,
-    logicalKeySha256: sha256(JSON.stringify([source, day, runId, url])),
-    method: "GET",
-    url,
-    localYards: [yard.code],
-    requestBodySha256: sha256(""),
-  };
-}
-
-function owns<E>(day: string, archive: Pick<NativeArchive<E>, "readIfSize">) {
-  const expected = Buffer.from(JSON.stringify({ day, source, yard: yard.code, stack }));
-
-  return archive
-    .readIfSize(`ownership/army/v1/${day}/${yard.code}`, expected.length)
-    .pipe(Effect.map((stored) => stored !== null && expected.equals(stored)));
-}
-
-const clockPath = (a: NativeAttempt) => `archive/army/${a.day}/${a.runId}/dispatch`;
-
-// Fixed-width decimal fields make an exact bounded read possible with the shared archive.
-const clockBytes = 50;
-
-const readClock = (body: Uint8Array | null, day: string) => {
-  const raw = body && new TextDecoder().decode(body);
-
-  if (!raw || !/^\d{16}\n\d{16}\n\d{16}$/.test(raw)) return null;
-  const [sentAt, receivedAt, finishedAt] = raw.split("\n").map(Number);
-
-  if (
-    sentAt === undefined ||
-    receivedAt === undefined ||
-    finishedAt === undefined ||
-    !Number.isSafeInteger(sentAt) ||
-    !Number.isSafeInteger(receivedAt) ||
-    !Number.isSafeInteger(finishedAt) ||
-    sentAt < Date.parse(day + "T00:00:00Z") ||
-    finishedAt >= Date.parse(day + "T00:00:00Z") + 86_400_000 ||
-    sentAt > receivedAt ||
-    receivedAt > finishedAt
-  )
-    return null;
-
-  return { sentAt, receivedAt, finishedAt };
-};
-
 export function recoverArmyDocument<E>(demand: ArmyAcquisitionDemand, archive: NativeArchive<E>) {
   return Effect.gen(function* () {
-    const a = attempt(demand);
-
-    if (!validAttempt(a) || !(yield* owns(a.day, archive))) return empty(409);
-    const record = yield* readNativeAttempt(a, archive);
-    const clocks = readClock(yield* archive.readIfSize(clockPath(a), clockBytes), a.day);
-
-    if (record.kind !== "document" || !clocks) return empty(409);
+    const { record, clocks } = yield* readArmyDocument(demand, archive);
 
     return HttpServerResponse.uint8Array(record.bytes, {
       headers: {
         ...noStore,
         "content-type": "text/html",
-        "x-army-attempt": a.attemptId,
-        "x-army-day": a.day,
-        "x-army-run": a.runId,
+        "x-army-attempt": record.attemptId,
+        "x-army-day": record.day,
+        "x-army-run": record.runId,
         "x-army-sha256": record.sha256,
         "x-army-sent-at": String(clocks.sentAt),
         "x-army-received-at": String(clocks.receivedAt),
@@ -139,9 +78,10 @@ export function ordinaryArmyDocument<E>(
   send: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ) {
   return Effect.gen(function* () {
-    const a = attempt(demand);
+    const a = armyAttempt(demand);
 
-    if (!validAttempt(a) || a.day !== today() || !(yield* owns(a.day, archive))) return empty(409);
+    if (!validAttempt(a) || a.day !== today() || !(yield* ownsArmyDay(a.day, archive)))
+      return empty(409);
 
     const request: GroupAdmission = {
       id: a.attemptId,
@@ -207,7 +147,7 @@ export function ordinaryArmyDocument<E>(
         [sentAt, receivedAt, Date.now()].map((at) => String(at).padStart(16, "0")).join("\n"),
       );
 
-      if (!readClock(clocks, a.day)) return false;
+      if (!readArmyClock(clocks, a.day)) return false;
 
       const stored = yield* storeNativeDocument(
         a,
@@ -217,7 +157,8 @@ export function ordinaryArmyDocument<E>(
       );
 
       return (
-        stored === 204 && (yield* archiveNativeBytes(archive, clockPath(a), clocks, sha256(clocks)))
+        stored === 204 &&
+        (yield* archiveNativeBytes(archive, armyClockPath(a), clocks, sha256(clocks)))
       );
     }).pipe(Effect.catch(() => Effect.succeed(false)));
 

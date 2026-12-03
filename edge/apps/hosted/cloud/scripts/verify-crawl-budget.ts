@@ -1,3 +1,4 @@
+import { createNativeDocument } from "../src/migrations/native-document.ts";
 import { verifyArmyAcquisition } from "./verify-army-acquisition.ts";
 import { verifyBristolPairing, verifyBristolFallback } from "./verify-bristol-pairing.ts";
 import { verifyBristolCooldown } from "./verify-bristol-cooldown.ts";
@@ -183,7 +184,8 @@ const verify = Effect.gen(function* () {
   yield* verifyBristolCooldown;
   yield* verifyBristolPairing;
   yield* verifyBristolFallback;
-  yield* verifyArmyAcquisition;
+  yield* createNativeDocument;
+  yield* verifyArmyAcquisition("<html>recorded Army catalog</html>");
 });
 
 await Effect.runPromise(

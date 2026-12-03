@@ -1,8 +1,5 @@
-import {
-  ArmyAcquisitionDemand,
-  ordinaryArmyDocument,
-  recoverArmyDocument,
-} from "./single-catalog/army-acquisition.ts";
+import { ArmyAcquisitionDemand } from "./single-catalog/army-document.ts";
+import { ordinaryArmyDocument, recoverArmyDocument } from "./single-catalog/army-acquisition.ts";
 import { storeUrgiisChunk } from "./urgiis/chunk.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import * as Cloudflare from "alchemy/Cloudflare";
