@@ -184,7 +184,7 @@ async function recordReplay(early = false, lostClosing = false) {
   clock = retryAt + (early ? -1 : 1);
 
   const opening = [
-    get(bootstrap),
+    { ...get(bootstrap, 429), challenge: true },
     get(bootstrap + "assets/index-fixture.js"),
     get(autoRecyclerDestination({ kind: "directory" }).url),
   ];
@@ -260,6 +260,7 @@ async function recordReplay(early = false, lostClosing = false) {
 test("replays archived original Ario windows after the ordinary persisted 429 wait", async () => {
   const { replay: result } = await recordReplay();
   expect(result.rateLimited).toBe(1);
+  expect(result.http429Responses).toBe(2);
   expect(result.yards.length).toBe(2);
   expect(result.yards.every(({ vehicles }) => vehicles.length > 300)).toBe(true);
 });

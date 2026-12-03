@@ -104,7 +104,12 @@ export class ArioOrdinaryDaily extends Cloudflare.Workflow<ArioOrdinaryDaily>()(
           effect: publishSourceCensus(id).pipe(Effect.provide(database)),
         });
 
-        return { ...published, physicalAttempts: replay.attempts, rateLimited: replay.rateLimited };
+        return {
+          ...published,
+          physicalAttempts: replay.attempts,
+          rateLimited: replay.rateLimited,
+          http429Responses: replay.http429Responses,
+        };
       }).pipe(Effect.orDie);
   }),
 ) {}

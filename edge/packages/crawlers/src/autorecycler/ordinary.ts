@@ -244,6 +244,7 @@ export function replayArioOrdinary(
     let receivedAt = 0;
     let directoryRead = false;
     let rateLimited = 0;
+    let http429Responses = 0;
     let attempts = 0;
     const rolling: number[] = [];
     const steps = new Set<string>();
@@ -300,6 +301,8 @@ export function replayArioOrdinary(
 
             if (limited || rankSuccess)
               throw Error("Ario archive contains a send after the checkpoint outcome.");
+
+            if (attempt.status === 429) http429Responses++;
 
             if (attempt.status === 429 && !attempt.challenge) {
               limited = true;
@@ -367,6 +370,6 @@ export function replayArioOrdinary(
       catch: error,
     });
 
-    return { oracle, yards, attempts, rateLimited };
+    return { oracle, yards, attempts, rateLimited, http429Responses };
   });
 }
