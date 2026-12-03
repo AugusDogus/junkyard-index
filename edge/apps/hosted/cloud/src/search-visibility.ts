@@ -77,8 +77,10 @@ export const readSourcePublicationFacts = (now: number) =>
     )(
       yield* sql`SELECT captured_at::float8 AS "capturedAt", owner_hidden AS "ownerHidden", publications,
       (SELECT coalesce(jsonb_agg(publication),'[]'::jsonb) FROM (
-        SELECT source,max(committed_at)::float8 AS "publishedAt" FROM inventory.crawl_publication
-        WHERE committed_at IS NOT NULL GROUP BY source
+        SELECT p.source,max(coalesce((c.plan#>>'{ordinaryClock,publishedAt}')::bigint,p.committed_at))::float8 AS "publishedAt"
+        FROM inventory.crawl_publication p LEFT JOIN inventory.source_census c
+          ON (p.source,p.day,p.digest)=(c.source,c.day,c.closure_sha256) AND c.receipt IS NOT NULL
+        WHERE p.committed_at IS NOT NULL GROUP BY p.source
       ) publication) AS accepted FROM inventory.search_visibility WHERE singleton`,
     );
 

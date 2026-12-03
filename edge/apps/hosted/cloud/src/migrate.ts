@@ -22,6 +22,7 @@ import { createReconciliations } from "./migrations/inventory-reconciliation.ts"
 import { indexSearchFilters } from "./migrations/search-filters.ts";
 import { createSearch } from "./migrations/search.ts";
 import { createSearchVisibility } from "./migrations/search-visibility.ts";
+import { createSourcePause } from "./migrations/source-pause.ts";
 
 import { createModelDocuments } from "./migrations/model-documents.ts";
 import { createBristolPairing } from "./migrations/bristol-pairing.ts";
@@ -33,6 +34,28 @@ import { createDefaultCountReceipt } from "./migrations/default-count-receipt.ts
 import { createFormInbox } from "./migrations/form-inbox.ts";
 
 import { createAlertHandoff } from "./migrations/alert-handoff.ts";
+
+import { createBillingHandoff } from "./migrations/billing-handoff.ts";
+
+import { createPolarAdmission } from "./migrations/polar-admission.ts";
+
+import { createPolarWriter } from "./migrations/polar-writer.ts";
+
+import { recordPolarDeliveryOrder } from "./migrations/polar-delivery-order.ts";
+
+import { createAlertInbox } from "./migrations/alert-inbox.ts";
+
+import { createSourceCensus } from "./migrations/source-census.ts";
+
+import { createGroupedCrawlBudget } from "./migrations/grouped-crawl-budget.ts";
+
+import { createPullapartJointDemand } from "./migrations/pullapart-joint-demand.ts";
+import { createNativeDocument } from "./migrations/native-document.ts";
+
+import { createProviderLinkCheck } from "./migrations/provider-link-check.ts";
+import { createNativeYardDirectory } from "./migrations/native-yard-directory.ts";
+import { createPartsGaloreDay } from "./migrations/partsgalore-day.ts";
+import { createPypCrawlLedger } from "./migrations/pyp-crawl-ledger.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -63,6 +86,20 @@ const migrate = PgMigrator.run({
     "25_tulsa_pairing": createTulsaPairing,
     "26_default_count_receipt": createDefaultCountReceipt,
     "27_alert_handoff": createAlertHandoff,
+    "28_billing_handoff": createBillingHandoff,
+    "29_polar_admission": createPolarAdmission,
+    "30_polar_writer": createPolarWriter,
+    "31_polar_delivery_order": recordPolarDeliveryOrder,
+    "32_alert_test_inbox": createAlertInbox,
+    "33_source_census": createSourceCensus,
+    "34_grouped_crawl_budget": createGroupedCrawlBudget,
+    "35_native_document": createNativeDocument,
+    "36_pullapart_joint_demand": createPullapartJointDemand,
+    "37_provider_link_check": createProviderLinkCheck,
+    "38_native_yard_directory": createNativeYardDirectory,
+    "39_pyp_crawl_ledger": createPypCrawlLedger,
+    "40_source_pause": createSourcePause,
+    "41_partsgalore_day": createPartsGaloreDay,
   }),
 });
 

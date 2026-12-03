@@ -23,7 +23,7 @@ cat > "$facts" <<'JSON'
 {"capturedAt":1,"yards":[{"source":"aero","code":"fixture","name":"Fixture Yard","city":"Madison","state":"WI","count":1,"metadata":{"name":"Fixture Yard","city":"Madison","state":"WI","operator":null},"inventoryUrl":null,"check":null}],"publications":[{"source":"aero","publishedAt":1}],"ownerHidden":[]}
 JSON
 seed() {
-  bun src/seed-yard-context.ts "$1" "$(sha256sum "$1" | cut -d' ' -f1)" "$facts" "$(sha256sum "$facts" | cut -d' ' -f1)"
+  bun src/seed-yard-context.ts "$1" "$(sha256sum "$1" | cut -d' ' -f1)" "$facts" "$(sha256sum "$facts" | cut -d' ' -f1)" "${@:2}"
 }
 reject() {
   if seed "$1" > "$TEST_PG_SOCKET/rejected" 2>&1; then
@@ -33,7 +33,11 @@ reject() {
   grep -qF "$2" "$TEST_PG_SOCKET/rejected"
 }
 seed "$context" | grep -q "status: .seeded"
+# Attach raw inputs to a pre-migration bootstrap and verify the repeat is identical.
+"${db[@]}" -c "DELETE FROM inventory.native_yard_directory"
 seed "$context" | grep -q "already-seeded"
+seed "$context" | grep -q "already-seeded"
+test "$("${db[@]}" -c "SELECT jsonb_array_length(inputs) FROM inventory.native_yard_directory WHERE committed_at IS NULL")" = 1
 sed 's/"publishedAt":1/"publishedAt":2/' "$context" > "$TEST_PG_SOCKET/future"
 reject "$TEST_PG_SOCKET/future" "postdates the directory visibility snapshot"
 sed 's/"source":"aero"/"source":"unlisted-provider"/' "$context" > "$TEST_PG_SOCKET/unknown"
@@ -41,3 +45,15 @@ reject "$TEST_PG_SOCKET/unknown" "Yard publication schema validation failed"
 "${db[@]}" -c "UPDATE inventory.yard SET phone='changed' WHERE source='aero' AND code='fixture'"
 reject "$context" "captured yard count or contact differs"
 test "$("${db[@]}" -c "SELECT count(*) FROM inventory.yard_page_context WHERE context #>> '{yard,phone}' IS NULL")" = 1
+
+# A verified existing snapshot can retain history across live inventory drift.
+"${db[@]}" -c "DELETE FROM inventory.native_yard_directory"
+seed "$context" --attach-verified-bootstrap | grep -q "already-seeded"
+test "$("${db[@]}" -c "SELECT context #>> '{yard,phone}' IS NULL FROM inventory.current_yard_context")" = t
+test "$("${db[@]}" -c "SELECT jsonb_array_length(inputs) FROM inventory.native_yard_directory WHERE committed_at IS NULL")" = 1
+"${db[@]}" -c "DELETE FROM inventory.native_yard_directory; DELETE FROM inventory.yard_page_context; DELETE FROM inventory.yard_page_publication"
+if seed "$context" --attach-verified-bootstrap > "$TEST_PG_SOCKET/rejected" 2>&1; then
+  echo "Unexpectedly attached yard history without an existing bootstrap" >&2
+  exit 1
+fi
+grep -qF "Verified history can only be attached to an existing bootstrap" "$TEST_PG_SOCKET/rejected"
