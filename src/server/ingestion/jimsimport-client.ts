@@ -12,6 +12,7 @@ import {
 } from "./provider-http-client";
 import { jimsimportControlPath } from "./jimsimport-parser";
 import {
+  JIMSIMPORT_YARD,
   JIMSIMPORT_CATALOG,
   JIMSIMPORT_OWNER,
   JIMSIMPORT_MAX_BYTES,
@@ -96,6 +97,8 @@ export function readJimsimportPage(url: string) {
       );
     return fetchProviderBody({
       url,
+      receipt: true,
+      yard: JIMSIMPORT_YARD.code,
       context: "Jim's Import " + url,
       redirect: "manual",
       headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
