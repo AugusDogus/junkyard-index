@@ -10,6 +10,9 @@ import {
 } from "../../src/server/ingestion/jimsimport-cursor";
 import { JIMSIMPORT_ORIGIN } from "../../src/server/ingestion/jimsimport-yard-metadata";
 import { ScottsCursorSchema } from "../../src/server/ingestion/scotts-cursor";
+import { OEM_ORIGIN } from "../../src/server/ingestion/oem-html";
+import { parseDurableSourceCursor } from "../../src/server/ingestion/durable-cursor";
+import { oemCardIdentity } from "../../src/server/ingestion/oem-cursor";
 import { SCOTTS_ORIGIN } from "../../src/server/ingestion/scotts-yard-metadata";
 import {
   compileOrdinaryProviderArchive,
@@ -19,7 +22,7 @@ import type { ModelCensus } from "../../src/server/ingestion/model-census";
 
 const [source, runId, local, out] = z
   .tuple([
-    z.enum(["aviation", "scotts", "jimsimport"]),
+    z.enum(["aviation", "scotts", "jimsimport", "oem"]),
     z.uuidv4(),
     z.string().min(1),
     z.string().min(1),
@@ -30,6 +33,7 @@ const sources = {
   aviation: { origin: AVIATION_ORIGIN, pages: 650 },
   scotts: { origin: SCOTTS_ORIGIN, pages: 600 },
   jimsimport: { origin: JIMSIMPORT_ORIGIN, pages: 1024 },
+  oem: { origin: OEM_ORIGIN, pages: 1800 },
 } as const;
 const count = z.int().nonnegative();
 const clock = z.int().positive().max(8_640_000_000_000_000);
@@ -92,6 +96,15 @@ function compact<Page extends { records: readonly object[] }>(
   };
 }
 
+function oemTerminal(value: string) {
+  const { state } = parseDurableSourceCursor("oem", value);
+  if (state.phase !== "complete" || !state.census || !state.arrivals)
+    throw Error(
+      "The published OEM ledger has no terminal model or arrivals evidence.",
+    );
+  return { census: state.census, arrivals: state.arrivals };
+}
+
 function terminal(value: string) {
   switch (source) {
     case "aviation": {
@@ -104,6 +117,8 @@ function terminal(value: string) {
       if (parsed.phase !== "complete" || !parsed.census) break;
       return compact(parsed.census, (page) => page.hash);
     }
+    case "oem":
+      return compact(oemTerminal(value).census, oemCardIdentity);
     case "jimsimport": {
       const parsed = JimsimportCursor.parse(JSON.parse(value));
       if (parsed.phase !== "complete" || !parsed.census) break;
@@ -111,6 +126,37 @@ function terminal(value: string) {
     }
   }
   throw Error("The published ledger has no compatible terminal model census.");
+}
+
+function oemClosure(before: string, after: string) {
+  const previous = oemTerminal(before);
+  const current = oemTerminal(after);
+  const currentArrivals = new Set(current.arrivals);
+  const departed = previous.arrivals.filter((url) => !currentArrivals.has(url));
+  const previousPages = new Map(
+    previous.census.models.map(({ key, page }) => [key, page]),
+  );
+  const models = new Map(
+    current.census.models.map(({ key, page }) => [
+      page.sourceUrl.replace(/\/$/, ""),
+      key,
+    ]),
+  );
+  const triggerModels = new Set<string>();
+  for (const destination of departed) {
+    const key = models.get(destination.split("/").slice(0, -2).join("/"));
+    if (
+      key &&
+      !previousPages
+        .get(key)
+        ?.records.some((record) => record.destinations.includes(destination))
+    )
+      triggerModels.add(key);
+  }
+  return {
+    arrivalsSha256: hash(JSON.stringify(current.arrivals)),
+    triggerModels: [...triggerModels],
+  };
 }
 
 const client = createClient({
@@ -270,6 +316,10 @@ try {
   if (documents.length !== run.pages)
     throw Error("Winning model census has missing original responses.");
 
+  const oem =
+    source === "oem"
+      ? oemClosure(previous.terminalCursor, run.terminalCursor)
+      : undefined;
   const manifest = Buffer.from(
     JSON.stringify({
       source,
@@ -294,6 +344,7 @@ try {
       duplicates: run.duplicates,
       documents,
       attempts,
+      ...(oem ? { oem } : {}),
     }),
   );
   const manifestSha256 = hash(manifest);
