@@ -51,3 +51,11 @@ On December 2 a Bun 1.4.4 Docker process with networking disabled, 0.25 vCPU and
 | Stricker | 12,456 | 9,846 | 11,172 |
 
 The ten responses contained 521,934 ordered native fields. The Container and its loopback upload client consumed 14.296 CPU seconds over 57.747 seconds of measured calls and peaked at 834,486,272 bytes. At the documented Basic rates for 1 GiB memory, 4 GB disk and active CPU, those intervals model $0.000447 per daily batch, about $0.0134 over 30 days before allowances. Cold start, idle time, Durable Objects, R2, Workflows and database traffic are additional. The run created no recurring resources.
+
+## Streaming Worker, December 3
+
+The private daily Workflow now streams each winning raw roster from R2 through an incremental card parser. It verifies the decoded byte count and SHA-256 against the accepted archive and retains the same per-yard publication disposition. The current stack requires a private Worker and Workflow, with no Container, public route, or schedule.
+
+Workerd read and checked all 126 original historical responses against the independent legacy parser. The largest was 47,899,239 bytes and 12,456 rows. Its longest cold parse and normalized readback used 2.454 CPU seconds under a 96 MiB V8 old-generation limit. A separate inspector run on the largest opening sampled 14,783,971 bytes of used heap, backing storage and embedder heap. That sample does not measure Cloudflare production memory.
+
+The historical rehearsal then verified 76,132 rows in inventory and search, 858 protected VINs, 63 yard dispositions, and 120 parts in an isolated Postgres database. It kept the supplied publication clock and returned the same transaction receipt on retry. The private production Worker reported 78 ms startup. Cloudflare acknowledged the protected historical invocation as queued, and no instance detail or CPU record became available. The rehearsal earns zero ordinary-day credit.
