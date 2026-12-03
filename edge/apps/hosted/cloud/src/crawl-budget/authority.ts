@@ -1,3 +1,4 @@
+import { partsGalore, partsGaloreHost } from "../partsgalore/day.ts";
 import { urgiisCeiling, urgiisReceiptTenant } from "../urgiis/route.ts";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
@@ -47,6 +48,33 @@ const charge = (
         const day = at.slice(0, 10);
 
         if (ownerDay !== undefined && day !== ownerDay) return { decision: "defer" } as const;
+
+        if (request.source === "partsgalore" || destination.url.hostname === partsGaloreHost) {
+          if (
+            stack !== "cloudflare" ||
+            request.source !== "partsgalore" ||
+            destination.url.hostname !== partsGaloreHost ||
+            !ownerDay ||
+            !("native" in request) ||
+            request.destination.url.href !== partsGalore.url ||
+            request.destination.method !== "GET" ||
+            request.destination.localYards.length !== 1 ||
+            request.destination.localYards[0] !== partsGalore.yard.code ||
+            route.yards.length !== 1
+          )
+            return { decision: "defer" } as const;
+
+          const policy = yield* sql`SELECT id FROM crawl_budget.scope WHERE id IN ${sql.in(ids)}
+            AND daily_limit=1 AND vercel_reserve=0 AND pacing_ms>=1100
+            AND (usage_day IS NULL OR usage_day<${day}::date OR used=0)`;
+
+          const owner = yield* sql`SELECT 1 FROM crawl_budget.partsgalore_day
+            WHERE day=${day}::date AND run_id=${request.native.runId}::uuid
+            AND attempt_id=${request.id}::uuid AND drained_at<=${at}::timestamptz FOR SHARE`;
+
+          if (policy.length !== ids.length || owner.length !== 1)
+            return { decision: "defer" } as const;
+        }
 
         if (request.source === "urgiis" && "native" in request) {
           const site = urgiisReceiptTenant({

@@ -27,6 +27,9 @@ import { createSearchVisibility } from "./migrations/search-visibility.ts";
 import { createModelDocuments } from "./migrations/model-documents.ts";
 import { createBristolPairing } from "./migrations/bristol-pairing.ts";
 
+import { createPartsGaloreDay } from "./migrations/partsgalore-day.ts";
+import { createSourceCensus } from "./migrations/source-census.ts";
+
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
     "1_inventory": createInventory,
@@ -49,8 +52,10 @@ const migrate = PgMigrator.run({
     "18_model_catalog": addModelCatalog,
     "19_model_documents": createModelDocuments,
     "20_bristol_pairing": createBristolPairing,
+    "33_source_census": createSourceCensus,
     "34_grouped_crawl_budget": createGroupedCrawlBudget,
     "35_native_document": createNativeDocument,
+    "41_partsgalore_day": createPartsGaloreDay,
   }),
 });
 

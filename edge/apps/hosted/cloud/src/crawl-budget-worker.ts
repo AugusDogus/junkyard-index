@@ -1,3 +1,6 @@
+import { RuntimeContext } from "alchemy";
+import { partsGaloreEnrollment, PartsGaloreDemand } from "./partsgalore/day.ts";
+import { ordinaryPartsGalore } from "./partsgalore/ordinary.ts";
 import { storeUrgiisChunk } from "./urgiis/chunk.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import * as Cloudflare from "alchemy/Cloudflare";
@@ -49,6 +52,10 @@ const commands = Schema.Tuple([
   Schema.Literals(["admit", "finish"]),
 ]);
 
+const acquirePartsGalore = Config.Boolean("PARTSGALORE_NATIVE_ACQUISITION").pipe(
+  Config.withDefault(false),
+);
+
 const privateHeaders = { "cache-control": "private, no-store" };
 const empty = (status: number) => HttpServerResponse.empty({ status, headers: privateHeaders });
 
@@ -63,6 +70,7 @@ export default CrawlBudget.make(
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
       placement: { region: yield* Config.NonEmptyString("CLOUD_PLACEMENT_REGION") },
       env: {
+        PARTSGALORE_NATIVE_ACQUISITION: String(yield* acquirePartsGalore),
         [keyName("vercel")]: yield* keyFor("vercel").pipe(Effect.orDie),
         [keyName("cloudflare")]: yield* keyFor("cloudflare").pipe(Effect.orDie),
       },
@@ -74,6 +82,30 @@ export default CrawlBudget.make(
     const receipts = yield* Cloudflare.R2.ReadWriteBucket(crawlReceipts).pipe(
       Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
     );
+
+    if (yield* acquirePartsGalore)
+      yield* Cloudflare.Workers.cron("15,45 7-23 * * *", () =>
+        Effect.gen(function* () {
+          const day = new Date().toISOString().slice(0, 10);
+          const enrollment = yield* partsGaloreEnrollment(day);
+
+          if (enrollment) {
+            const response = yield* ordinaryPartsGalore(
+              { day, runId: enrollment.runId },
+              nativeBucket(receipts),
+            );
+
+            yield* Effect.logInfo("Parts Galore shared acquisition", {
+              day,
+              status: response.status,
+            });
+          }
+        }).pipe(
+          Effect.provide(database),
+          Effect.provide(RuntimeContext.phantom),
+          Effect.catchCause(() => Effect.logWarning("Parts Galore shared acquisition held.")),
+        ),
+      ).pipe(Effect.provide(Cloudflare.Workers.CronEventSourceLive));
 
     return {
       fetch: Effect.gen(function* () {
@@ -92,6 +124,7 @@ export default CrawlBudget.make(
         const chunk = published || (path === "/v1/vercel/urgiis/chunk" && !target.search);
         const recover = path === "/v1/vercel/urgiis/recover" && !target.search;
         const urg = recover || (path === "/v1/vercel/urgiis/ordinary" && !target.search);
+        const partsgalore = path === "/v1/vercel/partsgalore/ordinary" && !target.search;
         const ordinary = path === "/v1/vercel/bristol/document";
         const fallback = path === "/v1/vercel/bristol/fallback-admit";
 
@@ -99,6 +132,7 @@ export default CrawlBudget.make(
           !chunk &&
           !urg &&
           !ordinary &&
+          !partsgalore &&
           !fallback &&
           Option.isNone(route) &&
           Option.isNone(native)
@@ -146,6 +180,20 @@ export default CrawlBudget.make(
         const body = request.json.pipe(
           Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(16)),
         );
+
+        if (partsgalore) {
+          const demand = yield* body.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(PartsGaloreDemand, strict)),
+            Effect.option,
+          );
+
+          if (Option.isNone(demand)) return empty(400);
+
+          return yield* ordinaryPartsGalore(demand.value, nativeBucket(receipts)).pipe(
+            Effect.provide(database),
+            Effect.catch(() => Effect.succeed(empty(503))),
+          );
+        }
 
         if (urg) {
           return yield* body.pipe(

@@ -1,3 +1,4 @@
+import { partsGalore } from "../partsgalore/day.ts";
 import { hollanderCardPolicy } from "./hollander.ts";
 import { urgiisReceiptTenant } from "../urgiis/route.ts";
 import type { NativeAttempt } from "./contract.ts";
@@ -177,6 +178,15 @@ export function archivePolicy(
   operation: "upload" | "replay" = "upload",
 ): Policy | null {
   const u = new URL(a.url);
+
+  if (a.source === "partsgalore")
+    return a.stack === "cloudflare" &&
+      a.method === "GET" &&
+      a.url === partsGalore.url &&
+      a.localYards.length === 1 &&
+      a.localYards[0] === partsGalore.yard.code
+      ? { media: ["text/html"], limit: partsGalore.maximumBytes, retain: true, optional404: false }
+      : null;
 
   if (a.source === "hollanderstores") return hollanderCardPolicy(a);
 

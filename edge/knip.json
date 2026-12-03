@@ -7,6 +7,9 @@
         "src/implementation/routeTree.gen.ts": ["types"]
       }
     },
+    "apps/hosted/cloud": {
+      "entry": ["alchemy.single-catalog.ts"]
+    },
     "packages/crawlers": {
       "entry": ["scripts/runtime/worker.ts", "scripts/hollander-workerd-worker.ts"]
     }
