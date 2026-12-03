@@ -44,6 +44,32 @@ export const observingPypCalls = () => scope.getStore() !== undefined;
 export const observingPassivePypCalls = () =>
   scope.getStore()?.passive === true;
 
+export async function pypNativeCaptureDay(
+  loadRun: () => Promise<{
+    source: string | null;
+    scheduleKey: string | null;
+    startedAt: Date;
+  }>,
+) {
+  const selection = pypReceiptSelection();
+  if (!selection) return null;
+  if (!selection.passive) return selection.day;
+  if (!observingPassivePypCalls()) return null;
+  try {
+    const run = await loadRun();
+    return run.source === "pyp" &&
+      run.scheduleKey === selection.day &&
+      run.startedAt.toISOString().slice(0, 10) === selection.day
+      ? selection.day
+      : null;
+  } catch {
+    console.warn(
+      "PYP native capture could not verify the ordinary run. The crawl continues without a native receipt.",
+    );
+    return null;
+  }
+}
+
 export function recordPypCall(call: PypCurlCall) {
   const census = scope.getStore()?.census;
   if (!census) return;
