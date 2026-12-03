@@ -1,3 +1,4 @@
+import type { PartsGaloreRun } from "./partsgalore-shared";
 import {
   observeHollanderCard,
   type HollanderCardObservation,
@@ -171,6 +172,7 @@ interface FetchContext {
   deliveryStep?: BristolStep;
   row52Run?: Row52Run;
   urgiisRun?: UrgiisRun;
+  partsgaloreRun?: PartsGaloreRun;
   maxPages: number;
   onBatch: OnVehicleBatch;
   onYards: OnYards;
@@ -1712,6 +1714,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     toFetchedChunk(
       await runIngestionEffect(
         streamPartsGaloreInventory({
+          sharedRun: context.partsgaloreRun,
           startCursor: cursor.catalog,
           onBatch: context.onBatch,
           onYards: context.onYards,
@@ -1936,6 +1939,7 @@ export async function fetchDurableSourceChunk<
   row52Run?: Row52Run,
   deliveryStep?: BristolStep,
   urgiisRun?: UrgiisRun,
+  partsgaloreRun?: PartsGaloreRun,
 ): Promise<FetchedDurableSourceChunk<Source>> {
   const vehiclesByVin = new Map<string, CanonicalVehicle>();
   const yardsByCode = new Map<string, Yard>();
@@ -1956,6 +1960,7 @@ export async function fetchDurableSourceChunk<
       row52Run,
       deliveryStep,
       urgiisRun,
+      partsgaloreRun,
       maxPages,
       onBatch,
       onYards,

@@ -1,3 +1,4 @@
+import type { PartsGaloreRun } from "./partsgalore-shared";
 import { Data, Effect, RateLimiter } from "effect";
 import type { ConnectorChunkResult } from "./connector-chunk";
 import { inventoryVin } from "./inventory-vin";
@@ -30,6 +31,7 @@ export class PartsGaloreStreamError extends Data.TaggedError(
 
 export interface PartsGaloreStreamOptions<E, R> {
   startCursor?: PartsGaloreCursor;
+  sharedRun?: PartsGaloreRun;
   onBatch: (
     vehicles: PartsGaloreCanonicalVehicle[],
   ) => Effect.Effect<void, E, R>;
@@ -64,7 +66,10 @@ export function streamPartsGaloreInventoryWithRequestGate<E, R>(
       },
     };
     if (cursor === 1) return result;
-    const records = yield* fetchPartsGaloreCatalog(requestGate);
+    const records = yield* fetchPartsGaloreCatalog(
+      requestGate,
+      options.sharedRun,
+    );
     const accounting = {
       recordsProcessed: records.length,
       recordsExcluded: 0,
