@@ -111,13 +111,13 @@ test("requires an exact sealed body and independently supplied ordinary membersh
 
   const manifest = {
     ...scope,
-    sourceRunId: "10000000-0000-4000-8000-000000000003",
+    sourceRunId: `${scope.legacyRunId}:${scope.source}`,
     startedAt,
     completedAt: startedAt + 3000,
     ordinaryClock: { commitStartedAt: startedAt + 3100, publishedAt: startedAt + 4000 },
     predecessor: {
       runId: "10000000-0000-4000-8000-000000000004",
-      sourceRunId: "10000000-0000-4000-8000-000000000005",
+      sourceRunId: `10000000-0000-4000-8000-000000000004:${scope.source}`,
       publishedAt: startedAt - 86_400_000,
       accepted: 1050,
     },
