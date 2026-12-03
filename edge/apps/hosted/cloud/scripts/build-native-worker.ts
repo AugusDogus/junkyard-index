@@ -5,22 +5,28 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Artifacts, createArtifactStore, makeScopedArtifacts } from "alchemy/Artifacts";
 import { makeSourceContext, resolveSource, type WorkerProps } from "alchemy/Cloudflare/Workers";
 import { Effect, Option, Schema } from "effect";
-import {
-  marketingBuild,
-  marketingCompatibility,
-  workerBuild,
-} from "../src/infrastructure/worker-build.ts";
+import * as builds from "../src/infrastructure/worker-build.ts";
 import { readModuleName } from "./native-worker-modules.ts";
 
 const [requestedWorker, output, ...extra] = process.argv.slice(2);
 
 const requested = Schema.decodeUnknownOption(
-  Schema.Literals(["Api", "CrawlBudget", "Marketing", "SourcePauseMirror", "VinplusPublisher"]),
+  Schema.Literals([
+    "Account",
+    "Api",
+    "CrawlBudget",
+    "Crawler",
+    "Dashboard",
+    "HollanderParser",
+    "Marketing",
+    "SourcePauseMirror",
+    "VinplusPublisher",
+  ]),
 )(requestedWorker);
 
 if (Option.isNone(requested) || !output || extra.length)
   throw new Error(
-    "Usage: bun run build:native-worker <Api|CrawlBudget|Marketing|SourcePauseMirror|VinplusPublisher> <new module directory>",
+    "Usage: bun run build:native-worker <Account|Api|CrawlBudget|Crawler|Dashboard|HollanderParser|Marketing|SourcePauseMirror|VinplusPublisher> <new module directory>",
   );
 
 const worker = requested.value;
@@ -34,42 +40,72 @@ const {
   new URL("./Cloudflare/Workers/Compatibility.ts", import.meta.resolve("alchemy")).href
 );
 
-const entrypoints = {
-  Api: "api",
-  CrawlBudget: "crawl-budget-worker",
-  Marketing: "marketing",
-  SourcePauseMirror: "source-pause-mirror",
-  VinplusPublisher: "vinplus-publisher",
+type WorkerBuild = {
+  entry: string;
+  main?: string;
+  build?: WorkerProps["build"];
+  compatibility?: WorkerProps["compatibility"];
+  workflows?: readonly string[];
+  stack?: string;
+  stage?: string;
 };
 
-const entry = entrypoints[worker];
-const vinplus = worker === "VinplusPublisher";
+const definitions = {
+  Account: {
+    entry: "account",
+    build: builds.accountBuild,
+    compatibility: builds.marketingCompatibility,
+  },
+  Api: { entry: "api" },
+  CrawlBudget: { entry: "crawl-budget-worker" },
+  Crawler: { entry: "crawler-worker", workflows: ["BristolCrawl", "BristolDaily"] },
+  Dashboard: {
+    entry: "dashboard",
+    main: "dashboard-dashboard.js",
+    build: builds.dashboardBuild,
+    compatibility: builds.marketingCompatibility,
+  },
+  HollanderParser: {
+    entry: "hollander-worker",
+    compatibility: { date: "2026-09-18" },
+    workflows: ["HollanderDaily"],
+    stage: "hollander-daily",
+  },
+  Marketing: {
+    entry: "marketing",
+    build: builds.marketingBuild,
+    compatibility: builds.marketingCompatibility,
+  },
+  SourcePauseMirror: { entry: "source-pause-mirror" },
+  VinplusPublisher: {
+    entry: "vinplus-publisher",
+    workflows: ["VinplusDaily"],
+    stack: "junkyard-index-vinplus",
+  },
+} satisfies Record<string, WorkerBuild>;
 
-const stacks = {
-  Api: "junkyard-index-rewrite",
-  CrawlBudget: "junkyard-index-rewrite",
-  Marketing: "junkyard-index-rewrite",
-  SourcePauseMirror: "junkyard-index-rewrite",
-  VinplusPublisher: "junkyard-index-vinplus",
-};
+const definition: WorkerBuild = definitions[worker];
+
+if ("build" in definition && !definition.build)
+  throw new Error("The pinned checkout does not define the build for " + worker + ".");
 
 const props: WorkerProps = {
-  main: new URL("../src/" + entry + ".ts", import.meta.url).href,
-  compatibility:
-    worker === "Marketing"
-      ? marketingCompatibility
-      : { date: "2026-09-08", flags: ["nodejs_compat"] },
-  build: worker === "Marketing" ? marketingBuild : workerBuild,
+  main: new URL("../src/" + definition.entry + ".ts", import.meta.url).href,
+  compatibility: definition.compatibility ?? { date: "2026-09-08", flags: ["nodejs_compat"] },
+  build: definition.build ?? builds.workerBuild,
 };
 
-if (vinplus)
-  props.exports = {
-    VinplusDaily: { kind: "workflow", make: () => Effect.die("Build-time export") },
-  };
+if (definition.workflows)
+  props.exports = Object.fromEntries(
+    definition.workflows.map((workflow) => [
+      workflow,
+      { kind: "workflow", make: () => Effect.die("Build-time export") },
+    ]),
+  );
 
 // The serving mirror was sealed with the shared site's bundle context.
 const compatibility =
-  worker === "SourcePauseMirror" ? marketingCompatibility : getCompatibility(props);
+  worker === "SourcePauseMirror" ? builds.marketingCompatibility : getCompatibility(props);
 
 const bundle = await Effect.runPromise(
   Effect.gen(function* () {
@@ -83,8 +119,8 @@ const bundle = await Effect.runPromise(
         props,
         compatibility,
         stack: {
-          name: stacks[worker],
-          stage: "parallel",
+          name: definition.stack ?? "junkyard-index-rewrite",
+          stage: definition.stage ?? "parallel",
         },
       }),
     );
@@ -97,7 +133,7 @@ const bundle = await Effect.runPromise(
   ),
 );
 
-const main = entry + ".js";
+const main = definition.main ?? definition.entry + ".js";
 
 if (!bundle || !bundle.files.some(({ path }) => path === main))
   throw new Error("Alchemy built no entry module for " + worker + ".");

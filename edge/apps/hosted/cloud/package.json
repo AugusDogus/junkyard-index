@@ -28,6 +28,7 @@
     "build:native-worker": "bun scripts/build-native-worker.ts",
     "check:native-worker": "bun scripts/verify-native-worker.ts",
     "check:native-plan": "bun scripts/verify-native-plan.ts",
+    "build:chesterfield-publisher": "bun scripts/build-chesterfield-publisher.ts",
     "build:pyp-workers": "bun scripts/build-pyp-workers.ts",
     "plan:bristol-archive": "alchemy plan --config alchemy.bristol-archive.ts --stage parallel --profile junkyard-index-rewrite",
     "deploy:bristol-archive": "alchemy deploy --config alchemy.bristol-archive.ts --stage parallel --profile junkyard-index-rewrite",
