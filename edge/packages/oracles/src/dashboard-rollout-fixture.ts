@@ -3,12 +3,18 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { convertV4MiniflareOptions, Miniflare, type V4WorkerOptions } from "miniflare";
 
+const workerEntries = {
+  Dashboard: "dashboard-dashboard.js",
+  Marketing: "marketing.js",
+  SourcePauseMirror: "source-pause-mirror.js",
+};
+
 export async function compiledWorker(
   cloud: string,
-  kind: "Marketing" | "Dashboard",
+  kind: keyof typeof workerEntries,
 ): Promise<V4WorkerOptions> {
   const dir = join(cloud, ".alchemy/bundles", kind + "Budget");
-  const entry = kind === "Dashboard" ? "dashboard-dashboard.js" : "marketing.js";
+  const entry = workerEntries[kind];
   const chunks = (await readdir(dir)).filter((file) => file.endsWith(".js") && file !== entry);
 
   return {

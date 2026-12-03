@@ -9,6 +9,7 @@
     "capture:car-catalog": "bun src/capture-car-catalog.ts",
     "capture:search-visibility": "bun src/capture-search-visibility.ts",
     "capture:source-pause": "bun src/capture-source-pause.ts",
+    "verify:source-pause-cron": "bun src/verify-source-pause-cron.ts",
     "capture:directory": "bun src/capture-directory.ts",
     "judge:search-hydration": "bun src/judge-search-hydration.ts",
     "judge:donor-photos": "node src/judge-donor-photos.ts",
