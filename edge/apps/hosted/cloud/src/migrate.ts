@@ -57,6 +57,8 @@ import { createNativeYardDirectory } from "./migrations/native-yard-directory.ts
 import { createPartsGaloreDay } from "./migrations/partsgalore-day.ts";
 import { createPypCrawlLedger } from "./migrations/pyp-crawl-ledger.ts";
 
+import { createVehicleObservation } from "./migrations/vehicle-observation.ts";
+
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
     "1_inventory": createInventory,
@@ -100,6 +102,7 @@ const migrate = PgMigrator.run({
     "39_pyp_crawl_ledger": createPypCrawlLedger,
     "40_source_pause": createSourcePause,
     "41_partsgalore_day": createPartsGaloreDay,
+    "42_vehicle_observation": createVehicleObservation,
   }),
 });
 

@@ -73,6 +73,8 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
     SELECT location_code,vin FROM inventory.vehicle WHERE source=${plan.source} AND location_code IN(
       SELECT v->>'code' FROM jsonb_array_elements(${JSON.stringify(plan.yards)}::jsonb) v WHERE v->>'disposition'='accepted')
     UNION SELECT code,vin FROM inventory.source_census_observation WHERE ${key}`;
+  // PYP supplies full listings and never emits an observation-only VIN.
+  const explicitlyObservedVins = plan.source === "pyp" ? new Set<string>() : undefined;
   const affected = new Map<string, { code: string; source: string }>();
 
   const arrivals = new Map<string, number>();
@@ -113,6 +115,7 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
       const change = yield* reconcileYardInventory(
         {
           yards: [yard.data],
+          explicitlyObservedVins,
           vehicles,
           observedVins: members.filter((m) => m.present).map((m) => m.vin),
         },

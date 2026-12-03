@@ -281,6 +281,11 @@ const verify = Effect.gen(function* () {
     const receipt = yield* publishSourceCensus(identity);
     assert.deepEqual(yield* publishSourceCensus(identity), receipt);
     assert(receipt.committedAt > ordinaryClock.publishedAt);
+    assert.deepEqual(
+      yield* sql`SELECT v.last_seen_at::float8 AS listed, o.observed_at::float8 AS observed
+        FROM inventory.vehicle v JOIN inventory.vehicle_observation o USING(vin) WHERE v.vin='VIN00001'`,
+      [{ listed: start + 1000, observed: ordinaryClock.commitStartedAt }],
+    );
     assert.equal((yield* previousSourceCensus("pyp")).publishedAt, ordinaryClock.publishedAt);
     assert.deepEqual(
       yield* sql`SELECT missing_run_count FROM inventory.vehicle WHERE vin='ABSENT'`,
