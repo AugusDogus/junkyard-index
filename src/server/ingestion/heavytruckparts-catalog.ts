@@ -5,6 +5,7 @@ import {
   type HtpYearFill,
   type HtpYearPage,
 } from "./heavytruckparts-census";
+import { HtpListing } from "./heavytruckparts-listing";
 import { heavyTruckPartsParser } from "./heavytruckparts-parser";
 import {
   heavyTruckPartsAnchors,
@@ -63,9 +64,21 @@ function otherPage(href: string, page: number, url: (page: number) => string) {
   }
   return false;
 }
+function heavyTruckPartsRegion(raw: string, s: HtpSupplier) {
+  const html = heavyTruckPartsDocument(raw),
+    regions = heavyTruckPartsDivs(html, "search_result_div"),
+    region = regions[0];
+  if (regions.length !== 1 || !region)
+    throw new Error(`HTP ${s.code} inventory region or page changed`);
+  const records = htpRecordParser(s).cards(region);
+  if (new Set(records.map((r) => r.id)).size !== records.length)
+    throw new Error(`HTP ${s.code} page repeats an item`);
+  return { region, records };
+}
 /**
- * `extent` is the known item count, or "single-page" when the page must hold
- * its whole query with no Next or Last link.
+ * A year-fill page. `extent` is the year's count from both year orders, or
+ * "single-page" when the page must hold its whole query with no Next or Last
+ * link.
  */
 function nativeRecords(
   raw: string,
@@ -74,19 +87,12 @@ function nativeRecords(
   extent: number | "single-page",
   url: (page: number) => string,
 ) {
-  const html = heavyTruckPartsDocument(raw),
-    regions = heavyTruckPartsDivs(html, "search_result_div"),
-    region = regions[0];
-  if (regions.length !== 1 || !region)
-    throw new Error(`HTP ${s.code} inventory region or page changed`);
-  const records = htpRecordParser(s).cards(region),
+  const { region, records } = heavyTruckPartsRegion(raw, s),
     total = extent === "single-page" ? records.length : extent,
     last = Math.ceil(total / 25);
   // A first page or make page with no cards fits changed card markup or a
-  // broken query as well as turnover, so it stays deterministic. Every census
-  // reads a page 1 first, so changed markup fails there. A later page that
-  // turnover emptied falls through to the page size check.
-  if (records.length === 0 && (extent === "single-page" || page === 1))
+  // broken query as well as turnover, so it stays deterministic.
+  if (records.length === 0)
     throw new Error(
       extent === "single-page"
         ? `HTP ${s.code} make page ${url(page)} lists no items, though the year orders showed that make in that year`
@@ -123,23 +129,34 @@ function nativeRecords(
     throw new HtpCensusDrift(
       `HTP ${s.code} page size changed: page ${page} lists ${records.length} items, but its ${total} items need ${Math.min(25, total - (page - 1) * 25)}`,
     );
-  if (new Set(records.map((r) => r.id)).size !== records.length)
-    throw new Error(`HTP ${s.code} page repeats an item`);
   return records;
 }
+/**
+ * A catalog page in one year order. Its own Next and Last links set the
+ * listing's extent; `store` is the store page counter, checked within one
+ * item (see `HtpListing`).
+ */
 export function parseHtpCatalog(
   raw: string,
   s: HtpSupplier,
   direction: "DESC" | "ASC",
   page: number,
-  total: number,
+  store: number,
 ): HtpPage {
+  const { region, records } = heavyTruckPartsRegion(raw, s);
   return {
     direction,
     page,
-    records: nativeRecords(raw, s, page, total, (p) =>
-      htpCatalogUrl(s, direction, p),
-    ),
+    ...HtpListing.controls({
+      label: `HTP ${s.code}`,
+      direction,
+      page,
+      items: records.length,
+      store,
+      anchors: heavyTruckPartsAnchors(region),
+      url: (d, p) => htpCatalogUrl(s, d, p),
+    }),
+    records,
   };
 }
 /**

@@ -16,6 +16,7 @@ import { DutchersRecordSchema, parseDutchersCatalog } from "./dutchers-parser";
 import { validationRejectionKind } from "./ingestion-validation";
 import { parseDutchersScope, parseDutchersStore } from "./dutchers-scope";
 import {
+  dutchersExtent,
   dutchersRoster,
   dutchersSnapshot,
   type DutchersCanonicalVehicle,
@@ -60,7 +61,7 @@ const pages = (closing = false) =>
       ),
     ),
   );
-const roster = () => dutchersRoster(pages(), total());
+const roster = () => dutchersRoster(pages());
 function first() {
   const record = pages()[0]?.records[0];
   if (record === undefined) throw new Error("Missing first native donor");
@@ -187,20 +188,26 @@ describe("Dutcher heavy division complete native census", () => {
   }, 15_000);
 
   test("requires both full orders and the independent total despite repeated native page destinations", () => {
-    expect(() => dutchersRoster(pages().slice(0, 24), 587)).toThrow("page");
-    expect(() => dutchersRoster(pages(), 588)).toThrow();
+    expect(() => dutchersRoster(pages().slice(0, 24))).toThrow("page");
+    // The store count cross-checks the listing within one item.
+    expect(() => dutchersExtent(pages(), 589)).toThrow(
+      "only a 1-item difference is tolerated",
+    );
     expect(roster()).toHaveLength(587);
     expect(dutchersHash(roster())).toBe(
-      dutchersHash(dutchersRoster(pages(true), 587)),
+      dutchersHash(dutchersRoster(pages(true))),
     );
-    expect(() =>
-      parseDutchersCatalog(
-        raw(2).replaceAll("page=24", "page=23"),
-        "DESC",
-        1,
-        587,
-      ),
-    ).toThrow("pagination");
+    // Last follows the store counter, so it is checked with that counter.
+    const moved = parseDutchersCatalog(
+      raw(2).replaceAll("page=24", "page=23"),
+      "DESC",
+      1,
+      587,
+    );
+    expect(moved.last).toBe(23);
+    expect(() => dutchersExtent([moved, ...pages().slice(1)], 587)).toThrow(
+      "Last pagination disagrees with the store count",
+    );
     expect(() =>
       parseDutchersCatalog(raw(2).replace("</html>", ""), "DESC", 1, 587),
     ).toThrow("truncated");
@@ -309,7 +316,14 @@ describe("Dutcher heavy division complete native census", () => {
         total: 587,
         scope: scope(),
         pages: [
-          { ...pages()[0], direction: "DESC", page: 2, records: [first()] },
+          {
+            ...pages()[0],
+            direction: "DESC",
+            page: 2,
+            next: true,
+            last: 24,
+            records: [first()],
+          },
         ],
       }),
     ).toThrow("prefix");
@@ -338,6 +352,21 @@ describe("Dutcher heavy division complete native census", () => {
         }),
       ),
     ).rejects.toThrow();
+    expect(emitted).toBe(0);
+  });
+
+  test("checks closing traversal Last links against the store count", async () => {
+    const input = reader((body, index) =>
+      index === 50 ? body.replaceAll("page=24", "page=23") : body,
+    );
+    let emitted = 0;
+    await expect(
+      replay(input, (vehicles) =>
+        Effect.sync(() => {
+          emitted += vehicles.length;
+        }),
+      ),
+    ).rejects.toThrow("Last pagination disagrees with the store count");
     expect(emitted).toBe(0);
   });
 

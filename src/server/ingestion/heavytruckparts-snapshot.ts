@@ -11,7 +11,7 @@ import {
   HTP_SUPPLIERS,
   type HtpSupplier,
 } from "./heavytruckparts-yard-metadata";
-import { htpRoster } from "./heavytruckparts-census";
+import { htpExtent, htpRoster } from "./heavytruckparts-census";
 import type { HtpCensus } from "./heavytruckparts-cursor";
 
 export type HtpVehicle = CanonicalVehicle & { source: "heavytruckparts" };
@@ -206,7 +206,7 @@ export function htpSnapshot(
       throw new Error("HTP supplier census order changed");
     const snap = htpSupplierSnapshot(
       s,
-      htpRoster(s, census.pages, census.fills, census.total),
+      htpRoster(s, census.pages, census.fills),
     );
     for (const field of [
       "recordsProcessed",
@@ -224,6 +224,8 @@ export function htpSnapshot(
       vehicles.set(row.vin, row);
     }
     for (const vin of snap.observedVins) observedVins.add(vin);
+    const { warning } = htpExtent(s, census.pages, census.total);
+    if (warning) warnings.push(warning);
     warnings.push(
       ...snap.rejected.map((r) => `HTP ${s.code} item ${r.id}: ${r.reason}`),
     );
