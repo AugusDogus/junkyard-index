@@ -1,3 +1,4 @@
+import { tritownPagePath } from "./tritown-target";
 import { ingestionValidation } from "./ingestion-validation";
 import { createHash } from "node:crypto";
 import { Data, Effect } from "effect";
@@ -83,14 +84,7 @@ export function fetchTritownPage(
   nonce: string,
   gate: ProviderRequestGate,
 ) {
-  const path =
-    "/?" +
-    new URLSearchParams({
-      "wpcm-ajax": "get_vehicle_results",
-      nonce,
-      page: String(page),
-      sort: "power_kw-asc",
-    });
+  const path = tritownPagePath(page, nonce);
   return read(path, "application/json", gate).pipe(
     Effect.flatMap((raw) =>
       ingestionValidation({
