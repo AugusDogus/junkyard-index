@@ -1,5 +1,6 @@
 import { normalizeCanonicalMake } from "@junkyard-index/inventory/canonical-make";
 import { Effect, Schema } from "effect";
+import { adoptModelIdentities } from "./arrival-identity.ts";
 import { quarantineIisClaims } from "./quarantine.ts";
 import {
   assessRecord,
@@ -110,7 +111,7 @@ export const urgiisSnapshot = Effect.fnUntraced(function* (
   };
 
   const rows = [...all, ...arrivals.map((record) => ({ record, context: arrivalsContext }))];
-  const assessments = [];
+  const originals = [];
   const modeled = new Set<number>();
   const bins = new Set<string>(tenant.placeholderStocks);
 
@@ -133,10 +134,11 @@ export const urgiisSnapshot = Effect.fnUntraced(function* (
         "Unexpected supplier photo " + code + "; verify ownership before publishing.",
       );
 
-    if (context.kind === "model") modeled.add(assessments.length);
-    assessments.push(assessRecord(record, context, tenant));
+    if (context.kind === "model") modeled.add(originals.length);
+    originals.push(assessRecord(record, context, tenant));
   }
 
+  const assessments = adoptModelIdentities(originals, modeled);
   const quarantined = quarantineIisClaims(assessments);
 
   const accounting = {
