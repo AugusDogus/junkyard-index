@@ -1,3 +1,7 @@
+import {
+  pickapartvaDocumentYards,
+  PICKAPARTVA_DOCUMENT_BYTES,
+} from "@junkyard-index/crawlers/pickapartva-yard";
 import { hollanderCardPolicy } from "./hollander.ts";
 import { urgiisReceiptTenant } from "../urgiis/route.ts";
 import type { NativeAttempt } from "./contract.ts";
@@ -188,6 +192,21 @@ export function archivePolicy(
   if (a.source === "autorecycler") return autoRecycler(a, u);
 
   if (a.source === "row52") return row52(a, u) ? json(jsonLimit) : null;
+
+  if (a.source === "pickapartva") {
+    const yards = pickapartvaDocumentYards(a.url);
+
+    return a.method === "GET" &&
+      yards?.length === a.localYards.length &&
+      yards.every((code, index) => a.localYards[index] === code)
+      ? {
+          media: ["text/html"],
+          limit: PICKAPARTVA_DOCUMENT_BYTES,
+          retain: true,
+          optional404: false,
+        }
+      : null;
+  }
 
   if (
     a.source === "chesterfield" &&
