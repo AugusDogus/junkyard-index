@@ -1,6 +1,6 @@
 import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
-import { Clock, Config, Effect } from "effect";
+import { Clock, Config, Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { connectRequestDatabase } from "./infrastructure/database.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
@@ -9,6 +9,7 @@ import { readIncumbentSourcePause } from "./source-pause-upstream.ts";
 import { storeSourcePause } from "./source-pause.ts";
 
 const enabled = Config.Boolean("SOURCE_PAUSE_MIRROR_ENABLED").pipe(Config.withDefault(false));
+const mode = Config.schema(Schema.Literals(["incumbent", "disabled"]), "SOURCE_PAUSE_MIRROR_MODE");
 const cron = "*/5 * * * *";
 const shared = { stack: "junkyard-index-rewrite", stage: "parallel" };
 
@@ -22,13 +23,13 @@ export default SourcePauseMirror.make(
 
     const env = (yield* enabled)
       ? {
-          SOURCE_PAUSE_MIRROR_ENABLED: "true",
+          SOURCE_PAUSE_MIRROR_MODE: "incumbent",
           SOURCE_PAUSE_TURSO_URL: yield* Config.String("SOURCE_PAUSE_TURSO_URL"),
           SOURCE_PAUSE_TURSO_TOKEN: yield* Config.Redacted("SOURCE_PAUSE_TURSO_TOKEN"),
           SOURCE_PAUSE_VERCEL_PROJECT_ID: yield* Config.String("SOURCE_PAUSE_VERCEL_PROJECT_ID"),
           SOURCE_PAUSE_VERCEL_SDK_KEY: yield* Config.Redacted("SOURCE_PAUSE_VERCEL_SDK_KEY"),
         }
-      : { SOURCE_PAUSE_MIRROR_ENABLED: "false" };
+      : { SOURCE_PAUSE_MIRROR_MODE: "disabled" };
 
     return {
       name: "junkyard-index-source-pause-mirror",
@@ -41,7 +42,9 @@ export default SourcePauseMirror.make(
     };
   }),
   Effect.gen(function* () {
-    if (yield* enabled) {
+    const active = globalThis.__ALCHEMY_RUNTIME__ ? (yield* mode) === "incumbent" : yield* enabled;
+
+    if (active) {
       const database = yield* connectRequestDatabase(
         yield* Cloudflare.Hyperdrive.Connection.ref("DatabaseConnection", shared),
       );
