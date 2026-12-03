@@ -14,7 +14,7 @@ import {
   pullNSaveCaptureEnabled,
   retainPublishedPullNSave,
 } from "./pullnsave-ordinary-archive";
-import { pypFieldDay } from "./pyp-field-step";
+import { pypNativeCaptureDay } from "./pyp-field-step";
 import { collectPypNative, pypArchiveWriter } from "./pyp-native-capture";
 import { observePypNativeChunk } from "./pyp-native-observer";
 import type { SealPypChunk } from "./pyp-native-checkpoint";
@@ -364,7 +364,9 @@ export async function runDurableSourceChunk<
   const capture = async () => {
     const key = env.PYP_NATIVE_ARCHIVE_KEY;
     if (params.cursor.source !== "pyp" || !key) return fetchChunk();
-    const captureDay = pypFieldDay();
+    const captureDay = await pypNativeCaptureDay(() =>
+      repository.getRun(params.runId),
+    );
     if (!captureDay) return fetchChunk();
     const collector = collectPypNative(
       params.runId,
