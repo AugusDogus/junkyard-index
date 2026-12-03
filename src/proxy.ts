@@ -10,6 +10,15 @@ import { killeenDocument } from "./lib/killeen-slice";
  * which this proxy does not match.
  */
 export async function proxy(request: NextRequest) {
+  const path = request.nextUrl.pathname;
+  if (path === "/pricing" || path === "/api/dashboard/viewer") {
+    try {
+      const { serveGuestPricing } = await import("./server/guest-pricing");
+      return (await serveGuestPricing(request)) ?? NextResponse.next();
+    } catch {
+      return NextResponse.next();
+    }
+  }
   if (request.nextUrl.pathname.startsWith("/junkyards/")) {
     const document = killeenDocument(request);
     if (!document) return NextResponse.next();
@@ -39,6 +48,20 @@ export const config = {
   matcher: [
     "/",
     "/settings/:path*",
+    "/api/dashboard/viewer",
+    {
+      source: "/pricing",
+      missing: [
+        { type: "header", key: "rsc" },
+        { type: "header", key: "next-router-prefetch" },
+        { type: "header", key: "next-router-segment-prefetch" },
+        { type: "header", key: "next-router-state-tree" },
+        { type: "header", key: "next-url" },
+        { type: "header", key: "next-action" },
+        { type: "header", key: "x-nextjs-data" },
+        { type: "query", key: "_rsc" },
+      ],
+    },
     // Next strips Flight headers and `_rsc` before Proxy sees the request.
     // Matcher predicates run on the original request.
     {

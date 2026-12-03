@@ -29,7 +29,7 @@ describe("settings auth destination", () => {
     );
     expect(response.headers.get("location")).toBe("https://app.example/search");
   });
-  test("leaves the yard map to signed-in visitors", async () => {
+  test("keeps the yard map and Next Flight outside the pricing matcher", async () => {
     // Next's matcher helper sets up AsyncLocalStorage state that breaks later
     // test files in the same Bun process, so it runs in a child.
     const child = Bun.spawn(
@@ -40,7 +40,16 @@ describe("settings auth destination", () => {
         import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
         const { config } = await import(${JSON.stringify(new URL("./proxy.ts", import.meta.url).pathname)});
         const cookies = { "better-auth.session_token": "session" };
-        process.stdout.write(JSON.stringify(["/map", "/"].map((url) => unstable_doesMiddlewareMatch({ config, url, cookies }))));
+        const cases = [
+          { url: "/map", cookies },
+          { url: "/", cookies },
+          { url: "/pricing" },
+          { url: "/pricing", headers: { rsc: "1" } },
+          { url: "/pricing", headers: { "next-router-prefetch": "1" } },
+          { url: "/pricing?_rsc=fixture" },
+          { url: "/_astro/public.CozDiqVv.css" },
+        ];
+        process.stdout.write(JSON.stringify(cases.map((value) => unstable_doesMiddlewareMatch({ config, ...value }))));
       `,
       ],
       { stdout: "pipe", stderr: "pipe" },
@@ -52,7 +61,7 @@ describe("settings auth destination", () => {
     ]);
     expect(errors).toBe("");
     expect(exitCode).toBe(0);
-    expect(output).toBe("[false,true]");
+    expect(output).toBe("[false,true,true,false,false,false,false]");
   });
 });
 
