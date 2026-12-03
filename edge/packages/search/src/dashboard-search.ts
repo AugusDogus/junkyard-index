@@ -4,6 +4,7 @@ import type { BuyerAccess } from "./buyer-access.ts";
 import { buyerPagination } from "./buyer-access.ts";
 import { defaultCountRows } from "./default-count.ts";
 import { expressionFilter } from "./expression-filter.ts";
+import { fullServiceOldestPage } from "./full-service-oldest.ts";
 import { dashboardQuery } from "./dashboard-query.ts";
 import { phraseFields } from "./phrase-index.ts";
 import { GuestPageRows } from "./search-page.ts";
@@ -170,7 +171,13 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
         : sql`coalesce(sum(vehicles) FILTER (WHERE ${serviceScope}),0)::int AS "nbHits",
           0::int AS "extraFullServiceCount"`;
 
-      result = sql`SELECT totals.*, ${hits} AS hits FROM (
+      const page =
+        sort === "oldest" && spec.service === "full_service"
+          ? fullServiceOldestPage(sql, access.hiddenSources, offset, hitsPerPage)
+          : hits;
+
+      result = sql`SELECT totals.*, CASE WHEN "nbHits" <= ${offset}::bigint
+        THEN '[]'::json ELSE ${page} END AS hits FROM (
         ${defaultCountRows(sql, access.hiddenSources, receiptTotals, exactCounts)}
       ) totals`;
     } else if (
