@@ -21,6 +21,7 @@ type Witness = {
   requestSha256: string;
   trace: BrowserDocumentTrace;
   body?: string;
+  redirectTarget?: string;
 };
 
 export type OrdinaryCheckpoint = {
@@ -123,15 +124,23 @@ export function observeProviderDocument(
 export function retainProviderDocument(
   response: DocumentResponse,
   text: string,
+  redirectTarget?: string,
 ) {
   const scope = observation.getStore();
   if (!scope || scope.invalid) return;
   const attempt = scope.responses.get(response);
+  const slashRedirect =
+    scope.source === "denton" &&
+    attempt?.method === "GET" &&
+    response.status === 301 &&
+    !attempt.target.endsWith("/") &&
+    redirectTarget === attempt.target + "/";
   if (
     !attempt ||
     attempt.body !== undefined ||
-    response.status < 200 ||
-    response.status > 299 ||
+    (redirectTarget === undefined
+      ? response.status < 200 || response.status > 299
+      : !slashRedirect) ||
     response.redirected ||
     response.url !== attempt.target ||
     attempt.trace.status !== response.status
@@ -140,12 +149,16 @@ export function retainProviderDocument(
     return;
   }
   const size = Buffer.byteLength(text);
-  if (size === 0 || scope.bytes + size > MAX_ORDINARY_PROVIDER_BODY_BYTES) {
+  if (
+    (!slashRedirect && size === 0) ||
+    scope.bytes + size > MAX_ORDINARY_PROVIDER_BODY_BYTES
+  ) {
     scope.invalid = true;
     return;
   }
   scope.bytes += size;
   attempt.body = text;
+  if (redirectTarget !== undefined) attempt.redirectTarget = redirectTarget;
   // Chromium delivery events can arrive after in-page fetch has drained its
   // reader. For a witnessed browser response the bounded reader closes custody.
   if (attempt.trace.browser) attempt.trace.finishedAt = Date.now();
@@ -165,7 +178,14 @@ function archive(
     return null;
   const attempts: OrdinaryProviderArchive["attempts"] = [];
   let completed = 0;
-  for (const { target, method, requestSha256, trace, body } of scope.attempts) {
+  for (const {
+    target,
+    method,
+    requestSha256,
+    trace,
+    body,
+    redirectTarget,
+  } of scope.attempts) {
     const { sends, sentAt, receivedAt, finishedAt, status } = trace;
     if (sends === 0 && body === undefined) continue;
     if (
@@ -179,7 +199,7 @@ function archive(
           finishedAt === undefined ||
           status === undefined ||
           status < 200 ||
-          status > 299 ||
+          (status > 299 && redirectTarget === undefined) ||
           (source === "northwest" && trace.browser?.mimeType !== "text/html")))
     )
       return null;
@@ -193,6 +213,7 @@ function archive(
       finishedAt: finishedAt ?? null,
       status: status ?? null,
       ...(trace.browser ? { browser: trace.browser } : {}),
+      ...(redirectTarget === undefined ? {} : { redirectTarget }),
       document:
         body === undefined
           ? null

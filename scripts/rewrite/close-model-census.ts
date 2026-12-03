@@ -11,6 +11,11 @@ import {
 import { JIMSIMPORT_ORIGIN } from "../../src/server/ingestion/jimsimport-yard-metadata";
 import { ScottsCursorSchema } from "../../src/server/ingestion/scotts-cursor";
 import { OEM_ORIGIN } from "../../src/server/ingestion/oem-html";
+import {
+  DENTON_ORIGIN,
+  dentonOwnedUrl,
+} from "../../src/server/ingestion/denton-html";
+import { dentonFingerprint } from "../../src/server/ingestion/denton-traversal";
 import { parseDurableSourceCursor } from "../../src/server/ingestion/durable-cursor";
 import { oemCardIdentity } from "../../src/server/ingestion/oem-cursor";
 import { SCOTTS_ORIGIN } from "../../src/server/ingestion/scotts-yard-metadata";
@@ -22,7 +27,7 @@ import type { ModelCensus } from "../../src/server/ingestion/model-census";
 
 const [source, runId, local, out] = z
   .tuple([
-    z.enum(["aviation", "scotts", "jimsimport", "oem"]),
+    z.enum(["aviation", "scotts", "jimsimport", "oem", "denton"]),
     z.uuidv4(),
     z.string().min(1),
     z.string().min(1),
@@ -34,6 +39,7 @@ const sources = {
   scotts: { origin: SCOTTS_ORIGIN, pages: 600 },
   jimsimport: { origin: JIMSIMPORT_ORIGIN, pages: 1024 },
   oem: { origin: OEM_ORIGIN, pages: 1800 },
+  denton: { origin: DENTON_ORIGIN, pages: 2048 },
 } as const;
 const count = z.int().nonnegative();
 const clock = z.int().positive().max(8_640_000_000_000_000);
@@ -55,9 +61,10 @@ const row = z
   })
   .refine((value) => value.sourceRunId === `${value.runId}:${source}`);
 
-function compact<Page extends { records: readonly object[] }>(
+function compact<Page>(
   census: ModelCensus<Page>,
   identity: (page: Page) => string,
+  cards: (page: Page) => number,
 ) {
   return {
     contract: census.contract,
@@ -89,7 +96,7 @@ function compact<Page extends { records: readonly object[] }>(
         recheck,
         confirmed,
         surplusConfirmed,
-        cards: page.records.length,
+        cards: cards(page),
         identity: identity(page),
       }),
     ),
@@ -105,24 +112,37 @@ function oemTerminal(value: string) {
   return { census: state.census, arrivals: state.arrivals };
 }
 
+function dentonTerminal(value: string) {
+  const cursor = parseDurableSourceCursor("denton", value);
+  if (cursor.phase !== "complete" || !cursor.census)
+    throw Error("The published Denton ledger has no terminal model census.");
+  return cursor.census;
+}
+
+const cards = (page: { records: readonly object[] }) => page.records.length;
+
 function terminal(value: string) {
   switch (source) {
     case "aviation": {
       const parsed = AviationCursorSchema.parse(JSON.parse(value));
       if (parsed.phase !== "complete" || !parsed.census) break;
-      return compact(parsed.census, (page) => page.hash);
+      return compact(parsed.census, (page) => page.hash, cards);
     }
     case "scotts": {
       const parsed = ScottsCursorSchema.parse(JSON.parse(value));
       if (parsed.phase !== "complete" || !parsed.census) break;
-      return compact(parsed.census, (page) => page.hash);
+      return compact(parsed.census, (page) => page.hash, cards);
     }
     case "oem":
-      return compact(oemTerminal(value).census, oemCardIdentity);
+      return compact(oemTerminal(value).census, oemCardIdentity, cards);
+    case "denton":
+      return compact(dentonTerminal(value), dentonFingerprint, ({ page }) =>
+        cards(page),
+      );
     case "jimsimport": {
       const parsed = JimsimportCursor.parse(JSON.parse(value));
       if (parsed.phase !== "complete" || !parsed.census) break;
-      return compact(parsed.census, jimsimportRequiredDonors);
+      return compact(parsed.census, jimsimportRequiredDonors, cards);
     }
   }
   throw Error("The published ledger has no compatible terminal model census.");
@@ -157,6 +177,21 @@ function oemClosure(before: string, after: string) {
     arrivalsSha256: hash(JSON.stringify(current.arrivals)),
     triggerModels: [...triggerModels],
   };
+}
+
+function dentonClosure(previous: string) {
+  const destinations = new Set<string>();
+  for (const { key, page } of dentonTerminal(previous).models)
+    for (const record of page.page.records)
+      for (const literal of record.destinations) {
+        const url = literal === null ? null : dentonOwnedUrl(literal);
+        if (
+          url &&
+          /^\/used-parts\/[^/]+\/[^/]+\/[^/]+\/\d{4}$/.test(url.pathname)
+        )
+          destinations.add(hash(JSON.stringify([key, url.href])));
+      }
+  return { priorDestinations: [...destinations].sort() };
 }
 
 const client = createClient({
@@ -264,6 +299,7 @@ try {
         receivedAt,
         finishedAt,
         document,
+        redirectTarget,
         status,
         method,
         requestSha256,
@@ -288,12 +324,18 @@ try {
         bodySha256: document?.sha256 ?? null,
       });
       if (!document) continue;
-      if (status !== 200 || receivedAt === null || finishedAt === null)
+      if (
+        (source === "denton" && redirectTarget !== undefined
+          ? status !== 301
+          : status !== 200) ||
+        receivedAt === null ||
+        finishedAt === null
+      )
         throw Error(
-          "A retained parser body lacks a complete ordinary HTTP 200 witness.",
+          "A retained parser body lacks its complete ordinary physical response witness.",
         );
       bodyBytes += document.bytes;
-      if (bodyBytes > 512 * 1024 * 1024)
+      if (bodyBytes > (source === "denton" ? 256 : 512) * 1024 * 1024)
         throw Error(
           "Winning ordinary model census exceeds its bounded raw body total.",
         );
@@ -310,6 +352,7 @@ try {
         finishedAt,
         bytes: document.bytes,
         sha256: document.sha256,
+        ...(redirectTarget === undefined ? {} : { redirectTarget }),
       });
     }
   }
@@ -320,6 +363,8 @@ try {
     source === "oem"
       ? oemClosure(previous.terminalCursor, run.terminalCursor)
       : undefined;
+  const denton =
+    source === "denton" ? dentonClosure(previous.terminalCursor) : undefined;
   const manifest = Buffer.from(
     JSON.stringify({
       source,
@@ -345,6 +390,7 @@ try {
       documents,
       attempts,
       ...(oem ? { oem } : {}),
+      ...(denton ? { denton } : {}),
     }),
   );
   const manifestSha256 = hash(manifest);

@@ -6,7 +6,16 @@ import { carryRejection } from "./ingestion-validation";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
 import type { ProviderRequestGate } from "./provider-http-client";
-import { DENTON_ARRIVALS, DENTON_MAKES } from "./denton-yard-metadata";
+import {
+  DENTON_ARRIVALS,
+  DENTON_MAKES,
+  DENTON_YARD,
+} from "./denton-yard-metadata";
+import { fetchCrawlDocument } from "./crawl-traffic";
+import {
+  observeProviderDocument,
+  retainProviderDocument,
+} from "./ordinary-provider-receipts";
 
 export const DENTON_ABOUT = "https://dentonauto.com/about-us/";
 export const DENTON_CONTACT = "https://dentonauto.com/contact/";
@@ -52,12 +61,18 @@ async function request(
   url: string,
   signal: AbortSignal,
 ): Promise<DentonResponse> {
-  const response = await fetch(url, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
-  });
+  const response = await observeProviderDocument(url, "GET", undefined, () =>
+    fetchCrawlDocument(
+      url,
+      {
+        method: "GET",
+        redirect: "manual",
+        signal,
+        headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+      },
+      DENTON_YARD.code,
+    ),
+  );
   const target = response.headers.get("location");
   const redirect =
     response.status === 301 &&
@@ -100,6 +115,7 @@ async function request(
           // A native slash redirect's body is not the document it points to.
           BodyCheck.enforce(redirect ? "text" : "document"),
         );
+  retainProviderDocument(response, body, redirect ? target : undefined);
   return redirect && target !== null
     ? { kind: "redirect", url, target, body }
     : { kind: "document", url, body };

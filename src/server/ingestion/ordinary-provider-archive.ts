@@ -57,10 +57,11 @@ export const OrdinaryProviderArchive = z.strictObject({
             mimeType: z.string().min(1).max(200),
           })
           .optional(),
+        redirectTarget: z.url().optional(),
         document: z
           .strictObject({
-            text: z.string().min(1).max(MAX_ORDINARY_PROVIDER_BODY_BYTES),
-            bytes: count.min(1).max(MAX_ORDINARY_PROVIDER_BODY_BYTES),
+            text: z.string().max(MAX_ORDINARY_PROVIDER_BODY_BYTES),
+            bytes: count.max(MAX_ORDINARY_PROVIDER_BODY_BYTES),
             sha256: digest,
           })
           .nullable(),
@@ -102,7 +103,15 @@ function verifyAttempt(
   source: string,
 ) {
   const url = new URL(attempt.target);
-  const { sentAt, receivedAt, finishedAt, status, document } = attempt;
+  const { sentAt, receivedAt, finishedAt, status, document, redirectTarget } =
+    attempt;
+  const slashRedirect =
+    source === "denton" &&
+    attempt.method === "GET" &&
+    status === 301 &&
+    !attempt.target.endsWith("/") &&
+    redirectTarget === attempt.target + "/" &&
+    document !== null;
   if (
     url.href !== attempt.target ||
     url.origin !== origin ||
@@ -113,6 +122,7 @@ function verifyAttempt(
     (source === "northwest" &&
       (attempt.method !== "GET" || (status !== null && !attempt.browser))) ||
     (source !== "northwest" && attempt.browser !== undefined) ||
+    (redirectTarget !== undefined && !slashRedirect) ||
     (receivedAt === null) !== (status === null) ||
     (receivedAt !== null && receivedAt < sentAt) ||
     (finishedAt !== null && (receivedAt === null || finishedAt < receivedAt)) ||
@@ -120,7 +130,7 @@ function verifyAttempt(
       (receivedAt === null ||
         finishedAt === null ||
         status === null ||
-        status > 299 ||
+        (!slashRedirect && (status > 299 || document.bytes === 0)) ||
         (source === "northwest" &&
           (status !== 200 || attempt.browser?.mimeType !== "text/html")) ||
         Buffer.byteLength(document.text) !== document.bytes ||
