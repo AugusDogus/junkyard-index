@@ -29,7 +29,7 @@ const ArioYardChangeSchema = z.object({
   observedItems: z.number().int().nonnegative(),
 });
 export type ArioYardChange = z.infer<typeof ArioYardChangeSchema>;
-const StateSchema = z.object({
+export const AutorecyclerArioState = z.object({
   consecutiveRateLimits: z
     .number()
     .int()
@@ -47,14 +47,14 @@ const StateSchema = z.object({
   pages: z.record(z.record(ArioPageSchema)),
   changedYards: z.record(ArioYardChangeSchema).optional(),
 });
-export type ArioRunState = z.infer<typeof StateSchema>;
+export type ArioRunState = z.infer<typeof AutorecyclerArioState>;
 type ReadCursor = Extract<AutorecyclerCursor, { phase: "ario-read" }>;
 export type LoadArioState = (path: string) => Promise<unknown>;
 
 export async function loadArioState(path: string, load?: LoadArioState) {
   if (!load)
     throw new Error("Ario resume requires the run's private checkpoint store");
-  return StateSchema.parse(await load(path));
+  return AutorecyclerArioState.parse(await load(path));
 }
 
 /** One multi-yard rank window per durable checkpoint. Payloads and the public
