@@ -9,6 +9,7 @@ export const NativeSource = Schema.Literals([
   "chesterfield",
   "hollanderstores",
   "urgiis",
+  "pickapartva",
 ]);
 
 export const uuid = Schema.String.check(Schema.isUUID(4), Schema.isPattern(/^[a-f0-9-]+$/));
