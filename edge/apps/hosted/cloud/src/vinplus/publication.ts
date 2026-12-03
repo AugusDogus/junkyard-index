@@ -105,6 +105,7 @@ export function prepareVinplusPublication(
       ...vinplusPublicationIdentity(release),
       startedAt: release.startedAt,
       ordinaryClock: release.ordinaryClock,
+      explicitlyObservedVins: [...new Set(result.rejectedPresence.map(({ vin }) => vin))].sort(),
       priorAccepted,
       parts: [censusPartDigest(first), ...rest.map(censusPartDigest)],
       yards,

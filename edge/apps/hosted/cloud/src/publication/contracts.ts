@@ -79,6 +79,7 @@ export const CensusPlan = Schema.Struct({
   ordinaryClock: Schema.optionalKey(
     Schema.Struct({ commitStartedAt: natural, publishedAt: natural }),
   ),
+  explicitlyObservedVins: Schema.optionalKey(Schema.Array(key)),
   priorAccepted: natural,
   parts: Schema.NonEmptyArray(sha),
   yards: Schema.NonEmptyArray(
