@@ -14,7 +14,9 @@ import {
   pipesTestConfig,
   pipesTestDirections,
   pipesTestInventory,
+  pipesTestNative,
   pipesTestOwner,
+  pipesTestRecord,
   pipesTestSearch,
 } from "./pipes-test-fixtures";
 import type { PipesCanonicalVehicle } from "./pipes-transform";
@@ -292,6 +294,95 @@ test("Pipes rejects without callbacks when the source keeps changing after its r
   expect(batches.count).toBe(0);
   expect(requests()).toBe(21);
 });
+/** One complete crawl whose native census and public API disagree. Every
+ * stock is FORD FOCUS 2010 so the census has one literal query. */
+function disagreeingCrawl(counts: {
+  valid: number;
+  nativeWithoutApi: number;
+  apiOnly: number;
+  invalidVin: number;
+  blankModel: number;
+}) {
+  let next = 100000;
+  const stocks = (count: number) =>
+    Array.from({ length: count }, () => "STK" + String(next++));
+  const nativeRow = (stock: string, model = "FOCUS") => {
+    const photo = "https://www.pipesupullit.net/PipesPhotos/" + stock + ".jpg";
+    return {
+      ...pipesTestNative,
+      model,
+      stock,
+      photos: [photo],
+      images: [photo],
+    };
+  };
+  const record = (stock: string, vin = "1FAHP3FN0AW" + stock.slice(3)) => ({
+    ...pipesTestRecord,
+    stock,
+    vin,
+  });
+  const valid = stocks(counts.valid),
+    nativeWithoutApi = stocks(counts.nativeWithoutApi),
+    apiOnly = stocks(counts.apiOnly),
+    invalidVin = stocks(counts.invalidVin),
+    blankModel = stocks(counts.blankModel);
+  const inventory = pipesTestInventory([
+    ...[...valid, ...nativeWithoutApi, ...invalidVin].map((stock) =>
+      nativeRow(stock),
+    ),
+    ...blankModel.map((stock) => nativeRow(stock, "")),
+  ]);
+  const search = pipesTestSearch([
+    ...[...valid, ...apiOnly].map((stock) => record(stock)),
+    ...invalidVin.map((stock) => record(stock, "NOT-A-VIN")),
+  ]);
+  return [...context, inventory, search, inventory, search, search, ...context];
+}
+// Production run 231a2524 on 12-03 (07:00-08:52 UTC): pipesupullit.net lagged
+// its public VinPlus API by a day. 29 native stocks had no API record (27
+// were crushed cars the API had already dropped) and 19 API-only arrivals
+// were quarantined, so 74 of 658 stocks (11.25%) were rejected though only 26
+// had invalid required fields (4.0%). By 15:21 UTC the native site had
+// dropped the crushed cars and listed the arrivals.
+test("Pipes retries the same day when only native and public API lag crosses the rejection limit", async () => {
+  const requests = replay(
+    undefined,
+    200,
+    disagreeingCrawl({
+      valid: 584,
+      nativeWithoutApi: 29,
+      apiOnly: 19,
+      invalidVin: 24,
+      blankModel: 2,
+    }),
+  );
+  const batches = { count: 0 };
+  const lag: unknown = await runToEnd(batches).catch((error: unknown) => error);
+  expect(String(lag)).toContain(
+    "Pipes required rejection ratio exceeds the unchanged 10% cap: 74 rejected of 658 processed stocks, 29 native stocks absent from the public API, 19 public API stocks absent from the native inventory and 26 with invalid required fields",
+  );
+  expect(validationRejectionKind(lag)).toBe("transient");
+  expect(batches.count).toBe(0);
+  expect(requests()).toBe(13);
+}, 60_000);
+test("Pipes stays rejected for the day when invalid required fields alone cross the rejection limit", async () => {
+  replay(
+    undefined,
+    200,
+    disagreeingCrawl({
+      valid: 584,
+      nativeWithoutApi: 0,
+      apiOnly: 0,
+      invalidVin: 72,
+      blankModel: 2,
+    }),
+  );
+  const invalid: unknown = await runToEnd().catch((error: unknown) => error);
+  expect(String(invalid)).toContain(
+    "74 rejected of 658 processed stocks, 0 native stocks absent from the public API, 0 public API stocks absent from the native inventory and 74 with invalid required fields",
+  );
+  expect(validationRejectionKind(invalid)).toBe("deterministic");
+}, 60_000);
 test("Pipes rejects partial HTTP controls and sibling source cursors", async () => {
   replay(undefined, 206);
   await expect(

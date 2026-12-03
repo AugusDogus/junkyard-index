@@ -22,6 +22,7 @@ import {
 } from "./pipes-parser";
 import { classifyPipesInventory } from "./pipes-transform";
 import { inventoryVin } from "./inventory-vin";
+import { transientRejection } from "./ingestion-validation";
 import { SourceValidationPolicy } from "./source-validation";
 import {
   PIPES_CONFIG_URL,
@@ -169,10 +170,46 @@ function context(opening: readonly PipesRawReceipt[]) {
   };
 }
 
+/** The terminal rejection limit was crossed. When invalid required fields
+ * alone stay within it, the rest is native and public API disagreement: one
+ * side published the day's crushed cars and arrivals before the other (run
+ * 231a2524 on 12-03, where the native site lagged the API). A fresh crawl can
+ * pass once they agree, so that case retries within the daily attempts; the
+ * limit itself is unchanged. */
+function terminalRejection(
+  classified: ReturnType<typeof classifyPipesInventory>,
+  limit: number,
+): Error {
+  const message =
+    "Pipes required rejection ratio exceeds the unchanged 10% cap: " +
+    classified.rejected +
+    " rejected of " +
+    classified.processed +
+    " processed stocks, " +
+    classified.nativeOnly +
+    " native stocks absent from the public API, " +
+    classified.quarantined +
+    " public API stocks absent from the native inventory and " +
+    classified.invalid +
+    " with invalid required fields";
+  return classified.invalid / classified.processed > limit
+    ? new Error(
+        message +
+          ". Invalid required fields alone exceed the cap, so the source stays rejected for the day",
+      )
+    : transientRejection(
+        new Error(
+          message +
+            ". Invalid required fields alone are within the cap, so the native site and public API likely have not yet published the same daily changes; the source retries after the usual delay within its daily attempts",
+        ),
+      );
+}
+
 /** Reconstruct the entire trusted prefix, including raw optional fields. This
  * validates internal corruption; checksums are not cursor authentication.
+ * A complete prefix also passes the terminal donor and rejection guards.
  */
-export function inspectPipesCursor(state: State) {
+export function inspectPipesCursor(state: Omit<State, "checksum">) {
   const opening = context(state.opening),
     makes = opening.makes;
   const rows: PipesNativeRow[] = [],
@@ -366,15 +403,17 @@ export function inspectPipesCursor(state: State) {
       "Pipes native census is empty; prior inventory must be preserved",
     );
   const classified = classifyPipesInventory(rows, records);
-  if (
-    state.phase === "complete" &&
-    (!classified.vehicles.length ||
-      classified.rejected / classified.processed >
-        SourceValidationPolicy.maximumRejectionRatio)
-  )
-    throw new Error(
-      "Pipes required rejection ratio exceeds the unchanged 10% cap or leaves no valid donors",
-    );
+  if (state.phase === "complete") {
+    if (!classified.vehicles.length)
+      throw new Error(
+        "Pipes complete crawl leaves no valid donors among " +
+          classified.processed +
+          " processed stocks",
+      );
+    const limit = SourceValidationPolicy.maximumRejectionRatio;
+    if (classified.rejected / classified.processed > limit)
+      throw terminalRejection(classified, limit);
+  }
   return {
     makes,
     rows,

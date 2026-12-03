@@ -97,7 +97,8 @@ export function classifyPipesInventory(
     rows.flatMap((row) => (row.stock ? [row.stock] : [])),
   );
   let rejected = 0,
-    quarantined = 0;
+    quarantined = 0,
+    nativeOnly = 0;
   for (const row of rows) {
     const record = row.stock ? records.get(row.stock) : undefined;
     if (record && row.year !== null && row.year !== record.year)
@@ -106,6 +107,9 @@ export function classifyPipesInventory(
     if (result.status === "available") vehicles.push(result.vehicle);
     else {
       rejected++;
+      // A complete native row whose stock the public API does not list.
+      if (result.reason === "identity_unavailable" && row.stock && !record)
+        nativeOnly++;
       if (result.vin) observed.add(result.vin);
     }
   }
@@ -124,6 +128,10 @@ export function classifyPipesInventory(
     observedVins: [...observed].sort(),
     rejected,
     quarantined,
+    nativeOnly,
+    /** Rejected for missing native fields or an unusable API identity, not
+     * because the native site and public API list different stocks. */
+    invalid: rejected - quarantined - nativeOnly,
     processed: rows.length + quarantined,
   };
 }
