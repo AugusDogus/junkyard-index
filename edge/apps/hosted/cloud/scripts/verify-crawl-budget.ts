@@ -1,3 +1,4 @@
+import { verifyArmyAcquisition } from "./verify-army-acquisition.ts";
 import { verifyBristolPairing, verifyBristolFallback } from "./verify-bristol-pairing.ts";
 import { verifyBristolCooldown } from "./verify-bristol-cooldown.ts";
 import { strict as assert } from "node:assert";
@@ -182,6 +183,7 @@ const verify = Effect.gen(function* () {
   yield* verifyBristolCooldown;
   yield* verifyBristolPairing;
   yield* verifyBristolFallback;
+  yield* verifyArmyAcquisition;
 });
 
 await Effect.runPromise(
