@@ -14,6 +14,7 @@ import { pairedWorkerDocument, bristolMode } from "../bristol/paired-document.ts
 import { bodyJournal, pairedReceiptKey, documentJournal } from "../bristol/journal.ts";
 import { liveDocument } from "../bristol/live-document.ts";
 import { admit, finish } from "../crawl-budget/authority.ts";
+import { requireRunnableSource } from "../source-pause.ts";
 import { crawlReceipts } from "./crawl-receipts.ts";
 import { requestDatabase } from "./database.ts";
 
@@ -45,6 +46,14 @@ export class BristolDaily extends Cloudflare.Workflow<BristolDaily>()(
             "Bristol instance and UTC day must match the native start event.",
           );
         const startedAt = event.timestamp.getTime();
+
+        yield* step.do({
+          name: "source-pause-admission",
+          effect: Clock.currentTimeMillis.pipe(
+            Effect.flatMap((now) => requireRunnableSource("alshned", now)),
+            Effect.provide(database),
+          ),
+        });
 
         const end = Math.min(
           startedAt + 2 * 60 * 60 * 1000,
