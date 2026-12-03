@@ -12,7 +12,6 @@ import {
 import {
   HeavytruckpartsCursor,
   htpNextFill,
-  htpNextPage,
   type HtpCursor,
 } from "./heavytruckparts-cursor";
 import {
@@ -29,7 +28,8 @@ import {
   parseHtpYearFill,
 } from "./heavytruckparts-catalog";
 import { htpSnapshot, type HtpVehicle } from "./heavytruckparts-snapshot";
-import { HtpCensusDrift } from "./heavytruckparts-census";
+import { HtpCensusDrift, htpExtent } from "./heavytruckparts-census";
+import { HtpListing } from "./heavytruckparts-listing";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class HeavytruckpartsProviderError extends Error {
@@ -123,31 +123,29 @@ export function htpAdvance(cursor: HtpCursor, raw: string): HtpCursor {
         pages: [],
       });
     case "catalog": {
-      const control = htpNextPage(cursor.pages, cursor.total);
+      const control = HtpListing.next(cursor.pages);
       if (!control) throw new Error("HTP catalog frontier exhausted");
       const pages = [
         ...cursor.pages,
         parseHtpCatalog(raw, s, control.direction, control.page, cursor.total),
       ];
-      if (htpNextPage(pages, cursor.total))
+      if (HtpListing.next(pages))
         return HeavytruckpartsCursor.checkpoint({ ...next, pages });
       return HeavytruckpartsCursor.checkpoint({
         ...next,
         pages,
         fills: [],
-        phase: htpNextFill(s, pages, [], cursor.total)
-          ? "year-fill"
-          : "store-closing",
+        phase: htpNextFill(s, pages, []) ? "year-fill" : "store-closing",
       });
     }
     case "year-fill": {
-      const control = htpNextFill(s, cursor.pages, cursor.fills, cursor.total);
+      const control = htpNextFill(s, cursor.pages, cursor.fills);
       if (!control) throw new Error("HTP year-fill frontier exhausted");
       const fills = [...cursor.fills, parseHtpYearFill(raw, s, control)];
       return HeavytruckpartsCursor.checkpoint({
         ...next,
         fills,
-        phase: htpNextFill(s, cursor.pages, fills, cursor.total)
+        phase: htpNextFill(s, cursor.pages, fills)
           ? "year-fill"
           : "store-closing",
       });
@@ -155,6 +153,9 @@ export function htpAdvance(cursor: HtpCursor, raw: string): HtpCursor {
     case "store-closing": {
       if (parseHtpStore(raw, s) !== cursor.total)
         throw new HtpCensusDrift(`HTP ${s.code} closing store count changed`);
+      // The counter held through the census, so a listing that still sits
+      // more than one item from it is not turnover.
+      htpExtent(s, cursor.pages, cursor.total);
       const completed = [
         ...cursor.completed,
         {

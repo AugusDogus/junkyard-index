@@ -3,6 +3,7 @@ import { dutchersHash } from "./dutchers-html";
 import { DutchersPageSchema, type DutchersPage } from "./dutchers-parser";
 import { DutchersScopeSchema } from "./dutchers-scope";
 import { dutchersRoster, dutchersSnapshot } from "./dutchers-snapshot";
+import { HtpListing } from "./heavytruckparts-listing";
 import {
   DUTCHERS_MAX_PAGES,
   DUTCHERS_PAGE_SIZE,
@@ -50,32 +51,15 @@ const schema = z.discriminatedUnion("phase", [
 export type DutchersState = z.infer<typeof schema>;
 export type DutchersCursor = DutchersState & { checksum: string };
 
-export function dutchersPageControl(total: number, index: number) {
-  const size = Math.ceil(total / DUTCHERS_PAGE_SIZE);
-  if (!Number.isSafeInteger(index) || index < 0 || index >= size * 2)
+/** The next page of the two year orders, from the pages' own pagination. */
+export function dutchersPageControl(pages: readonly DutchersPage[]) {
+  const control = HtpListing.next(pages);
+  if (!control)
     throw new Error("Dutcher checkpoint has no next native catalog control");
-  return {
-    direction: index < size ? ("DESC" as const) : ("ASC" as const),
-    page: (index % size) + 1,
-  };
+  return control;
 }
-function prefix(values: readonly DutchersPage[], total: number) {
-  const size = Math.ceil(total / DUTCHERS_PAGE_SIZE);
-  if (
-    values.length >= size * 2 ||
-    values.some((p, i) => {
-      const expected = dutchersPageControl(total, i);
-      return (
-        p.direction !== expected.direction ||
-        p.page !== expected.page ||
-        p.records.length !==
-          Math.min(
-            DUTCHERS_PAGE_SIZE,
-            total - (p.page - 1) * DUTCHERS_PAGE_SIZE,
-          )
-      );
-    })
-  )
+function prefix(values: readonly DutchersPage[]) {
+  if (!HtpListing.follows(values) || !HtpListing.next(values))
     throw new Error(
       "Dutcher checkpoint lost its exact ordered dual-sort page prefix",
     );
@@ -87,17 +71,17 @@ function checkpoint(input: DutchersState): DutchersCursor {
     .parse(input);
   void _prior;
   const state = schema.parse(rest);
-  if (state.phase === "opening") prefix(state.pages, state.total);
-  if (state.phase === "closing") prefix(state.pages, state.total);
+  if (state.phase === "opening" || state.phase === "closing")
+    prefix(state.pages);
   if (
     state.phase === "closing" ||
     state.phase === "store-closing" ||
     state.phase === "scope-closing"
   ) {
-    const opening = dutchersRoster(state.opening, state.total);
+    const opening = dutchersRoster(state.opening);
     dutchersSnapshot(opening, state.scope);
     if (state.phase !== "closing") {
-      const closing = dutchersRoster(state.closing, state.total);
+      const closing = dutchersRoster(state.closing);
       if (dutchersHash(opening) !== dutchersHash(closing))
         throw new Error(
           "Dutcher closing roster changed item membership or native metadata; no vehicles emitted",

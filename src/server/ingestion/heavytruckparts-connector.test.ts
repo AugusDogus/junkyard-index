@@ -24,6 +24,7 @@ import {
 } from "./heavytruckparts-catalog";
 import {
   HtpCensusDrift,
+  htpExtent,
   htpRoster,
   htpYearPlan,
   type HtpPage,
@@ -252,10 +253,7 @@ describe("HeavyTruckParts marketplace", () => {
       const c = census(s);
       return {
         s,
-        snapshot: htpSupplierSnapshot(
-          s,
-          htpRoster(s, c.pages, c.fills, c.total),
-        ),
+        snapshot: htpSupplierSnapshot(s, htpRoster(s, c.pages, c.fills)),
       };
     });
     expect(
@@ -273,7 +271,7 @@ describe("HeavyTruckParts marketplace", () => {
     expect(HTP_SUPPLIERS.map((s) => s.supplier)).not.toContain(ca.supplier);
     // November 15: every card carried a native VIN attribute and qualified.
     const c = census(ca);
-    const before = htpRoster(ca, c.pages, c.fills, c.total);
+    const before = htpRoster(ca, c.pages, c.fills);
     expect(before.map((r) => r.vin.length)).toEqual([17, 17, 17, 17]);
     expect(htpSupplierSnapshot(ca, before).vehicles).toHaveLength(4);
     // November 23: the same four items, with no VIN attribute on any card.
@@ -305,7 +303,7 @@ describe("HeavyTruckParts marketplace", () => {
   test("saved Please Call dealer stock and Crest running firetruck stay out", () => {
     const bw = HTP_RETAIL_SUPPLIER;
     const c = census(bw);
-    const rows = htpRoster(bw, c.pages, c.fills, c.total);
+    const rows = htpRoster(bw, c.pages, c.fills);
     const sprinter = rows.find((r) => r.id === "9577");
     if (!sprinter) throw new Error("Saved B&W Sprinter missing");
     expect(sprinter.price).toBe("Please Call");
@@ -324,7 +322,7 @@ describe("HeavyTruckParts marketplace", () => {
     const crest = HTP_SUPPLIERS.find((s) => s.code === "crest");
     if (!crest) throw new Error("Crest fixture missing");
     const cc = census(crest);
-    const crestRows = htpRoster(crest, cc.pages, cc.fills, cc.total);
+    const crestRows = htpRoster(crest, cc.pages, cc.fills);
     const firetruck = crestRows.find((r) =>
       /TEST DRVN RUNS GREAT/i.test(r.description),
     );
@@ -352,7 +350,7 @@ describe("HeavyTruckParts marketplace", () => {
       );
       if (!supplier) throw new Error("Saved supplier missing");
       const c = census(supplier);
-      const row = htpRoster(supplier, c.pages, c.fills, c.total).find(
+      const row = htpRoster(supplier, c.pages, c.fills).find(
         (r) => r.make === native,
       );
       if (!row) throw new Error("Saved make missing: " + native);
@@ -365,7 +363,7 @@ describe("HeavyTruckParts marketplace", () => {
     (s) => {
       const c = census(s);
       expect(() =>
-        htpSupplierSnapshot(s, htpRoster(s, c.pages, c.fills, c.total)),
+        htpSupplierSnapshot(s, htpRoster(s, c.pages, c.fills)),
       ).toThrow("supplier quality failed");
     },
   );
@@ -373,7 +371,7 @@ describe("HeavyTruckParts marketplace", () => {
     const s = HTP_SUPPLIERS.find((s) => s.code === "westside");
     if (!s) throw new Error("West Side fixture missing");
     const c = census(s),
-      rows = htpRoster(s, c.pages, c.fills, c.total);
+      rows = htpRoster(s, c.pages, c.fills);
     const truck = rows.find((r) => r.make === "CAT" && r.model === "CT660");
     if (!truck) throw new Error("CAT road truck fixture missing");
     expect(htpExclusion(truck, s)).toBeNull();
@@ -419,7 +417,7 @@ describe("HeavyTruckParts marketplace", () => {
     const c = census(first),
       row = c.pages[0]?.records[0];
     if (!row) throw new Error("fixture row missing");
-    expect(() => htpRoster(first, c.pages.slice(1), c.fills, c.total)).toThrow(
+    expect(() => htpRoster(first, c.pages.slice(1), c.fills)).toThrow(
       "year order",
     );
     const changed = c.pages.map((p) =>
@@ -432,10 +430,11 @@ describe("HeavyTruckParts marketplace", () => {
           }
         : p,
     );
-    expect(() => htpRoster(first, changed, c.fills, c.total)).toThrow(
-      "changed between",
+    expect(() => htpRoster(first, changed, c.fills)).toThrow("changed between");
+    // The store count cross-checks the listing within one item.
+    expect(() => htpExtent(first, c.pages, c.total + 2)).toThrow(
+      "only a 1-item difference is tolerated",
     );
-    expect(() => htpRoster(first, c.pages, c.fills, c.total + 1)).toThrow();
   });
   test("owner, item category, store, pagination and truncation drift stop collection", () => {
     const raw = read(first.code + "-desc-1"),
@@ -595,22 +594,28 @@ describe("HeavyTruckParts marketplace", () => {
       url === htpStoreUrl(first)
         ? store.replace("Complete Vehicle - 45", `Complete Vehicle - ${count}`)
         : response(url);
-    // A store count one higher than its pages hold: West Side's last page was
-    // short on November 18, and a recrawl reads the settled catalog.
-    for (const [count, message] of [
-      [46, "page size changed"],
-      [51, "pagination disagrees"],
-    ] as const) {
-      const drift = await failure(
-        HeavytruckpartsCursor.initial(),
-        storeCount(count),
-      );
-      expect(drift.message).toContain(message);
-      expect(drift.message).toContain(
-        "retries with a fresh census after its usual delay if daily attempts remain, otherwise on its next daily run",
-      );
-      expect(drift.kind).toBe("transient");
-    }
+    // Since 2026-12-03 the listing's own pagination sets its extent and the
+    // store count only cross-checks it: one item off is accepted with a
+    // warning, while a larger gap rejects with both counts for the day once
+    // the closing store read shows the counter held. A counter that moved
+    // in between is turnover, so the day retries.
+    const listed = census(first);
+    expect(htpExtent(first, listed.pages, 46)).toEqual({
+      items: 45,
+      warning: `HTP ${first.code} store page counts 46 items, but the listing holds 45 through ${htpCatalogUrl(first, "DESC", 2)}; accepted within the 1-item store count tolerance`,
+    });
+    const gap = await failure(HeavytruckpartsCursor.initial(), storeCount(47));
+    expect(gap.message).toContain(
+      `HTP ${first.code} store page counts 47 items, but the listing holds 45 through ${htpCatalogUrl(first, "DESC", 2)}; only a 1-item difference is tolerated`,
+    );
+    expect(gap.message).toContain("Inspect saved evidence");
+    expect(gap.kind).toBe("deterministic");
+    let storeReads = 0;
+    const moved = await failure(HeavytruckpartsCursor.initial(), (url) =>
+      storeCount(url === htpStoreUrl(first) && storeReads++ > 0 ? 46 : 47)(url),
+    );
+    expect(moved.message).toContain("closing store count changed");
+    expect(moved.kind).toBe("transient");
     // Evidence that does not fit turnover stays deterministic: a pagination
     // link in a new format, or a page whose cards no longer parse.
     for (const [page, message] of [
@@ -633,7 +638,8 @@ describe("HeavyTruckParts marketplace", () => {
       expect(broken.message).toContain("Inspect saved evidence");
       expect(broken.kind).toBe("deterministic");
     }
-    // A later page that turnover emptied is still drift.
+    // A later page that turnover emptied ends that year order early, so the
+    // two orders disagree: still drift.
     const emptied = await failure(HeavytruckpartsCursor.initial(), (url) =>
       url === htpCatalogUrl(first, "DESC", 2)
         ? response(url).replaceAll(
@@ -642,7 +648,9 @@ describe("HeavyTruckParts marketplace", () => {
           )
         : response(url),
     );
-    expect(emptied.message).toContain("page 2 lists 0 items");
+    expect(emptied.message).toContain(
+      `HTP ${first.code} year orders list 25 and 45 items`,
+    );
     expect(emptied.kind).toBe("transient");
     // An empty make page is not read as a page past the last one.
     const lastPage = read(`${first.code}-desc-${Math.ceil(45 / 25)}`);
@@ -687,9 +695,7 @@ describe("HeavyTruckParts marketplace", () => {
       asc((r) => ({ ...r, id: "999999999", year: "1901" })),
       asc((r) => ({ ...r, model: r.model + " CHANGED" })),
     ])
-      expect(() => htpRoster(first, pages, c.fills, c.total)).toThrow(
-        HtpCensusDrift,
-      );
+      expect(() => htpRoster(first, pages, c.fills)).toThrow(HtpCensusDrift);
     // Ownership and structure changes stay deterministic for the day.
     const foreign = await failure(HeavytruckpartsCursor.initial(), (url) =>
       url === htpCatalogUrl(first, "DESC", 1)
@@ -878,13 +884,34 @@ describe("HeavyTruckParts marketplace", () => {
     };
     const westside = HTP_SUPPLIERS.find((s) => s.code === "westside");
     if (!westside) throw new Error("West Side supplier missing");
-    // Saved production checkpoint, rebound to the current cursor shape.
+    // Saved production checkpoint, rebound to the current cursor shape. Its
+    // pages predate stored pagination; that day's 624 items fill 25 pages,
+    // every page before 25 links Next and Last to page 25, and page 25 none.
     const { checksum: _checksum, ...saved } = live.checkpoint;
     void _checksum;
+    const paged = (pages: readonly unknown[], total: number) =>
+      pages.map((p) => {
+        const { page } = z.object({ page: z.number() }).passthrough().parse(p);
+        const last = Math.ceil(total / 25);
+        return {
+          ...z.object({}).passthrough().parse(p),
+          next: page < last,
+          last: page < last ? last : null,
+        };
+      });
+    const open = z
+      .object({ total: z.number(), pages: z.array(z.unknown()) })
+      .passthrough()
+      .parse(saved);
     let cursor = HeavytruckpartsCursor.checkpoint({
       ...saved,
+      pages: paged(open.pages, open.total),
       scope: HeavytruckpartsCursor.initial().scope,
-      completed: saved.completed.map((c) => ({ ...c, fills: [] })),
+      completed: saved.completed.map((c) => ({
+        ...c,
+        pages: paged(c.pages, c.total),
+        fills: [],
+      })),
     });
     if (cursor.phase !== "catalog") throw new Error("Saved catalog expected");
     expect(cursor.total).toBe(624);
@@ -897,8 +924,8 @@ describe("HeavyTruckParts marketplace", () => {
     const union = new Set(orders.flatMap((p) => p.records.map((r) => r.id)));
     expect(union.size).toBe(623);
     expect(union.has("129266")).toBe(false);
-    expect(() => htpRoster(westside, orders, [], 624)).toThrow();
-    expect(htpYearPlan(westside, orders, 624)).toEqual([
+    expect(() => htpRoster(westside, orders, [])).toThrow();
+    expect(htpYearPlan(westside, orders)).toEqual([
       { kind: "year", year: "2015", direction: "DESC", count: 35 },
       { kind: "year", year: "2015", direction: "ASC", count: 35 },
     ]);
@@ -916,8 +943,8 @@ describe("HeavyTruckParts marketplace", () => {
     expect(
       HeavytruckpartsCursor.fromWire(HeavytruckpartsCursor.serialize(cursor)),
     ).toEqual(cursor);
-    const { pages, fills, total } = cursor;
-    const rows = htpRoster(westside, pages, fills, total);
+    const { pages, fills } = cursor;
+    const rows = htpRoster(westside, pages, fills);
     expect(rows).toHaveLength(624);
     expect(rows.some((r) => r.id === "129266")).toBe(true);
     const [desc, asc] = fills;
@@ -925,20 +952,15 @@ describe("HeavyTruckParts marketplace", () => {
     const repeated = desc.records.find((r) => union.has(r.id));
     if (!repeated) throw new Error("Repeated 2015 item missing");
     expect(() =>
-      htpRoster(
-        westside,
-        pages,
-        [
-          {
-            ...desc,
-            records: desc.records.map((r) =>
-              r.id === repeated.id ? { ...r, model: r.model + " CHANGED" } : r,
-            ),
-          },
-          asc,
-        ],
-        total,
-      ),
+      htpRoster(westside, pages, [
+        {
+          ...desc,
+          records: desc.records.map((r) =>
+            r.id === repeated.id ? { ...r, model: r.model + " CHANGED" } : r,
+          ),
+        },
+        asc,
+      ]),
     ).toThrow("changed between");
     const withoutGap = fills.map((f) => {
       const other = orders
@@ -952,11 +974,11 @@ describe("HeavyTruckParts marketplace", () => {
         records: f.records.map((r) => (r.id === "129266" ? other : r)),
       };
     });
-    expect(() => htpRoster(westside, pages, withoutGap, total)).toThrow("2015");
+    expect(() => htpRoster(westside, pages, withoutGap)).toThrow("2015");
     // A fill that still misses a tied item may be an unseen make or a tie the
     // fills cannot reach, so a lower count stays deterministic.
     expect(
-      thrown(() => htpRoster(westside, pages, withoutGap, total)),
+      thrown(() => htpRoster(westside, pages, withoutGap)),
     ).not.toBeInstanceOf(HtpCensusDrift);
     // A 2015 item sold and a new 2015 item was listed before the DESC fill was
     // read: the fill holds its 25 items, but 2015 now lists one more than the
@@ -965,14 +987,14 @@ describe("HeavyTruckParts marketplace", () => {
       r.id === repeated.id ? { ...r, id: "999999999" } : r,
     );
     const sold = thrown(() =>
-      htpRoster(westside, pages, [{ ...desc, records: listed }, asc], total),
+      htpRoster(westside, pages, [{ ...desc, records: listed }, asc]),
     );
     expect(sold).toBeInstanceOf(HtpCensusDrift);
     expect(sold).toHaveProperty(
       "message",
       "HTP westside year 2015 lists 36 of 35 items after year fills",
     );
-    expect(() => htpRoster(westside, pages, [desc], total)).toThrow();
+    expect(() => htpRoster(westside, pages, [desc])).toThrow();
     const closed = htpAdvance(cursor, raw("westside-store"));
     expect(closed.phase).toBe("store-opening");
     expect(closed.completed[1]?.fills).toHaveLength(2);
@@ -998,9 +1020,9 @@ describe("HeavyTruckParts marketplace", () => {
       new URL(r.url).pathname.split("/")[2] ?? "";
     const makes = [...new Set(all2016.map(slug))].sort();
     expect(makes).toContain("Western-Star-Tr");
-    const split = htpYearPlan(westside, gap2016, 624);
+    const split = htpYearPlan(westside, gap2016);
     expect(split).toEqual([
-      ...htpYearPlan(westside, orders, 624),
+      ...htpYearPlan(westside, orders),
       ...makes.map(
         (make): HtpYearFill => ({
           kind: "make",
@@ -1039,9 +1061,9 @@ describe("HeavyTruckParts marketplace", () => {
             records: all2016.filter((r) => slug(r) === make),
           },
     );
-    expect(
-      htpRoster(westside, gap2016, [...fills, ...makeFills], total),
-    ).toHaveLength(624);
+    expect(htpRoster(westside, gap2016, [...fills, ...makeFills])).toHaveLength(
+      624,
+    );
     const withMake = (records: (rows: typeof all2016) => typeof all2016) => [
       ...fills,
       ...makeFills.map((f) =>
@@ -1053,7 +1075,6 @@ describe("HeavyTruckParts marketplace", () => {
         westside,
         gap2016,
         withMake((rows) => rows.filter((r) => r.id !== first2016.id)),
-        total,
       ),
     ).toThrow("2016");
     const foreign = all2016.find((r) => r.make === "FREIGHTLINER");
@@ -1063,7 +1084,6 @@ describe("HeavyTruckParts marketplace", () => {
         westside,
         gap2016,
         withMake((rows) => [...rows, foreign]),
-        total,
       ),
     ).toThrow("year fills do not match");
     // A make page that paginates is not a single complete page.

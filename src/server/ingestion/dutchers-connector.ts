@@ -9,12 +9,13 @@ import { DutchersCursor, dutchersPageControl } from "./dutchers-cursor";
 import { parseDutchersCatalog } from "./dutchers-parser";
 import { parseDutchersScope, parseDutchersStore } from "./dutchers-scope";
 import {
+  dutchersExtent,
   dutchersRoster,
   dutchersSnapshot,
   type DutchersCanonicalVehicle,
 } from "./dutchers-snapshot";
+import { HtpListing } from "./heavytruckparts-listing";
 import {
-  DUTCHERS_PAGE_SIZE,
   DUTCHERS_SCOPE,
   DUTCHERS_STORE,
   DUTCHERS_YARD,
@@ -114,10 +115,7 @@ export function streamDutchersInventoryWithRequestGate<E, R>(
         }
         case "opening":
         case "closing": {
-          const control = dutchersPageControl(
-            current.total,
-            current.pages.length,
-          );
+          const control = dutchersPageControl(current.pages);
           const raw = yield* readPage(
             dutchersCatalogUrl(control.direction, control.page),
           );
@@ -129,9 +127,7 @@ export function streamDutchersInventoryWithRequestGate<E, R>(
               current.total,
             );
             const pages = [...current.pages, page];
-            const done =
-              pages.length ===
-              Math.ceil(current.total / DUTCHERS_PAGE_SIZE) * 2;
+            const done = HtpListing.next(pages) === null;
             if (current.phase === "opening")
               return DutchersCursor.checkpoint(
                 done
@@ -156,6 +152,10 @@ export function streamDutchersInventoryWithRequestGate<E, R>(
               throw new Error(
                 "Dutcher independent store total changed during census",
               );
+            // The counter held through the census, so check the listing
+            // against it now, for both traversals.
+            dutchersExtent(current.opening, current.total);
+            dutchersExtent(current.closing, current.total);
             return DutchersCursor.checkpoint({
               ...current,
               phase: "scope-closing",
@@ -175,10 +175,13 @@ export function streamDutchersInventoryWithRequestGate<E, R>(
                 throw new Error(
                   "Dutcher native parts or retail/rebuildable scope changed",
                 );
-              return dutchersSnapshot(
-                dutchersRoster(current.opening, current.total),
-                current.scope,
-              );
+              return {
+                ...dutchersSnapshot(
+                  dutchersRoster(current.opening),
+                  current.scope,
+                ),
+                extent: dutchersExtent(current.opening, current.total),
+              };
             },
           );
           if (options.onYards) yield* options.onYards([DUTCHERS_YARD]);
@@ -197,10 +200,13 @@ export function streamDutchersInventoryWithRequestGate<E, R>(
             pagesProcessed: pagesProcessed + 1,
             observedVins: snapshot.observedVins,
             accounting: snapshot.accounting,
-            warnings: snapshot.rejects.map(
-              (r) =>
-                `Dutcher item ${r.record.id}: ${r.reason}; valid rejected VINs retained as observed presence.`,
-            ),
+            warnings: [
+              ...(snapshot.extent.warning ? [snapshot.extent.warning] : []),
+              ...snapshot.rejects.map(
+                (r) =>
+                  `Dutcher item ${r.record.id}: ${r.reason}; valid rejected VINs retained as observed presence.`,
+              ),
+            ],
           };
         }
         case "complete":

@@ -1,32 +1,28 @@
 import { z } from "zod";
 import { heavyTruckPartsRecord } from "./heavytruckparts-record";
+import { HtpCensusDrift, HtpListing } from "./heavytruckparts-listing";
 import {
   HTP_MAKE_SLUG,
+  htpCatalogUrl,
   type HtpSupplier,
 } from "./heavytruckparts-yard-metadata";
 
-/**
- * The native catalog changed while the census read it: a count, page or
- * repeated item disagrees with another read of the same catalog. A fresh
- * census can pass, so the connector rejects it as transient. Plain errors
- * (ownership, structure, quality) stay deterministic.
- */
-export class HtpCensusDrift extends Error {
-  readonly tag = "HtpCensusDrift";
-}
+export { HtpCensusDrift } from "./heavytruckparts-listing";
 function htpRecords(s: HtpSupplier) {
   return z
     .array(
       heavyTruckPartsRecord({ ...s, attributes: "marketplace" }).recordSchema,
     )
-    .min(1)
     .max(25);
 }
+/** A catalog page with the pagination it published; see `HtpListing`. */
 export function htpPageSchema(s: HtpSupplier) {
   return z
     .object({
       direction: z.enum(["DESC", "ASC"]),
       page: z.number().int().min(1).max(80),
+      next: z.boolean(),
+      last: z.number().int().min(1).max(80).nullable(),
       records: htpRecords(s),
     })
     .strict();
@@ -42,7 +38,7 @@ export function htpYearPageSchema(s: HtpSupplier) {
       year: z.string().regex(/^\d{4}$/),
       make: z.string().regex(HTP_MAKE_SLUG),
       direction: z.enum(["DESC", "ASC"]),
-      records: htpRecords(s),
+      records: htpRecords(s).min(1),
     })
     .strict();
 }
@@ -78,38 +74,40 @@ function addRow(s: HtpSupplier, rows: Map<string, Row>, row: Row) {
     );
   rows.set(row.id, row);
 }
+/**
+ * The listing extent of a supplier's two year orders, checked against the
+ * store counter. Run it only after a closing store read matches `store`.
+ */
+export function htpExtent(
+  s: HtpSupplier,
+  pages: readonly HtpPage[],
+  store: number,
+) {
+  return HtpListing.extent(pages, store, `HTP ${s.code}`, (direction, page) =>
+    htpCatalogUrl(s, direction, page),
+  );
+}
 /** Both complete native year orders, with equal per-year row counts. */
-function htpOrders(s: HtpSupplier, pages: readonly HtpPage[], total: number) {
+function htpOrders(s: HtpSupplier, pages: readonly HtpPage[]) {
+  const items = HtpListing.orders(pages, `HTP ${s.code}`);
   const rows = new Map<string, Row>(),
     years: string[] = [];
   let counts = new Map<string, number>();
-  const size = Math.ceil(total / 25);
   for (const direction of ["DESC", "ASC"] as const) {
-    const group = pages.filter((p) => p.direction === direction);
-    if (
-      group.length !== size ||
-      group.some(
-        (p, i) =>
-          p.page !== i + 1 || p.records.length !== Math.min(25, total - i * 25),
-      )
-    )
-      throw new Error(`HTP ${s.code} census lost a complete year order`);
     counts = new Map<string, number>();
-    for (const row of group.flatMap((p) => p.records)) {
+    for (const row of pages
+      .filter((p) => p.direction === direction)
+      .flatMap((p) => p.records)) {
       counts.set(row.year, (counts.get(row.year) ?? 0) + 1);
       addRow(s, rows, row);
     }
     years.push(JSON.stringify([...counts].sort()));
   }
-  if (pages.length !== size * 2)
-    throw new Error(
-      `HTP ${s.code} dual-sort census does not reconcile to store count`,
-    );
   if (years[0] !== years[1])
     throw new HtpCensusDrift(
-      `HTP ${s.code} dual-sort census does not reconcile to store count: per-year counts changed between the two year orders`,
+      `HTP ${s.code} dual-sort census does not reconcile: per-year counts changed between the two year orders`,
     );
-  return { rows, counts };
+  return { rows, counts, items };
 }
 function yearIds(rows: Map<string, Row>) {
   const ids = new Map<string, number>();
@@ -168,23 +166,22 @@ function plan(
 export function htpYearPlan(
   s: HtpSupplier,
   pages: readonly HtpPage[],
-  total: number,
 ): HtpYearFill[] {
-  const { rows, counts } = htpOrders(s, pages, total);
+  const { rows, counts } = htpOrders(s, pages);
   return plan(s, rows, counts);
 }
 
 /**
  * Both complete native year orders, plus single-year fills for tied years,
- * must reconcile to one store total.
+ * must reconcile to the item count both orders list. The store counter only
+ * cross-checks that count, in `htpExtent`.
  */
 export function htpRoster(
   s: HtpSupplier,
   pages: readonly HtpPage[],
   fills: readonly HtpYearPage[],
-  total: number,
 ) {
-  const { rows, counts } = htpOrders(s, pages, total);
+  const { rows, counts, items } = htpOrders(s, pages);
   const expected = plan(s, rows, counts);
   if (
     fills.length !== expected.length ||
@@ -214,9 +211,9 @@ export function htpRoster(
     // reads. Fewer may be an unseen make or a tie the fills cannot reach.
     throw listed > count ? new HtpCensusDrift(message) : new Error(message);
   }
-  if (rows.size !== total)
+  if (rows.size !== items)
     throw new Error(
-      `HTP ${s.code} dual-sort census does not reconcile to store count`,
+      `HTP ${s.code} dual-sort census lists ${rows.size} distinct items after year fills, but both year orders list ${items}`,
     );
   return [...rows.values()].sort((a, b) => a.id.localeCompare(b.id));
 }

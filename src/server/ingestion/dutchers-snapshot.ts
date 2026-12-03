@@ -5,7 +5,8 @@ import type { CanonicalVehicle } from "./types";
 import { dutchersHash } from "./dutchers-html";
 import type { DutchersPage, DutchersRecord } from "./dutchers-parser";
 import type { DutchersScope } from "./dutchers-scope";
-import { DUTCHERS_PAGE_SIZE, DUTCHERS_YARD } from "./dutchers-yard-metadata";
+import { HtpListing } from "./heavytruckparts-listing";
+import { DUTCHERS_YARD, dutchersCatalogUrl } from "./dutchers-yard-metadata";
 
 export type DutchersCanonicalVehicle = Omit<CanonicalVehicle, "source"> & {
   source: "dutchers";
@@ -14,31 +15,28 @@ const key = (raw: string) => raw.trim().replace(/\s+/g, " ").toUpperCase();
 const missing = (raw: string) =>
   !key(raw) || /^(?:UNKNOWN|OTHER|NONE|NULL|N\/?A|-|0+)$/.test(key(raw));
 
+/**
+ * The listing extent of both year orders, checked against the store counter.
+ * Run it only after a closing store read matches `total`.
+ */
+export function dutchersExtent(pages: readonly DutchersPage[], total: number) {
+  return HtpListing.extent(pages, total, "Dutcher", dutchersCatalogUrl);
+}
 /** Repeated destinations across native sort pages are traversal overlap. Distinct
- * item destinations with the same VIN are source duplicates and are accounted. */
+ * item destinations with the same VIN are source duplicates and are accounted.
+ * The union must hold every item both orders list. The store counter only
+ * cross-checks that count, in `dutchersExtent`. */
 export function dutchersRoster(
   pages: readonly DutchersPage[],
-  total: number,
 ): DutchersRecord[] {
-  const size = Math.ceil(total / DUTCHERS_PAGE_SIZE);
+  const items = HtpListing.orders(pages, "Dutcher");
   const rows = new Map<string, DutchersRecord>();
   const years: Map<string, number>[] = [];
   for (const direction of ["DESC", "ASC"] as const) {
-    const group = pages.filter((p) => p.direction === direction);
-    if (
-      group.length !== size ||
-      group.some(
-        (p, i) =>
-          p.page !== i + 1 ||
-          p.records.length !==
-            Math.min(DUTCHERS_PAGE_SIZE, total - i * DUTCHERS_PAGE_SIZE),
-      )
-    )
-      throw new Error(
-        "Dutcher complete roster lost a native page in one of its two year orders",
-      );
     const counts = new Map<string, number>();
-    for (const record of group.flatMap((p) => p.records)) {
+    for (const record of pages
+      .filter((p) => p.direction === direction)
+      .flatMap((p) => p.records)) {
       counts.set(record.year, (counts.get(record.year) ?? 0) + 1);
       const prior = rows.get(record.id);
       if (prior && dutchersHash(prior) !== dutchersHash(record))
@@ -50,13 +48,12 @@ export function dutchersRoster(
     years.push(counts);
   }
   if (
-    pages.length !== size * 2 ||
-    rows.size !== total ||
+    rows.size !== items ||
     dutchersHash([...(years[0] ?? [])].sort()) !==
       dutchersHash([...(years[1] ?? [])].sort())
   )
     throw new Error(
-      "Dutcher dual-sort enumeration does not reconcile to the independent store total and year counts",
+      `Dutcher dual-sort enumeration does not reconcile: ${rows.size} distinct items against ${items} listed per year order, or year counts differ between the orders`,
     );
   return [...rows.values()].sort((a, b) => a.id.localeCompare(b.id));
 }

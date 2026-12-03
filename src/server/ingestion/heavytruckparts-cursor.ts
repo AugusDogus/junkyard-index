@@ -16,6 +16,7 @@ import {
   type HtpPage,
   type HtpYearPage,
 } from "./heavytruckparts-census";
+import { HtpListing } from "./heavytruckparts-listing";
 // Pure corruption check, safe for Workflow cursor imports.
 import { inventoryCheckpointFingerprint as hash } from "./inventory-checkpoint-fingerprint";
 
@@ -104,41 +105,17 @@ function supplier(index: number): HtpSupplier {
   if (!s) throw new Error("HTP checkpoint exceeds configured supplier order");
   return s;
 }
-export function htpNextPage(pages: readonly HtpPage[], total: number) {
-  const last = Math.ceil(total / 25),
-    index = pages.length;
-  return index < last * 2
-    ? {
-        direction: index < last ? ("DESC" as const) : ("ASC" as const),
-        page: (index % last) + 1,
-      }
-    : null;
-}
 /** The next single-year fill once both year orders are complete. */
 export function htpNextFill(
   s: HtpSupplier,
   pages: readonly HtpPage[],
   fills: readonly HtpYearPage[],
-  total: number,
 ) {
-  return htpYearPlan(s, pages, total)[fills.length] ?? null;
+  return htpYearPlan(s, pages)[fills.length] ?? null;
 }
-function parsePages(
-  raw: readonly unknown[],
-  s: HtpSupplier,
-  total: number,
-): HtpPage[] {
+function parsePages(raw: readonly unknown[], s: HtpSupplier): HtpPage[] {
   const pages = raw.map((p) => htpPageSchema(s).parse(p));
-  const last = Math.ceil(total / 25);
-  if (
-    pages.length > last * 2 ||
-    pages.some(
-      (p, i) =>
-        p.direction !== (i < last ? "DESC" : "ASC") ||
-        p.page !== (i % last) + 1 ||
-        p.records.length !== Math.min(25, total - (p.page - 1) * 25),
-    )
-  )
+  if (!HtpListing.follows(pages))
     throw new Error(`HTP ${s.code} checkpoint lost its exact page frontier`);
   return pages;
 }
@@ -146,11 +123,10 @@ function parseFills(
   raw: readonly unknown[],
   s: HtpSupplier,
   pages: readonly HtpPage[],
-  total: number,
   complete: boolean,
 ): HtpYearPage[] {
   const fills = raw.map((p) => htpYearPageSchema(s).parse(p));
-  const plan = htpYearPlan(s, pages, total);
+  const plan = htpYearPlan(s, pages);
   if (
     fills.length > plan.length ||
     fills.some((f, i) => {
@@ -166,7 +142,7 @@ function parseFills(
     throw new Error(
       `HTP ${s.code} checkpoint lost its exact year-fill frontier`,
     );
-  if (complete) htpRoster(s, pages, fills, total);
+  if (complete) htpRoster(s, pages, fills);
   return fills;
 }
 function checkpoint(input: unknown): HtpCursor {
@@ -175,8 +151,8 @@ function checkpoint(input: unknown): HtpCursor {
     const s = supplier(i);
     if (c.code !== s.code)
       throw new Error("HTP checkpoint changed supplier order");
-    const pages = parsePages(c.pages, s, c.total);
-    return { ...c, pages, fills: parseFills(c.fills, s, pages, c.total, true) };
+    const pages = parsePages(c.pages, s);
+    return { ...c, pages, fills: parseFills(c.fills, s, pages, true) };
   });
   let parsed: Parsed,
     requests = completed.reduce(
@@ -184,29 +160,21 @@ function checkpoint(input: unknown): HtpCursor {
       0,
     );
   if (state.phase === "catalog") {
-    const pages = parsePages(
-      state.pages,
-      supplier(completed.length),
-      state.total,
-    );
-    if (!htpNextPage(pages, state.total))
+    const pages = parsePages(state.pages, supplier(completed.length));
+    if (!HtpListing.next(pages))
       throw new Error("HTP catalog frontier is already exhausted");
     parsed = { ...state, completed, pages };
     requests += 1 + pages.length;
   } else if (state.phase === "year-fill" || state.phase === "store-closing") {
     const s = supplier(completed.length);
-    const pages = parsePages(state.pages, s, state.total);
+    const pages = parsePages(state.pages, s);
     const fills = parseFills(
       state.fills,
       s,
       pages,
-      state.total,
       state.phase === "store-closing",
     );
-    if (
-      state.phase === "year-fill" &&
-      !htpNextFill(s, pages, fills, state.total)
-    )
+    if (state.phase === "year-fill" && !htpNextFill(s, pages, fills))
       throw new Error("HTP year-fill frontier is already exhausted");
     parsed = { ...state, completed, pages, fills };
     requests += 1 + pages.length + fills.length;
@@ -270,12 +238,12 @@ export const HeavytruckpartsCursor = {
   nextUrl(cursor: HtpCursor): string {
     const s = supplier(cursor.completed.length);
     if (cursor.phase === "catalog") {
-      const next = htpNextPage(cursor.pages, cursor.total);
+      const next = HtpListing.next(cursor.pages);
       if (!next) throw new Error("HTP catalog frontier exhausted");
       return htpCatalogUrl(s, next.direction, next.page);
     }
     if (cursor.phase === "year-fill") {
-      const next = htpNextFill(s, cursor.pages, cursor.fills, cursor.total);
+      const next = htpNextFill(s, cursor.pages, cursor.fills);
       if (!next) throw new Error("HTP year-fill frontier exhausted");
       return next.kind === "year"
         ? htpYearUrl(s, next.year, next.direction, 1)
