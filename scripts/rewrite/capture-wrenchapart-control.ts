@@ -21,8 +21,8 @@ try {
   const [control] = z
     .tuple([
       z.object({
-        runId: z.string().uuid(),
-        sourceRunId: z.string().uuid(),
+        runId: z.literal(runId),
+        sourceRunId: z.literal(`${runId}:wrenchapart`),
         startedAt: epoch,
         sourceStartedAt: epoch,
         commitStartedAt: epoch.nullable(),
