@@ -81,7 +81,7 @@ export function permitsKilleenRead(
 
 const PricingAssetPath = SiteAssetPath.check(Schema.isPattern(/^\/_astro\//u));
 
-const PricingReadGrant = Schema.Struct({
+export const PricingReadGrant = Schema.Struct({
   ...expiringRead,
   assets: Schema.Array(PricingAssetPath).check(Schema.isMaxLength(40)),
 }).check(finiteReadWindow);

@@ -15,6 +15,7 @@ const requested = Schema.decodeUnknownOption(
     "Account",
     "Api",
     "CrawlBudget",
+    "CrawlEvidence",
     "Crawler",
     "Dashboard",
     "HollanderParser",
@@ -26,7 +27,7 @@ const requested = Schema.decodeUnknownOption(
 
 if (Option.isNone(requested) || !output || extra.length)
   throw new Error(
-    "Usage: bun run build:native-worker <Account|Api|CrawlBudget|Crawler|Dashboard|HollanderParser|Marketing|SourcePauseMirror|VinplusPublisher> <new module directory>",
+    "Usage: bun run build:native-worker <Account|Api|CrawlBudget|CrawlEvidence|Crawler|Dashboard|HollanderParser|Marketing|SourcePauseMirror|VinplusPublisher> <new module directory>",
   );
 
 const worker = requested.value;
@@ -58,6 +59,7 @@ const definitions = {
   },
   Api: { entry: "api" },
   CrawlBudget: { entry: "crawl-budget-worker" },
+  CrawlEvidence: { entry: "crawl-evidence" },
   Crawler: { entry: "crawler-worker", workflows: ["BristolCrawl", "BristolDaily"] },
   Dashboard: {
     entry: "dashboard",
