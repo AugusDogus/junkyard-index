@@ -83,7 +83,7 @@ const PricingAssetPath = SiteAssetPath.check(Schema.isPattern(/^\/_astro\//u));
 
 export const PricingReadGrant = Schema.Struct({
   ...expiringRead,
-  assets: Schema.Array(PricingAssetPath).check(Schema.isBetweenLength(1, 40)),
+  assets: Schema.Array(PricingAssetPath).check(Schema.isMaxLength(40)),
 }).check(finiteReadWindow);
 
 export const readPricingGrant = Schema.decodeUnknownOption(

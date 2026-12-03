@@ -218,6 +218,10 @@ test("a pricing grant admits only the exact pricing page and its approved assets
   expect(read("/pricing")).toBe(true);
   expect(read(asset, "HEAD", 19)).toBe(true);
 
+  const bearer = "Bearer " + token;
+  expect(read("/pricing", "GET", 10, undefined, bearer, [])).toBe(true);
+  expect(read(asset, "GET", 10, undefined, bearer, [])).toBe(false);
+
   for (const path of [
     "/pricing/",
     "/pricing?term=annual",
