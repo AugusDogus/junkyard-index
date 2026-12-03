@@ -78,13 +78,13 @@ function prepare(
   const manifest = Buffer.from(
     JSON.stringify({
       ...scope,
-      sourceRunId: "10000000-0000-4000-8000-000000000003",
+      sourceRunId: `${legacyRunId}:${source}`,
       startedAt,
       completedAt: startedAt + 3000,
       ordinaryClock: { commitStartedAt: startedAt + 3100, publishedAt: startedAt + 4000 },
       predecessor: {
         runId: "10000000-0000-4000-8000-000000000004",
-        sourceRunId: "10000000-0000-4000-8000-000000000005",
+        sourceRunId: `10000000-0000-4000-8000-000000000004:${source}`,
         publishedAt: predecessorPublishedAt,
         accepted: vins.length,
       },
