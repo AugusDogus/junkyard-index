@@ -1,3 +1,4 @@
+import { selectedArmyCatalog } from "./army-ordinary";
 import { Data, Effect } from "effect";
 import {
   fetchProviderBody,
@@ -23,6 +24,8 @@ export class ArmyProviderError extends Data.TaggedError("ArmyProviderError")<{
 
 export function fetchArmyCatalog(gate: ProviderRequestGate) {
   return Effect.gen(function* () {
+    const selected = yield* Effect.try(selectedArmyCatalog);
+    if (selected) return yield* Effect.tryPromise(selected);
     return yield* fetchProviderBody({
       url: ARMY_INVENTORY_URL,
       receipt: true,
