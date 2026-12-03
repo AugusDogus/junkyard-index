@@ -11,6 +11,20 @@ import { killeenDocument } from "./lib/killeen-slice";
  */
 export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;
+  if (path === "/terms") {
+    const document = process.env.JUNKYARD_ASTRO_TERMS_PATH;
+    if (
+      !document ||
+      (request.method !== "GET" && request.method !== "HEAD") ||
+      request.headers.has("authorization") ||
+      getSessionCookie(request)
+    )
+      return NextResponse.next();
+
+    const destination = request.nextUrl.clone();
+    destination.pathname = document;
+    return NextResponse.rewrite(destination);
+  }
   if (path === "/pricing" || path === "/api/dashboard/viewer") {
     try {
       const { serveGuestPricing } = await import("./server/guest-pricing");
@@ -49,6 +63,24 @@ export const config = {
     "/",
     "/settings/:path*",
     "/api/dashboard/viewer",
+    {
+      source: "/terms",
+      missing: [
+        { type: "header", key: "rsc" },
+        { type: "header", key: "next-router-prefetch" },
+        { type: "header", key: "next-router-segment-prefetch" },
+        { type: "header", key: "next-router-state-tree" },
+        { type: "header", key: "next-url" },
+        { type: "header", key: "next-action" },
+        { type: "header", key: "x-nextjs-data" },
+        { type: "header", key: "authorization" },
+        { type: "query", key: "_rsc" },
+        { type: "cookie", key: "better-auth.session_token" },
+        { type: "cookie", key: "__Secure-better-auth.session_token" },
+        { type: "cookie", key: "better-auth-session_token" },
+        { type: "cookie", key: "__Secure-better-auth-session_token" },
+      ],
+    },
     {
       source: "/pricing",
       missing: [

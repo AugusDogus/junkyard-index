@@ -98,3 +98,77 @@ test("excludes Next Flight requests before Proxy normalization", async () => {
   expect(exitCode).toBe(0);
   expect(output).toBe("[true,true,false,false,false,false,false,false]");
 });
+
+test("selects Astro terms only for eligible document reads", async () => {
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--eval",
+      `
+      import { NextRequest } from "next/server";
+      import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
+      const { config, proxy } = await import(${JSON.stringify(new URL("./proxy.ts", import.meta.url).pathname)});
+      const path = "/terms";
+      const query = "?utm_source=fixture&ref=one&ref=two";
+      const asset = "/_rewrite/terms/2026-08-24.html";
+      process.env.JUNKYARD_ASTRO_TERMS_PATH = asset;
+      const headers = [
+        "rsc", "next-router-prefetch", "next-router-segment-prefetch",
+        "next-router-state-tree", "next-url", "next-action", "x-nextjs-data",
+        "authorization",
+      ];
+      const cookies = [
+        "better-auth.session_token", "__Secure-better-auth.session_token",
+        "better-auth-session_token", "__Secure-better-auth-session_token",
+      ];
+      const match = (url, extras = {}) => unstable_doesMiddlewareMatch({ config, url, ...extras });
+      const outsideMatcher = [
+        ...headers.map(name => match(path, { headers: {[name]: "fixture"} })),
+        ...cookies.map(name => match(path, { cookies: {[name]: "fixture"} })),
+        match(path + "?_rsc=fixture"),
+        match(path + "/neighbor"),
+        match(asset),
+      ].every(result => result === false);
+      const request = (method, suffix = "") => new NextRequest("https://app.example" + path + suffix, { method });
+      const methods = {};
+      for (const method of ["GET", "HEAD", "POST", "OPTIONS", "PUT", "PATCH", "DELETE"]) {
+        const response = await proxy(request(method, query));
+        methods[method] = response.headers.get("x-middleware-rewrite") ?? response.headers.get("x-middleware-next");
+      }
+      delete process.env.JUNKYARD_ASTRO_TERMS_PATH;
+      const unavailable = await proxy(request("GET"));
+      process.stdout.write(JSON.stringify({
+        outsideMatcher,
+        queryMatched: match(path + query),
+        methods,
+        unavailable: unavailable.headers.get("x-middleware-next"),
+      }));
+      `,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const [output, errors, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  const destination =
+    "https://app.example/_rewrite/terms/2026-08-24.html?utm_source=fixture&ref=one&ref=two";
+
+  expect(errors).toBe("");
+  expect(exitCode).toBe(0);
+  expect(JSON.parse(output)).toEqual({
+    outsideMatcher: true,
+    queryMatched: true,
+    methods: {
+      GET: destination,
+      HEAD: destination,
+      POST: "1",
+      OPTIONS: "1",
+      PUT: "1",
+      PATCH: "1",
+      DELETE: "1",
+    },
+    unavailable: "1",
+  });
+});
