@@ -1,8 +1,9 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, Schema } from "effect";
-import { nativeBucketReader } from "../native-archive/bucket.ts";
+import { nativeBucket } from "../native-archive/bucket.ts";
 import { conflict } from "../publication/source-policy.ts";
-import { ArmyAcquisitionDemand } from "../single-catalog/army-document.ts";
+import { scheduledArmyDocument } from "../single-catalog/army-acquisition.ts";
+import { ArmyAcquisitionDemand, armyAttemptId } from "../single-catalog/army-document.ts";
 import { armyInstanceId, publishArmyDay } from "../single-catalog/army-publication.ts";
 import { connectRequestDatabase } from "./database.ts";
 
@@ -14,17 +15,19 @@ export const armyDatabase = Effect.flatMap(
   connectRequestDatabase,
 );
 
+export const armyReceipts = Cloudflare.R2.Bucket.ref("CrawlReceipts", {
+  stack: "junkyard-index-rewrite",
+  stage: "parallel",
+});
+
 export class ArmyDaily extends Cloudflare.Workflow<ArmyDaily>()(
   "ArmyDaily",
   Effect.gen(function* () {
-    const receipts = yield* Cloudflare.R2.Bucket.ref("CrawlReceipts", {
-      stack: "junkyard-index-rewrite",
-      stage: "parallel",
-    });
-
-    const bucket = yield* Cloudflare.R2.ReadBucket(receipts).pipe(
-      Effect.provide(Cloudflare.R2.ReadBucketBinding),
+    const bucket = yield* Cloudflare.R2.ReadWriteBucket(yield* armyReceipts).pipe(
+      Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
     );
+
+    const archive = nativeBucket(bucket);
 
     const database = yield* armyDatabase;
 
@@ -41,11 +44,18 @@ export class ArmyDaily extends Cloudflare.Workflow<ArmyDaily>()(
 
         const step = yield* Cloudflare.Workflows.WorkflowStep;
 
+        if (demand.runId === armyAttemptId(demand.day))
+          yield* step.do({
+            name: "acquire-scheduled-catalog",
+            retries: { limit: 2, delay: "15 seconds", backoff: "constant" },
+            effect: scheduledArmyDocument(demand.day, archive).pipe(Effect.provide(database)),
+          });
+
         // The catalog can exceed the Workflow payload limit. Only checkpoint its verified receipt.
         return yield* step.do({
           name: "publish-retained-catalog",
           retries: { limit: 3, delay: "15 seconds", backoff: "constant" },
-          effect: publishArmyDay(demand, nativeBucketReader(bucket)).pipe(Effect.provide(database)),
+          effect: publishArmyDay(demand, archive).pipe(Effect.provide(database)),
         });
       }).pipe(Effect.orDie);
   }),

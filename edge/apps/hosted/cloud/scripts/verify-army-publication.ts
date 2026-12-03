@@ -22,7 +22,7 @@ import {
   publishArmyDay,
 } from "../src/single-catalog/army-publication.ts";
 import { sha256 } from "../src/native-archive/body.ts";
-import { verifyArmyAcquisition } from "./verify-army-acquisition.ts";
+import { verifyScheduledArmyAcquisition } from "./verify-scheduled-army-acquisition.ts";
 
 const rosterFields = [
   "vin",
@@ -120,7 +120,6 @@ const { html, roster, counts, decodes } = await readReplay();
 
 const verify = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const { archive, winner, objects, marker } = yield* verifyArmyAcquisition(html);
   const now = Date.now();
   assert.equal(yield* Effect.isFailure(nextArmyDay(now)), true);
   yield* sql`INSERT INTO inventory.publication_bootstrap VALUES(true,repeat('b',64),12,0,0,${decodes.length})`;
@@ -134,6 +133,11 @@ const verify = Effect.gen(function* () {
     sha256: "1".repeat(64),
     yards: [{ code: "lima", accepted: counts.accepted }],
   });
+
+  const { archive, winner, objects, marker } = yield* Effect.scoped(
+    verifyScheduledArmyAcquisition(html),
+  );
+
   assert.deepEqual(yield* nextArmyDay(now), winner);
   assert.deepEqual(yield* nextArmyDay(now), winner);
 
@@ -178,7 +182,7 @@ const verify = Effect.gen(function* () {
   // A prior source day committed after this dispatch. Keep this admission visible and fail closed.
   yield* sql`INSERT INTO inventory.source_census(source,day,run_id,closure_sha256,plan,receipt)
     VALUES('army',${winner.day}::date - 1,'delayed',repeat('a',64),'{}',
-    ${JSON.stringify({ accepted: counts.accepted, committedAt: now })}::jsonb)`;
+    ${JSON.stringify({ accepted: counts.accepted, committedAt: evidence.finishedAt })}::jsonb)`;
   assert.deepEqual(yield* nextArmyDay(now), winner);
   assert.equal(yield* Effect.isFailure(publishArmyDay(winner, archive)), true);
   yield* sql`DELETE FROM inventory.source_census WHERE source='army' AND run_id='delayed'`;
