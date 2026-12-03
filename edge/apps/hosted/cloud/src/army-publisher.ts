@@ -2,9 +2,15 @@ import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
-import { ArmyDaily, armyDatabase } from "./infrastructure/army-workflow.ts";
+import { ArmyDaily, armyDatabase, armyReceipts } from "./infrastructure/army-workflow.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
+import { nativeBucketReader } from "./native-archive/bucket.ts";
+import {
+  type ArmyAcquisitionDemand,
+  armyAttemptId,
+  ownsArmyDay,
+} from "./single-catalog/army-document.ts";
 import { conflict } from "./publication/source-policy.ts";
 import { armyInstanceId, nextArmyDay } from "./single-catalog/army-publication.ts";
 
@@ -26,11 +32,13 @@ export default ArmyPublisher.make(
   Effect.gen(function* () {
     const daily = yield* ArmyDaily;
     const database = yield* armyDatabase;
-    yield* Cloudflare.Workers.cron("17 * * * *", () =>
-      Effect.gen(function* () {
-        const demand = yield* nextArmyDay(Date.now());
 
-        if (!demand) return;
+    const bucket = yield* Cloudflare.R2.ReadBucket(yield* armyReceipts).pipe(
+      Effect.provide(Cloudflare.R2.ReadBucketBinding),
+    );
+
+    const schedule = (demand: ArmyAcquisitionDemand) =>
+      Effect.gen(function* () {
         const id = armyInstanceId(demand.day);
         yield* daily.createBatch([
           {
@@ -51,9 +59,35 @@ export default ArmyPublisher.make(
               status +
               ". Inspect the existing Workflow and its retained document.",
           );
-      }).pipe(Effect.provide(database), Effect.provide(RuntimeContext.phantom), Effect.orDie),
-    ).pipe(Effect.provide(Cloudflare.Workers.CronEventSourceLive));
+      });
+
+    yield* Cloudflare.Workers.cron("0 7 * * *", (event) =>
+      Effect.gen(function* () {
+        const day = new Date(event.scheduledTime).toISOString().slice(0, 10);
+
+        if (day !== new Date().toISOString().slice(0, 10)) return;
+
+        if (yield* ownsArmyDay(day, nativeBucketReader(bucket), "cron"))
+          yield* schedule({ day, runId: armyAttemptId(day) });
+      }).pipe(
+        Effect.tapCause((cause) => Effect.logError("Army daily schedule failed", cause)),
+        Effect.orDie,
+      ),
+    );
+
+    yield* Cloudflare.Workers.cron("17 * * * *", () =>
+      Effect.gen(function* () {
+        const demand = yield* nextArmyDay(Date.now());
+
+        if (demand) yield* schedule(demand);
+      }).pipe(
+        Effect.provide(database),
+        Effect.provide(RuntimeContext.phantom),
+        Effect.tapCause((cause) => Effect.logError("Army publication discovery failed", cause)),
+        Effect.orDie,
+      ),
+    );
 
     return { fetch: Effect.succeed(HttpServerResponse.empty({ status: 404 })) };
-  }),
+  }).pipe(Effect.provide(Cloudflare.Workers.CronEventSourceLive)),
 );
