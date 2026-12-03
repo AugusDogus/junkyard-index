@@ -10,7 +10,7 @@ Capture requires both code enrollment and the production Vercel
 `ORDINARY_PROVIDER_RECEIPT_SOURCES` allowlist. The default is off. Keep this
 setting empty until the ordinary evidence window is explicitly requested.
 The enrolled sources are `central`, `pratt`, `northwest`, `partsgalore`
-and `army`. Northwest uses a Chrome DevTools request witness for its
+`army`, `cstruck`, `dutchers` and `heavytruckparts`. Northwest uses a Chrome DevTools request witness for its
 existing browser transport. Pratt uses the same validated-body hooks on its
 direct Node fetch. Calton uses its separate `CALTON_PASSIVE_CAPTURE=true`
 flag and existing writer. All collectors run inside the ordinary Workflow
@@ -47,3 +47,24 @@ Each enrolled Central crawl adds about 74 private Blob writes and 74 readbacks
 at eight pages per successful chunk, plus storage for the compressed text.
 Actual storage and readback traffic will be measured when a capture is
 authorized. This change adds no recurring spend with capture off.
+
+## HeavyTruckParts.net
+
+C&S, Dutcher and the HeavyTruckParts marketplace reuse the existing bounded
+reader. The archive retains the exact parser input, including replacement
+characters from the marketplace's established UTF-8 decoding. It accepts only
+the configured supplier/store controls and Dutcher's exact first-party owner
+page.
+
+Download the private winning segments with their full Blob paths beneath a
+local directory. Run `bun scripts/rewrite/close-truck-census.ts <source>
+<ordinary-run-id> <download-root> <new-output-directory>` with the existing
+Turso read credentials. The closer joins the accepted source row to its
+scheduled parent, checks the entire cursor chain and its recorded clocks, and
+writes a content-addressed manifest and parser bodies. Keep the output
+private. An independent approval pins the manifest digest for candidate replay.
+
+The December 1 ordinary roster counted 16 C&S sends, 100 Dutcher sends and 106
+marketplace sends. The shared writer adds at most one private Blob write and
+readback per winning checkpoint. Each checkpoint retains up to 16 MiB of
+decoded parser text before compression. Capture defaults off.
