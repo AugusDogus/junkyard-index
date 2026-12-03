@@ -8,12 +8,12 @@ export async function checkHollanderWorkerd(
   compatibility: { date: string; flags: string[] },
 ) {
   const judge = `
-import { DurableObject, WorkflowEntrypoint } from "cloudflare:workers";
-import { HollanderCardSlot, HollanderDaily } from "./daily.js";
+import { WorkflowEntrypoint } from "cloudflare:workers";
+import { HollanderDaily } from "./daily.js";
 export default {
   async test(_,env) {
-    if (!(HollanderCardSlot.prototype instanceof DurableObject) || !(HollanderDaily.prototype instanceof WorkflowEntrypoint))
-      throw new Error("Hollander parser lost its native namespace or workflow export.");
+    if (!(HollanderDaily.prototype instanceof WorkflowEntrypoint))
+      throw new Error("Hollander parser lost its native workflow export.");
     for(const [method,path] of [["GET","/"],["POST","/v1/strickerauto/card"],["POST","/workflows/run"]]) {
       const response=await env.PARSER.fetch("https://offline.invalid"+path,{method});
       if (response.status!==404 || await response.text()!=="") throw new Error(method+" "+path+" exposed a public endpoint.");
@@ -28,8 +28,7 @@ export default {
 const config :W.Config = (services=[
   (name="internet",network=(allow=[])),
   (name="parser",worker=(${settings},modules=[(name="daily.js",esModule=embed "daily.js")],
-    bindings=[(name="HollanderCardSlot",durableObjectNamespace="HollanderCardSlot"),(name="HollanderDaily",json="{}"),(name="CrawlReceipts",json="{}"),(name="DatabaseConnection",json="{}")],
-    durableObjectNamespaces=[(className="HollanderCardSlot",uniqueKey="offline-private-slot")],durableObjectStorage=(inMemory=void))),
+    bindings=[(name="HollanderDaily",json="{}"),(name="CrawlReceipts",json="{}"),(name="DatabaseConnection",json="{}")])),
   (name="judge",worker=(${settings},modules=[(name="judge.js",esModule=embed "judge.js"),(name="daily.js",esModule=embed "daily.js")],
     bindings=[(name="PARSER",service="parser")]))
 ]);`;

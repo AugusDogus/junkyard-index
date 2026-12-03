@@ -164,6 +164,7 @@ function fixture(onlyFirst, corrupt) {
     acceptance: "accepted",
     started,
     completed: started + 1000,
+    commitStarted: started + 1500,
     published: started + 2000,
     pages: state.requests,
     vehicles: snap.vehicles.length,
@@ -194,6 +195,11 @@ test("closes 126 winning card receipts and every published field into a candidat
   const { result, staged } = await run(fixture(false, false));
   expect(result.archive).toBe("complete");
   expect(result.pairedYards).toBe(63);
+  const manifest = [...staged].find(([key]) => key.includes("/manifest/"))?.[1];
+  expect(JSON.parse(manifest.toString()).ordinaryClock).toEqual({
+    commitStartedAt: Date.parse("2026-12-01T07:01:01.500Z"),
+    publishedAt: Date.parse("2026-12-01T07:01:02.000Z"),
+  });
   expect(result.rate).toBe("unverified");
   expect([...staged.keys()].some((k) => k.startsWith("accepted/"))).toBe(false);
 });

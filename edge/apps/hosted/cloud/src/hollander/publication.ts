@@ -90,7 +90,12 @@ export function hollanderPublication(winner: HollanderWinner, archive: Archive) 
     for (const vin of batch.observedVins) protectedVins.add(vin);
   };
 
-  async function close(verdict: Verdict, startedAt: number, scopedPriorAccepted: number) {
+  async function close(
+    verdict: Verdict,
+    startedAt: number,
+    scopedPriorAccepted: number,
+    ordinaryClock?: CensusPlan["ordinaryClock"],
+  ) {
     const accepted = [...staged.keys()];
     const preserved = new Set(verdict.preserved.map((y) => y.code));
 
@@ -176,6 +181,7 @@ export function hollanderPublication(winner: HollanderWinner, archive: Archive) 
         runId: winner.runId,
         closureSha256: winner.manifestSha256,
         startedAt,
+        ...(ordinaryClock && { ordinaryClock }),
         priorAccepted: scopedPriorAccepted,
         parts: [...parts, remainder],
         yards: [...registry.keys()].map((code) => ({

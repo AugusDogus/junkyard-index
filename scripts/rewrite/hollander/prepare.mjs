@@ -166,6 +166,7 @@ export async function prepare(row, read, put, onlyYard) {
     ...identity,
     startedAt: state.startedAt,
     closedAt,
+    ordinaryClock: { commitStartedAt: row.commitStarted, publishedAt: row.published },
     rosters,
     fieldsSha256,
     makes,

@@ -1,7 +1,3 @@
-import {
-  isHollanderBasicYard,
-  type HollanderBasicYard,
-} from "@junkyard-index/crawlers/hollander-placement";
 import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, Schema } from "effect";
@@ -11,45 +7,20 @@ import { openSourceCensus, stageSourceCensusPart } from "../publication/stage.ts
 import { publishSourceCensus } from "../publication/source.ts";
 import { admitHollanderSource } from "../hollander/admit.ts";
 import {
-  parseOrdinaryRoster,
+  observedCardKey,
+  parseStreamedRoster,
   readOrdinaryPage,
   type HollanderPiece,
 } from "@junkyard-index/crawlers/hollander-archive";
 import { hollanderArchive } from "../hollander/archive.ts";
 import { checkPublicationFields } from "../hollander/fields.ts";
 import { winningTerminal } from "../hollander/checkpoint.ts";
-import {
-  decodeHollanderHandoff,
-  HollanderDay,
-  HollanderWinner,
-  type HollanderRosterReceipt,
-} from "../hollander/handoff.ts";
+import { decodeHollanderHandoff, HollanderDay, HollanderWinner } from "../hollander/handoff.ts";
 import { hollanderPublication, readHollanderPart } from "../hollander/publication.ts";
-import { loadBasicPage } from "../hollander/basic-page.ts";
 import { hollanderDatabase, hollanderReceipts } from "./hollander-bindings.ts";
-import { HollanderCardSlot } from "./hollander-card-slot.ts";
 
 const invocation = Schema.Struct({ day: HollanderDay });
 const strict = { onExcessProperty: "error" } as const;
-
-function inputFor(
-  winner: HollanderWinner,
-  roster: HollanderRosterReceipt,
-  yard: HollanderBasicYard,
-) {
-  const { phase, attemptId, sha256, bytes } = roster;
-
-  return {
-    yard,
-    sentAt: roster.startedAt,
-    day: winner.day,
-    runId: winner.runId,
-    phase,
-    attemptId,
-    sha256,
-    bytes,
-  };
-}
 
 export class HollanderDaily extends Cloudflare.Workflow<HollanderDaily>()(
   "HollanderDaily",
@@ -57,7 +28,6 @@ export class HollanderDaily extends Cloudflare.Workflow<HollanderDaily>()(
   Effect.gen(function* () {
     const bucket = yield* hollanderReceipts;
     const database = yield* hollanderDatabase;
-    const slots = yield* HollanderCardSlot;
     const archive = hollanderArchive(bucket);
 
     return (raw: typeof invocation.Type) =>
@@ -106,6 +76,13 @@ export class HollanderDaily extends Cloudflare.Workflow<HollanderDaily>()(
           ),
         );
 
+        const ordinaryClock = manifest.ordinaryClock;
+
+        if (!ordinaryClock)
+          return yield* Effect.fail(
+            new Error("Missing accepted Vercel Hollander publication timestamps."),
+          );
+
         const terminal = yield* step.do({
           name: "winning-terminal-cursor",
           effect: Effect.tryPromise(async () => {
@@ -122,12 +99,27 @@ export class HollanderDaily extends Cloudflare.Workflow<HollanderDaily>()(
             name: `parse-${roster.phase}-${roster.yard}`,
             retries: { limit: 2, delay: "5 seconds", backoff: "constant" },
             timeout: "3 minutes",
-            effect: isHollanderBasicYard(roster.yard)
-              ? slots
-                  .getByName("hollander-card")
-                  .parse(inputFor(winner, roster, roster.yard))
-                  .pipe(Effect.provide(RuntimeContext.phantom))
-              : Effect.tryPromise(() => parseOrdinaryRoster(archive, winner, roster)),
+            effect: Effect.gen(function* () {
+              const key = observedCardKey(
+                winner.runId,
+                roster.startedAt,
+                roster.attemptId,
+                roster.bytes,
+              );
+
+              const raw = yield* bucket.get(key);
+
+              const stream = raw?.readable;
+
+              if (!stream || raw.key !== key || raw.size !== roster.bytes)
+                return yield* Effect.fail(
+                  new Error("Missing or incomplete archived Hollander card body."),
+                );
+
+              return yield* Effect.tryPromise(() =>
+                parseStreamedRoster(archive, winner, roster, stream),
+              );
+            }).pipe(Effect.provide(RuntimeContext.phantom)),
           });
 
           pages.set(roster.attemptId, ref);
@@ -172,13 +164,6 @@ export class HollanderDaily extends Cloudflare.Workflow<HollanderDaily>()(
 
                 if (!ref) throw new Error("Missing Hollander durable parse receipt.");
 
-                if (isHollanderBasicYard(roster.yard))
-                  return Effect.runPromise(
-                    loadBasicPage(bucket, inputFor(winner, roster, roster.yard), ref).pipe(
-                      Effect.provide(RuntimeContext.phantom),
-                    ),
-                  );
-
                 return readOrdinaryPage(archive, winner, roster, ref);
               },
             });
@@ -196,7 +181,7 @@ export class HollanderDaily extends Cloudflare.Workflow<HollanderDaily>()(
 
             if (prior === undefined) throw new Error("Missing Hollander scoped live baseline.");
 
-            return publication.close(verdict, manifest.startedAt, prior);
+            return publication.close(verdict, manifest.startedAt, prior, ordinaryClock);
           }),
         });
 

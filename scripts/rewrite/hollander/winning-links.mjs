@@ -20,11 +20,14 @@ export async function readWinningRun(row, readBlob) {
   const scheduled = Date.parse(row.schedule + "T07:00:00Z");
   assert.ok(
     Number.isSafeInteger(scheduled) &&
-      [row.started, row.completed, row.published].every(Number.isSafeInteger),
+      [row.started, row.completed, row.commitStarted, row.published].every(Number.isSafeInteger),
   );
   assert.equal(new Date(row.started).toISOString().slice(0, 10), row.schedule);
   assert.ok(
-    row.started >= scheduled && row.completed >= row.started && row.published >= row.completed,
+    row.started >= scheduled &&
+      row.completed >= row.started &&
+      row.commitStarted >= row.completed &&
+      row.published >= row.commitStarted,
   );
   assert.equal(row.status, "success");
   assert.equal(row.acceptance, "accepted");

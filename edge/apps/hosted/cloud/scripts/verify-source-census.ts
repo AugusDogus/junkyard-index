@@ -106,6 +106,7 @@ assert(firstPart);
 const plan: CensusPlan = {
   ...id,
   startedAt: start,
+  ordinaryClock: { commitStartedAt: start + 1000, publishedAt: start + 2000 },
   parts: [censusPartDigest(firstPart), ...remainingParts.map(censusPartDigest)],
   priorAccepted: 5000,
   yards: [
@@ -189,6 +190,35 @@ const verify = Effect.gen(function* () {
   assert.deepEqual(yield* sql`SELECT count(*)::integer AS n FROM inventory.source_census_vehicle`, [
     { n: 0 },
   ]);
+  const dayMs = 86_400_000;
+  // Seed a previously missing vehicle whose grace period ends just after the next claim.
+  const missingSince = start - 2 * dayMs + 120_000;
+  yield* sql`INSERT INTO inventory.vehicle SELECT (jsonb_populate_record(v,
+    jsonb_build_object('vin','ABSENT','first_seen_at',${missingSince - dayMs}::bigint,
+      'last_seen_at',${missingSince - dayMs}::bigint,'missing_since_at',${missingSince}::bigint,'missing_run_count',3))).*
+    FROM inventory.vehicle v WHERE vin='VIN00001'`;
+
+  for (const [index, day] of ["2026-08-12", "2026-08-13"].entries()) {
+    const startedAt = start + (index + 1) * dayMs;
+    const ordinaryClock = { commitStartedAt: startedAt + 1000, publishedAt: startedAt + 2000 };
+    const identity = { ...id, day, runId: day, closureSha256: String(index + 1).repeat(64) };
+    yield* openSourceCensus({ ...plan, ...identity, startedAt, ordinaryClock });
+
+    for (const part of parts) yield* stageSourceCensusPart(identity, part);
+    const receipt = yield* publishSourceCensus(identity);
+    assert.deepEqual(yield* publishSourceCensus(identity), receipt);
+    assert(receipt.committedAt > ordinaryClock.publishedAt);
+    assert.equal((yield* previousSourceCensus("pyp")).publishedAt, ordinaryClock.publishedAt);
+    assert.deepEqual(
+      yield* sql`SELECT missing_run_count FROM inventory.vehicle WHERE vin='ABSENT'`,
+      index === 0 ? [{ missing_run_count: 4 }] : [],
+    );
+    assert.deepEqual(
+      yield* sql`SELECT vin FROM search.vehicle WHERE vin='ABSENT'`,
+      index === 0 ? [{ vin: "ABSENT" }] : [],
+    );
+  }
+
   yield* Effect.logInfo(
     "Verified 5,000 first-owner VINs, 5,000 search projections, out-of-order pages, idempotence, empty/preserved yards and rollback.",
   );
