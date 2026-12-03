@@ -194,7 +194,16 @@ export default Api.make(
           );
 
         const directory = yard
-          ? readYardPage(proofPath ?? path, yard, proofPath ? "proof" : "canonical")
+          ? readYardPage(
+              proofPath ?? path,
+              yard,
+              proofPath
+                ? "proof"
+                : caller === "marketing" &&
+                    req.headers.accept === "application/vnd.junkyard.yard-head+json"
+                  ? "redirect-metadata"
+                  : "canonical",
+            )
           : slug
             ? readLegacyInventory(slug)
             : catalog === "cars"
