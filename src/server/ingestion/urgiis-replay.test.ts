@@ -46,6 +46,21 @@ const recoveredAccounting: Record<string, ConnectorChunkAccounting> = {
   },
 };
 
+// Arrivals cards listed under another make spelling (NISSAN.DATSUN for
+// NISSAN, RAM for DODGE, MINI for BMW, MERCEDES~BENZ for MERCEDES) join their
+// model card's car since December 3, 2026. Each such pair in a saved census
+// turns two rejected cards into one more donor and one duplicate.
+const makeAliasPairs: Record<string, number> = {
+  eagle: 1,
+  linders: 5,
+  chuckran: 3,
+  "ace-st-paul": 4,
+  chucks: 3,
+  higgins: 2,
+  lambert: 3,
+  norbs: 3,
+};
+
 for (const tenant of URGIIS_TENANTS) {
   test(
     `URG IIS validates the saved ${tenant.yard.name} census without partial publication`,
@@ -181,7 +196,8 @@ for (const tenant of URGIIS_TENANTS) {
         }
         expect(cursor.completed[0]).toHaveProperty("accepted");
         expect(batches).toBe(1);
-        expect(count).toBe(expected.accepted);
+        const aliases = makeAliasPairs[tenant.code] ?? 0;
+        expect(count).toBe(expected.accepted + aliases);
         const added = recoveredAccounting[tenant.code];
         expect(accounting).toEqual({
           recordsProcessed:
@@ -189,16 +205,24 @@ for (const tenant of URGIIS_TENANTS) {
           recordsExcluded:
             archive.expected.recordsExcluded + (added?.recordsExcluded ?? 0),
           recordsRejected:
-            archive.expected.recordsRejected + (added?.recordsRejected ?? 0),
+            archive.expected.recordsRejected +
+            (added?.recordsRejected ?? 0) -
+            2 * aliases,
           duplicateVehicles:
             archive.expected.duplicateVehicles +
-            (added?.duplicateVehicles ?? 0),
+            (added?.duplicateVehicles ?? 0) +
+            aliases,
         });
         expect(reads).toBe(archive.responseCount + retries);
         expect(byYard).toEqual(
           ["ace-st-paul", "norbs", "eagle", "chucks"].includes(tenant.code)
-            ? { [tenant.yard.code]: expected.accepted }
-            : archive.expected.byYard,
+            ? { [tenant.yard.code]: expected.accepted + aliases }
+            : Object.fromEntries(
+                Object.entries(archive.expected.byYard).map(([yard, n]) => [
+                  yard,
+                  yard === tenant.yard.code ? n + aliases : n,
+                ]),
+              ),
         );
         expect(await archive.next()).toBeUndefined();
       } finally {

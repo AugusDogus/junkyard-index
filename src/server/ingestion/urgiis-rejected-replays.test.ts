@@ -21,12 +21,16 @@ const standard = {
   attribution: { kind: "site" },
 } as const;
 
+// Arrivals listed under another make spelling join their model card's car
+// (December 3, 2026). That admitted 8 more TNT and Borges donors, which brings
+// Borges under the rejection limit only if its unqualified bins were excluded.
+type Admission = { kind: "rejected"; message: string } | { kind: "admitted" };
 const cases: readonly {
   tenant: UrgiisTenant;
   optimisticStocks: readonly string[];
   emptyPath: string;
-  rejection: string;
-  optimisticRejection: string;
+  rejection: Admission;
+  optimisticRejection: Admission;
 }[] = [
   {
     tenant: {
@@ -60,8 +64,8 @@ const cases: readonly {
     },
     optimisticStocks: ["AFT", "NOF", "CPO", "DLRS"],
     emptyPath: "/parts/CHRYSLER/TOWN_-and_COUNTRY/",
-    rejection: "252/1346 rejected",
-    optimisticRejection: "155/1249 rejected",
+    rejection: { kind: "rejected", message: "236/1346 rejected" },
+    optimisticRejection: { kind: "rejected", message: "139/1249 rejected" },
   },
   {
     tenant: {
@@ -95,14 +99,17 @@ const cases: readonly {
     },
     optimisticStocks: ["MISC", "MIS", "NEW"],
     emptyPath: "/parts/CHRYSLER/TOWN_-and_COUNTRY/",
-    rejection: "460/4167 rejected",
-    optimisticRejection: "419/4126 rejected",
+    rejection: { kind: "rejected", message: "444/4167 rejected" },
+    optimisticRejection: { kind: "admitted" },
   },
 ];
 
 for (const candidate of cases) {
   for (const placeholderStocks of [[], candidate.optimisticStocks]) {
-    test(`${candidate.tenant.yard.name} complete replay rejects admission with ${placeholderStocks.length ? "optimistic unverified bins" : "no exclusions"}`, async () => {
+    const admission = placeholderStocks.length
+      ? candidate.optimisticRejection
+      : candidate.rejection;
+    test(`${candidate.tenant.yard.name} complete replay ${admission.kind === "rejected" ? "rejects" : "passes"} admission with ${placeholderStocks.length ? "optimistic unverified bins" : "no exclusions"}`, async () => {
       const tenant = { ...candidate.tenant, placeholderStocks };
       const archive = await UrgiisReplayArchive.open(
         tenant.code + "-rejected-census",
@@ -113,11 +120,11 @@ for (const candidate of cases) {
         tenant.code + "-rejected-census",
         tenant,
       );
-      expect(() => validateUrgiisSnapshot(snapshot, tenant)).toThrow(
-        placeholderStocks.length
-          ? candidate.optimisticRejection
-          : candidate.rejection,
-      );
+      if (admission.kind === "rejected")
+        expect(() => validateUrgiisSnapshot(snapshot, tenant)).toThrow(
+          admission.message,
+        );
+      else validateUrgiisSnapshot(snapshot, tenant);
       let cursor = UrgiisCursor.initial([tenant]);
       let reads = 0;
       const emptyResponses = new Map<string, string>();
@@ -167,18 +174,17 @@ for (const candidate of cases) {
           const done = cursor.completed[0];
           if (done && "blocked" in done) {
             // Coverage and admission failures each block only this tenant.
-            const admission = placeholderStocks.length
-              ? candidate.optimisticRejection
-              : candidate.rejection;
             if (!done.blocked.includes("maximum is 1%")) {
               expect(done.blocked).toContain("snapshot " + tenant.code);
-              expect(done.blocked).toContain(admission);
+              expect(admission.kind).toBe("rejected");
+              if (admission.kind === "rejected")
+                expect(done.blocked).toContain(admission.message);
             }
             rejected = true;
           }
         }
-        expect(rejected).toBe(true);
-        expect(emissions).toBe(0);
+        expect(rejected).toBe(admission.kind === "rejected");
+        expect(emissions).toBe(admission.kind === "rejected" ? 0 : 1);
         expect(reads).toBeLessThanOrEqual(
           archive.responseCount + emptyResponses.size,
         );

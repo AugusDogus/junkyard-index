@@ -4,7 +4,7 @@ export type { UrgiisTenant } from "./urgiis-tenant";
 import type { CanonicalVehicle } from "./types";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
 import type { UrgiisControl, UrgiisRecord } from "./urgiis-schema";
-import { assessIisRecord } from "./iis-record";
+import { assessIisRecord, type IisAssessment } from "./iis-record";
 import { quarantineIisClaims } from "./iis-quarantine";
 import { iisOwnedUrl } from "./urgiis-catalog";
 import { normalizeCanonicalMake, normalizeRegion } from "./normalization";
@@ -16,6 +16,77 @@ export interface UrgiisModelPage {
   model: UrgiisControl;
   records: UrgiisRecord[];
   hash: string;
+}
+/** URG lists some arrivals under another spelling of the parts-catalog make.
+ * The December 3, 2026 census had 26 such cards across seven tenants:
+ * NISSAN.DATSUN for NISSAN, RAM for DODGE, MINI for BMW and MERCEDES~BENZ for
+ * MERCEDES. An arrivals card is its model card's car when both cards are valid
+ * alone, claim the same VIN, stock, year and model label, and their donor links
+ * differ only in the make segment. The model card is canonical: the arrivals
+ * card adopts its identity and destination, so quarantine sees one car and the
+ * arrivals card counts as its duplicate, adding only its date and photo. Any
+ * other disagreement, or a second matching model card, leaves both cards to
+ * the usual quarantine. */
+function adoptModelIdentities(
+  rows: readonly { kind: "model" | "arrivals"; assessment: IisAssessment }[],
+): IisAssessment[] {
+  const valid = (a: IisAssessment) =>
+    a.reasons.length === 0 &&
+    a.vin !== null &&
+    a.year !== null &&
+    a.nativeIdentity !== null &&
+    a.destination !== null &&
+    a.record.stock !== null;
+  // Donor links are /STYLE/MAKE/MODEL/STOCK/YEAR (checked by assessment).
+  const segments = (destination: string | null) => {
+    const url = destination === null ? null : URL.parse(destination);
+    return url === null
+      ? null
+      : { origin: url.origin, path: url.pathname.split("/") };
+  };
+  const sameCarOtherMake = (arrival: IisAssessment, model: IisAssessment) => {
+    const a = segments(arrival.destination);
+    const m = segments(model.destination);
+    return (
+      a !== null &&
+      m !== null &&
+      a.origin === m.origin &&
+      a.path.length === m.path.length &&
+      a.path.every((part, i) =>
+        i === 2 ? part !== m.path[2] : part === m.path[i],
+      ) &&
+      arrival.vin === model.vin &&
+      arrival.year === model.year &&
+      arrival.record.stock === model.record.stock &&
+      arrival.nativeIdentity?.leaf === model.nativeIdentity?.leaf
+    );
+  };
+  const models = new Map<string, IisAssessment[]>();
+  for (const { kind, assessment } of rows)
+    if (kind === "model" && assessment.vin !== null && valid(assessment))
+      models.set(assessment.vin, [
+        ...(models.get(assessment.vin) ?? []),
+        assessment,
+      ]);
+  return rows.map(({ kind, assessment }) => {
+    if (kind !== "arrivals" || assessment.vin === null || !valid(assessment))
+      return assessment;
+    const matches = (models.get(assessment.vin) ?? []).filter((model) =>
+      sameCarOtherMake(assessment, model),
+    );
+    const [model] = matches;
+    if (matches.length !== 1 || model === undefined) return assessment;
+    return {
+      ...assessment,
+      nativeIdentity: model.nativeIdentity,
+      nativeClaims: {
+        ...assessment.nativeClaims,
+        makeModels: model.nativeClaims.makeModels,
+        destinations: model.nativeClaims.destinations,
+      },
+      destination: model.destination,
+    };
+  });
 }
 export function urgiisSnapshot(
   pages: readonly UrgiisModelPage[],
@@ -70,17 +141,20 @@ export function urgiisSnapshot(
       );
     return true;
   });
-  const assessments = rows.map(({ record, context }) =>
-    assessIisRecord(
-      record,
-      context,
-      {
-        ownedUrl: (raw) => iisOwnedUrl(raw, tenant),
-        pathStyle: tenant.pathStyle,
-        requireInquiry: false,
-      },
-      published,
-    ),
+  const assessments = adoptModelIdentities(
+    rows.map(({ record, context }) => ({
+      kind: context.kind,
+      assessment: assessIisRecord(
+        record,
+        context,
+        {
+          ownedUrl: (raw) => iisOwnedUrl(raw, tenant),
+          pathStyle: tenant.pathStyle,
+          requireInquiry: false,
+        },
+        published,
+      ),
+    })),
   );
   const { quarantine } = quarantineIisClaims(assessments);
   const accounting: ConnectorChunkAccounting = {
