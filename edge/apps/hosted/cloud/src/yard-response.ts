@@ -21,7 +21,7 @@ const Lookup = Schema.Tuple([
 export const readYardPage = Effect.fnUntraced(function* (
   path: string,
   route: NonNullable<ReturnType<typeof YardDetailRoute.parse>>,
-  mode: "canonical" | "proof" = "canonical",
+  mode: "canonical" | "redirect-metadata" | "proof" = "canonical",
 ) {
   const sql = yield* SqlClient.SqlClient;
 
@@ -44,11 +44,31 @@ export const readYardPage = Effect.fnUntraced(function* (
 
   if (!resolved) return HttpServerResponse.empty({ status: 404 });
 
-  if (path !== resolved.canonical)
+  const redirecting = path !== resolved.canonical;
+
+  if (redirecting && mode !== "redirect-metadata")
     return HttpServerResponse.empty({ status: 308, headers: { location: resolved.canonical } });
 
   const now = yield* Clock.currentTimeMillis;
   const model = YardPage.document(context, route, taxonomy, rows, now, "https://junkyardindex.com");
+
+  if (redirecting) {
+    // A known alias still redirects when its canonical page has no inventory.
+    // The incumbent uses the site-wide head for that redirect.
+    const metadata = model
+      ? {
+          title: model.title,
+          description: model.description,
+          canonical: model.canonical,
+          noIndexFollow: model.noIndexFollow,
+        }
+      : null;
+
+    return yield* HttpServerResponse.json(metadata, {
+      status: 308,
+      headers: { location: resolved.canonical, "cache-control": "private, no-store" },
+    });
+  }
 
   if (!model) return HttpServerResponse.empty({ status: 404 });
   const proof = publication ? killeenPublicationProof(model, rows, publication, now) : null;
