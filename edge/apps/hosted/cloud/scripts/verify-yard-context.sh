@@ -41,3 +41,4 @@ reject "$TEST_PG_SOCKET/unknown" "Yard publication schema validation failed"
 "${db[@]}" -c "UPDATE inventory.yard SET phone='changed' WHERE source='aero' AND code='fixture'"
 reject "$context" "captured yard count or contact differs"
 test "$("${db[@]}" -c "SELECT count(*) FROM inventory.yard_page_context WHERE context #>> '{yard,phone}' IS NULL")" = 1
+bun scripts/verify-directory-sitemap.ts
