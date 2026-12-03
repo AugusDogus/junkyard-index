@@ -1,5 +1,4 @@
-import type { R2 } from "alchemy/Cloudflare";
-import { Effect, Schema, Stream } from "effect";
+import { Effect, Schema } from "effect";
 import { HollanderBasicYard } from "@junkyard-index/crawlers/hollander-placement";
 import { validateHollanderPage } from "@junkyard-index/crawlers/hollander-page";
 import { hollanderBodyLimit, HollanderRow } from "@junkyard-index/crawlers/hollander-roster";
@@ -81,44 +80,6 @@ export function verifyBasicObject(object: ObjectMetadata | null, receipt: Receip
     throw new Error(
       "Stored Hollander card page key, size or R2 checksum differs from the parse receipt.",
     );
-}
-
-interface PageResponse {
-  status: number;
-  headers: Pick<Headers, "get">;
-  body: AsyncIterable<Uint8Array> | null;
-}
-
-export function storeBasicPage(
-  bucket: Pick<R2.ReadWriteBucketClient, "put" | "raw">,
-  input: CardInput,
-  reply: PageResponse,
-) {
-  return Effect.gen(function* () {
-    const receipt = yield* Effect.try(() => basicPageReceipt(input, reply.status, reply.headers));
-
-    if (!reply.body)
-      return yield* Effect.fail(new Error("Hollander card parser returned no page body."));
-
-    // The Alchemy R2 binding pipes this stream through a workerd FixedLengthStream.
-    // R2 verifies its digest before atomically accepting the immutable object.
-    const stream = Stream.fromAsyncIterable(
-      reply.body,
-      () => new Error("Truncated Hollander card page stream."),
-    );
-
-    yield* bucket.put(receipt.key, stream, {
-      onlyIf: { etagDoesNotMatch: "*" },
-      sha256: receipt.sha256,
-      contentLength: receipt.bytes,
-      httpMetadata: { contentType: "application/json" },
-    });
-    const native = yield* bucket.raw;
-    const stored = yield* Effect.tryPromise(() => native.head(receipt.key));
-    yield* Effect.try(() => verifyBasicObject(stored, receipt));
-
-    return receipt;
-  });
 }
 
 interface PageReader {
