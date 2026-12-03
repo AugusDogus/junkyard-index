@@ -30,6 +30,8 @@ const sourceFloors = {
   jimsimport: modelCensusSources.jimsimport.minimum,
   oem: modelCensusSources.oem.minimum,
   denton: modelCensusSources.denton.minimum,
+  citymotors: modelCensusSources.citymotors.minimum,
+  six03: modelCensusSources.six03.minimum,
 } satisfies Record<typeof CensusSource.Type, number>;
 
 export function sourceQuality(plan: CensusPlan, latest: number | null) {
@@ -86,7 +88,9 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
       plan.source === "scotts" ||
       plan.source === "jimsimport" ||
       plan.source === "oem" ||
-      plan.source === "denton") &&
+      plan.source === "denton" ||
+      plan.source === "citymotors" ||
+      plan.source === "six03") &&
     (plan.yards.length !== 1 || !accepted.has(modelCensusSources[plan.source].yard.code))
   )
     return "An ordinary model census requires its exact qualified physical yard.";

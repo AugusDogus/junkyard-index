@@ -1,4 +1,6 @@
 import { Schema } from "effect";
+import { CITYMOTORS_ORIGIN, CITYMOTORS_YARD } from "./citymotors-yard-metadata.ts";
+import { SIX03_ORIGIN, SIX03_YARD } from "./six03-yard-metadata.ts";
 import { DENTON_ORIGIN } from "./denton-html.ts";
 import { DENTON_YARD } from "./denton-yard-metadata.ts";
 import { OEM_ORIGIN } from "./oem-html.ts";
@@ -10,9 +12,34 @@ import { JIMSIMPORT_ORIGIN, JIMSIMPORT_YARD } from "./jimsimport-yard-metadata.t
 const standardSources = ["aviation", "scotts", "jimsimport"] as const;
 
 export const StandardDirectModelSource = Schema.Literals(standardSources);
-export const DirectModelSource = Schema.Literals([...standardSources, "oem", "denton"]);
+
+export const DirectModelSource = Schema.Literals([
+  ...standardSources,
+  "oem",
+  "denton",
+  "citymotors",
+  "six03",
+]);
 
 export const modelCensusSources = {
+  citymotors: {
+    origin: CITYMOTORS_ORIGIN,
+    yard: CITYMOTORS_YARD,
+    minimum: 57,
+    requests: 1088,
+    bytes: 2 * 1024 * 1024,
+    gap: 1600,
+    totalBytes: 512 * 1024 * 1024,
+  },
+  six03: {
+    origin: SIX03_ORIGIN,
+    yard: SIX03_YARD,
+    minimum: 324,
+    requests: 1210,
+    bytes: 2 * 1024 * 1024,
+    gap: 1600,
+    totalBytes: 512 * 1024 * 1024,
+  },
   denton: {
     origin: DENTON_ORIGIN,
     yard: DENTON_YARD,

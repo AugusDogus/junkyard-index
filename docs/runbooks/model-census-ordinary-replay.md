@@ -13,18 +13,28 @@ The sealed previous census and arrivals identify departures that require a
 short-model re-read. Denton binds KS12 in Carbondale, unions arrivals and
 closes its ownership pages, make directory and short model controls. Its
 receipt preserves the original slash HTTP 301 body and Location alongside
-the separate follow-up when the ordinary connector encounters one.
+the separate follow-up when the ordinary connector encounters one. City
+Motors and 603 Auto Salvage use browser GETs and carry unchanged donor
+records from their accepted predecessor between six-day sweep reads. Replay
+checks that selection against the sealed predecessor, plus City Motors'
+catalog photo drift and 603's opening contact and closing donor articles.
 
 After production enrollment is authorized, add the intended sources to
 `ORDINARY_PROVIDER_RECEIPT_SOURCES` using `aviation`, `scotts`,
-`jimsimport`, `oem` and `denton`. The collector observes existing requests and stores winning
+`jimsimport`, `oem`, `denton`, `citymotors` and `six03`. The collector observes existing requests and stores winning
 checkpoint segments in private Blob. It does not add sends. A timeout,
 unavailable document or failed private write can hold the replay while the
 ordinary source continues its existing retry behavior. The existing physical
 pacing remains in force, including the shared lane gaps and per-provider
-completion gaps of 1.6, 5, 2.5, 1.6 and 1.6 seconds respectively. OEM
-keeps its 40-second request/body deadline. Denton keeps its 20-second
-request/body deadline, 2 MiB body cap and 2,048-request ceiling.
+completion gaps of 5 seconds for Scott's, 2.5 for Jim's Import and 1.6 for the
+other sources. OEM keeps its 40-second request/body deadline. Denton keeps
+its 20-second deadline, 2 MiB body cap and 2,048-request ceiling. City Motors
+and 603 preserve their existing Kernel session caps, document deadlines and
+send routes. For browser document receipts, require unique physical CDP GET
+evidence and the ordinary HTML body. The catalog's exact City Motors
+pagination query is permitted. The City Motors Cloudflare bootstrap and
+603 navigation subresources remain in ordinary traffic accounting outside
+the winning inventory document archive.
 
 Close a published day as follows.
 
@@ -56,7 +66,8 @@ closure custody and replay R2 reads. Measure actual bytes before enrollment.
 
 Dec 2 ordinary parents accepted 2,342 Aviation donors from 457 pages, 978
 Scott's donors from 259 pages, 3,655 Jim's donors from 371 pages, 2,141
-OEM donors from 388 pages and 2,240 Denton donors from 341 pages. Their
+OEM donors from 388 pages, 2,240 Denton donors from 341 pages, 183 City
+Motors donors from 40 pages and 973 603 donors from 178 pages. Their
 accepted controls and model checkpoints were available in Turso. The private
 original response chains for those parents were unavailable.
 
@@ -72,10 +83,11 @@ six documents and projected 801 Bluffton donors with zero supplier requests.
 Denton's original 39-make directory, 12 Kia controls, 16 arrivals and 21
 Forte cards matched the ordinary parser. The synthetic Denton proof verified
 two native slash redirects and their follow-ups, rejected changed redirect
-evidence, and projected 820 donors through disposable Postgres. These proofs
-yield zero qualified live days.
-
-City Motors and Six03 need physical browser request readback, with prior
-accepted skipped-detail rules. oeM Garage uses distinct owner, donor detail
-and closing contracts. Their recent ordinary accepted runs remain independent
-of these five replay adapters.
+evidence, and projected 820 donors through disposable Postgres. The 603
+parser matched 1,025 saved original bodies and its independent 973-donor
+oracle. A warm replay of those bodies with synthetic browser evidence took
+178 physical document receipts and projected all 973 donors. A synthetic
+two-page City Motors fixture exercised carried records and closing photo
+drift, using 24 documents to project 64 donors. Browser replays reject
+duplicate physical request IDs. These offline proofs provide zero qualified
+live days.

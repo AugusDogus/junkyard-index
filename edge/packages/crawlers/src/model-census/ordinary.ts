@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto";
 import { Effect, Match, Schema } from "effect";
+import {
+  PriorCityMotors,
+  PriorSix03,
+  replayCityMotors,
+  replaySix03,
+} from "./browser-donor-replay.ts";
+import { citymotorsCatalogPage } from "./citymotors-yard-metadata.ts";
 import { DentonClosingEvidence, replayDentonModels } from "./denton-replay.ts";
 import { replayDirectModels } from "./direct.ts";
 import { OemClosingEvidence, replayOemModels } from "./oem-replay.ts";
@@ -45,6 +52,12 @@ const attempt = Schema.Struct({
   finishedAt: Schema.NullOr(clock),
   status: Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 599 }))),
   bodySha256: Schema.NullOr(sha256),
+  browser: Schema.optionalKey(
+    Schema.Struct({
+      requestId: Schema.NonEmptyString.check(Schema.isMaxLength(200)),
+      mimeType: Schema.NonEmptyString.check(Schema.isMaxLength(200)),
+    }),
+  ),
 });
 
 const manifestFields = {
@@ -60,7 +73,6 @@ const manifestFields = {
     publishedAt: clock,
     accepted: count,
   }),
-  previous: PriorModelCensus,
   modelSha256: sha256,
   membershipSha256: sha256,
   accepted: count,
@@ -72,13 +84,29 @@ const manifestFields = {
 };
 
 export const DirectModelManifest = Schema.Union([
-  Schema.Struct({ ...manifestFields, source: StandardDirectModelSource }),
-  Schema.Struct({ ...manifestFields, source: Schema.Literal("oem"), oem: OemClosingEvidence }),
+  Schema.Struct({
+    ...manifestFields,
+    source: StandardDirectModelSource,
+    previous: PriorModelCensus,
+  }),
+  Schema.Struct({
+    ...manifestFields,
+    source: Schema.Literal("oem"),
+    previous: PriorModelCensus,
+    oem: OemClosingEvidence,
+  }),
   Schema.Struct({
     ...manifestFields,
     source: Schema.Literal("denton"),
+    previous: PriorModelCensus,
     denton: DentonClosingEvidence,
   }),
+  Schema.Struct({
+    ...manifestFields,
+    source: Schema.Literal("citymotors"),
+    previous: PriorCityMotors,
+  }),
+  Schema.Struct({ ...manifestFields, source: Schema.Literal("six03"), previous: PriorSix03 }),
 ]);
 
 export const maxModelManifestBytes = 2 * 1024 * 1024;
@@ -94,13 +122,13 @@ export const modelManifestKey = (release: DirectModelRelease) =>
 
 const manifestJson = Schema.decodeUnknownSync(Schema.fromJsonString(DirectModelManifest));
 
-function ownedTarget(target: string, origin: string) {
+function ownedTarget(target: string, origin: string, source: DirectModelRelease["source"]) {
   const value = URL.parse(target);
 
   return (
     value?.href === target &&
     value.origin === origin &&
-    !value.search &&
+    (!value.search || (source === "citymotors" && citymotorsCatalogPage(target) !== null)) &&
     !value.hash &&
     !value.username &&
     !value.password
@@ -109,15 +137,20 @@ function ownedTarget(target: string, origin: string) {
 
 function witnessManifest(manifest: typeof DirectModelManifest.Type) {
   const limit = modelCensusSources[manifest.source];
+  const browserSource = manifest.source === "citymotors" || manifest.source === "six03";
+  const requestIds = new Set<string>();
   let closedAt = 0;
   let ordinal = 0;
   let totalBytes = 0;
 
   for (const claim of manifest.attempts) {
-    const { sentAt, receivedAt, finishedAt, status, bodySha256 } = claim;
+    const { sentAt, receivedAt, finishedAt, status, bodySha256, browser } = claim;
 
     if (
-      !ownedTarget(claim.url, limit.origin) ||
+      !ownedTarget(claim.url, limit.origin, manifest.source) ||
+      (browserSource && (status !== null) !== (browser !== undefined)) ||
+      (!browserSource && browser !== undefined) ||
+      (browser !== undefined && requestIds.has(browser.requestId)) ||
       sentAt < manifest.startedAt ||
       sentAt > manifest.completedAt ||
       sentAt < closedAt + limit.gap ||
@@ -131,6 +164,8 @@ function witnessManifest(manifest: typeof DirectModelManifest.Type) {
       );
 
     closedAt = finishedAt ?? receivedAt ?? sentAt;
+
+    if (browser) requestIds.add(browser.requestId);
 
     if (bodySha256 === null) {
       if (status === 200) throw Error("An ordinary HTTP 200 is missing its original parser body.");
@@ -146,6 +181,7 @@ function witnessManifest(manifest: typeof DirectModelManifest.Type) {
 
     if (
       !document ||
+      (browserSource && browser?.mimeType !== "text/html") ||
       (redirect
         ? status !== 301
         : status !== 200 || document.redirectTarget !== undefined || document.bytes === 0) ||
@@ -162,7 +198,7 @@ function witnessManifest(manifest: typeof DirectModelManifest.Type) {
   }
 
   if (
-    ((manifest.source === "oem" || manifest.source === "denton") &&
+    ((manifest.source === "oem" || manifest.source === "denton" || manifest.source === "six03") &&
       manifest.attempts.length !== ordinal) ||
     ordinal !== manifest.documents.length ||
     ordinal > limit.requests ||
@@ -246,13 +282,19 @@ export function replayDirectModelArchive(
     const readDocument = (url: string) => readPhysical(url).pipe(Effect.map(({ body }) => body));
 
     const snapshot = yield* Match.value(manifest).pipe(
-      Match.when({ source: "denton" }, ({ denton }) =>
+      Match.when({ source: "denton" }, ({ previous, denton }) =>
         replayDentonModels(previous, today, readPhysical, denton),
       ),
-      Match.when({ source: "oem" }, ({ oem }) =>
+      Match.when({ source: "oem" }, ({ previous, oem }) =>
         replayOemModels(previous, today, readDocument, oem),
       ),
-      Match.orElse(({ source }) => replayDirectModels[source](previous, today, readDocument)),
+      Match.when({ source: "citymotors" }, ({ previous }) =>
+        replayCityMotors(previous, today, readDocument),
+      ),
+      Match.when({ source: "six03" }, ({ previous }) => replaySix03(previous, today, readDocument)),
+      Match.orElse(({ source, previous }) =>
+        replayDirectModels[source](previous, today, readDocument),
+      ),
     );
 
     const membership = snapshot.vehicles
