@@ -1,3 +1,7 @@
+import {
+  ordinaryReceiptTarget,
+  vinplusPublicReceiptSource,
+} from "./vinplus-public-receipt-targets";
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { z } from "zod/v4";
@@ -101,15 +105,13 @@ function verifyAttempt(
   origin: string,
   source: string,
 ) {
-  const url = new URL(attempt.target);
   const { sentAt, receivedAt, finishedAt, status, document } = attempt;
   if (
-    url.href !== attempt.target ||
-    url.origin !== origin ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
+    !ordinaryReceiptTarget(source, origin, attempt.target, attempt.method) ||
+    (vinplusPublicReceiptSource(source) &&
+      ((attempt.method === "GET") !==
+        (attempt.requestSha256 === ordinaryProviderDigest("")) ||
+        (document !== null && status !== 200))) ||
     (source === "northwest" &&
       (attempt.method !== "GET" || (status !== null && !attempt.browser))) ||
     (source !== "northwest" && attempt.browser !== undefined) ||
@@ -200,7 +202,15 @@ export function compileOrdinaryProviderArchive(
           target: attempt.target,
           document: attempt.document.text,
         });
-        received++;
+        if (
+          ordinaryReceiptTarget(
+            run.source,
+            run.origin,
+            attempt.target,
+            attempt.method,
+          ) === "page"
+        )
+          received++;
         bytes += attempt.document.bytes;
       }
     }

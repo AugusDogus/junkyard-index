@@ -1,3 +1,4 @@
+import { ordinaryReceiptTarget } from "./vinplus-public-receipt-targets";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
@@ -90,17 +91,10 @@ export function observeProviderDocument(
 ): Promise<Response> {
   const scope = observation.getStore();
   if (!scope) return send();
-  const url = URL.parse(target);
   if (
     scope.invalid ||
     scope.attempts.length === MAX_ORDINARY_PROVIDER_ATTEMPTS ||
-    !url ||
-    url.href !== target ||
-    url.origin !== scope.origin ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
+    !ordinaryReceiptTarget(scope.source, scope.origin, target, method)
   ) {
     scope.invalid = true;
     return send();
@@ -183,7 +177,11 @@ function archive(
           (source === "northwest" && trace.browser?.mimeType !== "text/html")))
     )
       return null;
-    if (body !== undefined) completed++;
+    if (
+      body !== undefined &&
+      ordinaryReceiptTarget(source, scope.origin, target, method) === "page"
+    )
+      completed++;
     attempts.push({
       target,
       method,
