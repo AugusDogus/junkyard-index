@@ -137,3 +137,25 @@ test("rejects over ten percent rejected records or twenty-five percent duplicate
   );
   await expect(replay(catalog, catalog.slice(0, 999))).rejects.toThrow("999 duplicates");
 });
+
+test("merges an alternate-make arrival's date into the modeled donor", async () => {
+  const original = donor(0);
+
+  const snapshot = await replay(catalog, [
+    {
+      ...original,
+      titles: ["MERCURY MUSTANG"],
+      destinations: ["/parts/MERCURY/MUSTANG/S0/1979"],
+      date: "2026-12-03",
+    },
+  ]);
+
+  expect(snapshot.vehicles).toHaveLength(catalog.length);
+  expect(snapshot.vehicles.find((v) => v.vin === "TEST0")).toMatchObject({
+    make: "Ford",
+    detailsUrl: lambert.origin + original.destinations[0],
+    availableDate: "2026-12-03",
+  });
+  expect(snapshot.accounting.duplicateVehicles).toBe(1);
+  expect(snapshot.accounting.recordsRejected).toBe(0);
+});
