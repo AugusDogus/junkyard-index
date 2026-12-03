@@ -20,7 +20,7 @@ export const readLegacyInventory = (encoded: string) =>
     // in a published hub produces one null and gets the site's recovery page.
     const [yard] = yield* Schema.decodeUnknownEffect(Lookup)(
       yield* sql`SELECT legacy_pyp_paths ->> ${code}::text AS path
-      FROM inventory.directory_sitemap WHERE kind='hubs' AND legacy_pyp_paths IS NOT NULL`,
+      FROM inventory.current_directory_sitemap WHERE kind='hubs' AND legacy_pyp_paths IS NOT NULL`,
     );
 
     return yard.path === null

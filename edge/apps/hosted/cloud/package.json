@@ -19,6 +19,7 @@
     "verify:crawl-budget": "bun scripts/verify-crawl-budget.ts",
     "verify:default-guest-page": "bun scripts/check-default-guest-page.ts",
     "check:source-census": "bash scripts/with-test-postgres.sh bash scripts/check-source-census.sh",
+    "verify:source-census": "bun scripts/verify-source-census.ts",
     "check:default-count": "bash scripts/with-test-postgres.sh bash scripts/check-default-count.sh",
     "check:yard-context": "bash scripts/with-test-postgres.sh bash scripts/verify-yard-context.sh",
     "verify:site-car-pages": "bun scripts/verify-site-car-pages.ts",
