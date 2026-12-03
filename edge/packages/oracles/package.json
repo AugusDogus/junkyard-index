@@ -40,7 +40,12 @@
     "capture:publication-history": "bun src/capture-publication-history.ts",
     "judge:model-assets": "bun src/judge-model-assets.ts",
     "judge:yard-listings": "bun src/judge-yard-listings.ts",
-    "capture:yard-context": "bun src/capture-yard-context.ts"
+    "capture:yard-context": "bun src/capture-yard-context.ts",
+    "judge:calton-crawl": "bun src/judge-calton-crawl.ts",
+    "capture:calton-ordinary": "bun src/capture-calton-ordinary.ts",
+    "judge:calton-ordinary": "bun src/judge-calton-ordinary.ts",
+    "stage:calton-archive": "bun src/stage-calton-archive.ts",
+    "stage:northwest-archive": "bun src/stage-northwest-archive.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",

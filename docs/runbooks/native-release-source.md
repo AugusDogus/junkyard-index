@@ -64,7 +64,9 @@ bun run check:native-plan forward-plan.log '3 to update, 1 binding changes' \
 
 ## Acquisition publisher receipts
 
-These four independent Workers had no public routes, workers.dev access or Cloudflare cron in the verified deployment receipts. Their graph definitions remain in the individual source branches.
+These four independent Workers had no public routes, workers.dev access or Cloudflare cron in the verified deployment receipts. Their existing Alchemy entrypoints are `alchemy.calton.ts`, `alchemy.pratt.ts`, `alchemy.northwest.ts` and `alchemy.single-catalog.ts`. Each keeps its original stack and Workflow IDs and references the shared R2 and Hyperdrive resources.
+
+For an unchanged wiring proof, use the sealed artifacts from the recorded source releases and the matching `JUNKYARD_*_PUBLISHER_ARTIFACT_DIR` settings. With the current state snapshot and those exact artifacts, all four scoped `parallel` plans reported no changes. The merged source rebuilds each Worker. Its shared source-census policy includes the other publishers and the site's current inventory code, so compare merged artifacts separately before any release.
 
 | Publisher | Worker | Source | Version | Runtime SHA-256 |
 | --- | --- | --- | --- | --- |

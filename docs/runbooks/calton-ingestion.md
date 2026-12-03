@@ -154,3 +154,31 @@ Saved-response replay and memory-only persistence do not establish hosted
 Turso HTTP or Workflow payload capacity. Large checkpoints travel through
 shared SQL and workflow boundaries; validate those limits before any rollout.
 Remote Blob storage and production deployment are untested.
+
+## Parallel archive replay
+
+The ordinary Vercel run can retain Calton parser inputs when the production
+release enables `CALTON_PASSIVE_CAPTURE`. The accepted cursor records their
+route, size and SHA-256, along with the accepted donor digest. A failed private
+write holds the parallel day. Only Vercel sends requests to Calton.
+
+Capture a closed schedule day after its ordinary publication with
+`bun scripts/rewrite/calton-accepted-archive.ts YYYY-MM-DD PRIVATE_DIRECTORY`
+using the project Turso and Blob credentials. The capture refuses a missing
+body or predecessor, and publishes its local manifest after verifying all
+bodies against the winning cursor.
+
+Run `bun run --cwd edge/packages/oracles stage:calton-archive PRIVATE_DIRECTORY`
+to independently verify the archive locally. Add `--publish-archive` in an
+authorized release to write and read back the verified bodies in the parallel
+CrawlReceipts bucket. The manifest is written last.
+
+Before the first candidate publication, use
+`bun run --cwd edge/apps/hosted/cloud seed:calton-baseline MANIFEST SHA256`
+with the parallel database credentials. Deploy the private `alchemy.calton.ts`
+parallel stage from its verified publisher artifacts. Start `CaltonDaily` with
+the verified `release.json` and instance ID
+`calton-<schedule-day>-<candidateRunId>`. The Workflow reads R2 only, checks the
+legacy donor digest and predecessor, and commits stock and search projections
+through the ordinary-clock census transaction. An already committed release
+can be retried with the same instance identity.

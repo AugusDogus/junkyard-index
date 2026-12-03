@@ -1,10 +1,19 @@
 {
   "ignore": [".agents/**", "tools/oxlint/anti-slop/**"],
   "workspaces": {
-    ".": { "entry": [".dependency-cruiser.cjs"] },
+    ".": {
+      "entry": [".dependency-cruiser.cjs"]
+    },
     "tools/boundaries": {},
     "apps/hosted/cloud": {
-      "entry": ["alchemy.source-pause.ts", "alchemy.vinplus.ts"]
+      "entry": [
+        "alchemy.source-pause.ts",
+        "alchemy.vinplus.ts",
+        "alchemy.calton.ts",
+        "alchemy.pratt.ts",
+        "alchemy.northwest.ts",
+        "alchemy.single-catalog.ts"
+      ]
     },
     "apps/hosted/cloud/web": {
       "entry": ["src/implementation/router.tsx"],

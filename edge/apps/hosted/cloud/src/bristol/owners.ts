@@ -10,12 +10,16 @@ const aboveWrenchApart = [
   "tearapart",
 ];
 
-const aboveChesterfield = [
+const abovePartsGalore = [
   ...aboveWrenchApart,
   "wrenchapart",
   "upullrparts",
   "ipullupull",
   "upullitwa",
+];
+
+const aboveChesterfield = [
+  ...abovePartsGalore,
   "partsgalore",
   "rtp",
   "nvpap",
@@ -24,7 +28,7 @@ const aboveChesterfield = [
   "vanderhaags",
 ];
 
-const higherPriority = new Set([
+const aboveArmy = [
   ...aboveChesterfield,
   "chesterfield",
   "utpap",
@@ -36,6 +40,10 @@ const higherPriority = new Set([
   "rivervalley",
   "fenix",
   "importapart",
+];
+
+const aboveNorthwest = [
+  ...aboveArmy,
   "army",
   "idipull",
   "bigd",
@@ -59,15 +67,14 @@ const higherPriority = new Set([
   "clearsalvage",
   "aplus",
   "central",
-  "northwest",
-  "coutu",
-  "kodak",
-  "six03",
-  "rohner",
-  "pratt",
-  "cars4parts",
-  "meeks",
-  "rmmdtp",
+];
+
+const abovePratt = [...aboveNorthwest, "northwest", "coutu", "kodak", "six03", "rohner"];
+
+const aboveCalton = [...abovePratt, "pratt", "cars4parts", "meeks", "rmmdtp"];
+
+const higherPriority = new Set([
+  ...aboveCalton,
   "calton",
   "bigtruckpage",
   "speedys",
@@ -123,8 +130,28 @@ export function keepsWrenchApartVin(source: string) {
   return aboveWrenchApart.includes(source);
 }
 
+export function keepsPartsGaloreVin(source: string) {
+  return abovePartsGalore.includes(source);
+}
+
+export function keepsArmyVin(source: string) {
+  return aboveArmy.includes(source);
+}
+
 export function keepsChesterfieldVin(source: string) {
   return aboveChesterfield.includes(source);
+}
+
+export function keepsNorthwestVin(source: string) {
+  return aboveNorthwest.includes(source);
+}
+
+export function keepsPrattVin(source: string) {
+  return source === "upullitne" || abovePratt.includes(source);
+}
+
+export function keepsCaltonVin(source: string) {
+  return aboveCalton.includes(source);
 }
 
 export function keepsBristolVin(source: string, missingSince: number | null) {

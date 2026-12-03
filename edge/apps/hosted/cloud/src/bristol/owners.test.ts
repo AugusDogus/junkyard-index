@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isRetiredMirror, keepsBristolVin } from "./owners.ts";
+import { isRetiredMirror, keepsBristolVin, keepsCaltonVin } from "./owners.ts";
 
 test("live higher-priority VINs remain with their owner until missing or retired", () => {
   expect(keepsBristolVin("pyp", null)).toBe(true);
@@ -16,4 +16,12 @@ test("retires observed direct-provider mirrors only for verified AutoRecycler ya
   expect(isRetiredMirror("autorecycler", "x__LOOKUP__" + org)).toBe(false);
   expect(isRetiredMirror("autorecycler", "1729734766990x950099823086187301")).toBe(false);
   expect(isRetiredMirror("pyp", org)).toBe(false);
+});
+
+test("Calton preserves the pinned priority above its native source", () => {
+  expect(keepsCaltonVin("row52")).toBe(true);
+  expect(keepsCaltonVin("rmmdtp")).toBe(true);
+  expect(keepsCaltonVin("bigtruckpage")).toBe(false);
+  expect(keepsCaltonVin("alshned")).toBe(false);
+  expect(keepsCaltonVin("autorecycler")).toBe(false);
 });

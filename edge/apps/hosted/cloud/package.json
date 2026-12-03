@@ -57,7 +57,16 @@
     "check:account-worker": "bash scripts/with-test-postgres.sh bash scripts/check-account-worker.sh",
     "verify:account-session": "bun scripts/verify-account-session.ts",
     "check:form-inbox": "bash scripts/with-test-postgres.sh bun run verify:form-inbox",
-    "verify:form-inbox": "bun scripts/verify-form-inbox.ts"
+    "verify:form-inbox": "bun scripts/verify-form-inbox.ts",
+    "build:calton-publisher": "bun scripts/build-calton-publisher.ts",
+    "seed:calton-baseline": "bun src/seed-calton-baseline.ts",
+    "build:pratt-publisher": "bun scripts/build-pratt-publisher.ts",
+    "seed:pratt-baseline": "bun src/seed-pratt-baseline.ts",
+    "build:northwest-publisher": "bun scripts/build-northwest-publisher.ts",
+    "seed:northwest-baseline": "bun src/seed-northwest-baseline.ts",
+    "check:single-catalog": "bash scripts/with-test-postgres.sh bash scripts/check-single-catalog.sh",
+    "verify:single-catalog": "bun scripts/verify-single-catalog.ts",
+    "build:single-catalog-publisher": "bun scripts/build-single-catalog-publisher.ts"
   },
   "dependencies": {
     "@alchemy.run/better-auth": "2.0.0-beta.80",
