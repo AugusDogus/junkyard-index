@@ -4,6 +4,8 @@ import {
   setGlobalDispatcher,
   type Dispatcher,
 } from "undici-dispatcher";
+import { armyOrdinaryDay } from "./army-ordinary-selection";
+import { ARMY_ORIGIN } from "./army-yard-metadata";
 import { urgiisOrdinarySelection } from "./urgiis-ordinary-selection";
 
 function hostname(origin: string | URL | undefined) {
@@ -12,18 +14,23 @@ function hostname(origin: string | URL | undefined) {
   return url?.hostname.replace(/\.$/, "");
 }
 
-function originRule() {
-  if (process.env.VERCEL_ENV !== "production") return null;
+function originRules() {
+  if (process.env.VERCEL_ENV !== "production") return [];
   const selection = urgiisOrdinarySelection();
-  if (!selection) return null;
-  const hosts = new Set<string>();
-  for (const tenant of selection.selected) {
-    const host = new URL(tenant.origin).hostname;
-    const base = host.replace(/^www\./, "");
-    hosts.add(base);
-    hosts.add("www." + base);
-  }
-  return { day: selection.day, hosts };
+  const rules =
+    selection?.selected.map((tenant) => ({
+      host: new URL(tenant.origin).hostname.replace(/^www\./, ""),
+      from: "",
+      through: selection.day,
+    })) ?? [];
+  const day = armyOrdinaryDay();
+  if (day)
+    rules.push({
+      host: new URL(ARMY_ORIGIN).hostname,
+      from: day,
+      through: day,
+    });
+  return rules;
 }
 
 export function guardCrawlDispatcher(
@@ -47,24 +54,31 @@ const installed = new WeakSet<Dispatcher>();
 /** Node fetch invokes its global dispatcher for every HTTP redirect leg.
  * The selected sender uses the dedicated, admitted transport instead. */
 export function installCrawlOriginGuard() {
-  const rule = originRule();
-  if (!rule) return;
+  const rules = originRules();
+  if (!rules.length) return;
   const current = getGlobalDispatcher();
   if (installed.has(current)) return;
-  const guarded = guardCrawlDispatcher(
-    current,
-    (host) =>
-      new Date().toISOString().slice(0, 10) <= rule.day && rule.hosts.has(host),
-  );
+  const guarded = guardCrawlDispatcher(current, (host) => {
+    const day = new Date().toISOString().slice(0, 10);
+    const base = host.replace(/^www\./, "");
+    return rules.some(
+      (r) => r.host === base && r.from <= day && day <= r.through,
+    );
+  });
   setGlobalDispatcher(guarded);
   installed.add(guarded);
 }
 
 export function protectedCrawlHosts() {
-  const rule = originRule();
-  return rule && new Date().toISOString().slice(0, 10) <= rule.day
-    ? rule.hosts
-    : new Set<string>();
+  const day = new Date().toISOString().slice(0, 10);
+  const hosts = new Set<string>();
+  for (const rule of originRules()) {
+    if (rule.from <= day && day <= rule.through) {
+      hosts.add(rule.host);
+      hosts.add("www." + rule.host);
+    }
+  }
+  return hosts;
 }
 
 export function browserCrawlBlockPatterns(hosts: ReadonlySet<string>) {
