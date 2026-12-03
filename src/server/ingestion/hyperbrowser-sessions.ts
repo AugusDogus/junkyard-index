@@ -1,3 +1,4 @@
+import { protectedCrawlHosts } from "./crawl-origin-guard";
 import type {
   CreateSessionParams,
   SessionDetail,
@@ -98,18 +99,23 @@ export const HyperbrowserSessions = {
     ),
 
   /** Creates a session that Hyperbrowser stops after the session timeout. */
-  create: (
+  create: async (
     client: {
       readonly sessions: {
         create(params: CreateSessionParams): Promise<SessionHandle>;
       };
     },
     params: CreateSessionParams,
-  ): Promise<SessionHandle> =>
-    client.sessions.create({
+  ): Promise<SessionHandle> => {
+    if (protectedCrawlHosts().size)
+      throw new Error(
+        "Hyperbrowser cannot enforce the enrolled crawl host fence. No browser was opened. Use a browser provider with a verified egress control while the yard is enrolled.",
+      );
+    return client.sessions.create({
       ...params,
       timeoutMinutes: HYPERBROWSER_SESSION_TIMEOUT_MINUTES,
-    }),
+    });
+  },
 
   /** The deferral for a session create that the plan refused because its
    * concurrent sessions are in use, or null for any other failure. The SDK's

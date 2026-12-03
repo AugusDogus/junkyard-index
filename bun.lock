@@ -44,6 +44,7 @@
         "embla-carousel-auto-scroll": "8.6.0",
         "embla-carousel-react": "8.6.0",
         "exponential-backoff": "^3.1.2",
+        "fflate": "0.4.8",
         "lucide-react": "^0.562.0",
         "motion": "^12.26.2",
         "next": "^16.1.3",
@@ -71,6 +72,7 @@
         "superjson": "^2.2.1",
         "tailwind-merge": "^3.4.0",
         "undici": "6.21.3",
+        "undici-dispatcher": "npm:undici@7.30.0",
         "use-debounce": "^10.0.5",
         "vaul": "^1.1.2",
         "workflow": "5.4.0",
@@ -2061,6 +2063,8 @@
     "unctx": ["unctx@3.0.1", "", { "peerDependencies": { "magic-string": ">=0.30.21", "oxc-parser": ">=0.140.0", "rolldown": "^1.1.5", "unplugin": "^3.3.0" }, "optionalPeers": ["magic-string", "oxc-parser", "rolldown", "unplugin"] }, "sha512-5RAt2etv7g362RXyd33R82gm9u/kbtQlpoaOs9Bgm4E32GRMJ0xjbZyvdxUTmiuHk3V1IQb1aUNrp5IWY+JaWw=="],
 
     "undici": ["undici@6.21.3", "", {}, "sha512-gBLkYIlEnSp8pFbT64yFgGE6UIB9tAkhukC23PmMDCe5Nd+cRqKxSjw5y54MK2AZMgZfJWMaNE4nYUHgi1XEOw=="],
+
+    "undici-dispatcher": ["undici@7.30.0", "", {}, "sha512-dkrQXeHSaoamnItlYbmzG0wFYrM0ZwDxCIg0A7aKjTyyhh9svRzCNFEzV+Vm05/yehjCzjDZ31KXfGEjYSztDQ=="],
 
     "undici-types": ["undici-types@6.21.0", "", {}, "sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ=="],
 

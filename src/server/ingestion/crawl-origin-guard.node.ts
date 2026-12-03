@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer, type Server } from "node:http";
+import { test } from "node:test";
+import { getGlobalDispatcher, setGlobalDispatcher } from "undici-dispatcher";
+import { guardCrawlDispatcher } from "./crawl-origin-guard";
+
+async function listen(server: Server, host: string) {
+  server.listen(0, host);
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  return "http://" + host + ":" + address.port;
+}
+
+test("Node fetch checks every redirect destination before opening a socket", async () => {
+  let blockedHits = 0;
+  const blocked = createServer((_request, reply) => {
+    blockedHits++;
+    reply.end("foreign");
+  });
+  const foreign = await listen(blocked, "127.0.0.2");
+  const supported = createServer((_request, reply) => reply.end("supported"));
+  const supportedOrigin = await listen(supported, "127.0.0.3");
+  const primary = createServer((request, reply) => {
+    if (request.url === "/foreign")
+      reply.writeHead(302, { location: foreign }).end();
+    else if (request.url === "/supported")
+      reply.writeHead(302, { location: supportedOrigin }).end();
+    else if (request.url === "/same")
+      reply.writeHead(302, { location: "/done" }).end();
+    else reply.end("allowed");
+  });
+  const source = await listen(primary, "127.0.0.1");
+  const dispatcher = getGlobalDispatcher();
+  try {
+    assert.equal(await (await fetch(source + "/foreign")).text(), "foreign");
+    assert.equal(blockedHits, 1);
+    setGlobalDispatcher(
+      guardCrawlDispatcher(dispatcher, (host) => host === "127.0.0.2"),
+    );
+    await assert.rejects(fetch(foreign));
+    await assert.rejects(fetch(source + "/foreign"));
+    assert.equal(blockedHits, 1);
+    assert.equal(await (await fetch(source + "/same")).text(), "allowed");
+    assert.equal(
+      await (await fetch(source + "/supported")).text(),
+      "supported",
+    );
+    const manual = await fetch(source + "/foreign", { redirect: "manual" });
+    assert.equal(manual.status, 302);
+    await manual.body?.cancel();
+    assert.equal(blockedHits, 1);
+  } finally {
+    setGlobalDispatcher(dispatcher);
+    for (const server of [primary, blocked, supported]) {
+      server.closeAllConnections();
+      server.close();
+    }
+  }
+});
