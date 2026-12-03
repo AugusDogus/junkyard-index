@@ -511,12 +511,57 @@ test("dashboard count receipts preserve source exclusions, yard scopes and the e
           yield* sql`SAVEPOINT stale_facets`;
           const verified = yield* Effect.forEach(queries, ([query]) => read(query));
           yield* sql`DELETE FROM search.facet_count WHERE source='ipullupull'`;
+          yield* sql`UPDATE search.default_count_receipt SET valid=false,groups=NULL`;
           const exact = yield* Effect.forEach(queries, ([query]) => read(query));
           expect(exact).toEqual(verified);
           expect(
             exact.map(({ nbHits, extraFullServiceCount }) => [nbHits, extraFullServiceCount]),
           ).toEqual(queries.map(([, count, extraCount]) => [count, extraCount]));
           yield* sql`ROLLBACK TO SAVEPOINT stale_facets`;
+        }),
+      );
+    }),
+  );
+});
+
+test("oldest full-service dashboard pages keep VIN ties across both service and date groups", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT oldest_ties`;
+          yield* sql`UPDATE search.vehicle SET service=CASE WHEN make='Ford' THEN 'both' ELSE 'full_service' END,
+            known=CASE WHEN year<2017 THEN 1 ELSE 0 END, arrival_ts=CASE WHEN year<2018 THEN 100 ELSE 200 END`;
+          yield* sql`UPDATE search.default_count_receipt SET valid=false,groups=NULL`;
+
+          const expected = yield* sql<{
+            vin: string;
+          }>`SELECT vin FROM search.vehicle WHERE source<>'allied'
+            AND service IN ('full_service','both') ORDER BY known DESC,arrival_ts ASC,vin`;
+
+          expect(expected.length).toBeGreaterThan(48);
+
+          for (let page = 0; page <= Math.ceil(expected.length / 24); page++) {
+            const params = new URLSearchParams({
+              yardTypes: "full_service",
+              sort: "oldest",
+              page: String(page),
+            });
+
+            const result = yield* searchDashboard(params, checkedSecond * 1000, {
+              tier: "lite",
+              hiddenSources: ["allied"],
+            });
+
+            expect(result.nbHits).toBe(expected.length);
+            expect(result.hits.map(({ vin }) => vin)).toEqual(
+              expected.slice(page * 24, (page + 1) * 24).map(({ vin }) => vin),
+            );
+          }
+
+          yield* sql`ROLLBACK TO SAVEPOINT oldest_ties`;
         }),
       );
     }),
