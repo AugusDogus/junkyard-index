@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { NextRequest } from "next/server";
 import { proxy, config } from "./proxy";
-import release from "./server/guest-pricing-release.json";
 
 describe("settings auth destination", () => {
   for (const path of [
@@ -48,6 +47,7 @@ describe("settings auth destination", () => {
           { url: "/pricing", headers: { rsc: "1" } },
           { url: "/pricing", headers: { "next-router-prefetch": "1" } },
           { url: "/pricing?_rsc=fixture" },
+          { url: "/_astro/public.CozDiqVv.css" },
         ];
         process.stdout.write(JSON.stringify(cases.map((value) => unstable_doesMiddlewareMatch({ config, ...value }))));
       `,
@@ -61,15 +61,8 @@ describe("settings auth destination", () => {
     ]);
     expect(errors).toBe("");
     expect(exitCode).toBe(0);
-    expect(output).toBe("[false,true,true,false,false,false]");
+    expect(output).toBe("[false,true,true,false,false,false,false]");
   });
-});
-
-test("only the approved pricing release assets have literal Proxy matchers", () => {
-  const assetMatchers = config.matcher.filter(
-    (entry) => typeof entry === "string" && entry.startsWith("/_astro/"),
-  );
-  expect(assetMatchers).toEqual(Object.keys(release.assets));
 });
 
 test("excludes Next Flight requests before Proxy normalization", async () => {

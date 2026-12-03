@@ -11,11 +11,7 @@ import { killeenDocument } from "./lib/killeen-slice";
  */
 export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;
-  if (
-    path === "/pricing" ||
-    path === "/api/dashboard/viewer" ||
-    path.startsWith("/_astro/")
-  ) {
+  if (path === "/pricing" || path === "/api/dashboard/viewer") {
     try {
       const { serveGuestPricing } = await import("./server/guest-pricing");
       return (await serveGuestPricing(request)) ?? NextResponse.next();
@@ -53,19 +49,6 @@ export const config = {
     "/",
     "/settings/:path*",
     "/api/dashboard/viewer",
-    // Next requires literal matchers. Keep this list in sync with the pricing release.
-    "/_astro/IoskeleyMono-Medium.BIFrFakf.woff2",
-    "/_astro/IoskeleyMono-Regular.BQBQpo9E.woff2",
-    "/_astro/PricingPlans.-PxmcgQQ.js",
-    "/_astro/Schema.DhzrHun3.js",
-    "/_astro/client.B4yf6zP8.js",
-    "/_astro/jsx-runtime.CoNu3EF9.js",
-    "/_astro/module.Ol8E3rjP.js",
-    "/_astro/preload-helper.C_TS3VOc.js",
-    "/_astro/public.CozDiqVv.css",
-    "/_astro/react-dom.bqWhRKGb.js",
-    "/_astro/react.-ZIcGxJ0.js",
-    "/_astro/rolldown-runtime.Dl_DZoUm.js",
     {
       source: "/pricing",
       missing: [
