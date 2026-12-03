@@ -4,7 +4,7 @@
     <img src="media/junkyard-index-icon.png" alt="Junkyard Index" width="112" height="112" />
   </a>
   <h1>Junkyard Index</h1>
-  <p>Search salvage yard inventory nationwide before the right donor vehicle is gone.</p>
+  <p>Search inventory from seven salvage yard sources in one place.</p>
   <p>
     <a href="https://junkyardindex.com/search">Search inventory</a>
     ·
@@ -12,13 +12,13 @@
   </p>
 </div>
 
-Junkyard Index combines inventory from self-service and full-service salvage yards into one fast, searchable index. Search for free, narrow results by vehicle and location, save searches, and receive alerts when new matches arrive.
+Junkyard Index combines inventory from self-service and full-service salvage yards into one searchable index. Searching is free. You can filter by vehicle and location, save searches, and get alerts when new matches arrive.
 
 ## Features
 
 - One search across seven salvage yard inventory sources
 - Filters for year, make, model, color, state, yard, and source
-- Fast, typo-tolerant results with shareable search URLs
+- Typo-tolerant search with shareable search URLs
 - Saved searches for repeat parts hunting
 - Email digests and Discord alerts for newly matched vehicles
 - Durable hourly ingestion with source validation and atomic inventory reconciliation
