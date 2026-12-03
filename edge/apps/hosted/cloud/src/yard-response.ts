@@ -5,29 +5,35 @@ import { renderYardView } from "@junkyard-index/marketing/yard-view";
 import { Clock, Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
-import { StoredYardContext, YardTaxonomy } from "./yard/stored-context.ts";
+import { AcceptedKilleenPublication } from "./infrastructure/killeen-document.ts";
+import { acceptedKilleenPublication, killeenPublicationProof } from "./yard/killeen-publication.ts";
+import { StoredYardContext, YardTaxon } from "./yard/stored-context.ts";
 
 const Lookup = Schema.Tuple([
   Schema.Struct({
     context: Schema.NullOr(StoredYardContext),
-    taxonomy: YardTaxonomy,
+    taxonomy: Schema.Array(YardTaxon),
     rows: Schema.Array(Vehicle),
+    publication: Schema.NullOr(AcceptedKilleenPublication),
   }),
 ]);
 
 export const readYardPage = Effect.fnUntraced(function* (
   path: string,
   route: NonNullable<ReturnType<typeof YardDetailRoute.parse>>,
+  mode: "canonical" | "proof" = "canonical",
 ) {
   const sql = yield* SqlClient.SqlClient;
 
   // One MVCC snapshot covers the page, taxonomy and physical-yard index scan.
   // No publication returns no row; a published unknown yard returns a null context.
-  const [{ context, taxonomy, rows }] = yield* Schema.decodeUnknownEffect(Lookup)(
-    yield* sql`SELECT p.taxonomy,c.context,
+  const publicationSql = mode === "proof" ? acceptedKilleenPublication(sql) : sql`NULL::jsonb`;
+
+  const [{ context, taxonomy, rows, publication }] = yield* Schema.decodeUnknownEffect(Lookup)(
+    yield* sql`SELECT p.taxonomy,c.context,${publicationSql} AS publication,
       coalesce((SELECT jsonb_agg(to_jsonb(v)) FROM inventory.vehicle v
         WHERE v.source=c.source AND v.location_code=c.code AND v.missing_since_at IS NULL),'[]'::jsonb) AS rows
-      FROM inventory.yard_page_publication p LEFT JOIN inventory.yard_page_context c ON c.path=${route.yard}`,
+      FROM inventory.current_yard_taxonomy p LEFT JOIN inventory.current_yard_context c ON c.path=${route.yard}`,
   );
 
   if (!context) return HttpServerResponse.empty({ status: 404 });
@@ -41,26 +47,25 @@ export const readYardPage = Effect.fnUntraced(function* (
   if (path !== resolved.canonical)
     return HttpServerResponse.empty({ status: 308, headers: { location: resolved.canonical } });
 
-  const model = YardPage.document(
-    context,
-    route,
-    taxonomy,
-    rows,
-    yield* Clock.currentTimeMillis,
-    "https://junkyardindex.com",
-  );
+  const now = yield* Clock.currentTimeMillis;
+  const model = YardPage.document(context, route, taxonomy, rows, now, "https://junkyardindex.com");
 
   if (!model) return HttpServerResponse.empty({ status: 404 });
+  const proof = publication ? killeenPublicationProof(model, rows, publication, now) : null;
+
+  if (mode === "proof" && proof === null) return HttpServerResponse.empty({ status: 503 });
+
   const html = yield* Effect.try(() => renderYardView(model));
 
-  return yield* HttpServerResponse.json(
-    {
-      title: model.title,
-      description: model.description,
-      canonical: model.canonical,
-      noIndexFollow: model.noIndexFollow,
-      html,
-    },
-    { headers: { "cache-control": "private, no-store" } },
-  );
+  const document = {
+    title: model.title,
+    description: model.description,
+    canonical: model.canonical,
+    noIndexFollow: model.noIndexFollow,
+    html,
+  };
+
+  return yield* HttpServerResponse.json(proof ? { ...document, proof } : document, {
+    headers: { "cache-control": "private, no-store" },
+  });
 });

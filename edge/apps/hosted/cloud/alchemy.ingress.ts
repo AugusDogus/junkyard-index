@@ -2,21 +2,34 @@ import { Stage } from "alchemy/Stage";
 import { Config, Effect, Option, Schema } from "effect";
 import { RehearsalOrigin } from "./src/infrastructure/marketing-ingress.ts";
 
-import { RolloutReadGrant } from "./src/infrastructure/rollout-read-grant.ts";
+import { KilleenReadGrant, RolloutReadGrant } from "./src/infrastructure/rollout-read-grant.ts";
 
 export const ingressBindings = Effect.gen(function* () {
   const stage = yield* Stage;
 
   if (stage === "parallel") {
-    const grant = yield* Config.option(Config.NonEmptyString("JUNKYARD_ROLLOUT_READ_GRANT"));
+    const rollout = yield* Config.option(Config.NonEmptyString("JUNKYARD_ROLLOUT_READ_GRANT"));
+    const killeen = yield* Config.option(Config.NonEmptyString("JUNKYARD_KILLEEN_READ_GRANT"));
+    const bindings: Record<string, string> = {};
 
-    if (Option.isNone(grant)) return {};
+    if (Option.isSome(rollout)) {
+      const value = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(RolloutReadGrant))(
+        rollout.value,
+      );
 
-    const value = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(RolloutReadGrant))(
-      grant.value,
-    );
+      bindings.JUNKYARD_ROLLOUT_READ_GRANT = JSON.stringify(value);
+    }
 
-    return { JUNKYARD_ROLLOUT_READ_GRANT: JSON.stringify(value) };
+    if (Option.isSome(killeen)) {
+      const value = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(KilleenReadGrant))(
+        killeen.value,
+        { onExcessProperty: "error" },
+      );
+
+      bindings.JUNKYARD_KILLEEN_READ_GRANT = JSON.stringify(value);
+    }
+
+    return bindings;
   }
 
   if (stage === "production") return { JUNKYARD_READ_INGRESS: "production" };

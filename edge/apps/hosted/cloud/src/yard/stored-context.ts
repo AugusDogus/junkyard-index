@@ -5,13 +5,13 @@ const fields = YardContextInput.fields;
 const text = Schema.NullOr(Schema.String);
 const taxon = Schema.Struct({ name: Schema.NonEmptyString, slug: Schema.NonEmptyString });
 
-export const YardTaxonomy = Schema.NonEmptyArray(
-  Schema.Struct({
-    ...taxon.fields,
-    key: Schema.NonEmptyString,
-    models: Schema.Array(taxon),
-  }),
-);
+export const YardTaxon = Schema.Struct({
+  ...taxon.fields,
+  key: Schema.NonEmptyString,
+  models: Schema.Array(taxon),
+});
+
+export const YardTaxonomy = Schema.NonEmptyArray(YardTaxon);
 
 const publicPath = Schema.String.check(Schema.isPattern(/^\/junkyards\/[a-z0-9-]+\/[a-z0-9-]+$/u));
 

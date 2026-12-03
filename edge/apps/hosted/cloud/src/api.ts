@@ -10,6 +10,7 @@ import { Account } from "./infrastructure/account-worker.ts";
 import { resolveSearchViewer } from "./dashboard-viewer.ts";
 import { dashboardSearchResponse } from "./dashboard-search.ts";
 import { readYardPage } from "./yard-response.ts";
+import { killeenDocumentPath } from "./infrastructure/killeen-document.ts";
 import { ByteSize, Config, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -148,7 +149,12 @@ export default Api.make(
         const catalog = read ? sitemapKind(path) : null;
         const slug = read ? legacyInventorySlug(path) : undefined;
 
-        const yard = read ? YardDetailRoute.parse(path) : null;
+        const proofPath = killeenDocumentPath(path);
+
+        if (proofPath && (caller !== "marketing" || url.search || req.headers.cookie !== undefined))
+          return HttpServerResponse.empty({ status: 404 });
+
+        const yard = read ? YardDetailRoute.parse(proofPath ?? path) : null;
 
         if (
           !browse &&
@@ -200,7 +206,7 @@ export default Api.make(
           );
 
         const directory = yard
-          ? readYardPage(path, yard)
+          ? readYardPage(proofPath ?? path, yard, proofPath ? "proof" : "canonical")
           : slug
             ? readLegacyInventory(slug)
             : catalog === "cars"

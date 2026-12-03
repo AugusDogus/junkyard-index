@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { permitsRolloutRead, readRolloutGrant } from "./rollout-read-grant.ts";
+import {
+  permitsKilleenRead,
+  permitsRolloutRead,
+  readKilleenGrant,
+  readRolloutGrant,
+} from "./rollout-read-grant.ts";
 
 test("a private browser grant admits only the recorded guest requests for fifteen minutes", () => {
   const origin = "https://example.augusdogus.workers.dev";
@@ -112,4 +117,68 @@ test("a rollout grant can name exact map, directory and pricing pages", () => {
   ]) {
     expect(read("/pricing", ["/pricing", page])).toBe(false);
   }
+});
+
+test("the document grant is limited to two cookie-free paths on the private origin", () => {
+  const origin = "https://example.augusdogus.workers.dev";
+  const token = "test-scoped-server-reader";
+  const path = "/_internal/killeen-document";
+  const time = 42;
+  const until = time + 24 * 3600000;
+
+  const grant = JSON.stringify({
+    origin,
+    issuedAt: time,
+    expiresAt: until,
+    sha256: createHash("sha256").update(token).digest("hex"),
+  });
+
+  const read = (
+    target: string,
+    {
+      method = "GET",
+      now = time,
+      cookie,
+      authorization = "Bearer " + token,
+      configuration = grant,
+    }: {
+      method?: string;
+      now?: number;
+      cookie?: string;
+      authorization?: string;
+      configuration?: string;
+    } = {},
+  ) =>
+    permitsKilleenRead(
+      readKilleenGrant(configuration),
+      new URL(target, origin),
+      method,
+      cookie,
+      authorization,
+      now,
+    );
+
+  expect(read(path)).toBe(true);
+  expect(read(path + "/page/2", { method: "HEAD", now: until - 1 })).toBe(true);
+
+  for (const target of [
+    path + "/",
+    path + "/page/1",
+    path + "/page/3",
+    path + "?page=2",
+    "/junkyards/texas/195-used-auto-parts-killeen",
+    "/junkyards/texas/195-used-auto-parts-killeen/page/2",
+    "/_astro/site.css",
+    "/api/status",
+    "https://another.augusdogus.workers.dev" + path,
+  ])
+    expect(read(target)).toBe(false);
+
+  expect(read(path, { now: time - 1 })).toBe(false);
+  expect(read(path, { now: until })).toBe(false);
+  expect(read(path, { method: "POST" })).toBe(false);
+  expect(read(path, { cookie: "" })).toBe(false);
+  expect(read(path, { cookie: "user=buyer" })).toBe(false);
+  expect(read(path, { authorization: "Bearer other" })).toBe(false);
+  expect(read(path, { configuration: "" })).toBe(false);
 });

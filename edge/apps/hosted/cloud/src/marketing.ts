@@ -1,7 +1,12 @@
 import { donorPhotos } from "./photos/bucket.ts";
 import { photoPrefix } from "./photos/donor-photo.ts";
 import { preservedPhotoResponse } from "./photos/photo-response.ts";
-import { permitsRolloutRead, readRolloutGrant } from "./infrastructure/rollout-read-grant.ts";
+import {
+  permitsKilleenRead,
+  permitsRolloutRead,
+  readKilleenGrant,
+  readRolloutGrant,
+} from "./infrastructure/rollout-read-grant.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { ingressBindings } from "../alchemy.ingress.ts";
 import {
@@ -24,6 +29,7 @@ import { getSessionCookie } from "better-auth/cookies";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
+import { killeenDocumentPath, serveKilleenDocument } from "./infrastructure/killeen-document.ts";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
 import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-location.ts";
 import { dashboardAssets, dashboardSite } from "../alchemy.dashboard-assets.ts";
@@ -108,7 +114,23 @@ const serve = Effect.fnUntraced(function* (
 
   if (path === "/api/buyer-telemetry") return yield* buyerTelemetryResponse;
 
-  if (stage === "private") {
+  const proofPath = killeenDocumentPath(path);
+
+  if (proofPath) {
+    if (stage !== "private") return HttpServerResponse.empty({ status: 404 });
+
+    if (
+      !permitsKilleenRead(
+        readKilleenGrant(env.JUNKYARD_KILLEEN_READ_GRANT),
+        url,
+        request.method,
+        request.headers.cookie,
+        request.headers.authorization,
+        yield* Clock.currentTimeMillis,
+      )
+    )
+      return HttpServerResponse.empty({ status: 401 });
+  } else if (stage === "private") {
     if (
       !(yield* hasOracleAccess(request.headers.authorization)) &&
       !permitsRolloutRead(
@@ -414,7 +436,7 @@ const serve = Effect.fnUntraced(function* (
 
   const assets = yield* decodeBinding(env.ASSETS);
 
-  if (YardDetailRoute.parse(path)) {
+  if (proofPath || YardDetailRoute.parse(path)) {
     const lookup = yield* api.readInventory(new Request(url, { redirect: "manual" }));
 
     if (lookup.status === 200) {
@@ -442,10 +464,12 @@ const serve = Effect.fnUntraced(function* (
 
       if (page === null) return HttpServerResponse.empty({ status: 503 });
 
-      return HttpServerResponse.html(request.method === "HEAD" ? "" : page);
+      return proofPath
+        ? yield* serveKilleenDocument(request.method, proofPath, shell, page, model)
+        : HttpServerResponse.html(request.method === "HEAD" ? "" : page);
     }
 
-    if (lookup.status !== 404) return HttpServerResponse.fromWeb(lookup);
+    if (proofPath || lookup.status !== 404) return HttpServerResponse.fromWeb(lookup);
   }
 
   const model = /^\/cars\/([^/]+)\/([^/]+)$/u.exec(path);
@@ -582,7 +606,15 @@ export default Marketing.make(
         )
           return response;
 
-        return HttpServerResponse.setHeader(response, "cache-control", "private, no-store");
+        const uncached = HttpServerResponse.setHeader(
+          response,
+          "cache-control",
+          "private, no-store",
+        );
+
+        return killeenDocumentPath(url.pathname)
+          ? HttpServerResponse.setHeader(uncached, "x-robots-tag", "noindex, nofollow")
+          : uncached;
       }),
     };
   }),
