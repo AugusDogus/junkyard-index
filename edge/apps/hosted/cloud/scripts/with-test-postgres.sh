@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 pg_bin="${PG_BINDIR:-$(pg_config --bindir)}"
-db_dir="$(mktemp -d /tmp/jyi-postgres.XXXXXXXX)"
+db_dir="$(mktemp -d "${TEST_PG_TMPDIR:-/tmp}/jyi-postgres.XXXXXXXX")"
 cleanup() {
   if [[ -f "$db_dir/data/postmaster.pid" ]]; then
     "$pg_bin/pg_ctl" -D "$db_dir/data" -m immediate -w stop >/dev/null || return 1
