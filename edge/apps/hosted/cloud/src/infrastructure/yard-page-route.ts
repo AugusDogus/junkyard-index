@@ -3,13 +3,17 @@ import { KilleenDocumentProof } from "./killeen-document.ts";
 
 // The API returns React server markup from the authenticated Worker binding.
 // Astro owns the document head, navigation, assets and photo fallback script.
-export const YardDocument = Schema.Struct({
+export const YardHead = Schema.Struct({
   title: Schema.NonEmptyString,
   description: Schema.String,
   canonical: Schema.String.check(
     Schema.isPattern(/^\/junkyards\/[a-z0-9-]+\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/u),
   ),
   noIndexFollow: Schema.Boolean,
+});
+
+export const YardDocument = Schema.Struct({
+  ...YardHead.fields,
   html: Schema.NonEmptyString,
   proof: Schema.optionalKey(KilleenDocumentProof),
 });

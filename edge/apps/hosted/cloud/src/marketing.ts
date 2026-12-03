@@ -33,6 +33,7 @@ import { Slug } from "@junkyard-index/inventory/slug";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
 import { killeenDocumentPath, serveKilleenDocument } from "./infrastructure/killeen-document.ts";
+import { serveYardRedirect } from "./infrastructure/yard-redirect.ts";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
 import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-location.ts";
 import { dashboardAssets, dashboardSite } from "../alchemy.dashboard-assets.ts";
@@ -453,7 +454,16 @@ const serve = Effect.fnUntraced(function* (
     const lookupUrl = new URL(url);
 
     if (yard) lookupUrl.pathname = yard.path;
-    const lookup = yield* api.readInventory(new Request(lookupUrl, { redirect: "manual" }));
+
+    const lookup = yield* api.readInventory(
+      new Request(lookupUrl, {
+        redirect: "manual",
+        headers: { accept: "application/vnd.junkyard.yard-head+json" },
+      }),
+    );
+
+    if (yard && !proofPath && lookup.status === 308)
+      return yield* serveYardRedirect(lookup, assets, url, request.method);
 
     if (lookup.status === 200) {
       const wire = yield* Effect.tryPromise({
