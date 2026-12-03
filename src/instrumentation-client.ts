@@ -4,6 +4,7 @@
 import { Analytics } from "~/lib/analytics";
 import { AnalyticsEvents } from "~/lib/analytics-events";
 import { ErrorReporting } from "~/lib/error-reporting";
+import { takePricingCta } from "~/lib/pricing-cta-handoff";
 import {
   RouterTransitions,
   type RouterTransition,
@@ -12,6 +13,19 @@ import { SearchQueryMeter, searchQueryMeter } from "~/lib/search-query-meter";
 
 ErrorReporting.start();
 Analytics.start();
+
+const pricingAnalyticsToken = process.env.NEXT_PUBLIC_POSTHOG_KEY;
+if (pricingAnalyticsToken) {
+  const location = takePricingCta(
+    new URL(window.location.href),
+    pricingAnalyticsToken,
+  );
+  if (location)
+    Analytics.capture(AnalyticsEvents.PRICING_CTA_CLICKED, {
+      source_page: "pricing",
+      cta_location: location,
+    });
+}
 
 // One event per page view with the Algolia requests and queries the browser
 // sent, so quota spend is attributable (docs/runbooks/search-quota.md).
