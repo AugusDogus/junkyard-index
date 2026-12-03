@@ -222,6 +222,9 @@ function advance(
   const phase = phases[phaseIndex];
   if (!phase)
     throw new Error("Pipes control advanced beyond the terminal phase");
+  // Inspected directly first so a terminal rejection keeps its transient
+  // mark; checkpoint schema validation keeps only its message.
+  if (phase === "complete") inspectPipesCursor({ ...progress, phase });
   return {
     kind: "advanced",
     cursor: PipesCursor.checkpoint({ ...progress, phase }),
