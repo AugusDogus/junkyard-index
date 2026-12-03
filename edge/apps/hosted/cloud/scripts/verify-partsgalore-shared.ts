@@ -156,7 +156,10 @@ const verify = Effect.gen(function* () {
   assert.equal(receipt.accepted, vins.length);
   assert.deepEqual(yield* publishSourceCensus(identity), receipt);
 
-  const membership = yield* sql<{ vin: string }>`SELECT vin FROM search.vehicle
+  const membership = yield* sql<{
+    vin: string;
+    locationCode: string;
+  }>`SELECT vin,location_code AS "locationCode" FROM search.vehicle
     WHERE source='partsgalore' ORDER BY vin`;
   assert.deepEqual(membership.map(({ vin }) => vin).sort(), vins);
 
@@ -217,6 +220,12 @@ const verify = Effect.gen(function* () {
 
   console.log(
     JSON.stringify({
+      bodySha256: sha256(html),
+      membershipSha256: sha256(
+        JSON.stringify(
+          membership.map(({ vin, locationCode }) => JSON.stringify([vin, locationCode])).sort(),
+        ),
+      ),
       published: receipt.accepted,
       successDayRequests: 1,
       failureScenarios: 3,
