@@ -129,8 +129,9 @@ async function requestOnce(
   const attemptId = randomUUID();
   const startedAt = Date.now();
   const args = [
+    "--disable", // Ignore curlrc so the fixed-origin request cannot gain redirects.
     // Passive census evidence accounts for exactly one curl transfer per attempt.
-    ...(passive ? ["--disable", "--http1.1"] : []),
+    ...(passive ? ["--http1.1"] : []),
     "--max-time",
     "45",
     "--silent",

@@ -74,6 +74,31 @@ test("every session is created with the timeout its lease outlives", async () =>
   ]);
 });
 
+test("an enrolled ordinary host prevents Hyperbrowser session creation", async () => {
+  const original = {
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    URGIIS_ORDINARY_SENDERS: process.env.URGIIS_ORDINARY_SENDERS,
+  };
+  process.env.VERCEL_ENV = "production";
+  process.env.URGIIS_ORDINARY_SENDERS = JSON.stringify({
+    day: new Date().toISOString().slice(0, 10),
+    senders: { stroud: "cloudflare" },
+  });
+  const create = async () => {
+    throw new Error("Unexpected session creation");
+  };
+  try {
+    await expect(
+      HyperbrowserSessions.create({ sessions: { create } }, {}),
+    ).rejects.toThrow("No browser was opened");
+  } finally {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 test("every ingestion module that creates a Hyperbrowser session takes the session lease", () => {
   const sources = readdirSync(import.meta.dir)
     .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
