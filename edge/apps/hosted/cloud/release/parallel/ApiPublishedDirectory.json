@@ -1,0 +1,20 @@
+{
+  "compatibility": {
+    "date": "2026-09-08",
+    "flags": ["nodejs_compat", "new_module_registry"]
+  },
+  "nativeBundleHash": "5ce6048804310d309404d8fd3ad31192559a7c29dce1ace6dcd6b3cddfb3e534",
+  "main": "api.js",
+  "modules": [
+    {
+      "path": "api.js",
+      "bytes": 952686,
+      "sha256": "831153247fc68e087eff1289326bbb281c2eeecf9be7a6276aa621dd321d2cc8"
+    },
+    {
+      "path": "api.js.map",
+      "bytes": 6744827,
+      "sha256": "22e36581d6a24bb8c61115ebfa0ccac5725e5caab5e81ce392f05f97592bc8bb"
+    }
+  ]
+}

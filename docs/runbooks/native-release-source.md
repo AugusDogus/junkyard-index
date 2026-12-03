@@ -11,6 +11,7 @@ These pins describe the captured private deployment at the listed revisions. Re-
 | Api | `d92a6b501ff3fa5243e7b8ad457d72ea6f0b94bf` ([#746](https://github.com/AugusDogus/junkyard-index/pull/746)) | `3de24579-de79-4e79-9a63-cd032f49d897`, `junkyard-index-rewrite-api-parallel-cyjpvtea7bqn7ohh` |
 | Marketing | Same #746 source | `d02a4ff1-b526-4b9a-a20d-69b751fd16eb`, `junkyard-index-rewrite-marketiyjk5vy26bvktdysnj7xiotj5` |
 | Api with source pauses | `9f6805a488c0e3c4fead40215e4b6f1b4687397a` | `e360a3c3-659d-4e3c-9e76-b9435a7674ba`, manifest `ApiSourcePause.json` |
+| Api with the published yard directory and account-aware filters | `f4e4387dd2f10d3304ca6f77908ce2f5069ca806` ([#797](https://github.com/AugusDogus/junkyard-index/pull/797)) | `24532e02-0bb4-41cb-b22a-6620a783e0db`, manifest `ApiPublishedDirectory.json` |
 | Marketing pricing overlay | `9a8c9de95bde8c6aedc7398305542b39fafd8441` ([#762](https://github.com/AugusDogus/junkyard-index/pull/762)) | `7953fc74-5526-4c24-a717-88897de6f233`, manifest `MarketingPricing.json` |
 | Marketing with encoded directory URLs | `61cb229e7134e1c64bc957cdca4f6094956365e2` ([#798](https://github.com/AugusDogus/junkyard-index/pull/798)) | `97d3141c-a958-41f0-b711-fb733a24f932`, manifest `MarketingDirectoryUrls.json` |
 | Status routes | `f8db6cee5d91c91a4607650499ddec52635cd78d` ([#717](https://github.com/AugusDogus/junkyard-index/pull/717)), included in the #746 pair | API and Marketing, with no separate status Worker |
@@ -129,3 +130,5 @@ bun run plan --stage parallel --no-input \
 ```
 
 The unfiltered `parallel` preview reported one Worker update, one deletion and two new bindings. The staged API still declares `Account` and `JUNKYARD_CUSTOMER_ALERTS_ENABLED`. `DashboardAssetPublisher` is an interrupted account API token state row with status `creating` and no recorded provider identity. Resolve the API release and token custody before considering an unfiltered apply.
+
+The December 3 API release added the binding to the existing Account service. Its scoped plan updated Api and created Api/Account. The verification plan then reported no changes. The preceding API version and its module manifest are listed above for rollback.
