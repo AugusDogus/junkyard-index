@@ -58,7 +58,11 @@ export function pypArchiveWriter(
   };
 }
 
-export function collectPypNative(runId: string, write: Write) {
+export function collectPypNative(
+  runId: string,
+  captureDay: string,
+  write: Write,
+) {
   const work = new Set<Promise<void>>();
   let inFlight = 0;
   let directory: Receipt | undefined;
@@ -69,7 +73,9 @@ export function collectPypNative(runId: string, write: Write) {
   // stretch the ordinary request cadence or accumulate a full source run in RAM.
   async function capture(response: PypNativeResponse) {
     if (incomplete) return;
+    const day = new Date(response.receivedAt).toISOString().slice(0, 10);
     if (
+      day !== captureDay ||
       inFlight + response.body.byteLength > 16 * 1024 * 1024 ||
       work.size >= 4
     ) {
@@ -98,14 +104,7 @@ export function collectPypNative(runId: string, write: Write) {
     }
     inFlight += body.byteLength;
     const task = Promise.resolve()
-      .then(() =>
-        write(
-          new Date(receivedAt).toISOString().slice(0, 10),
-          "bodies",
-          ref.sha256,
-          body,
-        ),
-      )
+      .then(() => write(day, "bodies", ref.sha256, body))
       .catch(() => {
         incomplete = true;
       })
