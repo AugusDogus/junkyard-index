@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { subscribe } from "node:diagnostics_channel";
+import { channel } from "node:diagnostics_channel";
 import { z } from "zod";
 
 // Undici can send on a pooled socket outside the original fetch context.
@@ -24,12 +24,19 @@ const description = z.object({
 const headers = z.object({
   response: z.object({ statusCode: z.number().int() }),
 });
+// Bun weakly references named channels, even while they have subscribers.
+const channels = {
+  create: channel("undici:request:create"),
+  sendHeaders: channel("undici:client:sendHeaders"),
+  headers: channel("undici:request:headers"),
+  trailers: channel("undici:request:trailers"),
+};
 let installed = false;
 
 function install() {
   if (installed) return;
   installed = true;
-  subscribe("undici:request:create", (event) => {
+  channels.create.subscribe((event) => {
     const trace = current.getStore();
     if (!trace) return;
     const m = message.safeParse(event);
@@ -49,14 +56,14 @@ function install() {
     const m = message.safeParse(e);
     return m.success ? flights.get(m.data.request) : undefined;
   };
-  subscribe("undici:client:sendHeaders", (e) => {
+  channels.sendHeaders.subscribe((e) => {
     const t = traceOf(e);
     if (t) {
       t.sends++;
       t.sentAt = Date.now();
     }
   });
-  subscribe("undici:request:headers", (e) => {
+  channels.headers.subscribe((e) => {
     const t = traceOf(e);
     const h = t && headers.safeParse(e);
     if (t && h?.success && h.data.response.statusCode >= 200) {
@@ -64,7 +71,7 @@ function install() {
       t.receivedAt = Date.now();
     }
   });
-  subscribe("undici:request:trailers", (e) => {
+  channels.trailers.subscribe((e) => {
     const t = traceOf(e);
     if (t) t.finishedAt = Date.now();
   });
