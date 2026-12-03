@@ -17,7 +17,7 @@ export const openSourceCensus = Effect.fnUntraced(function* (input: CensusPlan) 
 
   if (
     (plan.explicitlyObservedVins !== undefined &&
-      (plan.source !== "vinplus" ||
+      ((plan.source !== "vinplus" && plan.source !== "tritown") ||
         new Set(plan.explicitlyObservedVins).size !== plan.explicitlyObservedVins.length)) ||
     yards.size !== plan.yards.length ||
     new Date(plan.startedAt).toISOString().slice(0, 10) !== plan.day

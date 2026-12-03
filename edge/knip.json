@@ -15,6 +15,7 @@
         "alchemy.chesterfield.ts",
         "alchemy.vinplus.ts",
         "scripts/build-chesterfield-publisher.ts",
+        "scripts/build-tritown-publisher.ts",
         "scripts/build-vinplus-publisher.ts"
       ]
     }

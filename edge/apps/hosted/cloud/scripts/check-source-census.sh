@@ -5,4 +5,5 @@ export PG_MIGRATION_URL="postgresql://$(id -un)@localhost/postgres?host=$TEST_PG
 bun src/migrate.ts >/dev/null
 bun src/migrate.ts >/dev/null
 bun run verify:source-census
+bun test src/tritown/postgres.test.ts
 bun test src/vinplus/observation.test.ts

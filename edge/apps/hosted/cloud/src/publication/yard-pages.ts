@@ -40,6 +40,13 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
       return keepsChesterfieldVin(old);
     case "hollanderstores":
       return old === "alshned" || keepsBristolVin(old, missing);
+    case "tritown":
+      return (
+        keepsChesterfieldVin(old) ||
+        old === "upullitne" ||
+        old === "chesterfield" ||
+        old === "utpap"
+      );
     case "vinplus":
       return higherPriorityThanVinplus.has(old) || keepsBristolVin(old, missing);
   }
