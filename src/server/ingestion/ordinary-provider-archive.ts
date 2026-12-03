@@ -1,3 +1,4 @@
+import { validateTritownChunkDocuments } from "./tritown-chunk-documents";
 import { vinplusPublicReceiptSource } from "./vinplus-public-receipt-targets";
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
@@ -135,7 +136,7 @@ function verifyAttempt(
       attempt.requestSha256 !== ordinaryProviderDigest(""),
       attempt.yard,
     ) ||
-    (vinplusPublicReceiptSource(source) &&
+    ((source === "tritown" || vinplusPublicReceiptSource(source)) &&
       document !== null &&
       status !== 200) ||
     (source === "northwest" &&
@@ -171,7 +172,9 @@ function verifyAttempt(
       );
   } else if (
     document &&
-    (run.source === "fenix" || run.source === "weberbrothers")
+    (run.source === "tritown" ||
+      run.source === "fenix" ||
+      run.source === "weberbrothers")
   )
     throw new Error("Private provider archive lacks native UTF-8 evidence.");
 }
@@ -241,6 +244,8 @@ export function compileOrdinaryProviderArchive(
       throw new Error(
         "Private provider archive has a gap or conflicting checkpoint.",
       );
+    if (run.source === "tritown")
+      validateTritownChunkDocuments(chunk.attempts, pages, next.pagesAfter);
     let received = 0;
     let bytes = 0;
     for (const attempt of chunk.attempts) {

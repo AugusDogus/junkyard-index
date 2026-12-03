@@ -6,7 +6,8 @@ import {
 } from "./inventory-html";
 import { TRITOWN_ORIGIN, TRITOWN_YARD } from "./tritown-yard-metadata";
 
-export const TRITOWN_MAX_PAGES = 2_000;
+import { TRITOWN_MAX_PAGES } from "./tritown-target";
+export { TRITOWN_MAX_PAGES } from "./tritown-target";
 export const TRITOWN_PAGE_SIZE = 5;
 export interface TritownContext {
   nonce: string;
