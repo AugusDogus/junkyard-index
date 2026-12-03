@@ -6,6 +6,7 @@ import {
 } from "./provider-http-client";
 import { isImportapartDonorUrl } from "./importapart-parser";
 import { importapartCatalogUrl } from "./importapart-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class ImportapartProviderError extends Data.TaggedError(
   "ImportapartProviderError",
@@ -54,7 +55,7 @@ function page(url: string, gate: ProviderRequestGate) {
       },
     });
   }).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new ImportapartProviderError({ operation: url, cause }),
     ),
   );

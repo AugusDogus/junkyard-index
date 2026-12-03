@@ -6,6 +6,7 @@ import {
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { MCCAULEY_CURRENT, MCCAULEY_INDEX } from "./mccauley-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class MccauleyProviderError extends Data.TaggedError(
   "MccauleyProviderError",
@@ -71,7 +72,7 @@ export function fetchMccauleyPage(url: string, gate: ProviderRequestGate) {
       );
     return html;
   }).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new MccauleyProviderError({ operation: url, cause }),
     ),
   );

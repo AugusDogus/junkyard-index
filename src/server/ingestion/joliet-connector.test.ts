@@ -1,5 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect, Either } from "effect";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
 import { z } from "zod";
 import { soakJolietInventory } from "../../../scripts/soak-joliet";
 import { fetchJolietContext } from "./joliet-client";
@@ -1090,7 +1094,6 @@ test.each<ResponseInit>([
     status: 200,
     headers: { "content-type": "text/html", "content-length": "1" },
   },
-  { status: 429, headers: { "content-type": "text/html" } },
 ])(
   "Joliet rejects incomplete HTTP boundaries without retry (%#)",
   async (init) => {
@@ -1099,6 +1102,23 @@ test.each<ResponseInit>([
     expect(requests).toEqual(["owner"]);
   },
 );
+test("Joliet HTTP 429 defers the chunk without retry", async () => {
+  const requests = mock({
+    response: (body) =>
+      new Response(body, {
+        status: 429,
+        headers: { "content-type": "text/html" },
+      }),
+  });
+  const error = await run().then(
+    () => null,
+    (cause: unknown) => cause,
+  );
+  expect(ProviderChunkClock.deferralOf(error)).toBeInstanceOf(
+    ProviderRefusedDeferred,
+  );
+  expect(requests).toEqual(["owner"]);
+});
 test("Joliet rejects foreign response destinations without retry", async () => {
   const requests = mock({
     response: (body) => {

@@ -17,6 +17,7 @@ import {
   clearsalvageCatalogPage,
   isClearsalvageDonorUrl,
 } from "./clearsalvage-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class ClearsalvageProviderError extends Data.TaggedError(
   "ClearsalvageProviderError",
@@ -138,7 +139,7 @@ function read<A>(
       });
     }),
   ).pipe(
-    Effect.mapError((cause) =>
+    ProviderChunkClock.wrapFailure((cause) =>
       cause instanceof ClearsalvageProviderError ||
       cause instanceof ClearsalvageBlockedError
         ? cause

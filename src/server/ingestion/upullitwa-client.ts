@@ -15,6 +15,7 @@ import {
   UPULLITWA_MAX_PAGES_PER_YARD,
   UpullitwaYardIdSchema,
 } from "./upullitwa-cursor";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export const UPULLITWA_ORIGIN = "https://go2upullit.com";
 const INVENTORY_PATH = "/inventory/ANY/ANY/";
@@ -369,7 +370,7 @@ export function fetchUpullitwaPage(
             catch: (cause) => cause,
           }),
         ),
-        Effect.mapError(
+        ProviderChunkClock.wrapFailure(
           (cause) => new UpullitwaProviderError({ operation, cause }),
         ),
       ),

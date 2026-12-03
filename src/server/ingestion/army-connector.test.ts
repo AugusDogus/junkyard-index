@@ -1,5 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
 import { streamArmyInventoryWithRequestGate } from "./army-connector";
 import { ArmyCursor, ArmyCursorSchema } from "./army-cursor";
 import {
@@ -82,7 +86,6 @@ const responseBoundaries: ResponseInit[] = [
     headers: { "content-type": "text/html", "content-range": "bytes 0-10/100" },
   },
   { status: 403, headers: { "content-type": "text/html" } },
-  { status: 429, headers: { "content-type": "text/html" } },
   { status: 503, headers: { "content-type": "text/html" } },
   { status: 200, headers: { "content-type": "application/json" } },
   {
@@ -118,6 +121,36 @@ test.each(responseBoundaries)(
     expect(requests()).toBe(1);
   },
 );
+
+test("Army HTTP 429 defers the chunk once before callbacks", async () => {
+  const requests = mockInventory(
+    armyTestPage(),
+    (body) =>
+      new Response(body, {
+        status: 429,
+        headers: { "content-type": "text/html" },
+      }),
+  );
+  let callbacks = 0;
+  const callback = () =>
+    Effect.sync(() => {
+      callbacks++;
+    });
+  const error = await Effect.runPromise(
+    streamArmyInventoryWithRequestGate(
+      { onBatch: callback, onYards: callback },
+      gate,
+    ),
+  ).then(
+    () => null,
+    (cause: unknown) => cause,
+  );
+  expect(ProviderChunkClock.deferralOf(error)).toBeInstanceOf(
+    ProviderRefusedDeferred,
+  );
+  expect(callbacks).toBe(0);
+  expect(requests()).toBe(1);
+});
 
 test("Army blocks redirects, invalid UTF-8, broken bodies and network failures without retrying", async () => {
   const responses: readonly ((body: string) => Response)[] = [

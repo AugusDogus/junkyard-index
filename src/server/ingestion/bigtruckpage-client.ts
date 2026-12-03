@@ -8,6 +8,7 @@ import {
   BIGTRUCKPAGE_YARD,
   bigtruckpageCatalogUrl,
 } from "./bigtruckpage-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class BigtruckpageProviderError extends Data.TaggedError(
   "BigtruckpageProviderError",
@@ -57,7 +58,7 @@ function page(url: string, gate: ProviderRequestGate) {
       },
     });
   }).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new BigtruckpageProviderError({ operation: url, cause }),
     ),
   );

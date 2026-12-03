@@ -5,6 +5,7 @@ import {
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { AWAP_ABOUT, awapCatalogPage } from "./awap-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class AwapProviderError extends Data.TaggedError("AwapProviderError")<{
   operation: string;
@@ -71,7 +72,7 @@ export function fetchAwapPage(url: string, gate: ProviderRequestGate) {
       });
     }),
   ).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new AwapProviderError({ operation: url, cause }),
     ),
   );

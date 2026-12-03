@@ -16,6 +16,7 @@ import {
   parseWhitebradstreetPage,
 } from "./whitebradstreet-parser";
 import { WHITEBRADSTREET_CATALOG } from "./whitebradstreet-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class WhitebradstreetProviderError extends Data.TaggedError(
   "WhitebradstreetProviderError",
@@ -161,7 +162,7 @@ function read(
         readIPullUPullResponseText(response, "White & Bradstreet HTML", signal),
     });
   }).pipe(
-    Effect.mapError((cause) => {
+    ProviderChunkClock.wrapFailure((cause) => {
       if (cause instanceof ProviderFailure && cause.refusal?.status === 429) {
         const retryAfterMs = cause.refusal.retryAfterMs ?? 0;
         return new WhitebradstreetRateLimitedError({

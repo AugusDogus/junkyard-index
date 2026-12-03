@@ -8,6 +8,7 @@ import {
   RIGHTWAY_ORIGIN,
   RIGHTWAY_SCRIPT_PATH,
 } from "./rightway-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class RightwayProviderError extends Data.TaggedError(
   "RightwayProviderError",
@@ -63,7 +64,7 @@ export function fetchRightwayPage(
         readIPullUPullResponseText(response, "Rightway " + path, signal),
     });
   }).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new RightwayProviderError({ operation: path, cause }),
     ),
   );

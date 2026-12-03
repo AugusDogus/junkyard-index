@@ -1,9 +1,10 @@
 import { findUpullRPartsYard } from "./upullrparts-yard-metadata";
-import { Data, Effect, Schema } from "effect";
+import { Data, Schema } from "effect";
 import {
   fetchProviderJson,
   type ProviderRequestGate,
 } from "./provider-http-client";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export const UPULLRPARTS_INVENTORY_URL = "https://upullrparts.com/inventory/";
 export const UPULLRPARTS_API_URL =
@@ -95,7 +96,11 @@ function fetchUpullRPartsJson<A, I>(
     },
     requestGate,
     retry: { retryLimit, retryNetworkErrors: false, jitter: false },
-  }).pipe(Effect.mapError((cause) => new UpullRPartsProviderError({ cause })));
+  }).pipe(
+    ProviderChunkClock.wrapFailure(
+      (cause) => new UpullRPartsProviderError({ cause }),
+    ),
+  );
 }
 
 /**

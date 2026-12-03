@@ -14,6 +14,7 @@ import {
   pickapartvaPageUrl,
   pickapartvaSearchTarget,
 } from "./pickapartva-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class PickapartvaProviderError extends Data.TaggedError(
   "PickapartvaProviderError",
@@ -74,7 +75,7 @@ export function fetchPickapartvaPage(
     });
   }).pipe(
     sharedProviderHostSlot(url),
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new PickapartvaProviderError({ operation: url, cause }),
     ),
   );

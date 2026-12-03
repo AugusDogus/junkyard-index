@@ -11,6 +11,7 @@ import {
   brandywineRoute,
   type BrandywineReceipt,
 } from "./brandywine-html";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class BrandywineProviderError extends Data.TaggedError(
   "BrandywineProviderError",
@@ -134,7 +135,7 @@ export function fetchBrandywinePage(url: string, gate: ProviderRequestGate) {
       }),
     );
   }).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new BrandywineProviderError({ operation: url, cause }),
     ),
   );

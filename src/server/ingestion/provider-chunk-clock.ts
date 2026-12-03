@@ -394,6 +394,21 @@ export const ProviderChunkClock = {
   isDeferral,
 
   /**
+   * `Effect.mapError(wrap)` for a connector that wraps its failures in its
+   * own provider error: a deferral is kept as it is, so it still defers the
+   * chunk (`deferralOf`) or returns an advanced chunk's checkpoint
+   * (`unlessDeferred`) instead of failing it.
+   */
+  wrapFailure:
+    <E, E2>(wrap: (cause: E) => E2) =>
+    <A, R>(
+      effect: Effect.Effect<A, E, R>,
+    ): Effect.Effect<A, E2 | ProviderChunkDeferral, R> =>
+      Effect.mapError(effect, (cause) =>
+        isDeferral(cause) ? cause : wrap(cause),
+      ),
+
+  /**
    * The deferral that failed a chunk run with `Effect.runPromise`, if that is
    * why it failed. Only a deferral that is the chunk's own failure counts; one
    * wrapped inside a provider error is a provider failure.

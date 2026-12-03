@@ -5,6 +5,7 @@ import {
 } from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { AERO_ORIGIN } from "./aero-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class AeroProviderError extends Data.TaggedError("AeroProviderError")<{
   operation: string;
@@ -62,7 +63,7 @@ export function fetchAeroPage(
       },
     });
   }).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new AeroProviderError({ operation: path, cause }),
     ),
   );

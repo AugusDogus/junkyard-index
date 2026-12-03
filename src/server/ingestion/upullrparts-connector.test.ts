@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Clock, Duration, Effect, Fiber, TestClock, TestContext } from "effect";
 import fixture from "./fixtures/upullrparts-vehicle.json";
-import { ProviderCapacityDeferred } from "./provider-chunk-clock";
+import {
+  ProviderCapacityDeferred,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
 import images from "./fixtures/upullrparts-images.json";
 import partialImages from "./fixtures/upullrparts-partial-images.json";
 import {
@@ -853,6 +856,79 @@ describe("U Pull R Parts date crawl", () => {
       endDate: TODAY,
       turnstileToken: "token-2",
     });
+  });
+
+  test("retries a refused search with another token before deferring", async () => {
+    const tokensSent: (string | null)[] = [];
+    let refusals = 1;
+    mockDirectory({
+      vehicles: (params) => {
+        tokensSent.push(params.get("turnstileToken"));
+        return refusals-- > 0
+          ? new Response("slow down", { status: 429 })
+          : Response.json([fixture]);
+      },
+    });
+    let minted = 0;
+    const tokens: UpullRPartsTokens = {
+      take: Effect.sync(() => `token-${++minted}`),
+    };
+    const search = makeUpullRPartsTokenSearch(tokens, (request) => request);
+    const params: UpullRPartsSearchParams = {
+      site: "3",
+      beginDate: "2026-11-19",
+      endDate: TODAY,
+      makes: "",
+    };
+    expect(await Effect.runPromise(search(params))).toEqual([fixture]);
+    expect(tokensSent).toEqual(["token-1", "token-2"]);
+
+    refusals = 2;
+    const deferred = await Effect.runPromise(Effect.flip(search(params)));
+    expect(deferred).toBeInstanceOf(ProviderRefusedDeferred);
+    expect(tokensSent).toEqual(["token-1", "token-2", "token-3", "token-4"]);
+  });
+
+  test("retries a timed-out search with another token", async () => {
+    const tokensSent: (string | null)[] = [];
+    globalThis.fetch = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const params = new URLSearchParams(
+          typeof init?.body === "string" ? init.body : "",
+        );
+        tokensSent.push(params.get("turnstileToken"));
+        if (tokensSent.length > 1) return Response.json([fixture]);
+        return new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          if (!signal) {
+            reject(new Error("Missing abort signal"));
+            return;
+          }
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      },
+      { preconnect: originalFetch.preconnect },
+    );
+    let minted = 0;
+    const tokens: UpullRPartsTokens = {
+      take: Effect.sync(() => `token-${++minted}`),
+    };
+    const rows = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          makeUpullRPartsTokenSearch(
+            tokens,
+            (request) => request,
+          )({ site: "3", beginDate: "", endDate: "", makes: "" }),
+        );
+        yield* TestClock.adjust("30 seconds");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    expect(rows).toEqual([fixture]);
+    expect(tokensSent).toEqual(["token-1", "token-2"]);
   });
 
   test("starts a search's pacing slot only once its token is in hand, so a slow first token cannot make two searches back to back", async () => {

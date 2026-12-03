@@ -8,6 +8,7 @@ import {
   DUTCHERS_STORE,
   dutchersCatalogUrl,
 } from "./dutchers-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class DutchersProviderError extends Data.TaggedError(
   "DutchersProviderError",
@@ -41,7 +42,7 @@ export function fetchDutchersPage(url: string, gate: ProviderRequestGate) {
       }),
     );
   return fetchHeavyTruckPartsPage(url, gate, "Dutcher", "utf-8-fatal").pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new DutchersProviderError({ operation: url, cause }),
     ),
   );

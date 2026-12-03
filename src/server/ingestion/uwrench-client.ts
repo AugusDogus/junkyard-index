@@ -27,6 +27,7 @@ import {
   UWRENCH_SEARCH_URL,
   UWRENCH_YARD,
 } from "./uwrench-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class UwrenchProviderError extends Data.TaggedError(
   "UwrenchProviderError",
@@ -100,7 +101,7 @@ function read(
     });
   }).pipe(
     sharedProviderHostSlot(url),
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new UwrenchProviderError({ operation: url, cause }),
     ),
   );

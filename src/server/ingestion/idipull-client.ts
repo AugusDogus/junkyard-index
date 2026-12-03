@@ -1,10 +1,11 @@
-import { Data, Effect } from "effect";
+import { Data } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
   fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { IDIPULL_ORIGIN } from "./idipull-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class IdipullProviderError extends Data.TaggedError(
   "IdipullProviderError",
@@ -56,7 +57,7 @@ export function fetchIdipullPage(
     read: (response, signal) =>
       readIPullUPullResponseText(response, "Idaho Falls " + path, signal),
   }).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new IdipullProviderError({ operation: path, cause }),
     ),
   );

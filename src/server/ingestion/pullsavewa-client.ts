@@ -5,6 +5,7 @@ import {
   type ProviderRequestGate,
 } from "./provider-http-client";
 import type { PullsavewaYard } from "./pullsavewa-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class PullsavewaProviderError extends Data.TaggedError(
   "PullsavewaProviderError",
@@ -71,7 +72,7 @@ export function fetchPullsavewaPage(
       },
     });
   }).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) =>
         new PullsavewaProviderError({
           operation: yard.code + " request",

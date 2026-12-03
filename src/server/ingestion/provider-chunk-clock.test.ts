@@ -347,6 +347,41 @@ test("a refusal's cooldown carries its Retry-After; other deferrals use the sour
   ).toBeNull();
 });
 
+test("a wrapped provider failure keeps every deferral as it is and wraps only other failures", async () => {
+  const wrap = ProviderChunkClock.wrapFailure(
+    (cause) => new Error("Example provider failed", { cause }),
+  );
+  const deferrals = [
+    new ProviderTurnDeferred({
+      host: "offline",
+      stage: "work",
+      elapsedMs: 0,
+      queuedMs: 0,
+    }),
+    new ProviderCapacityDeferred({ provider: "P", detail: "busy." }),
+    new ProviderNotReadyDeferred({ provider: "P", detail: "late." }),
+    refused(null),
+  ];
+  for (const deferral of deferrals) {
+    const result = await Effect.runPromise(
+      Effect.either(wrap(Effect.fail(deferral))),
+    );
+    expect(Either.isLeft(result) && result.left).toBe(deferral);
+    const failed = await Effect.runPromise(wrap(Effect.fail(deferral))).catch(
+      (error: unknown) => error,
+    );
+    expect(ProviderChunkClock.deferralOf(failed)).toBe(deferral);
+  }
+  const other = new Error("HTTP 500");
+  const wrapped = await Effect.runPromise(
+    Effect.either(wrap(Effect.fail(other))),
+  );
+  expect(Either.isLeft(wrapped) && wrapped.left).toEqual(
+    new Error("Example provider failed", { cause: other }),
+  );
+  expect(Either.isLeft(wrapped) && wrapped.left.cause).toBe(other);
+});
+
 test("only a deferral that failed the chunk itself defers it", async () => {
   const deferred = new ProviderTurnDeferred({
     host: "offline",

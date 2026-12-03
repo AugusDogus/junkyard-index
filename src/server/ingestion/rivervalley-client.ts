@@ -12,6 +12,7 @@ import {
 } from "./rivervalley-parser";
 import { RIVERVALLEY_CATALOG } from "./rivervalley-yard-metadata";
 import type { TruckPartsCatalogRecord } from "./truck-parts-catalog";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class RivervalleyProviderError extends Data.TaggedError(
   "RivervalleyProviderError",
@@ -58,7 +59,7 @@ function read(url: string, gate: ProviderRequestGate) {
         readIPullUPullResponseText(response, "River Valley HTML", signal),
     });
   }).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new RivervalleyProviderError({ operation: url, cause }),
     ),
   );
