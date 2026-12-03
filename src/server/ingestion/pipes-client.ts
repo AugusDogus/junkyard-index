@@ -71,6 +71,7 @@ export function fetchPipesControl(
     // starts after admission and bounds their combined duration.
     return yield* gate(
       fetchProviderBody({
+        receipt: true,
         url,
         context: "Pipes " + url,
         method: body === undefined ? "GET" : "POST",

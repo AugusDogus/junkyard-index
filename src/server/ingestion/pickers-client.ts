@@ -66,6 +66,7 @@ function read<A>(
 ) {
   return Effect.gen(function* () {
     const raw = yield* fetchProviderBody({
+      receipt: true,
       url,
       yard: site.yard.code,
       context: "Pickers " + url,

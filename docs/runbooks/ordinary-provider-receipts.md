@@ -47,3 +47,31 @@ Each enrolled Central crawl adds about 74 private Blob writes and 74 readbacks
 at eight pages per successful chunk, plus storage for the compressed text.
 Actual storage and readback traffic will be measured when a capture is
 authorized. This change adds no recurring spend with capture off.
+
+## Public VinPlus API providers
+
+The `joliet`, `pickers`, `pipes`, and `uwrench` sources use the private
+ordinary capture allowlist. Keep these entries absent until a readback window
+is authorized. The capture adds no supplier traffic. It stores only bounded
+200 parser text and request hashes from the winning step, with no headers or
+request body. Each source has an exact request-method and endpoint roster.
+
+Pipes counts every completed control as a page. Joliet and Tri-State count
+their POST selectors, with additional native owner, configuration and
+analytics guard documents retained in order. Pickers counts its native
+make POSTs and exact VinPlus selectors. Its directory, app, owner and
+configuration GETs are guard documents.
+
+Download the private segments under their original Blob path. Run
+`bun scripts/rewrite/close-vinplus-public.ts <source> <ordinary-run-id>
+<download-root> <new-output-directory>` using the existing read-only Turso
+credential. The closer requires a scheduled, accepted source row with an
+ordinary publication timestamp and the actual terminal cursor. Keep the
+output private. The candidate consumes an independently approved manifest
+digest and its content-addressed bodies after importing the verified source
+baseline.
+
+The Dec 1 day had 2,482 sends across these sources. It had no accepted Joliet
+publication. The still-running guard and source retries add no new requests
+from capture. There is one private Blob write and readback per retained
+checkpoint. Actual storage and capture completeness need an ordinary window.
