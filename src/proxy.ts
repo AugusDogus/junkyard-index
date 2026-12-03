@@ -11,6 +11,12 @@ import { killeenDocument } from "./lib/killeen-slice";
  */
 export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;
+  if (!isDecodable(path)) {
+    // Next decodes dynamic params before page code runs and answers 500 when
+    // that throws (/chains/%FF). An underscore folder is never a route, so
+    // this rewrite always renders the not-found page with a 404.
+    return NextResponse.rewrite(new URL("/_malformed-path", request.url));
+  }
   if (path === "/terms") {
     const document = process.env.JUNKYARD_ASTRO_TERMS_PATH;
     if (
@@ -52,15 +58,26 @@ export async function proxy(request: NextRequest) {
     );
     return NextResponse.next({ request: { headers: requestHeaders } });
   }
-  if (getSessionCookie(request)) {
+  if (path === "/" && getSessionCookie(request)) {
     return NextResponse.redirect(new URL("/search", request.url));
   }
   return NextResponse.next();
 }
 
+function isDecodable(path: string): boolean {
+  try {
+    decodeURIComponent(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const config = {
   matcher: [
     "/",
+    // Only paths with a percent escape can fail to decode.
+    "/:path(.*%.*)",
     "/settings/:path*",
     "/api/dashboard/viewer",
     {

@@ -172,3 +172,74 @@ test("selects Astro terms only for eligible document reads", async () => {
     unavailable: "1",
   });
 });
+
+describe("malformed percent-encoding", () => {
+  // Next throws while decoding a dynamic segment such as /chains/%FF before
+  // any page code runs, and Vercel answered 500 (prod, 12-02 and 12-03).
+  const malformed = [
+    "/chains/%FF",
+    "/junkyards/%FF",
+    "/junkyards/texas/%FF",
+    "/junkyards/texas/195-used-auto-parts-killeen/make/%FF",
+    "/cars/%FF",
+    "/cars/ford/%FF",
+    "/inventory/%FF",
+    "/saved-searches/%FF/edit",
+    "/admin/sources/%FF",
+    "/auth/%FF",
+    "/settings/%E0%A4%A",
+  ];
+
+  for (const path of malformed) {
+    test(`sends ${path} to the not-found page`, async () => {
+      const response = await proxy(
+        new NextRequest(`https://app.example${path}`, {
+          headers: { cookie: "better-auth.session_token=session" },
+        }),
+      );
+      expect(response.headers.get("x-middleware-rewrite")).toBe(
+        "https://app.example/_malformed-path",
+      );
+      expect(response.headers.get("location")).toBeNull();
+    });
+  }
+
+  test("leaves well-formed encoded paths to their pages", async () => {
+    const response = await proxy(
+      new NextRequest("https://app.example/chains/caf%C3%A9", {
+        headers: { cookie: "better-auth.session_token=session" },
+      }),
+    );
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+    expect(response.headers.get("location")).toBeNull();
+  });
+
+  test("matches only paths that carry a percent sign", async () => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--eval",
+        `
+        import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
+        const { config } = await import(${JSON.stringify(new URL("./proxy.ts", import.meta.url).pathname)});
+        const urls = ${JSON.stringify([...malformed, "/chains/lkq", "/cars/ford/f-150", "/junkyards/texas"])};
+        process.stdout.write(JSON.stringify(urls.map((url) => unstable_doesMiddlewareMatch({ config, url }))));
+      `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const [output, errors, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(errors).toBe("");
+    expect(exitCode).toBe(0);
+    expect(JSON.parse(output)).toEqual([
+      ...malformed.map(() => true),
+      false,
+      false,
+      false,
+    ]);
+  });
+});
