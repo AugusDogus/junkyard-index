@@ -14,6 +14,7 @@ These pins describe the captured private deployment at the listed revisions. Re-
 | Status routes | `f8db6cee5d91c91a4607650499ddec52635cd78d` ([#717](https://github.com/AugusDogus/junkyard-index/pull/717)), included in the #746 pair | API and Marketing, with no separate status Worker |
 | VinplusPublisher before cron startup repair | `53a558ab463fbccd8b529951b74602c03c77781b` ([#735](https://github.com/AugusDogus/junkyard-index/pull/735)) | `675bb065-ab7a-4ace-8899-52970137f839`, `junkyard-index-vinplus-publisher`, `35 * * * *` |
 | VinplusPublisher with cron startup repair | `3fe2158f45162037186f840ca15e7fc8fca06b29` ([#766](https://github.com/AugusDogus/junkyard-index/pull/766)) | `f6ae0e4f-2bcc-443f-8418-4bd5c9754719`, existing `35 * * * *` |
+| SourcePauseMirror | `130f56dd07286161dee7584a7fcef8c7ef9aa284` | `d921e2be-21f0-45b1-9f37-b6a91c1db1c1`, `junkyard-index-source-pause-mirror`, `*/5 * * * *` |
 | CrawlBudget | `3c6ab0f97d75d596b26fe1901e0db39d14ddfdb2` (Hollander streaming receiver) | `eda40bfe-0ca1-47d0-9759-23ffbd096152`, captured 2026-12-03 00:17 UTC |
 | Postgres | Serving journal through `dae121f486107269f52151ebf6ba795808269f5e` | Readback confirmed IDs 1–41, including `39_pyp_crawl_ledger`, `40_source_pause` and `41_partsgalore_day`. |
 
@@ -47,7 +48,7 @@ git worktree remove --force "$source_checkout"
 rm -r "$release_output"
 ```
 
-Repeat the API build at the source-pause revision and use `ApiSourcePause.json` as the expected manifest to reproduce that version.
+Repeat the API build at the source-pause revision and use `ApiSourcePause.json` as the expected manifest to reproduce that version. Use `CrawlBudget.json` for the captured Hollander receiver and `SourcePauseMirror.json` for the source-pause mirror, each at its listed revision. The mirror deploys from its own stack and was sealed with the shared site build context recorded in the builder.
 
 The verifier checks the effective compatibility date and ordered flags, Alchemy bundle hash, entry point and the complete set of module names, byte lengths and SHA-256 hashes. The expected manifests in `release/parallel` hold only these fields.
 
@@ -60,6 +61,17 @@ bun run check:native-plan forward-plan.log '3 to update, 1 binding changes' \
   '[Marketing/JUNKYARD_KILLEEN_READ_GRANT] create' '[Site] update'
 ```
 
+## Acquisition publisher receipts
+
+These four independent Workers had no public routes, workers.dev access or Cloudflare cron in the verified deployment receipts. Their graph definitions remain in the individual source branches.
+
+| Publisher | Worker | Source | Version | Runtime SHA-256 |
+| --- | --- | --- | --- | --- |
+| Calton | `junkyard-index-calton-publisher` | `fa16a9ca40075b4d2065162e4b8f294047ae4cec` ([#725](https://github.com/AugusDogus/junkyard-index/pull/725)) | `14ab9fc4-105f-4f1e-9357-62e26cb6f745` | `8059729712bc6a79e764d03da00c067e5ce6f31cf3e7ec6359922a0173104b66` |
+| Pratt | `junkyard-index-pratt-publisher` | `042d290414739aeb8bab46d1abc866b353114de1` ([#733](https://github.com/AugusDogus/junkyard-index/pull/733)) | `9004062f-d9f7-4f97-a32a-f5853487c551` | `f27ed69c7555c47be70f29a3c73c2a1dec2c31b62c039479ae091885b12edc71` |
+| Northwest | `junkyard-index-northwest-publisher` | `c1c8f8f267080968843f9d4068d6d7a2e7c515dc` ([#736](https://github.com/AugusDogus/junkyard-index/pull/736)) | `46e5c5cc-1698-46fc-b989-c241c56cf760` | `2e80210d1216c859388c23c745d1d58f813036ad27bdef5e5ae27ab4f57365fa` |
+| Parts Galore and Army | `junkyard-index-single-catalog-publisher` | `132156c77a2118c01ed01899939040263f92bfcf` ([#744](https://github.com/AugusDogus/junkyard-index/pull/744)) | `b1640a16-5b92-4837-ae56-38d05db87f03` | `b4c631f86b11098214e470bf5355453029901d16582340aa9669211709dbc681` |
+
 ## Remaining integration
 
 ### VinPlus publisher
@@ -68,4 +80,4 @@ The VinPlus publisher uses its existing independent `junkyard-index-vinplus` sta
 
 The startup repair is `3fe2158f45162037186f840ca15e7fc8fca06b29` ([#766](https://github.com/AugusDogus/junkyard-index/pull/766)). Its exact module pin is `release/parallel/VinplusPublisherCronRepair.json`. Keep the schedule flag and the new runtime mode as distinct plain-text bindings. The old flag configures Alchemy and the new mode configures the Worker. Cloudflare normalizes the deployed source map by removing the optional ignore list and reserializing the JSON. The local manifest pins the original bytes.
 
-The site graph is a buildable base for further integration. A full-stage release still requires the actual CrawlBudget receiver source, the existing Chesterfield, PYP replay and native receipt definitions, the current Account and Dashboard artifact pins, and the acquisition Worker source and ownership receipts. Match the exact existing stack and resource IDs for each before a combined plan. The available release receipts establish scoped plans for the historical pair. They provide no combined plan for the current staged graph.
+The site graph is a buildable base for further integration. A full-stage release still requires the merged CrawlBudget receiver graph, the existing Chesterfield, PYP replay and native receipt definitions, the current Account and Dashboard artifact pins, and the acquisition Worker source and ownership receipts. Match the exact existing stack and resource IDs for each before a combined plan. The available release receipts establish scoped plans for the historical pair. They provide no combined plan for the current staged graph.

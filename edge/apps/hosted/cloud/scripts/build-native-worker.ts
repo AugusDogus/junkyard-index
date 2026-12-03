@@ -4,7 +4,7 @@ import { join } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Artifacts, createArtifactStore, makeScopedArtifacts } from "alchemy/Artifacts";
 import { makeSourceContext, resolveSource, type WorkerProps } from "alchemy/Cloudflare/Workers";
-import { Effect } from "effect";
+import { Effect, Option, Schema } from "effect";
 import {
   marketingBuild,
   marketingCompatibility,
@@ -12,16 +12,18 @@ import {
 } from "../src/infrastructure/worker-build.ts";
 import { readModuleName } from "./native-worker-modules.ts";
 
-const [worker, output, ...extra] = process.argv.slice(2);
+const [requestedWorker, output, ...extra] = process.argv.slice(2);
 
-if (
-  (worker !== "Api" && worker !== "Marketing" && worker !== "VinplusPublisher") ||
-  !output ||
-  extra.length
-)
+const requested = Schema.decodeUnknownOption(
+  Schema.Literals(["Api", "CrawlBudget", "Marketing", "SourcePauseMirror", "VinplusPublisher"]),
+)(requestedWorker);
+
+if (Option.isNone(requested) || !output || extra.length)
   throw new Error(
-    "Usage: bun run build:native-worker <Api|Marketing|VinplusPublisher> <new module directory>",
+    "Usage: bun run build:native-worker <Api|CrawlBudget|Marketing|SourcePauseMirror|VinplusPublisher> <new module directory>",
   );
+
+const worker = requested.value;
 
 // The pinned Alchemy provider keeps its compatibility resolver internal.
 const {
@@ -34,12 +36,22 @@ const {
 
 const entrypoints = {
   Api: "api",
+  CrawlBudget: "crawl-budget-worker",
   Marketing: "marketing",
+  SourcePauseMirror: "source-pause-mirror",
   VinplusPublisher: "vinplus-publisher",
 };
 
 const entry = entrypoints[worker];
 const vinplus = worker === "VinplusPublisher";
+
+const stacks = {
+  Api: "junkyard-index-rewrite",
+  CrawlBudget: "junkyard-index-rewrite",
+  Marketing: "junkyard-index-rewrite",
+  SourcePauseMirror: "junkyard-index-rewrite",
+  VinplusPublisher: "junkyard-index-vinplus",
+};
 
 const props: WorkerProps = {
   main: new URL("../src/" + entry + ".ts", import.meta.url).href,
@@ -55,7 +67,9 @@ if (vinplus)
     VinplusDaily: { kind: "workflow", make: () => Effect.die("Build-time export") },
   };
 
-const compatibility = getCompatibility(props);
+// The serving mirror was sealed with the shared site's bundle context.
+const compatibility =
+  worker === "SourcePauseMirror" ? marketingCompatibility : getCompatibility(props);
 
 const bundle = await Effect.runPromise(
   Effect.gen(function* () {
@@ -69,7 +83,7 @@ const bundle = await Effect.runPromise(
         props,
         compatibility,
         stack: {
-          name: vinplus ? "junkyard-index-vinplus" : "junkyard-index-rewrite",
+          name: stacks[worker],
           stage: "parallel",
         },
       }),
