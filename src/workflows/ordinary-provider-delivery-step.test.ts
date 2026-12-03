@@ -7,6 +7,14 @@ const sources = [
   "northwest",
   "partsgalore",
   "army",
+  "weberbrothers",
+  "fenix",
+  "cstruck",
+  "dutchers",
+  "heavytruckparts",
+  "autorecycler",
+  "pullnsave",
+  "pickapartva",
 ];
 const runId = "ec5e64cc-0174-4b59-9e8c-879a7601f05d";
 
@@ -25,6 +33,9 @@ const script = `
     },
   }));
   const { caltonRetentionRun } = await import("./src/server/ingestion/calton-ordinary-retention");
+  const { arioOrdinaryCaptureEnabled } = await import("./src/server/ingestion/autorecycler-ordinary-retention");
+  const { configuredPickapartvaCapture } = await import("./src/server/ingestion/pickapartva-observation");
+  const { pullNSaveCaptureEnabled } = await import("./src/server/ingestion/pullnsave-ordinary-archive");
   const { configuredProviderReceipts } = await import("./src/server/ingestion/ordinary-provider-receipt-store");
   const ingestion = await import("./src/server/ingestion/durable-ingestion");
   const calls = [];
@@ -32,23 +43,63 @@ const script = `
     ...ingestion,
     resolveDurableWorkflowCursor: async (_, cursor) => cursor,
     runDurableSourceChunk: async ({ runId, cursor, deliveryStep }) => {
-      const enabled = cursor.source === "calton"
-        ? caltonRetentionRun(deliveryStep) === runId
-        : configuredProviderReceipts(cursor.source, runId, deliveryStep, "unused") !== null;
+      let enabled;
+      switch (cursor.source) {
+        case "calton":
+          enabled = caltonRetentionRun(deliveryStep) === runId;
+          break;
+        case "autorecycler":
+          enabled = deliveryStep?.runId === runId && arioOrdinaryCaptureEnabled();
+          break;
+        case "pullnsave":
+          enabled = deliveryStep?.runId === runId && pullNSaveCaptureEnabled();
+          break;
+        case "pickapartva":
+          enabled = Boolean(configuredPickapartvaCapture(deliveryStep?.runId, cursor));
+          break;
+        default:
+          enabled = configuredProviderReceipts(cursor.source, runId, deliveryStep, "unused") !== null;
+      }
       calls.push({ source: cursor.source, deliveryStep: deliveryStep ?? null, enabled });
       return { status: "deferred", cursor, message: "fixture" };
     },
   }));
+  const compiled = process.env.TEST_COMPILED_WORKFLOW === "1";
+  if (compiled) {
+    const loader = require("@workflow/next/loader").default;
+    Bun.plugin({
+      name: "Next Workflow step loader",
+      setup(builder) {
+        builder.onLoad({ filter: /vehicle-steps[.]ts$/ }, async ({path}) => {
+          const contents = await loader.call({resourcePath:path}, await Bun.file(path).text());
+          return {contents, loader:"js"};
+        });
+      },
+    });
+  }
   const { runDurableSourceChunkStep } = await import("./src/workflows/vehicle-steps");
+  if (compiled) {
+    const stepId = "step//./src/workflows/vehicle-steps//runDurableSourceChunkStep";
+    assert.equal(runDurableSourceChunkStep.stepId,stepId);
+    assert.equal(globalThis[Symbol.for("@workflow/core//registeredSteps")].get(stepId),runDurableSourceChunkStep);
+  }
   const sources = ${JSON.stringify(sources)};
   const runId = ${JSON.stringify(runId)};
+  const dedicated = {
+    calton:"CALTON_PASSIVE_CAPTURE",
+    autorecycler:"AUTORECYCLER_PASSIVE_CAPTURE",
+    pullnsave:"PULLNSAVE_PASSIVE_CAPTURE",
+    pickapartva:"PICKAPARTVA_PASSIVE_CAPTURE",
+  };
+  process.env.CRAWL_BUDGET_ORIGIN = "https://junkyard-index-rewrite-crawlbudget-fixture.augusdogus.workers.dev";
+  process.env.CRAWL_BUDGET_VERCEL_KEY = "0".repeat(64);
   function select(source, vercel, environment) {
     if (vercel) process.env.VERCEL = vercel;
     else delete process.env.VERCEL;
     process.env.VERCEL_ENV = environment;
     delete process.env.ORDINARY_PROVIDER_RECEIPT_SOURCES;
-    delete process.env.CALTON_PASSIVE_CAPTURE;
-    if (source === "calton") process.env.CALTON_PASSIVE_CAPTURE = "true";
+    for (const key of Object.values(dedicated)) delete process.env[key];
+    if (dedicated[source]) process.env[dedicated[source]] = "true";
     else if (source) process.env.ORDINARY_PROVIDER_RECEIPT_SOURCES = source;
   }
   const withheld = { deliveryStep: null, enabled: false };
@@ -56,7 +107,7 @@ const script = `
   async function caseOf(source, selection, vercel, environment, expected) {
     select(selection, vercel, environment);
     const count = metadataCalls;
-    const result = await runDurableSourceChunkStep(runId, { source });
+    const result = await runDurableSourceChunkStep(runId, { source, phase:"start" });
     assert.equal(result.status, "deferred");
     assert.deepEqual(calls.at(-1), { source, ...expected });
     assert.equal(metadataCalls - count, expected.deliveryStep ? 1 : 0);
@@ -69,31 +120,37 @@ const script = `
   }
   await caseOf("pratt", "central", "1", "production", withheld);
   await caseOf("calton", "calton,central", "1", "production", withheld);
+  await caseOf("pullnsave", "pullnsave,central", "1", "production", withheld);
+  await caseOf("pickapartva", "pickapartva,central", "1", "production", withheld);
   await caseOf("oem", "oem", "1", "production", withheld);
   await caseOf("alshned", undefined, "1", "production", { deliveryStep: captured.deliveryStep, enabled: false });
   console.log(JSON.stringify({ cases: calls.length, metadataCalls, captures: calls.filter(row => row.enabled).length }));
 `;
 
-test("the ordinary Workflow supplies collector identity per opted-in production source", () => {
-  const result = Bun.spawnSync([process.execPath, "--eval", script], {
-    cwd: process.cwd(),
-    env: {
-      ...process.env,
-      SKIP_ENV_VALIDATION: "1",
-      TURSO_DATABASE_URL: "http://127.0.0.1:9",
-      NEXT_PUBLIC_ALGOLIA_APP_ID: "fixture",
-      ALGOLIA_SEARCH_API_KEY: "fixture",
-    },
-  });
-  expect({
-    exitCode: result.exitCode,
-    stderr: result.exitCode === 0 ? "" : result.stderr.toString(),
-  }).toEqual({ exitCode: 0, stderr: "" });
+test.each([false, true])(
+  "ordinary Workflow passes opt-in metadata (compiled=%s)",
+  (compiled) => {
+    const result = Bun.spawnSync([process.execPath, "--eval", script], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        TEST_COMPILED_WORKFLOW: compiled ? "1" : "0",
+        SKIP_ENV_VALIDATION: "1",
+        TURSO_DATABASE_URL: "http://127.0.0.1:9",
+        NEXT_PUBLIC_ALGOLIA_APP_ID: "fixture",
+        ALGOLIA_SEARCH_API_KEY: "fixture",
+      },
+    });
+    expect({
+      exitCode: result.exitCode,
+      stderr: result.exitCode === 0 ? "" : result.stderr.toString(),
+    }).toEqual({ exitCode: 0, stderr: "" });
 
-  const line = result.stdout.toString().trim().split("\n").at(-1) ?? "null";
-  expect(JSON.parse(line)).toEqual({
-    cases: 28,
-    metadataCalls: 7,
-    captures: 6,
-  });
-});
+    const line = result.stdout.toString().trim().split("\n").at(-1) ?? "null";
+    expect(JSON.parse(line)).toEqual({
+      cases: sources.length * 4 + 6,
+      metadataCalls: sources.length + 1,
+      captures: sources.length,
+    });
+  },
+);

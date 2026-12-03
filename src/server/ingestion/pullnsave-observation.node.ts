@@ -98,9 +98,12 @@ test("the ordinary Pull-N-Save connector sends each fixture request once with th
     return response;
   };
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => {
-    throw new Error("Fixture escaped the injected loopback transport.");
-  };
+  globalThis.fetch = Object.assign(
+    async () => {
+      throw new Error("Fixture escaped the injected loopback transport.");
+    },
+    { preconnect: originalFetch.preconnect },
+  );
   try {
     const { value, receipt } = await capturePullNSaveChunk(
       1,
