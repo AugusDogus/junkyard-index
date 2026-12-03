@@ -11,17 +11,19 @@ These pins describe the captured private deployment at the listed revisions. Re-
 | Api | `d92a6b501ff3fa5243e7b8ad457d72ea6f0b94bf` ([#746](https://github.com/AugusDogus/junkyard-index/pull/746)) | `3de24579-de79-4e79-9a63-cd032f49d897`, `junkyard-index-rewrite-api-parallel-cyjpvtea7bqn7ohh` |
 | Marketing | Same #746 source | `d02a4ff1-b526-4b9a-a20d-69b751fd16eb`, `junkyard-index-rewrite-marketiyjk5vy26bvktdysnj7xiotj5` |
 | Api with source pauses | `9f6805a488c0e3c4fead40215e4b6f1b4687397a` | `e360a3c3-659d-4e3c-9e76-b9435a7674ba`, manifest `ApiSourcePause.json` |
+| Marketing pricing overlay | `9a8c9de95bde8c6aedc7398305542b39fafd8441` ([#762](https://github.com/AugusDogus/junkyard-index/pull/762)) | `7953fc74-5526-4c24-a717-88897de6f233`, manifest `MarketingPricing.json` |
 | Status routes | `f8db6cee5d91c91a4607650499ddec52635cd78d` ([#717](https://github.com/AugusDogus/junkyard-index/pull/717)), included in the #746 pair | API and Marketing, with no separate status Worker |
 | VinplusPublisher before cron startup repair | `53a558ab463fbccd8b529951b74602c03c77781b` ([#735](https://github.com/AugusDogus/junkyard-index/pull/735)) | `675bb065-ab7a-4ace-8899-52970137f839`, `junkyard-index-vinplus-publisher`, `35 * * * *` |
 | VinplusPublisher with cron startup repair | `3fe2158f45162037186f840ca15e7fc8fca06b29` ([#766](https://github.com/AugusDogus/junkyard-index/pull/766)) | `f6ae0e4f-2bcc-443f-8418-4bd5c9754719`, existing `35 * * * *` |
 | SourcePauseMirror | `130f56dd07286161dee7584a7fcef8c7ef9aa284` | `d921e2be-21f0-45b1-9f37-b6a91c1db1c1`, `junkyard-index-source-pause-mirror`, `*/5 * * * *` |
 | Crawler | Source `c386840d10e153aa6b20c5602c2d547b9cf0193a`, deployment adapter `5f4fc7af9485187f54074ab3392da2a755bc0e6c` | `6e01fe36-7f9c-42d4-9be8-67b7b5f9e8d1`, entry SHA-256 `3dc9509ac44cb03a797de14a61bf3c7dd6d1eebfb00e6c53c38c9effb6f2e335` |
 | CrawlBudget | `3c6ab0f97d75d596b26fe1901e0db39d14ddfdb2` (Hollander streaming receiver) | `eda40bfe-0ca1-47d0-9759-23ffbd096152`, captured 2026-12-03 00:17 UTC |
+| CrawlBudget with Pick Your Part ledger | `0b52a01d88cceabb259c7952720f83c88799806c` | `f6743428-e201-4110-b762-9da5ee684e6b`, manifest `CrawlBudgetPyp.json` |
 | Postgres | Serving journal through `dae121f486107269f52151ebf6ba795808269f5e` | Readback confirmed IDs 1–41, including `39_pyp_crawl_ledger`, `40_source_pause` and `41_partsgalore_day`. |
 
 The pinned API exposes the serving guest search contract. The current #746 head retains the staged account-aware search and filter routes, including an Account service binding. Its API bundle intentionally fails the serving API checksum. The later source-pause release adds source pause truth to status and checks crawl admission for new Bristol runs. The integration includes those guards and preserves the staged API shape.
 
-The #746 release also checked the prior and candidate static asset trees. It overlaid the served yard shell, added a compiled CSS asset and preserved unrelated bytes. Reproducing the whole asset tree requires the retained sealed incumbent tree and matching Killeen assets. The Worker module checks cover JavaScript and source maps.
+The subsequent #762 pricing overlay added a 14-asset closure with SHA-256 `e48eae1a1909e6f5c8de8539a12622c55fa22b0929832c37a48a813725217459` and sealed pricing HTML SHA-256 `f50aee4d23a20f3b502880ce783899bcda8fb39467ae3e7ba57463441471e56d`. The #746 release also checked the prior and candidate static asset trees. It overlaid the served yard shell, added a compiled CSS asset and preserved unrelated bytes. Reproducing the whole asset tree requires the retained sealed incumbent tree and matching Killeen assets. The Worker module checks cover JavaScript and source maps.
 
 ## Rebuild the serving modules
 
@@ -75,6 +77,10 @@ For an unchanged wiring proof, use the sealed artifacts from the recorded source
 | Northwest | `junkyard-index-northwest-publisher` | `c1c8f8f267080968843f9d4068d6d7a2e7c515dc` ([#736](https://github.com/AugusDogus/junkyard-index/pull/736)) | `46e5c5cc-1698-46fc-b989-c241c56cf760` | `2e80210d1216c859388c23c745d1d58f813036ad27bdef5e5ae27ab4f57365fa` |
 | Parts Galore and Army | `junkyard-index-single-catalog-publisher` | `132156c77a2118c01ed01899939040263f92bfcf` ([#744](https://github.com/AugusDogus/junkyard-index/pull/744)) | `b1640a16-5b92-4837-ae56-38d05db87f03` | `b4c631f86b11098214e470bf5355453029901d16582340aa9669211709dbc681` |
 
+## CrawlBudget receiver
+
+The site stack declares the existing receiver and includes the grouped-admission and Pick Your Part ledger handlers. The receipt, byte-bound, authorization and cooldown code comes from the serving source. The narrow `--include CrawlBudget` plan is unchanged with its recorded exact artifact. Builds from the assembled graph use the combined source dependencies and retain their own manifests.
+
 ## Remaining integration
 
 ### VinPlus publisher
@@ -83,4 +89,4 @@ The VinPlus publisher uses its existing independent `junkyard-index-vinplus` sta
 
 The startup repair is `3fe2158f45162037186f840ca15e7fc8fca06b29` ([#766](https://github.com/AugusDogus/junkyard-index/pull/766)). Its exact module pin is `release/parallel/VinplusPublisherCronRepair.json`. Keep the schedule flag and the new runtime mode as distinct plain-text bindings. The old flag configures Alchemy and the new mode configures the Worker. Cloudflare normalizes the deployed source map by removing the optional ignore list and reserializing the JSON. The local manifest pins the original bytes.
 
-The site graph is a buildable base for further integration. A full-stage release still requires the merged CrawlBudget receiving graph and exact dormant Crawler build, the existing Chesterfield, PYP replay and native receipt definitions, the current Account and Dashboard artifact pins, and the acquisition Worker source and ownership receipts. Match the exact existing stack and resource IDs for each before a combined plan. The available release receipts establish scoped plans for the historical pair. They provide no combined plan for the current staged graph.
+The site graph is a buildable base for further integration. A full-stage release still requires the exact dormant Crawler build, the existing Chesterfield, PYP replay and native receipt definitions, the current Account and Dashboard artifact pins, and the acquisition Worker source and ownership receipts. Match the exact existing stack and resource IDs for each before a combined plan. The available release receipts establish scoped plans for the historical pair. They provide no combined plan for the current staged graph.
