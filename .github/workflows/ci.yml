@@ -51,6 +51,7 @@ jobs:
           bun run --cwd apps/hosted/cloud check:crawl-budget
           bun run --cwd apps/hosted/cloud check:bristol-days
           bun run --cwd apps/hosted/cloud check:bristol-accepted
+          bun run --cwd apps/hosted/cloud check:pyp-publication
           bun run --cwd apps/hosted/cloud check:bristol-publication
           bun run --cwd apps/hosted/cloud check:publication-history
           bun run --cwd apps/hosted/cloud check:reconciliation

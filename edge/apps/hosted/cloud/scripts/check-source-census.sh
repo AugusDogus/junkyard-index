@@ -4,4 +4,4 @@ test -S "$TEST_PG_SOCKET/.s.PGSQL.5432"
 export PG_MIGRATION_URL="postgresql://$(id -un)@localhost/postgres?host=$TEST_PG_SOCKET"
 bun src/migrate.ts >/dev/null
 bun src/migrate.ts >/dev/null
-bun run verify:source-census
+bun run "${1:-verify:source-census}"

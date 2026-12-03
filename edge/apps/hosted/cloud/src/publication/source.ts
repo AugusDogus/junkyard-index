@@ -59,6 +59,8 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
             clock.publishedAt < clock.commitStartedAt ||
             clock.publishedAt > time.ms)) ||
         previous.publishedAt >= plan.startedAt ||
+        (plan.previousPublishedAt !== undefined &&
+          previous.publishedAt !== plan.previousPublishedAt) ||
         prior !== plan.priorAccepted ||
         new Date(plan.startedAt).toISOString().slice(0, 10) !== day
       )

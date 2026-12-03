@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./pyp-native": "./src/pyp/native.ts",
     "./pyp-daily": "./src/pyp/daily.ts",
     "./alshned": "./src/alshned/documents.ts",
     "./bristol-accepted-receipt": "./src/alshned/accepted-receipt.ts",
