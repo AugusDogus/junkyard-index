@@ -17,7 +17,9 @@ export default SingleCatalogPublisher.make(
       name: "junkyard-index-single-catalog-publisher",
       main: import.meta.url,
       build: workerBuild,
-      ...(yield* workerArtifact("SINGLE_CATALOG_PUBLISHER", "single-catalog-publisher.js")),
+      ...(yield* workerArtifact("SINGLE_CATALOG_PUBLISHER", "single-catalog-publisher.js", [
+        "single-catalog-publisher.js.map",
+      ])),
       workersDev: false,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
     };

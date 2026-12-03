@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { Schema } from "effect";
 import { attribute, elements, hasClass, visibleText as text } from "../inventory-html.ts";
-import { hasIisContinuation } from "../urgiis/documents.ts";
+import { hasIisContinuation } from "../urgiis/continuation.ts";
 import { NORTHWEST_MAX_BODY_BYTES, northwestDocument } from "./html.ts";
 import { NorthwestRecord } from "./record.ts";
 import { NORTHWEST_ORIGIN, northwestBrowsePath } from "./url.ts";

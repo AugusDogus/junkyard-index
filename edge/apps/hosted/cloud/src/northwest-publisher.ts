@@ -17,7 +17,9 @@ export default NorthwestPublisher.make(
       name: "junkyard-index-northwest-publisher",
       main: import.meta.url,
       build: workerBuild,
-      ...(yield* workerArtifact("NORTHWEST_PUBLISHER", "northwest-publisher.js")),
+      ...(yield* workerArtifact("NORTHWEST_PUBLISHER", "northwest-publisher.js", [
+        "northwest-publisher.js.map",
+      ])),
       workersDev: false,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
     };

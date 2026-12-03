@@ -92,11 +92,13 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
 
   if (plan.source === "pratt" && (plan.yards.length !== 1 || !accepted.has(PRATT_YARD.code)))
     return "Pratt requires one accepted census for its Hoxie yard.";
+
   if (
     plan.source === "northwest" &&
     (plan.yards.length !== 1 || !accepted.has(NORTHWEST_YARD.code))
   )
     return "Northwest requires one accepted census for its Anchorage yard.";
+
   if (
     (plan.source === "partsgalore" || plan.source === "army") &&
     (plan.yards.length !== 1 || !accepted.has(singleCatalogSources[plan.source].yard.code))

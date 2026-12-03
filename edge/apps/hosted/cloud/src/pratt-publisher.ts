@@ -15,7 +15,9 @@ export default PrattPublisher.make(
       name: "junkyard-index-pratt-publisher",
       main: import.meta.url,
       build: workerBuild,
-      ...(yield* workerArtifact("PRATT_PUBLISHER", "pratt-publisher.js")),
+      ...(yield* workerArtifact("PRATT_PUBLISHER", "pratt-publisher.js", [
+        "pratt-publisher.js.map",
+      ])),
       workersDev: false,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
     };

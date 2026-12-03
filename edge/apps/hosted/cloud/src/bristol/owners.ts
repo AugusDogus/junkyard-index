@@ -44,10 +44,6 @@ const aboveArmy = [
 
 const aboveNorthwest = [
   ...aboveArmy,
-];
-
-const aboveCalton = [
-  ...aboveArmy,
   "army",
   "idipull",
   "bigd",
@@ -73,14 +69,7 @@ const aboveCalton = [
   "central",
 ];
 
-const abovePratt = [
-  ...aboveNorthwest,
-  "northwest",
-  "coutu",
-  "kodak",
-  "six03",
-  "rohner",
-];
+const abovePratt = [...aboveNorthwest, "northwest", "coutu", "kodak", "six03", "rohner"];
 
 const aboveCalton = [...abovePratt, "pratt", "cars4parts", "meeks", "rmmdtp"];
 

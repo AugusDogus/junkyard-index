@@ -1,5 +1,3 @@
-import type { IisAssessment } from "./record.ts";
-
 type Groups = Map<string, Set<number>>;
 
 const add = (groups: Groups, key: string, index: number) => {
@@ -8,7 +6,14 @@ const add = (groups: Groups, key: string, index: number) => {
   groups.set(key, group);
 };
 
-type ClaimAssessment = Pick<IisAssessment, "nativeClaims" | "validVinClaims"> & {
+type ClaimAssessment = {
+  nativeClaims: {
+    years: readonly string[];
+    makeModels: readonly string[];
+    vins: readonly string[];
+    destinations: readonly string[];
+  };
+  validVinClaims: readonly string[];
   reasons: readonly string[];
 };
 

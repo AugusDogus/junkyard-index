@@ -15,7 +15,9 @@ export default CaltonPublisher.make(
       name: "junkyard-index-calton-publisher",
       main: import.meta.url,
       build: workerBuild,
-      ...(yield* workerArtifact("CALTON_PUBLISHER", "calton-publisher.js")),
+      ...(yield* workerArtifact("CALTON_PUBLISHER", "calton-publisher.js", [
+        "calton-publisher.js.map",
+      ])),
       workersDev: false,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
     };
