@@ -9,6 +9,8 @@
       "entry": [
         "alchemy.source-pause.ts",
         "alchemy.vinplus.ts",
+        "alchemy.bristol-archive.ts",
+        "alchemy.pyp.ts",
         "alchemy.calton.ts",
         "alchemy.pratt.ts",
         "alchemy.northwest.ts",
