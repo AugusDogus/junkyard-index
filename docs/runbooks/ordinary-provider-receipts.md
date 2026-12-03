@@ -1,20 +1,25 @@
 # Ordinary provider receipts
 
-Central uses the shared Node HTTP client to retain the UTF-8 text its
-bounded reader supplied to the parser. Undici diagnostics record the
-original send, response status and completion on that same socket request.
+Central, Weber Brothers and Fenix retain the UTF-8 text their bounded
+readers supply to their parsers. Undici diagnostics witness the original
+send, response status and completion on the same socket request.
 Archive capture adds no supplier traffic. Existing request gates, timeouts,
 retry classifications, body limits and ingestion acceptance still apply.
 
 Capture requires both code enrollment and the production Vercel
 `ORDINARY_PROVIDER_RECEIPT_SOURCES` allowlist. The default is off. Keep this
 setting empty until the ordinary evidence window is explicitly requested.
-The enrolled sources are `central`, `pratt`, `northwest`, `partsgalore`
-and `army`. Northwest uses a Chrome DevTools request witness for its
-existing browser transport. Pratt uses the same validated-body hooks on its
+The enrolled sources are `central`, `pratt`, `northwest`, `partsgalore`,
+`army`, `weberbrothers` and `fenix`. Northwest uses a Chrome DevTools
+request witness for its existing browser transport. Pratt uses the same validated-body hooks on its
 direct Node fetch. Calton uses its separate `CALTON_PASSIVE_CAPTURE=true`
 flag and existing writer. All collectors run inside the ordinary Workflow
 step. Existing crons and Vercel inventory ownership remain in place.
+
+Weber Brothers and Fenix also retain byte length, SHA-256 and BOM presence
+for the original UTF-8 response content after HTTP content decoding.
+`ordinaryProviderUtf8` reconstructs those bytes from parser text.
+Fenix records the physical yard code to distinguish responses at shared URLs.
 
 After the ordinary cursor checkpoint wins its guarded update, the collector
 addresses one gzip segment under
@@ -45,5 +50,7 @@ unchanged inventory and traffic across enabled and disabled runs, a retried
 
 Each enrolled Central crawl adds about 74 private Blob writes and 74 readbacks
 at eight pages per successful chunk, plus storage for the compressed text.
-Actual storage and readback traffic will be measured when a capture is
-authorized. This change adds no recurring spend with capture off.
+Each captured winning chunk adds one write and one readback. A Weber
+Brothers crawl can add hundreds of each and a Fenix crawl can add dozens.
+Measure compressed size and readback traffic during an authorized capture.
+Capture off adds no recurring spend.

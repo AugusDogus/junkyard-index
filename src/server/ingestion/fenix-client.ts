@@ -1,4 +1,7 @@
-import { fetchCrawlDocument } from "./crawl-traffic";
+import {
+  fetchObservedProviderDocument,
+  verifiedProviderUtf8,
+} from "./ordinary-provider-receipts";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { parseFenixInventory, type FenixOrder } from "./fenix-parser";
@@ -39,7 +42,7 @@ export function fetchFenixPage(
         )
           throw new Error("Unsupported Fenix inventory destination");
         const timeout = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-        const response = await fetchCrawlDocument(
+        const response = await fetchObservedProviderDocument(
           url,
           {
             redirect: "error",
@@ -72,6 +75,9 @@ export function fetchFenixPage(
             response,
             "Fenix inventory",
             timeout,
+            undefined,
+            undefined,
+            verifiedProviderUtf8(response),
           ),
           yard,
           order,

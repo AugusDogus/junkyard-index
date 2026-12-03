@@ -5,6 +5,8 @@ import type { BristolStep } from "./bristol-delivery-receipt";
 import type { BrowserDocumentTrace } from "./ordinary-browser-observation";
 import type { DocumentResponse } from "./document-transport";
 import { observeNativeSocket } from "./native-socket-observation";
+import { fetchCrawlDocument } from "./crawl-traffic";
+import { ordinaryProviderTarget } from "./ordinary-provider-target";
 
 import {
   MAX_ORDINARY_PROVIDER_ATTEMPTS,
@@ -13,14 +15,16 @@ import {
   ordinaryProviderDigest as hash,
   ordinaryProviderDirectory,
   type OrdinaryProviderArchive,
+  type OrdinaryProviderUtf8,
 } from "./ordinary-provider-archive";
 
 type Witness = {
   target: string;
+  yard?: string;
   method: "GET" | "POST";
   requestSha256: string;
   trace: BrowserDocumentTrace;
-  body?: string;
+  body?: { text: string; nativeUtf8?: OrdinaryProviderUtf8 };
 };
 
 export type OrdinaryCheckpoint = {
@@ -87,20 +91,14 @@ export function observeProviderDocument(
   method: "GET" | "POST",
   requestBody: string | undefined,
   send: () => Promise<Response>,
+  yard?: string,
 ): Promise<Response> {
   const scope = observation.getStore();
   if (!scope) return send();
-  const url = URL.parse(target);
   if (
     scope.invalid ||
     scope.attempts.length === MAX_ORDINARY_PROVIDER_ATTEMPTS ||
-    !url ||
-    url.href !== target ||
-    url.origin !== scope.origin ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
+    !ordinaryProviderTarget(scope.source, scope.origin, target, yard)
   ) {
     scope.invalid = true;
     return send();
@@ -108,6 +106,7 @@ export function observeProviderDocument(
   const { result, trace } = observeNativeSocket(target, method, send);
   const attempt = {
     target,
+    yard,
     method,
     requestSha256: hash(requestBody ?? ""),
     trace,
@@ -123,6 +122,7 @@ export function observeProviderDocument(
 export function retainProviderDocument(
   response: DocumentResponse,
   text: string,
+  nativeUtf8?: OrdinaryProviderUtf8,
 ) {
   const scope = observation.getStore();
   if (!scope || scope.invalid) return;
@@ -139,16 +139,46 @@ export function retainProviderDocument(
     scope.invalid = true;
     return;
   }
-  const size = Buffer.byteLength(text);
+  const size = nativeUtf8?.bytes ?? Buffer.byteLength(text);
   if (size === 0 || scope.bytes + size > MAX_ORDINARY_PROVIDER_BODY_BYTES) {
     scope.invalid = true;
     return;
   }
   scope.bytes += size;
-  attempt.body = text;
+  attempt.body = { text, nativeUtf8 };
   // Chromium delivery events can arrive after in-page fetch has drained its
   // reader. For a witnessed browser response the bounded reader closes custody.
   if (attempt.trace.browser) attempt.trace.finishedAt = Date.now();
+}
+
+/** Reuse the ordinary supplier GET and the caller's existing complete UTF-8
+ * reader. The archive sees bytes only after that reader verified its bounds. */
+export function fetchObservedProviderDocument(
+  url: string,
+  init: RequestInit,
+  yard: string,
+) {
+  return observeProviderDocument(
+    url,
+    "GET",
+    undefined,
+    () => fetchCrawlDocument(url, init, yard),
+    yard,
+  );
+}
+
+export function verifiedProviderUtf8(response: Response) {
+  const scope = observation.getStore();
+  if (!scope || scope.invalid) return undefined;
+  return (bytes: Uint8Array, text: string) => {
+    // The caller has already verified strict UTF-8. Retain the consumed
+    // representation and the only bytes that UTF-8 decoding can strip.
+    retainProviderDocument(response, text, {
+      bytes: bytes.length,
+      sha256: hash(bytes),
+      bom: bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf,
+    });
+  };
 }
 
 function archive(
@@ -165,7 +195,14 @@ function archive(
     return null;
   const attempts: OrdinaryProviderArchive["attempts"] = [];
   let completed = 0;
-  for (const { target, method, requestSha256, trace, body } of scope.attempts) {
+  for (const {
+    target,
+    yard,
+    method,
+    requestSha256,
+    trace,
+    body,
+  } of scope.attempts) {
     const { sends, sentAt, receivedAt, finishedAt, status } = trace;
     if (sends === 0 && body === undefined) continue;
     if (
@@ -186,6 +223,7 @@ function archive(
     if (body !== undefined) completed++;
     attempts.push({
       target,
+      ...(yard ? { yard } : {}),
       method,
       requestSha256,
       sentAt,
@@ -196,7 +234,12 @@ function archive(
       document:
         body === undefined
           ? null
-          : { text: body, bytes: Buffer.byteLength(body), sha256: hash(body) },
+          : {
+              text: body.text,
+              bytes: Buffer.byteLength(body.text),
+              sha256: hash(body.text),
+              ...(body.nativeUtf8 ? { nativeUtf8: body.nativeUtf8 } : {}),
+            },
     });
   }
   if (completed !== checkpoint.pagesAfter - checkpoint.pagesBefore) return null;

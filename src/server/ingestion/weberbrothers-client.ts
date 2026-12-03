@@ -1,4 +1,7 @@
-import { fetchCrawlDocument } from "./crawl-traffic";
+import {
+  fetchObservedProviderDocument,
+  verifiedProviderUtf8,
+} from "./ordinary-provider-receipts";
 import { WEBERBROTHERS_YARD } from "./weberbrothers-yard-metadata";
 import { Data, Effect } from "effect";
 import type { ProviderRequestGate } from "~/server/ingestion/provider-http-client";
@@ -64,7 +67,7 @@ function networkCode(error: unknown): string | null {
 }
 
 async function readDocument(url: string, signal: AbortSignal): Promise<string> {
-  const response = await fetchCrawlDocument(
+  const response = await fetchObservedProviderDocument(
     url,
     {
       method: "GET",
@@ -113,6 +116,7 @@ async function readDocument(url: string, signal: AbortSignal): Promise<string> {
     signal,
     WEBERBROTHERS_MAX_RESPONSE_BYTES,
     BodyCheck.enforce("document"),
+    verifiedProviderUtf8(response),
   );
 }
 
