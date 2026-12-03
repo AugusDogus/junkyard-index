@@ -105,11 +105,14 @@ for (const tenant of rejectedTenants) {
       tenant.code + "-rejected-census",
       tenant,
     );
+    // An arrivals card under another make spelling joins its model card's car
+    // (December 3, 2026): 74 Auto's saved census has one such pair.
+    const aliases = tenant.code === "74-auto" ? 1 : 0;
     expect(assessed.accounting).toMatchObject({
       recordsProcessed: archive.expected.recordsProcessed,
-      recordsRejected: archive.expected.recordsRejected,
+      recordsRejected: archive.expected.recordsRejected - 2 * aliases,
       recordsExcluded: archive.expected.recordsExcluded,
-      duplicateVehicles: archive.expected.duplicateVehicles,
+      duplicateVehicles: archive.expected.duplicateVehicles + aliases,
     });
     expect(() => validateUrgiisSnapshot(assessed, tenant)).toThrow("rejected");
     let cursor = UrgiisCursor.initial([tenant]);

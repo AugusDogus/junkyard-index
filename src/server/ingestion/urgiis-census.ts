@@ -34,7 +34,10 @@ const carryMs = urgiisCarryMs("incremental");
 // evidence reaches 21 days plus the carry limit. Other model reads reuse
 // unchanged details.
 const sellerRefreshMs = 21 * URGIIS_DAY_MS;
-// Bump this whenever admission, traversal or interpretation of cached evidence changes.
+// Bump this whenever traversal, carrying or interpretation of cached evidence
+// changes, or admission needs evidence older entries lack or that an accepted
+// census could fail. Admission that only re-judges stored cards from fields
+// they already carry, and that every accepted census still passes, needs none.
 const contract = "incremental-census-v6";
 const tenantSchema = z
   .object({
