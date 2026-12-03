@@ -12,6 +12,7 @@ These pins describe the captured private deployment at the listed revisions. Re-
 | Marketing | Same #746 source | `d02a4ff1-b526-4b9a-a20d-69b751fd16eb`, `junkyard-index-rewrite-marketiyjk5vy26bvktdysnj7xiotj5` |
 | Api with source pauses | `9f6805a488c0e3c4fead40215e4b6f1b4687397a` | `e360a3c3-659d-4e3c-9e76-b9435a7674ba`, manifest `ApiSourcePause.json` |
 | Marketing pricing overlay | `9a8c9de95bde8c6aedc7398305542b39fafd8441` ([#762](https://github.com/AugusDogus/junkyard-index/pull/762)) | `7953fc74-5526-4c24-a717-88897de6f233`, manifest `MarketingPricing.json` |
+| Marketing with encoded directory URLs | `61cb229e7134e1c64bc957cdca4f6094956365e2` ([#798](https://github.com/AugusDogus/junkyard-index/pull/798)) | `97d3141c-a958-41f0-b711-fb733a24f932`, manifest `MarketingDirectoryUrls.json` |
 | Status routes | `f8db6cee5d91c91a4607650499ddec52635cd78d` ([#717](https://github.com/AugusDogus/junkyard-index/pull/717)), included in the #746 pair | API and Marketing, with no separate status Worker |
 | VinplusPublisher before cron startup repair | `53a558ab463fbccd8b529951b74602c03c77781b` ([#735](https://github.com/AugusDogus/junkyard-index/pull/735)) | `675bb065-ab7a-4ace-8899-52970137f839`, `junkyard-index-vinplus-publisher`, `35 * * * *` |
 | VinplusPublisher with cron startup repair | `3fe2158f45162037186f840ca15e7fc8fca06b29` ([#766](https://github.com/AugusDogus/junkyard-index/pull/766)) | `f6ae0e4f-2bcc-443f-8418-4bd5c9754719`, existing `35 * * * *` |
