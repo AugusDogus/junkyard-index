@@ -22,11 +22,13 @@ const Enrollment = Schema.Struct({
 
 export const partsGaloreEnrollment = Effect.fnUntraced(function* (day: string) {
   const sql = yield* SqlClient.SqlClient;
+
   const rows = yield* sql`SELECT day::text AS day, run_id::text AS "runId",
     attempt_id::text AS "attemptId", previous_run_id AS "previousRunId",
     previous_digest AS "previousDigest", previous_published_at::float8 AS "previousPublishedAt",
     previous_accepted AS "previousAccepted"
     FROM crawl_budget.partsgalore_day WHERE day=${day}::date`;
+
   const [result] = yield* Schema.decodeUnknownEffect(Schema.Array(Enrollment))(rows);
 
   return result ?? null;
@@ -49,8 +51,10 @@ export const partsGaloreAttempt = (enrollment: PartsGaloreEnrollment): NativeAtt
 
 export const partsGaloreAttemptOutcome = Effect.fnUntraced(function* (attemptId: string) {
   const sql = yield* SqlClient.SqlClient;
+
   const rows = yield* sql`SELECT outcome FROM crawl_budget.attempt
     WHERE id=${attemptId}::uuid AND stack='cloudflare' AND host_scope=${"host:" + partsGaloreHost}`;
+
   const [attempt] = yield* Schema.decodeUnknownEffect(
     Schema.Array(Schema.Struct({ outcome: Schema.NullOr(Completion.fields.outcome) })),
   )(rows);

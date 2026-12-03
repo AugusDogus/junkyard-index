@@ -31,6 +31,7 @@ export default SingleCatalogPublisher.make(
   Effect.gen(function* () {
     yield* SingleCatalogDaily;
     yield* PartsGaloreDaily;
+
     if (yield* partsGaloreSchedule) yield* schedulePartsGalore;
 
     return { fetch: Effect.succeed(HttpServerResponse.empty({ status: 404 })) };

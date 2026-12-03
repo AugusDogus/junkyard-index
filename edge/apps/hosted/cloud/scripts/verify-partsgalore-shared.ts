@@ -25,11 +25,14 @@ const predecessor = "synthetic-predecessor";
 const priorDigest = "1".repeat(64);
 const priorTime = Date.now() - 86_400_000;
 const sha256 = (input: string) => createHash("sha256").update(input).digest("hex");
+
 const fixture = await Bun.file(
   new URL("../../../../../src/server/ingestion/fixtures/partsgalore-catalog.html", import.meta.url),
 ).text();
+
 const newVins = Array.from({ length: 1048 }, (_, i) => "2C4RC1CG6ER" + String(i).padStart(6, "0"));
 const vins = ["3N69R9M338069", "2C4RC1CG6ER328677", ...newVins].sort();
+
 const html = fixture.replace(
   "</tbody>",
   newVins
@@ -41,6 +44,7 @@ const html = fixture.replace(
 );
 
 const objects = new Map<string, Uint8Array>();
+
 const archive = {
   createIfAbsent: (key: string, bytes: Uint8Array) =>
     Effect.sync(() => {
@@ -69,6 +73,7 @@ const verify = Effect.gen(function* () {
   let status = 200;
   let failed = false;
   let body = html;
+
   const send = async (input: string, init: RequestInit) => {
     assert.equal(input, partsGalore.url);
     assert.equal(init?.method, "GET");
@@ -77,18 +82,17 @@ const verify = Effect.gen(function* () {
     assert.equal(new Headers(init?.headers).get("accept"), "text/html");
     assert(init?.signal);
     calls++;
+
     if (failed) throw Error("Synthetic timeout");
-    const response = new Response(body, {
-      status,
-      headers: {
-        "content-type": "text/html",
-        ...(status === 429 ? { "retry-after": "240" } : {}),
-      },
-    });
+    const headers = new Headers({ "content-type": "text/html" });
+
+    if (status === 429) headers.set("retry-after", "240");
+    const response = new Response(body, { status, headers });
     Object.defineProperty(response, "url", { value: partsGalore.url });
 
     return response;
   };
+
   const demand = (runId = run.runId) =>
     ordinaryPartsGalore({ day, runId }, archive, send).pipe(Effect.map(HttpServerResponse.toWeb));
 
@@ -105,6 +109,7 @@ const verify = Effect.gen(function* () {
   yield* sql`INSERT INTO crawl_budget.partsgalore_day VALUES(${day}::date,${run.runId}::uuid,${attemptId}::uuid,
     ${predecessor},${priorDigest},${priorTime},${vins.length},repeat('c',64),now() - interval '1 hour')`;
   assert.equal((yield* demand(randomUUID())).status, 409);
+
   const competitor = {
     id: randomUUID(),
     source: "partsgalore",
@@ -120,6 +125,7 @@ const verify = Effect.gen(function* () {
       requestBodySha256: sha256(""),
     },
   };
+
   assert.equal((yield* admit("vercel", competitor)).decision, "defer");
   assert.equal((yield* admit("cloudflare", competitor, undefined, day)).decision, "defer");
   assert.equal(calls, 0);
@@ -143,12 +149,14 @@ const verify = Effect.gen(function* () {
 
   // Native publication consumes the physical receipt directly, with its own predecessor.
   const { manifest, parts } = yield* partsGalorePublication(run, archive);
+
   const identity = {
     source: manifest.source,
     day,
     runId: manifest.runId,
     closureSha256: manifest.closureSha256,
   };
+
   yield* openSourceCensus(manifest);
 
   for (const part of parts) yield* stageSourceCensusPart(identity, part);
@@ -161,6 +169,7 @@ const verify = Effect.gen(function* () {
     locationCode: string;
   }>`SELECT vin,location_code AS "locationCode" FROM search.vehicle
     WHERE source='partsgalore' ORDER BY vin`;
+
   assert.deepEqual(membership.map(({ vin }) => vin).sort(), vins);
 
   // Simulate a missing archive after a delivery. Neither consumer can buy a send.
@@ -237,6 +246,7 @@ const verify = Effect.gen(function* () {
 const socket = await Effect.runPromise(Config.String("TEST_PG_SOCKET"));
 
 assert.match(socket, /^\/tmp\/jyi-postgres\.[a-zA-Z0-9]+$/);
+
 const url = Redacted.make(
   "postgresql://" + process.env.USER + "@localhost/postgres?host=" + encodeURIComponent(socket),
 );

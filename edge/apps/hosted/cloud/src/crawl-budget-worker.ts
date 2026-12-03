@@ -55,6 +55,7 @@ const commands = Schema.Tuple([
 const acquirePartsGalore = Config.Boolean("PARTSGALORE_NATIVE_ACQUISITION").pipe(
   Config.withDefault(false),
 );
+
 const privateHeaders = { "cache-control": "private, no-store" };
 const empty = (status: number) => HttpServerResponse.empty({ status, headers: privateHeaders });
 

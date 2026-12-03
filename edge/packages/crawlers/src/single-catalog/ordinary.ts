@@ -155,6 +155,7 @@ export function replaySingleCatalogOrdinary(
       );
 
     const parse = release.source === "partsgalore" ? partsGaloreSnapshot : armySnapshot;
+
     const snapshot = yield* Effect.try({
       try: () => parse(utf8(rawBody)),
       catch: (cause) => problem(cause instanceof Error ? cause.message : "Catalog parsing failed."),

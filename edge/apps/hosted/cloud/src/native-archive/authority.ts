@@ -41,6 +41,7 @@ export const nativeAuthority = Effect.gen(function* () {
         FROM crawl_budget.native_attempt n JOIN crawl_budget.attempt a ON a.id=n.attempt_id
         JOIN crawl_budget.native_document d ON d.attempt_id=n.attempt_id
         WHERE ${identity(a)} AND a.finished_at IS NULL`;
+
       const [document] = yield* Schema.decodeUnknownEffect(Schema.Array(stored))(rows);
 
       return document ?? null;

@@ -18,6 +18,7 @@ import {
 } from "./day.ts";
 
 const privateHeaders = { "cache-control": "private, no-store, no-transform" };
+
 const empty = (status: number, headers = {}) =>
   HttpServerResponse.empty({ status, headers: { ...privateHeaders, ...headers } });
 
@@ -79,6 +80,7 @@ async function readCompleteHtml(response: Response) {
     await response.body?.cancel();
     throw new Error("Parts Galore returned an invalid or over-limit document length.");
   }
+
   const stream = response.body?.getReader();
 
   if (!stream) throw new Error("Parts Galore returned an empty document.");
@@ -91,6 +93,7 @@ async function readCompleteHtml(response: Response) {
 
       if (part.done) break;
       size += part.value.length;
+
       if (size > partsGalore.maximumBytes)
         throw new Error("Parts Galore exceeded the retained document limit.");
       chunks.push(part.value);
@@ -118,10 +121,11 @@ function originOutcome(response: Response): Completion["outcome"] {
 }
 
 function rejectedOrigin(status: number, retry: string | null) {
-  return empty(status === 429 ? 429 : 502, {
-    "x-origin-status": String(status),
-    ...(retry && retry.length <= 256 ? { "retry-after": retry } : {}),
-  });
+  const headers = new Headers({ "x-origin-status": String(status) });
+
+  if (retry && retry.length <= 256) headers.set("retry-after", retry);
+
+  return empty(status === 429 ? 429 : 502, Object.fromEntries(headers));
 }
 
 function pagination(headers: Headers) {
@@ -174,10 +178,12 @@ export function ordinaryPartsGalore<E>(
 
         return recovered ? sharedResponse(recovered) : empty(425);
       }
+
       if (previous.kind === "unanswered") return empty(504);
 
       return rejectedOrigin(previous.status, previous.retryAfter);
     }
+
     if (new Date().toISOString().slice(0, 10) !== demand.day) return empty(409);
 
     const prior = yield* previousSourceCensus("partsgalore");
@@ -191,6 +197,7 @@ export function ordinaryPartsGalore<E>(
       return empty(409);
 
     const start = performance.now();
+
     const grant = yield* admit(
       a.stack,
       {
@@ -221,6 +228,7 @@ export function ordinaryPartsGalore<E>(
         new Date().toISOString().slice(0, 10) !== demand.day
       )
         return empty(409);
+
       const r = yield* Effect.tryPromise(() =>
         send(a.url, {
           method: "GET",
@@ -236,8 +244,10 @@ export function ordinaryPartsGalore<E>(
 
       if (r.headers.get("cf-mitigated")?.toLowerCase() === "challenge" || !completeHtml(r)) {
         yield* Effect.tryPromise(async () => r.body?.cancel());
+
         return rejectedOrigin(r.status, r.headers.get("retry-after"));
       }
+
       const bytes = yield* Effect.tryPromise(() => readCompleteHtml(r));
       outcome = acceptedOutcome;
 
@@ -252,6 +262,7 @@ export function ordinaryPartsGalore<E>(
     }).pipe(Effect.catch(() => Effect.succeed(empty(503))));
 
     if (!(yield* finish(a.stack, { id: a.attemptId, outcome }))) return empty(409);
+
     if (result) return result;
     const sealed = yield* readPartsGalore(enrollment, archive);
 

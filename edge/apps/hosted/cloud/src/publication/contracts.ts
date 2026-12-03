@@ -8,6 +8,7 @@ export const CensusSource = Schema.Literals([
   "partsgalore",
   "army",
 ]);
+
 const key = Schema.NonEmptyString;
 const sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const natural = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));

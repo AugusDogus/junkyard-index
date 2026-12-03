@@ -67,6 +67,7 @@ const charge = (
           const policy = yield* sql`SELECT id FROM crawl_budget.scope WHERE id IN ${sql.in(ids)}
             AND daily_limit=1 AND vercel_reserve=0 AND pacing_ms>=1100
             AND (usage_day IS NULL OR usage_day<${day}::date OR used=0)`;
+
           const owner = yield* sql`SELECT 1 FROM crawl_budget.partsgalore_day
             WHERE day=${day}::date AND run_id=${request.native.runId}::uuid
             AND attempt_id=${request.id}::uuid AND drained_at<=${at}::timestamptz FOR SHARE`;

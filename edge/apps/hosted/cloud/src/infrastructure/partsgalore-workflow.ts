@@ -14,14 +14,17 @@ import {
 import { connectRequestDatabase } from "./database.ts";
 
 const shared = { stack: "junkyard-index-rewrite", stage: "parallel" };
+
 const instanceId = (demand: typeof PartsGaloreDemand.Type) =>
   `partsgalore-${demand.day}-${demand.runId}`;
 
 const runtime = Effect.gen(function* () {
   const receipts = yield* Cloudflare.R2.Bucket.ref("CrawlReceipts", shared);
+
   const bucket = yield* Cloudflare.R2.ReadBucket(receipts).pipe(
     Effect.provide(Cloudflare.R2.ReadBucketBinding),
   );
+
   const database = yield* connectRequestDatabase(
     yield* Cloudflare.Hyperdrive.Connection.ref("DatabaseConnection", shared),
   );
@@ -39,6 +42,7 @@ export class PartsGaloreDaily extends Cloudflare.Workflow<PartsGaloreDaily>()(
         const demand = yield* Schema.decodeUnknownEffect(PartsGaloreDemand)(input, {
           onExcessProperty: "error",
         });
+
         const event = yield* Cloudflare.Workflows.WorkflowEvent;
 
         if (event.instanceId !== instanceId(demand))
@@ -47,6 +51,7 @@ export class PartsGaloreDaily extends Cloudflare.Workflow<PartsGaloreDaily>()(
           );
 
         const step = yield* Cloudflare.Workflows.WorkflowStep;
+
         const { manifest, parts } = yield* partsGalorePublication(demand, archive).pipe(
           Effect.provide(database),
         );
@@ -79,6 +84,7 @@ export const partsGaloreSchedule = Config.Boolean("PARTSGALORE_NATIVE_SCHEDULE")
 export const schedulePartsGalore = Effect.gen(function* () {
   const { archive, database } = yield* runtime;
   const workflow = yield* PartsGaloreDaily;
+
   const poll = Effect.gen(function* () {
     const now = Date.now();
     const days = [now - 86_400_000, now].map((ms) => new Date(ms).toISOString().slice(0, 10));
