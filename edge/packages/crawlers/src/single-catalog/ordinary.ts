@@ -28,13 +28,13 @@ const manifestSchema = Schema.Struct({
   source: SingleCatalogSource,
   day,
   legacyRunId: uuid,
-  sourceRunId: uuid,
+  sourceRunId: Schema.NonEmptyString,
   startedAt: timestamp,
   completedAt: timestamp,
   ordinaryClock: Schema.Struct({ commitStartedAt: timestamp, publishedAt: timestamp }),
   predecessor: Schema.Struct({
     runId: uuid,
-    sourceRunId: uuid,
+    sourceRunId: Schema.NonEmptyString,
     publishedAt: timestamp,
     accepted: count,
   }),
@@ -126,7 +126,8 @@ export function replaySingleCatalogOrdinary(
       manifest.legacyRunId !== release.legacyRunId ||
       release.candidateRunId === release.legacyRunId ||
       predecessor.runId === manifest.legacyRunId ||
-      predecessor.sourceRunId === manifest.sourceRunId ||
+      manifest.sourceRunId !== `${manifest.legacyRunId}:${manifest.source}` ||
+      predecessor.sourceRunId !== `${predecessor.runId}:${manifest.source}` ||
       predecessor.publishedAt >= startedAt ||
       predecessor.accepted < rules.minimum ||
       new Date(startedAt).toISOString().slice(0, 10) !== release.day ||
