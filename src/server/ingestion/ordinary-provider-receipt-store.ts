@@ -6,6 +6,7 @@ import { CENTRAL_ORIGIN } from "./central-yard-metadata";
 import { NORTHWEST_ORIGIN } from "./northwest-yard-metadata";
 import { FENIX_ORIGIN } from "./fenix-yard-metadata";
 import { WEBERBROTHERS_ORIGIN } from "./weberbrothers-yard-metadata";
+import { HTP_ORIGIN } from "./heavytruckparts-yard-metadata";
 import { collectProviderReceipts } from "./ordinary-provider-receipts";
 import { retainPrivateCrawlBlob } from "./private-crawl-blob";
 
@@ -17,6 +18,9 @@ const ORIGINS = new Map([
   ["army", ARMY_ORIGIN],
   ["fenix", FENIX_ORIGIN],
   ["weberbrothers", WEBERBROTHERS_ORIGIN],
+  ["cstruck", HTP_ORIGIN],
+  ["dutchers", HTP_ORIGIN],
+  ["heavytruckparts", HTP_ORIGIN],
 ]);
 
 export function providerReceiptEnabled(source: string): boolean {

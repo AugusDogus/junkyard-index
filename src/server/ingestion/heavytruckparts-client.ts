@@ -31,6 +31,7 @@ export function fetchHeavyTruckPartsPage(
         return yield* fetchProviderBody({
           url,
           yard,
+          receipt: true,
           context: label + " " + url,
           redirect: "manual",
           // Every status is inspected here so the body is cancelled before stopping.

@@ -6,7 +6,7 @@ import type { BrowserDocumentTrace } from "./ordinary-browser-observation";
 import type { DocumentResponse } from "./document-transport";
 import { observeNativeSocket } from "./native-socket-observation";
 import { fetchCrawlDocument } from "./crawl-traffic";
-import { ordinaryProviderTarget } from "./ordinary-provider-target";
+import { ordinaryProviderTargetAllowed } from "./ordinary-provider-target";
 
 import {
   MAX_ORDINARY_PROVIDER_ATTEMPTS,
@@ -98,7 +98,14 @@ export function observeProviderDocument(
   if (
     scope.invalid ||
     scope.attempts.length === MAX_ORDINARY_PROVIDER_ATTEMPTS ||
-    !ordinaryProviderTarget(scope.source, scope.origin, target, yard)
+    !ordinaryProviderTargetAllowed(
+      scope.source,
+      scope.origin,
+      target,
+      method,
+      Boolean(requestBody),
+      yard,
+    )
   ) {
     scope.invalid = true;
     return send();

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { z } from "zod/v4";
-import { ordinaryProviderTarget } from "./ordinary-provider-target";
+import { ordinaryProviderTargetAllowed } from "./ordinary-provider-target";
 
 export const MAX_ORDINARY_PROVIDER_ATTEMPTS = 64;
 export const MAX_ORDINARY_PROVIDER_BODY_BYTES = 16 * 1024 * 1024;
@@ -123,7 +123,14 @@ function verifyAttempt(
   const { source, origin } = run;
   const { sentAt, receivedAt, finishedAt, status, document } = attempt;
   if (
-    !ordinaryProviderTarget(source, origin, attempt.target, attempt.yard) ||
+    !ordinaryProviderTargetAllowed(
+      source,
+      origin,
+      attempt.target,
+      attempt.method,
+      attempt.requestSha256 !== ordinaryProviderDigest(""),
+      attempt.yard,
+    ) ||
     (source === "northwest" &&
       (attempt.method !== "GET" || (status !== null && !attempt.browser))) ||
     (source !== "northwest" && attempt.browser !== undefined) ||
