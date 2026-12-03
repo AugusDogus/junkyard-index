@@ -1,0 +1,87 @@
+{
+  "origin": "https://junkyard-index-rewrite-marketiyjk5vy26bvktdysnj7xiotj5.augusdogus.workers.dev",
+  "document": {
+    "sha256": "48a71242d2996beff5c82a2cec3542869b5564c5730067aebf481672b9d7eafc",
+    "bytes": 28449,
+    "type": "text/html"
+  },
+  "plans": {
+    "free": {
+      "name": "Free",
+      "monthlyPrice": 0,
+      "annualPrice": 0
+    },
+    "lite": {
+      "name": "Lite",
+      "monthlyPrice": 3,
+      "annualPrice": 30
+    },
+    "full": {
+      "name": "Full",
+      "monthlyPrice": 7,
+      "annualPrice": 60
+    }
+  },
+  "assets": {
+    "/_astro/IoskeleyMono-Medium.BIFrFakf.woff2": {
+      "sha256": "97fe22bace43d95ba6725bb9d4080447423cd4ab79e7ac77d1c9495bf5b5fae9",
+      "bytes": 24460,
+      "type": "font/woff2"
+    },
+    "/_astro/IoskeleyMono-Regular.BQBQpo9E.woff2": {
+      "sha256": "1931a0a4afb04f7b6e299f002be2238afd653fa6fbf2ca3203d1f868ada5adda",
+      "bytes": 24408,
+      "type": "font/woff2"
+    },
+    "/_astro/PricingPlans.-PxmcgQQ.js": {
+      "sha256": "c839a53b045b1d118b2fdff341505caa185d03f001ce7351e693cc5797bbc202",
+      "bytes": 7786,
+      "type": "text/javascript"
+    },
+    "/_astro/Schema.DhzrHun3.js": {
+      "sha256": "1242dc454fd8440a961c3701bb4196f87280a730bd58c34dac8b04162ad9c79a",
+      "bytes": 82506,
+      "type": "text/javascript"
+    },
+    "/_astro/client.B4yf6zP8.js": {
+      "sha256": "5037315fb8cdadf1fd1d1c824c4c5920c9b300ca3b020161a58b0fc84f345364",
+      "bytes": 208625,
+      "type": "text/javascript"
+    },
+    "/_astro/jsx-runtime.CoNu3EF9.js": {
+      "sha256": "1bee63c5ab46aafd35189cb789ea5a871118a988b9d5e4c48f430abe16ec806e",
+      "bytes": 435,
+      "type": "text/javascript"
+    },
+    "/_astro/module.Ol8E3rjP.js": {
+      "sha256": "30c9ff1e310deb664b9b4570ed31e4d78729f50ccf8d6dee8f3fec572cd2367c",
+      "bytes": 172114,
+      "type": "text/javascript"
+    },
+    "/_astro/preload-helper.C_TS3VOc.js": {
+      "sha256": "dec1a96e07f499d03804decc53856453ee9e7f23bbb796c227e8a4c8ff83b672",
+      "bytes": 1863,
+      "type": "text/javascript"
+    },
+    "/_astro/public.CozDiqVv.css": {
+      "sha256": "195f4667088248675abfd48556b4dd0563037e05af95f55a07e25e1ac521f773",
+      "bytes": 47532,
+      "type": "text/css"
+    },
+    "/_astro/react-dom.bqWhRKGb.js": {
+      "sha256": "6afefdc4e694c4694c25f197f5c91696b92bef8edf9594df6f822dad1f69f1c4",
+      "bytes": 3897,
+      "type": "text/javascript"
+    },
+    "/_astro/react.-ZIcGxJ0.js": {
+      "sha256": "1042d46c145c03c492504a11b8d70e9b715ec0fa3ea2f9781118365d795a0a33",
+      "bytes": 7876,
+      "type": "text/javascript"
+    },
+    "/_astro/rolldown-runtime.Dl_DZoUm.js": {
+      "sha256": "7a1c0346b11423c38dcbc809c9d58e8fe4ec9729b5485a68ba43b83bcbff0a89",
+      "bytes": 590,
+      "type": "text/javascript"
+    }
+  }
+}
