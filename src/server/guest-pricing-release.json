@@ -1,8 +1,8 @@
 {
   "origin": "https://junkyard-index-rewrite-marketiyjk5vy26bvktdysnj7xiotj5.augusdogus.workers.dev",
   "document": {
-    "sha256": "48a71242d2996beff5c82a2cec3542869b5564c5730067aebf481672b9d7eafc",
-    "bytes": 28449,
+    "sha256": "f50aee4d23a20f3b502880ce783899bcda8fb39467ae3e7ba57463441471e56d",
+    "bytes": 28551,
     "type": "text/html"
   },
   "plans": {
@@ -33,9 +33,9 @@
       "bytes": 24408,
       "type": "font/woff2"
     },
-    "/_astro/PricingPlans.-PxmcgQQ.js": {
-      "sha256": "c839a53b045b1d118b2fdff341505caa185d03f001ce7351e693cc5797bbc202",
-      "bytes": 7786,
+    "/_astro/PricingPlans.Dbk63FAu.js": {
+      "sha256": "ace246b09517254518369e521d1b43debd25eecd90e63ab18272ef3cc47b9f78",
+      "bytes": 6169,
       "type": "text/javascript"
     },
     "/_astro/Schema.DhzrHun3.js": {
@@ -61,6 +61,16 @@
     "/_astro/preload-helper.C_TS3VOc.js": {
       "sha256": "dec1a96e07f499d03804decc53856453ee9e7f23bbb796c227e8a4c8ff83b672",
       "bytes": 1863,
+      "type": "text/javascript"
+    },
+    "/_astro/pricing-telemetry.BGlxdk5r.js": {
+      "sha256": "a66363326d4509c7f7881813ab4e80e282d0a38a5eac654aeaae17a68ff4aa73",
+      "bytes": 1825,
+      "type": "text/javascript"
+    },
+    "/_astro/pricing.astro_astro_type_script_index_0_lang.CKTf_koo.js": {
+      "sha256": "ed5a522c9db1fa33c8d57761d0b27ad499095470ce62953a7c11a8847a4aef76",
+      "bytes": 56,
       "type": "text/javascript"
     },
     "/_astro/public.CozDiqVv.css": {
