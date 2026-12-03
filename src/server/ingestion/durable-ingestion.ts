@@ -1,5 +1,5 @@
 import { armyOrdinaryCapture } from "./army-ordinary";
-import { armyOrdinaryDay } from "./army-ordinary-selection";
+import { armyEnrollments } from "./army-ordinary-selection";
 import { configuredArioOrdinaryCapture } from "./autorecycler-ordinary-retention";
 import { installCrawlOriginGuard } from "./crawl-origin-guard";
 import { configuredProviderReceipts } from "./ordinary-provider-receipt-store";
@@ -149,10 +149,15 @@ export async function prepareDurableIngestionWakeup(
 
 export function startManualDurableIngestionRun(source: DurableIngestionSource) {
   if (source === "urgiis" || source === "army") {
-    const day =
-      source === "army" ? armyOrdinaryDay() : urgiisOrdinaryConfig()?.day;
+    const days =
+      source === "army"
+        ? armyEnrollments().map(({ day }) => day)
+        : [urgiisOrdinaryConfig()?.day];
     const now = new Date();
-    if (day === IngestionDay.key(now) || day === now.toISOString().slice(0, 10))
+    if (
+      days.includes(IngestionDay.key(now)) ||
+      days.includes(now.toISOString().slice(0, 10))
+    )
       throw new Error(
         `The scheduled ${source} run owns today's enrolled yards. Wait for its ordinary run to finish and the observation day to close.`,
       );
@@ -348,15 +353,25 @@ export async function runDurableSourceChunk<
     config && scheduled?.scheduleKey === config.day
       ? { ...config, runId: params.runId, schedule: scheduled.scheduleKey }
       : undefined;
-  const armyDay = params.cursor.source === "army" ? armyOrdinaryDay() : null;
-  const army = armyDay
-    ? armyOrdinaryCapture(
-        armyDay,
-        await repository.getRun(params.runId),
-        params.deliveryStep,
-        env.BLOB_READ_WRITE_TOKEN,
-      )
+  const enrollments = params.cursor.source === "army" ? armyEnrollments() : [];
+  const armyRun = enrollments.length
+    ? await repository.getRun(params.runId)
     : null;
+  const armyOwner =
+    enrollments.find(({ day }) => day === armyRun?.scheduleKey) ??
+    enrollments.find(
+      ({ day }) => day === new Date().toISOString().slice(0, 10),
+    );
+  const army =
+    armyRun && armyOwner
+      ? armyOrdinaryCapture(
+          armyOwner.day,
+          armyRun,
+          params.deliveryStep,
+          env.BLOB_READ_WRITE_TOKEN,
+          armyOwner.trigger,
+        )
+      : null;
   if (army && (!env.CRAWL_EVIDENCE_URL || !env.CRAWL_EVIDENCE_KEY))
     throw Error(
       "Army handoff requires the ordinary traffic collector. Restore its credentials before resuming.",

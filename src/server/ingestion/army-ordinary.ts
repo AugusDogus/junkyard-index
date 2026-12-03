@@ -7,7 +7,7 @@ import {
   armyDailyAttemptId,
   readArmyOrdinaryDocument,
 } from "./army-ordinary-document";
-import { armyOrdinaryDay } from "./army-ordinary-selection";
+import { armyEnrollments } from "./army-ordinary-selection";
 import type { OrdinaryCheckpoint } from "./ordinary-provider-receipts";
 import { retainPrivateCrawlBlob } from "./private-crawl-blob";
 
@@ -15,7 +15,12 @@ const catalog = new AsyncLocalStorage<() => Promise<string>>();
 
 export function selectedArmyCatalog() {
   const read = catalog.getStore();
-  if (!read && armyOrdinaryDay() === new Date().toISOString().slice(0, 10))
+  if (
+    !read &&
+    armyEnrollments().some(
+      ({ day }) => day === new Date().toISOString().slice(0, 10),
+    )
+  )
     throw Error(
       "The scheduled Army run owns the catalog. Wait for its verified Worker response.",
     );
