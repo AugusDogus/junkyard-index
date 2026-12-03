@@ -1,0 +1,19 @@
+{
+  "id": "VinplusPublisher",
+  "compatibility": {
+    "date": "2026-09-08",
+    "flags": ["nodejs_compat", "new_module_registry"]
+  },
+  "modules": [
+    {
+      "name": "vinplus-publisher.js",
+      "bytes": 649355,
+      "sha256": "0fa31eeeee33d0e2e67593f921a3c87ca3320e5a8b150b6a1d5b2820de9ff4bb"
+    },
+    {
+      "name": "vinplus-publisher.js.map",
+      "bytes": 5414311,
+      "sha256": "31c7ae3a6af816c35bc3a22bebbde5dcb101e48f5ca5d41b79a79ef0907468a1"
+    }
+  ]
+}

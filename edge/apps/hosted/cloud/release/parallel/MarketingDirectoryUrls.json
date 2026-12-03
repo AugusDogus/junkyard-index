@@ -1,0 +1,20 @@
+{
+  "compatibility": {
+    "date": "2026-09-08",
+    "flags": ["nodejs_compat", "no_brotli_content_encoding", "new_module_registry"]
+  },
+  "nativeBundleHash": "9e58e7c7cf867b0d790ad84942614457c13c3f2181f3e8cd0053810bdb78c09e",
+  "main": "marketing.js",
+  "modules": [
+    {
+      "path": "marketing.js",
+      "bytes": 554623,
+      "sha256": "396423ede6d746fde863835f5b0a96a46c6bfbe932fe0ddfefdd84bbbd4a50c1"
+    },
+    {
+      "path": "marketing.js.map",
+      "bytes": 6029293,
+      "sha256": "96fa9e6fba3d82443b4df8165e4bafd8800832e15498962c6f765cb1a8b3d795"
+    }
+  ]
+}

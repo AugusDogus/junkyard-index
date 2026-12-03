@@ -11,10 +11,13 @@ These pins describe the captured private deployment at the listed revisions. Re-
 | Api | `d92a6b501ff3fa5243e7b8ad457d72ea6f0b94bf` ([#746](https://github.com/AugusDogus/junkyard-index/pull/746)) | `3de24579-de79-4e79-9a63-cd032f49d897`, `junkyard-index-rewrite-api-parallel-cyjpvtea7bqn7ohh` |
 | Marketing | Same #746 source | `d02a4ff1-b526-4b9a-a20d-69b751fd16eb`, `junkyard-index-rewrite-marketiyjk5vy26bvktdysnj7xiotj5` |
 | Api with source pauses | `9f6805a488c0e3c4fead40215e4b6f1b4687397a` | `e360a3c3-659d-4e3c-9e76-b9435a7674ba`, manifest `ApiSourcePause.json` |
+| Api with the published yard directory and account-aware filters | `f4e4387dd2f10d3304ca6f77908ce2f5069ca806` ([#797](https://github.com/AugusDogus/junkyard-index/pull/797)) | `24532e02-0bb4-41cb-b22a-6620a783e0db`, manifest `ApiPublishedDirectory.json` |
 | Marketing pricing overlay | `9a8c9de95bde8c6aedc7398305542b39fafd8441` ([#762](https://github.com/AugusDogus/junkyard-index/pull/762)) | `7953fc74-5526-4c24-a717-88897de6f233`, manifest `MarketingPricing.json` |
+| Marketing with encoded directory URLs | `61cb229e7134e1c64bc957cdca4f6094956365e2` ([#798](https://github.com/AugusDogus/junkyard-index/pull/798)) | `97d3141c-a958-41f0-b711-fb733a24f932`, manifest `MarketingDirectoryUrls.json` |
 | Status routes | `f8db6cee5d91c91a4607650499ddec52635cd78d` ([#717](https://github.com/AugusDogus/junkyard-index/pull/717)), included in the #746 pair | API and Marketing, with no separate status Worker |
 | VinplusPublisher before cron startup repair | `53a558ab463fbccd8b529951b74602c03c77781b` ([#735](https://github.com/AugusDogus/junkyard-index/pull/735)) | `675bb065-ab7a-4ace-8899-52970137f839`, `junkyard-index-vinplus-publisher`, `35 * * * *` |
 | VinplusPublisher with cron startup repair | `3fe2158f45162037186f840ca15e7fc8fca06b29` ([#766](https://github.com/AugusDogus/junkyard-index/pull/766)) | `f6ae0e4f-2bcc-443f-8418-4bd5c9754719`, existing `35 * * * *` |
+| VinplusPublisher with native observation timestamps | `f5868627e91f730c0ba48a128f2fd44d933bd7ba` ([#796](https://github.com/AugusDogus/junkyard-index/pull/796)) | `30a65825-6a73-4465-a345-1ddaae92ba14`, existing `35 * * * *` |
 | SourcePauseMirror | `130f56dd07286161dee7584a7fcef8c7ef9aa284` | `d921e2be-21f0-45b1-9f37-b6a91c1db1c1`, `junkyard-index-source-pause-mirror`, `*/5 * * * *` |
 | Account | `5a1e2a0cd1cb54e3a5820c5fb2de1c48ce39f7ea` | `117a1c38-6155-4dca-8b65-ae4670f5016e`, manifest `Account.json` |
 | Dashboard | `70c6a14e5c7e2f5a5c85874ca4d00df9add468dd` | `401c6a67-11b8-4fb6-b11f-98b87a971317`, manifest `Dashboard.json` |
@@ -110,6 +113,8 @@ The VinPlus publisher uses its existing independent `junkyard-index-vinplus` sta
 
 The startup repair is `3fe2158f45162037186f840ca15e7fc8fca06b29` ([#766](https://github.com/AugusDogus/junkyard-index/pull/766)). Its exact module pin is `release/parallel/VinplusPublisherCronRepair.json`. Keep the schedule flag and the new runtime mode as distinct plain-text bindings. The old flag configures Alchemy and the new mode configures the Worker. Cloudflare normalizes the deployed source map by removing the optional ignore list and reserializing the JSON. The local manifest pins the original bytes.
 
+At the #796 source, run `bun scripts/build-vinplus-publisher.ts <new-directory>` from the hosted cloud directory. The builder prints the manifest and writes both modules in the `VinplusPublisher` subdirectory. Compare the module sizes and SHA-256 digests with `release/parallel/VinplusPublisherTimestamps.json`. The publisher requires Postgres migration 42.
+
 ## Parallel stage preview
 
 Use a copy of the serving Alchemy state and the sealed Worker module directories from the pins above. Set `JUNKYARD_SITE_ARTIFACT_DIR` to the original retained site assembly and restore its recorded `DASHBOARD_RETAINED_SITES` list and read-grant configuration. Alchemy stores the Site output path relative to the current directory. Start the preview in an isolated checkout with the same relative path from its hosted cloud directory to the site assembly. The pricing release layout puts the checkout beside `rollout-handoff`, which contains `site-candidate/site`.
@@ -125,3 +130,5 @@ bun run plan --stage parallel --no-input \
 ```
 
 The unfiltered `parallel` preview reported one Worker update, one deletion and two new bindings. The staged API still declares `Account` and `JUNKYARD_CUSTOMER_ALERTS_ENABLED`. `DashboardAssetPublisher` is an interrupted account API token state row with status `creating` and no recorded provider identity. Resolve the API release and token custody before considering an unfiltered apply.
+
+The December 3 API release added the binding to the existing Account service. Its scoped plan updated Api and created Api/Account. The verification plan then reported no changes. The preceding API version and its module manifest are listed above for rollback.
