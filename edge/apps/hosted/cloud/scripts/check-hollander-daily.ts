@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -20,6 +20,10 @@ import { evalStack } from "alchemy/Stack";
 import { ConfigProvider, Effect } from "effect";
 import stack from "../alchemy.run.ts";
 import { checkHollanderWorkerd } from "./check-hollander-workerd.ts";
+
+const outputDirectory = process.argv[2];
+
+if (process.argv.length > 3) throw Error("Pass at most one new artifact output directory.");
 
 const stage = "hollander-daily";
 const workerId = "HollanderParser";
@@ -226,6 +230,22 @@ const check = evalStack(
 
       const output = yield* source.build(context);
       assert.ok(output.bundle);
+
+      if (outputDirectory) {
+        yield* Effect.promise(() => mkdir(outputDirectory, { mode: 0o700 }));
+
+        for (const entry of output.bundle.files) {
+          assert.match(entry.path, /^hollander-worker\.js(?:\.map)?$/);
+
+          yield* Effect.promise(() =>
+            writeFile(join(outputDirectory, entry.path), entry.content, {
+              flag: "wx",
+              mode: 0o600,
+            }),
+          );
+        }
+      }
+
       const code = output.bundle.files.filter((entry) => !entry.path.endsWith(".map"));
       assert.equal(code.length, 1);
       const main = code[0];
