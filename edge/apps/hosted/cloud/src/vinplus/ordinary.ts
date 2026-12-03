@@ -53,6 +53,14 @@ export const vinplusSchedule = Config.Boolean("VINPLUS_ORDINARY_SCHEDULE").pipe(
   Config.withDefault(false),
 );
 
+export const vinplusRuntimeSchedule = Config.schema(
+  Schema.Literals(["disabled", "ordinary"]),
+  "VINPLUS_ORDINARY_MODE",
+).pipe(
+  Config.withDefault("disabled"),
+  Effect.map((mode) => mode === "ordinary"),
+);
+
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const bytes = (value: string) => Buffer.byteLength(value);
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -132,7 +140,7 @@ function reader(
         try: async (signal) => {
           const response = await transport(url, {
             method: "POST",
-            redirect: "error",
+            redirect: "manual",
             signal,
             headers: { "content-type": "application/json", authorization: "Bearer " + token },
             body: JSON.stringify({
