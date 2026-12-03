@@ -1,11 +1,16 @@
 import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
 import { collectHollanderPage } from "@junkyard-index/crawlers/hollander-page";
 import { expect, test } from "bun:test";
-import { Effect, Exit } from "effect";
+import { Effect, Exit, Option, Schema } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { sha256 } from "./body.ts";
-import { provenance, type NativeAttempt } from "./contract.ts";
-import { readObservedAttempt, type Observation, type ObservationStore } from "./observation.ts";
+import { nativePath, provenance, type NativeAttempt } from "./contract.ts";
+import {
+  observedPath,
+  readObservedAttempt,
+  type Observation,
+  type ObservationStore,
+} from "./observation.ts";
 import { receiveObservedAttempt } from "./passive.ts";
 
 const catalog: NativeAttempt = {
@@ -149,6 +154,58 @@ function fixture() {
       Effect.runPromiseExit(readObservedAttempt(provenance(a), store, archive)),
   };
 }
+
+test("binds Pick-A-Part VA readback to the exact catalog and physical yard", async () => {
+  const f = fixture();
+  const body = "<html><body>Native inventory</body></html>";
+  const target = "https://pickapartva.com/inventory/";
+
+  const first: NativeAttempt = {
+    ...catalog,
+    source: "pickapartva",
+    method: "GET",
+    requestBodySha256: sha256(""),
+    url: target + "ANY/ANY/?k=1&id=ANY&pagenum=1",
+    localYards: ["TT87", "UU81"],
+  };
+
+  const second: NativeAttempt = {
+    ...first,
+    attemptId: crypto.randomUUID(),
+    url: target + "FORD/ANY/?k=1&id=TT87&search=2026-11-21",
+    localYards: ["TT87"],
+  };
+
+  for (const request of [first, second]) {
+    const route = ["", "v1", "vercel", request.source, "attempt", request.attemptId, "observed"];
+
+    expect(Option.isSome(Schema.decodeUnknownOption(nativePath)(route))).toBe(true);
+    const receipt = await f.send(request, body, "text/html", 200);
+
+    expect(receipt.status).toBe(204);
+    expect(receipt.headers.etag).toBe('"' + sha256(body) + '"');
+    const read = await f.read(request);
+
+    expect(Exit.isSuccess(read)).toBe(true);
+
+    if (Exit.isSuccess(read) && read.value.kind === "document")
+      expect(new TextDecoder().decode(read.value.bytes)).toBe(body);
+    else throw new Error("Expected the complete native document.");
+
+    expect(Exit.isFailure(await f.read({ ...request, runId: crypto.randomUUID() }))).toBe(true);
+    f.objects.set(observedPath(provenance(request)), new Uint8Array(Buffer.byteLength(body)));
+    expect(Exit.isFailure(await f.read(request))).toBe(true);
+  }
+
+  for (const foreign of [
+    { ...first, url: first.url.replace("pagenum=1", "pagenum=16") },
+    { ...first, url: first.url + "&track=unexpected" },
+    { ...first, localYards: ["TT87"] },
+    { ...second, localYards: ["UU81"] },
+    { ...second, url: second.url.replace("2026-11-21", "2026-02-31") },
+  ])
+    expect((await f.send(foreign, body, "text/html", 200)).status).toBe(415);
+});
 
 test("archives only the exact catalog request sent for a selected make", async () => {
   const f = fixture();
