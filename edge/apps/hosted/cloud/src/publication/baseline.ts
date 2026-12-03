@@ -1,0 +1,127 @@
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import { CensusIdentity, CensusPlan, type CensusSource } from "./contracts.ts";
+import { conflict } from "./source-policy.ts";
+
+const count = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
+const rows = Schema.Array(Schema.Struct({ code: Schema.NonEmptyString, accepted: count }));
+
+const base = Schema.Struct({
+  source: CensusIdentity.fields.source,
+  runId: Schema.NonEmptyString,
+  publishedAt: count,
+  accepted: count,
+  sha256: CensusIdentity.fields.closureSha256,
+  yards: rows,
+});
+
+export const seedSourceCensusBaseline = Effect.fnUntraced(function* (input: typeof base.Type) {
+  const v = yield* Schema.decodeUnknownEffect(base)(input, { onExcessProperty: "error" });
+  const sql = yield* SqlClient.SqlClient;
+
+  if (
+    !v.accepted ||
+    !v.yards.length ||
+    new Set(v.yards.map((y) => y.code)).size !== v.yards.length ||
+    v.yards.reduce((sum, y) => sum + y.accepted, 0) !== v.accepted
+  )
+    return yield* conflict(
+      "The historical source total differs from its unique per-yard accepted counts.",
+    );
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      yield* sql`SELECT pg_advisory_xact_lock(hashtext('inventory.source_census'),hashtext(${v.source}))`;
+
+      const started = yield* sql`SELECT 1 FROM inventory.source_census WHERE source=${v.source}
+    AND NOT EXISTS(SELECT 1 FROM inventory.source_census_baseline WHERE source=${v.source}) LIMIT 1`;
+
+      if (started.length)
+        return yield* conflict(
+          "A candidate run already exists without its expected source bootstrap.",
+        );
+
+      const stored =
+        yield* sql`INSERT INTO inventory.source_census_baseline AS b(source,source_run_id,published_at,accepted,sha256,yard_counts)
+    VALUES(${v.source},${v.runId},${v.publishedAt},${v.accepted},${v.sha256},${JSON.stringify([...v.yards].sort((a, b) => a.code.localeCompare(b.code)))}::jsonb)
+    ON CONFLICT(source) DO UPDATE SET source=b.source WHERE (b.source_run_id,b.published_at,b.accepted,b.sha256,b.yard_counts)=
+    (excluded.source_run_id,excluded.published_at,excluded.accepted,excluded.sha256,excluded.yard_counts) RETURNING 1`;
+
+      if (!stored.length)
+        return yield* conflict("A different source census bootstrap already owns this source.");
+    }),
+  );
+});
+
+export const previousSourceCensus = Effect.fnUntraced(function* (source: typeof CensusSource.Type) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const r = yield* Schema.decodeUnknownEffect(
+    Schema.Array(
+      Schema.Struct({
+        accepted: count,
+        publishedAt: count,
+        runId: Schema.NonEmptyString,
+        digest: CensusIdentity.fields.closureSha256,
+      }),
+    ),
+  )(
+    yield* sql`SELECT * FROM (SELECT (receipt->>'accepted')::integer AS accepted,coalesce(plan#>>'{ordinaryClock,publishedAt}',receipt->>'committedAt')::float8 AS "publishedAt",
+      run_id AS "runId",closure_sha256 AS digest FROM inventory.source_census WHERE source=${source} AND receipt IS NOT NULL
+      UNION ALL SELECT accepted,published_at::float8,source_run_id,sha256 FROM inventory.source_census_baseline WHERE source=${source}) q
+      ORDER BY "publishedAt" DESC LIMIT 1`,
+  );
+
+  const [prior] = r;
+
+  if (!prior)
+    return yield* conflict(
+      "Import the verified source-run receipt and per-yard baseline before publishing.",
+    );
+
+  return prior;
+});
+
+export const previousSourceYardCounts = Effect.fnUntraced(function* (
+  source: typeof CensusSource.Type,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* previousSourceCensus(source);
+
+  return yield* Schema.decodeUnknownEffect(rows)(
+    yield* sql`SELECT DISTINCT ON(code) code,accepted FROM (
+      SELECT y.code,y.accepted,y.day FROM inventory.source_census_published_yard y
+      WHERE y.source=${source} AND y.disposition='accepted' UNION ALL
+      SELECT j.code,j.accepted,'-infinity'::date FROM inventory.source_census_baseline b
+      CROSS JOIN jsonb_to_recordset(b.yard_counts) AS j(code text,accepted integer) WHERE b.source=${source}
+    ) r ORDER BY code,day DESC`,
+  );
+});
+
+export const scopedSourcePrior = Effect.fnUntraced(function* (
+  source: typeof CensusSource.Type,
+  yards: CensusPlan["yards"],
+) {
+  const previous = yield* previousSourceCensus(source);
+
+  if (source !== "hollanderstores") return previous.accepted;
+  const sql = yield* SqlClient.SqlClient;
+  const codes = yards.filter((y) => y.disposition === "accepted").map((y) => y.code);
+
+  const [t] = yield* sql<{
+    n: number;
+  }>`SELECT count(*)::integer AS n FROM inventory.vehicle WHERE source=${source}
+    AND missing_since_at IS NULL AND location_code IN (SELECT jsonb_array_elements_text(${JSON.stringify(codes)}::jsonb))`;
+
+  if (!t) return yield* conflict("Unable to read publishing yards for the scoped drift baseline.");
+
+  return t.n;
+});
+
+export const readSourceCensusPlan = Effect.fnUntraced(function* (id: CensusIdentity) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const [v] = yield* sql<{ plan: unknown }>`SELECT plan FROM inventory.source_census
+    WHERE source=${id.source} AND day=${id.day}::date AND run_id=${id.runId} AND closure_sha256=${id.closureSha256}`;
+
+  return v ? yield* Schema.decodeUnknownEffect(CensusPlan)(v.plan) : null;
+});

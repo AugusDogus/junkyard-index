@@ -11,9 +11,9 @@ These pins describe the captured private deployment at the listed revisions. Re-
 | Api | `d92a6b501ff3fa5243e7b8ad457d72ea6f0b94bf` ([#746](https://github.com/AugusDogus/junkyard-index/pull/746)) | `3de24579-de79-4e79-9a63-cd032f49d897`, `junkyard-index-rewrite-api-parallel-cyjpvtea7bqn7ohh` |
 | Marketing | Same #746 source | `d02a4ff1-b526-4b9a-a20d-69b751fd16eb`, `junkyard-index-rewrite-marketiyjk5vy26bvktdysnj7xiotj5` |
 | Status routes | `f8db6cee5d91c91a4607650499ddec52635cd78d` ([#717](https://github.com/AugusDogus/junkyard-index/pull/717)), included in the #746 pair | API and Marketing, with no separate status Worker |
-| VinplusPublisher | `53a558ab463fbccd8b529951b74602c03c77781b` ([#735](https://github.com/AugusDogus/junkyard-index/pull/735)) | `2966b295-03b6-4858-bd8b-f13c36121552`, `junkyard-index-vinplus-publisher`, `35 * * * *` |
+| VinplusPublisher | `53a558ab463fbccd8b529951b74602c03c77781b` ([#735](https://github.com/AugusDogus/junkyard-index/pull/735)) | `675bb065-ab7a-4ace-8899-52970137f839`, `junkyard-index-vinplus-publisher`, `35 * * * *` |
 | CrawlBudget | `3c6ab0f97d75d596b26fe1901e0db39d14ddfdb2` (Hollander streaming receiver) | `eda40bfe-0ca1-47d0-9759-23ffbd096152`, captured 2026-12-03 00:17 UTC |
-| Postgres | Migration 39 from `34de4a0cb739e9a31e2d86aa2977b814e929f344` | 1–39 confirmed at 2026-12-03 00:15 UTC. Migration 40, `source_pause`, is registered from `a5fa724106a57711a20562c09640c322ee5e621d` and verified on disposable Postgres. |
+| Postgres | Serving journal through `dae121f486107269f52151ebf6ba795808269f5e` | Readback confirmed IDs 1–41, including `39_pyp_crawl_ledger`, `40_source_pause` and `41_partsgalore_day`. |
 
 The pinned API exposes the serving guest search contract. The current #746 head retains the staged account-aware search and filter routes, including an Account service binding. Its API bundle intentionally fails the serving API checksum. A source-pause API variant also exists at `c6fedce681dff959339dc75639a31ad7042e393f`. Its serving version has no pin in this receipt set.
 
@@ -58,4 +58,6 @@ bun run check:native-plan forward-plan.log '3 to update, 1 binding changes' \
 
 ## Remaining integration
 
-The site graph is a buildable base for further integration. A full-stage release still requires the actual CrawlBudget receiver source, the existing VinPlus, Chesterfield, PYP replay and native receipt definitions, the current Account and Dashboard artifact pins, and the acquisition Worker source and ownership receipts. Match the exact existing stack and resource IDs for each before a combined plan. The available release receipts establish scoped plans for the historical pair. They provide no combined plan for the current staged graph.
+The VinPlus publisher uses its existing independent `junkyard-index-vinplus` stack and its `VinplusDaily` Workflow in `parallel`. It refers to the shared `CrawlReceipts` bucket and `DatabaseConnection` without transferring ownership. The operator config option `VINPLUS_ORDINARY_SCHEDULE` remains disabled by default. Use the same rebuild procedure at the #735 commit with worker name `VinplusPublisher` to match its sealed historical module and source map. The integrated build retains shared vehicle naming, source visibility, directory and search-count changes from the current site, so its module and map have different digests.
+
+The site graph is a buildable base for further integration. A full-stage release still requires the actual CrawlBudget receiver source, the existing Chesterfield, PYP replay and native receipt definitions, the current Account and Dashboard artifact pins, and the acquisition Worker source and ownership receipts. Match the exact existing stack and resource IDs for each before a combined plan. The available release receipts establish scoped plans for the historical pair. They provide no combined plan for the current staged graph.

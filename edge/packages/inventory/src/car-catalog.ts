@@ -64,6 +64,38 @@ function groupCatalog(rows: readonly (typeof CarCount.Type)[], hidden: ReadonlyS
   return makes;
 }
 
+function namedTaxon(name: string, spellings: Spellings) {
+  return { name, slug: Slug.from(name), count: total(spellings) };
+}
+
+function byCount(a: { name: string; count: number }, b: { name: string; count: number }) {
+  return b.count - a.count || a.name.localeCompare(b.name);
+}
+
+export function yardTaxonomy(rows: readonly (typeof CarCount.Type)[], hidden: ReadonlySet<string>) {
+  const result = [];
+
+  for (const [key, group] of groupCatalog(rows, hidden)) {
+    const make = namedTaxon(
+      VehicleName.makeName(VehicleName.preferredSpelling(group.spellings)),
+      group.spellings,
+    );
+
+    if (!make.slug) continue;
+    const models = [];
+
+    for (const spellings of group.models.values()) {
+      const model = namedTaxon(VehicleName.preferredSpelling(spellings), spellings);
+
+      if (model.slug) models.push(model);
+    }
+
+    result.push({ ...make, key, models: models.sort(byCount) });
+  }
+
+  return result.sort(byCount);
+}
+
 export function makeBoard(rows: readonly (typeof CarCount.Type)[], hidden: ReadonlySet<string>) {
   return [...groupCatalog(rows, hidden)]
     .flatMap(([key, group]) => {

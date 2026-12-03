@@ -14,8 +14,14 @@ import { readModuleName } from "./native-worker-modules.ts";
 
 const [worker, output, ...extra] = process.argv.slice(2);
 
-if ((worker !== "Api" && worker !== "Marketing") || !output || extra.length)
-  throw new Error("Usage: bun run build:native-worker <Api|Marketing> <new module directory>");
+if (
+  (worker !== "Api" && worker !== "Marketing" && worker !== "VinplusPublisher") ||
+  !output ||
+  extra.length
+)
+  throw new Error(
+    "Usage: bun run build:native-worker <Api|Marketing|VinplusPublisher> <new module directory>",
+  );
 
 // The pinned Alchemy provider keeps its compatibility resolver internal.
 const {
@@ -26,14 +32,28 @@ const {
   new URL("./Cloudflare/Workers/Compatibility.ts", import.meta.resolve("alchemy")).href
 );
 
-const entry = worker === "Api" ? "api" : "marketing";
+const entrypoints = {
+  Api: "api",
+  Marketing: "marketing",
+  VinplusPublisher: "vinplus-publisher",
+};
 
-const props = {
+const entry = entrypoints[worker];
+const vinplus = worker === "VinplusPublisher";
+
+const props: WorkerProps = {
   main: new URL("../src/" + entry + ".ts", import.meta.url).href,
   compatibility:
-    worker === "Api" ? { date: "2026-09-08", flags: ["nodejs_compat"] } : marketingCompatibility,
-  build: worker === "Api" ? workerBuild : marketingBuild,
+    worker === "Marketing"
+      ? marketingCompatibility
+      : { date: "2026-09-08", flags: ["nodejs_compat"] },
+  build: worker === "Marketing" ? marketingBuild : workerBuild,
 };
+
+if (vinplus)
+  props.exports = {
+    VinplusDaily: { kind: "workflow", make: () => Effect.die("Build-time export") },
+  };
 
 const compatibility = getCompatibility(props);
 
@@ -48,7 +68,10 @@ const bundle = await Effect.runPromise(
         workerName: worker,
         props,
         compatibility,
-        stack: { name: "junkyard-index-rewrite", stage: "parallel" },
+        stack: {
+          name: vinplus ? "junkyard-index-vinplus" : "junkyard-index-rewrite",
+          stage: "parallel",
+        },
       }),
     );
 

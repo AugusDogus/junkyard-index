@@ -223,7 +223,7 @@ const providerWebsites = new Map<string, string>([
   ["upullitdavie", "https://upullitdavie.com/"],
 ]);
 
-function pypYardWebsite(raw: string | null | undefined, code: string): string | null {
+export function pypYardWebsite(raw: string | null | undefined, code: string): string | null {
   const url = raw ? URL.parse(raw, "https://www.pyp.com") : null;
 
   if (

@@ -50,6 +50,16 @@ export const DirectoryCapture = Schema.Struct({
 
 export type DirectoryCapture = typeof DirectoryCapture.Type;
 
+// Live publications can have no indexable makes or routed yards. The original
+// capture schema still requires a nonempty production bootstrap.
+type DirectoryInput = {
+  readonly capturedAt: number;
+  readonly ownerHidden: readonly string[];
+  readonly publications: readonly DirectoryCapture["publications"][number][];
+  readonly yards: readonly DirectoryCapture["yards"][number][];
+  readonly counts: readonly DirectoryCapture["counts"][number][];
+};
+
 export const DirectoryEntry = Schema.Struct({
   path: Schema.String.check(
     Schema.isPattern(/^\/(?:chains|junkyards)\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/u),
@@ -78,7 +88,7 @@ export function resolveDirectoryYard<
   return { ...identity, name: YardName.resolve(identity) };
 }
 
-function routedYards(capture: DirectoryCapture, hidden: ReadonlySet<string>) {
+function routedYards(capture: DirectoryInput, hidden: ReadonlySet<string>) {
   const yards = capture.yards.map(resolveDirectoryYard);
 
   const permitted = yards.filter(
@@ -126,7 +136,7 @@ function routedYards(capture: DirectoryCapture, hidden: ReadonlySet<string>) {
 }
 
 function yardMakeEntries(
-  rows: DirectoryCapture["counts"],
+  rows: DirectoryInput["counts"],
   hidden: ReadonlySet<string>,
   active: ReturnType<typeof routedYards>["active"],
 ) {
@@ -168,7 +178,7 @@ function yardMakeEntries(
   return entries;
 }
 
-export function projectDirectory(capture: DirectoryCapture) {
+export function projectDirectory(capture: DirectoryInput) {
   const { hidden } = catalogVisibility(
     capture.capturedAt,
     capture.publications,
