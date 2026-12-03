@@ -13,6 +13,7 @@ import {
   type RtpYardCode,
 } from "./rtp-cursor";
 import { RTP_ORIGIN, RTP_YARDS } from "./rtp-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 const text = z.string().trim().min(1).max(200);
 const coordinate = z
@@ -118,7 +119,9 @@ function request(
         );
     },
   }).pipe(
-    Effect.mapError((cause) => new RtpProviderError({ operation, cause })),
+    ProviderChunkClock.wrapFailure(
+      (cause) => new RtpProviderError({ operation, cause }),
+    ),
   );
 }
 

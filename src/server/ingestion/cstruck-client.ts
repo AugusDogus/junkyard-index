@@ -7,6 +7,7 @@ import {
   CSTRUCK_STORE,
   cstruckRangeUrl,
 } from "./cstruck-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class CstruckProviderError extends Error {
   readonly tag = "CstruckProviderError";
@@ -54,6 +55,8 @@ export function fetchCstruckPage(
       ),
     );
   return fetchHeavyTruckPartsPage(url, gate, "C&S", "utf-8-fatal").pipe(
-    Effect.mapError((cause) => new CstruckProviderError(url, cause)),
+    ProviderChunkClock.wrapFailure(
+      (cause) => new CstruckProviderError(url, cause),
+    ),
   );
 }

@@ -26,6 +26,7 @@ import {
   PICKERS_SEARCH_URL,
   type PickersSite,
 } from "./pickers-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class PickersProviderError extends Data.TaggedError(
   "PickersProviderError",
@@ -104,7 +105,7 @@ function read<A>(
     }));
   }).pipe(
     sharedProviderHostSlot(url),
-    Effect.mapError((cause) =>
+    ProviderChunkClock.wrapFailure((cause) =>
       cause instanceof PickersProviderError
         ? cause
         : new PickersProviderError({ operation: url, cause }),
@@ -182,7 +183,7 @@ export function fetchPickersSearch(
         pickersSearchComparisonHash,
       ),
     ),
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) =>
         new PickersProviderError({
           operation: "resolved-location query",

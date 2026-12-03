@@ -1,5 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect, Fiber, TestClock, TestContext } from "effect";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
 import { fetchBrandywinePage } from "./brandywine-client";
 import {
   BRANDYWINE_MAX_RESPONSE_BYTES,
@@ -154,7 +158,6 @@ test("one 25-second deadline includes both redirect gates", async () => {
 
 test.each<ResponseInit>([
   { status: 403 },
-  { status: 429 },
   { status: 206 },
   { status: 302, headers: { location: BRANDYWINE_ROOT } },
   { status: 301, headers: { location: "https://example.com/" } },
@@ -180,6 +183,20 @@ test.each<ResponseInit>([
     expect(calls).toHaveLength(1);
   },
 );
+
+test("HTTP 429 defers the chunk without retry", async () => {
+  const calls = mock([html("<html></html>", { status: 429 })]);
+  const error = await Effect.runPromise(
+    fetchBrandywinePage(BRANDYWINE_ORIGIN + "/veh_single?stockno=08B627", gate),
+  ).then(
+    () => null,
+    (cause: unknown) => cause,
+  );
+  expect(ProviderChunkClock.deferralOf(error)).toBeInstanceOf(
+    ProviderRefusedDeferred,
+  );
+  expect(calls).toHaveLength(1);
+});
 
 test("additional redirects, network failures, oversized bodies and invalid UTF-8 stop the control", async () => {
   const url = BRANDYWINE_ORIGIN + "/veh_single?stockno=08B627";

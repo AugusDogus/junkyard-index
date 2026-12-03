@@ -32,6 +32,7 @@ import {
   JOLIET_SEARCH_URL,
   JOLIET_YARD,
 } from "./joliet-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class JolietProviderError extends Data.TaggedError(
   "JolietProviderError",
@@ -103,7 +104,7 @@ function read(
     });
   }).pipe(
     sharedProviderHostSlot(url),
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new JolietProviderError({ operation: url, cause }),
     ),
   );

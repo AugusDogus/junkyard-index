@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { z } from "zod";
 import { normalizeCanonicalMake } from "./normalization";
+import type { ProviderChunkDeferral } from "./provider-chunk-clock";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
   fetchUpullRPartsMakes,
@@ -43,7 +44,10 @@ export function upullRPartsModelLabel(value: string | null | undefined) {
 export const UpullRPartsDirectory = {
   load(
     requestGate: ProviderRequestGate,
-  ): Effect.Effect<UpullRPartsDirectory, UpullRPartsProviderError> {
+  ): Effect.Effect<
+    UpullRPartsDirectory,
+    UpullRPartsProviderError | ProviderChunkDeferral
+  > {
     return Effect.gen(function* () {
       const makes = [...(yield* fetchUpullRPartsMakes(requestGate))];
       const models: Record<string, string[]> = {};

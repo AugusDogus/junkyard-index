@@ -20,6 +20,7 @@ import {
   utpapYardSlug,
   type UtpapYardCode,
 } from "./utpap-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class UtpapProviderError extends Data.TaggedError("UtpapProviderError")<{
   operation: string;
@@ -72,7 +73,7 @@ function text(
       },
     });
   }).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new UtpapProviderError({ operation: path, cause }),
     ),
   );

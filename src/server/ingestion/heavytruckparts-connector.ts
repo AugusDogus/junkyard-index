@@ -30,6 +30,7 @@ import {
 } from "./heavytruckparts-catalog";
 import { htpSnapshot, type HtpVehicle } from "./heavytruckparts-snapshot";
 import { HtpCensusDrift } from "./heavytruckparts-census";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class HeavytruckpartsProviderError extends Error {
   readonly tag = "HeavytruckpartsProviderError";
@@ -94,7 +95,9 @@ export function fetchHtpPage(url: string, gate: ProviderRequestGate = pass) {
     HTP_TEXT_DECODING,
     supplier.yard.code,
   ).pipe(
-    Effect.mapError((cause) => new HeavytruckpartsProviderError(url, cause)),
+    ProviderChunkClock.wrapFailure(
+      (cause) => new HeavytruckpartsProviderError(url, cause),
+    ),
   );
 }
 export function htpAdvance(cursor: HtpCursor, raw: string): HtpCursor {

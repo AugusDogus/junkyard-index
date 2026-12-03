@@ -6,6 +6,7 @@ import {
 } from "./provider-http-client";
 import { PARTSGALORE_YARD } from "./partsgalore-yard-metadata";
 import { parsePartsGaloreCatalog } from "./partsgalore-parser";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export const PARTSGALORE_INVENTORY_URL = "https://parts-galore.com/inventory/";
 
@@ -54,7 +55,9 @@ export function fetchPartsGaloreCatalog(requestGate?: ProviderRequestGate) {
         );
     },
   }).pipe(
-    Effect.mapError((cause) => new PartsGaloreProviderError({ cause })),
+    ProviderChunkClock.wrapFailure(
+      (cause) => new PartsGaloreProviderError({ cause }),
+    ),
     Effect.flatMap(parsePartsGaloreCatalog),
   );
 }

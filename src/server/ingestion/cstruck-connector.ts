@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
+import type { ProviderChunkDeferral } from "./provider-chunk-clock";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
   CstruckProviderError,
@@ -37,7 +38,11 @@ interface Options<E, R> {
 export function streamCstruckInventory<E, R>(
   options: Options<E, R>,
   gate?: ProviderRequestGate,
-): Effect.Effect<CstruckStreamResult, CstruckProviderError | E, R> {
+): Effect.Effect<
+  CstruckStreamResult,
+  CstruckProviderError | ProviderChunkDeferral | E,
+  R
+> {
   return Effect.gen(function* () {
     const budget = options.maxPages ?? 8;
     if (!Number.isSafeInteger(budget) || budget < 1 || budget > 8)

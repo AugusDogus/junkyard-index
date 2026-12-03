@@ -16,6 +16,7 @@ import {
   type MidwayInventoryCode,
   type MidwayYardCode,
 } from "./midway-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class MidwayProviderError extends Data.TaggedError(
   "MidwayProviderError",
@@ -69,7 +70,7 @@ function page(url: string, gate: ProviderRequestGate, yard?: MidwayYardCode) {
     });
   }).pipe(
     sharedProviderHostSlot(url),
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new MidwayProviderError({ operation: url, cause }),
     ),
   );

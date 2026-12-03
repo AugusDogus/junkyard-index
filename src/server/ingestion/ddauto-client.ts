@@ -17,6 +17,7 @@ import {
   DDAUTO_QUERY_URL,
   parseDdautoYard,
 } from "./ddauto-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class DdautoProviderError extends Data.TaggedError(
   "DdautoProviderError",
@@ -73,7 +74,9 @@ function read(
         readIPullUPullResponseText(response, "DD Auto " + operation, signal),
     });
   }).pipe(
-    Effect.mapError((cause) => new DdautoProviderError({ operation, cause })),
+    ProviderChunkClock.wrapFailure(
+      (cause) => new DdautoProviderError({ operation, cause }),
+    ),
   );
 }
 function parse<A>(operation: string, run: () => A) {

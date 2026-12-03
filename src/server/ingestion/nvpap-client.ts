@@ -14,6 +14,7 @@ import {
   nvpapInventoryUrl,
   type NvpapYard,
 } from "./nvpap-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class NvpapProviderError extends Data.TaggedError("NvpapProviderError")<{
   operation: string;
@@ -68,7 +69,9 @@ function request(
         );
     },
   }).pipe(
-    Effect.mapError((cause) => new NvpapProviderError({ operation, cause })),
+    ProviderChunkClock.wrapFailure(
+      (cause) => new NvpapProviderError({ operation, cause }),
+    ),
   );
 }
 

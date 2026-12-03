@@ -8,6 +8,7 @@ export {
   WrenchApartCursorSchema,
 } from "./wrenchapart-cursor";
 import type { ConnectorChunkResult } from "./connector-chunk";
+import type { ProviderChunkDeferral } from "./provider-chunk-clock";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
   fetchWrenchApartLocations,
@@ -52,7 +53,7 @@ export function streamWrenchApartInventoryWithRequestGate<E, R>(
   requestGate: ProviderRequestGate,
 ): Effect.Effect<
   WrenchApartStreamResult,
-  WrenchApartProviderError | WrenchApartStreamError | E,
+  WrenchApartProviderError | WrenchApartStreamError | ProviderChunkDeferral | E,
   R
 > {
   return Effect.gen(function* () {

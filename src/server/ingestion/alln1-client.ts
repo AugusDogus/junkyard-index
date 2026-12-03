@@ -11,6 +11,7 @@ import {
   readIPullUPullResponseText,
 } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
   parseAlln1Owner,
   parseAlln1Page,
@@ -146,7 +147,7 @@ function read(url: string, gate: ProviderRequestGate, nonce: string | null) {
     return html;
   }).pipe(
     sharedProviderHostSlot(url),
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new Alln1ProviderError({ operation: url, cause }),
     ),
   );

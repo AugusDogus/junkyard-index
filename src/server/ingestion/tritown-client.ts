@@ -8,6 +8,7 @@ import {
 } from "./provider-http-client";
 import { parseTritownContext, parseTritownPage } from "./tritown-parser";
 import { TRITOWN_ORIGIN } from "./tritown-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class TritownProviderError extends Data.TaggedError(
   "TritownProviderError",
@@ -56,7 +57,7 @@ function read(path: string, mime: string, gate: ProviderRequestGate) {
         readIPullUPullResponseText(response, "TriTown " + path, signal),
     });
   }).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new TritownProviderError({ operation: path, cause }),
     ),
   );

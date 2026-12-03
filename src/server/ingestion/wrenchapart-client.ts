@@ -1,4 +1,4 @@
-import { Data, Effect, Schema } from "effect";
+import { Data, Schema } from "effect";
 import {
   fetchProviderJson,
   type ProviderRequestGate,
@@ -6,6 +6,7 @@ import {
 } from "./provider-http-client";
 
 import { wrenchApartBodyObserver } from "./wrenchapart-observed";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export const WRENCHAPART_API_ORIGIN = "https://api.wrenchapart.com";
 
@@ -95,7 +96,7 @@ function fetchCatalog<A, I>(
       }
     },
   }).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) =>
         new WrenchApartProviderError({ operation: `GET ${path}`, cause }),
     ),

@@ -20,7 +20,11 @@ import {
 import { pickersHash } from "./pickers-parser";
 import { fetchPickersInventory } from "./pickers-client";
 import { validationRejectionKind } from "./ingestion-validation";
-import { ProviderTurnDeferred } from "./provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+  ProviderTurnDeferred,
+} from "./provider-chunk-clock";
 import { runWithQueuedHost } from "./provider-host-test-support";
 import type { VinplusRecord } from "./vinplus-protocol";
 import type { PickersCanonicalVehicle } from "./pickers-transform";
@@ -861,7 +865,6 @@ test("transport stops on redirects, denied responses, MIME, range, length and UT
         headers: { location: "https://example.invalid/" },
       }),
     () => new Response("denied", { status: 403 }),
-    () => new Response("busy", { status: 429 }),
     () => new Response("down", { status: 503 }),
     () =>
       new Response(fixture.inventory, {
@@ -910,6 +913,28 @@ test("transport stops on redirects, denied responses, MIME, range, length and UT
     expect(calls).toBe(1);
     spyOn(globalThis, "fetch").mockRestore();
   }
+  let calls = 0;
+  spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async () => {
+        calls++;
+        return new Response("busy", { status: 429 });
+      },
+      { preconnect: () => {} },
+    ),
+  );
+  // HTTP 429 defers the chunk through the shared client instead.
+  const error = await Effect.runPromise(
+    fetchPickersInventory(identityGate),
+  ).then(
+    () => null,
+    (cause: unknown) => cause,
+  );
+  expect(ProviderChunkClock.deferralOf(error)).toBeInstanceOf(
+    ProviderRefusedDeferred,
+  );
+  expect(calls).toBe(1);
+  spyOn(globalThis, "fetch").mockRestore();
 });
 
 test("a complete empty selector records missing enrichment and reused valid VINs fail closed", async () => {

@@ -4,7 +4,7 @@ import {
   serializeDurableSourceCursor,
 } from "./durable-cursor";
 import { afterEach, expect, test } from "bun:test";
-import { Effect, Either } from "effect";
+import { Effect, Either, Fiber, TestClock, TestContext } from "effect";
 import { soakAlln1Inventory } from "../../../scripts/soak-alln1";
 import { streamAlln1InventoryWithRequestGate } from "./alln1-connector";
 import { Alln1Cursor, Alln1CursorSchema } from "./alln1-cursor";
@@ -18,6 +18,12 @@ import {
 import type { Alln1Record } from "./alln1-parser";
 import type { Alln1CanonicalVehicle } from "./alln1-transform";
 import { runWithQueuedHost } from "./provider-host-test-support";
+import { PausedChunkWait } from "./paused-chunk-wait";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
+import { deferralForTimeout } from "./provider-refusal-test-support";
 import { ALLN1_ORIGIN, alln1PageNumber } from "./alln1-yard-metadata";
 
 const originalFetch = globalThis.fetch;
@@ -220,7 +226,6 @@ const boundaries: ResponseInit[] = [
     status: 200,
     headers: { "content-type": "text/html", "content-length": "1" },
   },
-  { status: 429, headers: { "content-type": "text/html" } },
 ];
 test.each(boundaries)(
   "All-N-1 fails HTTP/body boundaries without retries (%#)",
@@ -230,6 +235,24 @@ test.each(boundaries)(
     expect(requests).toEqual([0]);
   },
 );
+test("All-N-1 HTTP 429 defers the chunk without retries", async () => {
+  const requests = mock(
+    undefined,
+    (body) =>
+      new Response(body, {
+        status: 429,
+        headers: { "content-type": "text/html" },
+      }),
+  );
+  const error = await run().then(
+    () => null,
+    (cause: unknown) => cause,
+  );
+  expect(ProviderChunkClock.deferralOf(error)).toBeInstanceOf(
+    ProviderRefusedDeferred,
+  );
+  expect(requests).toEqual([0]);
+});
 test("All-N-1 complete cursors are idempotent and yard callback failure returns no checkpoint", async () => {
   const requests = mock();
   let callbacks = 0;
@@ -471,6 +494,68 @@ test("All-N-1 completes a crawl when every shared host turn waits minutes", asyn
   // Closing reads still re-check the owner and the first page.
   expect(requests.slice(-2)).toEqual([0, 1]);
 }, 120_000);
+
+// Dec 3 07:00:50 and 07:02:41 UTC: grandpajohns reads did not complete within
+// 60 s, and the deferral wrapped in Alln1ProviderError failed two workflow
+// step attempts instead of deferring the chunk.
+test("an All-N-1 read that times out defers the chunk instead of failing it", async () => {
+  const { deferral, requests, aborted } = await deferralForTimeout(
+    streamAlln1InventoryWithRequestGate(
+      { maxPages: 3, onBatch: () => Effect.void },
+      gate,
+    ),
+    60_000,
+  );
+  expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(deferral?.message).toContain("timed out");
+  expect(requests).toBe(1);
+  expect(aborted).toBe(true);
+});
+
+test("an All-N-1 page that times out after the chunk advanced returns its checkpoint with the wait", async () => {
+  const requests = mock();
+  const served = globalThis.fetch;
+  globalThis.fetch = Object.assign(
+    (input: RequestInfo | URL, init?: RequestInit) => {
+      const { url } = alln1TestRequest(
+        input instanceof Request ? input.url : String(input),
+      );
+      if (alln1PageNumber(url) !== 2) return served(input, init);
+      requests.push(2);
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(new DOMException("aborted", "AbortError")),
+        );
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const { result, wait } = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          PausedChunkWait.bind(
+            streamAlln1InventoryWithRequestGate(
+              { maxPages: 3, onBatch: () => Effect.void },
+              gate,
+            ),
+          ),
+        );
+        yield* TestClock.adjust("60 seconds");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    ),
+  );
+  expect(requests).toEqual([0, 1, 2]);
+  expect(result).toMatchObject({
+    status: "paused",
+    count: 500,
+    pagesProcessed: 1,
+    cursor: { phase: "pages", nextPage: 2 },
+  });
+  expect(wait?.message).toContain("timed out");
+  expect(wait?.cooldown.retryAfterMs).toBe(0);
+});
 
 test("All-N-1 fails closed before searching more Set Date ties than one finishing turn fits", async () => {
   // Five pages, each boundary splitting a Set Date tie: page n+1 opens by

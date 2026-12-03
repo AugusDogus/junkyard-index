@@ -5,6 +5,7 @@ import {
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { isRustyhookDonorUrl, rustyhookListingPage } from "./rustyhook-parser";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class RustyhookProviderError extends Data.TaggedError(
   "RustyhookProviderError",
@@ -61,7 +62,7 @@ export function fetchRustyhookPage(url: string, gate: ProviderRequestGate) {
       });
     }),
   ).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new RustyhookProviderError({ operation: url, cause }),
     ),
   );

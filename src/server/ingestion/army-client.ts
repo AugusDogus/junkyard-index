@@ -5,6 +5,7 @@ import {
 } from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { ARMY_INVENTORY_URL, ARMY_YARD } from "./army-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class ArmyProviderError extends Data.TaggedError("ArmyProviderError")<{
   operation: string;
@@ -64,7 +65,7 @@ export function fetchArmyCatalog(gate: ProviderRequestGate) {
       },
     });
   }).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new ArmyProviderError({ operation: "catalog request", cause }),
     ),
   );

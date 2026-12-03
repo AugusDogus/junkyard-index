@@ -13,6 +13,7 @@ import {
   PIPES_ORIGIN,
   PIPES_SEARCH_URL,
 } from "./pipes-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class PipesProviderError extends Data.TaggedError("PipesProviderError")<{
   operation: string;
@@ -109,7 +110,7 @@ export function fetchPipesControl(
       }).pipe(sharedProviderHostSlot(url)),
     );
   }).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) =>
         new PipesProviderError({ operation: control.kind + " control", cause }),
     ),

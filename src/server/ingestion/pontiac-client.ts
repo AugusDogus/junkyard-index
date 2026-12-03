@@ -23,6 +23,7 @@ import {
   PONTIAC_ORIGIN,
   PONTIAC_YARD,
 } from "./pontiac-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class PontiacProviderError extends Data.TaggedError(
   "PontiacProviderError",
@@ -99,7 +100,7 @@ function request(
       },
     });
   }).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new PontiacProviderError({ operation: path, cause }),
     ),
   );

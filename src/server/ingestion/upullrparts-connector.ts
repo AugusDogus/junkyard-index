@@ -21,7 +21,9 @@ import { normalizeCanonicalMake } from "./normalization";
 import {
   ProviderCapacityDeferred,
   ProviderChunkClock,
+  type ProviderChunkDeferral,
   type ProviderChunkWallTimeout,
+  ProviderRefusedDeferred,
 } from "./provider-chunk-clock";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
@@ -147,6 +149,7 @@ export interface UpullRPartsChunkDeps<S> {
 
 type SearchError =
   | UpullRPartsProviderError
+  | ProviderChunkDeferral
   | UpullRPartsTokenError
   | BrowserOpenError;
 
@@ -154,7 +157,7 @@ type StreamError =
   | UpullRPartsProviderError
   | UpullRPartsCrawlError
   | UpullRPartsStreamError
-  | ProviderCapacityDeferred
+  | ProviderChunkDeferral
   | ProviderChunkWallTimeout;
 
 type SearchCursor = Extract<UpullRPartsCursor, { phase: "crawl" | "split" }>;
@@ -214,7 +217,8 @@ function waitForBlock(
  * hold a slot that has already counted down and let the next search follow at
  * once. A search that fails in transit is sent once more with another token
  * and slot, since a token verifies once and the first may already have been
- * spent.
+ * spent. That includes a refusal or timeout the client defers, which defers
+ * the chunk only once the second token fails too.
  */
 export function makeUpullRPartsTokenSearch(
   tokens: UpullRPartsTokens,
@@ -226,7 +230,9 @@ export function makeUpullRPartsTokenSearch(
     ).pipe(
       Effect.retry({
         times: 1,
-        while: (error) => error instanceof UpullRPartsProviderError,
+        while: (error) =>
+          error instanceof UpullRPartsProviderError ||
+          error instanceof ProviderRefusedDeferred,
       }),
     );
 }

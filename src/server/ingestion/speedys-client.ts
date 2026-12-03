@@ -11,6 +11,7 @@ import {
   speedysCatalogCategory,
   speedysDonorId,
 } from "./speedys-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class SpeedysProviderError extends Data.TaggedError(
   "SpeedysProviderError",
@@ -70,7 +71,7 @@ export function fetchSpeedysPage(url: string, gate: ProviderRequestGate) {
         ),
     }),
   ).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new SpeedysProviderError({ operation: url, cause }),
     ),
   );
