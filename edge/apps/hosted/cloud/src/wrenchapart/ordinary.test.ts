@@ -56,7 +56,7 @@ function fixture(catalogAt = sourceStartedAt + 20) {
   const accepted = encode({
     ...identity,
     source: "wrenchapart",
-    sourceRunId: "fixture-source",
+    sourceRunId: "fixture-run:wrenchapart",
     startedAt: sourceStartedAt,
     acceptedAt,
     pages: 1,
@@ -67,7 +67,7 @@ function fixture(catalogAt = sourceStartedAt + 20) {
 
   const control = {
     runId: identity.runId,
-    sourceRunId: "fixture-source",
+    sourceRunId: "fixture-run:wrenchapart",
     startedAt,
     sourceStartedAt,
     commitStartedAt: startedAt + 2000,
@@ -136,6 +136,7 @@ test("withholds mixed run IDs, invented counts, bad clocks and changed archived 
 
   for (const candidate of [
     { ...control, runId: "another-run" },
+    { ...control, sourceRunId: "another-run:wrenchapart" },
     { ...control, uniqueVehicles: 2 },
     { ...control, publishedAt: control.commitStartedAt - 1 },
     { ...control, commitStartedAt: control.startedAt - 1 },

@@ -13,6 +13,7 @@ import { WrenchApartManifest } from "./publish.ts";
 const sha256 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const day = CensusPlan.fields.day;
 const key = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/));
+const sourceRunKey = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}:wrenchapart$/));
 const count = CensusPlan.fields.expected.fields.unique;
 const epoch = CensusPlan.fields.startedAt;
 
@@ -28,7 +29,7 @@ const accepted = Schema.Struct({
   source: Schema.Literal("wrenchapart"),
   day,
   runId: key,
-  sourceRunId: key,
+  sourceRunId: sourceRunKey,
   startedAt: epoch,
   acceptedAt: epoch,
   pages: count,
@@ -39,7 +40,7 @@ const accepted = Schema.Struct({
 
 const control = Schema.Struct({
   runId: key,
-  sourceRunId: key,
+  sourceRunId: sourceRunKey,
   startedAt: epoch,
   sourceStartedAt: epoch,
   commitStartedAt: Schema.NullOr(epoch),
@@ -125,6 +126,7 @@ export const closeOrdinaryWrenchApart = Effect.fnUntraced(function* (
 
   if (
     c.runId !== a.runId ||
+    a.sourceRunId !== `${a.runId}:wrenchapart` ||
     c.sourceRunId !== a.sourceRunId ||
     c.sourceStartedAt !== a.startedAt ||
     c.startedAt > a.startedAt ||
