@@ -56,6 +56,7 @@ export const Completion = Schema.Struct({
   id,
   outcome: Schema.Union([
     Schema.Struct({ kind: Schema.Literal("unanswered") }),
+    Schema.Struct({ kind: Schema.Literal("unsent") }),
     Schema.Struct({
       kind: Schema.Literal("response"),
       status: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 })),

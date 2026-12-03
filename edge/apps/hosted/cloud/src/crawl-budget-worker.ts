@@ -16,7 +16,8 @@ import { storedObservation } from "./bristol/journal.ts";
 import { ordinaryDocument } from "./bristol/ordinary-document.ts";
 import { BristolDemand } from "./bristol/pairing.ts";
 import { crawlReceipts } from "./infrastructure/crawl-receipts.ts";
-import { admit, admitBristolFallback, finish } from "./crawl-budget/authority.ts";
+import { admit, admitBristolFallback, admitPyp, finish } from "./crawl-budget/authority.ts";
+import { PypAdmission } from "./crawl-budget/pyp-protocol.ts";
 import { Admission, Completion, Stack } from "./crawl-budget/protocol.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
@@ -95,12 +96,14 @@ export default CrawlBudget.make(
         const urg = recover || (path === "/v1/vercel/urgiis/ordinary" && !target.search);
         const ordinary = path === "/v1/vercel/bristol/document";
         const fallback = path === "/v1/vercel/bristol/fallback-admit";
+        const pyp = path === "/v1/vercel/pyp/admit" && target.href === target.origin + path;
 
         if (
           !chunk &&
           !urg &&
           !ordinary &&
           !fallback &&
+          !pyp &&
           Option.isNone(route) &&
           Option.isNone(native)
         )
@@ -164,6 +167,23 @@ export default CrawlBudget.make(
                   ),
             ),
             Effect.provide(database),
+            Effect.catch(() => Effect.succeed(empty(503))),
+          );
+        }
+
+        if (pyp) {
+          const attempt = yield* body.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(PypAdmission, strict)),
+            Effect.option,
+          );
+
+          if (Option.isNone(attempt)) return empty(400);
+
+          return yield* admitPyp(attempt.value).pipe(
+            Effect.provide(database),
+            Effect.flatMap((result) =>
+              HttpServerResponse.json(result, { headers: privateHeaders }),
+            ),
             Effect.catch(() => Effect.succeed(empty(503))),
           );
         }

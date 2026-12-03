@@ -8,6 +8,8 @@ import { dispatchDeadline, type BristolDispatch } from "../bristol/dispatch-wind
 import { resolveRoute, bindNative } from "./native-route.ts";
 import { availableUpstream, finishUpstream } from "./upstream.ts";
 import { databaseTime } from "./clock.ts";
+import { bindPypAttempt, pypBookingUntil, pypScopes } from "./pyp-admission.ts";
+import { isPypAlias, pypHostScope, type PypAdmission } from "./pyp-protocol.ts";
 
 // Both operations lock exactly the same scope rows in exactly the same order.
 const lockScopes = (ids: readonly string[]) =>
@@ -26,17 +28,25 @@ const charge = (
   time: typeof databaseTime,
   mode: BristolDispatch | null,
   ownerDay?: string,
+  pyp: PypAdmission | null = null,
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const { destination } = request;
-    const host = `host:${destination.url.hostname}`;
+
+    if (isPypAlias(destination.url.hostname) !== (pyp !== null))
+      return { decision: "defer" } as const;
+
+    const host = pyp ? pypHostScope : `host:${destination.url.hostname}`;
 
     return yield* sql.withTransaction(
       Effect.gen(function* () {
-        const route = yield* resolveRoute(request, host);
+        const route = pyp
+          ? { yards: pypScopes(pyp.yard), upstream: null, native: null }
+          : yield* resolveRoute(request, host);
 
-        if (!route) return { decision: "defer" } as const;
+        if (!route || (!pyp && route.yards.some((yard) => yard.startsWith("yard:pyp:"))))
+          return { decision: "defer" } as const;
         const ids = [host, ...route.yards];
         const scopes = yield* lockScopes(ids);
 
@@ -69,6 +79,10 @@ const charge = (
           if (policy.length !== ids.length) return { decision: "defer" } as const;
         }
 
+        const pypEnd = pyp ? yield* pypBookingUntil(pyp, ms) : null;
+
+        if (pyp && (pypEnd === null || ms >= pypEnd)) return { decision: "defer" } as const;
+
         const available = yield* sql`SELECT id FROM crawl_budget.scope
       WHERE id IN ${sql.in(ids)} AND pending_group IS NULL AND next_send_at <= ${at}::timestamptz
         AND (usage_day IS NULL OR usage_day <= ${day}::date)
@@ -77,8 +91,24 @@ const charge = (
           CASE WHEN usage_day = ${day}::date THEN candidate_used ELSE 0 END < daily_limit - vercel_reserve)
         AND (${mode?.kind !== "paired"} OR CASE WHEN usage_day=${day}::date THEN used-candidate_used ELSE 0 END < vercel_reserve)`;
 
-        if (scopes.length !== ids.length || available.length !== scopes.length)
+        if (scopes.length !== ids.length || available.length !== scopes.length) {
+          if (pypEnd !== null && scopes.length === ids.length) {
+            const [hold] = yield* Schema.decodeUnknownEffect(
+              Schema.Array(Schema.Struct({ until: Schema.NullOr(Schema.Int) })),
+            )(
+              yield* sql`SELECT CASE WHEN isfinite(max(next_send_at))
+                THEN (extract(epoch FROM max(next_send_at)) * 1000)::float8 END AS until
+              FROM crawl_budget.scope WHERE id IN ${sql.in(ids)}`,
+            );
+
+            const until = hold?.until;
+
+            if (until && until > ms && until < pypEnd)
+              return { decision: "defer", waitMs: until - ms } as const;
+          }
+
           return { decision: "defer" } as const;
+        }
 
         if (route.native && route.yards.length) {
           // A pending legacy attempt may predate grouped admission and may
@@ -92,7 +122,7 @@ const charge = (
         if (route.upstream !== null && !(yield* availableUpstream(route.upstream, at)))
           return { decision: "defer" } as const;
 
-        const end = yield* dispatchDeadline(request, mode, day);
+        const end = pypEnd ?? (yield* dispatchDeadline(request, mode, day));
 
         if (end === null || ms >= end) return { decision: "defer" } as const;
 
@@ -105,7 +135,8 @@ const charge = (
 
         if (charged.length === 0) return { decision: "defer" } as const;
 
-        yield* bindNative(route);
+        if (pyp) yield* bindPypAttempt(pyp);
+        else yield* bindNative(route);
         yield* sql`UPDATE crawl_budget.scope SET
       used = CASE WHEN usage_day = ${day}::date THEN used ELSE 0 END + 1,
       candidate_used = CASE WHEN usage_day = ${day}::date THEN candidate_used ELSE 0 END + ${Number(stack === "cloudflare" && mode?.kind !== "paired")},
@@ -118,6 +149,23 @@ const charge = (
 
 export const admit = (stack: Stack, request: Admission, time = databaseTime, ownerDay?: string) =>
   charge(stack, request, time, null, ownerDay);
+
+export const admitPyp = (request: PypAdmission, time = databaseTime) =>
+  charge(
+    "vercel",
+    {
+      source: "pyp",
+      id: request.id,
+      destination:
+        request.yard === null
+          ? { kind: "discovery", method: "GET", url: request.url }
+          : { kind: "inventory", localYard: request.yard, url: request.url },
+    },
+    time,
+    null,
+    undefined,
+    request,
+  );
 
 export const admitBristolPair = (request: Admission, pair: Pair, time = databaseTime) =>
   charge("cloudflare", request, time, { ...pair, kind: "paired" });
