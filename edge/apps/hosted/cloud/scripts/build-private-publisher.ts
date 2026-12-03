@@ -18,7 +18,7 @@ const {
 export async function buildPrivatePublisher(
   id: string,
   entry: string,
-  workflows: readonly string[],
+  workflows: string | readonly string[],
   stack: string,
   output: string,
 ) {
@@ -26,12 +26,14 @@ export async function buildPrivatePublisher(
 
   const main = new URL("../src/" + entry + ".ts", import.meta.url).href;
 
+  const exportNames = [workflows].flat();
+
   const props: Cloudflare.WorkerProps = {
     main,
     build: workerBuild,
     compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
     exports: Object.fromEntries(
-      workflows.map((workflow) => [
+      exportNames.map((workflow) => [
         workflow,
         { kind: "workflow" as const, make: () => Effect.die("Build-time export") },
       ]),
