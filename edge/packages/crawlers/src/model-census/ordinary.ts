@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { replayDirectModels } from "./direct.ts";
+import { OemClosingEvidence, replayOemModels } from "./oem-replay.ts";
 import { DirectModelSource, modelCensusSources } from "./source.ts";
 import {
   InvalidModelCensus,
@@ -65,8 +66,9 @@ export const DirectModelManifest = Schema.Struct({
   processed: count,
   rejected: count,
   duplicates: count,
-  documents: Schema.NonEmptyArray(document).check(Schema.isMaxLength(1024)),
+  documents: Schema.NonEmptyArray(document).check(Schema.isMaxLength(1800)),
   attempts: Schema.NonEmptyArray(attempt).check(Schema.isMaxLength(2048)),
+  oem: Schema.optionalKey(OemClosingEvidence),
 });
 
 export const maxModelManifestBytes = 2 * 1024 * 1024;
@@ -143,6 +145,7 @@ function witnessManifest(manifest: typeof DirectModelManifest.Type) {
   }
 
   if (
+    (manifest.source === "oem" && manifest.attempts.length !== ordinal) ||
     ordinal !== manifest.documents.length ||
     ordinal > limit.requests ||
     totalBytes > limit.totalBytes
@@ -198,7 +201,7 @@ export function replayDirectModelArchive(
     const totalBytes = yield* verifyModelDocument(() => witnessManifest(manifest));
     let cursor = 0;
 
-    const snapshot = yield* replayDirectModels[manifest.source](previous, today, (url) =>
+    const readDocument = (url: string) =>
       Effect.gen(function* () {
         const receipt = manifest.documents[cursor++];
 
@@ -215,8 +218,15 @@ export function replayDirectModelArchive(
           );
 
         return yield* verifyModelDocument(() => decode(raw));
-      }),
-    );
+      });
+
+    const snapshot = yield* manifest.source === "oem"
+      ? manifest.oem
+        ? replayOemModels(previous, today, readDocument, manifest.oem)
+        : Effect.fail(problem("OEM archive lacks its ordinary arrivals and closing evidence."))
+      : manifest.oem === undefined
+        ? replayDirectModels[manifest.source](previous, today, readDocument)
+        : Effect.fail(problem("Ordinary archive contains evidence from another provider."));
 
     const membership = snapshot.vehicles
       .map(({ vin, locationCode }) => JSON.stringify([vin, locationCode]))

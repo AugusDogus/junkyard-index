@@ -1,6 +1,6 @@
 export interface CanonicalVehicle {
   vin: string;
-  source: "aviation" | "scotts" | "jimsimport";
+  source: "aviation" | "scotts" | "jimsimport" | "oem";
   year: number;
   make: string;
   model: string;

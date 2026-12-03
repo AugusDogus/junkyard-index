@@ -28,6 +28,7 @@ const sourceFloors = {
   aviation: modelCensusSources.aviation.minimum,
   scotts: modelCensusSources.scotts.minimum,
   jimsimport: modelCensusSources.jimsimport.minimum,
+  oem: modelCensusSources.oem.minimum,
 } satisfies Record<typeof CensusSource.Type, number>;
 
 export function sourceQuality(plan: CensusPlan, latest: number | null) {
@@ -80,7 +81,10 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
     return "VinPlus requires one accepted census covering all seven qualified yards.";
 
   if (
-    (plan.source === "aviation" || plan.source === "scotts" || plan.source === "jimsimport") &&
+    (plan.source === "aviation" ||
+      plan.source === "scotts" ||
+      plan.source === "jimsimport" ||
+      plan.source === "oem") &&
     (plan.yards.length !== 1 || !accepted.has(modelCensusSources[plan.source].yard.code))
   )
     return "An ordinary model census requires its exact qualified physical yard.";

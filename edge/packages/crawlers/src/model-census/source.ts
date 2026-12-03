@@ -1,11 +1,22 @@
 import { Schema } from "effect";
+import { OEM_ORIGIN } from "./oem-html.ts";
+import { OEM_YARD } from "./oem-yard-metadata.ts";
 import { AVIATION_ORIGIN, AVIATION_YARD } from "./aviation-yard-metadata.ts";
 import { SCOTTS_ORIGIN, SCOTTS_YARD } from "./scotts-yard-metadata.ts";
 import { JIMSIMPORT_ORIGIN, JIMSIMPORT_YARD } from "./jimsimport-yard-metadata.ts";
 
-export const DirectModelSource = Schema.Literals(["aviation", "scotts", "jimsimport"]);
+export const DirectModelSource = Schema.Literals(["aviation", "scotts", "jimsimport", "oem"]);
 
 export const modelCensusSources = {
+  oem: {
+    origin: OEM_ORIGIN,
+    yard: OEM_YARD,
+    minimum: 719,
+    requests: 1800,
+    bytes: 4 * 1024 * 1024,
+    gap: 1600,
+    totalBytes: 512 * 1024 * 1024,
+  },
   aviation: {
     origin: AVIATION_ORIGIN,
     yard: AVIATION_YARD,

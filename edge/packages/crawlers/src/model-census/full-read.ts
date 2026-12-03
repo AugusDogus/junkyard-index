@@ -94,7 +94,7 @@ export const readModelGraph = Effect.fnUntraced(function* <
 
 type ModelEntry<Page extends ModelPage> = {
   key: string;
-  model: Control;
+  model: Pick<Control, "count">;
   page: Page;
 };
 
@@ -104,6 +104,8 @@ export function closeFullModelCensus<Page extends ModelPage>(
   prior: PriorModelCensus,
   today: number,
   identity: (page: Page) => string,
+  badgeFloor = 0.95,
+  triggers: ReadonlySet<string> = new Set(),
 ) {
   const previous = new Map(prior.models.map((entry) => [entry.key, entry]));
   const age = today - prior.day;
@@ -145,14 +147,19 @@ export function closeFullModelCensus<Page extends ModelPage>(
       before.count === count &&
       (before.cards >= before.expected || before.confirmed) &&
       before.surplusConfirmed &&
+      !triggers.has(key) &&
       !before.recheck;
 
     if ((listed !== count || listed < floor) && !(daily && before.identity === identity(page)))
       closing.push(index);
   }
 
-  if (badgeCoverage < Math.ceil(published * 0.95))
-    throw Error("Native model cards are below the 95% published badge coverage floor.");
+  if (badgeCoverage < Math.ceil(published * badgeFloor))
+    throw Error(
+      "Native model cards are below the " +
+        Math.round(badgeFloor * 100) +
+        "% published badge coverage floor.",
+    );
 
   if (priorCoverage < Math.ceil(priorCards * 0.97))
     throw Error("Native model cards are below the 97% prior accepted census floor.");
