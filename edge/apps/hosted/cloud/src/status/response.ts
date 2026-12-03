@@ -1,5 +1,6 @@
-import { Clock, Config, Effect } from "effect";
+import { Clock, Config, Effect, Result } from "effect";
 import { HttpServerResponse } from "effect/http";
+import { readPausedSources } from "../source-pause.ts";
 import { readAlertHealth } from "./alerts.ts";
 import type { StatusPath } from "./path.ts";
 import { readSearchHealth } from "./search.ts";
@@ -45,7 +46,18 @@ export const statusResponse = (path: StatusPath) =>
       return yield* HttpServerResponse.json(body, { status: body.fresh ? 200 : 503, headers });
     }
 
-    const body = aggregateSourceHealth(yield* readSourceHealth(now));
+    const paused = yield* readPausedSources(now).pipe(Effect.result);
+
+    if (Result.isFailure(paused))
+      return yield* HttpServerResponse.json(
+        {
+          status: "unavailable",
+          error: paused.failure.message,
+        },
+        { status: 503, headers },
+      );
+
+    const body = aggregateSourceHealth(yield* readSourceHealth(now), paused.success);
 
     return yield* HttpServerResponse.json(body, {
       status: body.status === "stale" ? 503 : 200,
