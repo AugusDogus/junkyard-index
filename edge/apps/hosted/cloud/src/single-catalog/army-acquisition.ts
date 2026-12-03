@@ -1,5 +1,5 @@
 import { singleCatalogSources } from "@junkyard-index/crawlers/single-catalog-source";
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { admit, finish } from "../crawl-budget/authority.ts";
 import type { Completion, GroupAdmission } from "../crawl-budget/protocol.ts";
@@ -8,11 +8,15 @@ import { validAttempt } from "../native-archive/contract.ts";
 import {
   type ArmyAcquisitionDemand,
   armyAttempt,
+  armyAttemptId,
   armyClockPath,
   ownsArmyDay,
   readArmyClock,
   readArmyDocument,
 } from "./army-document.ts";
+import { requireRunnableSource } from "../source-pause.ts";
+import { previousSourceCensus } from "../publication/baseline.ts";
+import { conflict } from "../publication/source-policy.ts";
 import { storeNativeDocument } from "../native-archive/store.ts";
 
 const { url, maximumBytes } = singleCatalogSources.army;
@@ -77,10 +81,57 @@ export function ordinaryArmyDocument<E>(
   archive: NativeArchive<E>,
   send: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ) {
+  return acquireDocument(demand, "ordinary", archive, send);
+}
+
+export function scheduledArmyDocument<E>(
+  day: string,
+  archive: NativeArchive<E>,
+  send: (url: string, init: RequestInit) => Promise<Response> = fetch,
+) {
+  return Effect.gen(function* () {
+    const demand = { day, runId: armyAttemptId(day) };
+
+    if (!(yield* ownsArmyDay(day, archive, "cron")))
+      return yield* conflict("Army has no native schedule ownership for " + day + ".");
+
+    const recovered = yield* recoverArmyDocument(demand, archive);
+
+    if (recovered.status === 200) return;
+
+    const now = yield* Clock.currentTimeMillis;
+
+    if (day !== new Date(now).toISOString().slice(0, 10) || now < Date.parse(day + "T07:00:00Z"))
+      return yield* conflict(
+        "Army can only acquire a catalog during its scheduled day. Inspect the original attempt.",
+      );
+    yield* requireRunnableSource("army", now);
+    const prior = yield* previousSourceCensus("army");
+
+    if (prior.publishedAt >= now)
+      return yield* conflict(
+        "Army has a newer candidate baseline. Reconcile the original publication.",
+      );
+
+    const result = yield* acquireDocument(demand, "cron", archive, send);
+
+    if (result.status !== 200)
+      return yield* conflict(
+        "Army's scheduled request has no verified catalog. Inspect the admitted attempt and shared budget.",
+      );
+  });
+}
+
+function acquireDocument<E>(
+  demand: ArmyAcquisitionDemand,
+  trigger: "ordinary" | "cron",
+  archive: NativeArchive<E>,
+  send: (url: string, init: RequestInit) => Promise<Response> = fetch,
+) {
   return Effect.gen(function* () {
     const a = armyAttempt(demand);
 
-    if (!validAttempt(a) || a.day !== today() || !(yield* ownsArmyDay(a.day, archive)))
+    if (!validAttempt(a) || a.day !== today() || !(yield* ownsArmyDay(a.day, archive, trigger)))
       return empty(409);
 
     const request: GroupAdmission = {

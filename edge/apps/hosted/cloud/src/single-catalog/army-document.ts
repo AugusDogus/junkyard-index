@@ -38,8 +38,13 @@ export function armyAttempt({ day, runId }: ArmyAcquisitionDemand): NativeAttemp
   };
 }
 
-export function ownsArmyDay<E>(day: string, archive: Pick<NativeArchive<E>, "readIfSize">) {
-  const expected = Buffer.from(JSON.stringify({ day, source, yard: yard.code, stack }));
+export function ownsArmyDay<E>(
+  day: string,
+  archive: Pick<NativeArchive<E>, "readIfSize">,
+  trigger: "ordinary" | "cron" = "ordinary",
+) {
+  const owner = { day, source, yard: yard.code, stack };
+  const expected = Buffer.from(JSON.stringify(trigger === "cron" ? { ...owner, trigger } : owner));
 
   return archive
     .readIfSize(`ownership/army/v1/${day}/${yard.code}`, expected.length)
@@ -81,7 +86,13 @@ export function readArmyDocument<E>(
   return Effect.gen(function* () {
     const a = armyAttempt(demand);
 
-    if (!validAttempt(a) || !(yield* ownsArmyDay(a.day, archive)))
+    if (
+      !validAttempt(a) ||
+      !(
+        (yield* ownsArmyDay(a.day, archive)) ||
+        (a.runId === a.attemptId && (yield* ownsArmyDay(a.day, archive, "cron")))
+      )
+    )
       return yield* new NativeArchiveUnavailable({
         message: "Army has no matching owner for this UTC day.",
       });

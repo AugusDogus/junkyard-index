@@ -8,7 +8,7 @@ import {
   recoverArmyDocument,
 } from "../src/single-catalog/army-acquisition.ts";
 
-export const verifyArmyAcquisition = Effect.fnUntraced(function* (html: string) {
+export const armyAcquisitionFixture = Effect.fnUntraced(function* (html: string) {
   const sql = yield* SqlClient.SqlClient;
   const { url, yard } = singleCatalogSources.army;
   const day = new Date().toISOString().slice(0, 10);
@@ -54,10 +54,19 @@ export const verifyArmyAcquisition = Effect.fnUntraced(function* (html: string) 
     JSON.stringify({ day, source: "army", yard: yard.code, stack: "cloudflare" }),
   );
 
+  return { day, archive, send, sends: () => sends, objects, marker, owner, demand, sibling };
+});
+
+export const verifyArmyAcquisition = Effect.fnUntraced(function* (html: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const { day, archive, send, sends, objects, marker, owner, demand, sibling } =
+    yield* armyAcquisitionFixture(html);
+
   assert.equal((yield* ordinaryArmyDocument(demand, archive, send)).status, 409);
   objects.set(marker, owner);
   assert.equal((yield* ordinaryArmyDocument(demand, archive, send)).status, 409);
-  assert.equal(sends, 0);
+  assert.equal(sends(), 0);
 
   yield* sql`UPDATE crawl_budget.scope SET daily_limit=1 WHERE id='host:armysauto.com'`;
 
@@ -81,7 +90,7 @@ export const verifyArmyAcquisition = Effect.fnUntraced(function* (html: string) 
   objects.delete(dispatch);
   assert.equal((yield* recoverArmyDocument(winner, archive)).status, 409);
   objects.set(dispatch, clock);
-  assert.equal(sends, 1);
+  assert.equal(sends(), 1);
   assert.deepEqual(
     yield* sql`SELECT used,candidate_used FROM crawl_budget.scope
     WHERE id IN ('host:armysauto.com','yard:army:lima')`,
