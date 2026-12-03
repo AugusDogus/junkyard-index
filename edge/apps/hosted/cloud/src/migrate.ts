@@ -54,6 +54,7 @@ import { createNativeDocument } from "./migrations/native-document.ts";
 
 import { createProviderLinkCheck } from "./migrations/provider-link-check.ts";
 import { createNativeYardDirectory } from "./migrations/native-yard-directory.ts";
+import { createPartsGaloreDay } from "./migrations/partsgalore-day.ts";
 import { createPypCrawlLedger } from "./migrations/pyp-crawl-ledger.ts";
 
 const migrate = PgMigrator.run({
@@ -98,6 +99,7 @@ const migrate = PgMigrator.run({
     "38_native_yard_directory": createNativeYardDirectory,
     "39_pyp_crawl_ledger": createPypCrawlLedger,
     "40_source_pause": createSourcePause,
+    "41_partsgalore_day": createPartsGaloreDay,
   }),
 });
 
