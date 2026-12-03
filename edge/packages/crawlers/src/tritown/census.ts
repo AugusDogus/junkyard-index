@@ -31,14 +31,19 @@ type Vehicle = Extract<
   { status: "available" }
 >["vehicle"];
 
-export function runTritownCensus(previousAcceptedCount: number | null, pagesPerChunk = 16) {
+export function runTritownCensus(
+  previousAcceptedCount: number | null,
+  pagesPerChunk: number | readonly number[] = 16,
+) {
   return Effect.gen(function* () {
     const previous = yield* Schema.decodeUnknownEffect(Schema.NullOr(Schema.Natural))(
       previousAcceptedCount,
     );
 
-    const chunkSize = yield* Schema.decodeUnknownEffect(
-      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32 })),
+    const size = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32 }));
+
+    const plan = yield* Schema.decodeUnknownEffect(
+      Schema.Union([size, Schema.NonEmptyArray(size).check(Schema.isMaxLength(2000))]),
     )(pagesPerChunk);
 
     const documents = yield* TritownDocuments;
@@ -47,7 +52,14 @@ export function runTritownCensus(previousAcceptedCount: number | null, pagesPerC
     const hashes = new Set<string>();
     const vehicles: Vehicle[] = [];
     const observedVins: string[] = [];
-    const checkpoints: { pagesBefore: number; pagesAfter: number; snapshotSha256: string }[] = [];
+
+    const checkpoints: {
+      pagesBefore: number;
+      pagesAfter: number;
+      afterSha256: string;
+      snapshotSha256: string;
+    }[] = [];
+
     let requests = 0;
     let bytes = 0;
     let rejected = 0;
@@ -70,6 +82,13 @@ export function runTritownCensus(previousAcceptedCount: number | null, pagesPerC
     });
 
     do {
+      const chunkSize = Array.isArray(plan) ? plan[checkpoints.length] : plan;
+
+      if (chunkSize === undefined)
+        return yield* invalid(
+          "source graph",
+          "The native directory continues past the supplied chunk boundaries.",
+        );
       const directory = yield* read(TRITOWN_ORIGIN + "/cars/", "yard directory");
       const { makes, nonce } = yield* parse("yard directory", () => parseTritownContext(directory));
 
@@ -132,10 +151,34 @@ export function runTritownCensus(previousAcceptedCount: number | null, pagesPerC
       checkpoints.push({
         pagesBefore,
         pagesAfter: pages,
+        // The incumbent serializes Zod-validated cursor fields in schema order.
+        afterSha256: ordinarySha256(
+          JSON.stringify(
+            pages === lastPage
+              ? { phase: "complete" }
+              : {
+                  phase: "pages",
+                  nextPage: pages + 1,
+                  lastPage,
+                  processed: vehicles.length + rejected,
+                  emitted: vehicles.length,
+                  rejected,
+                  makes,
+                  vins: [...seenVins],
+                  urls: [...seenUrls],
+                  hashes: [...hashes],
+                },
+          ),
+        ),
         snapshotSha256: ordinarySha256(JSON.stringify([membership.sort(), presence.sort()])),
       });
     } while (pages < lastPage);
 
+    if (Array.isArray(plan) && checkpoints.length !== plan.length)
+      return yield* invalid(
+        "source graph",
+        "The accepted chunk plan contains chunks after the terminal page.",
+      );
     const processed = vehicles.length + rejected;
 
     if (
