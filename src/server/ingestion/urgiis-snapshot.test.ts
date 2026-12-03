@@ -269,6 +269,32 @@ describe("URG IIS arrivals listed under another make spelling", () => {
     expect(snapshot.accounting.recordsRejected).toBe(2);
   });
 
+  test("keeps rejecting an alias arrival whose link another arrival claims for another VIN", () => {
+    const [alias] = aliases;
+    if (!alias) throw new Error("Missing alias fixture");
+    const snapshot = urgiisSnapshot(
+      [alias.page],
+      tenant(alias.tenant),
+      new Map(),
+      [
+        alias.arrival,
+        card(
+          lambert,
+          "/parts/NISSAN.DATSUN/JUKE/",
+          "2015",
+          "NISSAN/DATSUN JUKE",
+          "NISSAN/DATSUN JUKE",
+          "JN8AF5MR1FT510474",
+          "2623192",
+          "ms06",
+          "2026-11-25",
+        ),
+      ],
+    );
+    expect(snapshot.vehicles).toEqual([]);
+    expect(snapshot.accounting.recordsRejected).toBe(3);
+  });
+
   test("keeps rejecting an alias arrival for a car listed on two model pages", () => {
     const [alias] = aliases;
     if (!alias) throw new Error("Missing alias fixture");

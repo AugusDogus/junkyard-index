@@ -68,8 +68,31 @@ function adoptModelIdentities(
         ...(models.get(assessment.vin) ?? []),
         assessment,
       ]);
+  // Adopting drops the arrival's own link from quarantine's destination
+  // groups, so every card claiming that link must claim only this VIN and
+  // still meet the model card in its VIN group.
+  const claimants = new Map<string, IisAssessment[]>();
+  for (const { assessment } of rows)
+    for (const destination of assessment.nativeClaims.destinations)
+      claimants.set(destination, [
+        ...(claimants.get(destination) ?? []),
+        assessment,
+      ]);
+  const ownsLink = (arrival: IisAssessment) =>
+    arrival.nativeClaims.destinations.every((destination) =>
+      (claimants.get(destination) ?? []).every(
+        (other) =>
+          other.validVinClaims.length === 1 &&
+          other.validVinClaims[0] === arrival.vin,
+      ),
+    );
   return rows.map(({ kind, assessment }) => {
-    if (kind !== "arrivals" || assessment.vin === null || !valid(assessment))
+    if (
+      kind !== "arrivals" ||
+      assessment.vin === null ||
+      !valid(assessment) ||
+      !ownsLink(assessment)
+    )
       return assessment;
     const matches = (models.get(assessment.vin) ?? []).filter((model) =>
       sameCarOtherMake(assessment, model),
