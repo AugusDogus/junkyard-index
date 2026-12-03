@@ -5,6 +5,7 @@ import {
 } from "./autorecycler-ario-yards";
 import { parseRetryAfterMs } from "./provider-http-client";
 import { z } from "zod";
+import { observeArioOrdinaryRequest } from "./autorecycler-ordinary-observation";
 
 export const ARIO_ORIGIN = "https://ario.autorecycler.io";
 const ARIO_API = "https://zqfzqcyteuemzbnwtmcr.supabase.co";
@@ -70,21 +71,20 @@ export function createArioClient(
     try {
       session.requestTimes.push(Date.now());
       session.requests = (session.requests ?? 0) + 1;
-      const response = await fetcher(
-        url,
-        {
-          ...init,
-          signal: AbortSignal.timeout(45_000),
-          headers: {
-            "User-Agent":
-              "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
-            Accept: "application/json",
-            Origin: ARIO_ORIGIN,
-            Referer: `${ARIO_ORIGIN}/`,
-            ...init.headers,
-          },
+      const options = {
+        ...init,
+        signal: AbortSignal.timeout(45_000),
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+          Accept: "application/json",
+          Origin: ARIO_ORIGIN,
+          Referer: `${ARIO_ORIGIN}/`,
+          ...init.headers,
         },
-        yard,
+      };
+      const response = await observeArioOrdinaryRequest(url, options, () =>
+        fetcher(url, options, yard),
       );
       if (
         response.status === 429 &&

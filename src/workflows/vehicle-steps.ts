@@ -1,3 +1,4 @@
+import { arioOrdinaryCaptureEnabled } from "~/server/ingestion/autorecycler-ordinary-retention";
 import { providerReceiptEnabled } from "~/server/ingestion/ordinary-provider-receipt-store";
 import {
   observePypStep,
@@ -206,7 +207,8 @@ export async function runDurableSourceChunkStep<
   });
   const requestedCursor = await resolveDurableWorkflowCursor(runId, cursor);
   const step =
-    ((cursor.source === "calton" && caltonCaptureEnabled()) ||
+    ((cursor.source === "autorecycler" && arioOrdinaryCaptureEnabled()) ||
+      (cursor.source === "calton" && caltonCaptureEnabled()) ||
       cursor.source === "alshned" ||
       (cursor.source === "hollanderstores" &&
         !!process.env.HOLLANDER_NATIVE_YARDS) ||
