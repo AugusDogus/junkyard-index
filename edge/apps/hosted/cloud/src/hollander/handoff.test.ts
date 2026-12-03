@@ -107,6 +107,7 @@ test("rejects an altered closure digest or repeated make batch", () => {
 
 test("retains the accepted publication clock and rejects a reordered or future clock", () => {
   const value = fixture();
+
   const ordinaryClock = {
     commitStartedAt: value.closedAt + 1000,
     publishedAt: value.closedAt + 2000,
