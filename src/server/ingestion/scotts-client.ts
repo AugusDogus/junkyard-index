@@ -8,6 +8,7 @@ import { BodyCheck } from "./provider-body";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 import { fetchProviderBody } from "./provider-http-client";
 import {
+  SCOTTS_YARD,
   SCOTTS_MAKES,
   SCOTTS_ROOT,
   scottsBrowsePath,
@@ -82,6 +83,8 @@ export function fetchScottsPage(url: string) {
       );
     return fetchProviderBody({
       url,
+      receipt: true,
+      yard: SCOTTS_YARD.code,
       context: "Scotts " + url,
       redirect: "manual",
       headers: { "User-Agent": "Mozilla/5.0", Accept: "text/html" },

@@ -17,6 +17,7 @@ import {
 } from "./pyp-api";
 import {
   observingPypCalls,
+  observingPassivePypCalls,
   recordPypCall,
   type PypCurlCall,
 } from "./pyp-field-step";
@@ -78,7 +79,7 @@ function recordCurlAttempt(
   error: ExecFileException | null,
 ) {
   const target = new URL(url);
-  const [code, size, mitigation] = metadata.split("\t");
+  const [code, size, mitigation, retryAfter] = metadata.split("\t");
   const requestBytes = size && /^\d+$/.test(size) ? Number(size) : null;
   const status = code && /^[2-5]\d\d$/.test(code) ? Number(code) : null;
   const challenge = mitigation?.trim().toLowerCase() === "challenge";
@@ -95,6 +96,13 @@ function recordCurlAttempt(
     requestBytes,
     status,
     challenge,
+    ...(retryAfter === undefined
+      ? {}
+      : {
+          retryAfter: /^[\x20-\x7e]{1,96}$/.test(retryAfter)
+            ? retryAfter
+            : null,
+        }),
     physical: sent ? "sent" : settledBeforeSend ? "unsent" : "unknown",
     failed: error !== null,
   });
@@ -117,9 +125,12 @@ async function requestOnce(
   const url = `${context.baseUrl}${path}`;
   const traffic = crawlTraffic.getStore();
   const observe = traffic !== undefined || observingPypCalls();
+  const passive = observingPassivePypCalls();
   const attemptId = randomUUID();
   const startedAt = Date.now();
   const args = [
+    // Passive census evidence accounts for exactly one curl transfer per attempt.
+    ...(passive ? ["--disable", "--http1.1"] : []),
     "--max-time",
     "45",
     "--silent",
@@ -132,7 +143,7 @@ async function requestOnce(
     USER_AGENT,
     ...headers.flatMap((header) => ["--header", header]),
     "--write-out",
-    `%{stderr}${STATUS_MARKER}%{http_code}${observe ? "\t%{size_request}\t%header{cf-mitigated}" : ""}`,
+    `%{stderr}${STATUS_MARKER}%{http_code}${observe ? "\t%{size_request}\t%header{cf-mitigated}" : ""}${passive ? "\t%header{retry-after}" : ""}`,
     url,
   ];
   const { error, body, stderr } = await new Promise<{

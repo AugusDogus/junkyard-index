@@ -5,6 +5,12 @@ import { BodyCheck } from "./provider-body";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { OEM_ARRIVALS, OEM_MAKES, oemOwnedUrl } from "./oem-html";
 import { OEM_MAX_BODY_BYTES } from "./oem-cursor";
+import { fetchCrawlDocument } from "./crawl-traffic";
+import { OEM_YARD } from "./oem-yard-metadata";
+import {
+  observeProviderDocument,
+  retainProviderDocument,
+} from "./ordinary-provider-receipts";
 
 export class OemProviderError extends Data.TaggedError("OemProviderError")<{
   operation: string;
@@ -20,12 +26,23 @@ const requestGate: ProviderRequestGate = (request) =>
     request.pipe(Effect.ensuring(Effect.sleep("1600 millis"))),
   );
 async function document(url: string, signal: AbortSignal): Promise<string> {
-  const response = await fetch(url, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
-  });
+  const response = await observeProviderDocument(
+    url,
+    "GET",
+    undefined,
+    () =>
+      fetchCrawlDocument(
+        url,
+        {
+          method: "GET",
+          redirect: "manual",
+          signal,
+          headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+        },
+        OEM_YARD.code,
+      ),
+    OEM_YARD.code,
+  );
   if (
     response.status !== 200 ||
     response.redirected ||
@@ -50,13 +67,15 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
     }
     throw failure;
   }
-  return readIPullUPullResponseText(
+  const text = await readIPullUPullResponseText(
     response,
     "OEM " + url,
     signal,
     OEM_MAX_BODY_BYTES,
     BodyCheck.enforce("document"),
   );
+  retainProviderDocument(response, text);
+  return text;
 }
 /** One owned GET/body lifetime. No retries, redirect following or hidden endpoint. */
 export function readOemPage(

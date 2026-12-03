@@ -14,6 +14,14 @@ const sources = [
   "heavytruckparts",
   "autorecycler",
   "pullnsave",
+  "aviation",
+  "scotts",
+  "jimsimport",
+  "oem",
+  "joliet",
+  "pickers",
+  "pipes",
+  "uwrench",
   "pickapartva",
 ];
 const runId = "ec5e64cc-0174-4b59-9e8c-879a7601f05d";
@@ -27,6 +35,7 @@ const script = `
   let metadataCalls = 0;
   mock.module("workflow", () => ({
     ...workflow,
+    getWorkflowMetadata: () => { throw Error("Passive capture read writer identity"); },
     getStepMetadata: () => {
       metadataCalls++;
       return metadata;
@@ -37,8 +46,20 @@ const script = `
   const { configuredPickapartvaCapture } = await import("./src/server/ingestion/pickapartva-observation");
   const { pullNSaveCaptureEnabled } = await import("./src/server/ingestion/pullnsave-ordinary-archive");
   const { configuredProviderReceipts } = await import("./src/server/ingestion/ordinary-provider-receipt-store");
+  const pyp = await import("./src/server/ingestion/pyp-field-step");
+  const pypReceipts = [];
+  mock.module("./src/server/ingestion/pyp-field-step", () => ({
+    ...pyp,
+    savePypStep: async (day, deliveryStep, census) => {
+      pypReceipts.push({ day, deliveryStep, census });
+    },
+  }));
+  globalThis.fetch = Object.assign(async () => {
+    throw Error("Compiled Workflow selector reached network transport");
+  }, { preconnect: globalThis.fetch.preconnect });
   const ingestion = await import("./src/server/ingestion/durable-ingestion");
   const calls = [];
+  const pypModes = [];
   mock.module("./src/server/ingestion/durable-ingestion", () => ({
     ...ingestion,
     resolveDurableWorkflowCursor: async (_, cursor) => cursor,
@@ -60,6 +81,7 @@ const script = `
         default:
           enabled = configuredProviderReceipts(cursor.source, runId, deliveryStep, "unused") !== null;
       }
+      if (cursor.source === "pyp") pypModes.push(pyp.observingPassivePypCalls());
       calls.push({ source: cursor.source, deliveryStep: deliveryStep ?? null, enabled });
       return { status: "deferred", cursor, message: "fixture" };
     },
@@ -98,6 +120,10 @@ const script = `
     else delete process.env.VERCEL;
     process.env.VERCEL_ENV = environment;
     delete process.env.ORDINARY_PROVIDER_RECEIPT_SOURCES;
+    delete process.env.PYP_CENSUS_DAY;
+    delete process.env.PYP_FIELD_DAY;
+    delete process.env.PYP_SHARED_BUDGET;
+    delete process.env.PYP_NATIVE_ARCHIVE_KEY;
     for (const key of Object.values(dedicated)) delete process.env[key];
     if (dedicated[source]) process.env[dedicated[source]] = "true";
     else if (source) process.env.ORDINARY_PROVIDER_RECEIPT_SOURCES = source;
@@ -122,9 +148,37 @@ const script = `
   await caseOf("calton", "calton,central", "1", "production", withheld);
   await caseOf("pullnsave", "pullnsave,central", "1", "production", withheld);
   await caseOf("pickapartva", "pickapartva,central", "1", "production", withheld);
-  await caseOf("oem", "oem", "1", "production", withheld);
+  await caseOf("oemgarage", "oemgarage", "1", "production", withheld);
   await caseOf("alshned", undefined, "1", "production", { deliveryStep: captured.deliveryStep, enabled: false });
-  console.log(JSON.stringify({ cases: calls.length, metadataCalls, captures: calls.filter(row => row.enabled).length }));
+  const today = new Date().toISOString().slice(0, 10);
+  for (const [source, vercel, env, day, passive] of [
+    ["pyp", "1", "production", today, true],
+    ["pyp", "1", "production", undefined, false],
+    ["pyp", "1", "production", "2000-01-01", false],
+    ["pyp", "1", "preview", today, false],
+    ["pyp", undefined, "production", today, false],
+    ["row52", "1", "production", today, false],
+  ]) {
+    select(undefined, vercel, env);
+    if (day) process.env.PYP_CENSUS_DAY = day;
+    const before = pypReceipts.length;
+    const count = metadataCalls;
+    await runDurableSourceChunkStep(runId, { source, phase: "start" });
+    assert.equal(pypReceipts.length - before, Number(passive));
+    assert.equal(metadataCalls - count, Number(passive));
+    if (source === "pyp") assert.equal(pypModes.at(-1), passive);
+    if (passive) assert.deepEqual(pypReceipts.at(-1), {
+      day: today,
+      deliveryStep: { runId, ...metadata },
+      census: { calls: [], overflow: 0 },
+    });
+  }
+  select(undefined, "1", "production");
+  process.env.PYP_CENSUS_DAY = today;
+  process.env.PYP_FIELD_DAY = today;
+  await runDurableSourceChunkStep(runId, { source: "pyp", phase: "start" });
+  assert.equal(pypModes.at(-1), false);
+  console.log(JSON.stringify({ cases: calls.length, metadataCalls, captures: calls.filter(row => row.enabled).length, pypReceipts: pypReceipts.length }));
 `;
 
 test.each([false, true])(
@@ -148,9 +202,10 @@ test.each([false, true])(
 
     const line = result.stdout.toString().trim().split("\n").at(-1) ?? "null";
     expect(JSON.parse(line)).toEqual({
-      cases: sources.length * 4 + 6,
-      metadataCalls: sources.length + 1,
+      cases: sources.length * 4 + 13,
+      metadataCalls: sources.length + 3,
       captures: sources.length,
+      pypReceipts: 2,
     });
   },
 );
