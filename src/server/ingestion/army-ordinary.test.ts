@@ -1,3 +1,7 @@
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+} from "./provider-chunk-clock";
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { Effect } from "effect";
@@ -180,8 +184,20 @@ test("a missing native schedule response holds the first legacy step", async () 
   const capture = armyOrdinaryCapture(f.day, f.run, f.step, "fixture", "cron");
   if (!capture)
     throw Error("Scheduled Army must use the retained native catalog.");
-  await expect(
-    capture.run(async () => selectedArmyCatalog()?.()),
-  ).rejects.toThrow("Army recover");
+  const result = await capture.run(() =>
+    Effect.runPromise(
+      Effect.either(
+        streamArmyInventoryWithRequestGate(
+          { onBatch: () => Effect.die("Missing catalog reached staging") },
+          (req) => req,
+        ),
+      ),
+    ),
+  );
+  expect(result._tag).toBe("Left");
+  if (result._tag === "Left")
+    expect(ProviderChunkClock.deferralOf(result.left)).toBeInstanceOf(
+      ProviderNotReadyDeferred,
+    );
   expect(f.paths).toEqual(["/v1/vercel/army/recover"]);
 });
