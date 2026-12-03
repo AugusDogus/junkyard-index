@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 
-export const pypAliases = [
+const pypAliases = [
   "www.pyp.com",
   "pyp.com",
   "www.lkqpickyourpart.com",
@@ -40,20 +40,3 @@ export const validPypTarget = ({ url, yard }: PypAdmission) => {
 
   return url.href === base + "/DesktopModules/pyp_api/api/Inventory/Filter?" + query;
 };
-
-const policy = Schema.Struct({
-  dailyLimit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2147483647 })),
-  pacingMs: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2147483647 })),
-  blockMs: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2147483647 })),
-});
-
-export const PypBooking = Schema.Struct({
-  day,
-  deploymentId: deployment,
-  writerFrom: Schema.Int,
-  writerUntil: Schema.Int,
-  host: policy,
-  stores: Schema.Array(Schema.Struct({ yard, policy })).check(Schema.isMinLength(1)),
-});
-
-export type PypBooking = typeof PypBooking.Type;
