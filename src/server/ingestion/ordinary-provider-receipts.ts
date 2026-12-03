@@ -5,6 +5,7 @@ import type { BristolStep } from "./bristol-delivery-receipt";
 import type { BrowserDocumentTrace } from "./ordinary-browser-observation";
 import type { DocumentResponse } from "./document-transport";
 import { observeNativeSocket } from "./native-socket-observation";
+import { ordinaryProviderTargetAllowed } from "./ordinary-provider-target";
 
 import {
   MAX_ORDINARY_PROVIDER_ATTEMPTS,
@@ -90,17 +91,16 @@ export function observeProviderDocument(
 ): Promise<Response> {
   const scope = observation.getStore();
   if (!scope) return send();
-  const url = URL.parse(target);
   if (
     scope.invalid ||
     scope.attempts.length === MAX_ORDINARY_PROVIDER_ATTEMPTS ||
-    !url ||
-    url.href !== target ||
-    url.origin !== scope.origin ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
+    !ordinaryProviderTargetAllowed(
+      scope.source,
+      scope.origin,
+      target,
+      method,
+      Boolean(requestBody),
+    )
   ) {
     scope.invalid = true;
     return send();
