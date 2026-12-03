@@ -41,8 +41,13 @@ function attempt({ day, runId }: ArmyAcquisitionDemand): NativeAttempt {
   };
 }
 
-function owns<E>(day: string, archive: Pick<NativeArchive<E>, "readIfSize">) {
-  const expected = Buffer.from(JSON.stringify({ day, source, yard: yard.code, stack }));
+function owns<E>(
+  day: string,
+  archive: Pick<NativeArchive<E>, "readIfSize">,
+  trigger: "ordinary" | "cron" = "ordinary",
+) {
+  const owner = { day, source, yard: yard.code, stack };
+  const expected = Buffer.from(JSON.stringify(trigger === "cron" ? { ...owner, trigger } : owner));
 
   return archive
     .readIfSize(`ownership/army/v1/${day}/${yard.code}`, expected.length)
@@ -81,7 +86,14 @@ export function recoverArmyDocument<E>(demand: ArmyAcquisitionDemand, archive: N
   return Effect.gen(function* () {
     const a = attempt(demand);
 
-    if (!validAttempt(a) || !(yield* owns(a.day, archive))) return empty(409);
+    if (
+      !validAttempt(a) ||
+      !(
+        (yield* owns(a.day, archive)) ||
+        (a.runId === a.attemptId && (yield* owns(a.day, archive, "cron")))
+      )
+    )
+      return empty(409);
     const record = yield* readNativeAttempt(a, archive);
     const clocks = readClock(yield* archive.readIfSize(clockPath(a), clockBytes), a.day);
 

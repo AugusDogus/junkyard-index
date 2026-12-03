@@ -62,6 +62,23 @@ export const verifyArmyAcquisition = Effect.gen(function* () {
 
   yield* sql`UPDATE crawl_budget.scope SET daily_limit=1 WHERE id='host:armysauto.com'`;
 
+  objects.set(
+    marker,
+    Buffer.from(
+      JSON.stringify({
+        day,
+        source: "army",
+        yard: yard.code,
+        stack: "cloudflare",
+        trigger: "cron",
+      }),
+    ),
+  );
+  assert.equal((yield* ordinaryArmyDocument(demand, archive, send)).status, 409);
+  assert.equal((yield* recoverArmyDocument(demand, archive)).status, 409);
+  assert.equal(sends, 0);
+  objects.set(marker, owner);
+
   const pair = yield* Effect.all(
     [ordinaryArmyDocument(demand, archive, send), ordinaryArmyDocument(sibling, archive, send)],
     { concurrency: 2 },
