@@ -1,0 +1,145 @@
+import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+
+test("Weber and Fenix retain original UTF-8 and preserve transport and parsed output", () => {
+  // Native Undici diagnostics require Node. The agent routes every socket
+  // to local TLS and refuses hosts outside the fixture.
+  const script = `
+    import assert from "node:assert/strict";
+    import { execFileSync } from "node:child_process";
+    import { createHash } from "node:crypto";
+    import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+    import { createServer } from "node:https";
+    import { tmpdir } from "node:os";
+    import { join } from "node:path";
+    import { connect } from "node:tls";
+    import { gunzipSync, gzipSync } from "node:zlib";
+    import { Agent } from "undici";
+    import { Effect } from "effect";
+    import { fetchFenixPage } from "./src/server/ingestion/fenix-client.ts";
+    import { fenixPageUrl } from "./src/server/ingestion/fenix-parser.ts";
+    import { FENIX_INVENTORY_URL, FENIX_ORIGIN } from "./src/server/ingestion/fenix-yard-metadata.ts";
+    import { fetchWeberbrothersPage } from "./src/server/ingestion/weberbrothers-client.ts";
+    import { parseWeberbrothersCatalog, parseWeberbrothersDetail } from "./src/server/ingestion/weberbrothers-parser.ts";
+    import { WEBERBROTHERS_CATALOG, WEBERBROTHERS_ORIGIN, WEBERBROTHERS_YARD } from "./src/server/ingestion/weberbrothers-yard-metadata.ts";
+    import { weberbrothersFixtureListing, weberbrothersFixturePost } from "./src/server/ingestion/weberbrothers-test-fixtures.ts";
+    import { compileOrdinaryProviderArchive, ordinaryProviderSnapshotDigest, ordinaryProviderUtf8 } from "./src/server/ingestion/ordinary-provider-archive.ts";
+    import { collectProviderReceipts } from "./src/server/ingestion/ordinary-provider-receipts.ts";
+
+    const hosts = new Set([new URL(WEBERBROTHERS_ORIGIN).hostname, new URL(FENIX_ORIGIN).hostname]);
+    const dir = mkdtempSync(join(tmpdir(), "jyi-native-utf8-"));
+    const cert = join(dir, "cert.pem"), key = join(dir, "key.pem");
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+      "-subj", "/CN=ordinary-provider-fixture", "-addext", "subjectAltName="+[...hosts].map(host=>"DNS:"+host).join(","),
+      "-out", cert, "-keyout", key], {stdio:"ignore"});
+    const ca = readFileSync(cert);
+    const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+    const listing = Buffer.from(weberbrothersFixtureListing());
+    const detail = Buffer.concat([bom, gunzipSync(readFileSync(
+      "src/server/ingestion/weberbrothers-test-fixtures/murano.html.gz"))]);
+    const {captures} = JSON.parse(gunzipSync(readFileSync(
+      "src/server/ingestion/fenix-test-fixtures/expanded-census.json.gz")).toString("utf8"));
+    const fenix = (yard, order, page) => {
+      const capture = captures.find(row => row.yard === yard && row.order === order && row.page === page);
+      assert(capture);
+      return Buffer.from(capture.raw);
+    };
+    const fenixPage = fenixPageUrl("ASC", 2);
+    const expected = [
+      {target:WEBERBROTHERS_CATALOG, yard:WEBERBROTHERS_YARD.code, cookie:"", content:listing},
+      {target:weberbrothersFixturePost.url, yard:WEBERBROTHERS_YARD.code, cookie:"", content:detail},
+      {target:FENIX_INVENTORY_URL, yard:"elmira", cookie:"fnx_location=1", content:fenix("elmira","DESC",1)},
+      {target:FENIX_INVENTORY_URL, yard:"binghamton", cookie:"fnx_location=2", content:fenix("binghamton","DESC",1)},
+      {target:fenixPage, yard:"elmira", cookie:"fnx_location=1", content:fenix("elmira","ASC",2)},
+    ];
+    const received = [];
+    const server = createServer({cert:ca, key:readFileSync(key)}, (req, res) => {
+      const target = "https://" + req.headers.host + req.url;
+      const cookie = req.headers.cookie ?? "";
+      received.push({target, cookie});
+      const body = expected.find(row => row.target === target && row.cookie === cookie)?.content;
+      if (!body) { res.writeHead(404); res.end(); return; }
+      const encoded = gzipSync(body);
+      res.writeHead(200, {"content-type":"text/html","content-encoding":"gzip","content-length":encoded.length});
+      res.end(encoded);
+    });
+    await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
+    const sockets = new Agent({connect(options, done) {
+      assert(hosts.has(options.hostname));
+      const socket = connect({host:"127.0.0.1", port:server.address().port, servername:options.hostname, ca});
+      socket.once("secureConnect", () => done(null,socket));
+      socket.once("error", done);
+    }});
+    const original = globalThis.fetch;
+    globalThis.fetch = (url, init) => {
+      assert(hosts.has(new URL(url).hostname));
+      return original(url, {...init, dispatcher:sockets});
+    };
+    const step = {runId:"00000000-0000-4000-8000-000000000001", stepId:"fixture", attempt:1};
+    const gate = request => request;
+    const providers = [
+      {source:"weberbrothers", origin:WEBERBROTHERS_ORIGIN, expected:expected.slice(0,2), crawl:async () => {
+        const catalog = parseWeberbrothersCatalog(await Effect.runPromise(fetchWeberbrothersPage(WEBERBROTHERS_CATALOG,gate)),WEBERBROTHERS_CATALOG);
+        const donor = parseWeberbrothersDetail(await Effect.runPromise(fetchWeberbrothersPage(weberbrothersFixturePost.url,gate)),weberbrothersFixturePost);
+        assert.equal(donor.fields.VIN,"5N1AZ3BS4SC111240");
+        return [catalog, donor];
+      }},
+      {source:"fenix", origin:FENIX_ORIGIN, expected:expected.slice(2), crawl:async () => {
+        const elmira = await Effect.runPromise(fetchFenixPage(FENIX_INVENTORY_URL,"elmira","DESC",1,gate));
+        const binghamton = await Effect.runPromise(fetchFenixPage(FENIX_INVENTORY_URL,"binghamton","DESC",1,gate));
+        const older = await Effect.runPromise(fetchFenixPage(fenixPage,"elmira","ASC",2,gate));
+        assert.notEqual(elmira.hash,binghamton.hash);
+        return [elmira,binghamton,older];
+      }},
+    ];
+    try {
+      for (const provider of providers) {
+        const {source, origin, expected, crawl} = provider;
+        const start = received.length;
+        const previous = await crawl();
+        const segments = [];
+        const collector = collectProviderReceipts(source,origin,step,async (pathname,compressed) => {
+          segments.push({pathname,compressed});
+        });
+        assert.deepEqual(await collector.run(crawl),previous);
+        const calls = expected.map(({target,cookie}) => ({target,cookie}));
+        assert.deepEqual(received.slice(start),[...calls,...calls]);
+        const pages = calls.length;
+        const snapshotSha256 = ordinaryProviderSnapshotDigest([],[]);
+        await collector.checkpoint({before:"start",after:"finished",pagesBefore:0,pagesAfter:pages,snapshotSha256});
+        assert.equal(segments.length,1);
+        const archive = compileOrdinaryProviderArchive({source,origin,runId:step.runId,startCursor:"start",terminalCursor:"finished",pages},segments);
+        assert.equal(archive.documents.length,pages);
+        for (const [index, document] of archive.documents.entries()) {
+          const {target, yard, content} = expected[index];
+          assert.equal(document.target,target);
+          assert.equal(document.yard,yard);
+          assert.deepEqual(document.nativeUtf8,{
+            bytes:content.length, sha256:createHash("sha256").update(content).digest("hex"),
+            bom:content.subarray(0,3).equals(bom),
+          });
+          assert.deepEqual(ordinaryProviderUtf8(document.document,document.nativeUtf8.bom),content);
+        }
+        assert(archive.checkpoints[0].attempts.every(attempt => attempt.status === 200 && attempt.finishedAt !== null));
+        const stored = JSON.parse(gunzipSync(segments[0].compressed).toString("utf8"));
+        assert(stored.attempts.every(({yard,document: _body, ...attempt}) =>
+          yard && !JSON.stringify(attempt).includes("fnx_location")));
+      }
+    } finally {
+      globalThis.fetch = original;
+      server.closeAllConnections();
+      await sockets.close();
+      await new Promise(done => server.close(done));
+      rmSync(dir,{recursive:true,force:true});
+    }
+  `;
+  const result = spawnSync(
+    "node",
+    ["--import", "tsx", "--input-type=module", "-e", script],
+    { encoding: "utf8", timeout: 20_000 },
+  );
+  expect({ status: result.status, stderr: result.stderr }).toEqual({
+    status: 0,
+    stderr: "",
+  });
+}, 25_000);

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { z } from "zod/v4";
+import { ordinaryProviderTarget } from "./ordinary-provider-target";
 
 export const MAX_ORDINARY_PROVIDER_ATTEMPTS = 64;
 export const MAX_ORDINARY_PROVIDER_BODY_BYTES = 16 * 1024 * 1024;
@@ -24,6 +25,20 @@ export function ordinaryProviderSnapshotDigest(
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const count = z.number().int().nonnegative().safe();
 const time = count.nullable();
+const bodySize = count.min(1).max(MAX_ORDINARY_PROVIDER_BODY_BYTES);
+const nativeUtf8 = z.strictObject({
+  bytes: bodySize,
+  sha256: digest,
+  bom: z.boolean(),
+});
+export type OrdinaryProviderUtf8 = z.infer<typeof nativeUtf8>;
+const bom = Uint8Array.of(0xef, 0xbb, 0xbf);
+
+export function ordinaryProviderUtf8(text: string, leadingBom: boolean) {
+  return leadingBom
+    ? Buffer.concat([bom, Buffer.from(text)])
+    : Buffer.from(text);
+}
 
 export const OrdinaryProviderArchive = z.strictObject({
   version: z.literal(1),
@@ -45,6 +60,10 @@ export const OrdinaryProviderArchive = z.strictObject({
     .array(
       z.strictObject({
         target: z.url(),
+        yard: z
+          .string()
+          .regex(/^[a-z0-9-]+$/)
+          .optional(),
         method: z.enum(["GET", "POST"]),
         requestSha256: digest,
         sentAt: count,
@@ -54,8 +73,9 @@ export const OrdinaryProviderArchive = z.strictObject({
         document: z
           .strictObject({
             text: z.string().min(1).max(MAX_ORDINARY_PROVIDER_BODY_BYTES),
-            bytes: count.min(1).max(MAX_ORDINARY_PROVIDER_BODY_BYTES),
+            bytes: bodySize,
             sha256: digest,
+            nativeUtf8: nativeUtf8.optional(),
           })
           .nullable(),
       }),
@@ -92,17 +112,16 @@ export function ordinaryProviderArchiveBytes(archive: OrdinaryProviderArchive) {
 
 function verifyAttempt(
   attempt: OrdinaryProviderArchive["attempts"][number],
-  origin: string,
+  run: WinningRun,
 ) {
-  const url = new URL(attempt.target);
   const { sentAt, receivedAt, finishedAt, status, document } = attempt;
   if (
-    url.href !== attempt.target ||
-    url.origin !== origin ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
+    !ordinaryProviderTarget(
+      run.source,
+      run.origin,
+      attempt.target,
+      attempt.yard,
+    ) ||
     (receivedAt === null) !== (status === null) ||
     (receivedAt !== null && receivedAt < sentAt) ||
     (finishedAt !== null && (receivedAt === null || finishedAt < receivedAt)) ||
@@ -117,6 +136,23 @@ function verifyAttempt(
     throw new Error(
       "Private provider archive attempt has invalid wire or body evidence.",
     );
+  if (document?.nativeUtf8) {
+    const original = ordinaryProviderUtf8(
+      document.text,
+      document.nativeUtf8.bom,
+    );
+    if (
+      original.length !== document.nativeUtf8.bytes ||
+      ordinaryProviderDigest(original) !== document.nativeUtf8.sha256
+    )
+      throw new Error(
+        "Private provider archive native UTF-8 evidence changed.",
+      );
+  } else if (
+    document &&
+    (run.source === "fenix" || run.source === "weberbrothers")
+  )
+    throw new Error("Private provider archive lacks native UTF-8 evidence.");
 }
 
 /** The caller supplies the accepted ordinary row, including its original and
@@ -162,7 +198,12 @@ export function compileOrdinaryProviderArchive(
 
   let pages = 0;
   let cursor = ordinaryProviderDigest(run.startCursor);
-  const documents: { target: string; document: string }[] = [];
+  const documents: {
+    target: string;
+    document: string;
+    yard?: string;
+    nativeUtf8?: OrdinaryProviderUtf8;
+  }[] = [];
   const checkpoints: OrdinaryProviderArchive[] = [];
   while (chunks.size !== 0) {
     const chunk = chunks.get(cursor);
@@ -182,14 +223,18 @@ export function compileOrdinaryProviderArchive(
     let received = 0;
     let bytes = 0;
     for (const attempt of chunk.attempts) {
-      verifyAttempt(attempt, run.origin);
+      verifyAttempt(attempt, run);
       if (attempt.document) {
         documents.push({
           target: attempt.target,
           document: attempt.document.text,
+          ...(attempt.yard ? { yard: attempt.yard } : {}),
+          ...(attempt.document.nativeUtf8
+            ? { nativeUtf8: attempt.document.nativeUtf8 }
+            : {}),
         });
         received++;
-        bytes += attempt.document.bytes;
+        bytes += attempt.document.nativeUtf8?.bytes ?? attempt.document.bytes;
       }
     }
     if (
