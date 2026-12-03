@@ -1,3 +1,4 @@
+import { configuredArioOrdinaryCapture } from "./autorecycler-ordinary-retention";
 import { configuredProviderReceipts } from "./ordinary-provider-receipt-store";
 import {
   retainWrenchApartAccepted,
@@ -361,7 +362,18 @@ export async function runDurableSourceChunk<
     params.deliveryStep,
     env.BLOB_READ_WRITE_TOKEN,
   );
-  const fetchObserved = ordinary ? () => ordinary.run(capture) : capture;
+  const observedCursor: DurableSourceCursor = params.cursor;
+  const ario =
+    observedCursor.source === "autorecycler"
+      ? configuredArioOrdinaryCapture(
+          params.deliveryStep,
+          params.runId,
+          observedCursor,
+          env.BLOB_READ_WRITE_TOKEN,
+        )
+      : null;
+  const observer = ordinary ?? ario;
+  const fetchObserved = observer ? () => observer.run(capture) : capture;
   const fetched = await fetchObserved().catch(async (error: unknown) => {
     const deferral = ProviderChunkClock.deferralOf(error);
     if (deferral)
@@ -391,6 +403,7 @@ export async function runDurableSourceChunk<
     });
   });
   if (!("vehicles" in fetched)) return fetched;
+  const next: DurableSourceCursor = fetched.cursor;
   const result = await repository.checkpointChunk({
     runId: params.runId,
     requestedCursor: params.cursor,
@@ -404,7 +417,16 @@ export async function runDurableSourceChunk<
         }
       : fetched,
     sealPypChunk,
-    recordOrdinaryCheckpoint: ordinary?.checkpoint,
+    recordOrdinaryCheckpoint:
+      ario && next.source === "autorecycler"
+        ? (checkpoint) =>
+            ario.checkpoint(
+              checkpoint,
+              next,
+              fetched.checkpointState,
+              fetched.vehicles,
+            )
+        : ordinary?.checkpoint,
   });
   if (process.env.VERCEL_ENV === "production") {
     try {
