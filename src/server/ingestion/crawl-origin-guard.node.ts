@@ -3,7 +3,10 @@ import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import { test } from "node:test";
 import { getGlobalDispatcher, setGlobalDispatcher } from "undici-dispatcher";
-import { guardCrawlDispatcher } from "./crawl-origin-guard";
+import {
+  guardCrawlDispatcher,
+  protectedCrawlHosts,
+} from "./crawl-origin-guard";
 
 async function listen(server: Server, host: string) {
   server.listen(0, host);
@@ -57,5 +60,34 @@ test("Node fetch checks every redirect destination before opening a socket", asy
       server.closeAllConnections();
       server.close();
     }
+  }
+});
+
+test("Army aliases are fenced for exactly the enrolled UTC day", (t) => {
+  t.mock.method(
+    Date.prototype,
+    "toISOString",
+    () => "2026-12-04T07:00:00.000Z",
+  );
+  const prior = process.env;
+  process.env = {
+    ...prior,
+    VERCEL_ENV: "production",
+    ARMY_ORDINARY_DAY: "2026-12-04",
+  };
+  delete process.env.URGIIS_ORDINARY_SENDERS;
+  try {
+    assert.deepEqual([...protectedCrawlHosts()].sort(), [
+      "armysauto.com",
+      "www.armysauto.com",
+    ]);
+    process.env.ARMY_ORDINARY_DAY = "2026-12-05";
+    assert.deepEqual([...protectedCrawlHosts()], []);
+    process.env.ARMY_ORDINARY_DAY = "2026-12-03";
+    assert.deepEqual([...protectedCrawlHosts()], []);
+    process.env.ARMY_ORDINARY_DAY = "invalid";
+    assert.throws(() => protectedCrawlHosts());
+  } finally {
+    process.env = prior;
   }
 });
