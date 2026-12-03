@@ -1,4 +1,5 @@
 import { selectedArmyCatalog } from "./army-ordinary";
+import { ProviderNotReadyDeferred } from "./provider-chunk-clock";
 import { Data, Effect } from "effect";
 import {
   fetchProviderBody,
@@ -25,7 +26,11 @@ export class ArmyProviderError extends Data.TaggedError("ArmyProviderError")<{
 export function fetchArmyCatalog(gate: ProviderRequestGate) {
   return Effect.gen(function* () {
     const selected = yield* Effect.try(selectedArmyCatalog);
-    if (selected) return yield* Effect.tryPromise(selected);
+    if (selected)
+      return yield* Effect.tryPromise({
+        try: selected,
+        catch: (cause) => cause,
+      });
     return yield* fetchProviderBody({
       url: ARMY_INVENTORY_URL,
       receipt: true,
@@ -67,8 +72,10 @@ export function fetchArmyCatalog(gate: ProviderRequestGate) {
       },
     });
   }).pipe(
-    Effect.mapError(
-      (cause) => new ArmyProviderError({ operation: "catalog request", cause }),
+    Effect.mapError((cause) =>
+      cause instanceof ProviderNotReadyDeferred
+        ? cause
+        : new ArmyProviderError({ operation: "catalog request", cause }),
     ),
   );
 }

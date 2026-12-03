@@ -72,7 +72,12 @@ export function armyOrdinaryCapture(
     | undefined;
   const read = async () => {
     // A retried step or a later UTC day may only recover the original bytes.
-    const recover = () => readArmyOrdinaryDocument(budget, demand, "recover");
+    const recover = () =>
+      readArmyOrdinaryDocument(
+        budget,
+        demand,
+        trigger === "cron" ? "scheduled" : "recover",
+      );
     const first =
       trigger === "ordinary" &&
       step.attempt === 1 &&
