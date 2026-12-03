@@ -16,7 +16,10 @@ import { retainPrivateCrawlBlob } from "./private-crawl-blob";
 
 import { vinplusPublicReceiptSource } from "./vinplus-public-receipt-targets";
 
+import { TRITOWN_ORIGIN } from "./tritown-yard-metadata";
+
 const ORIGINS = new Map([
+  ["tritown", TRITOWN_ORIGIN],
   ["central", CENTRAL_ORIGIN],
   ["pratt", PRATT_ORIGIN],
   ["northwest", NORTHWEST_ORIGIN],

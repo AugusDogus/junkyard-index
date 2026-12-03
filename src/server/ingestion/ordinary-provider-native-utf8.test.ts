@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 
-test("Weber and Fenix retain original UTF-8 and preserve transport and parsed output", () => {
+test("TriTown, Weber and Fenix retain original UTF-8 and preserve transport and parsed output", () => {
   // Native Undici diagnostics require Node. The agent routes every socket
   // to local TLS and refuses hosts outside the fixture.
   const script = `
@@ -26,7 +26,11 @@ test("Weber and Fenix retain original UTF-8 and preserve transport and parsed ou
     import { compileOrdinaryProviderArchive, ordinaryProviderSnapshotDigest, ordinaryProviderUtf8 } from "./src/server/ingestion/ordinary-provider-archive.ts";
     import { collectProviderReceipts } from "./src/server/ingestion/ordinary-provider-receipts.ts";
 
-    const hosts = new Set([new URL(WEBERBROTHERS_ORIGIN).hostname, new URL(FENIX_ORIGIN).hostname]);
+    import { TRITOWN_ORIGIN, TRITOWN_YARD } from "./src/server/ingestion/tritown-yard-metadata.ts";
+    import { tritownPagePath } from "./src/server/ingestion/tritown-target.ts";
+    import { tritownTestContext, tritownTestPage } from "./src/server/ingestion/tritown-test-fixtures.ts";
+    import { streamTritownInventoryWithRequestGate } from "./src/server/ingestion/tritown-connector.ts";
+    const hosts = new Set([new URL(TRITOWN_ORIGIN).hostname, new URL(WEBERBROTHERS_ORIGIN).hostname, new URL(FENIX_ORIGIN).hostname]);
     const dir = mkdtempSync(join(tmpdir(), "jyi-native-utf8-"));
     const cert = join(dir, "cert.pem"), key = join(dir, "key.pem");
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -51,6 +55,9 @@ test("Weber and Fenix retain original UTF-8 and preserve transport and parsed ou
       {target:FENIX_INVENTORY_URL, yard:"elmira", cookie:"fnx_location=1", content:fenix("elmira","DESC",1)},
       {target:FENIX_INVENTORY_URL, yard:"binghamton", cookie:"fnx_location=2", content:fenix("binghamton","DESC",1)},
       {target:fenixPage, yard:"elmira", cookie:"fnx_location=1", content:fenix("elmira","ASC",2)},
+      {target:TRITOWN_ORIGIN+"/cars/",yard:TRITOWN_YARD.code,cookie:"",content:Buffer.from(tritownTestContext)},
+      {target:TRITOWN_ORIGIN+tritownPagePath(1,"6a9d8ed595"),yard:TRITOWN_YARD.code,cookie:"",content:Buffer.concat([bom,Buffer.from(tritownTestPage(1,2))])},
+      {target:TRITOWN_ORIGIN+tritownPagePath(2,"6a9d8ed595"),yard:TRITOWN_YARD.code,cookie:"",content:Buffer.from(tritownTestPage(2,2))},
     ];
     const received = [];
     const server = createServer({cert:ca, key:readFileSync(key)}, (req, res) => {
@@ -60,7 +67,7 @@ test("Weber and Fenix retain original UTF-8 and preserve transport and parsed ou
       const body = expected.find(row => row.target === target && row.cookie === cookie)?.content;
       if (!body) { res.writeHead(404); res.end(); return; }
       const encoded = gzipSync(body);
-      res.writeHead(200, {"content-type":"text/html","content-encoding":"gzip","content-length":encoded.length});
+      res.writeHead(200, {"content-type":req.url.startsWith("/?wpcm-ajax=")?"application/json":"text/html","content-encoding":"gzip","content-length":encoded.length});
       res.end(encoded);
     });
     await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
@@ -84,12 +91,22 @@ test("Weber and Fenix retain original UTF-8 and preserve transport and parsed ou
         assert.equal(donor.fields.VIN,"5N1AZ3BS4SC111240");
         return [catalog, donor];
       }},
-      {source:"fenix", origin:FENIX_ORIGIN, expected:expected.slice(2), crawl:async () => {
+      {source:"fenix", origin:FENIX_ORIGIN, expected:expected.slice(2,5), crawl:async () => {
         const elmira = await Effect.runPromise(fetchFenixPage(FENIX_INVENTORY_URL,"elmira","DESC",1,gate));
         const binghamton = await Effect.runPromise(fetchFenixPage(FENIX_INVENTORY_URL,"binghamton","DESC",1,gate));
         const older = await Effect.runPromise(fetchFenixPage(fenixPage,"elmira","ASC",2,gate));
         assert.notEqual(elmira.hash,binghamton.hash);
         return [elmira,binghamton,older];
+      }},
+      {source:"tritown", origin:TRITOWN_ORIGIN, expected:expected.slice(5), pages:2, crawl:async () => {
+        const vehicles=[];
+        const result=await Effect.runPromise(streamTritownInventoryWithRequestGate({
+          onBatch:batch=>Effect.sync(()=>{vehicles.push(...batch);}),
+        },gate));
+        assert.equal(result.status,"complete");
+        assert.equal(result.pagesProcessed,2);
+        assert.equal(vehicles.length,10);
+        return vehicles;
       }},
     ];
     try {
@@ -104,12 +121,12 @@ test("Weber and Fenix retain original UTF-8 and preserve transport and parsed ou
         assert.deepEqual(await collector.run(crawl),previous);
         const calls = expected.map(({target,cookie}) => ({target,cookie}));
         assert.deepEqual(received.slice(start),[...calls,...calls]);
-        const pages = calls.length;
+        const pages = provider.pages ?? calls.length;
         const snapshotSha256 = ordinaryProviderSnapshotDigest([],[]);
         await collector.checkpoint({before:"start",after:"finished",pagesBefore:0,pagesAfter:pages,snapshotSha256});
         assert.equal(segments.length,1);
         const archive = compileOrdinaryProviderArchive({source,origin,runId:step.runId,startCursor:"start",terminalCursor:"finished",pages},segments);
-        assert.equal(archive.documents.length,pages);
+        assert.equal(archive.documents.length,calls.length);
         for (const [index, document] of archive.documents.entries()) {
           const {target, yard, content} = expected[index];
           assert.equal(document.target,target);
