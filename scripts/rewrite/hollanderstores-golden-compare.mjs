@@ -1,7 +1,7 @@
 // Run as stdin from edge/packages/crawlers to use the candidate's Effect version.
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { Effect } from "effect";
@@ -56,6 +56,42 @@ const read = (phase, yard) =>
   );
 let emitted = 0;
 const staged = [];
+// The fixture receipts cover separate historic capture cohorts. This namespace
+// is confined to the local archive and never constitutes an ordinary day pointer.
+const publicationRun = mode === "publisher" ? {
+  source: "hollanderstores",
+  day: "2026-11-17",
+  runId: randomUUID(),
+  checkpointSha256: receipt.expected,
+  nativeReceipt: receipt.manifest,
+  manifestSha256: receipt.lookupSteps,
+} : null;
+const out = join(dir, "publisher");
+const archive = {
+  async read(key, limit) {
+    const file = Bun.file(join(out, key));
+    same(file.size <= limit, true, "staged part limit");
+    return file.bytes();
+  },
+  async putIfAbsent(key, bytes) {
+    const path = join(out, key);
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
+  },
+};
+let publication;
+let loadPart;
+if (publicationRun) {
+  if (!process.env.HOLLANDER_STRICKER_CONTAINER_ID)
+    throw Error("Publisher rehearsal requires the measured Basic parser container for both phases.");
+  await mkdir(out, { mode: 0o700 });
+  const { hollanderPublication, readHollanderPart } = await import(pathToFileURL(
+    join(repo, "edge/apps/hosted/cloud/src/hollander/publication.ts"),
+  ));
+  publication = hollanderPublication(publicationRun, archive);
+  loadPart = (ordinal, sha) => readHollanderPart(publicationRun, archive, ordinal, sha);
+}
+
 const stageYard = async (batch) => {
   staged.push(batch.code);
   for (const row of batch.vehicles) {
@@ -78,9 +114,10 @@ const stageYard = async (batch) => {
     }
     emitted++;
   }
+  await publication?.stageYard(batch);
 };
 let result, observer;
-if (mode === "source") {
+if (mode === "source" || mode === "publisher") {
   const { runHollanderSource } =
     await import("./src/hollanderstores/source.ts");
   const { observeHollanderSource } = await import(
@@ -124,10 +161,31 @@ for (const field of [
   "requests",
 ])
   same(result[field], expected[field], field);
-if (mode !== "source") for (const yard of manifest.yards) {
+if (mode === "compare") for (const yard of manifest.yards) {
   same(reads.opening.get(yard.code), 2, yard.code + " opening archive reads");
   same(reads.closing.get(yard.code), 1, yard.code + " closing archive reads");
 }
+let publisher;
+if (publication && loadPart) {
+  const plan = await publication.close(result, Date.parse(receipt.runClock), receipt.scopedBaseline);
+  const vehicles = [];
+  for (const [ordinal, sha] of plan.parts.entries())
+    vehicles.push(...(await loadPart(ordinal, sha)).vehicles);
+  same(vehicles.length, expected.count, "staged publisher row count");
+  const metadata = new Map(expected.vehicles.map(({ vin, ...row }) => [
+    vin, Object.fromEntries(Object.entries(row).sort()),
+  ]));
+  for (const { vin, ...row } of vehicles) {
+    same(Object.fromEntries(Object.entries(row).sort()), metadata.get(vin), "publisher row readback");
+    metadata.delete(vin);
+  }
+  same(metadata.size, 0, "publisher membership closure");
+  same(plan.yards.length, HOLLANDER_YARDS.length, "publisher disposition coverage");
+  same(plan.expected.unique, expected.count, "publisher distinct acceptance");
+  publisher = { parts: plan.parts.length, yards: plan.yards.length, verifiedRows: vehicles.length };
+  await writeFile(join(out, "plan.json"), JSON.stringify(plan), { flag: "wx", mode: 0o600 });
+}
+
 console.log(
   JSON.stringify({
     revision,
@@ -140,5 +198,6 @@ console.log(
     expectedSha256: receipt.expected,
     unexplainedDifferences: 0,
     observer,
+    publisher,
   }),
 );

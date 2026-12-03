@@ -20,6 +20,26 @@ const sizes = {
 };
 const form = "hdnChangeDisplay=card";
 
+export function verifyLargeObjectMetadata(head, key, size, sha256) {
+  assert.equal(head.key, key);
+  assert.equal(head.size, size);
+  if (head.checksums?.sha256 === null) {
+    // The S3 facade may omit native R2's stored SHA-256. Match the exact listed
+    // version and its independently downloaded body, which verifyCard hashes below.
+    const { listedETag, readbackETag, listedLastModified, bodyReadbackSha256 } =
+      head.proof ?? {};
+    assert.match(listedETag, /^[a-f0-9]{32}$/);
+    assert.equal(readbackETag, listedETag);
+    assert.ok(
+      typeof listedLastModified === "string" &&
+        Number.isFinite(Date.parse(listedLastModified)),
+    );
+    assert.equal(bodyReadbackSha256, sha256);
+  } else {
+    assert.equal(head.checksums?.sha256, sha256);
+  }
+}
+
 export async function verifyCard(link, run, state, closedAt, read) {
   const { document: doc, expected } = link;
   assert.ok(doc, "The winning physical card has no archive acknowledgement.");
@@ -77,9 +97,7 @@ export async function verifyCard(link, run, state, closedAt, read) {
     });
   } else {
     const head = JSON.parse(await read("r2-head/" + doc.attemptId + ".json", 16384));
-    assert.equal(head.key, key);
-    assert.equal(head.size, doc.bytes);
-    assert.equal(head.checksums.sha256, doc.sha256);
+    verifyLargeObjectMetadata(head, key, doc.bytes, doc.sha256);
     assert.deepEqual(JSON.parse(head.customMetadata.receipt), {
       identity,
       ...times,

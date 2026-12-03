@@ -1,6 +1,6 @@
 // bun scripts/rewrite/hollander/prepare.mjs <private export directory> <new output directory> [yard code]
 // Input layout: accepted.json (one Turso row with its exact next_cursor text), blob/<pathname>,
-// pg/<attempt>.json, r2/<key>, and for large cards r2-head/<attempt>.json (SHA256 as hex).
+// pg/<attempt>.json, r2/<key>, and for large cards r2-head/<attempt>.json (stored SHA256 or the matched listing and readback proof).
 import assert from "node:assert/strict";
 import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import { join, resolve, dirname } from "node:path";
