@@ -54,6 +54,17 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
     SELECT location_code,vin FROM inventory.vehicle WHERE source=${plan.source} AND location_code IN(
       SELECT v->>'code' FROM jsonb_array_elements(${JSON.stringify(plan.yards)}::jsonb) v WHERE v->>'disposition'='accepted')
     UNION SELECT code,vin FROM inventory.source_census_observation WHERE ${key}`;
+  const explicit = plan.explicitlyObservedVins && new Set(plan.explicitlyObservedVins);
+
+  if (explicit?.size) {
+    const unknown =
+      yield* sql`SELECT vin FROM jsonb_array_elements_text(${JSON.stringify([...explicit])}::jsonb) e(vin)
+      WHERE NOT EXISTS(SELECT FROM inventory.source_census_observation o WHERE ${key} AND o.vin=e.vin) LIMIT 1`;
+
+    if (unknown.length)
+      return yield* conflict("An explicit observation is absent from the staged source census.");
+  }
+
   const affected = new Map<string, { code: string; source: string }>();
 
   const arrivals = new Map<string, number>();
@@ -94,6 +105,7 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
       const change = yield* reconcileYardInventory(
         {
           yards: [yard.data],
+          explicitlyObservedVins: explicit,
           vehicles,
           observedVins: members.filter((m) => m.present).map((m) => m.vin),
         },
