@@ -58,6 +58,23 @@ const charge = (
 
         if (ownerDay !== undefined && day !== ownerDay) return { decision: "defer" } as const;
 
+        if (request.source === "army") {
+          if (
+            stack !== "cloudflare" ||
+            !ownerDay ||
+            !route.native ||
+            host !== "host:armysauto.com" ||
+            route.yards.length !== 1 ||
+            route.yards[0] !== "yard:army:lima"
+          )
+            return { decision: "defer" } as const;
+
+          const policy = yield* sql`SELECT id FROM crawl_budget.scope WHERE id IN ${sql.in(ids)}
+            AND daily_limit=1 AND vercel_reserve=0 AND pacing_ms>=1600`;
+
+          if (policy.length !== ids.length) return { decision: "defer" } as const;
+        }
+
         if (request.source === "urgiis" && "native" in request) {
           const site = urgiisReceiptTenant({
             source: request.source,
