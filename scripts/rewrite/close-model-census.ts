@@ -10,6 +10,8 @@ import {
 } from "../../src/server/ingestion/jimsimport-cursor";
 import { JIMSIMPORT_ORIGIN } from "../../src/server/ingestion/jimsimport-yard-metadata";
 import { ScottsCursorSchema } from "../../src/server/ingestion/scotts-cursor";
+import { CITYMOTORS_ORIGIN } from "../../src/server/ingestion/citymotors-yard-metadata";
+import { SIX03_ORIGIN } from "../../src/server/ingestion/six03-yard-metadata";
 import { OEM_ORIGIN } from "../../src/server/ingestion/oem-html";
 import {
   DENTON_ORIGIN,
@@ -27,7 +29,15 @@ import type { ModelCensus } from "../../src/server/ingestion/model-census";
 
 const [source, runId, local, out] = z
   .tuple([
-    z.enum(["aviation", "scotts", "jimsimport", "oem", "denton"]),
+    z.enum([
+      "aviation",
+      "scotts",
+      "jimsimport",
+      "oem",
+      "denton",
+      "citymotors",
+      "six03",
+    ]),
     z.uuidv4(),
     z.string().min(1),
     z.string().min(1),
@@ -40,6 +50,8 @@ const sources = {
   jimsimport: { origin: JIMSIMPORT_ORIGIN, pages: 1024 },
   oem: { origin: OEM_ORIGIN, pages: 1800 },
   denton: { origin: DENTON_ORIGIN, pages: 2048 },
+  citymotors: { origin: CITYMOTORS_ORIGIN, pages: 1088 },
+  six03: { origin: SIX03_ORIGIN, pages: 1210 },
 } as const;
 const count = z.int().nonnegative();
 const clock = z.int().positive().max(8_640_000_000_000_000);
@@ -121,6 +133,35 @@ function dentonTerminal(value: string) {
 
 const cards = (page: { records: readonly object[] }) => page.records.length;
 
+function donorTerminal(value: string, source: "citymotors" | "six03") {
+  const cursor = parseDurableSourceCursor(source, value);
+  if (cursor.phase !== "complete" || !cursor.census)
+    throw Error("The published browser donor ledger has no terminal census.");
+  const { day, contract, models } = cursor.census;
+  return {
+    contract,
+    day,
+    fingerprint: hash(
+      JSON.stringify(
+        models.map(({ key, count, page }) => [
+          key,
+          count,
+          hash(JSON.stringify(page)),
+        ]),
+      ),
+    ),
+    models: models.map(
+      ({ key, readDay, page, expected, count, surplusConfirmed, recheck }) => {
+        if (count !== 1 || expected !== 1 || !surplusConfirmed || recheck)
+          throw Error(
+            "The published browser donor no longer follows the one-record census contract.",
+          );
+        return { key, readDay, record: page };
+      },
+    ),
+  };
+}
+
 function terminal(value: string) {
   switch (source) {
     case "aviation": {
@@ -133,6 +174,9 @@ function terminal(value: string) {
       if (parsed.phase !== "complete" || !parsed.census) break;
       return compact(parsed.census, (page) => page.hash, cards);
     }
+    case "citymotors":
+    case "six03":
+      return donorTerminal(value, source);
     case "oem":
       return compact(oemTerminal(value).census, oemCardIdentity, cards);
     case "denton":
@@ -300,6 +344,7 @@ try {
         finishedAt,
         document,
         redirectTarget,
+        browser,
         status,
         method,
         requestSha256,
@@ -322,6 +367,7 @@ try {
         finishedAt,
         status,
         bodySha256: document?.sha256 ?? null,
+        ...(browser === undefined ? {} : { browser }),
       });
       if (!document) continue;
       if (

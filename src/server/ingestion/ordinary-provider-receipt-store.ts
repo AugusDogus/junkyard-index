@@ -1,5 +1,7 @@
 import { AVIATION_ORIGIN } from "./aviation-yard-metadata";
 import { JIMSIMPORT_ORIGIN } from "./jimsimport-yard-metadata";
+import { CITYMOTORS_ORIGIN } from "./citymotors-yard-metadata";
+import { SIX03_ORIGIN } from "./six03-yard-metadata";
 import { DENTON_ORIGIN } from "./denton-html";
 import { OEM_ORIGIN } from "./oem-html";
 import { SCOTTS_ORIGIN } from "./scotts-yard-metadata";
@@ -23,6 +25,8 @@ const ORIGINS = new Map([
   ["jimsimport", JIMSIMPORT_ORIGIN],
   ["oem", OEM_ORIGIN],
   ["denton", DENTON_ORIGIN],
+  ["citymotors", CITYMOTORS_ORIGIN],
+  ["six03", SIX03_ORIGIN],
 ]);
 
 export function providerReceiptEnabled(source: string): boolean {

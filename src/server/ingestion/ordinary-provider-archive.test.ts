@@ -90,3 +90,59 @@ test("Denton custody requires a literal slash 301 and preserves its empty body",
     ]),
   ).toThrow("invalid wire or body evidence");
 });
+
+test("City Motors custody accepts the numbered Cars route with physical browser evidence", () => {
+  const origin = "https://citymotorsparts.com";
+  const target = origin + "/used-car-parts/cars/?page-number=2";
+  const runId = "10000000-0000-4000-8000-000000000001";
+  const run = {
+    source: "citymotors",
+    origin,
+    runId,
+    pages: 1,
+    startCursor: "before",
+    terminalCursor: "after",
+  };
+  const attempt: OrdinaryProviderArchive["attempts"][number] = {
+    target,
+    method: "GET",
+    requestSha256: hash(""),
+    sentAt: 1,
+    receivedAt: 2,
+    finishedAt: 3,
+    status: 200,
+    document: { text: "original", bytes: 8, sha256: hash("original") },
+  };
+  const replay = (attempt: OrdinaryProviderArchive["attempts"][number]) => {
+    const archive = ordinaryProviderArchiveBytes({
+      version: 1,
+      encoding: "parser-input-utf8",
+      source: run.source,
+      step: { runId, stepId: "catalog", attempt: 1 },
+      checkpoint: {
+        pagesBefore: 0,
+        pagesAfter: 1,
+        beforeSha256: hash(run.startCursor),
+        afterSha256: hash(run.terminalCursor),
+        snapshotSha256: hash("snapshot"),
+      },
+      attempts: [attempt],
+    });
+    const pathname =
+      ordinaryProviderDirectory(run.source, runId, 0, run.pages) +
+      hash(archive) +
+      "-10000000-0000-4000-8000-000000000002.json.gz";
+    return compileOrdinaryProviderArchive(run, [
+      { pathname, compressed: gzipSync(archive) },
+    ]).documents;
+  };
+
+  const browser = { requestId: "session:request", mimeType: "text/html" };
+  expect(replay({ ...attempt, browser })).toEqual([
+    { target, document: "original" },
+  ]);
+  expect(() => replay(attempt)).toThrow("invalid wire or body evidence");
+  expect(() =>
+    replay({ ...attempt, browser, target: target + "&additional=1" }),
+  ).toThrow("invalid wire or body evidence");
+});

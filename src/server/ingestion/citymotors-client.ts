@@ -1,5 +1,6 @@
 import { Data, Effect } from "effect";
 import { ProviderRequestError, RequestTimeoutError } from "./errors";
+import { retainProviderDocument } from "./ordinary-provider-receipts";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
   parseRetryAfterMs,
@@ -139,6 +140,7 @@ async function readCitymotorsDocument(
     throw new Error(
       "City Motors document exceeds 2 MiB; inspect source growth before resuming",
     );
+  retainProviderDocument(response, raw);
   return raw;
 }
 

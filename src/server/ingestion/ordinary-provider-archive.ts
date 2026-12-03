@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { z } from "zod/v4";
+import { citymotorsCatalogPage } from "./citymotors-yard-metadata";
 
 export const MAX_ORDINARY_PROVIDER_ATTEMPTS = 64;
 export const MAX_ORDINARY_PROVIDER_BODY_BYTES = 16 * 1024 * 1024;
@@ -97,14 +98,34 @@ export function ordinaryProviderArchiveBytes(archive: OrdinaryProviderArchive) {
   return raw;
 }
 
+export const isOrdinaryBrowserReceiptSource = (source: string) =>
+  source === "northwest" || source === "citymotors" || source === "six03";
+
+export function isOrdinaryReceiptTarget(
+  target: string,
+  origin: string,
+  source: string,
+) {
+  const url = URL.parse(target);
+  return (
+    url?.href === target &&
+    url.origin === origin &&
+    !url.username &&
+    !url.password &&
+    !url.hash &&
+    (!url.search ||
+      (source === "citymotors" && citymotorsCatalogPage(target) !== null))
+  );
+}
+
 function verifyAttempt(
   attempt: OrdinaryProviderArchive["attempts"][number],
   origin: string,
   source: string,
 ) {
-  const url = new URL(attempt.target);
   const { sentAt, receivedAt, finishedAt, status, document, redirectTarget } =
     attempt;
+  const browserSource = isOrdinaryBrowserReceiptSource(source);
   const slashRedirect =
     source === "denton" &&
     attempt.method === "GET" &&
@@ -113,15 +134,10 @@ function verifyAttempt(
     redirectTarget === attempt.target + "/" &&
     document !== null;
   if (
-    url.href !== attempt.target ||
-    url.origin !== origin ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    (source === "northwest" &&
+    !isOrdinaryReceiptTarget(attempt.target, origin, source) ||
+    (browserSource &&
       (attempt.method !== "GET" || (status !== null && !attempt.browser))) ||
-    (source !== "northwest" && attempt.browser !== undefined) ||
+    (!browserSource && attempt.browser !== undefined) ||
     (redirectTarget !== undefined && !slashRedirect) ||
     (receivedAt === null) !== (status === null) ||
     (receivedAt !== null && receivedAt < sentAt) ||
@@ -131,7 +147,7 @@ function verifyAttempt(
         finishedAt === null ||
         status === null ||
         (!slashRedirect && (status > 299 || document.bytes === 0)) ||
-        (source === "northwest" &&
+        (browserSource &&
           (status !== 200 || attempt.browser?.mimeType !== "text/html")) ||
         Buffer.byteLength(document.text) !== document.bytes ||
         ordinaryProviderDigest(document.text) !== document.sha256))

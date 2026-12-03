@@ -596,7 +596,7 @@ async function connectPage(
         prepared.ordinaryReceipt = await observeOrdinaryBrowserPage(page);
       } catch {
         console.error(
-          "Northwest browser evidence could not attach. The ordinary crawl will continue without a replay archive.",
+          "Ordinary browser evidence could not attach. The ordinary crawl will continue without a replay archive.",
         );
       }
     }

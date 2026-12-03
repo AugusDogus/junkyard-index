@@ -7,6 +7,8 @@ import type { DocumentResponse } from "./document-transport";
 import { observeNativeSocket } from "./native-socket-observation";
 
 import {
+  isOrdinaryBrowserReceiptSource,
+  isOrdinaryReceiptTarget,
   MAX_ORDINARY_PROVIDER_ATTEMPTS,
   MAX_ORDINARY_PROVIDER_BODY_BYTES,
   ordinaryProviderArchiveBytes,
@@ -44,7 +46,8 @@ type Scope = {
 const observation = new AsyncLocalStorage<Scope>();
 
 export function ordinaryBrowserReceiptsEnabled() {
-  return observation.getStore()?.source === "northwest";
+  const scope = observation.getStore();
+  return scope !== undefined && isOrdinaryBrowserReceiptSource(scope.source);
 }
 
 export async function observeProviderBrowserDocument(
@@ -53,19 +56,12 @@ export async function observeProviderBrowserDocument(
   send: () => Promise<DocumentResponse>,
 ) {
   const scope = observation.getStore();
-  if (!scope || scope.source !== "northwest") return send();
-  const url = URL.parse(target);
+  if (!scope || !isOrdinaryBrowserReceiptSource(scope.source)) return send();
   if (
     scope.invalid ||
     !start ||
     scope.attempts.length === MAX_ORDINARY_PROVIDER_ATTEMPTS ||
-    !url ||
-    url.href !== target ||
-    url.origin !== scope.origin ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
+    !isOrdinaryReceiptTarget(target, scope.origin, scope.source)
   ) {
     scope.invalid = true;
     return send();
@@ -91,17 +87,10 @@ export function observeProviderDocument(
 ): Promise<Response> {
   const scope = observation.getStore();
   if (!scope) return send();
-  const url = URL.parse(target);
   if (
     scope.invalid ||
     scope.attempts.length === MAX_ORDINARY_PROVIDER_ATTEMPTS ||
-    !url ||
-    url.href !== target ||
-    url.origin !== scope.origin ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
+    !isOrdinaryReceiptTarget(target, scope.origin, scope.source)
   ) {
     scope.invalid = true;
     return send();
@@ -177,6 +166,7 @@ function archive(
   )
     return null;
   const attempts: OrdinaryProviderArchive["attempts"] = [];
+  const browserSource = isOrdinaryBrowserReceiptSource(source);
   let completed = 0;
   for (const {
     target,
@@ -200,7 +190,7 @@ function archive(
           status === undefined ||
           status < 200 ||
           (status > 299 && redirectTarget === undefined) ||
-          (source === "northwest" && trace.browser?.mimeType !== "text/html")))
+          (browserSource && trace.browser?.mimeType !== "text/html")))
     )
       return null;
     if (body !== undefined) completed++;

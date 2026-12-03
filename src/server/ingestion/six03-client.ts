@@ -1,5 +1,6 @@
 import { Data, Effect } from "effect";
 import type { ProviderRequestGate } from "./provider-http-client";
+import { retainProviderDocument } from "./ordinary-provider-receipts";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { DocumentTransport, type BrowserSessions } from "./document-transport";
 import {
@@ -54,12 +55,14 @@ async function readSix03Document(
     }
     throw refusal;
   }
-  return await readIPullUPullResponseText(
+  const text = await readIPullUPullResponseText(
     response,
     "Six03 " + url,
     signal,
     2 * 1024 * 1024,
   );
+  retainProviderDocument(response, text);
+  return text;
 }
 
 export function fetchSix03Page(
