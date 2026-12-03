@@ -40,13 +40,17 @@ test("ordinary reads complete while retained bytes await transport, then seal ex
   const delivery = Promise.withResolvers<void>();
   const calls: string[] = [];
   let saved: unknown;
-  const worker = collectPypNative(runId, async (savedDay, kind, sha, data) => {
-    expect(savedDay).toBe(day);
-    expect(digest(data)).toBe(sha);
-    calls.push(kind);
-    if (kind === "bodies") await delivery.promise;
-    else saved = JSON.parse(new TextDecoder().decode(data));
-  });
+  const worker = collectPypNative(
+    runId,
+    day,
+    async (savedDay, kind, sha, data) => {
+      expect(savedDay).toBe(day);
+      expect(digest(data)).toBe(sha);
+      calls.push(kind);
+      if (kind === "bodies") await delivery.promise;
+      else saved = JSON.parse(new TextDecoder().decode(data));
+    },
+  );
   await worker.capture(directory);
   await worker.capture(page);
   expect(calls).toEqual(["bodies", "bodies"]);
@@ -81,7 +85,7 @@ test("ordinary reads complete while retained bytes await transport, then seal ex
 });
 
 test("archive failure, missing pages, reused attempts and day drift hold the chain", async () => {
-  const failed = collectPypNative(runId, async () => {
+  const failed = collectPypNative(runId, day, async () => {
     throw new Error("offline");
   });
   await failed.capture(directory);
@@ -93,7 +97,7 @@ test("archive failure, missing pages, reused attempts and day drift hold the cha
     [{ ...page, receivedAt: startedAt + 86400000 }],
   ]) {
     const kinds: string[] = [];
-    const worker = collectPypNative(runId, async (_day, kind) => {
+    const worker = collectPypNative(runId, day, async (_day, kind) => {
       kinds.push(kind);
     });
     await worker.capture(directory);
@@ -103,10 +107,24 @@ test("archive failure, missing pages, reused attempts and day drift hold the cha
   }
 });
 
+test("a response crossing the selected UTC day is never archived or sealed", async () => {
+  const writes: string[] = [];
+  const worker = collectPypNative(runId, day, async (savedDay, kind) => {
+    writes.push(savedDay + "/" + kind);
+  });
+  await worker.capture(directory);
+  await worker.capture({
+    ...page,
+    receivedAt: Date.parse("2026-12-01T00:00:00Z"),
+  });
+  expect(await worker.seal(checkpoint)).toBeNull();
+  expect(writes).toEqual([day + "/bodies"]);
+});
+
 test("archive backlog withholds capture without waiting on ordinary requests", async () => {
   const transport = Promise.withResolvers<void>();
   let calls = 0;
-  const collector = collectPypNative(runId, async () => {
+  const collector = collectPypNative(runId, day, async () => {
     calls++;
     await transport.promise;
   });

@@ -363,10 +363,12 @@ export async function runDurableSourceChunk<
   let sealPypChunk: SealPypChunk | undefined;
   const capture = async () => {
     const key = env.PYP_NATIVE_ARCHIVE_KEY;
-    if (params.cursor.source !== "pyp" || !key || !pypFieldDay())
-      return fetchChunk();
+    if (params.cursor.source !== "pyp" || !key) return fetchChunk();
+    const captureDay = pypFieldDay();
+    if (!captureDay) return fetchChunk();
     const collector = collectPypNative(
       params.runId,
+      captureDay,
       pypArchiveWriter(key, params.runId),
     );
     const observed = await observePypNativeChunk(collector.capture, fetchChunk);
