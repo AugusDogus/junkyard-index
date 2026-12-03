@@ -14,6 +14,9 @@ export const conflict = (message: string) => new SourceCensusConflict({ message 
 const sourceFloors = {
   chesterfield: 703,
   wrenchapart: 9_000,
+  cstruck: 19,
+  dutchers: 193,
+  heavytruckparts: 277,
   row52: 10_000,
   pyp: 5_000,
   pullapart: 5_000,
