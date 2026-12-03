@@ -2,14 +2,13 @@ import { strict as assert } from "node:assert";
 import { singleCatalogSources } from "@junkyard-index/crawlers/single-catalog-source";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import { createNativeDocument } from "../src/migrations/native-document.ts";
 import { type NativeArchive, sha256 } from "../src/native-archive/body.ts";
 import {
   ordinaryArmyDocument,
   recoverArmyDocument,
 } from "../src/single-catalog/army-acquisition.ts";
 
-export const verifyArmyAcquisition = Effect.gen(function* () {
+export const verifyArmyAcquisition = Effect.fnUntraced(function* (html: string) {
   const sql = yield* SqlClient.SqlClient;
   const { url, yard } = singleCatalogSources.army;
   const day = new Date().toISOString().slice(0, 10);
@@ -31,7 +30,6 @@ export const verifyArmyAcquisition = Effect.gen(function* () {
   };
 
   let sends = 0;
-  const html = "<html>recorded Army catalog</html>";
 
   const send = async (target: string, init: RequestInit) => {
     assert.equal(target, url);
@@ -44,7 +42,6 @@ export const verifyArmyAcquisition = Effect.gen(function* () {
     return response;
   };
 
-  yield* createNativeDocument;
   yield* sql`INSERT INTO crawl_budget.scope(id,daily_limit,vercel_reserve,pacing_ms,block_ms)
     VALUES('host:armysauto.com',2,0,1600,60000),('yard:army:lima',1,0,1600,60000)`;
   yield* sql`INSERT INTO crawl_budget.inventory_route VALUES('army','lima','host:armysauto.com','yard:army:lima')`;
@@ -79,8 +76,11 @@ export const verifyArmyAcquisition = Effect.gen(function* () {
   assert.equal(recovered.headers["x-army-sha256"], sha256(html));
   assert.equal(recovered.headers["x-army-run"], winner.runId);
   const dispatch = `archive/army/${day}/${winner.runId}/dispatch`;
+  const clock = objects.get(dispatch);
+  assert.ok(clock);
   objects.delete(dispatch);
   assert.equal((yield* recoverArmyDocument(winner, archive)).status, 409);
+  objects.set(dispatch, clock);
   assert.equal(sends, 1);
   assert.deepEqual(
     yield* sql`SELECT used,candidate_used FROM crawl_budget.scope
@@ -93,4 +93,6 @@ export const verifyArmyAcquisition = Effect.gen(function* () {
   yield* Effect.logInfo(
     "Army admitted one of two concurrent runs. Recovery used the original run and did not dispatch again.",
   );
+
+  return { archive, winner, objects, marker };
 });
