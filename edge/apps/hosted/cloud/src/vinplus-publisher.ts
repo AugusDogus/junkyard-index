@@ -17,15 +17,21 @@ export default VinplusPublisher.make(
 
     const enabled = yield* vinplusSchedule;
 
+    const scheduleBindings = {
+      // Keep the incumbent plain-text binding in place for rollback.
+      VINPLUS_ORDINARY_SCHEDULE: String(enabled),
+      VINPLUS_ORDINARY_MODE: enabled ? "ordinary" : "disabled",
+    };
+
     const env = enabled
       ? {
-          VINPLUS_ORDINARY_MODE: "ordinary",
+          ...scheduleBindings,
           VINPLUS_ORDINARY_TURSO_URL: yield* Config.String("VINPLUS_ORDINARY_TURSO_URL"),
           VINPLUS_ORDINARY_TURSO_READ_TOKEN: yield* Config.Redacted(
             "VINPLUS_ORDINARY_TURSO_READ_TOKEN",
           ),
         }
-      : { VINPLUS_ORDINARY_MODE: "disabled" };
+      : scheduleBindings;
 
     return {
       env,
