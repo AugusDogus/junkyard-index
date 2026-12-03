@@ -3,6 +3,7 @@ import { PgClient } from "@effect/sql-pg";
 import { sourcePauseMaxAgeMs } from "@junkyard-index/inventory/source-pause";
 import { Config, Effect, Result } from "effect";
 import { SqlClient } from "effect/sql";
+import { changeSourcePauseAuthority } from "../src/source-pause-handoff.ts";
 import { readPausedSources, requireRunnableSource, storeSourcePause } from "../src/source-pause.ts";
 
 const verify = Effect.gen(function* () {
@@ -46,6 +47,53 @@ const verify = Effect.gen(function* () {
         ),
       );
 
+      const handoff = { ...initial, capturedAt: now };
+
+      yield* storeSourcePause(now, handoff);
+      assert.ok(
+        Result.isFailure(
+          yield* Effect.result(
+            changeSourcePauseAuthority(now, {
+              kind: "take-over",
+              expectedCapture: resume.capturedAt,
+            }),
+          ),
+        ),
+      );
+      yield* changeSourcePauseAuthority(now, {
+        kind: "take-over",
+        expectedCapture: handoff.capturedAt,
+      });
+      assert.deepEqual(
+        yield* readPausedSources(now + sourcePauseMaxAgeMs),
+        new Set(["alshned", "michigantruck"]),
+      );
+      assert.equal(yield* storeSourcePause(now, resume), "native-authority");
+      yield* changeSourcePauseAuthority(now, { kind: "set", source: "alshned", paused: false });
+      yield* requireRunnableSource("alshned", now);
+      assert.ok(
+        Result.isFailure(
+          yield* Effect.result(
+            changeSourcePauseAuthority(now, { kind: "restore-incumbent", capture: handoff }),
+          ),
+        ),
+      );
+      assert.ok(
+        Result.isFailure(
+          yield* Effect.result(
+            changeSourcePauseAuthority(now, { kind: "set", source: "upullitne", paused: true }),
+          ),
+        ),
+      );
+      yield* changeSourcePauseAuthority(now, { kind: "set", source: "alshned", paused: true });
+      yield* changeSourcePauseAuthority(now, { kind: "restore-incumbent", capture: handoff });
+      assert.ok(
+        Result.isFailure(
+          yield* Effect.result(requireRunnableSource("pyp", now + sourcePauseMaxAgeMs)),
+        ),
+      );
+      assert.equal(yield* storeSourcePause(now + 1, { ...resume, capturedAt: now + 1 }), "stored");
+      yield* requireRunnableSource("alshned", now + 1);
       yield* sql`DELETE FROM inventory.source_pause`;
     }),
   );
@@ -57,7 +105,7 @@ await Effect.runPromise(
 
     yield* verify.pipe(Effect.provide(PgClient.layer({ url, maxConnections: 1, prepare: false })));
     yield* Effect.logInfo(
-      "Verified paused, runnable, retired, expired, and conflicting source control evidence",
+      "Verified source pause admission, handoff, divergent rollback refusal, and mirror recovery",
     );
   }),
 );

@@ -25,11 +25,14 @@ await Effect.runPromise(
 
     const now = yield* Clock.currentTimeMillis;
     const url = yield* Config.Redacted("PG_MIGRATION_URL");
-    yield* storeSourcePause(now, capture).pipe(
+
+    const outcome = yield* storeSourcePause(now, capture).pipe(
       Effect.provide(PgClient.layer({ url, maxConnections: 1, prepare: false })),
     );
-    yield* Effect.logInfo("Stored verified source pause controls", {
+
+    yield* Effect.logInfo("Read source pause capture", {
       capturedAt: capture.capturedAt,
+      outcome,
     });
   }),
 );

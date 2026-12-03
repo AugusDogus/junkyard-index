@@ -22,6 +22,7 @@ for (const [id, main, build, budget] of [
   ["MarketingBudget", "../src/marketing.ts", marketingBuild, marketingUploadBudget],
   ["AccountBudget", "../src/account.ts", accountBuild, accountUploadBudget],
   ["ApiBudget", "../src/api.ts", workerBuild, marketingUploadBudget],
+  ["SourcePauseMirrorBudget", "../src/source-pause-mirror.ts", workerBuild, marketingUploadBudget],
   ["DashboardBudget", "../src/dashboard.ts", dashboardBuild, dashboardUploadBudget],
 ] as const) {
   await Effect.runPromise(

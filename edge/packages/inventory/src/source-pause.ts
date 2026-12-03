@@ -12,3 +12,21 @@ export const SourcePauseCapture = Schema.Struct({
 });
 
 export const sourcePauseMaxAgeMs = 15 * 60_000;
+
+export const OwnerPauseCapture = Schema.Struct({
+  capturedAt: SourcePauseCapture.fields.capturedAt,
+  controls: Schema.Array(
+    Schema.Struct({
+      source: IngestionSource,
+      ingestion: Schema.Literals(["running", "paused"]),
+    }),
+  ).check(
+    Schema.makeFilter((rows) => new Set(rows.map(({ source }) => source)).size === rows.length),
+  ),
+});
+
+export const ownerPauseQuery = `SELECT json_object('capturedAt', CAST(unixepoch('subsec')*1000 AS INTEGER), 'controls',
+  (SELECT json_group_array(json_object('source', source, 'ingestion', ingestion)) FROM source_control))`;
+
+export const ownerPausedSources = (capture: typeof OwnerPauseCapture.Type) =>
+  capture.controls.flatMap(({ source, ingestion }) => (ingestion === "paused" ? [source] : []));

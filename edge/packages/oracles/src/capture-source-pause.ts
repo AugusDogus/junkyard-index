@@ -1,38 +1,21 @@
-import { IngestionSource } from "@junkyard-index/inventory/source";
-import { SourcePauseCapture } from "@junkyard-index/inventory/source-pause";
+import {
+  OwnerPauseCapture,
+  ownerPausedSources,
+  ownerPauseQuery,
+} from "@junkyard-index/inventory/source-pause";
 import { Clock, Effect, Schema } from "effect";
 import { CaptureFailed, publishCapture } from "./private-capture.ts";
 import { FlagPage, readPausedFlags } from "./source-pause-flags.ts";
 import { tursoReader } from "./turso-cursor.ts";
 
-const OwnerCapture = Schema.Struct({
-  capturedAt: SourcePauseCapture.fields.capturedAt,
-  controls: Schema.Array(
-    Schema.Struct({
-      source: IngestionSource,
-      ingestion: Schema.Literals(["running", "paused"]),
-    }),
-  ),
-});
-
 const ownerControls = Effect.gen(function* () {
   const read = yield* tursoReader;
   const frames: string[] = [];
-  yield* read(
-    `SELECT json_object('capturedAt', CAST(unixepoch('subsec')*1000 AS INTEGER), 'controls',
-      (SELECT json_group_array(json_object('source', source, 'ingestion', ingestion)) FROM source_control))`,
-    "source ingestion controls",
-    (frame) => frames.push(frame),
-  );
+  yield* read(ownerPauseQuery, "source ingestion controls", (frame) => frames.push(frame));
 
   const [capture] = yield* Schema.decodeUnknownEffect(
-    Schema.Tuple([Schema.fromJsonString(OwnerCapture)]),
+    Schema.Tuple([Schema.fromJsonString(OwnerPauseCapture)]),
   )(frames);
-
-  if (new Set(capture.controls.map(({ source }) => source)).size !== capture.controls.length)
-    return yield* new CaptureFailed({
-      message: "Turso returned duplicate source ingestion controls.",
-    });
 
   return capture;
 });
@@ -100,9 +83,7 @@ await Effect.runPromise(
 
     const capture = {
       capturedAt: Math.min(startedAt, owner.capturedAt),
-      ownerPaused: owner.controls
-        .filter(({ ingestion }) => ingestion === "paused")
-        .map(({ source }) => source),
+      ownerPaused: ownerPausedSources(owner),
       flagPaused,
     };
 
