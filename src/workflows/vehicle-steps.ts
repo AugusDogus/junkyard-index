@@ -4,7 +4,7 @@ import { pickapartvaCaptureEnabled } from "~/server/ingestion/pickapartva-observ
 import { pullNSaveCaptureEnabled } from "~/server/ingestion/pullnsave-ordinary-archive";
 import {
   observePypStep,
-  pypFieldDay,
+  pypReceiptSelection,
   savePypStep,
 } from "~/server/ingestion/pyp-field-step";
 import { observePullapartStep } from "~/server/ingestion/pullapart-wire-census";
@@ -247,13 +247,21 @@ export async function runDurableSourceChunkStep<
     process.env.PULLAPART_CENSUS_DAY ===
       new Date().toISOString().slice(0, 10) &&
     papCursor;
-  const pypDay = cursor.source === "pyp" ? pypFieldDay() : null;
+  const pypReceipt = cursor.source === "pyp" ? pypReceiptSelection() : null;
   const result = await (
-    pypDay
-      ? observePypStep(runChunk, (census) => {
-          const { stepId, attempt } = getStepMetadata();
-          return savePypStep(pypDay, { runId, stepId, attempt }, census);
-        })
+    pypReceipt
+      ? observePypStep(
+          runChunk,
+          (census) => {
+            const { stepId, attempt } = getStepMetadata();
+            return savePypStep(
+              pypReceipt.day,
+              { runId, stepId, attempt },
+              census,
+            );
+          },
+          pypReceipt.passive,
+        )
       : capture
         ? observePullapartStep(runChunk, (census) => {
             const { stepId, attempt } = getStepMetadata();

@@ -10,10 +10,11 @@ Capture requires both code enrollment and the production Vercel
 `ORDINARY_PROVIDER_RECEIPT_SOURCES` allowlist. The default is off. Keep this
 setting empty until the ordinary evidence window is explicitly requested.
 The enrolled sources are `central`, `pratt`, `northwest`, `partsgalore`,
-`army`, `weberbrothers`, `fenix`, `cstruck`, `dutchers` and
-`heavytruckparts`. Northwest uses a Chrome DevTools request witness for its
-existing browser transport. Pratt uses validated-body hooks on its direct
-Node fetch. Calton uses its separate `CALTON_PASSIVE_CAPTURE=true`
+`army`, `weberbrothers`, `fenix`, `cstruck`, `dutchers`,
+`heavytruckparts`, `joliet`, `pickers`, `pipes`, `uwrench`, `aviation`,
+`scotts`, `jimsimport`, and `oem`. Northwest uses a Chrome DevTools request
+witness for its existing browser transport. Pratt uses validated-body hooks
+on its direct Node fetch. Calton uses its separate `CALTON_PASSIVE_CAPTURE=true`
 flag and existing writer. All collectors run inside the ordinary Workflow
 step. Existing crons and Vercel inventory ownership remain in place.
 
@@ -28,8 +29,10 @@ addresses one gzip segment under
 Each segment contains the Workflow step attempt, before/after cursor digests,
 page counts, checkpoint VIN/yard and observed VIN digest, witnessed requests
 and original parser text. It never stores request headers or POST bodies.
-The private Blob is written immutably and verified by readback. A missing
-archive leaves the ordinary crawl untouched and holds that day's replay.
+The private Blob is written immutably and verified by readback within a shared
+five-second deadline. Each checkpoint is limited to 64 attempts, 16 MiB of
+parser text and 24 MiB uncompressed. A missing archive leaves the ordinary
+crawl untouched and holds that day's replay.
 
 Use `compileOrdinaryProviderArchive` with the accepted source row's original
 `start_cursor`, winning `next_cursor`, and `pages_processed`. The parent run
@@ -103,3 +106,34 @@ baseline.
 The Dec 1 day had 2,482 sends across these sources. It had no accepted Joliet
 publication. Capture observes existing guards and retries. There is one private Blob write and readback per retained
 checkpoint. Actual storage and capture completeness need an ordinary window.
+
+## Model census providers
+
+The `aviation`, `scotts`, `jimsimport`, and `oem` selectors retain successful
+parser input from the existing owned GETs. The OEM Auto Recyclers code is
+`oem`. Its existing sender has a 40-second request and body deadline and
+a 1.6-second gap after each read. Each source keeps its existing reader limits.
+
+Download the private segments under their original Blob path. Run
+`bun scripts/rewrite/close-model-census.ts <source> <ordinary-run-id>
+<downloaded-run-directory> <new-output-directory>` with the read-only Turso
+credential. Pass the directory ending in `ordinary-provider/v1/<source>/<runId>`.
+The closer checks accepted publication, the winning cursor chain, and the
+previous accepted model census. Keep its manifest and parser bodies private.
+
+## Pick Your Part attempt census
+
+For an authorized UTC day, set `PYP_CENSUS_DAY=YYYY-MM-DD` on Vercel
+production. Leave `PYP_FIELD_DAY`, `PYP_SHARED_BUDGET` and
+`PYP_NATIVE_ARCHIVE_KEY` unset for this mode. Existing field capture takes
+precedence if both day selectors match. Census mode observes the ordinary
+direct curl sender. It uses one HTTP/1.1 transfer per explicit attempt, skips
+curl configuration files, and preserves the existing GETs and retry schedule.
+
+Each original Workflow invocation retains at most 256 attempt records plus
+an overflow count under `rewrite/pyp/physical/v1/<UTC-day>/`. Records include
+send outcome, status, challenge and bounded Retry-After, with no response
+bodies. The private write has a five-second deadline. After the day ends,
+wait through 00:13:20 UTC and reconcile the prefix with the independent
+ordinary Workflow attempt roster. A missing receipt, overflow, or unknown
+send outcome leaves the census incomplete.

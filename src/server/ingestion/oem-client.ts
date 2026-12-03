@@ -26,17 +26,22 @@ const requestGate: ProviderRequestGate = (request) =>
     request.pipe(Effect.ensuring(Effect.sleep("1600 millis"))),
   );
 async function document(url: string, signal: AbortSignal): Promise<string> {
-  const response = await observeProviderDocument(url, "GET", undefined, () =>
-    fetchCrawlDocument(
-      url,
-      {
-        method: "GET",
-        redirect: "manual",
-        signal,
-        headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
-      },
-      OEM_YARD.code,
-    ),
+  const response = await observeProviderDocument(
+    url,
+    "GET",
+    undefined,
+    () =>
+      fetchCrawlDocument(
+        url,
+        {
+          method: "GET",
+          redirect: "manual",
+          signal,
+          headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+        },
+        OEM_YARD.code,
+      ),
+    OEM_YARD.code,
   );
   if (
     response.status !== 200 ||

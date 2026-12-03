@@ -99,9 +99,14 @@ test("observes only the native directory array and successful page bytes without
       if (new URL(request.url).pathname === "/inventory/")
         return new Response(
           `<script>/* 雪 */ var _locationList = ${directory};</script><input name="__RequestVerificationToken" value="sensitive-bootstrap-token">`,
-          { headers: { "Set-Cookie": "sensitive-cookie=123" } },
+          {
+            headers: {
+              "Set-Cookie": "sensitive-cookie=123",
+              "Retry-After": "9".repeat(97),
+            },
+          },
         );
-      return new Response(page);
+      return new Response(page, { headers: { "Retry-After": "7" } });
     },
   });
   const fetchPage = () =>
@@ -160,6 +165,21 @@ test("observes only the native directory array and successful page bytes without
     expect(failed.complete).toBe(false);
     expect(failed.value).toEqual(observed.value);
     expect(sends).toBe(4);
+
+    const passiveCalls: PypCurlCall[] = [];
+    const passive = await observePypStep(
+      fetchPage,
+      async ({ calls }) => {
+        passiveCalls.push(...calls);
+      },
+      true,
+    );
+    expect(passiveCalls.map(({ retryAfter }) => retryAfter)).toEqual([
+      null,
+      "7",
+    ]);
+    expect(passive).toEqual(observed.value);
+    expect(sends).toBe(6);
   } finally {
     server.stop(true);
   }
