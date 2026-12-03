@@ -6,6 +6,8 @@
   "main": "./alchemy.run.ts",
   "scripts": {
     "check:stricker-stage": "python3 scripts/check-stricker-lock.py && bun scripts/check-stricker-stage.ts",
+    "build:ario-ordinary-publisher": "bun scripts/build-ario-ordinary-publisher.ts",
+    "check:ario-ordinary": "bash scripts/with-test-postgres.sh bash scripts/check-ario-ordinary.sh",
     "check:source-census": "bash scripts/with-test-postgres.sh bash scripts/check-source-census.sh",
     "verify:source-census": "bun scripts/verify-source-census.ts",
     "check:crawl-budget": "bash scripts/with-test-postgres.sh bun scripts/verify-crawl-budget.ts",

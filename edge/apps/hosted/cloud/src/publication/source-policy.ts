@@ -1,3 +1,4 @@
+import { arioScopedCodes } from "@junkyard-index/crawlers/autorecycler-ordinary";
 import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
 import { Schema } from "effect";
 import type { CensusSource, CensusPlan } from "./contracts.ts";
@@ -14,6 +15,7 @@ const sourceFloors = {
   pyp: 5_000,
   pullapart: 5_000,
   hollanderstores: 25_359,
+  autorecycler: 100,
 } satisfies Record<typeof CensusSource.Type, number>;
 
 export function sourceQuality(plan: CensusPlan, latest: number | null) {
@@ -40,6 +42,13 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
         HOLLANDER_YARDS.some((y) => !plan.yards.some((v) => v.code === y.code))))
   )
     return "The source closure lacks a complete qualified publishing-yard roster.";
+
+  if (
+    plan.source === "autorecycler" &&
+    (accepted.size !== arioScopedCodes.length ||
+      arioScopedCodes.some((code) => !accepted.has(code)))
+  )
+    return "AutoRecycler acceptance requires the verified Ario pilot yards.";
 
   if (unique < floor || unique < Math.floor(plan.priorAccepted / 2))
     return "Source census is below its absolute or previous accepted count floor.";

@@ -103,7 +103,7 @@ export const scopedSourcePrior = Effect.fnUntraced(function* (
 ) {
   const previous = yield* previousSourceCensus(source);
 
-  if (source !== "hollanderstores") return previous.accepted;
+  if (source !== "hollanderstores" && source !== "autorecycler") return previous.accepted;
   const sql = yield* SqlClient.SqlClient;
   const codes = yards.filter((y) => y.disposition === "accepted").map((y) => y.code);
 
