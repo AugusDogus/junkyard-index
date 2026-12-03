@@ -1,3 +1,4 @@
+import { WEBERBROTHERS_YARD } from "@junkyard-index/crawlers/weberbrothers-yard";
 import { CHESTERFIELD_YARDS } from "@junkyard-index/crawlers/chesterfield-yards";
 import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
 import { pullNSaveYards } from "@junkyard-index/crawlers/pullnsave-yards";
@@ -14,6 +15,7 @@ export const conflict = (message: string) => new SourceCensusConflict({ message 
 const sourceFloors = {
   chesterfield: 703,
   wrenchapart: 9_000,
+  weberbrothers: 1_920,
   row52: 10_000,
   pyp: 5_000,
   pullapart: 5_000,
@@ -62,6 +64,12 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
 
   if (plan.source === "wrenchapart" && accepted.size !== plan.yards.length)
     return "Wrench-A-Part requires a complete catalog from every listed yard.";
+
+  if (
+    plan.source === "weberbrothers" &&
+    (plan.yards.length !== 1 || !accepted.has(WEBERBROTHERS_YARD.code))
+  )
+    return "Weber Brothers requires a complete census for Annville.";
 
   if (unique < floor || unique < Math.floor(plan.priorAccepted / 2))
     return "Source census is below its absolute or previous accepted count floor.";
