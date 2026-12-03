@@ -3,6 +3,8 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import {
   keepsArmyVin,
+  keepsByotVin,
+  keepsIPullUPullVin,
   keepsBristolVin,
   keepsCaltonVin,
   keepsChesterfieldVin,
@@ -53,6 +55,10 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
       return keepsArmyVin(old);
     case "calton":
       return keepsCaltonVin(old);
+    case "byot":
+      return keepsByotVin(old);
+    case "ipullupull":
+      return keepsIPullUPullVin(old);
     case "wrenchapart":
       return keepsWrenchApartVin(old);
     case "chesterfield":

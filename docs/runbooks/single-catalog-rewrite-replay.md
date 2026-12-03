@@ -57,3 +57,57 @@ same receipt. Drain the old dispatch lane before switching ownership and
 hold the day if an earlier attempt is unresolved. Qualify live days against
 both accepted publications, per-yard parity and the physical request log.
 Current recurring cost change is $0.
+
+## BYOT and iPull-uPull
+
+The existing private SingleCatalogDaily Workflow also accepts `byot` and
+`ipullupull`. Both keep the ordinary Vercel source as physical sender during
+passive replay. There is no extra supplier request or fixed monthly spend.
+Keep their receipt allowlist entries absent until the operator authorizes
+an ordinary capture window.
+
+BYOT binds the Location selector to each request, retains exact decoded
+UTF-8 bytes, and proves every feed and search in the five-yard sweep. Its
+closer follows earlier failed checkpoints when the accepted retry resumed
+a validated prefix. The sealed native replay checks the terminal cache,
+the original eight-hour sweep budget, every yard floor and the previous
+accepted count for each yard. Retired queries are carried from the accepted
+predecessor for up to 21 days.
+
+iPull-uPull groups its directory, CSV, four yard pages and all media pages
+into one atomic census. An unavailable or changed roster holds replay.
+Whole-vehicle status, parts-only row 300, actual stock/VIN/yard photo binding
+and duplicate winner ordering follow the ordinary connector. Native
+publication tracks excluded raw observations separately from processed
+census records.
+
+After a published ordinary attempt, download the winning private gzip
+segments under their exact `ordinary-provider/v1/<source>/<run-id>/` keys.
+For a resumed BYOT sweep include the failed prefix run's keys beneath the
+same download root. Run
+`bun scripts/rewrite/close-multi-yard-census.ts <source> <accepted-run-id> <download-root> <private-output-dir>`
+with read-only Turso credentials. Upload the sealed manifest and batches to
+the existing CrawlReceipts bucket, seed the accepted source and per-yard
+baseline, and use an independently reviewed manifest digest when invoking
+the existing private Workflow. The instance ID remains
+`<source>-<day>-<candidateRunId>`.
+
+The December 2 ordinary reports contain 6,699 BYOT sends, split as 1,339 per
+yard plus four unanswered in Beaumont. The 6,695 successful responses span
+a 1,417-page earlier run and a 5,278-page accepted suffix. The published
+source accepted 5,292 donors. iPull-uPull accepted 3,963 donors from
+50 HTTP 200 GETs, of which 46 were shared host controls and four were
+yard pages. The original response chains for these runs were unavailable.
+
+The retained BYOT fixture covers 1,338 Waco searches and five arrivals
+feeds. The controlled nine-yard database proofs verify BYOT's full
+6,695-control replay with synthetic responses for the other four search
+directories, and iPull-uPull's four-yard atomic traversal. The latter also
+matches the retained CSV and media samples. These results grant zero
+qualified live days.
+
+Each ordinary BYOT checkpoint adds at most one private write and readback,
+around 105 apiece for a complete day. iPull-uPull adds one atomic private
+write and readback, with a 64 MiB parser-byte capture limit. Replay reads
+sealed batches of at most 8 MiB. Actual compressed custody traffic and
+successful production upload enter the next authorized capture check.

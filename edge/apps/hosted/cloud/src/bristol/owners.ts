@@ -130,6 +130,28 @@ export function keepsWrenchApartVin(source: string) {
   return aboveWrenchApart.includes(source);
 }
 
+export function keepsIPullUPullVin(source: string) {
+  return (
+    aboveWrenchApart.includes(source) ||
+    source === "upullitne" ||
+    source === "wrenchapart" ||
+    source === "upullrparts"
+  );
+}
+
+const additionalAboveByot = new Set([
+  "upullitne",
+  "brandywine",
+  "alshned",
+  "hollanderstores",
+  "cstruck",
+  "allied",
+]);
+
+export function keepsByotVin(source: string) {
+  return higherPriority.has(source) || additionalAboveByot.has(source);
+}
+
 export function keepsPartsGaloreVin(source: string) {
   return abovePartsGalore.includes(source);
 }

@@ -69,6 +69,7 @@
     "seed:northwest-baseline": "bun src/seed-northwest-baseline.ts",
     "check:single-catalog": "bash scripts/with-test-postgres.sh bash scripts/check-single-catalog.sh",
     "verify:single-catalog": "bun scripts/verify-single-catalog.ts",
+    "verify:multi-yard": "bun scripts/verify-multi-yard.ts",
     "build:single-catalog-publisher": "bun scripts/build-single-catalog-publisher.ts"
   },
   "dependencies": {

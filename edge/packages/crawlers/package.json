@@ -23,6 +23,8 @@
     "./calton-census": "./src/calton/census.ts",
     "./calton-ordinary": "./src/calton/ordinary.ts",
     "./army-test-support": "./src/army/catalog.test-support.ts",
+    "./multi-yard-source": "./src/multi-yard/source.ts",
+    "./multi-yard-ordinary": "./src/multi-yard/ordinary.ts",
     "./single-catalog-source": "./src/single-catalog/source.ts",
     "./single-catalog-ordinary": "./src/single-catalog/ordinary.ts",
     "./calton-yard": "./src/calton/yard.ts",
@@ -33,6 +35,7 @@
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
+    "csv-parse": "7.0.2",
     "effect": "4.1.4"
   }
 }

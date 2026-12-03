@@ -1,3 +1,4 @@
+import { multiYardSources } from "@junkyard-index/crawlers/multi-yard-source";
 import { PRATT_MINIMUM_INVENTORY, PRATT_YARD } from "@junkyard-index/crawlers/pratt-yard";
 import { CALTON_MINIMUM_INVENTORY, CALTON_YARD } from "@junkyard-index/crawlers/calton-yard";
 import { CHESTERFIELD_YARDS } from "@junkyard-index/crawlers/chesterfield-yards";
@@ -36,6 +37,8 @@ const sourceFloors = {
   northwest: NORTHWEST_MINIMUM_INVENTORY,
   partsgalore: singleCatalogSources.partsgalore.minimum,
   army: singleCatalogSources.army.minimum,
+  byot: multiYardSources.byot.minimum,
+  ipullupull: multiYardSources.ipullupull.minimum,
 } satisfies Record<typeof CensusSource.Type, number>;
 
 export function sourceQuality(plan: CensusPlan, latest: number | null) {
@@ -104,6 +107,13 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
     (plan.yards.length !== 1 || !accepted.has(singleCatalogSources[plan.source].yard.code))
   )
     return "A single-catalog source requires exactly its qualified yard.";
+
+  if (plan.source === "byot" || plan.source === "ipullupull") {
+    const { yardCodes } = multiYardSources[plan.source];
+
+    if (plan.yards.length !== yardCodes.length || !yardCodes.every((code) => accepted.has(code)))
+      return "Multi-yard census requires the complete qualified yard roster.";
+  }
 
   if (unique < floor || unique < Math.floor(plan.priorAccepted / 2))
     return "Source census is below its absolute or previous accepted count floor.";
