@@ -22,6 +22,7 @@ import { createReconciliations } from "./migrations/inventory-reconciliation.ts"
 import { indexSearchFilters } from "./migrations/search-filters.ts";
 import { createSearch } from "./migrations/search.ts";
 import { createSearchVisibility } from "./migrations/search-visibility.ts";
+import { createSourcePause } from "./migrations/source-pause.ts";
 
 import { createModelDocuments } from "./migrations/model-documents.ts";
 import { createBristolPairing } from "./migrations/bristol-pairing.ts";
@@ -50,6 +51,13 @@ import { createGroupedCrawlBudget } from "./migrations/grouped-crawl-budget.ts";
 
 import { createPullapartJointDemand } from "./migrations/pullapart-joint-demand.ts";
 import { createNativeDocument } from "./migrations/native-document.ts";
+
+import { createProviderLinkCheck } from "./migrations/provider-link-check.ts";
+import { createNativeYardDirectory } from "./migrations/native-yard-directory.ts";
+import { createPartsGaloreDay } from "./migrations/partsgalore-day.ts";
+import { createPypCrawlLedger } from "./migrations/pyp-crawl-ledger.ts";
+
+import { createVehicleObservation } from "./migrations/vehicle-observation.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -89,6 +97,12 @@ const migrate = PgMigrator.run({
     "34_grouped_crawl_budget": createGroupedCrawlBudget,
     "35_native_document": createNativeDocument,
     "36_pullapart_joint_demand": createPullapartJointDemand,
+    "37_provider_link_check": createProviderLinkCheck,
+    "38_native_yard_directory": createNativeYardDirectory,
+    "39_pyp_crawl_ledger": createPypCrawlLedger,
+    "40_source_pause": createSourcePause,
+    "41_partsgalore_day": createPartsGaloreDay,
+    "42_vehicle_observation": createVehicleObservation,
   }),
 });
 
