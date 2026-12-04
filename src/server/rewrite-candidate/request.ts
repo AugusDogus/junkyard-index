@@ -26,12 +26,17 @@ export type CandidateCommand = z.infer<typeof CandidateCommand>;
 type Paired = Extract<ShadowSubmission, { kind: "paired" }>;
 type Hidden = NonNullable<Paired["grant"]>["hiddenSources"];
 type Page = Paired["pages"][number];
+export type NewestReplay = "legacy-primary" | "newest" | "unsupported";
 
-export function effectiveRequest(page: Page, blocked: Hidden) {
+export function effectiveRequest(
+  page: Page,
+  blocked: Hidden,
+  newestReplay: NewestReplay = "newest",
+) {
   const { request } = page;
-  // A text-free first page on the newest replica has the primary arrival order.
   const firstNewest =
     request.indexName === "vehicles_newest" &&
+    newestReplay !== "unsupported" &&
     !request.query?.trim() &&
     page.effectivePage === 0 &&
     page.effectiveHitsPerPage === 24;
@@ -76,6 +81,9 @@ export function effectiveRequest(page: Page, blocked: Hidden) {
   // SearchSpec's declaration order is part of the cross-runtime digest.
   const predicate = {
     terms: query ? query.split(/\s+/u) : [],
+    ...(firstNewest && newestReplay === "newest"
+      ? { sort: "newest" as const }
+      : {}),
     makes,
     models: [],
     yardNames: [],
@@ -104,6 +112,7 @@ export function replayRequest(
   bytes: Uint8Array<ArrayBuffer>,
   c: CandidateCommand,
   now: number,
+  newestReplay: NewestReplay,
 ) {
   if (bytes.byteLength > 3 * 1024 * 1024 || sha256(bytes) !== c.buyerSha256)
     return null;
@@ -158,6 +167,10 @@ export function replayRequest(
         log.requestExhaustiveNbHits !== (observed.countPrecision === "exact")))
   )
     return null;
-  const request = effectiveRequest(observed, submission.grant.hiddenSources);
+  const request = effectiveRequest(
+    observed,
+    submission.grant.hiddenSources,
+    newestReplay,
+  );
   return request?.requestSha256 === c.requestSha256 ? request : null;
 }

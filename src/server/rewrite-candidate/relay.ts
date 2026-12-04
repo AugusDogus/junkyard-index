@@ -52,7 +52,7 @@ async function replay(c: CandidateCommand, deps: Relay, signal: AbortSignal) {
   const receipt = { kind: "buyer", index: c.index } as const;
   const bytes = await readReceipt(storage, filename(receipt));
   if (!bytes) return answer(404);
-  const req = replayRequest(bytes, c, deps.now());
+  const req = replayRequest(bytes, c, deps.now(), stage.newestReplay);
   if (!req) return answer(409);
   const claim = sha256(JSON.stringify([c, stage.version]));
   if (!acceptsWrite(receipt, deps.now(), c.windowStart)) return answer(409);
