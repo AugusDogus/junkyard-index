@@ -1,8 +1,12 @@
 import type { HollanderCardObservation } from "./hollanderstores-observation";
 import { fetchCrawlDocument } from "./crawl-traffic";
 import { ingestionValidation } from "./ingestion-validation";
-import { Data, Effect, Schedule } from "effect";
+import { Data, Effect, Either } from "effect";
 import { z } from "zod";
+import {
+  ProviderChunkClock,
+  type ProviderTurnDeferred,
+} from "./provider-chunk-clock";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { readBoundedResponseText } from "./ipullupull-response-text";
 import {
@@ -23,10 +27,15 @@ export class HollanderstoresProviderError extends Data.TaggedError(
     return `Hollander Stores ${this.operation}: ${this.cause instanceof Error ? this.cause.message : String(this.cause)}. Previous inventory and the last validated checkpoint are preserved. Inspect the response before resuming.`;
   }
 }
+export type HollanderstoresRequestError =
+  | HollanderstoresProviderError
+  | ProviderTurnDeferred;
+
+const REQUEST_GAP_MS = 3_000;
 const serial = Effect.runSync(Effect.makeSemaphore(1));
 export const hollanderstoresRequestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(
-    request.pipe(Effect.ensuring(Effect.sleep("3 seconds"))),
+    request.pipe(Effect.ensuring(Effect.sleep(REQUEST_GAP_MS))),
   );
 export function hollanderstoresAttempt<A>(operation: string, run: () => A) {
   return ingestionValidation({
@@ -43,9 +52,20 @@ function request(
   yard?: string,
   observe?: HollanderCardObservation,
 ) {
+  const timeoutMs = mime === "text/html" ? 300_000 : 120_000;
+  const requireRoom = (backoffMs: number) =>
+    Effect.gen(function* () {
+      if (
+        !(yield* ProviderChunkClock.workFits(
+          backoffMs + timeoutMs + REQUEST_GAP_MS,
+        ))
+      )
+        return yield* Effect.flip(
+          ProviderChunkClock.deferred(new URL(url).host, "allowance"),
+        );
+    });
   const attempt = Effect.suspend(() => {
     const lifetime = new AbortController();
-    const timeoutMs = mime === "text/html" ? 300_000 : 120_000;
     const deadline = AbortSignal.timeout(timeoutMs);
     let pending: Promise<string> | null = null;
     return Effect.tryPromise({
@@ -124,11 +144,19 @@ function request(
       }),
     );
   });
-  return gate(attempt).pipe(
-    Effect.retry(
-      Schedule.intersect(Schedule.recurs(2), Schedule.spaced("20 seconds")),
-    ),
-  );
+  // Time spent waiting for the shared permit can consume the attempt's room.
+  const send = gate(Effect.zipRight(requireRoom(0), attempt));
+  return Effect.gen(function* () {
+    for (let retries = 0; ; retries++) {
+      const outcome = yield* Effect.either(send);
+      if (Either.isRight(outcome)) return outcome.right;
+      if (retries === 2 || ProviderChunkClock.isDeferral(outcome.left))
+        return yield* Effect.fail(outcome.left);
+      const backoffMs = 20_000;
+      yield* requireRoom(backoffMs);
+      yield* Effect.sleep(backoffMs);
+    }
+  });
 }
 export function fetchHollanderstoresPage(
   yard: HollanderstoresYard,

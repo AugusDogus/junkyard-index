@@ -329,25 +329,23 @@ describe("Hollander Stores saved complete census", () => {
     let cursor: HollanderstoresCursor = first.cursor;
     let closingReads = 0;
     for (;;) {
-      const exit: Exit.Exit<
-        HollanderstoresStreamResult,
-        HollanderstoresProviderError
-      > = await Effect.runPromiseExit(
-        streamHollanderstoresInventory({
-          startCursor: cursor,
-          maxPages: 8,
-          decodeBatch: decode,
-          onBatch: () =>
-            Effect.sync(() => {
-              emitted = true;
-            }),
-          readPage: (yard) =>
-            Effect.sync(() => {
-              closingReads++;
-              return response(yard).replace("A18031", "OTHER");
-            }),
-        }),
-      );
+      const exit: Exit.Exit<HollanderstoresStreamResult, unknown> =
+        await Effect.runPromiseExit(
+          streamHollanderstoresInventory({
+            startCursor: cursor,
+            maxPages: 8,
+            decodeBatch: decode,
+            onBatch: () =>
+              Effect.sync(() => {
+                emitted = true;
+              }),
+            readPage: (yard) =>
+              Effect.sync(() => {
+                closingReads++;
+                return response(yard).replace("A18031", "OTHER");
+              }),
+          }),
+        );
       if (Exit.isSuccess(exit)) {
         expect(exit.value.status).toBe("paused");
         cursor = exit.value.cursor;

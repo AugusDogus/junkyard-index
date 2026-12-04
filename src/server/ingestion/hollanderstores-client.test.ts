@@ -1,5 +1,14 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Fiber, Option, TestClock, TestContext } from "effect";
+import { streamHollanderstoresInventory } from "./hollanderstores-connector";
+import { streamHollanderstoresDurableInventory } from "./hollanderstores-durable";
+import { HollanderstoresDurableCursor } from "./hollanderstores-durable-cursor";
+import { hollanderstoresFixture } from "./hollanderstores-test-fixtures";
+import {
+  PROVIDER_CHUNK_WALL_LIMIT,
+  ProviderChunkClock,
+  ProviderTurnDeferred,
+} from "./provider-chunk-clock";
 import {
   decodeHollanderstoresBatch,
   fetchHollanderstoresPage,
@@ -181,7 +190,6 @@ test("temporary native Message redirect retries slowly and cancels its body", as
       { preconnect: globalThis.fetch.preconnect },
     ),
   );
-  const { Fiber, TestClock, TestContext } = await import("effect");
   const value = await Effect.runPromise(
     Effect.gen(function* () {
       const fiber = yield* Effect.fork(
@@ -197,7 +205,6 @@ test("temporary native Message redirect retries slowly and cancels its body", as
 });
 
 test("a stalled response body times out, cancels and unlocks before retry", async () => {
-  const { Fiber, TestClock, TestContext } = await import("effect");
   let calls = 0,
     canceled = 0;
   let signal: AbortSignal | null | undefined;
@@ -238,6 +245,113 @@ test("a stalled response body times out, cancels and unlocks before retry", asyn
   expect(result).toBe("complete");
   expect(signal?.aborted).toBe(true);
   expect(calls).toBe(2);
+});
+
+test("a stalled durable card POST is cancelled and defers its cursor before the chunk deadline", async () => {
+  const signals: AbortSignal[] = [];
+  fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      (_url: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal;
+        if (!signal) throw new Error("Expected an abortable POST");
+        signals.push(signal);
+        return new Promise<Response>((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
+  const chunk = streamHollanderstoresDurableInventory(
+    {
+      startCursor: HollanderstoresDurableCursor.initial(),
+      loadState: () =>
+        Promise.reject(new Error("Unexpected initial state load")),
+      onBatch: () => Effect.die("Partial census must not publish"),
+    },
+    (options) =>
+      streamHollanderstoresInventory({
+        ...options,
+        decodeBatch: () => Effect.die("Unexpected decode"),
+      }),
+  );
+  const run = Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(chunk);
+      yield* TestClock.adjust(PROVIDER_CHUNK_WALL_LIMIT);
+      const atDeadline = yield* Fiber.poll(fiber);
+      // Let a regressed retry chain finish its virtual-time finalizers.
+      if (Option.isNone(atDeadline)) yield* TestClock.adjust("20 minutes");
+      expect(Option.isSome(atDeadline)).toBe(true);
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+  const failure: unknown = await run.catch((error: unknown) => error);
+  expect(ProviderChunkClock.deferralOf(failure)).toBeInstanceOf(
+    ProviderTurnDeferred,
+  );
+  expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+});
+
+test("the chunk deadline interrupts a stalled page reader", async () => {
+  let interrupted = false;
+  const chunk = streamHollanderstoresInventory({
+    readPage: () =>
+      Effect.never.pipe(
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            interrupted = true;
+          }),
+        ),
+      ),
+    decodeBatch: () => Effect.die("Unexpected decode"),
+    onBatch: () => Effect.die("Partial census must not publish"),
+  });
+  const error = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(Effect.flip(chunk));
+      yield* TestClock.adjust(PROVIDER_CHUNK_WALL_LIMIT);
+      expect(Option.isSome(yield* Fiber.poll(fiber))).toBe(true);
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+  expect(error).toBeInstanceOf(HollanderstoresProviderError);
+  expect(error.message).toContain("chunk deadline");
+  expect(interrupted).toBe(true);
+});
+
+test("a late semaphore turn keeps the previous page and skips the next POST", async () => {
+  fetchMock = spyOn(globalThis, "fetch").mockRejectedValue(
+    new Error("Unexpected dispatch after waiting for a permit"),
+  );
+  const chunk = streamHollanderstoresInventory({
+    maxPages: 2,
+    readPage: (yard, page) =>
+      yard === HOLLANDERSTORES_YARDS[0]
+        ? Effect.succeed(hollanderstoresFixture(yard.code))
+        : fetchHollanderstoresPage(
+            yard,
+            (request) => Effect.zipRight(Effect.sleep("59 seconds"), request),
+            page,
+          ),
+    decodeBatch: () => Effect.die("Unexpected decode"),
+    onBatch: () => Effect.die("Partial census must not publish"),
+  });
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(chunk);
+      yield* TestClock.adjust(PROVIDER_CHUNK_WALL_LIMIT);
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+  expect(result.status).toBe("paused");
+  expect(result.pagesProcessed).toBe(1);
+  expect(result.cursor.pages.map((page) => page.yard)).toEqual([
+    HOLLANDERSTORES_YARDS[0].code,
+  ]);
+  expect(fetchMock).not.toHaveBeenCalled();
 });
 
 test("large HTML responses stream past 4 MiB while native list requests specify a page", async () => {
