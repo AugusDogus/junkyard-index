@@ -25,6 +25,7 @@ const sourceFloors = {
   pullnsave: 5_000,
   hollanderstores: 25_359,
   vinplus: VINPLUS_MINIMUM_INVENTORY,
+  central: modelCensusSources.central.minimum,
   aviation: modelCensusSources.aviation.minimum,
   scotts: modelCensusSources.scotts.minimum,
   jimsimport: modelCensusSources.jimsimport.minimum,
@@ -84,7 +85,8 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
     return "VinPlus requires one accepted census covering all seven qualified yards.";
 
   if (
-    (plan.source === "aviation" ||
+    (plan.source === "central" ||
+      plan.source === "aviation" ||
       plan.source === "scotts" ||
       plan.source === "jimsimport" ||
       plan.source === "oem" ||

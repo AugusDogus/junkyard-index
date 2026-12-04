@@ -122,7 +122,15 @@ const retiredMirrorYards = new Set([
 const nativePriority = [...higherPriority];
 
 export function keepsModelCensusVin(
-  source: "aviation" | "scotts" | "jimsimport" | "oem" | "denton" | "citymotors" | "six03",
+  source:
+    | "central"
+    | "aviation"
+    | "scotts"
+    | "jimsimport"
+    | "oem"
+    | "denton"
+    | "citymotors"
+    | "six03",
   old: string,
 ) {
   const prior = nativePriority.indexOf(old);

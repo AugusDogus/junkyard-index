@@ -198,7 +198,10 @@ function witnessManifest(manifest: typeof DirectModelManifest.Type) {
   }
 
   if (
-    ((manifest.source === "oem" || manifest.source === "denton" || manifest.source === "six03") &&
+    ((manifest.source === "central" ||
+      manifest.source === "oem" ||
+      manifest.source === "denton" ||
+      manifest.source === "six03") &&
       manifest.attempts.length !== ordinal) ||
     ordinal !== manifest.documents.length ||
     ordinal > limit.requests ||
