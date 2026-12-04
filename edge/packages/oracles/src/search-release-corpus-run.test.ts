@@ -147,6 +147,34 @@ test("standalone HTTP replay binds the raw response and grant to a single projec
   expect(await run(archive([{ request, worker, sql: json(sql) }]))).toMatchObject([
     { state: "passed", orderedVins: [vin] },
   ]);
+
+  const tail = {
+    scriptName,
+    scriptVersion: { id: workerVersion },
+    eventTimestamp: now,
+    outcome: "ok",
+    truncated: false,
+    event: {
+      request: { url, method: "POST", headers: { "cf-ray": traceId } },
+      response: { status: 200 },
+    },
+  };
+
+  const fromTail = (input: typeof tail) =>
+    run(archive([{ request, worker: { ...worker, invocation: json(input) }, sql: json(sql) }]));
+
+  expect(await fromTail(tail)).toMatchObject([{ state: "passed", orderedVins: [vin] }]);
+  await expect(fromTail({ ...tail, truncated: true })).rejects.toThrow("Dedicated corpus");
+  await expect(fromTail({ ...tail, eventTimestamp: now - 1 })).rejects.toThrow("Dedicated corpus");
+  await expect(
+    fromTail({
+      ...tail,
+      event: {
+        ...tail.event,
+        request: { ...tail.event.request, headers: { "cf-ray": "b".repeat(16) } },
+      },
+    }),
+  ).rejects.toThrow("Dedicated corpus");
   await expect(
     run(
       archive([

@@ -50,6 +50,43 @@ const invocation = Schema.Struct({
   }),
 });
 
+// Workers Logs and live Tail expose the same fetch invocation in different envelopes.
+const liveTail = Schema.Struct({
+  eventTimestamp: instant,
+  scriptName: Schema.String,
+  scriptVersion: Schema.Struct({ id: deployment }),
+  truncated: Schema.Literal(false),
+  outcome: Schema.Literal("ok"),
+  event: Schema.Struct({
+    request: Schema.Struct({
+      url: Schema.String,
+      method: Schema.Literal("POST"),
+      headers: Schema.Struct({
+        "cf-ray": Schema.String.check(Schema.isPattern(/^[a-f0-9]{16}$/u)),
+      }),
+    }),
+    response: Schema.Struct({ status: Schema.Literal(200) }),
+  }),
+});
+
+function readInvocation(bytes: string) {
+  const record = Schema.decodeUnknownSync(
+    Schema.fromJsonString(Schema.Union([invocation, liveTail])),
+  )(bytes);
+
+  if ("$workers" in record) return record;
+
+  return {
+    timestamp: record.eventTimestamp,
+    $workers: {
+      requestId: record.event.request.headers["cf-ray"],
+      scriptName: record.scriptName,
+      scriptVersion: record.scriptVersion,
+      event: record.event,
+    },
+  };
+}
+
 export const CorpusWorker = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("slot"), reply: PinnedFile }),
   Schema.Struct({ kind: Schema.Literal("http"), transcript: PinnedFile, invocation: PinnedFile }),
@@ -104,6 +141,7 @@ export function readCorpusWorker(worker: typeof CorpusWorker.Type, requestKey: s
     return {
       identity: ["slot", reply.windowStart, reply.index, reply.buyerSha256, reply.slot].join("/"),
       workerVersion: reply.workerVersion,
+      invokedAt: null,
       startedAt: reply.startedAt,
       finishedAt: reply.finishedAt,
       result: reply.result,
@@ -115,9 +153,7 @@ export function readCorpusWorker(worker: typeof CorpusWorker.Type, requestKey: s
     strict,
   );
 
-  const log = Schema.decodeUnknownSync(Schema.fromJsonString(invocation))(
-    pinned(worker.invocation),
-  );
+  const log = readInvocation(pinned(worker.invocation));
 
   const event = log.$workers;
   const at = Schema.is(Schema.Natural)(log.timestamp) ? log.timestamp : Date.parse(log.timestamp);
@@ -138,6 +174,7 @@ export function readCorpusWorker(worker: typeof CorpusWorker.Type, requestKey: s
   return {
     identity: "ray/" + ray,
     workerVersion: event.scriptVersion.id,
+    invokedAt: at,
     startedAt: http.startedAt,
     finishedAt: http.finishedAt,
     result,
