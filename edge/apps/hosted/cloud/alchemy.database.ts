@@ -26,6 +26,6 @@ export const databaseConnection = Effect.gen(function* () {
     },
     caching: { disabled: true },
     mtls: { sslmode: "verify-full", caCertificateId: authority.mtlsCertificateId },
-    originConnectionLimit: 5,
+    originConnectionLimit: 10,
   });
 }).pipe(Effect.orDie);
