@@ -9,7 +9,7 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import styles from "../../styles.css?url";
+import "../../styles.css";
 
 function Document({ children }: { readonly children: ReactNode }) {
   const location = useRouterState({ select: (state) => state.location });
@@ -49,7 +49,6 @@ export const Route = createRootRoute({
         crossOrigin: "anonymous" as const,
         href,
       })),
-      { rel: "stylesheet", href: styles },
       { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
       { rel: "icon", href: "/icon.png", type: "image/png", sizes: "48x48" },
       { rel: "apple-touch-icon", href: "/apple-icon.png", type: "image/png", sizes: "180x180" },
