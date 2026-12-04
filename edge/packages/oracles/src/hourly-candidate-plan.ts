@@ -12,12 +12,32 @@ type Page = typeof ObservedPage.Type;
 
 type Hidden = BuyerAccess["hiddenSources"];
 
-function effectiveSpec(page: Page, hidden: Hidden) {
+type NewestReplay = "legacy-primary" | "newest" | "unsupported";
+
+export function newestReplay(
+  version: string,
+  verifiedVersion = process.env.CANDIDATE_RELAY_NEWEST_API_VERSION,
+): NewestReplay {
+  if (
+    version === "d4ca41e0-0adf-48ff-978b-e01bee7105b6" ||
+    version === "8ffd47db-5177-4349-8ffa-547381e6416f"
+  )
+    return "legacy-primary";
+
+  if (version === "7bad01e2-7251-42cd-b133-385ee9fb6daf") return "unsupported";
+
+  return version === verifiedVersion &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(version)
+    ? "newest"
+    : "unsupported";
+}
+
+function effectiveSpec(page: Page, hidden: Hidden, mode: NewestReplay) {
   return Effect.gen(function* () {
-    // With no text, the newest virtual replica uses the same two arrival
-    // ranks as the primary. Only the observed first-24 shape is enrolled.
+    // Only the observed empty first page of the newest replica is enrolled.
     const firstNewest =
       page.request.indexName === "vehicles_newest" &&
+      mode !== "unsupported" &&
       !page.request.query?.trim() &&
       page.effectivePage === 0 &&
       page.effectiveHitsPerPage === 24;
@@ -66,7 +86,14 @@ function effectiveSpec(page: Page, hidden: Hidden) {
       ),
     );
 
-    return Result.isSuccess(parsed) ? parsed.success : "unsupported-effective-parameters";
+    if (Result.isFailure(parsed)) return "unsupported-effective-parameters";
+
+    if (!firstNewest || mode !== "newest") return parsed.success;
+
+    // The v1 relay hashes the declaration-order JSON bytes of both identities.
+    const { terms, ...rest } = parsed.success;
+
+    return { terms, sort: "newest" as const, ...rest };
   });
 }
 
@@ -89,6 +116,7 @@ export function planCandidateRequests(
   window: typeof ShadowExport.Type,
   logs: readonly (typeof ArchivedLog.Type)[],
   hour: number,
+  mode: NewestReplay = "unsupported",
 ) {
   return Effect.gen(function* () {
     const requests = new Map<string, CandidateRequest>(),
@@ -115,7 +143,7 @@ export function planCandidateRequests(
 
       for (const p of packet.pages) {
         const ref = { record: m.record, ordinal: p.ordinal, logRow, page: p };
-        const spec = yield* effectiveSpec(p, hidden);
+        const spec = yield* effectiveSpec(p, hidden, mode);
 
         if (Schema.is(Schema.String)(spec)) {
           unavailable.push({ ...position(ref), reason: spec });

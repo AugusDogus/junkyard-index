@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Effect, Schema } from "effect";
 import { validateBuyer } from "./boat-window-buyer.ts";
-import { planCandidateRequests, type CandidateRequest } from "./hourly-candidate-plan.ts";
+import {
+  newestReplay,
+  planCandidateRequests,
+  type CandidateRequest,
+} from "./hourly-candidate-plan.ts";
 import { EXPIRES, HOUR_MS, WINDOW_START } from "./hourly-shadow-inputs.ts";
 import { windowFromBuckets } from "./hourly-shadow-window.ts";
 import { CaptureFailed } from "./private-capture.ts";
@@ -101,6 +105,7 @@ export function encodeCandidateReply(r: CandidateReply) {
 export function requestDigest(request: Pick<CandidateRequest, "spec" | "hidden">) {
   const {
     terms,
+    sort,
     makes,
     models,
     yardNames,
@@ -116,6 +121,7 @@ export function requestDigest(request: Pick<CandidateRequest, "spec" | "hidden">
     JSON.stringify([
       {
         terms,
+        sort,
         makes,
         models,
         yardNames,
@@ -133,7 +139,13 @@ export function requestDigest(request: Pick<CandidateRequest, "spec" | "hidden">
 
 const fail = (message: string) => new CaptureFailed({ message });
 
-export function sealedCandidatePlan(body: string, buyerSha256: string, index: number, now: number) {
+export function sealedCandidatePlan(
+  body: string,
+  buyerSha256: string,
+  index: number,
+  now: number,
+  workerVersion: string,
+) {
   return Effect.gen(function* () {
     if (Buffer.byteLength(body) > 3 * 1024 * 1024 || digest(body) !== buyerSha256)
       return yield* fail(
@@ -164,7 +176,13 @@ export function sealedCandidatePlan(body: string, buyerSha256: string, index: nu
       );
 
     const window = yield* windowFromBuckets(new Map([[index, hour.redis.bucket]]));
-    const plan = yield* planCandidateRequests(window, hour.logs.logs, index);
+
+    const plan = yield* planCandidateRequests(
+      window,
+      hour.logs.logs,
+      index,
+      newestReplay(workerVersion),
+    );
 
     return { window, hour, archivedAt, plan };
   });
@@ -210,7 +228,7 @@ export function serveCandidateSlot(
       });
 
     const bytes = yield* read(() => storage.readBuyer(c.index));
-    const { plan } = yield* sealedCandidatePlan(bytes, c.buyerSha256, c.index, now);
+    const { plan } = yield* sealedCandidatePlan(bytes, c.buyerSha256, c.index, now, workerVersion);
     const request = plan.requests[c.slot];
 
     if (!request) return yield* fail("The sealed buyer receipt has no replay in this slot.");
