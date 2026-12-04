@@ -40,7 +40,7 @@ const opening = () => [
     parseCstruckPage(cstruckFixture(`unfiltered-${page}`), { page }),
   ),
 ];
-const records = () => cstruckRoster(opening(), 64);
+const records = () => cstruckRoster(opening(), 64).records;
 const controls = [
   { key: "store-opening", url: CSTRUCK_STORE },
   ...["opening", "closing"].flatMap((phase) => [
@@ -150,6 +150,38 @@ test("complete offline census reconciles 64 native items, 59 SD donors, five rej
   expect(terminal.observedVins).toEqual([]);
 });
 
+// The shared heavytruckparts.net store counter can lag the listing (West Side
+// 625 vs 627 on 2026-12-04). The listing is the authority within
+// max(5, 2% of the store count); the opening and closing counts still match.
+test.each([63, 59])(
+  "a store counter of %i that lags the 64-item listing is accepted with a warning",
+  async (store) => {
+    const counted = (body: string, i: number) =>
+      i === 0 || i === 15
+        ? body.replace("Complete Vehicle - 64", `Complete Vehicle - ${store}`)
+        : body;
+    const input = replay(counted),
+      result = await input.run();
+    expect(result.status).toBe("complete");
+    expect(input.emitted).toBe(59);
+    expect(result.warnings).toContain(
+      `C&S store page counts ${store} items, but the listing holds 64 through ${cstruckRangeUrl({ page: 3 })}; accepted within the 5-item store count tolerance`,
+    );
+  },
+);
+test("a store counter beyond the tolerance rejects the census with both counts", async () => {
+  const input = replay((body, i) =>
+    i === 0 || i === 15
+      ? body.replace("Complete Vehicle - 64", "Complete Vehicle - 58")
+      : body,
+  );
+  await expect(input.run()).rejects.toThrow(
+    `C&S store page counts 58 items, but the listing holds 64 through ${cstruckRangeUrl({ page: 3 })}; only a 5-item difference (the larger of 5 items and 2% of the store count) is tolerated`,
+  );
+  expect(input.emitted).toBe(0);
+  expect(input.yards).toBe(0);
+});
+
 test("five actual rejects remain in the denominator, with no VIN-based descriptive repairs", () => {
   const snapshot = cstruckSnapshot(records(), null);
   expect(snapshot.rejects.map((row) => row.id).sort()).toEqual([
@@ -249,7 +281,7 @@ test("exact owner, native destination, price and complete-document controls are 
       ),
     ),
   ).toThrow("address");
-  expect(() => cstruckRoster(opening(), 63)).toThrow("store count");
+  expect(() => cstruckRoster(opening(), 58)).toThrow("store count");
 });
 
 test("25-row cap bisects ranges without following page links; saturated single years stop", () => {
@@ -459,11 +491,11 @@ test("complete unfiltered item counts include years the range controls cannot ex
       year,
     })),
   );
-  const roster = cstruckRoster(pages, 67);
+  const roster = cstruckRoster(pages, 67).records;
   expect(roster).toHaveLength(67);
   for (const year of ["1968", "2028", ""])
     expect(roster.some((r) => r.year === year)).toBe(true);
-  expect(() => cstruckRoster(pages, 64)).toThrow("store count");
+  expect(() => cstruckRoster(pages, 61)).toThrow("store count");
 });
 test("unfiltered traversal requires every Next page and rejects duplicate native items", () => {
   const pages = opening();
@@ -522,13 +554,13 @@ test("2026-11-19 unstable native year ties repeat and skip unfiltered items, yet
   ]);
   expect(unfiltered).not.toContain("6419");
   expect(unfiltered).not.toContain("6420");
-  const roster = cstruckRoster(pages, live.total);
+  const roster = cstruckRoster(pages, live.total).records;
   expect(new Set(roster.map((r) => r.id)).size).toBe(64);
   expect(roster.map((r) => r.id)).toEqual(
     expect.arrayContaining(["6419", "6420"]),
   );
   expect(cstruckSnapshot(roster, null).vehicles.length).toBeGreaterThan(50);
-  expect(() => cstruckRoster(pages, 65)).toThrow("store count");
+  expect(() => cstruckRoster(pages, 70)).toThrow("store count");
   // A repeat that moves an item into another year no longer reconciles.
   const replacement = pages[6]?.records[0];
   if (!replacement) throw new Error("Missing live 2007 item");

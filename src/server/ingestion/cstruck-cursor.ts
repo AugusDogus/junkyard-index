@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { heavyTruckPartsHash } from "./heavytruckparts-html";
+import { HtpListing } from "./heavytruckparts-listing";
 import {
   CstruckPageSchema,
   parseCstruckPage,
@@ -102,7 +103,13 @@ export function cstruckFrontier(pages: readonly CstruckPage[]): CstruckQuery[] {
   }
   return pending;
 }
-export function cstruckRoster(pages: readonly CstruckPage[], total: number) {
+/** The reconciled roster, plus a warning when the store counter lags it.
+ * The unfiltered listing is the authority; the shared heavytruckparts.net
+ * counter is a cross-check within `HtpListing.storeTolerance`. */
+export function cstruckRoster(
+  pages: readonly CstruckPage[],
+  total: number,
+): { records: CstruckPage["records"]; warning: string | null } {
   if (cstruckFrontier(pages).length)
     throw new Error("C&S census still has unvisited year ranges");
   // Since 2026-11-19 the native year sort no longer breaks ties by item ID, so
@@ -138,11 +145,26 @@ export function cstruckRoster(pages: readonly CstruckPage[], total: number) {
       "C&S year ranges disagree with the unfiltered native census",
     );
   const records = [...rows.values()];
-  if (unfiltered.length !== total || records.length !== total)
+  if (unfiltered.length !== records.length)
     throw new Error(
-      "C&S complete enumeration does not reconcile to the independent store count",
+      "C&S unfiltered listing repeats or skips items against its own year ranges",
     );
-  return records;
+  const end = pages
+    .filter((p) => "page" in p.range && p.records.length > 0)
+    .at(-1)?.range ?? { page: 1 };
+  const tolerance = HtpListing.storeTolerance(total),
+    counts = `C&S store page counts ${total} items, but the listing holds ${records.length} through ${cstruckRangeUrl(end)}`;
+  if (Math.abs(records.length - total) > tolerance)
+    throw new Error(
+      `${counts}; only a ${tolerance}-item difference (the larger of 5 items and 2% of the store count) is tolerated`,
+    );
+  return {
+    records,
+    warning:
+      records.length === total
+        ? null
+        : `${counts}; accepted within the ${tolerance}-item store count tolerance`,
+  };
 }
 function checkpoint(
   input: unknown,
@@ -159,7 +181,7 @@ function checkpoint(
         );
       expected = 1 + state.pages.length;
     } else {
-      const records = cstruckRoster(state.pages, state.total);
+      const { records } = cstruckRoster(state.pages, state.total);
       cstruckSnapshot(records, state.previousAcceptedCount);
       if (state.phase === "closing" && state.nextPage >= state.pages.length)
         throw new Error(

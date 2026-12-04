@@ -122,7 +122,8 @@ export function parseCstruckPage(
         "C&S empty inventory lacks the native no-matches control",
       );
   }
-  // A full range page requires splitting. Unfiltered pages also reconcile to the store total.
+  // A full range page requires splitting. Unfiltered pages must agree with the
+  // year ranges and sit within the shared store counter tolerance.
   return CstruckPageSchema.parse({
     range: "page" in range ? range : [...range],
     records,

@@ -65,13 +65,12 @@ export function streamCstruckInventory<E, R>(
     while (cursor.phase !== "complete") {
       if (cursor.phase === "ready") {
         const ready = cursor;
+        const roster = yield* cstruckValidated("complete source quality", () =>
+          cstruckRoster(ready.pages, ready.total),
+        );
         const snapshot = yield* cstruckValidated(
           "complete source quality",
-          () =>
-            cstruckSnapshot(
-              cstruckRoster(ready.pages, ready.total),
-              options.previousAcceptedCount,
-            ),
+          () => cstruckSnapshot(roster.records, options.previousAcceptedCount),
         );
         if (options.onYards) yield* options.onYards([CSTRUCK_YARD]);
         yield* options.onBatch(snapshot.vehicles);
@@ -85,10 +84,13 @@ export function streamCstruckInventory<E, R>(
           accounting: snapshot.accounting,
           observedVins: snapshot.observedVins,
           errors: [],
-          warnings: snapshot.rejects.map(
-            (r) =>
-              `C&S item ${r.id}: ${r.reason}; valid rejected VIN retained as observed presence.`,
-          ),
+          warnings: [
+            ...(roster.warning ? [roster.warning] : []),
+            ...snapshot.rejects.map(
+              (r) =>
+                `C&S item ${r.id}: ${r.reason}; valid rejected VIN retained as observed presence.`,
+            ),
+          ],
         };
       }
       if (pagesProcessed >= budget || Date.now() - started >= 60_000) break;
