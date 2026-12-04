@@ -48,6 +48,8 @@ bun run judge:candidate-witness "$evidence" "$worker_version"
 
 The report counts globally corroborated requests, stable replays, missing supplements, changed page order, count differences and cohort mismatches. It separately counts responses matched to a source-owned slot digest. Missing or ambiguous evidence remains unknown. A difference in ordering needs a buyer-relevant explanation. These measurements alone award zero search gate days.
 
+For a future sort-capable Worker, verify the immutable version and its newest tie order before setting `CANDIDATE_RELAY_NEWEST_API_VERSION` to that same version on the relay, observer and offline judge. Retain the approved version with the window. The December 1, 3 and 5 observer pins retain the original primary-order projection. Other pins without verified newest support record the replica as unavailable.
+
 ## Verification and retirement
 
 On a clean Boat VM, `bun run check:candidate-witness` starts a disposable loopback Postgres container and applies the real migrations and projection. For each login it repeats the grants, verifies the expiry, rejects the other window's login, checks four denied operations and five excessive grants, and measures a synthetic search over HTTP. The container is removed and its absence checked.

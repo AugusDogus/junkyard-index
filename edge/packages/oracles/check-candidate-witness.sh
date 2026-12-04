@@ -75,6 +75,7 @@ for i in "${!starts[@]}"; do
       exit 1
     fi
   done
-  JYI_SEARCH_WINDOW_START="${starts[i]}" bun run verify:candidate-witness
+  CANDIDATE_RELAY_NEWEST_API_VERSION=3b9273e6-f19e-4095-92df-1cc362cf9caa \
+    JYI_SEARCH_WINDOW_START="${starts[i]}" bun run verify:candidate-witness
   JYI_SEARCH_WINDOW_START="${starts[i]}" bun run verify:candidate-reader
 done

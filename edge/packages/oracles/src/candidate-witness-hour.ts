@@ -53,6 +53,8 @@ export function inspectCandidateHour(
       catch: () => fail("Invalid candidate supplement schema or byte size."),
     });
 
+    if (!approvedVersions.has(data.workerVersion))
+      return yield* fail("Candidate supplement identifies a Worker outside the approved versions.");
     const { candidate, measured } = data;
 
     const { hour, plan, archivedAt } = yield* sealedCandidatePlan(
@@ -60,6 +62,7 @@ export function inspectCandidateHour(
       data.buyerSha256,
       index,
       data.startedAt,
+      data.workerVersion,
     );
 
     const closedAt = WINDOW_START + (index + 1) * HOUR_MS;
@@ -67,7 +70,6 @@ export function inspectCandidateHour(
     if (
       data.index !== index ||
       candidate.hourIndex !== index ||
-      !approvedVersions.has(data.workerVersion) ||
       data.archivedAt !== archivedAt ||
       data.finishedAt < data.startedAt ||
       data.finishedAt >= EXPIRES ||

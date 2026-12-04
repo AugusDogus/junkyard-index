@@ -14,8 +14,7 @@ import type { ArchivedLog } from "./shadow-log-page.ts";
 import type { ShadowExport } from "./shadow-log-window.ts";
 
 export function compareSealedCandidates(
-  window: typeof ShadowExport.Type,
-  logs: readonly (typeof ArchivedLog.Type)[],
+  work: Effect.Success<ReturnType<typeof planCandidateRequests>>,
   hourIndex: number,
   run: (
     requests: readonly CandidateRequest[],
@@ -26,7 +25,6 @@ export function compareSealedCandidates(
       return yield* new CaptureFailed({
         message: "Candidate comparison needs a completed hour index in [0,47].",
       });
-    const work = yield* planCandidateRequests(window, logs, hourIndex);
 
     const common = {
       hourIndex,
@@ -92,13 +90,15 @@ export function compareHourlyCandidates(
   hourIndex: number,
   worker = candidateSearch,
 ) {
-  return compareSealedCandidates(window, logs, hourIndex, (requests) =>
-    Effect.gen(function* () {
-      const url = yield* Config.Redacted("PG_MIGRATION_URL");
+  return Effect.flatMap(planCandidateRequests(window, logs, hourIndex), (plan) =>
+    compareSealedCandidates(plan, hourIndex, (requests) =>
+      Effect.gen(function* () {
+        const url = yield* Config.Redacted("PG_MIGRATION_URL");
 
-      return yield* measureCandidateRequests(requests, worker).pipe(
-        Effect.provide(PgClient.layer({ url, maxConnections: 1, prepare: false })),
-      );
-    }),
+        return yield* measureCandidateRequests(requests, worker).pipe(
+          Effect.provide(PgClient.layer({ url, maxConnections: 1, prepare: false })),
+        );
+      }),
+    ),
   );
 }

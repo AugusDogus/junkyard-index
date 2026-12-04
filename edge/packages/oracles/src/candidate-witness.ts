@@ -31,11 +31,12 @@ export function observeCandidate(
   return Effect.gen(function* () {
     const startedAt = clock();
 
-    const { window, hour, archivedAt, plan } = yield* sealedCandidatePlan(
+    const { archivedAt, plan } = yield* sealedCandidatePlan(
       body,
       buyerSha256,
       index,
       startedAt,
+      workerVersion,
     );
 
     let readerSurface: typeof CandidateReader.Type | null = null;
@@ -121,7 +122,7 @@ export function observeCandidate(
         });
     });
 
-    const candidate = yield* compareSealedCandidates(window, hour.logs.logs, index, (requests) =>
+    const candidate = yield* compareSealedCandidates(plan, index, (requests) =>
       Effect.gen(function* () {
         // Never consult PG_MIGRATION_URL in the observer.
         const url = yield* Config.Redacted("CANDIDATE_WITNESS_READER_URL");

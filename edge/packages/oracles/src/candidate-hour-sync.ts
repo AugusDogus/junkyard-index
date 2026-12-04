@@ -63,7 +63,9 @@ export async function syncCandidateHour(
   let body = existing ?? (local ? asText(local) : null);
 
   if (body === null) {
-    const { plan } = await Effect.runPromise(sealedCandidatePlan(buyer, hash, index, clock()));
+    const { plan } = await Effect.runPromise(
+      sealedCandidatePlan(buyer, hash, index, clock(), version),
+    );
 
     if (plan.requests.length) {
       const intent = await readPrivate(join(directory, "candidate-" + key + ".intent"), 64);

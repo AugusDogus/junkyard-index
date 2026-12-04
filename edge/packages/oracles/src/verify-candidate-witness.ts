@@ -25,15 +25,23 @@ const request = {
   ...page.request,
   indexName: "vehicles_newest",
   query: "",
-  numericFilters: ["year>=2010"],
+  numericFilters: ["year>=2009"],
 };
+
+const orderedVins = ["1FTPW14596K123457", vin];
 
 const archived = sanitizedLog({
   ...log,
   requestBody: JSON.stringify({ requests: [request] }),
   responseBody: JSON.stringify({
     results: [
-      { offset: 0, length: 24, nbHits: 1, exhaustiveNbHits: true, hits: [{ objectID: vin }] },
+      {
+        offset: 0,
+        length: 24,
+        nbHits: 2,
+        exhaustiveNbHits: true,
+        hits: orderedVins.map((objectID) => ({ objectID })),
+      },
     ],
   }),
 });
@@ -44,7 +52,15 @@ const body = JSON.stringify({
     ...fixture.redis,
     bucket: {
       ...fixture.redis.bucket,
-      records: [{ ...record, submission: { ...record.submission, pages: [{ ...page, request }] } }],
+      records: [
+        {
+          ...record,
+          submission: {
+            ...record.submission,
+            pages: [{ ...page, request, total: 2, orderedVins }],
+          },
+        },
+      ],
     },
   },
   logs: { ...fixture.logs, logs: [archived, ...brackets] },
@@ -74,7 +90,8 @@ const server = Bun.serve({
     });
 
     assert.deepEqual(spec.terms, []);
-    assert.equal(spec.minimumYear, 2010);
+    assert.equal(spec.minimumYear, 2009);
+    assert.equal(spec.sort, "newest");
     assert.deepEqual(
       { page: spec.page, hitsPerPage: spec.hitsPerPage },
       { page: 0, hitsPerPage: 24 },
@@ -166,7 +183,7 @@ try {
   assert.equal(observed.candidate.comparisons.length, 1);
   assert.deepEqual(
     observed.measured[0]?.result.hits.map((hit) => hit.objectID),
-    [vin],
+    orderedVins,
   );
   const comparison = observed.candidate.comparisons[0];
 
@@ -178,7 +195,7 @@ try {
       missing: comparison?.independent.missing,
       unexpected: comparison?.independent.unexpected,
     },
-    { n: 1, missing: 0, unexpected: 0 },
+    { n: 2, missing: 0, unexpected: 0 },
   );
   assert.equal(observed.measured.length, 1);
   assert.equal(observed.candidate.gatedDays, 0);
@@ -192,7 +209,7 @@ try {
   console.log(
     JSON.stringify({
       stable: 1,
-      eligibleVins: 1,
+      eligibleVins: 2,
       activeWorkerRequests: sent,
       staleChallengesRefused: 1,
       administratorConnectionsRefused: 1,
