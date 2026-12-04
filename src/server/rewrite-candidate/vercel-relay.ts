@@ -45,6 +45,7 @@ export async function candidateObservation(
           env.CANDIDATE_RELAY_API_ORIGIN,
           env.CANDIDATE_RELAY_API_VERSION,
           env.CANDIDATE_RELAY_API_BEARER,
+          { verifiedNewestVersion: env.CANDIDATE_RELAY_NEWEST_API_VERSION },
         ),
     },
     start,

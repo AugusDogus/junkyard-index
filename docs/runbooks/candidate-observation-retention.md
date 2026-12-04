@@ -4,6 +4,10 @@ The project Vercel deployment accepts fixed hourly observations through December
 
 The dedicated observer capability uses a 64-character lowercase hexadecimal bearer. Configure its SHA-256 as `CANDIDATE_RELAY_TOKEN_SHA256` on the project. The deployment also requires the stage's `CANDIDATE_RELAY_API_ORIGIN`, preview UUID in `CANDIDATE_RELAY_API_VERSION` and scoped `CANDIDATE_RELAY_API_BEARER`. The source and SSR collectors retain their existing capabilities.
 
+The Worker UUID in each receipt determines how to interpret a text-free, 24-hit first page on `vehicles_newest`. The original December observer pins (`d4ca41e0-0adf-48ff-978b-e01bee7105b6` and `8ffd47db-5177-4349-8ffa-547381e6416f`) use the primary-order request and digest. A receipt on either pin measures that historical projection.
+
+For a future pin, verify the immutable Worker implements newest ordering before setting `CANDIDATE_RELAY_NEWEST_API_VERSION` to its exact UUID alongside `CANDIDATE_RELAY_API_VERSION`. The relay inserts `"sort":"newest"` immediately after `terms` in the spec hashed for the request and the scan predicate. Primary specs omit `sort`. An unverified pin or the older general-serving Worker (`7bad01e2-7251-42cd-b133-385ee9fb6daf`) refuses newest replay before consuming a slot. Keep each verified pin with its archived evidence.
+
 Archive between December 6 at 00:00 UTC and December 10 at 00:00 UTC. Run both commands on the private archival host using the project Blob and Upstash credentials. Choose distinct private directories on persistent storage. Each command retains the forty-eight Redis hash states, scan admissions and supplemental receipt acknowledgements. It reads and verifies every fixed Blob path, including absent paths, and stores the immutable bytes of completed and unacknowledged uploads.
 
 ```sh

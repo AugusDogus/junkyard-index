@@ -3,7 +3,11 @@ import { INGESTION_SOURCES } from "~/lib/ingestion-source";
 import { boundedBody } from "../rewrite-receipts/http";
 import { DIGEST } from "../rewrite-receipts/receipt";
 import { windowStartSchema } from "../rewrite-receipts/window";
-import type { CandidateCommand, CandidateRequest } from "./request";
+import type {
+  CandidateCommand,
+  CandidateRequest,
+  NewestReplay,
+} from "./request";
 
 export const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const api =
@@ -40,17 +44,34 @@ export const replySchema = z.strictObject({
 export type Reply = z.infer<typeof replySchema>;
 export type Stage = {
   version: string;
+  newestReplay: NewestReplay;
   search: (
     req: CandidateRequest,
     signal: AbortSignal,
   ) => Promise<Reply["result"]>;
 };
 type Send = (url: URL, options: RequestInit) => Promise<Response>;
+
+function newestReplay(version: string, verifiedVersion?: string): NewestReplay {
+  // These observer pins used the v1 primary-order projection.
+  if (
+    version === "d4ca41e0-0adf-48ff-978b-e01bee7105b6" ||
+    version === "8ffd47db-5177-4349-8ffa-547381e6416f"
+  )
+    return "legacy-primary";
+  // This general-serving Worker also predates support for sort.
+  if (version === "7bad01e2-7251-42cd-b133-385ee9fb6daf") return "unsupported";
+  return version === verifiedVersion ? "newest" : "unsupported";
+}
+
 export function pinnedStage(
   origin: string | undefined,
   version: string | undefined,
   bearer: string | undefined,
-  send: Send = fetch,
+  {
+    verifiedNewestVersion,
+    send = fetch,
+  }: { verifiedNewestVersion?: string; send?: Send } = {},
 ): Stage {
   if (
     !origin ||
@@ -65,6 +86,7 @@ export function pinnedStage(
     "https://" + version.slice(0, 8) + "-" + new URL(origin).hostname;
   return {
     version,
+    newestReplay: newestReplay(version, verifiedNewestVersion),
     search: async (req, signal) => {
       const hidden = req.hidden.length > 0;
       const url = new URL(

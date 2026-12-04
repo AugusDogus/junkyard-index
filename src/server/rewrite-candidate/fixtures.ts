@@ -1,5 +1,9 @@
 import type { SearchWindowStart } from "~/lib/search-observation-period";
-import { INGESTION_SOURCES } from "~/lib/ingestion-source";
+import { HiddenSources } from "~/lib/hidden-source";
+import {
+  INGESTION_SOURCES,
+  type IngestionSource,
+} from "~/lib/ingestion-source";
 import { HOUR, WINDOW_START } from "../rewrite-receipts/receipt";
 import { sha256 } from "../rewrite-receipts/storage";
 import type { CandidateCommand } from "./request";
@@ -8,13 +12,18 @@ export const vin = "1HGCM82633A004352";
 export const ready = WINDOW_START + HOUR + 720000;
 const iso = (ms: number) => new Date(ms).toISOString();
 
-export function sampleHour(start: SearchWindowStart = WINDOW_START) {
+export function sampleHour(
+  start: SearchWindowStart = WINDOW_START,
+  indexName: "vehicles" | "vehicles_newest" = "vehicles",
+  query = "audi",
+  hiddenSources: IngestionSource[] = [],
+) {
   const ready = start + HOUR + 720000;
   const sentAt = start + 100000;
   const request = {
-    indexName: "vehicles",
+    indexName,
     hitsPerPage: 24,
-    query: "audi",
+    query,
     page: 0,
   } as const;
   const page = {
@@ -34,7 +43,7 @@ export function sampleHour(start: SearchWindowStart = WINDOW_START) {
     grant: {
       credential: "secured",
       tier: "free",
-      hiddenSources: [],
+      hiddenSources,
       visibleLimit: "unknown",
     },
     batchSize: 1,
@@ -51,7 +60,14 @@ export function sampleHour(start: SearchWindowStart = WINDOW_START) {
     method: "POST",
     status: "200",
     pathname: "/1/indexes/*/queries",
-    requestBody: JSON.stringify({ requests: [request] }),
+    requestBody: JSON.stringify({
+      requests: [
+        {
+          ...request,
+          filters: HiddenSources.algoliaFilter(HiddenSources.of(hiddenSources)),
+        },
+      ],
+    }),
     responseBody: JSON.stringify({
       results: [
         {

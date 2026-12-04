@@ -3,7 +3,6 @@ import { sha256, type ReceiptStorage } from "../rewrite-receipts/storage";
 import {
   NEXT_SEARCH_WINDOW,
   FIRST_SEARCH_WINDOW,
-  type SearchWindowStart,
 } from "~/lib/search-observation-period";
 import { receiptWindow } from "../rewrite-receipts/window";
 import { WRITE_END, HOUR } from "../rewrite-receipts/receipt";
@@ -16,8 +15,12 @@ const version = "ced72539-0a83-4719-b30e-faabf4ce19a2",
   token = "e".repeat(64);
 const origin =
   "https://junkyard-index-rewrite-api-parallel-example.augusdogus.workers.dev";
-function fixture(start: SearchWindowStart = FIRST_SEARCH_WINDOW) {
-  const source = sampleHour(start),
+function fixture(
+  source = sampleHour(),
+  workerVersion = version,
+  verifiedNewestVersion?: string,
+) {
+  const start = source.windowStart,
     hour = Buffer.from(JSON.stringify(source)),
     cmd = sampleCommand(source);
   const bodies = new Map<string, Uint8Array<ArrayBuffer>>([
@@ -66,11 +69,9 @@ function fixture(start: SearchWindowStart = FIRST_SEARCH_WINDOW) {
   const calls: { url: URL; options: RequestInit }[] = [];
   let time = source.source.capturedAt;
   let broken = false;
-  const stage = pinnedStage(
-    origin,
-    version,
-    "c".repeat(64),
-    async (url, options) => {
+  const stage = pinnedStage(origin, workerVersion, "c".repeat(64), {
+    verifiedNewestVersion,
+    send: async (url, options) => {
       calls.push({ url, options });
       if (broken) throw Error("interrupted");
       return Response.json({
@@ -79,7 +80,7 @@ function fixture(start: SearchWindowStart = FIRST_SEARCH_WINDOW) {
         extra: "excluded",
       });
     },
-  );
+  });
   const ask = (path: string, init: RequestInit) =>
     serveCandidate(
       new Request(candidatePrefix(start) + path, init),
@@ -183,6 +184,98 @@ test("does not resend after an interrupted Worker and recovers a lost Blob ackno
   expect((await recover.post()).status).toBe(503);
 });
 
+const newestHour = () => sampleHour(NEXT_SEARCH_WINDOW, "vehicles_newest", "");
+const primaryDigest =
+  "7f2327738e414f2d565285411a7c6b9e684f48cf11e625f76ef27543a5c47e61";
+const newestDigest =
+  "1160c11757efda77b12dd455412106a095b846b9aa5167642ed37f0b4e04a093";
+
+test("dispatches the corroborated newest sort once with its sealed buyer exclusions", async () => {
+  const source = sampleHour(NEXT_SEARCH_WINDOW, "vehicles_newest", "", ["pyp"]);
+  const f = fixture(source, version, version);
+  const command = {
+    ...f.cmd,
+    requestSha256:
+      "e39a5d152647903c67db6589a8e7701920d4454fc3ee32768dd34b62175f9037",
+  };
+  expect(
+    (
+      await f.post({
+        ...command,
+        requestSha256:
+          "fff9eae6049fc68371db26ffe9dbbbe93219f927feadafa49dc02771b8ec6cd4",
+      })
+    ).status,
+  ).toBe(409);
+  expect(
+    (await f.post({ ...command, requestSha256: newestDigest })).status,
+  ).toBe(409);
+  expect((await f.post(command)).status).toBe(200);
+  const retry = await f.post(command);
+  expect(retry.status).toBe(200);
+  expect(await retry.json()).toMatchObject({
+    requestSha256: command.requestSha256,
+    workerVersion: version,
+  });
+  expect(f.calls).toHaveLength(1);
+  expect(f.calls[0]?.url.pathname).toBe("/internal/buyer-search");
+  expect(JSON.parse(String(f.calls[0]?.options.body))).toEqual({
+    access: { tier: "full", hiddenSources: ["pyp"] },
+    spec: { ...spec, terms: [], sort: "newest" },
+  });
+
+  const log = source.logs.logs[0];
+  if (!log) throw Error("Missing fixture log");
+  log.requestBody = log.requestBody.replace("vehicles_newest", "vehicles");
+  const uncorroborated = fixture(source, version, version);
+  expect(
+    (
+      await uncorroborated.post({
+        ...uncorroborated.cmd,
+        requestSha256: command.requestSha256,
+      })
+    ).status,
+  ).toBe(409);
+  expect(uncorroborated.calls).toHaveLength(0);
+});
+
+test("keeps original observer pins bound to the historical digest and Worker body", async () => {
+  for (const pin of [
+    "d4ca41e0-0adf-48ff-978b-e01bee7105b6",
+    "8ffd47db-5177-4349-8ffa-547381e6416f",
+  ]) {
+    const f = fixture(newestHour(), pin, pin);
+    expect(
+      (await f.post({ ...f.cmd, requestSha256: newestDigest })).status,
+    ).toBe(409);
+    const command = { ...f.cmd, requestSha256: primaryDigest };
+    const first = await f.post(command);
+    expect(first.status).toBe(200);
+    expect(await (await f.post(command)).text()).toBe(await first.text());
+    expect(f.calls).toHaveLength(1);
+    expect(JSON.parse(String(f.calls[0]?.options.body))).toEqual({
+      ...spec,
+      terms: [],
+    });
+  }
+});
+
+test("refuses newest on unverified and incompatible Workers before reserving a slot", async () => {
+  const incompatible = "7bad01e2-7251-42cd-b133-385ee9fb6daf";
+  for (const f of [
+    fixture(newestHour(), version),
+    fixture(newestHour(), version, incompatible),
+    fixture(newestHour(), incompatible, incompatible),
+  ]) {
+    for (const requestSha256 of [newestDigest, primaryDigest])
+      expect((await f.post({ ...f.cmd, requestSha256 })).status).toBe(409);
+    expect(f.calls).toHaveLength(0);
+    expect(
+      await f.ledger.reserve(0, 0, "another claim", "another predicate"),
+    ).toBe("fresh");
+  }
+});
+
 test("checks audience, exact paths, compact bounded bodies, eligibility and expiry before forwarding", async () => {
   const f = fixture();
   expect((await f.ask("replay", { method: "POST", body: "{}" })).status).toBe(
@@ -273,7 +366,7 @@ test("admits one independent SQL measurement per sealed buyer even after an unce
 });
 
 test("December 3 replays only its sealed hour and spends a single slot across retries", async () => {
-  const f = fixture(NEXT_SEARCH_WINDOW);
+  const f = fixture(sampleHour(NEXT_SEARCH_WINDOW));
   const next = receiptWindow(NEXT_SEARCH_WINDOW);
   const firstCommand = sampleCommand();
   f.setTime(next.start + HOUR + 719999);
