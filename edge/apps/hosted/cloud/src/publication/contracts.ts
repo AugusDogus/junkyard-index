@@ -77,6 +77,7 @@ export const CensusPlan = Schema.Struct({
     Schema.Struct({ commitStartedAt: natural, publishedAt: natural }),
   ),
   priorAccepted: natural,
+  priorClosureSha256: Schema.optionalKey(sha),
   parts: Schema.NonEmptyArray(sha),
   yards: Schema.NonEmptyArray(
     Schema.Struct({ code: key, disposition: Schema.Literals(["accepted", "preserved"]) }),

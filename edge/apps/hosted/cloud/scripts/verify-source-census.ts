@@ -221,10 +221,12 @@ const verify = Effect.gen(function* () {
   });
   assert.equal((yield* previousSourceCensus("pyp")).accepted, 5000);
   assert.equal(yield* scopedSourcePrior("pyp", plan.yards), 5000);
-  yield* openSourceCensus(plan);
-  assert.deepEqual(yield* readSourceCensusPlan(id), plan);
+  const pinned = { ...plan, priorClosureSha256: "b".repeat(64) };
+
+  yield* openSourceCensus(pinned);
+  assert.deepEqual(yield* readSourceCensusPlan(id), pinned);
   assert(
-    Result.isFailure(yield* Effect.result(openSourceCensus({ ...plan, priorAccepted: 4999 }))),
+    Result.isFailure(yield* Effect.result(openSourceCensus({ ...pinned, priorAccepted: 4999 }))),
   );
 
   for (const part of remainingParts.toReversed()) yield* stageSourceCensusPart(id, part);
@@ -235,6 +237,17 @@ const verify = Effect.gen(function* () {
   );
   yield* stageSourceCensusPart(id, firstPart);
   yield* stageSourceCensusPart(id, firstPart);
+  // An equally sized replacement baseline cannot authorize this already-staged run.
+  yield* sql`UPDATE inventory.source_census_baseline SET sha256=repeat('c',64) WHERE source='pyp'`;
+  const replaced = yield* Effect.result(publishSourceCensus(id));
+  assert(
+    Result.isFailure(replaced) &&
+      "message" in replaced.failure &&
+      replaced.failure.message.includes("predecessor changed"),
+  );
+  assert.deepEqual(yield* sql`SELECT vin FROM inventory.vehicle`, []);
+  yield* sql`UPDATE inventory.source_census_baseline SET sha256=repeat('b',64) WHERE source='pyp'`;
+
   // Fail at facet refresh after projecting the inventory, then retry exactly the same staged pages.
   yield* sql`ALTER TABLE search.facet_count ADD CONSTRAINT fixture_late_failure CHECK (source<>'pyp')`;
   assert(Result.isFailure(yield* Effect.result(publishSourceCensus(id))));

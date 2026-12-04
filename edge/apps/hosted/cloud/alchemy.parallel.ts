@@ -17,6 +17,14 @@ export const parallelSite = Effect.gen(function* () {
   const collector = yield* CrawlEvidence;
   yield* Crawler;
 
+  if ((yield* Stage) === "parallel") {
+    const { pickapartvaPublisher } = yield* Effect.promise(
+      () => import("./alchemy.pickapartva.ts"),
+    );
+
+    yield* pickapartvaPublisher;
+  }
+
   const nativeReceipts =
     (yield* Stage) === "parallel"
       ? yield* NativeReceipts.pipe(Effect.provide(NativeReceiptsLive))
