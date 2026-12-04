@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { closeFullModelCensus, type PriorModelCensus } from "./full-read.ts";
+import {
+  closeFullModelCensus,
+  measureFullModelCensus,
+  type PriorModelCensus,
+} from "./full-read.ts";
 
 const page = (cards: number) => ({
   hash: "opened",
@@ -39,4 +43,16 @@ test("requires same-day short reads first and honors the ordinary closing identi
   expect(() => checked(95)).toThrow("97% prior");
   expect(() => checked(93, 99, previous.day + 6)).toThrow("95% published");
   expect(checked(95, 99, previous.day + 6).closing).toEqual([0]);
+});
+
+test("a closing read can repair coverage before the final census is assessed", () => {
+  const short = control(93);
+  short.page.hash = "new opening";
+  const entries = [short];
+  expect(measureFullModelCensus(entries, previous, previous.day, (p) => p.hash).closing).toEqual([
+    0,
+  ]);
+  expect(() => closeFullModelCensus(entries, previous, previous.day, (p) => p.hash)).toThrow("95%");
+  entries[0] = control(101);
+  expect(() => closeFullModelCensus(entries, previous, previous.day, (p) => p.hash)).not.toThrow();
 });
