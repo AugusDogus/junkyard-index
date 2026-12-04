@@ -111,7 +111,7 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
     if (distance && radius !== null)
       clauses.push(sql`${distance} <= ${Math.round(radius * 1609.344)}`);
 
-    const receiptCoversFilters = base.receiptCoversFilters && clauses.length === 0;
+    const receiptEligible = base.receiptEligible && clauses.length === 0;
     const combinedServices = sql`service IN ('self_service','full_service','both')`;
 
     if (query.includeBothServices) clauses.push(combinedServices);
@@ -158,7 +158,7 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
     const exactCounts = sql`SELECT ${counts} FROM search.vehicle ${where}`;
     let result = sql`SELECT ${counts}, ${hits} AS hits FROM search.vehicle ${where}`;
 
-    if (receiptCoversFilters) {
+    if (receiptEligible) {
       const serviceScope = query.includeBothServices
         ? combinedServices
         : spec.service === null
@@ -172,13 +172,16 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
           0::int AS "extraFullServiceCount"`;
 
       const page =
-        sort === "oldest" && spec.service === "full_service"
+        sort === "oldest" &&
+        spec.service === "full_service" &&
+        spec.minimumYear === null &&
+        spec.maximumYear === null
           ? fullServiceOldestPage(sql, access.hiddenSources, offset, hitsPerPage)
           : hits;
 
       result = sql`SELECT totals.*, CASE WHEN "nbHits" <= ${offset}::bigint
         THEN '[]'::json ELSE ${page} END AS hits FROM (
-        ${defaultCountRows(sql, access.hiddenSources, receiptTotals, exactCounts)}
+        ${defaultCountRows(sql, access.hiddenSources, receiptTotals, exactCounts, spec)}
       ) totals`;
     } else if (
       (sort === "newest" || yearSort) &&

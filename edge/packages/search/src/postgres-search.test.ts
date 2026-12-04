@@ -173,6 +173,29 @@ test("buyer counts follow source visibility across receipt invalidation and miss
   );
 });
 
+test("bounded years exclude unknown and out-of-range vehicles even with a valid count receipt", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const bounded = { ...browse, minimumYear: 1900, maximumYear: 2027, hitsPerPage: 0 };
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT bounded_years`;
+          expect((yield* search(bounded)).nbHits).toBe(records.length);
+
+          for (const year of [null, 1899, 2028]) {
+            yield* sql`UPDATE search.vehicle SET year=${year} WHERE vin='1TEST000000000001'`;
+            expect((yield* search(bounded)).nbHits).toBe(records.length - 1);
+          }
+
+          yield* sql`ROLLBACK TO SAVEPOINT bounded_years`;
+        }),
+      );
+    }),
+  );
+});
+
 test("a single exact make word preserves the filtered count and paid page", async () => {
   const access = { tier: "lite", hiddenSources: ["allied"] } as const;
   const spec = { ...browse, makes: ["Toyota", "TOYOTA"], page: 1, hitsPerPage: 10 };
