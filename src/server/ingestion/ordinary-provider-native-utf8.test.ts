@@ -33,7 +33,11 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
     import { tritownPagePath } from "./src/server/ingestion/tritown-target.ts";
     import { tritownTestContext, tritownTestPage } from "./src/server/ingestion/tritown-test-fixtures.ts";
     import { streamTritownInventoryWithRequestGate } from "./src/server/ingestion/tritown-connector.ts";
-    const hosts = new Set([new URL(TRITOWN_ORIGIN).hostname, new URL(SANDW_ORIGIN).hostname, new URL(WEBERBROTHERS_ORIGIN).hostname, new URL(FENIX_ORIGIN).hostname]);
+    import { fetchIPullUPullCatalog } from "./src/server/ingestion/ipullupull-client.ts";
+    import { IPULLUPULL_EXPORT_URL, IPULLUPULL_ORIGIN } from "./src/server/ingestion/ipullupull-controls.ts";
+    import { readByotPage } from "./src/server/ingestion/byot-client.ts";
+    import { BYOT_ARRIVALS_URL, BYOT_ORIGIN } from "./src/server/ingestion/byot-directory.ts";
+    const hosts = new Set([new URL(IPULLUPULL_ORIGIN).hostname, new URL(BYOT_ORIGIN).hostname, new URL(TRITOWN_ORIGIN).hostname, new URL(SANDW_ORIGIN).hostname, new URL(WEBERBROTHERS_ORIGIN).hostname, new URL(FENIX_ORIGIN).hostname]);
     const dir = mkdtempSync(join(tmpdir(), "jyi-native-utf8-"));
     const cert = join(dir, "cert.pem"), key = join(dir, "key.pem");
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -57,6 +61,8 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
       [SANDW_OWNER,sandw.owner], [SANDW_CATALOG,sandw.scope], [SANDW_API,sandw.opening],
       [SANDW_API,"\\uFEFF"+sandw.closing], [SANDW_OWNER,sandw.owner+"\\n"],
     ].map(([target,text]) => ({target, yard:SANDW_YARD.code, cookie:"", content:Buffer.from(text)}));
+    const csv = {target:IPULLUPULL_EXPORT_URL, cookie:"", content:readFileSync("src/server/ingestion/fixtures/ipullupull-sample.csv")};
+    const arrivals = {target:BYOT_ARRIVALS_URL, yard:"1123", cookie:"", content:Buffer.from("[]")};
     const expected = [
       {target:WEBERBROTHERS_CATALOG, yard:WEBERBROTHERS_YARD.code, cookie:"", content:listing},
       {target:weberbrothersFixturePost.url, yard:WEBERBROTHERS_YARD.code, cookie:"", content:detail},
@@ -67,6 +73,7 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
       {target:TRITOWN_ORIGIN+tritownPagePath(1,"6a9d8ed595"),yard:TRITOWN_YARD.code,cookie:"",content:Buffer.concat([bom,Buffer.from(tritownTestPage(1,2))])},
       {target:TRITOWN_ORIGIN+tritownPagePath(2,"6a9d8ed595"),yard:TRITOWN_YARD.code,cookie:"",content:Buffer.from(tritownTestPage(2,2))},
     ];
+    const documents = [...expected, csv, arrivals];
     const received = [];
     let sandwReads = 0;
     const server = createServer({cert:ca, key:readFileSync(key)}, (req, res) => {
@@ -75,11 +82,13 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
       received.push({target, cookie});
       const body = new URL(target).origin === SANDW_ORIGIN
         ? sandwPages[sandwReads++ % sandwPages.length].content
-        : expected.find(row => row.target === target && row.cookie === cookie)?.content;
+        : documents.find(row => row.target === target && row.cookie === cookie)?.content;
       if (!body) { res.writeHead(404); res.end(); return; }
       const encoded = gzipSync(body);
-      const json = target === SANDW_API || req.url.startsWith("/?wpcm-ajax=");
-      res.writeHead(200, {"content-type":json?"application/json":"text/html","content-encoding":"gzip","content-length":encoded.length});
+      if (target === BYOT_ARRIVALS_URL) assert.equal(req.headers.location, arrivals.yard);
+      const json = target === BYOT_ARRIVALS_URL || target === SANDW_API || req.url.startsWith("/?wpcm-ajax=");
+      const type = target === IPULLUPULL_EXPORT_URL ? "text/csv" : json ? "application/json" : "text/html";
+      res.writeHead(200, {"content-type":type,"content-encoding":"gzip","content-length":encoded.length});
       res.end(encoded);
     });
     await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
@@ -97,6 +106,16 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
     const step = {runId:"00000000-0000-4000-8000-000000000001", stepId:"fixture", attempt:1};
     const gate = request => request;
     const providers = [
+      {source:"ipullupull", origin:IPULLUPULL_ORIGIN, expected:[csv], crawl:async () => {
+        const rows = await Effect.runPromise(fetchIPullUPullCatalog(gate));
+        assert.equal(rows.length,4);
+        return rows;
+      }},
+      {source:"byot", origin:BYOT_ORIGIN, expected:[arrivals], crawl:async () => {
+        const text = await Effect.runPromise(readByotPage(BYOT_ARRIVALS_URL,arrivals.yard,gate));
+        assert.deepEqual(JSON.parse(text),[]);
+        return text;
+      }},
       {source:"weberbrothers", origin:WEBERBROTHERS_ORIGIN, expected:expected.slice(0,2), crawl:async () => {
         const catalog = parseWeberbrothersCatalog(await Effect.runPromise(fetchWeberbrothersPage(WEBERBROTHERS_CATALOG,gate)),WEBERBROTHERS_CATALOG);
         const donor = parseWeberbrothersDetail(await Effect.runPromise(fetchWeberbrothersPage(weberbrothersFixturePost.url,gate)),weberbrothersFixturePost);
@@ -174,8 +193,8 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
           rejectsAltered(attempts => { delete attempts[2].document.nativeUtf8; }, /native UTF-8 evidence/);
           rejectsAltered(attempts => { attempts[3].yard = "other"; }, /invalid wire or body evidence/);
         }
-        assert(stored.attempts.every(({yard,document: _body, ...attempt}) =>
-          yard && !JSON.stringify(attempt).includes("fnx_location")));
+        assert(stored.attempts.every(({yard,document: _body, ...attempt}, index) =>
+          yard === expected[index].yard && !JSON.stringify(attempt).includes("fnx_location")));
       }
     } finally {
       globalThis.fetch = original;
