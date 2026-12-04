@@ -1,3 +1,4 @@
+import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { PgClient, PgMigrator } from "@effect/sql-pg";
@@ -103,6 +104,7 @@ const migrate = PgMigrator.run({
     "40_source_pause": createSourcePause,
     "41_partsgalore_day": createPartsGaloreDay,
     "42_vehicle_observation": createVehicleObservation,
+    "43_packed_search_cards": addPackedSearchCards,
   }),
 });
 
