@@ -39,8 +39,8 @@ export type DutchersPage = z.infer<typeof DutchersPageSchema>;
 
 /**
  * One page of a year order. Its own Next and Last links set the listing's
- * extent; `total` is the store page counter, checked within one item (see
- * `HtpListing`).
+ * extent; `total` is the store page counter, checked within
+ * `HtpListing.storeTolerance` (see `HtpListing`).
  */
 export function parseDutchersCatalog(
   raw: string,

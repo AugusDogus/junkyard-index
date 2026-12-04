@@ -154,7 +154,7 @@ export function htpAdvance(cursor: HtpCursor, raw: string): HtpCursor {
       if (parseHtpStore(raw, s) !== cursor.total)
         throw new HtpCensusDrift(`HTP ${s.code} closing store count changed`);
       // The counter held through the census, so a listing that still sits
-      // more than one item from it is not turnover.
+      // more than its tolerance from it is not turnover.
       htpExtent(s, cursor.pages, cursor.total);
       const completed = [
         ...cursor.completed,

@@ -189,15 +189,18 @@ describe("Dutcher heavy division complete native census", () => {
 
   test("requires both full orders and the independent total despite repeated native page destinations", () => {
     expect(() => dutchersRoster(pages().slice(0, 24))).toThrow("page");
-    // The store count cross-checks the listing within one item.
-    expect(() => dutchersExtent(pages(), 589)).toThrow(
-      "only a 1-item difference is tolerated",
+    // The store count cross-checks the listing within the larger of 5 items
+    // and 2% of the counter: 12 items for both 575 and 574.
+    expect(dutchersExtent(pages(), 575).items).toBe(587);
+    expect(() => dutchersExtent(pages(), 574)).toThrow(
+      "only a 12-item difference (the larger of 5 items and 2% of the store count) is tolerated",
     );
     expect(roster()).toHaveLength(587);
     expect(dutchersHash(roster())).toBe(
       dutchersHash(dutchersRoster(pages(true))),
     );
-    // Last follows the store counter, so it is checked with that counter.
+    // Last follows the listing; a target that fits neither the listing nor
+    // the store counter rejects.
     const moved = parseDutchersCatalog(
       raw(2).replaceAll("page=24", "page=23"),
       "DESC",
@@ -206,7 +209,7 @@ describe("Dutcher heavy division complete native census", () => {
     );
     expect(moved.last).toBe(23);
     expect(() => dutchersExtent([moved, ...pages().slice(1)], 587)).toThrow(
-      "Last pagination disagrees with the store count",
+      "Last pagination disagrees with the listing and the store count",
     );
     expect(() =>
       parseDutchersCatalog(raw(2).replace("</html>", ""), "DESC", 1, 587),
@@ -355,7 +358,7 @@ describe("Dutcher heavy division complete native census", () => {
     expect(emitted).toBe(0);
   });
 
-  test("checks closing traversal Last links against the store count", async () => {
+  test("checks closing traversal Last links against the listing and the store count", async () => {
     const input = reader((body, index) =>
       index === 50 ? body.replaceAll("page=24", "page=23") : body,
     );
@@ -366,7 +369,9 @@ describe("Dutcher heavy division complete native census", () => {
           emitted += vehicles.length;
         }),
       ),
-    ).rejects.toThrow("Last pagination disagrees with the store count");
+    ).rejects.toThrow(
+      "Last pagination disagrees with the listing and the store count",
+    );
     expect(emitted).toBe(0);
   });
 
