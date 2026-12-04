@@ -130,18 +130,11 @@ function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
-    const { where, order, filtered, receiptCoversFilters } = yield* vehicleSelection(
-      spec,
-      hiddenSources,
-    );
-
+    const { where, order, receiptCoversFilters } = yield* vehicleSelection(spec, hiddenSources);
     const exact = sql`SELECT count(*)::integer FROM search.vehicle ${where}`;
+    let count = exact;
 
-    let count = filtered
-      ? exact
-      : sql`SELECT coalesce(sum(vehicles),0)::integer FROM search.facet_count`;
-
-    if (receiptCoversFilters && filtered) {
+    if (receiptCoversFilters) {
       const total =
         spec.service === null
           ? sql`coalesce(sum(vehicles),0)::integer`
