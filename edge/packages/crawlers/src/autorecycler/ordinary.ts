@@ -41,6 +41,7 @@ const manifest = Schema.Struct({
   legacyRunId: uuid,
   sourceRunId: Schema.NonEmptyString,
   startedAt: timestamp,
+  commitStartedAt: Schema.optionalKey(timestamp),
   publishedAt: timestamp,
   checkpoints: Schema.NonEmptyArray(digest).check(Schema.isMaxLength(120)),
   yards: Schema.Array(yardOracle).check(Schema.isMinLength(2), Schema.isMaxLength(2)),
@@ -231,6 +232,9 @@ export function replayArioOrdinary(
           value.sourceRunId !== `${release.legacyRunId}:autorecycler` ||
           autoRecyclerDay(value.startedAt) !== release.day ||
           value.startedAt > value.publishedAt ||
+          (value.commitStartedAt !== undefined &&
+            (value.commitStartedAt < value.startedAt ||
+              value.commitStartedAt > value.publishedAt)) ||
           JSON.stringify(codes) !== JSON.stringify([...arioScopedCodes].sort())
         )
           throw Error("Ario archive differs from its scope, winning source run or ordinary clock.");
@@ -287,6 +291,8 @@ export function replayArioOrdinary(
               attempt.receivedAt < attempt.sentAt ||
               (attempt.finishedAt !== null && attempt.finishedAt < attempt.receivedAt) ||
               attempt.receivedAt > oracle.publishedAt ||
+              (oracle.commitStartedAt !== undefined &&
+                (attempt.finishedAt ?? attempt.receivedAt) > oracle.commitStartedAt) ||
               attempt.sentAt < receivedAt + 2200
             )
               throw Error("Ario physical send violates the ordinary wait or attempt clock.");

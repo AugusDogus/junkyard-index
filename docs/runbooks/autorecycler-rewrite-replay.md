@@ -41,8 +41,12 @@ separately and carries no publication authority.
 After the ordinary parent publishes an accepted source run, download the
 private `ario-ordinary/v1/<ordinary-run-id>/` objects into an access-restricted
 directory including its `yard/` subdirectories. Run
-`bun scripts/rewrite/close-ario-ordinary.ts <ordinary-run-id> <local-proof-dir> <private-output-dir>`
-from the ordinary producer branch with a read-only Turso connection. The closer
+`bun scripts/rewrite/close-ario-ordinary.ts <ordinary-run-id> <local-proof-dir> <private-output-dir> --publication-clock`
+from the clock-aware ordinary producer with a read-only Turso connection. The
+closer seals the original commit claim from the accepted parent ledger. A
+legacy manifest can still replay its windows or return its committed receipt.
+Reseal it from the original ledger and use a fresh candidate UUID before
+starting a new publication. The closer
 uses the winning cursor hashes to order all rank checkpoint receipts. It
 requires an accepted one-run ledger, both yard hashes, and the original closing
 checkpoint. The resulting manifest and checkpoints belong under the same

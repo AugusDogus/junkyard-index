@@ -36,6 +36,11 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
 
       if (existing !== null) return yield* Schema.decodeUnknownEffect(receipt)(existing);
       const { source, day, runId } = identity;
+
+      if (source === "autorecycler" && !plan.ordinaryClock)
+        return yield* conflict(
+          "Reseal the accepted Ario run with --publication-clock before publishing. Its staged plan lacks the ordinary commit claim.",
+        );
       // Match the existing publisher's lock order before resolving owners or search facets.
       yield* sql`LOCK TABLE inventory.publication_bootstrap,inventory.crawl_publication,inventory.accepted_census_baseline,
       inventory.vehicle_departure,inventory.yard_arrival_baseline,inventory.vin_decode_cache,inventory.yard,
@@ -48,9 +53,15 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
         ms: number;
       }>`SELECT floor(extract(epoch FROM clock_timestamp())*1000)::float8 AS ms`;
 
+      const clock = plan.ordinaryClock;
+
       if (
         !time ||
         time.ms < plan.startedAt ||
+        (clock !== undefined &&
+          (clock.commitStartedAt < plan.startedAt ||
+            clock.publishedAt < clock.commitStartedAt ||
+            clock.publishedAt > time.ms)) ||
         previous.publishedAt >= plan.startedAt ||
         prior !== plan.priorAccepted ||
         new Date(plan.startedAt).toISOString().slice(0, 10) !== day
@@ -126,7 +137,7 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
         return yield* conflict(
           "A staged VIN is still owned by a preserved yard. Resolve its ownership before publishing.",
         );
-      yield* reconcileCensusYards(plan, time.ms);
+      yield* reconcileCensusYards(plan, clock?.commitStartedAt ?? time.ms);
 
       const [seen] = yield* sql<{
         n: number;

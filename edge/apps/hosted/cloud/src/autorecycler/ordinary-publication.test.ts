@@ -23,7 +23,9 @@ import { arioLocationCode, ARIO_CUSTOMER_YARDS } from "@junkyard-index/crawlers/
 import { Effect, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import {
+  censusPartDigest,
   openSourceCensus,
+  previousSourceCensus,
   publishSourceCensus,
   seedSourceCensusBaseline,
   stageSourceCensusPart,
@@ -40,7 +42,15 @@ const fixture = (name: string) =>
     new URL("../../../../../../src/server/ingestion/fixtures/ario/" + name, import.meta.url),
   );
 
-async function recordReplay(early = false, lostClosing = false) {
+async function recordReplay({
+  early = false,
+  lostClosing = false,
+  claim = "recorded",
+}: {
+  early?: boolean;
+  lostClosing?: boolean;
+  claim?: "recorded" | "missing" | "early" | "late";
+} = {}) {
   const configs = ARIO_CUSTOMER_YARDS.filter((yard) =>
     arioScopedCodes.includes(arioLocationCode(yard)),
   );
@@ -232,12 +242,15 @@ async function recordReplay(early = false, lostClosing = false) {
 
   checkpoint({ closed: true }, [rank(0, true)], 1);
 
+  const claims = { recorded: clock, early: asOf, late: clock + 1001, missing: undefined };
+
   const manifest = encode({
     day,
     legacyRunId,
     sourceRunId: legacyRunId + ":autorecycler",
     startedAt: asOf,
-    publishedAt: clock,
+    commitStartedAt: claims[claim],
+    publishedAt: clock + 1000,
     checkpoints: recordsInOrder,
     yards: yards.map(({ oracle }) => oracle),
   });
@@ -266,8 +279,16 @@ test("replays archived original Ario windows after the ordinary persisted 429 wa
 });
 
 test("holds an early wire retry and a missing original closing checkpoint", async () => {
-  await expect(recordReplay(true)).rejects.toThrow("ordinary wait");
-  await expect(recordReplay(false, true)).rejects.toThrow();
+  await expect(recordReplay({ early: true })).rejects.toThrow("ordinary wait");
+  await expect(recordReplay({ lostClosing: true })).rejects.toThrow();
+});
+
+test("reads historical windows and validates the ordinary commit claim when sealed", async () => {
+  const { replay } = await recordReplay({ claim: "missing" });
+  expect(replay.oracle.commitStartedAt).toBeUndefined();
+  expect(replay.yards).toHaveLength(2);
+  await expect(recordReplay({ claim: "early" })).rejects.toThrow("attempt clock");
+  await expect(recordReplay({ claim: "late" })).rejects.toThrow("ordinary clock");
 });
 
 const postgres = process.env.TEST_PG_SOCKET;
@@ -277,6 +298,7 @@ test.skipIf(!postgres)(
   async () => {
     if (!postgres) throw Error("Expected the disposable Postgres socket.");
     const { release, replay } = await recordReplay();
+    const legacy = await recordReplay({ claim: "missing" });
     const unchanged = "ordinary-unqualified";
     const untouchedVin = "1234567890123";
     const counts = replay.yards.map(({ code, vehicles }) => ({ code, accepted: vehicles.length }));
@@ -300,6 +322,13 @@ test.skipIf(!postgres)(
           sha256: hash("ordinary predecessor"),
           yards: [...counts, { code: unchanged, accepted: 1 }],
         });
+
+        const held = yield* Effect.flip(
+          prepareArioOrdinaryPublication(legacy.release, legacy.replay),
+        );
+
+        expect(held.message).toContain("--publication-clock");
+
         const { plan, parts } = yield* prepareArioOrdinaryPublication(release, replay);
         expect(plan.yards.find(({ code }) => code === unchanged)?.disposition).toBe("preserved");
 
@@ -331,6 +360,69 @@ test.skipIf(!postgres)(
       AND location_code=${unchanged} AND missing_since_at IS NULL`;
 
         expect(preserved).toEqual([{ vin: untouchedVin }]);
+        const clock = plan.ordinaryClock;
+
+        if (!clock) throw Error("Expected the archived commit and publication times.");
+        expect((yield* previousSourceCensus("autorecycler")).publishedAt).toBe(clock.publishedAt);
+        const [firstPart, ...tail] = parts;
+        const first = firstPart?.vehicles[0];
+        const changed = firstPart?.vehicles[1];
+
+        if (!firstPart || !first || !changed) throw Error("Expected two fixture listings.");
+
+        const nextClaim = clock.commitStartedAt + 86_400_000;
+        const priorSeen = clock.commitStartedAt;
+        // One explicit observation and one absent vehicle still inside the three-day grace period.
+        const missingAt = nextClaim - 3 * 86_400_000 + 1;
+        yield* sql`INSERT INTO inventory.vehicle
+          SELECT (jsonb_populate_record(v,jsonb_build_object('vin',t.vin,'first_seen_at',1,
+            'last_seen_at',1,'missing_since_at',${missingAt}::bigint,'missing_run_count',1))).*
+          FROM inventory.vehicle v CROSS JOIN (VALUES ('EXPLICIT'),('ABSENT')) t(vin) WHERE v.vin=${first.vin}`;
+        yield* sql`UPDATE inventory.vehicle SET color='outdated fixture color' WHERE vin=${changed.vin}`;
+
+        const head = {
+          ...firstPart,
+          observed: [...firstPart.observed, { vin: "EXPLICIT", locationCode: first.locationCode }],
+        };
+
+        const next = {
+          ...id,
+          day: "2026-11-16",
+          runId: "second-ordinary",
+          closureSha256: hash("second ordinary"),
+        };
+
+        yield* openSourceCensus({
+          ...plan,
+          ...next,
+          startedAt: asOf + 86_400_000,
+          ordinaryClock: { commitStartedAt: nextClaim, publishedAt: nextClaim + 1000 },
+          priorAccepted: accepted,
+          parts: [censusPartDigest(head), ...tail.map(censusPartDigest)],
+        });
+
+        for (const part of [head, ...tail]) yield* stageSourceCensusPart(next, part);
+        const second = yield* publishSourceCensus(next);
+        expect(yield* publishSourceCensus(next)).toEqual(second);
+        expect(
+          yield* sql`SELECT last_seen_at::float8 AS seen, observed_at::float8 AS observed
+          FROM inventory.vehicle JOIN inventory.vehicle_observation USING(vin) WHERE vin=${first.vin}`,
+        ).toEqual([{ seen: priorSeen, observed: nextClaim }]);
+        expect(
+          yield* sql`SELECT vin,last_seen_at::float8 AS seen,missing_since_at AS missing FROM inventory.vehicle
+          WHERE vin IN (${changed.vin},'EXPLICIT') ORDER BY vin`,
+        ).toEqual(
+          [changed.vin, "EXPLICIT"].sort().map((vin) => ({ vin, seen: nextClaim, missing: null })),
+        );
+        expect(
+          yield* sql`SELECT missing_since_at::float8 AS missing,missing_run_count AS count
+          FROM inventory.vehicle WHERE vin='ABSENT'`,
+        ).toEqual([{ missing: missingAt, count: 2 }]);
+        expect(
+          (yield* Effect.flip(
+            sql`UPDATE inventory.vehicle SET last_seen_at=${priorSeen} WHERE vin=${first.vin}`,
+          )).message,
+        ).toBeDefined();
         console.info(
           JSON.stringify({
             accepted,
