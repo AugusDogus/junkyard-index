@@ -28,6 +28,7 @@
     "./vinplus-roster": "./src/vinplus/roster.ts",
     "./calton-census": "./src/calton/census.ts",
     "./calton-ordinary": "./src/calton/ordinary.ts",
+    "./partsgalore-snapshot": "./src/partsgalore/snapshot.ts",
     "./army-snapshot": "./src/army/snapshot.ts",
     "./army-test-support": "./src/army/catalog.test-support.ts",
     "./single-catalog-source": "./src/single-catalog/source.ts",

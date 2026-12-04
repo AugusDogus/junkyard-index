@@ -16,7 +16,8 @@
         "alchemy.pratt.ts",
         "alchemy.northwest.ts",
         "alchemy.single-catalog.ts",
-        "alchemy.army.ts"
+        "alchemy.army.ts",
+        "alchemy.partsgalore.ts"
       ]
     },
     "apps/hosted/cloud/web": {
