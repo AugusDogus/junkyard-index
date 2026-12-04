@@ -5,7 +5,7 @@ import PublicLayout from "../layouts/PublicLayout.astro";
 const button = "board-step inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap border px-4 py-2 text-sm font-medium outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-focus active:translate-y-px";
 ---
 <PublicLayout mainClass="shell flex-1 pt-8 pb-24 sm:pt-12 sm:pb-32" returnPath={null}>
-  <SiteHead slot="head" pageTitle="Page not found" notFound />
+  <SiteHead slot="head" pageTitle="Page not found" robots="noindex" />
   <div class="mx-auto max-w-xl py-12 text-center">
     <p class="text-muted-foreground text-sm">404</p>
     <h1 class="mt-2 text-3xl font-medium tracking-tight text-balance">We couldn't find that page</h1>
