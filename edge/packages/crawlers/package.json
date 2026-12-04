@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./fenix-terminal": "./src/fenix/census.ts",
+    "./fenix-yards": "./src/fenix/yards.ts",
     "./pyp-daily": "./src/pyp/daily.ts",
     "./hollander-source": "./src/hollanderstores/source.ts",
     "./hollander-census": "./src/hollanderstores/census.ts",

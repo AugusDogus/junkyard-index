@@ -75,3 +75,25 @@ test("Hollander uses only accepted yard floors and requires an explicit disposit
     true,
   );
 });
+
+test("Fenix requires its four physical yards and at least 1,531 accepted VINs", () => {
+  const candidate = Schema.decodeUnknownSync(CensusPlan)({
+    ...plan,
+    source: "fenix",
+    priorAccepted: 1531,
+    yards: ["elmira", "binghamton", "east-syracuse", "moultrie"].map((code) => ({
+      code,
+      disposition: "accepted",
+    })),
+    expected: { raw: 3062, processed: 1531, rejected: 0, unique: 1531 },
+  });
+
+  expect(fails(candidate)).toBe(false);
+  expect(fails({ ...candidate, expected: { ...candidate.expected, unique: 1530 } })).toBe(true);
+  expect(
+    fails({
+      ...candidate,
+      yards: [{ code: "other", disposition: "accepted" }, ...candidate.yards.slice(1)],
+    }),
+  ).toBe(true);
+});
