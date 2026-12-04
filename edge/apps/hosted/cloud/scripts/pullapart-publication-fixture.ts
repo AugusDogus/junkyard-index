@@ -107,7 +107,8 @@ export const publicationFixtures = (run: PullapartRun) => {
 
 export function baselineFixture(run: PullapartRun) {
   const runId = "legacy-test";
-  const path = "ingestion-runs/" + runId + "/pullapart/inventory.json.gz";
+  const prefix = "ingestion-runs/" + runId + "/pullapart/";
+  const path = prefix + "chunk.json-AbCd1234.gz";
 
   const blob = gzipSync(
     JSON.stringify({
@@ -124,7 +125,11 @@ export function baselineFixture(run: PullapartRun) {
     acceptanceStatus: "accepted",
     publishedAt: run.startedAt - 86_400_000,
     uniqueVehicles: 2,
-    snapshotChunks: [path],
+    snapshotChunks: [
+      prefix + "checkpoint-state/state.json.gz",
+      path,
+      prefix + "checkpoint-state/state.json-XyZ123.gz",
+    ],
     chunks: [{ path, sha256: sha(blob) }],
     yardChecks: pullapartYardIds.map((id) => ({
       source: "pullapart",
