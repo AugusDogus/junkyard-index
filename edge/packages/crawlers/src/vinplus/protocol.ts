@@ -112,6 +112,57 @@ export function parseVinplusYearSearch(
   return [...response.matches];
 }
 
+export type VinplusPair = { make: string; model: string };
+
+export function vinplusPairQuery(scope: VinplusScope, pair: VinplusPair, location: string | null) {
+  return {
+    yard_id: scope.yardId,
+    year_min: null,
+    year_max: null,
+    make: pair.make,
+    model: pair.model,
+    language: "en",
+    location_id: location,
+  };
+}
+
+export function parseVinplusPairSearch(
+  raw: string,
+  scope: VinplusScope,
+  pair: VinplusPair,
+  maximumStocks: number,
+  duplicates: "reject" | "retain" = "reject",
+) {
+  const response = Schema.decodeUnknownSync(
+    Schema.fromJsonString(
+      Schema.Struct({
+        success: Schema.Literal(true),
+        match_count: Schema.Natural.check(Schema.isLessThanOrEqualTo(maximumStocks)),
+        matches: Schema.Array(recordSchema(scope)).check(Schema.isMaxLength(maximumStocks)),
+        search_criteria: Schema.Struct({
+          yard_id: Schema.Literal(scope.yardId),
+          year_min: Schema.Null,
+          year_max: Schema.Null,
+          make: Schema.Literal(pair.make),
+          model: Schema.Literal(pair.model),
+        }),
+      }),
+    ),
+    responseOptions,
+  )(raw);
+
+  if (response.match_count !== response.matches.length)
+    throw new Error("VinPlus exact search count differs from the returned records.");
+
+  if (
+    duplicates === "reject" &&
+    new Set(response.matches.map(({ stock }) => stock)).size !== response.matches.length
+  )
+    throw new Error("VinPlus exact search returned an ambiguous duplicate stock.");
+
+  return response.matches;
+}
+
 const count = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10_000 }));
 
 const analytics = Schema.decodeUnknownSync(

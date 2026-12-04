@@ -16,6 +16,7 @@
         "alchemy.pratt.ts",
         "alchemy.chesterfield.ts",
         "alchemy.vinplus.ts",
+        "alchemy.vinplus-public.ts",
         "scripts/build-chesterfield-publisher.ts",
         "scripts/build-vinplus-publisher.ts"
       ]
