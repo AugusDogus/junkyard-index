@@ -14,10 +14,11 @@
     "boundaries": "depcruise --config .dependency-cruiser.cjs .",
     "check": "bun run lint && bun run format:check && bun run boundaries && knip && bun run typecheck && bun run test",
     "typecheck": "tsc --noEmit",
-    "test": "bun test ./packages ./apps"
+    "test": "bun test ./packages ./apps ./scripts"
   },
   "devDependencies": {
     "@oxlint/plugins": "1.83.0",
+    "@swc/core": "1.16.22",
     "@types/bun": "1.4.1",
     "dependency-cruiser": "18.9.0",
     "knip": "6.49.0",
