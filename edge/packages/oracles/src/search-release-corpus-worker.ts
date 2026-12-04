@@ -7,6 +7,7 @@ import {
   WorkerPage,
 } from "./candidate-slot.ts";
 import { EXPIRES, HOUR_MS, WINDOW_START } from "./hourly-shadow-inputs.ts";
+import { readPrivateCorpusPage } from "./private-corpus-page.ts";
 import { pinned } from "./search-release-corpus-data.ts";
 
 export const Fingerprint = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
@@ -50,6 +51,43 @@ const invocation = Schema.Struct({
   }),
 });
 
+// Workers Logs and live Tail expose the same fetch invocation in different envelopes.
+const liveTail = Schema.Struct({
+  eventTimestamp: instant,
+  scriptName: Schema.String,
+  scriptVersion: Schema.Struct({ id: deployment }),
+  truncated: Schema.Literal(false),
+  outcome: Schema.Literal("ok"),
+  event: Schema.Struct({
+    request: Schema.Struct({
+      url: Schema.String,
+      method: Schema.Literal("POST"),
+      headers: Schema.Struct({
+        "cf-ray": Schema.String.check(Schema.isPattern(/^[a-f0-9]{16}$/u)),
+      }),
+    }),
+    response: Schema.Struct({ status: Schema.Literal(200) }),
+  }),
+});
+
+function readInvocation(bytes: string) {
+  const record = Schema.decodeUnknownSync(
+    Schema.fromJsonString(Schema.Union([invocation, liveTail])),
+  )(bytes);
+
+  if ("$workers" in record) return record;
+
+  return {
+    timestamp: record.eventTimestamp,
+    $workers: {
+      requestId: record.event.request.headers["cf-ray"],
+      scriptName: record.scriptName,
+      scriptVersion: record.scriptVersion,
+      event: record.event,
+    },
+  };
+}
+
 export const CorpusWorker = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("slot"), reply: PinnedFile }),
   Schema.Struct({ kind: Schema.Literal("http"), transcript: PinnedFile, invocation: PinnedFile }),
@@ -88,8 +126,15 @@ function httpRequest(raw: typeof rawHttp.Type) {
   return { spec: { ...spec, ...pagination }, hidden: [...new Set(access.hiddenSources)].sort() };
 }
 
-export function readCorpusWorker(worker: typeof CorpusWorker.Type, requestKey: string) {
+export function readCorpusWorker(
+  worker: typeof CorpusWorker.Type,
+  requestKey: string,
+  inventoryIdentities?: readonly string[],
+) {
   if (worker.kind === "slot") {
+    if (inventoryIdentities)
+      throw Error("Inventory identity evidence belongs to a private HTTP replay.");
+
     const bytes = pinned(worker.reply);
     const reply = Schema.decodeUnknownSync(Schema.fromJsonString(CandidateReply))(bytes, strict);
 
@@ -104,6 +149,7 @@ export function readCorpusWorker(worker: typeof CorpusWorker.Type, requestKey: s
     return {
       identity: ["slot", reply.windowStart, reply.index, reply.buyerSha256, reply.slot].join("/"),
       workerVersion: reply.workerVersion,
+      invokedAt: null,
       startedAt: reply.startedAt,
       finishedAt: reply.finishedAt,
       result: reply.result,
@@ -115,9 +161,7 @@ export function readCorpusWorker(worker: typeof CorpusWorker.Type, requestKey: s
     strict,
   );
 
-  const log = Schema.decodeUnknownSync(Schema.fromJsonString(invocation))(
-    pinned(worker.invocation),
-  );
+  const log = readInvocation(pinned(worker.invocation));
 
   const event = log.$workers;
   const at = Schema.is(Schema.Natural)(log.timestamp) ? log.timestamp : Date.parse(log.timestamp);
@@ -133,11 +177,15 @@ export function readCorpusWorker(worker: typeof CorpusWorker.Type, requestKey: s
     new URL(http.url).hostname.split(".")[0] !== event.scriptName
   )
     throw Error("The HTTP response and Cloudflare invocation disagree.");
-  const result = Schema.decodeUnknownSync(Schema.fromJsonString(rawPage))(http.responseBody);
+
+  const result = inventoryIdentities
+    ? readPrivateCorpusPage(http.responseBody, inventoryIdentities)
+    : Schema.decodeUnknownSync(Schema.fromJsonString(rawPage))(http.responseBody);
 
   return {
     identity: "ray/" + ray,
     workerVersion: event.scriptVersion.id,
+    invokedAt: at,
     startedAt: http.startedAt,
     finishedAt: http.finishedAt,
     result,

@@ -44,10 +44,6 @@ const transcript = Schema.fromJsonString(
 
 const sent = Schema.fromJsonString(Schema.Struct({ access: BuyerAccess }));
 
-const invocationTime = Schema.fromJsonString(
-  Schema.Struct({ timestamp: Schema.Union([Schema.Natural, Schema.String]) }),
-);
-
 function rosterHash(scope: string, access: BuyerAccess, vins: readonly string[]) {
   // Only the eligible VINs of this effective query and buyer scope participate.
   return digest(JSON.stringify([scope, access.tier, [...vins].sort()]));
@@ -207,13 +203,9 @@ function compare(source: Source, candidate: Candidate, approvedVersions: readonl
         // buyer request separately establishes which tier the Worker evaluated.
         if (access.tier !== source.access?.tier) throw Error();
 
-        const rawAt = Schema.decodeUnknownSync(invocationTime)(
-          candidate.worker.invocation.bytes,
-        ).timestamp;
+        const at = measured.invokedAt;
 
-        const at = Schema.is(Schema.Natural)(rawAt) ? rawAt : Date.parse(rawAt);
-
-        if (!Number.isFinite(new Date(at).getTime())) throw Error();
+        if (at === null || !Number.isFinite(new Date(at).getTime())) throw Error();
 
         return { measured, at, candidateResponseSha256: digest(http.responseBody) };
       },

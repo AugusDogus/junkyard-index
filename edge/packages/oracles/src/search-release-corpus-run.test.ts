@@ -147,6 +147,73 @@ test("standalone HTTP replay binds the raw response and grant to a single projec
   expect(await run(archive([{ request, worker, sql: json(sql) }]))).toMatchObject([
     { state: "passed", orderedVins: [vin] },
   ]);
+
+  const serial = "DemoKey1979";
+  const identity = digest(JSON.stringify([serial, "row52", "yard-7", 1979]));
+
+  const listingWorker = {
+    ...worker,
+    transcript: json({
+      ...raw,
+      responseBody: JSON.stringify({
+        nbHits: 1,
+        hits: [
+          { objectID: serial, vin: serial, source: "row52", locationCode: "yard-7", year: 1979 },
+        ],
+      }),
+    }),
+  };
+
+  const listingSql = {
+    ...sql,
+    indexed: [serial],
+    independent: { ...sql.independent, sha256: searchRosterHash([serial]) },
+  };
+
+  const known = { ...listingSql, inventoryIdentities: [identity] };
+
+  expect(await run(archive([{ request, worker: listingWorker, sql: json(known) }]))).toMatchObject([
+    { state: "passed", orderedVins: [serial] },
+  ]);
+  await expect(
+    run(archive([{ request, worker: listingWorker, sql: json(listingSql) }])),
+  ).rejects.toThrow("Dedicated corpus");
+  await expect(run(archive([{ request, worker: slot, sql: json(known) }]))).rejects.toThrow(
+    "Dedicated corpus",
+  );
+  expect(
+    await run(
+      archive([{ request, worker: listingWorker, sql: json({ ...known, indexed: [vin] }) }]),
+    ),
+  ).toMatchObject([{ state: "failed" }]);
+
+  const tail = {
+    scriptName,
+    scriptVersion: { id: workerVersion },
+    eventTimestamp: now,
+    outcome: "ok",
+    truncated: false,
+    event: {
+      request: { url, method: "POST", headers: { "cf-ray": traceId } },
+      response: { status: 200 },
+    },
+  };
+
+  const fromTail = (input: typeof tail) =>
+    run(archive([{ request, worker: { ...worker, invocation: json(input) }, sql: json(sql) }]));
+
+  expect(await fromTail(tail)).toMatchObject([{ state: "passed", orderedVins: [vin] }]);
+  await expect(fromTail({ ...tail, truncated: true })).rejects.toThrow("Dedicated corpus");
+  await expect(fromTail({ ...tail, eventTimestamp: now - 1 })).rejects.toThrow("Dedicated corpus");
+  await expect(
+    fromTail({
+      ...tail,
+      event: {
+        ...tail.event,
+        request: { ...tail.event.request, headers: { "cf-ray": "b".repeat(16) } },
+      },
+    }),
+  ).rejects.toThrow("Dedicated corpus");
   await expect(
     run(
       archive([
