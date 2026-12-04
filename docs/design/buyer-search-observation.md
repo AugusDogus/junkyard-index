@@ -60,7 +60,8 @@ At 1,475 physical searches, a 48-hour window models **$0.15** in usage, or **$1.
 The browser and signed-in server reader each require an explicit December 5
 00:00 UTC start. Capture stops December 7 at 00:00 UTC. The source exports,
 receipt sink and candidate relay each require their own December 5 credential.
-Every hourly receipt carries its window, including during the overlapping
+The December 5 relay pins its own Worker version. Every hourly receipt
+carries its window, including during the overlapping
 retention periods. The archive commands accept the exact UTC start as their
 last argument. Omitting it selects the original December 1 archive.
 
