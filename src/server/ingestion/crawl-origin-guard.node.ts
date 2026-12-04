@@ -100,3 +100,33 @@ test("Army aliases are fenced for exactly the enrolled UTC day", (t) => {
     process.env = prior;
   }
 });
+
+test("Detroit can enroll on one of Army's retained dates", (t) => {
+  let day = "2026-12-04";
+  t.mock.method(Date.prototype, "toISOString", () => day + "T07:00:00.000Z");
+  const prior = process.env;
+  process.env = {
+    ...prior,
+    VERCEL_ENV: "production",
+    ARMY_SCHEDULED_DAYS: "2026-12-04,2026-12-05,2026-12-06",
+    PARTSGALORE_SCHEDULED_DAYS: "2026-12-05",
+  };
+  delete process.env.ARMY_ORDINARY_DAY;
+  delete process.env.URGIIS_ORDINARY_SENDERS;
+  try {
+    const army = ["armysauto.com", "www.armysauto.com"];
+    const detroit = ["parts-galore.com", "www.parts-galore.com"];
+    assert.deepEqual([...protectedCrawlHosts()].sort(), army);
+    day = "2026-12-05";
+    assert.deepEqual(
+      [...protectedCrawlHosts()].sort(),
+      [...army, ...detroit].sort(),
+    );
+    day = "2026-12-06";
+    assert.deepEqual([...protectedCrawlHosts()].sort(), army);
+    day = "2026-12-07";
+    assert.deepEqual([...protectedCrawlHosts()], []);
+  } finally {
+    process.env = prior;
+  }
+});
