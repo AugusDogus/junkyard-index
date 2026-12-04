@@ -19,11 +19,13 @@ port=$(docker inspect --format '{{(index (index .NetworkSettings.Ports "5432/tcp
 export TEST_CANDIDATE_PG="postgresql://postgres@127.0.0.1:$port/postgres"
 PG_MIGRATION_URL="$TEST_CANDIDATE_PG" bun run --cwd ../../apps/hosted/cloud migrate
 db=(docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres)
-starts=(2026-12-01T00:00:00Z 2026-12-03T00:00:00Z)
-roles=(jyi_buyer_witness_dec01 jyi_buyer_witness_dec03)
+starts=(2026-12-01T00:00:00Z 2026-12-03T00:00:00Z 2026-12-05T00:00:00Z)
+roles=(jyi_buyer_witness_dec01 jyi_buyer_witness_dec03 jyi_buyer_witness_dec05)
 # Keep the original unparameterized stdin invocation for the first window.
 "${db[@]}" < candidate-reader.sql
-"${db[@]}" -v window_start="${starts[1]}" < candidate-reader.sql
+for start in "${starts[@]:1}"; do
+  "${db[@]}" -v window_start="$start" < candidate-reader.sql
+done
 for file in candidate-reader.sql candidate-reader-grants.sql; do
   if rejected=$("${db[@]}" -v window_start=2026-12-02T00:00:00Z < "$file" 2>&1); then
     echo "Unregistered window accepted by $file." >&2

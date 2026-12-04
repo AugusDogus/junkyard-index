@@ -7,7 +7,8 @@
 \endif
 SELECT reader FROM (VALUES
   ('2026-12-01T00:00:00Z', 'jyi_buyer_witness_dec01'),
-  ('2026-12-03T00:00:00Z', 'jyi_buyer_witness_dec03')
+  ('2026-12-03T00:00:00Z', 'jyi_buyer_witness_dec03'),
+  ('2026-12-05T00:00:00Z', 'jyi_buyer_witness_dec05')
 ) AS windows(starts, reader)
 WHERE starts = :'window_start'
 \gset candidate_
