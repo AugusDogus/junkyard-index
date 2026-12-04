@@ -1,4 +1,4 @@
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import {
   ingestionRun,
@@ -17,24 +17,44 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Read yard, owner visibility, and the newest accepted source publication in one statement.
 export async function readKilleenPublication(db: LibSQLDatabase, now: number) {
-  const newest = db
-    .select({ at: sql`max(${SourcePublication.publishedAt})` })
-    .from(ingestionSourceRun)
-    .innerJoin(ingestionRun, eq(ingestionRun.id, ingestionSourceRun.runId))
-    .where(
-      and(
-        eq(ingestionSourceRun.source, SOURCE),
-        sql`${ingestionSourceRun.startedAt} > ${now - SOURCE_FRESHNESS_LOOKBACK_DAYS * DAY_MS}`,
-        SourcePublication.acceptedSql,
-      ),
-    );
+  const newest = db.$with("latest_killeen_source_publication").as(
+    db
+      .select({
+        runId: ingestionRun.id,
+        sourcePublishedAt: SourcePublication.publishedAt,
+        sourceStartedAt: ingestionSourceRun.startedAt,
+        sourceStatus: ingestionSourceRun.status,
+        inventoryOutcome: ingestionRun.inventoryOutcome,
+        sourceCount: ingestionSourceRun.uniqueVehicles,
+        commitStartedAt: ingestionRun.commitStartedAt,
+      })
+      .from(ingestionSourceRun)
+      .innerJoin(ingestionRun, eq(ingestionRun.id, ingestionSourceRun.runId))
+      .where(
+        and(
+          eq(ingestionSourceRun.source, SOURCE),
+          sql`${ingestionSourceRun.startedAt} > ${now - SOURCE_FRESHNESS_LOOKBACK_DAYS * DAY_MS}`,
+          SourcePublication.acceptedSql,
+        ),
+      )
+      .orderBy(desc(SourcePublication.publishedAt), desc(ingestionRun.id))
+      .limit(1),
+  );
   const [yard] = await db
+    .with(newest)
     .select({
       count: yardInventory.vehicleCount,
       publishedAt: yardInventory.lastPublishedAt,
       checkedAt: yardCheck.lastCheckedAt,
+      lastArrivalAt: yardCheck.lastArrivalAt,
       summaryHash: yardSummary.contentHash,
-      sourcePublishedAt: sql<number | null>`(${newest})`,
+      runId: newest.runId,
+      sourcePublishedAt: newest.sourcePublishedAt,
+      sourceStartedAt: newest.sourceStartedAt,
+      sourceStatus: newest.sourceStatus,
+      inventoryOutcome: newest.inventoryOutcome,
+      sourceCount: newest.sourceCount,
+      commitStartedAt: newest.commitStartedAt,
     })
     .from(yardInventory)
     .innerJoin(
@@ -53,6 +73,7 @@ export async function readKilleenPublication(db: LibSQLDatabase, now: number) {
       ),
     )
     .leftJoin(sourceControl, eq(yardInventory.source, sourceControl.source))
+    .innerJoin(newest, sql`true`)
     .where(
       and(
         eq(yardInventory.source, SOURCE),
@@ -64,17 +85,22 @@ export async function readKilleenPublication(db: LibSQLDatabase, now: number) {
         ),
       ),
     );
-  if (
-    !yard?.publishedAt ||
-    !yard.checkedAt ||
-    typeof yard.sourcePublishedAt !== "number"
-  )
+  if (!yard?.publishedAt || !yard.checkedAt || !yard.sourcePublishedAt)
     return null;
   return {
     count: yard.count,
     yardPublishedAt: yard.publishedAt.getTime(),
-    sourcePublishedAt: yard.sourcePublishedAt,
+    sourcePublishedAt: yard.sourcePublishedAt.getTime(),
     checkedAt: yard.checkedAt.getTime(),
     summaryHash: yard.summaryHash,
+    lastArrivalAt: yard.lastArrivalAt?.getTime() ?? null,
+    ordinaryRun: {
+      runId: yard.runId,
+      startedAt: yard.sourceStartedAt.getTime(),
+      commitStartedAt: yard.commitStartedAt?.getTime() ?? null,
+      sourceStatus: yard.sourceStatus,
+      inventoryOutcome: yard.inventoryOutcome,
+      count: yard.sourceCount,
+    },
   };
 }
