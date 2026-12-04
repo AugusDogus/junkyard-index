@@ -110,7 +110,7 @@ export function transformGopullitVehicle(
 
   return {
     vin,
-    source: "gopullit",
+    source: "gopullit" as const,
     year,
     make: normalizeCanonicalMake(record.make),
     model,

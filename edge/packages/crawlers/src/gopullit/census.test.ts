@@ -62,6 +62,9 @@ test("replays winning pages, retains the first VIN and corroborates chunk member
     availableDate: "2026-08-17T00:00:00.000Z",
     imageUrl: "https://gopullit.com/car.jpg",
   });
+  expect(out.processed).toBe(12);
+  expect(out.skipped).toBe(1);
+  expect(out.emitted).toBe(2);
   expect(out.duplicateRecords).toBe(10);
 });
 

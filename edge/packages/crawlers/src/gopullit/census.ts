@@ -71,6 +71,7 @@ export const replayGopullit = Effect.fnUntraced(function* <E, R>(
   let pages = 0;
   let processed = 0;
   let skipped = 0;
+  let emitted = 0;
   let terminal = false;
 
   for (const chunk of manifest.chunks) {
@@ -126,6 +127,8 @@ export const replayGopullit = Effect.fnUntraced(function* <E, R>(
         "Go Pull-It VINs or yard assignments differ from the winning checkpoint.",
       );
 
+    emitted += members.size;
+
     for (const [vin, vehicle] of members) if (!vehicles.has(vin)) vehicles.set(vin, vehicle);
   }
 
@@ -147,6 +150,7 @@ export const replayGopullit = Effect.fnUntraced(function* <E, R>(
     pages,
     processed,
     skipped,
+    emitted,
     duplicateRecords: processed - skipped - vehicles.size,
   };
 });
