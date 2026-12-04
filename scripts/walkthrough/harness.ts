@@ -242,7 +242,8 @@ async function guardContext(
   await context.route(
     (url) =>
       url.origin === new URL(run.baseUrl).origin &&
-      SAME_ORIGIN_TELEMETRY.test(url.pathname),
+      (url.pathname === "/api/search-observations" ||
+        SAME_ORIGIN_TELEMETRY.test(url.pathname)),
     (route) => route.fulfill({ status: 204, body: "" }),
   );
   await context.route(
