@@ -29,6 +29,8 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
     SELECT location_code,vin FROM inventory.vehicle WHERE source=${plan.source} AND location_code IN(
       SELECT v->>'code' FROM jsonb_array_elements(${JSON.stringify(plan.yards)}::jsonb) v WHERE v->>'disposition'='accepted')
     UNION SELECT code,vin FROM inventory.source_census_observation WHERE ${key}`;
+  // Pull-A-Part yard closures contain full listings and no observation-only VINs.
+  const explicitlyObservedVins = plan.source === "pullapart" ? new Set<string>() : undefined;
   const affected = new Map<string, { code: string; source: string }>();
 
   for (const entry of plan.yards) {
@@ -63,6 +65,7 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
       const change = yield* reconcileYardInventory(
         {
           yards: [yard.data],
+          explicitlyObservedVins,
           vehicles,
           observedVins: members.filter((m) => m.present).map((m) => m.vin),
         },

@@ -75,6 +75,8 @@ const program = Effect.gen(function* () {
   yield* sql`INSERT INTO inventory.vehicle(vin,source,location_code,year,make,model,location_name,state,state_abbr,lat,lng,first_seen_at,first_sighting,last_seen_at,missing_since_at,missing_run_count)
     SELECT vin,source,code,2004,'Ford','Focus','Fixture','Ohio','OH',41,-81,2,'yard_backfill',3,missing,CASE WHEN missing IS NULL THEN 0 ELSE 1 END
     FROM (VALUES ('3-00002','row52','other',NULL::bigint),('3-00004','pullapart','4',NULL),('gone','pullapart','3',NULL),('expired','pullapart','3',10)) j(vin,source,code,missing)`;
+  yield* sql`INSERT INTO inventory.vehicle(vin,source,location_code,year,make,model,source_make,source_model,color,stock_number,engine,trim,transmission,available_date,location_name,location_city,state,state_abbr,lat,lng,details_url,row,first_seen_at,first_sighting,last_seen_at,missing_run_count)
+    VALUES('3-00007','pullapart','3',2004,'Ford','Focus','Ford','Focus','Red','7','2.0L','SE','Automatic','2026-11-29T00:00:00Z','Pull-A-Part 3','Akron','Ohio','OH',41,-81,'https://example.invalid/inventory','A',2,'arrival',3,0)`;
   yield* sql`INSERT INTO inventory.vehicle_departure VALUES('3-00003','pullapart','3',2004,'Ford','Focus',NULL,1,'arrival',${run.startedAt - 1000},${run.startedAt - 1000})`;
   yield* sql`INSERT INTO inventory.yard_arrival_baseline VALUES('pullapart','3',1)`;
   yield* projectSearchRows(sql`inventory.vehicle v`);
@@ -104,11 +106,17 @@ const program = Effect.gen(function* () {
   ok(
     yield* sql<{
       ok: boolean;
-    }>`SELECT count(*)=4 AND max(last_seen_at)=3 AS ok FROM inventory.vehicle`,
+    }>`SELECT count(*)=5 AND max(last_seen_at)=3 AS ok FROM inventory.vehicle`,
   );
-  ok(yield* sql<{ ok: boolean }>`SELECT count(*)=4 AS ok FROM search.vehicle`);
+  ok(yield* sql<{ ok: boolean }>`SELECT count(*)=5 AS ok FROM search.vehicle`);
 
   const result = yield* publishPullapart(opened);
+
+  assert.deepEqual(
+    yield* sql`SELECT v.last_seen_at::float8 AS listed, o.observed_at::float8 AS observed
+      FROM inventory.vehicle v JOIN inventory.vehicle_observation o USING(vin) WHERE v.vin='3-00007'`,
+    [{ listed: 3, observed: result.committedAt }],
+  );
 
   const unique = new Set(
     [...artifacts.values()].flatMap((x) => x.closure.vehicles.map((v) => v.vin)),
@@ -127,7 +135,7 @@ const program = Effect.gen(function* () {
   ok(
     yield* sql<{
       ok: boolean;
-    }>`SELECT location_code='3' AND first_seen_at=2 AND missing_since_at IS NULL AS ok FROM inventory.vehicle WHERE vin='3-00004'`,
+    }>`SELECT location_code='3' AND first_seen_at=2 AND last_seen_at=${result.committedAt} AND missing_since_at IS NULL AS ok FROM inventory.vehicle WHERE vin='3-00004'`,
   );
   ok(
     yield* sql<{
