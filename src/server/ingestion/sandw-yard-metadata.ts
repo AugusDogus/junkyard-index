@@ -4,6 +4,14 @@ export const SANDW_ORIGIN = "https://www.sandwauto.com";
 export const SANDW_CATALOG = SANDW_ORIGIN + "/inventory-search";
 export const SANDW_OWNER = SANDW_ORIGIN + "/locations/u-pull";
 export const SANDW_API = SANDW_ORIGIN + "/api/inventory/vehicles";
+export const SANDW_CENSUS_REQUESTS: readonly string[] = [
+  SANDW_OWNER,
+  SANDW_CATALOG,
+  SANDW_API,
+  SANDW_API,
+  SANDW_OWNER,
+];
+
 export type SandwYard = Omit<Yard, "source"> & { source: "sandw" };
 
 // Official U-Pull address, matched exactly by the Census address geocoder.

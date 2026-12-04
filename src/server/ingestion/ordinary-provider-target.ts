@@ -18,6 +18,7 @@ import {
   WEBERBROTHERS_ORIGIN,
   WEBERBROTHERS_YARD,
 } from "./weberbrothers-yard-metadata";
+import { SANDW_CENSUS_REQUESTS, SANDW_YARD } from "./sandw-yard-metadata";
 
 const truckSuppliers = new Map<string, ReadonlySet<string>>([
   ["cstruck", new Set(["7131988"])],
@@ -62,6 +63,14 @@ export function ordinaryProviderTargetAllowed(
     );
 
   if (url.origin !== origin) return false;
+
+  if (source === "sandw")
+    return (
+      method === "GET" &&
+      !hasBody &&
+      yard === SANDW_YARD.code &&
+      SANDW_CENSUS_REQUESTS.includes(target)
+    );
 
   if (source === "weberbrothers")
     return (
