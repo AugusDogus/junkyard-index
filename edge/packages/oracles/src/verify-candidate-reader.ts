@@ -76,9 +76,8 @@ await Effect.runPromise(
 
     yield* sql`ALTER ROLE ${role} VALID UNTIL 'infinity'`;
     const extended = yield* Effect.result(attest);
-    yield* observationPeriod.label === "dec01"
-      ? sql`ALTER ROLE ${role} VALID UNTIL '2026-12-06T00:00:00Z'`
-      : sql`ALTER ROLE ${role} VALID UNTIL '2026-12-08T00:00:00Z'`;
+    const expiry = new Date(observationPeriod.expires).toISOString();
+    yield* sql`ALTER ROLE ${role} VALID UNTIL ${sql.literal("'" + expiry + "'")}`;
     assert.ok(Result.isFailure(extended) && extended.failure instanceof CaptureFailed);
     yield* attest;
 
