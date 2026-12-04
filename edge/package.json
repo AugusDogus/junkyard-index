@@ -15,7 +15,7 @@
     "boundaries": "depcruise --config .dependency-cruiser.cjs .",
     "check": "bun run build:dashboard && bun run lint && bun run format:check && bun run boundaries && knip && bun run typecheck && bun run test && bun run build:marketing && bun run assemble:site && bun run --cwd apps/hosted/cloud check:marketing-build && bun run --cwd apps/hosted/cloud check:stricker-stage",
     "typecheck": "tsc --noEmit",
-    "test": "bun test ./packages ./apps",
+    "test": "bun test ./packages ./apps ./scripts",
     "test:mutation": "stryker run stryker.search.json",
     "build:dashboard": "bun run --cwd apps/hosted/cloud/web build",
     "build:site": "bun run build:marketing && bun run build:dashboard && bun run assemble:site",
@@ -30,6 +30,13 @@
     "oxfmt": "0.68.0",
     "oxlint": "1.83.0",
     "typescript": "7.0.2"
+  },
+  "packageExtensions": {
+    "dependency-cruiser@18.9.0": {
+      "dependencies": {
+        "typescript": "6.0.3"
+      }
+    }
   },
   "patchedDependencies": {
     "alchemy@2.0.0-beta.80": "patches/alchemy@2.0.0-beta.80.patch",

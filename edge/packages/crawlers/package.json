@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./gopullit-yards": "./src/gopullit/yards.ts",
+    "./gopullit-catalog": "./src/gopullit/census.ts",
     "./row52-native": "./src/row52-native.ts",
     "./row52-catalog": "./src/row52-catalog.ts",
     "./pyp-daily": "./src/pyp/daily.ts",

@@ -1,3 +1,4 @@
+import { GOPULLIT_LOCATIONS } from "@junkyard-index/crawlers/gopullit-yards";
 import { PICKAPARTVA_YARD_CODES } from "@junkyard-index/crawlers/pickapartva-yard";
 import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
 import { Schema } from "effect";
@@ -16,6 +17,7 @@ const sourceFloors = {
   pullapart: 5_000,
   hollanderstores: 25_359,
   pickapartva: 2_474,
+  gopullit: 500,
 } satisfies Record<typeof CensusSource.Type, number>;
 
 export function sourceQuality(plan: CensusPlan, latest: number | null) {
@@ -37,6 +39,9 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
 
   if (
     !accepted.size ||
+    (plan.source === "gopullit" &&
+      (plan.yards.length !== GOPULLIT_LOCATIONS.length ||
+        GOPULLIT_LOCATIONS.some(({ code }) => !accepted.has(code)))) ||
     (plan.source === "pickapartva" &&
       (plan.yards.length !== PICKAPARTVA_YARD_CODES.length ||
         PICKAPARTVA_YARD_CODES.some((code) => !accepted.has(code)))) ||

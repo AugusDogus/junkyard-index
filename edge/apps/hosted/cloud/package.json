@@ -5,6 +5,8 @@
   "sideEffects": false,
   "main": "./alchemy.run.ts",
   "scripts": {
+    "publish:gopullit-day": "bun scripts/publish-gopullit-day.ts",
+    "replay:gopullit": "bun scripts/replay-gopullit-catalog.ts",
     "build:pickapartva-publisher": "bun scripts/build-pickapartva-publisher.ts",
     "publish:row52-day": "bun scripts/publish-row52-day.ts",
     "check:stricker-stage": "python3 scripts/check-stricker-lock.py && bun scripts/check-stricker-stage.ts",

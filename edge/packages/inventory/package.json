@@ -22,6 +22,7 @@
     "./yard-detail-route": "./src/yard-detail-route.ts",
     "./yard-context": "./src/yard-context.ts",
     "./yard-path": "./src/yard-path.ts",
+    "./yard-name": "./src/yard-name.ts",
     "./yard-page": "./src/yard-page.ts",
     "./search-card": "./src/search-card.ts",
     "./vehicle-destination": "./src/vehicle-destination.ts",
