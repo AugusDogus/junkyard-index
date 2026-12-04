@@ -15,6 +15,14 @@ export const openSourceCensus = Effect.fnUntraced(function* (input: CensusPlan) 
   const sql = yield* SqlClient.SqlClient;
   const yards = new Set(plan.yards.map((y) => y.code));
 
+  const explicit = plan.explicitlyObservedVins;
+
+  if (
+    (plan.source === "central") !== (explicit !== undefined) ||
+    (explicit && new Set(explicit).size !== explicit.length)
+  )
+    return yield* conflict("Central requires a distinct list of its explicit observations.");
+
   if (
     yards.size !== plan.yards.length ||
     new Date(plan.startedAt).toISOString().slice(0, 10) !== plan.day

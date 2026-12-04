@@ -1,3 +1,5 @@
+import { readCentralCensus } from "../central/census.ts";
+import { CENTRAL_YARD } from "../central/yard.ts";
 import { Effect } from "effect";
 import {
   type ModelCensusReader,
@@ -263,4 +265,9 @@ const jimsimport = Effect.fnUntraced(function* (
   return { ...snapshot, fingerprint, yard: JIMSIMPORT_YARD };
 });
 
-export const replayDirectModels = { aviation, scotts, jimsimport } as const;
+const central = (prior: PriorModelCensus, today: number, read: ModelCensusReader) =>
+  readCentralCensus(today, prior, read).pipe(
+    Effect.map((snapshot) => ({ ...snapshot, yard: CENTRAL_YARD })),
+  );
+
+export const replayDirectModels = { aviation, scotts, jimsimport, central } as const;
