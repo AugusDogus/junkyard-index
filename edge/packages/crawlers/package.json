@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./sandw-census": "./src/sandw/census.ts",
     "./pyp-daily": "./src/pyp/daily.ts",
     "./hollander-source": "./src/hollanderstores/source.ts",
     "./hollander-census": "./src/hollanderstores/census.ts",
