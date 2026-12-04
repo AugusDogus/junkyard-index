@@ -65,6 +65,7 @@ export function preparePrattPublication(
       startedAt: ordinary.startedAt,
       ordinaryClock: ordinary.ordinaryClock,
       priorAccepted,
+      explicitlyObservedVins: result.observedVins,
       parts: [censusPartDigest(first), ...rest.map(censusPartDigest)],
       yards: [{ code: yard.code, disposition: "accepted" }],
       expected: {

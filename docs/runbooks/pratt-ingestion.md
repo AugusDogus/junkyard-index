@@ -122,3 +122,12 @@ VINs and observed 6,016. The old publisher left the search count receipt
 invalid. The updated publisher stored a valid count of 5,988 for the isolated
 yard, published that count in the directory and returned the same receipt on a
 second publication of the run.
+
+Pratt preserves the listing timestamp when an accepted vehicle's fields are
+unchanged. Its separate observation timestamp records the ordinary commit claim.
+The archive's snapshot digest covers the explicit VIN claims from rejected
+records. The December 3 replay contained 28 such claims. With a populated
+predecessor, an unchanged listing kept its previous timestamp and acquired
+an observation at the ordinary commit claim. A completed older manifest
+returned the same receipt after the upgrade. An unfinished older manifest
+rejected the new plan, and a completed manifest rejected a changed prior count.

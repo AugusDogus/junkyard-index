@@ -17,7 +17,7 @@ export const openSourceCensus = Effect.fnUntraced(function* (input: CensusPlan) 
 
   if (
     (plan.explicitlyObservedVins !== undefined &&
-      (plan.source !== "calton" ||
+      ((plan.source !== "calton" && plan.source !== "pratt") ||
         new Set(plan.explicitlyObservedVins).size !== plan.explicitlyObservedVins.length)) ||
     yards.size !== plan.yards.length ||
     new Date(plan.startedAt).toISOString().slice(0, 10) !== plan.day
@@ -34,7 +34,7 @@ export const openSourceCensus = Effect.fnUntraced(function* (input: CensusPlan) 
         yield* sql`INSERT INTO inventory.source_census AS c(source,day,run_id,closure_sha256,plan)
     VALUES(${plan.source},${plan.day}::date,${plan.runId},${plan.closureSha256},${JSON.stringify(plan)}::jsonb)
     ON CONFLICT(source,day,run_id) DO UPDATE SET plan=c.plan WHERE c.plan=excluded.plan
-      OR (c.source='calton' AND c.receipt IS NOT NULL AND c.plan=excluded.plan-'explicitlyObservedVins') RETURNING 1`;
+      OR (c.source IN ('calton','pratt') AND c.receipt IS NOT NULL AND c.plan=excluded.plan-'explicitlyObservedVins') RETURNING 1`;
 
       if (opened.length !== 1)
         return yield* conflict(
