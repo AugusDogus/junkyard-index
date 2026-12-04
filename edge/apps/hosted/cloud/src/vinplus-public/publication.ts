@@ -7,7 +7,7 @@ import { conflict } from "../publication/source-policy.ts";
 export const preparePublicVinplusPublication = Effect.fnUntraced(function* (
   ...input: Parameters<typeof replayPublicVinplusArchive>
 ) {
-  const { vehicles, yards, presence, accounting, startedAt, ordinaryClock } =
+  const { vehicles, yards, presence, observedVins, accounting, startedAt, ordinaryClock } =
     yield* replayPublicVinplusArchive(...input);
 
   const [release] = input;
@@ -48,21 +48,23 @@ export const preparePublicVinplusPublication = Effect.fnUntraced(function* (
 
   const accepted = ({ code }: { code: string }) => ({ code, disposition: "accepted" as const });
 
+  const plan = {
+    ...release,
+    startedAt,
+    ordinaryClock,
+    parts: [censusPartDigest(first), ...rest.map(censusPartDigest)] as const,
+    yards: [accepted(yard), ...otherYards.map(accepted)] as const,
+    expected: {
+      raw: recordsProcessed,
+      processed: recordsProcessed,
+      rejected: recordsRejected,
+      unique: vehicles.length,
+      reportedDuplicates: duplicateVehicles,
+    },
+  };
+
   return {
     parts,
-    plan: {
-      ...release,
-      startedAt,
-      ordinaryClock,
-      parts: [censusPartDigest(first), ...rest.map(censusPartDigest)] as const,
-      yards: [accepted(yard), ...otherYards.map(accepted)] as const,
-      expected: {
-        raw: recordsProcessed,
-        processed: recordsProcessed,
-        rejected: recordsRejected,
-        unique: vehicles.length,
-        reportedDuplicates: duplicateVehicles,
-      },
-    },
+    plan: release.source === "pipes" ? { ...plan, explicitlyObservedVins: observedVins } : plan,
   };
 });
