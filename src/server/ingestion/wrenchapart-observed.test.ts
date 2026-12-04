@@ -115,29 +115,24 @@ test("private retention failure withholds evidence without retrying the yard", a
 });
 
 test("acceptance requires a complete same-day winning checkpoint chain", () => {
+  const day = "2026-12-03";
   const one = {
-    day: identity.day,
+    day,
     afterLocationId: 0,
     locationId: 2,
     sha256: "a".repeat(64),
   };
   const two = {
-    day: identity.day,
+    day,
     afterLocationId: 2,
     locationId: 4,
     sha256: "b".repeat(64),
   };
-  expect(acceptedWrenchApartChunks(identity.day, 2, [one, two])).toEqual([
-    one,
-    two,
-  ]);
-  expect(acceptedWrenchApartChunks(identity.day, 2, [one, null])).toBeNull();
-  expect(acceptedWrenchApartChunks(identity.day, 2, [two, one])).toBeNull();
+  expect(acceptedWrenchApartChunks(day, 2, [one, two])).toEqual([one, two]);
+  expect(acceptedWrenchApartChunks(day, 2, [one, null])).toBeNull();
+  expect(acceptedWrenchApartChunks(day, 2, [two, one])).toBeNull();
   expect(
-    acceptedWrenchApartChunks(identity.day, 2, [
-      one,
-      { ...two, day: "2026-12-04" },
-    ]),
+    acceptedWrenchApartChunks(day, 2, [one, { ...two, day: "2026-12-04" }]),
   ).toBeNull();
   expect(
     wrenchApartCaptureDay("2026-12-03", new Date("2026-12-03T20:00:00Z")),
