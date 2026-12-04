@@ -1,10 +1,15 @@
-import { Effect } from "effect";
+import { Duration, Effect, Option } from "effect";
+import {
+  PROVIDER_CHUNK_WALL_LIMIT,
+  ProviderChunkClock,
+} from "./provider-chunk-clock";
 import { z } from "zod";
 import {
   fetchHollanderstoresPage,
   hollanderstoresAttempt,
   hollanderstoresSeed,
   HollanderstoresProviderError,
+  type HollanderstoresRequestError,
 } from "./hollanderstores-client";
 import {
   HollanderstoresCursor,
@@ -44,12 +49,12 @@ export interface HollanderstoresOptions<E, R> {
     yard: HollanderstoresYard,
     pageNumber: number,
     phase: "opening" | "closing",
-  ) => Effect.Effect<string, HollanderstoresProviderError>;
+  ) => Effect.Effect<string, HollanderstoresRequestError>;
   decodeBatch: (
     vins: readonly string[],
   ) => Effect.Effect<
     Record<string, string | null>,
-    HollanderstoresProviderError
+    HollanderstoresRequestError
   >;
   onKnownMakes?: (makes: Readonly<Record<string, string>>) => void;
   loadKnownMakes?: (
@@ -142,9 +147,12 @@ export function streamHollanderstoresInventory<E, R>(
           Object.keys(current.decoded).length,
           Object.keys(current.decoded).length + 50,
         );
-        const response = yield* options.decodeBatch(needed);
+        const response = yield* options
+          .decodeBatch(needed)
+          .pipe(ProviderChunkClock.unlessDeferred(pagesProcessed > 0));
+        if (Option.isNone(response)) break;
         const decoded = yield* hollanderstoresAttempt("VIN batch values", () =>
-          decodedMakes.parse(response),
+          decodedMakes.parse(response.value),
         );
         next = yield* hollanderstoresAttempt(
           "VIN batch membership",
@@ -187,17 +195,25 @@ export function streamHollanderstoresInventory<E, R>(
         const pageNumber = current.pending
           ? current.pending.rows.length / 20 + 1
           : 1;
-        const raw = yield* options.readPage
+        const readPage = options.readPage
           ? options.readPage(
               yard,
               pageNumber,
               current.phase === "opening" ? "opening" : "closing",
             )
           : fetchHollanderstoresPage(yard, undefined, pageNumber);
+        const raw = yield* readPage.pipe(
+          ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
+        );
+        if (Option.isNone(raw)) break;
         next = yield* hollanderstoresAttempt(
           "complete native card view " + yard.code,
           (): HollanderstoresState | { phase: "failed"; errors: string[] } => {
-            const slice = parseHollanderstoresRoster(raw, yard, pageNumber);
+            const slice = parseHollanderstoresRoster(
+              raw.value,
+              yard,
+              pageNumber,
+            );
             if (current.pending && current.pending.total !== slice.total)
               throw new Error(
                 "Hollander Stores published total changed between list pages",
@@ -399,13 +415,12 @@ export function streamHollanderstoresInventory<E, R>(
       warnings: snapshot.warnings,
     };
   }).pipe(
-    Effect.timeoutFail({
-      duration: "20 minutes",
+    ProviderChunkClock.deadline({
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new HollanderstoresProviderError({
           operation: "chunk deadline",
-          cause:
-            "Twenty-minute deadline exceeded; retain the previous checkpoint",
+          cause: `The ${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} step allowance expired; retry from the previous checkpoint`,
         }),
     }),
   );
