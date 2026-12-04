@@ -19,6 +19,7 @@ const terms = Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z0-9]+$/u))
 
 export const SearchSpec = Schema.Struct({
   terms,
+  sort: Schema.optional(Schema.Literal("newest")),
   makes: values,
   models: values,
   yardNames: values,
@@ -61,10 +62,13 @@ export function vehicleSelection(
 
     if (spec.earliestArrival !== null) clauses.push(sql`arrival_ts >= ${spec.earliestArrival}`);
 
+    const beforeYears = clauses.length;
+
     if (spec.minimumYear !== null) clauses.push(sql`year >= ${spec.minimumYear}`);
 
     if (spec.maximumYear !== null) clauses.push(sql`year <= ${spec.maximumYear}`);
 
+    const yearClauses = clauses.length - beforeYears;
     const words = [];
     const exactWords = [];
     const penalties = [];
@@ -122,8 +126,11 @@ export function vehicleSelection(
     return {
       where,
       filtered: clauses.length > 0,
-      receiptCoversFilters: clauses.length === visibilityClauses,
-      order: sql`${typoOrder} ${phraseOrder} known DESC, arrival_ts DESC, vin`,
+      receiptEligible: clauses.length === visibilityClauses + yearClauses,
+      order:
+        spec.sort === "newest"
+          ? sql`known DESC, arrival_ts DESC, vin DESC`
+          : sql`${typoOrder} ${phraseOrder} known DESC, arrival_ts DESC, vin`,
     };
   });
 }
@@ -153,17 +160,17 @@ function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
-    const { where, order, receiptCoversFilters } = yield* vehicleSelection(spec, hiddenSources);
+    const { where, order, receiptEligible } = yield* vehicleSelection(spec, hiddenSources);
     const exact = sql`SELECT count(*)::integer FROM search.vehicle ${where}`;
     let count = exact;
 
-    if (receiptCoversFilters) {
+    if (receiptEligible) {
       const total =
         spec.service === null
           ? sql`coalesce(sum(vehicles),0)::integer`
           : sql`coalesce(sum(vehicles) FILTER (WHERE service IN (${spec.service},'both')),0)::integer`;
 
-      count = defaultCountRows(sql, hiddenSources, total, exact);
+      count = defaultCountRows(sql, hiddenSources, total, exact, spec);
     }
 
     // Both subqueries share the statement snapshot. ARRAY retains the page order

@@ -119,6 +119,30 @@ test("buyer grants apply source exclusions before counting, sorting and paging",
   expect(full.hits.map((r) => r.vin)).toEqual(ordered.slice(100, 200).map((r) => r.vin));
 });
 
+test("newest buyer pages take descending VINs within each arrival tie", async () => {
+  const visible = records
+    .filter((row) => row.source !== "allied")
+    .toSorted(
+      (a, b) =>
+        b.arrivalDateKnown - a.arrivalDateKnown ||
+        b.availableDateTs - a.availableDateTs ||
+        b.vin.localeCompare(a.vin),
+    );
+
+  const access = { tier: "lite", hiddenSources: ["allied"] } as const;
+
+  for (const page of [0, 1]) {
+    const result = await db.runPromise(
+      searchForBuyer(access, { ...browse, sort: "newest", page, hitsPerPage: 24 }),
+    );
+
+    expect(result.nbHits).toBe(visible.length);
+    expect(result.hits.map((row) => row.vin)).toEqual(
+      visible.slice(page * 24, (page + 1) * 24).map((row) => row.vin),
+    );
+  }
+});
+
 test("buyer counts follow source visibility across receipt invalidation and missing receipts", async () => {
   await db.runPromise(
     Effect.gen(function* () {
@@ -143,6 +167,29 @@ test("buyer counts follow source visibility across receipt invalidation and miss
           expect(yield* count).toEqual({ nbHits: visible - 1, hits: [] });
           expect(yield* unfiltered).toEqual({ nbHits: records.length - 1, hits: [] });
           yield* sql`ROLLBACK TO SAVEPOINT buyer_counts`;
+        }),
+      );
+    }),
+  );
+});
+
+test("bounded years exclude unknown and out-of-range vehicles even with a valid count receipt", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const bounded = { ...browse, minimumYear: 1900, maximumYear: 2027, hitsPerPage: 0 };
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT bounded_years`;
+          expect((yield* search(bounded)).nbHits).toBe(records.length);
+
+          for (const year of [null, 1899, 2028]) {
+            yield* sql`UPDATE search.vehicle SET year=${year} WHERE vin='1TEST000000000001'`;
+            expect((yield* search(bounded)).nbHits).toBe(records.length - 1);
+          }
+
+          yield* sql`ROLLBACK TO SAVEPOINT bounded_years`;
         }),
       );
     }),
@@ -597,7 +644,7 @@ test("paid dashboard pages retain every visible VIN in order and honor the catal
       (a, b) =>
         b.arrivalDateKnown - a.arrivalDateKnown ||
         b.availableDateTs - a.availableDateTs ||
-        a.vin.localeCompare(b.vin),
+        b.vin.localeCompare(a.vin),
     );
 
   const query = (raw: string, tier: "free" | "lite" | "full") =>
