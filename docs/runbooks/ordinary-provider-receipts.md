@@ -1,6 +1,6 @@
 # Ordinary provider receipts
 
-Central, Weber Brothers and Fenix retain the UTF-8 text their bounded
+Central, Weber Brothers, Fenix and S&W retain the UTF-8 text their bounded
 readers supply to their parsers. Undici diagnostics witness the original
 send, response status and completion on the same socket request.
 Archive capture adds no supplier traffic. Existing request gates, timeouts,
@@ -12,16 +12,19 @@ setting empty until the ordinary evidence window is explicitly requested.
 The enrolled sources are `central`, `pratt`, `northwest`, `partsgalore`,
 `army`, `weberbrothers`, `fenix`, `cstruck`, `dutchers`,
 `heavytruckparts`, `joliet`, `pickers`, `pipes`, `uwrench`, `aviation`,
-`scotts`, `jimsimport`, and `oem`. Northwest uses a Chrome DevTools request
+`scotts`, `sandw`, `jimsimport`, and `oem`. Northwest uses a Chrome DevTools request
 witness for its existing browser transport. Pratt uses validated-body hooks
 on its direct Node fetch. Calton uses its separate `CALTON_PASSIVE_CAPTURE=true`
 flag and existing writer. All collectors run inside the ordinary Workflow
 step. Existing crons and Vercel inventory ownership remain in place.
 
-Weber Brothers and Fenix also retain byte length, SHA-256 and BOM presence
+Weber Brothers, Fenix and S&W also retain byte length, SHA-256 and BOM presence
 for the original UTF-8 response content after HTTP content decoding.
 `ordinaryProviderUtf8` reconstructs those bytes from parser text.
 Fenix records the physical yard code to distinguish responses at shared URLs.
+S&W labels each GET with its Lithonia yard code. Replay requires the owner
+page, inventory scope, opening report, closing report and closing owner page
+in order. Each response must be HTTP 200 and carry its original byte digest.
 
 After the ordinary cursor checkpoint wins its guarded update, the collector
 addresses one gzip segment under
