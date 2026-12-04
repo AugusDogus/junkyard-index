@@ -10,10 +10,11 @@ import {
   type ProviderRequestGate,
 } from "./provider-http-client";
 import { IPULLUPULL_REQUEST_RETRY } from "./ipullupull-client";
+import { IPULLUPULL_DIRECTORY_URL as DIRECTORY_URL } from "./ipullupull-controls";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export type IPullUPullYard = Yard & { source: "ipullupull" };
-const DIRECTORY_URL = "https://ipullupull.com/locations/";
+
 const nonempty = Schema.String.pipe(
   Schema.filter((text) => text.trim().length > 0),
 );
@@ -198,6 +199,7 @@ function fetchMetadata(
   const context = `iPull-uPull yard metadata ${url}`;
   return fetchProviderText({
     url,
+    receipt: "native-utf8",
     yard,
     context,
     requestGate,

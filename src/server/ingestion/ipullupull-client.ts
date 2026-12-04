@@ -11,10 +11,16 @@ import {
   type ProviderRetryPolicy,
 } from "./provider-http-client";
 
-export const IPULLUPULL_INVENTORY_URL =
-  "https://ipullupull.com/inventory-pricing/";
-export const IPULLUPULL_EXPORT_URL = `${IPULLUPULL_INVENTORY_URL}?ipull_export=1&slug=inventory-pricing&type=inventory&format=csv`;
-export const IPULLUPULL_MAX_CATALOG_RECORDS = 20_000;
+import { verifiedProviderUtf8 } from "./ordinary-provider-receipts";
+import {
+  IPULLUPULL_EXPORT_URL,
+  IPULLUPULL_MAX_CATALOG_RECORDS,
+} from "./ipullupull-controls";
+export {
+  IPULLUPULL_EXPORT_URL,
+  IPULLUPULL_INVENTORY_URL,
+  IPULLUPULL_MAX_CATALOG_RECORDS,
+} from "./ipullupull-controls";
 export const IPULLUPULL_MAX_CATALOG_BYTES = IPULLUPULL_MAX_RESPONSE_BYTES;
 
 /**
@@ -107,6 +113,7 @@ export function parseIPullUPullCsv(text: string) {
 export function fetchIPullUPullCatalog(requestGate?: ProviderRequestGate) {
   return fetchProviderBody({
     url: IPULLUPULL_EXPORT_URL,
+    receipt: "native-utf8",
     context: "iPull-uPull CSV export",
     headers: { Accept: "text/csv" },
     requestGate,
@@ -130,7 +137,14 @@ export function fetchIPullUPullCatalog(requestGate?: ProviderRequestGate) {
           throw new Error(
             "Expected text/csv; inspect the endpoint for an error page or format change.",
           );
-        return await readIPullUPullResponseText(response, "CSV", signal);
+        return await readIPullUPullResponseText(
+          response,
+          "CSV",
+          signal,
+          undefined,
+          undefined,
+          verifiedProviderUtf8(response),
+        );
       } catch (cause) {
         throw new IPullUPullProviderError({ cause });
       }

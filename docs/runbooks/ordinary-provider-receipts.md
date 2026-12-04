@@ -151,3 +151,19 @@ page bytes under the run UUID. The accepted Turso cursor's
 snapshot digest. Verify the complete chain and the independent Worker result
 before publishing the parallel inventory. An archive failure withholds
 the native evidence while the ordinary crawl continues.
+
+## BYOT and iPull-uPull
+
+Use the guarded `byot` and `ipullupull` selectors for an authorized capture
+window. BYOT records the original Location yard code, exact owned arrivals
+and search URLs, and bounded UTF-8 bodies. iPull-uPull records the original
+directory, CSV, yard metadata and media reads under its existing atomic
+checkpoint. Its receipt allows up to 224 attempts, 64 MiB of parser input and
+96 MiB uncompressed for that checkpoint. BYOT uses the usual chunk limits.
+
+Use `bun scripts/rewrite/close-multi-yard-census.ts <source> <accepted-run-id>
+<download-root> <private-output-dir>` with read-only Turso access. Preserve
+full receipt paths below the download root. For a resumed BYOT run include
+the failed attempt's exact prefix receipts as well as the accepted suffix.
+A missing attempt or body holds candidate replay. Keep the manifests and
+batches private.

@@ -4,7 +4,6 @@ import {
   stripInventoryRawText,
 } from "./inventory-html";
 import {
-  IPULLUPULL_INVENTORY_URL,
   IPULLUPULL_MAX_CATALOG_RECORDS,
   IPULLUPULL_REQUEST_RETRY,
   IPullUPullProviderError,
@@ -17,7 +16,11 @@ import {
 import { hasHttpPaginationLink } from "./provider-http-pagination";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 
-const PAGE_SIZE = 96;
+import {
+  IPULLUPULL_MEDIA_PAGE_SIZE as PAGE_SIZE,
+  ipullUPullMediaUrl,
+} from "./ipullupull-controls";
+import { verifiedProviderUtf8 } from "./ordinary-provider-receipts";
 const Gallery = Schema.Array(Schema.Struct({ url: Schema.String }));
 export type IPullUPullMedia = {
   stock: string;
@@ -156,13 +159,9 @@ export function parseIPullUPullMediaPage(html: string, page: number) {
 }
 
 function fetchMediaPage(page: number, requestGate: ProviderRequestGate) {
-  const url = new URL(IPULLUPULL_INVENTORY_URL);
-  url.searchParams.set("ipull_inventory_pricing_perpage", String(PAGE_SIZE));
-  url.searchParams.set("ipull_inventory_pricing_sort", "stock_number");
-  url.searchParams.set("ipull_inventory_pricing_order", "asc");
-  url.searchParams.set("ipull_inventory_pricing_page", String(page));
   return fetchProviderBody({
-    url: url.href,
+    url: ipullUPullMediaUrl(page),
+    receipt: "native-utf8",
     context: `iPull-uPull media page ${page}`,
     requestGate,
     retry: IPULLUPULL_REQUEST_RETRY,
@@ -185,6 +184,9 @@ function fetchMediaPage(page: number, requestGate: ProviderRequestGate) {
             response,
             `media page ${page}`,
             signal,
+            undefined,
+            undefined,
+            verifiedProviderUtf8(response),
           ),
           page,
         );

@@ -1,5 +1,15 @@
 import { tritownTarget } from "./tritown-target";
 import { TRITOWN_ORIGIN, TRITOWN_YARD } from "./tritown-yard-metadata";
+import { BYOT_YARDS } from "./byot-configuration";
+import { BYOT_ARRIVALS_URL, BYOT_ORIGIN, BYOT_QUERIES } from "./byot-directory";
+import {
+  IPULLUPULL_DIRECTORY_URL,
+  IPULLUPULL_EXPORT_URL,
+  IPULLUPULL_MAX_CATALOG_RECORDS,
+  IPULLUPULL_MEDIA_PAGE_SIZE,
+  IPULLUPULL_ORIGIN,
+  ipullUPullMediaUrl,
+} from "./ipullupull-controls";
 import {
   vinplusPublicReceiptSource,
   vinplusPublicReceiptTarget,
@@ -21,6 +31,52 @@ import {
   WEBERBROTHERS_YARD,
 } from "./weberbrothers-yard-metadata";
 import { SANDW_CENSUS_REQUESTS, SANDW_YARD } from "./sandw-yard-metadata";
+
+const byotYards = new Set<string>(BYOT_YARDS.map(({ code }) => code));
+const byotQueries = new Set(
+  BYOT_QUERIES.map(({ make, model }) => JSON.stringify([make, model])),
+);
+
+function byotTarget(url: URL, yard: string | undefined) {
+  if (!yard || !byotYards.has(yard)) return false;
+  if (url.href === BYOT_ARRIVALS_URL) return true;
+  const make = url.searchParams.get("make");
+  const model = url.searchParams.get("model");
+  return (
+    make !== null &&
+    model !== null &&
+    byotQueries.has(JSON.stringify([make, model])) &&
+    url.href ===
+      BYOT_ORIGIN +
+        "/search/vehicles?" +
+        new URLSearchParams({ location: yard, make, model, source: "website" })
+  );
+}
+
+const ipullUPullYards = new Map(
+  ["fresno-ca", "pomona-ca", "sacramento-ca", "stockton-ca"].map((slug) => [
+    `/locations/${slug}/`,
+    `IPULLUPULL-${slug.toUpperCase()}`,
+  ]),
+);
+
+function ipullUPullTarget(url: URL, yard: string | undefined) {
+  if (yard !== undefined)
+    return !url.search && ipullUPullYards.get(url.pathname) === yard;
+  if (
+    url.href === IPULLUPULL_DIRECTORY_URL ||
+    url.href === IPULLUPULL_EXPORT_URL
+  )
+    return true;
+  const page = Number(url.searchParams.get("ipull_inventory_pricing_page"));
+  return (
+    Number.isInteger(page) &&
+    page >= 1 &&
+    page <=
+      Math.ceil(IPULLUPULL_MAX_CATALOG_RECORDS / IPULLUPULL_MEDIA_PAGE_SIZE) &&
+    url.href === ipullUPullMediaUrl(page)
+  );
+}
 
 const truckSuppliers = new Map<string, ReadonlySet<string>>([
   ["cstruck", new Set(["7131988"])],
@@ -83,6 +139,22 @@ export function ordinaryProviderTargetAllowed(
       SANDW_CENSUS_REQUESTS.includes(target)
     );
 
+  if (source === "byot")
+    return (
+      method === "GET" &&
+      !hasBody &&
+      origin === BYOT_ORIGIN &&
+      byotTarget(url, yard)
+    );
+
+  if (source === "ipullupull")
+    return (
+      method === "GET" &&
+      !hasBody &&
+      origin === IPULLUPULL_ORIGIN &&
+      ipullUPullTarget(url, yard)
+    );
+
   if (source === "weberbrothers")
     return (
       method === "GET" &&
@@ -136,5 +208,6 @@ export function ordinaryProviderCountsPage(
   method: "GET" | "POST",
 ) {
   if (source === "tritown") return typeof tritownTarget(target) === "number";
+  if (source === "ipullupull") return target === IPULLUPULL_EXPORT_URL;
   return vinplusPublicReceiptTarget(source, target, method) !== "guard";
 }

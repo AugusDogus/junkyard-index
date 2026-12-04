@@ -1,3 +1,5 @@
+import { BYOT_ORIGIN } from "./byot-directory";
+import { IPULLUPULL_ORIGIN } from "./ipullupull-controls";
 import { AVIATION_ORIGIN } from "./aviation-yard-metadata";
 import { JIMSIMPORT_ORIGIN } from "./jimsimport-yard-metadata";
 import { OEM_ORIGIN } from "./oem-html";
@@ -36,6 +38,8 @@ const ORIGINS = new Map([
   ["sandw", SANDW_ORIGIN],
   ["jimsimport", JIMSIMPORT_ORIGIN],
   ["oem", OEM_ORIGIN],
+  ["byot", BYOT_ORIGIN],
+  ["ipullupull", IPULLUPULL_ORIGIN],
 ]);
 
 export function providerReceiptEnabled(source: string): boolean {

@@ -1,6 +1,7 @@
 import {
   observeProviderDocument,
   retainProviderDocument,
+  verifiedProviderUtf8,
 } from "./ordinary-provider-receipts";
 import { fetchCrawlDocument } from "./crawl-traffic";
 import { Clock, Duration, Effect, Schedule, Schema } from "effect";
@@ -79,7 +80,7 @@ export interface ProviderRequestGate {
 type ProviderRequestParams = {
   url: string;
   /** Opt in only for a complete bounded UTF-8 parser input. */
-  receipt?: true;
+  receipt?: true | "native-utf8";
   yard?: string;
   context: string;
   method?: "GET" | "POST";
@@ -257,7 +258,13 @@ function sendProviderRequest<A>(
             params.yard,
           );
         const sent = params.receipt
-          ? observeProviderDocument(params.url, method, params.body, send)
+          ? observeProviderDocument(
+              params.url,
+              method,
+              params.body,
+              send,
+              params.yard,
+            )
           : send();
         return sent.then((response) => {
           // Headers can arrive just before an interruption lands, and then
@@ -383,7 +390,7 @@ export function fetchProviderBody<A>(
         onTimeout: () => timedOut(params.context, policy),
       }),
       Effect.tap((body) =>
-        params.receipt && typeof body === "string"
+        params.receipt === true && typeof body === "string"
           ? Effect.sync(() => retainProviderDocument(response, body))
           : Effect.void,
       ),
@@ -400,11 +407,26 @@ function readText(
   response: Response,
   signal: AbortSignal,
   observe: ProviderTextParams["onBodyBytes"],
+  capture?: ReturnType<typeof verifiedProviderUtf8>,
 ) {
-  if (!observe) return response.text();
+  if (!observe && !capture) return response.text();
   return response.arrayBuffer().then((buffer) => {
     const bytes = new Uint8Array(buffer);
-    if (!signal.aborted) observe(response, bytes);
+    if (!signal.aborted) {
+      observe?.(response, bytes);
+      if (capture) {
+        let text: string;
+        try {
+          text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch {
+          // Ordinary text decoding accepts replacement characters. Such a
+          // response has no exact UTF-8 receipt.
+          return new TextDecoder().decode(bytes);
+        }
+        capture(bytes, text);
+        return text;
+      }
+    }
     return new TextDecoder().decode(bytes);
   });
 }
@@ -428,7 +450,11 @@ export function fetchProviderText(
         const abort = () => reject(signal.reason);
         if (signal.aborted) return abort();
         signal.addEventListener("abort", abort, { once: true });
-        readText(response, signal, params.onBodyBytes)
+        const capture =
+          params.receipt === "native-utf8"
+            ? verifiedProviderUtf8(response)
+            : undefined;
+        readText(response, signal, params.onBodyBytes, capture)
           .then(resolve, (cause: unknown) =>
             reject(
               new Error(

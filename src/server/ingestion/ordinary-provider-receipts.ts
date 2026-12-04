@@ -12,8 +12,7 @@ import {
 } from "./ordinary-provider-target";
 
 import {
-  MAX_ORDINARY_PROVIDER_ATTEMPTS,
-  MAX_ORDINARY_PROVIDER_BODY_BYTES,
+  ordinaryProviderLimits,
   ordinaryProviderArchiveBytes,
   ordinaryProviderDigest as hash,
   ordinaryProviderDirectory,
@@ -64,7 +63,7 @@ export async function observeProviderBrowserDocument(
   if (
     scope.invalid ||
     !start ||
-    scope.attempts.length === MAX_ORDINARY_PROVIDER_ATTEMPTS ||
+    scope.attempts.length === ordinaryProviderLimits(scope.source).attempts ||
     !url ||
     url.href !== target ||
     url.origin !== scope.origin ||
@@ -100,7 +99,7 @@ export function observeProviderDocument(
   if (!scope) return send();
   if (
     scope.invalid ||
-    scope.attempts.length === MAX_ORDINARY_PROVIDER_ATTEMPTS ||
+    scope.attempts.length === ordinaryProviderLimits(scope.source).attempts ||
     !ordinaryProviderTargetAllowed(
       scope.source,
       scope.origin,
@@ -150,7 +149,10 @@ export function retainProviderDocument(
     return;
   }
   const size = nativeUtf8?.bytes ?? Buffer.byteLength(text);
-  if (size === 0 || scope.bytes + size > MAX_ORDINARY_PROVIDER_BODY_BYTES) {
+  if (
+    size === 0 ||
+    scope.bytes + size > ordinaryProviderLimits(scope.source).bodyBytes
+  ) {
     scope.invalid = true;
     return;
   }
