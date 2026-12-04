@@ -51,7 +51,7 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
     const sandw = JSON.parse(gunzipSync(readFileSync("src/server/ingestion/sandw-test-fixtures/native.json.gz")));
     const sandwPages = [
       [SANDW_OWNER,sandw.owner], [SANDW_CATALOG,sandw.scope], [SANDW_API,sandw.opening],
-      [SANDW_API,sandw.closing], [SANDW_OWNER,sandw.owner],
+      [SANDW_API,"\\uFEFF"+sandw.closing], [SANDW_OWNER,sandw.owner+"\\n"],
     ].map(([target,text]) => ({target, yard:SANDW_YARD.code, cookie:"", content:Buffer.from(text)}));
     const expected = [
       {target:WEBERBROTHERS_CATALOG, yard:WEBERBROTHERS_YARD.code, cookie:"", content:listing},
