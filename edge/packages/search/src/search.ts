@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { SqlClient, type Statement } from "effect/sql";
 
+import { distanceMeters, SearchRadius } from "./search-distance.ts";
 import { defaultCountRows } from "./default-count.ts";
 import { SearchPageRows, unpackSearchPage } from "./search-page.ts";
 import { wordQuery } from "./word-query.ts";
@@ -20,6 +21,8 @@ const terms = Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z0-9]+$/u))
 export const SearchSpec = Schema.Struct({
   terms,
   sort: Schema.optional(Schema.Literal("newest")),
+  radius: Schema.optionalKey(SearchRadius),
+  excludedSources: Schema.optionalKey(BuyerAccess.fields.hiddenSources),
   makes: values,
   models: values,
   yardNames: values,
@@ -46,6 +49,14 @@ export function vehicleSelection(
     if (spec.service !== null) clauses.push(sql`service IN (${spec.service},'both')`);
 
     const visibilityClauses = clauses.length;
+
+    if (spec.excludedSources?.length)
+      clauses.push(sql`source NOT IN ${sql.in(spec.excludedSources)}`);
+
+    const distance = spec.radius && distanceMeters(sql, spec.radius);
+
+    if (distance && spec.radius) clauses.push(sql`${distance} <= ${spec.radius.meters}`);
+    const geoOrder = distance ? sql`${distance} ASC,` : sql``;
 
     const lower = (names: readonly string[]) =>
       names.map((name) => name.toLocaleLowerCase("en-US"));
@@ -130,7 +141,7 @@ export function vehicleSelection(
       order:
         spec.sort === "newest"
           ? sql`known DESC, arrival_ts DESC, vin DESC`
-          : sql`${typoOrder} ${phraseOrder} known DESC, arrival_ts DESC, vin`,
+          : sql`${typoOrder} ${geoOrder} ${phraseOrder} known DESC, arrival_ts DESC, vin`,
     };
   });
 }
