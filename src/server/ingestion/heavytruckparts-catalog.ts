@@ -133,8 +133,8 @@ function nativeRecords(
 }
 /**
  * A catalog page in one year order. Its own Next and Last links set the
- * listing's extent; `store` is the store page counter, checked within one
- * item (see `HtpListing`).
+ * listing's extent; `store` is the store page counter, checked within
+ * `HtpListing.storeTolerance` (see `HtpListing`).
  */
 export function parseHtpCatalog(
   raw: string,

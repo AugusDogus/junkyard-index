@@ -431,9 +431,11 @@ describe("HeavyTruckParts marketplace", () => {
         : p,
     );
     expect(() => htpRoster(first, changed, c.fills)).toThrow("changed between");
-    // The store count cross-checks the listing within one item.
-    expect(() => htpExtent(first, c.pages, c.total + 2)).toThrow(
-      "only a 1-item difference is tolerated",
+    // The store count cross-checks the listing within the larger of 5 items
+    // and 2% of the counter.
+    expect(htpExtent(first, c.pages, c.total + 5).items).toBe(c.total);
+    expect(() => htpExtent(first, c.pages, c.total + 6)).toThrow(
+      "only a 5-item difference (the larger of 5 items and 2% of the store count) is tolerated",
     );
   });
   test("owner, item category, store, pagination and truncation drift stop collection", () => {
@@ -595,24 +597,25 @@ describe("HeavyTruckParts marketplace", () => {
         ? store.replace("Complete Vehicle - 45", `Complete Vehicle - ${count}`)
         : response(url);
     // Since 2026-12-03 the listing's own pagination sets its extent and the
-    // store count only cross-checks it: one item off is accepted with a
-    // warning, while a larger gap rejects with both counts for the day once
-    // the closing store read shows the counter held. A counter that moved
-    // in between is turnover, so the day retries.
+    // store count only cross-checks it: a gap within the larger of 5 items
+    // and 2% of the counter is accepted with a warning, while a larger gap
+    // rejects with both counts for the day once the closing store read shows
+    // the counter held. A counter that moved in between is turnover, so the
+    // day retries.
     const listed = census(first);
-    expect(htpExtent(first, listed.pages, 46)).toEqual({
+    expect(htpExtent(first, listed.pages, 50)).toEqual({
       items: 45,
-      warning: `HTP ${first.code} store page counts 46 items, but the listing holds 45 through ${htpCatalogUrl(first, "DESC", 2)}; accepted within the 1-item store count tolerance`,
+      warning: `HTP ${first.code} store page counts 50 items, but the listing holds 45 through ${htpCatalogUrl(first, "DESC", 2)}; accepted within the 5-item store count tolerance`,
     });
-    const gap = await failure(HeavytruckpartsCursor.initial(), storeCount(47));
+    const gap = await failure(HeavytruckpartsCursor.initial(), storeCount(51));
     expect(gap.message).toContain(
-      `HTP ${first.code} store page counts 47 items, but the listing holds 45 through ${htpCatalogUrl(first, "DESC", 2)}; only a 1-item difference is tolerated`,
+      `HTP ${first.code} store page counts 51 items, but the listing holds 45 through ${htpCatalogUrl(first, "DESC", 2)}; only a 5-item difference (the larger of 5 items and 2% of the store count) is tolerated`,
     );
     expect(gap.message).toContain("Inspect saved evidence");
     expect(gap.kind).toBe("deterministic");
     let storeReads = 0;
     const moved = await failure(HeavytruckpartsCursor.initial(), (url) =>
-      storeCount(url === htpStoreUrl(first) && storeReads++ > 0 ? 46 : 47)(url),
+      storeCount(url === htpStoreUrl(first) && storeReads++ > 0 ? 50 : 51)(url),
     );
     expect(moved.message).toContain("closing store count changed");
     expect(moved.kind).toBe("transient");

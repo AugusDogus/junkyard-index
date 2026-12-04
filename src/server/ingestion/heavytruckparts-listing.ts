@@ -2,18 +2,20 @@
  * The extent of one heavytruckparts.net catalog listing, read from the
  * listing's own pagination rather than from the store page counter.
  *
- * Since 2026-12-02 the store page's "Complete Vehicle - N" counter can sit one
- * below the paged listing: on 2026-12-03 Dutcher listed 596 distinct items in
- * both year orders against a counter of 595, and West Side listed 625 rows per
- * order (page 25 full, with Next to an empty page 26) against 624. The
- * counter omits an item; no row is duplicated. Next links follow the listing
- * (every full page links Next), but Last links follow the counter (every page
- * other than ceil(counter / 25) links Last to it). So each year order ends
- * where its own Next links stop, both orders must list the same number of
- * items, and the store counter and Last links are only a cross-check. Manager
- * decision 2026-12-03: a listing within one item of the counter is accepted
- * with a warning naming both counts and the last page; a larger difference is
- * rejected.
+ * Since 2026-12-02 the store page's "Complete Vehicle - N" counter can lag
+ * the paged listing: on 2026-12-03 Dutcher listed 596 distinct items in both
+ * year orders against a counter of 595, and West Side listed 625 rows per
+ * order (page 25 full, with Next to an empty page 26) against 624; on
+ * 2026-12-04 West Side listed 627 against 625, and its roster reconciled 627
+ * distinct items. The counter omits items; no row is duplicated. Next links
+ * follow the listing (every full page links Next), and so do Last links: on
+ * 2026-12-04 every West Side page linked Last to page 26 = ceil(627 / 25),
+ * while ceil(625 / 25) = 25. So each year order ends where its own Next links
+ * stop, both orders must list the same number of items, and the store counter
+ * and Last links are only a cross-check. Manager decision 2026-12-04: the
+ * listing is the authority; a listing within `storeTolerance` of the counter
+ * is accepted with a warning naming both counts and the last page, and a
+ * larger difference is rejected.
  */
 
 /**
@@ -42,8 +44,13 @@ export type HtpListingPage = {
 export type HtpListingExtent = { items: number; warning: string | null };
 
 const PAGE_SIZE = 25;
-/** How far the listing may differ from the store page counter. */
-const STORE_TOLERANCE = 1;
+/**
+ * How far a listing may differ from a store page counter of `store` items:
+ * the larger of 5 items and 2% of the counter, rounded up.
+ */
+function storeTolerance(store: number) {
+  return Math.max(5, Math.ceil((store * 2) / 100));
+}
 
 function pageNumber(url: (page: number) => string, href: string) {
   for (let n = 1; n <= 80; n++) {
@@ -57,19 +64,14 @@ function pageNumber(url: (page: number) => string, href: string) {
   }
   return null;
 }
-function tolerance(label: string, store: number, listing: string) {
-  return new Error(
-    `${label} store page counts ${store} items, but the listing holds ${listing}; only a ${STORE_TOLERANCE}-item difference is tolerated`,
-  );
-}
 
 /**
  * Checks one page's Next and Last links against its card count, and returns
  * the pagination it published. Pages before the end hold 25 items and link
  * Next to the following page; the page without Next ends its year order, and
  * may be empty only after a full page. A Last link must target another page
- * of the same query; it follows the store counter, so `extent` checks it once
- * the closing store read confirms that counter.
+ * of the same query; `extent` checks its target once the closing store read
+ * confirms the counter.
  */
 function controls(input: {
   label: string;
@@ -168,9 +170,9 @@ function orders(pages: readonly HtpListingPage[], label: string) {
 /**
  * `orders`, cross-checked against the store counter. Run it only once a
  * closing store read matches `store`: a counter that moved during the census
- * is drift, but a counter that held and still sits more than one item from
- * the listing, or Last links that place its last page elsewhere, fail with
- * both counts for the day.
+ * is drift, but a counter that held and still sits more than `storeTolerance`
+ * from the listing, or a Last link to neither the listing's nor the counter's
+ * last page, fails with both counts for the day.
  */
 function extent(
   pages: readonly HtpListingPage[],
@@ -179,33 +181,39 @@ function extent(
   url: HtpPageUrl,
 ): HtpListingExtent {
   const items = orders(pages, label);
-  // The counter's last page, within tolerance; Last links target it.
-  const low = Math.max(1, Math.ceil((store - STORE_TOLERANCE) / PAGE_SIZE)),
-    high = Math.ceil((store + STORE_TOLERANCE) / PAGE_SIZE);
+  // Last links target the listing's last page; the counter's is consistent
+  // with the observed pages too.
+  const listed = Math.ceil(items / PAGE_SIZE),
+    counted = Math.max(1, Math.ceil(store / PAGE_SIZE));
   const stray = pages.find(
-    (p) => p.last !== null && (p.last < low || p.last > high),
+    (p) => p.last !== null && p.last !== listed && p.last !== counted,
   );
   if (stray)
     throw new Error(
-      `${label} Last pagination disagrees with the store count: ${stray.direction} page ${stray.page} at ${url(stray.direction, stray.page)} links Last to page ${stray.last}, but ${store} items within ${STORE_TOLERANCE} end on page ${low === high ? low : `${low} or ${high}`}`,
+      `${label} Last pagination disagrees with the listing and the store count: ${stray.direction} page ${stray.page} at ${url(stray.direction, stray.page)} links Last to page ${stray.last}, but ${items} listed items end on page ${listed} and ${store} counted items on page ${counted}`,
     );
   const end =
     pages.filter((p) => p.direction === "DESC" && p.records.length > 0).at(-1)
       ?.page ?? 1;
   const through = url("DESC", end);
-  if (Math.abs(items - store) > STORE_TOLERANCE)
-    throw tolerance(label, store, `${items} through ${through}`);
+  const tolerance = storeTolerance(store),
+    counts = `${label} store page counts ${store} items, but the listing holds ${items} through ${through}`;
+  if (Math.abs(items - store) > tolerance)
+    throw new Error(
+      `${counts}; only a ${tolerance}-item difference (the larger of 5 items and 2% of the store count) is tolerated`,
+    );
   return {
     items,
     warning:
       items === store
         ? null
-        : `${label} store page counts ${store} items, but the listing holds ${items} through ${through}; accepted within the ${STORE_TOLERANCE}-item store count tolerance`,
+        : `${counts}; accepted within the ${tolerance}-item store count tolerance`,
   };
 }
 
 export const HtpListing = {
   PAGE_SIZE,
+  storeTolerance,
   controls,
   next,
   follows,
