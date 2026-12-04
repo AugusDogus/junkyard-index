@@ -99,12 +99,11 @@ type ModelEntry<Page extends ModelPage> = {
 };
 
 /** The full-read specialization of the ordinary shared model census rules. */
-export function closeFullModelCensus<Page extends ModelPage>(
+export function measureFullModelCensus<Page extends ModelPage>(
   entries: readonly ModelEntry<Page>[],
   prior: PriorModelCensus,
   today: number,
   identity: (page: Page) => string,
-  badgeFloor = 0.95,
   triggers: ReadonlySet<string> = new Set(),
 ) {
   const previous = new Map(prior.models.map((entry) => [entry.key, entry]));
@@ -153,6 +152,25 @@ export function closeFullModelCensus<Page extends ModelPage>(
     if ((listed !== count || listed < floor) && !(daily && before.identity === identity(page)))
       closing.push(index);
   }
+
+  return { closing, published, badgeCoverage, priorCards, priorCoverage };
+}
+
+export function closeFullModelCensus<Page extends ModelPage>(
+  entries: readonly ModelEntry<Page>[],
+  prior: PriorModelCensus,
+  today: number,
+  identity: (page: Page) => string,
+  badgeFloor = 0.95,
+  triggers: ReadonlySet<string> = new Set(),
+) {
+  const { closing, published, badgeCoverage, priorCards, priorCoverage } = measureFullModelCensus(
+    entries,
+    prior,
+    today,
+    identity,
+    triggers,
+  );
 
   if (badgeCoverage < Math.ceil(published * badgeFloor))
     throw Error(

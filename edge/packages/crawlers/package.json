@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./central-roster": "./src/central/roster.ts",
+    "./central-census": "./src/central/census.ts",
     "./central-documents": "./src/central/documents.ts",
     "./model-census-source": "./src/model-census/source.ts",
     "./model-census-ordinary": "./src/model-census/ordinary.ts",
