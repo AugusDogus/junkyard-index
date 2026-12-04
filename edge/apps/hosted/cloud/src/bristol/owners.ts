@@ -24,7 +24,7 @@ const aboveChesterfield = [
   "vanderhaags",
 ];
 
-const higherPriority = new Set([
+const aboveFenix = [
   ...aboveChesterfield,
   "chesterfield",
   "utpap",
@@ -34,6 +34,10 @@ const higherPriority = new Set([
   "rightway",
   "ddauto",
   "rivervalley",
+];
+
+const higherPriority = new Set([
+  ...aboveFenix,
   "fenix",
   "importapart",
   "army",
@@ -125,6 +129,10 @@ export function keepsWrenchApartVin(source: string) {
 
 export function keepsChesterfieldVin(source: string) {
   return aboveChesterfield.includes(source);
+}
+
+export function keepsFenixVin(source: string) {
+  return source === "upullitne" || aboveFenix.includes(source);
 }
 
 export function keepsBristolVin(source: string, missingSince: number | null) {

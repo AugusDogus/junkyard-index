@@ -1,6 +1,11 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { keepsBristolVin, keepsChesterfieldVin, keepsWrenchApartVin } from "../bristol/owners.ts";
+import {
+  keepsBristolVin,
+  keepsFenixVin,
+  keepsChesterfieldVin,
+  keepsWrenchApartVin,
+} from "../bristol/owners.ts";
 import { CensusVehicle, CensusYard, type CensusPlan } from "./contracts.ts";
 import { conflict } from "./source-policy.ts";
 import { reconcileYardInventory, refreshYardFacets } from "./reconcile-yard.ts";
@@ -23,6 +28,8 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
         old === "upullitdavie" ||
         old === "gopullit"
       );
+    case "fenix":
+      return keepsFenixVin(old);
     case "wrenchapart":
       return keepsWrenchApartVin(old);
     case "chesterfield":
@@ -83,7 +90,7 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
           yards: [yard.data],
           vehicles,
           explicitlyObservedVins:
-            plan.source === "pullnsave"
+            plan.source === "pullnsave" || plan.source === "fenix"
               ? new Set(members.filter((m) => m.present && !m.listed).map((m) => m.vin))
               : undefined,
           observedVins: members.filter((m) => m.present).map((m) => m.vin),

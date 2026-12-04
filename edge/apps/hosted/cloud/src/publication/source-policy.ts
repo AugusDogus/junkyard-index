@@ -1,3 +1,4 @@
+import { FENIX_YARD_CODES } from "@junkyard-index/crawlers/fenix-yards";
 import { CHESTERFIELD_YARDS } from "@junkyard-index/crawlers/chesterfield-yards";
 import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
 import { pullNSaveYards } from "@junkyard-index/crawlers/pullnsave-yards";
@@ -13,6 +14,7 @@ export const conflict = (message: string) => new SourceCensusConflict({ message 
 
 const sourceFloors = {
   chesterfield: 703,
+  fenix: 1531,
   wrenchapart: 9_000,
   row52: 10_000,
   pyp: 5_000,
@@ -59,6 +61,13 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
       pullNSaveYards.some(({ yard }) => !accepted.has(yard.code)))
   )
     return "Pull-N-Save requires a complete census for its eight reviewed yards.";
+
+  if (
+    plan.source === "fenix" &&
+    (plan.yards.length !== FENIX_YARD_CODES.length ||
+      FENIX_YARD_CODES.some((code) => !accepted.has(code)))
+  )
+    return "Fenix requires an accepted census from all four physical yards.";
 
   if (plan.source === "wrenchapart" && accepted.size !== plan.yards.length)
     return "Wrench-A-Part requires a complete catalog from every listed yard.";

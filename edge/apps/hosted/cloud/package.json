@@ -10,6 +10,7 @@
     "verify:wrenchapart-publication": "bun scripts/verify-wrenchapart-publication.ts",
     "check:source-census": "bash scripts/with-test-postgres.sh bash scripts/check-source-census.sh",
     "verify:source-census": "bun scripts/verify-source-census.ts",
+    "publish:fenix-terminal": "bun scripts/publish-fenix-terminal.ts",
     "publish:pullnsave-archive": "bun scripts/publish-pullnsave-archive.ts",
     "check:crawl-budget": "bash scripts/with-test-postgres.sh bun scripts/verify-crawl-budget.ts",
     "verify:bristol-days": "bun scripts/verify-bristol-days.ts",
