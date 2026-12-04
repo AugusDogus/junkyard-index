@@ -55,6 +55,7 @@ export function fetchGopullitPage(
 ): Effect.Effect<GopullitInventoryPage, Error> {
   return fetchProviderJson({
     url: gopullitPageUrl(page),
+    receipt: "native-utf8",
     context: `GO Pull-It inventory page ${page}`,
     schema: GopullitInventoryPageSchema,
     headers: () => ({

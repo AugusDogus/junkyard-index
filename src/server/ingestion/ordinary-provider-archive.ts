@@ -1,3 +1,4 @@
+import { validateGopullitChunkDocuments } from "./gopullit-chunk-documents";
 import { validateTritownChunkDocuments } from "./tritown-chunk-documents";
 import { SANDW_CENSUS_REQUESTS } from "./sandw-yard-metadata";
 import { vinplusPublicReceiptSource } from "./vinplus-public-receipt-targets";
@@ -191,6 +192,7 @@ function verifyAttempt(
     document &&
     (run.source === "tritown" ||
       run.source === "fenix" ||
+      run.source === "gopullit" ||
       run.source === "sandw" ||
       run.source === "weberbrothers" ||
       run.source === "byot" ||
@@ -260,11 +262,23 @@ export function compileOrdinaryProviderArchive(
     const next = chunk.checkpoint;
     if (
       next.pagesBefore !== pages ||
-      next.afterSha256 === cursor ||
+      (next.afterSha256 === cursor &&
+        !(
+          run.source === "gopullit" &&
+          chunks.size === 0 &&
+          next.pagesBefore === next.pagesAfter
+        )) ||
       next.pagesAfter < pages
     )
       throw new Error(
         "Private provider archive has a gap or conflicting checkpoint.",
+      );
+    if (run.source === "gopullit")
+      validateGopullitChunkDocuments(
+        chunk.attempts,
+        pages,
+        next.pagesAfter,
+        chunks.size === 0,
       );
     if (run.source === "tritown")
       validateTritownChunkDocuments(chunk.attempts, pages, next.pagesAfter);
@@ -282,7 +296,12 @@ export function compileOrdinaryProviderArchive(
             : {}),
         });
         if (
-          ordinaryProviderCountsPage(run.source, attempt.target, attempt.method)
+          ordinaryProviderCountsPage(
+            run.source,
+            attempt.target,
+            attempt.method,
+            attempt.document.text,
+          )
         )
           received++;
         bytes += attempt.document.nativeUtf8?.bytes ?? attempt.document.bytes;

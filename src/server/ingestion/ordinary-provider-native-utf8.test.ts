@@ -16,6 +16,8 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
     import { gunzipSync, gzipSync } from "node:zlib";
     import { Agent } from "undici";
     import { Effect } from "effect";
+    import {fetchGopullitPage, GOPULLIT_ORIGIN} from "./src/server/ingestion/gopullit-client.ts";
+    import {gopullitPageUrl} from "./src/server/ingestion/gopullit-pages.ts";
     import { readSandwPage } from "./src/server/ingestion/sandw-client.ts";
     import { streamSandwInventory } from "./src/server/ingestion/sandw-connector.ts";
     import { SANDW_ORIGIN, SANDW_OWNER, SANDW_API, SANDW_CATALOG, SANDW_YARD } from "./src/server/ingestion/sandw-yard-metadata.ts";
@@ -37,7 +39,7 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
     import { IPULLUPULL_EXPORT_URL, IPULLUPULL_ORIGIN } from "./src/server/ingestion/ipullupull-controls.ts";
     import { readByotPage } from "./src/server/ingestion/byot-client.ts";
     import { BYOT_ARRIVALS_URL, BYOT_ORIGIN } from "./src/server/ingestion/byot-directory.ts";
-    const hosts = new Set([new URL(IPULLUPULL_ORIGIN).hostname, new URL(BYOT_ORIGIN).hostname, new URL(TRITOWN_ORIGIN).hostname, new URL(SANDW_ORIGIN).hostname, new URL(WEBERBROTHERS_ORIGIN).hostname, new URL(FENIX_ORIGIN).hostname]);
+    const hosts = new Set([new URL(GOPULLIT_ORIGIN).hostname,new URL(IPULLUPULL_ORIGIN).hostname, new URL(BYOT_ORIGIN).hostname, new URL(TRITOWN_ORIGIN).hostname, new URL(SANDW_ORIGIN).hostname, new URL(WEBERBROTHERS_ORIGIN).hostname, new URL(FENIX_ORIGIN).hostname]);
     const dir = mkdtempSync(join(tmpdir(), "jyi-native-utf8-"));
     const cert = join(dir, "cert.pem"), key = join(dir, "key.pem");
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -61,6 +63,7 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
       [SANDW_OWNER,sandw.owner], [SANDW_CATALOG,sandw.scope], [SANDW_API,sandw.opening],
       [SANDW_API,"\\uFEFF"+sandw.closing], [SANDW_OWNER,sandw.owner+"\\n"],
     ].map(([target,text]) => ({target, yard:SANDW_YARD.code, cookie:"", content:Buffer.from(text)}));
+    const goPages = [Buffer.from(JSON.stringify([{id:12,title:"2011 Ford Focus",created_at:"2026-12-04"}])), Buffer.from("[]")].map((content,index)=>({target:gopullitPageUrl(index+1),cookie:"",content}));
     const csv = {target:IPULLUPULL_EXPORT_URL, cookie:"", content:readFileSync("src/server/ingestion/fixtures/ipullupull-sample.csv")};
     const arrivals = {target:BYOT_ARRIVALS_URL, yard:"1123", cookie:"", content:Buffer.from("[]")};
     const expected = [
@@ -73,7 +76,7 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
       {target:TRITOWN_ORIGIN+tritownPagePath(1,"6a9d8ed595"),yard:TRITOWN_YARD.code,cookie:"",content:Buffer.concat([bom,Buffer.from(tritownTestPage(1,2))])},
       {target:TRITOWN_ORIGIN+tritownPagePath(2,"6a9d8ed595"),yard:TRITOWN_YARD.code,cookie:"",content:Buffer.from(tritownTestPage(2,2))},
     ];
-    const documents = [...expected, csv, arrivals];
+    const documents = [...expected, csv, arrivals,...goPages];
     const received = [];
     let sandwReads = 0;
     const server = createServer({cert:ca, key:readFileSync(key)}, (req, res) => {
@@ -86,7 +89,7 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
       if (!body) { res.writeHead(404); res.end(); return; }
       const encoded = gzipSync(body);
       if (target === BYOT_ARRIVALS_URL) assert.equal(req.headers.location, arrivals.yard);
-      const json = target === BYOT_ARRIVALS_URL || target === SANDW_API || req.url.startsWith("/?wpcm-ajax=");
+      const json = target.startsWith(GOPULLIT_ORIGIN+"/") || target === BYOT_ARRIVALS_URL || target === SANDW_API || req.url.startsWith("/?wpcm-ajax=");
       const type = target === IPULLUPULL_EXPORT_URL ? "text/csv" : json ? "application/json" : "text/html";
       res.writeHead(200, {"content-type":type,"content-encoding":"gzip","content-length":encoded.length});
       res.end(encoded);
@@ -106,6 +109,11 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
     const step = {runId:"00000000-0000-4000-8000-000000000001", stepId:"fixture", attempt:1};
     const gate = request => request;
     const providers = [
+      {source:"gopullit",origin:GOPULLIT_ORIGIN,expected:goPages,pages:1,crawl:async()=>{
+        const pages=[];
+        for(const n of [1,2])pages.push(await Effect.runPromise(fetchGopullitPage(n,gate)));
+        assert.deepEqual(pages.map(p=>p.length),[1,0]);return pages;
+      }},
       {source:"ipullupull", origin:IPULLUPULL_ORIGIN, expected:[csv], crawl:async () => {
         const rows = await Effect.runPromise(fetchIPullUPullCatalog(gate));
         assert.equal(rows.length,4);

@@ -1,3 +1,4 @@
+import { emptyGopullitPage } from "./gopullit-pages";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
@@ -202,7 +203,12 @@ function archive(
   if (
     scope.invalid ||
     checkpoint.pagesAfter < checkpoint.pagesBefore ||
-    checkpoint.before === checkpoint.after
+    (checkpoint.before === checkpoint.after &&
+      !(
+        source === "gopullit" &&
+        checkpoint.pagesBefore === checkpoint.pagesAfter &&
+        scope.attempts.some((a) => a.body && emptyGopullitPage(a.body.text))
+      ))
   )
     return null;
   const attempts: OrdinaryProviderArchive["attempts"] = [];
@@ -234,7 +240,7 @@ function archive(
       return null;
     if (
       body !== undefined &&
-      ordinaryProviderCountsPage(source, target, method)
+      ordinaryProviderCountsPage(source, target, method, body.text)
     )
       completed++;
     attempts.push({

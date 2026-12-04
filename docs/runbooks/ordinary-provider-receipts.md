@@ -167,3 +167,9 @@ full receipt paths below the download root. For a resumed BYOT run include
 the failed attempt's exact prefix receipts as well as the accepted suffix.
 A missing attempt or body holds candidate replay. Keep the manifests and
 batches private.
+
+### Go Pull-It
+
+With the `gopullit` selector enabled, the ordinary connector retains the UTF-8 response from each public inventory page in the winning checkpoint. The catalog mixes yards. Assign inventory to a yard using its donor rows. Report requests at host scope unless independent evidence identifies the yard.
+
+The final batch can contain several successful empty arrays. Each represents a physical request. Only nonempty pages advance the ledger. A full final data chunk may be followed by an empty checkpoint with the same cursor. The verifier requires contiguous page numbers, a winning body for each requested page, and a short or empty final page. Request and response headers stay outside the archive.

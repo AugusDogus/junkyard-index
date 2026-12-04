@@ -1,3 +1,8 @@
+import {
+  GOPULLIT_ORIGIN,
+  gopullitPageNumber,
+  emptyGopullitPage,
+} from "./gopullit-pages";
 import { tritownTarget } from "./tritown-target";
 import { TRITOWN_ORIGIN, TRITOWN_YARD } from "./tritown-yard-metadata";
 import { BYOT_YARDS } from "./byot-configuration";
@@ -139,6 +144,15 @@ export function ordinaryProviderTargetAllowed(
       SANDW_CENSUS_REQUESTS.includes(target)
     );
 
+  if (source === "gopullit")
+    return (
+      method === "GET" &&
+      !hasBody &&
+      yard === undefined &&
+      origin === GOPULLIT_ORIGIN &&
+      gopullitPageNumber(target) !== null
+    );
+
   if (source === "byot")
     return (
       method === "GET" &&
@@ -206,7 +220,10 @@ export function ordinaryProviderCountsPage(
   source: string,
   target: string,
   method: "GET" | "POST",
+  text?: string,
 ) {
+  if (source === "gopullit")
+    return text !== undefined && !emptyGopullitPage(text);
   if (source === "tritown") return typeof tritownTarget(target) === "number";
   if (source === "ipullupull") return target === IPULLUPULL_EXPORT_URL;
   return vinplusPublicReceiptTarget(source, target, method) !== "guard";

@@ -1,3 +1,4 @@
+import { GOPULLIT_ORIGIN } from "./gopullit-pages";
 import { BYOT_ORIGIN } from "./byot-directory";
 import { IPULLUPULL_ORIGIN } from "./ipullupull-controls";
 import { AVIATION_ORIGIN } from "./aviation-yard-metadata";
@@ -38,6 +39,7 @@ const ORIGINS = new Map([
   ["sandw", SANDW_ORIGIN],
   ["jimsimport", JIMSIMPORT_ORIGIN],
   ["oem", OEM_ORIGIN],
+  ["gopullit", GOPULLIT_ORIGIN],
   ["byot", BYOT_ORIGIN],
   ["ipullupull", IPULLUPULL_ORIGIN],
 ]);
