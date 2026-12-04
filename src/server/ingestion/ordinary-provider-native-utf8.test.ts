@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 
-test("TriTown, Weber and Fenix retain original UTF-8 and preserve transport and parsed output", () => {
+test("Ordinary provider clients retain original UTF-8 and preserve transport and parsed output", () => {
   // Native Undici diagnostics require Node. The agent routes every socket
   // to local TLS and refuses hosts outside the fixture.
   const script = `
@@ -16,6 +16,9 @@ test("TriTown, Weber and Fenix retain original UTF-8 and preserve transport and 
     import { gunzipSync, gzipSync } from "node:zlib";
     import { Agent } from "undici";
     import { Effect } from "effect";
+    import { readSandwPage } from "./src/server/ingestion/sandw-client.ts";
+    import { streamSandwInventory } from "./src/server/ingestion/sandw-connector.ts";
+    import { SANDW_ORIGIN, SANDW_OWNER, SANDW_API, SANDW_CATALOG, SANDW_YARD } from "./src/server/ingestion/sandw-yard-metadata.ts";
     import { fetchFenixPage } from "./src/server/ingestion/fenix-client.ts";
     import { fenixPageUrl } from "./src/server/ingestion/fenix-parser.ts";
     import { FENIX_INVENTORY_URL, FENIX_ORIGIN } from "./src/server/ingestion/fenix-yard-metadata.ts";
@@ -30,7 +33,7 @@ test("TriTown, Weber and Fenix retain original UTF-8 and preserve transport and 
     import { tritownPagePath } from "./src/server/ingestion/tritown-target.ts";
     import { tritownTestContext, tritownTestPage } from "./src/server/ingestion/tritown-test-fixtures.ts";
     import { streamTritownInventoryWithRequestGate } from "./src/server/ingestion/tritown-connector.ts";
-    const hosts = new Set([new URL(TRITOWN_ORIGIN).hostname, new URL(WEBERBROTHERS_ORIGIN).hostname, new URL(FENIX_ORIGIN).hostname]);
+    const hosts = new Set([new URL(TRITOWN_ORIGIN).hostname, new URL(SANDW_ORIGIN).hostname, new URL(WEBERBROTHERS_ORIGIN).hostname, new URL(FENIX_ORIGIN).hostname]);
     const dir = mkdtempSync(join(tmpdir(), "jyi-native-utf8-"));
     const cert = join(dir, "cert.pem"), key = join(dir, "key.pem");
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -49,6 +52,11 @@ test("TriTown, Weber and Fenix retain original UTF-8 and preserve transport and 
       return Buffer.from(capture.raw);
     };
     const fenixPage = fenixPageUrl("ASC", 2);
+    const sandw = JSON.parse(gunzipSync(readFileSync("src/server/ingestion/sandw-test-fixtures/native.json.gz")));
+    const sandwPages = [
+      [SANDW_OWNER,sandw.owner], [SANDW_CATALOG,sandw.scope], [SANDW_API,sandw.opening],
+      [SANDW_API,"\\uFEFF"+sandw.closing], [SANDW_OWNER,sandw.owner+"\\n"],
+    ].map(([target,text]) => ({target, yard:SANDW_YARD.code, cookie:"", content:Buffer.from(text)}));
     const expected = [
       {target:WEBERBROTHERS_CATALOG, yard:WEBERBROTHERS_YARD.code, cookie:"", content:listing},
       {target:weberbrothersFixturePost.url, yard:WEBERBROTHERS_YARD.code, cookie:"", content:detail},
@@ -60,14 +68,18 @@ test("TriTown, Weber and Fenix retain original UTF-8 and preserve transport and 
       {target:TRITOWN_ORIGIN+tritownPagePath(2,"6a9d8ed595"),yard:TRITOWN_YARD.code,cookie:"",content:Buffer.from(tritownTestPage(2,2))},
     ];
     const received = [];
+    let sandwReads = 0;
     const server = createServer({cert:ca, key:readFileSync(key)}, (req, res) => {
       const target = "https://" + req.headers.host + req.url;
       const cookie = req.headers.cookie ?? "";
       received.push({target, cookie});
-      const body = expected.find(row => row.target === target && row.cookie === cookie)?.content;
+      const body = new URL(target).origin === SANDW_ORIGIN
+        ? sandwPages[sandwReads++ % sandwPages.length].content
+        : expected.find(row => row.target === target && row.cookie === cookie)?.content;
       if (!body) { res.writeHead(404); res.end(); return; }
       const encoded = gzipSync(body);
-      res.writeHead(200, {"content-type":req.url.startsWith("/?wpcm-ajax=")?"application/json":"text/html","content-encoding":"gzip","content-length":encoded.length});
+      const json = target === SANDW_API || req.url.startsWith("/?wpcm-ajax=");
+      res.writeHead(200, {"content-type":json?"application/json":"text/html","content-encoding":"gzip","content-length":encoded.length});
       res.end(encoded);
     });
     await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
@@ -90,6 +102,14 @@ test("TriTown, Weber and Fenix retain original UTF-8 and preserve transport and 
         const donor = parseWeberbrothersDetail(await Effect.runPromise(fetchWeberbrothersPage(weberbrothersFixturePost.url,gate)),weberbrothersFixturePost);
         assert.equal(donor.fields.VIN,"5N1AZ3BS4SC111240");
         return [catalog, donor];
+      }},
+      {source:"sandw", origin:SANDW_ORIGIN, expected:sandwPages, crawl:async () => {
+        const result = await Effect.runPromise(streamSandwInventory({
+          previousUniqueInventory:624, readPage:(url)=>readSandwPage(url,gate), onBatch:()=>Effect.void,
+        }));
+        assert.equal(result.status,"complete");
+        assert.equal(result.count,624);
+        return result;
       }},
       {source:"fenix", origin:FENIX_ORIGIN, expected:expected.slice(2,5), crawl:async () => {
         const elmira = await Effect.runPromise(fetchFenixPage(FENIX_INVENTORY_URL,"elmira","DESC",1,gate));
@@ -139,6 +159,21 @@ test("TriTown, Weber and Fenix retain original UTF-8 and preserve transport and 
         }
         assert(archive.checkpoints[0].attempts.every(attempt => attempt.status === 200 && attempt.finishedAt !== null));
         const stored = JSON.parse(gunzipSync(segments[0].compressed).toString("utf8"));
+        if (source === "sandw") {
+          function rejectsAltered(edit, diagnostic) {
+            const changed = structuredClone(stored);
+            edit(changed.attempts);
+            const raw = Buffer.from(JSON.stringify(changed));
+            const digest = createHash("sha256").update(raw).digest("hex");
+            const pathname = segments[0].pathname.replace(/[a-f0-9]{64}(?=-)/,digest);
+            assert.throws(() => compileOrdinaryProviderArchive(
+              {source,origin,runId:step.runId,startCursor:"start",terminalCursor:"finished",pages},
+              [{pathname,compressed:gzipSync(raw)}]),diagnostic);
+          }
+          rejectsAltered(attempts => { [attempts[0],attempts[1]] = [attempts[1],attempts[0]]; }, /in order/);
+          rejectsAltered(attempts => { delete attempts[2].document.nativeUtf8; }, /native UTF-8 evidence/);
+          rejectsAltered(attempts => { attempts[3].yard = "other"; }, /invalid wire or body evidence/);
+        }
         assert(stored.attempts.every(({yard,document: _body, ...attempt}) =>
           yard && !JSON.stringify(attempt).includes("fnx_location")));
       }

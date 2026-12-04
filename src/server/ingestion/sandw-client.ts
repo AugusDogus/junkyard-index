@@ -1,7 +1,15 @@
+import {
+  fetchObservedProviderDocument,
+  verifiedProviderUtf8,
+} from "./ordinary-provider-receipts";
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import type { ProviderRequestGate } from "./provider-http-client";
-import { SANDW_API, SANDW_CATALOG, SANDW_OWNER } from "./sandw-yard-metadata";
+import {
+  SANDW_API,
+  SANDW_CENSUS_REQUESTS,
+  SANDW_YARD,
+} from "./sandw-yard-metadata";
 
 export class SandwProviderError extends Error {
   readonly tag = "SandwProviderError";
@@ -22,15 +30,19 @@ export const sandwRequestGate: ProviderRequestGate = (request) =>
   );
 
 async function document(url: string, signal: AbortSignal): Promise<string> {
-  const response = await fetch(url, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: {
-      "User-Agent": "JunkyardIndex/1.0",
-      Accept: url === SANDW_API ? "application/json" : "text/html",
+  const response = await fetchObservedProviderDocument(
+    url,
+    {
+      method: "GET",
+      redirect: "manual",
+      signal,
+      headers: {
+        "User-Agent": "JunkyardIndex/1.0",
+        Accept: url === SANDW_API ? "application/json" : "text/html",
+      },
     },
-  });
+    SANDW_YARD.code,
+  );
   const expected = url === SANDW_API ? "application/json" : "text/html";
   if (
     response.status !== 200 ||
@@ -61,6 +73,8 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
     "S&W " + url,
     signal,
     2 * 1024 * 1024,
+    undefined,
+    verifiedProviderUtf8(response),
   );
 }
 
@@ -71,7 +85,7 @@ export function readSandwPage(
 ) {
   return gate(
     Effect.suspend(() => {
-      if (![SANDW_API, SANDW_CATALOG, SANDW_OWNER].includes(url))
+      if (!SANDW_CENSUS_REQUESTS.includes(url))
         return Effect.fail(
           new SandwProviderError(
             "destination",
