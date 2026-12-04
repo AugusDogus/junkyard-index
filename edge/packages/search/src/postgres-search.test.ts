@@ -119,6 +119,30 @@ test("buyer grants apply source exclusions before counting, sorting and paging",
   expect(full.hits.map((r) => r.vin)).toEqual(ordered.slice(100, 200).map((r) => r.vin));
 });
 
+test("newest buyer pages take descending VINs within each arrival tie", async () => {
+  const visible = records
+    .filter((row) => row.source !== "allied")
+    .toSorted(
+      (a, b) =>
+        b.arrivalDateKnown - a.arrivalDateKnown ||
+        b.availableDateTs - a.availableDateTs ||
+        b.vin.localeCompare(a.vin),
+    );
+
+  const access = { tier: "lite", hiddenSources: ["allied"] } as const;
+
+  for (const page of [0, 1]) {
+    const result = await db.runPromise(
+      searchForBuyer(access, { ...browse, sort: "newest", page, hitsPerPage: 24 }),
+    );
+
+    expect(result.nbHits).toBe(visible.length);
+    expect(result.hits.map((row) => row.vin)).toEqual(
+      visible.slice(page * 24, (page + 1) * 24).map((row) => row.vin),
+    );
+  }
+});
+
 test("buyer counts follow source visibility across receipt invalidation and missing receipts", async () => {
   await db.runPromise(
     Effect.gen(function* () {

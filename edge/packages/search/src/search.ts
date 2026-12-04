@@ -19,6 +19,7 @@ const terms = Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z0-9]+$/u))
 
 export const SearchSpec = Schema.Struct({
   terms,
+  sort: Schema.optional(Schema.Literal("newest")),
   makes: values,
   models: values,
   yardNames: values,
@@ -123,7 +124,10 @@ export function vehicleSelection(
       where,
       filtered: clauses.length > 0,
       receiptCoversFilters: clauses.length === visibilityClauses,
-      order: sql`${typoOrder} ${phraseOrder} known DESC, arrival_ts DESC, vin`,
+      order:
+        spec.sort === "newest"
+          ? sql`known DESC, arrival_ts DESC, vin DESC`
+          : sql`${typoOrder} ${phraseOrder} known DESC, arrival_ts DESC, vin`,
     };
   });
 }
