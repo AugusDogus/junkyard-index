@@ -5,6 +5,7 @@
   "sideEffects": false,
   "main": "./alchemy.run.ts",
   "scripts": {
+    "replay:gopullit": "bun scripts/replay-gopullit-catalog.ts",
     "check:stricker-stage": "python3 scripts/check-stricker-lock.py && bun scripts/check-stricker-stage.ts",
     "check:wrenchapart-publication": "bash scripts/with-test-postgres.sh bash scripts/check-wrenchapart-publication.sh",
     "verify:wrenchapart-publication": "bun scripts/verify-wrenchapart-publication.ts",
