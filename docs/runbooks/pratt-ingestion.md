@@ -114,3 +114,11 @@ historical parser check matched 148,275 field values after applying the ten
 current legacy make display normalizations. The native Workflow correctly
 holds that archive because it lacks the current raw ampersand controls.
 The December 2 winner has zero native acceptance credit.
+
+The publisher updates the Hoxie directory entry and verifies the search facet
+counts in the same transaction as the inventory receipt. The December 3 replay
+on disposable Postgres read 521 archived responses, accepted 5,988 distinct
+VINs and observed 6,016. The old publisher left the search count receipt
+invalid. The updated publisher stored a valid count of 5,988 for the isolated
+yard, published that count in the directory and returned the same receipt on a
+second publication of the run.
