@@ -8,7 +8,8 @@
 -- An unregistered start stops psql before it issues DDL.
 SELECT reader, expires FROM (VALUES
   ('2026-12-01T00:00:00Z', 'jyi_buyer_witness_dec01', '2026-12-06T00:00:00Z'),
-  ('2026-12-03T00:00:00Z', 'jyi_buyer_witness_dec03', '2026-12-08T00:00:00Z')
+  ('2026-12-03T00:00:00Z', 'jyi_buyer_witness_dec03', '2026-12-08T00:00:00Z'),
+  ('2026-12-05T00:00:00Z', 'jyi_buyer_witness_dec05', '2026-12-10T00:00:00Z')
 ) AS windows(starts, reader, expires)
 WHERE starts = :'window_start'
 \gset candidate_
