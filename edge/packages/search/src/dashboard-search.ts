@@ -1,3 +1,4 @@
+import { distanceMeters } from "./search-distance.ts";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { BuyerAccess } from "./buyer-access.ts";
@@ -100,13 +101,7 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
 
     // Great-circle distance in meters, clamped for coincident and antipodal points.
     const distance =
-      origin && (radius !== null || sort === "distance")
-        ? sql`6371008.8 * acos(least(1.0, greatest(-1.0,
-          sin(radians(${origin.lat}::float8))*sin(radians((card #>> '{_geoloc,lat}')::float8)) +
-          cos(radians(${origin.lat}::float8))*cos(radians((card #>> '{_geoloc,lat}')::float8)) *
-          cos(radians((card #>> '{_geoloc,lng}')::float8 - ${origin.lng}::float8))
-        )))`
-        : null;
+      origin && (radius !== null || sort === "distance") ? distanceMeters(sql, origin) : null;
 
     if (distance && radius !== null)
       clauses.push(sql`${distance} <= ${Math.round(radius * 1609.344)}`);
