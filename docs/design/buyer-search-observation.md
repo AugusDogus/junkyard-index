@@ -54,3 +54,16 @@ The storage limit does not cap requests or dollars. Vercel can invoke the receiv
 The retained Algolia logs bracket six full UTC days. November 24 through 29 recorded 142, 164, 1,273, 163, 217 and 226 physical searches respectively. Across fully bracketed sliding 48-hour windows the range was 215 to 1,475. The peak UTC hour recorded 153. The collector's 64-submission hourly cap can therefore omit pages even at normal traffic. Its capacity counter records overflow reaching Redis.
 
 At 1,475 physical searches, a 48-hour window models **$0.15** in usage, or **$1.49** at ten times that volume. Assume one Vercel invocation and CDN request, 100 ms active CPU, 2 GB for one second, ten billed Redis commands and 64 KiB each for origin transfer, CDN transfer and a month of Redis storage per search. The estimate uses US East function rates, upper regional CDN rates and paid Redis rates with no free allowances. Abnormal endpoint traffic, candidate replay and actual project usage are outside this estimate. [Vercel function pricing](https://vercel.com/docs/functions/usage-and-pricing) · [Regional transfer pricing](https://vercel.com/docs/pricing/regional-pricing) · [Upstash Redis pricing](https://upstash.com/pricing/redis)
+
+### December 5 observation window
+
+The browser and signed-in server reader each require an explicit December 5
+00:00 UTC start. Capture stops December 7 at 00:00 UTC. The source exports,
+receipt sink and candidate relay each require their own December 5 credential.
+Every hourly receipt carries its window, including during the overlapping
+retention periods. The archive commands accept the exact UTC start as their
+last argument. Omitting it selects the original December 1 archive.
+
+The existing 48-hour volume estimate is $0.15 at 1,475 physical searches.
+The change adds $0 in fixed monthly fees. The operator verifies actual usage
+and capture completeness before crediting buyer comparisons.
