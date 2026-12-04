@@ -9,7 +9,7 @@ import {
   type PartsGaloreEnrollment,
 } from "./day.ts";
 
-export function readPartsGalore<E>(
+function readPartsGalore<E>(
   enrollment: PartsGaloreEnrollment,
   archive: Pick<NativeArchive<E>, "readIfSize">,
 ) {
