@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/search.ts",
+    "./packed-card": "./src/packed-card.ts",
     "./phrase-index": "./src/phrase-index.ts",
     "./dashboard": "./src/dashboard-search.ts",
     "./alert-preview": "./src/alert-preview.ts",

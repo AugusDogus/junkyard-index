@@ -1,8 +1,8 @@
 import { Effect, Schema } from "effect";
-import { SqlClient } from "effect/sql";
+import { SqlClient, type Statement } from "effect/sql";
 
 import { defaultCountRows } from "./default-count.ts";
-import { SearchPageRows } from "./search-page.ts";
+import { SearchPageRows, unpackSearchPage } from "./search-page.ts";
 import { wordQuery } from "./word-query.ts";
 import { BuyerAccess, buyerPagination } from "./buyer-access.ts";
 
@@ -128,6 +128,27 @@ export function vehicleSelection(
   });
 }
 
+// A model list spans index ranges. Rank their VINs once and load only the
+// requested cards, so large JSON documents do not spill into the sort.
+function multiModelPage(
+  sql: SqlClient.SqlClient,
+  where: Statement.Fragment,
+  order: Statement.Fragment,
+  offset: number,
+  limit: number,
+) {
+  return sql`WITH ranked AS MATERIALIZED (
+    SELECT vin, row_number() OVER (ORDER BY ${order}) AS position
+    FROM search.vehicle ${where}
+  )
+  SELECT (SELECT count(*)::integer FROM ranked) AS "nbHits", array_to_json(ARRAY(
+    SELECT (SELECT coalesce(v.packed_card_v1, v.card) FROM search.vehicle AS v WHERE v.vin = r.vin)
+    FROM ranked AS r
+    WHERE r.position > ${offset}::bigint AND r.position <= ${offset + limit}::bigint
+    ORDER BY r.position
+  )) AS hits`;
+}
+
 function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"]) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -147,9 +168,16 @@ function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"
 
     // Both subqueries share the statement snapshot. ARRAY retains the page order
     // and returns an empty array when the requested offset exceeds the total.
+    const offset = spec.page * spec.hitsPerPage;
+
+    if (spec.models.length > 1 && spec.hitsPerPage > 0)
+      return yield* unpackSearchPage(
+        yield* multiModelPage(sql, where, order, offset, spec.hitsPerPage),
+      );
+
     const rows = yield* sql`SELECT (${count}) AS "nbHits", array_to_json(ARRAY(
       SELECT card FROM search.vehicle ${where}
-      ORDER BY ${order} LIMIT ${spec.hitsPerPage} OFFSET ${spec.page * spec.hitsPerPage}
+      ORDER BY ${order} LIMIT ${spec.hitsPerPage} OFFSET ${offset}
     )) AS hits`;
 
     const [page] = yield* Schema.decodeUnknownEffect(SearchPageRows)(rows);
