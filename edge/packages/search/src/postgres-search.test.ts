@@ -58,6 +58,25 @@ test("multi-model pages retain phrase rank, card fields and counts beyond the la
   }
 });
 
+test("radius searches rank nearby cars before recency and preserve buyer exclusions", async () => {
+  const spec = {
+    ...browse,
+    makes: ["Audi"],
+    radius: { lat: 41.3, lng: -93, meters: 40000 },
+    excludedSources: ["pullnsave"] as const,
+  };
+
+  const page = await db.runPromise(
+    searchForBuyer({ tier: "full", hiddenSources: ["allied"] }, spec),
+  );
+
+  const near = await db.runPromise(search({ ...spec, radius: { ...spec.radius, meters: 5000 } }));
+
+  expect(page.nbHits).toBe(6);
+  expect(near.hits.map((hit) => hit.vin)).toEqual([records[1]?.vin]);
+  expect(page.hits[0]?.vin).toBe(records[1]?.vin);
+});
+
 test("VIN prefixes and full VINs return only matching vehicles", async () => {
   const vin = "1TEST000000000001";
 
