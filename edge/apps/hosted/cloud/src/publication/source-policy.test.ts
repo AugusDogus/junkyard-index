@@ -1,6 +1,7 @@
 import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
 import { expect, test } from "bun:test";
 import { Schema } from "effect";
+import { keepsModelCensusVin } from "../bristol/owners.ts";
 import { CensusPlan } from "./contracts.ts";
 import { sourceQuality } from "./source-policy.ts";
 
@@ -74,4 +75,24 @@ test("Hollander uses only accepted yard floors and requires an explicit disposit
   expect(fails({ ...candidate, yards: [{ code: first.code, disposition: "accepted" }] })).toBe(
     true,
   );
+});
+
+test("Central requires its Franklin yard and at least 1985 vehicles", () => {
+  const central = {
+    ...plan,
+    source: "central",
+    priorAccepted: 1985,
+    yards: [{ code: "franklin", disposition: "accepted" }],
+    expected: { raw: 1985, unique: 1985, processed: 1985, rejected: 0 },
+  } satisfies CensusPlan;
+
+  expect(fails(central)).toBe(false);
+  expect(fails({ ...central, yards: [{ code: "other", disposition: "accepted" }] })).toBe(true);
+  expect(fails({ ...central, expected: { ...central.expected, unique: 1984 } })).toBe(true);
+});
+
+test("Central preserves higher-priority live owners and can reclaim lower-priority VINs", () => {
+  expect(keepsModelCensusVin("central", "aviation")).toBe(true);
+  expect(keepsModelCensusVin("central", "jimsimport")).toBe(false);
+  expect(keepsModelCensusVin("central", "central")).toBe(false);
 });

@@ -4,10 +4,28 @@ import { OEM_YARD } from "./oem-yard-metadata.ts";
 import { AVIATION_ORIGIN, AVIATION_YARD } from "./aviation-yard-metadata.ts";
 import { SCOTTS_ORIGIN, SCOTTS_YARD } from "./scotts-yard-metadata.ts";
 import { JIMSIMPORT_ORIGIN, JIMSIMPORT_YARD } from "./jimsimport-yard-metadata.ts";
+import { CENTRAL_ORIGIN } from "../central/paths.ts";
+import { CENTRAL_YARD } from "../central/yard.ts";
 
-export const DirectModelSource = Schema.Literals(["aviation", "scotts", "jimsimport", "oem"]);
+export const DirectModelSource = Schema.Literals([
+  "central",
+  "aviation",
+  "scotts",
+  "jimsimport",
+  "oem",
+]);
 
 export const modelCensusSources = {
+  central: {
+    origin: CENTRAL_ORIGIN,
+    yard: CENTRAL_YARD,
+    minimum: 1985,
+    requests: 1600,
+    bytes: 2 * 1024 * 1024,
+    // The producer releases its 3500 ms host turn before its own 1600 ms wait.
+    gap: 5100,
+    totalBytes: 256 * 1024 * 1024,
+  },
   oem: {
     origin: OEM_ORIGIN,
     yard: OEM_YARD,

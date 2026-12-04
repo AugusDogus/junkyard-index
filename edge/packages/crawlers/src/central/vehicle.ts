@@ -3,8 +3,9 @@ import { normalizeCanonicalMake } from "@junkyard-index/inventory/canonical-make
 import type { CanonicalVehicle } from "../model-census/types.ts";
 import type { CentralRecord } from "./records.ts";
 import { CENTRAL_IMAGE_PREFIX, CENTRAL_ORIGIN } from "./paths.ts";
+import { CENTRAL_YARD } from "./yard.ts";
 
-export type CentralCanonicalVehicle = Omit<CanonicalVehicle, "source"> & {
+export type CentralCanonicalVehicle = CanonicalVehicle & {
   source: "central";
 };
 
@@ -115,13 +116,13 @@ function transformCentralRecord(
       imageUrl: stockNumber === null ? null : centralImage(image, stockNumber),
       availableDate: null,
       color: null,
-      locationCode: "franklin",
-      locationName: "Central Auto Liquidators",
-      locationCity: "Franklin",
+      locationCode: CENTRAL_YARD.code,
+      locationName: CENTRAL_YARD.name,
+      locationCity: CENTRAL_YARD.city,
       state: "New Jersey",
-      stateAbbr: "NJ",
-      lat: 41.1073,
-      lng: -74.61807,
+      stateAbbr: CENTRAL_YARD.state,
+      lat: CENTRAL_YARD.lat,
+      lng: CENTRAL_YARD.lng,
       detailsUrl: url.href,
       partsUrl: null,
       pricesUrl: null,

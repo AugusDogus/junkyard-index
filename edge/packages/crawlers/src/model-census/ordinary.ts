@@ -145,7 +145,8 @@ function witnessManifest(manifest: typeof DirectModelManifest.Type) {
   }
 
   if (
-    (manifest.source === "oem" && manifest.attempts.length !== ordinal) ||
+    ((manifest.source === "oem" || manifest.source === "central") &&
+      manifest.attempts.length !== ordinal) ||
     ordinal !== manifest.documents.length ||
     ordinal > limit.requests ||
     totalBytes > limit.totalBytes
