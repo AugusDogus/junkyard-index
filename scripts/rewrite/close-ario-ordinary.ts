@@ -12,6 +12,7 @@ import {
 import { ordinaryProviderDigest as hash } from "../../src/server/ingestion/ordinary-provider-archive";
 
 const { positionals, values } = parseArgs({
+  args: process.argv.slice(2),
   allowPositionals: true,
   options: { "publication-clock": { type: "boolean", default: false } },
 });
