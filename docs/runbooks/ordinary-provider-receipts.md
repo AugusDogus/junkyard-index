@@ -124,8 +124,9 @@ previous accepted model census. Keep its manifest and parser bodies private.
 ## Pick Your Part attempt census
 
 For an authorized UTC day, set `PYP_CENSUS_DAY=YYYY-MM-DD` on Vercel
-production. Leave `PYP_FIELD_DAY`, `PYP_SHARED_BUDGET` and
-`PYP_NATIVE_ARCHIVE_KEY` unset for this mode. Existing field capture takes
+production. For attempt metadata alone, leave
+`PYP_NATIVE_ARCHIVE_KEY` unset. Leave `PYP_FIELD_DAY` and
+`PYP_SHARED_BUDGET` unset for passive capture. Existing field capture takes
 precedence if both day selectors match. Census mode observes the ordinary
 direct curl sender. It uses one HTTP/1.1 transfer per explicit attempt, skips
 curl configuration files, and preserves the existing GETs and retry schedule.
@@ -137,3 +138,13 @@ bodies. The private write has a five-second deadline. After the day ends,
 wait through 00:13:20 UTC and reconcile the prefix with the independent
 ordinary Workflow attempt roster. A missing receipt, overflow, or unknown
 send outcome leaves the census incomplete.
+
+To also retain native input, supply the private receiver credential in
+`PYP_NATIVE_ARCHIVE_KEY` for the selected production deployment. Capture
+requires a scheduled single-source PYP run that started on the selected
+UTC day. The collector archives the location array and successful inventory
+page bytes under the run UUID. The accepted Turso cursor's
+`nativeReceiptHead` identifies its winning checkpoints, including the
+snapshot digest. Verify the complete chain and the independent Worker result
+before publishing the parallel inventory. An archive failure withholds
+the native evidence while the ordinary crawl continues.
