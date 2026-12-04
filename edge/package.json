@@ -18,13 +18,19 @@
   },
   "devDependencies": {
     "@oxlint/plugins": "1.83.0",
-    "@swc/core": "1.16.22",
     "@types/bun": "1.4.1",
     "dependency-cruiser": "18.9.0",
     "knip": "6.49.0",
     "oxfmt": "0.68.0",
     "oxlint": "1.83.0",
     "typescript": "7.0.2"
+  },
+  "packageExtensions": {
+    "dependency-cruiser@18.9.0": {
+      "dependencies": {
+        "typescript": "6.0.3"
+      }
+    }
   },
   "patchedDependencies": {
     "alchemy@2.0.0-beta.80": "patches/alchemy@2.0.0-beta.80.patch"

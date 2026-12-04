@@ -1,6 +1,3 @@
-// Require the parser up front. Dependency-cruiser silently skips TS if it cannot load one.
-require("@swc/core");
-
 module.exports = {
   forbidden: [
     { name: "resolve-local-imports", severity: "error", from: {}, to: { couldNotResolve: true } },
@@ -19,8 +16,9 @@ module.exports = {
     },
   ],
   options: {
-    // TypeScript 7.0 lacks the compiler API dependency-cruiser needs to scan .ts files.
-    parser: "swc",
+    // Include type-only imports. Ambient triple-slash references use TypeScript's type resolver.
+    parser: "tsc",
+    moduleSystems: ["es6", "cjs", "amd"],
     enhancedResolveOptions: {
       exportsFields: ["exports"],
       conditionNames: ["bun", "import", "default"],
