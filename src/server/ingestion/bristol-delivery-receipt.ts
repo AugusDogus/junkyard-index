@@ -25,11 +25,13 @@ export type BristolStep = { runId: string; stepId: string; attempt: number };
 
 export const bristolDeliveryPrefix = "rewrite/bristol-deliveries/v1/";
 
+export const partsGaloreDeliveryPrefix = "rewrite/partsgalore-deliveries/v1/";
 export const armyDeliveryPrefix = "rewrite/army-deliveries/v1/";
 export const tulsaDeliveryPrefix = "rewrite/tulsa-deliveries/v1/";
 export const chesterfieldDeliveryPrefix = "rewrite/chesterfield-deliveries/v1/";
 export const hollanderDeliveryPrefix = "rewrite/hollander-deliveries/v1/";
 export type DeliveryPrefix =
+  | typeof partsGaloreDeliveryPrefix
   | typeof armyDeliveryPrefix
   | typeof hollanderDeliveryPrefix
   | typeof chesterfieldDeliveryPrefix

@@ -7,6 +7,7 @@ export async function register() {
     if (
       process.env.URGIIS_ORDINARY_SENDERS !== undefined ||
       process.env.ARMY_SCHEDULED_DAYS !== undefined ||
+      process.env.PARTSGALORE_SCHEDULED_DAYS !== undefined ||
       process.env.ARMY_ORDINARY_DAY !== undefined
     )
       (

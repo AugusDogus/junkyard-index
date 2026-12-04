@@ -1,3 +1,4 @@
+import { partsGaloreScheduledDays } from "~/server/ingestion/partsgalore-selection";
 import { armyEnrollments } from "~/server/ingestion/army-ordinary-selection";
 import { arioOrdinaryCaptureEnabled } from "~/server/ingestion/autorecycler-ordinary-retention";
 import { providerReceiptEnabled } from "~/server/ingestion/ordinary-provider-receipt-store";
@@ -210,7 +211,9 @@ export async function runDurableSourceChunkStep<
   });
   const requestedCursor = await resolveDurableWorkflowCursor(runId, cursor);
   const step =
-    ((cursor.source === "army" && armyEnrollments().length > 0) ||
+    ((cursor.source === "partsgalore" &&
+      partsGaloreScheduledDays().length > 0) ||
+      (cursor.source === "army" && armyEnrollments().length > 0) ||
       (cursor.source === "autorecycler" && arioOrdinaryCaptureEnabled()) ||
       (cursor.source === "calton" && caltonCaptureEnabled()) ||
       (cursor.source === "pullnsave" && pullNSaveCaptureEnabled()) ||
