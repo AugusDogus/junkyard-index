@@ -194,15 +194,15 @@ export function archivePolicy(
 
   if (a.source === "row52") return row52(a, u) ? json(jsonLimit) : null;
 
-  if (a.source === "army") {
-    const army = singleCatalogSources.army;
+  if (a.source === "army" || a.source === "partsgalore") {
+    const catalog = singleCatalogSources[a.source];
 
     return a.stack === "cloudflare" &&
       a.method === "GET" &&
-      a.url === army.url &&
+      a.url === catalog.url &&
       a.localYards.length === 1 &&
-      a.localYards[0] === army.yard.code
-      ? { media: ["text/html"], limit: army.maximumBytes, retain: true, optional404: false }
+      a.localYards[0] === catalog.yard.code
+      ? { media: ["text/html"], limit: catalog.maximumBytes, retain: true, optional404: false }
       : null;
   }
 
