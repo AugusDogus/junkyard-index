@@ -81,7 +81,9 @@ export function vehicleSelection(
       makes.length > 0 &&
       makes.every((make) => make === firstTerm);
 
-    const searchTerms = makeMatchesTerm ? [] : spec.terms;
+    // With every source visible, the text index also narrows the exact count.
+    // Dropping that predicate can make Postgres walk the entire raw-make index.
+    const searchTerms = makeMatchesTerm && hiddenSources.length > 0 ? [] : spec.terms;
 
     for (const [i, term] of searchTerms.entries()) {
       if (term.length >= 8 && /\d/u.test(term)) {
@@ -96,7 +98,7 @@ export function vehicleSelection(
         words.push(word.all);
         exactWords.push(word.exact);
 
-        if (word.interior !== null)
+        if (!makeMatchesTerm && word.interior !== null)
           penalties.push(sql`CASE
           WHEN words @@ to_tsquery('simple', ${word.exact}) THEN 0
           WHEN words @@ to_tsquery('simple', ${word.interior}) THEN 1 ELSE 2 END`);
