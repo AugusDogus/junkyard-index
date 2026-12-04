@@ -1,3 +1,4 @@
+import { armyEnrollments } from "~/server/ingestion/army-ordinary-selection";
 import { arioOrdinaryCaptureEnabled } from "~/server/ingestion/autorecycler-ordinary-retention";
 import { providerReceiptEnabled } from "~/server/ingestion/ordinary-provider-receipt-store";
 import { pickapartvaCaptureEnabled } from "~/server/ingestion/pickapartva-observation";
@@ -209,7 +210,8 @@ export async function runDurableSourceChunkStep<
   });
   const requestedCursor = await resolveDurableWorkflowCursor(runId, cursor);
   const step =
-    ((cursor.source === "autorecycler" && arioOrdinaryCaptureEnabled()) ||
+    ((cursor.source === "army" && armyEnrollments().length > 0) ||
+      (cursor.source === "autorecycler" && arioOrdinaryCaptureEnabled()) ||
       (cursor.source === "calton" && caltonCaptureEnabled()) ||
       (cursor.source === "pullnsave" && pullNSaveCaptureEnabled()) ||
       (cursor.source === "pickapartva" && pickapartvaCaptureEnabled()) ||

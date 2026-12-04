@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import { test } from "node:test";
+import { getGlobalDispatcher, setGlobalDispatcher } from "undici-dispatcher";
+import { guardCrawlDispatcher } from "./crawl-origin-guard";
 import { z } from "zod";
 import {
   captureUrgiisChunk,
@@ -11,12 +13,12 @@ import {
 import { CrawlTraffic, crawlTraffic } from "./crawl-traffic";
 import { observeCrawlHttp } from "./crawl-http-observer";
 
-async function listen(server: Server) {
-  server.listen(0, "127.0.0.1");
+async function listen(server: Server, host = "127.0.0.1") {
+  server.listen(0, host);
   await once(server, "listening");
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  return "http://127.0.0.1:" + address.port;
+  return "http://" + host + ":" + address.port;
 }
 
 test("one physical IIS send per winning slot and only private reads on redelivery", async () => {
@@ -107,8 +109,14 @@ test("one physical IIS send per winning slot and only private reads on redeliver
       })
       .end(html);
   });
+  const dispatcher = getGlobalDispatcher();
   try {
-    const target = (await listen(yard)) + "/parts/FORD";
+    const target = (await listen(yard, "127.0.0.2")) + "/parts/FORD";
+    setGlobalDispatcher(
+      guardCrawlDispatcher(dispatcher, (host) => host === "127.0.0.2"),
+    );
+    await assert.rejects(fetch(target));
+    assert.equal(sends, 0);
     const budget = { origin: await listen(auth), key };
     const schedule = new Date().toISOString().slice(0, 10);
     const runId = crypto.randomUUID();
@@ -158,6 +166,7 @@ test("one physical IIS send per winning slot and only private reads on redeliver
       [["chucks", 1]],
     );
   } finally {
+    setGlobalDispatcher(dispatcher);
     for (const s of [auth, yard]) {
       s.closeAllConnections();
       s.close();

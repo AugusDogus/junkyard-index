@@ -1,4 +1,7 @@
+import { armyOrdinaryCapture } from "./army-ordinary";
+import { armyEnrollments } from "./army-ordinary-selection";
 import { configuredArioOrdinaryCapture } from "./autorecycler-ordinary-retention";
+import { installCrawlOriginGuard } from "./crawl-origin-guard";
 import { configuredProviderReceipts } from "./ordinary-provider-receipt-store";
 import {
   retainWrenchApartAccepted,
@@ -28,6 +31,7 @@ import { wireHash } from "./chesterfield-wire";
 import { scheduleBristolMirror } from "./bristol-forward-retention";
 import { bristolDeliveryWriter } from "./bristol-delivery-store";
 import {
+  armyDeliveryPrefix,
   sourceDeliveryPrefixes,
   type BristolStep,
 } from "./bristol-delivery-receipt";
@@ -144,12 +148,18 @@ export async function prepareDurableIngestionWakeup(
 }
 
 export function startManualDurableIngestionRun(source: DurableIngestionSource) {
-  if (source === "urgiis") {
-    const day = urgiisOrdinaryConfig()?.day;
+  if (source === "urgiis" || source === "army") {
+    const days =
+      source === "army"
+        ? armyEnrollments().map(({ day }) => day)
+        : [urgiisOrdinaryConfig()?.day];
     const now = new Date();
-    if (day === IngestionDay.key(now) || day === now.toISOString().slice(0, 10))
+    if (
+      days.includes(IngestionDay.key(now)) ||
+      days.includes(now.toISOString().slice(0, 10))
+    )
       throw new Error(
-        "The scheduled URG run owns today's enrolled yards. Wait for its ordinary run to finish and the observation day to close.",
+        `The scheduled ${source} run owns today's enrolled yards. Wait for its ordinary run to finish and the observation day to close.`,
       );
   }
   return repository.startManualRun(source);
@@ -211,6 +221,7 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
   step?: BristolStep,
   row52Run?: Row52Run,
   urgiisRun?: UrgiisRun,
+  armyOwnsCatalog = false,
 ) {
   const fetchChunk = async () => {
     const sourceCursor: DurableSourceCursor = cursor;
@@ -261,7 +272,9 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
   try {
     fetched = await crawlTraffic.run(traffic, fetchChunk);
   } finally {
-    const prefix = sourceDeliveryPrefixes.get(cursor.source);
+    const prefix = armyOwnsCatalog
+      ? armyDeliveryPrefix
+      : sourceDeliveryPrefixes.get(cursor.source);
     const record =
       step && prefix
         ? bristolDeliveryWriter(
@@ -310,6 +323,7 @@ export async function runDurableSourceChunk<
     requestedCursor: params.cursor,
   });
   if (checkpoint) return checkpoint;
+  installCrawlOriginGuard();
   // A resumed run may stand at hosts the pass did not admit it for.
   if (params.mayFetch && !params.mayFetch(params.cursor))
     return { status: "unadmitted", cursor: params.cursor };
@@ -339,12 +353,36 @@ export async function runDurableSourceChunk<
     config && scheduled?.scheduleKey === config.day
       ? { ...config, runId: params.runId, schedule: scheduled.scheduleKey }
       : undefined;
+  const enrollments = params.cursor.source === "army" ? armyEnrollments() : [];
+  const armyRun = enrollments.length
+    ? await repository.getRun(params.runId)
+    : null;
+  const armyOwner =
+    enrollments.find(({ day }) => day === armyRun?.scheduleKey) ??
+    enrollments.find(
+      ({ day }) => day === new Date().toISOString().slice(0, 10),
+    );
+  const army =
+    armyRun && armyOwner
+      ? armyOrdinaryCapture(
+          armyOwner.day,
+          armyRun,
+          params.deliveryStep,
+          env.BLOB_READ_WRITE_TOKEN,
+          armyOwner.trigger,
+        )
+      : null;
+  if (army && (!env.CRAWL_EVIDENCE_URL || !env.CRAWL_EVIDENCE_KEY))
+    throw Error(
+      "Army handoff requires the ordinary traffic collector. Restore its credentials before resuming.",
+    );
   const fetchExisting = () =>
     fetchWithCrawlEvidence(
       params.cursor,
       params.deliveryStep,
       row52Run,
       urgiisRun,
+      army !== null,
     );
   const fetchChunk = async () => {
     const cursor: DurableSourceCursor = params.cursor;
@@ -377,12 +415,14 @@ export async function runDurableSourceChunk<
     if (observed.complete) sealPypChunk = collector.seal;
     return observed.value;
   };
-  const ordinary = configuredProviderReceipts(
-    params.cursor.source,
-    params.runId,
-    params.deliveryStep,
-    env.BLOB_READ_WRITE_TOKEN,
-  );
+  const ordinary =
+    army ??
+    configuredProviderReceipts(
+      params.cursor.source,
+      params.runId,
+      params.deliveryStep,
+      env.BLOB_READ_WRITE_TOKEN,
+    );
   const observedCursor: DurableSourceCursor = params.cursor;
   const ario =
     observedCursor.source === "autorecycler"

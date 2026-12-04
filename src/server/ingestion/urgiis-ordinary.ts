@@ -1,34 +1,22 @@
 import type { UrgiisChunkReceipt } from "./urgiis-receipt";
 import { createHash } from "node:crypto";
-import { z } from "zod";
 import { configuredCrawlBudget, type CrawlBudget } from "./crawl-permit";
 import { crawlTraffic, fetchCrawlDocument } from "./crawl-traffic";
 import { permittedCrawlDocument } from "./permitted-yard-get";
-import { URGIIS_TENANTS } from "./urgiis-configuration";
+import {
+  urgiisOrdinarySelection,
+  type UrgiisSender,
+} from "./urgiis-ordinary-selection";
 
 export const digestIis = (bytes: string | Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
 const empty = digestIis("");
 const max = 4 * 1024 * 1024;
-const stack = z.enum(["vercel", "cloudflare"]);
-type Sender = z.infer<typeof stack>;
 
 export function urgiisOrdinaryConfig() {
-  const raw = process.env.URGIIS_ORDINARY_SENDERS;
-  if (raw === undefined) return null;
-  const { day, senders } = z
-    .object({ day: z.string().date(), senders: z.record(z.string(), stack) })
-    .strict()
-    .parse(JSON.parse(raw));
-  if (
-    !Object.keys(senders).length ||
-    Object.keys(senders).some(
-      (yard) => !URGIIS_TENANTS.some((t) => t.yard.code === yard),
-    )
-  )
-    throw new Error(
-      "URG ordinary senders must map generic physical yard codes to vercel or cloudflare.",
-    );
+  const selection = urgiisOrdinarySelection();
+  if (!selection) return null;
+  const { day, senders } = selection;
   const budget = configuredCrawlBudget();
   if (!budget)
     throw new Error(
@@ -40,11 +28,11 @@ export type UrgiisRun = {
   runId: string;
   schedule: string;
   budget: CrawlBudget;
-  senders: Record<string, Sender>;
+  senders: Record<string, UrgiisSender>;
 };
 type Reference = {
   position: number;
-  stack: Sender;
+  stack: UrgiisSender;
   yard: string;
   url: string;
   day: string;
