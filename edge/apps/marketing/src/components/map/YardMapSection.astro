@@ -8,6 +8,7 @@ interface Props {
 }
 
 const { yards, layout } = Astro.props;
+
 // The homepage supplies this fragment on its carousel.
 const standalone = layout === "page";
 const vehicleCount = yards.reduce((total, yard) => total + yard.vehicleCount, 0);
