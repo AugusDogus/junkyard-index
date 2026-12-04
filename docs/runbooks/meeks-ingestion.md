@@ -43,8 +43,11 @@ is published. No inferred VIN, model alias or invented branch is used.
 The shared source minimum is 471 donors. Existing 10% rejection, 25% duplicate
 and 50% source drift limits remain. One logical catalog chunk performs five
 sequential native requests, with the existing 1.6-second start-spacing rate
-limiter, 20-second header/body deadlines and 2 MiB document limits. Requests
-require complete owned HTTP 200 HTML, manual redirects and no automatic retry.
+limiter, 20-second header/body deadlines and the shared 4 MiB document limit
+(`IPULLUPULL_MAX_RESPONSE_BYTES`). Requests require complete owned HTTP 200
+HTML, manual redirects and no automatic retry. A body that is oversized, ends
+inside a comment or script/style element, or lacks a closing `</html>` fails
+with its byte length and first 120 characters.
 The entire catalog has a two-minute deadline. Strict start/complete cursors and
 explicit terminal validation prevent incomplete runs from reconciling.
 
