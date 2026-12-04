@@ -4,7 +4,8 @@ import {
   type ProviderRequestGate,
 } from "./provider-http-client";
 
-export const GOPULLIT_ORIGIN = "https://gopullit.com";
+import { GOPULLIT_ORIGIN, gopullitPageUrl } from "./gopullit-pages";
+export { GOPULLIT_ORIGIN } from "./gopullit-pages";
 
 export interface GopullitSession {
   // Cloudflare issues this public, short-lived session cookie on the first page.
@@ -52,11 +53,8 @@ export function fetchGopullitPage(
   requestGate?: ProviderRequestGate,
   session?: GopullitSession,
 ): Effect.Effect<GopullitInventoryPage, Error> {
-  const url = new URL("/wp-json/apppresser/v1/inventory", GOPULLIT_ORIGIN);
-  url.searchParams.set("page", String(page));
-
   return fetchProviderJson({
-    url: url.toString(),
+    url: gopullitPageUrl(page),
     context: `GO Pull-It inventory page ${page}`,
     schema: GopullitInventoryPageSchema,
     headers: () => ({
