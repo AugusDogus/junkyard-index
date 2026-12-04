@@ -27,6 +27,8 @@ import { createBristolPairing } from "./migrations/bristol-pairing.ts";
 
 import { createSourceCensus } from "./migrations/source-census.ts";
 
+import { createVehicleObservation } from "./migrations/vehicle-observation.ts";
+
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
     "1_inventory": createInventory,
@@ -50,6 +52,7 @@ const migrate = PgMigrator.run({
     "19_model_documents": createModelDocuments,
     "20_bristol_pairing": createBristolPairing,
     "33_source_census": createSourceCensus,
+    "42_vehicle_observation": createVehicleObservation,
   }),
 });
 

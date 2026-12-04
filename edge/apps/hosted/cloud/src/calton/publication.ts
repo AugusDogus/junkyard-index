@@ -64,6 +64,7 @@ export function prepareCaltonPublication(
       ...caltonPublicationIdentity(release),
       startedAt: ordinary.startedAt,
       ordinaryClock: ordinary.ordinaryClock,
+      explicitlyObservedVins: result.observedVins,
       priorAccepted,
       parts: [censusPartDigest(first), ...rest.map(censusPartDigest)],
       yards: [{ code: yard.code, disposition: "accepted" }],
