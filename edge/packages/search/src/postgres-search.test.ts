@@ -621,7 +621,7 @@ test("paid dashboard pages retain every visible VIN in order and honor the catal
       (a, b) =>
         b.arrivalDateKnown - a.arrivalDateKnown ||
         b.availableDateTs - a.availableDateTs ||
-        a.vin.localeCompare(b.vin),
+        b.vin.localeCompare(a.vin),
     );
 
   const query = (raw: string, tier: "free" | "lite" | "full") =>

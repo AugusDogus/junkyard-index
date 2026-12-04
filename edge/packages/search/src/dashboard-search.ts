@@ -132,7 +132,7 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
     const yearSort = sort === "year-asc" || sort === "year-desc";
 
     const order = {
-      newest: sql`known DESC,arrival_ts DESC,vin`,
+      newest: spec.sort === "newest" ? base.order : sql`known DESC,arrival_ts DESC,vin`,
       oldest: sql`known DESC,arrival_ts ASC,vin`,
       "year-desc": sql`year DESC,${base.order}`,
       "year-asc": sql`year ASC,${base.order}`,
