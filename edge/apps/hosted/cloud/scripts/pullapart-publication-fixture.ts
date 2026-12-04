@@ -107,7 +107,7 @@ export const publicationFixtures = (run: PullapartRun) => {
 
 export function baselineFixture(run: PullapartRun) {
   const runId = "legacy-test";
-  const path = "ingestion-runs/" + runId + "/pullapart/inventory.json.gz";
+  const path = "ingestion-runs/" + runId + "/pullapart/chunk.json-AbCd1234.gz";
 
   const blob = gzipSync(
     JSON.stringify({

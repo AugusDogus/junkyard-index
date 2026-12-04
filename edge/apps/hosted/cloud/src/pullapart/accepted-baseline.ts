@@ -9,7 +9,9 @@ import { workflowError } from "./workflow-run.ts";
 const sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 
 const rawPath = Schema.String.check(
-  Schema.isPattern(/^ingestion-runs\/[\w-]+\/pullapart\/(?:checkpoint-state\/)?[\w-]+\.json\.gz$/u),
+  Schema.isPattern(
+    /^ingestion-runs\/[\w-]+\/pullapart\/(?:checkpoint-state\/)?[\w-]+\.json(?:-[A-Za-z0-9]+)?\.gz$/u,
+  ),
 );
 
 const pointer = Schema.Struct({ path: rawPath, sha256: sha });
