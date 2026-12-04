@@ -7,6 +7,7 @@ import {
   WorkerPage,
 } from "./candidate-slot.ts";
 import { EXPIRES, HOUR_MS, WINDOW_START } from "./hourly-shadow-inputs.ts";
+import { readPrivateCorpusPage } from "./private-corpus-page.ts";
 import { pinned } from "./search-release-corpus-data.ts";
 
 export const Fingerprint = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
@@ -125,8 +126,15 @@ function httpRequest(raw: typeof rawHttp.Type) {
   return { spec: { ...spec, ...pagination }, hidden: [...new Set(access.hiddenSources)].sort() };
 }
 
-export function readCorpusWorker(worker: typeof CorpusWorker.Type, requestKey: string) {
+export function readCorpusWorker(
+  worker: typeof CorpusWorker.Type,
+  requestKey: string,
+  inventoryIdentities?: readonly string[],
+) {
   if (worker.kind === "slot") {
+    if (inventoryIdentities)
+      throw Error("Inventory identity evidence belongs to a private HTTP replay.");
+
     const bytes = pinned(worker.reply);
     const reply = Schema.decodeUnknownSync(Schema.fromJsonString(CandidateReply))(bytes, strict);
 
@@ -169,7 +177,10 @@ export function readCorpusWorker(worker: typeof CorpusWorker.Type, requestKey: s
     new URL(http.url).hostname.split(".")[0] !== event.scriptName
   )
     throw Error("The HTTP response and Cloudflare invocation disagree.");
-  const result = Schema.decodeUnknownSync(Schema.fromJsonString(rawPage))(http.responseBody);
+
+  const result = inventoryIdentities
+    ? readPrivateCorpusPage(http.responseBody, inventoryIdentities)
+    : Schema.decodeUnknownSync(Schema.fromJsonString(rawPage))(http.responseBody);
 
   return {
     identity: "ray/" + ray,

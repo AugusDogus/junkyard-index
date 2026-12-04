@@ -148,6 +148,45 @@ test("standalone HTTP replay binds the raw response and grant to a single projec
     { state: "passed", orderedVins: [vin] },
   ]);
 
+  const serial = "DemoKey1979";
+  const identity = digest(JSON.stringify([serial, "row52", "yard-7", 1979]));
+
+  const listingWorker = {
+    ...worker,
+    transcript: json({
+      ...raw,
+      responseBody: JSON.stringify({
+        nbHits: 1,
+        hits: [
+          { objectID: serial, vin: serial, source: "row52", locationCode: "yard-7", year: 1979 },
+        ],
+      }),
+    }),
+  };
+
+  const listingSql = {
+    ...sql,
+    indexed: [serial],
+    independent: { ...sql.independent, sha256: searchRosterHash([serial]) },
+  };
+
+  const known = { ...listingSql, inventoryIdentities: [identity] };
+
+  expect(await run(archive([{ request, worker: listingWorker, sql: json(known) }]))).toMatchObject([
+    { state: "passed", orderedVins: [serial] },
+  ]);
+  await expect(
+    run(archive([{ request, worker: listingWorker, sql: json(listingSql) }])),
+  ).rejects.toThrow("Dedicated corpus");
+  await expect(run(archive([{ request, worker: slot, sql: json(known) }]))).rejects.toThrow(
+    "Dedicated corpus",
+  );
+  expect(
+    await run(
+      archive([{ request, worker: listingWorker, sql: json({ ...known, indexed: [vin] }) }]),
+    ),
+  ).toMatchObject([{ state: "failed" }]);
+
   const tail = {
     scriptName,
     scriptVersion: { id: workerVersion },

@@ -22,14 +22,21 @@ const sqlReceipt = Schema.Struct({
   finishedAt: Schema.Natural,
   before: snapshot.before,
   after: snapshot.after,
-  indexed: Schema.Array(PublicVin),
   independent: Schema.Struct({
     n: Schema.Natural,
     missing: Schema.Natural,
     unexpected: Schema.Natural,
     sha256: Fingerprint,
   }),
-});
+  indexed: Schema.Array(Schema.NonEmptyString).check(Schema.isMaxLength(1000)),
+  inventoryIdentities: Schema.optionalKey(
+    Schema.Array(Fingerprint).check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
+  ),
+}).check(
+  Schema.makeFilter(
+    (row) => row.inventoryIdentities !== undefined || row.indexed.every(Schema.is(PublicVin)),
+  ),
+);
 
 const physical = Schema.Struct({
   request: EffectiveRequest,
@@ -52,7 +59,12 @@ type RunRange = { from: number; to: number; approvedVersions: readonly string[] 
 
 function measure(row: typeof physical.Type, range: RunRange, seen: Set<string>) {
   const requestKey = requestDigest(row.request);
-  const reply = readCorpusWorker(row.worker, requestKey);
+
+  const sql = row.sql
+    ? Schema.decodeUnknownSync(Schema.fromJsonString(sqlReceipt))(pinned(row.sql), strict)
+    : null;
+
+  const reply = readCorpusWorker(row.worker, requestKey, sql?.inventoryIdentities);
 
   if (seen.has(reply.identity)) throw Error("A physical Worker observation was reused.");
   seen.add(reply.identity);
@@ -76,8 +88,7 @@ function measure(row: typeof physical.Type, range: RunRange, seen: Set<string>) 
   if (startedAt < range.from || finishedAt >= range.to)
     return point("unknown", "measurement-outside-window");
 
-  if (!row.sql) return point("unknown", "missing-independent-sql");
-  const sql = Schema.decodeUnknownSync(Schema.fromJsonString(sqlReceipt))(pinned(row.sql), strict);
+  if (!sql) return point("unknown", "missing-independent-sql");
 
   if (sql.requestSha256 !== requestKey || requestDigest(sql.request) !== requestKey)
     throw Error("The SQL receipt describes another request.");
