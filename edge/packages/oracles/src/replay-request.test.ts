@@ -64,3 +64,39 @@ test("rejects unsupported filters instead of dropping constraints", () => {
   ])
     expect(Effect.runSyncExit(parse(filter))._tag).toBe("Failure");
 });
+
+test("preserves radius in meters and each recorded source exclusion", () => {
+  const params = {
+    aroundLatLng: "12.34, -56.78",
+    aroundRadius: "482803",
+    filters: 'NOT source:"row52" AND yardTypes:self_service AND NOT source:pickapartva',
+  };
+
+  for (const body of [params, { params: new URLSearchParams(params).toString() }]) {
+    const spec = Effect.runSync(
+      parseRecordedRequest("/1/indexes/vehicles/query", JSON.stringify(body)),
+    );
+
+    expect(spec).toMatchObject({
+      radius: { lat: 12.34, lng: -56.78, meters: 482803 },
+      excludedSources: ["row52", "pickapartva"],
+      service: "self_service",
+    });
+  }
+
+  for (const invalid of [
+    { ...params, aroundRadius: 0 },
+    { ...params, aroundRadius: "all" },
+    { aroundLatLng: "0,0" },
+    { aroundRadius: 25 },
+    { ...params, aroundLatLng: "91,2" },
+    { ...params, aroundLatLng: " ,-1" },
+    { ...params, filters: "NOT source:unknown_example" },
+    { ...params, filters: "(NOT source:row52 OR NOT source:pyp)" },
+  ]) {
+    expect(
+      Effect.runSyncExit(parseRecordedRequest("/1/indexes/vehicles/query", JSON.stringify(invalid)))
+        ._tag,
+    ).toBe("Failure");
+  }
+});

@@ -26,6 +26,12 @@ export function scanMembership(spec: SearchSpec) {
       ), raw_matches AS (
       SELECT v.card->>'vin' AS vin FROM search.vehicle v CROSS JOIN options
       WHERE (s->>'service' IS NULL OR v.card->'yardTypes' ? (s->>'service'))
+        AND NOT (coalesce(s->'excludedSources', '[]'::jsonb) ? (v.card->>'source'))
+        AND (s->'radius' IS NULL OR 2 * 6371008.8 * asin(sqrt(least(1.0,
+          sin(radians((v.card #>> '{_geoloc,lat}')::float8 - (s #>> '{radius,lat}')::float8)/2)^2 +
+          cos(radians((s #>> '{radius,lat}')::float8))*cos(radians((v.card #>> '{_geoloc,lat}')::float8)) *
+          sin(radians((v.card #>> '{_geoloc,lng}')::float8 - (s #>> '{radius,lng}')::float8)/2)^2)))
+          <= (s #>> '{radius,meters}')::float8)
         AND ((s->>'earliestArrival') IS NULL OR (v.card->>'availableDateTs')::bigint >= (s->>'earliestArrival')::bigint)
         AND ((s->>'minimumYear') IS NULL OR (v.card->>'year')::int >= (s->>'minimumYear')::int)
         AND ((s->>'maximumYear') IS NULL OR (v.card->>'year')::int <= (s->>'maximumYear')::int)
