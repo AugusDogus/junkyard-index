@@ -19,7 +19,7 @@ import {
 const PIPES_MAX_MAKES = 64;
 export const PIPES_MAX_STOCKS = 2_000;
 const PIPES_MAX_QUERIES = 1_024;
-const PIPES_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+export const PIPES_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const text = Schema.String.check(Schema.isMaxLength(512));
 const url = Schema.String.check(Schema.isMaxLength(2048));
 const stock = /^STK\d{6}$/;
