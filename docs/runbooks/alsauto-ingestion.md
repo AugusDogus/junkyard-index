@@ -31,18 +31,25 @@ https://www.alsautosalvagewi.com/index.php?route=extension/module/als_vehicles_w
 
 The response is JSON containing the complete widget HTML. Each page publishes
 its current page, active vehicle total, literal make directory and next page.
-There are 24 cards per nonterminal page. The current inventory has 30 pages.
+There are 24 cards per nonterminal page. The inventory had 30 pages on November
+17, 2026 and 33 pages on December 4, 2026.
 The ordinary HTML route ignores `?page=2` and repeats page one, so it is never
 used to enumerate donors.
 
 A run requests the owner document, all API pages, a second actual traversal of
-all API pages, then the owner document again. Every parsed record, record order,
-total, make selector and pagination control must match the opening traversal.
+all API pages, then the owner document again. The owner HTML is a cached
+snapshot: on December 4, 2026 it still showed the November 6 inventory (703
+vehicles, 67 makes) while API page 1 served 788 vehicles and 70 makes. So the
+owner documents assert only the canonical URL, address and phone, and the
+closing owner make directory must match the opening owner, not the API. API page
+1 sets the census make directory and total. Every later API page, and every
+parsed record, record order, total, make selector and pagination control of the
+closing traversal, must match the opening traversal.
 Repeated native lots, incomplete pages, changed controls or closing drift stop
 the run before either canonical callback. No partial snapshot is published.
 
-Current budget: **62 GETs/run**, 2 owner controls plus 30 opening and 30 closing
-API pages. Hard bounds: 40 pages, 960 native rows, **82 GETs/run**, 256 KiB/body,
+Current budget: **68 GETs/run** (December 4, 2026), 2 owner controls plus 33
+opening and 33 closing API pages. Hard bounds: 40 pages, 960 native rows, **82 GETs/run**, 256 KiB/body,
 16 MiB serialized checkpoint, eight requests/chunk and three minutes/chunk.
 The HTTP client is serial with 1.8 seconds after each completed request/body,
 uses a normal browser User-Agent, rejects redirects and unexpected MIME/status,

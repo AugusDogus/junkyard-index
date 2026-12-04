@@ -7,6 +7,7 @@ import { parseAlsautoOwner, parseAlsautoPage } from "./alsauto-parser";
 import { AlsautoCursor } from "./alsauto-cursor";
 import { streamAlsautoInventory } from "./alsauto-connector";
 import {
+  alsautoDirectoryDivergence,
   alsautoEvidence,
   alsautoReader,
   alsautoUrls,
@@ -117,6 +118,40 @@ test("cached HTML pagination, wrong page, count truncation and closing drift fai
     ),
   ).toThrow("ownership");
   expect(() => parseAlsautoPage(first.slice(0, -30), 1)).toThrow();
+});
+
+test("a stale owner page asserts ownership only; AJAX page 1 owns the census directory and total", () => {
+  const [liveOwner, livePage] = alsautoDirectoryDivergence;
+  expect(inspectAlsautoEvidence([liveOwner, livePage])).toEqual({
+    kind: "pending",
+    url: alsautoUrls[2] ?? "missing fixture URL",
+  });
+  const staleOwner = (raw: string) =>
+    raw
+      .replace('<option value="TOYOTA">TOYOTA</option>', "")
+      .replace("703 vehicles", "650 vehicles");
+  const progress = inspectAlsautoEvidence(
+    alsautoEvidence.map((raw, index) =>
+      index === 0 || index === 61 ? staleOwner(raw) : raw,
+    ),
+  );
+  expect(progress.kind === "ready" && progress.records).toHaveLength(703);
+  expect(() =>
+    inspectAlsautoEvidence(
+      alsautoEvidence.map((raw, index) =>
+        index === 0 ? staleOwner(raw) : raw,
+      ),
+    ),
+  ).toThrow("closing owner make directory changed");
+  expect(() =>
+    inspectAlsautoEvidence(
+      alsautoEvidence.map((raw, index) =>
+        index === 2
+          ? raw.replace(String.raw`<option value=\"AUDI\">AUDI<\/option>`, "")
+          : raw,
+      ),
+    ),
+  ).toThrow("opening total or make directory");
 });
 
 test("conflicting VIN identity, missing fields, bad check digits, floor, prior count and freshness guard publication", () => {

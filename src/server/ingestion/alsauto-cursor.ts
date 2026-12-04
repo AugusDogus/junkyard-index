@@ -20,7 +20,7 @@ const scope = hash([
   ALSAUTO_YARD,
   ALSAUTO_MINIMUM_INVENTORY,
   ALSAUTO_MAX_PAGES,
-  "complete-ajax-census-and-replay-v1",
+  "complete-ajax-census-and-replay-v2",
 ]);
 const schema = z
   .object({

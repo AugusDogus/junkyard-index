@@ -15,7 +15,10 @@ export type AlsautoProgress =
   | { kind: "ready"; records: AlsautoRecord[] };
 
 /** Replaying an evidence prefix derives the next request, rather than trusting
- * stored pagination counters. Both censuses are actual complete HTTP traversals. */
+ * stored pagination counters. Both censuses are actual complete HTTP traversals.
+ * The owner HTML is a cached snapshot (frozen at Nov 6 while AJAX went live on
+ * Dec 4, 2026), so it asserts ownership only and is compared with itself.
+ * AJAX page 1 owns the census make directory and total. */
 export function inspectAlsautoEvidence(
   evidence: readonly string[],
 ): AlsautoProgress {
@@ -25,7 +28,7 @@ export function inspectAlsautoEvidence(
   const take = () => evidence[offset++];
   const opening = take();
   if (opening === undefined) return { kind: "pending", url: ALSAUTO_CATALOG };
-  const directory = parseAlsautoOwner(opening);
+  const owner = parseAlsautoOwner(opening);
   const pages: AlsautoPage[] = [];
   let next: number | null = 1;
   while (next !== null) {
@@ -33,9 +36,10 @@ export function inspectAlsautoEvidence(
     if (raw === undefined)
       return { kind: "pending", url: alsautoPageUrl(next) };
     const page = parseAlsautoPage(raw, next);
+    const first = pages[0] ?? page;
     if (
-      JSON.stringify(page.makes) !== JSON.stringify(directory) ||
-      (pages[0] && page.total !== pages[0].total)
+      JSON.stringify(page.makes) !== JSON.stringify(first.makes) ||
+      page.total !== first.total
     )
       throw new Error(
         "Al's opening total or make directory changed during pagination",
@@ -64,7 +68,7 @@ export function inspectAlsautoEvidence(
   }
   const closing = take();
   if (closing === undefined) return { kind: "pending", url: ALSAUTO_CATALOG };
-  if (JSON.stringify(parseAlsautoOwner(closing)) !== JSON.stringify(directory))
+  if (JSON.stringify(parseAlsautoOwner(closing)) !== JSON.stringify(owner))
     throw new Error("Al's closing owner make directory changed");
   if (offset !== evidence.length)
     throw new Error("Al's evidence contains requests after its closing owner");
