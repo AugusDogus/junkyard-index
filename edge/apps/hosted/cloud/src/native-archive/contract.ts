@@ -11,6 +11,7 @@ export const NativeSource = Schema.Literals([
   "urgiis",
   "pickapartva",
   "army",
+  "partsgalore",
 ]);
 
 export const uuid = Schema.String.check(Schema.isUUID(4), Schema.isPattern(/^[a-f0-9-]+$/));
