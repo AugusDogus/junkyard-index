@@ -1,6 +1,5 @@
 import { Effect, Schema } from "effect";
-import { type NativeArchive, sha256 } from "../native-archive/body.ts";
-import { digest } from "../native-archive/contract.ts";
+import type { NativeArchive } from "../native-archive/body.ts";
 import { CensusPlan } from "../publication/contracts.ts";
 import {
   censusPartDigest,
@@ -10,13 +9,7 @@ import {
   scopedSourcePrior,
   stageSourceCensusPart,
 } from "../publication/source.ts";
-import { conflict } from "../publication/source-policy.ts";
-import {
-  archivedPickapartvaDocument,
-  matchPickapartvaClosure,
-  PickapartvaAcceptance,
-  PickapartvaManifest,
-} from "./closure.ts";
+import { preparePickapartvaDay } from "./prepare.ts";
 
 const strict = { onExcessProperty: "error" } as const;
 
@@ -28,38 +21,24 @@ export function publishPickapartvaDay<E>(
   archive: Pick<NativeArchive<E>, "readIfSize">,
 ) {
   return Effect.gen(function* () {
-    if (
-      !Schema.is(digest)(acceptedPin) ||
-      !Schema.is(digest)(manifestPin) ||
-      acceptedBytes.length > 32_768 ||
-      manifestBytes.length > 8_388_608 ||
-      sha256(acceptedBytes) !== acceptedPin ||
-      sha256(manifestBytes) !== manifestPin
-    )
-      return yield* conflict("Pick-A-Part VA archive or independent acceptance digest differs.");
-
-    const decode = (bytes: Uint8Array) =>
-      Effect.try({
-        try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-        catch: () => conflict("Pick-A-Part VA closure contains malformed UTF-8."),
-      });
-
-    const acceptance = yield* Schema.decodeUnknownEffect(
-      Schema.fromJsonString(PickapartvaAcceptance),
-    )(yield* decode(acceptedBytes), strict);
-
-    const closure = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(PickapartvaManifest))(
-      yield* decode(manifestBytes),
-      strict,
+    const prepared = yield* preparePickapartvaDay(
+      acceptedPin,
+      manifestPin,
+      acceptedBytes,
+      manifestBytes,
+      archive,
     );
+    return yield* publishPreparedPickapartvaDay(prepared);
+  });
+}
 
+function publishPreparedPickapartvaDay(
+  prepared: Effect.Success<ReturnType<typeof preparePickapartvaDay>>,
+) {
+  return Effect.gen(function* () {
+    const { acceptance, parts, closureSha256 } = prepared;
     const { source, day, runId, startedAt, commitStartedAt, publishedAt } = acceptance;
-    const identity = { source, day, runId, closureSha256: manifestPin };
-
-    const { parts } = yield* matchPickapartvaClosure(closure, acceptance, (doc) =>
-      archivedPickapartvaDocument(acceptance, doc, archive),
-    );
-
+    const identity = { source, day, runId, closureSha256 };
     const yards = yield* Schema.decodeUnknownEffect(CensusPlan.fields.yards)(
       acceptance.yards.map((yard) => ({ code: yard.code, disposition: "accepted" as const })),
     );
