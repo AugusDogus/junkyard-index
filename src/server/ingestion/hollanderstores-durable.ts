@@ -7,18 +7,14 @@ import {
 import { HollanderstoresDurableCursor } from "./hollanderstores-durable-cursor";
 
 /** Uses the repository's checkpointState protocol, also used by AutoRecycler. */
-export function streamHollanderstoresDurableInventory<E, R>(
+export function streamHollanderstoresDurableInventory<E, R, StreamError>(
   options: Omit<HollanderstoresOptions<E, R>, "startCursor" | "decodeBatch"> & {
     startCursor: HollanderstoresDurableCursor;
     loadState: (path: string) => Promise<unknown>;
   },
   stream: (
     options: Omit<HollanderstoresOptions<E, R>, "decodeBatch">,
-  ) => Effect.Effect<
-    HollanderstoresStreamResult,
-    E | HollanderstoresProviderError,
-    R
-  >,
+  ) => Effect.Effect<HollanderstoresStreamResult, StreamError, R>,
 ) {
   return Effect.gen(function* () {
     const startCursor = yield* Effect.tryPromise({
