@@ -2,6 +2,19 @@ import type { Yard } from "~/lib/yard";
 import type { NvpapYardCode } from "./nvpap-cursor";
 
 export const NVPAP_ORIGIN = "https://nvpap.com";
+export const NVPAP_CONTACT_PATH = "/contact.html";
+export const NVPAP_STOCK_PATH = "/wp-json/pt1/v1/vehicle-stock";
+
+export function nvpapStockBody(code: NvpapYardCode, year: number) {
+  return new URLSearchParams({
+    makes: "0",
+    models: "0",
+    years: String(year),
+    beginDate: "",
+    store: code,
+  }).toString();
+}
+
 export type NvpapYard = Yard & { source: "nvpap"; code: NvpapYardCode };
 // Official contact addresses and phones, verified 2026-11-11. Coordinates are
 // the named business pins returned by the site's Google map destinations,

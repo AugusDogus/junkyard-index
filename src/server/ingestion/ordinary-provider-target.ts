@@ -3,6 +3,11 @@ import {
   gopullitPageNumber,
   emptyGopullitPage,
 } from "./gopullit-pages";
+import {
+  NVPAP_CONTACT_PATH,
+  NVPAP_STOCK_PATH,
+  NVPAP_ORIGIN,
+} from "./nvpap-yard-metadata";
 import { tritownTarget } from "./tritown-target";
 import { TRITOWN_ORIGIN, TRITOWN_YARD } from "./tritown-yard-metadata";
 import { BYOT_YARDS } from "./byot-configuration";
@@ -127,6 +132,19 @@ export function ordinaryProviderTargetAllowed(
 
   if (url.origin !== origin) return false;
 
+  if (source === "nvpap")
+    return (
+      origin === NVPAP_ORIGIN &&
+      ((method === "GET" &&
+        !hasBody &&
+        yard === undefined &&
+        target === origin + NVPAP_CONTACT_PATH) ||
+        (method === "POST" &&
+          hasBody &&
+          (yard === "1074" || yard === "1075") &&
+          target === origin + NVPAP_STOCK_PATH))
+    );
+
   if (source === "tritown")
     return (
       method === "GET" &&
@@ -222,6 +240,8 @@ export function ordinaryProviderCountsPage(
   method: "GET" | "POST",
   text?: string,
 ) {
+  if (source === "nvpap")
+    return method === "POST" && target === NVPAP_ORIGIN + NVPAP_STOCK_PATH;
   if (source === "gopullit")
     return text !== undefined && !emptyGopullitPage(text);
   if (source === "tritown") return typeof tritownTarget(target) === "number";
