@@ -1,6 +1,11 @@
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
-import type { ProviderRequestGate } from "./provider-http-client";
+import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  fetchProviderBody,
+  type ProviderRequestGate,
+  type ProviderRetryPolicy,
+} from "./provider-http-client";
 import {
   LONESTARIMPORTS_ORIGIN,
   LONESTARIMPORTS_DOCUMENTS,
@@ -27,16 +32,27 @@ export const lonestarimportsRequestGate: ProviderRequestGate = (request) =>
     request.pipe(Effect.ensuring(Effect.sleep("2500 millis"))),
   );
 
-async function document(url: string, signal: AbortSignal): Promise<string> {
-  const response = await fetch(url, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: {
-      "User-Agent": "JunkyardIndex/1.0",
-      Accept: "text/html, application/json",
-    },
-  });
+/**
+ * No request is retried in place, so the gate stays the only pacing. HTTP 429,
+ * a 5xx or a 20 s timeout defers the chunk through the shared provider client
+ * instead of failing it: on Dec 4 page 49 answered HTTP 500 at 07:10 UTC and
+ * the run was rejected after two step retries seconds apart, while a retry at
+ * 09:27 was accepted. A chunk that validated pages returns that checkpoint,
+ * and the source waits the default cooldown (5, 15, 35 and 60 minutes,
+ * honoring a longer Retry-After) before resending the page.
+ */
+export const LONESTARIMPORTS_REQUEST_RETRY = {
+  timeoutMs: 20_000,
+  retryLimit: 0,
+  retryNetworkErrors: false,
+  deferStatuses: [429, 500, 502, 503, 504],
+} as const satisfies Partial<ProviderRetryPolicy>;
+
+async function document(
+  url: string,
+  response: Response,
+  signal: AbortSignal,
+): Promise<string> {
   const expected =
     new URL(url).pathname === "/api/new-arrivals"
       ? "application/json"
@@ -98,7 +114,8 @@ export function lonestarimportsAllowedUrl(raw: string): boolean {
   );
 }
 
-/** No retries. The gate owns the entire request/body lifetime and completion gap. */
+/** No in-place retries. The gate owns the entire request/body lifetime and
+ * completion gap; one 20 s attempt timer covers headers and bounded body. */
 export function readLonestarimportsPage(
   url: string,
   gate: ProviderRequestGate = lonestarimportsRequestGate,
@@ -112,38 +129,21 @@ export function readLonestarimportsPage(
             "URL is outside the verified native inventory controls",
           ),
         );
-      const lifetime = new AbortController(),
-        deadline = AbortSignal.timeout(20_000);
-      let pending: Promise<string> | null = null;
-      return Effect.tryPromise({
-        try: (interruption) => {
-          pending = document(
-            url,
-            AbortSignal.any([lifetime.signal, deadline, interruption]),
-          );
-          return pending;
+      return fetchProviderBody({
+        url,
+        context: "Lonestar Imports " + url,
+        redirect: "manual",
+        headers: {
+          "User-Agent": "JunkyardIndex/1.0",
+          Accept: "text/html, application/json",
         },
-        catch: (cause) =>
-          new LonestarimportsProviderError("request/body " + url, cause),
+        retry: LONESTARIMPORTS_REQUEST_RETRY,
+        read: (response, signal) => document(url, response, signal),
       }).pipe(
-        Effect.ensuring(
-          Effect.promise(async () => {
-            lifetime.abort();
-            if (pending)
-              await pending.then(
-                () => undefined,
-                () => undefined,
-              );
-          }),
+        ProviderChunkClock.wrapFailure(
+          (cause) =>
+            new LonestarimportsProviderError("request/body " + url, cause),
         ),
-        Effect.timeoutFail({
-          duration: "20 seconds",
-          onTimeout: () =>
-            new LonestarimportsProviderError(
-              "request/body " + url,
-              "Combined request and body deadline exceeded 20 seconds",
-            ),
-        }),
       );
     }),
   );

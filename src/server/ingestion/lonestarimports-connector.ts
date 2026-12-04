@@ -1,5 +1,5 @@
 import { ingestionValidation } from "./ingestion-validation";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import {
   readLonestarimportsPage,
   LonestarimportsProviderError,
@@ -18,6 +18,10 @@ import {
   type LonestarimportsYard,
 } from "./lonestarimports-yard-metadata";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
+import {
+  ProviderChunkClock,
+  type ProviderChunkDeferral,
+} from "./provider-chunk-clock";
 import type { ProviderRequestGate } from "./provider-http-client";
 import type { LonestarimportsRecord } from "./lonestarimports-parser";
 
@@ -27,7 +31,10 @@ export interface LonestarimportsOptions<E, R> {
   maxPages?: number;
   readPage: (
     url: string,
-  ) => Effect.Effect<string, LonestarimportsProviderError>;
+  ) => Effect.Effect<
+    string,
+    LonestarimportsProviderError | ProviderChunkDeferral
+  >;
   onBatch: (vehicles: LonestarimportsVehicle[]) => Effect.Effect<void, E, R>;
   onYards?: (yards: LonestarimportsYard[]) => Effect.Effect<void, E, R>;
 }
@@ -123,7 +130,11 @@ export function streamLonestarimportsInventory<E, R>(
         const url = yield* attempt("next native control", () =>
           lonestarimportsNextUrl(current),
         );
-        const raw = yield* options.readPage(url);
+        const page = yield* options
+          .readPage(url)
+          .pipe(ProviderChunkClock.unlessDeferred(summary.pagesProcessed > 0));
+        if (Option.isNone(page)) break;
+        const raw = page.value;
         cursor = yield* attempt("native opening/closing " + url, () =>
           lonestarimportsAdvance(current, raw),
         );
