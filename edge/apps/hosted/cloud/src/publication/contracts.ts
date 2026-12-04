@@ -6,6 +6,7 @@ export const CensusSource = Schema.Literals([
   "pullapart",
   "hollanderstores",
   "pickapartva",
+  "gopullit",
 ]);
 
 const key = Schema.NonEmptyString;

@@ -16,6 +16,8 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
       return old === "row52";
     case "pullapart":
       return old === "row52" || old === "pyp";
+    case "gopullit":
+      return ["row52", "pyp", "pullapart", "upullitdavie"].includes(old);
     case "pickapartva":
       return keepsPickapartvaVin(old);
     case "hollanderstores":
@@ -80,7 +82,7 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
           yards: [yard.data],
           vehicles,
           explicitlyObservedVins:
-            plan.source === "pickapartva"
+            plan.source === "pickapartva" || plan.source === "gopullit"
               ? new Set(members.filter((m) => m.present && !m.listed).map((m) => m.vin))
               : undefined,
           observedVins: members.filter((m) => m.present).map((m) => m.vin),
