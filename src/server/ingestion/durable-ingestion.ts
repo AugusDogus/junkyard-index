@@ -1,3 +1,5 @@
+import { partsGaloreRecovery } from "./partsgalore-recovery";
+import { partsGaloreScheduledDays } from "./partsgalore-selection";
 import { armyOrdinaryCapture } from "./army-ordinary";
 import { armyEnrollments } from "./army-ordinary-selection";
 import { configuredArioOrdinaryCapture } from "./autorecycler-ordinary-retention";
@@ -32,6 +34,8 @@ import { scheduleBristolMirror } from "./bristol-forward-retention";
 import { bristolDeliveryWriter } from "./bristol-delivery-store";
 import {
   armyDeliveryPrefix,
+  partsGaloreDeliveryPrefix,
+  type DeliveryPrefix,
   sourceDeliveryPrefixes,
   type BristolStep,
 } from "./bristol-delivery-receipt";
@@ -148,11 +152,13 @@ export async function prepareDurableIngestionWakeup(
 }
 
 export function startManualDurableIngestionRun(source: DurableIngestionSource) {
-  if (source === "urgiis" || source === "army") {
+  if (source === "urgiis" || source === "army" || source === "partsgalore") {
     const days =
       source === "army"
         ? armyEnrollments().map(({ day }) => day)
-        : [urgiisOrdinaryConfig()?.day];
+        : source === "partsgalore"
+          ? partsGaloreScheduledDays()
+          : [urgiisOrdinaryConfig()?.day];
     const now = new Date();
     if (
       days.includes(IngestionDay.key(now)) ||
@@ -221,7 +227,7 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
   step?: BristolStep,
   row52Run?: Row52Run,
   urgiisRun?: UrgiisRun,
-  armyOwnsCatalog = false,
+  catalogDeliveryPrefix?: DeliveryPrefix,
 ) {
   const fetchChunk = async () => {
     const sourceCursor: DurableSourceCursor = cursor;
@@ -272,9 +278,8 @@ async function fetchWithCrawlEvidence<Source extends DurableIngestionSource>(
   try {
     fetched = await crawlTraffic.run(traffic, fetchChunk);
   } finally {
-    const prefix = armyOwnsCatalog
-      ? armyDeliveryPrefix
-      : sourceDeliveryPrefixes.get(cursor.source);
+    const prefix =
+      catalogDeliveryPrefix ?? sourceDeliveryPrefixes.get(cursor.source);
     const record =
       step && prefix
         ? bristolDeliveryWriter(
@@ -372,9 +377,30 @@ export async function runDurableSourceChunk<
           armyOwner.trigger,
         )
       : null;
-  if (army && (!env.CRAWL_EVIDENCE_URL || !env.CRAWL_EVIDENCE_KEY))
+  const partsDays =
+    params.cursor.source === "partsgalore" ? partsGaloreScheduledDays() : [];
+  const partsRun = partsDays.length
+    ? await repository.getRun(params.runId)
+    : null;
+  const partsDay =
+    partsDays.find((day) => day === partsRun?.scheduleKey) ??
+    partsDays.find((day) => day === new Date().toISOString().slice(0, 10));
+  if (partsDay && !partsRun)
     throw Error(
-      "Army handoff requires the ordinary traffic collector. Restore its credentials before resuming.",
+      "The scheduled Parts Galore ledger run is missing. Hold recovery.",
+    );
+  const parts =
+    partsDay && partsRun
+      ? partsGaloreRecovery(
+          partsDay,
+          partsRun,
+          params.deliveryStep,
+          env.BLOB_READ_WRITE_TOKEN,
+        )
+      : null;
+  if ((army || parts) && (!env.CRAWL_EVIDENCE_URL || !env.CRAWL_EVIDENCE_KEY))
+    throw Error(
+      "Catalog handoff requires the ordinary traffic collector. Restore its credentials before resuming.",
     );
   const fetchExisting = () =>
     fetchWithCrawlEvidence(
@@ -382,7 +408,7 @@ export async function runDurableSourceChunk<
       params.deliveryStep,
       row52Run,
       urgiisRun,
-      army !== null,
+      army ? armyDeliveryPrefix : parts ? partsGaloreDeliveryPrefix : undefined,
     );
   const fetchChunk = async () => {
     const cursor: DurableSourceCursor = params.cursor;
@@ -417,6 +443,7 @@ export async function runDurableSourceChunk<
   };
   const ordinary =
     army ??
+    parts ??
     configuredProviderReceipts(
       params.cursor.source,
       params.runId,

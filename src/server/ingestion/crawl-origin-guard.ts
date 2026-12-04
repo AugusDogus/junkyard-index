@@ -1,3 +1,4 @@
+import { partsGaloreScheduledDays } from "./partsgalore-selection";
 import type { Page } from "playwright-core";
 import {
   getGlobalDispatcher,
@@ -29,6 +30,8 @@ function originRules() {
       from: day,
       through: day,
     });
+  for (const day of partsGaloreScheduledDays())
+    rules.push({ host: "parts-galore.com", from: day, through: day });
   return rules;
 }
 
