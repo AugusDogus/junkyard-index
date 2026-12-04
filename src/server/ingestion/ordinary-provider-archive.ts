@@ -1,3 +1,4 @@
+import { SANDW_CENSUS_REQUESTS } from "./sandw-yard-metadata";
 import { vinplusPublicReceiptSource } from "./vinplus-public-receipt-targets";
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
@@ -171,7 +172,9 @@ function verifyAttempt(
       );
   } else if (
     document &&
-    (run.source === "fenix" || run.source === "weberbrothers")
+    (run.source === "fenix" ||
+      run.source === "weberbrothers" ||
+      run.source === "sandw")
   )
     throw new Error("Private provider archive lacks native UTF-8 evidence.");
 }
@@ -279,5 +282,20 @@ export function compileOrdinaryProviderArchive(
     throw new Error(
       "Private provider archive is missing the accepted terminal checkpoint.",
     );
+  if (run.source === "sandw") {
+    const attempts = checkpoints.flatMap((checkpoint) => checkpoint.attempts);
+    if (
+      attempts.length !== SANDW_CENSUS_REQUESTS.length ||
+      attempts.some(
+        (attempt, i) =>
+          attempt.target !== SANDW_CENSUS_REQUESTS[i] ||
+          attempt.status !== 200 ||
+          !attempt.document,
+      )
+    )
+      throw new Error(
+        "S&W archive requires its five successful owner, scope, report, closing report and owner GETs in order.",
+      );
+  }
   return { documents, checkpoints };
 }
