@@ -1,5 +1,12 @@
+import { verifyCatalogOwnerClocks } from "./catalog-owner-clocks.ts";
+import { keepsPartsGaloreVin } from "../src/bristol/owners.ts";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import {
+  readCatalogPredecessor,
+  seedCatalogPredecessor,
+  verifyCatalogPredecessor,
+} from "./catalog-predecessor.ts";
 import { seedYardDirectory } from "./published-yard-directory.ts";
 import { PgClient } from "@effect/sql-pg";
 import { Clock, Config, Effect, Redacted, Schema } from "effect";
@@ -47,7 +54,7 @@ const example = fixture.replace(
     .join("") + "</tbody>",
 );
 
-const [catalogPath, membershipPath] = process.argv.slice(2);
+const [catalogPath, membershipPath, predecessorPath] = process.argv.slice(2);
 
 assert.equal(Boolean(catalogPath), Boolean(membershipPath));
 
@@ -58,6 +65,14 @@ const expectedVins = membershipPath
       await Bun.file(membershipPath).json(),
     )
   : vins;
+
+const predecessorFixture = predecessorPath
+  ? await readCatalogPredecessor(predecessorPath)
+  : undefined;
+
+const priorAccepted =
+  predecessorFixture?.vehicles.filter((v) => v.missing_since_at === null).length ??
+  expectedVins.length;
 
 const objects = new Map<string, Uint8Array>();
 
@@ -143,12 +158,12 @@ const verify = Effect.gen(function* () {
     source: "partsgalore",
     runId: predecessor,
     publishedAt: priorTime,
-    accepted: expectedVins.length,
+    accepted: priorAccepted,
     sha256: priorDigest,
-    yards: [{ code: yardCode, accepted: expectedVins.length }],
+    yards: [{ code: yardCode, accepted: priorAccepted }],
   });
   yield* sql`INSERT INTO crawl_budget.partsgalore_day VALUES(${day}::date,${run.runId}::uuid,${attemptId}::uuid,
-    ${predecessor},${priorDigest},${priorTime},${expectedVins.length},repeat('c',64),now() - interval '1 hour')`;
+    ${predecessor},${priorDigest},${priorTime},${priorAccepted},repeat('c',64),now() - interval '1 hour')`;
   assert.equal((yield* demand(randomUUID())).status, 409);
 
   const competitor = {
@@ -235,6 +250,7 @@ const verify = Effect.gen(function* () {
     closureSha256: manifest.closureSha256,
   };
 
+  const prior = yield* seedCatalogPredecessor(parts, priorTime, predecessorFixture);
   yield* openSourceCensus(manifest);
 
   for (const part of parts) yield* stageSourceCensusPart(identity, part);
@@ -243,7 +259,10 @@ const verify = Effect.gen(function* () {
   yield* sql`ALTER TABLE inventory.native_yard_context ADD CONSTRAINT fixture_detroit_hold
     CHECK (source <> 'partsgalore')`;
   assert(yield* Effect.isFailure(publishSourceCensus(identity)));
-  assert.deepEqual(yield* sql`SELECT vin FROM search.vehicle WHERE source='partsgalore'`, []);
+  assert.equal(
+    (yield* sql`SELECT vin FROM search.vehicle WHERE source='partsgalore'`).length,
+    prior.total,
+  );
   assert.deepEqual(
     yield* sql`SELECT receipt FROM inventory.source_census WHERE source='partsgalore'`,
     [{ receipt: null }],
@@ -252,12 +271,18 @@ const verify = Effect.gen(function* () {
   const receipt = yield* publishSourceCensus(identity);
   assert.equal(receipt.accepted, expectedVins.length);
   assert.deepEqual(yield* publishSourceCensus(identity), receipt);
+  yield* verifyCatalogPredecessor(parts, receipt.committedAt);
+
+  const total =
+    expectedVins.length +
+    (yield* sql`SELECT vin FROM inventory.vehicle WHERE source='partsgalore' AND missing_since_at IS NOT NULL`)
+      .length;
 
   assert.deepEqual(
     yield* sql`SELECT valid, (v->>'vehicles')::int AS vehicles
     FROM search.default_count_receipt, jsonb_array_elements(groups) v
     WHERE singleton AND v->>'source'='partsgalore'`,
-    [{ valid: true, vehicles: expectedVins.length }],
+    [{ valid: true, vehicles: total }],
   );
   assert.deepEqual(
     yield* sql`SELECT code, (context#>>'{yard,count}')::int AS vehicles
@@ -272,8 +297,8 @@ const verify = Effect.gen(function* () {
   const membership = yield* sql<{
     vin: string;
     locationCode: string;
-  }>`SELECT vin,location_code AS "locationCode" FROM search.vehicle
-    WHERE source='partsgalore' ORDER BY vin`;
+  }>`SELECT vin,location_code AS "locationCode" FROM inventory.vehicle
+    WHERE missing_since_at IS NULL AND source='partsgalore' ORDER BY vin`;
 
   assert.deepEqual(membership.map(({ vin }) => vin).sort(), expectedVins.toSorted());
 
@@ -285,7 +310,7 @@ const verify = Effect.gen(function* () {
   assert.equal(calls, 1);
   assert.equal(
     (yield* sql`SELECT vin FROM search.vehicle WHERE source='partsgalore'`).length,
-    expectedVins.length,
+    total,
   );
 
   // Reset this disposable ledger to rehearse independent failure days.
@@ -298,7 +323,7 @@ const verify = Effect.gen(function* () {
         sql`UPDATE crawl_budget.scope SET usage_day=NULL,used=0,candidate_used=0,next_send_at='-infinity'`,
       ),
       Effect.andThen(sql`UPDATE crawl_budget.partsgalore_day SET previous_run_id=${receipt.runId},
-      previous_digest=${receipt.closureSha256},previous_published_at=${receipt.committedAt},drained_at=now()+interval '1 second'`),
+      previous_digest=${receipt.closureSha256},previous_accepted=${receipt.accepted},previous_published_at=${receipt.committedAt},drained_at=now()+interval '1 second'`),
       Effect.andThen(Effect.sleep("1100 millis")),
     );
 
@@ -332,7 +357,7 @@ const verify = Effect.gen(function* () {
   assert.equal(calls, 4);
   assert.equal(
     (yield* sql`SELECT vin FROM search.vehicle WHERE source='partsgalore'`).length,
-    expectedVins.length,
+    total,
   );
 
   yield* reset();
@@ -349,6 +374,9 @@ const verify = Effect.gen(function* () {
   assert(yield* Effect.isFailure(acquire()));
   assert.equal((yield* demand()).status, 409);
   assert.equal(calls, 6);
+  const firstPart = parts[0];
+  assert(firstPart);
+  yield* verifyCatalogOwnerClocks(firstPart, keepsPartsGaloreVin);
   console.log(
     JSON.stringify({
       bodySha256: sha256(html),
@@ -358,8 +386,10 @@ const verify = Effect.gen(function* () {
         ),
       ),
       published: receipt.accepted,
-      verifiedDefaultCount: expectedVins.length,
+      verifiedDefaultCount: total,
       directoryVehicles: expectedVins.length,
+      predecessorRows: prior.total,
+      predecessorActive: prior.active,
       failedDirectoryRolledBack: true,
       successDayRequests: 1,
       failureScenarios: 5,
