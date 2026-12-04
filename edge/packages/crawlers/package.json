@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./gopullit-catalog": "./src/gopullit/census.ts",
     "./fenix-terminal": "./src/fenix/census.ts",
     "./fenix-yards": "./src/fenix/yards.ts",
     "./pyp-daily": "./src/pyp/daily.ts",
