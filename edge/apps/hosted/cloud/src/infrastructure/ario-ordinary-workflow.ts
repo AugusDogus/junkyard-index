@@ -83,21 +83,24 @@ export class ArioOrdinaryDaily extends Cloudflare.Workflow<ArioOrdinaryDaily>()(
           effect: readSourceCensusPlan(id).pipe(Effect.provide(database)),
         });
 
-        const { plan, parts } = yield* prepareArioOrdinaryPublication(release, replay).pipe(
-          Effect.provide(database),
-        );
+        // Clockless archives can still return a previously committed receipt.
+        if (!existing || replay.oracle.commitStartedAt !== undefined) {
+          const { plan, parts } = yield* prepareArioOrdinaryPublication(release, replay).pipe(
+            Effect.provide(database),
+          );
 
-        // A resumed instance uses the originally sealed plan when the source baseline advanced.
-        yield* steps.do({
-          name: "open",
-          effect: openSourceCensus(existing ?? plan).pipe(Effect.provide(database)),
-        });
-
-        for (const part of parts)
+          // A resumed instance uses the originally sealed plan when the source baseline advanced.
           yield* steps.do({
-            name: "stage-" + part.ordinal,
-            effect: stageSourceCensusPart(id, part).pipe(Effect.provide(database)),
+            name: "open",
+            effect: openSourceCensus(existing ?? plan).pipe(Effect.provide(database)),
           });
+
+          for (const part of parts)
+            yield* steps.do({
+              name: "stage-" + part.ordinal,
+              effect: stageSourceCensusPart(id, part).pipe(Effect.provide(database)),
+            });
+        }
 
         const published = yield* steps.do({
           name: "publish",

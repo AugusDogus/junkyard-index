@@ -25,6 +25,13 @@ export function prepareArioOrdinaryPublication(
   replay: Effect.Success<ReturnType<typeof replayArioOrdinary>>,
 ) {
   return Effect.gen(function* () {
+    const { commitStartedAt, publishedAt } = replay.oracle;
+
+    if (commitStartedAt === undefined)
+      return yield* conflict(
+        "Reseal the accepted Ario run with --publication-clock before publishing. Its archive lacks the ordinary commit claim.",
+      );
+
     const sql = yield* SqlClient.SqlClient;
 
     const prior = new Map(
@@ -111,6 +118,7 @@ export function prepareArioOrdinaryPublication(
     const plan = {
       ...arioPublicationIdentity(release),
       startedAt: replay.oracle.startedAt,
+      ordinaryClock: { commitStartedAt, publishedAt },
       priorAccepted: scoped,
       parts: [censusPartDigest(head), ...tail.map(censusPartDigest)],
       yards: dispositions,

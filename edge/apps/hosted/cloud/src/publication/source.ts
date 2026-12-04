@@ -36,6 +36,11 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
 
       if (existing !== null) return yield* Schema.decodeUnknownEffect(receipt)(existing);
       const { source, day, runId } = identity;
+
+      if (source === "autorecycler" && !plan.ordinaryClock)
+        return yield* conflict(
+          "Reseal the accepted Ario run with --publication-clock before publishing. Its staged plan lacks the ordinary commit claim.",
+        );
       // Match the existing publisher's lock order before resolving owners or search facets.
       yield* sql`LOCK TABLE inventory.publication_bootstrap,inventory.crawl_publication,inventory.accepted_census_baseline,
       inventory.vehicle_departure,inventory.yard_arrival_baseline,inventory.vin_decode_cache,inventory.yard,
