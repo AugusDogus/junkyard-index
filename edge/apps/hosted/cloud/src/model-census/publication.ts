@@ -73,6 +73,16 @@ export function prepareModelPublication(
       },
     } satisfies CensusPlan;
 
-    return { manifest, parts, evidence, previousPublishedAt: ordinary.predecessor.publishedAt };
+    const plan =
+      release.source === "central"
+        ? { ...manifest, explicitlyObservedVins: observedVins }
+        : manifest;
+
+    return {
+      manifest: plan,
+      parts,
+      evidence,
+      previousPublishedAt: ordinary.predecessor.publishedAt,
+    };
   });
 }

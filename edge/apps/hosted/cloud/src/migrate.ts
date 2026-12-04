@@ -52,6 +52,7 @@ import { createGroupedCrawlBudget } from "./migrations/grouped-crawl-budget.ts";
 import { createPullapartJointDemand } from "./migrations/pullapart-joint-demand.ts";
 import { createNativeDocument } from "./migrations/native-document.ts";
 
+import { createVehicleObservation } from "./migrations/vehicle-observation.ts";
 import { createProviderLinkCheck } from "./migrations/provider-link-check.ts";
 import { createNativeYardDirectory } from "./migrations/native-yard-directory.ts";
 import { createPartsGaloreDay } from "./migrations/partsgalore-day.ts";
@@ -100,6 +101,7 @@ const migrate = PgMigrator.run({
     "39_pyp_crawl_ledger": createPypCrawlLedger,
     "40_source_pause": createSourcePause,
     "41_partsgalore_day": createPartsGaloreDay,
+    "42_vehicle_observation": createVehicleObservation,
   }),
 });
 
