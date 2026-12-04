@@ -140,6 +140,22 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
         );
       yield* reconcileCensusYards(plan, clock?.commitStartedAt ?? time.ms);
 
+      // The count receipt is an optional read optimization on newer search schemas.
+      // Its statement triggers invalidate it even when a refresh preserves every count.
+      const [countReceipt] = yield* sql<{ installed: boolean }>`SELECT
+        to_regclass('search.default_count_receipt') IS NOT NULL AS installed`;
+
+      if (countReceipt?.installed) {
+        const [count] = yield* sql<{
+          verified: boolean;
+        }>`SELECT search.verify_default_count() AS verified`;
+
+        if (!count?.verified)
+          return yield* conflict(
+            "Search vehicle counts differ from the refreshed facets. Reconcile the source before publishing.",
+          );
+      }
+
       const [seen] = yield* sql<{
         n: number;
       }>`SELECT count(DISTINCT vin)::integer AS n FROM inventory.source_census_observation WHERE ${key}`;
