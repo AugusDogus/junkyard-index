@@ -70,3 +70,8 @@ test("rejects extra inventory pages, missing donors, and unclassified nested car
     );
   }
 });
+
+test("bounds document bytes before scanning for supplier declarations or markup", () => {
+  const oversized = "é".repeat(1024 * 1024 + 1);
+  expect(Effect.runSync(Effect.flip(readCentralRoot(oversized))).message).toContain("oversized");
+});

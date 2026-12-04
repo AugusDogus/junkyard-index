@@ -44,8 +44,7 @@ export function centralDivs(html: string, name: string) {
 function centralDocument(raw: string): string {
   const html = stripInventoryRawText(raw);
 
-  if (Buffer.byteLength(raw) > 2 * 1024 * 1024 || !/<\/html\s*>\s*$/i.test(html))
-    throw new Error("Central document is oversized or truncated");
+  if (!/<\/html\s*>\s*$/i.test(html)) throw new Error("Central document is truncated");
 
   const phone = [...html.matchAll(/<a\b[^>]*>/gi)].some(([tag]) =>
     ["9738273696", "9738276457"].includes(
@@ -114,6 +113,8 @@ function terminal(html: string) {
 }
 
 export function inventory(raw: string) {
+  if (Buffer.byteLength(raw) > 2 * 1024 * 1024) throw new Error("Central document is oversized");
+
   const suppliers = [...raw.matchAll(/\bvar\s+urgid\s*=\s*(['"])(.*?)\1\s*;/g)];
 
   if (!suppliers.length || suppliers.some((match) => match[2] !== "DD15"))
