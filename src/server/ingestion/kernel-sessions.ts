@@ -1,6 +1,8 @@
 import { Data, Duration, Effect, type Scope } from "effect";
 import { z } from "zod";
 import { BrowserSessionError } from "./errors";
+import { protectedCrawlHosts } from "./crawl-origin-guard";
+import { kernelCrawlFenceForm } from "./kernel-crawl-fence";
 import {
   PROVIDER_CHUNK_WALL_LIMIT,
   ProviderCapacityDeferred,
@@ -99,7 +101,7 @@ const ERROR_BODY_PREFIX_CHARS = 500;
 
 /** A Kernel API request that did not succeed. */
 export class KernelApiError extends Data.TaggedError("KernelApiError")<{
-  operation: "create" | "delete";
+  operation: "create" | "delete" | "install crawl fence";
   status: number;
   /** Kernel's error `code`, such as `org_limit_exceeded`, when it sent one. */
   code: string | null;
@@ -224,6 +226,7 @@ export const KernelSessions = {
     profile: KernelBrowserProfile,
     request: typeof fetch = fetch,
   ): Promise<SessionHandle> => {
+    const blocked = protectedCrawlHosts();
     const response = await request(KERNEL_API + "/browsers", {
       method: "POST",
       headers: {
@@ -240,6 +243,35 @@ export const KernelSessions = {
     });
     if (!response.ok) throw await apiError("create", response);
     const created = CreatedSchema.parse(await response.json());
+    if (blocked.size) {
+      try {
+        const installed = await request(
+          KERNEL_API +
+            "/browsers/" +
+            encodeURIComponent(created.session_id) +
+            "/extensions",
+          {
+            method: "POST",
+            headers: authorization(apiKey),
+            body: kernelCrawlFenceForm(blocked),
+            signal: AbortSignal.timeout(KERNEL_REQUEST_TIMEOUT_MS),
+          },
+        );
+        if (installed.status !== 201)
+          throw await apiError("install crawl fence", installed);
+        await installed.body?.cancel();
+      } catch (cause) {
+        try {
+          await KernelSessions.stop(apiKey, created.session_id, request);
+        } catch (cleanupError) {
+          throw new AggregateError(
+            [cause, cleanupError],
+            "Kernel crawl fence installation and immediate cleanup failed. No caller was given the browser. Kernel will delete the unused session after its inactivity timeout.",
+          );
+        }
+        throw cause;
+      }
+    }
     return { id: created.session_id, wsEndpoint: created.cdp_ws_url };
   },
 

@@ -1,4 +1,5 @@
 import type { Page } from "playwright-core";
+import { protectCrawlBrowser } from "./crawl-origin-guard";
 import { crawlTraffic, type CrawlTraffic } from "./crawl-traffic";
 
 type BrowserResponse = {
@@ -13,6 +14,7 @@ type BrowserResponse = {
  * with the same CDP request ID. An intercepted abort stays unanswered and
  * cannot establish capacity for another crawler. */
 export async function observeCrawlPage(page: Page) {
+  await protectCrawlBrowser(page);
   const traffic = crawlTraffic.getStore();
   if (!traffic) return;
   try {
