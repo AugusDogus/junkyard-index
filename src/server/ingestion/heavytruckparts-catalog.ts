@@ -102,6 +102,14 @@ function nativeRecords(
     throw new HtpCensusDrift(
       `HTP ${s.code} page ${page} is past the last page its ${total} items fill`,
     );
+  // The site links Next from every full page (see `HtpListing`), so a year
+  // fill whose last page holds exactly 25 items may also link Next to this
+  // query's empty following page. Make fills stay strict: their URL has no
+  // page, and 25 cards plus Next cannot be told from a truncated make page.
+  const fullLastNext =
+    extent !== "single-page" && page === last && records.length === 25
+      ? url(page + 1)
+      : null;
   for (const [label, expected] of [
     ["Next", page < last ? url(page + 1) : null],
     ["Last", page < last ? url(last) : null],
@@ -113,7 +121,11 @@ function nativeRecords(
     );
     if (
       expected === null
-        ? links.size === 0
+        ? links.size === 0 ||
+          (label === "Next" &&
+            fullLastNext !== null &&
+            links.size === 1 &&
+            links.has(fullLastNext))
         : links.size === 1 && links.has(expected)
     )
       continue;
