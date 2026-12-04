@@ -136,7 +136,7 @@ test("acceptance requires a complete same-day winning checkpoint chain", () => {
   expect(
     acceptedWrenchApartChunks(identity.day, 2, [
       one,
-      { ...two, day: "2026-12-04" },
+      { ...two, day: "1999-01-01" },
     ]),
   ).toBeNull();
   expect(
