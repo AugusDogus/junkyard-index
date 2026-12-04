@@ -191,6 +191,18 @@ const seed = Effect.gen(function* () {
           "Stored yard contexts differ on read-back. The transaction will roll back.",
         );
 
+      const raw = JSON.stringify(inputs);
+      yield* sql`INSERT INTO inventory.native_yard_directory(singleton,inputs)
+        VALUES(true,${raw}::jsonb) ON CONFLICT DO NOTHING`;
+
+      const attached = yield* sql`SELECT FROM inventory.native_yard_directory
+        WHERE singleton AND committed_at IS NULL AND inputs=${raw}::jsonb`;
+
+      if (!attached.length)
+        return yield* fail(
+          "The native directory has a different input or a later publication. The bootstrap was preserved.",
+        );
+
       return {
         status: previous.length ? "already-seeded" : "seeded",
         raw: inputs.length,
