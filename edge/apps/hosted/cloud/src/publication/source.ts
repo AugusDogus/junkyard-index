@@ -41,6 +41,12 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
       inventory.vehicle_departure,inventory.yard_arrival_baseline,inventory.vin_decode_cache,inventory.yard,
       inventory.vehicle,search.vehicle,search.facet_count IN SHARE ROW EXCLUSIVE MODE`;
       const previous = yield* previousSourceCensus(source);
+
+      if (plan.priorClosureSha256 !== undefined && previous.digest !== plan.priorClosureSha256)
+        return yield* conflict(
+          "The accepted predecessor changed. Recheck the source ledger before publishing.",
+        );
+
       const prior = yield* scopedSourcePrior(source, plan.yards);
       const key = sql`(source,day,run_id)=(${source},${day}::date,${runId})`;
 
