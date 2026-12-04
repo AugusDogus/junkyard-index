@@ -1,4 +1,7 @@
-import { NEXT_SEARCH_WINDOW } from "~/lib/search-observation-period";
+import {
+  NEXT_SEARCH_WINDOW,
+  DEC05_SEARCH_WINDOW,
+} from "~/lib/search-observation-period";
 import { validateReceipt } from "./rewrite-receipts/receipt";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -105,11 +108,12 @@ function fixture(input: Partial<ProjectReaders> = {}) {
       at = time,
       hash: string | undefined = digest,
       next?: string,
+      dec05?: string,
     ) =>
       exportSearchHour(
         request,
         kind,
-        { first: hash, next },
+        { first: hash, next, dec05 },
         async () => {
           calls.connect++;
           return { store, readers };
@@ -431,4 +435,35 @@ test("each December 3 hour projects only that window's records and log brackets"
       expect(await (await send()).text()).toBe(bytes);
     }
   }
+});
+
+test("December 5 exports require the new role, matching path and eligible hour", async () => {
+  const now = buyerBounds(0, DEC05_SEARCH_WINDOW).eligible;
+  const f = fixture({
+    now: () => now,
+    checkpoint: async () => ({ ...sample, capturedAt: now }),
+  });
+  const dec05Token = "d".repeat(64);
+  const newDigest = createHash("sha256").update(dec05Token).digest("hex");
+  const send = (start: number, secret: string, at: number) =>
+    f.send(
+      req(JSON.stringify({ index: 0, windowStart: start }), {
+        auth: "Bearer " + secret,
+      }),
+      "buyer",
+      at,
+      digest,
+      nextDigest,
+      newDigest,
+    );
+  expect((await send(DEC05_SEARCH_WINDOW, nextToken, now)).status).toBe(404);
+  expect((await send(NEXT_SEARCH_WINDOW, dec05Token, now)).status).toBe(404);
+  expect((await send(DEC05_SEARCH_WINDOW, dec05Token, now - 1)).status).toBe(
+    425,
+  );
+  expect(
+    (await send(DEC05_SEARCH_WINDOW, dec05Token, now + 120 * 3600000)).status,
+  ).toBe(410);
+  expect(f.calls.connect).toBe(0);
+  expect((await send(DEC05_SEARCH_WINDOW, dec05Token, now)).status).toBe(200);
 });

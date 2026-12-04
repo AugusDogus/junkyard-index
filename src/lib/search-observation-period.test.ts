@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import {
-  FIRST_SEARCH_WINDOW,
+  SEARCH_WINDOWS,
   NEXT_SEARCH_WINDOW,
   parseSearchWindowStart,
 } from "./search-observation-period";
 
-test("only the two registered starts and their canonical path segments identify a window", () => {
-  for (const start of [FIRST_SEARCH_WINDOW, NEXT_SEARCH_WINDOW] as const) {
+test("only registered starts and their canonical path segments identify a window", () => {
+  for (const start of SEARCH_WINDOWS) {
     expect(parseSearchWindowStart(start)).toBe(start);
     expect(parseSearchWindowStart(String(start))).toBe(start);
   }

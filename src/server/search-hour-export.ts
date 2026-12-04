@@ -1,9 +1,11 @@
 import {
   FIRST_SEARCH_WINDOW,
+  DEC05_SEARCH_WINDOW,
   NEXT_SEARCH_WINDOW,
   type SearchWindowStart,
 } from "~/lib/search-observation-period";
 import { boundedText, HourUnavailable } from "./search-hour-transfer";
+import { searchWindowVerifier } from "./search-window-verifier";
 import { fixedToken } from "./rewrite-observation-auth";
 import { z } from "zod/v4";
 import { windowExpiry, windowEnd, buyerBounds } from "./search-hour-log";
@@ -12,34 +14,19 @@ import { captureSearchHour, type ProjectReaders } from "./search-hour-capture";
 
 const hourRequest = z.strictObject({
   index: z.number().int().min(0).max(47),
-  windowStart: z.literal(NEXT_SEARCH_WINDOW).optional(),
+  windowStart: z.literal([NEXT_SEARCH_WINDOW, DEC05_SEARCH_WINDOW]).optional(),
 });
 
-type SourceRoles = { first?: string; next?: string };
+type SourceRoles = { first?: string; next?: string; dec05?: string };
 export function sourceHourRoles(
   kind: HourKind,
   config: NodeJS.ProcessEnv = process.env,
 ): SourceRoles {
   if (config.VERCEL_ENV !== "production") return {};
-  const buyer = config.BUYER_HOUR_EXPORT_TOKEN_SHA256,
-    ssr = config.SSR_HOUR_EXPORT_TOKEN_SHA256,
-    nextBuyer = config.BUYER_HOUR_EXPORT_NEXT_TOKEN_SHA256,
-    nextSsr = config.SSR_HOUR_EXPORT_NEXT_TOKEN_SHA256;
-  const next = kind === "buyer" ? nextBuyer : nextSsr;
-  // A duplicated verifier must never extend a legacy role or share a new role.
-  const otherRoles = [
-    buyer,
-    ssr,
-    kind === "buyer" ? nextSsr : nextBuyer,
-    config.OBSERVATION_RECEIPT_TOKEN_SHA256,
-    config.CANDIDATE_RELAY_TOKEN_SHA256,
-    config.OBSERVATION_RECEIPT_TOKEN_SHA256_DEC03,
-    config.CANDIDATE_RELAY_TOKEN_SHA256_DEC03,
-    config.BRISTOL_LOG_PROBE_TOKEN_SHA256,
-  ];
   return {
-    first: kind === "buyer" ? buyer : ssr,
-    next: otherRoles.includes(next) ? undefined : next,
+    first: searchWindowVerifier(FIRST_SEARCH_WINDOW, kind, config),
+    next: searchWindowVerifier(NEXT_SEARCH_WINDOW, kind, config),
+    dec05: searchWindowVerifier(DEC05_SEARCH_WINDOW, kind, config),
   };
 }
 const headers = {
@@ -58,9 +45,16 @@ export async function exportSearchHour(
   ) => Promise<{ store: ProjectStore; readers: ProjectReaders }>,
   clock: () => number = Date.now,
 ) {
-  const firstToken = fixedToken(request, roles.first);
-  const token = firstToken ?? fixedToken(request, roles.next);
-  if (!token) return new Response(null, { status: 404, headers });
+  const grant = [
+    [FIRST_SEARCH_WINDOW, roles.first],
+    [NEXT_SEARCH_WINDOW, roles.next],
+    [DEC05_SEARCH_WINDOW, roles.dec05],
+  ] as const;
+  const authorized = grant.flatMap(([start, verifier]) => {
+    const token = fixedToken(request, verifier);
+    return token ? [{ start, token }] : [];
+  })[0];
+  if (!authorized) return new Response(null, { status: 404, headers });
   const url = new URL(request.url);
   if (
     url.search ||
@@ -75,7 +69,7 @@ export async function exportSearchHour(
     );
     index = input.index;
     windowStart = input.windowStart ?? FIRST_SEARCH_WINDOW;
-    if (windowStart !== (firstToken ? FIRST_SEARCH_WINDOW : NEXT_SEARCH_WINDOW))
+    if (windowStart !== authorized.start)
       return new Response(null, { status: 404, headers });
   } catch (error) {
     return new Response(null, {
@@ -95,7 +89,7 @@ export async function exportSearchHour(
       headers,
     });
   try {
-    const { store, readers } = await connect(token),
+    const { store, readers } = await connect(authorized.token),
       slot = { kind, index, windowStart };
     if (!(await store.admit(slot)))
       throw new HourUnavailable(429, "hour-access-exhausted");
