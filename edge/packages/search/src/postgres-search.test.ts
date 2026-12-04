@@ -40,6 +40,23 @@ test("ranks exact source-model phrases before split words and broader typo match
   expect(result.hits.map((hit) => hit.vin)).toEqual(records.slice(0, 4).map((card) => card.vin));
 });
 
+test("multi-term pages retain the visible count after the last ranked vehicle", async () => {
+  const access = { tier: "full", hiddenSources: ["allied"] } as const;
+  const visible = records.slice(0, 4).filter((card) => card.source !== "allied");
+  const terms = ["audi", "sq5"];
+
+  for (const page of [0, 1, 2]) {
+    const result = await db.runPromise(
+      searchForBuyer(access, { ...browse, terms, page, hitsPerPage: 2 }),
+    );
+
+    expect(result.nbHits).toBe(visible.length);
+    expect(result.hits.map((card) => card.vin)).toEqual(
+      visible.slice(2 * page, 2 * page + 2).map((card) => card.vin),
+    );
+  }
+});
+
 test("multi-model pages retain phrase rank, card fields and counts beyond the last hit", async () => {
   const terms = ["audi", "sq5"];
   const ranked = await db.runPromise(search({ ...browse, terms }));
