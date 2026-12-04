@@ -135,10 +135,9 @@ export function vehicleSelection(
   });
 }
 
-// A model list spans index ranges. Rank their VINs once and load only the
-// requested cards, so large JSON documents do not spill into the sort. The
-// table and tuple IDs locate those rows within this one statement snapshot.
-function multiModelPage(
+// Count and page the same ranked matches, scanning the search index once.
+// Carry tuple IDs through the sort and load the selected cards within this snapshot.
+function rankedPage(
   sql: SqlClient.SqlClient,
   where: Statement.Fragment,
   order: Statement.Fragment,
@@ -179,9 +178,9 @@ function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"
     // and returns an empty array when the requested offset exceeds the total.
     const offset = spec.page * spec.hitsPerPage;
 
-    if (spec.models.length > 1 && spec.hitsPerPage > 0)
+    if ((spec.models.length > 1 || spec.terms.length > 1) && spec.hitsPerPage > 0)
       return yield* unpackSearchPage(
-        yield* multiModelPage(sql, where, order, offset, spec.hitsPerPage),
+        yield* rankedPage(sql, where, order, offset, spec.hitsPerPage),
       );
 
     const rows = yield* sql`SELECT (${count}) AS "nbHits", array_to_json(ARRAY(
