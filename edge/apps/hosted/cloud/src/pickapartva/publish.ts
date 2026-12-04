@@ -6,9 +6,10 @@ import {
   openSourceCensus,
   publishSourceCensus,
   readSourceCensusPlan,
-  scopedSourcePrior,
+  previousSourceCensus,
   stageSourceCensusPart,
 } from "../publication/source.ts";
+import { conflict } from "../publication/source-policy.ts";
 import { preparePickapartvaDay } from "./prepare.ts";
 
 const strict = { onExcessProperty: "error" } as const;
@@ -28,40 +29,51 @@ export function publishPickapartvaDay<E>(
       manifestBytes,
       archive,
     );
+
     return yield* publishPreparedPickapartvaDay(prepared);
   });
 }
 
-function publishPreparedPickapartvaDay(
+export function publishPreparedPickapartvaDay(
   prepared: Effect.Success<ReturnType<typeof preparePickapartvaDay>>,
+  expectedPrior?: string,
 ) {
   return Effect.gen(function* () {
     const { acceptance, parts, closureSha256 } = prepared;
     const { source, day, runId, startedAt, commitStartedAt, publishedAt } = acceptance;
     const identity = { source, day, runId, closureSha256 };
+
     const yards = yield* Schema.decodeUnknownEffect(CensusPlan.fields.yards)(
       acceptance.yards.map((yard) => ({ code: yard.code, disposition: "accepted" as const })),
     );
 
     const previous = yield* readSourceCensusPlan(identity);
-    const priorAccepted = previous?.priorAccepted ?? (yield* scopedSourcePrior(source, yards));
+    const prior = yield* previousSourceCensus(source);
+    const priorClosureSha256 = expectedPrior ?? previous?.priorClosureSha256;
+
+    if (!previous && expectedPrior !== undefined && expectedPrior !== prior.digest)
+      return yield* conflict(
+        "Virginia predecessor differs from the command. Recheck the accepted source run.",
+      );
+
+    const census = {
+      ...identity,
+      startedAt,
+      ordinaryClock: { commitStartedAt, publishedAt },
+      priorAccepted: previous?.priorAccepted ?? prior.accepted,
+      yards,
+      parts: parts.map(censusPartDigest),
+      expected: {
+        raw: acceptance.processed,
+        processed: acceptance.processed,
+        rejected: acceptance.rejected,
+        unique: acceptance.unique,
+        reportedDuplicates: acceptance.duplicates,
+      },
+    };
 
     const plan = yield* Schema.decodeUnknownEffect(CensusPlan)(
-      {
-        ...identity,
-        startedAt,
-        ordinaryClock: { commitStartedAt, publishedAt },
-        priorAccepted,
-        yards,
-        parts: parts.map(censusPartDigest),
-        expected: {
-          raw: acceptance.processed,
-          processed: acceptance.processed,
-          rejected: acceptance.rejected,
-          unique: acceptance.unique,
-          reportedDuplicates: acceptance.duplicates,
-        },
-      },
+      priorClosureSha256 === undefined ? census : { ...census, priorClosureSha256 },
       strict,
     );
 

@@ -17,6 +17,7 @@ export function preparePickapartvaDay<E>(
   acceptedBytes: Uint8Array,
   manifestBytes: Uint8Array,
   archive: Pick<NativeArchive<E>, "readIfSize">,
+  expected?: Pick<typeof PickapartvaAcceptance.Type, "day" | "runId">,
 ) {
   return Effect.gen(function* () {
     if (
@@ -38,6 +39,9 @@ export function preparePickapartvaDay<E>(
     const acceptance = yield* Schema.decodeUnknownEffect(
       Schema.fromJsonString(PickapartvaAcceptance),
     )(yield* decode(acceptedBytes), strict);
+
+    if (expected && (acceptance.day !== expected.day || acceptance.runId !== expected.runId))
+      return yield* conflict("Virginia acceptance belongs to a different day or run.");
 
     const closure = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(PickapartvaManifest))(
       yield* decode(manifestBytes),
