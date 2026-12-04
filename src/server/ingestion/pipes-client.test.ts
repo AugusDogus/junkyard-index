@@ -1,5 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
+import {
+  CrawlTraffic,
+  crawlTraffic,
+  crawlYardForOrigin,
+} from "./crawl-traffic";
+import { PIPES_CONFIG_URL, PIPES_ORIGIN } from "./pipes-yard-metadata";
 import { fetchPipesControl } from "./pipes-client";
 
 const originalFetch = globalThis.fetch;
@@ -84,4 +90,28 @@ test("Pipes shares one request deadline across fetch and complete body reading",
       fetchPipesControl({ kind: "context", index: 0 }, immediate),
     ),
   ).rejects.toThrow();
+});
+
+test("Pipes labels requests to both inventory hosts with the Shreveport yard", async () => {
+  const labels: (string | undefined)[] = [];
+  globalThis.fetch = Object.assign(
+    async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      labels.push(crawlYardForOrigin(url.origin));
+      expect(crawlYardForOrigin("https://other.example")).toBeUndefined();
+      const api = url.href === PIPES_CONFIG_URL;
+      expect(api || url.href === PIPES_ORIGIN + "/").toBe(true);
+      return new Response("fixture", {
+        headers: { "content-type": api ? "application/json" : "text/html" },
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  await crawlTraffic.run(new CrawlTraffic(), async () => {
+    for (const index of [0, 3])
+      await Effect.runPromise(
+        fetchPipesControl({ kind: "context", index }, immediate),
+      );
+  });
+  expect(labels).toEqual(["shreveport", "shreveport"]);
 });

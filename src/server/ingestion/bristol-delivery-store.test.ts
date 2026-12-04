@@ -8,6 +8,7 @@ import {
 import {
   bristolStepPrefix,
   hollanderDeliveryPrefix,
+  sourceDeliveryPrefixes,
   tulsaDeliveryPrefix,
   reconcileBristolDeliveries,
 } from "./bristol-delivery-receipt";
@@ -235,3 +236,11 @@ test.each([tulsaDeliveryPrefix, hollanderDeliveryPrefix] as const)(
     expect(() => reconcileBristolDeliveries([{ prefix, receipts }])).toThrow();
   },
 );
+
+test("ordinary Pipes delivery evidence has its own step namespace", () => {
+  const namespace = sourceDeliveryPrefixes.get("pipes");
+  expect(namespace).toBe("rewrite/pipes-deliveries/v1/");
+  expect(bristolStepPrefix(step, namespace)).toStartWith(
+    "rewrite/pipes-deliveries/v1/",
+  );
+});

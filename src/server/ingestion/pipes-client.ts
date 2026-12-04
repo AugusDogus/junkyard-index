@@ -12,6 +12,7 @@ import {
   PIPES_INVENTORY_URL,
   PIPES_ORIGIN,
   PIPES_SEARCH_URL,
+  PIPES_YARD,
 } from "./pipes-yard-metadata";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 
@@ -73,6 +74,7 @@ export function fetchPipesControl(
     return yield* gate(
       fetchProviderBody({
         receipt: true,
+        yard: PIPES_YARD.code,
         url,
         context: "Pipes " + url,
         method: body === undefined ? "GET" : "POST",

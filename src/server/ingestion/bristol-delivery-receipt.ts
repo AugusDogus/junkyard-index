@@ -30,7 +30,9 @@ export const armyDeliveryPrefix = "rewrite/army-deliveries/v1/";
 export const tulsaDeliveryPrefix = "rewrite/tulsa-deliveries/v1/";
 export const chesterfieldDeliveryPrefix = "rewrite/chesterfield-deliveries/v1/";
 export const hollanderDeliveryPrefix = "rewrite/hollander-deliveries/v1/";
+const pipesDeliveryPrefix = "rewrite/pipes-deliveries/v1/";
 export type DeliveryPrefix =
+  | typeof pipesDeliveryPrefix
   | typeof partsGaloreDeliveryPrefix
   | typeof armyDeliveryPrefix
   | typeof hollanderDeliveryPrefix
@@ -44,6 +46,7 @@ export const sourceDeliveryPrefixes: ReadonlyMap<string, DeliveryPrefix> =
     ["chasencars", tulsaDeliveryPrefix],
     ["chesterfield", chesterfieldDeliveryPrefix],
     ["hollanderstores", hollanderDeliveryPrefix],
+    ["pipes", pipesDeliveryPrefix],
   ]);
 
 export function bristolStepPrefix(
