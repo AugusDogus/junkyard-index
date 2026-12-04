@@ -10,6 +10,9 @@ import { parseNvpapPage } from "./nvpap-parser";
 import type { NvpapYardCode } from "./nvpap-cursor";
 import {
   NVPAP_ORIGIN,
+  NVPAP_CONTACT_PATH,
+  NVPAP_STOCK_PATH,
+  nvpapStockBody,
   NVPAP_YARDS,
   nvpapInventoryUrl,
   type NvpapYard,
@@ -42,6 +45,7 @@ function request(
     yard,
     context: "Nevada Pic-A-Part " + operation,
     requestGate: gate,
+    receipt: "native-utf8",
     body,
     method: body === undefined ? "GET" : "POST",
     headers: {
@@ -88,7 +92,7 @@ const contact = z.object({
 export function fetchNvpapYards(gate: ProviderRequestGate) {
   const operation = "official yard contact metadata";
   return Effect.gen(function* () {
-    const html = yield* request("/contact.html", operation, gate);
+    const html = yield* request(NVPAP_CONTACT_PATH, operation, gate);
     return yield* ingestionValidation({
       try: () => {
         if (html.length > 500_000 || !/<\/html>\s*$/i.test(html))
@@ -156,16 +160,10 @@ export function fetchNvpapPage(
   const operation = "yard " + code + " year " + year;
   return Effect.gen(function* () {
     const raw = yield* request(
-      "/wp-json/pt1/v1/vehicle-stock",
+      NVPAP_STOCK_PATH,
       operation,
       gate,
-      new URLSearchParams({
-        makes: "0",
-        models: "0",
-        years: String(year),
-        beginDate: "",
-        store: code,
-      }).toString(),
+      nvpapStockBody(code, year),
       code,
     );
     return yield* ingestionValidation({

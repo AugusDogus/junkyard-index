@@ -1,3 +1,4 @@
+import { validateNvpapChunkDocuments } from "./nvpap-chunk-documents";
 import { validateGopullitChunkDocuments } from "./gopullit-chunk-documents";
 import { validateTritownChunkDocuments } from "./tritown-chunk-documents";
 import { SANDW_CENSUS_REQUESTS } from "./sandw-yard-metadata";
@@ -192,6 +193,7 @@ function verifyAttempt(
     document &&
     (run.source === "tritown" ||
       run.source === "fenix" ||
+      run.source === "nvpap" ||
       run.source === "gopullit" ||
       run.source === "sandw" ||
       run.source === "weberbrothers" ||
@@ -272,6 +274,13 @@ export function compileOrdinaryProviderArchive(
     )
       throw new Error(
         "Private provider archive has a gap or conflicting checkpoint.",
+      );
+    if (run.source === "nvpap")
+      validateNvpapChunkDocuments(
+        chunk.attempts,
+        pages,
+        next.pagesAfter,
+        chunks.size === 0,
       );
     if (run.source === "gopullit")
       validateGopullitChunkDocuments(

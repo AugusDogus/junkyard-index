@@ -237,10 +237,12 @@ test.each([tulsaDeliveryPrefix, hollanderDeliveryPrefix] as const)(
   },
 );
 
-test("ordinary Pipes delivery evidence has its own step namespace", () => {
-  const namespace = sourceDeliveryPrefixes.get("pipes");
-  expect(namespace).toBe("rewrite/pipes-deliveries/v1/");
-  expect(bristolStepPrefix(step, namespace)).toStartWith(
-    "rewrite/pipes-deliveries/v1/",
-  );
-});
+test.each(["pipes", "nvpap"] as const)(
+  "ordinary %s deliveries have a source-specific step namespace",
+  (source) => {
+    const namespace = sourceDeliveryPrefixes.get(source);
+    const prefix = `rewrite/${source}-deliveries/v1/` as const;
+    expect(namespace).toBe(prefix);
+    expect(bristolStepPrefix(step, namespace)).toStartWith(prefix);
+  },
+);

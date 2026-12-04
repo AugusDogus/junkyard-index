@@ -1,3 +1,4 @@
+import { NVPAP_ORIGIN } from "./nvpap-yard-metadata";
 import { GOPULLIT_ORIGIN } from "./gopullit-pages";
 import { BYOT_ORIGIN } from "./byot-directory";
 import { IPULLUPULL_ORIGIN } from "./ipullupull-controls";
@@ -24,6 +25,7 @@ import { TRITOWN_ORIGIN } from "./tritown-yard-metadata";
 
 const ORIGINS = new Map([
   ["tritown", TRITOWN_ORIGIN],
+  ["nvpap", NVPAP_ORIGIN],
   ["central", CENTRAL_ORIGIN],
   ["pratt", PRATT_ORIGIN],
   ["northwest", NORTHWEST_ORIGIN],
