@@ -64,3 +64,5 @@ export function rememberPlanTierFromSnapshot(
 ): void {
   defaultService.rememberPlanTierFromSnapshot(userId, tier);
 }
+
+export const beginTierSnapshot = defaultService.beginTierSnapshot;
