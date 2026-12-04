@@ -35,6 +35,18 @@ export const nativeAuthority = Effect.gen(function* () {
     JOIN crawl_budget.attempt a ON a.id=n.attempt_id
     WHERE ${identity(a)} AND a.finished_at IS NULL`.pipe(Effect.map((rows) => rows.length === 1));
 
+  const pendingDocument = (a: NativeAttempt) =>
+    Effect.gen(function* () {
+      const rows = yield* sql`SELECT d.status,d.content_type AS "contentType",d.bytes,d.sha256
+        FROM crawl_budget.native_attempt n JOIN crawl_budget.attempt a ON a.id=n.attempt_id
+        JOIN crawl_budget.native_document d ON d.attempt_id=n.attempt_id
+        WHERE ${identity(a)} AND a.finished_at IS NULL`;
+
+      const [document] = yield* Schema.decodeUnknownEffect(Schema.Array(stored))(rows);
+
+      return document ?? null;
+    });
+
   const accept = (a: NativeAttempt, r: StoredDocument) =>
     sql.withTransaction(
       Effect.gen(function* () {
@@ -74,5 +86,5 @@ export const nativeAuthority = Effect.gen(function* () {
       return result;
     });
 
-  return { pending, accept, finished };
+  return { pending, pendingDocument, accept, finished };
 });

@@ -1,0 +1,18 @@
+# Parts Galore scheduled handoff
+
+The candidate's private Parts Galore publisher owns acquisition. Its cron checks for a row in `crawl_budget.partsgalore_day` after the ordinary pass opens at 07:00 UTC. Each enrolled date has one Workflow ID, one original Vercel run UUID and one physical attempt UUID. Repeated wakes use the same Workflow. The Vercel producer reads its catalog through the authenticated `/v1/vercel/partsgalore/recover` route. Both publishers apply their own Detroit parser and publication gates.
+
+## Before a selected day
+
+1. Pin the serving CrawlBudget receiver, Parts Galore publisher and Vercel deployment. Check the before and after Worker modules, bindings, domains, all schedules and sibling ownership. Keep the separate single-catalog replay publisher available. Confirm the production alias and the deployment pinned to the scheduled Workflow both include the recovery reader, the HTTP and browser origin guards, and the date in `PARTSGALORE_SCHEDULED_DAYS`. Preserve the Army, TriTown and other incumbent configuration.
+2. Close the prior UTC day's physical reports for both stacks. Reconcile delivery plans, collector failures and the ledger to a single Detroit catalog request. Verify the latest accepted census, digest, effective publication time, count and inventory membership on both stacks. Archive the input evidence privately.
+3. Confirm the native source pause capture is current. Validate the literal GET route for `https://parts-galore.com/inventory/` and yard `PG-DETROIT`. The host and physical yard must both have a daily limit of 1, Vercel reserve 0, at least 1,100 ms pacing, the audited block cooldown, and no prior consumption or pending attempt. Check every alias and sender.
+4. Observe the original active single-source Vercel run for that scheduled date and its Workflow pin. Check all older runs, retries, manual paths and the previous pass for possible supplier sends. Once drained, the existing enrollment table can bind that exact run UUID, a fresh version 4 attempt UUID, the verified predecessor, coverage digest and actual drain time. Provision one row per approved date. An unresolved pin, prior send, stale predecessor or incomplete audit keeps the day on hold.
+
+## Close and recovery
+
+The native Workflow records its physical outcome privately in CrawlReports under the attempt UUID and retains the verified HTML in CrawlReceipts. The UTC-day Workflow result identifies the catalog hash, byte length, budget admission and finish times. The Vercel checkpoint records the same evidence and its own run and step identity under `ordinary-provider/partsgalore-worker/v1/`. Its delivery plans use `rewrite/partsgalore-deliveries/v1/`. An archive read is permitted after midnight.
+
+Join the complete Vercel and Cloudflare traffic exports, every original step attempt and delivery plan, the host and yard permit ledgers, report metadata, retained bytes, both accepted publication receipts and per-yard inventory. A qualifying day has one physical Cloudflare GET, zero Vercel supplier requests, independently accepted inventories, and every inventory difference above 1% explained. Retain the private evidence for all three consecutive days. A replay of a Vercel-origin catalog establishes inventory compatibility only.
+
+A pending attempt can finish from the originally accepted, hash-verified archive. Missing evidence or ambiguous egress holds the day. Inspect a failed Workflow under its existing ID. Preserve its permit and original bytes. For rollback, stop future enrollments, drain the current day's owner and restore the ordinary direct producer for a later unspent day. Keep the current day's Vercel recovery path available throughout.
