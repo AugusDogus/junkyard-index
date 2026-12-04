@@ -1,3 +1,4 @@
+import { YardPath } from "@junkyard-index/inventory/yard-path";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { keepsBristolVin, keepsPickapartvaVin } from "../bristol/owners.ts";
@@ -33,8 +34,14 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
     UNION SELECT code,vin FROM inventory.source_census_observation WHERE ${key}`;
   const affected = new Map<string, { code: string; source: string }>();
 
+  const arrivals = new Map<string, number>();
+  const accepted = new Set<string>();
+
   for (const entry of plan.yards) {
     if (entry.disposition !== "accepted") continue;
+
+    const yardKey = YardPath.key({ source: plan.source, code: entry.code });
+    accepted.add(yardKey);
 
     const [yard] = yield* Schema.decodeUnknownEffect(
       Schema.Tuple([Schema.Struct({ data: CensusYard })]),
@@ -91,6 +98,9 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
         },
       );
 
+      if (change.newestArrival !== null)
+        arrivals.set(yardKey, Math.max(arrivals.get(yardKey) ?? 0, change.newestArrival));
+
       for (const item of change.changedYards)
         affected.set(JSON.stringify([item.source, item.code]), item);
       const last = members.at(-1);
@@ -105,5 +115,8 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
     });
   }
 
-  yield* refreshYardFacets([...affected.values()]);
+  const changed = [...affected.values()];
+  yield* refreshYardFacets(changed);
+
+  return { source: plan.source, affected: changed, arrivals, accepted };
 });

@@ -206,7 +206,23 @@ export function reconcileYardInventory(
         "A changed yard vehicle has no search projection. The transaction will roll back.",
       );
 
+    const firstMissing = new Set(change.missing);
+    const restored = new Set(change.restored);
+    let newestArrival: number | null = null;
+
+    for (const row of change.upserts)
+      newestArrival = Math.max(newestArrival ?? 0, row.first_seen_at);
+
+    for (const row of existing)
+      if (
+        row.source === scope.source &&
+        row.location_code === scope.code &&
+        ((firstMissing.has(row.vin) && row.missing_since_at === null) || restored.has(row.vin))
+      )
+        newestArrival = Math.max(newestArrival ?? 0, row.first_seen_at);
+
     return {
+      newestArrival,
       changedYards,
       upserted: change.upserts.length,
       restored: change.restored.length,
