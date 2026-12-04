@@ -231,7 +231,11 @@ export function replayPublicVinplusArchive(
     });
 
     const result = yield* Match.value(release.source).pipe(
-      Match.when("pipes", () => readPipesCensus(read)),
+      Match.when("pipes", () =>
+        readPipesCensus(read).pipe(
+          Effect.catchTag("PipesInventoryLag", (lag) => Effect.fail(fail(lag.message))),
+        ),
+      ),
       Match.when("joliet", () => readJolietCensus(steps)),
       Match.when("uwrench", () => readUwrenchCensus(steps)),
       Match.when("pickers", () => readPickersCensus(steps)),

@@ -4,7 +4,7 @@ const nativeOwner = `<p>806 Aero Drive Shreveport, LA 71107</p><a href="tel:318-
 export const pipesTestOwner = `<html><body>${nativeOwner}<p>Self-Service Auto Parts Store. Bring your tools to Pipes U-Pull-It. Pipes is not affiliated with U Auto Pull It Auto Parts.</p></body></html>`;
 export const pipesTestDirections = `<html><body>${nativeOwner}<p>Self-Service Auto Parts 318-222-2277</p></body></html>`;
 
-const pipesTestNative: PipesNativeRow = {
+export const pipesTestNative: PipesNativeRow = {
   rawYear: "2010",
   year: 2010,
   make: "FORD",
@@ -18,7 +18,7 @@ const pipesTestNative: PipesNativeRow = {
   images: ["https://www.pipesupullit.net/PipesPhotos/STK041000.jpg"],
 };
 
-const pipesTestRecord: PipesRecord = {
+export const pipesTestRecord: PipesRecord = {
   stock: "STK041000",
   year: 2010,
   vin: "1FAHP3FN0AW123456",

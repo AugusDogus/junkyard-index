@@ -28,6 +28,7 @@
     "./urgiis-snapshot": "./src/urgiis/snapshot.ts",
     "./pullnsave-archive": "./src/pullnsave/archive.ts",
     "./pullnsave-yards": "./src/pullnsave/yard.ts",
+    "./pipes-acquisition": "./src/vinplus-public/pipes-acquisition.ts",
     "./vinplus-public-archive": "./src/vinplus-public/archive.ts",
     "./vinplus-archive": "./src/vinplus/archive.ts",
     "./vinplus-roster": "./src/vinplus/roster.ts",

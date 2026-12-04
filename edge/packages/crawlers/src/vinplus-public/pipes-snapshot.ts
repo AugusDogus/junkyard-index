@@ -76,7 +76,8 @@ export function classifyPipesInventory(
   const nativeStocks = new Set(rows.flatMap((row) => (row.stock ? [row.stock] : [])));
 
   let rejected = 0,
-    quarantined = 0;
+    quarantined = 0,
+    nativeOnly = 0;
 
   for (const row of rows) {
     const record = row.stock ? records.get(row.stock) : undefined;
@@ -88,6 +89,8 @@ export function classifyPipesInventory(
     if (result.status === "available") vehicles.push(result.vehicle);
     else {
       rejected++;
+
+      if (result.reason === "identity_unavailable" && row.stock && !record) nativeOnly++;
 
       if (result.vin) observed.add(result.vin);
     }
@@ -110,6 +113,8 @@ export function classifyPipesInventory(
     observedVins: [...observed].sort(),
     rejected,
     quarantined,
+    nativeOnly,
+    invalid: rejected - quarantined - nativeOnly,
     processed: rows.length + quarantined,
   };
 }

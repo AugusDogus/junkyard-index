@@ -9,7 +9,9 @@ export type Control =
   | { target: string; method: "GET" }
   | { target: string; method: "POST"; body: string };
 
-export type ReadControl = (control: Control) => Effect.Effect<string, InvalidPublicVinplusCensus>;
+export type ReadControl<E = InvalidPublicVinplusCensus, R = never> = (
+  control: Control,
+) => Effect.Effect<string, E, R>;
 
 export function check<A>(parse: () => A) {
   return Effect.try({

@@ -30,7 +30,7 @@ const native = (make: string) =>
     new URLSearchParams({ VehicleMake: make, VehicleModel: "" }).toString(),
   );
 
-function context(read: ReadControl) {
+function context<E, R>(read: ReadControl<E, R>) {
   return Effect.gen(function* () {
     const ownerBody = yield* read(get(PIPES_ORIGIN + "/"));
     const owner = yield* check(() => parsePipesOwner(ownerBody));
@@ -45,7 +45,7 @@ function context(read: ReadControl) {
   });
 }
 
-function query(read: ReadControl, pair: PipesPair) {
+function query<E, R>(read: ReadControl<E, R>, pair: PipesPair) {
   return Effect.gen(function* () {
     const raw = yield* read(post(PIPES_SEARCH_URL, JSON.stringify(pipesQuery(pair))));
 
@@ -57,7 +57,22 @@ function same(a: readonly string[], b: readonly string[]) {
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
-export function readPipesCensus(read: ReadControl) {
+export class PipesInventoryLag extends Schema.TaggedError<PipesInventoryLag>()(
+  "PipesInventoryLag",
+  {
+    processed: Schema.Natural,
+    rejected: Schema.Natural,
+    nativeOnly: Schema.Natural,
+    apiOnly: Schema.Natural,
+    invalid: Schema.Natural,
+  },
+) {
+  override get message() {
+    return `Pipes rejected ${this.rejected} of ${this.processed} stocks. The two inventories disagree on ${this.nativeOnly + this.apiOnly} stocks.`;
+  }
+}
+
+export function readPipesCensus<E, R>(read: ReadControl<E, R>) {
   return Effect.gen(function* () {
     const opening = yield* context(read);
     const { makes } = opening.menu;
@@ -153,9 +168,18 @@ export function readPipesCensus(read: ReadControl) {
       });
     const result = yield* check(() => classifyPipesInventory(rows, records));
 
-    if (!result.vehicles.length || result.rejected / result.processed > 0.1)
+    if (!result.vehicles.length || result.invalid / result.processed > 0.1)
       return yield* new InvalidPublicVinplusCensus({
         message: "Pipes census failed its complete inventory quality limit.",
+      });
+
+    if (result.rejected / result.processed > 0.1)
+      return yield* new PipesInventoryLag({
+        processed: result.processed,
+        rejected: result.rejected,
+        nativeOnly: result.nativeOnly,
+        apiOnly: result.quarantined,
+        invalid: result.invalid,
       });
 
     return {
