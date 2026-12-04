@@ -44,6 +44,7 @@ export function reconcileYardInventory(
       !yard ||
       yard.source !== scope.source ||
       yard.code !== scope.code ||
+      (yard.updatedAt !== undefined && yard.updatedAt > commitClaimMs) ||
       observed.size !== closed.observedVins.length ||
       new Set(closed.vehicles.map((v) => v.vin)).size !== closed.vehicles.length ||
       closed.vehicles.some(
@@ -123,11 +124,21 @@ export function reconcileYardInventory(
       scope,
     );
 
+    if (yard.updatedAt !== undefined) {
+      const newer =
+        yield* sql`SELECT 1 FROM inventory.yard WHERE source=${scope.source} AND code=${scope.code} AND updated_at>${yard.updatedAt}`;
+
+      if (newer.length)
+        return yield* bad(
+          "Newer yard metadata already exists. Recheck the sealed yard timestamps before publishing.",
+        );
+    }
+
     const previousYard =
       yield* sql`SELECT FROM inventory.yard WHERE source=${scope.source} AND code=${scope.code} AND (name,city,operator) IS DISTINCT FROM (${yard.name},${yard.city},${yard.operator})`;
 
     yield* sql`INSERT INTO inventory.yard(source,code,name,operator,address,city,state,postal_code,lat,lng,website_url,phone,email,updated_at)
-      VALUES(${yard.source},${yard.code},${yard.name},${yard.operator},${yard.address},${yard.city},${yard.state},${yard.postalCode},${yard.lat},${yard.lng},${yard.websiteUrl},${yard.phone},${yard.email},${commitClaimMs})
+      VALUES(${yard.source},${yard.code},${yard.name},${yard.operator},${yard.address},${yard.city},${yard.state},${yard.postalCode},${yard.lat},${yard.lng},${yard.websiteUrl},${yard.phone},${yard.email},${yard.updatedAt ?? commitClaimMs})
       ON CONFLICT(source,code) DO UPDATE SET (name,operator,address,city,state,postal_code,lat,lng,website_url,phone,email,updated_at)=
         (excluded.name,excluded.operator,excluded.address,excluded.city,excluded.state,excluded.postal_code,excluded.lat,excluded.lng,excluded.website_url,excluded.phone,excluded.email,excluded.updated_at)`;
     const first = change.upserts[0];

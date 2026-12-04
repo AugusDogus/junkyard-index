@@ -23,6 +23,7 @@ const yard = Schema.Struct({
   code: Schema.Literals(PICKAPARTVA_YARD_CODES),
   accepted: count,
   vinSha256: digest,
+  updatedAt: Schema.optionalKey(stamp),
 });
 
 export const PickapartvaAcceptance = Schema.Struct({
@@ -153,7 +154,12 @@ export function matchPickapartvaClosure<E, R>(
       accepted.commitStartedAt > accepted.publishedAt ||
       accepted.processed !== accepted.unique + accepted.rejected + accepted.duplicates ||
       new Set(closure.documents.map((d) => d.attemptId)).size !== closure.documents.length ||
-      accepted.yards.some((entry, index) => entry.code !== PICKAPARTVA_YARD_CODES[index])
+      accepted.yards.some(
+        (entry, index) =>
+          entry.code !== PICKAPARTVA_YARD_CODES[index] ||
+          (entry.updatedAt !== undefined &&
+            (entry.updatedAt < accepted.startedAt || entry.updatedAt > accepted.commitStartedAt)),
+      )
     )
       return yield* fail("Pick-A-Part VA archive differs from the accepted ordinary run.");
 
@@ -203,6 +209,12 @@ export function matchPickapartvaClosure<E, R>(
         "Pick-A-Part VA replay differs from the ordinary accounting or per-yard VINs.",
       );
 
+    const yards = replay.yards.map((yard) => {
+      const updatedAt = accepted.yards.find((entry) => entry.code === yard.code)?.updatedAt;
+
+      return updatedAt === undefined ? yard : { ...yard, updatedAt };
+    });
+
     const parts = snapshot.buckets.map((bucket, ordinal): CensusPart => ({
       ordinal,
       vehicles: bucket.vehicles,
@@ -210,7 +222,7 @@ export function matchPickapartvaClosure<E, R>(
         ...bucket.vehicles.map(({ vin, locationCode }) => ({ vin, locationCode })),
         ...(ordinal === 0 ? snapshot.observed : []),
       ],
-      yards: ordinal === 0 ? replay.yards : [],
+      yards: ordinal === 0 ? yards : [],
       raw: bucket.accounting.recordsProcessed,
       processed: bucket.accounting.recordsProcessed,
       rejected: bucket.accounting.recordsRejected,
