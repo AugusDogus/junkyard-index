@@ -29,7 +29,14 @@ const program = Effect.gen(function* () {
   const { proof, bytes, blob, sha } = baselineFixture(run);
 
   const seed = (data: typeof proof, digest?: string) =>
-    seedPullapartAccepted(bytes(data), digest ?? sha(bytes(data)), () => Effect.succeed(blob));
+    seedPullapartAccepted(bytes(data), digest ?? sha(bytes(data)), (path) => {
+      assert.ok(
+        data.chunks.some((entry) => entry.path === path),
+        "read a checkpoint-state object as inventory",
+      );
+
+      return Effect.succeed(blob);
+    });
 
   const { manifest, artifacts, load } = publicationFixtures(run);
   const prep = () => preparePullapartPublication(run, manifest, load);
@@ -44,6 +51,16 @@ const program = Effect.gen(function* () {
   yield* mustReject(
     seed({ ...proof, chunks: proof.chunks.map((c) => ({ ...c, sha256: "0".repeat(64) })) }),
   );
+
+  for (const path of [
+    "ingestion-runs/another-run/pullapart/chunk.json-AbCd1234.gz",
+    "ingestion-runs/legacy-test/pullapart/chunk.json-../escape.gz",
+  ]) {
+    yield* mustReject(
+      seed({ ...proof, snapshotChunks: [path], chunks: [{ path, sha256: sha(blob) }] }),
+    );
+  }
+
   yield* seed(proof);
   yield* seed(proof);
   yield* mustReject(seed({ ...proof, sourceRunId: "different" }));
