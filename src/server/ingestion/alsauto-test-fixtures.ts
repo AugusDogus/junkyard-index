@@ -18,6 +18,22 @@ export const alsautoEvidence = z
       ).toString("utf8"),
     ),
   );
+// Actual December 4, 2026 owner page (frozen at 703 vehicles, 67 makes) and
+// AJAX page 1 (live 788 vehicles, 70 makes) captured seconds apart.
+export const alsautoDirectoryDivergence = z
+  .tuple([z.string(), z.string()])
+  .parse(
+    JSON.parse(
+      gunzipSync(
+        readFileSync(
+          new URL(
+            "./alsauto-test-fixtures/ajax-directory-divergence.json.gz",
+            import.meta.url,
+          ),
+        ),
+      ).toString("utf8"),
+    ),
+  );
 export const alsautoUrls = [
   ALSAUTO_CATALOG,
   ...Array.from({ length: 30 }, (_, index) => alsautoPageUrl(index + 1)),
