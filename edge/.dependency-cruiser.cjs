@@ -16,6 +16,9 @@ module.exports = {
     },
   ],
   options: {
+    // Include type-only imports. Ambient triple-slash references use TypeScript's type resolver.
+    parser: "tsc",
+    moduleSystems: ["es6", "cjs", "amd"],
     enhancedResolveOptions: {
       exportsFields: ["exports"],
       conditionNames: ["bun", "import", "default"],
