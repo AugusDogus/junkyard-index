@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { PgClient } from "@effect/sql-pg";
 import { Config, Effect, Redacted, Result, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { reconcileCensusYards } from "../src/publication/yard-pages.ts";
 import type {
   CensusPart,
   CensusPlan,
@@ -118,6 +119,91 @@ const plan: CensusPlan = {
   expected: { raw: 5001, processed: 5001, rejected: 0, unique: 5000 },
 };
 
+const verifyPickapartvaObservationClocks = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const source = "pickapartva";
+  const location = { ...yard("TT87"), source } satisfies CensusYard;
+  const peerVin = vehicle(0).vin;
+  const previousPeer = yield* sql`SELECT * FROM inventory.vehicle WHERE vin=${peerVin}`;
+  assert.equal(previousPeer.length, 1);
+  yield* seedSourceCensusBaseline({
+    source,
+    runId: "previous-pickapartva",
+    publishedAt: start - 1,
+    accepted: 3,
+    sha256: "5".repeat(64),
+    yards: [{ code: location.code, accepted: 3 }],
+  });
+
+  for (const [index, day] of ["2026-08-15", "2026-08-16"].entries()) {
+    const claim = Date.parse(day + "T09:00:00Z");
+
+    const vins =
+      index === 0
+        ? ["UNCHANGED", "CHANGED", "PRESENCE", peerVin]
+        : ["UNCHANGED", "CHANGED", peerVin];
+
+    const vehicles = vins.map((vin) => ({
+      ...vehicle(1),
+      vin,
+      source: location.source,
+      locationCode: location.code,
+      locationName: location.name,
+      color: vin === "CHANGED" && index === 1 ? "Red" : null,
+    }));
+
+    const part: CensusPart = {
+      vehicles,
+      yards: [location],
+      observed: [...new Set([...vins, "PRESENCE"])].map((vin) => ({
+        vin,
+        locationCode: location.code,
+      })),
+      ordinal: 0,
+      raw: vins.length,
+      processed: vins.length,
+      rejected: 0,
+    };
+
+    const identity = {
+      source: location.source,
+      day,
+      runId: "pickapartva-" + day,
+      closureSha256: String(index + 6).repeat(64),
+    };
+
+    const plan: CensusPlan = {
+      ...identity,
+      startedAt: claim,
+      priorAccepted: 3,
+      parts: [censusPartDigest(part)],
+      yards: [{ code: location.code, disposition: "accepted" }],
+      expected: { raw: vins.length, processed: vins.length, rejected: 0, unique: vins.length },
+    };
+
+    yield* openSourceCensus(plan);
+    yield* stageSourceCensusPart(identity, part);
+    yield* sql.withTransaction(reconcileCensusYards(plan, claim));
+  }
+
+  const first = Date.parse("2026-08-15T09:00:00Z");
+  const second = Date.parse("2026-08-16T09:00:00Z");
+  assert.deepEqual(
+    yield* sql`SELECT v.vin,v.last_seen_at::float8 AS seen,o.observed_at::float8 AS observed
+      FROM inventory.vehicle v LEFT JOIN inventory.vehicle_observation o USING(vin) WHERE source='pickapartva' ORDER BY vin`,
+    [
+      { vin: "CHANGED", seen: second, observed: null },
+      { vin: "PRESENCE", seen: second, observed: null },
+      { vin: "UNCHANGED", seen: first, observed: second },
+    ],
+  );
+  assert.deepEqual(yield* sql`SELECT * FROM inventory.vehicle WHERE vin=${peerVin}`, previousPeer);
+  assert.equal(
+    (yield* sql`SELECT FROM inventory.vehicle_observation WHERE vin=${peerVin}`).length,
+    0,
+  );
+});
+
 const verify = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`INSERT INTO inventory.publication_bootstrap VALUES(true,repeat('b',64),12,0,0,0)`;
@@ -219,6 +305,7 @@ const verify = Effect.gen(function* () {
     );
   }
 
+  yield* verifyPickapartvaObservationClocks;
   yield* Effect.logInfo(
     "Verified 5,000 first-owner VINs, 5,000 search projections, out-of-order pages, idempotence, empty/preserved yards and rollback.",
   );
