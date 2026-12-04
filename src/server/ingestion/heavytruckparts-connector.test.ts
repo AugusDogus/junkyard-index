@@ -1099,4 +1099,60 @@ describe("HeavyTruckParts marketplace", () => {
       }),
     ).toThrow("pagination");
   });
+  test("2026-12-04 West Side 2023 year fill of exactly 25 items links Next to its empty page 2", () => {
+    // Live GET 2026-12-04T10:33:20Z of htpYearUrl(westside, "2023", "DESC", 1):
+    // 25 cards, Next to page 2, no Last. The site links Next from every full page.
+    const raw = decodeResponseText(
+      gunzipSync(
+        readFileSync(
+          new URL(
+            "./heavytruckparts-test-fixtures/westside-y2023-desc-1-2026-12-04.html.gz",
+            import.meta.url,
+          ),
+        ),
+      ),
+      HTP_TEXT_DECODING,
+    );
+    const westside = HTP_SUPPLIERS.find((s) => s.code === "westside");
+    if (!westside) throw new Error("West Side supplier missing");
+    const year = (count: number): HtpYearFill => ({
+      kind: "year",
+      year: "2023",
+      direction: "DESC",
+      count,
+    });
+    const fill = parseHtpYearFill(raw, westside, year(25));
+    expect(fill.records).toHaveLength(25);
+    expect(new Set(fill.records.map((r) => r.year))).toEqual(new Set(["2023"]));
+    // A year of 26 still needs Last to page 2.
+    const short = thrown(() => parseHtpYearFill(raw, westside, year(26)));
+    expect(short).not.toBeInstanceOf(HtpCensusDrift);
+    expect(short).toHaveProperty(
+      "message",
+      "HTP westside Last pagination disagrees with store count",
+    );
+    // Next anywhere but this query's page 2 stays structural.
+    expect(() =>
+      parseHtpYearFill(
+        raw.replace("year_end=2023&amp;page=2", "year_end=2024&amp;page=2"),
+        westside,
+        year(25),
+      ),
+    ).toThrow("Next pagination");
+    // Make fills stay strict: 25 cards plus Next cannot be told from a
+    // truncated make page.
+    const make = thrown(() =>
+      parseHtpYearFill(raw, westside, {
+        kind: "make",
+        year: "2023",
+        direction: "DESC",
+        make: "Freightliner",
+      }),
+    );
+    expect(make).not.toBeInstanceOf(HtpCensusDrift);
+    expect(make).toHaveProperty(
+      "message",
+      "HTP westside Next pagination disagrees with store count",
+    );
+  });
 });
