@@ -1,6 +1,6 @@
+import { archiveWindowArgument } from "./search-window-argument";
 import {
   FIRST_SEARCH_WINDOW,
-  NEXT_SEARCH_WINDOW,
   type SearchWindowStart,
 } from "../../src/lib/search-observation-period";
 import { receiptWindow } from "../../src/server/rewrite-receipts/window";
@@ -130,15 +130,9 @@ export async function retainCandidateResults(
   });
 }
 if (import.meta.main) {
-  const [mode, kind, directory, next] = z
-    .tuple([
-      modes,
-      series,
-      z.string().min(1),
-      z.literal("2026-12-03T00:00:00Z").optional(),
-    ])
+  const [mode, kind, directory, start = FIRST_SEARCH_WINDOW] = z
+    .tuple([modes, series, z.string().min(1), archiveWindowArgument])
     .parse(process.argv.slice(2));
-  const start = next ? NEXT_SEARCH_WINDOW : FIRST_SEARCH_WINDOW;
   const { statusKey } = receiptWindow(start);
   const token = z.string().min(1).parse(process.env.BLOB_READ_WRITE_TOKEN);
   const redis =
