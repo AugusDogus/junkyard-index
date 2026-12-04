@@ -58,6 +58,34 @@ test("multi-model pages retain phrase rank, card fields and counts beyond the la
   }
 });
 
+test("a repeated model-list search reads the current card after a listing update", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const spec = { ...browse, models: ["SQ5", "S5"] };
+      const vin = "1TEST000000000001";
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT model_card`;
+          const before = yield* search(spec);
+          const original = before.hits.find((hit) => hit.vin === vin);
+
+          expect(original).toBeDefined();
+          yield* sql`UPDATE search.vehicle SET card = card || '{"trim":"Updated trim"}'::jsonb WHERE vin = ${vin}`;
+          const after = yield* search(spec);
+
+          expect(after.nbHits).toBe(before.nbHits);
+          expect(after.hits).toEqual(
+            before.hits.map((hit) => (hit.vin === vin ? { ...hit, trim: "Updated trim" } : hit)),
+          );
+          yield* sql`ROLLBACK TO SAVEPOINT model_card`;
+        }),
+      );
+    }),
+  );
+});
+
 test("VIN prefixes and full VINs return only matching vehicles", async () => {
   const vin = "1TEST000000000001";
 
