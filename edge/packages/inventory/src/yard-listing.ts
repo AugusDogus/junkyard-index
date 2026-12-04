@@ -1,6 +1,30 @@
-import type { Vehicle } from "./projection.ts";
+import { Struct } from "effect";
+import { Vehicle } from "./projection.ts";
 import { VehicleName } from "./vehicle-name.ts";
 import { VehicleEngine } from "./vehicle-engine.ts";
+
+export const YardListingRow = Vehicle.mapFields(
+  Struct.pick([
+    "vin",
+    "year",
+    "make",
+    "model",
+    "source_model",
+    "trim",
+    "engine",
+    "color",
+    "stock_number",
+    "section",
+    "row",
+    "space",
+    "image_url",
+    "details_url",
+    "available_date",
+    "observed_arrival_at",
+    "first_seen_at",
+    "missing_since_at",
+  ]),
+);
 
 export type YardListingScope =
   | { kind: "yard" }
@@ -10,7 +34,7 @@ export type YardListingScope =
 const pageSize = 100;
 const text = (value: string | null) => value?.trim() || null;
 
-function arrival(row: typeof Vehicle.Type) {
+function arrival(row: typeof YardListingRow.Type) {
   const yardDate = row.available_date ? Date.parse(row.available_date) : NaN;
 
   if (Number.isFinite(yardDate)) return { addedBy: "yard" as const, addedAt: yardDate };
@@ -21,7 +45,7 @@ function arrival(row: typeof Vehicle.Type) {
   return { addedBy: "first-seen" as const, addedAt: row.first_seen_at };
 }
 
-function vehicle(row: typeof Vehicle.Type) {
+function vehicle(row: typeof YardListingRow.Type) {
   return {
     vin: row.vin,
     year: row.year,
@@ -61,7 +85,11 @@ function matches(row: ReturnType<typeof vehicle>, scope: YardListingScope) {
   return scope.kind === "make" || VehicleName.modelKey(row.make, row.model) === scope.modelKey;
 }
 
-function page(rows: readonly (typeof Vehicle.Type)[], scope: YardListingScope, number: number) {
+function page(
+  rows: readonly (typeof YardListingRow.Type)[],
+  scope: YardListingScope,
+  number: number,
+) {
   const vehicles = rows
     .flatMap((row) => {
       if (row.missing_since_at !== null) return [];
@@ -88,7 +116,7 @@ function page(rows: readonly (typeof Vehicle.Type)[], scope: YardListingScope, n
 }
 
 function display(
-  rows: readonly (typeof Vehicle.Type)[],
+  rows: readonly (typeof YardListingRow.Type)[],
   scope: YardListingScope,
   now: number,
   catalog: readonly { key: string; slug: string }[],
