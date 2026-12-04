@@ -55,7 +55,7 @@ export const records = [
     source_make: "Legacy Motors",
     observed_arrival_at: (checkedSecond - 30) * 1000,
   }),
-  fixture(2, {}),
+  fixture(2, { lat: 41.3 }),
   fixture(3, { model: "S5", source: "allied", observed_arrival_at: checkedSecond * 1000 }),
   fixture(4, { model: "Q5", source: "pullnsave", first_sighting: "yard_backfill" }),
   fixture(5, { model: "A3", missing_since_at: checkedSecond * 1000 }),
