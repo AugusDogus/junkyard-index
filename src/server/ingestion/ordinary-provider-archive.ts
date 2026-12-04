@@ -1,3 +1,5 @@
+import { validatePontiacDonorReceipts } from "./pontiac-donor-receipts";
+import { pontiacDetailId } from "./pontiac-receipt-target";
 import { validateNvpapChunkDocuments } from "./nvpap-chunk-documents";
 import { validateGopullitChunkDocuments } from "./gopullit-chunk-documents";
 import { validateTritownChunkDocuments } from "./tritown-chunk-documents";
@@ -100,6 +102,7 @@ export const OrdinaryProviderArchive = z.strictObject({
             mimeType: z.string().min(1).max(200),
           })
           .optional(),
+        missingDetail: z.literal(true).optional(),
         document: z
           .strictObject({
             text: z.string().min(1).max(MAX_ORDINARY_PROVIDER_BODY_BYTES),
@@ -155,7 +158,17 @@ function verifyAttempt(
       attempt.requestSha256 !== ordinaryProviderDigest(""),
       attempt.yard,
     ) ||
-    ((source === "tritown" || vinplusPublicReceiptSource(source)) &&
+    (attempt.missingDetail &&
+      (source !== "pontiac" ||
+        document !== null ||
+        status !== 404 ||
+        pontiacDetailId(attempt.target) === null)) ||
+    (source === "pontiac" &&
+      ((status === 404 && !attempt.missingDetail) ||
+        (status === 200 && !document))) ||
+    ((source === "pontiac" ||
+      source === "tritown" ||
+      vinplusPublicReceiptSource(source)) &&
       document !== null &&
       status !== 200) ||
     (source === "northwest" &&
@@ -194,6 +207,7 @@ function verifyAttempt(
     (run.source === "tritown" ||
       run.source === "fenix" ||
       run.source === "nvpap" ||
+      run.source === "pontiac" ||
       run.source === "gopullit" ||
       run.source === "sandw" ||
       run.source === "weberbrothers" ||
@@ -295,6 +309,7 @@ export function compileOrdinaryProviderArchive(
     let bytes = 0;
     for (const attempt of chunk.attempts) {
       verifyAttempt(attempt, run);
+      if (attempt.missingDetail) received++;
       if (attempt.document) {
         documents.push({
           target: attempt.target,
@@ -331,6 +346,7 @@ export function compileOrdinaryProviderArchive(
     throw new Error(
       "Private provider archive is missing the accepted terminal checkpoint.",
     );
+  if (run.source === "pontiac") validatePontiacDonorReceipts(checkpoints);
   if (run.source === "sandw") {
     const attempts = checkpoints.flatMap((checkpoint) => checkpoint.attempts);
     if (

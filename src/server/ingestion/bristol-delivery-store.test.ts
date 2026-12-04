@@ -237,7 +237,7 @@ test.each([tulsaDeliveryPrefix, hollanderDeliveryPrefix] as const)(
   },
 );
 
-test.each(["pipes", "nvpap"] as const)(
+test.each(["pipes", "nvpap", "pontiac"] as const)(
   "ordinary %s deliveries have a source-specific step namespace",
   (source) => {
     const namespace = sourceDeliveryPrefixes.get(source);

@@ -1,3 +1,4 @@
+import { pontiacDetailId } from "./pontiac-receipt-target";
 import { emptyGopullitPage } from "./gopullit-pages";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
@@ -27,6 +28,7 @@ type Witness = {
   method: "GET" | "POST";
   requestSha256: string;
   trace: BrowserDocumentTrace;
+  missingDetail?: true;
   body?: { text: string; nativeUtf8?: OrdinaryProviderUtf8 };
 };
 
@@ -128,6 +130,25 @@ export function observeProviderDocument(
   });
 }
 
+/** Pontiac consumes only the 404 status for a donor that has disappeared. */
+export function retainMissingPontiacDetail(response: Response) {
+  const scope = observation.getStore();
+  if (scope?.source !== "pontiac" || scope.invalid) return;
+  const attempt = scope.responses.get(response);
+  if (
+    !attempt ||
+    response.redirected ||
+    response.url !== attempt.target ||
+    response.status !== 404 ||
+    attempt.trace.status !== 404 ||
+    pontiacDetailId(attempt.target) === null
+  ) {
+    scope.invalid = true;
+    return;
+  }
+  attempt.missingDetail = true;
+}
+
 /** Record the parser input after the provider's original bounded reader succeeds. */
 export function retainProviderDocument(
   response: DocumentResponse,
@@ -219,6 +240,7 @@ function archive(
     method,
     requestSha256,
     trace,
+    missingDetail,
     body,
   } of scope.attempts) {
     const { sends, sentAt, receivedAt, finishedAt, status } = trace;
@@ -239,8 +261,9 @@ function archive(
     )
       return null;
     if (
-      body !== undefined &&
-      ordinaryProviderCountsPage(source, target, method, body.text)
+      missingDetail ||
+      (body !== undefined &&
+        ordinaryProviderCountsPage(source, target, method, body.text))
     )
       completed++;
     attempts.push({
@@ -252,6 +275,7 @@ function archive(
       receivedAt: receivedAt ?? null,
       finishedAt: finishedAt ?? null,
       status: status ?? null,
+      ...(missingDetail ? { missingDetail } : {}),
       ...(trace.browser ? { browser: trace.browser } : {}),
       document:
         body === undefined

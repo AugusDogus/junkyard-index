@@ -5,6 +5,10 @@ import {
   fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
+import {
+  retainMissingPontiacDetail,
+  verifiedProviderUtf8,
+} from "./ordinary-provider-receipts";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { pontiacSearchPath, type PontiacQuery } from "./pontiac-catalog";
 import { PontiacDetailSchema, PontiacResponses } from "./pontiac-record";
@@ -45,6 +49,7 @@ function request(
       yard: PONTIAC_YARD.code,
       context: "Pontiac " + path,
       requestGate: gate,
+      receipt: "native-utf8",
       headers: {
         "User-Agent": "JunkyardIndex/1.0",
         Accept: kind === "json" ? "application/json" : "text/html",
@@ -68,6 +73,7 @@ function request(
       read: async (response, signal) => {
         if (response.status === 404 && allowMissing) {
           await response.body?.cancel();
+          retainMissingPontiacDetail(response);
           return null;
         }
         if (!response.ok) throw new Error("HTTP " + response.status);
@@ -82,6 +88,9 @@ function request(
           response,
           "Pontiac " + path,
           signal,
+          undefined,
+          undefined,
+          verifiedProviderUtf8(response),
         ).catch((cause: unknown) => {
           throw new Error(
             "Unreadable or incomplete Pontiac body: " + String(cause),

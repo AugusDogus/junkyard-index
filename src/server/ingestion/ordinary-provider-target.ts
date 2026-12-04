@@ -8,6 +8,8 @@ import {
   NVPAP_STOCK_PATH,
   NVPAP_ORIGIN,
 } from "./nvpap-yard-metadata";
+import { pontiacReceiptTarget } from "./pontiac-receipt-target";
+import { PONTIAC_YARD } from "./pontiac-yard-metadata";
 import { tritownTarget } from "./tritown-target";
 import { TRITOWN_ORIGIN, TRITOWN_YARD } from "./tritown-yard-metadata";
 import { BYOT_YARDS } from "./byot-configuration";
@@ -131,6 +133,13 @@ export function ordinaryProviderTargetAllowed(
     );
 
   if (url.origin !== origin) return false;
+  if (source === "pontiac")
+    return (
+      method === "GET" &&
+      !hasBody &&
+      yard === PONTIAC_YARD.code &&
+      pontiacReceiptTarget(url)
+    );
 
   if (source === "nvpap")
     return (
