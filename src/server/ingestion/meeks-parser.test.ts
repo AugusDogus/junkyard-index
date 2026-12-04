@@ -103,3 +103,42 @@ test("Meeks owner binds the donor yard and published inventory destination", () 
       ),
     ).toThrow();
 });
+
+test("Meeks parses a full inventory document past 2 MiB", () => {
+  const body = fixture("full-inventory").replace(
+    "</body>",
+    "<!--" + " ".repeat(3 * 1024 * 1024) + "--></body>",
+  );
+  expect(parseMeeksInventory(body, "full").records).toHaveLength(2);
+});
+
+test("Meeks names what came back when the owner page is not a complete document", () => {
+  const body =
+    "\n\t<p>Service\u0000 Temporarily Unavailable</p>" + "x".repeat(200);
+  expect(() => parseMeeksOwner(body)).toThrow(
+    'Meeks https://meeksrecycling.com/ HTTP 200 text/html body is incomplete (no closing </html>): 241 bytes, starting "<p>Service Temporarily Unavailable</p>' +
+      "x".repeat(82) +
+      '"',
+  );
+});
+
+test("Meeks names what came back when the owner page ends inside a script", () => {
+  const full = fixture("owner").replace(
+    "</body>",
+    "<script>window.wp = {};</script></body>",
+  );
+  const body = full.slice(0, full.indexOf("window.wp"));
+  expect(() => parseMeeksOwner(body)).toThrow(
+    `Meeks https://meeksrecycling.com/ HTTP 200 text/html body is incomplete (unclosed comment or script/style element): ${Buffer.byteLength(body)} bytes, starting "<!doctype html>`,
+  );
+});
+
+test("Meeks names the size of a document over 4 MiB", () => {
+  const body = fixture("owner").replace(
+    "</body>",
+    "<!--" + " ".repeat(4 * 1024 * 1024) + "--></body>",
+  );
+  expect(() => parseMeeksOwner(body)).toThrow(
+    `Meeks https://meeksrecycling.com/ HTTP 200 text/html body is oversized (over 4 MiB): ${Buffer.byteLength(body)} bytes, starting "<!doctype html>`,
+  );
+});

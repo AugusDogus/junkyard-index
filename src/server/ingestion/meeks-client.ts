@@ -1,5 +1,8 @@
 import { Data, Effect } from "effect";
-import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import {
+  IPULLUPULL_MAX_RESPONSE_BYTES,
+  readIPullUPullResponseText,
+} from "./ipullupull-response-text";
 import { MEEKS_ORIGIN } from "./meeks-yard-metadata";
 import type { ProviderRequestGate } from "./provider-http-client";
 
@@ -57,7 +60,7 @@ async function readMeeksDocument(
     response,
     "Meeks " + url,
     signal,
-    2 * 1024 * 1024,
+    IPULLUPULL_MAX_RESPONSE_BYTES,
   );
 }
 

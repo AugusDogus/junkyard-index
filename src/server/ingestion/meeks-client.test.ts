@@ -124,7 +124,20 @@ test("Meeks interrupts stalled headers and body streams before returning", async
   }
 });
 
-test("Meeks stops actual streamed bytes at 2 MiB and releases the reader", async () => {
+test("Meeks reads a document past 2 MiB, as the full inventory has grown", async () => {
+  const body = "<!doctype html><html><body>" + " ".repeat(3 * 1024 * 1024);
+  globalThis.fetch = Object.assign(
+    async () =>
+      new Response(body + "</body></html>", {
+        headers: { "content-type": "text/html" },
+      }),
+    { preconnect: originalFetch.preconnect },
+  );
+  const page = await Effect.runPromise(fetchMeeksPage("/pic-and-pull/", gate));
+  expect(page.length).toBe(body.length + "</body></html>".length);
+});
+
+test("Meeks stops actual streamed bytes at 4 MiB and releases the reader", async () => {
   let pulls = 0;
   let cancelled = false;
   const stream = new ReadableStream<Uint8Array>({
@@ -142,9 +155,9 @@ test("Meeks stops actual streamed bytes at 2 MiB and releases the reader", async
     { preconnect: originalFetch.preconnect },
   );
   await expect(Effect.runPromise(fetchMeeksPage("/", gate))).rejects.toThrow(
-    "exceeds 2 MiB",
+    "exceeds 4 MiB",
   );
   expect(cancelled).toBe(true);
   expect(stream.locked).toBe(false);
-  expect(pulls).toBeLessThan(6);
+  expect(pulls).toBeLessThan(8);
 });
