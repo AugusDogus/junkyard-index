@@ -4,6 +4,7 @@ import { previousSourceCensus, scopedSourcePrior } from "./baseline.ts";
 import { CensusIdentity } from "./contracts.ts";
 import { conflict, sourceQuality } from "./source-policy.ts";
 import { lockSourceCensus } from "./stage.ts";
+import { publishYardDirectory } from "./directory.ts";
 import { reconcileCensusYards } from "./yard-pages.ts";
 
 export { censusPartDigest, openSourceCensus, stageSourceCensusPart } from "./stage.ts";
@@ -138,23 +139,7 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
         return yield* conflict(
           "A staged VIN is still owned by a preserved yard. Resolve its ownership before publishing.",
         );
-      yield* reconcileCensusYards(plan, clock?.commitStartedAt ?? time.ms);
-
-      // The count receipt is an optional read optimization on newer search schemas.
-      // Its statement triggers invalidate it even when a refresh preserves every count.
-      const [countReceipt] = yield* sql<{ installed: boolean }>`SELECT
-        to_regclass('search.default_count_receipt') IS NOT NULL AS installed`;
-
-      if (countReceipt?.installed) {
-        const [count] = yield* sql<{
-          verified: boolean;
-        }>`SELECT search.verify_default_count() AS verified`;
-
-        if (!count?.verified)
-          return yield* conflict(
-            "Search vehicle counts differ from the refreshed facets. Reconcile the source before publishing.",
-          );
-      }
+      const directory = yield* reconcileCensusYards(plan, clock?.commitStartedAt ?? time.ms);
 
       const [seen] = yield* sql<{
         n: number;
@@ -178,6 +163,20 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
       };
 
       yield* sql`UPDATE inventory.source_census SET receipt=${JSON.stringify(sealed)}::jsonb WHERE ${key}`;
+
+      const [count] = yield* sql<{
+        verified: boolean;
+      }>`SELECT search.verify_default_count() AS verified`;
+
+      if (!count?.verified)
+        return yield* conflict(
+          "Search vehicle counts differ from the refreshed facets. Reconcile the source before publishing.",
+        );
+
+      const directoryCommit = { ...directory, committedAt: time.ms };
+      yield* publishYardDirectory(
+        clock ? { ...directoryCommit, ordinaryCheckedAt: clock.commitStartedAt } : directoryCommit,
+      );
       // The source's immutable archive and normalized part hashes survive release.
       yield* sql`DELETE FROM inventory.source_census_vehicle WHERE ${key}`;
       yield* sql`DELETE FROM inventory.source_census_observation WHERE ${key}`;
