@@ -1,5 +1,12 @@
+import { verifyCatalogOwnerClocks } from "./catalog-owner-clocks.ts";
+import { keepsArmyVin } from "../src/bristol/owners.ts";
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
+import {
+  readCatalogPredecessor,
+  seedCatalogPredecessor,
+  verifyCatalogPredecessor,
+} from "./catalog-predecessor.ts";
 import { Vehicle } from "@junkyard-index/inventory";
 import { VinDecode } from "@junkyard-index/inventory/published-vehicle";
 import { singleCatalogSources } from "@junkyard-index/crawlers/single-catalog-source";
@@ -59,7 +66,7 @@ async function readReplay() {
   if (args.length) {
     const [body, roster, run, cache] = args;
 
-    if (args.length !== 4 || !body || !roster || !run || !cache)
+    if ((args.length !== 4 && args.length !== 5) || !body || !roster || !run || !cache)
       throw Error(
         "Supply the retained catalog, accepted roster, run ledger and candidate VIN decode records.",
       );
@@ -117,6 +124,11 @@ async function readReplay() {
 }
 
 const { html, roster, counts, decodes } = await readReplay();
+const predecessorPath = process.argv[6];
+
+const predecessorFixture = predecessorPath
+  ? await readCatalogPredecessor(predecessorPath)
+  : undefined;
 
 const verify = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -187,6 +199,7 @@ const verify = Effect.gen(function* () {
   assert.equal(yield* Effect.isFailure(publishArmyDay(winner, archive)), true);
   yield* sql`DELETE FROM inventory.source_census WHERE source='army' AND run_id='delayed'`;
 
+  const prior = yield* seedCatalogPredecessor(parts, now - 86_400_000, predecessorFixture);
   yield* openSourceCensus(manifest);
 
   for (const part of parts) yield* stageSourceCensusPart(id, part);
@@ -194,6 +207,8 @@ const verify = Effect.gen(function* () {
   assert.equal(published.receipt.accepted, counts.accepted);
   assert.equal(yield* nextArmyDay(Date.now()), null);
   assert.deepEqual(yield* publishArmyDay(winner, archive), published);
+
+  yield* verifyCatalogPredecessor(parts, published.receipt.committedAt);
 
   const actual = yield* Schema.decodeUnknownEffect(Schema.Array(rosterRow))(
     yield* sql`SELECT vin,source,location_code,stock_number,year,make,model,source_make,source_model,color,available_date,details_url,parts_url FROM inventory.vehicle WHERE source='army' AND missing_since_at IS NULL`,
@@ -206,10 +221,14 @@ const verify = Effect.gen(function* () {
   const mismatches = actual.filter((row) => !isDeepStrictEqual(row, expected.get(row.vin))).length;
 
   assert.equal(mismatches, 0);
+  const firstPart = parts[0];
+  assert(firstPart);
+  yield* verifyCatalogOwnerClocks(firstPart, keepsArmyVin);
   console.log(
     JSON.stringify({
       ...counts,
       compared: actual.length,
+      predecessorRows: prior.total,
       fields: rosterFields.length,
       decodePatterns: decodes.length,
       mismatches,

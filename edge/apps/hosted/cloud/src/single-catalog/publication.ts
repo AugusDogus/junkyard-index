@@ -84,7 +84,7 @@ export function prepareCatalogSnapshot(
 
     if (!first) return yield* conflict("The verified catalog has no staging parts.");
 
-    const manifest = {
+    const base = {
       ...run,
       parts: [censusPartDigest(first), ...rest.map(censusPartDigest)],
       yards: [{ code: yard.code, disposition: "accepted" }],
@@ -96,6 +96,9 @@ export function prepareCatalogSnapshot(
         reportedDuplicates: duplicates,
       },
     } satisfies CensusPlan;
+
+    const manifest =
+      run.source === "army" ? { ...base, explicitlyObservedVins: observedVins.toSorted() } : base;
 
     const quality = sourceQuality(manifest, null);
 
