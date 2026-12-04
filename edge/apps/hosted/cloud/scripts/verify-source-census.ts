@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { PgClient } from "@effect/sql-pg";
 import { Config, Effect, Redacted, Result, Schema } from "effect";
+import { reconcileCensusYards } from "../src/publication/yard-pages.ts";
 import { SqlClient } from "effect/sql";
 import type {
   CensusPart,
@@ -118,6 +119,88 @@ const plan: CensusPlan = {
   expected: { raw: 5001, processed: 5001, rejected: 0, unique: 5000 },
 };
 
+const verifyHollanderObservationClocks = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const source = "hollanderstores";
+  const location = { ...yard("42"), source } satisfies CensusYard;
+
+  yield* seedSourceCensusBaseline({
+    source,
+    runId: "previous-hollanderstores",
+    publishedAt: start - 1,
+    accepted: 3,
+    sha256: "5".repeat(64),
+    yards: [{ code: location.code, accepted: 3 }],
+  });
+
+  for (const [index, day] of ["2026-08-11", "2026-08-12"].entries()) {
+    const vehicles = (index === 0 ? [0, 1, 2] : [0, 1]).map((n) => ({
+      ...vehicle(n),
+      vin: "HOL" + n,
+      source: location.source,
+      locationCode: location.code,
+      locationName: location.name,
+      color: index === 1 && n === 1 ? "Red" : null,
+    }));
+
+    const part: CensusPart = {
+      vehicles,
+      yards: [location],
+      observed: [0, 1, 2].map((n) => ({ vin: "HOL" + n, locationCode: location.code })),
+      ordinal: 0,
+      raw: vehicles.length,
+      processed: vehicles.length,
+      rejected: 0,
+    };
+
+    const claim = start + index * 86_400_000;
+
+    const identity = {
+      source: location.source,
+      day,
+      runId: "hollanderstores-" + day,
+      closureSha256: String(index + 6).repeat(64),
+    };
+
+    const plan: CensusPlan = {
+      ...identity,
+      startedAt: claim,
+      priorAccepted: 3,
+      parts: [censusPartDigest(part)],
+      yards: [{ code: location.code, disposition: "accepted" }],
+      expected: {
+        raw: vehicles.length,
+        processed: vehicles.length,
+        rejected: 0,
+        unique: vehicles.length,
+      },
+    };
+
+    yield* openSourceCensus(plan);
+    yield* stageSourceCensusPart(identity, part);
+    yield* sql.withTransaction(reconcileCensusYards(plan, claim));
+  }
+
+  const second = start + 86_400_000;
+  assert.deepEqual(
+    yield* sql`SELECT v.vin,v.last_seen_at::float8 AS seen,o.observed_at::float8 AS observed
+    FROM inventory.vehicle v LEFT JOIN inventory.vehicle_observation o USING(vin)
+    WHERE v.source='hollanderstores' ORDER BY vin`,
+    [
+      { vin: "HOL0", seen: start, observed: second },
+      { vin: "HOL1", seen: second, observed: null },
+      { vin: "HOL2", seen: second, observed: null },
+    ],
+  );
+  assert(
+    Result.isFailure(
+      yield* Effect.result(
+        sql`UPDATE inventory.vehicle SET last_seen_at=${start} WHERE vin='HOL0'`,
+      ),
+    ),
+  );
+});
+
 const verify = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`INSERT INTO inventory.publication_bootstrap VALUES(true,repeat('b',64),12,0,0,0)`;
@@ -219,6 +302,7 @@ const verify = Effect.gen(function* () {
     );
   }
 
+  yield* verifyHollanderObservationClocks;
   yield* Effect.logInfo(
     "Verified 5,000 first-owner VINs, 5,000 search projections, out-of-order pages, idempotence, empty/preserved yards and rollback.",
   );
