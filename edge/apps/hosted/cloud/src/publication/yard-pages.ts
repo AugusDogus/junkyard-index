@@ -9,6 +9,7 @@ import {
   keepsWrenchApartVin,
 } from "../bristol/owners.ts";
 import { CensusVehicle, CensusYard, type CensusPlan } from "./contracts.ts";
+import { keepsPublicVinplusOwner } from "./vinplus-public-owner.ts";
 import { conflict } from "./source-policy.ts";
 import { reconcileYardInventory, refreshYardFacets } from "./reconcile-yard.ts";
 
@@ -50,6 +51,11 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
       return keepsChesterfieldVin(old);
     case "hollanderstores":
       return old === "alshned" || keepsBristolVin(old, missing);
+    case "pipes":
+    case "joliet":
+    case "pickers":
+    case "uwrench":
+      return keepsPublicVinplusOwner(source, old);
     case "vinplus":
       return higherPriorityThanVinplus.has(old) || keepsBristolVin(old, missing);
   }
