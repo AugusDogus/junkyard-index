@@ -136,7 +136,8 @@ export function vehicleSelection(
 }
 
 // A model list spans index ranges. Rank their VINs once and load only the
-// requested cards, so large JSON documents do not spill into the sort.
+// requested cards, so large JSON documents do not spill into the sort. The
+// table and tuple IDs locate those rows within this one statement snapshot.
 function multiModelPage(
   sql: SqlClient.SqlClient,
   where: Statement.Fragment,
@@ -145,11 +146,12 @@ function multiModelPage(
   limit: number,
 ) {
   return sql`WITH ranked AS MATERIALIZED (
-    SELECT vin, row_number() OVER (ORDER BY ${order}) AS position
+    SELECT tableoid, ctid, row_number() OVER (ORDER BY ${order}) AS position
     FROM search.vehicle ${where}
   )
   SELECT (SELECT count(*)::integer FROM ranked) AS "nbHits", array_to_json(ARRAY(
-    SELECT (SELECT coalesce(v.packed_card_v1, v.card) FROM search.vehicle AS v WHERE v.vin = r.vin)
+    SELECT (SELECT coalesce(v.packed_card_v1, v.card) FROM search.vehicle AS v
+            WHERE v.ctid = r.ctid AND v.tableoid = r.tableoid)
     FROM ranked AS r
     WHERE r.position > ${offset}::bigint AND r.position <= ${offset + limit}::bigint
     ORDER BY r.position
