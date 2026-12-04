@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { Schema } from "effect";
+import { seedYardDirectory } from "./published-yard-directory.ts";
 import { PgClient } from "@effect/sql-pg";
-import { Clock, Config, Effect, Redacted } from "effect";
+import { Clock, Config, Effect, Redacted, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { admit } from "../src/crawl-budget/authority.ts";
@@ -238,9 +238,36 @@ const verify = Effect.gen(function* () {
   yield* openSourceCensus(manifest);
 
   for (const part of parts) yield* stageSourceCensusPart(identity, part);
+  yield* seedYardDirectory(priorTime);
+  // A late directory failure rolls back inventory, search, and the accepted receipt together.
+  yield* sql`ALTER TABLE inventory.native_yard_context ADD CONSTRAINT fixture_detroit_hold
+    CHECK (source <> 'partsgalore')`;
+  assert(yield* Effect.isFailure(publishSourceCensus(identity)));
+  assert.deepEqual(yield* sql`SELECT vin FROM search.vehicle WHERE source='partsgalore'`, []);
+  assert.deepEqual(
+    yield* sql`SELECT receipt FROM inventory.source_census WHERE source='partsgalore'`,
+    [{ receipt: null }],
+  );
+  yield* sql`ALTER TABLE inventory.native_yard_context DROP CONSTRAINT fixture_detroit_hold`;
   const receipt = yield* publishSourceCensus(identity);
   assert.equal(receipt.accepted, expectedVins.length);
   assert.deepEqual(yield* publishSourceCensus(identity), receipt);
+
+  assert.deepEqual(
+    yield* sql`SELECT valid, (v->>'vehicles')::int AS vehicles
+    FROM search.default_count_receipt, jsonb_array_elements(groups) v
+    WHERE singleton AND v->>'source'='partsgalore'`,
+    [{ valid: true, vehicles: expectedVins.length }],
+  );
+  assert.deepEqual(
+    yield* sql`SELECT code, (context#>>'{yard,count}')::int AS vehicles
+    FROM inventory.native_yard_context WHERE source='partsgalore'`,
+    [{ code: yardCode, vehicles: expectedVins.length }],
+  );
+  assert.deepEqual(
+    yield* sql`SELECT committed_at::float8 AS at FROM inventory.native_yard_directory`,
+    [{ at: receipt.committedAt }],
+  );
 
   const membership = yield* sql<{
     vin: string;
@@ -331,6 +358,9 @@ const verify = Effect.gen(function* () {
         ),
       ),
       published: receipt.accepted,
+      verifiedDefaultCount: expectedVins.length,
+      directoryVehicles: expectedVins.length,
+      failedDirectoryRolledBack: true,
       successDayRequests: 1,
       failureScenarios: 5,
       supplierNetwork: 0,
