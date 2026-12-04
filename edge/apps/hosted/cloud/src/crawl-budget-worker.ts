@@ -1,3 +1,5 @@
+import { recoverPartsGalore } from "./partsgalore/reader.ts";
+import { PartsGaloreDemand } from "./partsgalore/day.ts";
 import { ArmyAcquisitionDemand } from "./single-catalog/army-document.ts";
 import { ordinaryArmyDocument, recoverArmyDocument } from "./single-catalog/army-acquisition.ts";
 import { storeUrgiisChunk } from "./urgiis/chunk.ts";
@@ -100,6 +102,10 @@ export default CrawlBudget.make(
         const chunk = published || (path === "/v1/vercel/urgiis/chunk" && !target.search);
         const recover = path === "/v1/vercel/urgiis/recover" && !target.search;
         const urg = recover || (path === "/v1/vercel/urgiis/ordinary" && !target.search);
+
+        const partsGalore =
+          path === "/v1/vercel/partsgalore/recover" && target.href === target.origin + path;
+
         const armyRecover = path === "/v1/vercel/army/recover";
 
         const army =
@@ -115,6 +121,7 @@ export default CrawlBudget.make(
           !urg &&
           !ordinary &&
           !army &&
+          !partsGalore &&
           !fallback &&
           !pyp &&
           Option.isNone(route) &&
@@ -144,6 +151,8 @@ export default CrawlBudget.make(
         if (Option.isSome(native)) {
           const [, , , source, , id, operation] = native.value;
 
+          if (source === "partsgalore") return empty(404);
+
           if (operation === "large-card")
             return yield* receiveLargeCard(request, id, largeCardBucket(receipts));
 
@@ -166,6 +175,20 @@ export default CrawlBudget.make(
         const body = request.json.pipe(
           Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(16)),
         );
+
+        if (partsGalore) {
+          const demand = yield* body.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(PartsGaloreDemand, strict)),
+            Effect.option,
+          );
+
+          if (Option.isNone(demand)) return empty(400);
+
+          return yield* recoverPartsGalore(demand.value, nativeBucket(receipts)).pipe(
+            Effect.provide(database),
+            Effect.catch(() => Effect.succeed(empty(503))),
+          );
+        }
 
         if (army) {
           const demand = yield* body.pipe(
