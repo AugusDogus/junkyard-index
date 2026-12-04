@@ -1,6 +1,7 @@
 import { AVIATION_ORIGIN } from "./aviation-yard-metadata";
 import { JIMSIMPORT_ORIGIN } from "./jimsimport-yard-metadata";
 import { OEM_ORIGIN } from "./oem-html";
+import { SANDW_ORIGIN } from "./sandw-yard-metadata";
 import { SCOTTS_ORIGIN } from "./scotts-yard-metadata";
 import { ARMY_ORIGIN } from "./army-yard-metadata";
 import { PARTSGALORE_INVENTORY_URL } from "./partsgalore-client";
@@ -29,6 +30,7 @@ const ORIGINS = new Map([
   ["heavytruckparts", HTP_ORIGIN],
   ["aviation", AVIATION_ORIGIN],
   ["scotts", SCOTTS_ORIGIN],
+  ["sandw", SANDW_ORIGIN],
   ["jimsimport", JIMSIMPORT_ORIGIN],
   ["oem", OEM_ORIGIN],
 ]);
