@@ -34,7 +34,7 @@ const { title, description } = describeModel(page, now);
       socialTitle={title}
       {description}
       canonicalPath={"/cars/" + page.make.slug + "/" + page.model.slug}
-      noIndexFollow={!page.model.indexable}
+      robots={page.model.indexable ? "index, follow" : "noindex, follow"}
     /></head
   >
   <body></body>

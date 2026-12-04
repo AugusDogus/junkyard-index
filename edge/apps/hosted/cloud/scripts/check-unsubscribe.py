@@ -24,6 +24,15 @@ class Page(HTMLParser):
         self.words.append(text)
 
 
+def social_metadata(body):
+    tags = []
+    for tag, attrs in Page(body).tags:
+        name = attrs.get("property") or attrs.get("name") or ""
+        if tag == "meta" and name.startswith(("og:", "twitter:")):
+            tags.append((name, attrs.get("content")))
+    return sorted(tags)
+
+
 signer = os.environ["UNSUBSCRIBE_FIXTURE_SIGNER"].encode()
 port = int(os.environ["ACCOUNT_FIXTURE_PORT"])
 auth = {"authorization": "Bearer " + os.environ["ACCOUNT_FIXTURE_KEY"]}
@@ -73,6 +82,8 @@ if archive:
     row = next(r for r in json.loads((capture/"manifest.json").read_text()) if r["path"] == "/unsubscribe")
     old = gzip.decompress((capture/row["file"]).read_bytes())
     assert row["status"] == invalid[0] and hashlib.sha256(old).hexdigest() == row["sha256"]
+    expected_social = social_metadata(old)
+    assert expected_social and social_metadata(invalid[2]) == expected_social
     for raw in [old, invalid[2]]:
         page = Page(raw)
         assert "Unsubscribe | Junkyard Index" in page.words and "Invalid Link" in page.words
