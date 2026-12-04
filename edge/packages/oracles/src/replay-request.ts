@@ -12,6 +12,8 @@ const numericFilters = Schema.Array(Schema.String);
 const Params = Schema.Struct({
   params: Schema.optional(Schema.String),
   query: Schema.optional(Schema.String),
+  aroundLatLng: Schema.optional(Schema.String),
+  aroundRadius: Schema.optional(textOrNumber),
   filters: Schema.optional(Schema.String),
   hitsPerPage: Schema.optional(textOrNumber),
   page: Schema.optional(textOrNumber),
@@ -29,11 +31,12 @@ const Multi = Schema.Struct({
 const strict = { onExcessProperty: "error" } as const;
 
 const atom =
-  /(make|model|locationName|yardTypes):(?:"((?:[^"\\]|\\["\\])*)"|([a-z_]+))|availableDateTs\s*>=\s*(\d+)/uy;
+  /(make|model|locationName|yardTypes):(?:"((?:[^"\\]|\\["\\])*)"|([a-z_]+))|availableDateTs\s*>=\s*(\d+)|NOT source:(?:"([a-z0-9_-]+)"|([a-z0-9_-]+))/uy;
 
 function readFilters(expression: string) {
   return Effect.gen(function* () {
     const facets = new Map<string, string[]>();
+    const excludedSources: string[] = [];
     let earliestArrival: number | null = null;
     let offset = 0;
 
@@ -51,7 +54,12 @@ function readFilters(expression: string) {
         if (!match) return yield* unsupported("Unsupported recorded filter atom.");
         offset = atom.lastIndex;
 
-        if (match[4] !== undefined) {
+        const excluded = match[5] ?? match[6];
+
+        if (excluded !== undefined) {
+          if (group) return yield* unsupported("Unsupported grouped source exclusion.");
+          excludedSources.push(excluded);
+        } else if (match[4] !== undefined) {
           if (group || earliestArrival !== null)
             return yield* unsupported("Unsupported numeric disjunction.");
           earliestArrival = Number(match[4]);
@@ -88,13 +96,37 @@ function readFilters(expression: string) {
 
     if (services.length > 1) return yield* unsupported("Unsupported service disjunction.");
 
-    return {
+    const filters = {
       makes: facets.get("make") ?? [],
       models: facets.get("model") ?? [],
       yardNames: facets.get("locationName") ?? [],
       service: services[0] ?? null,
       earliestArrival,
     };
+
+    return excludedSources.length ? { ...filters, excludedSources } : filters;
+  });
+}
+
+function readRadius(params: typeof Params.Type) {
+  const { aroundLatLng, aroundRadius } = params;
+
+  if (aroundLatLng === undefined && aroundRadius === undefined) return Effect.succeed({});
+
+  const decimalPair =
+    /^\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*,\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*$/u;
+
+  const pair = aroundLatLng?.match(decimalPair);
+
+  if (!pair || aroundRadius === undefined || !/^\d+$/u.test(String(aroundRadius)))
+    return Effect.fail(
+      unsupported(
+        "Recorded radius searches require a coordinate pair and a positive radius in meters.",
+      ),
+    );
+
+  return Effect.succeed({
+    radius: { lat: Number(pair[1]), lng: Number(pair[2]), meters: Number(aroundRadius) },
   });
 }
 
@@ -147,6 +179,7 @@ export function parseRecordedRequest(path: string, body: string) {
 
     return yield* Schema.decodeUnknownEffect(SearchSpec)({
       ...filters,
+      ...(yield* readRadius(merged)),
       minimumYear,
       maximumYear,
       terms: query ? query.split(/\s+/u) : [],
