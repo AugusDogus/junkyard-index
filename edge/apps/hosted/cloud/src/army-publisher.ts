@@ -61,19 +61,22 @@ export default ArmyPublisher.make(
           );
       });
 
-    yield* Cloudflare.Workers.cron("0 7 * * *", (event) =>
-      Effect.gen(function* () {
-        const day = new Date(event.scheduledTime).toISOString().slice(0, 10);
+    // Both ownership checks use the same Workflow and admission ID for the UTC day.
+    for (const expression of ["0 7 * * *", "5 7 * * *"]) {
+      yield* Cloudflare.Workers.cron(expression, (event) =>
+        Effect.gen(function* () {
+          const day = new Date(event.scheduledTime).toISOString().slice(0, 10);
 
-        if (day !== new Date().toISOString().slice(0, 10)) return;
+          if (day !== new Date().toISOString().slice(0, 10)) return;
 
-        if (yield* ownsArmyDay(day, nativeBucketReader(bucket), "cron"))
-          yield* schedule({ day, runId: armyAttemptId(day) });
-      }).pipe(
-        Effect.tapCause((cause) => Effect.logError("Army daily schedule failed", cause)),
-        Effect.orDie,
-      ),
-    );
+          if (yield* ownsArmyDay(day, nativeBucketReader(bucket), "cron"))
+            yield* schedule({ day, runId: armyAttemptId(day) });
+        }).pipe(
+          Effect.tapCause((cause) => Effect.logError("Army daily schedule failed", cause)),
+          Effect.orDie,
+        ),
+      );
+    }
 
     yield* Cloudflare.Workers.cron("17 * * * *", () =>
       Effect.gen(function* () {

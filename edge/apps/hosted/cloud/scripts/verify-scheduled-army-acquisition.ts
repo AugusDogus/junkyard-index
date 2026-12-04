@@ -40,12 +40,12 @@ export const verifyScheduledArmyAcquisition = Effect.fnUntraced(function* (html:
   assert.equal(yield* Effect.isFailure(scheduled), true);
   objects.set(marker, owner);
   assert.equal(yield* Effect.isFailure(scheduled), true);
-  objects.set(
-    marker,
-    Buffer.from(
-      JSON.stringify({ day, source: "army", yard: "lima", stack: "cloudflare", trigger: "cron" }),
-    ),
+
+  const cronOwner = Buffer.from(
+    JSON.stringify({ day, source: "army", yard: "lima", stack: "cloudflare", trigger: "cron" }),
   );
+
+  objects.set(marker, cronOwner);
   assert.equal((yield* ordinaryArmyDocument(demand, archive, send)).status, 409);
   assert.equal((yield* ordinaryArmyDocument(winner, archive, send)).status, 409);
   assert.equal(yield* Effect.isFailure(scheduled), true);
@@ -153,6 +153,14 @@ export const verifyScheduledArmyAcquisition = Effect.fnUntraced(function* (html:
   }
 
   const before = reports.length;
+
+  objects.delete(marker);
+  assert.equal(yield* Effect.isFailure(scheduled), true);
+  assert.equal(sends(), 0);
+  assert.equal(reports.length, before);
+
+  yield* clock.setTime(opening + 5 * 60_000);
+  objects.set(marker, cronOwner);
 
   const delivered = yield* Effect.all([Effect.isSuccess(scheduled), Effect.isSuccess(scheduled)], {
     concurrency: 2,
