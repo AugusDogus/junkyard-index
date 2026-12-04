@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect";
 import { SqlClient, type Statement } from "effect/sql";
 
 import { defaultCountRows } from "./default-count.ts";
-import { SearchPageRows } from "./search-page.ts";
+import { SearchPageRows, unpackSearchPage } from "./search-page.ts";
 import { wordQuery } from "./word-query.ts";
 import { BuyerAccess, buyerPagination } from "./buyer-access.ts";
 
@@ -142,7 +142,7 @@ function multiModelPage(
     FROM search.vehicle ${where}
   )
   SELECT (SELECT count(*)::integer FROM ranked) AS "nbHits", array_to_json(ARRAY(
-    SELECT (SELECT card FROM search.vehicle AS v WHERE v.vin = r.vin)
+    SELECT (SELECT coalesce(v.packed_card_v1, v.card) FROM search.vehicle AS v WHERE v.vin = r.vin)
     FROM ranked AS r
     WHERE r.position > ${offset}::bigint AND r.position <= ${offset + limit}::bigint
     ORDER BY r.position
@@ -170,9 +170,12 @@ function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"
     // and returns an empty array when the requested offset exceeds the total.
     const offset = spec.page * spec.hitsPerPage;
 
-    const rows = yield* spec.models.length > 1 && spec.hitsPerPage > 0
-      ? multiModelPage(sql, where, order, offset, spec.hitsPerPage)
-      : sql`SELECT (${count}) AS "nbHits", array_to_json(ARRAY(
+    if (spec.models.length > 1 && spec.hitsPerPage > 0)
+      return yield* unpackSearchPage(
+        yield* multiModelPage(sql, where, order, offset, spec.hitsPerPage),
+      );
+
+    const rows = yield* sql`SELECT (${count}) AS "nbHits", array_to_json(ARRAY(
       SELECT card FROM search.vehicle ${where}
       ORDER BY ${order} LIMIT ${spec.hitsPerPage} OFFSET ${offset}
     )) AS hits`;
