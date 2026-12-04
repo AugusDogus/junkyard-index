@@ -54,7 +54,12 @@ export function YardMapSection({
       >
         <YardMap yards={yards} vehicleCount={vehicleCount} layout={layout} />
       </Suspense>
-      <p className="text-ink-2 mt-3 text-sm text-pretty">
+      {/* On the homepage the carousel owns the Skip map fragment. */}
+      <p
+        id={layout === "page" ? "recent-vehicles" : undefined}
+        tabIndex={layout === "page" ? -1 : undefined}
+        className="text-ink-2 mt-3 text-sm text-pretty"
+      >
         Confirm vehicle availability with the yard before visiting.
       </p>
     </>

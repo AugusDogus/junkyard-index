@@ -13,6 +13,18 @@ beforeAll(async () => {
     entrypoints: ["tests/browser/fixtures/yard-map.tsx"],
     target: "browser",
     define: { "process.env.NODE_ENV": '"production"' },
+    plugins: [
+      {
+        name: "fixture-inventory",
+        setup(build) {
+          build.onLoad({ filter: /\/homepage-inventory\.ts$/ }, () => ({
+            contents:
+              "export function getHomepageInventory() { throw new Error('Fixture supplies the yards'); }",
+            loader: "js",
+          }));
+        },
+      },
+    ],
   });
   const output = build.outputs[0];
   if (!build.success || !output) throw new Error(build.logs.join("\n"));
@@ -61,6 +73,24 @@ async function serveFixture(page: Page, located: Promise<void>) {
     route.fulfill({ contentType: "image/png", body: BLANK_TILE }),
   );
 }
+
+test("Skip map focuses the availability note on /map and Tab continues past it", async () => {
+  const page = await createPage(browser);
+  try {
+    await serveFixture(page, Promise.resolve());
+    await page.goto("http://yard-map.test/map");
+    const skip = page.getByRole("link", { name: "Skip map" });
+    expect(await skip.getAttribute("href")).toBe("#recent-vehicles");
+    await skip.press("Enter");
+    expect(await page.locator(":focus").textContent()).toBe(
+      "Confirm vehicle availability with the yard before visiting.",
+    );
+    await page.keyboard.press("Tab");
+    expect(await page.locator(":focus").textContent()).toBe("Browse yards");
+  } finally {
+    await closePage(page);
+  }
+});
 
 test("the approximate location re-sorts the directory without losing scroll or focus", async () => {
   // Below the desktop width the location controls, and their account lookup,
