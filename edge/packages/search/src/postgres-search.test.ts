@@ -40,6 +40,24 @@ test("ranks exact source-model phrases before split words and broader typo match
   expect(result.hits.map((hit) => hit.vin)).toEqual(records.slice(0, 4).map((card) => card.vin));
 });
 
+test("multi-model pages retain phrase rank, card fields and counts beyond the last hit", async () => {
+  const terms = ["audi", "sq5"];
+  const ranked = await db.runPromise(search({ ...browse, terms }));
+  const models = ["SQ5", "S5", "Q5", "sq5"];
+  const expected = ranked.hits.filter((card) => models.includes(String(card.model)));
+
+  expect(expected.length).toBeGreaterThan(2);
+
+  for (const page of [0, 1, 2]) {
+    expect(await db.runPromise(search({ ...browse, terms, models, page, hitsPerPage: 2 }))).toEqual(
+      {
+        nbHits: expected.length,
+        hits: expected.slice(2 * page, 2 * page + 2),
+      },
+    );
+  }
+});
+
 test("VIN prefixes and full VINs return only matching vehicles", async () => {
   const vin = "1TEST000000000001";
 
