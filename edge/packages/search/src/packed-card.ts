@@ -45,11 +45,14 @@ export const addPackedSearchCards = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
   yield* sql`ALTER TABLE search.vehicle ADD COLUMN packed_card_v1 jsonb`;
+  // These fragments use only the fixed version 1 field names.
+  const keys = packedCardV1Fields.map((field) => `'${field}'`);
+  const values = keys.map((key) => `NEW.card -> ${key}`).join(", ");
+
   yield* sql`CREATE FUNCTION search.pack_vehicle_card_v1() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
       IF NEW.card ?& TG_ARGV AND NEW.card - TG_ARGV = '{}'::jsonb THEN
-        SELECT jsonb_agg(NEW.card -> field ORDER BY position) INTO NEW.packed_card_v1
-        FROM unnest(TG_ARGV) WITH ORDINALITY AS fields(field, position);
+        NEW.packed_card_v1 := jsonb_build_array(${sql.literal(values)});
       ELSE
         NEW.packed_card_v1 := NULL;
       END IF;
@@ -57,9 +60,6 @@ export const addPackedSearchCards = Effect.gen(function* () {
     END
   $$`;
 
-  // PostgreSQL requires literal arguments in CREATE TRIGGER.
-  const fields = packedCardV1Fields.map((field) => `'${field}'`).join(", ");
-
   yield* sql`CREATE TRIGGER pack_vehicle_card_v1 BEFORE INSERT OR UPDATE OF card, packed_card_v1
-    ON search.vehicle FOR EACH ROW EXECUTE FUNCTION search.pack_vehicle_card_v1(${sql.literal(fields)})`;
+    ON search.vehicle FOR EACH ROW EXECUTE FUNCTION search.pack_vehicle_card_v1(${sql.literal(keys.join(", "))})`;
 });
