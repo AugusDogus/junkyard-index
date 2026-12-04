@@ -16,11 +16,14 @@ export const openSourceCensus = Effect.fnUntraced(function* (input: CensusPlan) 
   const yards = new Set(plan.yards.map((y) => y.code));
 
   if (
+    (plan.explicitlyObservedVins !== undefined &&
+      (plan.source !== "calton" ||
+        new Set(plan.explicitlyObservedVins).size !== plan.explicitlyObservedVins.length)) ||
     yards.size !== plan.yards.length ||
     new Date(plan.startedAt).toISOString().slice(0, 10) !== plan.day
   )
     return yield* conflict(
-      "The source closure contains duplicate yard dispositions or a mismatched UTC start day.",
+      "The source closure contains invalid explicit observations, duplicate yard dispositions or a mismatched UTC start day.",
     );
   yield* sql.withTransaction(
     Effect.gen(function* () {
@@ -30,7 +33,8 @@ export const openSourceCensus = Effect.fnUntraced(function* (input: CensusPlan) 
       const opened =
         yield* sql`INSERT INTO inventory.source_census AS c(source,day,run_id,closure_sha256,plan)
     VALUES(${plan.source},${plan.day}::date,${plan.runId},${plan.closureSha256},${JSON.stringify(plan)}::jsonb)
-    ON CONFLICT(source,day,run_id) DO UPDATE SET plan=c.plan WHERE c.plan=excluded.plan RETURNING 1`;
+    ON CONFLICT(source,day,run_id) DO UPDATE SET plan=c.plan WHERE c.plan=excluded.plan
+      OR (c.source='calton' AND c.receipt IS NOT NULL AND c.plan=excluded.plan-'explicitlyObservedVins') RETURNING 1`;
 
       if (opened.length !== 1)
         return yield* conflict(
