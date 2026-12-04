@@ -1,4 +1,4 @@
-import { createClient } from "@libsql/client/web";
+import { createClient, type Client } from "@libsql/client/web";
 import { get, list } from "@vercel/blob";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -49,11 +49,10 @@ const oracle = z.object({
   vins: z.array(z.string().min(1)).max(10_000),
 });
 
-async function readOracle(day: string, databaseUrl: string, authToken: string) {
-  const database = createClient({ url: databaseUrl, authToken });
-
+export async function readPrattOracle(day: string, database: Client) {
   // The source receipt, latest publication and Hoxie inventory must share a
   // SQLite snapshot. A subsequent run could already have changed the VINs.
+  // The predecessor sort can strip its JSON subtype. Restore it before nesting.
   const rows = await database.execute({
     sql: `WITH wins AS MATERIALIZED (
       SELECT r.id runId,s.id sourceRunId,s.started_at startedAt,s.completed_at completedAt,
@@ -72,8 +71,8 @@ async function readOracle(day: string, databaseUrl: string, authToken: string) {
         'publicationSequence',publicationSequence,'accepted',accepted,'pages',pages,'recordsProcessed',recordsProcessed,
         'recordsRejected',recordsRejected,'duplicateVehicles',duplicateVehicles,
         'startCursor',startCursor,'terminalCursor',terminalCursor) FROM winner),
-      'previous',(SELECT json_object('runId',runId,'sourceRunId',sourceRunId,'publishedAt',publishedAt,'accepted',accepted)
-        FROM wins WHERE publicationSequence<(SELECT publicationSequence FROM winner) ORDER BY publicationSequence DESC LIMIT 1),
+      'previous',json((SELECT json_object('runId',runId,'sourceRunId',sourceRunId,'publishedAt',publishedAt,'accepted',accepted)
+        FROM wins WHERE publicationSequence<(SELECT publicationSequence FROM winner) ORDER BY publicationSequence DESC LIMIT 1)),
       'latest',(SELECT max(publicationSequence) FROM wins),
       'committing',(SELECT count(*) FROM ingestion_run
         WHERE active_slot=1 AND commit_started_at IS NOT NULL AND inventory_published_at IS NULL),
@@ -166,10 +165,9 @@ async function main() {
       "Load the project-scoped read credentials for Turso and private Vercel Blob.",
     );
 
-  const { current, previous, latest, vins } = await readOracle(
+  const { current, previous, latest, vins } = await readPrattOracle(
     day,
-    TURSO_DATABASE_URL,
-    TURSO_AUTH_TOKEN,
+    createClient({ url: TURSO_DATABASE_URL, authToken: TURSO_AUTH_TOKEN }),
   );
   const cursor = PrattCursor.parse(
     JSON.parse(current.terminalCursor),
@@ -325,11 +323,13 @@ async function main() {
   );
 }
 
-await main().catch((error) => {
-  console.error(
-    error instanceof Error
-      ? error.message
-      : "Pratt day evidence could not be sealed.",
-  );
-  process.exitCode = 1;
-});
+if (import.meta.main) {
+  await main().catch((error) => {
+    console.error(
+      error instanceof Error
+        ? error.message
+        : "Pratt day evidence could not be sealed.",
+    );
+    process.exitCode = 1;
+  });
+}
