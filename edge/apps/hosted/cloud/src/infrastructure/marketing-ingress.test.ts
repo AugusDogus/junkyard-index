@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Stage } from "alchemy/Stage";
 import { ConfigProvider, Effect, Schema } from "effect";
 import { ingressBindings } from "../../alchemy.ingress.ts";
-import { isBuyerRead, readStage, RehearsalOrigin } from "./marketing-ingress.ts";
+import { buyerCacheControl, isBuyerRead, readStage, RehearsalOrigin } from "./marketing-ingress.ts";
 
 const verification = "https://read-check.junkyardindex.com";
 const release = "https://junkyardindex.com";
@@ -63,4 +63,18 @@ test("owner and service routes stay private", () => {
     "/build-data/yard-shell/index.html",
   ])
     expect(isBuyerRead(path, documents)).toBe(false);
+});
+
+test("only successful public build assets can be reused across buyer visits", () => {
+  for (const path of ["/assets/search-Ab12Cd34.js", "/_astro/public.CeBtUAEK.css"]) {
+    expect(buyerCacheControl("production", path, 200)).toBe("public, max-age=31536000, immutable");
+    expect(buyerCacheControl("verification", path, 200)).toBe("private, no-store");
+    expect(buyerCacheControl("private", path, 200)).toBe("private, no-store");
+    expect(buyerCacheControl("production", path, 404)).toBe("private, no-store");
+    expect(buyerCacheControl("production", path, 503)).toBe("private, no-store");
+  }
+
+  for (const path of ["/search", "/api/dashboard/viewer", "/assets/search.js"]) {
+    expect(buyerCacheControl("production", path, 200)).toBe("private, no-store");
+  }
 });

@@ -12,6 +12,7 @@ import {
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { ingressBindings } from "../alchemy.ingress.ts";
 import {
+  buyerCacheControl,
   readStage,
   isBuyerRead,
   isPhotoRead,
@@ -635,15 +636,15 @@ export default Marketing.make(
         )
           return response;
 
-        const uncached = HttpServerResponse.setHeader(
+        const result = HttpServerResponse.setHeader(
           response,
           "cache-control",
-          "private, no-store",
+          buyerCacheControl(stage, url.pathname, response.status),
         );
 
         return killeenDocumentPath(url.pathname)
-          ? HttpServerResponse.setHeader(uncached, "x-robots-tag", "noindex, nofollow")
-          : uncached;
+          ? HttpServerResponse.setHeader(result, "x-robots-tag", "noindex, nofollow")
+          : result;
       }),
     };
   }),
