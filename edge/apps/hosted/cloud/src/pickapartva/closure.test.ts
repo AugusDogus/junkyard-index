@@ -138,3 +138,35 @@ test("the winning terminal cursor must pin the ordered physical observations", a
 
   expect(Result.isFailure(actual)).toBe(true);
 });
+
+test("each yard retains the update time captured by its accepted checkpoint", async () => {
+  const acceptance = {
+    ...expected,
+    yards: [
+      { ...expected.yards[0], updatedAt: time + 5 },
+      { ...expected.yards[1], updatedAt: time + 6 },
+    ],
+  } as const;
+
+  const result = await Effect.runPromise(
+    matchPickapartvaClosure({ ...manifest, acceptance }, acceptance, load),
+  );
+
+  expect(
+    result.parts.flatMap((part) => part.yards.map((yard) => [yard.code, yard.updatedAt])),
+  ).toEqual([
+    ["TT87", time + 5],
+    ["UU81", time + 6],
+  ]);
+
+  const expired = {
+    ...acceptance,
+    yards: [{ ...acceptance.yards[0], updatedAt: time - 1 }, acceptance.yards[1]],
+  } as const;
+
+  const rejected = await Effect.runPromise(
+    Effect.result(matchPickapartvaClosure({ ...manifest, acceptance: expired }, expired, load)),
+  );
+
+  expect(Result.isFailure(rejected)).toBe(true);
+});

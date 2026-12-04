@@ -56,6 +56,11 @@ export function runPickapartvaRelease<E>(
 
     if (release.action === "verify") return { action: release.action, evidence };
 
+    if (prepared.acceptance.yards.some((yard) => yard.updatedAt === undefined))
+      return yield* conflict(
+        "Virginia publication needs each ordinary yard update timestamp. Seal the yard rows from the accepted run.",
+      );
+
     const receipt = yield* publishPreparedPickapartvaDay(prepared, release.priorClosureSha256);
 
     return { action: release.action, evidence, receipt };

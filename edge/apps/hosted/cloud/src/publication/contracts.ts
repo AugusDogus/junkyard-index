@@ -20,6 +20,7 @@ export const CensusYard = Schema.Struct({
   code: key,
   name: key,
   operator: nullableText,
+  updatedAt: Schema.optionalKey(natural),
   address: nullableText,
   city: Schema.String,
   state: Schema.String,
