@@ -15,7 +15,9 @@ import {
 import { ProviderFailure } from "./provider-failure";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
+  deferralForBodyStall,
   deferralForRefusal,
+  deferralForTimeout,
   SHARED_REFUSALS,
 } from "./provider-refusal-test-support";
 
@@ -239,6 +241,44 @@ test.each(SHARED_REFUSALS)(
     expect(released).toBe(true);
   },
 );
+const DEFAULT_TIMEOUT_COOLDOWN = {
+  delayMs: 5 * 60_000,
+  doubling: true,
+  limitMs: 60 * 60_000,
+  retryAfterMs: 0,
+};
+test("a Lonestar Imports page that does not answer in 20 s defers through the shared timeout path", async () => {
+  const { deferral, requests, aborted } = await deferralForTimeout(
+    readLonestarimportsPage(
+      "https://www.lonestarimport.com/api/new-arrivals?page=49",
+      identityGate,
+    ),
+    20_000,
+  );
+  expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(deferral?.message).toContain("timed out");
+  expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual(
+    DEFAULT_TIMEOUT_COOLDOWN,
+  );
+  expect(requests).toBe(1);
+  expect(aborted).toBe(true);
+});
+// The fetch's own timer also aborts the body, so a page whose body stalls past
+// 20 s defers like a header timeout instead of failing the step.
+test("a Lonestar Imports page whose body stalls past 20 s defers through the shared timeout path", async () => {
+  const { deferral, error } = await deferralForBodyStall(
+    readLonestarimportsPage(
+      "https://www.lonestarimport.com/api/new-arrivals?page=49",
+      identityGate,
+    ),
+    "application/json",
+  );
+  expect(error).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(deferral?.message).toContain("timed out");
+  expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual(
+    DEFAULT_TIMEOUT_COOLDOWN,
+  );
+}, 30_000);
 
 test("an HTTP 500 page keeps the chunk's validated pages and the next chunk resumes on HTTP 200", async () => {
   let served = 0;
