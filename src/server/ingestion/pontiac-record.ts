@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { PontiacNameSchema, PontiacYearSchema } from "./pontiac-catalog";
+import {
+  PontiacModelSchema,
+  PontiacNameSchema,
+  PontiacYearSchema,
+} from "./pontiac-catalog";
 import { normalizeCanonicalColor } from "./normalization";
 
 export const PontiacIdSchema = z.number().int().positive().safe();
@@ -48,6 +52,41 @@ export const PontiacControlSchema = z.object({
   vehicleMake: PontiacNameSchema,
   modelName: PontiacNameSchema,
 });
+function distinct<T>(
+  schema: z.ZodType<T>,
+  cap: number,
+  key: (entry: T) => string | number,
+) {
+  return z
+    .array(schema)
+    .max(cap - 1)
+    .refine(
+      (rows) => new Set(rows.map(key)).size === rows.length,
+      "Repeated Pontiac directory or donor identity",
+    );
+}
+
+export const PontiacResponses = {
+  controls: distinct(PontiacControlSchema, 100, (c) => c.vehicleID).refine(
+    (rows) => rows.length > 0,
+    "Missing positive controls",
+  ),
+  years: distinct(
+    z.object({ modelYear: PontiacYearSchema }),
+    150,
+    (y) => y.modelYear,
+  ).refine((rows) => rows.length > 0, "Missing native years"),
+  makes: distinct(
+    z.object({ vehicleMake: PontiacNameSchema }),
+    150,
+    (m) => m.vehicleMake,
+  ),
+  models: distinct(PontiacModelSchema, 300, (m) =>
+    JSON.stringify([m.hollanderModel, m.trueModel, m.mmdCD, m.mmdCategory]),
+  ),
+  search: distinct(PontiacSearchSchema, 100, (d) => d.vehicleID),
+} as const;
+
 export type PontiacSearchRecord = z.infer<typeof PontiacSearchSchema>;
 export type PontiacDetailRecord = z.infer<typeof PontiacDetailSchema>;
 

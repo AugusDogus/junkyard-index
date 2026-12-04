@@ -6,6 +6,7 @@ const sources = [
   "pratt",
   "northwest",
   "nvpap",
+  "pontiac",
   "partsgalore",
   "army",
   "weberbrothers",

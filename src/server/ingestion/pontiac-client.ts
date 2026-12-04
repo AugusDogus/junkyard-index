@@ -5,19 +5,13 @@ import {
   fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
+import {
+  retainMissingPontiacDetail,
+  verifiedProviderUtf8,
+} from "./ordinary-provider-receipts";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
-import {
-  PontiacModelSchema,
-  PontiacNameSchema,
-  PontiacYearSchema,
-  pontiacSearchPath,
-  type PontiacQuery,
-} from "./pontiac-catalog";
-import {
-  PontiacControlSchema,
-  PontiacDetailSchema,
-  PontiacSearchSchema,
-} from "./pontiac-record";
+import { pontiacSearchPath, type PontiacQuery } from "./pontiac-catalog";
+import { PontiacDetailSchema, PontiacResponses } from "./pontiac-record";
 import {
   parsePontiacContact,
   PONTIAC_ORIGIN,
@@ -55,6 +49,7 @@ function request(
       yard: PONTIAC_YARD.code,
       context: "Pontiac " + path,
       requestGate: gate,
+      receipt: "native-utf8",
       headers: {
         "User-Agent": "JunkyardIndex/1.0",
         Accept: kind === "json" ? "application/json" : "text/html",
@@ -78,6 +73,7 @@ function request(
       read: async (response, signal) => {
         if (response.status === 404 && allowMissing) {
           await response.body?.cancel();
+          retainMissingPontiacDetail(response);
           return null;
         }
         if (!response.ok) throw new Error("HTTP " + response.status);
@@ -92,6 +88,9 @@ function request(
           response,
           "Pontiac " + path,
           signal,
+          undefined,
+          undefined,
+          verifiedProviderUtf8(response),
         ).catch((cause: unknown) => {
           throw new Error(
             "Unreadable or incomplete Pontiac body: " + String(cause),
@@ -120,20 +119,6 @@ function json<T>(
   });
 }
 
-function distinct<T>(
-  schema: z.ZodType<T>,
-  cap: number,
-  key: (entry: T) => string | number,
-) {
-  return z
-    .array(schema)
-    .max(cap - 1)
-    .refine(
-      (rows) => new Set(rows.map(key)).size === rows.length,
-      "Repeated Pontiac directory or donor identity",
-    );
-}
-
 export function fetchPontiacYard(gate: ProviderRequestGate) {
   return request("/used-car-parts-pontiac", gate, "html").pipe(
     Effect.flatMap((html) =>
@@ -149,34 +134,11 @@ export function fetchPontiacYard(gate: ProviderRequestGate) {
   );
 }
 export const fetchPontiacControls = (gate: ProviderRequestGate) =>
-  json(
-    "/api/vehicles/recent/105",
-    distinct(PontiacControlSchema, 100, (c) => c.vehicleID).refine(
-      (rows) => rows.length > 0,
-      "Missing positive controls",
-    ),
-    gate,
-  );
+  json("/api/vehicles/recent/105", PontiacResponses.controls, gate);
 export const fetchPontiacYears = (gate: ProviderRequestGate) =>
-  json(
-    "/api/vehicles/years",
-    distinct(
-      z.object({ modelYear: PontiacYearSchema }),
-      150,
-      (y) => y.modelYear,
-    ).refine((rows) => rows.length > 0, "Missing native years"),
-    gate,
-  );
+  json("/api/vehicles/years", PontiacResponses.years, gate);
 export const fetchPontiacMakes = (year: number, gate: ProviderRequestGate) =>
-  json(
-    "/api/vehicles/make/" + year,
-    distinct(
-      z.object({ vehicleMake: PontiacNameSchema }),
-      150,
-      (m) => m.vehicleMake,
-    ),
-    gate,
-  );
+  json("/api/vehicles/make/" + year, PontiacResponses.makes, gate);
 export const fetchPontiacModels = (
   year: number,
   make: string,
@@ -184,20 +146,13 @@ export const fetchPontiacModels = (
 ) =>
   json(
     "/api/vehicles/model/" + year + "/" + encodeURIComponent(make),
-    distinct(PontiacModelSchema, 300, (m) =>
-      JSON.stringify([m.hollanderModel, m.trueModel, m.mmdCD, m.mmdCategory]),
-    ),
+    PontiacResponses.models,
     gate,
   );
 export const fetchPontiacSearch = (
   query: PontiacQuery,
   gate: ProviderRequestGate,
-) =>
-  json(
-    pontiacSearchPath(query),
-    distinct(PontiacSearchSchema, 100, (d) => d.vehicleID),
-    gate,
-  );
+) => json(pontiacSearchPath(query), PontiacResponses.search, gate);
 export function fetchPontiacDetail(id: number, gate: ProviderRequestGate) {
   const path = "/api/vehicles/" + id;
   return request(path, gate, "json", true).pipe(

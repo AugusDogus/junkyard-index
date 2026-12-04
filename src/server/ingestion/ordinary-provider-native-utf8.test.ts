@@ -39,7 +39,10 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
     import { IPULLUPULL_EXPORT_URL, IPULLUPULL_ORIGIN } from "./src/server/ingestion/ipullupull-controls.ts";
     import { readByotPage } from "./src/server/ingestion/byot-client.ts";
     import { BYOT_ARRIVALS_URL, BYOT_ORIGIN } from "./src/server/ingestion/byot-directory.ts";
-    const hosts = new Set([new URL(GOPULLIT_ORIGIN).hostname,new URL(IPULLUPULL_ORIGIN).hostname, new URL(BYOT_ORIGIN).hostname, new URL(TRITOWN_ORIGIN).hostname, new URL(SANDW_ORIGIN).hostname, new URL(WEBERBROTHERS_ORIGIN).hostname, new URL(FENIX_ORIGIN).hostname]);
+    import { PONTIAC_ORIGIN, PONTIAC_YARD } from "./src/server/ingestion/pontiac-yard-metadata.ts";
+    import { streamPontiacInventoryWithRequestGate } from "./src/server/ingestion/pontiac-connector.ts";
+    import { pontiacContactHtml, pontiacDetailRecord, pontiacSearchRecord } from "./src/server/ingestion/pontiac-test-fixtures.ts";
+    const hosts = new Set([new URL(PONTIAC_ORIGIN).hostname,new URL(GOPULLIT_ORIGIN).hostname,new URL(IPULLUPULL_ORIGIN).hostname, new URL(BYOT_ORIGIN).hostname, new URL(TRITOWN_ORIGIN).hostname, new URL(SANDW_ORIGIN).hostname, new URL(WEBERBROTHERS_ORIGIN).hostname, new URL(FENIX_ORIGIN).hostname]);
     const dir = mkdtempSync(join(tmpdir(), "jyi-native-utf8-"));
     const cert = join(dir, "cert.pem"), key = join(dir, "key.pem");
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -76,7 +79,18 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
       {target:TRITOWN_ORIGIN+tritownPagePath(1,"6a9d8ed595"),yard:TRITOWN_YARD.code,cookie:"",content:Buffer.concat([bom,Buffer.from(tritownTestPage(1,2))])},
       {target:TRITOWN_ORIGIN+tritownPagePath(2,"6a9d8ed595"),yard:TRITOWN_YARD.code,cookie:"",content:Buffer.from(tritownTestPage(2,2))},
     ];
-    const documents = [...expected, csv, arrivals,...goPages];
+    const missingDonor = { ...pontiacSearchRecord, vehicleID: 15918205, stockID: "P52090" };
+    const pontiacPages = [
+      ["/used-car-parts-pontiac", pontiacContactHtml],
+      ["/api/vehicles/recent/105", [{...pontiacSearchRecord, storeNumber:105, vehicleMake:"NISSAN"}]],
+      ["/api/vehicles/years", [{modelYear:2007}]],
+      ["/api/vehicles/make/2007", [{vehicleMake:"Nissan"}]],
+      ["/api/vehicles/model/2007/Nissan", [{hollanderModel:"Armada", trueModel:"ARMADA", mmdCD:"NIS", mmdCategory:"A"}]],
+      ["/api/vehicles/search/?store=105&year=2007&make=Nissan&model=Armada", [pontiacSearchRecord,missingDonor]],
+      ["/api/vehicles/15918204", pontiacDetailRecord],
+      ["/api/vehicles/15918205", null],
+    ].map(([path,body]) => ({target:PONTIAC_ORIGIN+path, yard:PONTIAC_YARD.code, cookie:"", content:body===null?null:Buffer.from(typeof body==="string"?body:JSON.stringify(body))}));
+    const documents = [...expected, csv, arrivals,...goPages,...pontiacPages];
     const received = [];
     let sandwReads = 0;
     const server = createServer({cert:ca, key:readFileSync(key)}, (req, res) => {
@@ -89,7 +103,7 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
       if (!body) { res.writeHead(404); res.end(); return; }
       const encoded = gzipSync(body);
       if (target === BYOT_ARRIVALS_URL) assert.equal(req.headers.location, arrivals.yard);
-      const json = target.startsWith(GOPULLIT_ORIGIN+"/") || target === BYOT_ARRIVALS_URL || target === SANDW_API || req.url.startsWith("/?wpcm-ajax=");
+      const json = target.startsWith(PONTIAC_ORIGIN+"/api/") || target.startsWith(GOPULLIT_ORIGIN+"/") || target === BYOT_ARRIVALS_URL || target === SANDW_API || req.url.startsWith("/?wpcm-ajax=");
       const type = target === IPULLUPULL_EXPORT_URL ? "text/csv" : json ? "application/json" : "text/html";
       res.writeHead(200, {"content-type":type,"content-encoding":"gzip","content-length":encoded.length});
       res.end(encoded);
@@ -109,6 +123,15 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
     const step = {runId:"00000000-0000-4000-8000-000000000001", stepId:"fixture", attempt:1};
     const gate = request => request;
     const providers = [
+      {source:"pontiac",origin:PONTIAC_ORIGIN,expected:pontiacPages,crawl:async()=>{
+        const vehicles=[];
+        const result=await Effect.runPromise(streamPontiacInventoryWithRequestGate({onBatch:batch=>Effect.sync(()=>vehicles.push(...batch))},gate));
+        assert.equal(result.status,"complete");
+        assert.equal(result.pagesProcessed,8);
+        assert.equal(result.accounting.recordsExcluded,1);
+        assert.deepEqual(vehicles.map(v=>v.stockNumber),["P52089"]);
+        return {vehicles,result};
+      }},
       {source:"gopullit",origin:GOPULLIT_ORIGIN,expected:goPages,pages:1,crawl:async()=>{
         const pages=[];
         for(const n of [1,2])pages.push(await Effect.runPromise(fetchGopullitPage(n,gate)));
@@ -173,9 +196,10 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
         await collector.checkpoint({before:"start",after:"finished",pagesBefore:0,pagesAfter:pages,snapshotSha256});
         assert.equal(segments.length,1);
         const archive = compileOrdinaryProviderArchive({source,origin,runId:step.runId,startCursor:"start",terminalCursor:"finished",pages},segments);
-        assert.equal(archive.documents.length,calls.length);
+        const bodies = expected.filter(entry => entry.content !== null);
+        assert.equal(archive.documents.length,bodies.length);
         for (const [index, document] of archive.documents.entries()) {
-          const {target, yard, content} = expected[index];
+          const {target, yard, content} = bodies[index];
           assert.equal(document.target,target);
           assert.equal(document.yard,yard);
           assert.deepEqual(document.nativeUtf8,{
@@ -184,19 +208,33 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
           });
           assert.deepEqual(ordinaryProviderUtf8(document.document,document.nativeUtf8.bom),content);
         }
-        assert(archive.checkpoints[0].attempts.every(attempt => attempt.status === 200 && attempt.finishedAt !== null));
-        const stored = JSON.parse(gunzipSync(segments[0].compressed).toString("utf8"));
-        if (source === "sandw") {
-          function rejectsAltered(edit, diagnostic) {
-            const changed = structuredClone(stored);
-            edit(changed.attempts);
-            const raw = Buffer.from(JSON.stringify(changed));
-            const digest = createHash("sha256").update(raw).digest("hex");
-            const pathname = segments[0].pathname.replace(/[a-f0-9]{64}(?=-)/,digest);
-            assert.throws(() => compileOrdinaryProviderArchive(
-              {source,origin,runId:step.runId,startCursor:"start",terminalCursor:"finished",pages},
-              [{pathname,compressed:gzipSync(raw)}]),diagnostic);
+        for (const [i,attempt] of archive.checkpoints[0].attempts.entries()) {
+          if (expected[i].content === null) {
+            assert.equal(attempt.status,404);
+            assert.equal(attempt.document,null);
+            assert.equal(attempt.missingDetail,true);
+          } else {
+            assert.equal(attempt.status,200);
+            assert.notEqual(attempt.finishedAt,null);
           }
+        }
+        const stored = JSON.parse(gunzipSync(segments[0].compressed).toString("utf8"));
+        function rejectsAltered(edit, diagnostic) {
+          const changed = structuredClone(stored);
+          edit(changed.attempts);
+          const raw = Buffer.from(JSON.stringify(changed));
+          const digest = createHash("sha256").update(raw).digest("hex");
+          const pathname = segments[0].pathname.replace(/[a-f0-9]{64}(?=-)/,digest);
+          assert.throws(() => compileOrdinaryProviderArchive(
+            {source,origin,runId:step.runId,startCursor:"start",terminalCursor:"finished",pages},
+            [{pathname,compressed:gzipSync(raw)}]),diagnostic);
+        }
+        if (source === "pontiac") {
+          rejectsAltered(attempts => { attempts.at(-1).target=PONTIAC_ORIGIN+"/api/vehicles/15918204"; }, /order/);
+          rejectsAltered(attempts => { delete attempts.at(-1).missingDetail; }, /invalid wire/);
+          rejectsAltered(attempts => { attempts.at(-1).target=PONTIAC_ORIGIN+"/api/vehicles/years"; }, /invalid wire/);
+        }
+        if (source === "sandw") {
           rejectsAltered(attempts => { [attempts[0],attempts[1]] = [attempts[1],attempts[0]]; }, /in order/);
           rejectsAltered(attempts => { delete attempts[2].document.nativeUtf8; }, /native UTF-8 evidence/);
           rejectsAltered(attempts => { attempts[3].yard = "other"; }, /invalid wire or body evidence/);
