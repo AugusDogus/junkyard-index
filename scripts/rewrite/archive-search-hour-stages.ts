@@ -1,3 +1,4 @@
+import { archiveWindowArgument } from "./search-window-argument";
 import { del } from "@vercel/blob";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -11,7 +12,7 @@ import {
 import { windowExpiry } from "../../src/server/search-hour-log";
 import {
   FIRST_SEARCH_WINDOW,
-  NEXT_SEARCH_WINDOW,
+  SEARCH_WINDOWS,
   type SearchWindowStart,
 } from "../../src/lib/search-observation-period";
 
@@ -25,7 +26,7 @@ const stamp = z.strictObject({
 });
 const archive = z.strictObject({
   version: z.literal(1),
-  windowStart: z.literal([FIRST_SEARCH_WINDOW, NEXT_SEARCH_WINDOW]),
+  windowStart: z.literal(SEARCH_WINDOWS),
   files: z
     .array(z.strictObject({ path: z.string(), stored: stamp.nullable() }))
     .max(768),
@@ -236,12 +237,8 @@ export function privateStageStore(
 }
 
 if (import.meta.main) {
-  const [mode, directory, next] = z
-    .tuple([
-      modes,
-      z.string().min(1),
-      z.literal("2026-12-03T00:00:00Z").optional(),
-    ])
+  const [mode, directory, start = FIRST_SEARCH_WINDOW] = z
+    .tuple([modes, z.string().min(1), archiveWindowArgument])
     .parse(process.argv.slice(2));
   const token = z.string().min(1).parse(process.env.BLOB_READ_WRITE_TOKEN);
   console.log(
@@ -250,7 +247,7 @@ if (import.meta.main) {
       directory,
       privateStageStore(token),
       Date.now(),
-      next ? NEXT_SEARCH_WINDOW : FIRST_SEARCH_WINDOW,
+      start,
     ),
   );
 }

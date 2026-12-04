@@ -1,5 +1,6 @@
 import {
   parseSearchWindowStart,
+  DEC05_SEARCH_WINDOW,
   type SearchWindowStart,
 } from "~/lib/search-observation-period";
 import { windowVerifier } from "../rewrite-receipts/window";
@@ -43,7 +44,9 @@ export async function candidateObservation(
       stage: () =>
         pinnedStage(
           env.CANDIDATE_RELAY_API_ORIGIN,
-          env.CANDIDATE_RELAY_API_VERSION,
+          start === DEC05_SEARCH_WINDOW
+            ? env.CANDIDATE_RELAY_DEC05_API_VERSION
+            : env.CANDIDATE_RELAY_API_VERSION,
           env.CANDIDATE_RELAY_API_BEARER,
         ),
     },

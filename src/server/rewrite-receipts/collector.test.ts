@@ -349,3 +349,36 @@ test("requires independent receipt and relay credentials to opt into December 3"
     ).toBeUndefined();
   }
 });
+
+test("December 5 receipt and candidate credentials cannot be reused across roles or windows", async () => {
+  const { DEC05_SEARCH_WINDOW } =
+    await import("~/lib/search-observation-period");
+  const receipt = "5".repeat(64),
+    candidate = "6".repeat(64);
+  const env = {
+    OBSERVATION_RECEIPT_TOKEN_SHA256_DEC05: receipt,
+    CANDIDATE_RELAY_TOKEN_SHA256_DEC05: candidate,
+  };
+  expect(windowVerifier(DEC05_SEARCH_WINDOW, "receipt", env)).toBe(receipt);
+  expect(windowVerifier(DEC05_SEARCH_WINDOW, "candidate", env)).toBe(candidate);
+  for (const name of [
+    "OBSERVATION_RECEIPT_TOKEN_SHA256_DEC03",
+    "CANDIDATE_RELAY_TOKEN_SHA256_DEC03",
+    "BUYER_HOUR_EXPORT_TOKEN_SHA256",
+    "SSR_HOUR_EXPORT_DEC05_TOKEN_SHA256",
+    "BRISTOL_DEC03_ARCHIVE_PROBE_SHA256",
+  ]) {
+    expect(
+      windowVerifier(DEC05_SEARCH_WINDOW, "receipt", {
+        ...env,
+        [name]: receipt,
+      }),
+    ).toBeUndefined();
+    expect(
+      windowVerifier(DEC05_SEARCH_WINDOW, "candidate", {
+        ...env,
+        [name]: candidate,
+      }),
+    ).toBeUndefined();
+  }
+});
