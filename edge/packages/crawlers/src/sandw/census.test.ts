@@ -1,27 +1,10 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { gunzipSync } from "node:zlib";
-import { Effect, Result, Schema } from "effect";
+import { sandwFixture as fixture } from "./fixture.test-support.ts";
+import { Effect, Result } from "effect";
 import { runSandwCensus } from "./census.ts";
 import { parseSandwInventory } from "./report.ts";
 import { SANDW_CENSUS_REQUESTS } from "./yard.ts";
-
-const file = new URL(
-  "../../../../../src/server/ingestion/sandw-test-fixtures/native.json.gz",
-  import.meta.url,
-);
-
-const fixture = Schema.decodeUnknownSync(
-  Schema.fromJsonString(
-    Schema.Struct({
-      owner: Schema.String,
-      scope: Schema.String,
-      opening: Schema.String,
-      closing: Schema.String,
-    }),
-  ),
-)(gunzipSync(readFileSync(file)).toString("utf8"));
 
 const pages = [fixture.owner, fixture.scope, fixture.opening, fixture.closing, fixture.owner];
 const report = parseSandwInventory(fixture.opening);
