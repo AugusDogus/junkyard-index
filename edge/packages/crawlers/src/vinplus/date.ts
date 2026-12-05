@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 
-function calendarDate(year: number, month: number, day: number) {
+export function calendarDate(year: number, month: number, day: number) {
   const date = new Date(Date.UTC(year, month - 1, day));
 
   return year >= 1886 &&
