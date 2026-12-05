@@ -115,3 +115,21 @@ test("Franklin requires its own yard, prior count and ordinary acquisition dates
     fails({ ...franklin, yards: [{ code: "other", disposition: "accepted" }] }, startedAt),
   ).toBe(true);
 });
+
+test("Littleton retains its absolute floor, physical yard and live owner priority", () => {
+  const littleton = {
+    ...plan,
+    source: "littleton",
+    priorAccepted: 359,
+    yards: [{ code: "littleton", disposition: "accepted" }],
+    expected: { raw: 400, unique: 359, processed: 361, rejected: 2 },
+  } satisfies CensusPlan;
+
+  expect(fails(littleton)).toBe(false);
+  expect(fails({ ...littleton, yards: [{ code: "franklin", disposition: "accepted" }] })).toBe(
+    true,
+  );
+  expect(fails({ ...littleton, expected: { ...littleton.expected, unique: 358 } })).toBe(true);
+  expect(keepsModelCensusVin("littleton", "pullsavewa")).toBe(true);
+  expect(keepsModelCensusVin("littleton", "michigantruck")).toBe(false);
+});
