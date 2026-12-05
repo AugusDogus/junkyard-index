@@ -1,3 +1,10 @@
+import {
+  LittletonRelease,
+  InvalidLittletonCensus,
+  littletonManifestKey,
+  maxLittletonManifestBytes,
+} from "@junkyard-index/crawlers/littleton-archive";
+import { prepareLittletonPublication } from "../model-census/littleton.ts";
 import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import {
@@ -18,7 +25,11 @@ import {
 import { AlsautoRelease, readAlsautoPublication } from "../alsauto/ordinary.ts";
 import { connectRequestDatabase } from "./database.ts";
 
-const archiveRelease = Schema.Union([DirectModelRelease, AlsautoRelease]);
+const archiveRelease = Schema.Union([
+  DirectModelRelease,
+  AlsautoRelease,
+  Schema.Struct({ source: Schema.Literal("littleton"), ...LittletonRelease.fields }),
+]);
 
 const shared = { stack: "junkyard-index-rewrite", stage: "parallel" };
 const invalid = (message: string) => new InvalidModelCensus({ message });
@@ -76,23 +87,50 @@ export class ModelCensusDaily extends Cloudflare.Workflow<ModelCensusDaily>()(
         });
 
         const { manifest, parts, evidence, previousPublishedAt } = yield* Effect.gen(function* () {
-          if (release.source === "alsauto") {
-            return yield* readAlsautoPublication(release, prior, (key, maxBytes) =>
+          if (release.source === "alsauto" || release.source === "littleton") {
+            const read = (key: string, maxBytes: number) =>
               Effect.gen(function* () {
                 const object = yield* bucket.get(key);
 
                 if (!object || object.size < 1 || object.size > maxBytes)
-                  return yield* invalid(
-                    "The Franklin ordinary archive is missing or outside its byte limit.",
-                  );
+                  return yield* invalid("The source archive is missing or outside its byte limit.");
                 const bytes = yield* object.bytes();
 
                 if (bytes.length !== object.size)
-                  return yield* invalid("Franklin archive length differs from its R2 metadata.");
+                  return yield* invalid("The source archive length differs from its R2 metadata.");
 
                 return bytes;
-              }).pipe(Effect.provide(RuntimeContext.phantom)),
+              }).pipe(Effect.provide(RuntimeContext.phantom));
+
+            if (release.source === "alsauto")
+              return yield* readAlsautoPublication(release, prior, read);
+            const { source: _source, ...pointer } = release;
+            const bytes = yield* read(littletonManifestKey(pointer), maxLittletonManifestBytes);
+
+            const prepared = yield* prepareLittletonPublication(
+              prior.accepted,
+              pointer,
+              bytes,
+              (key, size) =>
+                read(key, size).pipe(
+                  Effect.mapError(
+                    (cause) => new InvalidLittletonCensus({ message: cause.message }),
+                  ),
+                ),
             );
+
+            const previous = prepared.manifest.priorPublication;
+
+            if (
+              prior.kind === "first" &&
+              prior.runId !== previous.sourceRun &&
+              prior.runId !== previous.candidateRun
+            )
+              return yield* invalid(
+                "Littleton's private baseline belongs to another original run.",
+              );
+
+            return prepared;
           }
 
           const object = yield* bucket.get(modelManifestKey(release));

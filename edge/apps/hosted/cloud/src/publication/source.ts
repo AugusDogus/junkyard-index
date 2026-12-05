@@ -50,7 +50,7 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
           (previous.runId !== sealedPrior.sourceRun && previous.runId !== sealedPrior.candidateRun))
       )
         return yield* conflict(
-          "Franklin predecessor changed after staging. Reconcile the actual source baseline.",
+          "The sealed predecessor changed after staging. Reconcile the actual source baseline.",
         );
 
       const prior = yield* scopedSourcePrior(source, plan.yards);

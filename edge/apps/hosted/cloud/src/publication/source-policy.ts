@@ -27,6 +27,7 @@ const sourceFloors = {
   hollanderstores: 25_359,
   vinplus: VINPLUS_MINIMUM_INVENTORY,
   alsauto: ALSAUTO_MINIMUM_INVENTORY,
+  littleton: 359,
   central: modelCensusSources.central.minimum,
   aviation: modelCensusSources.aviation.minimum,
   scotts: modelCensusSources.scotts.minimum,
@@ -101,6 +102,9 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
     (plan.yards.length !== 1 || !accepted.has(modelCensusSources[plan.source].yard.code))
   )
     return "An ordinary model census requires its exact qualified physical yard.";
+
+  if (plan.source === "littleton" && (plan.yards.length !== 1 || !accepted.has("littleton")))
+    return "Littleton requires one accepted census for its physical yard.";
 
   if (unique < floor || unique < Math.floor(plan.priorAccepted / 2))
     return "Source census is below its absolute or previous accepted count floor.";

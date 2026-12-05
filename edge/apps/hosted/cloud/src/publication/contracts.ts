@@ -10,6 +10,7 @@ export const CensusSource = Schema.Literals([
   "wrenchapart",
   "vinplus",
   "alsauto",
+  "littleton",
   "central",
   "aviation",
   "scotts",
