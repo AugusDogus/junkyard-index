@@ -36,6 +36,16 @@ import {
   HOLLANDERSTORES_MAX_ROWS,
 } from "./hollanderstores-limits";
 
+/**
+ * How long one census may run, from its first opening request, before it is
+ * abandoned. Raised from two hours on 2026-12-05: Stricker Auto's card reads
+ * stall for about 300 s and each stall then waits the default deferral
+ * cooldown, so the Dec 4 and Dec 5 censuses expired before publishing. Three
+ * hours matches DEFERRED_SOURCE_LIMIT_MS; per-yard drift checks still keep a
+ * yard's prior inventory when it changes while the census reads it.
+ */
+export const HOLLANDERSTORES_CENSUS_LIFETIME_MS = 3 * 60 * 60 * 1000;
+
 const decodedMakes = z.record(
   z.string().regex(/^[A-HJ-NPR-Z0-9]{17}$/),
   z.string().trim().min(1).max(100).nullable(),
@@ -123,10 +133,10 @@ export function streamHollanderstoresInventory<E, R>(
         if (
           current.startedAt &&
           (Date.now() < current.startedAt ||
-            Date.now() - current.startedAt > 2 * 60 * 60 * 1000)
+            Date.now() - current.startedAt > HOLLANDERSTORES_CENSUS_LIFETIME_MS)
         )
           throw new Error(
-            "Two-hour census lifetime expired; restart after inspecting freshness",
+            "Three-hour census lifetime expired; restart after inspecting freshness",
           );
       });
       const common = {
@@ -335,10 +345,10 @@ export function streamHollanderstoresInventory<E, R>(
     yield* hollanderstoresAttempt("completed census lifetime", () => {
       if (
         Date.now() < ready.startedAt ||
-        Date.now() - ready.startedAt > 2 * 60 * 60 * 1000
+        Date.now() - ready.startedAt > HOLLANDERSTORES_CENSUS_LIFETIME_MS
       )
         throw new Error(
-          "Two-hour census lifetime expired; preserve inventory and restart after inspecting freshness",
+          "Three-hour census lifetime expired; preserve inventory and restart after inspecting freshness",
         );
     });
     const known = options.loadKnownMakes
