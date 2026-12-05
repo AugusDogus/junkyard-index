@@ -1,6 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect, Either } from "effect";
 import { soakLittletonInventory } from "../../../scripts/soak-littleton";
+import {
+  CrawlTraffic,
+  crawlTraffic,
+  crawlYardForOrigin,
+} from "./crawl-traffic";
 import { streamLittletonInventoryWithRequestGate } from "./littleton-connector";
 import { LittletonCursor, LittletonCursorSchema } from "./littleton-cursor";
 import { littletonPairKey, type LittletonRecord } from "./littleton-parser";
@@ -26,6 +31,7 @@ import {
   LITTLETON_INVENTORY_URL,
   LITTLETON_ORIGIN,
   LITTLETON_SEARCH_URL,
+  LITTLETON_YARD,
 } from "./littleton-yard-metadata";
 
 const originalFetch = globalThis.fetch;
@@ -46,6 +52,7 @@ function mock(
     searches?: Map<string, readonly LittletonRecord[]>;
     rewrite?: (body: string, kind: Kind, ordinal: number) => string;
     response?: (body: string, kind: Kind) => Response;
+    onRequest?: (url: string) => void;
   } = {},
 ) {
   const records = options.records ?? [littletonTestRecord, second];
@@ -57,6 +64,7 @@ function mock(
         "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0",
       );
       const url = input instanceof Request ? input.url : String(input);
+      options.onRequest?.(url);
       let kind: Kind;
       let body: string;
       if (url === LITTLETON_ORIGIN + "/") {
@@ -136,6 +144,22 @@ const run = (
       gate,
     ),
   );
+
+test("Littleton attributes website and VinPlus requests to its yard at dispatch", async () => {
+  const requests = mock({
+    onRequest(url) {
+      expect(crawlYardForOrigin(new URL(url).origin)).toBe(LITTLETON_YARD.code);
+    },
+  });
+  await crawlTraffic.run(new CrawlTraffic(), () => run(undefined, 1));
+  expect(requests).toEqual([
+    "owner",
+    "inventory",
+    "config",
+    "analytics",
+    "search",
+  ]);
+});
 
 test("Littleton resumes serialized cumulative coverage and excludes agreeing cross-query hits", async () => {
   const requests = mock({
