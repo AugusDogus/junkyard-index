@@ -39,6 +39,7 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
         old === "upullitdavie" ||
         old === "gopullit"
       );
+    case "alsauto":
     case "central":
     case "aviation":
     case "scotts":

@@ -1,3 +1,4 @@
+import { ALSAUTO_MINIMUM_INVENTORY, ALSAUTO_YARD } from "@junkyard-index/crawlers/alsauto-archive";
 import { modelCensusSources } from "@junkyard-index/crawlers/model-census-source";
 import { CHESTERFIELD_YARDS } from "@junkyard-index/crawlers/chesterfield-yards";
 import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
@@ -25,6 +26,7 @@ const sourceFloors = {
   pullnsave: 5_000,
   hollanderstores: 25_359,
   vinplus: VINPLUS_MINIMUM_INVENTORY,
+  alsauto: ALSAUTO_MINIMUM_INVENTORY,
   central: modelCensusSources.central.minimum,
   aviation: modelCensusSources.aviation.minimum,
   scotts: modelCensusSources.scotts.minimum,
@@ -74,6 +76,9 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
   )
     return "Pull-N-Save requires a complete census for its eight reviewed yards.";
 
+  if (plan.source === "alsauto" && (plan.yards.length !== 1 || !accepted.has(ALSAUTO_YARD.code)))
+    return "Al's requires an accepted census for Franklin.";
+
   if (plan.source === "wrenchapart" && accepted.size !== plan.yards.length)
     return "Wrench-A-Part requires a complete catalog from every listed yard.";
 
@@ -102,6 +107,17 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
 
   if (processed < unique || total <= 0 || duplicates / total > 0.25 || rejected / total > 0.1)
     return "Source census duplicate, rejection or processing totals violate the acceptance policy.";
+
+  if (plan.source === "alsauto") {
+    if (
+      latest === null ||
+      latest > plan.startedAt + 86_400_000 ||
+      plan.startedAt - latest > 61 * 86_400_000
+    )
+      return "Al's newest acquisition violates its ordinary freshness limit.";
+
+    return null;
+  }
 
   const maxDays = plan.source === "aviation" ? 60 : 30;
 

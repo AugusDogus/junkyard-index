@@ -15,7 +15,7 @@ const hash = (raw: string) => createHash("sha256").update(raw).digest("hex");
 const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const prior = Schema.NullOr(Schema.Natural);
 
-const replay = Schema.Struct({
+export const AlsautoReplay = Schema.Struct({
   archiveDigest: digest,
   previousAcceptedCount: prior,
   startedAt: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8640000000000000 })),
@@ -54,10 +54,12 @@ const scopes = new Map([
 ] as const);
 
 export const replayAlsautoArchive = Effect.fnUntraced(function* (
-  input: typeof replay.Type,
+  input: typeof AlsautoReplay.Type,
   raw: string,
 ) {
-  const expected = yield* Schema.decodeUnknownEffect(replay)(input, { onExcessProperty: "error" });
+  const expected = yield* Schema.decodeUnknownEffect(AlsautoReplay)(input, {
+    onExcessProperty: "error",
+  });
 
   if (Buffer.byteLength(raw) > 16 * 1024 * 1024 || hash(raw) !== expected.archiveDigest)
     return yield* new AlsautoRejected({
@@ -102,3 +104,5 @@ export const replayAlsautoArchive = Effect.fnUntraced(function* (
 
   return { ...census, controls: ordinal };
 });
+
+export { ALSAUTO_MINIMUM_INVENTORY, ALSAUTO_YARD } from "./yard.ts";

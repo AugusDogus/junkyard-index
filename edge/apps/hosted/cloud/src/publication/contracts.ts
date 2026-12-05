@@ -9,6 +9,7 @@ export const CensusSource = Schema.Literals([
   "chesterfield",
   "wrenchapart",
   "vinplus",
+  "alsauto",
   "central",
   "aviation",
   "scotts",
@@ -88,6 +89,9 @@ export const CensusPlan = Schema.Struct({
     Schema.Struct({ commitStartedAt: natural, publishedAt: natural }),
   ),
   explicitlyObservedVins: Schema.optionalKey(Schema.Array(key)),
+  priorPublication: Schema.optionalKey(
+    Schema.Struct({ sourceRun: key, candidateRun: key, publishedAt: natural }),
+  ),
   priorAccepted: natural,
   parts: Schema.NonEmptyArray(sha),
   yards: Schema.NonEmptyArray(

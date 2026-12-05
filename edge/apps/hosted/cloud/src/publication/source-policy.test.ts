@@ -96,3 +96,22 @@ test("Central preserves higher-priority live owners and can reclaim lower-priori
   expect(keepsModelCensusVin("central", "jimsimport")).toBe(false);
   expect(keepsModelCensusVin("central", "central")).toBe(false);
 });
+
+test("Franklin requires its own yard, prior count and ordinary acquisition dates", () => {
+  const franklin = {
+    ...plan,
+    source: "alsauto",
+    priorAccepted: 460,
+    yards: [{ code: "franklin", disposition: "accepted" }],
+    expected: { raw: 231, processed: 231, unique: 231, rejected: 0 },
+  } satisfies CensusPlan;
+
+  expect(fails(franklin, startedAt - 61 * day)).toBe(false);
+  expect(fails(franklin, startedAt - 61 * day - 1)).toBe(true);
+  expect(fails(franklin, startedAt + day + 1)).toBe(true);
+  expect(fails(franklin)).toBe(true);
+  expect(fails({ ...franklin, priorAccepted: 464 }, startedAt)).toBe(true);
+  expect(
+    fails({ ...franklin, yards: [{ code: "other", disposition: "accepted" }] }, startedAt),
+  ).toBe(true);
+});
