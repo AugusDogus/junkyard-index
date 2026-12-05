@@ -142,7 +142,7 @@ plugin v1.8, so a make partition is the only way past the cap.
 The connector now treats every broad table as a capped witness and never
 admits one. Each yard runs the Tulsa traversal: an opening broad witness, one
 page per native make control from the opening's make menu, then a closing
-broad witness that must equal the opening. Every witness row must appear on
+broad witness that must list the same rows as the opening. Every witness row must appear on
 some make page. A make page is refused at 500 rows, and also when it has at
 least as many rows as the opening broad table, because a broad table that
 stopped at N rows proves the cap can be as low as N. Yard identity, duplicate
@@ -171,3 +171,19 @@ donor departed.
 `midway-test-fixtures/`: the 400-row Muncie broad table is never admitted, and
 make pages built from the broad and date-search rows recover the 35 missing
 Muncie donors.
+
+## Closing witness ignores row order (December 5, 2026)
+
+The December 5 run was rejected at Liberty's closing witness with no inventory
+change. Three Liberty broad views fetched about 3 s apart listed the same 356
+donors in three orders: rows that share an arrival date come back in a
+different order on each request. The opening fingerprint hashed the ordered row
+array, so any reorder failed the closing check.
+
+The checkpoint now carries `openingSetHash`, a hash of the sorted per-row
+digests with duplicates kept. The closing view passes when it lists the same
+rows in any order and fails on any added, removed, duplicated or changed row.
+The per-row witness and partition-size checks are unchanged. Checkpoints that
+still carry the order-sensitive `openingHash` fail validation, so a run saved
+before this change fails clearly and the next run starts fresh.
+`midway-broad-cap.test.ts` replays two of the December 5 Liberty captures.

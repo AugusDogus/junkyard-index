@@ -16,6 +16,13 @@ const digest = (value: unknown) =>
 export const midwayRecordDigest = (record: MidwayRecord) => digest(record);
 
 /**
+ * Fingerprint of a broad view's rows as a multiset. Liberty lists same-date
+ * donors in a different order on every request, so row order is not evidence.
+ */
+const midwayWitnessHash = (records: readonly MidwayRecord[]) =>
+  digest(records.map(midwayRecordDigest).sort());
+
+/**
  * A broad view is a capped newest-first coverage witness for every yard, never
  * an admitted enumeration: Muncie and Liberty stop well below 500 rows at a
  * cap that varies by day and cuts mid-date. The opening census fixes the make
@@ -33,7 +40,7 @@ export function openMidwayMakeCensus(
   return {
     makes,
     witness: [...new Set(witness.map(midwayRecordDigest))],
-    openingHash: digest(witness),
+    openingSetHash: midwayWitnessHash(witness),
     openingRows: witness.length,
   };
 }
@@ -55,20 +62,21 @@ export function assertMidwayMakePartition(
     );
 }
 
-/** The closing broad view must equal the opening one, or a donor may have
- * moved between make controls while they were being traversed. */
+/** The closing broad view must list the same rows as the opening one, in any
+ * order, or a donor may have moved between make controls while they were
+ * being traversed. */
 export function closeMidwayMakeCensus(
   closing: string,
   code: MidwayInventoryCode,
-  census: { witness: readonly string[]; openingHash: string },
+  census: { witness: readonly string[]; openingSetHash: string },
 ) {
   if (census.witness.length)
     throw new Error(
       `Midway make traversal missed or changed ${census.witness.length} donors in the broad inventory witness`,
     );
   if (
-    digest(parseMidwayCatalog(closing, code, undefined, true)) !==
-    census.openingHash
+    midwayWitnessHash(parseMidwayCatalog(closing, code, undefined, true)) !==
+    census.openingSetHash
   )
     throw new Error(
       "Midway broad closing witness changed during make enumeration",

@@ -2,7 +2,11 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { Effect } from "effect";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
-import { midwayRecordDigest, openMidwayMakeCensus } from "./midway-catalog";
+import {
+  closeMidwayMakeCensus,
+  midwayRecordDigest,
+  openMidwayMakeCensus,
+} from "./midway-catalog";
 import { streamMidwayInventoryWithRequestGate } from "./midway-connector";
 import { MidwayCursor } from "./midway-cursor";
 import {
@@ -32,6 +36,10 @@ const muncieBroad = capture("muncie-broad.html.gz");
 const muncieSearch = capture("muncie-search-2026-09-1.html.gz");
 const libertyJeep = capture("liberty-jeep.html.gz");
 const libertySearch = capture("liberty-search-2026-09.html.gz");
+// Two Liberty broad views fetched about 3 s apart on December 5, 2026. They
+// list the same 356 donors, but 106 positions differ among same-date donors.
+const libertyBroadA = capture("liberty-broad-2026-12-05-a.html.gz");
+const libertyBroadB = capture("liberty-broad-2026-12-05-b.html.gz");
 
 /**
  * A search page carries its non-empty search input, which the connector's
@@ -211,4 +219,31 @@ test("the real Liberty JEEP make page lists every September Jeep the Liberty dat
   expect(septemberJeeps.every((r) => listed.has(midwayRecordDigest(r)))).toBe(
     true,
   );
+});
+
+test("the Liberty closing witness accepts a same-date reordering but no added, removed or changed donor", () => {
+  const census = {
+    ...openMidwayMakeCensus(libertyBroadA, "MO09"),
+    witness: [],
+  };
+  expect(
+    parseMidwayCatalog(libertyBroadB, "MO09", undefined, true),
+  ).not.toEqual(parseMidwayCatalog(libertyBroadA, "MO09", undefined, true));
+  expect(() =>
+    closeMidwayMakeCensus(libertyBroadB, "MO09", census),
+  ).not.toThrow();
+  const at = libertyBroadB.indexOf("1FMCU0GD3HUC31680");
+  const start = libertyBroadB.lastIndexOf("<tr>", at);
+  const end = libertyBroadB.indexOf("</tr>", at) + "</tr>".length;
+  const row = libertyBroadB.slice(start, end);
+  const splice = (rows: string) =>
+    libertyBroadB.slice(0, start) + rows + libertyBroadB.slice(end);
+  for (const closing of [
+    splice(""),
+    splice(row + row),
+    splice(row.replace("LYFT-14", "LYFT-15")),
+  ])
+    expect(() => closeMidwayMakeCensus(closing, "MO09", census)).toThrow(
+      "closing witness changed",
+    );
 });

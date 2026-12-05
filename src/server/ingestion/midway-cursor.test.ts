@@ -38,7 +38,7 @@ const census = {
   stocks: ["2604445"],
   makes: ["FORD", "LAND ROVER"],
   witness: ["a".repeat(64)],
-  openingHash: "b".repeat(64),
+  openingSetHash: "b".repeat(64),
   openingRows: 400,
   processed: 10,
   rejected: 1,
@@ -66,7 +66,7 @@ test.each([
   { ...census, makes: ["ford"] },
   { ...census, witness: ["a".repeat(64), "a".repeat(64)] },
   { ...census, witness: ["a".repeat(64), "c".repeat(64)], openingRows: 1 },
-  { ...census, openingHash: "not-a-hash" },
+  { ...census, openingSetHash: "not-a-hash" },
   { ...census, openingRows: 0 },
   { ...census, openingRows: 501 },
   { ...census, rejected: 11 },
@@ -113,6 +113,13 @@ test.each([
     openingHash: "b".repeat(64),
     processed: 10,
     rejected: 1,
+  },
+  // Its opening fingerprint depended on Liberty's unstable same-date order.
+  {
+    ...Object.fromEntries(
+      Object.entries(census).filter(([key]) => key !== "openingSetHash"),
+    ),
+    openingHash: "b".repeat(64),
   },
 ])("Midway refuses a pre-census checkpoint shape (%#)", (cursor) => {
   expect(MidwayCursorSchema.safeParse(cursor).success).toBe(false);

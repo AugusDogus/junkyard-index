@@ -23,14 +23,16 @@ export const MidwayCursorSchema = z
     // Make traversal in progress. `makes` are the remaining native make
     // controls from the opening census; an empty list means the closing broad
     // witness is next. `witness` holds opening witness rows not yet
-    // reproduced, and `openingRows` is the opening broad view's row count.
+    // reproduced, `openingSetHash` fingerprints the opening rows in any order
+    // (checkpoints with the order-sensitive `openingHash` fail validation),
+    // and `openingRows` is the opening broad view's row count.
     z
       .object({
         ...identities,
         phase: z.literal("census"),
         makes: z.array(z.string().regex(MIDWAY_MAKE_CONTROL)).max(100),
         witness: z.array(hash).max(500),
-        openingHash: hash,
+        openingSetHash: hash,
         openingRows: z.number().int().min(1).max(500),
         processed: count,
         rejected: count,
