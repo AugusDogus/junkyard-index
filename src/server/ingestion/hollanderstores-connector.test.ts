@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Cause, Effect, Exit, Option } from "effect";
 import { validationRejectionKind } from "./ingestion-validation";
 import {
+  HOLLANDERSTORES_CENSUS_LIFETIME_MS,
   streamHollanderstoresInventory,
   type HollanderstoresStreamResult,
 } from "./hollanderstores-connector";
@@ -431,6 +432,63 @@ describe("Hollander Stores saved complete census", () => {
       expect(decodes).toBe(1);
     }
   });
+});
+
+test("a census keeps advancing at 2.5 hours and expires past three hours", async () => {
+  const minimal = HOLLANDERSTORES_YARDS.map((yard) => ({
+    yard: yard.code,
+    total: 1,
+    rows: [
+      {
+        displayYear: "'13",
+        make: null,
+        model: "RDX",
+        stock: "offline",
+        vin: "5J8TB4H35DL015046",
+        url: `${yard.websiteUrl}VehicleDealerShowParts/${yard.tenant}/1`,
+      },
+    ],
+  }));
+  const { checksum, ...initial } = HollanderstoresCursor.initial();
+  expect(checksum).toBeString();
+  const decodingSince = (age: number) =>
+    HollanderstoresCursor.checkpoint({
+      ...initial,
+      phase: "decoding",
+      startedAt: Date.now() - age,
+      pages: minimal,
+      requests: minimal.length,
+    });
+  const run = (age: number) => {
+    let decodes = 0;
+    return Effect.runPromiseExit(
+      streamHollanderstoresInventory({
+        startCursor: decodingSince(age),
+        maxPages: 1,
+        decodeBatch: (vins) => {
+          decodes++;
+          return Effect.succeed(
+            Object.fromEntries(vins.map((vin) => [vin, "ACURA"])),
+          );
+        },
+        readPage: () => Effect.die("One decode operation needs no request"),
+        onBatch: () => Effect.die("A decoding census cannot publish"),
+      }),
+    ).then((exit) => ({ exit, decodes }));
+  };
+
+  expect(HOLLANDERSTORES_CENSUS_LIFETIME_MS).toBe(3 * 60 * 60 * 1000);
+  const late = await run(2.5 * 60 * 60 * 1000);
+  expect(late.exit._tag).toBe("Success");
+  expect(late.decodes).toBe(1);
+
+  const expired = await run(HOLLANDERSTORES_CENSUS_LIFETIME_MS + 60_000);
+  expect(expired.exit._tag).toBe("Failure");
+  if (Exit.isFailure(expired.exit))
+    expect(Cause.pretty(expired.exit.cause)).toContain(
+      "Three-hour census lifetime expired",
+    );
+  expect(expired.decodes).toBe(0);
 });
 
 test("missing-make lookups use normalized VINs for decoding and row assessment", () => {
