@@ -252,7 +252,7 @@ test("a resumed Tulsa traversal still fails closed on missed donors, closing dri
     yardCode: "OO95",
     makes: [],
     witness: [],
-    openingHash: census.openingHash,
+    openingSetHash: census.openingSetHash,
     openingRows: census.openingRows,
     processed: 100,
     rejected: 0,
@@ -263,7 +263,7 @@ test("a resumed Tulsa traversal still fails closed on missed donors, closing dri
       "missed or changed 1 donors",
     ],
     [
-      { ...closingCursor, openingHash: "0".repeat(64) },
+      { ...closingCursor, openingSetHash: "0".repeat(64) },
       "closing witness changed",
     ],
     [{ ...closingCursor, rejected: 11 }, "10% rejection limit"],
