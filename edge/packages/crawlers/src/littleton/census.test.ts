@@ -229,3 +229,9 @@ test("checks response size, strict record fields and the published acceptance fl
     "359-vehicle floor",
   );
 });
+
+test("requires the sealed request to select the same official pair as its response", async () => {
+  await expect(
+    run([open, { ...search(first), requestSha256: "0".repeat(64) }, search(second), close]),
+  ).rejects.toThrow("request digest");
+});
