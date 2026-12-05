@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./alsauto-archive": "./src/alsauto/archive.ts",
     "./alsauto-census": "./src/alsauto/census.ts",
     "./central-census": "./src/central/census.ts",
     "./central-documents": "./src/central/documents.ts",
