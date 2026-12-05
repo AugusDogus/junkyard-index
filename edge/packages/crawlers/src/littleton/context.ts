@@ -1,3 +1,4 @@
+import { ordinarySha256 } from "../ordinary-document.ts";
 import { Schema } from "effect";
 import { parseVinplusAnalytics } from "../vinplus/protocol.ts";
 import { parseLittletonOwner, parseLittletonInventory } from "./table.ts";
@@ -61,6 +62,8 @@ export function readContext(documents: LittletonContextDocuments) {
 
   return {
     ...table,
-    identity: JSON.stringify({ table: table.rows, pairs: table.pairs, counts, yard }),
+    identity: ordinarySha256(
+      JSON.stringify({ table: table.rows, pairs: table.pairs, counts, yard }),
+    ),
   };
 }

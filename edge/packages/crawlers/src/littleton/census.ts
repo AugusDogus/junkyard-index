@@ -1,6 +1,13 @@
+import { ordinarySha256 } from "../ordinary-document.ts";
+import {
+  queryCursorDigest,
+  snapshotDigest,
+  type QueryReceipt,
+  type SeenStock,
+} from "./checkpoint.ts";
 import { Effect, Schema, Stream } from "effect";
 import { readContext, type LittletonContextDocuments } from "./context.ts";
-import { readSearch } from "./search.ts";
+import { readSearch, requestDigest } from "./search.ts";
 import { littletonPairKey } from "./table.ts";
 import { littletonRecordIdentity, transformLittletonRecord } from "./vehicle.ts";
 import { LITTLETON_YARD } from "./yard.ts";
@@ -8,7 +15,7 @@ import { LITTLETON_YARD } from "./yard.ts";
 /** Each winning chunk opens against the four current controls. Only the last chunk closes. */
 export type LittletonDocument =
   | { readonly kind: "opening" | "closing"; readonly controls: LittletonContextDocuments }
-  | { readonly kind: "search"; readonly body: string };
+  | { readonly kind: "search"; readonly body: string; readonly requestSha256?: string };
 
 export class InvalidLittletonCensus extends Schema.TaggedError<InvalidLittletonCensus>()(
   "InvalidLittletonCensus",
@@ -56,7 +63,11 @@ export function replayLittletonCensus<E, R>(documents: Stream.Stream<LittletonDo
   return Effect.gen(function* () {
     const vehicles: Vehicle[] = [];
     const observedVins: string[] = [];
-    const identities = new Map<string, string>();
+    const identities = new Map<string, SeenStock>();
+    const receipts: QueryReceipt[] = [];
+    const checkpoints: { pagesAfter: number; afterSha256: string; snapshotSha256: string }[] = [];
+    let vehicleStart = 0;
+    let observedStart = 0;
     const vins = new Set<string>();
     let source: ReturnType<typeof directory> | undefined;
     let next = 0;
@@ -74,6 +85,29 @@ export function replayLittletonCensus<E, R>(documents: Stream.Stream<LittletonDo
 
           if (source && (chunkQueries === 0 || source.context.identity !== current.identity))
             throw new Error("Littleton context changed or previous chunk contained no search");
+
+          if (source) {
+            const afterSha256 =
+              document.kind === "closing"
+                ? ordinarySha256(JSON.stringify({ phase: "complete" }))
+                : queryCursorDigest(
+                    source.context.identity,
+                    source.context.pairs.length,
+                    identities.values(),
+                    receipts,
+                  );
+
+            checkpoints.push({
+              pagesAfter: next,
+              afterSha256,
+              snapshotSha256: snapshotDigest(
+                vehicles.slice(vehicleStart),
+                observedVins.slice(observedStart),
+              ),
+            });
+            vehicleStart = vehicles.length;
+            observedStart = observedVins.length;
+          }
 
           if (document.kind === "closing") {
             if (!source || next !== source.context.pairs.length)
@@ -95,12 +129,19 @@ export function replayLittletonCensus<E, R>(documents: Stream.Stream<LittletonDo
           throw new Error(
             "Littleton search lacks an opening, exceeds the directory, or exceeds the 32-query chunk limit",
           );
+
+        if (document.requestSha256 !== undefined && document.requestSha256 !== requestDigest(pair))
+          throw new Error(
+            "Littleton search request digest differs from the official make and model",
+          );
         const records = readSearch(document.body, pair);
         const returned = new Set(records.map((record) => record.stock));
         const required = source.required.get(littletonPairKey(pair));
 
         if (!required || required.some((stock) => !returned.has(stock)))
           throw new Error("Littleton exact search omitted one of its own official stocks");
+
+        const oldStocks = identities.size;
 
         for (const record of records) {
           const row = source.stocks.get(record.stock);
@@ -115,22 +156,29 @@ export function replayLittletonCensus<E, R>(documents: Stream.Stream<LittletonDo
             throw new Error(
               "Littleton native stock, year, position or set date differs from the official table",
             );
-          const identity = JSON.stringify(native);
+          const hash = ordinarySha256(JSON.stringify(native));
           const prior = identities.get(record.stock);
 
           if (prior !== undefined) {
-            if (identity !== prior)
+            if (hash !== prior.hash)
               throw new Error("Littleton repeated stock changed between searches");
             repeats++;
             continue;
           }
 
-          identities.set(record.stock, identity);
           const result = transformLittletonRecord(native);
           const vin = result.status === "available" ? result.vehicle.vin : result.vin;
 
           if (vin && vins.has(vin))
             throw new Error("Littleton distinct stocks claim the same VIN or serial");
+
+          identities.set(record.stock, {
+            stock: record.stock,
+            hash,
+            firstQuery: next,
+            status: result.status,
+            vin,
+          });
 
           if (vin) vins.add(vin);
 
@@ -142,6 +190,11 @@ export function replayLittletonCensus<E, R>(documents: Stream.Stream<LittletonDo
           }
         }
 
+        receipts.push({
+          hash: ordinarySha256(JSON.stringify(document.body)),
+          count: records.length,
+          newStocks: identities.size - oldStocks,
+        });
         next++;
       }),
     );
@@ -160,6 +213,7 @@ export function replayLittletonCensus<E, R>(documents: Stream.Stream<LittletonDo
         vehicles,
         observedVins,
         queries: next,
+        checkpoints,
         accounting: {
           recordsProcessed: identities.size + repeats,
           recordsRejected: rejected,
