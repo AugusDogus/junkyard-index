@@ -1,6 +1,7 @@
 import { createClient } from "@libsql/client/web";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { z } from "zod/v4";
 import { arioOrdinaryCodes } from "../../src/server/ingestion/autorecycler-ordinary-retention";
@@ -10,15 +11,21 @@ import {
 } from "../../src/server/ingestion/autorecycler-ario-yards";
 import { ordinaryProviderDigest as hash } from "../../src/server/ingestion/ordinary-provider-archive";
 
+const { positionals, values } = parseArgs({
+  args: process.argv.slice(2),
+  allowPositionals: true,
+  options: { "publication-clock": { type: "boolean", default: false } },
+});
 const [legacyRunId, local, out] = z
   .tuple([z.uuidv4(), z.string().min(1), z.string().min(1)])
-  .parse(process.argv.slice(2));
+  .parse(positionals);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const clock = z.int().positive();
 const ledger = z.object({
   sourceRunId: z.literal(legacyRunId + ":autorecycler"),
   startedAt: clock,
   completedAt: clock,
+  commitStartedAt: clock.nullable(),
   publishedAt: clock,
   terminal: z.literal("complete"),
 });
@@ -72,7 +79,7 @@ const client = createClient({
 try {
   const { rows } = await client.execute({
     sql: `select s.id as sourceRunId, r.started_at as startedAt, s.completed_at as completedAt,
-      r.inventory_published_at as publishedAt, json_extract(s.next_cursor, '$.phase') as terminal
+      r.commit_started_at as commitStartedAt, r.inventory_published_at as publishedAt, json_extract(s.next_cursor, '$.phase') as terminal
       from ingestion_source_run s join ingestion_run r on r.id=s.run_id
       where r.id=? and s.source='autorecycler' and s.status='success'
         and s.acceptance_status='accepted' and r.inventory_outcome in ('published','published_degraded')`,
@@ -82,6 +89,15 @@ try {
   if (run.startedAt > run.completedAt || run.completedAt > run.publishedAt)
     throw Error(
       "Accepted AutoRecycler ledger publication clock is inconsistent.",
+    );
+
+  const claim = run.commitStartedAt;
+  if (
+    values["publication-clock"] &&
+    (claim === null || claim < run.completedAt || claim > run.publishedAt)
+  )
+    throw Error(
+      "The accepted AutoRecycler run lacks a valid commit claim between source completion and publication. Check the original ledger before sealing this run.",
     );
 
   const segments = (await objects(local)).map((entry) => ({
@@ -143,6 +159,7 @@ try {
       legacyRunId,
       sourceRunId: run.sourceRunId,
       startedAt: run.startedAt,
+      ...(values["publication-clock"] ? { commitStartedAt: claim } : {}),
       publishedAt: run.publishedAt,
       checkpoints: order.map(({ key }) => key),
       yards: yardProof,
