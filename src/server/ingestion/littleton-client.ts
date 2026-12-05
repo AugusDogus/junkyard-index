@@ -12,6 +12,7 @@ import {
   sharedProviderHostSlot,
 } from "./shared-provider-host";
 import { Data, Effect } from "effect";
+import { verifiedProviderUtf8 } from "./ordinary-provider-receipts";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
   fetchProviderBody,
@@ -81,6 +82,7 @@ function read(
     const { response, text } = yield* fetchProviderBody({
       url,
       yard: LITTLETON_YARD.code,
+      receipt: "native-utf8",
       context: "Littleton " + url,
       method: body === undefined ? "GET" : "POST",
       body,
@@ -123,6 +125,9 @@ function read(
           response,
           "Littleton " + url,
           signal,
+          undefined,
+          undefined,
+          verifiedProviderUtf8(response),
         ),
       }),
     });

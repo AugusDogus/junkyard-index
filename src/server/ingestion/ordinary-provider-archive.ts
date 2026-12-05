@@ -1,3 +1,4 @@
+import { validateLittletonChunkDocuments } from "./littleton-chunk-documents";
 import { validateGopullitChunkDocuments } from "./gopullit-chunk-documents";
 import { validateTritownChunkDocuments } from "./tritown-chunk-documents";
 import { SANDW_CENSUS_REQUESTS } from "./sandw-yard-metadata";
@@ -190,7 +191,8 @@ function verifyAttempt(
       );
   } else if (
     document &&
-    (run.source === "tritown" ||
+    (run.source === "littleton" ||
+      run.source === "tritown" ||
       run.source === "fenix" ||
       run.source === "gopullit" ||
       run.source === "sandw" ||
@@ -307,6 +309,13 @@ export function compileOrdinaryProviderArchive(
         bytes += attempt.document.nativeUtf8?.bytes ?? attempt.document.bytes;
       }
     }
+    if (run.source === "littleton")
+      validateLittletonChunkDocuments(
+        chunk.attempts,
+        pages,
+        next.pagesAfter,
+        chunks.size === 0,
+      );
     if (received !== next.pagesAfter - pages || bytes > limits.bodyBytes)
       throw new Error(
         "Private provider bodies do not reconcile with the winning checkpoint.",
