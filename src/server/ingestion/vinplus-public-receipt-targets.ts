@@ -22,7 +22,19 @@ import {
   UWRENCH_SEARCH_URL,
 } from "./uwrench-yard-metadata";
 
+import {
+  LITTLETON_CONTEXT_URLS,
+  LITTLETON_SEARCH_URL,
+} from "./littleton-yard-metadata";
+
 const routes = new Map<string, ReadonlyMap<string, "page" | "guard">>([
+  [
+    "littleton",
+    new Map([
+      ...LITTLETON_CONTEXT_URLS.map((url) => ["GET " + url, "guard"] as const),
+      ["POST " + LITTLETON_SEARCH_URL, "page"],
+    ]),
+  ],
   [
     "joliet",
     new Map([

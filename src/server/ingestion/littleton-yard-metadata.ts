@@ -10,6 +10,12 @@ export const LITTLETON_CONFIG_URL =
 export const LITTLETON_ANALYTICS_URL =
   LITTLETON_API_ORIGIN +
   "/api/analytics/year-distribution?yard_id=littleton_u_pull_it";
+export const LITTLETON_CONTEXT_URLS = [
+  LITTLETON_ORIGIN + "/",
+  LITTLETON_INVENTORY_URL,
+  LITTLETON_CONFIG_URL,
+  LITTLETON_ANALYTICS_URL,
+] as const;
 export const LITTLETON_EMBED_URL =
   "https://vinplus.texnrewards.com/parts/littleton";
 

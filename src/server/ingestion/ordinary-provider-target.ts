@@ -3,6 +3,7 @@ import {
   gopullitPageNumber,
   emptyGopullitPage,
 } from "./gopullit-pages";
+import { LITTLETON_YARD } from "./littleton-yard-metadata";
 import { tritownTarget } from "./tritown-target";
 import { TRITOWN_ORIGIN, TRITOWN_YARD } from "./tritown-yard-metadata";
 import { BYOT_YARDS } from "./byot-configuration";
@@ -111,6 +112,8 @@ export function ordinaryProviderTargetAllowed(
 
   if (vinplusPublicReceiptSource(source))
     return (
+      (source !== "littleton" ||
+        (origin === "vinplus-public" && yard === LITTLETON_YARD.code)) &&
       (method === "POST") === hasBody &&
       vinplusPublicReceiptTarget(source, target, method) !== undefined
     );

@@ -39,7 +39,10 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
     import { IPULLUPULL_EXPORT_URL, IPULLUPULL_ORIGIN } from "./src/server/ingestion/ipullupull-controls.ts";
     import { readByotPage } from "./src/server/ingestion/byot-client.ts";
     import { BYOT_ARRIVALS_URL, BYOT_ORIGIN } from "./src/server/ingestion/byot-directory.ts";
-    const hosts = new Set([new URL(GOPULLIT_ORIGIN).hostname,new URL(IPULLUPULL_ORIGIN).hostname, new URL(BYOT_ORIGIN).hostname, new URL(TRITOWN_ORIGIN).hostname, new URL(SANDW_ORIGIN).hostname, new URL(WEBERBROTHERS_ORIGIN).hostname, new URL(FENIX_ORIGIN).hostname]);
+    import {fetchLittletonContext,fetchLittletonSearch} from "./src/server/ingestion/littleton-client.ts";
+    import {LITTLETON_ORIGIN,LITTLETON_API_ORIGIN,LITTLETON_SEARCH_URL,LITTLETON_CONTEXT_URLS,LITTLETON_YARD} from "./src/server/ingestion/littleton-yard-metadata.ts";
+    import {littletonTestOwner,littletonTestInventory,littletonTestConfig,littletonTestAnalytics,littletonTestSearch} from "./src/server/ingestion/littleton-test-fixtures.ts";
+    const hosts = new Set([new URL(LITTLETON_ORIGIN).hostname,new URL(LITTLETON_API_ORIGIN).hostname,new URL(GOPULLIT_ORIGIN).hostname,new URL(IPULLUPULL_ORIGIN).hostname, new URL(BYOT_ORIGIN).hostname, new URL(TRITOWN_ORIGIN).hostname, new URL(SANDW_ORIGIN).hostname, new URL(WEBERBROTHERS_ORIGIN).hostname, new URL(FENIX_ORIGIN).hostname]);
     const dir = mkdtempSync(join(tmpdir(), "jyi-native-utf8-"));
     const cert = join(dir, "cert.pem"), key = join(dir, "key.pem");
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -76,7 +79,9 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
       {target:TRITOWN_ORIGIN+tritownPagePath(1,"6a9d8ed595"),yard:TRITOWN_YARD.code,cookie:"",content:Buffer.concat([bom,Buffer.from(tritownTestPage(1,2))])},
       {target:TRITOWN_ORIGIN+tritownPagePath(2,"6a9d8ed595"),yard:TRITOWN_YARD.code,cookie:"",content:Buffer.from(tritownTestPage(2,2))},
     ];
-    const documents = [...expected, csv, arrivals,...goPages];
+    const controls=LITTLETON_CONTEXT_URLS.map((target,i)=>({target,yard:LITTLETON_YARD.code,cookie:"",content:Buffer.from([littletonTestOwner,littletonTestInventory(),littletonTestConfig,littletonTestAnalytics()][i])}));
+    const littletonPages=[...controls,{target:LITTLETON_SEARCH_URL,yard:LITTLETON_YARD.code,cookie:"",content:Buffer.concat([bom,Buffer.from(littletonTestSearch())])},...controls];
+    const documents = [...expected, csv, arrivals,...goPages,...littletonPages];
     const received = [];
     let sandwReads = 0;
     const server = createServer({cert:ca, key:readFileSync(key)}, (req, res) => {
@@ -89,7 +94,7 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
       if (!body) { res.writeHead(404); res.end(); return; }
       const encoded = gzipSync(body);
       if (target === BYOT_ARRIVALS_URL) assert.equal(req.headers.location, arrivals.yard);
-      const json = target.startsWith(GOPULLIT_ORIGIN+"/") || target === BYOT_ARRIVALS_URL || target === SANDW_API || req.url.startsWith("/?wpcm-ajax=");
+      const json = target.startsWith(LITTLETON_API_ORIGIN+"/") || target.startsWith(GOPULLIT_ORIGIN+"/") || target === BYOT_ARRIVALS_URL || target === SANDW_API || req.url.startsWith("/?wpcm-ajax=");
       const type = target === IPULLUPULL_EXPORT_URL ? "text/csv" : json ? "application/json" : "text/html";
       res.writeHead(200, {"content-type":type,"content-encoding":"gzip","content-length":encoded.length});
       res.end(encoded);
@@ -109,6 +114,13 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
     const step = {runId:"00000000-0000-4000-8000-000000000001", stepId:"fixture", attempt:1};
     const gate = request => request;
     const providers = [
+      {source:"littleton",origin:"vinplus-public",expected:littletonPages,pages:1,crawl:async()=>{
+        const open=await Effect.runPromise(fetchLittletonContext(gate,"wait"));
+        const page=await Effect.runPromise(fetchLittletonSearch(open.pairs[0],gate));
+        const close=await Effect.runPromise(fetchLittletonContext(gate,"drift"));
+        assert.equal(close.hash,open.hash);assert.equal(page.records.length,1);
+        return page;
+      }},
       {source:"gopullit",origin:GOPULLIT_ORIGIN,expected:goPages,pages:1,crawl:async()=>{
         const pages=[];
         for(const n of [1,2])pages.push(await Effect.runPromise(fetchGopullitPage(n,gate)));
@@ -186,7 +198,7 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
         }
         assert(archive.checkpoints[0].attempts.every(attempt => attempt.status === 200 && attempt.finishedAt !== null));
         const stored = JSON.parse(gunzipSync(segments[0].compressed).toString("utf8"));
-        if (source === "sandw") {
+        if (source === "sandw" || source === "littleton") {
           function rejectsAltered(edit, diagnostic) {
             const changed = structuredClone(stored);
             edit(changed.attempts);
@@ -197,7 +209,13 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
               {source,origin,runId:step.runId,startCursor:"start",terminalCursor:"finished",pages},
               [{pathname,compressed:gzipSync(raw)}]),diagnostic);
           }
-          rejectsAltered(attempts => { [attempts[0],attempts[1]] = [attempts[1],attempts[0]]; }, /in order/);
+          if (source === "littleton") {
+            rejectsAltered(attempts => { attempts[4].requestSha256 = createHash("sha256").update("wrong pair").digest("hex"); }, /exact search/);
+            rejectsAltered(attempts => { attempts.pop(); }, /closing controls/);
+            rejectsAltered(attempts => { [attempts[0],attempts[1]] = [attempts[1],attempts[0]]; }, /control order/);
+          } else {
+            rejectsAltered(attempts => { [attempts[0],attempts[1]] = [attempts[1],attempts[0]]; }, /in order/);
+          }
           rejectsAltered(attempts => { delete attempts[2].document.nativeUtf8; }, /native UTF-8 evidence/);
           rejectsAltered(attempts => { attempts[3].yard = "other"; }, /invalid wire or body evidence/);
         }
