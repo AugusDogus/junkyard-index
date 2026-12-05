@@ -12,7 +12,7 @@ const parseYear = Schema.decodeUnknownSync(year);
 const json = Schema.optionalKey(Schema.Json);
 const responseOptions = { onExcessProperty: "error" } as const;
 
-function recordSchema(scope: VinplusScope) {
+export function vinplusRecordSchema(scope: VinplusScope) {
   return Schema.Struct({
     stock: Schema.String.check(Schema.isPattern(scope.stock)),
     year,
@@ -36,7 +36,7 @@ function recordSchema(scope: VinplusScope) {
   });
 }
 
-export type VinplusRecord = ReturnType<typeof recordSchema>["Type"];
+export type VinplusRecord = ReturnType<typeof vinplusRecordSchema>["Type"];
 
 export function vinplusOptionalText(value: Schema.Json | undefined): string | null {
   if (!Schema.is(Schema.String)(value)) return null;
@@ -88,7 +88,7 @@ export function parseVinplusYearSearch(
       Schema.Struct({
         success: Schema.Literal(true),
         match_count: Schema.Natural.check(Schema.isLessThanOrEqualTo(10_000)),
-        matches: Schema.Array(recordSchema(scope)).check(Schema.isMaxLength(10_000)),
+        matches: Schema.Array(vinplusRecordSchema(scope)).check(Schema.isMaxLength(10_000)),
         search_criteria: Schema.Struct({
           yard_id: Schema.Literal(scope.yardId),
           year_min: Schema.Literal(min),
