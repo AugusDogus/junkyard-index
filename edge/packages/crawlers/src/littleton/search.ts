@@ -1,3 +1,4 @@
+import { ordinarySha256 } from "../ordinary-document.ts";
 import { Schema, Struct } from "effect";
 import { vinplusRecordSchema } from "../vinplus/protocol.ts";
 import { bounded } from "./context.ts";
@@ -32,6 +33,20 @@ const decode = Schema.decodeUnknownSync(
   ),
   { onExcessProperty: "error" },
 );
+
+export function requestDigest(pair: LittletonPair) {
+  return ordinarySha256(
+    JSON.stringify({
+      yard_id: yardId,
+      year_min: null,
+      year_max: null,
+      make: pair.make,
+      model: pair.model,
+      language: "en",
+      location_id: null,
+    }),
+  );
+}
 
 export function readSearch(raw: string, pair: LittletonPair) {
   const response = decode(bounded(raw));
