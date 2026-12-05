@@ -3,6 +3,7 @@ import { ingestionValidation } from "./ingestion-validation";
 import { Data, Effect } from "effect";
 import { DonorPhoto } from "./donor-photo";
 import type { DonorPhotoStore } from "./donor-photo-store";
+import { inventoryVin } from "./inventory-vin";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
   parseUtpapMakes,
@@ -21,6 +22,7 @@ import {
   type UtpapYardCode,
 } from "./utpap-yard-metadata";
 import { ProviderChunkClock } from "./provider-chunk-clock";
+import { SourceValidationPolicy } from "./source-validation";
 
 export class UtpapProviderError extends Data.TaggedError("UtpapProviderError")<{
   operation: string;
@@ -113,14 +115,37 @@ export function fetchUtpapStart(
           throw new Error(
             "Utah official inventory no longer publishes the verified PHP/XML paths",
           );
-        const records = parseUtpapXml(xml, code);
-        const makes = parseUtpapMakes(directory).sort();
+        const parsed = parseUtpapXml(xml, code);
+        // Blank-make donors have no native make search, so they cannot join;
+        // the site lists them as one blank make option.
+        const records = parsed.filter((r) => r.MAKE.trim() !== "");
+        const excluded = parsed.filter((r) => r.MAKE.trim() === "");
+        if (
+          excluded.length / parsed.length >
+          SourceValidationPolicy.maximumRejectionRatio
+        )
+          throw new Error(
+            excluded.length +
+              " of " +
+              parsed.length +
+              " XML donors have a blank make, above the 10% limit; inspect the XML MAKE field before accepting this yard",
+          );
+        const excludedStocks = excluded.map((r) => r.STOCKNUMBER);
+        // Still on the lot, so their valid VINs keep published rows present.
+        const excludedVins = excluded.flatMap((r) => {
+          const vin = inventoryVin(r.VIN, r.iYEAR);
+          return vin ? [vin] : [];
+        });
+        const options = parseUtpapMakes(directory);
+        const makes = (
+          excludedStocks.length ? options.filter((m) => m !== "") : options
+        ).sort();
         if (
           JSON.stringify(makes) !==
           JSON.stringify([...new Set(records.map((r) => r.MAKE))].sort())
         )
           throw new Error("Utah XML and native make directory disagree");
-        return { yard, records, makes };
+        return { yard, records, makes, excludedStocks, excludedVins };
       },
       catch: (cause) =>
         new UtpapProviderError({

@@ -169,6 +169,8 @@ export function parseUtpapXml(raw: string, code: UtpapYardCode): UtpapRecord[] {
 const plain = (raw: string) =>
   decodeEntities(raw.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ");
 
+/** A blank option is returned as "" because the site lists donors whose XML
+ * MAKE is blank that way; discovery decides whether it is accepted. */
 export function parseUtpapMakes(raw: string): string[] {
   const clean = stripInventoryRawText(raw);
   const select =
@@ -177,7 +179,7 @@ export function parseUtpapMakes(raw: string): string[] {
     throw new Error("Utah native make directory is missing or incomplete");
   const options = [...select.matchAll(/<option\b[^>]*>/gi)].map(([tag]) => {
     const value = inventoryHtmlAttribute(tag, "value");
-    if (!value) throw new Error("Utah native make option has no value");
+    if (value === null) throw new Error("Utah native make option has no value");
     return decodeEntities(value);
   });
   if (

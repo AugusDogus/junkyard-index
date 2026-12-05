@@ -33,6 +33,14 @@ preserved. Missing or invalid optional metadata becomes null; conflicting option
 row/date controls become null without weakening required stock/YMM/yard parity.
 No third-party enrichment is required.
 
+XML donors with a blank make have no native make search; the PHP directory
+lists them as one blank `<option value=''>`. Discovery excludes them (counted
+as excluded, stock numbers in the run warning) and drops that blank option
+before the make agreement and stock join checks. Their valid VINs still count
+as presence evidence. Discovery fails when more than 10% of a yard's XML donors
+have a blank make, or when a blank option has no blank-make XML donor. Ogden first published two such
+donors (A039444, A040059) on 2026-12-03.
+
 Official contact pages and linked business pins establish these distinct sites:
 
 - Ogden: 555 W. 17th Street, Ogden UT 84404, 801-612-6446,
