@@ -15,13 +15,18 @@ export const openSourceCensus = Effect.fnUntraced(function* (input: CensusPlan) 
   const sql = yield* SqlClient.SqlClient;
   const yards = new Set(plan.yards.map((y) => y.code));
 
+  if ((plan.source === "alsauto") !== (plan.priorPublication !== undefined))
+    return yield* conflict("The Franklin census must identify its sealed predecessor publication.");
+
   const explicit = plan.explicitlyObservedVins;
 
   if (
-    (plan.source === "central") !== (explicit !== undefined) ||
+    (plan.source === "central" || plan.source === "alsauto") !== (explicit !== undefined) ||
     (explicit && new Set(explicit).size !== explicit.length)
   )
-    return yield* conflict("Central requires a distinct list of its explicit observations.");
+    return yield* conflict(
+      "The source closure has missing, unexpected or duplicate explicit observations.",
+    );
 
   if (
     yards.size !== plan.yards.length ||

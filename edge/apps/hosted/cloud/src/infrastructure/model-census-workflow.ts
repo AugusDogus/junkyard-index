@@ -7,7 +7,7 @@ import {
   modelManifestKey,
 } from "@junkyard-index/crawlers/model-census-ordinary";
 import { Effect, Schema } from "effect";
-import { modelPublicationIdentity, prepareModelPublication } from "../model-census/publication.ts";
+import { prepareModelPublication } from "../model-census/publication.ts";
 import {
   openSourceCensus,
   previousSourceCensus,
@@ -15,7 +15,10 @@ import {
   readSourceCensusPlan,
   stageSourceCensusPart,
 } from "../publication/source.ts";
+import { AlsautoRelease, readAlsautoPublication } from "../alsauto/ordinary.ts";
 import { connectRequestDatabase } from "./database.ts";
+
+const archiveRelease = Schema.Union([DirectModelRelease, AlsautoRelease]);
 
 const shared = { stack: "junkyard-index-rewrite", stage: "parallel" };
 const invalid = (message: string) => new InvalidModelCensus({ message });
@@ -33,9 +36,9 @@ export class ModelCensusDaily extends Cloudflare.Workflow<ModelCensusDaily>()(
       yield* Cloudflare.Hyperdrive.Connection.ref("DatabaseConnection", shared),
     );
 
-    return (input: DirectModelRelease) =>
+    return (input: typeof archiveRelease.Type) =>
       Effect.gen(function* () {
-        const release = yield* Schema.decodeUnknownEffect(DirectModelRelease)(input, {
+        const release = yield* Schema.decodeUnknownEffect(archiveRelease)(input, {
           onExcessProperty: "error",
         });
 
@@ -47,7 +50,13 @@ export class ModelCensusDaily extends Cloudflare.Workflow<ModelCensusDaily>()(
           );
 
         const step = yield* Cloudflare.Workflows.WorkflowStep;
-        const id = modelPublicationIdentity(release);
+
+        const id = {
+          source: release.source,
+          day: release.day,
+          runId: release.candidateRunId,
+          closureSha256: release.manifestSha256,
+        };
 
         const prior = yield* step.do({
           name: "previous-accepted",
@@ -61,11 +70,31 @@ export class ModelCensusDaily extends Cloudflare.Workflow<ModelCensusDaily>()(
               kind: "first" as const,
               accepted: previous.accepted,
               publishedAt: previous.publishedAt,
+              runId: previous.runId,
             };
           }).pipe(Effect.provide(database)),
         });
 
         const { manifest, parts, evidence, previousPublishedAt } = yield* Effect.gen(function* () {
+          if (release.source === "alsauto") {
+            return yield* readAlsautoPublication(release, prior, (key, maxBytes) =>
+              Effect.gen(function* () {
+                const object = yield* bucket.get(key);
+
+                if (!object || object.size < 1 || object.size > maxBytes)
+                  return yield* invalid(
+                    "The Franklin ordinary archive is missing or outside its byte limit.",
+                  );
+                const bytes = yield* object.bytes();
+
+                if (bytes.length !== object.size)
+                  return yield* invalid("Franklin archive length differs from its R2 metadata.");
+
+                return bytes;
+              }).pipe(Effect.provide(RuntimeContext.phantom)),
+            );
+          }
+
           const object = yield* bucket.get(modelManifestKey(release));
 
           if (!object || object.size < 1 || object.size > maxModelManifestBytes)

@@ -42,6 +42,17 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
       inventory.vehicle_departure,inventory.yard_arrival_baseline,inventory.vin_decode_cache,inventory.yard,
       inventory.vehicle,search.vehicle,search.facet_count IN SHARE ROW EXCLUSIVE MODE`;
       const previous = yield* previousSourceCensus(source);
+      const sealedPrior = plan.priorPublication;
+
+      if (
+        sealedPrior &&
+        (previous.publishedAt !== sealedPrior.publishedAt ||
+          (previous.runId !== sealedPrior.sourceRun && previous.runId !== sealedPrior.candidateRun))
+      )
+        return yield* conflict(
+          "Franklin predecessor changed after staging. Reconcile the actual source baseline.",
+        );
+
       const prior = yield* scopedSourcePrior(source, plan.yards);
       const key = sql`(source,day,run_id)=(${source},${day}::date,${runId})`;
 

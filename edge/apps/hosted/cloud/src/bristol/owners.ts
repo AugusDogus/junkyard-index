@@ -123,6 +123,7 @@ const nativePriority = [...higherPriority];
 
 export function keepsModelCensusVin(
   source:
+    | "alsauto"
     | "central"
     | "aviation"
     | "scotts"
