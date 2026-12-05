@@ -23,6 +23,17 @@ test("Utah joins complete native XML to exact-stock photos and source set dates"
   });
 });
 
+test("Utah reads a blank native make option as an empty make", () => {
+  const html = utpapTestPage().replace(
+    '<select id="makeSelect">',
+    "<select id=\"makeSelect\"><option value=''></option>",
+  );
+  expect(parseUtpapMakes(html)).toEqual(["", "ACURA"]);
+  expect(() =>
+    parseUtpapMakes(html.replace("<option value=''>", "<option>")),
+  ).toThrow("no value");
+});
+
 test.each([
   ["truncated root", (xml: string) => xml.replace("</INVENTORY>", "")],
   ["partial donor", (xml: string) => xml.replace("</ASSET>", "")],

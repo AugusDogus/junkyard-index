@@ -74,6 +74,7 @@ export function streamUtpapInventoryWithRequestGate<E, R>(
       recordsRejected: 0,
       duplicateVehicles: 0,
     };
+    const excludedStocks: string[] = [];
     while (cursor.phase !== "complete" && pagesProcessed < maxPages) {
       switch (cursor.phase) {
         case "start": {
@@ -90,6 +91,10 @@ export function streamUtpapInventoryWithRequestGate<E, R>(
               "yard " + cursor.yardCode,
               "Different native stocks reuse a valid VIN",
             );
+          excludedStocks.push(...snapshot.excludedStocks);
+          for (const vin of snapshot.excludedVins) observedVins.add(vin);
+          accounting.recordsProcessed += snapshot.excludedStocks.length;
+          accounting.recordsExcluded += snapshot.excludedStocks.length;
           cursor = {
             source: "utpap",
             version: cursor.version,
@@ -246,13 +251,24 @@ export function streamUtpapInventoryWithRequestGate<E, R>(
       accounting,
       observedVins: [...observedVins],
       errors: [],
-      warnings: accounting.recordsRejected
-        ? [
-            "Utah rejected " +
-              accounting.recordsRejected +
-              " incomplete donors; independently valid VINs supply presence evidence only.",
-          ]
-        : [],
+      warnings: [
+        ...(accounting.recordsRejected
+          ? [
+              "Utah rejected " +
+                accounting.recordsRejected +
+                " incomplete donors; independently valid VINs supply presence evidence only.",
+            ]
+          : []),
+        ...(excludedStocks.length
+          ? [
+              "Utah excluded " +
+                excludedStocks.length +
+                " XML donors with a blank make (" +
+                excludedStocks.join(", ") +
+                "); they have no native make search and are not published.",
+            ]
+          : []),
+      ],
     } satisfies UtpapStreamResult;
   }).pipe(
     Effect.timeoutFail({

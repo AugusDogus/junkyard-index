@@ -1606,7 +1606,13 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           onYards: context.onYards,
           photoStore: DonorPhotoStore.vercelBlob(env.BLOB_READ_WRITE_TOKEN),
           appOrigin: env.NEXT_PUBLIC_APP_URL,
-        }),
+        }).pipe(
+          Effect.tap((result) =>
+            Effect.sync(() => {
+              for (const warning of result.warnings) console.warn(warning);
+            }),
+          ),
+        ),
       ),
       (next) => next,
       context.vehiclesByVin,

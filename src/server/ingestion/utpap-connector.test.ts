@@ -108,6 +108,9 @@ async function complete(maxPages = 32, store = DonorPhotoStore.memory()) {
   let cursor: UtpapCursor = UtpapCursor.initial;
   const vehicles: UtpapCanonicalVehicle[] = [];
   let processed = 0;
+  let excluded = 0;
+  const warnings: string[] = [];
+  const observedVins: string[] = [];
   while (cursor.phase !== "complete") {
     const result = await Effect.runPromise(
       streamUtpapInventoryWithRequestGate(
@@ -126,9 +129,89 @@ async function complete(maxPages = 32, store = DonorPhotoStore.memory()) {
     );
     cursor = UtpapCursorSchema.parse(result.cursor);
     processed += result.accounting?.recordsProcessed ?? 0;
+    excluded += result.accounting?.recordsExcluded ?? 0;
+    warnings.push(...(result.warnings ?? []));
+    observedVins.push(...(result.observedVins ?? []));
   }
-  return { cursor, vehicles, processed };
+  return { cursor, vehicles, processed, excluded, warnings, observedVins };
 }
+// Ogden donor A039444 as published on 2026-12-05 with a blank MAKE; the
+// native make select lists the blank make as <option value=''>.
+const blankMakeDonor =
+  "<ASSET><S3CLIENTID>1064</S3CLIENTID><CRUSH_VERSION>v.4.95</CRUSH_VERSION>" +
+  "<YARD_NAME>UTAH PIC-A-PART OGDEN</YARD_NAME><YARD_CITY>OGDEN</YARD_CITY>" +
+  "<YARD_STATE>UT</YARD_STATE><STOCKNUMBER>A039444</STOCKNUMBER>" +
+  "<iSTATUS>0</iSTATUS><LOCATION>YARD</LOCATION><iYEAR>1992</iYEAR>" +
+  "<MAKE /><MODEL /><HOL_YEAR>1992</HOL_YEAR><HOL_MFR_CODE>XX</HOL_MFR_CODE>" +
+  "<HOL_MFR_NAME>UNKNOWN</HOL_MFR_NAME><HOL_MODEL>UNKNOWN</HOL_MODEL>" +
+  "<VEHICLE_ROW>2</VEHICLE_ROW><YARD_DATE>2026-12-03T15:10:35.900</YARD_DATE>" +
+  "<YARD_IN_DATE>2026-12-03T15:10:35.900</YARD_IN_DATE>" +
+  "<BATCH_NUMBER>A039444</BATCH_NUMBER>" +
+  "<LASTUPDATE>12/05/2026 01:30:30 AM</LASTUPDATE><COLOR />" +
+  "<VIN>JYA4DUC04NA013260</VIN><REFERENCE /><MILEAGE>1</MILEAGE></ASSET>";
+const addBlankMakeOption = (body: string, path: string) =>
+  path === "/search-inventory_ogden.php"
+    ? body.replace(
+        '<select id="makeSelect">',
+        "<select id=\"makeSelect\"><option value=''></option>",
+      )
+    : body;
+// Nine complete Ogden donors without photos, so one blank-make donor is
+// exactly the 10% discovery limit.
+const ogdenStocks = Array.from({ length: 9 }, (_, i) => "A03982" + i);
+const ogdenXml = utpapTestXml(
+  ogdenStocks.map((stock, i) => ({
+    ...utpapTestRecord,
+    STOCKNUMBER: stock,
+    VIN: "2HNYD18664H50409" + i,
+  })),
+);
+const ogdenRows = ogdenStocks
+  .map((stock) => utpapTestPage({ stock }).match(/<tr><td>.*<\/tr>/)?.[0])
+  .join("")
+  .replace(/<td><a\b[^>]*><img\b[^>]*><\/a><\/td>/g, "<td></td>");
+test("Utah excludes blank-make XML donors that the native directory lists as a blank make", async () => {
+  const requests = mockSource({
+    change: (body, path) =>
+      path === "/1064_inventory.xml"
+        ? ogdenXml.replace("</INVENTORY>", blankMakeDonor + "</INVENTORY>")
+        : path === "/search-inventory_ogden.php"
+          ? addBlankMakeOption(
+              body.replace(/<tr><td>.*<\/tr>/, ogdenRows),
+              path,
+            )
+          : body,
+  });
+  const result = await complete();
+  expect(result.cursor.phase).toBe("complete");
+  expect(result.vehicles.map((v) => v.stockNumber)).toEqual([
+    ...ogdenStocks,
+    "K039846",
+  ]);
+  expect(result.processed).toBe(11);
+  expect(result.excluded).toBe(1);
+  expect(result.warnings.join(" ")).toContain("A039444");
+  expect(result.observedVins).toEqual(["JYA4DUC04NA013260"]);
+  expect(requests.filter((path) => path.includes("?make="))).toEqual([
+    "/search-inventory_ogden.php?make=ACURA&model=",
+    "/search-inventory_orem.php?make=ACURA&model=",
+  ]);
+});
+test("Utah rejects a yard whose blank-make XML donors exceed 10%", async () => {
+  const requests = mockSource({
+    change: (body, path) =>
+      path === "/1064_inventory.xml"
+        ? body.replace("</INVENTORY>", blankMakeDonor + "</INVENTORY>")
+        : addBlankMakeOption(body, path),
+  });
+  await expect(complete()).rejects.toThrow("1 of 2 XML donors");
+  expect(requests.some((path) => path.includes("?make="))).toBe(false);
+});
+test("Utah rejects a blank native make option without a blank-make XML donor", async () => {
+  const requests = mockSource({ change: addBlankMakeOption });
+  await expect(complete()).rejects.toThrow("disagree");
+  expect(requests.some((path) => path.includes("?make="))).toBe(false);
+});
 test("Utah resumes native make and photo checkpoints and preserves both yards' photos", async () => {
   const requests = mockSource();
   const result = await complete(1);
