@@ -6,6 +6,7 @@ import {
 } from "./rightway-parser";
 import {
   rightwayLiveSearchPage,
+  rightwaySupersededSearchPage,
   rightwayTestHome,
   rightwayTestPage,
   rightwayTestRecord,
@@ -24,7 +25,7 @@ test("Rightway recovers each labeled anchor without merging implicit native cell
   });
 });
 
-test("Rightway parses the live 2.5.11 inventory page with its unchanged plugin script", () => {
+test("Rightway parses the live 2.5.12 inventory page with its unchanged plugin script", () => {
   const nativeUrl = (id: number) =>
     "https://rightwayautorecycling.com/vehicle-search/?inventory_id=" + id;
   expect(parseRightwayCatalog(rightwayLiveSearchPage)).toEqual([
@@ -50,14 +51,9 @@ test("Rightway parses the live 2.5.11 inventory page with its unchanged plugin s
       nativeUrl: nativeUrl(1343),
     },
   ]);
-  expect(() =>
-    parseRightwayCatalog(
-      rightwayLiveSearchPage.replace(
-        "wpinventory.js?ver=2.5.11",
-        "wpinventory.js?ver=2.5.10",
-      ),
-    ),
-  ).toThrow("inline pagination contract changed");
+  expect(() => parseRightwayCatalog(rightwaySupersededSearchPage)).toThrow(
+    "inline pagination contract changed",
+  );
 });
 
 test("Rightway allows empty optional cells and decodes native text", () => {
@@ -99,7 +95,7 @@ test.each([
     "</body>",
     '<script>jQuery("table.wpinventory_loop").DataTable({serverSide:true});</script></body>',
   ),
-  page.replace("wpinventory.js?ver=2.5.11", "wpinventory.js?ver=3"),
+  page.replace("wpinventory.js?ver=2.5.12", "wpinventory.js?ver=3"),
   page.replace(
     "</body>",
     page.match(/<table\b[\s\S]*?<\/table>/)?.[0] + "</body>",

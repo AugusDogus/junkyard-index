@@ -45,9 +45,11 @@ native `inventory_id`; a repaired DOM's combined cell text is never used.
 Missing optional cell values are allowed. Missing or reordered columns fail.
 
 The connector also fetches the source-published inventory script at
-`/wp-content/plugins/wp-inventory-manager/js/wpinventory.js?ver=2.5.10` and checks
+`/wp-content/plugins/wp-inventory-manager/js/wpinventory.js?ver=2.5.12` and checks
 its inspected SHA-256:
 `3768ee331f91c20b5eb2ff1cbb9f7089a70c5cecf814ff66d71fad05073a7045`.
+Versions 2.5.10, 2.5.11 and 2.5.12 (2026-12-04 upgrade) serve that same body,
+so a version-only bump moves the pin after the body hash is checked again.
 A changed script or version blocks reconciliation until complete enumeration
 is inspected again.
 
