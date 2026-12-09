@@ -39,7 +39,10 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
     import { IPULLUPULL_EXPORT_URL, IPULLUPULL_ORIGIN } from "./src/server/ingestion/ipullupull-controls.ts";
     import { readByotPage } from "./src/server/ingestion/byot-client.ts";
     import { BYOT_ARRIVALS_URL, BYOT_ORIGIN } from "./src/server/ingestion/byot-directory.ts";
-    const hosts = new Set([new URL(GOPULLIT_ORIGIN).hostname,new URL(IPULLUPULL_ORIGIN).hostname, new URL(BYOT_ORIGIN).hostname, new URL(TRITOWN_ORIGIN).hostname, new URL(SANDW_ORIGIN).hostname, new URL(WEBERBROTHERS_ORIGIN).hostname, new URL(FENIX_ORIGIN).hostname]);
+    import { readBudgetPage } from "./src/server/ingestion/budget-client.ts";
+    import { BUDGET_CATALOG, BUDGET_YARD, budgetPageUrl } from "./src/server/ingestion/budget-yard-metadata.ts";
+    const budgetOrigin = new URL(BUDGET_CATALOG).origin;
+    const hosts = new Set([new URL(BUDGET_CATALOG).hostname,new URL(GOPULLIT_ORIGIN).hostname,new URL(IPULLUPULL_ORIGIN).hostname, new URL(BYOT_ORIGIN).hostname, new URL(TRITOWN_ORIGIN).hostname, new URL(SANDW_ORIGIN).hostname, new URL(WEBERBROTHERS_ORIGIN).hostname, new URL(FENIX_ORIGIN).hostname]);
     const dir = mkdtempSync(join(tmpdir(), "jyi-native-utf8-"));
     const cert = join(dir, "cert.pem"), key = join(dir, "key.pem");
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -76,7 +79,13 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
       {target:TRITOWN_ORIGIN+tritownPagePath(1,"6a9d8ed595"),yard:TRITOWN_YARD.code,cookie:"",content:Buffer.concat([bom,Buffer.from(tritownTestPage(1,2))])},
       {target:TRITOWN_ORIGIN+tritownPagePath(2,"6a9d8ed595"),yard:TRITOWN_YARD.code,cookie:"",content:Buffer.from(tritownTestPage(2,2))},
     ];
-    const documents = [...expected, csv, arrivals,...goPages];
+    const budgetTime = 1796812345678;
+    const budgetPages = ["","LAND ROVER"].map(make => {
+      const url = new URL(budgetPageUrl(make));
+      url.searchParams.set("ji_census", String(budgetTime));
+      return {target:url.href, yard:BUDGET_YARD.code, cookie:"", content:Buffer.concat([bom,Buffer.from("<html><body>"+make+"</body></html>")])};
+    });
+    const documents = [...expected, csv, arrivals,...goPages,...budgetPages];
     const received = [];
     let sandwReads = 0;
     const server = createServer({cert:ca, key:readFileSync(key)}, (req, res) => {
@@ -109,6 +118,16 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
     const step = {runId:"00000000-0000-4000-8000-000000000001", stepId:"fixture", attempt:1};
     const gate = request => request;
     const providers = [
+      {source:"budget",origin:budgetOrigin,expected:budgetPages,crawl:async()=>{
+        const now = Date.now;
+        try {
+          Date.now = () => budgetTime;
+          const result = [];
+          for(const make of ["","LAND ROVER"])result.push(await Effect.runPromise(readBudgetPage(budgetPageUrl(make),gate)));
+          assert.deepEqual(result,["<html><body></body></html>","<html><body>LAND ROVER</body></html>"]);
+          return result;
+        } finally { Date.now = now; }
+      }},
       {source:"gopullit",origin:GOPULLIT_ORIGIN,expected:goPages,pages:1,crawl:async()=>{
         const pages=[];
         for(const n of [1,2])pages.push(await Effect.runPromise(fetchGopullitPage(n,gate)));
@@ -186,17 +205,26 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
         }
         assert(archive.checkpoints[0].attempts.every(attempt => attempt.status === 200 && attempt.finishedAt !== null));
         const stored = JSON.parse(gunzipSync(segments[0].compressed).toString("utf8"));
+        function rejectsAltered(edit, diagnostic) {
+          const changed = structuredClone(stored);
+          edit(changed.attempts);
+          const raw = Buffer.from(JSON.stringify(changed));
+          const digest = createHash("sha256").update(raw).digest("hex");
+          const pathname = segments[0].pathname.replace(/[a-f0-9]{64}(?=-)/,digest);
+          assert.throws(() => compileOrdinaryProviderArchive(
+            {source,origin,runId:step.runId,startCursor:"start",terminalCursor:"finished",pages},
+            [{pathname,compressed:gzipSync(raw)}]),diagnostic);
+        }
+        if (source === "budget") {
+          for (const edit of [
+            a => { a[0].target += "&make=FORD"; },
+            a => { a[0].target = a[0].target.replace("ji_census=", "at="); },
+            a => { a[0].status = 206; },
+            a => { delete a[0].document.nativeUtf8; },
+            a => { a[0].yard = "other"; },
+          ]) rejectsAltered(edit, /invalid wire or body evidence/);
+        }
         if (source === "sandw") {
-          function rejectsAltered(edit, diagnostic) {
-            const changed = structuredClone(stored);
-            edit(changed.attempts);
-            const raw = Buffer.from(JSON.stringify(changed));
-            const digest = createHash("sha256").update(raw).digest("hex");
-            const pathname = segments[0].pathname.replace(/[a-f0-9]{64}(?=-)/,digest);
-            assert.throws(() => compileOrdinaryProviderArchive(
-              {source,origin,runId:step.runId,startCursor:"start",terminalCursor:"finished",pages},
-              [{pathname,compressed:gzipSync(raw)}]),diagnostic);
-          }
           rejectsAltered(attempts => { [attempts[0],attempts[1]] = [attempts[1],attempts[0]]; }, /in order/);
           rejectsAltered(attempts => { delete attempts[2].document.nativeUtf8; }, /native UTF-8 evidence/);
           rejectsAltered(attempts => { attempts[3].yard = "other"; }, /invalid wire or body evidence/);

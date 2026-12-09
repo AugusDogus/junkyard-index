@@ -1,3 +1,4 @@
+import { BUDGET_ORIGIN } from "./budget-yard-metadata";
 import { GOPULLIT_ORIGIN } from "./gopullit-pages";
 import { BYOT_ORIGIN } from "./byot-directory";
 import { IPULLUPULL_ORIGIN } from "./ipullupull-controls";
@@ -23,6 +24,7 @@ import { vinplusPublicReceiptSource } from "./vinplus-public-receipt-targets";
 import { TRITOWN_ORIGIN } from "./tritown-yard-metadata";
 
 const ORIGINS = new Map([
+  ["budget", BUDGET_ORIGIN],
   ["tritown", TRITOWN_ORIGIN],
   ["central", CENTRAL_ORIGIN],
   ["pratt", PRATT_ORIGIN],

@@ -17,6 +17,13 @@ const MAX_ORDINARY_PROVIDER_ARCHIVE_BYTES = 24 * 1024 * 1024;
 // iPull-uPull is one logical checkpoint, including the eligible yard directory,
 // one export and the media census. Bound the atomic evidence independently.
 export function ordinaryProviderLimits(source: string) {
+  // Budget validates up to eight 4 MiB HTML responses in one durable step.
+  if (source === "budget")
+    return {
+      attempts: 8,
+      bodyBytes: 32 * 1024 * 1024,
+      archiveBytes: 48 * 1024 * 1024,
+    };
   return source === "ipullupull"
     ? {
         attempts: 224,
@@ -154,6 +161,11 @@ function verifyAttempt(
       attempt.requestSha256 !== ordinaryProviderDigest(""),
       attempt.yard,
     ) ||
+    (source === "budget" &&
+      (status !== 200 ||
+        !document ||
+        !document.nativeUtf8 ||
+        document.nativeUtf8.bytes > 4 * 1024 * 1024)) ||
     ((source === "tritown" || vinplusPublicReceiptSource(source)) &&
       document !== null &&
       status !== 200) ||

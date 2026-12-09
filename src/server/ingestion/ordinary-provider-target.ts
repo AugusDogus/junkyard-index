@@ -3,6 +3,11 @@ import {
   gopullitPageNumber,
   emptyGopullitPage,
 } from "./gopullit-pages";
+import {
+  BUDGET_ORIGIN,
+  BUDGET_YARD,
+  isBudgetRequestUrl,
+} from "./budget-yard-metadata";
 import { tritownTarget } from "./tritown-target";
 import { TRITOWN_ORIGIN, TRITOWN_YARD } from "./tritown-yard-metadata";
 import { BYOT_YARDS } from "./byot-configuration";
@@ -129,6 +134,15 @@ export function ordinaryProviderTargetAllowed(
     );
 
   if (url.origin !== origin) return false;
+
+  if (source === "budget")
+    return (
+      method === "GET" &&
+      !hasBody &&
+      origin === BUDGET_ORIGIN &&
+      yard === BUDGET_YARD.code &&
+      isBudgetRequestUrl(url)
+    );
 
   if (source === "tritown")
     return (

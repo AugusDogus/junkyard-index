@@ -2,7 +2,16 @@ import { hasHttpPaginationLink } from "./provider-http-pagination";
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import type { ProviderRequestGate } from "./provider-http-client";
-import { BUDGET_CATALOG, budgetPageUrl } from "./budget-yard-metadata";
+import {
+  BUDGET_ORIGIN,
+  BUDGET_YARD,
+  budgetPageUrl,
+  budgetRequestUrl,
+} from "./budget-yard-metadata";
+import {
+  fetchObservedProviderDocument,
+  verifiedProviderUtf8,
+} from "./ordinary-provider-receipts";
 
 export class BudgetProviderError extends Error {
   readonly tag = "BudgetProviderError";
@@ -23,19 +32,21 @@ export const budgetRequestGate: ProviderRequestGate = (request) =>
   );
 
 async function document(url: string, signal: AbortSignal): Promise<string> {
-  const target = new URL(url);
-  target.searchParams.set("ji_census", String(Date.now()));
-  const requestUrl = target.href;
-  const response = await fetch(requestUrl, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: {
-      "User-Agent": "Mozilla/5.0",
-      "Cache-Control": "no-cache",
-      Accept: "text/html",
+  const requestUrl = budgetRequestUrl(url, Date.now());
+  const response = await fetchObservedProviderDocument(
+    requestUrl,
+    {
+      method: "GET",
+      redirect: "manual",
+      signal,
+      headers: {
+        "User-Agent": "Mozilla/5.0",
+        "Cache-Control": "no-cache",
+        Accept: "text/html",
+      },
     },
-  });
+    BUDGET_YARD.code,
+  );
   const expected = "text/html";
   if (
     response.status !== 200 ||
@@ -67,6 +78,8 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
     "Budget " + url,
     signal,
     4 * 1024 * 1024,
+    undefined,
+    verifiedProviderUtf8(response),
   );
 }
 
@@ -86,7 +99,7 @@ export function readBudgetPage(
             make !== null &&
             make !== undefined &&
             url === budgetPageUrl(make) &&
-            parsed.origin === new URL(BUDGET_CATALOG).origin
+            parsed.origin === BUDGET_ORIGIN
           );
         })()
       )
