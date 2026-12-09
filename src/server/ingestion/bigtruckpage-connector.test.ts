@@ -160,15 +160,34 @@ test.each([1, 2, 3])(
   },
 );
 
-test("the 10% boundary stays unchanged and inconsistent totals or duplicate rejected VINs fail", async () => {
+test("the 10% boundary stays unchanged and inconsistent totals fail", async () => {
   await mockInventory({ extraRejects: 3 });
   expect((await run()).count).toBe(45);
   await mockInventory({ extraRejects: 4 });
-  await expect(run()).rejects.toThrow("10% required-field rejection limit");
-  await mockInventory({ duplicateVin: true });
-  await expect(run()).rejects.toThrow("unique donor identities");
+  await expect(run()).rejects.toThrow("10% limit");
   await mockInventory({ changedTotal: true });
   await expect(run()).rejects.toThrow("contiguous totals");
+});
+
+test("a repeated VIN keeps its first listing as a counted duplicate within the 10% limit", async () => {
+  // Page 2 reuses the VIN of a rejected page 1 donor.
+  await mockInventory({ duplicateVin: true });
+  expect(await run()).toMatchObject({
+    status: "complete",
+    count: 47,
+    observedVins: ["4V4M19EHXHN971866", "1S12E9536PE549310"],
+    accounting: {
+      recordsProcessed: 50,
+      recordsRejected: 2,
+      duplicateVehicles: 1,
+    },
+  });
+  // Duplicates share the limit with rejects. The first extra reject lands on
+  // the duplicate itself: 2 + 2 + 1 = 10% passes, 2 + 3 + 1 fails.
+  await mockInventory({ duplicateVin: true, extraRejects: 3 });
+  expect((await run()).count).toBe(45);
+  await mockInventory({ duplicateVin: true, extraRejects: 4 });
+  await expect(run()).rejects.toThrow("10% limit");
 });
 
 test.each<ResponseInit>([

@@ -1,10 +1,7 @@
 import { z } from "zod";
 import { BigtruckpageCatalogSchema } from "./bigtruckpage-parser";
 import { BigtruckpageProfileSchema } from "./bigtruckpage-yard-metadata";
-import {
-  bigtruckpageRecordVin,
-  transformBigtruckpageRecord,
-} from "./bigtruckpage-transform";
+import { transformBigtruckpageCensus } from "./bigtruckpage-transform";
 import { SourceValidationPolicy } from "./source-validation";
 
 const base = { source: z.literal("bigtruckpage"), version: z.literal(1) };
@@ -35,10 +32,6 @@ export const BigtruckpageCursorSchema = z
     if (cursor.phase === "complete" || cursor.phase === "profile") return;
     const first = cursor.pages[0];
     const records = cursor.pages.flatMap((page) => page.records);
-    const vins = records.flatMap((record) => {
-      const vin = bigtruckpageRecordVin(record);
-      return vin ? [vin] : [];
-    });
     let valid =
       cursor.pages.every(
         (page, index) =>
@@ -47,13 +40,13 @@ export const BigtruckpageCursorSchema = z
           page.total === first?.total,
       ) &&
       new Set(records.map((record) => record.url)).size === records.length &&
-      new Set(vins).size === vins.length &&
       records.length <= 10_000;
     if (cursor.phase === "catalog")
       valid &&= first === undefined || cursor.pages.length < first.lastPage;
     else {
-      const accepted = records.filter(
-        (record) => transformBigtruckpageRecord(record).status === "available",
+      // Repeated VINs count against the same limit as rejected donors.
+      const accepted = transformBigtruckpageCensus(records).filter(
+        (result) => result.status === "available",
       ).length;
       valid &&=
         first !== undefined &&
@@ -68,7 +61,7 @@ export const BigtruckpageCursorSchema = z
       context.addIssue({
         code: z.ZodIssueCode.custom,
         message:
-          "BigTruckPage checkpoint contradicts native contiguous totals, unique donor identities or the unchanged 10% required-field rejection limit; retain the last validated checkpoint",
+          "BigTruckPage checkpoint contradicts native contiguous totals, unique donor URLs or the unchanged 10% limit on rejected and repeated-VIN donors; retain the last validated checkpoint",
       });
   });
 export type BigtruckpageCursor = z.infer<typeof BigtruckpageCursorSchema>;
