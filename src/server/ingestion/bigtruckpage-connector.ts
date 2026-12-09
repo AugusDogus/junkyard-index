@@ -12,8 +12,7 @@ import {
 } from "./bigtruckpage-cursor";
 import { parseBigtruckpageCatalog } from "./bigtruckpage-parser";
 import {
-  bigtruckpageRecordVin,
-  transformBigtruckpageRecord,
+  transformBigtruckpageCensus,
   type BigtruckpageCanonicalVehicle,
 } from "./bigtruckpage-transform";
 import {
@@ -109,14 +108,18 @@ export function streamBigtruckpageInventoryWithRequestGate<E, R>(
               ),
           );
           const vehicles: BigtruckpageCanonicalVehicle[] = [];
-          for (const record of page.records) {
+          // Earlier pages decide which listing of a repeated VIN wins.
+          const results = transformBigtruckpageCensus(
+            pages.flatMap((census) => census.records),
+          ).slice(-page.records.length);
+          for (const result of results) {
             accounting.recordsProcessed++;
-            const result = transformBigtruckpageRecord(record);
             if (result.status === "available") vehicles.push(result.vehicle);
+            else if (result.status === "duplicate")
+              accounting.duplicateVehicles++;
             else {
               accounting.recordsRejected++;
-              const vin = bigtruckpageRecordVin(record);
-              if (vin) observedVins.push(vin);
+              if (result.vin) observedVins.push(result.vin);
             }
           }
           if (options.onYards) yield* options.onYards([BIGTRUCKPAGE_YARD]);
@@ -165,11 +168,18 @@ export function streamBigtruckpageInventoryWithRequestGate<E, R>(
       errors: [],
       observedVins,
       accounting,
-      warnings: accounting.recordsRejected
-        ? [
-            "BigTruckPage rejected incomplete or conflicting required donor metadata; valid rejected VINs supply presence evidence only.",
-          ]
-        : [],
+      warnings: [
+        ...(accounting.recordsRejected
+          ? [
+              "BigTruckPage rejected incomplete or conflicting required donor metadata; valid rejected VINs supply presence evidence only.",
+            ]
+          : []),
+        ...(accounting.duplicateVehicles
+          ? [
+              "BigTruckPage listed a VIN under more than one donor URL; the first listing was kept and later listings were counted as duplicates.",
+            ]
+          : []),
+      ],
     } satisfies BigtruckpageStreamResult;
   }).pipe(
     Effect.timeoutFail({

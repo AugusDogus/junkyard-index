@@ -74,3 +74,21 @@ export function transformBigtruckpageRecord(
     },
   };
 }
+
+export type BigtruckpageCensusResult =
+  | BigtruckpageVehicleResult
+  | { status: "duplicate"; vin: string };
+/** The seller can list one truck under several donor URLs. The first listing
+ * of a VIN in native order wins; later listings are counted duplicates whose
+ * VIN is already present through the first. */
+export function transformBigtruckpageCensus(
+  records: readonly BigtruckpageRecord[],
+): BigtruckpageCensusResult[] {
+  const seen = new Set<string>();
+  return records.map((record) => {
+    const vin = bigtruckpageRecordVin(record);
+    if (vin && seen.has(vin)) return { status: "duplicate", vin };
+    if (vin) seen.add(vin);
+    return transformBigtruckpageRecord(record);
+  });
+}

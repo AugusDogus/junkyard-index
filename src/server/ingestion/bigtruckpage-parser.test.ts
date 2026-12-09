@@ -3,7 +3,11 @@ import {
   isBigtruckpageDonorUrl,
   parseBigtruckpageCatalog,
 } from "./bigtruckpage-parser";
-import { transformBigtruckpageRecord } from "./bigtruckpage-transform";
+import { BigtruckpageCursorSchema } from "./bigtruckpage-cursor";
+import {
+  transformBigtruckpageCensus,
+  transformBigtruckpageRecord,
+} from "./bigtruckpage-transform";
 import {
   bigtruckpageDec09Fixture,
   bigtruckpageFixture,
@@ -217,6 +221,27 @@ test("Dec 9 census reads every donor across legacy and 8-hex native ids", async 
       (record) => transformBigtruckpageRecord(record).status === "available",
     ),
   ).toHaveLength(66);
+  // The seller lists one Volvo under a new page 1 URL and a legacy page 4 URL.
+  const census = transformBigtruckpageCensus(records);
+  expect(census.filter((r) => r.status === "available")).toHaveLength(65);
+  expect(census.filter((r) => r.status === "incomplete")).toHaveLength(3);
+  expect(
+    census.flatMap((result, index) =>
+      result.status === "duplicate" ? [records[index]?.url] : [],
+    ),
+  ).toEqual([
+    "https://bigtruckpage.com/sellers/misiuk-motors-llc/dismantling-trucks/2000-volvo-truck-wg-686619",
+  ]);
+  expect(
+    BigtruckpageCursorSchema.safeParse({
+      source: "bigtruckpage",
+      version: 1,
+      phase: "verify",
+      profile: parseBigtruckpageProfile(await bigtruckpageFixture("profile")),
+      pages,
+      nextPage: 1,
+    }).success,
+  ).toBe(true);
 });
 
 test("optional photos remain null while generic unrelated title conflicts reject valid VIN presence", async () => {
