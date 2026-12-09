@@ -9,59 +9,69 @@ import { Effect } from "effect";
 import { z } from "zod";
 import { cstruckFixture } from "./cstruck-test-fixtures";
 import {
+  CSTRUCK_SOURCE,
   parseCstruckPage,
   parseCstruckStore,
-  type CstruckPage,
 } from "./cstruck-parser";
 import {
   CstruckCursor,
   cstruckAdvance,
-  cstruckFrontier,
   cstruckNextUrl,
   cstruckRoster,
 } from "./cstruck-cursor";
 import { streamCstruckInventory } from "./cstruck-connector";
 import { cstruckChecksum, cstruckSnapshot } from "./cstruck-snapshot";
 import {
-  CSTRUCK_RANGES,
   CSTRUCK_STORE,
+  CSTRUCK_STORE_REF,
   CSTRUCK_YARD,
-  cstruckRangeUrl,
 } from "./cstruck-yard-metadata";
+import { htpListingUrl, htpSliceUrl } from "./heavytruckparts-yard-metadata";
+import {
+  htpReadCensus,
+  htpTestSite,
+  htpUnsorted,
+} from "./heavytruckparts-test-site";
 import { IngestionSourceFlags } from "./ingestion-source-flags";
 import { VehicleDestination } from "~/lib/vehicle-destination";
 import { resolveYardWebsite } from "~/lib/yard-website";
 
-const opening = () => [
-  ...CSTRUCK_RANGES.map((range) =>
-    parseCstruckPage(cstruckFixture(`opening-${range[0]}-${range[1]}`), range),
-  ),
-  ...[1, 2, 3].map((page) =>
-    parseCstruckPage(cstruckFixture(`unfiltered-${page}`), { page }),
-  ),
-];
+// The 2026-11-15 census: its ascending year order, read as the unsorted
+// listing, and year slices built from the cards of its four year ranges.
+const RANGES = ["1970-1998", "1999-2003", "2004-2006", "2007-2027"];
+function site(change: (raw: string) => string = (raw) => raw) {
+  return htpTestSite({
+    ref: CSTRUCK_STORE_REF,
+    store: cstruckFixture("store-opening"),
+    listing: [1, 2, 3].map((page) =>
+      change(htpUnsorted(cstruckFixture(`unfiltered-${page}`))),
+    ),
+    extra: RANGES.map((range) => change(cstruckFixture(`opening-${range}`))),
+    cards: CSTRUCK_SOURCE.cards,
+  });
+}
+const nov15 = site();
+const serve = (url: string) => {
+  const raw = nov15.read(url);
+  if (raw === null) throw new Error("Unexpected C&S URL " + url);
+  return raw;
+};
+const opening = () => htpReadCensus(CSTRUCK_SOURCE, serve);
 const records = () => cstruckRoster(opening(), 64).records;
-const controls = [
-  { key: "store-opening", url: CSTRUCK_STORE },
-  ...["opening", "closing"].flatMap((phase) => [
-    ...CSTRUCK_RANGES.map((range) => ({
-      key: `${phase}-${range[0]}-${range[1]}`,
-      url: cstruckRangeUrl(range),
-    })),
-    ...[1, 2, 3].map((page) => ({
-      key: `unfiltered-${page}`,
-      url: cstruckRangeUrl({ page }),
-    })),
-  ]),
-  { key: "store-closing", url: CSTRUCK_STORE },
-];
-function replay(change: (raw: string, index: number) => string = (raw) => raw) {
-  let calls = 0,
-    emitted = 0,
+const censusPages = opening().length;
+/**
+ * Serves the saved census by URL. Reads after the listing's page 1 is read
+ * again, and the second store read, belong to the closing census.
+ */
+function replay(
+  change: (raw: string, url: string, closing: boolean) => string = (raw) => raw,
+) {
+  const requested: string[] = [];
+  let emitted = 0,
     yards = 0;
   return {
     get calls() {
-      return calls;
+      return requested.length;
     },
     get emitted() {
       return emitted;
@@ -71,7 +81,7 @@ function replay(change: (raw: string, index: number) => string = (raw) => raw) {
     },
     async run() {
       let cursor = CstruckCursor.initial();
-      for (let index = 0; index < controls.length; index++) {
+      for (let index = 0; index < 2 + 2 * censusPages; index++) {
         const result = await Effect.runPromise(
           streamCstruckInventory({
             startCursor: cursor,
@@ -79,14 +89,17 @@ function replay(change: (raw: string, index: number) => string = (raw) => raw) {
             maxPages: 1,
             readPage: (url) =>
               Effect.sync(() => {
-                const control = controls[calls];
-                if (!control) throw new Error("Unexpected extra request");
-                expect(url).toBe(control.url);
-                return change(cstruckFixture(control.key), calls++);
+                requested.push(url);
+                const closing =
+                  requested.filter(
+                    (u) => u === htpListingUrl(CSTRUCK_STORE_REF, 1),
+                  ).length > 1 ||
+                  requested.filter((u) => u === CSTRUCK_STORE).length > 1;
+                return change(serve(url), url, closing);
               }),
             onBatch: (vehicles) =>
               Effect.sync(() => {
-                expect(calls).toBe(16);
+                expect(requested).toHaveLength(2 + 2 * censusPages);
                 emitted += vehicles.length;
               }),
             onYards: (values) =>
@@ -111,8 +124,14 @@ function replay(change: (raw: string, index: number) => string = (raw) => raw) {
 
 test("complete offline census reconciles 64 native items, 59 SD donors, five rejects and no duplicates", async () => {
   expect(parseCstruckStore(cstruckFixture("store-opening"))).toBe(64);
-  expect(opening().map((page) => page.records.length)).toEqual([
-    10, 22, 13, 19, 25, 25, 14,
+  expect(opening().map((page) => [page.slice, page.records.length])).toEqual([
+    [null, 25],
+    [null, 25],
+    [null, 14],
+    [{ start: 1000, end: 2000, make: null }, 19],
+    [{ start: 2001, end: 2004, make: null }, 15],
+    [{ start: 2005, end: 2011, make: null }, 18],
+    [{ start: 2012, end: 9999, make: null }, 12],
   ]);
   const saved = replay(),
     result = await saved.run();
@@ -156,8 +175,8 @@ test("complete offline census reconciles 64 native items, 59 SD donors, five rej
 test.each([63, 59])(
   "a store counter of %i that lags the 64-item listing is accepted with a warning",
   async (store) => {
-    const counted = (body: string, i: number) =>
-      i === 0 || i === 15
+    const counted = (body: string, url: string) =>
+      url === CSTRUCK_STORE
         ? body.replace("Complete Vehicle - 64", `Complete Vehicle - ${store}`)
         : body;
     const input = replay(counted),
@@ -165,18 +184,18 @@ test.each([63, 59])(
     expect(result.status).toBe("complete");
     expect(input.emitted).toBe(59);
     expect(result.warnings).toContain(
-      `C&S store page counts ${store} items, but the listing holds 64 through ${cstruckRangeUrl({ page: 3 })}; accepted within the 5-item store count tolerance`,
+      `C&S store page counts ${store} items, but the listing holds 64 through ${htpListingUrl(CSTRUCK_STORE_REF, 3)}; accepted within the 5-item store count tolerance`,
     );
   },
 );
 test("a store counter beyond the tolerance rejects the census with both counts", async () => {
-  const input = replay((body, i) =>
-    i === 0 || i === 15
+  const input = replay((body, url) =>
+    url === CSTRUCK_STORE
       ? body.replace("Complete Vehicle - 64", "Complete Vehicle - 58")
       : body,
   );
   await expect(input.run()).rejects.toThrow(
-    `C&S store page counts 58 items, but the listing holds 64 through ${cstruckRangeUrl({ page: 3 })}; only a 5-item difference (the larger of 5 items and 2% of the store count) is tolerated`,
+    `C&S store page counts 58 items, but the listing holds 64 through ${htpListingUrl(CSTRUCK_STORE_REF, 3)}; only a 5-item difference (the larger of 5 items and 2% of the store count) is tolerated`,
   );
   expect(input.emitted).toBe(0);
   expect(input.yards).toBe(0);
@@ -214,7 +233,8 @@ test("five actual rejects remain in the denominator, with no VIN-based descripti
 
 test("floor, rejection, duplicate, conflicting VIN and previous-count drift guards fail closed", () => {
   const rows = records(),
-    first = rows[0];
+    accepted = new Set(cstruckSnapshot(rows, null).vehicles.map((v) => v.vin)),
+    first = rows.find((r) => accepted.has(r.vin));
   if (!first) throw new Error("Missing actual donor");
   expect(() => cstruckSnapshot(rows.slice(0, 10), null)).toThrow("minimum");
   expect(() =>
@@ -247,14 +267,21 @@ test("floor, rejection, duplicate, conflicting VIN and previous-count drift guar
 });
 
 test.each([
-  [8, "2HSFMAHR9SC048056", "2HSFMAHR9SC048057"],
-  [11, "C15 CAT", "C13 CAT"],
-  [15, "Complete Vehicle - 64", "Complete Vehicle - 63"],
+  ["closing listing", "2HSFMAHR9SC048056", "2HSFMAHR9SC048057"],
+  ["closing slice", "C15 CAT", "C13 CAT"],
+  ["closing store", "Complete Vehicle - 64", "Complete Vehicle - 63"],
 ] as const)(
-  "closing mutation at control %i emits no partial vehicles",
-  async (index, from, to) => {
-    const input = replay((body, i) =>
-      i === index ? body.replaceAll(from, to) : body,
+  "a %s mutation emits no partial vehicles",
+  async (where, from, to) => {
+    const input = replay((body, url, closing) =>
+      closing &&
+      (where === "closing store"
+        ? url === CSTRUCK_STORE
+        : where === "closing slice"
+          ? url.includes("year_start")
+          : url === htpListingUrl(CSTRUCK_STORE_REF, 1))
+        ? body.replaceAll(from, to)
+        : body,
     );
     await expect(input.run()).rejects.toThrow();
     expect(input.emitted).toBe(0);
@@ -264,7 +291,11 @@ test.each([
 
 test("exact owner, native destination, price and complete-document controls are mandatory", () => {
   const raw = cstruckFixture("opening-1970-1998"),
-    range = CSTRUCK_RANGES[0];
+    range = {
+      kind: "slice",
+      query: { start: 1970, end: 1998, make: null },
+      page: 1,
+    } as const;
   for (const changed of [
     raw.replaceAll("Pukwana SD", "Other SD"),
     raw.replaceAll("/7131988/1/", "/7131988/2/"),
@@ -284,60 +315,10 @@ test("exact owner, native destination, price and complete-document controls are 
   expect(() => cstruckRoster(opening(), 58)).toThrow("store count");
 });
 
-test("25-row cap bisects ranges without following page links; saturated single years stop", () => {
-  const page = opening()[0];
-  if (!page) throw new Error("Missing native page");
-  const capped = {
-    ...page,
-    capped: true,
-    records: Array.from({ length: 25 }, (_, index) => {
-      const record = page.records[index % page.records.length];
-      if (!record) throw new Error("Missing native donor");
-      return {
-        ...record,
-        id: String(90000 + index),
-        url: record.url.replace(/\d+$/, String(90000 + index)),
-      };
-    }),
-  };
-  expect(cstruckFrontier([capped])).toEqual([
-    [1970, 1984],
-    [1985, 1998],
-    [1999, 2003],
-    [2004, 2006],
-    [2007, 2027],
-    { page: 1 },
-  ]);
-  expect(() => cstruckFrontier([{ ...capped, range: [1971, 1998] }])).toThrow(
-    "frontier",
-  );
-  expect(() => cstruckRoster([capped], 25)).toThrow("unvisited");
-  // Follow the left branches to a single year, keeping every synthetic record
-  // in range. This tests the same fail-closed bound without making requests.
-  const history: CstruckPage[] = [];
-  for (;;) {
-    const range = cstruckFrontier(history)[0];
-    if (!range || "page" in range)
-      throw new Error("Missing synthetic range frontier");
-    const parsed: CstruckPage = {
-      ...capped,
-      range: [range[0], range[1]],
-      records: capped.records.map((r) => ({ ...r, year: String(range[0]) })),
-    };
-    if (range[0] === range[1]) {
-      expect(() => cstruckFrontier([...history, parsed])).toThrow(
-        "single year",
-      );
-      break;
-    }
-    history.push(parsed);
-  }
-});
-
 test("checked cursor binds native traversal, requests, checksum and prior accepted count", () => {
   const start = CstruckCursor.initial(),
     next = cstruckAdvance(start, cstruckFixture("store-opening"));
-  expect(cstruckNextUrl(next)).toBe(cstruckRangeUrl(CSTRUCK_RANGES[0]));
+  expect(cstruckNextUrl(next)).toBe(htpListingUrl(CSTRUCK_STORE_REF, 1));
   expect(() =>
     CstruckCursor.parse({ ...next, checksum: "0".repeat(64) }),
   ).toThrow("checksum");
@@ -349,7 +330,22 @@ test("checked cursor binds native traversal, requests, checksum and prior accept
   );
   expect(() =>
     CstruckCursor.checkpoint({ ...state, phase: "complete" }),
-  ).toThrow("unvisited");
+  ).toThrow();
+  expect(() =>
+    CstruckCursor.checkpoint({
+      source: state.source,
+      version: state.version,
+      scope: state.scope,
+      startedAt: state.startedAt,
+      previousAcceptedCount: state.previousAcceptedCount,
+      requests: 1 + 2 * censusPages - 1,
+      bytes: 1 + 2 * censusPages - 1,
+      total: 64,
+      phase: "store-closing",
+      opening: opening().slice(0, -1),
+      closing: opening(),
+    }),
+  ).toThrow("incomplete");
 });
 
 test("C&S runs unless its flag serves false with native vehicle destinations and yard website fallback", () => {
@@ -387,7 +383,7 @@ test("saved Census exact-address interpolation grounds the SD yard", () => {
   expect(cstruckFixture("owner")).toContain("auto salvage yard in Pukwana");
 });
 
-test("native 25-card responses require splitting even without Next, and foreign Next links stop", async () => {
+test("a native 25-card page must link Next, and foreign Next links stop", async () => {
   const { heavyTruckPartsDocument, heavyTruckPartsDivs } =
     await import("./heavytruckparts-html");
   const cards = heavyTruckPartsDivs(
@@ -397,32 +393,44 @@ test("native 25-card responses require splitting even without Next, and foreign 
   expect(cards).toHaveLength(25);
   const document = (next: string) =>
     `<html><body><div class="search_result_div">${cards.join("")}${next}</div></body></html>`;
-  expect(parseCstruckPage(document(""), [1970, 2027]).capped).toBe(true);
-  const next = cstruckRangeUrl([1970, 2027]) + "&page=2";
+  const query = { start: 1970, end: 2027, make: null };
+  const target = { kind: "slice", query, page: 1 } as const;
+  expect(() => parseCstruckPage(document(""), target)).toThrow(
+    "without a Next link",
+  );
+  const next = htpSliceUrl(CSTRUCK_STORE_REF, query, 2).replaceAll(
+    "&",
+    "&amp;",
+  );
   expect(
-    parseCstruckPage(document(`<a href="${next}">Next</a>`), [1970, 2027])
-      .capped,
+    parseCstruckPage(document(`<a href="${next}">Next</a>`), target).next,
   ).toBe(true);
   expect(() =>
     parseCstruckPage(
       document(`<a href="${next.replace("7131988", "3987345")}">Next</a>`),
-      [1970, 2027],
+      target,
     ),
   ).toThrow("pagination");
 });
 
 test("actual empty child range is complete only with the native no-matches heading", () => {
   const raw = cstruckFixture("empty-1970-1984");
-  expect(parseCstruckPage(raw, [1970, 1984])).toEqual({
-    range: [1970, 1984],
+  const target = {
+    kind: "slice",
+    query: { start: 1970, end: 1984, make: null },
+    page: 1,
+  } as const;
+  expect(parseCstruckPage(raw, target)).toEqual({
+    slice: { start: 1970, end: 1984, make: null },
+    page: 1,
+    next: false,
+    last: null,
     records: [],
-    capped: false,
-    hasMore: false,
   });
   expect(() =>
     parseCstruckPage(
       raw.replace("Sorry, no matches were found for: .", "Service unavailable"),
-      [1970, 1984],
+      target,
     ),
   ).toThrow("no-matches");
 });
@@ -433,11 +441,9 @@ test("slow successful requests pause with their completed work and resume withou
   let calls = 0;
   const readPage = (url: string) =>
     Effect.sync(() => {
-      const control = controls[calls++];
-      if (!control) throw new Error("Unexpected request");
-      expect(url).toBe(control.url);
+      calls++;
       now += 31_000;
-      return cstruckFixture(control.key);
+      return serve(url);
     });
   try {
     const first = await Effect.runPromise(
@@ -466,52 +472,46 @@ test("slow successful requests pause with their completed work and resume withou
   }
 });
 
-test("the unfiltered census includes pre-1970, future and missing years", () => {
-  const raw = cstruckFixture("unfiltered-1");
-  const changed = raw
-    .replaceAll("1985 OSHKOSH", "1968 OSHKOSH")
-    .replaceAll("1989 GMC", "2028 GMC")
-    .replaceAll("1993 FREIGHTLINER", "FREIGHTLINER");
-  const page = parseCstruckPage(changed, { page: 1 });
-  expect(page.records.some((r) => r.year === "1968")).toBe(true);
-  expect(page.records.some((r) => r.year === "2028")).toBe(true);
-  expect(page.records.some((r) => r.year === "")).toBe(true);
-});
-
-test("complete unfiltered item counts include years the range controls cannot express", () => {
-  const pages = opening();
-  const last = pages.at(-1),
-    first = last?.records[0];
-  if (!last || !first) throw new Error("Missing final unfiltered page");
-  last.records.push(
-    ...["1968", "2028", ""].map((year, index) => ({
-      ...first,
-      id: String(99000 + index),
-      url: first.url.replace(/\d+$/, String(99000 + index)),
-      year,
-    })),
+test("year slices reach placeholder years, and a listed item with no model year is a row reject", () => {
+  const dated = site((raw) =>
+    raw
+      .replaceAll("1985 OSHKOSH", "1968 OSHKOSH")
+      .replaceAll("1989 GMC", "2028 GMC"),
   );
-  const roster = cstruckRoster(pages, 67).records;
-  expect(roster).toHaveLength(67);
-  for (const year of ["1968", "2028", ""])
+  const read = (from: typeof dated) => (url: string) => {
+    const raw = from.read(url);
+    if (raw === null) throw new Error("Unexpected C&S URL " + url);
+    return raw;
+  };
+  const roster = cstruckRoster(
+    htpReadCensus(CSTRUCK_SOURCE, read(dated)),
+    64,
+  ).records;
+  expect(roster).toHaveLength(64);
+  for (const year of ["1968", "2028"])
     expect(roster.some((r) => r.year === year)).toBe(true);
-  expect(() => cstruckRoster(pages, 61)).toThrow("store count");
-});
-test("unfiltered traversal requires every Next page and rejects duplicate native items", () => {
-  const pages = opening();
-  expect(() => cstruckRoster(pages.slice(0, -1), 64)).toThrow("unvisited");
-  const first = pages[4],
-    second = pages[5];
-  if (!first || !second) throw new Error("Missing unfiltered pages");
-  expect(cstruckFrontier(pages.slice(0, 5))).toEqual([{ page: 2 }]);
-  expect(() =>
-    cstruckFrontier([...pages.slice(0, 5), { ...second, range: { page: 3 } }]),
-  ).toThrow("frontier");
-  second.records = first.records;
-  expect(() => cstruckRoster(pages, 64)).toThrow();
+  const undated = site((raw) =>
+    raw.replaceAll("1993 FREIGHTLINER", "FREIGHTLINER"),
+  );
+  const rows = cstruckRoster(
+    htpReadCensus(CSTRUCK_SOURCE, read(undated)),
+    64,
+  ).records;
+  expect(rows.find((r) => r.id === "4786")?.year).toBe("");
+  expect(cstruckSnapshot(rows, null).rejects.map((r) => r.id)).toContain(
+    "4786",
+  );
 });
 
-test("2026-11-19 unstable native year ties repeat and skip unfiltered items, yet the census reconciles", () => {
+test("the census requires every listing page", () => {
+  const pages = opening();
+  expect(() => cstruckRoster(pages.slice(0, 2), 64)).toThrow("incomplete");
+  expect(() =>
+    cstruckRoster([...pages.slice(0, 1), ...pages.slice(2)], 64),
+  ).toThrow("frontier");
+});
+
+test("2026-11-19 unstable native year ties repeat and skip listing items, yet the census reconciles", () => {
   const live = z
     .object({
       note: z.string(),
@@ -536,24 +536,29 @@ test("2026-11-19 unstable native year ties repeat and skip unfiltered items, yet
     if (value === undefined) throw new Error("Missing live C&S page " + key);
     return value;
   };
-  const pages = [
-    ...CSTRUCK_RANGES.map((range) =>
-      parseCstruckPage(raw(`cstruck-${range[0]}-${range[1]}`), range),
-    ),
-    ...[1, 2, 3].map((page) =>
-      parseCstruckPage(raw(`cstruck-page-${page}`), { page }),
-    ),
-  ];
+  const nov19 = htpTestSite({
+    ref: CSTRUCK_STORE_REF,
+    store: cstruckFixture("store-opening"),
+    listing: [1, 2, 3].map((page) => htpUnsorted(raw(`cstruck-page-${page}`))),
+    extra: RANGES.map((range) => raw(`cstruck-${range}`)),
+    cards: CSTRUCK_SOURCE.cards,
+  });
+  const pages = htpReadCensus(CSTRUCK_SOURCE, (url) => {
+    const body = nov19.read(url);
+    if (body === null) throw new Error("Unexpected C&S URL " + url);
+    return body;
+  });
   expect(live.total).toBe(64);
-  expect(cstruckFrontier(pages)).toEqual([]);
-  const unfiltered = pages.slice(4).flatMap((p) => p.records.map((r) => r.id));
-  expect(unfiltered).toHaveLength(64);
-  expect(unfiltered.filter((id, i) => unfiltered.indexOf(id) !== i)).toEqual([
+  const listed = pages
+    .filter((p) => p.slice === null)
+    .flatMap((p) => p.records.map((r) => r.id));
+  expect(listed).toHaveLength(64);
+  expect(listed.filter((id, i) => listed.indexOf(id) !== i)).toEqual([
     "6043",
     "6615",
   ]);
-  expect(unfiltered).not.toContain("6419");
-  expect(unfiltered).not.toContain("6420");
+  expect(listed).not.toContain("6419");
+  expect(listed).not.toContain("6420");
   const roster = cstruckRoster(pages, live.total).records;
   expect(new Set(roster.map((r) => r.id)).size).toBe(64);
   expect(roster.map((r) => r.id)).toEqual(
@@ -561,16 +566,4 @@ test("2026-11-19 unstable native year ties repeat and skip unfiltered items, yet
   );
   expect(cstruckSnapshot(roster, null).vehicles.length).toBeGreaterThan(50);
   expect(() => cstruckRoster(pages, 70)).toThrow("store count");
-  // A repeat that moves an item into another year no longer reconciles.
-  const replacement = pages[6]?.records[0];
-  if (!replacement) throw new Error("Missing live 2007 item");
-  const shifted = pages.map((p, i) =>
-    i === 5
-      ? {
-          ...p,
-          records: p.records.map((r) => (r.id === "6043" ? replacement : r)),
-        }
-      : p,
-  );
-  expect(() => cstruckRoster(shifted, 64)).toThrow("disagree");
 });

@@ -12,7 +12,11 @@ import {
   dutchersDocument,
   dutchersHash,
 } from "./dutchers-html";
-import { DutchersRecordSchema, parseDutchersCatalog } from "./dutchers-parser";
+import {
+  DUTCHERS_SOURCE,
+  DutchersRecordSchema,
+  parseDutchersPage,
+} from "./dutchers-parser";
 import { validationRejectionKind } from "./ingestion-validation";
 import { parseDutchersScope, parseDutchersStore } from "./dutchers-scope";
 import {
@@ -24,12 +28,22 @@ import {
 import {
   DUTCHERS_SCOPE,
   DUTCHERS_STORE,
-  dutchersCatalogUrl,
+  DUTCHERS_STORE_REF,
 } from "./dutchers-yard-metadata";
+import { htpListingUrl, htpSliceUrl } from "./heavytruckparts-yard-metadata";
+import {
+  htpReadCensus,
+  htpTestSite,
+  htpUnsorted,
+} from "./heavytruckparts-test-site";
 
 // 100 actual dated documents: scope/store, both complete year orders, both
 // closing orders, store/scope closure. Only comments, scripts and styles were
 // removed. Original bytes and receipts remain in root-dutchers-htp research.
+// Since SortBy truncates (2026-12-05) the census reads the unsorted listing
+// and year slices: the opening census reads the opening DESC order as its
+// listing, the closing census the closing ASC order, so the two reads list
+// items in different orders. Year slices hold the cards of all four orders.
 const fixture = z
   .array(z.string())
   .length(100)
@@ -48,54 +62,75 @@ function raw(index: number): string {
     throw new Error("Missing Dutcher native fixture " + index);
   return body;
 }
+const span = (from: number, count: number) =>
+  Array.from({ length: count }, (_, i) => raw(from + i));
+const orders = [...span(2, 48), ...span(50, 48)];
+const sites = {
+  opening: htpTestSite({
+    ref: DUTCHERS_STORE_REF,
+    store: raw(1),
+    listing: span(2, 24).map(htpUnsorted),
+    extra: orders,
+    cards: DUTCHERS_SOURCE.cards,
+  }),
+  closing: htpTestSite({
+    ref: DUTCHERS_STORE_REF,
+    store: raw(98),
+    listing: span(74, 24).map(htpUnsorted),
+    extra: orders,
+    cards: DUTCHERS_SOURCE.cards,
+  }),
+};
 const scope = () => parseDutchersScope(raw(0));
-const total = () => parseDutchersStore(raw(1));
 const pages = (closing = false) =>
-  (["DESC", "ASC"] as const).flatMap((direction, d) =>
-    Array.from({ length: 24 }, (_, i) =>
-      parseDutchersCatalog(
-        raw((closing ? 50 : 2) + d * 24 + i),
-        direction,
-        i + 1,
-        total(),
-      ),
-    ),
-  );
+  htpReadCensus(DUTCHERS_SOURCE, (url) => {
+    const body = sites[closing ? "closing" : "opening"].read(url);
+    if (body === null) throw new Error("Unexpected Dutcher URL " + url);
+    return body;
+  });
 const roster = () => dutchersRoster(pages());
 function first() {
   const record = pages()[0]?.records[0];
   if (record === undefined) throw new Error("Missing first native donor");
   return record;
 }
-function reader(change?: (body: string, index: number) => string) {
-  const controls = (["DESC", "ASC"] as const).flatMap((d) =>
-    Array.from({ length: 24 }, (_, i) => dutchersCatalogUrl(d, i + 1)),
-  );
-  const urls = [
-    DUTCHERS_SCOPE,
-    DUTCHERS_STORE,
-    ...controls,
-    ...controls,
-    DUTCHERS_STORE,
-    DUTCHERS_SCOPE,
-  ];
+/**
+ * Serves the saved census by URL. The second scope read and every read after
+ * the listing's page 1 is read again belong to the closing census.
+ */
+function reader(
+  change?: (body: string, url: string, closing: boolean) => string,
+) {
   const calls: string[] = [];
   return {
     calls,
     readPage: (url: string) => {
-      const index = calls.length;
       calls.push(url);
-      return urls[index] !== url
+      const listingStarts = calls.filter(
+        (u) => u === htpListingUrl(DUTCHERS_STORE_REF, 1),
+      ).length;
+      const closing =
+        listingStarts > 1 ||
+        calls.filter((u) => u === DUTCHERS_SCOPE).length > 1;
+      const body =
+        url === DUTCHERS_SCOPE
+          ? raw(closing ? 99 : 0)
+          : sites[closing ? "closing" : "opening"].read(url);
+      return body === null
         ? Effect.fail(
             new DutchersProviderError({
               operation: "saved replay",
               cause: "Unexpected native control " + url,
             }),
           )
-        : Effect.succeed(change?.(raw(index), index) ?? raw(index));
+        : Effect.succeed(change?.(body, url, closing) ?? body);
     },
   };
 }
+/** Emission happens only after the closing scope read. */
+const closed = (calls: readonly string[]) =>
+  calls.at(-1) === DUTCHERS_SCOPE &&
+  calls.filter((u) => u === DUTCHERS_SCOPE).length === 2;
 const gate = <A, E, R>(request: Effect.Effect<A, E, R>) => request;
 async function replay(
   input: ReturnType<typeof reader>,
@@ -103,7 +138,7 @@ async function replay(
   maxPages = 16,
 ) {
   let cursor = DutchersCursor.initial();
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 400; i++) {
     const result = await Effect.runPromise(
       streamDutchersInventoryWithRequestGate(
         { startCursor: cursor, maxPages, readPage: input.readPage, onBatch },
@@ -117,15 +152,17 @@ async function replay(
 }
 
 describe("Dutcher heavy division complete native census", () => {
-  test("replays all 100 controls before emitting 579 unique NY donor vehicles", async () => {
+  test("replays both censuses before emitting 579 unique NY donor vehicles", async () => {
     const input = reader(),
       batches: DutchersCanonicalVehicle[][] = [];
     const result = await replay(input, (vehicles) =>
       Effect.sync(() => {
-        expect(input.calls).toHaveLength(100);
+        expect(closed(input.calls)).toBe(true);
         batches.push(vehicles);
       }),
     );
+    expect(input.calls.filter((u) => u.includes("SortBy"))).toEqual([]);
+    const calls = input.calls.length;
     expect(result.status).toBe("complete");
     expect(result.count).toBe(579);
     expect(result.accounting).toEqual({
@@ -167,7 +204,34 @@ describe("Dutcher heavy division complete native census", () => {
       ),
     );
     expect(resumed.count).toBe(0);
-    expect(input.calls).toHaveLength(100);
+    expect(input.calls).toHaveLength(calls);
+  });
+
+  test("a store counter that lags the listing within the tolerance reaches the run warnings", async () => {
+    const lagging = reader((body, url) =>
+      url === DUTCHERS_STORE
+        ? body.replace("Complete Vehicle - 587", "Complete Vehicle - 580")
+        : body,
+    );
+    const result = await replay(lagging, () => Effect.void);
+    expect(result.status).toBe("complete");
+    expect(result.count).toBe(579);
+    expect(result.warnings[0]).toBe(
+      `Dutcher store page counts 580 items, but the listing holds 587 through ${htpListingUrl(DUTCHERS_STORE_REF, 24)}; accepted within the 12-item store count tolerance`,
+    );
+    // A counter beyond the tolerance rejects with both counts.
+    await expect(
+      replay(
+        reader((body, url) =>
+          url === DUTCHERS_STORE
+            ? body.replace("Complete Vehicle - 587", "Complete Vehicle - 574")
+            : body,
+        ),
+        () => Effect.die("emitted"),
+      ),
+    ).rejects.toThrow(
+      `Dutcher store page counts 574 items, but the listing holds 587 through ${htpListingUrl(DUTCHERS_STORE_REF, 24)}; only a 12-item difference`,
+    );
   });
 
   // The 100-control serialized checkpoint replay can exceed five seconds in CI.
@@ -178,7 +242,7 @@ describe("Dutcher heavy division complete native census", () => {
       input,
       (vehicles) =>
         Effect.sync(() => {
-          expect(input.calls).toHaveLength(100);
+          expect(closed(input.calls)).toBe(true);
           emitted += vehicles.length;
         }),
       1,
@@ -187,8 +251,8 @@ describe("Dutcher heavy division complete native census", () => {
     expect(emitted).toBe(579);
   }, 15_000);
 
-  test("requires both full orders and the independent total despite repeated native page destinations", () => {
-    expect(() => dutchersRoster(pages().slice(0, 24))).toThrow("page");
+  test("requires a complete census and the independent total, and two differently ordered reads agree", () => {
+    expect(() => dutchersRoster(pages().slice(0, 24))).toThrow("incomplete");
     // The store count cross-checks the listing within the larger of 5 items
     // and 2% of the counter: 12 items for both 575 and 574.
     expect(dutchersExtent(pages(), 575).items).toBe(587);
@@ -201,18 +265,17 @@ describe("Dutcher heavy division complete native census", () => {
     );
     // Last follows the listing; a target that fits neither the listing nor
     // the store counter rejects.
-    const moved = parseDutchersCatalog(
-      raw(2).replaceAll("page=24", "page=23"),
-      "DESC",
-      1,
-      587,
+    const listing = { kind: "listing", page: 1 } as const;
+    const moved = parseDutchersPage(
+      htpUnsorted(raw(2)).replaceAll("page=24", "page=23"),
+      listing,
     );
     expect(moved.last).toBe(23);
     expect(() => dutchersExtent([moved, ...pages().slice(1)], 587)).toThrow(
       "Last pagination disagrees with the listing and the store count",
     );
     expect(() =>
-      parseDutchersCatalog(raw(2).replace("</html>", ""), "DESC", 1, 587),
+      parseDutchersPage(htpUnsorted(raw(2)).replace("</html>", ""), listing),
     ).toThrow("truncated");
   });
 
@@ -270,11 +333,9 @@ describe("Dutcher heavy division complete native census", () => {
       }).success,
     ).toBe(false);
     expect(() =>
-      parseDutchersCatalog(
-        raw(2).replaceAll("/3987345/1/", "/3987345/2/"),
-        "DESC",
-        1,
-        587,
+      parseDutchersPage(
+        htpUnsorted(raw(2)).replaceAll("/3987345/1/", "/3987345/2/"),
+        { kind: "listing", page: 1 },
       ),
     ).toThrow("foreign");
   });
@@ -319,17 +380,10 @@ describe("Dutcher heavy division complete native census", () => {
         total: 587,
         scope: scope(),
         pages: [
-          {
-            ...pages()[0],
-            direction: "DESC",
-            page: 2,
-            next: true,
-            last: 24,
-            records: [first()],
-          },
+          { slice: null, page: 2, next: true, last: 24, records: [first()] },
         ],
       }),
-    ).toThrow("prefix");
+    ).toThrow("frontier");
     const input = reader();
     await expect(
       Effect.runPromise(
@@ -344,8 +398,10 @@ describe("Dutcher heavy division complete native census", () => {
 
   test("aborts changed closing identities without emitting the otherwise valid opening roster", async () => {
     const vin = first().vin;
-    const input = reader((body, index) =>
-      index === 50 ? body.replace(vin, "1HTMMAAL78H000001") : body,
+    const input = reader((body, url, closing) =>
+      closing && url.includes("year_start")
+        ? body.replace(vin, "1HTMMAAL78H000001")
+        : body,
     );
     let emitted = 0;
     await expect(
@@ -359,8 +415,10 @@ describe("Dutcher heavy division complete native census", () => {
   });
 
   test("checks closing traversal Last links against the listing and the store count", async () => {
-    const input = reader((body, index) =>
-      index === 50 ? body.replaceAll("page=24", "page=23") : body,
+    const input = reader((body, url, closing) =>
+      closing && url === htpListingUrl(DUTCHERS_STORE_REF, 1)
+        ? body.replaceAll("page=24", "page=23")
+        : body,
     );
     let emitted = 0;
     await expect(
@@ -376,8 +434,8 @@ describe("Dutcher heavy division complete native census", () => {
   });
 
   test("aborts an altered closing scope assertion or unsupported explicit retail cohort", async () => {
-    const input = reader((body, index) =>
-      index === 99
+    const input = reader((body, url, closing) =>
+      closing && url === DUTCHERS_SCOPE
         ? body.replaceAll(
             "vehicles purchased for Parts",
             "vehicles purchased for Retail",
@@ -403,7 +461,7 @@ describe("Dutcher heavy division complete native census", () => {
     ).toThrow("retail/rebuildable");
   });
 
-  test("saved single-year search still needs pagination and cannot cover the store", () => {
+  test("a saved single-year slice of 25 items links Next to its page 2, which the census reads", () => {
     const saved = z
       .object({
         robots: z.string(),
@@ -444,6 +502,11 @@ describe("Dutcher heavy division complete native census", () => {
     expect(
       roster().filter((record) => record.year === "2015").length,
     ).toBeGreaterThan(25);
+    const query = { start: 2015, end: 2015, make: null };
+    expect(next[0]?.href).toBe(htpSliceUrl(DUTCHERS_STORE_REF, query, 2));
+    expect(
+      parseDutchersPage(saved["year-2015"], { kind: "slice", query, page: 1 }),
+    ).toMatchObject({ next: true });
   });
 
   test.each([200, 403])(
@@ -532,7 +595,7 @@ describe("Dutcher heavy division complete native census", () => {
         Effect.gen(function* () {
           const fiber = yield* Effect.fork(
             Effect.either(
-              fetchDutchersPage(dutchersCatalogUrl("DESC", 7), gate),
+              fetchDutchersPage(htpListingUrl(DUTCHERS_STORE_REF, 7), gate),
             ),
           );
           yield* TestClock.adjust("4 seconds");
@@ -579,7 +642,7 @@ describe("Dutcher heavy division complete native census", () => {
     const [first, second] = [1, 2].map((page) => {
       const raw = live.pages[`dutchers-desc-${page}`];
       if (raw === undefined) throw new Error("Missing live page " + page);
-      return parseDutchersCatalog(raw, "DESC", page, live.total);
+      return parseDutchersPage(htpUnsorted(raw), { kind: "listing", page });
     });
     if (!first || !second) throw new Error("Missing parsed live pages");
     expect(live.total).toBe(592);

@@ -8,7 +8,8 @@ import { AVIATION_MAKES } from "./aviation-yard-metadata";
 import { fetchChazPage } from "./chaz-client";
 import { CHAZ_MAKES } from "./chaz-yard-metadata";
 import { fetchDutchersPage } from "./dutchers-client";
-import { dutchersCatalogUrl } from "./dutchers-yard-metadata";
+import { DUTCHERS_STORE_REF } from "./dutchers-yard-metadata";
+import { htpListingUrl } from "./heavytruckparts-yard-metadata";
 import {
   ingestionValidation,
   validationRejection,
@@ -158,6 +159,9 @@ const CUT_OFF_RECEIPTS: Readonly<Record<string, number>> = {
   // heritage-stock-exact (Nov 2026 cap investigation, not a tenant) ends
   // inside its footer script with no closing body or html tag.
   "urgiis-test-fixtures/cap-investigation.json.br": 1,
+  // Since 2026-12-05 every heavytruckparts.net SortBy listing stops after its
+  // top pagination; the three saved 2026-12-09 responses must stay refused.
+  "heavytruckparts-test-fixtures/unsorted-2026-12-09.json.gz": 3,
 };
 const documentsIn = (text: string) => {
   const found: string[] = [];
@@ -447,7 +451,7 @@ describe("enforced sources fail a gzip-encoded unclosed document as a retried re
     ["Aviation (URG native)", () => fetchAviationPage(AVIATION_MAKES)],
     [
       "Dutchers (HTP family)",
-      () => fetchDutchersPage(dutchersCatalogUrl("DESC", 7), direct),
+      () => fetchDutchersPage(htpListingUrl(DUTCHERS_STORE_REF, 7), direct),
     ],
   ];
   test.each(sources)("%s", async (_source, read) => {

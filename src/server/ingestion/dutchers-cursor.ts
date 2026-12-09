@@ -1,9 +1,13 @@
 import { z } from "zod";
 import { dutchersHash } from "./dutchers-html";
-import { DutchersPageSchema, type DutchersPage } from "./dutchers-parser";
+import {
+  DUTCHERS_SOURCE,
+  DutchersPageSchema,
+  type DutchersPage,
+} from "./dutchers-parser";
 import { DutchersScopeSchema } from "./dutchers-scope";
 import { dutchersRoster, dutchersSnapshot } from "./dutchers-snapshot";
-import { HtpListing } from "./heavytruckparts-listing";
+import { HtpStoreCensus } from "./heavytruckparts-store-census";
 import {
   DUTCHERS_MAX_PAGES,
   DUTCHERS_PAGE_SIZE,
@@ -17,7 +21,8 @@ const scopeKey = dutchersHash({
   yard: DUTCHERS_YARD,
   native: DUTCHERS_SCOPE,
   store: DUTCHERS_STORE,
-  protocol: "year-desc-asc-open-close-scope-quarantine",
+  // Unsorted listing plus year slices, since SortBy truncates (2026-12-05).
+  protocol: "unsorted-listing-year-slices-open-close-scope-quarantine",
 });
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const base = {
@@ -51,18 +56,15 @@ const schema = z.discriminatedUnion("phase", [
 export type DutchersState = z.infer<typeof schema>;
 export type DutchersCursor = DutchersState & { checksum: string };
 
-/** The next page of the two year orders, from the pages' own pagination. */
+/** The next native page of a census, from its pages' own pagination. */
 export function dutchersPageControl(pages: readonly DutchersPage[]) {
-  const control = HtpListing.next(pages);
+  const control = HtpStoreCensus.next(pages, DUTCHERS_SOURCE);
   if (!control)
     throw new Error("Dutcher checkpoint has no next native catalog control");
   return control;
 }
 function prefix(values: readonly DutchersPage[]) {
-  if (!HtpListing.follows(values) || !HtpListing.next(values))
-    throw new Error(
-      "Dutcher checkpoint lost its exact ordered dual-sort page prefix",
-    );
+  dutchersPageControl(values);
 }
 function checkpoint(input: DutchersState): DutchersCursor {
   const { checksum: _prior, ...rest } = z

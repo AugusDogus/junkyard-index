@@ -4,23 +4,34 @@ import { fetchHtpPage } from "./heavytruckparts-connector";
 import { HTP_SUPPLIERS, htpStoreUrl } from "./heavytruckparts-yard-metadata";
 import { fetchCstruckPage } from "./cstruck-client";
 import { fetchDutchersPage } from "./dutchers-client";
-import { CSTRUCK_STORE, cstruckRangeUrl } from "./cstruck-yard-metadata";
+import { CSTRUCK_STORE, CSTRUCK_STORE_REF } from "./cstruck-yard-metadata";
+import { htpListingUrl, htpSliceUrl } from "./heavytruckparts-yard-metadata";
 import { DUTCHERS_STORE } from "./dutchers-yard-metadata";
 import { cstruckFixture } from "./cstruck-test-fixtures";
 
+const slice = { start: 1970, end: 1998, make: null };
 const pass = <A, E, R>(request: Effect.Effect<A, E, R>) => request;
-test("HTTP allowlist rejects foreign suppliers, range page links, inquiries and unsupported controls before fetching", async () => {
+test("HTTP allowlist rejects foreign suppliers, inquiries, SortBy and unsupported controls before fetching", async () => {
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(
     new Error("Unexpected network"),
   );
   try {
     for (const url of [
       CSTRUCK_STORE.replace("7131988", "3987345"),
-      cstruckRangeUrl([1970, 1998]) + "&page=2",
+      htpSliceUrl(CSTRUCK_STORE_REF, slice, 1) + "&page=1",
       "https://www.heavytruckparts.net/partinquiry.php?partid=5528&productcode=7131988&store=1",
-      cstruckRangeUrl([1970, 1998]).replace("1970", "1900"),
-      cstruckRangeUrl({ page: 2 }).replace("page=2", "page=16"),
-      cstruckRangeUrl({ page: 2 }).replace("SortBy=year", "SortBy=model"),
+      htpSliceUrl(CSTRUCK_STORE_REF, slice, 2).replace("1970", "0970"),
+      htpSliceUrl(CSTRUCK_STORE_REF, slice, 2).replace("1998", "1969"),
+      htpListingUrl(CSTRUCK_STORE_REF, 2).replace("page=2", "page=81"),
+      htpListingUrl(CSTRUCK_STORE_REF, 2) + "&SortBy=year",
+      htpListingUrl(CSTRUCK_STORE_REF, 2).replace(
+        "&page=2",
+        "&SortBy=year&page=2",
+      ),
+      htpSliceUrl(CSTRUCK_STORE_REF, slice, 1).replace(
+        "/Any/Any/",
+        "/Mack/Model/",
+      ),
     ])
       await expect(Effect.runPromise(fetchCstruckPage(url))).rejects.toThrow(
         "outside",
@@ -154,8 +165,8 @@ test("only HTP replaces stray windows-1252 bytes; Dutcher and C&S stay strict", 
   }
 });
 
-test.each([1, 2, 15])(
-  "HTTP allowlist accepts exact unfiltered native page %i",
+test.each([1, 2, 80])(
+  "HTTP allowlist accepts exact unsorted listing page %i",
   async (page) => {
     const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(cstruckFixture("unfiltered-1"), {
@@ -166,7 +177,7 @@ test.each([1, 2, 15])(
       await Effect.runPromise(
         Effect.gen(function* () {
           const fiber = yield* Effect.fork(
-            fetchCstruckPage(cstruckRangeUrl({ page })),
+            fetchCstruckPage(htpListingUrl(CSTRUCK_STORE_REF, page)),
           );
           yield* TestClock.adjust("4 seconds");
           expect(yield* Fiber.join(fiber)).toContain("C&S Truck Sales");

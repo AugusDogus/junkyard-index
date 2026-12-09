@@ -2,11 +2,14 @@ import { inventoryVin } from "./inventory-vin";
 import { normalizeCanonicalMake } from "./normalization";
 import { SourceValidationPolicy } from "./source-validation";
 import type { CanonicalVehicle } from "./types";
-import { dutchersHash } from "./dutchers-html";
-import type { DutchersPage, DutchersRecord } from "./dutchers-parser";
+import {
+  DUTCHERS_SOURCE,
+  type DutchersPage,
+  type DutchersRecord,
+} from "./dutchers-parser";
 import type { DutchersScope } from "./dutchers-scope";
-import { HtpListing } from "./heavytruckparts-listing";
-import { DUTCHERS_YARD, dutchersCatalogUrl } from "./dutchers-yard-metadata";
+import { HtpStoreCensus } from "./heavytruckparts-store-census";
+import { DUTCHERS_YARD } from "./dutchers-yard-metadata";
 
 export type DutchersCanonicalVehicle = Omit<CanonicalVehicle, "source"> & {
   source: "dutchers";
@@ -16,48 +19,23 @@ const missing = (raw: string) =>
   !key(raw) || /^(?:UNKNOWN|OTHER|NONE|NULL|N\/?A|-|0+)$/.test(key(raw));
 
 /**
- * The listing extent of both year orders, checked against the store counter.
- * Run it only after a closing store read matches `total`.
+ * The listing extent of a census, checked against the store counter. Run it
+ * only after a closing store read matches `total`.
  */
 export function dutchersExtent(pages: readonly DutchersPage[], total: number) {
-  return HtpListing.extent(pages, total, "Dutcher", dutchersCatalogUrl);
+  return HtpStoreCensus.extent(pages, total, DUTCHERS_SOURCE);
 }
-/** Repeated destinations across native sort pages are traversal overlap. Distinct
- * item destinations with the same VIN are source duplicates and are accounted.
- * The union must hold every item both orders list. The store counter only
- * cross-checks that count, in `dutchersExtent`. */
+/**
+ * Every item of a complete census; see `HtpStoreCensus`. Distinct item
+ * destinations with the same VIN are source duplicates and are accounted in
+ * `dutchersSnapshot`. The store counter only cross-checks the listing, in
+ * `dutchersExtent`.
+ */
 export function dutchersRoster(
   pages: readonly DutchersPage[],
 ): DutchersRecord[] {
-  const items = HtpListing.orders(pages, "Dutcher");
-  const rows = new Map<string, DutchersRecord>();
-  const years: Map<string, number>[] = [];
-  for (const direction of ["DESC", "ASC"] as const) {
-    const counts = new Map<string, number>();
-    for (const record of pages
-      .filter((p) => p.direction === direction)
-      .flatMap((p) => p.records)) {
-      counts.set(record.year, (counts.get(record.year) ?? 0) + 1);
-      const prior = rows.get(record.id);
-      if (prior && dutchersHash(prior) !== dutchersHash(record))
-        throw new Error(
-          "Dutcher repeated item changed its native identity or metadata during traversal",
-        );
-      rows.set(record.id, record);
-    }
-    years.push(counts);
-  }
-  if (
-    rows.size !== items ||
-    dutchersHash([...(years[0] ?? [])].sort()) !==
-      dutchersHash([...(years[1] ?? [])].sort())
-  )
-    throw new Error(
-      `Dutcher dual-sort enumeration does not reconcile: ${rows.size} distinct items against ${items} listed per year order, or year counts differ between the orders`,
-    );
-  return [...rows.values()].sort((a, b) => a.id.localeCompare(b.id));
+  return HtpStoreCensus.census(pages, DUTCHERS_SOURCE).records;
 }
-
 export function dutchersSnapshot(
   records: readonly DutchersRecord[],
   scope: DutchersScope,

@@ -157,7 +157,7 @@ export const TERMINAL_CURSOR_FIXTURES: {
   dutchers: {
     kind: "wire",
     terminal:
-      '{"source":"dutchers","version":1,"scopeKey":"548197ac34f5b5ebc0cf9c5222cca1e7cd7d46f327e4ab59c668c04f1deaa8ea","startedAt":1795204811159,"phase":"complete","checksum":"b1568085bf63042490cfd2fafde6e5c83f043112ca42ad01a0cc6be62368f53d"}',
+      '{"source":"dutchers","version":1,"scopeKey":"34e926219810ac35b77cb9f3dad241241faf9976a6dcda20b0592046f2eb0400","startedAt":1795204811159,"phase":"complete","checksum":"4b211943260e190142b69b342e8d77a582a6415efd1366a728a28a0cc9299784"}',
   },
   alsauto: { kind: "connector-test", file: "alsauto-connector.test.ts" },
   chasencars: {

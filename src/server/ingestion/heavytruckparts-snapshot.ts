@@ -204,10 +204,7 @@ export function htpSnapshot(
     const census = censuses[index];
     if (!census || census.code !== s.code)
       throw new Error("HTP supplier census order changed");
-    const snap = htpSupplierSnapshot(
-      s,
-      htpRoster(s, census.pages, census.fills),
-    );
+    const snap = htpSupplierSnapshot(s, htpRoster(s, census.opening));
     for (const field of [
       "recordsProcessed",
       "recordsRejected",
@@ -224,7 +221,7 @@ export function htpSnapshot(
       vehicles.set(row.vin, row);
     }
     for (const vin of snap.observedVins) observedVins.add(vin);
-    const { warning } = htpExtent(s, census.pages, census.total);
+    const { warning } = htpExtent(s, census.opening, census.total);
     if (warning) warnings.push(warning);
     warnings.push(
       ...snap.rejected.map((r) => `HTP ${s.code} item ${r.id}: ${r.reason}`),

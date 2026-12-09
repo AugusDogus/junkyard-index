@@ -66,7 +66,7 @@ export function streamCstruckInventory<E, R>(
       if (cursor.phase === "ready") {
         const ready = cursor;
         const roster = yield* cstruckValidated("complete source quality", () =>
-          cstruckRoster(ready.pages, ready.total),
+          cstruckRoster(ready.opening, ready.total),
         );
         const snapshot = yield* cstruckValidated(
           "complete source quality",

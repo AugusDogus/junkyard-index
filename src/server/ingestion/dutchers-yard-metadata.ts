@@ -1,15 +1,16 @@
 import type { Yard } from "~/lib/yard";
+import { htpStoreUrl } from "./heavytruckparts-yard-metadata";
 
 export const DUTCHERS_ORIGIN = "https://www.heavytruckparts.net";
-export const DUTCHERS_STORE =
-  DUTCHERS_ORIGIN + "/search.php?fltpc=3987345&store=1";
+/** Dutcher's heavy division store on heavytruckparts.net. */
+export const DUTCHERS_STORE_REF = { supplier: "3987345", store: "1" } as const;
+export const DUTCHERS_STORE = htpStoreUrl(DUTCHERS_STORE_REF);
 export const DUTCHERS_SCOPE =
   "https://dutchersinc.com/fresh-heavy-duty-parts-vehicles/";
 export const DUTCHERS_CATEGORY = "/search/Any/Any/Complete-Vehicle";
 export const DUTCHERS_PAGE_SIZE = 25;
 export const DUTCHERS_MAX_PAGES = 80;
 export const DUTCHERS_MAX_BYTES = 2 * 1024 * 1024;
-export type DutchersDirection = "DESC" | "ASC";
 
 // Census Public_AR_Current exact-address match, 2026-11-15. Street-range
 // interpolation on TIGER 46498168, right side, 4599-4401. Not a rooftop point.
@@ -29,15 +30,3 @@ export const DUTCHERS_YARD = {
   lng: -75.631415836247,
   websiteUrl: DUTCHERS_SCOPE,
 } as const satisfies Omit<Yard, "source"> & { source: "dutchers" };
-
-export function dutchersCatalogUrl(direction: DutchersDirection, page: number) {
-  if (!Number.isSafeInteger(page) || page < 1 || page > DUTCHERS_MAX_PAGES)
-    throw new Error("Dutcher catalog page must be an integer from 1 to 80");
-  return (
-    DUTCHERS_ORIGIN +
-    DUTCHERS_CATEGORY +
-    "?fltpc=3987345&store=1&SortBy=year" +
-    (direction === "ASC" ? "&Order=asc" : "") +
-    (page > 1 ? "&page=" + page : "")
-  );
-}

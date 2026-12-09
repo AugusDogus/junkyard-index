@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { heavyTruckPartsHash } from "./heavytruckparts-html";
-import { HtpListing } from "./heavytruckparts-listing";
+import { HtpStoreCensus } from "./heavytruckparts-store-census";
 import {
+  CSTRUCK_SOURCE,
   CstruckPageSchema,
   parseCstruckPage,
   parseCstruckStore,
@@ -12,17 +13,14 @@ import {
   CSTRUCK_MAX_BYTES,
   CSTRUCK_MAX_CURSOR_BYTES,
   CSTRUCK_MAX_REQUESTS,
-  CSTRUCK_RANGES,
   CSTRUCK_STORE,
   CSTRUCK_YARD,
-  cstruckRangeUrl,
-  type CstruckQuery,
 } from "./cstruck-yard-metadata";
 
 const scope = heavyTruckPartsHash([
   CSTRUCK_YARD,
-  CSTRUCK_RANGES,
-  "salvage-yard-complete-vehicle-policy-v2-double-range-and-unfiltered-census",
+  // v3: unsorted listing plus year slices, since SortBy truncates (2026-12-05).
+  "salvage-yard-complete-vehicle-policy-v3-unsorted-listing-year-slices-open-close",
 ]);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const common = {
@@ -38,133 +36,45 @@ const common = {
   startedAt: z.number().int().nonnegative(),
   previousAcceptedCount: z.number().int().nonnegative().nullable(),
 };
-const census = {
-  total: z.number().int().min(1).max(375),
-  pages: z.array(CstruckPageSchema).max(19),
-};
+// An opening and a closing census plus two store reads fit the request bound.
+const pages = z.array(CstruckPageSchema).max((CSTRUCK_MAX_REQUESTS - 2) / 2);
+const total = z.number().int().min(1).max(375);
+const closed = { ...common, total, opening: pages, closing: pages };
 const schema = z.discriminatedUnion("phase", [
   z.object({ ...common, phase: z.literal("store-opening") }).strict(),
-  z.object({ ...common, ...census, phase: z.literal("opening") }).strict(),
+  z.object({ ...common, total, pages, phase: z.literal("opening") }).strict(),
   z
     .object({
       ...common,
-      ...census,
+      total,
+      opening: pages,
+      pages,
       phase: z.literal("closing"),
-      nextPage: z.number().int().min(0).max(18),
     })
     .strict(),
-  z
-    .object({ ...common, ...census, phase: z.literal("store-closing") })
-    .strict(),
-  z.object({ ...common, ...census, phase: z.literal("ready") }).strict(),
-  z.object({ ...common, ...census, phase: z.literal("complete") }).strict(),
+  z.object({ ...closed, phase: z.literal("store-closing") }).strict(),
+  z.object({ ...closed, phase: z.literal("ready") }).strict(),
+  z.object({ ...closed, phase: z.literal("complete") }).strict(),
 ]);
 type State = z.infer<typeof schema>;
 export type CstruckCursor = State & { checksum: string };
-/** Reconstruct range splits and the unfiltered page chain from native responses.
- * No serialized queue can skip a range or a published Next page. */
-export function cstruckFrontier(pages: readonly CstruckPage[]): CstruckQuery[] {
-  const pending: CstruckQuery[] = [...CSTRUCK_RANGES, { page: 1 }];
-  for (const page of pages) {
-    const expected = pending.shift();
-    if (
-      !expected ||
-      heavyTruckPartsHash(page.range) !== heavyTruckPartsHash(expected) ||
-      (!("page" in page.range) && page.range[0] > page.range[1]) ||
-      page.capped !== (page.records.length === 25) ||
-      (page.hasMore && !page.capped) ||
-      new Set(page.records.map((r) => r.id)).size !== page.records.length ||
-      page.records.some(
-        (r) =>
-          (!("page" in page.range) &&
-            (Number(r.year) < page.range[0] ||
-              Number(r.year) > page.range[1])) ||
-          (r.description !== "CAB & CHASSIS" &&
-            !(r.make === "TRAILER" && r.description === "FLATBED")),
-      )
-    )
-      throw new Error(
-        "C&S checkpoint lost its exact range frontier or native page controls",
-      );
-    if ("page" in expected) {
-      if (page.hasMore) {
-        if (expected.page >= 15)
-          throw new Error("C&S unfiltered census exceeds 15 pages");
-        pending.unshift({ page: expected.page + 1 });
-      }
-    } else if (page.capped) {
-      if (expected[0] === expected[1])
-        throw new Error(
-          "C&S single year hits the 25-row cap; retain prior inventory and review enumeration",
-        );
-      const middle = Math.floor((expected[0] + expected[1]) / 2);
-      pending.unshift([expected[0], middle], [middle + 1, expected[1]]);
-    }
-  }
-  return pending;
+/** The next native page of a census, or null once it is complete. */
+export function cstruckNextTarget(pages: readonly CstruckPage[]) {
+  return HtpStoreCensus.next(pages, CSTRUCK_SOURCE);
 }
-/** The reconciled roster, plus a warning when the store counter lags it.
- * The unfiltered listing is the authority; the shared heavytruckparts.net
- * counter is a cross-check within `HtpListing.storeTolerance`. */
+/**
+ * The reconciled roster of a complete census (see `HtpStoreCensus`), plus a
+ * warning when the store counter lags the listing. The unsorted listing is
+ * the authority; the shared heavytruckparts.net counter is a cross-check
+ * within `HtpListing.storeTolerance`.
+ */
 export function cstruckRoster(
   pages: readonly CstruckPage[],
   total: number,
 ): { records: CstruckPage["records"]; warning: string | null } {
-  if (cstruckFrontier(pages).length)
-    throw new Error("C&S census still has unvisited year ranges");
-  // Since 2026-11-19 the native year sort no longer breaks ties by item ID, so
-  // offset pages can repeat one same-year item and skip another. Uncapped
-  // ranges are single complete pages, and the unfiltered census adds years the
-  // range controls cannot express. Both must agree per item and per year.
-  const unfiltered = pages
-    .filter((p) => "page" in p.range)
-    .flatMap((p) => p.records);
-  const ranged = pages
-    .filter((p) => !("page" in p.range) && !p.capped)
-    .flatMap((p) => p.records);
-  const rows = new Map<string, CstruckPage["records"][number]>();
-  const years = [new Map<string, number>(), new Map<string, number>()];
-  for (const [index, group] of [unfiltered, ranged].entries())
-    for (const r of group) {
-      const prior = rows.get(r.id);
-      if (prior && heavyTruckPartsHash(prior) !== heavyTruckPartsHash(r))
-        throw new Error(
-          "C&S year ranges disagree with the unfiltered native census",
-        );
-      rows.set(r.id, r);
-      const year = Number(r.year),
-        counts = years[index];
-      if (/^\d{4}$/.test(r.year) && year >= 1970 && year <= 2027 && counts)
-        counts.set(r.year, (counts.get(r.year) ?? 0) + 1);
-    }
-  if (
-    heavyTruckPartsHash([...(years[0] ?? [])].sort()) !==
-    heavyTruckPartsHash([...(years[1] ?? [])].sort())
-  )
-    throw new Error(
-      "C&S year ranges disagree with the unfiltered native census",
-    );
-  const records = [...rows.values()];
-  if (unfiltered.length !== records.length)
-    throw new Error(
-      "C&S unfiltered listing repeats or skips items against its own year ranges",
-    );
-  const end = pages
-    .filter((p) => "page" in p.range && p.records.length > 0)
-    .at(-1)?.range ?? { page: 1 };
-  const tolerance = HtpListing.storeTolerance(total),
-    counts = `C&S store page counts ${total} items, but the listing holds ${records.length} through ${cstruckRangeUrl(end)}`;
-  if (Math.abs(records.length - total) > tolerance)
-    throw new Error(
-      `${counts}; only a ${tolerance}-item difference (the larger of 5 items and 2% of the store count) is tolerated`,
-    );
-  return {
-    records,
-    warning:
-      records.length === total
-        ? null
-        : `${counts}; accepted within the ${tolerance}-item store count tolerance`,
-  };
+  const { records } = HtpStoreCensus.census(pages, CSTRUCK_SOURCE);
+  const { warning } = HtpStoreCensus.extent(pages, total, CSTRUCK_SOURCE);
+  return { records, warning };
 }
 function checkpoint(
   input: unknown,
@@ -172,26 +82,28 @@ function checkpoint(
 ): CstruckCursor {
   const state = schema.parse(input);
   let expected = 0;
-  if (state.phase !== "store-opening") {
-    const frontier = cstruckFrontier(state.pages);
-    if (state.phase === "opening") {
-      if (!frontier.length)
+  if (state.phase === "opening" || state.phase === "closing") {
+    if (!cstruckNextTarget(state.pages))
+      throw new Error("C&S checkpoint census already exhausted its frontier");
+    expected = 1 + state.pages.length;
+  }
+  if (state.phase !== "store-opening" && state.phase !== "opening") {
+    const { records } = cstruckRoster(state.opening, state.total);
+    cstruckSnapshot(records, state.previousAcceptedCount);
+    expected += state.phase === "closing" ? state.opening.length : 0;
+    if (state.phase !== "closing") {
+      // Two complete censuses must hold the same items, compared as sorted
+      // sets, never in native page order.
+      const closing = cstruckRoster(state.closing, state.total).records;
+      if (heavyTruckPartsHash(records) !== heavyTruckPartsHash(closing))
         throw new Error(
-          "C&S opening checkpoint already exhausted its frontier",
-        );
-      expected = 1 + state.pages.length;
-    } else {
-      const { records } = cstruckRoster(state.pages, state.total);
-      cstruckSnapshot(records, state.previousAcceptedCount);
-      if (state.phase === "closing" && state.nextPage >= state.pages.length)
-        throw new Error(
-          "C&S closing checkpoint exceeds its actual opening graph",
+          "C&S closing census changed native identity, membership or metadata; no vehicles emitted",
         );
       expected =
         1 +
-        state.pages.length +
-        (state.phase === "closing" ? state.nextPage : state.pages.length);
-      if (state.phase === "ready" || state.phase === "complete") expected++;
+        state.opening.length +
+        state.closing.length +
+        (state.phase === "store-closing" ? 0 : 1);
     }
   }
   if (
@@ -232,13 +144,9 @@ function parse(
 export function cstruckNextUrl(cursor: CstruckCursor): string {
   if (cursor.phase === "store-opening" || cursor.phase === "store-closing")
     return CSTRUCK_STORE;
-  if (cursor.phase === "opening") {
-    const next = cstruckFrontier(cursor.pages)[0];
-    if (next) return cstruckRangeUrl(next);
-  }
-  if (cursor.phase === "closing") {
-    const next = cursor.pages[cursor.nextPage];
-    if (next) return cstruckRangeUrl(next.range);
+  if (cursor.phase === "opening" || cursor.phase === "closing") {
+    const next = cstruckNextTarget(cursor.pages);
+    if (next) return HtpStoreCensus.url(CSTRUCK_SOURCE, next);
   }
   throw new Error("C&S checkpoint has no next native request");
 }
@@ -261,7 +169,7 @@ export function cstruckAdvance(
     bytes: cursor.bytes + bytes,
     startedAt: cursor.startedAt || Date.now(),
   };
-  switch (cursor.phase) {
+  switch (next.phase) {
     case "store-opening":
       return checkpoint({
         ...next,
@@ -269,49 +177,22 @@ export function cstruckAdvance(
         total: parseCstruckStore(raw),
         pages: [],
       });
-    case "opening": {
-      const range = cstruckFrontier(cursor.pages)[0];
-      if (!range) throw new Error("C&S opening frontier is exhausted");
-      const pages = [...cursor.pages, parseCstruckPage(raw, range)];
-      return checkpoint(
-        cstruckFrontier(pages).length
-          ? { ...next, phase: "opening", total: cursor.total, pages }
-          : {
-              ...next,
-              phase: "closing",
-              total: cursor.total,
-              pages,
-              nextPage: 0,
-            },
-      );
-    }
+    case "opening":
     case "closing": {
-      const prior = cursor.pages[cursor.nextPage];
-      if (
-        !prior ||
-        heavyTruckPartsHash(parseCstruckPage(raw, prior.range)) !==
-          heavyTruckPartsHash(prior)
-      )
-        throw new Error(
-          "C&S closing changed native identity, membership, metadata or pagination; no vehicles emitted",
-        );
-      const { nextPage: _index, checksum: _prior, ...current } = cursor;
-      const rest = {
-        ...current,
-        requests: next.requests,
-        bytes: next.bytes,
-        startedAt: next.startedAt,
-      };
-      void _prior;
-      void _index;
+      const target = cstruckNextTarget(next.pages);
+      if (!target) throw new Error("C&S census frontier is exhausted");
+      const pages = [...next.pages, parseCstruckPage(raw, target)];
+      if (cstruckNextTarget(pages)) return checkpoint({ ...next, pages });
+      const { pages: _pages, ...rest } = next;
+      void _pages;
       return checkpoint(
-        cursor.nextPage + 1 === cursor.pages.length
-          ? { ...rest, phase: "store-closing" }
-          : { ...rest, phase: "closing", nextPage: cursor.nextPage + 1 },
+        rest.phase === "opening"
+          ? { ...rest, phase: "closing", opening: pages, pages: [] }
+          : { ...rest, phase: "store-closing", closing: pages },
       );
     }
     case "store-closing":
-      if (parseCstruckStore(raw) !== cursor.total)
+      if (parseCstruckStore(raw) !== next.total)
         throw new Error("C&S independent store count changed during census");
       return checkpoint({ ...next, phase: "ready" });
     default:

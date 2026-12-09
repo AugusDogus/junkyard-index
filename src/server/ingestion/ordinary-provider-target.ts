@@ -89,6 +89,9 @@ const truckSuppliers = new Map<string, ReadonlySet<string>>([
   ["heavytruckparts", new Set(HTP_SUPPLIERS.map(({ supplier }) => supplier))],
 ]);
 
+// Censuses read only the unsorted listing and year slices since SortBy began
+// truncating (2026-12-05). SortBy and Order stay allowed so receipts of
+// earlier censuses still verify.
 const catalogControls = new Map([
   ["SortBy", /^(year|make)$/],
   ["Order", /^asc$/],
