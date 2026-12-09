@@ -1,15 +1,14 @@
+import { gunzipSync } from "node:zlib";
 import type { DdautoRecord } from "./ddauto-transform";
 import {
   DDAUTO_APP_ID,
   DDAUTO_APP_ORIGIN,
-  DDAUTO_DOCUMENT_ROOT,
   DDAUTO_TABLE,
   DDAUTO_TABLE_ID,
   DDAUTO_YARD,
 } from "./ddauto-yard-metadata";
 
 export const ddautoTestRecord: DdautoRecord = {
-  id: "07gUGpPf7QxFEWyREQXE",
   rowId: "a.B7sofKhSOec6qXgZZLgzw",
   year: "2007",
   make: "Audi",
@@ -76,7 +75,8 @@ const ddautoTestSnapshotData = {
           type: "Native table",
           id: DDAUTO_TABLE_ID,
           tableName,
-          needsQuery: false,
+          needsQuery: true,
+          queryType: "glide-table-on-big-tables",
         },
         columns,
       },
@@ -157,7 +157,7 @@ function counts(records: readonly DdautoRecord[]) {
     M0XG2: records.length - parts - premium,
   };
 }
-/** Mirrors the captured Firestore wire envelope, including independent directory rows. */
+/** Mirrors the captured Glide executeQuery envelope, including independent directory rows. */
 export function ddautoTestRows(
   records: readonly DdautoRecord[] = [ddautoTestRecord],
 ): string {
@@ -174,30 +174,36 @@ export function ddautoTestRows(
     ...counts(records.filter((r) => r.make === make)),
   }));
   const rows = [...donors, ...controls, { jWUbL: "Total", ...counts(records) }];
-  return JSON.stringify(
-    rows.map((fields, i) => ({
-      document: {
-        name: DDAUTO_DOCUMENT_ROOT + "/rows/" + String(i).padStart(20, "0"),
-        fields: Object.fromEntries(
-          Object.entries({
-            ...fields,
-            $rowID: "row-" + i,
-            $rowIndex: "X" + i,
-            $rowVersion: 5476,
-          }).map(([key, value]) => [
-            key,
-            typeof value === "number"
-              ? { integerValue: String(value) }
-              : { stringValue: value },
-          ]),
-        ),
-        createTime: "2026-11-06T22:35:50.000000Z",
-        updateTime: "2026-11-06T22:35:50.000000Z",
+  return JSON.stringify({
+    responses: [
+      {
+        kind: "success",
+        queryID: "ddauto-inventory",
+        rows: rows.map((fields, i) => ({
+          ...fields,
+          $rowID: "row-" + i,
+          $rowIndex: "X" + i,
+        })),
+        table: { name: tableName, rowIDColumn: "$rowID", columns: [] },
+        numRowsInTable: rows.length,
+        version: 3,
       },
-      readTime: "2026-11-12T05:19:49.515828Z",
-    })),
-  );
+    ],
+  });
 }
+
+const captured = async (name: string) =>
+  gunzipSync(
+    await Bun.file(
+      new URL(`./ddauto-test-fixtures/${name}`, import.meta.url),
+    ).arrayBuffer(),
+  ).toString("utf8");
+/** Live Dec 9 2026 capture after Glide moved the table to Big Tables. GCS
+ * signatures are redacted; the contract checks only origin, path and hash. */
+export const ddautoCapturedSnapshot = () =>
+  captured("2026-12-09-snapshot.json.gz");
+export const ddautoCapturedQuery = () =>
+  captured("2026-12-09-execute-query.json.gz");
 
 export function ddautoTestRecords(count: number): DdautoRecord[] {
   return Array.from({ length: count }, (_, i) => ({
