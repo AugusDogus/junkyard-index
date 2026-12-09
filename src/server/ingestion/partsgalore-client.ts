@@ -5,11 +5,14 @@ import {
   fetchProviderText,
   type ProviderRequestGate,
 } from "./provider-http-client";
-import { PARTSGALORE_YARD } from "./partsgalore-yard-metadata";
+import {
+  PARTSGALORE_INVENTORY_URL,
+  PARTSGALORE_YARD,
+} from "./partsgalore-yard-metadata";
 import { parsePartsGaloreCatalog } from "./partsgalore-parser";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 
-export const PARTSGALORE_INVENTORY_URL = "https://parts-galore.com/inventory/";
+export { PARTSGALORE_INVENTORY_URL } from "./partsgalore-yard-metadata";
 
 export class PartsGaloreProviderError extends Data.TaggedError(
   "PartsGaloreProviderError",

@@ -1,4 +1,5 @@
 import { validateGopullitChunkDocuments } from "./gopullit-chunk-documents";
+import { PARTSGALORE_YARD } from "./partsgalore-yard-metadata";
 import { validateTritownChunkDocuments } from "./tritown-chunk-documents";
 import { SANDW_CENSUS_REQUESTS } from "./sandw-yard-metadata";
 import { vinplusPublicReceiptSource } from "./vinplus-public-receipt-targets";
@@ -86,6 +87,7 @@ export const OrdinaryProviderArchive = z.strictObject({
         yard: z
           .string()
           .regex(/^(?:[a-z0-9-]+|IPULLUPULL-[A-Z-]+)$/)
+          .or(z.literal(PARTSGALORE_YARD.code))
           .optional(),
         method: z.enum(["GET", "POST"]),
         requestSha256: digest,

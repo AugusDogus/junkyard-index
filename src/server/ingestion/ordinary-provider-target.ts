@@ -20,6 +20,10 @@ import {
   vinplusPublicReceiptTarget,
 } from "./vinplus-public-receipt-targets";
 import { DUTCHERS_SCOPE } from "./dutchers-yard-metadata";
+import {
+  PARTSGALORE_INVENTORY_URL,
+  PARTSGALORE_YARD,
+} from "./partsgalore-yard-metadata";
 import { fenixPageUrl } from "./fenix-parser";
 import {
   FENIX_INVENTORY_URL,
@@ -108,6 +112,16 @@ export function ordinaryProviderTargetAllowed(
   const url = URL.parse(target);
   if (!url || url.href !== target || url.username || url.password || url.hash)
     return false;
+
+  if (source === "partsgalore")
+    return (
+      method === "GET" &&
+      !hasBody &&
+      url.origin === origin &&
+      target === PARTSGALORE_INVENTORY_URL &&
+      (yard === undefined || yard === PARTSGALORE_YARD.code)
+    );
+  if (yard === PARTSGALORE_YARD.code) return false;
 
   if (vinplusPublicReceiptSource(source))
     return (
