@@ -28,6 +28,11 @@ arrival observations. Eight VINs exist only on this native arrival surface.
 One slider card rotated, but both rotated VIN/YMM/destination observations also
 exist in the model roster. This does not establish donor inactivity.
 
+Since December 8, 2026 the root widget can render its native empty result,
+`<p class="aps-la-no-results">No vehicles found.</p>`, with no cards, while
+model lists still hold every donor. Only that exact marker without cards reads
+as no arrivals; zero cards without it, or the marker beside cards, still fails.
+
 The disjoint union has 2,585 observations: 2,326 eligible unique identities,
 48 benign duplicate occurrences and 211 required rejected observations. Required
 rejection is 8.1625%; benign duplication is 1.8569%. All 29 conflicting VIN groups

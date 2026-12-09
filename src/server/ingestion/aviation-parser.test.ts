@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
   parseAviationContact,
   parseAviationDirectory,
@@ -109,4 +110,30 @@ test("Aviation rejects malformed scope, pagination and changed official ownershi
       aviationFixtureModel,
     ),
   ).toThrow("empty");
+});
+
+test("Aviation reads the native empty Latest Arrivals widget as no arrivals", () => {
+  // Captured 2026-12-09: the root renders "No vehicles found." while model
+  // pages still list every donor.
+  const raw = readFileSync(
+    `${import.meta.dir}/aviation-test-fixtures/root-no-arrivals.html`,
+    "utf8",
+  );
+  expect(parseAviationRoot(raw).records).toEqual([]);
+  // Without the native empty marker, zero cards stays a failure.
+  expect(() =>
+    parseAviationRoot(
+      raw.replace('<p class="aps-la-no-results">No vehicles found.</p>', ""),
+    ),
+  ).toThrow("empty");
+  // The marker beside cards is contradictory.
+  expect(() =>
+    parseAviationRoot(
+      raw.replace(
+        '<p class="aps-la-no-results">No vehicles found.</p>',
+        '<p class="aps-la-no-results">No vehicles found.</p>' +
+          aviationFixtureCard(aviationFixtureRecord(1)),
+      ),
+    ),
+  ).toThrow();
 });
