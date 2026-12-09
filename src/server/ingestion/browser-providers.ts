@@ -16,7 +16,8 @@ export type BrowserSource =
   | "upullrparts"
   | "six03"
   | "citymotors"
-  | "michigantruck";
+  | "michigantruck"
+  | "allied";
 
 /**
  * Which provider opens each source's browsers. Moving a source is this one
@@ -40,4 +41,7 @@ export const BROWSER_PROVIDERS: Readonly<
   six03: "kernel",
   citymotors: "kernel",
   michigantruck: "hyperbrowser",
+  // Cloudflare refuses Allied's native requests from Vercel (December 8,
+  // 2026); metered against Allied's own Kernel caps.
+  allied: "kernel",
 };

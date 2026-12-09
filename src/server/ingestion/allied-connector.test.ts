@@ -9,8 +9,14 @@ import {
 import { AlliedCursor, ALLIED_MAX_TOTAL_BYTES } from "./allied-cursor";
 import {
   streamAlliedInventory,
-  streamAlliedInventoryFromProvider,
+  streamAlliedInventoryThroughBrowser,
+  streamAlliedInventoryWithTransport,
 } from "./allied-connector";
+import {
+  DocumentTransport,
+  type BrowserDocumentPage,
+  type BrowserSessions,
+} from "./document-transport";
 import { AlliedResult } from "./allied-result";
 import { ALLIED_ORIGIN, alliedClass, alliedElements } from "./allied-html";
 import { runWithQueuedHost } from "./provider-host-test-support";
@@ -291,13 +297,16 @@ test("Allied keeps advancing when every shared host turn waits minutes", async (
     let status = "paused";
     while (status !== "complete" && pages.length < 8) {
       const chunk = await runWithQueuedHost(
-        streamAlliedInventoryFromProvider({
-          contract: h.options.contract,
-          previousUniqueInventory: null,
-          onBatch: h.options.onBatch,
-          startCursor: cursor,
-          maxPages: 4,
-        }),
+        streamAlliedInventoryWithTransport(
+          {
+            contract: h.options.contract,
+            previousUniqueInventory: null,
+            onBatch: h.options.onBatch,
+            startCursor: cursor,
+            maxPages: 4,
+          },
+          DocumentTransport.nativeLazy,
+        ),
         { turnWaitMs: 150_000 },
       );
       if (Either.isLeft(chunk.result)) throw chunk.result.left;
@@ -316,3 +325,117 @@ test("Allied keeps advancing when every shared host turn waits minutes", async (
     globalThis.fetch = original;
   }
 }, 120_000);
+
+/** A browser session page serving saved documents: the first read navigates,
+ * later reads on the same origin are in-page fetches. */
+function servingBrowser(docs: Map<string, string>) {
+  const reads: string[] = [];
+  const events: string[] = [];
+  let current = "about:blank";
+  const lookup = (url: string) => {
+    const raw = docs.get(url.replaceAll("%28", "(").replaceAll("%29", ")"));
+    if (raw === undefined) throw new Error("Unexpected Allied read " + url);
+    return raw;
+  };
+  const headers: [string, string][] = [
+    ["content-type", "text/html; charset=UTF-8"],
+  ];
+  const page: BrowserDocumentPage = {
+    url: () => current,
+    goto: async (url) => {
+      reads.push("navigate " + url);
+      const raw = lookup(url);
+      current = url;
+      const request = {
+        redirectedFrom: () => null,
+        response: async () => response,
+      };
+      const response = {
+        status: () => 200,
+        url: () => url,
+        headersArray: async () =>
+          headers.map(([name, value]) => ({ name, value })),
+        body: async () => Buffer.from(raw),
+        request: () => request,
+      };
+      return response;
+    },
+    evaluate: async (_run, request) => {
+      reads.push("fetch " + request.url);
+      return {
+        status: 200,
+        url: request.url,
+        redirected: false,
+        headers,
+        body: Buffer.from(lookup(request.url)).toString("base64"),
+      };
+    },
+    cancel: async () => undefined,
+  };
+  const sessions: BrowserSessions = {
+    provider: "kernel",
+    lease: Effect.acquireRelease(
+      Effect.sync(() => {
+        events.push("lease");
+      }),
+      () =>
+        Effect.sync(() => {
+          events.push("release");
+        }),
+    ),
+    create: async () => {
+      events.push("create");
+      return { id: "s", wsEndpoint: "wss://browser/s" };
+    },
+    stop: async () => {
+      events.push("stop");
+    },
+    connect: async () => ({ page, close: async () => undefined }),
+  };
+  return { sessions, reads, events };
+}
+
+test("Allied reads through its browser session because Cloudflare refuses Vercel's native requests", async () => {
+  // From December 8, 2026 every native request from Vercel got Cloudflare's
+  // "Sorry, you have been blocked" page with HTTP 403, while the same request
+  // from other networks got the inventory.
+  const h = harness();
+  const original = globalThis.fetch;
+  const native: string[] = [];
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      native.push(input instanceof Request ? input.url : String(input));
+      return new Response(
+        "<html><head><title>Attention Required! | Cloudflare</title></head><body>Sorry, you have been blocked</body></html>",
+        { status: 403, headers: { "content-type": "text/html" } },
+      );
+    },
+    { preconnect: original.preconnect },
+  );
+  try {
+    const browser = servingBrowser(h.docs);
+    const chunk = await runWithQueuedHost(
+      streamAlliedInventoryThroughBrowser(
+        {
+          contract: h.options.contract,
+          previousUniqueInventory: null,
+          onBatch: h.options.onBatch,
+          maxPages: 4,
+        },
+        browser.sessions,
+      ),
+      { turnWaitMs: 0 },
+    );
+    if (Either.isLeft(chunk.result)) throw chunk.result.left;
+    expect(chunk.result.right.pagesProcessed).toBe(4);
+    expect(native).toEqual([]);
+    expect(browser.reads[0]).toStartWith("navigate ");
+    expect(browser.reads.slice(1).every((r) => r.startsWith("fetch "))).toBe(
+      true,
+    );
+    // One session per chunk, stopped before its lease is released.
+    expect(browser.events).toEqual(["lease", "create", "stop", "release"]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
