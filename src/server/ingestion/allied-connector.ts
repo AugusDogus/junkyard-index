@@ -6,7 +6,17 @@ import {
   ALLIED_MAX_REQUESTS,
   ALLIED_MAX_TOTAL_BYTES,
 } from "./allied-cursor";
-import { ALLIED_MAX_BODY_BYTES, readAlliedPage } from "./allied-client";
+import {
+  acquireAlliedBrowser,
+  ALLIED_MAX_BODY_BYTES,
+  alliedRequestGate,
+  alliedSessions,
+  readAlliedPage,
+} from "./allied-client";
+import type {
+  BrowserSessions,
+  LazyDocumentTransport,
+} from "./document-transport";
 import {
   alliedCountWarnings,
   alliedNextUrl,
@@ -18,7 +28,10 @@ import type { AlliedCanonicalVehicle } from "./allied-transform";
 import { ALLIED_UNREACHABLE_MODEL_ROUTES } from "./allied-configuration";
 import { IisModelRoute } from "./iis-model-route";
 import { validationRejection } from "./ingestion-validation";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  type ProviderChunkDeferral,
+} from "./provider-chunk-clock";
 import { sharedProviderHostTurn } from "./shared-provider-host";
 
 export interface AlliedOptions<E, R> {
@@ -28,7 +41,9 @@ export interface AlliedOptions<E, R> {
   maxPages?: number;
   /** Inject a complete bounded owned HTTP200 document, or a saved test fixture.
    * Supplying a reader keeps pure saved replay independent from live transport. */
-  readPage: (url: string) => Effect.Effect<string, AlliedError>;
+  readPage: (
+    url: string,
+  ) => Effect.Effect<string, AlliedError | ProviderChunkDeferral>;
   onBatch: (vehicles: AlliedCanonicalVehicle[]) => Effect.Effect<void, E, R>;
   onYards?: (yards: AlliedYard[]) => Effect.Effect<void, E, R>;
 }
@@ -179,10 +194,52 @@ export function streamAlliedInventory<E, R>(options: AlliedOptions<E, R>) {
   );
 }
 
-/** Live-capable driver. Calling this API performs HTTP; registration and
- * qualification remain caller-owned. Tests use the injected reader above. */
+/** Reads every document through `transport`. Its session lease is taken
+ * before the first shared host turn, so no turn holder waits for it; a busy
+ * lease or plan, or a spent Kernel cap, defers the chunk instead of failing
+ * it. */
+export function streamAlliedInventoryWithTransport<E, R>(
+  options: Omit<AlliedOptions<E, R>, "readPage">,
+  transport: LazyDocumentTransport,
+) {
+  return Effect.gen(function* () {
+    yield* transport.lease.pipe(
+      ProviderChunkClock.wrapFailure((cause) =>
+        AlliedResult.error("browser session lease", cause.message),
+      ),
+    );
+    return yield* streamAlliedInventory({
+      ...options,
+      readPage: (url) => readAlliedPage(url, alliedRequestGate, transport),
+    });
+  });
+}
+
+/** At most one browser session per chunk from `sessions`, opened by the
+ * first request and stopped when the chunk ends. */
+export function streamAlliedInventoryThroughBrowser<E, R>(
+  options: Omit<AlliedOptions<E, R>, "readPage">,
+  sessions: BrowserSessions,
+) {
+  return Effect.scoped(
+    acquireAlliedBrowser(sessions).pipe(
+      Effect.flatMap((transport) =>
+        streamAlliedInventoryWithTransport(options, transport),
+      ),
+    ),
+  );
+}
+
+/** Live-capable driver through Allied's provider in `BROWSER_PROVIDERS`,
+ * metered against Allied's Kernel caps in `Database` when that is Kernel.
+ * Registration and qualification remain caller-owned. Tests use the injected
+ * reader above. */
 export function streamAlliedInventoryFromProvider<E, R>(
   options: Omit<AlliedOptions<E, R>, "readPage">,
 ) {
-  return streamAlliedInventory({ ...options, readPage: readAlliedPage });
+  return alliedSessions.pipe(
+    Effect.flatMap((sessions) =>
+      streamAlliedInventoryThroughBrowser(options, sessions),
+    ),
+  );
 }

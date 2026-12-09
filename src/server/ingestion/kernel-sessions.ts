@@ -53,6 +53,7 @@ export const KERNEL_SOURCES = [
   "citymotors",
   "michigantruck",
   "upullrparts",
+  "allied",
 ] as const;
 export type KernelSource = (typeof KERNEL_SOURCES)[number];
 
@@ -89,6 +90,23 @@ const DEFAULT_BROWSER_PROFILE: KernelBrowserProfile = {
 const KERNEL_BROWSER_PROFILES: Partial<
   Record<KernelSource, KernelBrowserProfile>
 > = { upullrparts: { mode: "headful", egress: "stealthProxy" } };
+
+/**
+ * User agents set over CDP on a source's Kernel pages in place of the
+ * browser's own. allied: Cloudflare refuses Kernel's default user agent
+ * (Linux Chrome 158) with "Sorry, you have been blocked" and serves the same
+ * browser once its user agent is another Chrome, Linux 142 or Windows 158
+ * alike (December 9, 2026).
+ */
+const KERNEL_USER_AGENTS: Partial<Record<KernelSource, string>> = {
+  allied:
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+};
+
+/** The user agent `source`'s Kernel pages send instead of the browser's
+ * own, or null to keep the browser's. */
+const userAgent = (source: KernelSource): string | null =>
+  KERNEL_USER_AGENTS[source] ?? null;
 
 /** Kernel deletes a browser this long after its last CDP connection closes,
  * even when the delete call fails or the process that opened it dies. A chunk
@@ -199,6 +217,7 @@ const authorization = (apiKey: string) => ({
 export const KernelSessions = {
   policy,
   browserProfile,
+  userAgent,
 
   /** Holds `source`'s place among the plan's concurrent browsers for the
    * enclosing scope, as `HyperbrowserSessions.lease` does. */

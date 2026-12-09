@@ -13,6 +13,7 @@ test("every live browser source opens Kernel browsers; the retired Michigan Truc
     six03: "kernel",
     citymotors: "kernel",
     michigantruck: "hyperbrowser",
+    allied: "kernel",
   });
 });
 

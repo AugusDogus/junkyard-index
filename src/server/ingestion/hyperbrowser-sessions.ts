@@ -32,6 +32,7 @@ export const HYPERBROWSER_SOURCES = [
   "six03",
   "citymotors",
   "michigantruck",
+  "allied",
 ] as const;
 export type HyperbrowserSource = (typeof HYPERBROWSER_SOURCES)[number];
 

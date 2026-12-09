@@ -32,11 +32,17 @@ export const KERNEL_USD_PER_SECOND: Readonly<
  * census, reading only new, changed and swept donors, costs about $0.01, a
  * cold one reading all of them about $0.04, so even an all-cold 31-day month
  * is about $1.24 and the rest covers retries), whatever their crawls cost.
+ * Allied's is paid usage beyond the credit, about $1.80 a month approved on
+ * December 9, 2026: its daily census is about 145 four-page chunks, each one
+ * browser billed 20 to 30 seconds (measured), so $0.05 to $0.07 a day and
+ * $1.60 to $2.25 a month. Its $2.30 cap covers the slow end, so a slow month
+ * does not stop the daily crawl.
  */
 export const KERNEL_MONTHLY_BUDGET_USD = {
   upullrparts: 1.8,
   six03: 0.6,
   citymotors: 1.5,
+  allied: 2.3,
 } as const satisfies Partial<Record<KernelSource, number>>;
 export type MeteredKernelSource = keyof typeof KERNEL_MONTHLY_BUDGET_USD;
 
@@ -46,6 +52,7 @@ const KERNEL_DAY_CRAWL_COST: Readonly<Record<MeteredKernelSource, string>> = {
   upullrparts: "about $0.03",
   six03: "about $0.01, or about $0.05 for a cold census",
   citymotors: "about $0.01, or about $0.04 for a cold census",
+  allied: "about $0.05 to $0.07",
 };
 
 /**
@@ -55,12 +62,14 @@ const KERNEL_DAY_CRAWL_COST: Readonly<Record<MeteredKernelSource, string>> = {
  * budget in a few days. A warm 603 day costs about $0.01 and a cold census
  * (every donor article) about $0.05, so $0.15 fits a cold census with every
  * chunk retried. A cold City Motors census (every donor page) costs up to
- * about $0.04, so $0.15 fits three such attempts.
+ * about $0.04, so $0.15 fits three such attempts. A full Allied census costs
+ * $0.05 to $0.07, so $0.15 fits it with most chunks retried.
  */
 export const KERNEL_DAILY_BUDGET_USD = {
   upullrparts: 0.25,
   six03: 0.15,
   citymotors: 0.15,
+  allied: 0.15,
 } as const satisfies Record<MeteredKernelSource, number>;
 
 /** The longest a chunk's browser can bill: the chunk ends within its wall

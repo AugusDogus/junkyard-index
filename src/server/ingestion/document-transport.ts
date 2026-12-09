@@ -519,7 +519,7 @@ function hyperbrowser(
 ): BrowserSessions {
   return {
     ...hyperbrowserLifecycle(apiKey, source),
-    connect: (wsEndpoint) => connectPage(wsEndpoint, subresources),
+    connect: (wsEndpoint) => connectPage(wsEndpoint, subresources, null),
   };
 }
 
@@ -557,7 +557,8 @@ function kernel(
 ): BrowserSessions {
   return {
     ...kernelLifecycle(apiKey, source),
-    connect: (wsEndpoint) => connectPage(wsEndpoint, subresources),
+    connect: (wsEndpoint) =>
+      connectPage(wsEndpoint, subresources, KernelSessions.userAgent(source)),
   };
 }
 
@@ -579,9 +580,12 @@ function kernelLifecycle(
   };
 }
 
+/** Connects to a session's page. A non-null `userAgent` replaces the
+ * browser's own for every request the page sends. */
 async function connectPage(
   wsEndpoint: string,
   subresources: BrowserSubresources,
+  userAgent: string | null,
 ): Promise<BrowserConnection> {
   const connected = await chromium.connectOverCDP(wsEndpoint, {
     timeout: CDP_CONNECT_TIMEOUT_MS,
@@ -589,6 +593,10 @@ async function connectPage(
   try {
     const context = connected.contexts()[0] ?? (await connected.newContext());
     const page = context.pages()[0] ?? (await context.newPage());
+    if (userAgent !== null)
+      await (
+        await context.newCDPSession(page)
+      ).send("Network.setUserAgentOverride", { userAgent });
     await observeCrawlPage(page);
     const prepared = await preparePage(page, subresources);
     if (ordinaryBrowserReceiptsEnabled()) {

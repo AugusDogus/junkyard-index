@@ -3,6 +3,13 @@ import { Effect } from "effect";
 import { carryRejection } from "./ingestion-validation";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
+import {
+  DocumentTransport,
+  type BrowserSessions,
+  type LazyDocumentTransport,
+} from "./document-transport";
+import { ProviderChunkClock } from "./provider-chunk-clock";
+import { Config, Database } from "./context";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
   ALLIED_ARRIVALS,
@@ -23,15 +30,17 @@ export const alliedRequestGate: ProviderRequestGate = (request) =>
     request.pipe(Effect.ensuring(Effect.sleep("2000 millis"))),
   );
 
-async function document(url: string, signal: AbortSignal): Promise<string> {
+async function document(
+  url: string,
+  signal: AbortSignal,
+  transport: DocumentTransport,
+): Promise<string> {
   // Published controls stay literal in state. Parentheses are encoded on the
   // wire except on routes probed to list donors only when sent literally.
   const wireUrl = ALLIED_LITERAL_PARENTHESIS_ROUTES.has(new URL(url).pathname)
     ? url
     : url.replaceAll("(", "%28").replaceAll(")", "%29");
-  const response = await fetch(wireUrl, {
-    method: "GET",
-    redirect: "manual",
+  const response = await transport(wireUrl, {
     signal,
     headers: {
       "User-Agent":
@@ -74,12 +83,18 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
   );
 }
 
-/** Direct fetch is intentional: the shared response helper does not propagate
- * Effect interruption into its fetch signal. The shared bounded body reader is
- * reused while this adapter owns one request/body lifetime with no retry. */
+/** One Allied document inside its request gate and shared host slot. The
+ * transport is resolved there too, so a browser session opens inside the slot
+ * and no caller holds a raw transport it could call outside one. Lease,
+ * session-capacity and Kernel-cap deferrals pass through as they are; any
+ * other session failure is an Allied error. A transport, not the shared
+ * response helper: that helper does not propagate Effect interruption into
+ * its fetch signal. The shared bounded body reader is reused while this
+ * adapter owns one request/body lifetime with no retry. */
 export function readAlliedPage(
   url: string,
   gate: ProviderRequestGate = alliedRequestGate,
+  transport: LazyDocumentTransport = DocumentTransport.nativeLazy,
 ) {
   return gate(
     Effect.suspend(() => {
@@ -96,53 +111,83 @@ export function readAlliedPage(
               url,
           ),
         );
-      const lifetime = new AbortController();
-      const deadline = AbortSignal.timeout(ALLIED_REQUEST_TIMEOUT_MS);
-      let pending: Promise<string> | null = null;
-      return Effect.tryPromise({
-        try: (interrupted) => {
-          pending = document(
-            url,
-            AbortSignal.any([lifetime.signal, interrupted, deadline]),
-          );
-          return pending;
-        },
-        catch: (cause) =>
-          carryRejection(
-            cause,
-            AlliedResult.error(
-              "request/body " + url,
-              cause instanceof Error ? cause.message : String(cause),
-            ),
-          ),
-      }).pipe(
-        Effect.ensuring(
-          Effect.promise(async () => {
-            lifetime.abort();
-            // Await release after interruption; preserve the request's original error.
-            if (pending)
-              await pending.then(
-                () => undefined,
-                () => undefined,
-              );
-          }),
+      return transport.open.pipe(
+        ProviderChunkClock.wrapFailure((cause) =>
+          AlliedResult.error("browser session " + url, cause.message),
         ),
-        Effect.timeoutFail({
-          duration: "45 seconds",
-          onTimeout: () =>
-            AlliedResult.error(
-              "request/body " + url,
-              "Combined request and body deadline exceeded 45 seconds",
-            ),
-        }),
+        Effect.flatMap((documents) => readAlliedDocument(url, documents)),
       );
     }),
   ).pipe(
     sharedProviderHostSlot(url),
     Effect.mapError((cause) =>
-      cause instanceof Error
+      cause instanceof Error && !ProviderChunkClock.isDeferral(cause)
         ? AlliedResult.error("shared host " + url, cause.message)
         : cause,
     ),
   );
 }
+
+function readAlliedDocument(url: string, transport: DocumentTransport) {
+  return Effect.suspend(() => {
+    const lifetime = new AbortController();
+    const deadline = AbortSignal.timeout(ALLIED_REQUEST_TIMEOUT_MS);
+    let pending: Promise<string> | null = null;
+    return Effect.tryPromise({
+      try: (interrupted) => {
+        pending = document(
+          url,
+          AbortSignal.any([lifetime.signal, interrupted, deadline]),
+          transport,
+        );
+        return pending;
+      },
+      catch: (cause) =>
+        carryRejection(
+          cause,
+          AlliedResult.error(
+            "request/body " + url,
+            cause instanceof Error ? cause.message : String(cause),
+          ),
+        ),
+    }).pipe(
+      Effect.ensuring(
+        Effect.promise(async () => {
+          lifetime.abort();
+          // Await release after interruption; preserve the request's original error.
+          if (pending)
+            await pending.then(
+              () => undefined,
+              () => undefined,
+            );
+        }),
+      ),
+      Effect.timeoutFail({
+        duration: "45 seconds",
+        onTimeout: () =>
+          AlliedResult.error(
+            "request/body " + url,
+            "Combined request and body deadline exceeded 45 seconds",
+          ),
+      }),
+    );
+  });
+}
+
+/** Cloudflare refuses native requests from Vercel (December 8, 2026), so a
+ * browser session navigates once and reads later documents by same-origin
+ * fetch. It loads nothing else from the site, so every request that reaches
+ * it is a document read inside the gate and shared host slot. */
+export const acquireAlliedBrowser = (sessions: BrowserSessions) =>
+  DocumentTransport.acquireBrowser(sessions, "fetch");
+
+/** Allied's sessions from its provider in `BROWSER_PROVIDERS`, metered
+ * against Allied's Kernel caps in `Database` when that is Kernel. */
+export const alliedSessions = Effect.gen(function* () {
+  return DocumentTransport.meteredSourceSessions(
+    "allied",
+    yield* Config,
+    yield* Database,
+    "none",
+  );
+});

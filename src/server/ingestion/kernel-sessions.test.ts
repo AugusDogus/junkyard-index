@@ -212,7 +212,21 @@ test("sources run headless with direct egress, except U Pull R Parts: headful, w
     vanderhaags: HEADLESS_DIRECT,
     upullitdavie: HEADLESS_DIRECT,
     upullrparts: { mode: "headful", egress: "stealthProxy" },
+    allied: HEADLESS_DIRECT,
   });
+});
+
+test("only Allied's pages replace Kernel's own user agent, which Cloudflare blocks on Allied", () => {
+  const overridden = KERNEL_SOURCES.filter(
+    (source) => KernelSessions.userAgent(source) !== null,
+  );
+  expect(overridden).toEqual(["allied"]);
+  const allied = KernelSessions.userAgent("allied");
+  // Kernel's default, refused on December 9, 2026.
+  expect(allied).not.toBe(
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+  );
+  expect(allied).toContain("Chrome/");
 });
 
 test("a refused create carries Kernel's status, code and message", async () => {
