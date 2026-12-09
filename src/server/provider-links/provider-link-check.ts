@@ -230,7 +230,10 @@ function urlText(page: Extract<FetchedPage, { kind: "page" }>): string {
       return url;
     }
   };
-  return `${decode(page.requestedUrl)} ${decode(page.finalUrl)}`.toLowerCase();
+  // The server never receives a fragment, so server-rendered HTML cannot echo
+  // it. (Page script could, but our links' fragments only name an element.)
+  const sent = (url: string) => decode(url.split("#")[0] ?? url);
+  return `${sent(page.requestedUrl)} ${sent(page.finalUrl)}`.toLowerCase();
 }
 
 /** The model as a page writes it: its first word, or the whole model when

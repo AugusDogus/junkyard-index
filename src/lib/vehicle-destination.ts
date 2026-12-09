@@ -1,5 +1,6 @@
 import { ArioVehicleLink } from "./ario-vehicle-link";
 import { HiddenSources } from "./hidden-source";
+import { UrgVehicleLink } from "./urg-vehicle-link";
 import type { DataSource, SearchVehicle } from "./types";
 import { AutorecyclerYardSearch } from "./autorecycler-yard-search";
 
@@ -202,11 +203,15 @@ function resolve(
     };
   }
   const stored = vehicle.detailsUrl?.trim();
-  // Also corrects Ario links stored before ingestion moved to the yard page.
+  // Also corrects Ario links stored before ingestion moved to the yard page,
+  // and URG vehicle pages that now answer 410 (model page at the vehicle).
   const href =
-    vehicle.source === "autorecycler" && stored
-      ? (ArioVehicleLink.fromLegacy(stored) ?? stored)
-      : stored;
+    stored &&
+    (UrgVehicleLink.fromVehiclePage(stored) ??
+      (vehicle.source === "autorecycler"
+        ? ArioVehicleLink.fromLegacy(stored)
+        : null) ??
+      stored);
   if (!href || !URL.canParse(href) || !/^https?:\/\//i.test(href)) {
     return {
       kind: "unavailable",
