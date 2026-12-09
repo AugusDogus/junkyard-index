@@ -8,7 +8,6 @@ import { DDAUTO_INVENTORY_URL, DDAUTO_YARD } from "./ddauto-yard-metadata";
 
 export type DdautoStatus = "Parts" | "Premium Lot" | "NOT AVAILABLE" | "Killed";
 export interface DdautoRecord {
-  id: string;
   rowId: string;
   year: string;
   make: string;

@@ -1,28 +1,33 @@
 import { z } from "zod";
 import type { DdautoRecord } from "./ddauto-transform";
-import { DDAUTO_DOCUMENT_ROOT } from "./ddauto-yard-metadata";
+import {
+  DDAUTO_APP_ID,
+  DDAUTO_TABLE,
+  DDAUTO_TABLE_ID,
+} from "./ddauto-yard-metadata";
 
 export const DDAUTO_MAX_NATIVE_ROWS = 500;
+const DDAUTO_QUERY_ID = "ddauto-inventory";
+/** The Glide player's unfiltered, unsorted Big Tables query for the table. */
 export const DDAUTO_QUERY_BODY = JSON.stringify({
-  structuredQuery: {
-    from: [{ collectionId: "rows" }],
-    orderBy: [{ field: { fieldPath: "__name__" }, direction: "ASCENDING" }],
-    limit: DDAUTO_MAX_NATIVE_ROWS + 1,
-  },
+  appID: DDAUTO_APP_ID,
+  savedID: { kind: "native-table", value: DDAUTO_TABLE_ID },
+  requests: [
+    {
+      queryID: DDAUTO_QUERY_ID,
+      conditions: [],
+      sort: [],
+      limit: DDAUTO_MAX_NATIVE_ROWS + 1,
+      deviceTzMinutesOffset: 0,
+    },
+  ],
 });
 const scalarSchema = z.union([
+  z.string().max(10_000),
   z
-    .object({ stringValue: z.string().max(10_000) })
-    .strict()
-    .transform((v) => v.stringValue),
-  z
-    .object({ integerValue: z.string().regex(/^-?\d+$/) })
-    .strict()
-    .transform((v) => v.integerValue),
-  z
-    .object({ doubleValue: z.number().finite() })
-    .strict()
-    .transform((v) => String(v.doubleValue)),
+    .number()
+    .finite()
+    .transform((v) => String(v)),
 ]);
 const scalar = (fields: Record<string, unknown>, key: string) => {
   const parsed = scalarSchema.safeParse(fields[key]);
@@ -62,66 +67,71 @@ const equalCounts = (a: Counts, b: Counts) =>
   a.allParts === b.allParts &&
   a.inactive === b.inactive;
 
-/** A single public Firestore query supplies a consistent readTime and no continuation.
- * Request one over the supported bound so a capped response cannot look terminal.
+/** One Glide executeQuery response is the whole table only when it carries no
+ * continuation and returns exactly `numRowsInTable` rows. Request one over the
+ * supported bound so a capped response cannot look terminal.
  * Native make/status totals independently reconcile every nonblank donor row.
  */
 export function parseDdautoRows(
   raw: string,
   colorColumn: "FYX7j" | null = null,
 ) {
-  const entries = z
-    .array(
-      z
-        .object({
-          document: z
-            .object({
-              name: z.string().max(500),
-              fields: z.record(z.unknown()),
-              createTime: z.string().datetime(),
-              updateTime: z.string().datetime(),
-            })
-            .strict(),
-          readTime: z.string().datetime(),
-        })
-        .strict(),
-    )
-    .min(1)
-    .max(DDAUTO_MAX_NATIVE_ROWS + 1)
-    .parse(JSON.parse(raw));
-  if (entries.length > DDAUTO_MAX_NATIVE_ROWS)
+  const [response] = z
+    .object({
+      responses: z.tuple([
+        z
+          .object({
+            kind: z.literal("success"),
+            queryID: z.literal(DDAUTO_QUERY_ID),
+            table: z.object({
+              name: z
+                .object({
+                  name: z.literal(DDAUTO_TABLE),
+                  isSpecial: z.literal(false),
+                })
+                .strict(),
+              rowIDColumn: z.literal("$rowID"),
+            }),
+            rows: z
+              .array(z.record(z.unknown()))
+              .min(1)
+              .max(DDAUTO_MAX_NATIVE_ROWS + 1),
+            numRowsInTable: z.number().int().min(1),
+            version: z.number().int(),
+            tableVersions: z.record(z.number().int()).optional(),
+          })
+          .strict(),
+      ]),
+    })
+    .strict()
+    .parse(JSON.parse(raw)).responses;
+  const entries = response.rows;
+  if (
+    entries.length > DDAUTO_MAX_NATIVE_ROWS ||
+    entries.length !== response.numRowsInTable
+  )
     throw new Error(
-      "DD Auto native table reached the query bound; complete enumeration is unproven",
+      "DD Auto native table reached the query bound or returned a partial page; complete enumeration is unproven",
     );
-  const readTime = entries[0]?.readTime;
   const records: DdautoRecord[] = [];
   const rowIds = new Set<string>();
   const rowIndexes = new Set<string>();
   const controls = new Map<string, Counts>();
   const actual = new Map<string, Counts>();
   const totals = emptyCounts();
-  let previousName = "";
-  for (const entry of entries) {
-    const { name, fields } = entry.document;
-    const id = name.slice((DDAUTO_DOCUMENT_ROOT + "/rows/").length);
+  for (const fields of entries) {
     const rowId = scalar(fields, "$rowID");
     const rowIndex = scalar(fields, "$rowIndex");
     if (
-      entry.readTime !== readTime ||
-      !name.startsWith(DDAUTO_DOCUMENT_ROOT + "/rows/") ||
-      !/^[a-zA-Z0-9]{20}$/.test(id) ||
-      name <= previousName ||
+      typeof fields.$rowID !== "string" ||
       !/^[a-zA-Z0-9_.-]{1,100}$/.test(rowId) ||
       rowIds.has(rowId) ||
+      typeof fields.$rowIndex !== "string" ||
       !/^[a-zA-Z0-9]{1,100}$/.test(rowIndex) ||
       rowIndexes.has(rowIndex) ||
-      !/^\d+$/.test(scalar(fields, "$rowVersion")) ||
       "$deleted" in fields
     )
-      throw new Error(
-        "DD Auto query identity, ordering, deletion state or consistent readTime changed",
-      );
-    previousName = name;
+      throw new Error("DD Auto query row identity or deletion state changed");
     rowIds.add(rowId);
     rowIndexes.add(rowIndex);
     const label = scalar(fields, "jWUbL");
@@ -166,7 +176,7 @@ export function parseDdautoRows(
     )
       continue;
     const status = statusSchema.parse(nativeStatus);
-    records.push({ id, rowId, year, make, model, vin, color, status });
+    records.push({ rowId, year, make, model, vin, color, status });
     const counts = actual.get(make) ?? emptyCounts();
     increment(counts, status);
     actual.set(make, counts);
@@ -193,8 +203,7 @@ export function parseDdautoRows(
     );
   return {
     records,
-    readTime,
-    nativeDocuments: entries.length,
-    blankDocuments: entries.length - records.length,
+    nativeRows: entries.length,
+    blankRows: entries.length - records.length,
   };
 }

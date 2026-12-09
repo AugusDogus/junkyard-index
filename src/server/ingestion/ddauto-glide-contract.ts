@@ -39,7 +39,10 @@ const nativeTableSchema = z.object({
     type: z.literal("Native table"),
     id: z.literal(DDAUTO_TABLE_ID),
     tableName,
-    needsQuery: z.literal(false),
+    // Since Dec 2026 the table lives in Glide Big Tables. The player reads it
+    // only through executeQuery; the old Firestore copy is frozen.
+    needsQuery: z.literal(true),
+    queryType: z.literal("glide-table-on-big-tables"),
   }),
   columns: z.array(z.unknown()).max(100),
 });

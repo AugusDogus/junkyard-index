@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { transformDdautoRecord, type DdautoRecord } from "./ddauto-transform";
 
 const record: DdautoRecord = {
-  id: "07gUGpPf7QxFEWyREQXE",
   rowId: "a.B7sofKhSOec6qXgZZLgzw",
   year: "2007",
   make: "Audi",

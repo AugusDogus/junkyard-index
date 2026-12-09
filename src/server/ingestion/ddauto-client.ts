@@ -118,7 +118,8 @@ export function fetchDdautoCatalog(gate: ProviderRequestGate) {
     yield* parse("published availability contract", () =>
       parseDdautoPublishedApp(published, before.publishedAt),
     );
-    // Read current documents directly. Glide's native GCS baseline omits later updates.
+    // Query the live Big Table. Glide's GCS baseline and the pre-migration
+    // Firestore copy both omit later updates.
     const raw = yield* read(
       DDAUTO_QUERY_URL,
       "application/json",

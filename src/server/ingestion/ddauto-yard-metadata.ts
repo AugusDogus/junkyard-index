@@ -12,13 +12,8 @@ export const DDAUTO_INVENTORY_URL = DDAUTO_APP_ORIGIN + "/dl/17171d";
 export const DDAUTO_APP_ID = "Ws6yVYonyVyaoiyrIvyP";
 export const DDAUTO_TABLE_ID = "hCt5Yx92WXW37h62Gc99";
 export const DDAUTO_TABLE = "native-table-" + DDAUTO_TABLE_ID;
-export const DDAUTO_DOCUMENT_ROOT =
-  "projects/glide-prod/databases/(default)/documents/glide-apps-v4-data/" +
-  DDAUTO_APP_ID +
-  "/tables/_" +
-  DDAUTO_TABLE;
 export const DDAUTO_QUERY_URL =
-  "https://firestore.googleapis.com/v1/" + DDAUTO_DOCUMENT_ROOT + ":runQuery";
+  DDAUTO_APP_ORIGIN + "/api/container/playerFunctionLarge/executeQuery";
 
 // Address and coordinates are published together in the official Wix SEO context.
 export const DDAUTO_YARD = {
