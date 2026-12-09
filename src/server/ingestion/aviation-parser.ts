@@ -239,8 +239,22 @@ export function parseAviationRoot(raw: string): AviationPage {
     throw new Error(
       "Aviation native recent-arrival surface is missing or ambiguous",
     );
-  terminal(regions[0]?.body ?? "");
-  return cards(regions[0]?.body ?? "");
+  const arrivals = regions[0]?.body ?? "";
+  terminal(arrivals);
+  // Since December 8, 2026 the widget can render its native empty result while
+  // model pages still list donors. Only that marker, without cards, is empty.
+  const empty = [...arrivals.matchAll(/(<p\b[^>]*>)([\s\S]*?)<\/p>/gi)].filter(
+    (m) => aviationClass(m[1] ?? "", "aps-la-no-results"),
+  );
+  if (
+    empty.length === 1 &&
+    aviationText(empty[0]?.[2] ?? "") === "No vehicles found." &&
+    aviationDivs(arrivals, "aps-la-card-premium").length === 0
+  )
+    return { records: [], hash: aviationHash([]) };
+  if (empty.length)
+    throw new Error("Aviation recent-arrival empty result is ambiguous");
+  return cards(arrivals);
 }
 
 export function parseAviationContact(raw: string): string {

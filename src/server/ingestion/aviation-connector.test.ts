@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { Effect, Either } from "effect";
 import { soakAviationInventory } from "../../../scripts/soak-aviation";
 import {
@@ -144,6 +145,38 @@ test("Aviation serializes small chunks and quarantines late cross-surface confli
       (url) => url.includes("/inventory/") || url.includes("/images/"),
     ),
   ).toBe(false);
+});
+
+test("Aviation publishes its model census when the root shows no recent arrivals", async () => {
+  const native = transport();
+  native.bodies.set(
+    AVIATION_ROOT,
+    readFileSync(
+      `${import.meta.dir}/aviation-test-fixtures/root-no-arrivals.html`,
+      "utf8",
+    ),
+  );
+  const vehicles: AviationCanonicalVehicle[] = [];
+  let cursor: AviationCursor = AviationCursor.initial;
+  while (cursor.phase !== "complete") {
+    const result = await Effect.runPromise(
+      streamAviationInventoryWithRequestGate(
+        {
+          startCursor: cursor,
+          maxPages: 8,
+          onBatch: (batch) =>
+            Effect.sync(() => {
+              vehicles.push(...batch);
+            }),
+        },
+        gate,
+      ),
+    );
+    cursor = AviationCursorSchema.parse(
+      JSON.parse(JSON.stringify(result.cursor)),
+    );
+  }
+  expect(vehicles).toHaveLength(21);
 });
 
 test("Aviation durable terminal evidence accepts only the closed census cursor of a real crawl", async () => {
