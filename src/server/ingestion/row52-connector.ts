@@ -112,8 +112,10 @@ const Row52ImageSchema = Schema.Struct({
 
 export const Row52VehicleSchema = Schema.Struct({
   id: Schema.Number,
-  vin: Schema.String,
-  modelId: Schema.Number,
+  // Row52 lists some active placeholder vehicles with no VIN or model;
+  // transformRow52Vehicle drops them.
+  vin: Schema.NullOr(Schema.String),
+  modelId: Schema.NullOr(Schema.Number),
   year: Schema.Number,
   locationId: Schema.Number,
   row: Schema.String,
@@ -129,7 +131,7 @@ export const Row52VehicleSchema = Schema.Struct({
   engine: Schema.NullOr(Schema.String),
   trim: Schema.NullOr(Schema.String),
   transmission: Schema.NullOr(Schema.String),
-  model: Schema.optional(Row52ModelSchema),
+  model: Schema.optional(Schema.NullOr(Row52ModelSchema)),
   location: Schema.optional(Row52LocationSchema),
   images: Schema.optional(Schema.Array(Row52ImageSchema)),
 });

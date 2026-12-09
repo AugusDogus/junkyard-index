@@ -254,6 +254,73 @@ describe("Row52 filtered crawl helpers", () => {
     expect(vehicleFilter).toContain("locationId eq 84");
     expect(vehicleFilter).not.toContain("locationId eq 83");
   });
+
+  test("skips a live vehicle with a null VIN and model instead of failing the page", async () => {
+    // Captured from /odata/Vehicles on 2026-12-09 (yard 39, id 7902037).
+    const nullVinVehicle: unknown = await Bun.file(
+      new URL("./fixtures/row52-null-vin-vehicle.json", import.meta.url),
+    ).json();
+    const validVehicle = makeVehicle(39);
+    globalThis.fetch = (async (input) => {
+      const url = new URL(
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url,
+      );
+      if (url.pathname.includes("/odata/Locations/Row52.Search")) {
+        return Response.json({
+          "@odata.context": "test",
+          "@odata.count": 1,
+          value: [
+            {
+              locationId: 39,
+              name: "PICK-n-PULL Antelope",
+              code: "81",
+              address1: "8640 Antelope North Road",
+              address2: null,
+              state: "California",
+              stateAbbreviation: "CA",
+              hours: "9-5",
+              phone: null,
+              city: "Antelope",
+              zipCode: "95843",
+              latitude: 38.71962,
+              longitude: -121.32558,
+              webUrl: null,
+              logoUrl: null,
+              partsPricingUrl: null,
+              isParticipating: true,
+              isPublishable: true,
+            },
+          ],
+        });
+      }
+      if (url.pathname === "/odata/Vehicles") {
+        return Response.json({
+          "@odata.context": "test",
+          "@odata.count": 2,
+          value: [validVehicle, nullVinVehicle],
+        });
+      }
+      throw new Error(`Unexpected Row52 request: ${url.href}`);
+    }) as typeof fetch;
+
+    const batches: string[][] = [];
+    const result = await Effect.runPromise(
+      streamRow52Inventory({
+        onBatch: (vehicles) =>
+          Effect.sync(() => {
+            batches.push(vehicles.map((vehicle) => vehicle.vin));
+          }),
+      }),
+    );
+
+    expect(batches).toEqual([["2MEFM75W4XX703938"]]);
+    expect(result.count).toBe(1);
+    expect(result.status).toBe("complete");
+  });
 });
 
 describe("Row52 durable cursor transitions", () => {
