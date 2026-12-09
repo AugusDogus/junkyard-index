@@ -170,40 +170,96 @@ export const HTP_SUPPLIERS = [
 ] as const satisfies readonly HtpSupplier[];
 
 export const HTP_ORIGIN = "https://www.heavytruckparts.net";
-export function htpStoreUrl(s: HtpSupplier) {
+/** The supplier and store controls every heavytruckparts.net URL carries. */
+export type HtpStoreRef = { readonly supplier: string; readonly store: string };
+export function htpStoreUrl(s: HtpStoreRef) {
   return `${HTP_ORIGIN}/search.php?fltpc=${s.supplier}&store=${s.store}`;
 }
-export function htpCatalogUrl(
-  s: HtpSupplier,
-  direction: "DESC" | "ASC",
-  page: number,
-) {
-  if (!Number.isSafeInteger(page) || page < 1 || page > 80)
-    throw new Error("HTP catalog page must be from 1 through 80");
-  return `${HTP_ORIGIN}/search/Any/Any/Complete-Vehicle?fltpc=${s.supplier}&store=${s.store}&SortBy=year${direction === "ASC" ? "&Order=asc" : ""}${page > 1 ? `&page=${page}` : ""}`;
-}
-/** One native model year sorted by make, in the live Next/Last param order. */
-export function htpYearUrl(
-  s: HtpSupplier,
-  year: string,
-  direction: "DESC" | "ASC",
-  page: number,
-) {
-  if (!/^\d{4}$/.test(year))
-    throw new Error("HTP year fill needs a four-digit native year");
-  if (page !== 1 && page !== 2)
-    throw new Error("HTP year fill page must be 1 or 2");
-  return `${HTP_ORIGIN}/search/Any/Any/Complete-Vehicle?fltpc=${s.supplier}&store=${s.store}&SortBy=make${direction === "ASC" ? "&Order=asc" : ""}&year_start=${year}&year_end=${year}${page > 1 ? `&page=${page}` : ""}`;
-}
+export const HTP_MAX_PAGE = 80;
+/**
+ * The four-digit model years a slice can ask for. The store form offers
+ * 1970-2027, but listings also hold placeholder years: on 2026-12-09 West
+ * Side's 1000-1969 slice held five 1900 items, and American's 2028-9999
+ * slice held four 9999 items and one 2850 item.
+ */
+export const HTP_YEAR_FLOOR = 1000;
+export const HTP_YEAR_CEILING = 9999;
 /** Native make path segment as item URLs spell it, such as "Western-Star-Tr". */
 export const HTP_MAKE_SLUG = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/;
-/** Page 1 of one native model year narrowed to one make path segment. */
-export function htpYearMakeUrl(s: HtpSupplier, year: string, make: string) {
-  if (!/^\d{4}$/.test(year))
-    throw new Error("HTP year fill needs a four-digit native year");
-  if (!HTP_MAKE_SLUG.test(make) || make === "Any")
+/**
+ * One year slice of a supplier's listing: model years `start` through `end`,
+ * optionally narrowed to one native make path segment within a single year.
+ */
+export type HtpSliceQuery = {
+  readonly start: number;
+  readonly end: number;
+  readonly make: string | null;
+};
+function pageSuffix(page: number) {
+  if (!Number.isSafeInteger(page) || page < 1 || page > HTP_MAX_PAGE)
     throw new Error(
-      `HTP make fill needs a native make path segment, not ${JSON.stringify(make)}`,
+      `HTP page must be an integer from 1 through ${HTP_MAX_PAGE}`,
     );
-  return `${HTP_ORIGIN}/search/${make}/Any/Complete-Vehicle?fltpc=${s.supplier}&store=${s.store}&SortBy=make&year_start=${year}&year_end=${year}`;
+  return page > 1 ? `&page=${page}` : "";
+}
+/**
+ * A page of the supplier's unsorted listing. Since 2026-12-05 any SortBy
+ * control truncates the response after its top pagination, so no census URL
+ * carries one.
+ */
+export function htpListingUrl(s: HtpStoreRef, page: number) {
+  return `${HTP_ORIGIN}/search/Any/Any/Complete-Vehicle?fltpc=${s.supplier}&store=${s.store}${pageSuffix(page)}`;
+}
+/** A page of one unsorted year slice, in the live Next/Last param order. */
+export function htpSliceUrl(
+  s: HtpStoreRef,
+  query: HtpSliceQuery,
+  page: number,
+) {
+  const { start, end, make } = query;
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < HTP_YEAR_FLOOR ||
+    end > HTP_YEAR_CEILING ||
+    start > end
+  )
+    throw new Error(
+      `HTP year slice ${start}-${end} is outside ${HTP_YEAR_FLOOR}-${HTP_YEAR_CEILING}`,
+    );
+  if (
+    make !== null &&
+    (start !== end || !HTP_MAKE_SLUG.test(make) || make === "Any")
+  )
+    throw new Error(
+      `HTP make slice needs one year and a native make path segment, not ${JSON.stringify(make)} for ${start}-${end}`,
+    );
+  return `${HTP_ORIGIN}/search/${make ?? "Any"}/Any/Complete-Vehicle?fltpc=${s.supplier}&store=${s.store}&year_start=${start}&year_end=${end}${pageSuffix(page)}`;
+}
+/**
+ * Whether `url` is exactly this supplier's store page, a listing page or a
+ * year slice page. Every client checks this before fetching.
+ */
+export function htpFamilyTarget(url: string, s: HtpStoreRef) {
+  if (url === htpStoreUrl(s)) return true;
+  const page = Number(/[?&]page=(\d+)$/.exec(url)?.[1] ?? "1");
+  if (!Number.isSafeInteger(page) || page < 1 || page > HTP_MAX_PAGE)
+    return false;
+  if (url === htpListingUrl(s, page)) return true;
+  const slice =
+    /^https:\/\/www\.heavytruckparts\.net\/search\/([^/?]+)\/Any\/Complete-Vehicle\?[^#]*&year_start=(\d{4})&year_end=(\d{4})(?:&page=\d+)?$/.exec(
+      url,
+    );
+  if (!slice) return false;
+  const [, segment = "", start = "", end = ""] = slice;
+  const query = {
+    start: Number(start),
+    end: Number(end),
+    make: segment === "Any" ? null : segment,
+  };
+  try {
+    return url === htpSliceUrl(s, query, page);
+  } catch {
+    return false;
+  }
 }

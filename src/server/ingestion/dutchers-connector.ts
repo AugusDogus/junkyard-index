@@ -6,7 +6,7 @@ import {
   fetchDutchersPage,
 } from "./dutchers-client";
 import { DutchersCursor, dutchersPageControl } from "./dutchers-cursor";
-import { parseDutchersCatalog } from "./dutchers-parser";
+import { DUTCHERS_SOURCE, parseDutchersPage } from "./dutchers-parser";
 import { parseDutchersScope, parseDutchersStore } from "./dutchers-scope";
 import {
   dutchersExtent,
@@ -14,12 +14,11 @@ import {
   dutchersSnapshot,
   type DutchersCanonicalVehicle,
 } from "./dutchers-snapshot";
-import { HtpListing } from "./heavytruckparts-listing";
+import { HtpStoreCensus } from "./heavytruckparts-store-census";
 import {
   DUTCHERS_SCOPE,
   DUTCHERS_STORE,
   DUTCHERS_YARD,
-  dutchersCatalogUrl,
 } from "./dutchers-yard-metadata";
 
 interface DutchersOptions<E, R> {
@@ -117,32 +116,36 @@ export function streamDutchersInventoryWithRequestGate<E, R>(
         case "closing": {
           const control = dutchersPageControl(current.pages);
           const raw = yield* readPage(
-            dutchersCatalogUrl(control.direction, control.page),
+            HtpStoreCensus.url(DUTCHERS_SOURCE, control),
           );
-          cursor = yield* dutchersValidated("dual-sort census", () => {
-            const page = parseDutchersCatalog(
-              raw,
-              control.direction,
-              control.page,
-              current.total,
-            );
-            const pages = [...current.pages, page];
-            const done = HtpListing.next(pages) === null;
-            if (current.phase === "opening")
-              return DutchersCursor.checkpoint(
-                done
-                  ? { ...current, phase: "closing", opening: pages, pages: [] }
-                  : { ...current, pages },
-              );
-            if (!done) return DutchersCursor.checkpoint({ ...current, pages });
-            const { pages: _prior, ...rest } = current;
-            void _prior;
-            return DutchersCursor.checkpoint({
-              ...rest,
-              phase: "store-closing",
-              closing: pages,
-            });
-          });
+          cursor = yield* dutchersValidated(
+            "listing and year slice census",
+            () => {
+              const page = parseDutchersPage(raw, control);
+              const pages = [...current.pages, page];
+              const done = HtpStoreCensus.next(pages, DUTCHERS_SOURCE) === null;
+              if (current.phase === "opening")
+                return DutchersCursor.checkpoint(
+                  done
+                    ? {
+                        ...current,
+                        phase: "closing",
+                        opening: pages,
+                        pages: [],
+                      }
+                    : { ...current, pages },
+                );
+              if (!done)
+                return DutchersCursor.checkpoint({ ...current, pages });
+              const { pages: _prior, ...rest } = current;
+              void _prior;
+              return DutchersCursor.checkpoint({
+                ...rest,
+                phase: "store-closing",
+                closing: pages,
+              });
+            },
+          );
           break;
         }
         case "store-closing": {

@@ -11,25 +11,19 @@ import {
 } from "./heavytruckparts-client";
 import {
   HeavytruckpartsCursor,
-  htpNextFill,
   type HtpCursor,
 } from "./heavytruckparts-cursor";
 import {
   HTP_SUPPLIERS,
-  htpStoreUrl,
-  htpCatalogUrl,
-  HTP_MAKE_SLUG,
-  htpYearMakeUrl,
-  htpYearUrl,
+  htpFamilyTarget,
 } from "./heavytruckparts-yard-metadata";
-import {
-  parseHtpCatalog,
-  parseHtpStore,
-  parseHtpYearFill,
-} from "./heavytruckparts-catalog";
+import { parseHtpPage, parseHtpStore } from "./heavytruckparts-catalog";
 import { htpSnapshot, type HtpVehicle } from "./heavytruckparts-snapshot";
-import { HtpCensusDrift, htpExtent } from "./heavytruckparts-census";
-import { HtpListing } from "./heavytruckparts-listing";
+import {
+  HtpCensusDrift,
+  htpExtent,
+  htpNextTarget,
+} from "./heavytruckparts-census";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 
 export class HeavytruckpartsProviderError extends Error {
@@ -60,27 +54,7 @@ const attempt = <A>(operation: string, run: () => A) =>
   });
 const pass: ProviderRequestGate = (request) => request;
 export function fetchHtpPage(url: string, gate: ProviderRequestGate = pass) {
-  const year = /[?&]year_start=(\d{4})&/.exec(url)?.[1];
-  const make =
-    /^https:\/\/www\.heavytruckparts\.net\/search\/([^/?]+)\/Any\//.exec(
-      url,
-    )?.[1];
-  const supplier = HTP_SUPPLIERS.find(
-    (s) =>
-      url === htpStoreUrl(s) ||
-      (year !== undefined &&
-        make !== undefined &&
-        make !== "Any" &&
-        HTP_MAKE_SLUG.test(make) &&
-        url === htpYearMakeUrl(s, year, make)) ||
-      (["DESC", "ASC"] as const).some(
-        (direction) =>
-          Array.from({ length: 80 }, (_, i) =>
-            htpCatalogUrl(s, direction, i + 1),
-          ).includes(url) ||
-          (year !== undefined && url === htpYearUrl(s, year, direction, 1)),
-      ),
-  );
+  const supplier = HTP_SUPPLIERS.find((s) => htpFamilyTarget(url, s));
   if (!supplier)
     return Effect.fail(
       new HeavytruckpartsProviderError(
@@ -114,55 +88,43 @@ export function htpAdvance(cursor: HtpCursor, raw: string): HtpCursor {
     bytes: cursor.bytes + bytes,
     startedAt: cursor.startedAt || Date.now(),
   };
-  switch (cursor.phase) {
+  switch (next.phase) {
     case "store-opening":
       return HeavytruckpartsCursor.checkpoint({
         ...next,
-        phase: "catalog",
+        phase: "census",
         total: parseHtpStore(raw, s),
         pages: [],
       });
-    case "catalog": {
-      const control = HtpListing.next(cursor.pages);
-      if (!control) throw new Error("HTP catalog frontier exhausted");
-      const pages = [
-        ...cursor.pages,
-        parseHtpCatalog(raw, s, control.direction, control.page, cursor.total),
-      ];
-      if (HtpListing.next(pages))
+    case "census":
+    case "closing": {
+      const target = htpNextTarget(s, next.pages);
+      if (!target) throw new Error("HTP census frontier exhausted");
+      const pages = [...next.pages, parseHtpPage(raw, s, target)];
+      if (htpNextTarget(s, pages))
         return HeavytruckpartsCursor.checkpoint({ ...next, pages });
-      return HeavytruckpartsCursor.checkpoint({
-        ...next,
-        pages,
-        fills: [],
-        phase: htpNextFill(s, pages, []) ? "year-fill" : "store-closing",
-      });
-    }
-    case "year-fill": {
-      const control = htpNextFill(s, cursor.pages, cursor.fills);
-      if (!control) throw new Error("HTP year-fill frontier exhausted");
-      const fills = [...cursor.fills, parseHtpYearFill(raw, s, control)];
-      return HeavytruckpartsCursor.checkpoint({
-        ...next,
-        fills,
-        phase: htpNextFill(s, cursor.pages, fills)
-          ? "year-fill"
-          : "store-closing",
-      });
+      const { pages: _pages, ...rest } = next;
+      void _pages;
+      return HeavytruckpartsCursor.checkpoint(
+        rest.phase === "census"
+          ? { ...rest, phase: "closing", opening: pages, pages: [] }
+          : { ...rest, phase: "store-closing", closing: pages },
+      );
     }
     case "store-closing": {
-      if (parseHtpStore(raw, s) !== cursor.total)
+      if (parseHtpStore(raw, s) !== next.total)
         throw new HtpCensusDrift(`HTP ${s.code} closing store count changed`);
-      // The counter held through the census, so a listing that still sits
-      // more than its tolerance from it is not turnover.
-      htpExtent(s, cursor.pages, cursor.total);
+      // The counter held through both censuses, so a listing that still
+      // sits more than its tolerance from it is not turnover.
+      htpExtent(s, next.opening, next.total);
+      htpExtent(s, next.closing, next.total);
       const completed = [
-        ...cursor.completed,
+        ...next.completed,
         {
           code: s.code,
-          total: cursor.total,
-          pages: cursor.pages,
-          fills: cursor.fills,
+          total: next.total,
+          opening: next.opening,
+          closing: next.closing,
         },
       ];
       const common = {

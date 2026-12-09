@@ -32,9 +32,11 @@ describe("inventory checkpoint fingerprint", () => {
     ).toBe("81724db4");
     expect(HollanderstoresCursor.initial().scope).toBe("3548ddf2");
     expect(HollanderstoresCursor.initial().checksum).toBe("8412e6e5");
-    // The HTP scope binds the supplier roster, so a roster change moves it.
-    expect(HeavytruckpartsCursor.initial().scope).toBe("bd65a259");
-    expect(HeavytruckpartsCursor.initial().checksum).toBe("561abaee");
+    // The HTP scope binds the supplier roster and census protocol, so a
+    // roster or protocol change moves it (v4: opening and closing censuses
+    // of the unsorted listing and slices).
+    expect(HeavytruckpartsCursor.initial().scope).toBe("caac0297");
+    expect(HeavytruckpartsCursor.initial().checksum).toBe("3ab7fdf6");
   });
 
   test("matches the code-point loop on surrogate pairs and lone halves", () => {

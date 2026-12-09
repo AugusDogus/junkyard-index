@@ -2,33 +2,37 @@ import { z } from "zod";
 import {
   HTP_SUPPLIERS,
   type HtpSupplier,
-  htpCatalogUrl,
   htpStoreUrl,
-  htpYearMakeUrl,
-  htpYearUrl,
 } from "./heavytruckparts-yard-metadata";
 import {
-  htpFillMake,
+  HtpCensusDrift,
+  htpNextTarget,
   htpPageSchema,
   htpRoster,
-  htpYearPageSchema,
-  htpYearPlan,
   type HtpPage,
-  type HtpYearPage,
 } from "./heavytruckparts-census";
-import { HtpListing } from "./heavytruckparts-listing";
+import { htpStoreSource } from "./heavytruckparts-catalog";
+import { HtpStoreCensus } from "./heavytruckparts-store-census";
 // Pure corruption check, safe for Workflow cursor imports.
 import { inventoryCheckpointFingerprint as hash } from "./inventory-checkpoint-fingerprint";
 
 export const HTP_MAX_CURSOR_BYTES = 8 * 1024 * 1024;
-const scope = hash([HTP_SUPPLIERS, "salvage-only-dual-sort-year-make-fill-v3"]);
+// v4: opening and closing censuses of the unsorted listing plus year slices,
+// since SortBy truncates (2026-12-05).
+const scope = hash([
+  HTP_SUPPLIERS,
+  "salvage-only-unsorted-listing-year-slices-open-close-v4",
+]);
+/** Pages one census of one supplier may read. */
+const MAX_PAGES = 160;
 const totalSchema = z.number().int().min(1).max(2000);
+const pagesSchema = z.array(z.unknown()).max(MAX_PAGES);
 const censusSchema = z
   .object({
     code: z.string(),
     total: totalSchema,
-    pages: z.array(z.unknown()).max(160),
-    fills: z.array(z.unknown()).max(160),
+    opening: pagesSchema,
+    closing: pagesSchema,
   })
   .strict();
 const common = {
@@ -50,18 +54,18 @@ const schema = z.discriminatedUnion("phase", [
   z
     .object({
       ...common,
-      phase: z.literal("catalog"),
+      phase: z.literal("census"),
       total: totalSchema,
-      pages: z.array(z.unknown()).max(160),
+      pages: pagesSchema,
     })
     .strict(),
   z
     .object({
       ...common,
-      phase: z.literal("year-fill"),
+      phase: z.literal("closing"),
       total: totalSchema,
-      pages: z.array(z.unknown()).max(160),
-      fills: z.array(z.unknown()).max(160),
+      opening: pagesSchema,
+      pages: pagesSchema,
     })
     .strict(),
   z
@@ -69,8 +73,8 @@ const schema = z.discriminatedUnion("phase", [
       ...common,
       phase: z.literal("store-closing"),
       total: totalSchema,
-      pages: z.array(z.unknown()).max(160),
-      fills: z.array(z.unknown()).max(160),
+      opening: pagesSchema,
+      closing: pagesSchema,
     })
     .strict(),
   z.object({ ...common, phase: z.literal("ready") }).strict(),
@@ -79,24 +83,26 @@ const schema = z.discriminatedUnion("phase", [
 export type HtpCensus = {
   code: string;
   total: number;
-  pages: HtpPage[];
-  fills: HtpYearPage[];
+  opening: HtpPage[];
+  closing: HtpPage[];
 };
+type State = z.infer<typeof schema>;
 // Keep the discriminated union explicit when replacing boundary-unknown pages.
 type Parsed =
+  | (Omit<Extract<State, { phase: "census" }>, "completed" | "pages"> & {
+      completed: HtpCensus[];
+      pages: HtpPage[];
+    })
   | (Omit<
-      Extract<z.infer<typeof schema>, { phase: "catalog" }>,
-      "completed" | "pages"
-    > & { completed: HtpCensus[]; pages: HtpPage[] })
+      Extract<State, { phase: "closing" }>,
+      "completed" | "opening" | "pages"
+    > & { completed: HtpCensus[]; opening: HtpPage[]; pages: HtpPage[] })
   | (Omit<
-      Extract<z.infer<typeof schema>, { phase: "year-fill" | "store-closing" }>,
-      "completed" | "pages" | "fills"
-    > & { completed: HtpCensus[]; pages: HtpPage[]; fills: HtpYearPage[] })
+      Extract<State, { phase: "store-closing" }>,
+      "completed" | "opening" | "closing"
+    > & { completed: HtpCensus[]; opening: HtpPage[]; closing: HtpPage[] })
   | (Omit<
-      Exclude<
-        z.infer<typeof schema>,
-        { phase: "catalog" | "year-fill" | "store-closing" }
-      >,
+      Exclude<State, { phase: "census" | "closing" | "store-closing" }>,
       "completed"
     > & { completed: HtpCensus[] });
 export type HtpCursor = Parsed & { checksum: string };
@@ -105,45 +111,41 @@ function supplier(index: number): HtpSupplier {
   if (!s) throw new Error("HTP checkpoint exceeds configured supplier order");
   return s;
 }
-/** The next single-year fill once both year orders are complete. */
-export function htpNextFill(
-  s: HtpSupplier,
-  pages: readonly HtpPage[],
-  fills: readonly HtpYearPage[],
-) {
-  return htpYearPlan(s, pages)[fills.length] ?? null;
-}
-function parsePages(raw: readonly unknown[], s: HtpSupplier): HtpPage[] {
-  const pages = raw.map((p) => htpPageSchema(s).parse(p));
-  if (!HtpListing.follows(pages))
-    throw new Error(`HTP ${s.code} checkpoint lost its exact page frontier`);
-  return pages;
-}
-function parseFills(
+/**
+ * A supplier's census pages, in the exact order the census reads them;
+ * `complete` also requires the census to reconcile.
+ */
+function parsePages(
   raw: readonly unknown[],
   s: HtpSupplier,
-  pages: readonly HtpPage[],
   complete: boolean,
-): HtpYearPage[] {
-  const fills = raw.map((p) => htpYearPageSchema(s).parse(p));
-  const plan = htpYearPlan(s, pages);
+): HtpPage[] {
+  const pages = raw.map((p) => htpPageSchema(s).parse(p));
+  if (complete) htpRoster(s, pages);
+  else if (!htpNextTarget(s, pages))
+    throw new Error(`HTP ${s.code} census frontier is already exhausted`);
+  return pages;
+}
+/**
+ * Both complete censuses of a supplier, which must hold the same items with
+ * the same details, compared as sets sorted by item. Turnover between them
+ * is drift, so the day retries.
+ */
+export function htpClosedCensuses(
+  s: HtpSupplier,
+  rawOpening: readonly unknown[],
+  rawClosing: readonly unknown[],
+) {
+  const opening = parsePages(rawOpening, s, true),
+    closing = parsePages(rawClosing, s, true);
   if (
-    fills.length > plan.length ||
-    fills.some((f, i) => {
-      const e = plan[i];
-      return (
-        !e ||
-        f.year !== e.year ||
-        f.direction !== e.direction ||
-        f.make !== htpFillMake(e)
-      );
-    })
+    JSON.stringify(htpRoster(s, opening)) !==
+    JSON.stringify(htpRoster(s, closing))
   )
-    throw new Error(
-      `HTP ${s.code} checkpoint lost its exact year-fill frontier`,
+    throw new HtpCensusDrift(
+      `HTP ${s.code} closing census holds different items than the opening census`,
     );
-  if (complete) htpRoster(s, pages, fills);
-  return fills;
+  return { opening, closing };
 }
 function checkpoint(input: unknown): HtpCursor {
   const state = schema.parse(input);
@@ -151,33 +153,31 @@ function checkpoint(input: unknown): HtpCursor {
     const s = supplier(i);
     if (c.code !== s.code)
       throw new Error("HTP checkpoint changed supplier order");
-    const pages = parsePages(c.pages, s);
-    return { ...c, pages, fills: parseFills(c.fills, s, pages, true) };
+    return { ...c, ...htpClosedCensuses(s, c.opening, c.closing) };
   });
   let parsed: Parsed,
     requests = completed.reduce(
-      (sum, c) => sum + 2 + c.pages.length + c.fills.length,
+      (sum, c) => sum + 2 + c.opening.length + c.closing.length,
       0,
     );
-  if (state.phase === "catalog") {
-    const pages = parsePages(state.pages, supplier(completed.length));
-    if (!HtpListing.next(pages))
-      throw new Error("HTP catalog frontier is already exhausted");
+  if (state.phase === "census") {
+    const pages = parsePages(state.pages, supplier(completed.length), false);
     parsed = { ...state, completed, pages };
     requests += 1 + pages.length;
-  } else if (state.phase === "year-fill" || state.phase === "store-closing") {
+  } else if (state.phase === "closing") {
     const s = supplier(completed.length);
-    const pages = parsePages(state.pages, s);
-    const fills = parseFills(
-      state.fills,
-      s,
-      pages,
-      state.phase === "store-closing",
+    const opening = parsePages(state.opening, s, true),
+      pages = parsePages(state.pages, s, false);
+    parsed = { ...state, completed, opening, pages };
+    requests += 1 + opening.length + pages.length;
+  } else if (state.phase === "store-closing") {
+    const closed = htpClosedCensuses(
+      supplier(completed.length),
+      state.opening,
+      state.closing,
     );
-    if (state.phase === "year-fill" && !htpNextFill(s, pages, fills))
-      throw new Error("HTP year-fill frontier is already exhausted");
-    parsed = { ...state, completed, pages, fills };
-    requests += 1 + pages.length + fills.length;
+    parsed = { ...state, completed, ...closed };
+    requests += 1 + closed.opening.length + closed.closing.length;
   } else {
     parsed = { ...state, completed };
     if (
@@ -237,17 +237,10 @@ export const HeavytruckpartsCursor = {
   serialize: (cursor: HtpCursor) => JSON.stringify(parse(cursor)),
   nextUrl(cursor: HtpCursor): string {
     const s = supplier(cursor.completed.length);
-    if (cursor.phase === "catalog") {
-      const next = HtpListing.next(cursor.pages);
-      if (!next) throw new Error("HTP catalog frontier exhausted");
-      return htpCatalogUrl(s, next.direction, next.page);
-    }
-    if (cursor.phase === "year-fill") {
-      const next = htpNextFill(s, cursor.pages, cursor.fills);
-      if (!next) throw new Error("HTP year-fill frontier exhausted");
-      return next.kind === "year"
-        ? htpYearUrl(s, next.year, next.direction, 1)
-        : htpYearMakeUrl(s, next.year, next.make);
+    if (cursor.phase === "census" || cursor.phase === "closing") {
+      const next = htpNextTarget(s, cursor.pages);
+      if (!next) throw new Error("HTP census frontier exhausted");
+      return HtpStoreCensus.url(htpStoreSource(s), next);
     }
     if (cursor.phase === "store-opening" || cursor.phase === "store-closing")
       return htpStoreUrl(s);

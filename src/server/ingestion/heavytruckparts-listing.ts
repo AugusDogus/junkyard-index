@@ -16,6 +16,12 @@
  * listing is the authority; a listing within `storeTolerance` of the counter
  * is accepted with a warning naming both counts and the last page, and a
  * larger difference is rejected.
+ *
+ * Since 2026-12-05 every request with SortBy (year or make) stops right after
+ * the top pagination: HTTP 200, no rows and no closing </html>. The unsorted
+ * listing still renders, so it is now the only listing read, and the same
+ * pagination rules hold for it: on 2026-12-09 West Side's store page counted
+ * 627 and its unsorted page 1 linked Last to page 26, whose page held 2 items.
  */
 
 /**
@@ -28,12 +34,10 @@ export class HtpCensusDrift extends Error {
   readonly tag = "HtpCensusDrift";
 }
 
-export type HtpDirection = "DESC" | "ASC";
-/** A catalog page URL for one year order. Throws for pages the query cannot have. */
-export type HtpPageUrl = (direction: HtpDirection, page: number) => string;
-/** One parsed catalog page and the pagination it published. */
+/** A listing page URL. Throws for pages the query cannot have. */
+export type HtpPageUrl = (page: number) => string;
+/** One parsed listing page and the pagination it published. */
 export type HtpListingPage = {
-  direction: HtpDirection;
   page: number;
   /** Whether the page links Next to the following page. */
   next: boolean;
@@ -52,7 +56,7 @@ function storeTolerance(store: number) {
   return Math.max(5, Math.ceil((store * 2) / 100));
 }
 
-function pageNumber(url: (page: number) => string, href: string) {
+function pageNumber(url: HtpPageUrl, href: string) {
   for (let n = 1; n <= 80; n++) {
     let candidate: string;
     try {
@@ -68,22 +72,19 @@ function pageNumber(url: (page: number) => string, href: string) {
 /**
  * Checks one page's Next and Last links against its card count, and returns
  * the pagination it published. Pages before the end hold 25 items and link
- * Next to the following page; the page without Next ends its year order, and
- * may be empty only after a full page. A Last link must target another page
- * of the same query; `extent` checks its target once the closing store read
- * confirms the counter.
+ * Next to the following page; the page without Next ends the query, and may
+ * be empty only after a full page. A Last link must target another page of
+ * the same query; `extent` checks its target. Whether an empty page 1 is
+ * acceptable depends on the query, so callers check that.
  */
 function controls(input: {
   label: string;
-  direction: HtpDirection;
   page: number;
   items: number;
-  store: number;
   anchors: readonly { href: string; text: string }[];
   url: HtpPageUrl;
 }): Pick<HtpListingPage, "next" | "last"> {
-  const { label, direction, page, items, store, anchors } = input;
-  const url = (n: number) => input.url(direction, n);
+  const { label, page, items, anchors, url } = input;
   const links = (text: string) =>
     new Set(anchors.filter((a) => a.text === text).map((a) => a.href));
   const nexts = links("Next"),
@@ -104,75 +105,84 @@ function controls(input: {
       : null;
   if (lasts.size > 0 && (last === null || last === page))
     throw new Error(
-      `${label} Last pagination disagrees with page ${page} at ${url(page)}: expected one link to another page of this listing`,
+      `${label} Last pagination disagrees with page ${page} at ${url(page)}: expected one link to another page of this query`,
     );
   const next = nexts.size > 0;
-  if (items === 0 && page === 1)
-    throw new Error(
-      `${label} page 1 lists no items, though its store page counts ${store}`,
-    );
   if (next && items !== PAGE_SIZE)
     throw new Error(
       `${label} page ${page} at ${url(page)} lists ${items} items and links Next; a page before the last must hold ${PAGE_SIZE}`,
     );
+  // The site links Next from every full page, even the last one, so a full
+  // page without Next cannot be told from a query cut short.
+  if (!next && items === PAGE_SIZE)
+    throw new Error(
+      `${label} page ${page} at ${url(page)} lists ${PAGE_SIZE} items without a Next link to page ${page + 1}`,
+    );
   return { next, last };
 }
 
-/** The next page to read: through DESC, then ASC, each until its Next stops. */
-function next(
-  pages: readonly HtpListingPage[],
-): { direction: HtpDirection; page: number } | null {
+/** The next page of one query: page 1, then each page its Next links to. */
+function next(pages: readonly HtpListingPage[]): number | null {
   const prior = pages.at(-1);
-  if (!prior) return { direction: "DESC", page: 1 };
-  if (prior.next) return { direction: prior.direction, page: prior.page + 1 };
-  return prior.direction === "DESC" ? { direction: "ASC", page: 1 } : null;
-}
-
-/** Whether `pages` is exactly the sequence `next` reads, with sound pages. */
-function follows(pages: readonly HtpListingPage[]) {
-  return pages.every((p, i) => {
-    const expected = next(pages.slice(0, i));
-    return (
-      expected !== null &&
-      p.direction === expected.direction &&
-      p.page === expected.page &&
-      (p.next
-        ? p.records.length === PAGE_SIZE
-        : p.records.length > 0 || p.page > 1)
-    );
-  });
+  if (!prior) return 1;
+  return prior.next ? prior.page + 1 : null;
 }
 
 /**
- * The item count both complete year orders list, from their own pagination
- * alone. Missing pages fail as structure; orders that list different counts
- * fail as catalog drift.
+ * Whether `pages` is exactly the page chain `next` reads, with sound pages.
+ * Only page 1 or a page after a full page may be empty; whether page 1 may
+ * be empty is the query's concern.
  */
-function orders(pages: readonly HtpListingPage[], label: string) {
-  if (!follows(pages) || next(pages) !== null)
-    throw new Error(
-      `${label} census lost a native page in one of its two year orders`,
-    );
-  const [desc, asc] = (["DESC", "ASC"] as const).map((direction) =>
-    pages
-      .filter((p) => p.direction === direction)
-      .reduce((sum, p) => sum + p.records.length, 0),
+function follows(pages: readonly HtpListingPage[]) {
+  return pages.every(
+    (p, i) =>
+      p.page === i + 1 &&
+      (i === 0 || pages[i - 1]?.next === true) &&
+      (!p.next || p.records.length === PAGE_SIZE),
   );
-  if (desc === undefined || asc === undefined)
-    throw new Error(`${label} census lost a year order`);
-  if (desc !== asc)
-    throw new HtpCensusDrift(
-      `${label} year orders list ${desc} and ${asc} items`,
-    );
-  return desc;
 }
 
 /**
- * `orders`, cross-checked against the store counter. Run it only once a
- * closing store read matches `store`: a counter that moved during the census
- * is drift, but a counter that held and still sits more than `storeTolerance`
- * from the listing, or a Last link to neither the listing's nor the counter's
- * last page, fails with both counts for the day.
+ * The rows a complete query lists, from its own pagination alone. Offset
+ * pages may repeat one item and skip another (see `HtpStoreCensus`), so this
+ * counts rows, not distinct items. Every page but the last holds 25, so the
+ * row count is the query's own item count.
+ */
+function rows(pages: readonly HtpListingPage[], label: string) {
+  if (!follows(pages) || next(pages) !== null)
+    throw new Error(`${label} census lost a native page of its listing`);
+  return pages.reduce((sum, p) => sum + p.records.length, 0);
+}
+
+/**
+ * Checks a complete query's Last links: each must target the query's own
+ * last page, or `counted` when another count, such as the store counter, is
+ * consistent with the observed pages.
+ */
+function lastLinks(
+  pages: readonly HtpListingPage[],
+  label: string,
+  url: HtpPageUrl,
+  counted: number | null,
+) {
+  const items = rows(pages, label),
+    listed = Math.max(1, Math.ceil(items / PAGE_SIZE));
+  const stray = pages.find(
+    (p) => p.last !== null && p.last !== listed && p.last !== counted,
+  );
+  if (stray)
+    throw new Error(
+      `${label} Last pagination disagrees with the listing${counted === null ? "" : " and the store count"}: page ${stray.page} at ${url(stray.page)} links Last to page ${stray.last}, but ${items} listed items end on page ${listed}${counted === null ? "" : ` and the counted items on page ${counted}`}`,
+    );
+  return items;
+}
+
+/**
+ * The unsorted listing's row count, cross-checked against the store counter.
+ * Run it only once a closing store read matches `store`: a counter that
+ * moved during the census is drift, but a counter that held and still sits
+ * more than `storeTolerance` from the listing, or a Last link to neither the
+ * listing's nor the counter's last page, fails with both counts for the day.
  */
 function extent(
   pages: readonly HtpListingPage[],
@@ -180,22 +190,14 @@ function extent(
   label: string,
   url: HtpPageUrl,
 ): HtpListingExtent {
-  const items = orders(pages, label);
-  // Last links target the listing's last page; the counter's is consistent
-  // with the observed pages too.
-  const listed = Math.ceil(items / PAGE_SIZE),
-    counted = Math.max(1, Math.ceil(store / PAGE_SIZE));
-  const stray = pages.find(
-    (p) => p.last !== null && p.last !== listed && p.last !== counted,
+  const items = lastLinks(
+    pages,
+    label,
+    url,
+    Math.max(1, Math.ceil(store / PAGE_SIZE)),
   );
-  if (stray)
-    throw new Error(
-      `${label} Last pagination disagrees with the listing and the store count: ${stray.direction} page ${stray.page} at ${url(stray.direction, stray.page)} links Last to page ${stray.last}, but ${items} listed items end on page ${listed} and ${store} counted items on page ${counted}`,
-    );
-  const end =
-    pages.filter((p) => p.direction === "DESC" && p.records.length > 0).at(-1)
-      ?.page ?? 1;
-  const through = url("DESC", end);
+  const end = pages.filter((p) => p.records.length > 0).at(-1)?.page ?? 1;
+  const through = url(end);
   const tolerance = storeTolerance(store),
     counts = `${label} store page counts ${store} items, but the listing holds ${items} through ${through}`;
   if (Math.abs(items - store) > tolerance)
@@ -217,6 +219,7 @@ export const HtpListing = {
   controls,
   next,
   follows,
-  orders,
+  rows,
+  lastLinks,
   extent,
 } as const;
