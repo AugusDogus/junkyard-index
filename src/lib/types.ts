@@ -206,8 +206,8 @@ export interface Row52Image {
 
 export interface Row52Vehicle {
   id: number;
-  vin: string;
-  modelId: number;
+  vin: string | null;
+  modelId: number | null;
   year: number;
   locationId: number;
   row: string;
@@ -223,7 +223,7 @@ export interface Row52Vehicle {
   engine: string | null;
   trim: string | null;
   transmission: string | null;
-  model?: Row52Model;
+  model?: Row52Model | null;
   location?: Row52Location;
   images?: Row52Image[];
 }
