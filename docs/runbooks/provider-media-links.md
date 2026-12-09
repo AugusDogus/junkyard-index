@@ -46,6 +46,18 @@ establish production deployment verification. Counts and timings are observation
 - This is a link capability defect, not evidence that a vehicle is missing.
   Missing status still depends on accepted ingestion results.
 
+## URG donor pages gone (December 9, 2026)
+
+- Since December 8, 2026, Calton, Central, Aviation, Scott's and Jim's Import
+  answer every stored `/<parts|used-parts>/<MAKE>/<MODEL>/<STOCK>/<YEAR>` donor
+  page with 410 ("That part has been sold"), including donors their model pages
+  still list. Their own "See Parts" buttons hit the same 410.
+- The model page `/<prefix>/<MAKE>/<MODEL>/` still lists each donor as a card
+  whose `id` is its stock number, with its VIN. `UrgDonorLink.modelCard` maps
+  stored donor links to `<model page>#<STOCK>` at render time, labelled
+  **View matching inventory**, so indexed vehicles and queued alerts need no
+  reindex. `urgiis` tenants still serve donor pages and keep their links.
+
 ## iPull-uPull enrichment
 
 Primary runbook: [independent yard ingestion](independent-yard-ingestion.md).

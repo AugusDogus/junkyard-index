@@ -178,7 +178,6 @@ describe("manual provider destinations across search, durable alerts and present
       "rustyhook",
       "http://salvage.rustyhooktowing.com/index.php?E=Detail&ID=25",
     ],
-    ["aviation", "https://aviationauto.com/used-parts/ACURA/ILX/RR116/2020"],
     ["chaz", "https://www.chazsauto.com/parts/MITSUBISHI/MIRAGE/HXY070/2017"],
     ["citymotors", "https://citymotorsparts.com/cars/2025-bmw-m2-2/"],
     ["cars4parts", "https://cars4parts.carzrus1.com/inventory/quest/"],
@@ -198,7 +197,6 @@ describe("manual provider destinations across search, durable alerts and present
     ],
     ["oemgarage", "https://oe-mgarage.com/collections/donor-636"],
     ["allied", "https://alliedautowrecking.com/parts/HONDA/CIVIC/21D078/2017"],
-    ["jimsimport", "https://jimsimport.com/used-parts/ACURA/ILX/21F104/2020"],
     [
       "lonestarimports",
       "https://www.lonestarimport.com/new-arrivals?stock=LS11016",
@@ -229,7 +227,6 @@ describe("manual provider destinations across search, durable alerts and present
     ],
     ["clearsalvage", "https://clearsalvage.com/inventory/ford/"],
     ["aplus", "https://aplusauto.parts/parts/ACURA/ILX/ST1/2003"],
-    ["central", "https://centralautoliq.com/used-parts/ACURA/ILX/ST1/2003"],
     ["coutu", "https://www.truckcountry.us/browse/vehicle/fixture"],
     ["kodak", "https://kodakauto.co/pull-a-part"],
     ["six03", "https://603autosalvage.com/parts-vehicles/2020-honda-civic/"],
@@ -785,5 +782,80 @@ describe("Ario vehicle links", () => {
     expect(
       VehicleDestination.resolve({ source: "autorecycler", detailsUrl }),
     ).toMatchObject({ kind: "inventory", href: detailsUrl });
+  });
+});
+
+// Captured 2026-12-09: each stored donor page answers 410 ("That part has been
+// sold") while the model page lists the donor as
+// `<div id="<stock>" class="aps-la-card-premium">` with its VIN.
+describe("URG donor links", () => {
+  test.each([
+    [
+      "calton",
+      "https://caltonautoparts.com/parts/DODGE/DODGE_1500_PICKUP/F02014/2016",
+      "https://caltonautoparts.com/parts/DODGE/DODGE_1500_PICKUP/#F02014",
+    ],
+    [
+      "central",
+      "https://centralautoliq.com/used-parts/DODGE/DODGE_1500_PICKUP/HA4317/2014",
+      "https://centralautoliq.com/used-parts/DODGE/DODGE_1500_PICKUP/#HA4317",
+    ],
+    [
+      "aviation",
+      "https://aviationauto.com/used-parts/HONDA/ACCORD/QQ299/2019",
+      "https://aviationauto.com/used-parts/HONDA/ACCORD/#QQ299",
+    ],
+    [
+      "scotts",
+      "https://hondapartsused.com/used-parts/DODGE/DODGE_1500_PICKUP/180112/2017",
+      "https://hondapartsused.com/used-parts/DODGE/DODGE_1500_PICKUP/#180112",
+    ],
+    [
+      "jimsimport",
+      "https://jimsimport.com/used-parts/SAAB/SAAB_9~3/17F105/1999",
+      "https://jimsimport.com/used-parts/SAAB/SAAB_9~3/#17F105",
+    ],
+  ] as const)(
+    "%s opens the model page at the donor's card",
+    (source, detailsUrl, href) => {
+      expect(VehicleDestination.resolve({ source, detailsUrl })).toEqual({
+        kind: "inventory",
+        href,
+        label: "View matching inventory",
+      });
+    },
+  );
+
+  test("queued alerts link to the model page card", async () => {
+    const href = "https://jimsimport.com/used-parts/HONDA/ACCORD/#12F263";
+    const restored = roundTripNotification(
+      vehicle(
+        "jimsimport",
+        "https://jimsimport.com/used-parts/HONDA/ACCORD/12F263/1993",
+      ),
+    );
+    const { card, email, discord } = await renderSurfaces(restored);
+    for (const html of [card, email]) {
+      expect(html).not.toContain("/12F263/1993");
+      expect(html).toContain(`href="${href}"`);
+    }
+    expect(discord.url).toBe(href);
+  });
+
+  test.each([
+    // URG tenants whose donor pages still answer 200.
+    [
+      "urgiis",
+      "https://eagleautopart.com/parts/DODGE/DODGE_1500_PICKUP/IH8174/2018",
+    ],
+    // Another yard's host, or not a donor path.
+    ["calton", "https://jimsimport.com/used-parts/HONDA/ACCORD/12F263/1993"],
+    ["jimsimport", "https://jimsimport.com/used-parts/HONDA/ACCORD/"],
+    ["calton", "https://caltonautoparts.com/used-parts/HONDA/ACCORD/I1/2006"],
+  ] as const)("%s keeps %s", (source, detailsUrl) => {
+    expect(VehicleDestination.resolve({ source, detailsUrl })).toMatchObject({
+      kind: "inventory",
+      href: detailsUrl,
+    });
   });
 });

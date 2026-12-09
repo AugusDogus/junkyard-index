@@ -2,6 +2,7 @@ import { ArioVehicleLink } from "./ario-vehicle-link";
 import { HiddenSources } from "./hidden-source";
 import type { DataSource, SearchVehicle } from "./types";
 import { AutorecyclerYardSearch } from "./autorecycler-yard-search";
+import { UrgDonorLink } from "./urg-donor-link";
 
 export type VehicleDestination =
   | { kind: "inventory"; href: string; label: string }
@@ -202,6 +203,16 @@ function resolve(
     };
   }
   const stored = vehicle.detailsUrl?.trim();
+  // Also corrects stored URG donor pages, which these sites now answer 410.
+  const modelCard = stored
+    ? UrgDonorLink.modelCard(vehicle.source, stored)
+    : null;
+  if (modelCard)
+    return {
+      kind: "inventory",
+      href: modelCard,
+      label: "View matching inventory",
+    };
   // Also corrects Ario links stored before ingestion moved to the yard page.
   const href =
     vehicle.source === "autorecycler" && stored
