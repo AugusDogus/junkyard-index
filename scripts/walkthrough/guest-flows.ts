@@ -139,6 +139,24 @@ const search: FlowFn = async (walk) => {
   await checkNoSideScroll(walk, "on search results");
 
   const card = page.locator("main article[aria-label]").first();
+  // The photo can still be downloading when the card first renders (seen on
+  // the phone viewport); give it time to settle before reading its state.
+  await card
+    .locator("img")
+    .first()
+    .evaluate(
+      (image) =>
+        image instanceof HTMLImageElement && !image.complete
+          ? new Promise<void>((resolve) => {
+              image.addEventListener("load", () => resolve(), { once: true });
+              image.addEventListener("error", () => resolve(), { once: true });
+              setTimeout(resolve, 10_000);
+            })
+          : undefined,
+      undefined,
+      { timeout: 5_000 },
+    )
+    .catch(() => undefined);
   const cardFacts = await card.evaluate((element) => {
     const link = element.querySelector("a[target=_blank]");
     const image = element.querySelector("img");
