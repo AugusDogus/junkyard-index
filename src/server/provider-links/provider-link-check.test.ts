@@ -437,6 +437,37 @@ describe("identifiers the link itself carries", () => {
     expect(verdict.evidence.matched).toEqual([]);
   });
 
+  test("a stock number only in the link's fragment is still evidence: the server never sees it (URG model page)", () => {
+    const href =
+      "https://caltonautoparts.com/parts/AMERICAN_MOTORS/CONCORD/#J04254";
+    const calton: LinkSample = {
+      ...inventorySample,
+      source: "calton",
+      vin: "A1234567",
+      stockNumber: "J04254",
+      year: 1979,
+      make: "American Motors",
+      model: "Concord",
+      destination: { kind: "inventory", href },
+    };
+    const card = (stock: string, vin: string) =>
+      `<div class="card" id="${stock}"><p>1979 AMERICAN MOTORS CONCORD</p><p>Stock: ${stock}</p><p>VIN: ${vin}</p></div>`;
+    expect(
+      ProviderLinkCheck.classifyHttp(
+        calton,
+        page({
+          requestedUrl: href,
+          finalUrl:
+            "https://caltonautoparts.com/parts/AMERICAN_MOTORS/CONCORD/",
+          body: `<html><head><title>Used AMERICAN MOTORS CONCORD Parts</title></head><body>${card("J04254", "A1234567")}${card("L09006", OTHER_VIN)}<p>${filler}</p></body></html>`,
+        }),
+      ),
+    ).toMatchObject({
+      outcome: "pass",
+      evidence: { matched: ["stock", "year-make-model"] },
+    });
+  });
+
   test("a not-found page that shows the requested URL's VIN is a soft 404 (Row52)", () => {
     const row52: LinkSample = {
       ...inventorySample,

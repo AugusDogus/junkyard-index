@@ -178,7 +178,6 @@ describe("manual provider destinations across search, durable alerts and present
       "rustyhook",
       "http://salvage.rustyhooktowing.com/index.php?E=Detail&ID=25",
     ],
-    ["aviation", "https://aviationauto.com/used-parts/ACURA/ILX/RR116/2020"],
     ["chaz", "https://www.chazsauto.com/parts/MITSUBISHI/MIRAGE/HXY070/2017"],
     ["citymotors", "https://citymotorsparts.com/cars/2025-bmw-m2-2/"],
     ["cars4parts", "https://cars4parts.carzrus1.com/inventory/quest/"],
@@ -198,7 +197,6 @@ describe("manual provider destinations across search, durable alerts and present
     ],
     ["oemgarage", "https://oe-mgarage.com/collections/donor-636"],
     ["allied", "https://alliedautowrecking.com/parts/HONDA/CIVIC/21D078/2017"],
-    ["jimsimport", "https://jimsimport.com/used-parts/ACURA/ILX/21F104/2020"],
     [
       "lonestarimports",
       "https://www.lonestarimport.com/new-arrivals?stock=LS11016",
@@ -229,7 +227,6 @@ describe("manual provider destinations across search, durable alerts and present
     ],
     ["clearsalvage", "https://clearsalvage.com/inventory/ford/"],
     ["aplus", "https://aplusauto.parts/parts/ACURA/ILX/ST1/2003"],
-    ["central", "https://centralautoliq.com/used-parts/ACURA/ILX/ST1/2003"],
     ["coutu", "https://www.truckcountry.us/browse/vehicle/fixture"],
     ["kodak", "https://kodakauto.co/pull-a-part"],
     ["six03", "https://603autosalvage.com/parts-vehicles/2020-honda-civic/"],
@@ -785,5 +782,57 @@ describe("Ario vehicle links", () => {
     expect(
       VehicleDestination.resolve({ source: "autorecycler", detailsUrl }),
     ).toMatchObject({ kind: "inventory", href: detailsUrl });
+  });
+});
+
+describe("URG sold-page vehicle links", () => {
+  test.each([
+    [
+      "calton",
+      "https://caltonautoparts.com/parts/AMERICAN_MOTORS/CONCORD/J04254/1981",
+      "https://caltonautoparts.com/parts/AMERICAN_MOTORS/CONCORD/#J04254",
+    ],
+    [
+      "jimsimport",
+      "https://jimsimport.com/used-parts/ACURA/ILX/23F098/2018",
+      "https://jimsimport.com/used-parts/ACURA/ILX/#23F098",
+    ],
+    [
+      "central",
+      "https://centralautoliq.com/used-parts/ACURA/ILX/ST1/2003",
+      "https://centralautoliq.com/used-parts/ACURA/ILX/#ST1",
+    ],
+    [
+      "aviation",
+      "https://aviationauto.com/used-parts/ACURA/ILX/RR116/2020",
+      "https://aviationauto.com/used-parts/ACURA/ILX/#RR116",
+    ],
+    [
+      "scotts",
+      "https://hondapartsused.com/used-parts/HONDA/CIVIC/S45678/2006",
+      "https://hondapartsused.com/used-parts/HONDA/CIVIC/#S45678",
+    ],
+  ] as const)(
+    "%s vehicle pages that now answer 410 open the model inventory at the vehicle",
+    async (source, stored, working) => {
+      expect(
+        VehicleDestination.resolve({ source, detailsUrl: stored }),
+      ).toEqual({ kind: "inventory", href: working, label: "View inventory" });
+      const restored = roundTripNotification(vehicle(source, stored));
+      const { card, email, discord } = await renderSurfaces(restored);
+      for (const html of [card, email]) {
+        expect(html).not.toContain(stored);
+        expect(html).toContain(`href="${working}"`);
+      }
+      expect(discord.url).toBe(working);
+    },
+  );
+
+  test("vehicle pages on unaffected URG hosts are kept", () => {
+    const detailsUrl =
+      "https://chuckransautoparts.com/parts/DODGE/CARAVAN/S999991/2008";
+    expect(
+      VehicleDestination.resolve({ source: "urgiis", detailsUrl }),
+    ).toEqual({ kind: "inventory", href: detailsUrl, label: "View inventory" });
   });
 });
