@@ -200,10 +200,48 @@ const verify = Effect.gen(function* () {
   yield* sql`DELETE FROM inventory.source_census WHERE source='army' AND run_id='delayed'`;
 
   const prior = yield* seedCatalogPredecessor(parts, now - 86_400_000, predecessorFixture);
-  yield* openSourceCensus(manifest);
+  // An older Worker already staged these exact archive parts before listing clocks were split.
+  const oldPlan = Struct.omit(manifest, ["explicitlyObservedVins"]);
+
+  const modern = yield* sql
+    .withTransaction(
+      Effect.gen(function* () {
+        const result = yield* publishArmyDay(winner, archive);
+        assert.equal(result.receipt.accepted, counts.accepted);
+        yield* verifyCatalogPredecessor(parts, result.receipt.committedAt);
+
+        return yield* Effect.fail("reset modern fixture" as const);
+      }),
+    )
+    .pipe(Effect.flip);
+
+  assert.equal(modern, "reset modern fixture");
+
+  const altered = yield* sql
+    .withTransaction(
+      Effect.gen(function* () {
+        yield* openSourceCensus({
+          ...oldPlan,
+          expected: { ...oldPlan.expected, rejected: oldPlan.expected.rejected + 1 },
+        });
+        assert.equal(yield* Effect.isFailure(publishArmyDay(winner, archive)), true);
+
+        return yield* Effect.fail("reset conflicting fixture" as const);
+      }),
+    )
+    .pipe(Effect.flip);
+
+  assert.equal(altered, "reset conflicting fixture");
+  yield* openSourceCensus(oldPlan);
 
   for (const part of parts) yield* stageSourceCensusPart(id, part);
+
+  const storedPlan = () =>
+    sql`SELECT plan FROM inventory.source_census WHERE source='army' AND run_id=${id.runId}`;
+
+  const original = yield* storedPlan();
   const published = yield* publishArmyDay(winner, archive);
+  assert.deepEqual(yield* storedPlan(), original);
   assert.equal(published.receipt.accepted, counts.accepted);
   assert.equal(yield* nextArmyDay(Date.now()), null);
   assert.deepEqual(yield* publishArmyDay(winner, archive), published);

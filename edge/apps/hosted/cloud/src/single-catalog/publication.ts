@@ -97,7 +97,7 @@ export function prepareCatalogSnapshot(
       },
     } satisfies CensusPlan;
 
-    const manifest =
+    const manifest: CensusPlan =
       run.source === "army" ? { ...base, explicitlyObservedVins: observedVins.toSorted() } : base;
 
     const quality = sourceQuality(manifest, null);

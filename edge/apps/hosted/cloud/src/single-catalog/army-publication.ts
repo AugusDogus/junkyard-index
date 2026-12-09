@@ -1,5 +1,5 @@
 import { armySnapshot } from "@junkyard-index/crawlers/army-snapshot";
-import { Effect, Schema } from "effect";
+import { Effect, Schema, Struct } from "effect";
 import { SqlClient } from "effect/sql";
 import { sha256, type NativeArchive } from "../native-archive/body.ts";
 import {
@@ -99,7 +99,12 @@ export const prepareArmyDay = <E>(
       priorAccepted: existing?.priorAccepted ?? prior.accepted,
     });
 
-    return { ...prepared, id, evidence };
+    return {
+      ...prepared,
+      id,
+      evidence,
+      legacy: existing !== null && existing.explicitlyObservedVins === undefined,
+    };
   });
 
 export const publishArmyDay = <E>(
@@ -107,11 +112,11 @@ export const publishArmyDay = <E>(
   archive: Pick<NativeArchive<E>, "readIfSize">,
 ) =>
   Effect.gen(function* () {
-    const { manifest, parts, id, evidence } = yield* prepareArmyDay(demand, archive);
-    yield* openSourceCensus(manifest);
+    const { manifest, parts, id, evidence, legacy } = yield* prepareArmyDay(demand, archive);
+    yield* openSourceCensus(legacy ? Struct.omit(manifest, ["explicitlyObservedVins"]) : manifest);
 
     for (const part of parts) yield* stageSourceCensusPart(id, part);
-    const receipt = yield* publishSourceCensus(id);
+    const receipt = yield* publishSourceCensus(id, legacy ? manifest : undefined);
 
     return { receipt, evidence };
   });

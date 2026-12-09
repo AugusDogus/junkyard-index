@@ -1,7 +1,7 @@
-import { Effect, Schema } from "effect";
+import { Effect, Schema, Struct } from "effect";
 import { SqlClient } from "effect/sql";
 import { previousSourceCensus, scopedSourcePrior } from "./baseline.ts";
-import { CensusIdentity } from "./contracts.ts";
+import { CensusIdentity, CensusPlan } from "./contracts.ts";
 import { conflict, sourceQuality } from "./source-policy.ts";
 import { lockSourceCensus } from "./stage.ts";
 import { publishYardDirectory } from "./directory.ts";
@@ -27,13 +27,33 @@ const receipt = Schema.Struct({
   committedAt: natural,
 });
 
-export const publishSourceCensus = Effect.fnUntraced(function* (identity: CensusIdentity) {
+export const publishSourceCensus = Effect.fnUntraced(function* (
+  identity: CensusIdentity,
+  rebuiltArmyPlan?: CensusPlan,
+) {
   const sql = yield* SqlClient.SqlClient;
 
   return yield* sql.withTransaction(
     Effect.gen(function* () {
       yield* sql`SELECT pg_advisory_xact_lock(hashtext('inventory.source_census'),hashtext(${identity.source}))`;
-      const { plan, receipt: existing } = yield* lockSourceCensus(identity);
+      const { plan: stored, receipt: existing } = yield* lockSourceCensus(identity);
+
+      // A native Army archive can recover the observations omitted by older Workers.
+      // Every field in the sealed plan must still match under the publication lock.
+      if (
+        rebuiltArmyPlan &&
+        (stored.source !== "army" ||
+          stored.explicitlyObservedVins !== undefined ||
+          rebuiltArmyPlan.explicitlyObservedVins === undefined ||
+          !Schema.toEquivalence(CensusPlan)(
+            stored,
+            Struct.omit(rebuiltArmyPlan, ["explicitlyObservedVins"]),
+          ))
+      )
+        return yield* conflict(
+          "The recovered Army catalog differs from the staged run. Preserve the original manifest.",
+        );
+      const plan = rebuiltArmyPlan ?? stored;
 
       if (existing !== null) return yield* Schema.decodeUnknownEffect(receipt)(existing);
       const { source, day, runId } = identity;
