@@ -40,6 +40,7 @@ const decompress = (path: string) => {
 /** What each saved HTML fixture is, by path prefix (longest match wins). */
 const DECLARED: readonly (readonly [string, BodyExpectation])[] = [
   ["alln1-test-fixtures/", "document"],
+  ["aviation-test-fixtures/", "document"],
   ["beavers-test-fixtures/", "document"],
   ["bigtruckpage-test-fixtures/", "document"],
   ["cars4parts-test-fixtures/", "document"],
