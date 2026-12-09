@@ -17,10 +17,8 @@ import {
   sourceStagePaths,
 } from "../../src/server/search-hour-blob";
 import { BUYER_EXPIRY } from "../../src/server/search-hour-log";
-import {
-  retainSearchHourStages,
-  type SourceStageStore,
-} from "./archive-search-hour-stages";
+import { retainSearchHourStages } from "./archive-search-hour-stages";
+import type { SourceStageStore } from "./fixed-blob-archive";
 
 const roster = sourceStagePaths();
 const first = sourceStagePath({ kind: "buyer", index: 0 }, "log-1");
