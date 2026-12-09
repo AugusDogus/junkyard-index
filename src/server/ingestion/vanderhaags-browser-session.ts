@@ -1,6 +1,6 @@
 import { observeCrawlPage } from "./crawl-browser-observer";
 import { chromium } from "playwright-core";
-import { Effect } from "effect";
+import { Data, Effect } from "effect";
 import {
   DocumentTransport,
   type BrowserSessionLifecycle,
@@ -10,8 +10,54 @@ import {
   VANDERHAAGS_ORIGIN,
 } from "./vanderhaags-catalog";
 
+/** Since December 8, 2026 the site's AWS WAF answers HTTP 403 to every
+ * Linux Chrome user agent, including Kernel's default, and serves Windows and
+ * Mac Chrome. Set over CDP because Kernel's browser already has a context,
+ * so a new-context option would never apply. */
 const userAgent =
-  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/** The CDP call surface `applyVanderHaagsUserAgent` needs. */
+export interface UserAgentOverrideTarget {
+  send(
+    method: "Network.setUserAgentOverride",
+    params: { userAgent: string; platform: string },
+  ): Promise<unknown>;
+}
+
+export function applyVanderHaagsUserAgent(cdp: UserAgentOverrideTarget) {
+  return cdp.send("Network.setUserAgentOverride", {
+    userAgent,
+    platform: "Win32",
+  });
+}
+
+/** A browser step of the Vander Haags session failed. */
+export class VanderHaagsSessionError extends Data.TaggedError(
+  "VanderHaagsSessionError",
+)<{ step: string; detail: string }> {
+  override get message() {
+    return `Vander Haags could not ${this.step}: ${this.detail}`;
+  }
+}
+
+function step<A>(name: string, run: () => Promise<A>) {
+  return Effect.tryPromise({
+    try: run,
+    catch: (cause) =>
+      new VanderHaagsSessionError({
+        step: name,
+        detail: cause instanceof Error ? cause.message : String(cause),
+      }),
+  });
+}
+
+const blockedError = () =>
+  new VanderHaagsSessionError({
+    step: "read the catalog",
+    detail:
+      "its AWS WAF answered HTTP 403 or 429 to the browser session, so no more requests are sent to this host this run. Check whether the WAF now refuses this user agent or the browser's egress IP",
+  });
 
 export interface VanderHaagsPageSource<E = Error> {
   fetchPage(path: string): Effect.Effect<string, E>;
@@ -24,17 +70,21 @@ export function acquireVanderHaagsSession(sessions: BrowserSessionLifecycle) {
   return Effect.gen(function* () {
     const session = yield* DocumentTransport.acquireSession(sessions);
     const browser = yield* Effect.acquireRelease(
-      Effect.tryPromise(() =>
+      step("connect to the remote browser", () =>
         chromium.connectOverCDP(session.wsEndpoint, { timeout: 45_000 }),
       ),
       (b) => Effect.tryPromise(() => b.close()).pipe(Effect.orDie),
     );
     const context =
       browser.contexts()[0] ??
-      (yield* Effect.tryPromise(() => browser.newContext({ userAgent })));
+      (yield* step("open a browser context", () => browser.newContext()));
     const page =
-      context.pages()[0] ?? (yield* Effect.tryPromise(() => context.newPage()));
-    yield* Effect.tryPromise(() => observeCrawlPage(page));
+      context.pages()[0] ??
+      (yield* step("open a browser page", () => context.newPage()));
+    yield* step("set the browser user agent", async () =>
+      applyVanderHaagsUserAgent(await context.newCDPSession(page)),
+    );
+    yield* step("attach crawl observation", () => observeCrawlPage(page));
     let blocked = false;
     page.on("response", (response) => {
       if (
@@ -43,31 +93,33 @@ export function acquireVanderHaagsSession(sessions: BrowserSessionLifecycle) {
       )
         blocked = true;
     });
-    let initialHtml: string | null = yield* Effect.tryPromise(async () => {
-      // Normal browser navigation establishes AWS WAF's JavaScript cookie.
-      const response = await page.goto(
-        VANDERHAAGS_ORIGIN + VANDERHAAGS_CATALOG_PATH,
-        {
-          waitUntil: "domcontentloaded",
-          timeout: 60_000,
-        },
-      );
-      if (blocked || [403, 429].includes(response?.status() ?? 0))
-        throw new Error(
-          "Vander Haags blocked the browser session; stop requesting this host",
+    let initialHtml: string | null = yield* Effect.tryPromise({
+      try: async () => {
+        // Normal browser navigation establishes AWS WAF's JavaScript cookie.
+        const response = await page.goto(
+          VANDERHAAGS_ORIGIN + VANDERHAAGS_CATALOG_PATH,
+          {
+            waitUntil: "domcontentloaded",
+            timeout: 60_000,
+          },
         );
-      await page.waitForSelector("#results .item-card", { timeout: 45_000 });
-      return page.content();
+        if (blocked || [403, 429].includes(response?.status() ?? 0))
+          throw blockedError();
+        await page.waitForSelector("#results .item-card", { timeout: 45_000 });
+        return page.content();
+      },
+      catch: (cause) =>
+        cause instanceof VanderHaagsSessionError
+          ? cause
+          : new VanderHaagsSessionError({
+              step: "load the first catalog page",
+              detail: cause instanceof Error ? cause.message : String(cause),
+            }),
     });
     return {
       fetchPage: (path: string) =>
         Effect.gen(function* () {
-          if (blocked)
-            return yield* Effect.fail(
-              new Error(
-                "Vander Haags blocked the browser session; stop requesting this host",
-              ),
-            );
+          if (blocked) return yield* Effect.fail(blockedError());
           const url = URL.parse(path, VANDERHAAGS_ORIGIN);
           if (
             !url ||
@@ -86,13 +138,8 @@ export function acquireVanderHaagsSession(sessions: BrowserSessionLifecycle) {
             return html;
           }
           yield* Effect.sleep("1600 millis");
-          if (blocked)
-            return yield* Effect.fail(
-              new Error(
-                "Vander Haags blocked the browser session; stop requesting this host",
-              ),
-            );
-          const response = yield* Effect.tryPromise(() =>
+          if (blocked) return yield* Effect.fail(blockedError());
+          const response = yield* step("read " + path, () =>
             page.evaluate(async (path) => {
               const r = await fetch(path, {
                 cache: "no-store",
