@@ -4,7 +4,10 @@ import {
   parseBigtruckpageCatalog,
 } from "./bigtruckpage-parser";
 import { transformBigtruckpageRecord } from "./bigtruckpage-transform";
-import { bigtruckpageFixture } from "./bigtruckpage-test-fixtures";
+import {
+  bigtruckpageDec09Fixture,
+  bigtruckpageFixture,
+} from "./bigtruckpage-test-fixtures";
 import { parseBigtruckpageProfile } from "./bigtruckpage-yard-metadata";
 
 test("native SSR comment boundaries preserve multiword makes and reject the two title conflicts", async () => {
@@ -178,6 +181,42 @@ test("native page rejects missing ownership, identity boundaries, gaps and incom
     url.replace("https:", "http:"),
   ])
     expect(isBigtruckpageDonorUrl(changed)).toBe(false);
+  const hex =
+    "https://bigtruckpage.com/sellers/misiuk-motors-llc/dismantling-trucks/2015-cimc-vanguard-53-ft-reefer-trailer-donor-for-parts-1aaa2240";
+  expect(isBigtruckpageDonorUrl(hex)).toBe(true);
+  for (const changed of [
+    hex.replace("-1aaa2240", "-1aaa224"),
+    hex.replace("-1aaa2240", "-1aaa22400"),
+    hex.replace("-1aaa2240", "-1aaa224g"),
+    hex.replace("-1aaa2240", "-12345"),
+    hex.replace("bigtruckpage.com", "evil.example"),
+  ])
+    expect(isBigtruckpageDonorUrl(changed)).toBe(false);
+});
+
+test("Dec 9 census reads every donor across legacy and 8-hex native ids", async () => {
+  const pages = await Promise.all(
+    [1, 2, 3, 4].map(async (page) =>
+      parseBigtruckpageCatalog(await bigtruckpageDec09Fixture(page), page),
+    ),
+  );
+  expect(pages.map((page) => [page.total, page.lastPage])).toEqual(
+    Array(4).fill([69, 4]),
+  );
+  const records = pages.flatMap((page) => page.records);
+  expect(records).toHaveLength(69);
+  expect(new Set(records.map((record) => record.url)).size).toBe(69);
+  expect(pages[0]?.records[0]).toMatchObject({
+    url: "https://bigtruckpage.com/sellers/misiuk-motors-llc/dismantling-trucks/2015-cimc-vanguard-53-ft-reefer-trailer-donor-for-parts-1aaa2240",
+    make: "CIMC",
+    model: "1RBR5305",
+  });
+  expect(records.some((record) => /-\d{6}$/.test(record.url))).toBe(true);
+  expect(
+    records.filter(
+      (record) => transformBigtruckpageRecord(record).status === "available",
+    ),
+  ).toHaveLength(66);
 });
 
 test("optional photos remain null while generic unrelated title conflicts reject valid VIN presence", async () => {

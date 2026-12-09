@@ -21,8 +21,10 @@ export function isBigtruckpageDonorUrl(raw: string): boolean {
     !url.password &&
     !url.search &&
     !url.hash &&
+    // Legacy donors end in a 6-digit id; donors listed since Dec 2026 end in
+    // an 8-hex id. Both share the seller's catalog route.
     new RegExp(
-      `^${BIGTRUCKPAGE_CATALOG_PATH}/[a-z0-9]+(?:-[a-z0-9]+)*-\\d{6}$`,
+      `^${BIGTRUCKPAGE_CATALOG_PATH}/[a-z0-9]+(?:-[a-z0-9]+)*-(?:\\d{6}|[0-9a-f]{8})$`,
     ).test(url.pathname) &&
     url.href === raw
   );
