@@ -39,16 +39,15 @@ export function configuredChesterfieldArchive(
           body: new Uint8Array(bytes),
         },
       );
-      await r.body?.cancel();
-      if (
-        r.status !== 204 ||
-        r.headers.get("etag") !== '"' + headers["x-native-sha256"] + '"'
-      )
-        throw Error(
-          "Chesterfield archive did not verify the physical attempt " +
-            id +
-            ". Hold its day.",
-        );
+      try {
+        await r.body?.cancel();
+      } catch {
+        return { reason: "response-cancel-failed", httpStatus: r.status };
+      }
+      if (r.status !== 204)
+        return { reason: "unexpected-status", httpStatus: r.status };
+      if (r.headers.get("etag") !== '"' + headers["x-native-sha256"] + '"')
+        return { reason: "etag-mismatch", httpStatus: r.status };
     },
     async retain(journal) {
       const bytes = Buffer.from(JSON.stringify(journal));

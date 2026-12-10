@@ -63,11 +63,17 @@ test("the Node socket observer retains one catalog POST and two physical photo h
       assert.equal(journals[0].attempts.length,3);
       assert.equal(captured.receipt.sha256,hash(JSON.stringify(journals[0])));
       assert.ok(!JSON.stringify(journals[0]).includes("signature=private"));
-      const failed=await observer.captureChesterfieldChunk(run,hash("next"),{...ports,send:async()=>{throw Error("archive unavailable");}},async()=>{
+      const errors=[], originalError=console.error;
+      console.error=(...args)=>errors.push(args);
+      const failed=await observer.captureChesterfieldChunk(run,hash("next"),{...ports,send:async()=>{throw Error("private transport detail");}},async()=>{
         await read("/catalog",observer.catalogRead(origin+"/catalog","page/1/3","token=test"),"POST");
         return {cursor:{page:18},pagesProcessed:1,status:"paused"};
       });
+      console.error=originalError;
       assert.equal(failed.value.cursor.page,18);assert.equal(failed.receipt,null);
+      assert.equal(errors.length,1);
+      assert.deepEqual(errors[0][1],{chunkId:journals[1].chunkId,attemptId:journals[1].attempts[0].id,reason:"send-failed",httpStatus:null,skippedQueuedUploads:0});
+      assert.ok(!JSON.stringify(errors).includes("private transport detail"));
       await assert.rejects(observer.captureChesterfieldChunk(run,hash("failed"),ports,async()=>{
         const tag=observer.catalogRead(origin+"/blocked","newest");
         const r=await observer.observeFetch(tag,()=>fetch(origin+"/blocked"));
