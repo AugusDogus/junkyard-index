@@ -74,7 +74,7 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
       SELECT v->>'code' FROM jsonb_array_elements(${JSON.stringify(plan.yards)}::jsonb) v WHERE v->>'disposition'='accepted')
     UNION SELECT code,vin FROM inventory.source_census_observation WHERE ${key}`;
   // PYP supplies full listings and never emits an observation-only VIN.
-  const explicitlyObservedVins = plan.source === "pyp" ? new Set<string>() : undefined;
+  const pypObservations = plan.source === "pyp" ? new Set<string>() : undefined;
   const affected = new Map<string, { code: string; source: string }>();
 
   const arrivals = new Map<string, number>();
@@ -101,11 +101,16 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
     let after = "";
 
     while (true) {
-      const members = yield* sql<{ vin: string; present: boolean; data: unknown }>`SELECT m.vin,
+      const members = yield* sql<{
+        vin: string;
+        present: boolean;
+        listed: boolean;
+        data: unknown;
+      }>`SELECT m.vin,
         EXISTS(SELECT 1 FROM inventory.source_census_observation o WHERE (o.source,o.day,o.run_id,o.vin)=
-          (${plan.source},${plan.day}::date,${plan.runId},m.vin)) AS present,v.data
-        FROM census_membership m LEFT JOIN inventory.source_census_vehicle v ON (v.source,v.day,v.run_id,v.code,v.vin)=
-          (${plan.source},${plan.day}::date,${plan.runId},m.code,m.vin)
+          (${plan.source},${plan.day}::date,${plan.runId},m.vin)) AS present, v.vin IS NOT NULL AS listed, CASE WHEN v.code=m.code THEN v.data END AS data
+        FROM census_membership m LEFT JOIN inventory.source_census_vehicle v ON (v.source,v.day,v.run_id,v.vin)=
+          (${plan.source},${plan.day}::date,${plan.runId},m.vin)
         WHERE m.code=${entry.code} AND m.vin>${after} ORDER BY m.vin LIMIT 500`;
 
       const vehicles = yield* Schema.decodeUnknownEffect(Schema.Array(CensusVehicle))(
@@ -115,7 +120,10 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
       const change = yield* reconcileYardInventory(
         {
           yards: [yard.data],
-          explicitlyObservedVins,
+          explicitlyObservedVins:
+            plan.source === "hollanderstores"
+              ? new Set(members.filter((m) => m.present && !m.listed).map((m) => m.vin))
+              : pypObservations,
           vehicles,
           observedVins: members.filter((m) => m.present).map((m) => m.vin),
         },

@@ -156,7 +156,11 @@ export function planYardChanges(
 
     if (observed.has(old.vin)) {
       if (closed.explicitlyObservedVins && !closed.explicitlyObservedVins.has(old.vin)) {
-        observedOnly.push(old.vin);
+        if (
+          scope.source !== "hollanderstores" ||
+          !scope.keepsOwner(old.source, old.missing_since_at)
+        )
+          observedOnly.push(old.vin);
       } else if (isRetiredMirror(old.source, old.location_code)) {
         retiredMirrors.push(old.vin);
         changed.add(old.vin);
