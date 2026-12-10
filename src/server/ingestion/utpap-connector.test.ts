@@ -28,6 +28,7 @@ function mockSource(
   options: {
     change?: (body: string, path: string) => string;
     missingPhoto?: boolean;
+    oversizedPhoto?: boolean;
     photoStatus?: number;
     reusedPhoto?: boolean;
   } = {},
@@ -38,6 +39,19 @@ function mockSource(
       const url = new URL(input instanceof Request ? input.url : String(input));
       expect(url.origin).toBe("https://utpap.com");
       requests.push(url.pathname + url.search);
+      // Ogden A035669 on 2026-12-10: a 5712x4284 phone photo published at
+      // 6,437,791 bytes, above the preservation bound.
+      if (url.pathname.endsWith(".jpeg") && options.oversizedPhoto)
+        return url.pathname.includes("Ogden")
+          ? new Response(new Uint8Array(6_437_791), {
+              headers: {
+                "Content-Type": "image/jpeg",
+                "Content-Length": "6437791",
+              },
+            })
+          : new Response(new Uint8Array(photos[1] ?? []), {
+              headers: { "Content-Type": "image/jpeg" },
+            });
       if (url.pathname.endsWith(".jpeg"))
         return options.missingPhoto || options.photoStatus
           ? new Response(options.photoStatus ? "Photo unavailable" : null, {
@@ -269,6 +283,19 @@ test("Utah fails provided photo transport and storage errors without emitting op
       },
     }),
   ).rejects.toThrow("Local photo storage unavailable");
+});
+test("Utah lists a donor without its photo when the published photo exceeds the preservation bound", async () => {
+  const requests = mockSource({ oversizedPhoto: true });
+  const result = await complete(1);
+  expect(result.cursor.phase).toBe("complete");
+  expect(
+    result.vehicles.map((v) => [v.stockNumber, v.imageUrl !== null]),
+  ).toEqual([
+    ["A039820", false],
+    ["K039846", true],
+  ]);
+  expect(requests.filter((path) => path.endsWith(".jpeg"))).toHaveLength(2);
+  expect(result.warnings.join(" ")).toContain("A039820");
 });
 test("Utah preserves provided photos when optional colors are unknown", async () => {
   const requests = mockSource({

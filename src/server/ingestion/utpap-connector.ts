@@ -75,6 +75,7 @@ export function streamUtpapInventoryWithRequestGate<E, R>(
       duplicateVehicles: 0,
     };
     const excludedStocks: string[] = [];
+    const oversizedPhotos: string[] = [];
     while (cursor.phase !== "complete" && pagesProcessed < maxPages) {
       switch (cursor.phase) {
         case "start": {
@@ -176,7 +177,17 @@ export function streamUtpapInventoryWithRequestGate<E, R>(
                 options.photoStore,
                 gate,
               );
-              if (
+              if (photo.status === "oversized") {
+                oversizedPhotos.push(
+                  entry.record.STOCKNUMBER + " (" + photo.detail + ")",
+                );
+                vehicle = transformUtpapDonor(
+                  { ...parsedDonor.donor, photoUrl: null },
+                  cursor.yardCode,
+                  null,
+                  options.appOrigin,
+                );
+              } else if (
                 cursor.history.hashes.includes(photo.hash) ||
                 hashes.includes(photo.hash)
               )
@@ -187,13 +198,15 @@ export function streamUtpapInventoryWithRequestGate<E, R>(
                     entry.record.STOCKNUMBER,
                   "Different donor stocks reuse the same photo bytes",
                 );
-              hashes = [...hashes, photo.hash];
-              vehicle = transformUtpapDonor(
-                parsedDonor.donor,
-                cursor.yardCode,
-                photo.hash,
-                options.appOrigin,
-              );
+              else {
+                hashes = [...hashes, photo.hash];
+                vehicle = transformUtpapDonor(
+                  parsedDonor.donor,
+                  cursor.yardCode,
+                  photo.hash,
+                  options.appOrigin,
+                );
+              }
             }
           }
           const rejected = cursor.rejected + (vehicle === null ? 1 : 0);
@@ -266,6 +279,15 @@ export function streamUtpapInventoryWithRequestGate<E, R>(
                 " XML donors with a blank make (" +
                 excludedStocks.join(", ") +
                 "); they have no native make search and are not published.",
+            ]
+          : []),
+        ...(oversizedPhotos.length
+          ? [
+              "Utah listed " +
+                oversizedPhotos.length +
+                " donors without photos because their published images exceed the preservation bound: " +
+                oversizedPhotos.join("; ") +
+                ".",
             ]
           : []),
       ],
