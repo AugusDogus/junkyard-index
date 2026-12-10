@@ -161,6 +161,9 @@ export const URGIIS_TENANTS: readonly UrgiisTenant[] = [
     ...standard,
     code: "ace-st-paul",
     modelEncoding: "literal-ampersand",
+    // From December 8, 2026 Cloudflare challenges every native request from
+    // Vercel (HTTP 403, cf-mitigated=challenge), whatever the headers.
+    transport: "browser",
     origin: "https://www.ace-autoparts.com",
     urgid: "MN25",
     ownerPath: "/contact/",

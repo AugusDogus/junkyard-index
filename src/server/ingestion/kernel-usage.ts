@@ -36,13 +36,19 @@ export const KERNEL_USD_PER_SECOND: Readonly<
  * December 9, 2026: its daily census is about 145 four-page chunks, each one
  * browser billed 20 to 30 seconds (measured), so $0.05 to $0.07 a day and
  * $1.60 to $2.25 a month. Its $2.30 cap covers the slow end, so a slow month
- * does not stop the daily crawl.
+ * does not stop the daily crawl. URG's is paid usage too, for tenants read
+ * through browsers (only Ace, from December 10, 2026): about 138 pages a day
+ * in about 46 three-page chunks, each one browser billed 17 to 21 seconds
+ * (measured), so about $0.015 a day and $0.50 a month, and a full Ace census
+ * (423 pages, 141 chunks) about $0.05. Its $1.00 cap fits a month of daily
+ * crawls with full censuses and retries.
  */
 export const KERNEL_MONTHLY_BUDGET_USD = {
   upullrparts: 1.8,
   six03: 0.6,
   citymotors: 1.5,
   allied: 2.3,
+  urgiis: 1,
 } as const satisfies Partial<Record<KernelSource, number>>;
 export type MeteredKernelSource = keyof typeof KERNEL_MONTHLY_BUDGET_USD;
 
@@ -53,6 +59,7 @@ const KERNEL_DAY_CRAWL_COST: Readonly<Record<MeteredKernelSource, string>> = {
   six03: "about $0.01, or about $0.05 for a cold census",
   citymotors: "about $0.01, or about $0.04 for a cold census",
   allied: "about $0.05 to $0.07",
+  urgiis: "about $0.015, or about $0.05 for a full Ace census",
 };
 
 /**
@@ -63,13 +70,15 @@ const KERNEL_DAY_CRAWL_COST: Readonly<Record<MeteredKernelSource, string>> = {
  * (every donor article) about $0.05, so $0.15 fits a cold census with every
  * chunk retried. A cold City Motors census (every donor page) costs up to
  * about $0.04, so $0.15 fits three such attempts. A full Allied census costs
- * $0.05 to $0.07, so $0.15 fits it with most chunks retried.
+ * $0.05 to $0.07, so $0.15 fits it with most chunks retried. A full Ace
+ * census costs about $0.05, so URG's $0.10 fits one with its retries.
  */
 export const KERNEL_DAILY_BUDGET_USD = {
   upullrparts: 0.25,
   six03: 0.15,
   citymotors: 0.15,
   allied: 0.15,
+  urgiis: 0.1,
 } as const satisfies Record<MeteredKernelSource, number>;
 
 /** The longest a chunk's browser can bill: the chunk ends within its wall

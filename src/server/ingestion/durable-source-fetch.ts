@@ -20,7 +20,7 @@ import { streamBudgetInventory } from "./budget-connector";
 import { streamHeavytruckpartsInventory } from "./heavytruckparts-connector";
 import { streamVinplusInventory } from "./vinplus-connector";
 import { captureUrgiisChunk, type UrgiisRun } from "./urgiis-ordinary";
-import { readUrgiisPage } from "./urgiis-client";
+import { urgiisPageReader, urgiisSessions } from "./urgiis-client";
 import { streamUrgiisInventory } from "./urgiis-connector";
 import { streamCstruckInventory } from "./cstruck-connector";
 import { streamByotInventoryFromProvider } from "./byot-connector";
@@ -886,30 +886,38 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
   urgiis: async (cursor, context) => {
     const run = context.urgiisRun;
     const capture = run ? captureUrgiisChunk(run, cursor.checksum) : undefined;
+    const previousCursor =
+      cursor.startedAt === null ? await loadUrgiisPublishedCursor(db) : null;
+    // Tenants whose `transport` is "browser" share one metered browser
+    // session for the chunk; every other tenant is read natively.
     const result = await runIngestionEffect(
-      streamUrgiisInventory({
-        readPage: (url, tenant) =>
-          readUrgiisPage(url, tenant, capture?.document),
-        startCursor: cursor,
-        previousCursor:
-          cursor.startedAt === null
-            ? await loadUrgiisPublishedCursor(db)
-            : null,
-        loadCensus: async (path) =>
-          (
-            await IngestionSnapshotStore.vercelBlob(
-              env.BLOB_READ_WRITE_TOKEN,
-            ).load(path)
-          ).checkpointState,
-        maxPages: context.maxPages,
-        onBatch: context.onBatch,
-        onYards: context.onYards,
-      }).pipe(
-        Effect.tap((result) =>
-          Effect.sync(() => {
-            for (const warning of result.warnings) console.warn(warning);
-          }),
-        ),
+      Effect.scoped(
+        Effect.gen(function* () {
+          const readPage = yield* urgiisPageReader(
+            yield* urgiisSessions,
+            capture?.document,
+          );
+          return yield* streamUrgiisInventory({
+            readPage,
+            startCursor: cursor,
+            previousCursor,
+            loadCensus: async (path) =>
+              (
+                await IngestionSnapshotStore.vercelBlob(
+                  env.BLOB_READ_WRITE_TOKEN,
+                ).load(path)
+              ).checkpointState,
+            maxPages: context.maxPages,
+            onBatch: context.onBatch,
+            onYards: context.onYards,
+          }).pipe(
+            Effect.tap((result) =>
+              Effect.sync(() => {
+                for (const warning of result.warnings) console.warn(warning);
+              }),
+            ),
+          );
+        }),
       ),
     );
     const fetched = toFetchedChunk<"urgiis", typeof cursor>(

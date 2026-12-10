@@ -15,6 +15,10 @@ import {
   type UrgiisTenant,
 } from "./urgiis-snapshot";
 import { iisCards, iisDirectory } from "./urgiis-catalog";
+import {
+  ProviderCapacityDeferred,
+  ProviderChunkClock,
+} from "./provider-chunk-clock";
 
 const tenant: UrgiisTenant = {
   code: "fixture",
@@ -1395,4 +1399,44 @@ test("a tenant below its admission floor blocks only that tenant", async () => {
     { code: healthy.code, accepted: 1 },
   ]);
   expect(published).toEqual([healthy.code]);
+});
+
+test("a browser tenant's spent Kernel capacity defers the chunk instead of failing its page", async () => {
+  // A tenant read through Kernel browsers opens one inside the request; a
+  // busy plan or spent cap sends nothing, so it must not count as a failed
+  // read that eventually blocks the tenant.
+  const capacity = () =>
+    Effect.fail(
+      new ProviderCapacityDeferred({
+        provider: "The Kernel spend guard",
+        detail: "Ace's daily cap is spent.",
+      }),
+    );
+  let reads = 0;
+  const advanced = await Effect.runPromise(
+    streamUrgiisInventory({
+      tenants: [tenant],
+      maxPages: 3,
+      readPage: () =>
+        reads++ === 0 ? Effect.succeed(responses[0] ?? "") : capacity(),
+      onBatch: () => Effect.void,
+    }),
+  );
+  expect(advanced.status).toBe("paused");
+  expect(advanced.pagesProcessed).toBe(1);
+  expect(advanced.cursor.completed).toEqual([]);
+  expect(advanced.cursor).not.toHaveProperty("failedReads");
+  const deferral = await Effect.runPromise(
+    streamUrgiisInventory({
+      tenants: [tenant],
+      startCursor: advanced.cursor,
+      censusState: advanced.checkpointState,
+      maxPages: 3,
+      readPage: capacity,
+      onBatch: () => Effect.void,
+    }),
+  ).catch((error: unknown) => error);
+  expect(ProviderChunkClock.deferralOf(deferral)).toBeInstanceOf(
+    ProviderCapacityDeferred,
+  );
 });

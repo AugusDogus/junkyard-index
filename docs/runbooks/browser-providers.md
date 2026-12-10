@@ -4,7 +4,8 @@ Sources whose sites refuse the deployment's egress read their documents
 through a remote browser. Kernel (kernel.sh) is the long-term provider.
 Hyperbrowser's free credits were a one-time grant and will run out, so every
 live browser source opens Kernel browsers since November 23, 2026, 603
-since November 24, City Motors since November 25 and Allied since December 9. Only the retired Michigan Truck is still set to
+since November 24, City Motors since November 25, Allied since December 9
+and URG's Ace St. Paul since December 10. Only the retired Michigan Truck is still set to
 Hyperbrowser, and it stays available as a one-line fallback for any source.
 
 | Provider     | Sessions module                                 | Key                               | Concurrency                                           | Lease group    |
@@ -23,9 +24,10 @@ so a value that is not a whole number from 1 to 999 fails the build.
 ## Who uses which
 
 All sources are chosen in `BROWSER_PROVIDERS` in `browser-providers.ts`. U
-Pull R Parts' Kernel browsers are headful on the stealth proxy. Northwest's
-and Allied's pages replace Kernel's own user agent, which Cloudflare blocks on
-both (`KernelSessions.userAgent`). U Pull R Parts, 603, City Motors and Allied are
+Pull R Parts' Kernel browsers are headful on the stealth proxy. Northwest's,
+Allied's and URG's pages replace Kernel's own user agent, which Cloudflare
+blocks on Northwest, Allied and Ace (`KernelSessions.userAgent`). U Pull R
+Parts, 603, City Motors, Allied and URG are
 [metered](#metered-sources) against their own
 daily and monthly Kernel caps; moved to Hyperbrowser, they would run without
 those caps.
@@ -39,6 +41,7 @@ those caps.
 | 603 Auto Salvage     | `DocumentTransport` (navigation, then fetch)      | Kernel, metered                         |
 | City Motors          | `DocumentTransport` (edge landing, then fetch)    | Kernel, metered                         |
 | Allied Auto Wrecking | `DocumentTransport` (navigation, then fetch)      | Kernel, metered, user agent override    |
+| URG browser tenants  | `DocumentTransport` (navigation, then fetch)      | Kernel, metered, user agent override    |
 | Michigan Truck Parts | `DocumentTransport` (retired: paused and hidden)  | Hyperbrowser                            |
 | U Pull R Parts       | its Turnstile minter (`upullrparts-turnstile.ts`) | Kernel, headful, stealth proxy, metered |
 
@@ -169,16 +172,20 @@ spend and caps are in [Kernel spend](upullrparts-ingestion.md#kernel-spend).
 
 ### Metered sources
 
-U Pull R Parts, 603, City Motors and Allied open their Kernel browsers through
+U Pull R Parts, 603, City Motors, Allied and URG open their Kernel browsers through
 `DocumentTransport.meteredSourceSessions`, which records each browser in
 `kernel_browser_usage` (from before its create to its delete) and refuses a
 create, deferring the chunk without a request to Kernel, once the source's
 spend this UTC day or month reaches its cap in `kernel-usage.ts`. The caps
 are per source, so one source's spend never stops another. The caps other
-than Allied's add up to $3.90, leaving about $1.10 of the $5 credit for the
-unmetered sources (about $0.94 a month). Allied's is paid usage beyond the
-credit, about $1.80 a month approved on December 9, 2026: about 145 four-page
-chunks a day, each one browser billed 20 to 30 seconds (measured). Michigan Truck is retired (paused and hidden
+than Allied's and URG's add up to $3.90, leaving about $1.10 of the $5 credit
+for the unmetered sources (about $0.94 a month). Allied's is paid usage beyond
+the credit, about $1.80 a month approved on December 9, 2026: about 145
+four-page chunks a day, each one browser billed 20 to 30 seconds (measured).
+URG's is paid usage too, for tenants with `transport: "browser"` (only Ace,
+from December 10, 2026): about 138 pages a day in about 46 three-page chunks,
+each one browser billed 17 to 21 seconds (12 live pages from a workstation),
+about $0.50 a month. Michigan Truck is retired (paused and hidden
 in `source_control`), stays on Hyperbrowser and has no Kernel cap.
 
 | Source         | Mode     | Daily cap | Monthly cap | Normal day                         |
@@ -187,6 +194,7 @@ in `source_control`), stays on Hyperbrowser and has no Kernel cap.
 | 603            | headless |     $0.15 |       $0.60 | about $0.01 warm, about $0.05 cold |
 | City Motors    | headless |     $0.15 |       $1.50 | about $0.01 warm, about $0.04 cold |
 | Allied         | headless |     $0.15 |       $2.30 | about $0.05 to $0.07               |
+| URG (Ace)      | headless |     $0.10 |       $1.00 | about $0.015, $0.05 full census    |
 
 A count-only soak of 603 on Kernel from a workstation on November 24, 2026,
 with direct egress, as recorded by the soak's local `kernel_browser_usage`:

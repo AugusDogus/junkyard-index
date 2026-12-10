@@ -50,8 +50,8 @@ They are removed from `URGIIS_TENANTS`, the yard service map and its evidence
 table; `URGIIS_CUT_TENANTS` names them, and a test keeps them and their twelve
 yard codes out. None ever published: production holds URG vehicles only for
 the nine remaining yards, so nothing on the site changes. The nine remaining
-contracts are unchanged, and URG stays fully native; no URG request goes
-through a browser ([browser providers](browser-providers.md)).
+contracts are unchanged, and URG stayed fully native until Ace moved to
+browsers (below).
 
 The tenant list is part of the URG cursor scope (`urgiisFingerprint(tenants)`),
 which the crawl, validation and reconciliation stages all check when they parse
@@ -63,6 +63,29 @@ after the deploy starts a full cold census of the nine tenants (4,531 requests
 in the saved-evidence scenario, about 20 hours at the 15.7 seconds per request
 observed in production, inside the three-day cold deadline). Published URG
 inventory stays in place until that census is accepted.
+
+## Browser tenants
+
+From December 8, 2026 Cloudflare answered every native request to Ace St.
+Paul from Vercel with HTTP 403 and `cf-mitigated: challenge` ("Just a
+moment..."). The same request from a residential network got the page. On
+December 10 a Vercel Sandbox in `iad1` (AWS, Ashburn) got the same challenge
+with the production headers, a Windows Chrome user agent, and Windows Chrome
+with client hints, so no header change avoids it. A headless Kernel browser
+with direct egress got the page once its user agent was Windows Chrome 142;
+with Kernel's own user agent Ace answered "Attention Required! | Cloudflare".
+
+A tenant with `transport: "browser"` (only Ace) is read through the `urgiis`
+source's Kernel browsers ([browser providers](browser-providers.md)):
+`urgiisPageReader` gives each chunk at most one browser, leased before a read's
+shared host turn and opened inside it, so the URG gate and host turns are
+unchanged and a chunk that reads no browser tenant opens none. The first read
+navigates and later reads are same-origin in-page fetches with the browser's
+own user agent and cookies; Ace serves query-string reads without the
+`urg_hv` cookie. A busy plan or spent Kernel cap defers the chunk instead of
+failing its page. `transport` is left out of the tenant's qualification
+(`UrgiisTenant.qualification`), so adding or removing it keeps the cursor
+scope (`b1b88aa3` before and after) and the accepted census.
 
 ## November 18 supplier mismatch isolation
 

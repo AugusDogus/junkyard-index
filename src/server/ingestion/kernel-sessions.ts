@@ -54,6 +54,7 @@ export const KERNEL_SOURCES = [
   "michigantruck",
   "upullrparts",
   "allied",
+  "urgiis",
 ] as const;
 export type KernelSource = (typeof KERNEL_SOURCES)[number];
 
@@ -100,11 +101,15 @@ const WINDOWS_CHROME_142 =
  * Chrome 158) with "Sorry, you have been blocked" and serves the same
  * browser once its user agent is another Chrome, Linux 142 or Windows 158
  * alike: allied since December 9, 2026, northwest since December 9 (its
- * last accepted run was December 8).
+ * last accepted run was December 8). urgiis: Ace answers Kernel's default
+ * user agent with "Attention Required! | Cloudflare" (HTTP 403) and serves
+ * the same headless browser with direct egress as Windows Chrome 142
+ * (December 10, 2026).
  */
 const KERNEL_USER_AGENTS: Partial<Record<KernelSource, string>> = {
   northwest: WINDOWS_CHROME_142,
   allied: WINDOWS_CHROME_142,
+  urgiis: WINDOWS_CHROME_142,
 };
 
 /** The user agent `source`'s Kernel pages send instead of the browser's

@@ -17,7 +17,8 @@ export type BrowserSource =
   | "six03"
   | "citymotors"
   | "michigantruck"
-  | "allied";
+  | "allied"
+  | "urgiis";
 
 /**
  * Which provider opens each source's browsers. Moving a source is this one
@@ -44,4 +45,8 @@ export const BROWSER_PROVIDERS: Readonly<
   // Cloudflare refuses Allied's native requests from Vercel (December 8,
   // 2026); metered against Allied's own Kernel caps.
   allied: "kernel",
+  // URG tenants whose `transport` is "browser" (urgiis-configuration.ts):
+  // Cloudflare challenges Ace's native requests from Vercel (December 8,
+  // 2026). Metered against URG's own Kernel caps.
+  urgiis: "kernel",
 };

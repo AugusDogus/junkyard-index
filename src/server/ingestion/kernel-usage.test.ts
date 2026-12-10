@@ -277,21 +277,23 @@ describe("KernelUsage.metered", () => {
 });
 
 describe("603 Kernel caps", () => {
-  test("each metered source spends only its own budgets: $3.90 of the $5 monthly credit plus Allied's $2.30 cap on its approved paid usage", async () => {
+  test("each metered source spends only its own budgets: $3.90 of the $5 monthly credit plus Allied's $2.30 and URG's $1.00 caps on approved paid usage", async () => {
     expect(KERNEL_MONTHLY_BUDGET_USD).toEqual({
       upullrparts: 1.8,
       six03: 0.6,
       citymotors: 1.5,
       allied: 2.3,
+      urgiis: 1,
     });
     expect(
       Object.values(KERNEL_MONTHLY_BUDGET_USD).reduce((a, b) => a + b, 0),
-    ).toBeCloseTo(6.2, 10);
+    ).toBeCloseTo(7.2, 10);
     expect(KERNEL_DAILY_BUDGET_USD).toEqual({
       upullrparts: 0.25,
       six03: 0.15,
       citymotors: 0.15,
       allied: 0.15,
+      urgiis: 0.1,
     });
     // U Pull R Parts has spent its whole daily cap; 603 has spent nothing.
     await insertUsage("today", "2026-11-24T07:00:00Z", "2026-11-24T07:31:15Z");
