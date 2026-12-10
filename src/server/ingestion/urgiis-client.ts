@@ -176,16 +176,27 @@ export function readUrgiisPage(
     }).pipe(
       Effect.flatMap(({ response, signal }) =>
         Effect.gen(function* () {
+          const contentType =
+            response.headers
+              .get("content-type")
+              ?.split(";")[0]
+              ?.trim()
+              .toLowerCase() ?? null;
+          const copy = cloudflareCopy(response);
+          // Cloudflare also stores an origin's empty 200 with no content type
+          // (Eagle's owner page on December 9 and 10, 2026). Its body is never
+          // read: like a truncated copy, it is reread past the cache below.
+          const untypedCopy =
+            contentType === null &&
+            copy !== null &&
+            !busted &&
+            tenant.cookie !== null;
           const invalid =
             response.status !== 200 ||
             response.redirected ||
             (response.url && response.url !== target) ||
             response.headers.has("content-range") ||
-            response.headers
-              .get("content-type")
-              ?.split(";")[0]
-              ?.trim()
-              .toLowerCase() !== "text/html";
+            (contentType !== "text/html" && !untypedCopy);
           if (invalid && (response.status === 403 || response.status === 429)) {
             const evidence = yield* Effect.promise(() =>
               blockedResponseEvidence(response),
@@ -214,11 +225,18 @@ export function readUrgiisPage(
             return yield* Effect.fail(
               urgiisError(
                 "request/body " + url,
-                `Expected complete HTTP200 text/html; received HTTP${response.status}`,
+                `Expected complete HTTP200 text/html; received HTTP${response.status} with content-type ${contentType ?? "absent"} (cf-cache-status ${response.headers.get("cf-cache-status") ?? "absent"})`,
               ),
             );
           }
-          const copy = cloudflareCopy(response);
+          if (untypedCopy) {
+            yield* Effect.promise(() =>
+              (response.body?.cancel() ?? Promise.resolve()).catch(
+                () => undefined,
+              ),
+            );
+            return { text: "", copy };
+          }
           if (busted && copy !== null) {
             yield* Effect.promise(() =>
               (response.body?.cancel() ?? Promise.resolve()).catch(
