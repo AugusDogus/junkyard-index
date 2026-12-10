@@ -328,8 +328,12 @@ function parseDonor(raw: string, card: AlshnedCard): AlshnedDonor {
   const product = products[0];
   if (products.length !== 1 || !product || product.url !== card.url)
     throw new Error("Alshned primary Product identity/destination changed");
-  const region = prattRegion(html, (t) =>
-    prattClass(t, "product__description"),
+  // The theme renders the description either inline or full-width; exactly one must exist.
+  const region = prattRegion(
+    html,
+    (t) =>
+      prattClass(t, "product__description") ||
+      prattClass(t, "product__fullwidth-description-body"),
   );
   const headings = prattElements(region, "h2");
   if (headings.length !== 1)
