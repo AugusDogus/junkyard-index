@@ -102,7 +102,7 @@ export const refuse = (message: string) => new Row52DayError({ message });
 
 export const emptyRequestSha256 = sha256("");
 
-function row52LogicalKey(runId: string, before: Row52Cursor, index: number, url: string) {
+export function row52LogicalKey(runId: string, before: Row52Cursor, index: number, url: string) {
   return sha256(
     JSON.stringify([
       "row52/v1",

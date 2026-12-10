@@ -30,6 +30,8 @@ import { createBristolPairing } from "./migrations/bristol-pairing.ts";
 import { createVehicleObservation } from "./migrations/vehicle-observation.ts";
 import { createSourceCensus } from "./migrations/source-census.ts";
 
+import { createRow52Day } from "./migrations/row52-day.ts";
+
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
     "1_inventory": createInventory,
@@ -56,6 +58,7 @@ const migrate = PgMigrator.run({
     "34_grouped_crawl_budget": createGroupedCrawlBudget,
     "35_native_document": createNativeDocument,
     "42_vehicle_observation": createVehicleObservation,
+    "44_row52_day": createRow52Day,
   }),
 });
 

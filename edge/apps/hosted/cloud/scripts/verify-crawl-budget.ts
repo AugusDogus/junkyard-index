@@ -1,5 +1,6 @@
 import { verifyNativeArchive } from "./verify-native-archive.ts";
 import { verifyGroupedBudget } from "./verify-grouped-budget.ts";
+import { verifyRow52Dispatch } from "./verify-row52-dispatch.ts";
 import { verifyBristolPairing, verifyBristolFallback } from "./verify-bristol-pairing.ts";
 import { verifyBristolCooldown } from "./verify-bristol-cooldown.ts";
 import { strict as assert } from "node:assert";
@@ -186,6 +187,7 @@ const verify = Effect.gen(function* () {
   yield* verifyBristolFallback;
   yield* verifyGroupedBudget;
   yield* verifyNativeArchive;
+  yield* verifyRow52Dispatch;
 });
 
 await Effect.runPromise(

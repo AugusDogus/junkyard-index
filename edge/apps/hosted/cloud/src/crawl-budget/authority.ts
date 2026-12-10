@@ -6,6 +6,8 @@ import { retryAfterDate } from "./protocol.ts";
 import { dispatchDeadline, type BristolDispatch } from "../bristol/dispatch-window.ts";
 import { resolveRoute, bindNative } from "./native-route.ts";
 import { availableUpstream, finishUpstream } from "./upstream.ts";
+import { ownsRow52Day, Row52DayUnavailable } from "../row52/admission.ts";
+import { row52Attempt, type Row52Slot } from "../row52/slot.ts";
 import { databaseTime } from "./clock.ts";
 
 // Both operations lock exactly the same scope rows in exactly the same order.
@@ -24,13 +26,14 @@ const charge = (
   request: Admission,
   time: typeof databaseTime,
   mode: BristolDispatch | null,
+  selectedRow52Day?: string,
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const { destination } = request;
     const host = `host:${destination.url.hostname}`;
 
-    return yield* sql.withTransaction(
+    const reservation = sql.withTransaction(
       Effect.gen(function* () {
         const route = yield* resolveRoute(request, host);
 
@@ -80,6 +83,14 @@ const charge = (
 
         if (charged.length === 0) return { decision: "defer" } as const;
 
+        // Check ownership only after reserving a fresh attempt. A conflict rolls
+        // back that reservation, and a duplicate cannot claim a later date.
+        if (
+          destination.url.hostname === "api.row52.com" &&
+          !(yield* ownsRow52Day(request, stack, day, selectedRow52Day))
+        )
+          return yield* new Row52DayUnavailable();
+
         yield* bindNative(route);
         yield* sql`UPDATE crawl_budget.scope SET
       used = CASE WHEN usage_day = ${day}::date THEN used ELSE 0 END + 1,
@@ -89,10 +100,43 @@ const charge = (
         return { decision: "send", validForMs: Math.min(1000, end - ms) } as const;
       }),
     );
+
+    return yield* reservation.pipe(
+      Effect.catchTag("Row52DayUnavailable", () => Effect.succeed({ decision: "defer" } as const)),
+    );
   });
 
 export const admit = (stack: Stack, request: Admission, time = databaseTime) =>
   charge(stack, request, time, null);
+
+export const admitRow52Slot = (slot: Row52Slot, time = databaseTime) =>
+  Effect.gen(function* () {
+    const a = yield* row52Attempt(slot);
+
+    const grant = yield* charge(
+      "cloudflare",
+      {
+        id: a.attemptId,
+        source: a.source,
+        destination: {
+          kind: "group",
+          method: "GET",
+          url: new URL(a.url),
+          localYards: a.localYards,
+        },
+        native: {
+          runId: a.runId,
+          logicalKeySha256: a.logicalKeySha256,
+          requestBodySha256: a.requestBodySha256,
+        },
+      },
+      time,
+      null,
+      a.day,
+    );
+
+    return { attempt: a, grant };
+  });
 
 export const admitBristolPair = (request: Admission, pair: Pair, time = databaseTime) =>
   charge("cloudflare", request, time, { ...pair, kind: "paired" });
