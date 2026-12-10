@@ -572,6 +572,14 @@ The November 30 disposable Postgres bootstrap independently verified 455 yards a
 
 Run `summarize:crawl-reports` on the verified Vercel and Cloudflare R2 exports. For each UTC dispatch day, `bristolPacing` counts actual sends to alshnedauto.com and shows the minimum interval from one completed transfer to the next send within that day. Negative intervals indicate overlap. Missing transfer completions and old aggregate rows count toward origin traffic and leave the interval unknown. The upload window flag describes the export's bounds. Before accepting a day, reconcile all scheduled and retried chunks with Vercel run and dispatch logs, check evidence delivery failures, and include uploads after midnight. Compare the cross-midnight interval directly from the last and first timed rows. No observed day earns independent crawl credit through this measurement alone.
 
+### Measure grouped Row52 dispatches
+
+Install the receiver and export reader that accept `row52TargetSha256` before enabling `ROW52_DISPATCH_TARGETS=true` on a Vercel producer with socket attribution. A report carries the SHA-256 of the exact observed Row52 OData GET URL. The same URL can occur in multiple chunks and each send counts.
+
+Pass a verified capture, a new private summary path and a private target-map path to `summarize:crawl-reports`. The target map is a JSON object keyed by URL SHA-256. Each value lists the distinct Row52 location codes requested by that URL as strings. Use an empty array for a verified directory URL. Build the map from the original directory and grouped vehicle requests. Keep the verified map digest with the summary.
+
+For each UTC day, `row52DispatchDays` counts host requests once and adds each known vehicle request to every location it covered. Directory requests have their own count. Older reports, missing digests and unrecognized targets contribute to `unknownDispatches`. Run both stack exports through the late delivery window and reconcile failures and all senders before evaluating coverage. A physical-yard budget also needs the mapping from these location codes to physical yards, including aliases across sources.
+
 ## Compare pricing plans
 
 The public archive judge compares the ordered plan cards and controls on

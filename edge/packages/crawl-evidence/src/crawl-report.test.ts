@@ -120,3 +120,23 @@ test("accepts Tulsa physical timings only for its recorded source, host and yard
     expect(await Effect.runPromise(Effect.isFailure(decodeReport(wrong)))).toBe(true);
   }
 });
+
+test("preserves exact Row52 GET target digests across source labels and stacks", async () => {
+  const target = { ...row, host: "api.row52.com", row52TargetSha256: "a".repeat(64) };
+
+  for (const stack of ["vercel", "cloudflare"] as const) {
+    const input = { ...report, stack, rows: [target] };
+    expect(await Effect.runPromise(decodeReport(input))).toEqual(input);
+  }
+
+  for (const bad of [
+    { ...target, row52TargetSha256: "abc" },
+    { ...target, host: "other.example.com" },
+    { ...target, transport: "browser" },
+    { ...target, outcome: { kind: "cached" } },
+  ]) {
+    expect(
+      await Effect.runPromise(Effect.isFailure(decodeReport({ ...report, rows: [bad] }))),
+    ).toBe(true);
+  }
+});

@@ -1,3 +1,4 @@
+import { row52DispatchDays } from "./row52-traffic.ts";
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { CrawlCapture, summarizeTraffic } from "./crawl-traffic-summary.ts";
@@ -119,4 +120,37 @@ test("orders Bristol attempts by dispatch, including late uploads and unfinished
   expect(
     Effect.runSync(summarizeTraffic(makeReport([...rows, { ...timed, count: 5 }]))).bristolPacing,
   ).toEqual([{ ...expected, observed: 7, untimed: 5, minimumGapMs: null }]);
+});
+
+test("counts grouped Row52 requests once at the host and once per touched location", () => {
+  const group = "1".repeat(64);
+  const directory = "2".repeat(64);
+  const host = "api.row52.com";
+
+  const reports = [
+    {
+      report: {
+        ...first,
+        rows: [
+          { ...row, host, row52TargetSha256: group },
+          { ...row, host, count: 1, outcome: { kind: "unanswered" }, row52TargetSha256: group },
+          { ...row, host, count: 1, row52TargetSha256: directory },
+          { ...row, host, count: 1, row52TargetSha256: "3".repeat(64) },
+          { ...row, host, count: 1 },
+          { ...row, host, outcome: { kind: "cached" } },
+        ],
+      },
+    },
+  ] as const;
+
+  expect(row52DispatchDays(reports, { [group]: ["12", "17"], [directory]: [] })).toEqual([
+    {
+      utcDay: row.utcDay,
+      hostDispatches: 6,
+      directoryDispatches: 1,
+      groupedDispatches: 3,
+      unknownDispatches: 2,
+      byLocation: { "12": 3, "17": 3 },
+    },
+  ]);
 });
