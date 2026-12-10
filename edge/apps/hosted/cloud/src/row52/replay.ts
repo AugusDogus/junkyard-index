@@ -1,11 +1,6 @@
-import {
-  Row52DirectoryPage,
-  Row52VehiclePage,
-  type Row52Location,
-} from "@junkyard-index/crawlers/row52-native";
-import { row52Catalog, row52Vehicle } from "@junkyard-index/crawlers/row52-catalog";
-import { Effect, Schema } from "effect";
-import type { CensusPart, CensusVehicle } from "../publication/contracts.ts";
+import { Effect } from "effect";
+import { acquireRow52Chunk } from "./acquisition.ts";
+import type { CensusVehicle } from "../publication/contracts.ts";
 import { archivePolicy } from "../native-archive/policy.ts";
 import { provenance } from "../native-archive/contract.ts";
 import { readNativeArchive } from "../native-archive/read.ts";
@@ -16,11 +11,8 @@ import {
   sha256,
   sameCursor,
   type Row52Checkpoint,
-  type Row52Cursor,
   type Row52Read,
 } from "./closure.ts";
-
-const text = new TextDecoder("utf-8", { fatal: true });
 
 export function nativeDocument<E>(
   bucket: Pick<NativeArchive<E>, "readIfSize">,
@@ -74,143 +66,76 @@ export function replayCheckpoint<E, R>(
   partOffset: number,
 ) {
   return Effect.gen(function* () {
-    const locations: Row52Location[] = [];
+    let index = 0;
+
+    const replay = yield* acquireRow52Chunk(
+      chunk.before,
+      chunk.excludedLocationIds,
+      chunk.pages,
+      partOffset,
+      (request) =>
+        Effect.gen(function* () {
+          const doc = chunk.documents[index++];
+
+          if (
+            !doc ||
+            doc.kind !== request.kind ||
+            doc.localYards.join(",") !== request.localYards.join(",")
+          )
+            return yield* refuse(
+              "Row52 checkpoint is missing the requested document or yard group.",
+            );
+
+          const url = new URL(doc.url);
+          const expected = new URL(request.url);
+          const q = url.searchParams;
+
+          if (
+            (doc.kind === "directory"
+              ? !url.pathname.startsWith("/odata/Locations/")
+              : url.pathname !== expected.pathname) ||
+            Number(q.get("$skip") ?? "0") !== Number(expected.searchParams.get("$skip")) ||
+            q.has("$count") !== expected.searchParams.has("$count") ||
+            (doc.kind === "vehicles" && q.get("$filter") !== expected.searchParams.get("$filter"))
+          )
+            return yield* refuse(
+              "Row52 document order, group or offset differs from the ordinary cursor.",
+            );
+          const raw = yield* load(doc);
+
+          if (raw.length !== doc.bytes || sha256(raw) !== doc.sha256)
+            return yield* refuse("Row52 archived bytes differ from the checkpoint.");
+
+          return raw;
+        }),
+    );
+
     const uniqueVehicles = new Map<string, CensusVehicle>();
-    const parts: CensusPart[] = [];
+    let processed = 0;
 
-    let directoryDone = false,
-      directoryTotal: number | undefined;
+    for (const part of replay.parts) {
+      processed += part.processed;
 
-    let catalog: ReturnType<typeof row52Catalog> | undefined;
-    let before: Row52Cursor = chunk.before;
-    let groupTotal: number | undefined;
-
-    let processed = 0,
-      pages = 0;
-
-    for (const doc of chunk.documents) {
-      const raw = yield* load(doc);
-
-      if (raw.length !== doc.bytes || sha256(raw) !== doc.sha256)
-        return yield* refuse("Row52 archived bytes differ from the checkpoint.");
-
-      const body = yield* Effect.try({
-        try: () => text.decode(raw),
-        catch: () => refuse("Invalid native Row52 JSON."),
-      });
-
-      const u = new URL(doc.url),
-        q = u.searchParams;
-
-      if (!directoryDone) {
-        const page = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Row52DirectoryPage))(
-          body,
-        );
-
-        if (
-          doc.kind !== "directory" ||
-          doc.localYards.length ||
-          !u.pathname.startsWith("/odata/Locations/") ||
-          Number(q.get("$skip") ?? "0") !== locations.length ||
-          q.has("$count") !== (locations.length === 0)
-        )
-          return yield* refuse("Row52 directory pagination is incomplete or out of order.");
-        directoryTotal ??= page["@odata.count"];
-        locations.push(...page.value);
-        directoryDone =
-          page.value.length < 100 ||
-          (directoryTotal !== undefined && locations.length >= directoryTotal);
-
-        if (directoryDone) catalog = row52Catalog(locations, chunk.excludedLocationIds);
-        continue;
-      }
-
-      if (!catalog || doc.kind !== "vehicles" || u.pathname !== "/odata/Vehicles")
-        return yield* refuse("Unexpected document after the Row52 directory.");
-
-      const ids = before.locationIds.length
-        ? before.locationIds
-        : [...catalog.locations.keys()].filter((id) => id > before.afterLocationId).slice(0, 19);
-
-      const skip = before.skip;
-
-      const filter =
-        "isActive eq true and (" + ids.map((id) => "locationId eq " + id).join(" or ") + ")";
-
-      if (
-        !ids.length ||
-        q.get("$filter") !== filter ||
-        Number(q.get("$skip")) !== skip ||
-        q.has("$count") !== (pages === 0 || skip === 0) ||
-        doc.localYards.join(",") !== ids.map(String).sort().join(",")
-      )
-        return yield* refuse(
-          "Row52 group, request membership or offset differs from the ordinary cursor.",
-        );
-      const page = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Row52VehiclePage))(body);
-      groupTotal ??= page["@odata.count"];
-      const vehicles: CensusVehicle[] = [];
-
-      for (const row of page.value) {
-        if (!ids.includes(row.locationId))
-          return yield* refuse("A Row52 donor belongs to a yard outside its request.");
-        const v = row52Vehicle(row, catalog.locations);
-
-        if (!v) continue;
-        vehicles.push(v);
-
-        if (!uniqueVehicles.has(v.vin)) uniqueVehicles.set(v.vin, v);
-      }
-
-      parts.push({
-        ordinal: partOffset + parts.length,
-        vehicles,
-        observed: vehicles.map((v) => ({ vin: v.vin, locationCode: v.locationCode })),
-        yards: pages === 0 ? catalog.yards : [],
-        raw: page.value.length,
-        processed: vehicles.length,
-        rejected: 0,
-      });
-      processed += vehicles.length;
-      pages++;
-
-      if (page.value.length < 1000 || (groupTotal !== undefined && skip + 1000 >= groupTotal)) {
-        before = { afterLocationId: Math.max(...ids), locationIds: [], skip: 0 };
-        groupTotal = undefined;
-      } else
-        before = { afterLocationId: before.afterLocationId, locationIds: ids, skip: skip + 1000 };
+      for (const v of part.vehicles) if (!uniqueVehicles.has(v.vin)) uniqueVehicles.set(v.vin, v);
     }
 
     if (
-      !catalog ||
-      !sameCursor(before, chunk.after) ||
-      pages !== chunk.pages ||
+      index !== chunk.documents.length ||
+      !sameCursor(replay.after, chunk.after) ||
+      replay.pages !== chunk.pages ||
       processed !== chunk.processed ||
       uniqueVehicles.size !== chunk.unique ||
       chunk.rejected !== 0 ||
       processed - uniqueVehicles.size !== chunk.duplicates ||
       sha256(JSON.stringify([...uniqueVehicles.values()])) !== chunk.snapshotSha256 ||
-      chunk.yards.length !== catalog.yards.length ||
-      !catalog.yards.every((y) => chunk.yards.includes(y.code)) ||
-      (chunk.status === "complete") !==
-        (!before.locationIds.length &&
-          ![...catalog.locations.keys()].some((id) => id > before.afterLocationId))
+      chunk.yards.length !== replay.yards.length ||
+      !replay.yards.every((y) => chunk.yards.includes(y.code)) ||
+      (chunk.status === "complete") !== replay.complete
     )
       return yield* refuse(
         "Row52 replay differs from the ordinary inventory, directory, counters or next cursor.",
       );
 
-    if (parts.length === 0)
-      parts.push({
-        ordinal: partOffset,
-        vehicles: [],
-        observed: [],
-        yards: catalog.yards,
-        raw: 0,
-        processed: 0,
-        rejected: 0,
-      });
-
-    return parts;
+    return replay.parts;
   });
 }
