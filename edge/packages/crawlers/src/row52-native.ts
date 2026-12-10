@@ -82,8 +82,8 @@ const Row52ImageSchema = Schema.Struct({
 
 export const Row52Vehicle = Schema.Struct({
   id: Schema.Natural,
-  vin: Schema.String,
-  modelId: Schema.Number,
+  vin: Schema.NullOr(Schema.String),
+  modelId: Schema.NullOr(Schema.Number),
   year: Schema.Number,
   locationId: Schema.Natural,
   row: Schema.String,
@@ -99,7 +99,7 @@ export const Row52Vehicle = Schema.Struct({
   engine: Schema.NullOr(Schema.String),
   trim: Schema.NullOr(Schema.String),
   transmission: Schema.NullOr(Schema.String),
-  model: Schema.optionalKey(Row52ModelSchema),
+  model: Schema.optionalKey(Schema.NullOr(Row52ModelSchema)),
   location: Schema.optionalKey(Row52LocationSchema),
   images: Schema.optionalKey(Schema.Array(Row52ImageSchema)),
 });
