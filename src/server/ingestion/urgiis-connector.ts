@@ -57,7 +57,7 @@ import { readUrgiisPage, urgiisError, type UrgiisError } from "./urgiis-client";
 import { urgiisClosingEvidence } from "./urgiis-closing";
 import {
   ProviderChunkClock,
-  ProviderTurnDeferred,
+  type ProviderChunkDeferral,
 } from "./provider-chunk-clock";
 
 export interface UrgiisOptions<E, R> extends UrgiisCensusHistory {
@@ -65,12 +65,13 @@ export interface UrgiisOptions<E, R> extends UrgiisCensusHistory {
   now?: number;
   maxPages?: number;
   tenants?: readonly UrgiisTenant[];
-  /** Takes its own shared host turn; fails with `ProviderTurnDeferred`, never
-   * wrapped, when the turn cannot arrive and finish within the chunk. */
+  /** Takes its own shared host turn; fails with a deferral, never wrapped,
+   * when the turn cannot arrive and finish within the chunk or a browser
+   * tenant's session cannot open for capacity (a busy plan or spent cap). */
   readPage: (
     url: string,
     tenant: UrgiisTenant,
-  ) => Effect.Effect<string, UrgiisError | ProviderTurnDeferred>;
+  ) => Effect.Effect<string, UrgiisError | ProviderChunkDeferral>;
   onBatch: (vehicles: CanonicalVehicle[]) => Effect.Effect<void, E, R>;
   onYards?: (yards: Yard[]) => Effect.Effect<void, E, R>;
 }
@@ -562,7 +563,7 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
           // contention cannot hold the recheck on one car: rereads and the
           // fallback both checkpoint progress.
           Effect.catchAll((error) =>
-            error instanceof ProviderTurnDeferred
+            ProviderChunkClock.isDeferral(error)
               ? Effect.fail(error)
               : Effect.succeed(Either.left(error)),
           ),
@@ -760,7 +761,7 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
       const read = yield* options.readPage(task.url, tenant).pipe(
         Effect.map(Either.right),
         Effect.catchAll((error) =>
-          error instanceof ProviderTurnDeferred
+          ProviderChunkClock.isDeferral(error)
             ? Effect.fail(error)
             : error.retryDeferred && !carriesFailedModel
               ? Effect.fail(error.retryDeferred)

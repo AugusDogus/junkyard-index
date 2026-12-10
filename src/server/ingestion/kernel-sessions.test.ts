@@ -213,23 +213,26 @@ test("sources run headless with direct egress, except U Pull R Parts: headful, w
     upullitdavie: HEADLESS_DIRECT,
     upullrparts: { mode: "headful", egress: "stealthProxy" },
     allied: HEADLESS_DIRECT,
+    urgiis: HEADLESS_DIRECT,
   });
 });
 
-// Kernel's default user agent, which Cloudflare refuses on Allied and
-// Northwest.
+// Kernel's default user agent, which Cloudflare refuses on Allied,
+// Northwest and Ace.
 const KERNEL_DEFAULT_USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
 
-test("only Northwest's and Allied's pages replace Kernel's own user agent, which Cloudflare blocks on both", () => {
+test("only Northwest's, Allied's and URG's pages replace Kernel's own user agent, which Cloudflare blocks on each", () => {
   const overridden = KERNEL_SOURCES.filter(
     (source) => KernelSessions.userAgent(source) !== null,
   );
-  expect(overridden).toEqual(["northwest", "allied"]);
-  // Allied refused it on December 9, 2026.
-  const allied = KernelSessions.userAgent("allied");
-  expect(allied).not.toBe(KERNEL_DEFAULT_USER_AGENT);
-  expect(allied).toContain("Chrome/");
+  expect(overridden).toEqual(["northwest", "allied", "urgiis"]);
+  // Allied refused it on December 9, 2026, Ace on December 10.
+  for (const source of ["allied", "urgiis"] as const) {
+    const agent = KernelSessions.userAgent(source);
+    expect(agent).not.toBe(KERNEL_DEFAULT_USER_AGENT);
+    expect(agent).toContain("Chrome/");
+  }
 });
 
 test("Northwest's Kernel pages send the Windows Chrome 142 user agent Cloudflare served", () => {

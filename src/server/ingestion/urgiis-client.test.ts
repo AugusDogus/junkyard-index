@@ -1,9 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
 import { Effect, Either, Fiber, TestClock, TestContext } from "effect";
 import {
+  ProviderCapacityDeferred,
   ProviderChunkClock,
   ProviderTurnDeferred,
 } from "./provider-chunk-clock";
+import type {
+  BrowserDocumentPage,
+  BrowserSessions,
+} from "./document-transport";
+import { KernelApiError } from "./kernel-sessions";
 import { runWithQueuedHost } from "./provider-host-test-support";
 import {
   sharedProviderHostPolicy,
@@ -12,7 +18,11 @@ import {
 } from "./shared-provider-host";
 import { validationRejectionKind } from "./ingestion-validation";
 import { ProviderFailure } from "./provider-failure";
-import { readUrgiisPage, URGIIS_MAX_BODY_BYTES } from "./urgiis-client";
+import {
+  readUrgiisPage,
+  URGIIS_MAX_BODY_BYTES,
+  urgiisPageReader,
+} from "./urgiis-client";
 import type { UrgiisTenant } from "./urgiis-tenant";
 
 // A complete native document: the shared document grammar checks every read.
@@ -157,7 +167,7 @@ for (const status of [403, 429] as const) {
       );
       expect(result._tag).toBe("Left");
       if (result._tag !== "Left") throw new Error("Expected blocked response");
-      if (result.left instanceof ProviderTurnDeferred) throw result.left;
+      if (ProviderChunkClock.isDeferral(result.left)) throw result.left;
       expect(result.left.kind).toBe("blocked");
       if (result.left.kind !== "blocked")
         throw new Error("Expected structured host block");
@@ -191,7 +201,7 @@ test("a URG IIS block records who refused it and only stops its tenant", async (
       ),
     );
     if (result._tag !== "Left") throw new Error("Expected blocked response");
-    if (result.left instanceof ProviderTurnDeferred) throw result.left;
+    if (ProviderChunkClock.isDeferral(result.left)) throw result.left;
     expect(result.left.kind).toBe("blocked");
     const message = result.left.message;
     expect(message).toContain("server=cloudflare");
@@ -412,7 +422,7 @@ test("a blank untyped URG IIS page from the origin fails naming its content type
       }).pipe(Effect.provide(TestContext.TestContext)),
     );
     if (result._tag !== "Left") throw new Error("Expected a failed read");
-    if (result.left instanceof ProviderTurnDeferred) throw result.left;
+    if (ProviderChunkClock.isDeferral(result.left)) throw result.left;
     expect(result.left.kind).toBe("failure");
     expect(result.left.message).toContain(
       "received HTTP200 with content-type absent (cf-cache-status DYNAMIC)",
@@ -446,7 +456,7 @@ test("a URG IIS cache-busted reread that is still served from the cache fails cl
       }).pipe(Effect.provide(TestContext.TestContext)),
     );
     if (result._tag !== "Left") throw new Error("Expected a cached reread");
-    if (result.left instanceof ProviderTurnDeferred) throw result.left;
+    if (ProviderChunkClock.isDeferral(result.left)) throw result.left;
     expect(result.left.message).toContain("cf-cache-status HIT");
     expect(result.left.message).toContain("cache-busting");
     expect(result.left.message).toContain("Prior inventory is preserved");
@@ -511,7 +521,7 @@ test.each([
         }).pipe(Effect.provide(TestContext.TestContext)),
       );
       if (result._tag !== "Left") throw new Error("Expected a failed read");
-      if (result.left instanceof ProviderTurnDeferred) throw result.left;
+      if (ProviderChunkClock.isDeferral(result.left)) throw result.left;
       expect(result.left.kind).toBe(kind);
       expect(result.left.message).toContain("ended before </html>");
       expect(result.left.cause?.kind).toBe("truncated");
@@ -547,7 +557,7 @@ test("an oversize URG IIS page ends the read with its typed fault and no retries
       }).pipe(Effect.provide(TestContext.TestContext)),
     );
     if (result._tag !== "Left") throw new Error("Expected an oversize read");
-    if (result.left instanceof ProviderTurnDeferred) throw result.left;
+    if (ProviderChunkClock.isDeferral(result.left)) throw result.left;
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(result.left.cause).toBeInstanceOf(ProviderFailure);
     expect(result.left.cause?.fault).toEqual({
@@ -579,4 +589,167 @@ test("a URG IIS page Cloudflare serves cut off inside a script is reread, not a 
   } finally {
     fetch.mockRestore();
   }
+});
+
+/** A browser session page serving `html`: the first read on an origin
+ * navigates, later reads there are in-page fetches. */
+function servingBrowser(html: string, create?: () => Promise<never>) {
+  const reads: string[] = [];
+  const events: string[] = [];
+  let current = "about:blank";
+  const headers: [string, string][] = [
+    ["content-type", "text/html; charset=UTF-8"],
+  ];
+  const page: BrowserDocumentPage = {
+    url: () => current,
+    goto: async (url) => {
+      reads.push("navigate " + url);
+      current = url;
+      const request = {
+        redirectedFrom: () => null,
+        response: async () => response,
+      };
+      const response = {
+        status: () => 200,
+        url: () => url,
+        headersArray: async () =>
+          headers.map(([name, value]) => ({ name, value })),
+        body: async () => Buffer.from(html),
+        request: () => request,
+      };
+      return response;
+    },
+    evaluate: async (_run, request) => {
+      reads.push("fetch " + request.url);
+      return {
+        status: 200,
+        url: request.url,
+        redirected: false,
+        headers,
+        body: Buffer.from(html).toString("base64"),
+      };
+    },
+    cancel: async () => undefined,
+  };
+  const sessions: BrowserSessions = {
+    provider: "kernel",
+    lease: Effect.acquireRelease(
+      Effect.sync(() => {
+        events.push("lease");
+      }),
+      () =>
+        Effect.sync(() => {
+          events.push("release");
+        }),
+    ),
+    create: async () => {
+      events.push("create");
+      if (create) return create();
+      return { id: "s", wsEndpoint: "wss://browser/s" };
+    },
+    stop: async () => {
+      events.push("stop");
+    },
+    connect: async () => ({ page, close: async () => undefined }),
+  };
+  return { sessions, reads, events };
+}
+
+const browserTenant: UrgiisTenant = {
+  ...tenant,
+  code: "browser-fixture",
+  origin: "https://browser.example.com",
+  transport: "browser",
+  yard: {
+    ...tenant.yard,
+    code: "browser-fixture",
+    websiteUrl: "https://browser.example.com/",
+  },
+};
+
+test("a browser-transport tenant reads through its chunk's browser while other tenants stay native", async () => {
+  // From December 8, 2026 Cloudflare answered every native request to Ace
+  // from Vercel with HTTP 403 and cf-mitigated=challenge, whatever the
+  // headers; a Kernel browser with a Windows Chrome user agent got the page.
+  const fetch = spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response(nativeHtml, { headers: { "content-type": "text/html" } }),
+  );
+  const browser = servingBrowser(nativeHtml);
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const readPage = yield* urgiisPageReader(browser.sessions);
+          expect(
+            yield* readPage(
+              browserTenant.origin + browserTenant.makesPath,
+              browserTenant,
+            ),
+          ).toBe(nativeHtml);
+          expect(
+            yield* readPage(
+              browserTenant.origin + browserTenant.ownerPath,
+              browserTenant,
+            ),
+          ).toBe(nativeHtml);
+          expect(
+            yield* readPage(tenant.origin + tenant.makesPath, tenant),
+          ).toBe(nativeHtml);
+          // One browser for the chunk, open until its scope closes.
+          expect(browser.events).toEqual(["lease", "create"]);
+        }),
+      ),
+    );
+    expect(fetch.mock.calls.map((call) => String(call[0]))).toEqual([
+      tenant.origin + tenant.makesPath,
+    ]);
+    expect(browser.reads).toEqual([
+      "navigate https://browser.example.com/parts/makes/",
+      "fetch https://browser.example.com/",
+    ]);
+    expect(browser.events).toEqual(["lease", "create", "stop", "release"]);
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test("a chunk that reads only native tenants opens no browser", async () => {
+  const fetch = spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response(nativeHtml, { headers: { "content-type": "text/html" } }),
+  );
+  const browser = servingBrowser(nativeHtml);
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(urgiisPageReader(browser.sessions), (readPage) =>
+          readPage(tenant.origin + tenant.makesPath, tenant),
+        ),
+      ),
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(browser.events).toEqual([]);
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test("a browser tenant's refused Kernel create defers its read without a retry", async () => {
+  const browser = servingBrowser(nativeHtml, async () => {
+    throw new KernelApiError({
+      operation: "create",
+      status: 429,
+      code: "org_limit_exceeded",
+      detail: "Too many browsers.",
+    });
+  });
+  const error = await Effect.runPromise(
+    Effect.scoped(
+      Effect.flatMap(urgiisPageReader(browser.sessions), (readPage) =>
+        readPage(browserTenant.origin + browserTenant.makesPath, browserTenant),
+      ),
+    ).pipe(Effect.flip),
+  );
+  expect(error).toBeInstanceOf(ProviderCapacityDeferred);
+  expect(browser.events.filter((e) => e === "create")).toHaveLength(1);
+  expect(browser.reads).toEqual([]);
 });

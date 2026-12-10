@@ -19,6 +19,11 @@ export interface UrgiisTenant extends UrgiisSite {
   ownerClaims: readonly string[];
   cookie: string | null;
   userAgent?: "firefox";
+  /** "browser": pages are read through the source's metered browser
+   * sessions (`urgiisPageReader`), for a tenant whose Cloudflare refuses the
+   * deployment's native requests. It decides how pages are sent, not what is
+   * read, so it is not part of the tenant's qualification. */
+  transport?: "browser";
   /** Qualified model requests use raw &, while donor links publish and__. */
   modelEncoding?: "literal-ampersand";
   pacingMs: number;
@@ -39,6 +44,15 @@ export interface UrgiisTenant extends UrgiisSite {
       };
 }
 export const UrgiisTenant = {
+  /** The tenant's qualification, which checkpoints and the accepted census
+   * are bound to: everything but `transport`, so moving a tenant to browser
+   * reads keeps its census instead of forcing a cold census of every tenant
+   * (about 43 hours, November 2026). */
+  qualification(tenant: UrgiisTenant): Omit<UrgiisTenant, "transport"> {
+    const { transport: _transport, ...qualification } = tenant;
+    void _transport;
+    return qualification;
+  },
   yards(tenant: UrgiisTenant): readonly UrgiisYard[] {
     return tenant.attribution.kind !== "seller"
       ? [tenant.yard]

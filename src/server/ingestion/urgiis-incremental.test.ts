@@ -333,6 +333,23 @@ test("first census reads every saved model; unchanged day reads only ownership, 
   expect(unchanged.vehicles).toEqual(baseline.vehicles);
   expect(unchanged.peakCursorBytes).toBeLessThan(URGIIS_MAX_CURSOR_BYTES);
 });
+test("moving a tenant to browser reads keeps its accepted census and incremental day", async () => {
+  // Ace moved to Kernel browsers on December 10, 2026. The transport decides
+  // how pages are sent, not what is read, so it must not restart the
+  // checkpoint or force every tenant through a multi-day cold census.
+  const browserTenants = tenants.map((t) => ({
+    ...t,
+    transport: "browser" as const,
+  }));
+  const unchanged = await run({
+    previous: baseline.cursor,
+    tenantList: browserTenants,
+  });
+  expect(unchanged.warnings.join(" ")).not.toContain("full census");
+  expect(unchanged.cursor.runKind).toBe("incremental");
+  expect(readModels(unchanged)).toEqual([]);
+  expect(unchanged.vehicles).toEqual(baseline.vehicles);
+});
 test("one changed badge rereads only its model", async () => {
   const path = target().model.path;
   const result = await run({ previous: baseline.cursor, badge: path });
