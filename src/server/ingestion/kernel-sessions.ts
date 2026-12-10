@@ -91,16 +91,20 @@ const KERNEL_BROWSER_PROFILES: Partial<
   Record<KernelSource, KernelBrowserProfile>
 > = { upullrparts: { mode: "headful", egress: "stealthProxy" } };
 
+const WINDOWS_CHROME_142 =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
+
 /**
  * User agents set over CDP on a source's Kernel pages in place of the
- * browser's own. allied: Cloudflare refuses Kernel's default user agent
- * (Linux Chrome 158) with "Sorry, you have been blocked" and serves the same
+ * browser's own. Cloudflare refuses Kernel's default user agent (Linux
+ * Chrome 158) with "Sorry, you have been blocked" and serves the same
  * browser once its user agent is another Chrome, Linux 142 or Windows 158
- * alike (December 9, 2026).
+ * alike: allied since December 9, 2026, northwest since December 9 (its
+ * last accepted run was December 8).
  */
 const KERNEL_USER_AGENTS: Partial<Record<KernelSource, string>> = {
-  allied:
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+  northwest: WINDOWS_CHROME_142,
+  allied: WINDOWS_CHROME_142,
 };
 
 /** The user agent `source`'s Kernel pages send instead of the browser's
