@@ -1,7 +1,7 @@
 import { fetchCrawlDocument } from "./crawl-traffic";
 import { ingestionValidation } from "./ingestion-validation";
 import { Data, Effect } from "effect";
-import { DonorPhoto } from "./donor-photo";
+import { DonorPhoto, DonorPhotoOversized } from "./donor-photo";
 import type { DonorPhotoStore } from "./donor-photo-store";
 import { inventoryVin } from "./inventory-vin";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
@@ -217,7 +217,16 @@ export function preserveUtpapPhoto(
               response.status,
           );
         }
-        const photo = await DonorPhoto.read(response);
+        let photo: DonorPhoto;
+        try {
+          photo = await DonorPhoto.read(response);
+        } catch (cause) {
+          // A well-formed oversized image is a native fact, not a transport
+          // failure: list the donor without it instead of stalling the source.
+          if (cause instanceof DonorPhotoOversized)
+            return { status: "oversized" as const, detail: cause.message };
+          throw cause;
+        }
         const hash = await store.save(photo.bytes);
         if (hash !== photo.hash)
           throw new Error("Utah preserved photo differs from the source bytes");

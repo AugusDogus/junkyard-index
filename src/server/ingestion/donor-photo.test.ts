@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import sharp from "sharp";
-import { DonorPhoto } from "./donor-photo";
+import { DonorPhoto, DonorPhotoOversized } from "./donor-photo";
 import { donorPhotoResponse } from "./donor-photo-response";
 import { DonorPhotoStore } from "./donor-photo-store";
 
@@ -147,4 +147,42 @@ test("accepts a complete JPEG and rejects partial or misleading responses", asyn
     }),
   ])
     await expect(DonorPhoto.read(response)).rejects.toThrow();
+});
+
+test("classifies only well-formed byte or pixel overages as oversized", async () => {
+  const large = await sharp({
+    create: { width: 4001, height: 4000, channels: 3, background: "white" },
+  })
+    .jpeg()
+    .toBuffer();
+  const oversized = [
+    () => DonorPhoto.parse(large),
+    () => DonorPhoto.parse(Buffer.alloc(DonorPhoto.maximumBytes + 1)),
+    () =>
+      DonorPhoto.read(
+        new Response(new Uint8Array(1), {
+          headers: {
+            "content-type": "image/jpeg",
+            "content-length": "6437791",
+          },
+        }),
+      ),
+  ];
+  for (const photo of oversized)
+    expect(await photo().catch((e: unknown) => e)).toBeInstanceOf(
+      DonorPhotoOversized,
+    );
+  const malformed = [
+    () => DonorPhoto.parse(Buffer.from("<html>challenge</html>")),
+    () =>
+      DonorPhoto.read(
+        new Response("<html>challenge</html>", {
+          headers: { "content-type": "text/html" },
+        }),
+      ),
+  ];
+  for (const photo of malformed)
+    expect(await photo().catch((e: unknown) => e)).not.toBeInstanceOf(
+      DonorPhotoOversized,
+    );
 });

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { Data } from "effect";
 import sharp from "sharp";
 
 export type DonorPhoto = {
@@ -9,32 +10,51 @@ export type DonorPhoto = {
 const maximumBytes = 4_000_000;
 const maximumPixels = 16_000_000;
 
+/** A well-formed image published above the preservation bounds. Retrying
+ * cannot change it, so callers may list the donor without its photo. */
+export class DonorPhotoOversized extends Data.TaggedError(
+  "DonorPhotoOversized",
+)<{ detail: string }> {
+  override get message() {
+    return "Donor photo exceeds its " + this.detail;
+  }
+}
+
 export const DonorPhoto = {
   maximumBytes,
   validHash(hash: string): boolean {
     return /^[a-f0-9]{64}$/.test(hash);
   },
   async parse(bytes: Uint8Array): Promise<DonorPhoto> {
-    if (bytes.length === 0 || bytes.length > maximumBytes)
-      throw new Error("Donor photo must contain 1-4,000,000 bytes");
+    if (bytes.length > maximumBytes)
+      throw new DonorPhotoOversized({
+        detail: "byte bound (" + bytes.length + " of 4,000,000 bytes)",
+      });
+    if (bytes.length === 0) throw new Error("Donor photo is empty");
     const copy = Buffer.from(bytes);
-    const image = sharp(copy, {
-      failOn: "warning",
-      limitInputPixels: maximumPixels,
-    });
-    const metadata = await image.metadata();
+    // Header-only read; the decoder below enforces the pixel limit itself.
+    const metadata = await sharp(copy, { failOn: "warning" }).metadata();
     if (
       (metadata.format !== "jpeg" && metadata.format !== "png") ||
       (metadata.pages ?? 1) !== 1 ||
       !metadata.width ||
-      !metadata.height ||
-      metadata.width * metadata.height > maximumPixels
+      !metadata.height
     )
-      throw new Error(
-        "Donor photo must be a single JPEG or PNG within 16 million pixels",
-      );
+      throw new Error("Donor photo must be a single JPEG or PNG");
+    if (metadata.width * metadata.height > maximumPixels)
+      throw new DonorPhotoOversized({
+        detail:
+          "pixel bound (" +
+          metadata.width +
+          "x" +
+          metadata.height +
+          " above 16 million pixels)",
+      });
     // Decode all pixels before accepting the original, unmodified source bytes.
-    await image.stats();
+    await sharp(copy, {
+      failOn: "warning",
+      limitInputPixels: maximumPixels,
+    }).stats();
     return {
       hash: createHash("sha256").update(copy).digest("hex"),
       bytes: copy,
@@ -59,11 +79,14 @@ export const DonorPhoto = {
           `Donor photo response must be a complete HTTP 200 JPEG or PNG; received HTTP ${response.status}, MIME ${mime ?? "missing"}, range ${response.headers.get("content-range") ?? "none"}`,
         );
       const declared = response.headers.get("content-length");
-      if (
-        declared !== null &&
-        (!/^\d+$/.test(declared) || Number(declared) > maximumBytes)
-      )
-        throw new Error("Donor photo response exceeds its byte bound");
+      if (declared !== null && !/^\d+$/.test(declared))
+        throw new Error(
+          "Donor photo response has a malformed Content-Length " + declared,
+        );
+      if (declared !== null && Number(declared) > maximumBytes)
+        throw new DonorPhotoOversized({
+          detail: "byte bound (Content-Length " + declared + " of 4,000,000)",
+        });
       const chunks: Uint8Array[] = [];
       let length = 0;
       while (true) {
@@ -71,7 +94,9 @@ export const DonorPhoto = {
         if (next.done) break;
         length += next.value.length;
         if (length > maximumBytes)
-          throw new Error("Donor photo response exceeds its byte bound");
+          throw new DonorPhotoOversized({
+            detail: "byte bound (streamed body above 4,000,000 bytes)",
+          });
         chunks.push(next.value);
       }
       if (declared !== null && Number(declared) !== length)
