@@ -150,3 +150,50 @@ test("keeps concurrent yards separate and leaves a redirect to another origin un
     stderr: "",
   });
 });
+
+test("counts each Row52 socket send under its exact opted-in GET target", () => {
+  const script = `
+    import assert from "node:assert/strict";
+    import { createHash } from "node:crypto";
+    import { channel } from "node:diagnostics_channel";
+    import { observeCrawlHttp } from "./src/server/ingestion/crawl-http-observer.ts";
+    import { CrawlTraffic, crawlTraffic } from "./src/server/ingestion/crawl-traffic.ts";
+    const origin = "https://api.row52.com";
+    const path = "/odata/Vehicles?%24skip=0";
+    const request = { method: "GET", origin, path };
+    const digest = createHash("sha256").update(origin + path).digest("hex");
+    const traffic = new CrawlTraffic();
+    const created = channel("undici:request:create");
+    const sent = channel("undici:client:sendHeaders");
+    observeCrawlHttp();
+    crawlTraffic.run(traffic, () => {
+      delete process.env.ROW52_DISPATCH_TARGETS;
+      created.publish({ request });
+      sent.publish({ request });
+      process.env.ROW52_DISPATCH_TARGETS = "true";
+      sent.publish({ request });
+      sent.publish({ request });
+      for (const other of [
+        { ...request, method: "POST" },
+        { ...request, path: "/account/private" },
+        { ...request, origin: "https://other.example.org" },
+      ]) {
+        created.publish({ request: other });
+        sent.publish({ request: other });
+      }
+    });
+    assert.deepEqual(traffic.rows().map(row => [row.row52TargetSha256 ?? null, row.count]), [
+      [null, 3], [digest, 2], [null, 1],
+    ]);
+    assert.ok(!JSON.stringify(traffic.rows()).includes(path));
+  `;
+  const result = spawnSync(
+    "node",
+    ["--import", "tsx", "--input-type=module", "-e", script],
+    { encoding: "utf8", timeout: 10_000 },
+  );
+  expect({ status: result.status, stderr: result.stderr }).toEqual({
+    status: 0,
+    stderr: "",
+  });
+});
