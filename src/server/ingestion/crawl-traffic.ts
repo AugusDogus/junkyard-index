@@ -25,6 +25,7 @@ type TrafficRow = {
   readonly utcDay: number;
   readonly host: string;
   readonly yard?: string;
+  readonly row52TargetSha256?: string;
   readonly transport: Transport;
   readonly outcome: CrawlOutcome;
   readonly count: number;
@@ -73,10 +74,17 @@ export class CrawlTraffic {
     transport: Transport,
     timestamp = Date.now(),
     yard?: string,
+    row52TargetSha256?: string,
   ) {
     const utcDay = Math.floor(timestamp / 86_400_000);
     const unanswered = { kind: "unanswered" } as const;
-    const dimensions = { utcDay, host, transport, ...(yard && { yard }) };
+    const dimensions = {
+      utcDay,
+      host,
+      transport,
+      ...(yard && { yard }),
+      ...(row52TargetSha256 && { row52TargetSha256 }),
+    };
     this.#count(dimensions, unanswered, 1);
     let settled = false;
     return (outcome: CrawlOutcome) => {

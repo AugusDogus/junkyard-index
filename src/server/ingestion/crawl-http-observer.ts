@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { subscribe } from "node:diagnostics_channel";
 import { z } from "zod";
 import {
@@ -9,6 +10,10 @@ import {
 
 const RequestEvent = z.object({ request: z.instanceof(Object) });
 const Origin = z.object({ origin: z.union([z.string(), z.instanceof(URL)]) });
+const Row52Get = z.object({
+  method: z.literal("GET"),
+  path: z.string().startsWith("/odata/").max(8192),
+});
 const ResponseEvent = z.object({
   response: z.object({
     statusCode: z.number().int().min(100).max(599),
@@ -22,6 +27,7 @@ const inFlight = new WeakMap<
     traffic: CrawlTraffic;
     host: string;
     yard: string | undefined;
+    origin: string;
     timedYard: "bristol" | "tulsa" | undefined;
     finish?: (at: number) => void;
     settle?: ReturnType<CrawlTraffic["dispatch"]>;
@@ -42,6 +48,19 @@ function isChallenge(headers: readonly (string | Uint8Array)[]) {
       return true;
   }
   return false;
+}
+
+function observedRow52Target(origin: string, request: object) {
+  if (
+    origin !== "https://api.row52.com" ||
+    process.env.ROW52_DISPATCH_TARGETS !== "true"
+  )
+    return undefined;
+  const wire = Row52Get.safeParse(request);
+  if (wire.success)
+    return createHash("sha256")
+      .update(origin + wire.data.path)
+      .digest("hex");
 }
 
 export function observeCrawlHttp() {
@@ -68,6 +87,7 @@ export function observeCrawlHttp() {
     )
       timedYard = "tulsa";
     inFlight.set(message.data.request, {
+      origin: url.origin,
       traffic,
       host: url.hostname,
       yard,
@@ -87,13 +107,19 @@ export function observeCrawlHttp() {
       );
       sent.settle = attempt.settle;
       sent.finish = attempt.finish;
-    } else
+    } else {
+      const row52TargetSha256 = observedRow52Target(
+        sent.origin,
+        message.data.request,
+      );
       sent.settle = sent.traffic.dispatch(
         sent.host,
         "http",
         Date.now(),
         sent.yard,
+        row52TargetSha256,
       );
+    }
   });
   const finish = (event: unknown) => {
     const message = RequestEvent.safeParse(event);

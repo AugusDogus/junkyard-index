@@ -32,6 +32,9 @@ const CrawlReport = Schema.Struct({
       utcDay: Schema.Natural.check(Schema.isLessThanOrEqualTo(100_000)),
       yard: Schema.optional(Identifier),
       host: Host,
+      row52TargetSha256: Schema.optionalKey(
+        Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+      ),
       transport: Schema.Literals(["http", "browser"]),
       outcome: Outcome,
       timing: Schema.optionalKey(timing),
@@ -41,6 +44,12 @@ const CrawlReport = Schema.Struct({
 }).check(
   Schema.makeFilter(({ source, rows }) =>
     rows.every((row) => {
+      if (
+        row.row52TargetSha256 !== undefined &&
+        (row.host !== "api.row52.com" || row.transport !== "http" || row.outcome.kind === "cached")
+      )
+        return false;
+
       if (!row.timing) return true;
       const [sentAt, finishedAt] = row.timing;
 
