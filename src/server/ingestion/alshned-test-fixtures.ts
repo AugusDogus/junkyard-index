@@ -3,18 +3,24 @@ import { gunzipSync } from "node:zlib";
 import { z } from "zod";
 import { AlshnedCursor } from "./alshned-cursor";
 
-const captures = z
-  .record(z.string(), z.object({ body: z.string() }))
-  .parse(
-    JSON.parse(
-      gunzipSync(
-        readFileSync(
-          new URL("./alshned-test-fixtures/native.json.gz", import.meta.url),
-        ),
-      ).toString(),
-    ),
-  );
-/** Actual complete native response bodies, captured November 15, 2026 UTC. */
+const load = (file: string) =>
+  z
+    .record(z.string(), z.object({ body: z.string() }))
+    .parse(
+      JSON.parse(
+        gunzipSync(
+          readFileSync(
+            new URL("./alshned-test-fixtures/" + file, import.meta.url),
+          ),
+        ).toString(),
+      ),
+    );
+const captures = { ...load("native.json.gz"), ...load("fullwidth.json.gz") };
+/**
+ * Actual complete native response bodies. `fullwidth-*` were captured
+ * December 10, 2026 UTC after the theme moved donor descriptions into a
+ * full-width section; the rest were captured November 15, 2026 UTC.
+ */
 export function alshnedFixture(name: string): string {
   const capture = captures["alshned-" + name];
   if (!capture) throw new Error("Missing Alshned actual capture: " + name);

@@ -57,6 +57,40 @@ test("actual primary publishes VIN, stock and source-bound optional image", () =
   expect(donor.imageUrl).toContain("https://alshnedauto.com/cdn/shop/files/");
 });
 
+test("actual full-width description theme still publishes the primary donor", () => {
+  const page = AlshnedCatalog.parse(
+    alshnedFixture("fullwidth-collection"),
+    ALSHNED_CATALOG,
+  );
+  const card = page.cards.find((c) =>
+    c.handle.endsWith("2016-nissan-murano-platinum-brown"),
+  );
+  if (!card) throw new Error("Missing actual Murano native donor");
+  const raw = alshnedFixture("fullwidth-detail-01");
+  expect(AlshnedDonor.parse(raw, card)).toMatchObject({
+    heading: card.title,
+    vin: "5N1AZ2MH8GN108848",
+    jsonVin: "5N1AZ2MH8GN108848",
+    stock: "0D0044",
+    active: true,
+    fields: {
+      "Exterior Color": "CAJ - Java Metallic",
+      Transmission: "2-speed Xtronic CVT",
+    },
+  });
+  const region = '<div class="product__fullwidth-description-body rte">';
+  for (const changed of [
+    raw.replace(region, "<div>"),
+    raw.replace(
+      region,
+      '<div class="product__description rte"></div>' + region,
+    ),
+  ])
+    expect(() => AlshnedDonor.parse(changed, card)).toThrow(
+      "Expected one complete native inventory region",
+    );
+});
+
 test("truncated, challenged, foreign and mismatched-page responses stop traversal", () => {
   const raw = alshnedFixture("opening-collection");
   for (const changed of [
