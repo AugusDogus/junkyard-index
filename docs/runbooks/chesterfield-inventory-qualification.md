@@ -383,8 +383,15 @@ conflicting identities. No form state is persisted in a durable cursor.
 
 The [photo preservation path](../../src/server/ingestion/chesterfield-photo.ts)
 fetches the published references unchanged, follows at most four hops through
-the two verified storage hosts and validates complete JPEG or PNG bodies within 4 MB
-and 16 million pixels. It decodes the image before preserving the original bytes.
+the two verified storage hosts and validates complete JPEG or PNG bodies. A photo
+within 4 MB and 16 million pixels is decoded and preserved byte for byte. A larger
+well-formed photo is downscaled by the shared donor-photo layer to 2560 px on the
+long edge (JPEG quality 82 with mozjpeg, or PNG when it is translucent, with one
+quality 70 retry). The stored copy carries its source SHA-256 as its only EXIF
+field and is hashed, so sources that differ only in metadata stay distinct. A body above 25 MB, an image above 100
+million pixels or a downscale still above 4 MB lists the donor without a photo and
+adds a run warning; it no longer fails the source. Malformed or truncated bodies
+still fail the chunk.
 Native filenames vary; the stable blob and variation identities come from the
 published Rails tokens, not a guessed filename or a modified signature.
 
@@ -601,6 +608,7 @@ terminal traversal, complete newest-control recovery and final admission.
 The ordinary Node crawler can retain the responses it already consumes. Coordinate the Vercel release and environment change with the operator before setting `CHESTERFIELD_PASSIVE_CAPTURE=true`. Verify the private CrawlBudget deployment accepts the literal query-qualified form URL for GET and POST, including the donor's immutable POST predecessor. Configure the existing server-only `CRAWL_BUDGET_ORIGIN`, `CRAWL_BUDGET_VERCEL_KEY`, private Blob token, and both ordinary crawl evidence settings. Deploy before the start of the UTC day. Keep source admission and candidate yard sends disabled. Restore the previous flag and redeploy to turn capture off. Already-started Workflows stay pinned to their deployment.
 
 - The chunk journal is private Blob `chesterfield-observations/<chunk start UTC day>/<ingestion run UUID>/<chunk UUID>-<SHA-256>.json`. The journal records the native step ID and attempt, requested and resulting cursor hashes, per-socket dispatch IDs and times, countable storage operations, cache hits and donor bindings. Count a dispatch on its sent day even if its chunk crossed midnight. Failed and losing chunks still count. A failed or missing receipt holds the comparison. Retry an archival operation only from the same retained bytes and metadata. Never repeat a yard request for evidence.
+- Photo evidence is always the provider's exact response, never a downscale. The private archive accepts photo bodies up to 4,000,000 bytes, so a larger source photo and a photo skipped beyond the download, decode or re-encode guard are not submitted. That attempt keeps no body hash and its chunk keeps no receipt, which holds the comparison for that run. The vehicle is still ingested, with the downscaled photo or without a photo. Recording these attempts needs a typed skipped-photo outcome in the rewrite's receiver and journal reader first.
 - Each successful native response is submitted once to the private observed endpoint. The shared catalog has an empty yard list. Each photo belongs to one of Richmond, Fort Lee and Southside through the original catalog attempt, signed-target digest and stock. Private redirect headers bind subsequent physical hops. A verified cache hit uses private Blob `donor-photos/<hash>` and sends zero yard requests.
 - The guarded source checkpoint keeps the winning journal pointer even on a chunk with zero vehicles. At source validation the producer retains ordinary canonical vehicles, rejected VIN observations, counts and the ordered winning pointers at `chesterfield-accepted/<acceptance UTC day>/<ingestion run UUID>/<SHA-256>.json`. Verify the ingestion run's Turso acceptance, ready time and subsequent inventory publication independently. A missing pointer, cursor gap, stale Workflow deployment or absent publication disqualifies that run.
 - Reconcile every ordinary native Workflow invocation against the source journal and the original report plans and terminal outcomes under `rewrite/chesterfield-deliveries/v1/`. Verify the independent evidence sink saw the exact reports, including failures, and the complete deployment and source-run history covers both UTC boundaries. The prefix listing alone cannot establish completeness. Preserve the accepted head and all physical journals, delivery records and response bodies through comparison and rollback review. Remove expired private evidence only after the operator's retention window closes.

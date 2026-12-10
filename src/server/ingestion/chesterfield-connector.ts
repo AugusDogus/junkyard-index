@@ -109,6 +109,7 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
     let count = 0;
     const observedVins: string[] = [];
     const unsearchableNewest: string[] = [];
+    const oversizedPhotos: string[] = [];
     const accounting = {
       recordsProcessed: 0,
       recordsExcluded: 0,
@@ -334,7 +335,7 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
                   "photo ownership",
                   "Different donors reuse a native photo identity",
                 );
-              const photoHash =
+              const photo =
                 result.donor.photoUrl === null
                   ? null
                   : yield* preserveChesterfieldPhoto(
@@ -348,6 +349,10 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
                         failure("photo preservation " + key, cause),
                       ),
                     );
+              if (photo?.status === "oversized")
+                oversizedPhotos.push(key + " (" + photo.detail + ")");
+              const photoHash =
+                photo?.status === "preserved" ? photo.hash : null;
               if (
                 photoHash !== null &&
                 seen.some(
@@ -376,7 +381,13 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
                       blobIdentity: null,
                     };
               yield* options.onBatch([
-                transformChesterfieldDonor(result.donor, photoHash, appOrigin),
+                transformChesterfieldDonor(
+                  photo?.status === "oversized"
+                    ? { ...result.donor, photoUrl: null, blobIdentity: null }
+                    : result.donor,
+                  photoHash,
+                  appOrigin,
+                ),
               ]);
               count++;
             }
@@ -426,6 +437,11 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
         ...(accounting.recordsRejected
           ? [
               "Chesterfield rejected incomplete donors; valid VINs supply presence evidence only.",
+            ]
+          : []),
+        ...(oversizedPhotos.length
+          ? [
+              `Chesterfield listed ${oversizedPhotos.length} donors without photos because their published images exceed the download, decode or re-encode guard: ${oversizedPhotos.join("; ")}.`,
             ]
           : []),
         ...(unsearchableNewest.length

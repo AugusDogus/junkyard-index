@@ -221,15 +221,16 @@ export function preserveUtpapPhoto(
         try {
           photo = await DonorPhoto.read(response);
         } catch (cause) {
-          // A well-formed oversized image is a native fact, not a transport
-          // failure: list the donor without it instead of stalling the source.
+          // Large photos are downscaled; only an image beyond the download,
+          // decode or re-encode guard reaches here. That is a native fact,
+          // not a transport failure: list the donor without it.
           if (cause instanceof DonorPhotoOversized)
             return { status: "oversized" as const, detail: cause.message };
           throw cause;
         }
         const hash = await store.save(photo.bytes);
         if (hash !== photo.hash)
-          throw new Error("Utah preserved photo differs from the source bytes");
+          throw new Error("Utah preserved photo differs from the parsed bytes");
         return { status: "preserved" as const, hash };
       },
       catch: (cause) =>
