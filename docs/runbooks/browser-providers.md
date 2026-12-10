@@ -23,9 +23,9 @@ so a value that is not a whole number from 1 to 999 fails the build.
 ## Who uses which
 
 All sources are chosen in `BROWSER_PROVIDERS` in `browser-providers.ts`. U
-Pull R Parts' Kernel browsers are headful on the stealth proxy. Allied's
-pages replace Kernel's own user agent, which Cloudflare blocks on Allied
-(`KernelSessions.userAgent`). U Pull R Parts, 603, City Motors and Allied are
+Pull R Parts' Kernel browsers are headful on the stealth proxy. Northwest's
+and Allied's pages replace Kernel's own user agent, which Cloudflare blocks on
+both (`KernelSessions.userAgent`). U Pull R Parts, 603, City Motors and Allied are
 [metered](#metered-sources) against their own
 daily and monthly Kernel caps; moved to Hyperbrowser, they would run without
 those caps.
@@ -33,7 +33,7 @@ those caps.
 | Source               | Page driven by                                    | Provider                                |
 | -------------------- | ------------------------------------------------- | --------------------------------------- |
 | Big D                | `DocumentTransport` (navigation)                  | Kernel                                  |
-| Northwest            | `DocumentTransport` (fetch)                       | Kernel                                  |
+| Northwest            | `DocumentTransport` (fetch)                       | Kernel, user agent override             |
 | Vander Haags         | `vanderhaags-browser-session.ts`                  | Kernel                                  |
 | U Pull It Davie      | `upullit-davie-browser-session.ts`                | Kernel                                  |
 | 603 Auto Salvage     | `DocumentTransport` (navigation, then fetch)      | Kernel, metered                         |

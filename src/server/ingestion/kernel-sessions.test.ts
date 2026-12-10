@@ -216,17 +216,34 @@ test("sources run headless with direct egress, except U Pull R Parts: headful, w
   });
 });
 
-test("only Allied's pages replace Kernel's own user agent, which Cloudflare blocks on Allied", () => {
+// Kernel's default user agent, which Cloudflare refuses on Allied and
+// Northwest.
+const KERNEL_DEFAULT_USER_AGENT =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+
+test("only Northwest's and Allied's pages replace Kernel's own user agent, which Cloudflare blocks on both", () => {
   const overridden = KERNEL_SOURCES.filter(
     (source) => KernelSessions.userAgent(source) !== null,
   );
-  expect(overridden).toEqual(["allied"]);
+  expect(overridden).toEqual(["northwest", "allied"]);
+  // Allied refused it on December 9, 2026.
   const allied = KernelSessions.userAgent("allied");
-  // Kernel's default, refused on December 9, 2026.
-  expect(allied).not.toBe(
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-  );
+  expect(allied).not.toBe(KERNEL_DEFAULT_USER_AGENT);
   expect(allied).toContain("Chrome/");
+});
+
+test("Northwest's Kernel pages send the Windows Chrome 142 user agent Cloudflare served", () => {
+  // One headless, direct Kernel browser on December 10, 2026: the search
+  // root answered 403 "Attention Required! | Cloudflare" to Kernel's own
+  // user agent and 200 "Search Inventory | Northwest Auto Parts" once the
+  // same page's user agent was this one.
+  expect(KernelSessions.userAgent("northwest")).toBe(
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+  );
+  expect(KernelSessions.browserProfile("northwest")).toEqual({
+    mode: "headless",
+    egress: "direct",
+  });
 });
 
 test("a refused create carries Kernel's status, code and message", async () => {
