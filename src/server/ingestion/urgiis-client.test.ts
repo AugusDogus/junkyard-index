@@ -359,6 +359,73 @@ test("a URG IIS page Cloudflare serves truncated from its cache is reread past t
   }
 });
 
+// Eagle on December 9 and 10, 2026: Cloudflare stored an empty 200 for the
+// owner page with no content type (content-length 0, age 1820), so every
+// chunk read the same blank copy and the tenant was blocked for two runs.
+// The same URL with a cache-busting query string returned the full page.
+const blankCopy = (status: string) =>
+  new Response(new Uint8Array(0), {
+    headers: {
+      "content-length": "0",
+      "cf-cache-status": status,
+      "cache-control": "max-age=2592000",
+      age: "1820",
+      server: "cloudflare",
+    },
+  });
+
+test("a blank untyped URG IIS page from Cloudflare's cache is reread past the cache", async () => {
+  const owner = tenant.origin + "/";
+  const fetch = spyOn(globalThis, "fetch")
+    .mockRejectedValue(
+      new Error("Unexpected extra request in offline IIS test"),
+    )
+    .mockResolvedValueOnce(blankCopy("HIT"))
+    .mockResolvedValueOnce(cached(completeMake, "BYPASS"));
+  try {
+    expect(await Effect.runPromise(readUrgiisPage(owner, tenant))).toBe(
+      completeMake,
+    );
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(String(fetch.mock.calls[1]?.[0])).toMatch(
+      /^https:\/\/example\.com\/\?cb=[0-9a-f]{16}$/,
+    );
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test("a blank untyped URG IIS page from the origin fails naming its content type and cache status", async () => {
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(async () => blankCopy("DYNAMIC"), {
+      preconnect: globalThis.fetch.preconnect,
+    }),
+  );
+  try {
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          readUrgiisPage(tenant.origin + "/", tenant).pipe(Effect.either),
+        );
+        yield* TestClock.adjust("1 minute");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    if (result._tag !== "Left") throw new Error("Expected a failed read");
+    if (result.left instanceof ProviderTurnDeferred) throw result.left;
+    expect(result.left.kind).toBe("failure");
+    expect(result.left.message).toContain(
+      "received HTTP200 with content-type absent (cf-cache-status DYNAMIC)",
+    );
+    // Retried at the origin, never past a cache.
+    expect(fetch).toHaveBeenCalledTimes(3);
+    for (const [url] of fetch.mock.calls)
+      expect(String(url)).toBe(tenant.origin + "/");
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
 test("a URG IIS cache-busted reread that is still served from the cache fails closed", async () => {
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(async () => cached(truncatedMake, "HIT"), {
