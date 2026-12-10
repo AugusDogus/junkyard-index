@@ -68,6 +68,9 @@ test("large provider state leaves Workflow steps through registered snapshot ref
     );
     if (!("snapshotCursor" in compact))
       throw new Error("Expected snapshot cursor");
+    expect(
+      IngestionSnapshotStore.isCheckpointStatePath(compact.snapshotCursor.path),
+    ).toBe(true);
     await expect(
       repository.resolveWorkflowCursor("another-run", compact),
     ).rejects.toThrow("unregistered snapshot");

@@ -26,6 +26,48 @@ test("only the guarded winning snapshot supplies the accepted Chesterfield head"
     );
     const runId = randomUUID();
     await repository.initialize(runId, async () => ["chesterfield"]);
+    // A run already in flight can have compact cursors on inventory paths.
+    const checkpointState = JSON.stringify({
+      phase: "directories",
+      lower: "1900",
+      upper: "2026",
+      index: 1,
+      makes: [
+        { id: "1", label: "A" },
+        { id: "2", label: "B" },
+      ],
+      controls: ["Richmond", "Fort Lee", "Southside"].map((yard) => ({
+        yard,
+        stock: "000000000001",
+        identity: "0".repeat(64),
+      })),
+      queries: Array.from({ length: 9000 }, (_, i) => ({
+        makeId: "1",
+        modelId: String(i + 1),
+      })),
+    });
+    expect(Buffer.byteLength(checkpointState)).toBeGreaterThan(256 * 1024);
+    const legacy = { vehicles: [], observedVins: [], checkpointState };
+    const first = {
+      day: "2026-12-02",
+      chunkId: randomUUID(),
+      sha256: "b".repeat(64),
+    };
+    const paths = [];
+    for (const chunk of [
+      legacy,
+      { ...legacy, checkpointState: checkpointState.slice(0, -1) },
+      { ...legacy, chesterfieldReceipt: first },
+      { ...legacy, observedVins: ["REJECTED-VIN"] },
+    ]) {
+      paths.push(
+        await snapshotStore.put({ runId, source: "chesterfield", chunk }),
+      );
+    }
+    await client.execute({
+      sql: "update ingestion_source_run set snapshot_chunks = ? where run_id = ? and source = 'chesterfield'",
+      args: [JSON.stringify(paths), runId],
+    });
     const winner = {
       day: "2026-12-02",
       chunkId: randomUUID(),
@@ -81,7 +123,7 @@ test("only the guarded winning snapshot supplies the accepted Chesterfield head"
       {
         version: 1,
         pagesProcessed: 7,
-        winners: [winner],
+        winners: [null, first, null, winner],
         ordinary: {
           source: "chesterfield",
           status: "accepted",

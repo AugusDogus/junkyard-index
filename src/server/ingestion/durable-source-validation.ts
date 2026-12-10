@@ -23,7 +23,10 @@ import {
 } from "~/lib/ingestion-source";
 import { ingestionRun, ingestionSourceRun, vehicle } from "~/schema";
 import { parseIngestionErrors } from "./durable-ingestion-repository";
-import type { IngestionSnapshotStore } from "./ingestion-snapshot-store";
+import type {
+  IngestionSnapshotChunk,
+  IngestionSnapshotStore,
+} from "./ingestion-snapshot-store";
 import { cursorYardChecks, loadSourceSnapshot } from "./run-snapshot-inventory";
 import { YardCheck } from "~/lib/yard-check";
 import { YARD_CHECK_POLICIES } from "./yard-check-policy";
@@ -43,6 +46,30 @@ import {
 } from "./source-validation";
 
 type RejectedSources = Array<{ source: IngestionSource; errors: string[] }>;
+
+// Before compact cursors used state paths, Chesterfield's only state-only
+// chunk was a serialized Workflow cursor. Keep mixed chunks and receipt gaps.
+function isLegacyChesterfieldCursor({
+  vehicles,
+  observedVins,
+  checkpointState,
+  ...metadata
+}: IngestionSnapshotChunk): boolean {
+  if (
+    typeof checkpointState !== "string" ||
+    vehicles.length > 0 ||
+    observedVins.length > 0 ||
+    Object.keys(metadata).length > 0 ||
+    Buffer.byteLength(checkpointState) <= 256 * 1024
+  )
+    return false;
+  try {
+    parseDurableSourceCursor("chesterfield", checkpointState);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * ready: the run joined the commit queue with its accepted sources.
@@ -129,7 +156,10 @@ export async function validateDurableSourceRuns(params: {
       params.snapshotStore,
       row.snapshotChunks,
       retain
-        ? (chunk) => winners.push(chunk.chesterfieldReceipt ?? null)
+        ? (chunk) => {
+            if (!isLegacyChesterfieldCursor(chunk))
+              winners.push(chunk.chesterfieldReceipt ?? null);
+          }
         : wrenchApart
           ? (chunk) => wrenchApartWinners.push(chunk.wrenchApartReceipt ?? null)
           : undefined,

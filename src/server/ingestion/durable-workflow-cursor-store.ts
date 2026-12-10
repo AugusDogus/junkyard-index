@@ -29,10 +29,10 @@ export function createDurableWorkflowCursorStore(
     ): Promise<DurableWorkflowCursor<Source>> {
       const wire = serializeDurableSourceCursor(cursor);
       if (Buffer.byteLength(wire) <= 256 * 1024) return cursor;
-      const path = await snapshotStore.put({
+      const path = await snapshotStore.putCheckpointState({
         runId,
         source: cursor.source,
-        chunk: { vehicles: [], observedVins: [], checkpointState: wire },
+        state: wire,
       });
       try {
         const updated = await database.run(sql`
