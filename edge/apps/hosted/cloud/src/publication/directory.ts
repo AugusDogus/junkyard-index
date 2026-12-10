@@ -29,7 +29,7 @@ export const publishYardDirectory = Effect.fnUntraced(function* (change: Directo
     const bootstrapped = yield* sql`SELECT 1 FROM inventory.yard_page_publication
       UNION ALL SELECT 1 FROM inventory.directory_sitemap LIMIT 1`;
 
-    if (bootstrapped.length)
+    if (bootstrapped.length || change.inventoryUrls)
       return yield* new DirectoryPublicationFailed({
         message:
           "The directory bootstrap lacks its raw yard history. Run seed:yard-context with its original verified captures before publishing.",

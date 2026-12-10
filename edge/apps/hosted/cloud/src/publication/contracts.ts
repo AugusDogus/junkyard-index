@@ -84,6 +84,7 @@ export const CensusPlan = Schema.Struct({
   ordinaryClock: Schema.optionalKey(
     Schema.Struct({ commitStartedAt: natural, publishedAt: natural }),
   ),
+  hollanderWitnessSha256: Schema.optionalKey(sha),
   priorAccepted: natural,
   previousPublishedAt: Schema.optionalKey(natural),
   parts: Schema.NonEmptyArray(sha),

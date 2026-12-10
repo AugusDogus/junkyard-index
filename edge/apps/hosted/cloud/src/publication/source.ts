@@ -1,3 +1,8 @@
+import {
+  applyHollanderWitness,
+  prepareHollanderWitness,
+  readHollanderWitness,
+} from "../hollander/publication-witness.ts";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { previousSourceCensus, scopedSourcePrior } from "./baseline.ts";
@@ -27,13 +32,22 @@ const receipt = Schema.Struct({
   committedAt: natural,
 });
 
-export const publishSourceCensus = Effect.fnUntraced(function* (identity: CensusIdentity) {
+export const publishSourceCensus = Effect.fnUntraced(function* (
+  identity: CensusIdentity,
+  witnessBytes?: Uint8Array,
+) {
   const sql = yield* SqlClient.SqlClient;
 
   return yield* sql.withTransaction(
     Effect.gen(function* () {
       yield* sql`SELECT pg_advisory_xact_lock(hashtext('inventory.source_census'),hashtext(${identity.source}))`;
       const { plan, receipt: existing } = yield* lockSourceCensus(identity);
+
+      if ((plan.hollanderWitnessSha256 === undefined) !== (witnessBytes === undefined))
+        return yield* conflict(
+          "The Hollander archive and the staged witness pin must be supplied together.",
+        );
+      const witness = witnessBytes ? yield* readHollanderWitness(plan, witnessBytes) : undefined;
 
       if (existing !== null) return yield* Schema.decodeUnknownEffect(receipt)(existing);
       const { source, day, runId } = identity;
@@ -135,6 +149,8 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
         return yield* conflict(
           "A staged VIN is still owned by a preserved yard. Resolve its ownership before publishing.",
         );
+
+      if (witness) yield* prepareHollanderWitness(witness, previous);
       const directory = yield* reconcileCensusYards(plan, clock?.commitStartedAt ?? time.ms);
 
       const [seen] = yield* sql<{
@@ -168,7 +184,11 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
         return yield* conflict(
           "The source census search projection disagrees with its default-count facets.",
         );
-      const directoryCommit = { ...directory, committedAt: time.ms };
+
+      const inventoryUrls =
+        witness && clock ? yield* applyHollanderWitness(witness, clock.commitStartedAt) : undefined;
+
+      const directoryCommit = { ...directory, committedAt: time.ms, inventoryUrls };
       yield* publishYardDirectory(
         clock ? { ...directoryCommit, ordinaryCheckedAt: clock.commitStartedAt } : directoryCommit,
       );

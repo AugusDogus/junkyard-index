@@ -28,6 +28,7 @@ export type DirectoryChange = {
   readonly accepted: ReadonlySet<string>;
   readonly arrivals: ReadonlyMap<string, number>;
   readonly committedAt: number;
+  readonly inventoryUrls?: ReadonlyMap<string, string | null> | undefined;
   readonly ordinaryCheckedAt?: number;
 };
 
@@ -86,6 +87,10 @@ export const refreshDirectoryInputs = Effect.fnUntraced(function* (
         source: row.source,
         code: row.code,
         ...row.sample,
+        inventoryUrl:
+          row.source === publishingSource && change.inventoryUrls?.has(row.code)
+            ? (change.inventoryUrls.get(row.code) ?? null)
+            : row.sample.inventoryUrl,
         metadata: row.metadata,
         count,
         check,

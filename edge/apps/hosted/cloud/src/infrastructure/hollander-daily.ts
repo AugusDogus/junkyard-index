@@ -7,11 +7,13 @@ import { openSourceCensus, stageSourceCensusPart } from "../publication/stage.ts
 import { publishSourceCensus } from "../publication/source.ts";
 import { admitHollanderSource } from "../hollander/admit.ts";
 import {
+  digestBytes,
   observedCardKey,
   parseStreamedRoster,
   readOrdinaryPage,
   type HollanderPiece,
 } from "@junkyard-index/crawlers/hollander-archive";
+import { witnessByteLimit } from "../hollander/publication-witness.ts";
 import { hollanderArchive } from "../hollander/archive.ts";
 import { checkPublicationFields } from "../hollander/fields.ts";
 import { winningTerminal } from "../hollander/checkpoint.ts";
@@ -64,6 +66,15 @@ export class HollanderDaily extends Cloudflare.Workflow<HollanderDaily>()(
 
             return pinned;
           }),
+        });
+
+        const witnessKey = `accepted/hollanderstores/${day}/${winner.runId}/${winner.manifestSha256}/publication-witness.json`;
+
+        const witnessSha = yield* step.do({
+          name: "historical-publication-witness",
+          effect: Effect.tryPromise(async () =>
+            digestBytes(await archive.read(witnessKey, witnessByteLimit)),
+          ),
         });
 
         const key = `archive/hollanderstores/${day}/${winner.runId}/manifest/${winner.manifestSha256}`;
@@ -194,7 +205,9 @@ export class HollanderDaily extends Cloudflare.Workflow<HollanderDaily>()(
 
         yield* step.do({
           name: "open-pinned-census",
-          effect: openSourceCensus(plan).pipe(Effect.provide(database)),
+          effect: openSourceCensus({ ...plan, hollanderWitnessSha256: witnessSha }).pipe(
+            Effect.provide(database),
+          ),
         });
 
         for (const [ordinal, sha] of plan.parts.entries()) {
@@ -209,7 +222,10 @@ export class HollanderDaily extends Cloudflare.Workflow<HollanderDaily>()(
 
         return yield* step.do({
           name: "publish-admitted-census",
-          effect: publishSourceCensus(identity).pipe(Effect.provide(database)),
+          effect: Effect.tryPromise(() => archive.read(witnessKey, witnessByteLimit)).pipe(
+            Effect.flatMap((bytes) => publishSourceCensus(identity, bytes)),
+            Effect.provide(database),
+          ),
         });
       }).pipe(Effect.orDie);
   }),
