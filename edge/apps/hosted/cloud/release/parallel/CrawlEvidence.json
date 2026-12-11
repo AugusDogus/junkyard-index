@@ -1,0 +1,20 @@
+{
+  "compatibility": {
+    "date": "2026-09-08",
+    "flags": ["nodejs_compat", "new_module_registry"]
+  },
+  "nativeBundleHash": "128abb9244608d14e7dd2f78ce071d439873a5eb16f8546adf861a472224b517",
+  "main": "crawl-evidence.js",
+  "modules": [
+    {
+      "path": "crawl-evidence.js",
+      "bytes": 334820,
+      "sha256": "5c226c9552883668ba1c4555875ef773ea07059dcb852e567c6ea8abee40c196"
+    },
+    {
+      "path": "crawl-evidence.js.map",
+      "bytes": 4319169,
+      "sha256": "b55ef7986010070ca35ed9355f822de8db9370c084cbf89a6d361c5de5e7717e"
+    }
+  ]
+}

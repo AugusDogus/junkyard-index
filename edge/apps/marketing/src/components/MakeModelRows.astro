@@ -1,0 +1,20 @@
+---
+import { count } from "../content/inventory-format.ts";
+import type { MakePage } from "../content/make-catalog.ts";
+
+interface Props { models: MakePage["models"]; href: string; }
+
+const { models, href } = Astro.props;
+const columns = models.length >= 9 ? "sm:columns-2 lg:columns-3" : models.length >= 4 ? "sm:columns-2" : "max-w-2xl";
+---
+<ul class:list={["border-rule-strong gap-x-10 border-t", columns]}>
+  {models.map(model => <li class="border-rule break-inside-avoid border-b">
+    <a href={href + "/" + model.slug} class="board-step hover:bg-paper-2 active:bg-paper-2 focus-visible:outline-focus flex items-center justify-between gap-4 px-2 py-3 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid">
+      <span class="min-w-0">
+        <span class="block text-[0.9375rem] leading-snug font-medium text-pretty">{model.name}</span>
+        <span class="text-ink-3 block text-sm tabular-nums">{model.minYear === model.maxYear ? model.minYear : model.minYear + " to " + model.maxYear}</span>
+      </span>
+      <span class="shrink-0 text-lg leading-tight font-medium tabular-nums">{count(model.count)}</span>
+    </a>
+  </li>)}
+</ul>

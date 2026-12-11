@@ -1,0 +1,341 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  savedSearchUrl,
+  savedSearchCriteria,
+  type SavedSearchRow,
+} from "@junkyard-index/search/saved-search";
+import { alertVinGroups } from "@junkyard-index/search/vin-pattern";
+import { SearchUrl } from "@junkyard-index/search/url";
+import { AdvancedSearch } from "../search/advanced-search.tsx";
+import type { Candidate, SavedSearchClient } from "./client.ts";
+
+function Modal({
+  title,
+  children,
+  close,
+  locked = false,
+}: {
+  title: string;
+  children: ReactNode;
+  close(): void;
+  locked?: boolean;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+
+    return () => element?.close();
+  }, []);
+
+  return (
+    <dialog
+      ref={dialog}
+      aria-label={title}
+      className="saved-dialog"
+      onCancel={(event) => {
+        event.preventDefault();
+
+        if (!locked) close();
+      }}
+    >
+      {children}
+    </dialog>
+  );
+}
+
+type AlertChanges = {
+  emailAlertsEnabled?: boolean;
+  discordAlertsEnabled?: boolean;
+};
+
+type Mode = { kind: "create"; initial: SearchUrl } | { kind: "edit"; row: SavedSearchRow };
+
+export function SavedEditor({
+  mode,
+  model,
+  client,
+  close,
+  focusAlerts = false,
+}: {
+  mode: Mode;
+  model: Candidate;
+  client: SavedSearchClient;
+  close(): void;
+  focusAlerts?: boolean;
+}) {
+  const row = mode.kind === "edit" ? mode.row : null;
+  const [criteriaError, setCriteriaError] = useState("");
+  const [name, setName] = useState(row?.name ?? "");
+
+  const [search, setSearch] = useState(() =>
+    mode.kind === "create" ? mode.initial : savedSearchUrl(mode.row.query, mode.row.filters),
+  );
+
+  const [changed, setChanged] = useState(false);
+  const [criteriaOpen, setCriteriaOpen] = useState(false);
+  const [confirm, setConfirm] = useState<"delete" | "copy" | null>(null);
+  const [copyName, setCopyName] = useState("");
+  const [email, setEmail] = useState(row?.emailAlertsEnabled ?? false);
+  const [discord, setDiscord] = useState(row?.discordAlertsEnabled ?? false);
+  const [alerts, setAlerts] = useState(false);
+  const locked = model.tier !== "lite" && model.tier !== "full";
+  const full = model.tier === "full";
+  const alertPanel = useRef<HTMLFieldSetElement>(null);
+  useEffect(() => {
+    if (focusAlerts) alertPanel.current?.focus();
+  }, [focusAlerts]);
+
+  async function save() {
+    if (locked || !name.trim() || client.busy) return;
+
+    const criteria =
+      row && !changed ? { query: row.query, filters: row.filters } : savedSearchCriteria(search);
+
+    if (
+      (!row || changed) &&
+      criteria.filters.vinPattern &&
+      !alertVinGroups(criteria.filters.vinPattern)
+    ) {
+      setCriteriaError("Enter a complete 17-position VIN pattern or use keywords.");
+
+      return;
+    }
+
+    setCriteriaError("");
+    const body = { name: name.trim(), ...criteria };
+
+    const changes: AlertChanges = {};
+
+    if (row && email !== row.emailAlertsEnabled) changes.emailAlertsEnabled = email;
+
+    if (row && discord !== row.discordAlertsEnabled) changes.discordAlertsEnabled = discord;
+
+    const command = row
+      ? {
+          action: "update" as const,
+          id: row.id,
+          ...body,
+          ...changes,
+        }
+      : {
+          action: "create" as const,
+          ...body,
+          emailAlertsEnabled: alerts && email,
+          discordAlertsEnabled: alerts && discord,
+        };
+
+    if (await client.change(command)) close();
+  }
+
+  const content = (
+    <>
+      <header>
+        {row && (
+          <button type="button" onClick={close}>
+            Saved searches
+          </button>
+        )}
+        <h1>{row ? "Edit saved search" : locked ? "Unlock Saved Searches" : "Save search"}</h1>
+      </header>
+      {locked && (
+        <p>
+          {row
+            ? "Upgrade to Lite to edit this search. You can still delete it."
+            : "Save this search with every filter intact on Lite."}{" "}
+          <a href="/pricing">View Lite</a>
+        </p>
+      )}
+      {(row || !locked) && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void save();
+          }}
+        >
+          <fieldset disabled={locked || client.busy}>
+            <label>
+              Search name
+              <input
+                required
+                maxLength={100}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+              />
+            </label>
+            <section>
+              <h2>Search criteria</h2>
+              <p>
+                {[
+                  search.query,
+                  ...Object.values(search.facets ?? {}).flat(),
+                  search.minYear,
+                  search.maxYear,
+                  search.arrivalWindow,
+                  search.radius && "Within " + search.radius + " miles",
+                  ...(search.yardTypes ?? []),
+                ]
+                  .filter(Boolean)
+                  .join(", ") || "All vehicles"}
+              </p>
+              <button type="button" onClick={() => setCriteriaOpen(true)}>
+                Edit criteria
+              </button>
+            </section>
+            <fieldset ref={alertPanel} tabIndex={-1}>
+              <legend>Alerts</legend>
+              {!row && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={alerts}
+                    disabled={!full}
+                    onChange={(event) => {
+                      setAlerts(event.target.checked);
+
+                      if (event.target.checked && !email && !discord) setEmail(true);
+                    }}
+                  />
+                  Get alerts when new vehicles match
+                </label>
+              )}
+              {(row || alerts) && (
+                <>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={email}
+                      disabled={!full && !email}
+                      onChange={(event) => setEmail(event.target.checked)}
+                    />
+                    Email alerts
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={discord}
+                      disabled={(!full || !model.discordReady) && !discord}
+                      onChange={(event) => setDiscord(event.target.checked)}
+                    />
+                    Discord alerts
+                  </label>
+                  {!model.discordReady && (
+                    <a href="/settings/notifications">Set up Discord in notification settings</a>
+                  )}
+                </>
+              )}
+              {!full && <a href="/pricing">Get alerts with Full</a>}
+            </fieldset>
+          </fieldset>
+          {(criteriaError || client.error) && <p role="alert">{criteriaError || client.error}</p>}
+          <footer>
+            {row && (
+              <>
+                <button
+                  type="button"
+                  disabled={client.busy}
+                  aria-label={"Delete saved search " + row.name}
+                  onClick={() => setConfirm("delete")}
+                >
+                  Delete
+                </button>
+                {!locked && (
+                  <button
+                    type="button"
+                    disabled={client.busy}
+                    onClick={() => {
+                      setCopyName(row.name + " (copy)");
+                      setConfirm("copy");
+                    }}
+                  >
+                    Copy search
+                  </button>
+                )}
+              </>
+            )}
+            <button type="button" disabled={client.busy} onClick={close}>
+              Cancel
+            </button>
+            {!locked && (
+              <button type="submit" disabled={!name.trim() || client.busy}>
+                {client.busy ? "Saving…" : row ? "Save changes" : "Save search"}
+              </button>
+            )}
+          </footer>
+        </form>
+      )}
+      {locked && !row && (
+        <button type="button" onClick={close}>
+          Close
+        </button>
+      )}
+      {criteriaOpen && (
+        <AdvancedSearch
+          paid={!locked}
+          search={search}
+          update={(value) => {
+            setSearch(value);
+            setChanged(true);
+          }}
+          close={() => setCriteriaOpen(false)}
+          submitLabel="Apply criteria"
+        />
+      )}
+      {row && confirm && (
+        <Modal
+          title={confirm === "delete" ? "Delete saved search" : "Copy saved search"}
+          locked={client.busy}
+          close={() => setConfirm(null)}
+        >
+          <h2>{confirm === "delete" ? "Delete saved search?" : "Copy saved search"}</h2>
+          {confirm === "delete" ? (
+            <p>“{row.name}” and its alerts will be deleted.</p>
+          ) : (
+            <>
+              <label>
+                New search name
+                <input
+                  maxLength={100}
+                  value={copyName}
+                  onChange={(event) => setCopyName(event.target.value)}
+                />
+              </label>
+              <p>The copy starts with alerts off.</p>
+            </>
+          )}
+          {client.error && <p role="alert">{client.error}</p>}
+          <button type="button" disabled={client.busy} onClick={() => setConfirm(null)}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={client.busy || (confirm === "copy" && !copyName.trim())}
+            onClick={async () => {
+              const id = await client.change(
+                confirm === "delete"
+                  ? { action: "delete", id: row.id }
+                  : { action: "copy", id: row.id, name: copyName.trim() },
+              );
+
+              if (id) close();
+            }}
+          >
+            {confirm === "delete" ? "Delete search" : "Save copy"}
+          </button>
+        </Modal>
+      )}
+    </>
+  );
+
+  return mode.kind === "create" ? (
+    <Modal
+      title={locked ? "Unlock Saved Searches" : "Save search"}
+      locked={client.busy}
+      close={close}
+    >
+      {content}
+    </Modal>
+  ) : (
+    <section aria-label="Saved search workspace">{content}</section>
+  );
+}

@@ -1,0 +1,39 @@
+import { expect, test } from "bun:test";
+import { YardPhotoRelay } from "./photo-relay.ts";
+
+const cdn = "https://da8h1v3w8q6n5.cloudfront.net";
+const site = "https://junkyardindex.com";
+const relay = "/api/yard-photos";
+
+test("yard and search thumbnails round trip through the shared CDN relay", () => {
+  for (const path of [
+    "/ca22/images/26919/26919_0.jpg",
+    "/kk25/images/26J178/26J178_1.jpg",
+    "/ks12/images/-315/-315_2121.jpg",
+  ]) {
+    const src = cdn + path;
+    const result = YardPhotoRelay.wsrvSource(src, site);
+
+    expect(result).toBe(site + relay + path);
+    expect(YardPhotoRelay.upstreamUrl(new URL(result ?? site).pathname)?.href).toBe(src);
+  }
+});
+
+test("decodes a catch-all pathname once and rejects malformed or unsupported paths", () => {
+  expect(YardPhotoRelay.upstreamUrl(relay + "/ca22%2fimages/26919/26919%5f0.jpeg")?.href).toBe(
+    cdn + "/ca22/images/26919/26919_0.jpeg",
+  );
+
+  for (const path of [
+    "/ca22/images/a/a.jpg",
+    relay,
+    relay + "/CA22/images/26919/x.jpg",
+    relay + "/ca22/images/%2e%2e/x.jpg",
+    relay + "/ca22/images/26919/x.jpg%3fq",
+    relay + "/ca22/images/26919/x%252ejpg",
+    relay + "/ca22/images/26919/%xx.jpg",
+    relay + "/ca22/images/26919/x.svg",
+    relay + "//outside.example/ca22/images/a/a.jpg",
+  ])
+    expect(YardPhotoRelay.upstreamUrl(path)).toBeNull();
+});

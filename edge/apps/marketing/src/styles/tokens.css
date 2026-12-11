@@ -1,0 +1,124 @@
+/* Site tokens. Tailwind's own text-xs to text-3xl and ease-* stay Tailwind's
+ * so the app screens keep their sizes; the public pages use the roles below.
+ * shadcn already owns --color-muted and --color-accent, so the muted ink is
+ * --color-ink-3, the accent is --color-signal (olive by day, pale lime at
+ * night) and the board's figure colour is --color-figure. Rules are 1px:
+ * --color-rule is the hairline, --color-rule-strong frames controls. */
+@theme static {
+  --text-md: 1rem;
+  --text-display-s: clamp(2rem, 2.5vw + 1rem, 3rem);
+  --text-display: clamp(2.25rem, 3vw + 1rem, 3.5rem);
+  --text-section: clamp(1.625rem, 1.75vw + 0.875rem, 2.375rem);
+  --text-title: clamp(1.125rem, 0.5vw + 0.875rem, 1.375rem);
+  --text-lead: clamp(1rem, 0.25vw + 0.9rem, 1.125rem);
+  --color-error: oklch(52% 0.19 27);
+  --color-success: oklch(50% 0.12 150);
+  --color-paper: #f2f3ed;
+  --color-paper-2: #e7e9e0;
+  --color-paper-3: #fafbf6;
+  --color-ink: #111410;
+  --color-ink-2: #353a31;
+  --color-ink-3: #5c6356;
+  --color-rule: #d5d9cd;
+  --color-rule-strong: #7a8173;
+  --color-ink-rule: #555b50;
+  --color-signal: #4a6a1d;
+  --color-signal-fill: #111410;
+  --color-signal-ink: #f2f3ed;
+  --color-signal-fill-hover: #2f352c;
+  --color-figure: #d6edaf;
+  /* Stale data: a muted amber, outlined, never the lime of live marks. */
+  --color-warning: #8a5c00;
+  --color-board-warning: #d9a650;
+  --color-focus: #4a6a1d;
+  --color-board: #161a14;
+  --color-board-ink: #e6e9de;
+  --color-board-2: #1e231c;
+  --color-board-muted: #a7afa0;
+  --color-board-rule: #2c3229;
+  --color-scrim: oklch(8% 0.01 130 / 0.25);
+  --font-display: var(--font-brand), ui-monospace, monospace;
+  --font-body: var(--font-display);
+  --font-outlier: var(--font-body);
+  --radius-card: 0;
+  --radius-pill: 999px;
+  --shadow-card: 0 16px 32px -20px oklch(8% 0.01 130 / 0.5);
+  --tracking-display: -0.045em;
+}
+:root {
+  color-scheme: light;
+  --space-3xs: 2px;
+  --space-2xs: 4px;
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 40px;
+  --space-2xl: 64px;
+  --space-3xl: 96px;
+  --space-4xl: 144px;
+  --dur-micro: 120ms;
+  --dur-short: 220ms;
+  --dur-long: 420ms;
+  --container: 1440px;
+  --gutter: 64px;
+  --gap-columns: 32px;
+  --section-gap-s: 120px;
+  --section-gap: 144px;
+  --section-gap-l: 176px;
+  --z-base: 1;
+  --z-raised: 10;
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-sticky-nav: 300;
+  --z-modal: 400;
+  --z-toast: 500;
+  --z-tooltip: 600;
+  --rule-hair: 1px;
+  --rule-bar: 1px;
+  --display-weight: 500;
+}
+/* Night: the warm green-black page. The primary action is the off-white
+ * plate with dark text; the pale lime marks focus, links on hover and live
+ * figures. */
+.dark {
+  color-scheme: dark;
+  --color-paper: #111410;
+  --color-paper-2: #1a1e18;
+  --color-paper-3: #151914;
+  --color-ink: #e6e9de;
+  --color-ink-2: #c3c9b8;
+  --color-ink-3: #969d90;
+  --color-rule: #2c3229;
+  --color-rule-strong: #646b5f;
+  --color-ink-rule: #555b50;
+  --color-signal: #d6edaf;
+  --color-signal-fill: #e6e9de;
+  --color-signal-ink: #111410;
+  --color-signal-fill-hover: #ffffff;
+  --color-error: #ffb5a7;
+  --color-warning: #d9a650;
+  --color-focus: #d6edaf;
+  --color-board: #181c16;
+  --color-board-2: #20251e;
+  --color-board-rule: #343a31;
+  --color-scrim: oklch(4% 0.01 130 / 0.5);
+  --shadow-card: 0 16px 32px -20px oklch(2% 0.01 130 / 0.9);
+}
+@media (max-width: 60rem) {
+  :root {
+    --gutter: 24px;
+    --section-gap-s: 80px;
+    --section-gap: 96px;
+    --section-gap-l: 120px;
+  }
+}
+@media (max-width: 40rem) {
+  :root {
+    --gutter: 16px;
+    --section-gap-s: 56px;
+    --section-gap: 72px;
+    --section-gap-l: 96px;
+    --gap-columns: 16px;
+  }
+}

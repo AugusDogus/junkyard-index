@@ -1,0 +1,35 @@
+{
+  "compatibility": {
+    "date": "2026-09-08",
+    "flags": ["nodejs_compat", "no_brotli_content_encoding"]
+  },
+  "nativeBundleHash": "52fe4203c9b247f478c48be85da921235a5c2f3f0a80e9552eff9e9296ce79b2",
+  "main": "source-pause-mirror.js",
+  "modules": [
+    {
+      "path": "source-pause-mirror.js",
+      "bytes": 571016,
+      "sha256": "7bad5d1010b55d819b4db030640a12deb6d549e9ef034aecd90744683629ce72"
+    },
+    {
+      "path": "browser-tdhe1as9.js",
+      "bytes": 213,
+      "sha256": "89ace73204754b70d101c6079a53b1ddb1a86fab7980591733719705c24528b9"
+    },
+    {
+      "path": "rolldown-runtime-CDqSOFhz.js",
+      "bytes": 814,
+      "sha256": "273f9c57a3df2c1bf073c67d2f0258dd6fb3c87259c91fc0aea4615780b4f31d"
+    },
+    {
+      "path": "browser-tdhe1as9.js.map",
+      "bytes": 433,
+      "sha256": "709e2fcc01b5f6c4624f0c9a19c62512b0ebdae35a0f64596c57b9b84e8791cd"
+    },
+    {
+      "path": "source-pause-mirror.js.map",
+      "bytes": 5141968,
+      "sha256": "6b642787fd44cc814aed25fd468ef9635508422fea9de5f3c485cdcbd809aac4"
+    }
+  ]
+}

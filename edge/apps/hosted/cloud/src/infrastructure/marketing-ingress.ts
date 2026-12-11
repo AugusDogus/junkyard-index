@@ -1,0 +1,67 @@
+import { photoPrefix } from "../photos/donor-photo.ts";
+import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
+import { protectedRoute } from "../account/guest-route.ts";
+import { Schema } from "effect";
+import { statusPath } from "../status/path.ts";
+
+const productionOrigins = new Set(["https://junkyardindex.com", "https://www.junkyardindex.com"]);
+
+export const RehearsalOrigin = Schema.String.check(
+  Schema.makeFilter((value) => {
+    const url = URL.parse(value);
+
+    if (!url || value !== url.origin || productionOrigins.has(value)) return false;
+
+    return (
+      (url.protocol === "https:" &&
+        !url.port &&
+        /^[a-z0-9-]+\.junkyardindex\.com$/u.test(url.hostname)) ||
+      (url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname))
+    );
+  }),
+);
+
+export const readStage = (setting: string | undefined, origin: string) => {
+  if (setting === "production" && productionOrigins.has(origin)) return "production";
+
+  if (setting === origin && Schema.is(RehearsalOrigin)(origin)) return "verification";
+
+  return "private";
+};
+
+const publicApis = new Set([
+  "/api/dashboard/search",
+  "/api/dashboard/search-filters",
+  "/api/dashboard/search-browse",
+  "/api/dashboard/viewer",
+  "/api/dashboard/zip",
+  "/api/visitor-location",
+  "/api/map/location-preference",
+]);
+
+export const isPhotoRead = (path: string) =>
+  path.startsWith(photoPrefix) || path.startsWith("/api/yard-photos/");
+
+export const isBuyerRead = (path: string, documents: ReadonlySet<string>) =>
+  documents.has(path) ||
+  publicApis.has(path) ||
+  statusPath(path) !== undefined ||
+  isPhotoRead(path) ||
+  path === "/search" ||
+  /^\/(?:cars|chains|junkyards|inventory|assets|_astro)\//u.test(path);
+
+export function rehearsalOwner(url: URL) {
+  const target = new URL(url);
+
+  if (target.pathname !== "/") target.pathname = target.pathname.replace(/\/$/u, "");
+  const auth = AuthPage.fromPath(target.pathname);
+
+  if (auth) return AuthPage.handoff(auth, target.search);
+
+  const account = protectedRoute(target);
+
+  if (account) return AuthPage.site + account.returnTo;
+
+  if (target.pathname === "/contact" || target.pathname === "/request-yard")
+    return AuthPage.site + target.pathname;
+}

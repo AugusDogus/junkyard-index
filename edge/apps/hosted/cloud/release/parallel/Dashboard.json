@@ -1,0 +1,40 @@
+{
+  "compatibility": {
+    "date": "2026-09-08",
+    "flags": ["nodejs_compat", "no_brotli_content_encoding", "new_module_registry"]
+  },
+  "nativeBundleHash": "86e36bf3b0e4c525faf296676040640b31a4bb1250afea851287572c118221a2",
+  "main": "dashboard-dashboard.js",
+  "modules": [
+    {
+      "path": "dashboard-dashboard.js",
+      "bytes": 85086,
+      "sha256": "65bacc7e3a4953c690fd487dd6ceb5ff38e7155dc839dfd4f386c17bea8a24e4"
+    },
+    {
+      "path": "dashboard-dashboard-BL4LZosO.js",
+      "bytes": 591340,
+      "sha256": "31593d5b3f0c5ac91619b79b2740097363ebf0bc08724298659b302f0695b2b6"
+    },
+    {
+      "path": "dashboard-effect-DZ9wAjJb.js",
+      "bytes": 254535,
+      "sha256": "0d8cfcf6e2ca1963699a715ff25e42260ac184e716119207905d25deb53b0f4a"
+    },
+    {
+      "path": "dashboard-dashboard-BL4LZosO.js.map",
+      "bytes": 2106191,
+      "sha256": "9d0dd21a5b4b17422cbed81a591c3a1a46e48eb57f39dd69c3813446053c91b6"
+    },
+    {
+      "path": "dashboard-dashboard.js.map",
+      "bytes": 927299,
+      "sha256": "c96f07e9f354d9a6db50941076dda2571bd0702c50cd27504e5f4fc2abe6c1d0"
+    },
+    {
+      "path": "dashboard-effect-DZ9wAjJb.js.map",
+      "bytes": 4232869,
+      "sha256": "8ce0f1b21f23a1ccbde7615fb28f24b6f86a4da107752400e70b12a0d452b592"
+    }
+  ]
+}

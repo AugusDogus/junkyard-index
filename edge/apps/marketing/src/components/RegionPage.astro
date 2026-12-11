@@ -1,0 +1,89 @@
+---
+import type { RegionPages } from "@junkyard-index/inventory/region-directory";
+import InventoryLayout from "../layouts/InventoryLayout.astro";
+import DirectoryFreshness from "./DirectoryFreshness.astro";
+import YardList from "./YardList.astro";
+import { count, plural } from "../content/inventory-format.ts";
+import { siteOrigin } from "../content/site-origin.ts";
+
+interface Props {
+  region: (typeof RegionPages.Type)["regions"][number];
+}
+
+const { region } = Astro.props;
+const { yards } = region;
+const vehicles = yards.reduce((total, yard) => total + yard.count, 0);
+const ranked = yards.toSorted((a, b) => b.count - a.count);
+const title = `Junkyards in ${region.name} with Live Inventory`;
+const description = `${count(yards.length)} salvage ${yards.length === 1 ? "yard" : "yards"} in ${region.name} with ${count(vehicles)} vehicles listed. See each yard's full inventory, checked daily.`;
+
+const crumbs = [
+  { name: "Home", href: "/" },
+  { name: "Junkyards", href: "/junkyards" },
+  { name: region.name, href: "/junkyards/" + region.slug },
+];
+
+const nodes = [{
+  "@type": "ItemList" as const,
+  name: "Junkyards in " + region.name,
+  numberOfItems: yards.length,
+  itemListElement: yards.map((yard, index) => ({
+    "@type": "ListItem" as const,
+    position: index + 1,
+    name: yard.name,
+    url: new URL(yard.href, siteOrigin).href,
+  })),
+}];
+
+const weeklyUrl = "/search?" + new URLSearchParams({
+  "arrivalWindow[]": "7d",
+  "states[]": region.name,
+  "yardTypes[]": "all",
+});
+---
+<InventoryLayout {title} {description} {crumbs} {nodes}>
+  <header>
+    <h1 class="text-display-s leading-[1.02] font-medium">
+      Junkyards in {region.name}
+    </h1>
+    <p class="text-lead text-ink-2 mt-5 max-w-[56ch] leading-[1.45]">
+      <span class="text-ink font-medium tabular-nums">
+        {plural(yards.length, "yard", "yards")}
+      </span>{" "}
+      listing{" "}
+      <span class="text-ink font-medium tabular-nums">
+        {count(vehicles)}
+      </span>{" "}
+      vehicles.
+    </p>
+  </header>
+  <p class="mt-4">
+    <a
+      class="text-signal inline-flex min-h-11 items-center font-medium tabular-nums underline underline-offset-4"
+      rel="nofollow"
+      href={weeklyUrl}
+    >
+      {count(region.weekly)} new this week
+    </a>
+  </p>
+  <div class="mt-5">
+    <DirectoryFreshness group={region} total={yards.length} />
+  </div>
+  <section aria-labelledby="yards-title" class="mt-(--space-2xl)">
+    <div class="grid gap-y-3 lg:grid-cols-12 lg:items-baseline lg:gap-x-8">
+      <h2
+        id="yards-title"
+        class="text-section leading-[1.02] font-medium lg:col-span-5"
+      >
+        Yards by size
+      </h2>
+      <p class="text-lead text-ink-2 leading-[1.45] text-pretty lg:col-span-7">
+        Each yard&apos;s page lists every vehicle, newest first, with where
+        it sits in the yard when the yard says.
+      </p>
+    </div>
+    <div class="mt-(--space-xl)">
+      <YardList yards={ranked} />
+    </div>
+  </section>
+</InventoryLayout>

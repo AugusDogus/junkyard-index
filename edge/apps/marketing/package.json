@@ -1,0 +1,42 @@
+{
+  "name": "@junkyard-index/marketing",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./font-preloads": "./src/fonts/preloads.ts",
+    "./buyer-events": "./src/telemetry/buyer-events.ts",
+    "./record-buyer-event": "./src/telemetry/record-buyer-event.ts",
+    "./buyer-browser": "./src/telemetry/buyer-browser.ts",
+    "./yard-view": "./src/components/yard/YardView.tsx",
+    "./public-navigation": "./src/components/PublicNavigation.tsx",
+    "./public.css": "./src/styles/public.css",
+    "./theme": "./src/styles/theme.ts",
+    "./pricing-plans": "./src/components/pricing/plans.ts"
+  },
+  "scripts": {
+    "build": "astro build",
+    "dev": "astro dev",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@astrojs/react": "6.0.6",
+    "@junkyard-index/inventory": "workspace:*",
+    "@junkyard-index/search": "workspace:*",
+    "@tailwindcss/vite": "4.3.3",
+    "@tanstack/react-virtual": "3.13.12",
+    "astro": "7.3.3",
+    "effect": "4.1.4",
+    "embla-carousel-auto-scroll": "8.6.0",
+    "embla-carousel-react": "8.6.0",
+    "lucide-react": "0.562.0",
+    "pigeon-maps": "0.22.1",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "tailwindcss": "4.3.3",
+    "web-vitals": "6.2.2"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0"
+  }
+}

@@ -1,1 +1,11 @@
-{ "ignorePatterns": [".agents/**", "tools/oxlint/anti-slop/**", "**/dist/**", "**/.alchemy/**"] }
+{
+  "ignorePatterns": [
+    ".agents/**",
+    "tools/oxlint/anti-slop/**",
+    "**/dist/**",
+    "**/.alchemy/**",
+    "**/.generated/**",
+    "**/.astro/**",
+    "apps/hosted/cloud/web/src/implementation/routeTree.gen.ts"
+  ]
+}

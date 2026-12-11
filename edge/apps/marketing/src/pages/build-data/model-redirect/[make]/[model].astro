@@ -1,0 +1,41 @@
+---
+import SiteHead from "../../../../components/SiteHead.astro";
+import {
+  readModelCatalog,
+  describeModel,
+  type ModelPage,
+} from "../../../../content/model-catalog.ts";
+
+export async function getStaticPaths() {
+  const catalog = await readModelCatalog();
+
+  return (
+    catalog?.pages.map((page) => ({
+      params: { make: page.make.slug, model: page.model.slug },
+      props: { page, now: catalog.capturedAt },
+    })) ?? []
+  );
+}
+
+interface Props {
+  page: ModelPage;
+  now: number;
+}
+
+const { page, now } = Astro.props;
+const { title, description } = describeModel(page, now);
+---
+
+<!doctype html>
+<html lang="en">
+  <head
+    ><SiteHead
+      pageTitle={title}
+      socialTitle={title}
+      {description}
+      canonicalPath={"/cars/" + page.make.slug + "/" + page.model.slug}
+      noIndexFollow={!page.model.indexable}
+    /></head
+  >
+  <body></body>
+</html>

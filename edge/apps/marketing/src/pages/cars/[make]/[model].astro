@@ -1,0 +1,332 @@
+---
+import { YardListing } from "@junkyard-index/inventory/yard-listing";
+import { count, plural } from "../../../content/inventory-format.ts";
+import {
+  readModelCatalog,
+  describeModel,
+  modelRegions,
+  yardLabel,
+  years,
+  type ModelPage,
+} from "../../../content/model-catalog.ts";
+import InventoryLayout from "../../../layouts/InventoryLayout.astro";
+import DirectoryFreshness from "../../../components/DirectoryFreshness.astro";
+import ModelYardRows from "../../../components/ModelYardRows.astro";
+import { VehicleRow } from "../../../components/yard/VehicleRow.tsx";
+
+export async function getStaticPaths() {
+  const catalog = await readModelCatalog();
+
+  return (
+    catalog?.pages.map((page) => ({
+      params: { make: page.make.slug, model: page.model.slug },
+      props: { page, now: catalog.capturedAt },
+    })) ?? []
+  );
+}
+
+interface Props {
+  page: ModelPage;
+  now: number;
+}
+
+const { page, now } = Astro.props;
+const { model, make, yards } = page;
+const meta = describeModel(page, now);
+const makeHref = "/cars/" + make.slug;
+
+const crumbs = [
+  { name: "Home", href: "/" },
+  { name: "Cars", href: "/cars" },
+  { name: make.name, href: makeHref },
+  { name: model.name, href: makeHref + "/" + model.slug },
+];
+
+const name = model.title;
+const searchHref = "/search?q=" + encodeURIComponent(name);
+const regions = modelRegions(yards);
+const states = regions.filter(([, entries]) => entries[0]?.region.country === "US").length;
+const provinces = regions.length - states;
+
+const regionLabel = [
+  states ? plural(states, "state", "states") : "",
+  provinces ? plural(provinces, "province", "provinces") : "",
+]
+  .filter(Boolean)
+  .join(" and ");
+
+const halfway = Math.ceil(regions.length / 2);
+const byYard = new Map(yards.map((y) => [y.source + ":" + y.code, y]));
+
+const arrivals = page.arrivals
+  .map((row) => ({
+    row,
+    vehicle: YardListing.vehicle(row),
+    yard: byYard.get(row.source + ":" + row.location_code),
+  }))
+  .sort((a, b) => YardListing.newestFirst(a.vehicle, b.vehicle));
+
+const nodes = [
+  {
+    "@type": "ItemList" as const,
+    name: name + " at junkyards",
+    numberOfItems: model.count,
+    itemListOrder: "https://schema.org/ItemListOrderDescending",
+    itemListElement: arrivals.map(({ vehicle: v }, i) => ({
+      "@type": "ListItem" as const,
+      position: i + 1,
+      name: [v.year, v.make, v.model, v.trim].filter(Boolean).join(" "),
+    })),
+  },
+];
+
+const link =
+  "board-step text-ink hover:text-signal inline-flex min-h-11 items-center gap-2 text-[0.9375rem] font-medium underline underline-offset-[0.3em]";
+
+const button =
+  "board-step border-signal-fill bg-signal-fill text-signal-ink inline-flex min-h-12 items-center gap-2 border px-4 font-medium";
+---
+
+<InventoryLayout
+  title={meta.title}
+  description={meta.description}
+  {crumbs}
+  {nodes}
+  noIndexFollow={!model.indexable}
+>
+  <header>
+    <h1 class="text-display-s leading-[1.02] font-medium">{name} at junkyards</h1>
+    <p class="text-lead text-ink-2 mt-5 max-w-[60ch] leading-[1.45]">
+      <span class="text-ink font-medium tabular-nums">{count(model.count)}</span>{" "}in stock at{
+        " "
+      }<span class="text-ink font-medium tabular-nums">{plural(yards.length, "yard", "yards")}</span
+      >{" "}in {regionLabel}, model years {years(model)}.
+    </p>
+    <div class="mt-8 flex flex-wrap items-center gap-x-6 gap-y-4">
+      <a
+        href={searchHref}
+        class={button}
+        ><svg
+          aria-hidden="true"
+          class="size-4 shrink-0"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          ><circle
+            cx="11"
+            cy="11"
+            r="8"
+          ></circle><path d="m21 21-4.3-4.3"></path></svg
+        ><span class="truncate">Search every {name}</span></a
+      >
+      <DirectoryFreshness
+        group={meta}
+        total={yards.length}
+      />
+    </div>
+  </header>
+  <section
+    aria-labelledby="top-yards-title"
+    class="bg-board text-board-ink border-rule-strong mt-(--space-2xl) border px-4 py-8 sm:p-8 lg:mt-(--space-3xl) lg:p-10"
+  >
+    <h2
+      id="top-yards-title"
+      class="text-section leading-[1.02] font-medium"
+    >
+      Yards with the most
+    </h2>
+    <div class="mt-(--space-xl)">
+      <ModelYardRows
+        yards={yards.slice(0, 10)}
+        {now}
+        board
+      />
+    </div>
+    {
+      yards.length > 10 && (
+        <a
+          href="#yards-title"
+          class="board-step text-board-ink hover:text-figure mt-6 inline-flex min-h-11 items-center gap-2 font-medium underline underline-offset-[0.3em]"
+        >
+          All {plural(yards.length, "yard", "yards")}, by state
+        </a>
+      )
+    }
+  </section>
+  {
+    arrivals.length > 0 && (
+      <section
+        aria-labelledby="arrivals-title"
+        class="mt-(--section-gap) grid gap-y-(--space-xl) lg:grid-cols-12 lg:gap-x-8"
+      >
+        <div class="lg:sticky lg:top-28 lg:col-span-4 lg:self-start">
+          <>
+            <h2
+              id="arrivals-title"
+              class="text-section leading-[1.02] font-medium"
+            >
+              Newest arrivals
+            </h2>
+            <a
+              href={searchHref}
+              class={link + " mt-5"}
+            >
+              All {count(model.count)} in search
+            </a>
+          </>
+        </div>
+        <ul class="border-rule-strong divide-rule divide-y border-t lg:col-span-8">
+          {arrivals.map(({ row, vehicle, yard }) => (
+            <VehicleRow
+              {vehicle}
+              source={row.source}
+              layout="stacked"
+              stale={yard ? yardLabel(yard, now) : null}
+              badgesUntil={yard && !yardLabel(yard, now) ? yard.publishedAt : null}
+              yard={
+                yard && { name: yard.name, href: yard.href, place: yard.city + ", " + yard.state }
+              }
+            />
+          ))}
+        </ul>
+      </section>
+    )
+  }
+  <div class="mt-(--space-2xl) lg:mt-(--section-gap-s)">
+    <aside
+      class="border-rule-strong bg-paper-3 grid gap-x-8 gap-y-6 border p-6 sm:p-8 lg:grid-cols-12 lg:p-10"
+    >
+      <h2 class="text-section leading-[1.02] font-medium lg:col-span-5">
+        Waiting on a specific car?
+      </h2>
+      <div class="lg:col-span-7">
+        <p class="text-ink-2 max-w-[60ch] text-base leading-relaxed text-pretty">
+          Save a search and get an email or Discord alert when a new {name} arrival shows up at any yard
+          we track. New vehicles usually appear here within a day or two of the yard listing them.
+        </p>
+        <div class="mt-6 flex flex-wrap gap-3">
+          <a
+            href="/pricing"
+            class={button}
+            >See alert plans</a
+          ><a
+            href="/search"
+            class="board-step border-rule-strong inline-flex min-h-12 items-center border px-4 font-medium"
+            >Search every yard</a>
+        </div>
+      </div>
+    </aside>
+  </div>
+  {
+    yards.length > 10 && (
+      <section
+        aria-labelledby="yards-title"
+        class="mt-(--section-gap-s)"
+      >
+        <h2
+          id="yards-title"
+          class="text-section leading-[1.02] font-medium"
+        >
+          Every yard with one, by state
+        </h2>
+        <div class="border-rule-strong mt-(--space-xl) grid items-start gap-x-10 border-t lg:grid-cols-2">
+          {[regions.slice(0, halfway), regions.slice(halfway)].map((groups) => (
+            <div>
+              {groups.map(([region, entries]) => (
+                <details class="group border-rule border-b">
+                  <summary class="board-step hover:text-signal flex list-none items-center gap-4 px-2 py-3 [&::-webkit-details-marker]:hidden">
+                    <span class="min-w-0 flex-1 text-[0.9375rem] font-medium">{region}</span>
+                    <span class="text-ink-3 text-sm tabular-nums">
+                      {plural(entries.length, "yard", "yards")}
+                    </span>
+                    <span
+                      class="border-rule-strong group-open:border-ink grid size-8 shrink-0 place-items-center border"
+                      aria-hidden="true"
+                    >
+                      <svg
+                        class="size-4 group-open:hidden"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        stroke-width="2"
+                      >
+                        <path d="M12 5v14 M5 12h14" />
+                      </svg>
+                      <svg
+                        class="hidden size-4 group-open:block"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        stroke-width="2"
+                      >
+                        <path d="M5 12h14" />
+                      </svg>
+                    </span>
+                  </summary>
+                  <div class="pb-4">
+                    <ModelYardRows
+                      yards={entries}
+                      {now}
+                    />
+                  </div>
+                </details>
+              ))}
+            </div>
+          ))}
+        </div>
+      </section>
+    )
+  }
+  {
+    page.siblings.length > 0 && (
+      <section
+        aria-labelledby="siblings-title"
+        class="mt-(--section-gap)"
+      >
+        <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
+          <>
+            <h2
+              id="siblings-title"
+              class="text-section leading-[1.02] font-medium"
+            >
+              Other {make.name} models
+            </h2>
+            <a
+              href={makeHref}
+              class={link}
+            >
+              All {make.name} models
+            </a>
+          </>
+        </div>
+        <ul
+          class:list={[
+            "border-rule-strong mt-(--space-xl) gap-x-8 border-t",
+            page.siblings.length >= 12
+              ? "columns-2 lg:columns-4"
+              : page.siblings.length >= 9
+                ? "columns-2 lg:columns-3"
+                : page.siblings.length >= 4
+                  ? "columns-2"
+                  : "max-w-2xl",
+          ]}
+        >
+          {page.siblings.map((s) => (
+            <li class="border-rule break-inside-avoid border-b">
+              <a
+                href={makeHref + "/" + s.slug}
+                class="board-step hover:bg-paper-2 flex items-baseline justify-between gap-3 px-2 py-3 text-[0.9375rem]"
+              >
+                <span class="min-w-0 font-medium text-pretty break-words">{s.name}</span>
+                <span class="shrink-0 font-medium tabular-nums">{count(s.count)}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </section>
+    )
+  }
+</InventoryLayout>
+<script>
+  import "../../../components/yard/settle-photos.ts";
+</script>

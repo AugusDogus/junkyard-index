@@ -1,0 +1,95 @@
+---
+import { MakeBoard } from "@junkyard-index/inventory/car-catalog";
+import { Schema } from "effect";
+import InventoryLayout from "../../layouts/InventoryLayout.astro";
+
+export function getStaticPaths() {
+  const input = process.env.CARS_MAKE_BOARD;
+
+  if (input === undefined) return [];
+  const board = Schema.decodeUnknownSync(Schema.fromJsonString(MakeBoard))(input);
+
+  return [{ params: { publication: undefined }, props: { board } }];
+}
+
+interface Props {
+  board: typeof MakeBoard.Type;
+}
+
+const common = Astro.props.board.filter((row) => row.common);
+const rare = Astro.props.board.filter((row) => !row.common);
+const columnHeads = ["flex", "hidden sm:flex", "hidden lg:flex"];
+const title = "Junkyard Inventory by Make";
+const description = "Every make in the salvage yards we track, with live counts by model and a page listing the yards that have each one.";
+const crumbs = [{ name: "Home", href: "/" }, { name: "Cars", href: "/cars" }];
+
+---
+<InventoryLayout {title} {description} {crumbs}>
+  <header>
+    <h1 class="text-display-s leading-[1.02] font-medium">
+      Junkyard inventory by make
+    </h1>
+    <p class="text-lead text-ink-2 mt-5 max-w-[60ch] leading-[1.45]">
+      Pick a make to see its models and the yards that have them, with every
+      vehicle&apos;s VIN and date added.
+    </p>
+  </header>
+  <div class="bg-board text-board-ink border-rule-strong mt-(--space-2xl) border px-3 pb-4 sm:px-6 sm:pb-6 lg:mt-(--space-3xl) lg:px-8">
+    <div
+      aria-hidden="true"
+      class="border-board-rule text-board-muted grid gap-x-10 border-b pt-5 pb-3 text-sm font-medium sm:grid-cols-2 lg:grid-cols-3"
+    >
+      {columnHeads.map((visibility) => (
+        <p class:list={["justify-between gap-4 px-2", visibility]}>
+          <span>Make</span>
+          <span>Vehicles</span>
+        </p>
+      ))}
+    </div>
+    <ul class="gap-x-10 sm:columns-2 lg:columns-3">
+      {common.map((make) => (
+        <li class="border-board-rule break-inside-avoid border-b">
+          <a
+            href={make.href}
+            class="board-step hover:bg-board-2 active:bg-board-2 focus-visible:outline-figure flex items-baseline justify-between gap-4 px-2 py-3 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
+          >
+            <span class="min-w-0 text-[0.9375rem] font-medium">
+              {make.name}
+            </span>
+            <span class="text-figure text-title shrink-0 leading-none font-medium tabular-nums">
+              {make.count.toLocaleString("en-US")}
+              <span class="sr-only">{" vehicles"}</span>
+            </span>
+          </a>
+        </li>
+      ))}
+    </ul>
+  </div>
+  {rare.length > 0 && (
+    <section aria-labelledby="rare-title" class="mt-(--section-gap)">
+      <h2
+        id="rare-title"
+        class="text-section leading-[1.02] font-medium"
+      >
+        Rarely in the yards
+      </h2>
+      <ul class="border-rule-strong mt-(--space-xl) columns-2 gap-x-8 border-t sm:columns-3 lg:columns-5">
+        {rare.map((make) => (
+          <li class="border-rule break-inside-avoid border-b">
+            <a
+              href={make.href}
+              class="board-step hover:bg-paper-2 active:bg-paper-2 focus-visible:outline-focus flex items-baseline justify-between gap-3 px-2 py-3 text-[0.9375rem] outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
+            >
+              <span class="min-w-0 font-medium break-words">
+                {make.name}
+              </span>
+              <span class="shrink-0 font-medium tabular-nums">
+                {make.count}
+              </span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )}
+</InventoryLayout>

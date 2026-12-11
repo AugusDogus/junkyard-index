@@ -1,0 +1,20 @@
+{
+  "compatibility": {
+    "date": "2026-09-08",
+    "flags": ["nodejs_compat", "new_module_registry"]
+  },
+  "nativeBundleHash": "61769c8ad2d318fa59b8784f5702c8b358499367d4b3ff4177429ffc5a9d4231",
+  "main": "crawler-worker.js",
+  "modules": [
+    {
+      "path": "crawler-worker.js",
+      "bytes": 566562,
+      "sha256": "3dc9509ac44cb03a797de14a61bf3c7dd6d1eebfb00e6c53c38c9effb6f2e335"
+    },
+    {
+      "path": "crawler-worker.js.map",
+      "bytes": 5184811,
+      "sha256": "77d79dcb332edc37c109487ddcb08bf4455152e0592650582be281b693a28630"
+    }
+  ]
+}

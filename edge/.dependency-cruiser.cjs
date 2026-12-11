@@ -16,11 +16,13 @@ module.exports = {
     },
   ],
   options: {
+    builtInModules: { add: ["bun", "cloudflare:workers"] },
     enhancedResolveOptions: {
       exportsFields: ["exports"],
       conditionNames: ["bun", "import", "default"],
     },
-    doNotFollow: { path: "node_modules" },
-    exclude: { path: "(^|/)(node_modules|dist|\\.agents|\\.alchemy|tools/oxlint/anti-slop)/" },
+    doNotFollow: {
+      path: "^\\.\\./|(^|/)(node_modules|dist|\\.generated|\\.astro|\\.agents|\\.alchemy|tools/oxlint/anti-slop)/",
+    },
   },
 };

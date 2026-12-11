@@ -1,0 +1,14 @@
+---
+import PricingPlans from "../pricing/PricingPlans.tsx";
+---
+<section id="pricing" aria-labelledby="home-pricing-title" class="border-rule-strong border-t">
+  <div class="shell py-24 sm:py-32">
+    <div class="mb-10 grid gap-4 lg:grid-cols-12 lg:items-end lg:gap-8">
+      <h2 id="home-pricing-title" class="text-section leading-[1.02] font-medium lg:col-span-5">Pricing</h2>
+      <p class="text-ink-2 text-lead text-pretty lg:col-span-6 lg:col-start-7">
+        Search for free. Add filters, saved searches, or alerts when you need them.
+      </p>
+    </div>
+    <PricingPlans sourcePage="home" client:load />
+  </div>
+</section>

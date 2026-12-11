@@ -1,0 +1,74 @@
+---
+import type { ChainPages } from "@junkyard-index/inventory/chain-directory";
+import InventoryLayout from "../layouts/InventoryLayout.astro";
+import { count } from "../content/inventory-format.ts";
+
+interface Props {
+  chains: typeof ChainPages.Type;
+}
+
+const { chains } = Astro.props;
+const title = "Junkyard Chains with Live Inventory";
+
+const description =
+  "Every junkyard chain we track, with how many yards and vehicles each has and a live inventory page for every yard.";
+
+const crumbs = [
+  { name: "Home", href: "/" },
+  { name: "Chains", href: "/chains" },
+];
+---
+<InventoryLayout {title} {description} {crumbs}>
+  <header>
+    <h1 class="text-display-s leading-[1.02] font-medium">
+      Junkyard chains
+    </h1>
+    <p class="text-lead text-ink-2 mt-5 max-w-[56ch] leading-[1.45]">
+      Chains with more than one yard we track.
+    </p>
+  </header>
+  <div class="bg-board text-board-ink border-rule-strong mt-(--space-2xl) border px-4 py-6 sm:px-8 sm:py-8 lg:px-10">
+    <ul class="border-board-rule border-t">
+      {chains.map((chain) => {
+        const vehicles = chain.yards.reduce(
+          (sum, yard) => sum + yard.count,
+          0,
+        );
+        return (
+          <li class="border-board-rule border-b">
+            <a
+              href={"/chains/" + chain.slug}
+              class="board-step hover:bg-board-2 active:bg-board-2 focus-visible:outline-figure grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-8 gap-y-1 px-2 py-5 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid md:grid-cols-[minmax(0,1fr)_9rem_13rem]"
+            >
+              <span class="text-title col-span-2 leading-tight font-medium md:col-span-1">
+                {chain.name}
+              </span>
+              <span class="text-board-muted text-sm whitespace-nowrap md:text-right">
+                <span class="text-figure text-title font-medium tabular-nums">
+                  {count(chain.yards.length)}
+                </span>{" "}
+                {chain.yards.length === 1 ? "yard" : "yards"}
+              </span>
+              <span class="text-board-muted text-right text-sm whitespace-nowrap">
+                <span class="text-figure text-title font-medium tabular-nums">
+                  {count(vehicles)}
+                </span>{" "}
+                vehicles
+              </span>
+            </a>
+          </li>
+        );
+      })}
+    </ul>
+  </div>
+  <p class="text-ink-2 mt-8 max-w-[65ch] text-base leading-relaxed text-pretty">
+    Each links to its yards&apos; full inventories. Other yards are listed{" "}
+    <a
+      href="/junkyards"
+      class="board-step text-ink hover:text-signal active:text-ink focus-visible:outline-focus underline decoration-1 underline-offset-[0.3em] outline-none hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
+    >
+      by state
+    </a>
+    .
+  </p>
+</InventoryLayout>

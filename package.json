@@ -14,7 +14,7 @@
     "dev": "next dev --turbo",
     "format:check": "oxfmt --check .",
     "format:write": "oxfmt --write .",
-    "lint": "oxlint .",
+    "lint": "oxlint --ignore-pattern 'edge/**' .",
     "lint:fix": "oxlint --fix .",
     "preview": "next build && next start",
     "start": "next start",

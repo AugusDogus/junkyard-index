@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { captureLog } from "./algolia-log.ts";
+import { Schema } from "effect";
+import { captureLog, LogsResponse } from "./algolia-log.ts";
 
 const entry = {
   timestamp: "2026-11-30T00:00:00Z",
@@ -30,4 +31,36 @@ test("separates object retrievals, failed searches and missing counts", () => {
   expect(captureLog({ ...entry, url: "/1/indexes/*/objects" }).disposition).toBe("other-endpoint");
   expect(captureLog({ ...entry, answer_code: "429" }).disposition).toBe("unsuccessful");
   expect(captureLog({ ...entry, query_nb_hits: "" }).disposition).toBe("missing-hit-count");
+});
+
+test("captures a non-exhaustive request count when the response body is truncated", () => {
+  expect(
+    captureLog({ ...entry, exhaustive_nb_hits: false, answer: '{"hits":[' })
+      .requestExhaustiveNbHits,
+  ).toBe(false);
+  expect(captureLog(entry).requestExhaustiveNbHits).toBeUndefined();
+});
+
+test("retains the size of a truncated batch and omits its user and query identifiers", () => {
+  const [log] = Schema.decodeUnknownSync(LogsResponse)(
+    JSON.stringify({
+      logs: [
+        {
+          ...entry,
+          query_body: '{"requests":[',
+          inner_queries: [
+            { index_name: "vehicles", user_token: "private-visitor" },
+            { index_name: "vehicles", query_id: "private-query" },
+          ],
+        },
+      ],
+    }),
+  ).logs;
+
+  if (!log) throw new Error("Expected one captured log.");
+  const captured = captureLog(log);
+  expect(captured.disposition).toBe("incomplete-request");
+  expect(captured.observedSubqueryCount).toBe(2);
+  expect(JSON.stringify(captured)).not.toContain("private");
+  expect(captureLog(entry).observedSubqueryCount).toBeUndefined();
 });

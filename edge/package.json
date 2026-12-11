@@ -9,23 +9,31 @@
   ],
   "type": "module",
   "scripts": {
+    "postinstall": "bun install --cwd tools/boundaries --frozen-lockfile",
+    "build:marketing": "bun run --cwd apps/marketing build",
     "lint": "oxlint --deny-warnings .",
     "format:check": "oxfmt --check .",
-    "boundaries": "depcruise --config .dependency-cruiser.cjs .",
-    "check": "bun run lint && bun run format:check && bun run boundaries && knip && bun run typecheck && bun run test",
+    "boundaries": "bun run build:dashboard && node tools/boundaries/check.ts",
+    "check": "bun run boundaries && bun run lint && bun run format:check && knip && bun run typecheck && bun run test && bun run build:marketing && bun run assemble:site && bun run --cwd apps/hosted/cloud check:marketing-build",
     "typecheck": "tsc --noEmit",
-    "test": "bun test ./packages ./apps"
+    "test": "bun test ./packages ./apps ./tools/boundaries",
+    "test:mutation": "stryker run stryker.search.json",
+    "build:dashboard": "bun run --cwd apps/hosted/cloud/web build",
+    "build:site": "bun run build:marketing && bun run build:dashboard && bun run assemble:site",
+    "assemble:site": "bun apps/hosted/cloud/scripts/build-site.ts"
   },
   "devDependencies": {
     "@oxlint/plugins": "1.83.0",
+    "@stryker-mutator/core": "10.1.1",
     "@types/bun": "1.4.1",
-    "dependency-cruiser": "18.9.0",
+    "@types/node": "26.6.11",
     "knip": "6.49.0",
     "oxfmt": "0.68.0",
     "oxlint": "1.83.0",
     "typescript": "7.0.2"
   },
   "patchedDependencies": {
-    "alchemy@2.0.0-beta.80": "patches/alchemy@2.0.0-beta.80.patch"
+    "alchemy@2.0.0-beta.80": "patches/alchemy@2.0.0-beta.80.patch",
+    "@effect/sql-pg@4.1.4": "patches/@effect%2Fsql-pg@4.1.4.patch"
   }
 }
