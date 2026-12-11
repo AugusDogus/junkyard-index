@@ -1,3 +1,4 @@
+import { expectVinplusRequestHeaders } from "./vinplus-request-headers.test-support";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Effect, Either } from "effect";
 import { createHash } from "node:crypto";
@@ -66,6 +67,7 @@ function transport(
         const url = String(input);
         calls.push({ url, init });
         expect(init?.redirect).toBe("manual");
+        expectVinplusRequestHeaders(input, init, PICKERS_APP_URL);
         let raw: string | undefined;
         let mime = "text/html";
         if (url === PICKERS_ORIGIN + "/") raw = data.owner;

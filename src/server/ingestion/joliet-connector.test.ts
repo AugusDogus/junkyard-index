@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { expectVinplusRequestHeaders } from "./vinplus-request-headers.test-support";
 import { Effect, Either } from "effect";
 import {
   ProviderChunkClock,
@@ -39,6 +40,7 @@ import {
   JOLIET_ANALYTICS_URL,
   JOLIET_CONFIG_URL,
   JOLIET_CONTACT_URL,
+  JOLIET_EMBED_URL,
   JOLIET_INVENTORY_URL,
   JOLIET_ORIGIN,
   JOLIET_SEARCH_URL,
@@ -92,7 +94,10 @@ function mock(
   let contexts = 0;
   globalThis.fetch = Object.assign(
     async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(new Headers(init?.headers).get("User-Agent")).toBe(
+      expectVinplusRequestHeaders(
+        input,
+        init,
+        JOLIET_EMBED_URL,
         "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0",
       );
       const url = input instanceof Request ? input.url : String(input);

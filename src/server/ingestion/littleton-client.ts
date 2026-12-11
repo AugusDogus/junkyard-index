@@ -30,10 +30,12 @@ import {
 import {
   LITTLETON_ANALYTICS_URL,
   LITTLETON_CONFIG_URL,
+  LITTLETON_EMBED_URL,
   LITTLETON_INVENTORY_URL,
   LITTLETON_ORIGIN,
   LITTLETON_SEARCH_URL,
 } from "./littleton-yard-metadata";
+import { VinplusRequestHeaders } from "./vinplus-request-headers";
 
 export class LittletonProviderError extends Data.TaggedError(
   "LittletonProviderError",
@@ -87,6 +89,7 @@ function read(
         "User-Agent":
           "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0",
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...VinplusRequestHeaders.forUrl(url, LITTLETON_EMBED_URL),
       },
       requestGate: gate,
       retry: {

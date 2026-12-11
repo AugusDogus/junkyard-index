@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { expectVinplusRequestHeaders } from "./vinplus-request-headers.test-support";
 import { Effect, Either } from "effect";
 import { soakLittletonInventory } from "../../../scripts/soak-littleton";
 import { streamLittletonInventoryWithRequestGate } from "./littleton-connector";
@@ -23,6 +24,7 @@ import { runWithQueuedHost } from "./provider-host-test-support";
 import {
   LITTLETON_ANALYTICS_URL,
   LITTLETON_CONFIG_URL,
+  LITTLETON_EMBED_URL,
   LITTLETON_INVENTORY_URL,
   LITTLETON_ORIGIN,
   LITTLETON_SEARCH_URL,
@@ -53,7 +55,10 @@ function mock(
   let contexts = 0;
   globalThis.fetch = Object.assign(
     async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(new Headers(init?.headers).get("User-Agent")).toBe(
+      expectVinplusRequestHeaders(
+        input,
+        init,
+        LITTLETON_EMBED_URL,
         "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0",
       );
       const url = input instanceof Request ? input.url : String(input);

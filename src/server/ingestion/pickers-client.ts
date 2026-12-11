@@ -27,6 +27,7 @@ import {
   type PickersSite,
 } from "./pickers-yard-metadata";
 import { ProviderChunkClock } from "./provider-chunk-clock";
+import { VinplusRequestHeaders } from "./vinplus-request-headers";
 
 export class PickersProviderError extends Data.TaggedError(
   "PickersProviderError",
@@ -74,7 +75,10 @@ function read<A>(
       method: body === undefined ? "GET" : "POST",
       body,
       redirect: "manual",
-      headers: body === undefined ? {} : { "Content-Type": contentType },
+      headers: {
+        ...(body === undefined ? {} : { "Content-Type": contentType }),
+        ...VinplusRequestHeaders.forUrl(url, site.appUrl),
+      },
       retry: { timeoutMs: 20_000, retryLimit: 0, retryNetworkErrors: false },
       onResponse: (response) => {
         if (

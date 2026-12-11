@@ -1,3 +1,4 @@
+import { expectVinplusRequestHeaders } from "./vinplus-request-headers.test-support";
 import { afterEach, expect, test } from "bun:test";
 import { Effect, Either } from "effect";
 import { z } from "zod";
@@ -83,6 +84,7 @@ function mock(
   globalThis.fetch = Object.assign(
     async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(init?.redirect).toBe("error");
+      expectVinplusRequestHeaders(input, init, UWRENCH_EMBED_URL);
       const url = input instanceof Request ? input.url : String(input);
       let kind: Kind, body: string;
       if (url === UWRENCH_ORIGIN + "/") {
