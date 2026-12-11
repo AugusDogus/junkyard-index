@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import { SqlClient, type Statement } from "effect/sql";
 
-import { distanceMeters, SearchRadius } from "./search-distance.ts";
+import { distanceMeters, radiusBoundingBox, SearchRadius } from "./search-distance.ts";
 import { defaultCountRows } from "./default-count.ts";
 import { SearchPageRows, unpackSearchPage } from "./search-page.ts";
 import { wordQuery } from "./word-query.ts";
@@ -55,7 +55,11 @@ export function vehicleSelection(
 
     const distance = spec.radius && distanceMeters(sql, spec.radius);
 
-    if (distance && spec.radius) clauses.push(sql`${distance} <= ${spec.radius.meters}`);
+    if (distance && spec.radius) {
+      clauses.push(radiusBoundingBox(sql, spec.radius));
+      clauses.push(sql`${distance} <= ${spec.radius.meters}`);
+    }
+
     const geoOrder = distance ? sql`${distance} ASC,` : sql``;
 
     const lower = (names: readonly string[]) =>
@@ -189,7 +193,10 @@ function readSearch(spec: SearchSpec, hiddenSources: BuyerAccess["hiddenSources"
     // and returns an empty array when the requested offset exceeds the total.
     const offset = spec.page * spec.hitsPerPage;
 
-    if ((spec.models.length > 1 || spec.terms.length > 1) && spec.hitsPerPage > 0)
+    if (
+      (spec.models.length > 1 || spec.terms.length > 1 || spec.radius !== undefined) &&
+      spec.hitsPerPage > 0
+    )
       return yield* unpackSearchPage(
         yield* rankedPage(sql, where, order, offset, spec.hitsPerPage),
       );
