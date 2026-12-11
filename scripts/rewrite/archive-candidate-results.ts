@@ -26,7 +26,7 @@ import {
   privateStageStore,
   retainFixedBlobs,
   type SourceStageStore,
-} from "./archive-search-hour-stages";
+} from "./fixed-blob-archive";
 
 const series = z.enum(["slots", "witness"]);
 type Series = z.infer<typeof series>;
@@ -45,10 +45,27 @@ const saved = z.array(row).length(48);
 type ReadState = (
   index: number,
 ) => Promise<{ admission: unknown; slots: unknown; witness: unknown }>;
-const remoteHash = z.record(
-  z.string().regex(/^(?:slot:(?:[0-9]|1[0-5])|predicate:[01])$/u),
-  z.string(),
-);
+const ledgerField = /^(?:slot:(?:[0-9]|1[0-5])|predicate:[01])$/u;
+function candidateFields(reply: unknown, hour: number) {
+  // With automaticDeserialization disabled, HGETALL returns alternating strings.
+  const pairs = z
+    .array(z.string())
+    .max(2 * (slots.length + 2))
+    .parse(reply)
+    .values();
+  const fields = new Map<string, string>();
+  for (const key of pairs) {
+    const value = pairs.next().value;
+    if (value === undefined || !ledgerField.test(key) || fields.has(key))
+      throw Error(
+        "Invalid candidate HGETALL reply for hour " +
+          hour +
+          ". Expected unique slot and predicate field/value pairs.",
+      );
+    fields.set(key, value);
+  }
+  return fields;
+}
 export async function retainCandidateResults(
   mode: z.infer<typeof modes>,
   kind: Series,
@@ -77,16 +94,16 @@ export async function retainCandidateResults(
     const rows = [];
     for (const i of hours) {
       const current = await readState(i);
-      const fields = remoteHash.parse(current.slots ?? {});
+      const fields = candidateFields(current.slots, i);
       rows.push(
         row.parse({
           admission: current.admission,
           witness: current.witness,
           predicates: [
-            fields["predicate:0"] ?? null,
-            fields["predicate:1"] ?? null,
+            fields.get("predicate:0") ?? null,
+            fields.get("predicate:1") ?? null,
           ],
-          slots: slots.map((s) => fields["slot:" + s] ?? null),
+          slots: slots.map((s) => fields.get("slot:" + s) ?? null),
         }),
       );
     }

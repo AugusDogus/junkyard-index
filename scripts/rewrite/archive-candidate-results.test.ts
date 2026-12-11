@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,7 +11,7 @@ import { sha256 } from "../../src/server/rewrite-receipts/storage";
 import { slotPath } from "../../src/server/rewrite-candidate/ledger";
 import { supplementPath } from "../../src/server/rewrite-candidate/supplement";
 import { retainCandidateResults } from "./archive-candidate-results";
-import type { SourceStageStore } from "./archive-search-hour-stages";
+import type { SourceStageStore } from "./fixed-blob-archive";
 const bytes = Buffer.from('{"synthetic":true}');
 const digest = sha256(bytes);
 const owner = "b".repeat(64);
@@ -31,16 +31,51 @@ function fixture(path: string) {
     index === 0
       ? {
           admission: owner,
-          slots: {
-            "slot:0": owner + ":" + digest,
-            "slot:1": owner + ":pending",
-            "predicate:0": owner,
-          },
+          slots: [
+            "slot:0",
+            owner + ":" + digest,
+            "slot:1",
+            owner + ":pending",
+            "predicate:0",
+            owner,
+          ],
           witness: "stored:" + digest,
         }
-      : { admission: null, slots: null, witness: null };
+      : { admission: null, slots: [], witness: null };
   return { files, removed, store, readState };
 }
+
+test("malformed Redis hashes cannot produce an archive ledger", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "candidate-invalid-"));
+  const f = fixture(blobPrefix + supplementPath(0));
+  try {
+    for (const reply of [
+      null,
+      {},
+      ["slot:0"],
+      ["predicate:0", null],
+      ["__proto__", owner],
+      ["slot:16", owner + ":pending"],
+      ["predicate:0", owner, "predicate:0", digest],
+      ["predicate:1", "invalid"],
+      ["slot:0", owner],
+    ]) {
+      await expect(
+        retainCandidateResults(
+          "archive",
+          "witness",
+          dir,
+          f.store,
+          async () => ({ admission: null, witness: null, slots: reply }),
+          WRITE_END,
+        ),
+      ).rejects.toThrow();
+      expect(await readdir(dir)).toEqual([]);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("checks all 768 slot paths and backs up unacknowledged states before any conditional removal", async () => {
   const dir = await mkdtemp(join(tmpdir(), "candidate-slots-"));

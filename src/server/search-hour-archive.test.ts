@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { brotliCompressSync } from "node:zlib";
 import * as undici from "undici";
-import { privateStageStore } from "../../scripts/rewrite/archive-search-hour-stages";
+import { privateStageStore } from "../../scripts/rewrite/fixed-blob-archive";
 import { sourceStagePath } from "./search-hour-blob";
 
 const path = sourceStagePath({ kind: "buyer", index: 0 }, "redis");
