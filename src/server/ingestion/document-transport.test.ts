@@ -42,8 +42,12 @@ import {
   MICHIGANTRUCK_CATALOG,
   MICHIGANTRUCK_ORIGIN,
 } from "./michigantruck-yard-metadata";
-import { fetchNorthwestPage } from "./northwest-client";
+import {
+  fetchNorthwestPage,
+  NORTHWEST_BROWSER_LANDING,
+} from "./northwest-client";
 import { streamNorthwestInventory } from "./northwest-connector";
+import { northwestNavigationChallenge } from "./northwest-test-fixtures";
 import {
   NORTHWEST_MAKES,
   NORTHWEST_ORIGIN,
@@ -1269,6 +1273,44 @@ test("a Northwest chunk reads all its pages in one URG turn, so its session neve
   expect(run.turns).toHaveLength(1);
   expect(events).toEqual(lifecycle);
 }, 60_000);
+
+test("a Northwest chunk lands on Cloudflare's edge and reads every page by in-page fetch, since its navigations are challenged", async () => {
+  globalThis.fetch = Object.assign(
+    async (input: Parameters<typeof fetch>[0]) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const body = northwestDocuments[url];
+      if (body === undefined) throw new Error("Unexpected request " + url);
+      return new Response(body, {
+        headers: { "content-type": "text/html; charset=UTF-8" },
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const landing = NORTHWEST_BROWSER_LANDING;
+  const navigated: string[] = [];
+  const { sessions, events } = fakeSessions({
+    ...servingPage((url) => {
+      navigated.push(url);
+      if (url === landing)
+        return navigation({
+          status: 200,
+          url,
+          headers: { "content-type": "text/plain" },
+        });
+      const { restart, challenge } = northwestNavigationChallenge(url);
+      return navigation(challenge, [restart]);
+    }),
+    evaluate: (run, request) => run(request),
+  });
+  const result = await Effect.runPromise(
+    streamNorthwestInventory({ maxPages: 3, onBatch: ignore }, sessions).pipe(
+      services,
+    ),
+  );
+  expect(result).toMatchObject({ status: "paused", pagesProcessed: 3 });
+  expect(navigated).toEqual([landing]);
+  expect(events).toEqual(lifecycle);
+});
 
 test("Northwest opens its transport inside the request gate and keeps open deferrals as they are", async () => {
   const order: string[] = [];

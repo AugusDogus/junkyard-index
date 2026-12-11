@@ -35,7 +35,7 @@ those caps.
 | Source               | Page driven by                                    | Provider                                |
 | -------------------- | ------------------------------------------------- | --------------------------------------- |
 | Big D                | `DocumentTransport` (navigation)                  | Kernel                                  |
-| Northwest            | `DocumentTransport` (fetch)                       | Kernel, user agent override             |
+| Northwest            | `DocumentTransport` (edge landing, then fetch)    | Kernel, user agent override             |
 | Vander Haags         | `vanderhaags-browser-session.ts`                  | Kernel                                  |
 | U Pull It Davie      | `upullit-davie-browser-session.ts`                | Kernel                                  |
 | 603 Auto Salvage     | `DocumentTransport` (navigation, then fetch)      | Kernel, metered                         |
