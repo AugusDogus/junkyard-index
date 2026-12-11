@@ -1,6 +1,6 @@
+import { killeenDocumentPath } from "./infrastructure/killeen-document.ts";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
-import { Stage } from "alchemy/Stage";
 import { AlchemyContext } from "alchemy/AlchemyContext";
 import { BuyerAccess, search, searchForBuyer, SearchSpec } from "@junkyard-index/search";
 import { AlertRequest, matchAlert } from "@junkyard-index/search/alert-match";
@@ -92,25 +92,12 @@ export default Api.make(
 
     const { dev } = yield* AlchemyContext;
 
-    const stage = yield* Stage;
-
-    const alertsEnabled =
-      stage === "production" &&
-      (yield* Config.Boolean("JUNKYARD_CUSTOMER_ALERTS_ENABLED").pipe(
-        Config.withDefault(false),
-        Effect.orDie,
-      ));
-
     const props = {
       main: import.meta.url,
       build: workerBuild,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat" as const] },
-      workersDev: stage !== "production",
-      env: {
-        ...(yield* telemetryBindings),
-        [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
-        JUNKYARD_CUSTOMER_ALERTS_ENABLED: String(alertsEnabled),
-      },
+      workersDev: true,
+      env: { ...(yield* telemetryBindings), [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
     };
 
     if (dev) return props;
@@ -208,7 +195,16 @@ export default Api.make(
           );
 
         const directory = yard
-          ? readYardPage(proofPath ?? path, yard, proofPath ? "proof" : "canonical")
+          ? readYardPage(
+              proofPath ?? path,
+              yard,
+              proofPath
+                ? "proof"
+                : caller === "marketing" &&
+                    req.headers.accept === "application/vnd.junkyard.yard-head+json"
+                  ? "redirect-metadata"
+                  : "canonical",
+            )
           : slug
             ? readLegacyInventory(slug)
             : catalog === "cars"
@@ -237,6 +233,7 @@ export default Api.make(
       ...Api.of({
         readInventory: (request) =>
           handle("marketing").pipe(
+            Effect.tapCause(reportFailure("api.read")),
             Effect.provideService(
               HttpServerRequest.HttpServerRequest,
               HttpServerRequest.fromWeb(request),

@@ -1,8 +1,7 @@
 import { YardContext } from "./yard-context.ts";
 import { YardDetailRoute } from "./yard-detail-route.ts";
-import { YardListing } from "./yard-listing.ts";
+import { YardListing, type YardListingRow } from "./yard-listing.ts";
 import { VehicleName } from "./vehicle-name.ts";
-import type { Vehicle } from "./projection.ts";
 
 type Context = ReturnType<typeof YardContext.contexts>[number];
 
@@ -25,7 +24,7 @@ function document(
   context: Context,
   route: Route,
   catalog: Catalog,
-  rows: readonly (typeof Vehicle.Type)[],
+  rows: readonly (typeof YardListingRow.Type)[],
   now: number,
   origin: string,
 ) {

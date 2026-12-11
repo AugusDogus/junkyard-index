@@ -1,3 +1,4 @@
+import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { PgClient, PgMigrator } from "@effect/sql-pg";
@@ -57,6 +58,8 @@ import { createNativeYardDirectory } from "./migrations/native-yard-directory.ts
 import { createPartsGaloreDay } from "./migrations/partsgalore-day.ts";
 import { createPypCrawlLedger } from "./migrations/pyp-crawl-ledger.ts";
 
+import { createVehicleObservation } from "./migrations/vehicle-observation.ts";
+
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
     "1_inventory": createInventory,
@@ -100,6 +103,8 @@ const migrate = PgMigrator.run({
     "39_pyp_crawl_ledger": createPypCrawlLedger,
     "40_source_pause": createSourcePause,
     "41_partsgalore_day": createPartsGaloreDay,
+    "42_vehicle_observation": createVehicleObservation,
+    "43_packed_search_cards": addPackedSearchCards,
   }),
 });
 

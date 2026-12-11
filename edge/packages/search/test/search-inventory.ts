@@ -1,3 +1,4 @@
+import { addPackedSearchCards } from "../src/packed-card.ts";
 import { indexGuestPhraseFields } from "../src/phrase-index.ts";
 import { projectVehicle, type Vehicle } from "@junkyard-index/inventory";
 import { Effect } from "effect";
@@ -95,6 +96,7 @@ export const seedInventory = Effect.gen(function* () {
       to_tsvector('simple', concat_ws(' ',card->>'make',card->>'model',card->>'sourceModel',
         card->>'sourceMake',card->>'year',card->>'color')) AS words, card
     FROM jsonb_array_elements(${JSON.stringify(records)}::jsonb) AS card`;
+  yield* addPackedSearchCards;
   yield* indexGuestPhraseFields;
   yield* sql`CREATE TABLE search.facet_count AS SELECT source,service,make,count(*)::int AS vehicles FROM search.vehicle GROUP BY source,service,make`;
   yield* sql`CREATE TABLE search.default_count_receipt (singleton boolean PRIMARY KEY, valid boolean NOT NULL, groups jsonb)`;
