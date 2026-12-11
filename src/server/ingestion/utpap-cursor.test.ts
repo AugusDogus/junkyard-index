@@ -115,3 +115,54 @@ test("Utah make checkpoints must enumerate the feed's exact make set", () => {
       .success,
   ).toBe(false);
 });
+// Ogden on 2026-12-11, minimized from the rejected production checkpoint:
+// A035669 published a photo above the preservation bound, so it was emitted
+// without one and contributed no hash.
+const ogdenRecord = (
+  stock: string,
+  year: string,
+  make: string,
+  model: string,
+  vin: string,
+) => ({
+  ...utpapTestRecord,
+  STOCKNUMBER: stock,
+  iYEAR: year,
+  MAKE: make,
+  MODEL: model,
+  VIN: vin,
+});
+const oversizedCheckpoint = {
+  source: "utpap",
+  version: 2,
+  phase: "photos",
+  yardCode: "1064",
+  history: { vins: [], hashes: [] },
+  donors: [
+    ogdenRecord("A035614", "1999", "FORD", "F-250", "1FTNX21F8XED53289"),
+    ogdenRecord("A035669", "1994", "DODGE", "DAKOTA", "1B7GG23Y5RS528822"),
+    ogdenRecord("A035657", "2011", "BMW", "X5", "5UXZW0C54BL657736"),
+  ].map((record) => ({
+    record,
+    photo:
+      "https://utpap.com/Ogden-inventory-photos/" +
+      record.STOCKNUMBER +
+      ".jpeg",
+  })),
+  index: 2,
+  rejected: 0,
+  emitted: 2,
+  vins: ["1FTNX21F8XED53289", "1B7GG23Y5RS528822"],
+  hashes: ["3fe66f1f9147db43a66eb22b5b2dafaefc87c08ec3a3439293785c664a745741"],
+};
+test("Utah checkpoints record a donor listed without its oversized photo as photoless", () => {
+  expect(UtpapCursorSchema.safeParse(oversizedCheckpoint).success).toBe(false);
+  expect(
+    UtpapCursorSchema.safeParse({
+      ...oversizedCheckpoint,
+      donors: oversizedCheckpoint.donors.map((donor, index) =>
+        index === 1 ? { ...donor, photo: null } : donor,
+      ),
+    }).success,
+  ).toBe(true);
+});
