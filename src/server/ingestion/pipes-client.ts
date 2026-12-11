@@ -9,11 +9,13 @@ import { pipesQuery, type PipesPair } from "./pipes-parser";
 import {
   PIPES_CONFIG_URL,
   PIPES_DIRECTIONS_URL,
+  PIPES_EMBED_URL,
   PIPES_INVENTORY_URL,
   PIPES_ORIGIN,
   PIPES_SEARCH_URL,
 } from "./pipes-yard-metadata";
 import { ProviderChunkClock } from "./provider-chunk-clock";
+import { VinplusRequestHeaders } from "./vinplus-request-headers";
 
 export class PipesProviderError extends Data.TaggedError("PipesProviderError")<{
   operation: string;
@@ -78,7 +80,10 @@ export function fetchPipesControl(
         method: body === undefined ? "GET" : "POST",
         redirect: "manual",
         body,
-        headers: contentType ? { "Content-Type": contentType } : {},
+        headers: {
+          ...(contentType ? { "Content-Type": contentType } : {}),
+          ...VinplusRequestHeaders.forUrl(url, PIPES_EMBED_URL),
+        },
         retry: {
           timeoutMs: 20_000,
           retryLimit: 0,

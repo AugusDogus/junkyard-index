@@ -10,6 +10,7 @@ import {
 import type { VinplusControl } from "./vinplus-parser";
 import { VINPLUS_API, VINPLUS_TENANTS } from "./vinplus-configuration";
 import { VinplusError } from "./vinplus-error";
+import { VinplusRequestHeaders } from "./vinplus-request-headers";
 const serial = Effect.runSync(Effect.makeSemaphore(1));
 export const vinplusRequestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(
@@ -84,6 +85,11 @@ export function readVinplusControl(
           ...(control.body === null
             ? {}
             : { "Content-Type": "application/json" }),
+          ...VinplusRequestHeaders.forUrl(
+            control.url,
+            VINPLUS_TENANTS.find((tenant) => tenant.yard.code === control.yard)
+              ?.yard.websiteUrl,
+          ),
         },
         retry: VINPLUS_REQUEST_RETRY,
         read: (response, signal) => document(control, response, signal),

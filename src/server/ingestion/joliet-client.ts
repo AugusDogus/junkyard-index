@@ -33,6 +33,7 @@ import {
   JOLIET_YARD,
 } from "./joliet-yard-metadata";
 import { ProviderChunkClock } from "./provider-chunk-clock";
+import { VinplusRequestHeaders } from "./vinplus-request-headers";
 
 export class JolietProviderError extends Data.TaggedError(
   "JolietProviderError",
@@ -78,6 +79,7 @@ function read(
         "User-Agent":
           "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0",
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...VinplusRequestHeaders.forUrl(url, JOLIET_EMBED_URL),
       },
       requestGate: gate,
       retry: { timeoutMs: 20_000, retryLimit: 0, retryNetworkErrors: false },

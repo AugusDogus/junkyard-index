@@ -28,6 +28,7 @@ import {
   UWRENCH_YARD,
 } from "./uwrench-yard-metadata";
 import { ProviderChunkClock } from "./provider-chunk-clock";
+import { VinplusRequestHeaders } from "./vinplus-request-headers";
 
 export class UwrenchProviderError extends Data.TaggedError(
   "UwrenchProviderError",
@@ -70,7 +71,10 @@ function read(
       context: "Tri-State U-Wrench " + url,
       method: body === undefined ? "GET" : "POST",
       body,
-      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      headers: {
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...VinplusRequestHeaders.forUrl(url, UWRENCH_EMBED_URL),
+      },
       requestGate: gate,
       redirect: "error",
       retry: { timeoutMs: 20_000, retryLimit: 0, retryNetworkErrors: false },

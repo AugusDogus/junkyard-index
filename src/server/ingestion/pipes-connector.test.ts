@@ -5,7 +5,8 @@ import { Effect, Either } from "effect";
 import { connectorChunkMetrics } from "./connector-chunk";
 import { streamPipesInventoryWithRequestGate } from "./pipes-connector";
 import { PipesCursor } from "./pipes-cursor";
-import { PIPES_YARD } from "./pipes-yard-metadata";
+import { PIPES_EMBED_URL, PIPES_YARD } from "./pipes-yard-metadata";
+import { expectVinplusRequestHeaders } from "./vinplus-request-headers.test-support";
 import {
   parseDurableSourceCursor,
   serializeDurableSourceCursor,
@@ -82,6 +83,7 @@ function replay(
       const body = bodies[index];
       if (!body) throw new Error("Unexpected replay request " + index);
       expect(init?.redirect).toBe("manual");
+      expectVinplusRequestHeaders(input, init, PIPES_EMBED_URL);
       if (String(input).endsWith("searchVehicleHttp")) {
         expect(JSON.parse(String(init?.body))).toEqual({
           yard_id: "tri_state_iron_metal",

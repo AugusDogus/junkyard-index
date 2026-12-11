@@ -19,6 +19,7 @@ import {
 import { readVinplusControl } from "./vinplus-client";
 import { VINPLUS_API, VINPLUS_TENANTS } from "./vinplus-configuration";
 import type { VinplusControl } from "./vinplus-parser";
+import { expectVinplusRequestHeaders } from "./vinplus-request-headers.test-support";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -113,6 +114,68 @@ test("a VinPlus search keeps its POST body, headers, manual redirects and publis
   expect(init?.redirect).toBe("manual");
   const headers = new Headers(init?.headers);
   expect(headers.get("content-type")).toBe("application/json");
-  expect(headers.get("user-agent")).toContain("Firefox/");
+  expectVinplusRequestHeaders(search.url, init, tenant.yard.websiteUrl);
   expect(seen[0]?.yard).toBe(tenant.yard.code);
+});
+
+// Dec 11 from 07:00 UTC the API answered the first search from our Firefox
+// User-Agent with HTTP 429; the public app's Chrome headers were answered.
+test("VinPlus API controls send the public app's headers and the tenant page keeps its own", async () => {
+  const seen: { url: string; init?: RequestInit }[] = [];
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      seen.push({ url, init });
+      return new Response(url.startsWith(VINPLUS_API) ? "{}" : "<html>", {
+        headers: {
+          "content-type": url.startsWith(VINPLUS_API)
+            ? "application/json"
+            : "text/html",
+        },
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const controls: VinplusControl[] = [
+    search,
+    {
+      url: VINPLUS_API + "/api/yard-info/" + tenant.yardId,
+      mime: "application/json",
+      body: null,
+      yard: tenant.yard.code,
+    },
+    {
+      url: VINPLUS_API + "/api/vehicle-groups",
+      mime: "application/json",
+      body: null,
+    },
+    {
+      url: tenant.yard.websiteUrl,
+      mime: "text/html",
+      body: null,
+      yard: tenant.yard.code,
+    },
+  ];
+  for (const control of controls)
+    await Effect.runPromise(readVinplusControl(control, ungated));
+  const [searchCall, configCall, menuCall, pageCall] = seen;
+  expectVinplusRequestHeaders(
+    VINPLUS_API + "/searchVehicleHttp",
+    searchCall?.init,
+    tenant.yard.websiteUrl,
+  );
+  expectVinplusRequestHeaders(
+    configCall?.url ?? "",
+    configCall?.init,
+    tenant.yard.websiteUrl,
+  );
+  expectVinplusRequestHeaders(
+    menuCall?.url ?? "",
+    menuCall?.init,
+    "https://vinplus.texnrewards.com/",
+  );
+  const page = new Headers(pageCall?.init?.headers);
+  expect(page.get("user-agent")).toContain("Firefox/");
+  expect(page.get("origin")).toBeNull();
+  expect(page.get("referer")).toBeNull();
 });
