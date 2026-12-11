@@ -1,0 +1,153 @@
+import { YardPath } from "@junkyard-index/inventory/yard-path";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import {
+  keepsArmyVin,
+  keepsBristolVin,
+  keepsCaltonVin,
+  keepsChesterfieldVin,
+  keepsPrattVin,
+  keepsNorthwestVin,
+  keepsPartsGaloreVin,
+  keepsWrenchApartVin,
+} from "../bristol/owners.ts";
+import { CensusVehicle, CensusYard, type CensusPlan } from "./contracts.ts";
+import { conflict } from "./source-policy.ts";
+import { reconcileYardInventory, refreshYardFacets } from "./reconcile-yard.ts";
+
+// The pinned legacy priority list puts these six immediately after Bristol and before VinPlus.
+const higherPriorityThanVinplus = new Set([
+  "alshned",
+  "hollanderstores",
+  "cstruck",
+  "heavytruckparts",
+  "allied",
+  "byot",
+]);
+
+function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: number | null) {
+  if (missing !== null) return false;
+
+  switch (source) {
+    case "row52":
+      return false;
+    case "pyp":
+      return old === "row52";
+    case "pullapart":
+      return old === "row52" || old === "pyp";
+    case "pullnsave":
+      return (
+        old === "row52" ||
+        old === "pyp" ||
+        old === "pullapart" ||
+        old === "upullitdavie" ||
+        old === "gopullit"
+      );
+    case "pratt":
+      return keepsPrattVin(old);
+    case "northwest":
+      return keepsNorthwestVin(old);
+    case "partsgalore":
+      return keepsPartsGaloreVin(old);
+    case "army":
+      return keepsArmyVin(old);
+    case "calton":
+      return keepsCaltonVin(old);
+    case "wrenchapart":
+      return keepsWrenchApartVin(old);
+    case "chesterfield":
+      return keepsChesterfieldVin(old);
+    case "hollanderstores":
+      return old === "alshned" || keepsBristolVin(old, missing);
+    case "vinplus":
+      return higherPriorityThanVinplus.has(old) || keepsBristolVin(old, missing);
+  }
+}
+
+export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPlan, now: number) {
+  const sql = yield* SqlClient.SqlClient;
+  const key = sql`(source,day,run_id)=(${plan.source},${plan.day}::date,${plan.runId})`;
+  // Freeze all donor memberships before moving a VIN between two accepted yards.
+  yield* sql`CREATE TEMP TABLE census_membership(code text COLLATE "C",vin text COLLATE "C",PRIMARY KEY(code,vin)) ON COMMIT DROP`;
+  yield* sql`INSERT INTO census_membership
+    SELECT location_code,vin FROM inventory.vehicle WHERE source=${plan.source} AND location_code IN(
+      SELECT v->>'code' FROM jsonb_array_elements(${JSON.stringify(plan.yards)}::jsonb) v WHERE v->>'disposition'='accepted')
+    UNION SELECT code,vin FROM inventory.source_census_observation WHERE ${key}`;
+  const affected = new Map<string, { code: string; source: string }>();
+
+  const arrivals = new Map<string, number>();
+  const accepted = new Set<string>();
+
+  for (const entry of plan.yards) {
+    if (entry.disposition !== "accepted") continue;
+
+    const yardKey = YardPath.key({ source: plan.source, code: entry.code });
+    accepted.add(yardKey);
+
+    const [yard] = yield* Schema.decodeUnknownEffect(
+      Schema.Tuple([Schema.Struct({ data: CensusYard })]),
+    )(
+      yield* sql`SELECT data FROM inventory.source_census_yard WHERE ${key} AND code=${entry.code}`,
+    );
+
+    const [status] = yield* sql<{ baselined: boolean; renamed: boolean }>`SELECT
+      EXISTS(SELECT 1 FROM inventory.yard_arrival_baseline WHERE source=${plan.source} AND location_code=${entry.code}) AS baselined,
+      EXISTS(SELECT 1 FROM inventory.yard WHERE source=${plan.source} AND code=${entry.code} AND
+        (name,city,operator) IS DISTINCT FROM (${yard.data.name},${yard.data.city},${yard.data.operator})) AS renamed`;
+
+    if (!status) return yield* conflict("Unable to read the publishing yard's prior state.");
+    let after = "";
+
+    while (true) {
+      const members = yield* sql<{ vin: string; present: boolean; data: unknown }>`SELECT m.vin,
+        EXISTS(SELECT 1 FROM inventory.source_census_observation o WHERE (o.source,o.day,o.run_id,o.vin)=
+          (${plan.source},${plan.day}::date,${plan.runId},m.vin)) AS present,v.data
+        FROM census_membership m LEFT JOIN inventory.source_census_vehicle v ON (v.source,v.day,v.run_id,v.code,v.vin)=
+          (${plan.source},${plan.day}::date,${plan.runId},m.code,m.vin)
+        WHERE m.code=${entry.code} AND m.vin>${after} ORDER BY m.vin LIMIT 500`;
+
+      const vehicles = yield* Schema.decodeUnknownEffect(Schema.Array(CensusVehicle))(
+        members.flatMap((m) => (m.data === null ? [] : [m.data])),
+      );
+
+      const change = yield* reconcileYardInventory(
+        {
+          yards: [yard.data],
+          vehicles,
+          observedVins: members.filter((m) => m.present).map((m) => m.vin),
+        },
+        now,
+        {
+          source: plan.source,
+          code: entry.code,
+          keepsOwner: (old, missing) => protectsLiveOwner(plan.source, old, missing),
+        },
+        {
+          vins: members.map((m) => m.vin),
+          baselined: status.baselined,
+          reprojectYard: status.renamed,
+        },
+      );
+
+      if (change.newestArrival !== null)
+        arrivals.set(yardKey, Math.max(arrivals.get(yardKey) ?? 0, change.newestArrival));
+
+      for (const item of change.changedYards)
+        affected.set(JSON.stringify([item.source, item.code]), item);
+      const last = members.at(-1);
+
+      if (members.length < 500 || !last) break;
+      after = last.vin;
+    }
+
+    affected.set(JSON.stringify([plan.source, entry.code]), {
+      source: plan.source,
+      code: entry.code,
+    });
+  }
+
+  const changed = [...affected.values()];
+  yield* refreshYardFacets(changed);
+
+  return { source: plan.source, committedAt: now, affected: changed, arrivals, accepted };
+});

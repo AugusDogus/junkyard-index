@@ -1,0 +1,31 @@
+---
+import { ChainPages } from "@junkyard-index/inventory/chain-directory";
+import { Schema } from "effect";
+import ChainDirectory from "../../components/ChainDirectory.astro";
+import ChainPage from "../../components/ChainPage.astro";
+
+export function getStaticPaths() {
+  const input = process.env.CHAIN_PAGES;
+
+  if (input === undefined) return [];
+
+  const chains = Schema.decodeUnknownSync(Schema.fromJsonString(ChainPages))(
+    input,
+  );
+
+  return [
+    { params: { chain: undefined }, props: { kind: "directory", chains } },
+    ...chains.map((chain) => ({
+      params: { chain: chain.slug },
+      props: { kind: "chain", chain },
+    })),
+  ];
+}
+
+type Props =
+  | { kind: "directory"; chains: typeof ChainPages.Type }
+  | { kind: "chain"; chain: (typeof ChainPages.Type)[number] };
+
+const page = Astro.props;
+---
+{page.kind==="directory" ? <ChainDirectory chains={page.chains} /> : <ChainPage chain={page.chain} />}

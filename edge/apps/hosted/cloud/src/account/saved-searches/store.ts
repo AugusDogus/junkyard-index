@@ -1,0 +1,291 @@
+import {
+  SavedSearchCommand,
+  SavedSearchFilters,
+  savedSearchCriteriaKey,
+  type SavedSearchRow,
+} from "@junkyard-index/search/saved-search";
+import { Effect, Option, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+
+export class SavedSearchProblem extends Schema.TaggedError<SavedSearchProblem>()(
+  "SavedSearchProblem",
+  {
+    status: Schema.Literals([403, 404, 409, 412, 503]),
+    message: Schema.String,
+  },
+) {}
+
+type Tier = "free" | "lite" | "full" | "unconfirmed";
+
+type Publication = Effect.Effect<number, SavedSearchProblem, SqlClient.SqlClient>;
+
+type Create = Extract<SavedSearchCommand, { action: "create" }>;
+
+type Edit = Extract<SavedSearchCommand, { action: "update" }>;
+
+const StoredRow = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  query: Schema.String,
+  filters: Schema.String,
+  emailAlertsEnabled: Schema.Boolean,
+  discordAlertsEnabled: Schema.Boolean,
+});
+
+const criteria = Schema.decodeUnknownOption(Schema.fromJsonString(SavedSearchFilters));
+
+const columns = (sql: SqlClient.SqlClient) => sql`id, name, query, filters,
+  email_alerts_enabled AS "emailAlertsEnabled", discord_alerts_enabled AS "discordAlertsEnabled"`;
+
+export const listSavedSearches = Effect.fnUntraced(function* (userId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const rows = yield* Schema.decodeUnknownEffect(Schema.Array(StoredRow))(
+    yield* sql`SELECT ${columns(sql)} FROM alerts.saved_search
+      WHERE user_id=${userId} ORDER BY created_at, id`,
+  );
+
+  // Existing malformed legacy filters are displayed as empty in the settings list.
+  return rows.map((row): SavedSearchRow => ({
+    ...row,
+    filters: Option.getOrElse(criteria(row.filters), () => ({})),
+  }));
+});
+
+export const savedSearchDiscordReady = Effect.fnUntraced(function* (userId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const [row] = yield* Schema.decodeUnknownEffect(
+    Schema.Array(Schema.Struct({ ready: Schema.Boolean })),
+  )(
+    yield* sql`SELECT (coalesce(discord_id, '') <> '' AND discord_app_installed) AS ready
+      FROM auth."user" WHERE id=${userId}`,
+  );
+
+  return row?.ready ?? false;
+});
+
+const ownedRow = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  userId: string,
+  id: string,
+) {
+  const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(StoredRow))(
+    yield* sql`SELECT ${columns(sql)} FROM alerts.saved_search
+      WHERE user_id=${userId} AND id=${id} FOR UPDATE`,
+  );
+
+  if (!row)
+    return yield* new SavedSearchProblem({ status: 404, message: "Saved search not found." });
+
+  return row;
+});
+
+const planAccess = Effect.fnUntraced(function* (
+  tier: Tier,
+  userId: string,
+  command: Exclude<SavedSearchCommand, { action: "delete" }>,
+) {
+  const enableDiscord =
+    command.action === "alerts"
+      ? command.enabled && command.channel === "discord"
+      : "discordAlertsEnabled" in command && command.discordAlertsEnabled;
+
+  const enableEmail =
+    command.action === "alerts"
+      ? command.enabled && command.channel === "email"
+      : "emailAlertsEnabled" in command && command.emailAlertsEnabled;
+
+  if (tier === "unconfirmed")
+    return yield* new SavedSearchProblem({
+      status: 503,
+      message: "Subscription status could not be verified. No changes were made. Please try again.",
+    });
+
+  if (command.action !== "alerts" && tier === "free")
+    return yield* new SavedSearchProblem({
+      status: 403,
+      message:
+        "Saved searches are included in the Lite plan. Upgrade at /pricing to save searches.",
+    });
+
+  if ((enableEmail || enableDiscord) && tier !== "full")
+    return yield* new SavedSearchProblem({
+      status: 403,
+      message:
+        "Email and Discord alerts are included in the Full plan. Upgrade at /pricing to enable alerts.",
+    });
+
+  if (enableDiscord && !(yield* savedSearchDiscordReady(userId)))
+    return yield* new SavedSearchProblem({
+      status: 412,
+      message:
+        "Set up Discord in notification settings before enabling Discord alerts. No changes were saved.",
+    });
+});
+
+const publicationSequence = (publication: Publication) =>
+  publication.pipe(
+    Effect.filterOrFail(
+      (sequence) => Number.isSafeInteger(sequence) && sequence >= 0,
+      () =>
+        new SavedSearchProblem({
+          status: 503,
+          message:
+            "The current inventory publication could not be confirmed. Try again after publication recovers.",
+        }),
+    ),
+  );
+
+const create = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  userId: string,
+  draft: Create,
+  publication: Publication,
+) {
+  const id = crypto.randomUUID();
+  const start = yield* publicationSequence(publication);
+  const email = draft.emailAlertsEnabled ?? false;
+  const discord = draft.discordAlertsEnabled ?? false;
+  yield* sql`INSERT INTO alerts.saved_search
+    (id,user_id,name,query,filters,email_alerts_enabled,discord_alerts_enabled,
+     email_start_sequence,discord_start_sequence,last_checked_at)
+    VALUES (${id},${userId},${draft.name},${draft.query},${JSON.stringify(draft.filters)},${email},${discord},
+      ${start},${start},CASE WHEN ${email || discord} THEN now() END)`;
+
+  return { id };
+});
+
+const update = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  userId: string,
+  old: typeof StoredRow.Type,
+  draft: Edit,
+  publication: Publication,
+) {
+  const filters = criteria(old.filters);
+
+  const changed =
+    Option.isNone(filters) ||
+    savedSearchCriteriaKey(old.query, filters.value) !==
+      savedSearchCriteriaKey(draft.query, draft.filters);
+
+  const email = draft.emailAlertsEnabled ?? old.emailAlertsEnabled;
+  const discord = draft.discordAlertsEnabled ?? old.discordAlertsEnabled;
+  const emailChanged = email !== old.emailAlertsEnabled;
+  const discordChanged = discord !== old.discordAlertsEnabled;
+  const startEmail = changed || (email && emailChanged);
+  const startDiscord = changed || (discord && discordChanged);
+  const start = startEmail || startDiscord ? yield* publicationSequence(publication) : null;
+
+  const check =
+    changed || (!old.emailAlertsEnabled && !old.discordAlertsEnabled && (email || discord));
+
+  yield* sql`UPDATE alerts.saved_search SET name=${draft.name}, query=${draft.query}, filters=${JSON.stringify(draft.filters)},
+    email_alerts_enabled=${email}, discord_alerts_enabled=${discord},
+    search_match_version=search_match_version+${Number(changed)},
+    email_config_version=email_config_version+${Number(emailChanged)}, discord_config_version=discord_config_version+${Number(discordChanged)},
+    email_start_sequence=CASE WHEN ${startEmail} THEN ${start}::bigint ELSE email_start_sequence END,
+    discord_start_sequence=CASE WHEN ${startDiscord} THEN ${start}::bigint ELSE discord_start_sequence END,
+    last_matched_publication_sequence=CASE WHEN ${changed} THEN ${start}::bigint ELSE last_matched_publication_sequence END,
+    alert_quarantined_at=CASE WHEN ${changed} THEN NULL ELSE alert_quarantined_at END,
+    alert_quarantine_reason=CASE WHEN ${changed} THEN NULL ELSE alert_quarantine_reason END,
+    last_checked_at=CASE WHEN ${check} THEN now() ELSE last_checked_at END, updated_at=now()
+    WHERE user_id=${userId} AND id=${draft.id}`;
+
+  if (changed || emailChanged || discordChanged) {
+    yield* sql`UPDATE alerts.search_notification_intent i SET status='cancelled',cancelled_at=now(),
+      claim_token=NULL,last_error='saved_search_settings_changed' FROM alerts.saved_search s
+      WHERE s.id=${draft.id} AND s.user_id=${userId} AND i.user_id=s.user_id AND i.saved_search_id=s.id
+      AND i.delivered_at IS NULL AND i.cancelled_at IS NULL
+      AND ((${changed} AND i.search_match_version<>s.search_match_version)
+        OR (${emailChanged} AND i.channel='email' AND i.channel_config_version<>s.email_config_version)
+        OR (${discordChanged} AND i.channel='discord' AND i.channel_config_version<>s.discord_config_version))`;
+  }
+
+  return { id: draft.id };
+});
+
+const toggle = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  userId: string,
+  old: typeof StoredRow.Type,
+  input: Extract<SavedSearchCommand, { action: "alerts" }>,
+  publication: Publication,
+) {
+  const start = input.enabled ? yield* publicationSequence(publication) : null;
+  const enabled = sql(input.channel + "_alerts_enabled");
+  const version = sql(input.channel + "_config_version");
+  const sequence = sql(input.channel + "_start_sequence");
+  yield* sql`UPDATE alerts.saved_search SET ${enabled}=${input.enabled},${version}=${version}+1,
+    ${sequence}=coalesce(${start}::bigint,${sequence}),
+    last_checked_at=CASE WHEN ${input.enabled && !old.emailAlertsEnabled && !old.discordAlertsEnabled} THEN now() ELSE last_checked_at END,
+    updated_at=now() WHERE user_id=${userId} AND id=${input.id}`;
+
+  if (!input.enabled)
+    yield* sql`UPDATE alerts.search_notification_intent SET status='cancelled',cancelled_at=now(),
+      claim_token=NULL,last_error='alert_channel_disabled' WHERE saved_search_id=${input.id}
+      AND user_id=${userId} AND channel=${input.channel} AND delivered_at IS NULL AND cancelled_at IS NULL`;
+
+  return { id: input.id };
+});
+
+export const mutateSavedSearch = Effect.fnUntraced(function* (
+  userId: string,
+  tier: Tier,
+  input: SavedSearchCommand,
+  publication: Publication,
+) {
+  const command = yield* Schema.decodeUnknownEffect(SavedSearchCommand)(input);
+  const sql = yield* SqlClient.SqlClient;
+
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      if (command.action === "delete") {
+        yield* sql`DELETE FROM alerts.saved_search WHERE user_id=${userId} AND id=${command.id}`;
+
+        return { id: command.id };
+      }
+
+      if (command.action === "alerts") {
+        const old = yield* ownedRow(sql, userId, command.id);
+
+        if (command.enabled) yield* planAccess(tier, userId, command);
+
+        return yield* toggle(sql, userId, old, command, publication);
+      }
+
+      yield* planAccess(tier, userId, command);
+
+      if (command.action === "copy") {
+        const old = yield* ownedRow(sql, userId, command.id);
+        const filters = criteria(old.filters);
+
+        if (Option.isNone(filters))
+          return yield* new SavedSearchProblem({
+            status: 409,
+            message:
+              "The stored filters could not be read. Edit the original search before copying it.",
+          });
+
+        // Copy the search criteria without enrolling a second set of notifications.
+        return yield* create(
+          sql,
+          userId,
+          { action: "create", name: command.name, query: old.query, filters: filters.value },
+          publication,
+        );
+      }
+
+      if (command.action === "create") return yield* create(sql, userId, command, publication);
+
+      return yield* update(
+        sql,
+        userId,
+        yield* ownedRow(sql, userId, command.id),
+        command,
+        publication,
+      );
+    }),
+  );
+});

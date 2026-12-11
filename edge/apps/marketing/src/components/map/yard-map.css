@@ -1,0 +1,196 @@
+.yard-map {
+  cursor: grab;
+  z-index: 0;
+  background: var(--color-paper-2);
+  font-family: var(--font-body);
+}
+
+.yard-map:active {
+  cursor: grabbing;
+}
+
+/* The map's size in px for getYardMapFitCss. Registered, so 100cqw computes
+   here against .yard-map; Safari 18 cannot read cqw inside atan2 itself. */
+@property --yard-map-width {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --yard-map-height {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+.yard-map-frame {
+  --yard-map-width: 100cqw;
+  --yard-map-height: 100cqh;
+}
+
+/* Pins take their cursor from the layer, not the map, so the map's cursor
+   changing on every press does not restyle hundreds of pins. */
+.yard-map-pin-layer {
+  cursor: pointer;
+}
+
+/* Override Pigeon's inline light background while map tiles are loading. */
+.yard-map div:has(> .yard-map-tiles) {
+  background: var(--color-paper-2) !important;
+}
+
+/* The marker canvas (YardMapMarkerCanvas) draws every yard; the pin is its
+   invisible hit box, Tab stop and label. */
+.yard-map-pin {
+  position: absolute;
+  display: block;
+  width: 32px;
+  height: 32px;
+  outline: none;
+}
+
+.yard-map-pin:focus,
+.yard-map-pin[aria-pressed="true"] {
+  z-index: 1;
+}
+
+@media (hover: hover) {
+  .yard-map-pin:hover {
+    z-index: 1;
+  }
+}
+
+/* While the map zooms past the pins' layout (YardMapPinLayer), they skip
+   paint. Their styles stay, so the zoom restyles nothing. Not while a pin
+   has keyboard focus or a mouse over it, which skipping would take away,
+   nor while the static dots stand in for the canvas. */
+.yard-map-pin-layer[data-zooming]:not(:has(:focus-visible, .yard-map-dots)) {
+  content-visibility: hidden;
+}
+
+@media (hover: hover) {
+  .yard-map-pin-layer[data-zooming]:hover {
+    content-visibility: visible;
+  }
+}
+
+.yard-map-pin:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+/* Every yard as a plain dot until the canvas draws: an 8px dot while it
+   crowds a neighbor, 12px once clear, with the canvas's 1px paper halo.
+   The stroke widths undo the map's fit scale, so the dots keep the canvas's
+   size; on four paths, not one element per yard, that costs nothing. */
+.yard-map-dots {
+  position: absolute;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.yard-map-dots path {
+  fill: none;
+  stroke: var(--color-ink);
+  stroke-linecap: round;
+  stroke-width: calc(6px / var(--yard-map-scale, 1));
+}
+
+.yard-map-dots .yard-map-dots-halo {
+  stroke: var(--color-paper);
+  stroke-width: calc(8px / var(--yard-map-scale, 1));
+}
+
+.yard-map-dots .yard-map-dots-clear {
+  stroke-width: calc(10px / var(--yard-map-scale, 1));
+}
+
+.yard-map-dots .yard-map-dots-halo.yard-map-dots-clear {
+  stroke-width: calc(12px / var(--yard-map-scale, 1));
+}
+
+/* Pigeon dims the whole map for its wheel and two-finger hints. A small
+   label keeps the map readable while the page scrolls past it. */
+.yard-map .pigeon-overlay-warning {
+  /* Above the attribution strip at the bottom edge. */
+  inset: auto auto 32px 50% !important;
+  width: max-content !important;
+  max-width: calc(100% - 24px);
+  height: auto !important;
+  translate: -50% 0;
+  padding: 6px 10px;
+  background: var(--color-ink) !important;
+  color: var(--color-paper) !important;
+  font: 600 13px/1.3 var(--font-body) !important;
+}
+
+/* Narrow maps keep the bottom edge for the zoom controls; the yard card
+   sits below the map there, so the top is clear. */
+@container (max-width: 640px) {
+  .yard-map .pigeon-overlay-warning {
+    inset: 12px auto auto 50% !important;
+  }
+}
+
+/* Fixed origins avoid layout shifts while the map adopts its measured size. */
+.yard-map .pigeon-overlays {
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.yard-map-tile-part {
+  position: absolute;
+  width: 50%;
+  height: 50%;
+  overflow: hidden;
+}
+
+.yard-map-tile-part img {
+  position: absolute;
+  width: 200%;
+  height: 200%;
+  max-width: none;
+}
+
+@media (min-resolution: 1.5dppx) {
+  .yard-map-tile-part img {
+    width: 100%;
+    height: 100%;
+    translate: none !important;
+  }
+}
+
+.yard-map-tiles {
+  filter: grayscale(1) contrast(0.92) brightness(1.02);
+}
+
+.dark .yard-map-tiles {
+  filter: grayscale(1) invert(1) brightness(0.72) contrast(1.1);
+}
+
+/* Reserve space for the header, the head line, search, and the map strip. */
+.homepage-map-canvas {
+  height: clamp(13rem, calc(100svh - 35rem), 24rem);
+}
+
+/* /map is the map's own page: the canvas fills what the header, title and
+   yard board leave of the first screen, above the directory strip. */
+.map-page-canvas {
+  height: clamp(16rem, calc(100svh - 30rem), 40rem);
+}
+
+@media (min-width: 64rem) {
+  .homepage-map-layout {
+    height: clamp(16rem, calc(100svh - 26.25rem), 48rem);
+  }
+
+  .map-page-layout {
+    height: clamp(20rem, calc(100svh - 22rem), 56rem);
+  }
+
+  .homepage-map-canvas,
+  .map-page-canvas {
+    height: 100%;
+  }
+}

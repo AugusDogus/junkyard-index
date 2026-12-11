@@ -1,0 +1,412 @@
+import { useSavedSearches } from "../saved-searches/client.ts";
+import { SavedDropdown, SavedRows } from "../saved-searches/rows.tsx";
+import { SavedEditor } from "../saved-searches/editor.tsx";
+import "../saved-searches/saved-searches.css";
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/reactivity";
+import { guestPageAtom } from "./guest-page.ts";
+import { SearchUrl, SearchUrlOrder } from "@junkyard-index/search/url";
+import { useLocation, useRouter } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
+import { useDeviceLocation } from "./device-location.ts";
+import { AdvancedSearch } from "./advanced-search.tsx";
+import { ActiveFilters } from "./active-filters.tsx";
+import { sorts } from "./sort-options.ts";
+import { SearchFilters } from "./filters.tsx";
+import { DistanceLocation, readLocation, type Preference } from "./location.tsx";
+import { GuestResults } from "./results.tsx";
+import "./search.css";
+
+function searchParameters(params: URLSearchParams) {
+  const known = new URLSearchParams();
+
+  for (const key of SearchUrlOrder.keys)
+    for (const value of params.getAll(key)) known.append(key, value);
+
+  return known;
+}
+
+function requestQuery(
+  params: URLSearchParams,
+  search: SearchUrl,
+  place: Preference | null,
+  device: { lat: number; lng: number } | null,
+) {
+  const request = searchParameters(params);
+
+  if ((search.sort === "distance" || search.radius) && !search.area && (place || device)) {
+    const origin = place?.mode === "zip" ? place : device;
+
+    if (origin) {
+      request.set("lat", String(origin.lat));
+      request.set("lng", String(origin.lng));
+    } else request.set("autoLocation", "1");
+  }
+
+  if (search.radius && !search.area && !place && !device) request.delete("radius");
+  const query = request.toString();
+
+  return query ? "?" + query : "";
+}
+
+export function GuestSearch() {
+  const router = useRouter();
+  const location = useLocation();
+  const params = new URLSearchParams(location.searchStr);
+  const search = SearchUrl.parse(params);
+  const query = search.query ?? "";
+  const [input, setInput] = useState(query);
+  const [filters, setFilters] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [locationOpen, setLocationOpen] = useState<"filter" | "sort" | null>(null);
+  const [place, setPlace] = useState(readLocation);
+
+  const device = useDeviceLocation(
+    Boolean((search.radius || search.sort === "distance") && !search.area && place?.mode !== "zip"),
+  );
+
+  const queryString = requestQuery(params, search, place, device);
+  const firstPage = useAtomValue(guestPageAtom(queryString));
+  const viewer = AsyncResult.isSuccess(firstPage) ? firstPage.value.viewer : undefined;
+  const paid = viewer === "lite" || viewer === "full";
+  const confirmingPlan = AsyncResult.isInitial(firstPage);
+  const [previouslyPaid, setPreviouslyPaid] = useState(false);
+
+  if (!confirmingPlan && previouslyPaid !== paid) setPreviouslyPaid(paid);
+  // Keep the open filter panel while navigating between result pages. Controls
+  // stay disabled until the new response verifies the current account again.
+  const showPaidFilters = paid || (confirmingPlan && previouslyPaid);
+  const origin = search.area ?? (place?.mode === "zip" ? place : device);
+  const field = useRef<HTMLInputElement>(null);
+  const results = useRef<HTMLDivElement>(null);
+  const draft = useRef<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const knownQuery = useRef(query);
+
+  useEffect(() => {
+    const route = new URLSearchParams(location.searchStr);
+
+    if (route.get("advanced") !== "1") return;
+    setAdvancedOpen(true);
+    route.delete("advanced");
+    const params = route.toString();
+    void router.navigate({
+      href: "/search" + (params ? "?" + params : "") + (location.hash ? "#" + location.hash : ""),
+      replace: true,
+      resetScroll: false,
+    });
+  }, [location.searchStr, location.hash, router]);
+
+  function stopTyping() {
+    if (timer.current !== null) clearTimeout(timer.current);
+    timer.current = null;
+  }
+
+  useEffect(() => {
+    const unsubscribe = router.history.subscribe(({ action, location: next }) => {
+      if (!["BACK", "FORWARD", "GO"].includes(action.type)) return;
+      stopTyping();
+      draft.current = null;
+      const nextQuery = new URLSearchParams(next.search).get("q") ?? "";
+      knownQuery.current = nextQuery;
+      setInput(nextQuery);
+    });
+
+    function focusSearch(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        field.current?.focus();
+      }
+    }
+
+    window.addEventListener("keydown", focusSearch);
+
+    return () => {
+      stopTyping();
+      unsubscribe();
+      window.removeEventListener("keydown", focusSearch);
+    };
+  }, [router]);
+
+  if (knownQuery.current !== query) {
+    knownQuery.current = query;
+    setInput(query);
+  }
+
+  function hrefFor(next: SearchUrl) {
+    const newParams = SearchUrl.update(
+      params,
+      next,
+      SearchUrl.facets.filter((key) => next.facets?.[key] === search.facets?.[key]),
+    );
+
+    const searchString = newParams.toString();
+
+    return (
+      "/search" +
+      (searchString ? "?" + searchString : "") +
+      (location.hash ? "#" + location.hash : "")
+    );
+  }
+
+  function change(next: SearchUrl) {
+    stopTyping();
+    draft.current = null;
+    void router.navigate({ href: hrefFor(next), resetScroll: false });
+  }
+
+  function commit(text: string, submit: boolean) {
+    stopTyping();
+    const next = { ...search };
+
+    if (text) next.query = text;
+    else {
+      delete next.query;
+      delete next.expression;
+    }
+
+    const href = hrefFor(next);
+
+    if (submit && draft.current && draft.current !== location.href && draft.current !== href) {
+      // TanStack batches consecutive writes. Commit the restored entry before pushing the submitted search.
+      router.history.replace(draft.current);
+      router.history.flush();
+    }
+
+    if (submit) draft.current = null;
+    void router.navigate({ href, replace: !submit, resetScroll: false });
+  }
+
+  function sortBy(value: string) {
+    if (value === "distance" && !search.area && !place) {
+      setLocationOpen("sort");
+
+      return;
+    }
+
+    const next = { ...search };
+
+    if (value === "newest") delete next.sort;
+    else next.sort = value;
+    change(next);
+  }
+
+  function closeFilters() {
+    setFilters(false);
+    requestAnimationFrame(() => results.current?.scrollIntoView({ block: "start" }));
+  }
+
+  const signedIn = Boolean(viewer && viewer !== "guest");
+  const saved = useSavedSearches(signedIn);
+
+  const model =
+    signedIn && saved.load.kind === "ready" && saved.load.value.owner === "candidate"
+      ? saved.load.value
+      : null;
+
+  function closeSave() {
+    const next = new URLSearchParams(location.searchStr);
+    next.delete("saveSearch");
+    void router.navigate({
+      href: "/search" + (next.size ? "?" + next : "") + (location.hash ? "#" + location.hash : ""),
+      replace: true,
+      resetScroll: false,
+    });
+  }
+
+  const saveParams = searchParameters(params);
+  saveParams.set("saveSearch", "1");
+  const callback = encodeURIComponent("/search?" + saveParams.toString());
+
+  const accountSave =
+    viewer && viewer !== "guest"
+      ? (model ? "/search?" : "https://junkyardindex.com/search?") + saveParams.toString()
+      : null;
+
+  const signup = "/auth/sign-up?returnTo=" + encodeURIComponent("/search" + location.searchStr);
+  const yardTypes = search.yardTypes ?? ["self_service"];
+
+  function clearFilters() {
+    const next = { ...search };
+    delete next.yardTypes;
+    delete next.arrivalWindow;
+    delete next.radius;
+    delete next.area;
+    delete next.minYear;
+    delete next.maxYear;
+    delete next.facets;
+    stopTyping();
+    draft.current = null;
+    const clearParams = SearchUrl.update(params, next);
+    void router.navigate({
+      href: "/search" + (clearParams.size ? "?" + clearParams : ""),
+      resetScroll: false,
+    });
+    setFilters(false);
+  }
+
+  return (
+    <main className="guest-search shell">
+      <div className="guest-toolbar">
+        <label className="guest-sr" htmlFor="guest-search-input">
+          Search by year, make, model, or VIN
+        </label>
+        <form
+          role="search"
+          onSubmit={(event) => {
+            event.preventDefault();
+            commit(input, true);
+          }}
+        >
+          <input
+            ref={field}
+            id="guest-search-input"
+            type="search"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            autoComplete="off"
+            aria-describedby="search-hint"
+            placeholder="Year, make, model or VIN"
+            value={input}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && event.nativeEvent.isComposing) event.preventDefault();
+            }}
+            onChange={(event) => {
+              const value = event.target.value;
+              setInput(value);
+              stopTyping();
+              draft.current ??= location.href;
+              timer.current = setTimeout(() => commit(value, false), 1200);
+            }}
+          />
+          <p id="search-hint" className="guest-sr">
+            Results update when you pause typing or press Enter. Press Command K or Control K to
+            focus this field.
+          </p>
+        </form>
+        <div className="guest-actions">
+          <button type="button" aria-pressed={filters} onClick={() => setFilters(!filters)}>
+            Filters
+          </button>
+          <select
+            aria-label={
+              "Sort vehicles: " +
+              (sorts.find(([key]) => key === (search.sort ?? "newest"))?.[1] ?? "Newest First")
+            }
+            value={search.sort ?? "newest"}
+            onChange={(event) => sortBy(event.target.value)}
+          >
+            {sorts.map(([key, label]) => (
+              <option value={key} key={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <a href={accountSave ?? "/auth/sign-in?returnTo=" + callback}>Save search</a>
+          {signedIn &&
+            (model ? (
+              <SavedDropdown model={model} />
+            ) : (
+              <a href="https://junkyardindex.com/settings/searches">Saved searches</a>
+            ))}
+        </div>
+      </div>
+      {model && params.get("saveSearch") === "1" && (
+        <SavedEditor
+          mode={{
+            kind: "create",
+            initial:
+              search.radius && origin
+                ? { ...search, area: { lat: origin.lat, lng: origin.lng } }
+                : search,
+          }}
+          model={model}
+          client={saved}
+          close={closeSave}
+        />
+      )}
+      {model && !queryString && <SavedRows model={model} client={saved} fromSearch />}
+      {filters && (
+        <SearchFilters
+          paid={showPaidFilters}
+          confirmingPlan={confirmingPlan && previouslyPaid}
+          search={search}
+          locationLabel={
+            search.area
+              ? "Saved location"
+              : place?.mode === "zip"
+                ? "ZIP " + place.zipCode
+                : place
+                  ? "Approximate location"
+                  : "Set location"
+          }
+          chooseLocation={() => setLocationOpen("filter")}
+          chooseAdvanced={() => {
+            setAdvancedOpen(true);
+
+            if (window.matchMedia("(max-width: 767px)").matches) setFilters(false);
+          }}
+          update={change}
+          close={closeFilters}
+          clear={clearFilters}
+        />
+      )}
+      {advancedOpen && (
+        <AdvancedSearch
+          paid={paid}
+          search={search}
+          update={change}
+          close={() => setAdvancedOpen(false)}
+        />
+      )}
+      {locationOpen && (
+        <DistanceLocation
+          saved={place}
+          onClose={() => setLocationOpen(null)}
+          onApply={(value) => {
+            setPlace(value);
+            const next = { ...search };
+            delete next.area;
+
+            if (locationOpen === "sort") next.sort = "distance";
+            setLocationOpen(null);
+            change(next);
+          }}
+        />
+      )}
+      <ActiveFilters
+        paid={paid}
+        search={search}
+        place={place}
+        change={change}
+        clear={clearFilters}
+      />
+      {search.radius && !origin && !place && (
+        <p>
+          Choose a location to see arrivals within this radius.{" "}
+          <button onClick={() => setLocationOpen("filter")}>Choose location</button>
+        </p>
+      )}
+      <div ref={results} className="guest-result-panel">
+        <GuestResults
+          queryString={queryString}
+          origin={origin}
+          signup={signup}
+          save={accountSave ?? "/auth/sign-up?returnTo=" + callback}
+          allYards={yardTypes.length === 0}
+          includeFullService={() =>
+            change({ ...search, yardTypes: ["self_service", "full_service"] })
+          }
+          includeAll={() => change({ ...search, yardTypes: [] })}
+          clear={() => {
+            const next: SearchUrl = { yardTypes };
+
+            if (query) next.query = query;
+            void router.navigate({ href: SearchUrl.format("/search", next), resetScroll: false });
+          }}
+        />
+      </div>
+    </main>
+  );
+}

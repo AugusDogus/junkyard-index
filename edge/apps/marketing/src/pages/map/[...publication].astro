@@ -1,0 +1,26 @@
+---
+import PublicLayout from "../../layouts/PublicLayout.astro";
+import SiteHead from "../../components/SiteHead.astro";
+import YardMapSection from "../../components/map/YardMapSection.astro";
+import { readLandingCatalog } from "../../content/landing-catalog.ts";
+
+export async function getStaticPaths() {
+  const publication = await readLandingCatalog();
+
+  if (publication === null) return [];
+
+  return [{ params: { publication: undefined }, props: { yards: publication.yards } }];
+}
+
+const { yards } = Astro.props;
+const title = "Salvage Yard Map";
+const description = "Every salvage yard Junkyard Index covers, on one map. Pick a yard for its live inventory, website and directions.";
+---
+<PublicLayout mainClass="shell pt-6 pb-12 sm:pt-8" returnPath="/map">
+  <SiteHead slot="head" pageTitle={title} socialTitle={title} {description} canonicalPath="/map" />
+  <div class="pb-5">
+    <h1 class="text-[clamp(1.75rem,1.6vw+1rem,2.5rem)] leading-[1.04] font-medium">Salvage yard map</h1>
+    <p class="text-ink-2 text-lead mt-2">{yards.length.toLocaleString("en-US")} yards. Pick one for its inventory, website and directions.</p>
+  </div>
+  <YardMapSection {yards} layout="page" />
+</PublicLayout>

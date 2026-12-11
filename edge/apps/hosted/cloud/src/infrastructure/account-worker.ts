@@ -1,0 +1,35 @@
+import type { AccountMapPreference } from "@junkyard-index/inventory/map-location";
+import type { SavedSearchCommand } from "@junkyard-index/search/saved-search";
+import type { SavedListResult, SavedWriteResult } from "../account/saved-searches/service.ts";
+import type { BillingOverview } from "../subscriptions/billing-overview.ts";
+import type { Unsubscribe, UnsubscribeState } from "../subscriptions/unsubscribe.ts";
+import * as Cloudflare from "alchemy/Cloudflare";
+import type { RpcCallError } from "alchemy/Rpc";
+import type { Effect } from "effect";
+
+import type { Contact, YardRequest } from "../forms/input.ts";
+
+export type ViewerService = {
+  readonly readSavedSearches: (cookie: string) => Effect.Effect<SavedListResult, RpcCallError>;
+  readonly writeSavedSearch: (
+    cookie: string,
+    command: SavedSearchCommand,
+  ) => Effect.Effect<SavedWriteResult, RpcCallError>;
+  readonly billingOverview: (cookie: string) => Effect.Effect<BillingOverview | null, RpcCallError>;
+  readonly unsubscribe: (
+    input: typeof Unsubscribe.Type,
+  ) => Effect.Effect<UnsubscribeState, RpcCallError>;
+  readonly mapPreference: (
+    cookie: string,
+  ) => Effect.Effect<typeof AccountMapPreference.Type, RpcCallError>;
+  readonly formEmail: (cookie: string) => Effect.Effect<string | null, RpcCallError>;
+  readonly receiveContact: (input: typeof Contact.Type) => Effect.Effect<void, RpcCallError>;
+  readonly receiveYard: (
+    input: typeof YardRequest.Type,
+    cookie: string,
+    ip: string,
+  ) => Effect.Effect<string | null, RpcCallError>;
+  readonly viewer: (cookie: string) => Effect.Effect<"guest" | "account", RpcCallError>;
+};
+
+export class Account extends Cloudflare.Worker<Account, ViewerService>()("Account") {}

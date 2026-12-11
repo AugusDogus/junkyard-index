@@ -1,0 +1,70 @@
+import { describe, expect, test } from "bun:test";
+import { Effect, Redacted } from "effect";
+import { readBillingOverview } from "./billing-overview.ts";
+
+const secret = Redacted.make(
+  JSON.stringify({
+    token: "fixture",
+    liteMonthly: "L1",
+    liteAnnual: "L2",
+    fullMonthly: "F1",
+    fullAnnual: "F2",
+    legacyFull: "legacy",
+  }),
+);
+
+const customer = (ids: readonly string[]) => ({
+  active_subscriptions: ids.map((product_id) => ({ product_id })),
+});
+
+const page = (status: string, pages = 1) => ({
+  items: [{ product_id: "L2", status }],
+  pagination: { max_page: pages },
+});
+
+const judge = async (states: readonly unknown[]) => {
+  const calls: string[] = [];
+
+  const read = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    expect(url.origin).toBe("https://sandbox-api.polar.sh");
+    expect(init?.redirect).toBe("manual");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture");
+    expect(init?.method ?? "GET").toBe("GET");
+    calls.push(url.pathname + url.search);
+
+    return Response.json(states[calls.length - 1] ?? null);
+  };
+
+  const overview = await Effect.runPromise(
+    readBillingOverview("owner / 2", secret, read).pipe(
+      Effect.catch(() => Effect.succeed("unavailable" as const)),
+    ),
+  );
+
+  expect(calls[0]).toBe("/v1/customers/external/owner%20%2F%202/state");
+
+  return { overview, calls };
+};
+
+describe("Polar subscription reads", () => {
+  test("all active products must be recognized and legacy subscribers retain full", async () => {
+    expect((await judge([customer(["L1", "legacy"])])).overview).toBe("active-full");
+    expect((await judge([customer(["L2"])])).overview).toBe("active-lite");
+    expect((await judge([customer(["F2", "unknown"])])).overview).toBe("unavailable");
+  });
+  test("recoverable charges on later pages block a second checkout", async () => {
+    const result = await judge([customer([]), page("unpaid", 2), page("past_due", 2)]);
+    expect(result.overview).toBe("needs_attention");
+    expect(result.calls.length).toBe(3);
+    const url = new URL(result.calls[2] ?? "", "https://sandbox-api.polar.sh");
+    expect(url.searchParams.get("external_customer_id")).toBe("owner / 2");
+    expect(url.searchParams.getAll("product_id")).toEqual(["F1", "F2", "legacy", "L1", "L2"]);
+    expect(url.searchParams.get("page")).toBe("2");
+  });
+  test("terminal subscriptions allow comparison and malformed states remain unavailable", async () => {
+    expect((await judge([customer([]), page("canceled")])).overview).toBe("none");
+    expect((await judge([customer([]), page("new-provider-state")])).overview).toBe("unavailable");
+    expect((await judge([{ active_subscriptions: null }])).overview).toBe("unavailable");
+  });
+});

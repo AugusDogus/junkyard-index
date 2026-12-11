@@ -86,3 +86,31 @@ invalid checkpoint, preserve prior inventory and inspect the named operation.
 Resume only the last validated checkpoint under the unchanged contract.
 Start a new run after a policy or metadata change. Never force reconciliation
 from an incomplete or rejected run.
+
+## Parallel publication from ordinary responses
+
+The private Pratt Workflow reads the winning ordinary response archive from
+R2. It reads all make menus before the model pages, preserves raw ampersand
+request paths and repeats the legacy checks for AR18, Hoxie ownership, donor
+identity, conflicts, badged empty pages and the inventory floor. Each response
+must match its ordered URL, byte count and SHA-256. A separate accepted Turso
+read supplies the commit clock, source counters and sorted Hoxie VIN digest.
+Publication requires those checks to agree before staging any inventory.
+
+Use the accepted predecessor and its verified Hoxie count to establish the
+baseline with `bun run seed:pratt-baseline <manifest> <sha256>`. The private
+Workflow expects its run ID to be `pratt-<day>-<candidateRunId>`.
+The staged census uses the common source transaction for inventory, search,
+yard pages and the durable receipt. Retrying the same sealed census reuses
+its publication. The publisher has no supplier transport or public route.
+
+The December 2 ordinary winner accepted 5,988 Hoxie VINs from 6,650 observations
+over 521 completed pages. 609 observations
+were rejected and 53 were duplicates. Two independent reads agreed on all
+5,988 VINs. The winning run retained zero snapshot chunks. The older archive
+contains 518 original qualification responses and 5,931 independently
+verified VINs. It predates the current ampersand request contract. The
+historical parser check matched 148,275 field values after applying the ten
+current legacy make display normalizations. The native Workflow correctly
+holds that archive because it lacks the current raw ampersand controls.
+The December 2 winner has zero native acceptance credit.

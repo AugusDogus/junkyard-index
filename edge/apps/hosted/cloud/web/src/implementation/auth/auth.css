@@ -1,0 +1,53 @@
+.auth-card label {
+  display: block;
+  font-size: 0.875rem;
+}
+.auth-card a {
+  color: var(--color-signal);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.auth-card input:not([type="checkbox"]) {
+  margin-top: 0.375rem;
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid var(--color-rule);
+  background: var(--color-paper);
+  padding: 0.5rem 0.75rem;
+  font-size: 1rem;
+}
+.auth-card .relative input {
+  padding-right: 3.75rem;
+}
+.auth-password-toggle {
+  position: absolute;
+  right: 0.25rem;
+  top: 0;
+  min-width: 44px;
+  min-height: 44px;
+  font-size: 0.75rem;
+}
+.auth-action,
+.auth-secondary {
+  width: 100%;
+  min-height: 44px;
+  padding: 0.5rem 1rem;
+  font-weight: 500;
+}
+.auth-action {
+  background: var(--color-ink);
+  color: var(--color-paper);
+}
+.auth-secondary {
+  border: 1px solid var(--color-rule);
+  background: var(--color-paper);
+}
+.auth-card button:disabled,
+.auth-card fieldset:disabled {
+  opacity: 0.65;
+}
+.auth-card :focus-visible {
+  outline: 2px solid var(--color-signal);
+  outline-offset: 2px;
+}

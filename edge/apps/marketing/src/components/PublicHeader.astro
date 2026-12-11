@@ -1,0 +1,20 @@
+---
+import { PublicHeader } from "./PublicNavigation.tsx";
+
+interface Props {
+  returnPath?: string | null;
+  activeSection?: string;
+}
+
+const pathname = Astro.url.pathname.replace(/\/$/, "");
+const { returnPath = pathname, activeSection } = Astro.props;
+---
+<PublicHeader pathname={pathname} returnPath={returnPath} activeSection={activeSection} />
+<script>
+  const link = document.querySelector<HTMLAnchorElement>("a[data-sign-in]");
+
+  if (link) {
+    const query = new URLSearchParams(location.search).toString();
+    link.href = "/auth/sign-in?returnTo=" + encodeURIComponent(location.pathname + (query ? "?" + query : ""));
+  }
+</script>

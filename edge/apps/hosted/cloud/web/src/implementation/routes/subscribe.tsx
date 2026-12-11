@@ -1,0 +1,198 @@
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createIsomorphicFn } from "@tanstack/react-start";
+import { getRequestHeader } from "@tanstack/react-start/server";
+import { Result, Schema } from "effect";
+import { useState } from "react";
+import { plans, price } from "@junkyard-index/marketing/pricing-plans";
+
+const Overview = Schema.Literals([
+  "none",
+  "active-lite",
+  "active-full",
+  "needs_attention",
+  "unavailable",
+]);
+
+const decode = Schema.decodeUnknownResult(Overview);
+
+async function refresh(): Promise<typeof Overview.Type | "guest"> {
+  try {
+    const response = await fetch("/api/dashboard/billing-overview", {
+      cache: "no-store",
+      redirect: "error",
+    });
+
+    if (response.status === 401) return "guest";
+
+    if (!response.ok) return "unavailable" as const;
+    const result = decode(await response.json());
+
+    return Result.isSuccess(result) ? result.success : "unavailable";
+  } catch {
+    return "unavailable" as const;
+  }
+}
+
+const billing = createIsomorphicFn()
+  .server(async (): Promise<typeof Overview.Type | "guest"> => {
+    const result = decode(getRequestHeader("x-jyi-billing-overview"));
+
+    return Result.isSuccess(result) ? result.success : ("unavailable" as const);
+  })
+  .client(refresh);
+
+function signIn(selection: { tier: string; interval: string }) {
+  return (
+    "/auth/sign-in?returnTo=" + encodeURIComponent("/subscribe?" + new URLSearchParams(selection))
+  );
+}
+
+export const Route = createFileRoute("/subscribe")({
+  validateSearch: (input) => ({
+    tier: input.tier === "lite" ? ("lite" as const) : ("full" as const),
+    interval: input.interval === "annual" ? ("annual" as const) : ("monthly" as const),
+  }),
+  loaderDeps: ({ search }) => search,
+  loader: async ({ deps }): Promise<typeof Overview.Type> => {
+    const state = await billing();
+
+    if (state === "guest") throw redirect({ href: signIn(deps), statusCode: 307 });
+
+    return state;
+  },
+  head: () => ({
+    meta: [
+      { title: "Subscribe to Alerts | Junkyard Index" },
+      { name: "robots", content: "noindex, nofollow" },
+      { name: "referrer", content: "no-referrer" },
+    ],
+  }),
+  component: Subscribe,
+});
+
+function Subscribe() {
+  const { tier, interval } = Route.useSearch();
+  const [overview, setOverview] = useState<typeof Overview.Type>(Route.useLoaderData());
+  const [accepted, setAccepted] = useState(false);
+  const [pending, setPending] = useState(false);
+
+  async function retry() {
+    setPending(true);
+    const result = await refresh();
+
+    if (result === "guest") window.location.assign(signIn({ tier, interval }));
+    else setOverview(result);
+    setPending(false);
+  }
+
+  const plan = plans[tier];
+  const panel = "rounded border border-rule p-6";
+
+  const button =
+    "bg-primary text-primary-foreground mt-4 w-full rounded px-4 py-3 font-medium disabled:opacity-50";
+
+  const manage =
+    overview === "active-lite" || overview === "active-full" || overview === "needs_attention";
+
+  const subscribeUrl = new URL("https://junkyardindex.com/subscribe");
+  subscribeUrl.search = new URLSearchParams({ tier, interval }).toString();
+
+  return (
+    <main className="mx-auto max-w-xl px-4 py-12 sm:px-6 lg:px-8">
+      <h1 className="mb-2 text-3xl font-medium tracking-tight">Subscribe to alerts</h1>
+      <p className="text-muted-foreground mb-8">
+        Review the renewal terms before continuing to secure checkout.
+      </p>
+      {overview === "unavailable" && (
+        <section className={panel}>
+          <h2>Subscription status unavailable</h2>
+          <p>
+            We could not safely verify whether this account already has a subscription. No checkout
+            was started.
+          </p>
+          <button className={button} disabled={pending} onClick={() => void retry()}>
+            Try Again
+          </button>
+        </section>
+      )}
+      {manage && (
+        <section className={panel}>
+          <h2>
+            {overview === "needs_attention"
+              ? "Subscription needs attention"
+              : "Subscription already active"}
+          </h2>
+          <p>Manage your existing subscription instead of starting another checkout.</p>
+          <a
+            className={button + " block text-center"}
+            referrerPolicy="no-referrer"
+            href="https://junkyardindex.com/settings/billing"
+          >
+            Manage Subscription
+          </a>
+        </section>
+      )}
+      {overview === "none" && (
+        <section className={panel}>
+          <h2>{plan.name} Plan</h2>
+          <p>
+            {tier === "lite"
+              ? "Advanced filters and saved searches."
+              : "Advanced filters, saved searches, and alerts."}
+          </p>
+          <p className="mt-6 text-3xl font-medium">
+            ${plan[interval]}
+            <span className="text-base font-normal">
+              /{interval === "annual" ? "year" : "month"}
+            </span>
+          </p>
+          <p>
+            Your subscription renews automatically{" "}
+            {interval === "annual" ? "each year" : "each month"} until you cancel.
+            {interval === "annual"
+              ? " That is " + price(tier, interval).amount + " per month."
+              : ""}{" "}
+            You can cancel anytime from Manage Subscription. Polar handles payment, taxes, billing,
+            and payment-related refunds.
+          </p>
+          <label className="mt-6 flex items-start gap-3 rounded border border-rule p-4">
+            <input
+              type="checkbox"
+              required
+              checked={accepted}
+              onChange={(e) => setAccepted(e.target.checked)}
+            />
+            <span>
+              I agree to the <a href="/terms">Terms of Service</a> and acknowledge the{" "}
+              <a href="/privacy">Privacy Policy</a>, including the recurring auto-renewal and
+              cancellation terms above.
+            </span>
+          </label>
+          <button
+            type="button"
+            className={button}
+            disabled={!accepted}
+            onClick={() => window.location.assign(subscribeUrl.href)}
+          >
+            Continue to Polar checkout
+          </button>
+          <p className="mt-4 text-sm">
+            During the parallel run, Junkyard Index verifies your account and completes checkout on
+            junkyardindex.com.
+          </p>
+          <p className="mt-4 text-center text-xs">
+            Your purchase is also subject to the{" "}
+            <a
+              href="https://polar.sh/legal/checkout-buyer-terms"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Polar Buyer Terms and Conditions
+            </a>
+            .
+          </p>
+        </section>
+      )}
+    </main>
+  );
+}

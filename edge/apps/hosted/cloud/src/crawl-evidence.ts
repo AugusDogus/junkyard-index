@@ -3,7 +3,10 @@ import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { ByteSize, Config, Effect, Option, Redacted, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { decodeReport } from "./crawl-report.ts";
+import { decodeReport } from "@junkyard-index/crawl-evidence";
+
+import { workerArtifact } from "./infrastructure/worker-artifact.ts";
+import { workerBuild } from "./infrastructure/worker-build.ts";
 
 export class CrawlEvidence extends Cloudflare.Worker<CrawlEvidence, {}>()("CrawlEvidence") {}
 
@@ -29,6 +32,8 @@ export default CrawlEvidence.make(
 
     return {
       main: import.meta.url,
+      build: workerBuild,
+      ...(yield* workerArtifact("CRAWL_EVIDENCE", "crawl-evidence.js", ["crawl-evidence.js.map"])),
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
       workersDev: true,
       env: { [secretName]: yield* secret.pipe(Effect.orDie) },

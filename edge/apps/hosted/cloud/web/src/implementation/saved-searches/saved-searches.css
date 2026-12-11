@@ -1,0 +1,106 @@
+.saved-page,
+.saved-dialog {
+  color: var(--color-ink);
+  background: var(--color-paper);
+}
+.saved-page {
+  max-width: 54rem;
+  margin: 0 auto;
+  padding: 2rem 1rem;
+}
+.saved-page section,
+.saved-page fieldset,
+.saved-dialog section,
+.saved-dialog fieldset,
+.saved-rows article {
+  margin-block: 1rem;
+}
+.saved-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(94vw, 38rem);
+  max-height: 85dvh;
+  overflow: auto;
+  border: 1px solid var(--color-rule);
+  padding: 1.5rem;
+}
+.saved-dialog::backdrop {
+  background: rgb(0 0 0 / 0.38);
+}
+.saved-page h1,
+.saved-dialog h1 {
+  font-size: 1.75rem;
+  font-weight: 600;
+}
+.saved-page h2,
+.saved-dialog h2,
+.saved-rows h2 {
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+.saved-page a,
+.saved-dialog a,
+.saved-rows a,
+.saved-dropdown a {
+  text-decoration: underline;
+}
+.saved-rows article {
+  border: 1px solid var(--color-rule);
+  padding: 1rem;
+}
+.saved-actions,
+.saved-page footer,
+.saved-dialog footer {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.saved-page label,
+.saved-dialog label,
+.saved-dropdown small {
+  display: block;
+  margin-block: 0.4rem;
+}
+.saved-page input,
+.saved-dialog input {
+  margin-inline: 0.4rem;
+}
+.saved-page button,
+.saved-dialog button,
+.saved-dropdown summary {
+  border: 1px solid var(--color-rule);
+  padding: 0.4rem 0.7rem;
+  cursor: pointer;
+}
+.saved-rows details summary,
+.saved-dropdown summary {
+  cursor: pointer;
+}
+.saved-dropdown {
+  position: relative;
+}
+.saved-dropdown[open] > div {
+  position: absolute;
+  z-index: 3;
+  right: 0;
+  display: grid;
+  gap: 0.5rem;
+  min-width: 14rem;
+  max-width: 80vw;
+  padding: 0.8rem;
+  border: 1px solid var(--color-rule);
+  background: var(--color-paper);
+}
+@media (pointer: coarse) {
+  .saved-page :is(input, select, textarea),
+  .saved-dialog :is(input, select, textarea) {
+    font-size: 16px;
+  }
+  .saved-page :is(button, summary),
+  .saved-dialog button,
+  .saved-dropdown summary {
+    min-height: 44px;
+  }
+}

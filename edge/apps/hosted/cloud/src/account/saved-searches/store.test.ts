@@ -1,0 +1,312 @@
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { PgliteClient } from "@effect/sql-pglite";
+import type { SavedSearchCommand } from "@junkyard-index/search/saved-search";
+import { Effect, ManagedRuntime, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import { createAuth } from "../../migrations/auth.ts";
+import { createAlertPreferences } from "../../migrations/alert-preferences.ts";
+import {
+  listSavedSearches,
+  mutateSavedSearch,
+  SavedSearchProblem,
+  savedSearchDiscordReady,
+} from "./store.ts";
+
+const db = ManagedRuntime.make(PgliteClient.layer());
+const current = Effect.succeed(71);
+
+const unavailable = Effect.fail(
+  new SavedSearchProblem({ status: 503, message: "Missing publication sequence." }),
+);
+
+type Tier = Parameters<typeof mutateSavedSearch>[1];
+
+const write = (
+  tier: Tier,
+  command: SavedSearchCommand,
+  user = "a",
+  seq: Parameters<typeof mutateSavedSearch>[3] = current,
+) => db.runPromise(mutateSavedSearch(user, tier, command, seq));
+
+const draft = {
+  action: "create",
+  name: "Find a Honda",
+  query: "civic",
+  filters: { makes: ["HONDA"], sortBy: "newest" },
+} as const;
+
+const readState = (id: string) =>
+  db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      return yield* Schema.decodeUnknownEffect(
+        Schema.Tuple([
+          Schema.Struct({
+            email: Schema.Boolean,
+            discord: Schema.Boolean,
+            mv: Schema.Int,
+            ev: Schema.Int,
+            dv: Schema.Int,
+            es: Schema.Int,
+            ds: Schema.Int,
+            matched: Schema.Int,
+            checked: Schema.Boolean,
+            quarantined: Schema.Boolean,
+          }),
+        ]),
+      )(
+        yield* sql`SELECT email_alerts_enabled AS email,discord_alerts_enabled AS discord,
+    search_match_version AS mv,email_config_version AS ev,discord_config_version AS dv,
+    email_start_sequence::int AS es,discord_start_sequence::int AS ds,
+    last_matched_publication_sequence::int AS matched,
+    last_checked_at IS NOT NULL AS checked,alert_quarantined_at IS NOT NULL AS quarantined
+    FROM alerts.saved_search WHERE id=${id}`,
+      );
+    }),
+  );
+
+const intents = (id: string) =>
+  db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      return yield* sql`SELECT id,status,last_error,claim_token FROM alerts.search_notification_intent WHERE saved_search_id=${id} ORDER BY id`;
+    }),
+  );
+
+beforeAll(
+  () =>
+    db.runPromise(
+      Effect.gen(function* () {
+        yield* createAuth;
+        yield* createAlertPreferences;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO auth."user"(id,name,email) VALUES ('a','First','a@example.invalid'),('b','Other','b@example.invalid')`;
+        yield* sql`INSERT INTO alerts.legacy_ingestion_run(id,source_record) VALUES ('run','{"id":"run"}'::jsonb)`;
+      }),
+    ),
+  30000,
+);
+
+beforeEach(() =>
+  db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM alerts.saved_search`;
+      yield* sql`UPDATE auth."user" SET discord_id=NULL,discord_app_installed=false`;
+    }),
+  ),
+);
+
+afterAll(() => db.dispose());
+
+test("gates saving, enabling each alert, and Discord setup before writing", async () => {
+  await expect(write("free", draft)).rejects.toMatchObject({ status: 403 });
+  await expect(write("unconfirmed", draft)).rejects.toMatchObject({ status: 503 });
+
+  for (const alerts of [{ emailAlertsEnabled: true }, { discordAlertsEnabled: true }]) {
+    await expect(write("lite", { ...draft, ...alerts })).rejects.toMatchObject({ status: 403 });
+  }
+
+  await expect(write("full", { ...draft, discordAlertsEnabled: true })).rejects.toMatchObject({
+    status: 412,
+  });
+  expect(await db.runPromise(listSavedSearches("a"))).toEqual([]);
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE auth."user" SET discord_id='private-fixture',discord_app_installed=true WHERE id='a'`;
+    }),
+  );
+  expect(await db.runPromise(savedSearchDiscordReady("a"))).toBe(true);
+  expect(await db.runPromise(savedSearchDiscordReady("b"))).toBe(false);
+  const { id } = await write("full", { ...draft, discordAlertsEnabled: true });
+  expect(await readState(id)).toEqual([
+    {
+      email: false,
+      discord: true,
+      mv: 1,
+      ev: 1,
+      dv: 1,
+      es: 71,
+      ds: 71,
+      matched: 0,
+      checked: true,
+      quarantined: false,
+    },
+  ]);
+});
+
+test("scopes every read and mutation to its verified owner and copies criteria with alerts off", async () => {
+  const { id } = await write("full", { ...draft, emailAlertsEnabled: true });
+  expect(await db.runPromise(listSavedSearches("b"))).toEqual([]);
+
+  for (const command of [
+    { ...draft, action: "update", id },
+    { action: "copy", id, name: "Private" },
+    { action: "alerts", id, channel: "email", enabled: false },
+  ] as const)
+    await expect(write("full", command, "b")).rejects.toMatchObject({ status: 404 });
+  expect(await write("free", { action: "delete", id }, "b")).toEqual({ id });
+  const copied = await write("lite", { action: "copy", id, name: "Copy" }, "a", Effect.succeed(99));
+  expect(copied.id).not.toBe(id);
+  const rows = await db.runPromise(listSavedSearches("a"));
+  expect(rows.map((r) => r.id)).toEqual([id, copied.id]);
+  expect(rows[1]).toEqual({
+    id: copied.id,
+    name: "Copy",
+    query: draft.query,
+    filters: draft.filters,
+    emailAlertsEnabled: false,
+    discordAlertsEnabled: false,
+  });
+  expect(await readState(copied.id)).toMatchObject([
+    { es: 99, ds: 99, ev: 1, dv: 1, checked: false },
+  ]);
+  await write("unconfirmed", { action: "delete", id }, "a", unavailable);
+  expect((await db.runPromise(listSavedSearches("a"))).map((r) => r.id)).toEqual([copied.id]);
+});
+
+const seedIntents = (id: string) =>
+  db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO alerts.search_notification_intent
+    (id,run_id,publication_sequence,saved_search_id,user_id,channel,search_match_version,channel_config_version,payload,status,claim_token,delivered_at)
+    VALUES ('claimed','run',71,${id},'a','email',1,1,'{}','claimed','test-token',NULL),
+    ('delivered','run',72,${id},'a','email',1,1,'{}','delivered',NULL,now()),
+    ('discord','run',71,${id},'a','discord',1,1,'{}','pending',NULL,NULL)`;
+      yield* sql`UPDATE alerts.saved_search SET alert_quarantined_at=now(),alert_quarantine_reason='old' WHERE id=${id}`;
+    }),
+  );
+
+test("preserves cosmetic edits and atomically restarts matching and open intents after criteria edits", async () => {
+  const { id } = await write("full", { ...draft, emailAlertsEnabled: true });
+  await seedIntents(id);
+
+  const rename = {
+    ...draft,
+    action: "update",
+    id,
+    name: "Renamed",
+    query: " civic ",
+    filters: { makes: [" HONDA", "HONDA"], sortBy: "distance" },
+  } as const;
+
+  const previous = await readState(id);
+  const queued = await intents(id);
+  await write("full", rename, "a", unavailable);
+  expect(await readState(id)).toEqual(previous);
+  expect(await intents(id)).toEqual(queued);
+  const changed = { ...rename, query: "accord" };
+  await expect(write("full", changed, "a", unavailable)).rejects.toMatchObject({ status: 503 });
+  expect(await readState(id)).toEqual(previous);
+  expect(await intents(id)).toEqual(queued);
+  await write("full", changed, "a", Effect.succeed(91));
+  expect(await readState(id)).toEqual([
+    {
+      email: true,
+      discord: false,
+      mv: 2,
+      ev: 1,
+      dv: 1,
+      es: 91,
+      ds: 91,
+      matched: 91,
+      checked: true,
+      quarantined: false,
+    },
+  ]);
+  expect(await intents(id)).toEqual([
+    {
+      id: "claimed",
+      status: "cancelled",
+      last_error: "saved_search_settings_changed",
+      claim_token: null,
+    },
+    { id: "delivered", status: "delivered", last_error: null, claim_token: null },
+    {
+      id: "discord",
+      status: "cancelled",
+      last_error: "saved_search_settings_changed",
+      claim_token: null,
+    },
+  ]);
+});
+
+test("downgraded owners can stop one channel without touching delivered or other channels", async () => {
+  const { id } = await write("full", { ...draft, emailAlertsEnabled: true });
+  await seedIntents(id);
+  await write(
+    "unconfirmed",
+    { action: "alerts", id, channel: "email", enabled: false },
+    "a",
+    unavailable,
+  );
+  expect(await readState(id)).toMatchObject([{ email: false, ev: 2, es: 71, dv: 1, mv: 1 }]);
+  expect(await intents(id)).toEqual([
+    { id: "claimed", status: "cancelled", last_error: "alert_channel_disabled", claim_token: null },
+    { id: "delivered", status: "delivered", last_error: null, claim_token: null },
+    { id: "discord", status: "pending", last_error: null, claim_token: null },
+  ]);
+  await expect(
+    write("lite", { action: "alerts", id, channel: "email", enabled: true }),
+  ).rejects.toMatchObject({ status: 403 });
+  await write(
+    "full",
+    { action: "alerts", id, channel: "email", enabled: true },
+    "a",
+    Effect.succeed(99),
+  );
+  expect(await readState(id)).toMatchObject([{ email: true, ev: 3, es: 99, dv: 1, mv: 1 }]);
+  await write("free", { action: "delete", id });
+  expect(await intents(id)).toEqual([]);
+});
+
+test("unreadable imported filters remain visible and can be repaired without copying a broader query", async () => {
+  const { id } = await write("full", draft);
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE alerts.saved_search SET filters='invalid private fixture' WHERE id=${id}`;
+    }),
+  );
+  expect((await db.runPromise(listSavedSearches("a")))[0]?.filters).toEqual({});
+  await expect(write("full", { action: "copy", id, name: "No copy" })).rejects.toMatchObject({
+    status: 409,
+  });
+  await write("full", { ...draft, action: "update", id });
+  expect(await readState(id)).toMatchObject([{ mv: 2, es: 71, ds: 71, matched: 71 }]);
+  expect((await db.runPromise(listSavedSearches("a")))[0]?.filters).toEqual(draft.filters);
+});
+
+test("an intent update failure rolls back the search edit, versions, and cursors", async () => {
+  const { id } = await write("full", { ...draft, emailAlertsEnabled: true });
+  await seedIntents(id);
+  const previous = await readState(id);
+  const saved = await db.runPromise(listSavedSearches("a"));
+  const pending = await intents(id);
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`ALTER TABLE alerts.search_notification_intent ADD CONSTRAINT fixture_reject_cancel CHECK (status <> 'cancelled')`;
+    }),
+  );
+
+  try {
+    await expect(
+      write("full", { ...draft, action: "update", id, query: "accord" }, "a", Effect.succeed(98)),
+    ).rejects.toThrow();
+    expect(await readState(id)).toEqual(previous);
+    expect(await db.runPromise(listSavedSearches("a"))).toEqual(saved);
+    expect(await intents(id)).toEqual(pending);
+  } finally {
+    await db.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`ALTER TABLE alerts.search_notification_intent DROP CONSTRAINT fixture_reject_cancel`;
+      }),
+    );
+  }
+});

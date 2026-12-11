@@ -1,0 +1,18 @@
+---
+import type { RegionPages } from "@junkyard-index/inventory/region-directory";
+import { count, date } from "../content/inventory-format.ts";
+
+interface Props {
+  group: Pick<typeof RegionPages.Type, "latest" | "current" | "stale">;
+  total: number;
+}
+
+const { group, total } = Astro.props;
+const partial = group.current < total;
+---
+{group.latest === null ? <p class="text-ink-2 text-sm">Update time unknown</p>
+ : group.stale ? <p class="border-warning text-warning inline-block border px-2.5 py-1 text-sm font-medium text-pretty">{group.stale}, so some listings may be gone.</p>
+ : <p class="text-ink-2 flex items-center gap-x-2.5 text-sm">
+     <span class:list={["size-2.5 shrink-0",partial?"border-signal border":"bg-signal"]} aria-hidden="true" />
+     <span>Updated{" "}<time datetime={new Date(group.latest).toISOString()} class="text-ink">{date(group.latest)}</time>{partial && ` (${count(group.current)} of ${count(total)} yards current)`}</span>
+   </p>}

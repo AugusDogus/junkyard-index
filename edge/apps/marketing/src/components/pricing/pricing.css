@@ -1,0 +1,78 @@
+.pricing-plan-border-beam {
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 250deg,
+    var(--color-rule-strong) 300deg,
+    var(--color-signal) 340deg,
+    transparent 360deg
+  );
+  animation: pricing-plan-border 8s linear infinite paused;
+}
+
+/* The same light, blurred just outside the frame, so it reads as a glow. */
+.pricing-plan-glow {
+  filter: blur(6px);
+  opacity: 0.55;
+}
+
+.featured-pricing-plan[data-animated="true"] .pricing-plan-border-beam {
+  animation-play-state: running;
+}
+
+@keyframes pricing-plan-border {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pricing-plan-border-beam {
+    animation: none;
+  }
+}
+
+.pricing-button {
+  height: 3rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-signal-fill);
+  border-radius: 0;
+  padding-inline: 1.25rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  color: var(--color-signal-ink);
+  background: var(--color-signal-fill);
+}
+.pricing-button:active {
+  transform: translateY(1px);
+}
+.pricing-button:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.pricing-outline {
+  color: var(--color-ink);
+  background: transparent;
+  border-color: var(--color-rule-strong);
+}
+.pricing-featured-button {
+  color: var(--color-board);
+  background: var(--color-board-ink);
+  border-color: var(--color-board-ink);
+}
+@media (hover: hover) {
+  .pricing-button:not(.pricing-outline, .pricing-featured-button):hover {
+    background: var(--color-signal-fill-hover);
+    border-color: var(--color-signal-fill-hover);
+  }
+  .pricing-outline:hover {
+    border-color: var(--color-ink);
+  }
+  .pricing-featured-button:hover {
+    background: white;
+    border-color: white;
+  }
+}
