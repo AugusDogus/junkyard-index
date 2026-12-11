@@ -1,8 +1,15 @@
 import { Schema } from "effect";
 
+const Analytics = Schema.Struct({
+  token: Schema.String.check(Schema.isPattern(/^phc_[A-Za-z0-9]{20,100}$/u)),
+  host: Schema.Literals(["https://us.i.posthog.com", "https://eu.i.posthog.com"]),
+});
+
+export type PricingAnalytics = typeof Analytics.Type;
+
 export const Viewer = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("account") }),
-  Schema.Struct({ kind: Schema.Literal("guest") }),
+  Schema.Struct({ kind: Schema.Literal("guest"), analytics: Schema.optional(Analytics) }),
 ]);
 
 export type PricingViewer = typeof Viewer.Type | { kind: "pending" } | { kind: "unavailable" };

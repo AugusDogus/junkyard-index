@@ -12,6 +12,7 @@ import {
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { ingressBindings } from "../alchemy.ingress.ts";
 import {
+  buyerCacheControl,
   readStage,
   isBuyerRead,
   isPhotoRead,
@@ -29,9 +30,11 @@ import { Clock, Effect, Option, Predicate, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { getSessionCookie } from "better-auth/cookies";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
+import { Slug } from "@junkyard-index/inventory/slug";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
 import { killeenDocumentPath, serveKilleenDocument } from "./infrastructure/killeen-document.ts";
+import { serveYardRedirect } from "./infrastructure/yard-redirect.ts";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
 import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-location.ts";
 import { dashboardAssets, dashboardSite } from "../alchemy.dashboard-assets.ts";
@@ -446,8 +449,22 @@ const serve = Effect.fnUntraced(function* (
 
   const assets = yield* decodeBinding(env.ASSETS);
 
-  if (proofPath || YardDetailRoute.parse(path)) {
-    const lookup = yield* api.readInventory(new Request(url, { redirect: "manual" }));
+  const yard = YardDetailRoute.parse(path);
+
+  if (proofPath || yard) {
+    const lookupUrl = new URL(url);
+
+    if (yard) lookupUrl.pathname = yard.path;
+
+    const lookup = yield* api.readInventory(
+      new Request(lookupUrl, {
+        redirect: "manual",
+        headers: { accept: "application/vnd.junkyard.yard-head+json" },
+      }),
+    );
+
+    if (yard && !proofPath && lookup.status === 308)
+      return yield* serveYardRedirect(lookup, assets, url, request.method);
 
     if (lookup.status === 200) {
       const wire = yield* Effect.tryPromise({
@@ -498,8 +515,11 @@ const serve = Effect.fnUntraced(function* (
     if (page) return page;
   }
 
-  if (/^\/(?:chains|junkyards)\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(path)) {
-    url.pathname = path + "/index.html";
+  const directory = /^(\/(?:chains|junkyards)\/)([^/]+)$/u.exec(path);
+  const directorySlug = directory?.[2] && Slug.decodeUnreserved(directory[2]);
+
+  if (directory?.[1] && directorySlug && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(directorySlug)) {
+    url.pathname = directory[1] + directorySlug + "/index.html";
     const page = yield* fetchBinding(assets, url, request.method);
 
     if (page.status !== 404) return page;
@@ -616,15 +636,15 @@ export default Marketing.make(
         )
           return response;
 
-        const uncached = HttpServerResponse.setHeader(
+        const result = HttpServerResponse.setHeader(
           response,
           "cache-control",
-          "private, no-store",
+          buyerCacheControl(stage, url.pathname, response.status),
         );
 
         return killeenDocumentPath(url.pathname)
-          ? HttpServerResponse.setHeader(uncached, "x-robots-tag", "noindex, nofollow")
-          : uncached;
+          ? HttpServerResponse.setHeader(result, "x-robots-tag", "noindex, nofollow")
+          : result;
       }),
     };
   }),

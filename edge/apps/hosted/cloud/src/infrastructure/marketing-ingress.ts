@@ -1,3 +1,4 @@
+import { isSiteAssetPath } from "./dashboard-asset.ts";
 import { photoPrefix } from "../photos/donor-photo.ts";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { protectedRoute } from "../account/guest-route.ts";
@@ -28,6 +29,16 @@ export const readStage = (setting: string | undefined, origin: string) => {
 
   return "private";
 };
+
+export function buyerCacheControl(
+  stage: ReturnType<typeof readStage>,
+  path: string,
+  status: number,
+) {
+  return stage === "production" && status === 200 && isSiteAssetPath(path)
+    ? "public, max-age=31536000, immutable"
+    : "private, no-store";
+}
 
 const publicApis = new Set([
   "/api/dashboard/search",

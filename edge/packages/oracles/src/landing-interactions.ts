@@ -40,10 +40,33 @@ async function loadAssets(page: Page, dist: string, location: { lat: number; lng
   });
 }
 
+async function skipMap(page: Page) {
+  const link = page.getByRole("link", { name: "Skip map", exact: true });
+  await link.focus();
+  await link.press("Enter");
+  const target = page.locator("#recent-vehicles");
+
+  equal(await target.count(), 1);
+  ok(await target.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("Tab");
+  ok(
+    await page.locator("#yards").evaluate((map) => {
+      const focus = document.activeElement;
+
+      return (
+        focus &&
+        !map.contains(focus) &&
+        (map.compareDocumentPosition(focus) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+      );
+    }),
+  );
+}
+
 async function mapInteractions(page: Page, mobile: boolean, expected: MapYard) {
   await page.waitForFunction(() =>
     document.querySelector("astro-island[component-export='YardMap']:not([ssr])"),
   );
+  await skipMap(page);
   const filter = page.getByLabel("Find a yard by name, city, or state abbreviation");
 
   if (mobile) {
@@ -150,6 +173,7 @@ export async function checkLandingInteractions(
 
     await page.goto(origin);
     await page.waitForFunction(() => !document.querySelector("astro-island[ssr]"));
+    await skipMap(page);
     const cards = page.locator("#recent-vehicles .recent-vehicles a");
     const arrivals = await cards.count();
     ok(arrivals > 1);
