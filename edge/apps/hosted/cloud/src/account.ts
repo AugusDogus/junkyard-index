@@ -1,10 +1,13 @@
 import { readMapPreference } from "./account/map-preference.ts";
 import { readSavedSearches, writeSavedSearch } from "./account/saved-searches/service.ts";
 import {
+  createBillingCheckout,
+  createBillingPortal,
   sandboxBilling,
   sandboxBillingKey,
   sandboxBillingOverview,
 } from "./subscriptions/billing-overview.ts";
+import { handleLiveAuthRequest, liveAuthConfig } from "./account/auth-handler.ts";
 import { unsubscribe } from "./subscriptions/unsubscribe.ts";
 import { createHmac } from "node:crypto";
 import { receiveContact, receiveYard } from "./forms/inbox.ts";
@@ -40,10 +43,40 @@ export default Account.make(
 
     const billingConfig = yield* sandboxBilling.pipe(Effect.orDie);
 
+    const prodWrites = yield* Config.option(
+      Config.NonEmptyString("JUNKYARD_PRODUCTION_WRITES"),
+    ).pipe(Effect.orDie);
+
+    const discordClientId = yield* Config.option(Config.NonEmptyString("DISCORD_CLIENT_ID")).pipe(
+      Effect.orDie,
+    );
+
+    const discordClientSecret = yield* Config.option(Config.Redacted("DISCORD_CLIENT_SECRET")).pipe(
+      Effect.orDie,
+    );
+
+    const resendApiKey = yield* Config.option(Config.Redacted("RESEND_API_KEY")).pipe(Effect.orDie);
+
+    const resendFromEmail = yield* Config.option(Config.NonEmptyString("RESEND_FROM_EMAIL")).pipe(
+      Effect.orDie,
+    );
+
     const env = {
       ...(yield* telemetryBindings),
       [unsubscribeKey]: yield* emailSigner.pipe(Effect.orDie),
       [keyName]: yield* signer.pipe(Effect.orDie),
+      ...(Option.isSome(billingConfig) ? { [sandboxBillingKey]: billingConfig.value } : undefined),
+      ...(Option.isSome(prodWrites) ? { JUNKYARD_PRODUCTION_WRITES: prodWrites.value } : undefined),
+      ...(Option.isSome(discordClientId)
+        ? { DISCORD_CLIENT_ID: discordClientId.value }
+        : undefined),
+      ...(Option.isSome(discordClientSecret)
+        ? { DISCORD_CLIENT_SECRET: discordClientSecret.value }
+        : undefined),
+      ...(Option.isSome(resendApiKey) ? { RESEND_API_KEY: resendApiKey.value } : undefined),
+      ...(Option.isSome(resendFromEmail)
+        ? { RESEND_FROM_EMAIL: resendFromEmail.value }
+        : undefined),
     };
 
     return {
@@ -52,9 +85,7 @@ export default Account.make(
       build: accountBuild,
       ...(yield* workerArtifact("ACCOUNT", "account.js")),
       compatibility: marketingCompatibility,
-      env: Option.isSome(billingConfig)
-        ? { ...env, [sandboxBillingKey]: billingConfig.value }
-        : env,
+      env,
     };
   }),
   Effect.gen(function* () {
@@ -140,6 +171,46 @@ export default Account.make(
                 cause: "Account session verification unavailable.",
               }),
           ),
+        ),
+      handleAuth: (request) =>
+        liveAuthConfig.pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () =>
+                Effect.succeed(
+                  Response.json(
+                    { ok: false },
+                    { status: new URL(request.url).pathname === "/api/auth/ok" ? 200 : 404 },
+                  ),
+                ),
+              onSome: (config) =>
+                handleLiveAuthRequest(request, config).pipe(Effect.provide(database)),
+            }),
+          ),
+          Effect.tapCause(reportFailure("account.handleAuth")),
+          Effect.mapError(() => unavailable("handleAuth")),
+        ),
+      createCheckout: (cookie, tier, interval) =>
+        signer.pipe(
+          Effect.flatMap((secret) =>
+            sessionIdentity(cookie, secret).pipe(Effect.provide(database)),
+          ),
+          Effect.flatMap((identity) =>
+            identity === null
+              ? Effect.succeed(null)
+              : createBillingCheckout(identity, { tier, interval }),
+          ),
+          Effect.tapCause(reportFailure("account.createCheckout")),
+          Effect.mapError(() => unavailable("createCheckout")),
+        ),
+      createPortal: (cookie) =>
+        signer.pipe(
+          Effect.flatMap((secret) => accountSession(cookie, secret).pipe(Effect.provide(database))),
+          Effect.flatMap((userId) =>
+            userId === null ? Effect.succeed(null) : createBillingPortal(userId),
+          ),
+          Effect.tapCause(reportFailure("account.createPortal")),
+          Effect.mapError(() => unavailable("createPortal")),
         ),
     });
   }),

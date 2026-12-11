@@ -21,6 +21,10 @@ export type SavedWriteResult = { id: string } | Failure;
 
 const localFixture = Config.option(Config.Redacted("PARALLEL_SAVED_SEARCH_FIXTURE"));
 
+const productionWrites = Config.Boolean("JUNKYARD_PRODUCTION_WRITES").pipe(
+  Config.withDefault(false),
+);
+
 const failure = {
   status: 503,
   message: "The saved-search rehearsal database could not be verified. No changes were made.",
@@ -90,7 +94,9 @@ const domainFailure = (error: SavedSearchProblem): Failure => ({
 
 export const readSavedSearches = Effect.fnUntraced(
   function* (cookie: string, secret: Redacted.Redacted<string>) {
-    if (!(yield* fixtureNonce)) return { state: { owner: "vercel" } } satisfies SavedListResult;
+    const writable = (yield* productionWrites) || Boolean(yield* fixtureNonce);
+
+    if (!writable) return { state: { owner: "vercel" } } satisfies SavedListResult;
     const userId = cookie ? yield* accountSession(cookie, secret) : null;
 
     if (!userId) return unauthorized;
@@ -107,7 +113,9 @@ export const readSavedSearches = Effect.fnUntraced(
 
 export const writeSavedSearch = Effect.fnUntraced(
   function* (cookie: string, secret: Redacted.Redacted<string>, command: SavedSearchCommand) {
-    if (!(yield* fixtureNonce))
+    const writable = (yield* productionWrites) || Boolean(yield* fixtureNonce);
+
+    if (!writable)
       return {
         status: 409,
         message: "Vercel owns saved-search changes during the parallel run.",

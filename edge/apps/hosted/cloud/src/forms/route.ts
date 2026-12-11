@@ -7,13 +7,14 @@ import { Contact, fieldMessage, YardRequest } from "./input.ts";
 export const formResponse = Effect.fnUntraced(function* (
   path: "/api/contact" | "/api/request-yard" | "/api/forms/email",
   account: ViewerService,
+  productionWrites = false,
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const url = new URL(request.originalUrl);
   // A DNS cutover must never turn a rehearsal inbox into a customer receiver.
   const host = url.hostname.replace(/\.$/u, "");
 
-  if (host === "junkyardindex.com" || host === "www.junkyardindex.com")
+  if (!productionWrites && (host === "junkyardindex.com" || host === "www.junkyardindex.com"))
     return HttpServerResponse.empty({ status: 503 });
   const cookie = sessionCookie(request.headers.cookie) ?? "";
 

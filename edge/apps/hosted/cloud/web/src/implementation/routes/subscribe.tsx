@@ -97,12 +97,66 @@ function Subscribe() {
   const subscribeUrl = new URL("https://junkyardindex.com/subscribe");
   subscribeUrl.search = new URLSearchParams({ tier, interval }).toString();
 
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+
+  async function startCheckout() {
+    setCheckoutError(null);
+
+    if (
+      window.location.hostname !== "junkyardindex.com" &&
+      window.location.hostname !== "www.junkyardindex.com"
+    ) {
+      window.location.assign(subscribeUrl.href);
+
+      return;
+    }
+
+    setPending(true);
+
+    try {
+      const response = await fetch("/api/dashboard/billing-checkout", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ tier, interval }),
+        redirect: "error",
+      });
+
+      if (response.status === 401) {
+        window.location.assign(signIn({ tier, interval }));
+
+        return;
+      }
+
+      if (!response.ok) {
+        setCheckoutError("Could not start Polar checkout. Please try again.");
+
+        return;
+      }
+
+      const data = Schema.decodeUnknownResult(Schema.Struct({ url: Schema.NonEmptyString }))(
+        await response.json(),
+      );
+
+      if (Result.isSuccess(data)) window.location.assign(data.success.url);
+      else setCheckoutError("Could not start Polar checkout. Please try again.");
+    } catch {
+      setCheckoutError("Could not start Polar checkout. Please try again.");
+    } finally {
+      setPending(false);
+    }
+  }
+
   return (
     <main className="mx-auto max-w-xl px-4 py-12 sm:px-6 lg:px-8">
       <h1 className="mb-2 text-3xl font-medium tracking-tight">Subscribe to alerts</h1>
       <p className="text-muted-foreground mb-8">
         Review the renewal terms before continuing to secure checkout.
       </p>
+      {checkoutError && (
+        <p className="mb-4 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-800">
+          {checkoutError}
+        </p>
+      )}
       {overview === "unavailable" && (
         <section className={panel}>
           <h2>Subscription status unavailable</h2>
@@ -171,10 +225,10 @@ function Subscribe() {
           <button
             type="button"
             className={button}
-            disabled={!accepted}
-            onClick={() => window.location.assign(subscribeUrl.href)}
+            disabled={!accepted || pending}
+            onClick={() => void startCheckout()}
           >
-            Continue to Polar checkout
+            {pending ? "Starting checkout..." : "Continue to Polar checkout"}
           </button>
           <p className="mt-4 text-sm">
             During the parallel run, Junkyard Index verifies your account and completes checkout on
