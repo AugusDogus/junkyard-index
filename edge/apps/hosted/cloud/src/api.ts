@@ -10,7 +10,6 @@ import { Account } from "./infrastructure/account-worker.ts";
 import { resolveSearchViewer } from "./dashboard-viewer.ts";
 import { dashboardSearchResponse } from "./dashboard-search.ts";
 import { readYardPage } from "./yard-response.ts";
-import { killeenDocumentPath } from "./infrastructure/killeen-document.ts";
 import { ByteSize, Config, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
