@@ -8,6 +8,7 @@
     "apps/hosted/cloud": {
       "entry": [
         "alchemy.dns.ts",
+        "alchemy.ingestion.ts",
         "alchemy.source-pause.ts",
         "alchemy.vinplus.ts",
         "alchemy.bristol-archive.ts",
