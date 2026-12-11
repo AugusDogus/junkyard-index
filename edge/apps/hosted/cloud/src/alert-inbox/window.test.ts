@@ -12,6 +12,7 @@ import { createReconciliations } from "../migrations/inventory-reconciliation.ts
 import { addPublicationClock } from "../migrations/publication-clock.ts";
 import { createSearch } from "../migrations/search.ts";
 import { createSearchVisibility } from "../migrations/search-visibility.ts";
+import { createSourceCensus } from "../migrations/source-census.ts";
 import { projectSearchRows } from "../search/publish.ts";
 import { tickInboxWindow } from "./window.ts";
 
@@ -34,6 +35,7 @@ test("pins a published window and advances only the channels whose observed matc
       yield* createAlertPreferences;
       yield* createAlertHandoff;
       yield* createAlertInbox;
+      yield* createSourceCensus;
       expect((yield* tickInboxWindow(now)).status).toBe("unarmed");
       yield* sql`INSERT INTO inventory.seed(singleton,sha256,yards,vehicles) VALUES(true,repeat('a',64),1,3)`;
       yield* sql`INSERT INTO alerts.transfer_generation VALUES(true,'test','auth','fixture',40,40,0,0)`;

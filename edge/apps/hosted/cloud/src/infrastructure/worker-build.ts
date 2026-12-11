@@ -1,6 +1,7 @@
 import type { WorkerProps } from "alchemy/Cloudflare";
 
 export const accountUploadBudget = 1_400_000;
+export const apiUploadBudget = 1_250_000;
 export const dashboardUploadBudget = 4_300_000;
 export const marketingUploadBudget = 1_000_000;
 
