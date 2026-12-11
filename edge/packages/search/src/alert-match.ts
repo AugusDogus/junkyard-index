@@ -52,7 +52,8 @@ function normalized(values: readonly string[] | undefined) {
   return (values ?? []).map((v) => v.trim().toLowerCase()).filter(Boolean);
 }
 
-export function matchAlert(request: typeof AlertRequest.Type) {
+/** The caller owns a repeatable-read snapshot spanning the count and preview. */
+export function matchAlertInSnapshot(request: typeof AlertRequest.Type) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const f = request.filters;
@@ -124,23 +125,31 @@ export function matchAlert(request: typeof AlertRequest.Type) {
 
     const where = sql`${base.where} ${base.filtered ? sql`AND` : sql`WHERE`} ${sql.and(clauses)}`;
 
+    const [count] = yield* Schema.decodeUnknownEffect(Counts)(
+      yield* sql`SELECT count(*)::int AS n FROM search.vehicle ${where}`,
+    );
+
+    const cards = yield* Schema.decodeUnknownEffect(Cards)(
+      yield* sql`SELECT card FROM search.vehicle ${where} ORDER BY ${base.order} LIMIT ${previewLimit}`,
+    );
+
+    return {
+      matchedCount: count.n,
+      completion: { status: "complete" } as const,
+      vehicles: cards.map(({ card }) => alertPreview(card)),
+    };
+  });
+}
+
+export function matchAlert(request: typeof AlertRequest.Type) {
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
 
-        const [count] = yield* Schema.decodeUnknownEffect(Counts)(
-          yield* sql`SELECT count(*)::int AS n FROM search.vehicle ${where}`,
-        );
-
-        const cards = yield* Schema.decodeUnknownEffect(Cards)(
-          yield* sql`SELECT card FROM search.vehicle ${where} ORDER BY ${base.order} LIMIT ${previewLimit}`,
-        );
-
-        return {
-          matchedCount: count.n,
-          completion: { status: "complete" } as const,
-          vehicles: cards.map(({ card }) => alertPreview(card)),
-        };
+        return yield* matchAlertInSnapshot(request);
       }),
     );
   });
