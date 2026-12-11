@@ -59,6 +59,7 @@ jobs:
           bun run --cwd apps/hosted/cloud check:alert-handoff
           bun run --cwd apps/hosted/cloud check:alert-inbox-worker
           bun run --cwd apps/hosted/cloud check:alert-schedule-worker
+          bun run --cwd apps/hosted/cloud check:auth-transfer
           bun run --cwd apps/hosted/cloud check:auth-schema
           bun run --cwd apps/hosted/cloud check:account-worker
           bun run --cwd apps/hosted/cloud check:saved-search-worker

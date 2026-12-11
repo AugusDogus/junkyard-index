@@ -87,7 +87,14 @@
     "billing:settle-polar": "bun scripts/polar-settlement.ts",
     "billing:admit-redelivery": "bun scripts/polar-redelivery.ts",
     "verify:polar-redelivery": "bun scripts/polar-redelivery-rehearsal.ts",
-    "check:polar-redelivery": "bash scripts/with-test-postgres.sh bun run verify:polar-redelivery"
+    "check:polar-redelivery": "bash scripts/with-test-postgres.sh bun run verify:polar-redelivery",
+    "verify:transferred-session": "bun scripts/verify-transferred-session.ts",
+    "check:alert-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-alert-transfer.sh",
+    "check:auth-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-auth-transfer.sh",
+    "check:billing-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-billing-transfer.sh",
+    "check:polar-receipt-transfer": "bash scripts/with-test-postgres.sh bash scripts/check-polar-receipt-transfer.sh",
+    "check:account-restore": "bash scripts/with-test-postgres.sh bash scripts/check-polar-receipt-transfer.sh --readback",
+    "check:polar-signed-cutover": "bash scripts/with-test-postgres.sh bash scripts/check-polar-signed-cutover.sh"
   },
   "dependencies": {
     "@alchemy.run/better-auth": "2.0.0-beta.80",
