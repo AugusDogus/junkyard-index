@@ -23,10 +23,15 @@ Since 2026-11-18 Cloudflare has refused every native request from Vercel with
 HTTP 403. Production chunks open one Kernel browser (stealth with CAPTCHA
 solver, headless, direct egress; see [browser providers](browser-providers.md)).
 Hyperbrowser (stealth, accepted cookies, `us-west`, no proxy, no CAPTCHA
-solving) remains the one-line fallback. The first document of a chunk
-loads by page navigation; later documents use same-origin in-page `fetch()`
-with manual redirects. The browser supplies its own headers; status, URL, MIME,
-range, size and UTF-8 checks are unchanged.
+solving) remains the one-line fallback. Each chunk's browser first lands on
+`/cdn-cgi/trace`, which Cloudflare's edge answers without reaching the site,
+then reads every document by same-origin in-page `fetch()` with manual
+redirects. Since 2026-12-11 Cloudflare answers top-level navigations under
+`/parts/` with a managed challenge (HTTP 403 `cf-mitigated: challenge`, which
+Chrome first reports as a 307 to the same URL while it retries with the
+client hints the challenge's `Critical-CH` asks for), but serves the same
+browser's in-page reads with HTTP 200. The browser supplies its own headers;
+status, URL, MIME, range, size and UTF-8 checks are unchanged.
 
 A chunk reads all of its pages (up to eight) in one URG host turn. It takes the
 provider's [session lease](hyperbrowser-sessions.md) first, never inside the
@@ -41,8 +46,8 @@ waits for its turn it holds the session lease without a session, which is not
 billed but keeps the provider's other sources waiting.
 
 The page routes every request, which disables the browser HTTP cache. It loads
-only the chunk's own documents (the main-frame navigation and the in-page
-`fetch()` being read) and Cloudflare's `/cdn-cgi/` resources, which Cloudflare's
+only the chunk's own documents (the in-page `fetch()` being read) and
+Cloudflare's `/cdn-cgi/` resources, the landing included,, which Cloudflare's
 edge serves without reaching the site. Every other request, including the page's
 scripts, stylesheets, XHR, frames, images and fonts, is aborted, so every request
 that reaches the site is a document read inside the host slot and the

@@ -14,6 +14,7 @@ import {
 } from "./document-transport";
 import {
   NORTHWEST_MAKES,
+  NORTHWEST_ORIGIN,
   NORTHWEST_ROOT,
   northwestBrowsePath,
 } from "./northwest-yard-metadata";
@@ -163,13 +164,24 @@ function readNorthwestPage(url: string, transport: DocumentTransport) {
 export const northwestRequestGate: ProviderRequestGate = (request) =>
   request.pipe(Effect.ensuring(Effect.sleep("1600 millis")));
 
-/** Cloudflare refuses native requests from Vercel, so a browser session
- * navigates once and reads later documents by same-origin fetch. The
- * transports live here, beside the host slot every Northwest request takes,
- * so the connector's URG turns only reach them through `fetchNorthwestPage`,
- * which also resolves them. */
+/** Where each chunk's browser lands before its first document: Cloudflare's
+ * edge answers it without reaching the site. Since December 11, 2026,
+ * Cloudflare answers top-level navigations under `/parts/` with a managed
+ * challenge (HTTP 403, which Chrome first reports as a 307 to the same URL
+ * while it retries with client hints), but serves the same browser's
+ * same-origin in-page fetches with HTTP 200. */
+export const NORTHWEST_BROWSER_LANDING = NORTHWEST_ORIGIN + "/cdn-cgi/trace";
+
+/** Cloudflare refuses native requests from Vercel and challenges browser
+ * navigations, so a browser session lands on `NORTHWEST_BROWSER_LANDING` and
+ * reads every document by same-origin fetch. The transports live here,
+ * beside the host slot every Northwest request takes, so the connector's URG
+ * turns only reach them through `fetchNorthwestPage`, which also resolves
+ * them. */
 export const acquireNorthwestBrowser = (sessions: BrowserSessions) =>
-  DocumentTransport.acquireBrowser(sessions, "fetch");
+  DocumentTransport.acquireBrowser(sessions, {
+    fetchAfter: NORTHWEST_BROWSER_LANDING,
+  });
 
 /** Northwest's browser sessions from its provider in `BROWSER_PROVIDERS`,
  * under that provider's session lease. Northwest is a URG lane, and the URG
