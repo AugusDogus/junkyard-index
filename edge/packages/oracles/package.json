@@ -22,6 +22,13 @@
     "judge:buyer-search": "bun src/judge-buyer-search.ts",
     "capture:algolia": "bun src/capture-algolia.ts",
     "test": "bun test src",
+    "replay:auth": "bun src/replay-auth.ts",
+    "import:auth": "bun src/import-auth.ts",
+    "import:alert-state": "bun src/import-alert-state.ts",
+    "replay:alert-state": "bun src/replay-alert-state.ts",
+    "capture:alert-state": "bun src/capture-alert-state.ts",
+    "capture:auth": "bun src/capture-auth.ts",
+    "verify:account-restore": "bun src/verify-account-restore.ts",
     "capture:turso": "bun src/capture-turso.ts",
     "capture:inventory": "bun src/capture-inventory.ts",
     "judge:projection": "bun src/judge-projection.ts",
@@ -48,7 +55,14 @@
     "stage:northwest-archive": "bun src/stage-northwest-archive.ts",
     "import:polar": "bun src/import-polar-reconciliation.ts",
     "capture:polar": "bun src/polar-reconcile.ts",
-    "verify:polar-fence": "bun src/verify-polar-fence.ts"
+    "verify:polar-fence": "bun src/verify-polar-fence.ts",
+    "capture:billing-state": "bun src/capture-billing-state.ts",
+    "import:billing-state": "bun src/import-billing-state.ts",
+    "capture:billing-rollback-roster": "bun src/capture-billing-rollback-roster.ts",
+    "capture:polar-ledger": "bun src/capture-polar-ledger.ts",
+    "import:polar-ledger": "bun src/import-polar-ledger.ts",
+    "bootstrap:polar-admission": "bun src/polar-admission-bootstrap.ts",
+    "control:polar-admission": "bun src/polar-admission-control.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",
@@ -56,9 +70,11 @@
     "@junkyard-index/crawlers": "workspace:*",
     "@junkyard-index/inventory": "workspace:*",
     "@junkyard-index/search": "workspace:*",
+    "@libsql/client": "0.17.4",
     "@xmldom/xmldom": "0.9.12",
     "cheerio": "1.2.0",
-    "effect": "4.1.4"
+    "effect": "4.1.4",
+    "libsql": "0.5.22"
   },
   "devDependencies": {
     "fast-check": "4.9.0",
