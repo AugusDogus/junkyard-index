@@ -1,20 +1,7 @@
+import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Schema } from "effect";
 
-export const CensusSource = Schema.Literals([
-  "row52",
-  "pyp",
-  "pullapart",
-  "pullnsave",
-  "hollanderstores",
-  "chesterfield",
-  "wrenchapart",
-  "vinplus",
-  "calton",
-  "pratt",
-  "northwest",
-  "partsgalore",
-  "army",
-]);
+export const CensusSource = IngestionSource;
 
 const key = Schema.NonEmptyString;
 const sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
