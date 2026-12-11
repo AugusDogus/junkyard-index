@@ -166,6 +166,17 @@ test("Pratt rejects 500 cards, broken boundaries, supplier changes and unread na
   ])
     expect(parsePrattModel(changed, prattFixtureLexus).ok).toBe(false);
 });
+test("Pratt names the URG cookie interstitial instead of a missing supplier", () => {
+  // Served for /parts/ without the urg_hc cookie since December 9, 2026.
+  const directory = parsePrattDirectory(fixture("cookie-interstitial.html"), {
+    kind: "makes",
+  });
+  expect(directory.ok).toBe(false);
+  if (!directory.ok) {
+    expect(directory.error.message).toContain("urg_hc cookie interstitial");
+    expect(directory.error.message).not.toContain("supplier");
+  }
+});
 test("Pratt arrival model comes only from its complete native label while preserving unusual literal routes", () => {
   const page = prattValue(parsePrattArrivals(fixture("arrivals.html")));
   expect(page.records).toHaveLength(60);

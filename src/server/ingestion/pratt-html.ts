@@ -95,6 +95,10 @@ export function prattDocument(raw: string): string {
     !/<\/body\s*>\s*<\/html\s*>\s*$/i.test(html)
   )
     throw new Error("Native response is oversized or truncated");
+  if (/document\.cookie\s*=\s*["']urg_hc=/.test(raw))
+    throw new Error(
+      "Native page is the urg_hc cookie interstitial, not inventory; the request's Cookie header no longer satisfies the host's check",
+    );
   const suppliers = [...raw.matchAll(/\bvar\s+urgid\s*=\s*(['"])(.*?)\1\s*;/g)];
   if (!suppliers.length || suppliers.some((match) => match[2] !== "AR18"))
     throw new Error("Native AR18 supplier is missing or conflicting");
