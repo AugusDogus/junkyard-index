@@ -1,5 +1,6 @@
 import { none as withoutRetries } from "@distilled.cloud/cloudflare/Retry";
-import { verifyToken } from "@distilled.cloud/cloudflare/accounts";
+import { verifyToken as verifyAccountToken } from "@distilled.cloud/cloudflare/accounts";
+import { verifyToken as verifyUserToken } from "@distilled.cloud/cloudflare/user";
 import { createTemporaryCredential } from "@distilled.cloud/cloudflare/r2";
 import { Effect, Schema } from "effect";
 
@@ -24,8 +25,9 @@ export const assetPublisherSession = Effect.fnUntraced(function* (
       message: "Use the Junkyard Index Cloudflare account.",
     });
 
-  const parent = yield* verifyToken({ accountId }).pipe(
+  const parent = yield* verifyAccountToken({ accountId }).pipe(
     withoutRetries,
+    Effect.catch(() => verifyUserToken({}).pipe(withoutRetries)),
     Effect.mapError(
       () =>
         new AssetSessionUnavailable({
