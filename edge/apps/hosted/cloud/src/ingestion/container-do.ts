@@ -1,0 +1,88 @@
+import { resolve } from "node:path";
+import * as Cloudflare from "alchemy/Cloudflare";
+import { Config, Effect, Option, Redacted } from "effect";
+import { HttpClientRequest } from "effect/http";
+
+export class IngestionContainer extends Cloudflare.Container<IngestionContainer>()(
+  "IngestionContainer",
+  Effect.gen(function* () {
+    const secret = yield* Config.Redacted("INGESTION_CONTAINER_SECRET");
+    const tursoUrl = yield* Config.option(Config.NonEmptyString("TURSO_DATABASE_URL"));
+    const tursoToken = yield* Config.option(Config.Redacted("TURSO_AUTH_TOKEN"));
+    const upstashUrl = yield* Config.option(Config.NonEmptyString("UPSTASH_REDIS_REST_URL"));
+    const upstashToken = yield* Config.option(Config.Redacted("UPSTASH_REDIS_REST_TOKEN"));
+    const browserbaseKey = yield* Config.option(Config.Redacted("BROWSERBASE_API_KEY"));
+
+    const browserbaseProject = yield* Config.option(
+      Config.NonEmptyString("BROWSERBASE_PROJECT_ID"),
+    );
+
+    const hyperbrowserKey = yield* Config.option(Config.Redacted("HYPERBROWSER_API_KEY"));
+
+    const repoRoot = resolve(import.meta.dirname, "../../../../../..");
+
+    return {
+      context: repoRoot,
+      dockerfile: resolve(repoRoot, "scripts/ingestion-container/Dockerfile"),
+      instanceType: "standard-1" as const,
+      maxInstances: 4,
+      ports: [{ name: "http", port: 8080 }],
+      publish: { repository: "junkyard-index-ingestion" },
+      env: {
+        PORT: "8080",
+        SKIP_ENV_VALIDATION: "1",
+        INGESTION_CONTAINER_SECRET: secret,
+        ...(Option.isSome(tursoUrl) ? { TURSO_DATABASE_URL: tursoUrl.value } : undefined),
+        ...(Option.isSome(tursoToken) ? { TURSO_AUTH_TOKEN: tursoToken.value } : undefined),
+        ...(Option.isSome(upstashUrl) ? { UPSTASH_REDIS_REST_URL: upstashUrl.value } : undefined),
+        ...(Option.isSome(upstashToken)
+          ? { UPSTASH_REDIS_REST_TOKEN: upstashToken.value }
+          : undefined),
+        ...(Option.isSome(browserbaseKey)
+          ? { BROWSERBASE_API_KEY: browserbaseKey.value }
+          : undefined),
+        ...(Option.isSome(browserbaseProject)
+          ? { BROWSERBASE_PROJECT_ID: browserbaseProject.value }
+          : undefined),
+        ...(Option.isSome(hyperbrowserKey)
+          ? { HYPERBROWSER_API_KEY: hyperbrowserKey.value }
+          : undefined),
+      },
+    };
+  }),
+) {}
+
+export class IngestionContainerRunner extends Cloudflare.DurableObject<IngestionContainerRunner>()(
+  "IngestionContainerRunner",
+  Effect.gen(function* () {
+    const container = yield* IngestionContainer;
+
+    return Effect.succeed({
+      runChunk: (body: string, authorization: string) =>
+        Effect.gen(function* () {
+          const { fetch: containerFetch } = yield* container.getTcpPort(8080);
+
+          const response = yield* containerFetch(
+            HttpClientRequest.post("http://container/crawl/chunk").pipe(
+              HttpClientRequest.setHeader("content-type", "application/json"),
+              HttpClientRequest.setHeader("authorization", authorization),
+              HttpClientRequest.bodyText(body),
+            ),
+          );
+
+          const text = yield* response.text;
+
+          return { status: response.status, text };
+        }).pipe(
+          Effect.catch(() =>
+            Effect.succeed({ status: 503, text: "Ingestion container request failed." }),
+          ),
+        ),
+    });
+  }).pipe(
+    Effect.provide(Cloudflare.Containers.layer(IngestionContainer, { enableInternet: true })),
+  ),
+) {}
+
+export const containerSecretHeader = (secret: Redacted.Redacted<string>) =>
+  `Bearer ${Redacted.value(secret)}`;

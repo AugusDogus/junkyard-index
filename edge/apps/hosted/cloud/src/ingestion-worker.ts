@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Clock, Config, Effect, Option, Redacted, Schema } from "effect";
@@ -6,7 +7,8 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
 import { runSourceDailyIngestion } from "./ingestion/census-driver.ts";
-import { httpChunkRunner } from "./ingestion/container-client.ts";
+import { containerChunkRunner, httpChunkRunner } from "./ingestion/container-client.ts";
+import { containerSecretHeader, IngestionContainerRunner } from "./ingestion/container-do.ts";
 import { IngestionDay } from "./ingestion/contracts.ts";
 import { listSourceDays, readPausedSourceSet } from "./ingestion/day-store.ts";
 import {
@@ -59,11 +61,18 @@ interface PassInput {
   readonly maxSources?: number;
 }
 
-const runDuePass = Effect.fnUntraced(function* (params: PassInput) {
+const runDuePass = Effect.fnUntraced(function* (
+  params: PassInput,
+  callContainer: (
+    source: IngestionSource,
+    body: string,
+    authorization: string,
+  ) => Effect.Effect<{ readonly status: number; readonly text: string }>,
+) {
   const baseUrl = yield* containerUrl;
   const secret = yield* containerSecret;
 
-  if (Option.isNone(baseUrl) || Option.isNone(secret))
+  if (Option.isNone(secret))
     return {
       day: params.day,
       status: "unconfigured" as const,
@@ -79,11 +88,16 @@ const runDuePass = Effect.fnUntraced(function* (params: PassInput) {
   const paused = yield* readPausedSourceSet();
   const due = dueSources({ days, enabledSources: enabled, pausedSources: paused, nowMs });
   const batch = params.maxSources === undefined ? due : due.slice(0, params.maxSources);
-  const runner = httpChunkRunner(baseUrl.value, secret.value);
   const outcomes = [];
 
   for (const source of batch) {
     const runId = `cf-${source}-${params.day}-${nowMs}`;
+
+    const runner = Option.isSome(baseUrl)
+      ? httpChunkRunner(baseUrl.value, secret.value)
+      : containerChunkRunner((body) =>
+          callContainer(source, body, containerSecretHeader(secret.value)),
+        );
 
     const outcome = yield* runSourceDailyIngestion({
       source,
@@ -133,11 +147,24 @@ export default DailyIngestion.make(
   }),
   Effect.gen(function* () {
     const database = yield* requestDatabase;
+    const containerNamespace = yield* IngestionContainerRunner;
+
+    const callContainer = (source: IngestionSource, body: string, authorization: string) =>
+      containerNamespace
+        .getByName(source)
+        .runChunk(body, authorization)
+        .pipe(
+          Effect.provide(RuntimeContext.phantom),
+          Effect.catch(() =>
+            Effect.succeed({ status: 503, text: "Ingestion container Durable Object failed." }),
+          ),
+        );
 
     yield* Cloudflare.Workers.cron(passCron, ({ scheduledTime }) =>
       Effect.gen(function* () {
         const day = utcDay(Number(scheduledTime));
-        const result = yield* runDuePass({ day }).pipe(Effect.provide(database));
+
+        const result = yield* runDuePass({ day }, callContainer).pipe(Effect.provide(database));
         yield* Effect.logInfo("Daily ingestion cron tick", result);
       }).pipe(Effect.tapCause(() => Effect.logError("Daily ingestion cron tick failed"))),
     );
@@ -189,7 +216,7 @@ export default DailyIngestion.make(
           if (body.maxSources !== undefined)
             passInput = { ...passInput, maxSources: body.maxSources };
 
-          const result = yield* runDuePass(passInput).pipe(Effect.provide(database));
+          const result = yield* runDuePass(passInput, callContainer).pipe(Effect.provide(database));
 
           return yield* HttpServerResponse.json(result);
         }
