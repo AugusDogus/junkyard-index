@@ -27,6 +27,21 @@ export const ChesterfieldQuerySchema = z.object({
 });
 export type ChesterfieldQuery = z.infer<typeof ChesterfieldQuerySchema>;
 
+/**
+ * Year range sent with every native search. The form publishes min/max bounds
+ * (1962-2026 on 2026-12-11), but the yard stocks donors outside them (a 1947
+ * Chevrolet Stylemaster arrived 2026-12-10) and the server honors and echoes
+ * wider BeginYear/EndYear values. Searching only the published bounds hides
+ * such donors, so traversal spans the first automobile year through the next
+ * model year after the published maximum.
+ */
+export function chesterfieldSearchYears(published: { upper: string }): {
+  begin: string;
+  end: string;
+} {
+  return { begin: "1886", end: String(Number(published.upper) + 1) };
+}
+
 function decode(raw: string): string {
   const named: Readonly<Record<string, string>> = {
     amp: "&",
@@ -154,12 +169,18 @@ export function parseChesterfieldForm(
     Number(upper) > 2100 ||
     Number(lower) >= Number(upper) ||
     attr(last, "min") !== lower ||
-    attr(last, "max") !== upper ||
-    attr(first, "value") !== lower ||
-    attr(last, "value") !== upper
+    attr(last, "max") !== upper
   )
     throw new Error(
       "Chesterfield search does not cover its declared year range",
+    );
+  // A search response echoes the submitted years; other pages show the bounds.
+  const years = expected
+    ? chesterfieldSearchYears({ upper })
+    : { begin: lower, end: upper };
+  if (attr(first, "value") !== years.begin || attr(last, "value") !== years.end)
+    throw new Error(
+      `Chesterfield form years ${attr(first, "value")}-${attr(last, "value")} differ from the ${expected ? "submitted search" : "published"} range ${years.begin}-${years.end}`,
     );
   const token = attr(input("__RequestVerificationToken"), "value");
   if (!token || token.length > 4096)

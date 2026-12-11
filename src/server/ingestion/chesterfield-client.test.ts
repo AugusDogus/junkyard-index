@@ -10,6 +10,7 @@ const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
 });
+const searchedYears = { begin: "1886", end: "2027" };
 const gate = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect;
 const htmlResponse = (body: string, headers?: Record<string, string>) =>
   new Response(body, { headers: { "content-type": "text/html", ...headers } });
@@ -35,13 +36,17 @@ test("maintains native cookies and rotating form tokens across exact searches", 
     expect(headers.get("cookie")).toBe("public-session=one");
     expect(body.get("SelectedMake")).toBe("298");
     expect(body.get("BasicSearch.ModelId")).toBe("5017");
-    expect(body.get("BasicSearch.BeginYear")).toBe("1962");
-    expect(body.get("BasicSearch.EndYear")).toBe("2026");
+    // Wider than the published 1962-2026 bounds, which omit stocked donors.
+    expect(body.get("BasicSearch.BeginYear")).toBe("1886");
+    expect(body.get("BasicSearch.EndYear")).toBe("2027");
     expect(body.get("__RequestVerificationToken")).toBe(
       requests === 2 ? "first-state" : "second-state",
     );
     return htmlResponse(
-      chesterfieldPage([chesterfieldRecord], { token: "second-state" }),
+      chesterfieldPage([chesterfieldRecord], {
+        token: "second-state",
+        years: searchedYears,
+      }),
     );
   });
   const session = await Effect.runPromise(ChesterfieldSession.open(gate));
@@ -77,13 +82,15 @@ test("loads each make through the native directory and rejects unknown IDs befor
   expect(requests).toBe(2);
 });
 
+const searchedPage = () =>
+  chesterfieldPage(undefined, { years: searchedYears });
 test.each([
-  chesterfieldPage().replace('value="1962"', 'value="2000"'),
-  chesterfieldPage()
+  searchedPage().replace('value="1886"', 'value="1962"'),
+  searchedPage()
     .replaceAll('max="2026"', 'max="2027"')
-    .replaceAll('value="2026"', 'value="2027"'),
-  chesterfieldPage().replace('<option value="287">FORD</option>', ""),
-  chesterfieldPage().replace('selected value="5017"', 'selected value="5018"'),
+    .replace('value="2027"', 'value="2028"'),
+  searchedPage().replace('<option value="287">FORD</option>', ""),
+  searchedPage().replace('selected value="5017"', 'selected value="5018"'),
 ])(
   "rejects changed bounds, directories and unfulfilled filters",
   async (changed) => {

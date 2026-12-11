@@ -8,6 +8,7 @@ import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
   ChesterfieldQuerySchema,
+  chesterfieldSearchYears,
   parseChesterfieldForm,
   parseChesterfieldInventory,
   type ChesterfieldQuery,
@@ -206,11 +207,12 @@ export const ChesterfieldSession = {
                   cause: "Requested native make/model IDs are invalid",
                 }),
               );
+            const years = chesterfieldSearchYears(initial);
             const body = new URLSearchParams({
               SelectedMake: query.makeId,
               "BasicSearch.ModelId": query.modelId,
-              "BasicSearch.BeginYear": initial.lower,
-              "BasicSearch.EndYear": initial.upper,
+              "BasicSearch.BeginYear": years.begin,
+              "BasicSearch.EndYear": years.end,
               __RequestVerificationToken: token,
             }).toString();
             const html = yield* request(
