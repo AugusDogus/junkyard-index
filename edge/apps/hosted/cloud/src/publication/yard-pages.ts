@@ -25,6 +25,106 @@ const higherPriorityThanVinplus = new Set([
   "byot",
 ]);
 
+// Exact production reconciliation priority order (index 0 = highest).
+const sourcePriorityRank = new Map<string, number>(
+  [
+    "row52",
+    "pyp",
+    "pullapart",
+    "upullitne",
+    "upullitdavie",
+    "gopullit",
+    "pullnsave",
+    "tearapart",
+    "wrenchapart",
+    "upullrparts",
+    "ipullupull",
+    "upullitwa",
+    "partsgalore",
+    "rtp",
+    "nvpap",
+    "pontiac",
+    "aero",
+    "vanderhaags",
+    "chesterfield",
+    "utpap",
+    "tritown",
+    "whitebradstreet",
+    "midway",
+    "rightway",
+    "ddauto",
+    "rivervalley",
+    "fenix",
+    "importapart",
+    "army",
+    "idipull",
+    "bigd",
+    "pullsavewa",
+    "littleton",
+    "michigantruck",
+    "joliet",
+    "alln1",
+    "grandpajohns",
+    "pickers",
+    "pipes",
+    "uwrench",
+    "millerstown",
+    "pickapartva",
+    "mccauley",
+    "rustyhook",
+    "aviation",
+    "chaz",
+    "citymotors",
+    "awap",
+    "clearsalvage",
+    "aplus",
+    "central",
+    "northwest",
+    "coutu",
+    "kodak",
+    "six03",
+    "rohner",
+    "pratt",
+    "cars4parts",
+    "meeks",
+    "brandywine",
+    "rmmdtp",
+    "calton",
+    "bigtruckpage",
+    "speedys",
+    "sandw",
+    "denton",
+    "beavers",
+    "indianriver",
+    "scotts",
+    "oem",
+    "dutchers",
+    "alsauto",
+    "chasencars",
+    "weberbrothers",
+    "hawaiiparts",
+    "modernmuscle",
+    "carsandparts",
+    "spartan",
+    "oemgarage",
+    "hagerman",
+    "kandr",
+    "jimsimport",
+    "lonestarimports",
+    "alshned",
+    "hollanderstores",
+    "cstruck",
+    "allied",
+    "byot",
+    "heavytruckparts",
+    "vinplus",
+    "urgiis",
+    "harrys",
+    "budget",
+    "autorecycler",
+  ].map((name, index) => [name, index]),
+);
+
 function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: number | null) {
   if (missing !== null) return false;
 
@@ -61,6 +161,12 @@ function protectsLiveOwner(source: CensusPlan["source"], old: string, missing: n
       return old === "alshned" || keepsBristolVin(old, missing);
     case "vinplus":
       return higherPriorityThanVinplus.has(old) || keepsBristolVin(old, missing);
+    default: {
+      const oldRank = sourcePriorityRank.get(old) ?? Number.POSITIVE_INFINITY;
+      const nextRank = sourcePriorityRank.get(source) ?? Number.POSITIVE_INFINITY;
+
+      return oldRank < nextRank;
+    }
   }
 }
 

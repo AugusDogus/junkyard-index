@@ -1,0 +1,210 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import * as Cloudflare from "alchemy/Cloudflare";
+import { IngestionSource } from "@junkyard-index/inventory/source";
+import { Clock, Config, Effect, Option, Redacted, Schema } from "effect";
+import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import { requestDatabase } from "./infrastructure/database.ts";
+import { workerBuild } from "./infrastructure/worker-build.ts";
+import { runSourceDailyIngestion } from "./ingestion/census-driver.ts";
+import { httpChunkRunner } from "./ingestion/container-client.ts";
+import { IngestionDay } from "./ingestion/contracts.ts";
+import { listSourceDays, readPausedSourceSet } from "./ingestion/day-store.ts";
+import {
+  dueSources,
+  nextRetryAt,
+  parseEnabledSources,
+  passComplete,
+} from "./ingestion/schedule.ts";
+
+export class DailyIngestion extends Cloudflare.Worker<DailyIngestion, {}>()("DailyIngestion") {}
+
+const passCron = "0 7,9,11,13,15 * * *";
+
+const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
+const containerUrl = Config.option(Config.NonEmptyString("INGESTION_CONTAINER_URL"));
+const containerSecret = Config.option(Config.Redacted("INGESTION_CONTAINER_SECRET"));
+const enabledSourcesEnv = Config.option(Config.String("INGESTION_ENABLED_SOURCES"));
+
+const RunRequest = Schema.Struct({
+  day: Schema.optionalKey(IngestionDay),
+  sources: Schema.optionalKey(Schema.Array(IngestionSource)),
+  maxSources: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 94 }))),
+});
+
+function sha256Bytes(value: string): Buffer {
+  return createHash("sha256").update(value).digest();
+}
+
+function authorized(
+  header: string | undefined,
+  expected: Option.Option<Redacted.Redacted<string>>,
+): boolean {
+  if (Option.isNone(expected) || !header?.startsWith("Bearer ")) return false;
+  const presented = header.slice("Bearer ".length).trim();
+
+  if (!presented) return false;
+
+  return timingSafeEqual(sha256Bytes(presented), sha256Bytes(Redacted.value(expected.value)));
+}
+
+function utcDay(nowMs: number): typeof IngestionDay.Type {
+  const iso = new Date(nowMs).toISOString().slice(0, 10);
+
+  return Schema.decodeUnknownSync(IngestionDay)(iso);
+}
+
+interface PassInput {
+  readonly day: typeof IngestionDay.Type;
+  readonly overrideSources?: readonly IngestionSource[];
+  readonly maxSources?: number;
+}
+
+const runDuePass = Effect.fnUntraced(function* (params: PassInput) {
+  const baseUrl = yield* containerUrl;
+  const secret = yield* containerSecret;
+
+  if (Option.isNone(baseUrl) || Option.isNone(secret))
+    return {
+      day: params.day,
+      status: "unconfigured" as const,
+      outcomes: [],
+    };
+
+  const rawEnabled = yield* enabledSourcesEnv;
+
+  const enabled = params.overrideSources ?? parseEnabledSources(Option.getOrUndefined(rawEnabled));
+
+  const nowMs = yield* Clock.currentTimeMillis;
+  const days = yield* listSourceDays(params.day);
+  const paused = yield* readPausedSourceSet();
+  const due = dueSources({ days, enabledSources: enabled, pausedSources: paused, nowMs });
+  const batch = params.maxSources === undefined ? due : due.slice(0, params.maxSources);
+  const runner = httpChunkRunner(baseUrl.value, secret.value);
+  const outcomes = [];
+
+  for (const source of batch) {
+    const runId = `cf-${source}-${params.day}-${nowMs}`;
+
+    const outcome = yield* runSourceDailyIngestion({
+      source,
+      day: params.day,
+      runId,
+      runner,
+    });
+
+    outcomes.push(outcome);
+  }
+
+  return {
+    day: params.day,
+    status: "ok" as const,
+    dueCount: due.length,
+    processedCount: outcomes.length,
+    outcomes,
+  };
+});
+
+export default DailyIngestion.make(
+  Effect.gen(function* () {
+    if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
+
+    const env: Record<string, string> = {};
+    const op = yield* operatorKey.pipe(Effect.orDie);
+    const url = yield* containerUrl.pipe(Effect.orDie);
+    const sec = yield* containerSecret.pipe(Effect.orDie);
+    const enabled = yield* enabledSourcesEnv.pipe(Effect.orDie);
+
+    if (Option.isSome(op)) env.INGESTION_OPERATOR_KEY = Redacted.value(op.value);
+
+    if (Option.isSome(url)) env.INGESTION_CONTAINER_URL = url.value;
+
+    if (Option.isSome(sec)) env.INGESTION_CONTAINER_SECRET = Redacted.value(sec.value);
+
+    if (Option.isSome(enabled)) env.INGESTION_ENABLED_SOURCES = enabled.value;
+
+    return {
+      name: "junkyard-index-daily-ingestion",
+      main: import.meta.url,
+      build: workerBuild,
+      workersDev: false,
+      compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
+      env,
+    };
+  }),
+  Effect.gen(function* () {
+    const database = yield* requestDatabase;
+
+    yield* Cloudflare.Workers.cron(passCron, ({ scheduledTime }) =>
+      Effect.gen(function* () {
+        const day = utcDay(Number(scheduledTime));
+        const result = yield* runDuePass({ day }).pipe(Effect.provide(database));
+        yield* Effect.logInfo("Daily ingestion cron tick", result);
+      }).pipe(Effect.tapCause(() => Effect.logError("Daily ingestion cron tick failed"))),
+    );
+
+    return {
+      fetch: Effect.gen(function* () {
+        const req = yield* HttpServerRequest.HttpServerRequest;
+        const expected = yield* operatorKey;
+
+        if (!authorized(req.headers.authorization, expected))
+          return HttpServerResponse.empty({ status: 401 });
+
+        const url = new URL(req.originalUrl);
+        const nowMs = yield* Clock.currentTimeMillis;
+
+        if (req.method === "GET" && url.pathname === "/status") {
+          const dayParam = url.searchParams.get("day");
+
+          const day = dayParam
+            ? yield* Schema.decodeUnknownEffect(IngestionDay)(dayParam)
+            : utcDay(nowMs);
+
+          const rawEnabled = yield* enabledSourcesEnv;
+          const enabled = parseEnabledSources(Option.getOrUndefined(rawEnabled));
+          const days = yield* listSourceDays(day).pipe(Effect.provide(database));
+          const paused = yield* readPausedSourceSet().pipe(Effect.provide(database));
+
+          return yield* HttpServerResponse.json({
+            day,
+            enabledCount: enabled.length,
+            pausedCount: paused.size,
+            due: dueSources({ days, enabledSources: enabled, pausedSources: paused, nowMs }),
+            nextRetryAt: nextRetryAt({ days, enabledSources: enabled, pausedSources: paused }),
+            complete: passComplete({ days, enabledSources: enabled, pausedSources: paused }),
+            days,
+          });
+        }
+
+        if (req.method === "POST" && url.pathname === "/run") {
+          const rawBody = yield* req.json;
+          const body = yield* Schema.decodeUnknownEffect(RunRequest)(rawBody);
+          const day = body.day ?? utcDay(nowMs);
+
+          let passInput: PassInput = { day };
+
+          if (body.sources !== undefined)
+            passInput = { ...passInput, overrideSources: body.sources };
+
+          if (body.maxSources !== undefined)
+            passInput = { ...passInput, maxSources: body.maxSources };
+
+          const result = yield* runDuePass(passInput).pipe(Effect.provide(database));
+
+          return yield* HttpServerResponse.json(result);
+        }
+
+        return HttpServerResponse.empty({ status: 404 });
+      }).pipe(
+        Effect.catch(() =>
+          Effect.succeed(
+            HttpServerResponse.empty({
+              status: 500,
+              headers: { "cache-control": "private, no-store" },
+            }),
+          ),
+        ),
+      ),
+    };
+  }).pipe(Effect.provide(Cloudflare.Workers.CronEventSourceLive)),
+);

@@ -1,0 +1,77 @@
+import { IngestionSource } from "@junkyard-index/inventory/source";
+import { Schema } from "effect";
+import { CensusVehicle, CensusYard } from "../publication/contracts.ts";
+
+const natural = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
+
+export const IngestionDay = Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/u));
+
+export const IngestionSourceDay = Schema.Struct({
+  source: IngestionSource,
+  day: IngestionDay,
+  attempts: natural,
+  published: Schema.Boolean,
+  validationRejected: Schema.Boolean,
+  lastStartedAt: Schema.NullOr(natural),
+  lastCompletedAt: Schema.NullOr(natural),
+  lastRunId: Schema.NullOr(Schema.NonEmptyString),
+  lastError: Schema.NullOr(Schema.String),
+});
+
+export type IngestionSourceDay = typeof IngestionSourceDay.Type;
+
+export const ChunkRequest = Schema.Struct({
+  source: IngestionSource,
+  day: IngestionDay,
+  runId: Schema.NonEmptyString,
+  cursor: Schema.optionalKey(Schema.Unknown),
+  checkpointState: Schema.optionalKey(Schema.Unknown),
+});
+
+export type ChunkRequest = typeof ChunkRequest.Type;
+
+export const ChunkResponse = Schema.Struct({
+  source: IngestionSource,
+  status: Schema.Literals(["paused", "complete", "failed"]),
+  terminal: Schema.Boolean,
+  cursor: Schema.Unknown,
+  pagesProcessed: natural,
+  raw: natural,
+  processed: natural,
+  rejected: natural,
+  duplicateVehicles: natural,
+  vehicles: Schema.Array(CensusVehicle),
+  yards: Schema.Array(CensusYard),
+  observedVins: Schema.Array(
+    Schema.Struct({
+      vin: Schema.NonEmptyString,
+      locationCode: Schema.NonEmptyString,
+    }),
+  ),
+  errors: Schema.Array(Schema.String),
+  checkpointState: Schema.optionalKey(Schema.Unknown),
+  restart: Schema.optionalKey(Schema.Boolean),
+  failureKind: Schema.optionalKey(Schema.Literals(["deterministic", "transient"])),
+  retryAfterMs: Schema.optionalKey(natural),
+});
+
+export type ChunkResponse = typeof ChunkResponse.Type;
+
+export const SourceRunOutcome = Schema.Struct({
+  source: IngestionSource,
+  day: IngestionDay,
+  runId: Schema.NonEmptyString,
+  status: Schema.Literals([
+    "published",
+    "rejected",
+    "failed",
+    "paused_source",
+    "already_published",
+  ]),
+  accepted: Schema.optionalKey(natural),
+  observed: Schema.optionalKey(natural),
+  yards: Schema.optionalKey(natural),
+  error: Schema.optionalKey(Schema.String),
+});
+
+export type SourceRunOutcome = typeof SourceRunOutcome.Type;

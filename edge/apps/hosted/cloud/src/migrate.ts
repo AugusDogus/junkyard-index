@@ -59,6 +59,7 @@ import { createPartsGaloreDay } from "./migrations/partsgalore-day.ts";
 import { createPypCrawlLedger } from "./migrations/pyp-crawl-ledger.ts";
 
 import { createVehicleObservation } from "./migrations/vehicle-observation.ts";
+import { createIngestionSourceDay } from "./migrations/ingestion-source-day.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -105,6 +106,7 @@ const migrate = PgMigrator.run({
     "41_partsgalore_day": createPartsGaloreDay,
     "42_vehicle_observation": createVehicleObservation,
     "43_packed_search_cards": addPackedSearchCards,
+    "44_ingestion_source_day": createIngestionSourceDay,
   }),
 });
 
