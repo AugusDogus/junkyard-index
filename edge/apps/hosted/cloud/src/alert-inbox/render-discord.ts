@@ -1,0 +1,86 @@
+import { createHash } from "node:crypto";
+import type { IngestionSource } from "@junkyard-index/inventory/source";
+import { destination, type RenderAlert, type RenderVehicle } from "./render-alert.ts";
+
+function vehicleEmbed(vehicle: RenderVehicle, hidden: readonly IngestionSource[]) {
+  const dest = destination(vehicle, hidden);
+
+  const fields = [
+    { name: "Location", value: vehicle.locationName, inline: true },
+    { name: "Area", value: vehicle.locationCity + ", " + vehicle.stateAbbr, inline: true },
+  ];
+
+  if (vehicle.row)
+    fields.push({
+      name: "Row",
+      value: vehicle.row + (vehicle.space ? ", Space " + vehicle.space : ""),
+      inline: true,
+    });
+
+  if (vehicle.color) fields.push({ name: "Color", value: vehicle.color, inline: true });
+
+  if (dest.kind !== "inventory" && vehicle.vin.trim())
+    fields.push({ name: "VIN", value: vehicle.vin, inline: false });
+
+  const target =
+    dest.kind === "unavailable"
+      ? ""
+      : new URL(dest.href).href.replace(
+          /[()[\]<>]/gu,
+          (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase(),
+        );
+
+  return {
+    title: vehicle.year + " " + vehicle.make + " " + vehicle.model,
+    url: dest.kind === "inventory" ? dest.href : undefined,
+    description:
+      dest.kind === "unavailable"
+        ? dest.explanation
+        : "[" +
+          dest.label +
+          "](" +
+          target +
+          ")" +
+          (dest.kind === "manual-search" ? "\n" + dest.explanation : ""),
+    color: 0x5865f2,
+    fields,
+    thumbnail: vehicle.imageUrl ? { url: vehicle.imageUrl } : undefined,
+  };
+}
+
+export function discordMessage(
+  alert: RenderAlert,
+  hidden: readonly IngestionSource[],
+  groupId: string,
+) {
+  const vehicles = alert.match.previewVehicles.slice(0, 9);
+  const count = alert.match.count;
+  const remaining = count - vehicles.length;
+
+  const header = {
+    title: "New Vehicles Found: " + alert.searchName,
+    description:
+      "Found **" +
+      count +
+      "** new vehicle" +
+      (count === 1 ? "" : "s") +
+      " matching your search" +
+      (alert.query ? ' for "' + alert.query + '"' : "") +
+      ".",
+    url: alert.searchUrl,
+    color: 0x57f287,
+    footer:
+      remaining > 0
+        ? { text: "...and " + remaining + " more vehicle" + (remaining === 1 ? "" : "s") }
+        : undefined,
+  };
+
+  return {
+    embeds: [header, ...vehicles.map((v) => vehicleEmbed(v, hidden))],
+    nonce: createHash("sha256")
+      .update(groupId + ":" + alert.searchId)
+      .digest("hex")
+      .slice(0, 25),
+    enforce_nonce: true,
+  } as const;
+}

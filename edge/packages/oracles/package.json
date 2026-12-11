@@ -45,7 +45,10 @@
     "capture:calton-ordinary": "bun src/capture-calton-ordinary.ts",
     "judge:calton-ordinary": "bun src/judge-calton-ordinary.ts",
     "stage:calton-archive": "bun src/stage-calton-archive.ts",
-    "stage:northwest-archive": "bun src/stage-northwest-archive.ts"
+    "stage:northwest-archive": "bun src/stage-northwest-archive.ts",
+    "import:polar": "bun src/import-polar-reconciliation.ts",
+    "capture:polar": "bun src/polar-reconcile.ts",
+    "verify:polar-fence": "bun src/verify-polar-fence.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.4",

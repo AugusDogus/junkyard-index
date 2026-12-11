@@ -1,4 +1,14 @@
 import { killeenDocumentPath } from "./infrastructure/killeen-document.ts";
+import { runInboxTick } from "./alert-inbox/route.ts";
+import { scheduleInbox } from "./alert-inbox/schedule.ts";
+import {
+  inboxCronEnabled,
+  inboxCronEnabledName,
+  inboxKey,
+  inboxKeyName,
+} from "./alert-inbox/settings.ts";
+import { sandboxWebhook, sandboxWebhookKey } from "./subscriptions/polar-shadow.ts";
+import { receiveShadowDelivery } from "./subscriptions/polar-shadow-route.ts";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
 import { AlchemyContext } from "alchemy/AlchemyContext";
@@ -91,12 +101,26 @@ export default Api.make(
 
     const { dev } = yield* AlchemyContext;
 
+    const webhook = yield* sandboxWebhook.pipe(Effect.orDie);
+
+    const inbox = yield* inboxKey.pipe(Effect.orDie);
+
+    const env = {
+      ...(yield* telemetryBindings),
+      [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
+      [inboxCronEnabledName]: String(yield* inboxCronEnabled.pipe(Effect.orDie)),
+    };
+
+    const protectedEnv = Option.isSome(inbox) ? { ...env, [inboxKeyName]: inbox.value } : env;
+
     const props = {
       main: import.meta.url,
       build: workerBuild,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat" as const] },
       workersDev: true,
-      env: { ...(yield* telemetryBindings), [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie) },
+      env: Option.isSome(webhook)
+        ? { ...protectedEnv, [sandboxWebhookKey]: webhook.value }
+        : protectedEnv,
     };
 
     if (dev) return props;
@@ -110,6 +134,7 @@ export default Api.make(
   Effect.gen(function* () {
     const database = yield* requestDatabase;
     const account = yield* Cloudflare.Workers.bindWorker(Account);
+    yield* scheduleInbox(database);
 
     const handle = (caller: "http" | "marketing") =>
       Effect.gen(function* () {
@@ -130,6 +155,8 @@ export default Api.make(
           req.method === "POST" &&
           (path === "/internal/search" || path === "/internal/buyer-search");
 
+        const shadow = req.method === "POST" && path === "/internal/polar/shadow";
+        const inbox = req.method === "POST" && path === "/internal/alerts/test-inbox";
         const matching = req.method === "POST" && path === "/internal/alert-match";
 
         const read = req.method === "GET" || req.method === "HEAD";
@@ -151,6 +178,8 @@ export default Api.make(
           !ready &&
           !searching &&
           !matching &&
+          !inbox &&
+          !shadow &&
           !catalog &&
           !slug &&
           !status
@@ -191,6 +220,25 @@ export default Api.make(
                 }),
               ),
             ),
+          );
+
+        if (inbox)
+          return yield* runInboxTick.pipe(
+            Effect.provide(database),
+            Effect.catch(() =>
+              Effect.succeed(
+                HttpServerResponse.empty({
+                  status: 503,
+                  headers: { "cache-control": "private, no-store" },
+                }),
+              ),
+            ),
+          );
+
+        if (shadow)
+          return yield* receiveShadowDelivery.pipe(
+            Effect.provide(database),
+            Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
           );
 
         const directory = yard
@@ -243,5 +291,5 @@ export default Api.make(
           ),
       }),
     };
-  }),
+  }).pipe(Effect.provide(Cloudflare.Workers.CronEventSourceLive)),
 );
