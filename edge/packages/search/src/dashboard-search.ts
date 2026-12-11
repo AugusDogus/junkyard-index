@@ -2,8 +2,9 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { BuyerAccess } from "./buyer-access.ts";
 import { buyerPagination } from "./buyer-access.ts";
-import { defaultGuestCountRows } from "./default-guest-count.ts";
+import { defaultCountRows } from "./default-count.ts";
 import { expressionFilter } from "./expression-filter.ts";
+import { fullServiceOldestPage } from "./full-service-oldest.ts";
 import { dashboardQuery } from "./dashboard-query.ts";
 import { phraseFields } from "./phrase-index.ts";
 import { GuestPageRows } from "./search-page.ts";
@@ -86,9 +87,6 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
         ),
       );
 
-    if (query.includeBothServices)
-      clauses.push(sql`service IN ('self_service','full_service','both')`);
-
     if (query.upperArrival !== null) clauses.push(sql`arrival_ts <= ${query.upperArrival}`);
 
     if (query.states.length) clauses.push(sql`lower(card->>'state') IN ${sql.in(query.states)}`);
@@ -113,6 +111,11 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
     if (distance && radius !== null)
       clauses.push(sql`${distance} <= ${Math.round(radius * 1609.344)}`);
 
+    const receiptEligible = base.receiptEligible && clauses.length === 0;
+    const combinedServices = sql`service IN ('self_service','full_service','both')`;
+
+    if (query.includeBothServices) clauses.push(combinedServices);
+
     const where = clauses.length
       ? sql`${base.where} ${base.filtered ? sql`AND` : sql`WHERE`} ${sql.and(clauses)}`
       : base.where;
@@ -126,8 +129,10 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
         count(*) FILTER (WHERE service='full_service')::int AS "extraFullServiceCount"`
       : sql`count(*)::int AS "nbHits",0::int AS "extraFullServiceCount"`;
 
+    const yearSort = sort === "year-asc" || sort === "year-desc";
+
     const order = {
-      newest: sql`known DESC,arrival_ts DESC,vin`,
+      newest: spec.sort === "newest" ? base.order : sql`known DESC,arrival_ts DESC,vin`,
       oldest: sql`known DESC,arrival_ts ASC,vin`,
       "year-desc": sql`year DESC,${base.order}`,
       "year-asc": sql`year ASC,${base.order}`,
@@ -144,16 +149,68 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
       page: query.page,
     });
 
+    const offset = pageNumber * hitsPerPage;
+
     const hits = sql`array_to_json(ARRAY(
-      SELECT ${card} FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage} OFFSET ${pageNumber * hitsPerPage}
+      SELECT ${card} FROM search.vehicle ${shown} ORDER BY ${order} LIMIT ${hitsPerPage} OFFSET ${offset}
     ))`;
 
-    const result =
-      params.size === 0 && selfService
-        ? sql`SELECT totals.*, ${hits} AS hits FROM (
-          ${defaultGuestCountRows(sql, access.hiddenSources, sql`SELECT ${counts} FROM search.vehicle ${where}`)}
-        ) totals`
-        : sql`SELECT ${counts}, ${hits} AS hits FROM search.vehicle ${where}`;
+    const exactCounts = sql`SELECT ${counts} FROM search.vehicle ${where}`;
+    let result = sql`SELECT ${counts}, ${hits} AS hits FROM search.vehicle ${where}`;
+
+    if (receiptEligible) {
+      const serviceScope = query.includeBothServices
+        ? combinedServices
+        : spec.service === null
+          ? sql`TRUE`
+          : sql`service IN (${spec.service},'both')`;
+
+      const receiptTotals = selfService
+        ? sql`coalesce(sum(vehicles) FILTER (WHERE ${serviceScope}),0)::int AS "nbHits",
+          coalesce(sum(vehicles) FILTER (WHERE service='full_service'),0)::int AS "extraFullServiceCount"`
+        : sql`coalesce(sum(vehicles) FILTER (WHERE ${serviceScope}),0)::int AS "nbHits",
+          0::int AS "extraFullServiceCount"`;
+
+      const page =
+        sort === "oldest" &&
+        spec.service === "full_service" &&
+        spec.minimumYear === null &&
+        spec.maximumYear === null
+          ? fullServiceOldestPage(sql, access.hiddenSources, offset, hitsPerPage)
+          : hits;
+
+      result = sql`SELECT totals.*, CASE WHEN "nbHits" <= ${offset}::bigint
+        THEN '[]'::json ELSE ${page} END AS hits FROM (
+        ${defaultCountRows(sql, access.hiddenSources, receiptTotals, exactCounts, spec)}
+      ) totals`;
+    } else if (
+      (sort === "newest" || yearSort) &&
+      !distance &&
+      spec.terms.length > 0 &&
+      !query.keywords.exact.length &&
+      !query.keywords.alternatives.length
+    ) {
+      // Walking an ordered index takes about pageSize * relationRows / visibleHits
+      // entries to fill a page. Sort the text candidates when there are fewer.
+      // A stale relation estimate only changes which equivalent page is read.
+      // Year ties use the same keyword and phrase ranking as relevance.
+      const candidateColumns = yearSort
+        ? sql`year,words,make,make_aliases,color,vin,known,arrival_ts,card`
+        : sql`vin,known,arrival_ts,card`;
+
+      result = sql`WITH totals AS MATERIALIZED (${exactCounts})
+        SELECT totals.*, CASE WHEN "nbHits" <= ${offset}::bigint THEN '[]'::json WHEN
+          "nbHits"::bigint * ("nbHits"::bigint + "extraFullServiceCount") <= least("nbHits"::bigint, ${offset}::bigint + ${hitsPerPage}::bigint) *
+            (SELECT reltuples::bigint FROM pg_catalog.pg_class WHERE oid='search.vehicle'::regclass)
+        THEN (
+          WITH candidates AS MATERIALIZED (
+            SELECT ${candidateColumns} FROM search.vehicle ${shown}
+          )
+          SELECT array_to_json(ARRAY(
+            SELECT card FROM candidates ORDER BY ${order} LIMIT ${hitsPerPage} OFFSET ${offset}
+          ))
+        ) ELSE ${hits} END AS hits FROM totals`;
+    }
 
     const [page] = yield* Schema.decodeUnknownEffect(GuestPageRows)(yield* result);
 

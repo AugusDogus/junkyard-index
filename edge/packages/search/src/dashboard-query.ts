@@ -71,8 +71,14 @@ export function dashboardQuery(
     const scoped = paid || url.arrivalWindow ? url.facets : undefined;
     const second = Math.floor(now / 1000);
 
+    const rawSort = url.sort ?? "newest";
+    const sort = searchSort(rawSort);
+
+    if (!sort) return yield* fail("Unknown search sort.");
+
     const spec = yield* Schema.decodeUnknownEffect(GuestSpec)({
       terms: keywords.words,
+      sort: sort === "newest" && query === "" ? sort : undefined,
       makes: [],
       models: [],
       yardNames: scoped?.yards ?? [],
@@ -86,10 +92,6 @@ export function dashboardQuery(
       Effect.mapError(() => fail("The query or filter count exceeds the supported search limits.")),
     );
 
-    const rawSort = url.sort ?? "newest";
-    const sort = searchSort(rawSort);
-
-    if (!sort) return yield* fail("Unknown search sort.");
     const lat = params.get("lat");
     const lng = params.get("lng");
 

@@ -40,6 +40,69 @@ test("ranks exact source-model phrases before split words and broader typo match
   expect(result.hits.map((hit) => hit.vin)).toEqual(records.slice(0, 4).map((card) => card.vin));
 });
 
+test("multi-term pages retain the visible count after the last ranked vehicle", async () => {
+  const access = { tier: "full", hiddenSources: ["allied"] } as const;
+  const visible = records.slice(0, 4).filter((card) => card.source !== "allied");
+  const terms = ["audi", "sq5"];
+
+  for (const page of [0, 1, 2]) {
+    const result = await db.runPromise(
+      searchForBuyer(access, { ...browse, terms, page, hitsPerPage: 2 }),
+    );
+
+    expect(result.nbHits).toBe(visible.length);
+    expect(result.hits.map((card) => card.vin)).toEqual(
+      visible.slice(2 * page, 2 * page + 2).map((card) => card.vin),
+    );
+  }
+});
+
+test("multi-model pages retain phrase rank, card fields and counts beyond the last hit", async () => {
+  const terms = ["audi", "sq5"];
+  const ranked = await db.runPromise(search({ ...browse, terms }));
+  const models = ["SQ5", "S5", "Q5", "sq5"];
+  const expected = ranked.hits.filter((card) => models.includes(String(card.model)));
+
+  expect(expected.length).toBeGreaterThan(2);
+
+  for (const page of [0, 1, 2]) {
+    expect(await db.runPromise(search({ ...browse, terms, models, page, hitsPerPage: 2 }))).toEqual(
+      {
+        nbHits: expected.length,
+        hits: expected.slice(2 * page, 2 * page + 2),
+      },
+    );
+  }
+});
+
+test("a repeated model-list search reads the current card after a listing update", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const spec = { ...browse, models: ["SQ5", "S5"] };
+      const vin = "1TEST000000000001";
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT model_card`;
+          const before = yield* search(spec);
+          const original = before.hits.find((hit) => hit.vin === vin);
+
+          expect(original).toBeDefined();
+          yield* sql`UPDATE search.vehicle SET card = card || '{"trim":"Updated trim"}'::jsonb WHERE vin = ${vin}`;
+          const after = yield* search(spec);
+
+          expect(after.nbHits).toBe(before.nbHits);
+          expect(after.hits).toEqual(
+            before.hits.map((hit) => (hit.vin === vin ? { ...hit, trim: "Updated trim" } : hit)),
+          );
+          yield* sql`ROLLBACK TO SAVEPOINT model_card`;
+        }),
+      );
+    }),
+  );
+});
+
 test("VIN prefixes and full VINs return only matching vehicles", async () => {
   const vin = "1TEST000000000001";
 
@@ -99,6 +162,98 @@ test("buyer grants apply source exclusions before counting, sorting and paging",
 
   expect(full.nbHits).toBe(records.length);
   expect(full.hits.map((r) => r.vin)).toEqual(ordered.slice(100, 200).map((r) => r.vin));
+});
+
+test("newest buyer pages take descending VINs within each arrival tie", async () => {
+  const visible = records
+    .filter((row) => row.source !== "allied")
+    .toSorted(
+      (a, b) =>
+        b.arrivalDateKnown - a.arrivalDateKnown ||
+        b.availableDateTs - a.availableDateTs ||
+        b.vin.localeCompare(a.vin),
+    );
+
+  const access = { tier: "lite", hiddenSources: ["allied"] } as const;
+
+  for (const page of [0, 1]) {
+    const result = await db.runPromise(
+      searchForBuyer(access, { ...browse, sort: "newest", page, hitsPerPage: 24 }),
+    );
+
+    expect(result.nbHits).toBe(visible.length);
+    expect(result.hits.map((row) => row.vin)).toEqual(
+      visible.slice(page * 24, (page + 1) * 24).map((row) => row.vin),
+    );
+  }
+});
+
+test("buyer counts follow source visibility across receipt invalidation and missing receipts", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const access = { tier: "lite", hiddenSources: ["allied", "allied"] } as const;
+      const count = searchForBuyer(access, { ...browse, hitsPerPage: 0 });
+      const unfiltered = search({ ...browse, hitsPerPage: 0 });
+      const visible = records.filter((card) => card.source !== "allied").length;
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT buyer_counts`;
+          expect(yield* count).toEqual({ nbHits: visible, hits: [] });
+          expect(yield* unfiltered).toEqual({ nbHits: records.length, hits: [] });
+          yield* sql`UPDATE search.default_count_receipt SET valid=false,groups=NULL`;
+          yield* sql`DELETE FROM search.vehicle WHERE vin = (
+            SELECT min(vin) FROM search.vehicle WHERE source != 'allied'
+          )`;
+          expect(yield* count).toEqual({ nbHits: visible - 1, hits: [] });
+          expect(yield* unfiltered).toEqual({ nbHits: records.length - 1, hits: [] });
+          yield* sql`DELETE FROM search.default_count_receipt`;
+          expect(yield* count).toEqual({ nbHits: visible - 1, hits: [] });
+          expect(yield* unfiltered).toEqual({ nbHits: records.length - 1, hits: [] });
+          yield* sql`ROLLBACK TO SAVEPOINT buyer_counts`;
+        }),
+      );
+    }),
+  );
+});
+
+test("bounded years exclude unknown and out-of-range vehicles even with a valid count receipt", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const bounded = { ...browse, minimumYear: 1900, maximumYear: 2027, hitsPerPage: 0 };
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT bounded_years`;
+          expect((yield* search(bounded)).nbHits).toBe(records.length);
+
+          for (const year of [null, 1899, 2028]) {
+            yield* sql`UPDATE search.vehicle SET year=${year} WHERE vin='1TEST000000000001'`;
+            expect((yield* search(bounded)).nbHits).toBe(records.length - 1);
+          }
+
+          yield* sql`ROLLBACK TO SAVEPOINT bounded_years`;
+        }),
+      );
+    }),
+  );
+});
+
+test("a single exact make word preserves the filtered count and paid page", async () => {
+  const access = { tier: "lite", hiddenSources: ["allied"] } as const;
+  const spec = { ...browse, makes: ["Toyota", "TOYOTA"], page: 1, hitsPerPage: 10 };
+  const filtered = await db.runPromise(searchForBuyer(access, spec));
+  expect(filtered.hits).toHaveLength(10);
+
+  for (const makes of [spec.makes, ["Toyota", "Ford"]]) {
+    const searched = await db.runPromise(
+      searchForBuyer(access, { ...spec, makes, terms: ["toyota"] }),
+    );
+
+    expect(searched).toEqual(filtered);
+  }
 });
 
 test("generated combinations of facets, year bounds and arrival dates preserve all eligible VINs", async () => {
@@ -288,6 +443,54 @@ test("guest search derives the cap, hides both counts and cards, and keeps free 
   expect(vins.hits.every((row) => String(row.vin).endsWith("2"))).toBe(true);
 });
 
+test("date- and year-sorted keywords preserve inventory, service counts and ties across the guest page boundary", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`ANALYZE search.vehicle`;
+
+      for (const make of ["Audi", "Ford", "Absent"]) {
+        for (const yardTypes of ["all", "self_service", "full_service"] as const) {
+          const matches = records.filter((row) => row.make === make && row.source !== "ipullupull");
+
+          const shown = matches.filter(
+            (row) => yardTypes === "all" || row.yardTypes.includes(yardTypes),
+          );
+
+          for (const sort of ["oldest", "newest", "year-asc", "year-desc"] as const) {
+            const page = yield* searchGuest(
+              new URLSearchParams({ q: make, yardTypes, sort }),
+              checkedSecond * 1000,
+              ["ipullupull"],
+            );
+
+            const direction = sort === "oldest" ? 1 : -1;
+            const yearDirection = { oldest: 0, newest: 0, "year-asc": 1, "year-desc": -1 }[sort];
+
+            const ordered = shown.toSorted(
+              (a, b) =>
+                yearDirection * (a.year - b.year) ||
+                b.arrivalDateKnown - a.arrivalDateKnown ||
+                direction * (a.availableDateTs - b.availableDateTs) ||
+                a.vin.localeCompare(b.vin),
+            );
+
+            expect(page.nbHits).toBe(shown.length);
+            expect(page.extraFullServiceCount).toBe(
+              yardTypes === "self_service"
+                ? matches.filter((row) => row.yardServiceType === "full_service").length
+                : 0,
+            );
+            expect(page.hits.map((row) => row.vin)).toEqual(
+              ordered.slice(0, 24).map((row) => row.vin),
+            );
+          }
+        }
+      }
+    }),
+  );
+});
+
 test("radius requires an origin and malformed coordinates or server-owned grants fail", async () => {
   const query = (raw: string) =>
     db.runPromise(searchGuest(new URLSearchParams(raw), checkedSecond * 1000, []));
@@ -393,6 +596,92 @@ test("default guest counts match the exact vehicle scan with visible or hidden s
   }
 });
 
+test("dashboard count receipts preserve source exclusions, yard scopes and the exact fallback", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const visible = records.filter((row) => row.source !== "allied");
+      const selfService = visible.filter((row) => row.yardTypes.includes("self_service"));
+      const fullService = visible.filter((row) => row.yardTypes.includes("full_service"));
+      const bothServices = visible.filter((row) => row.yardTypes.length > 0);
+      const extra = visible.filter((row) => row.yardServiceType === "full_service").length;
+
+      const queries = [
+        ["sort=oldest&page=1", selfService.length, extra],
+        ["yardTypes=all&page=1", visible.length, 0],
+        ["yardTypes=full_service&page=1", fullService.length, 0],
+        ["yardTypes=self_service,full_service&page=1", bothServices.length, 0],
+        ["yardTypes=all&sources[]=allied", 0, 0],
+      ] as const;
+
+      const read = (query: string) =>
+        searchDashboard(new URLSearchParams(query), checkedSecond * 1000, {
+          tier: "lite",
+          hiddenSources: ["allied"],
+        });
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT stale_facets`;
+          const verified = yield* Effect.forEach(queries, ([query]) => read(query));
+          yield* sql`DELETE FROM search.facet_count WHERE source='ipullupull'`;
+          yield* sql`UPDATE search.default_count_receipt SET valid=false,groups=NULL`;
+          const exact = yield* Effect.forEach(queries, ([query]) => read(query));
+          expect(exact).toEqual(verified);
+          expect(
+            exact.map(({ nbHits, extraFullServiceCount }) => [nbHits, extraFullServiceCount]),
+          ).toEqual(queries.map(([, count, extraCount]) => [count, extraCount]));
+          yield* sql`ROLLBACK TO SAVEPOINT stale_facets`;
+        }),
+      );
+    }),
+  );
+});
+
+test("oldest full-service dashboard pages keep VIN ties across both service and date groups", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT oldest_ties`;
+          yield* sql`UPDATE search.vehicle SET service=CASE WHEN make='Ford' THEN 'both' ELSE 'full_service' END,
+            known=CASE WHEN year<2017 THEN 1 ELSE 0 END, arrival_ts=CASE WHEN year<2018 THEN 100 ELSE 200 END`;
+          yield* sql`UPDATE search.default_count_receipt SET valid=false,groups=NULL`;
+
+          const expected = yield* sql<{
+            vin: string;
+          }>`SELECT vin FROM search.vehicle WHERE source<>'allied'
+            AND service IN ('full_service','both') ORDER BY known DESC,arrival_ts ASC,vin`;
+
+          expect(expected.length).toBeGreaterThan(48);
+
+          for (let page = 0; page <= Math.ceil(expected.length / 24); page++) {
+            const params = new URLSearchParams({
+              yardTypes: "full_service",
+              sort: "oldest",
+              page: String(page),
+            });
+
+            const result = yield* searchDashboard(params, checkedSecond * 1000, {
+              tier: "lite",
+              hiddenSources: ["allied"],
+            });
+
+            expect(result.nbHits).toBe(expected.length);
+            expect(result.hits.map(({ vin }) => vin)).toEqual(
+              expected.slice(page * 24, (page + 1) * 24).map(({ vin }) => vin),
+            );
+          }
+
+          yield* sql`ROLLBACK TO SAVEPOINT oldest_ties`;
+        }),
+      );
+    }),
+  );
+});
+
 test("paid dashboard pages retain every visible VIN in order and honor the catalog facets", async () => {
   const shown = records
     .filter((r) => r.source !== "allied")
@@ -400,7 +689,7 @@ test("paid dashboard pages retain every visible VIN in order and honor the catal
       (a, b) =>
         b.arrivalDateKnown - a.arrivalDateKnown ||
         b.availableDateTs - a.availableDateTs ||
-        a.vin.localeCompare(b.vin),
+        b.vin.localeCompare(a.vin),
     );
 
   const query = (raw: string, tier: "free" | "lite" | "full") =>
@@ -410,6 +699,10 @@ test("paid dashboard pages retain every visible VIN in order and honor the catal
         hiddenSources: ["allied"],
       }),
     );
+
+  const distant = await query("yardTypes=all&q=ford&sort=year-desc&page=100000000", "lite");
+  expect(distant.nbHits).toBeGreaterThan(0);
+  expect(distant.hits).toEqual([]);
 
   for (const tier of ["lite", "full"] as const) {
     const vins = [];
