@@ -2,6 +2,7 @@ import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { readHiddenSources } from "../search-visibility.ts";
 import { readInboxEntitlement } from "./entitlement.ts";
+import { liveDeliveryConfig, liveEmailContext, sendLiveMessages } from "./live-deliver.ts";
 import { decodeRenderAlert, renderInbox, type RenderAlert } from "./render.ts";
 
 const cancellation = Schema.Literals([
@@ -103,7 +104,13 @@ const capture = Effect.fnUntraced(function* (channel: "email" | "discord", nowMs
   }
 
   const hidden = yield* readHiddenSources(nowMs);
-  const messages = renderInbox(channel, valid, hidden, first.group_id);
+  const live = yield* liveDeliveryConfig;
+
+  const emailContext = Option.isSome(live)
+    ? liveEmailContext(first.user_id, live.value)
+    : undefined;
+
+  const messages = renderInbox(channel, valid, hidden, first.group_id, emailContext);
 
   for (const item of messages) {
     const key =
@@ -123,6 +130,8 @@ const capture = Effect.fnUntraced(function* (channel: "email" | "discord", nowMs
         message: "The inbox delivery key was already captured. Reconcile the prior claim.",
       });
   }
+
+  if (Option.isSome(live)) yield* sendLiveMessages(first.user_id, messages, live.value);
 
   yield* finish(ids, "delivered");
 

@@ -1,11 +1,11 @@
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { combineAlerts, type RenderAlert } from "./render-alert.ts";
 import { discordMessage } from "./render-discord.ts";
-import { emailMessage } from "./render-email.ts";
+import { emailMessage, type EmailDeliveryContext } from "./render-email.ts";
 
 export { decodeRenderAlert, type RenderAlert } from "./render-alert.ts";
 
-type RenderedMessage =
+export type RenderedMessage =
   | { channel: "email"; groupId: string; message: ReturnType<typeof emailMessage> }
   | {
       channel: "discord";
@@ -19,13 +19,14 @@ export function renderInbox(
   intents: readonly { id: string; payload: RenderAlert }[],
   hiddenSources: readonly IngestionSource[],
   groupId: string,
+  emailContext?: EmailDeliveryContext,
 ): readonly RenderedMessage[] {
   const alerts = combineAlerts(intents);
 
   if (!alerts.length) return [];
 
   if (channel === "email")
-    return [{ channel, groupId, message: emailMessage(alerts, hiddenSources) }];
+    return [{ channel, groupId, message: emailMessage(alerts, hiddenSources, emailContext) }];
 
   return alerts.map((alert) => ({
     channel,

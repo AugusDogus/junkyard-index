@@ -1,7 +1,10 @@
-import { ByteSize, Effect, Option } from "effect";
+import { ByteSize, Config, Effect, Option, type Redacted } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { applyPolarEvent } from "./polar-apply.ts";
 import { sandboxWebhook, verifyPolarDelivery } from "./polar-shadow.ts";
+
+export const livePolarWebhookKey = "POLAR_WEBHOOK_SECRET";
+export const livePolarWebhook = Config.option(Config.Redacted(livePolarWebhookKey));
 
 const empty = (status: number) =>
   HttpServerResponse.empty({
@@ -9,9 +12,9 @@ const empty = (status: number) =>
     headers: { "cache-control": "private, no-store" },
   });
 
-export const receiveShadowDelivery = Effect.gen(function* () {
-  const secret = yield* sandboxWebhook;
-
+const receiveWithSecret = Effect.fnUntraced(function* (
+  secret: Option.Option<Redacted.Redacted<string>>,
+) {
   if (Option.isNone(secret)) return empty(404);
 
   const request = yield* HttpServerRequest.HttpServerRequest;
@@ -36,3 +39,7 @@ export const receiveShadowDelivery = Effect.gen(function* () {
     Effect.catchTag("PolarConflict", () => Effect.succeed(empty(409))),
   );
 });
+
+export const receiveShadowDelivery = sandboxWebhook.pipe(Effect.flatMap(receiveWithSecret));
+
+export const receiveLivePolarWebhook = livePolarWebhook.pipe(Effect.flatMap(receiveWithSecret));

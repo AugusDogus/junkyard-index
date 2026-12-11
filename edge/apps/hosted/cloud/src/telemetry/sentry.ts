@@ -9,7 +9,10 @@ type Operation =
   | "api.search"
   | "dashboard.render"
   | "account.viewer"
-  | "account.mapPreference";
+  | "account.mapPreference"
+  | "account.handleAuth"
+  | "account.createCheckout"
+  | "account.createPortal";
 
 const knownFailure = Schema.decodeUnknownOption(
   Schema.Struct({

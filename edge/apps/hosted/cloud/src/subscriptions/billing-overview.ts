@@ -10,7 +10,11 @@ const Catalog = Schema.Struct({
   fullMonthly: Schema.NonEmptyString,
   fullAnnual: Schema.NonEmptyString,
   legacyFull: Schema.optional(Schema.NonEmptyString),
+  production: Schema.optional(Schema.Boolean),
 });
+
+const polarBase = (catalog: typeof Catalog.Type) =>
+  catalog.production ? "https://api.polar.sh" : "https://sandbox-api.polar.sh";
 
 const customer = Schema.Struct({
   active_subscriptions: Schema.Array(Schema.Struct({ product_id: Schema.NonEmptyString })),
@@ -54,10 +58,12 @@ export const readBillingOverview = Effect.fnUntraced(function* (
 
   if (new Set(ids).size !== ids.length) return yield* new BillingUnavailable();
 
+  const baseUrl = polarBase(catalog);
+
   const get = (path: string) =>
     Effect.tryPromise({
       try: async (signal) => {
-        const response = await read(new URL(path, "https://sandbox-api.polar.sh"), {
+        const response = await read(new URL(path, baseUrl), {
           headers: { authorization: "Bearer " + catalog.token },
           redirect: "manual",
           signal,
@@ -117,3 +123,107 @@ export const sandboxBillingOverview = (userId: string) =>
     Effect.timeout("5 seconds"),
     Effect.catch(() => Effect.succeed("unavailable" as const)),
   );
+
+const CheckoutResponse = Schema.Struct({ url: Schema.NonEmptyString });
+const PortalResponse = Schema.Struct({ customer_portal_url: Schema.NonEmptyString });
+
+export const createBillingCheckout = Effect.fnUntraced(function* (
+  user: { readonly id: string; readonly email: string },
+  plan: { readonly tier: "lite" | "full"; readonly interval: "monthly" | "annual" },
+  read: (url: URL, init: RequestInit) => Promise<Response> = fetch,
+) {
+  const secret = yield* sandboxBilling;
+
+  if (Option.isNone(secret)) return null;
+
+  const catalog = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Catalog))(
+    Redacted.value(secret.value),
+  ).pipe(Effect.option);
+
+  if (Option.isNone(catalog)) return null;
+
+  const productId =
+    plan.tier === "full"
+      ? plan.interval === "annual"
+        ? catalog.value.fullAnnual
+        : catalog.value.fullMonthly
+      : plan.interval === "annual"
+        ? catalog.value.liteAnnual
+        : catalog.value.liteMonthly;
+
+  const response = yield* Effect.tryPromise({
+    try: async (signal) => {
+      const res = await read(new URL("/v1/checkouts/", polarBase(catalog.value)), {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + catalog.value.token,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          products: [productId],
+          external_customer_id: user.id,
+          customer_email: user.email,
+          success_url: "https://junkyardindex.com/settings/searches?checkout=success",
+        }),
+        redirect: "manual",
+        signal,
+      });
+
+      if (!res.ok) throw new BillingUnavailable();
+
+      return res.json();
+    },
+    catch: () => new BillingUnavailable(),
+  }).pipe(Effect.option);
+
+  if (Option.isNone(response)) return null;
+
+  const decoded = yield* Schema.decodeUnknownEffect(CheckoutResponse)(response.value).pipe(
+    Effect.option,
+  );
+
+  return Option.isSome(decoded) ? decoded.value.url : null;
+});
+
+export const createBillingPortal = Effect.fnUntraced(function* (
+  userId: string,
+  read: (url: URL, init: RequestInit) => Promise<Response> = fetch,
+) {
+  const secret = yield* sandboxBilling;
+
+  if (Option.isNone(secret)) return null;
+
+  const catalog = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Catalog))(
+    Redacted.value(secret.value),
+  ).pipe(Effect.option);
+
+  if (Option.isNone(catalog)) return null;
+
+  const response = yield* Effect.tryPromise({
+    try: async (signal) => {
+      const res = await read(new URL("/v1/customer-sessions/", polarBase(catalog.value)), {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + catalog.value.token,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ external_customer_id: userId }),
+        redirect: "manual",
+        signal,
+      });
+
+      if (!res.ok) throw new BillingUnavailable();
+
+      return res.json();
+    },
+    catch: () => new BillingUnavailable(),
+  }).pipe(Effect.option);
+
+  if (Option.isNone(response)) return null;
+
+  const decoded = yield* Schema.decodeUnknownEffect(PortalResponse)(response.value).pipe(
+    Effect.option,
+  );
+
+  return Option.isSome(decoded) ? decoded.value.customer_portal_url : null;
+});
