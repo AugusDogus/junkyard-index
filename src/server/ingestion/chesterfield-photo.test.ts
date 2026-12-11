@@ -7,9 +7,11 @@ import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
 import sharp from "sharp";
 import {
+  chesterfieldPhotoEvidence,
   chesterfieldPhotoIdentity,
   preserveChesterfieldPhoto,
 } from "./chesterfield-photo";
+import { DonorPhoto } from "./donor-photo";
 import { DonorPhotoStore } from "./donor-photo-store";
 
 const originalFetch = globalThis.fetch;
@@ -58,11 +60,12 @@ test("retains native signatures through the verified redirect and preserves sour
         });
   });
   const store = DonorPhotoStore.memory();
-  const hash = await crawlTraffic.run(new CrawlTraffic(), () =>
+  const photo = await crawlTraffic.run(new CrawlTraffic(), () =>
     Effect.runPromise(preserveChesterfieldPhoto(raw, store, gate, "Fort Lee")),
   );
   expect(requests).toEqual([raw, s3]);
-  expect((await store.load(hash))?.bytes).toEqual(jpeg);
+  if (photo.status !== "preserved") throw new Error("Expected a stored photo");
+  expect((await store.load(photo.hash))?.bytes).toEqual(jpeg);
 });
 
 test("compares stable blob identity without changing published expiry signatures", () => {
@@ -168,10 +171,47 @@ test("reuses an unchanged published photo across fresh runs and fetches a change
   const second = await Effect.runPromise(
     preserveChesterfieldPhoto(reference(), store, gate),
   );
-  expect(second).toBe(first);
+  expect(second).toEqual(first);
   expect(requests).toBe(1);
   await Effect.runPromise(
     preserveChesterfieldPhoto(reference("2026-11-18T07:00:00Z"), store, gate),
   );
   expect(requests).toBe(2);
+});
+
+test("native evidence records provider bytes only within the archive's photo limit", async () => {
+  const original = await DonorPhoto.parse(jpeg);
+  expect(chesterfieldPhotoEvidence(original)).toEqual({
+    kind: "image",
+    bytes: jpeg,
+    mime: "image/jpeg",
+    decoded: original.hash,
+  });
+  // Above 16 MP but within 4 MB: the stored copy is a downscale, while the
+  // evidence is still the provider's exact response.
+  const wide = await sharp({
+    create: { width: 4100, height: 4000, channels: 3, background: "white" },
+  })
+    .jpeg()
+    .toBuffer();
+  const downscaled = await DonorPhoto.parse(wide);
+  expect(downscaled.kind).toBe("downscaled");
+  const evidence = chesterfieldPhotoEvidence(downscaled);
+  expect(evidence?.bytes).toEqual(wide);
+  expect(evidence?.decoded).toBe(DonorPhoto.source(downscaled).hash);
+  // The private archive rejects photo bodies above 4,000,000 bytes, so a
+  // larger source is never sent; that chunk keeps no receipt.
+  const dense = await sharp({
+    create: {
+      width: 2000,
+      height: 1500,
+      channels: 3,
+      background: "gray",
+      noise: { type: "gaussian", mean: 128, sigma: 60 },
+    },
+  })
+    .jpeg({ quality: 100 })
+    .toBuffer();
+  expect(dense.length).toBeGreaterThan(4_000_000);
+  expect(chesterfieldPhotoEvidence(await DonorPhoto.parse(dense))).toBeNull();
 });

@@ -24,11 +24,24 @@ const photos = await Promise.all(
       .toBuffer(),
   ),
 );
+// Shaped like Ogden A035669 on 2026-12-10: a 5712x4284 phone photo published
+// above the 4 MB and 16 MP storage bounds.
+const phonePhoto = await sharp({
+  create: {
+    width: 5712,
+    height: 4284,
+    channels: 3,
+    background: "gray",
+    noise: { type: "gaussian", mean: 128, sigma: 16 },
+  },
+})
+  .jpeg({ quality: 80 })
+  .toBuffer();
 function mockSource(
   options: {
     change?: (body: string, path: string) => string;
     missingPhoto?: boolean;
-    oversizedPhoto?: boolean;
+    largeOgdenPhoto?: "phone" | "beyond download guard" | "metadata twin";
     photoStatus?: number;
     reusedPhoto?: boolean;
   } = {},
@@ -39,18 +52,38 @@ function mockSource(
       const url = new URL(input instanceof Request ? input.url : String(input));
       expect(url.origin).toBe("https://utpap.com");
       requests.push(url.pathname + url.search);
-      // Ogden A035669 on 2026-12-10: a 5712x4284 phone photo published at
-      // 6,437,791 bytes, above the preservation bound.
-      if (url.pathname.endsWith(".jpeg") && options.oversizedPhoto)
-        return url.pathname.includes("Ogden")
-          ? new Response(new Uint8Array(6_437_791), {
+      // Orem publishes the same pixels with an extra JPEG comment segment.
+      if (
+        url.pathname.endsWith(".jpeg") &&
+        options.largeOgdenPhoto === "metadata twin"
+      )
+        return new Response(
+          new Uint8Array(
+            url.pathname.includes("Ogden")
+              ? phonePhoto
+              : Buffer.concat([
+                  phonePhoto.subarray(0, 2),
+                  Buffer.from([0xff, 0xfe, 0x00, 0x07]),
+                  Buffer.from("Orem!"),
+                  phonePhoto.subarray(2),
+                ]),
+          ),
+          { headers: { "Content-Type": "image/jpeg" } },
+        );
+      if (
+        url.pathname.endsWith(".jpeg") &&
+        url.pathname.includes("Ogden") &&
+        options.largeOgdenPhoto
+      )
+        return options.largeOgdenPhoto === "phone"
+          ? new Response(new Uint8Array(phonePhoto), {
+              headers: { "Content-Type": "image/jpeg" },
+            })
+          : new Response(new Uint8Array(1), {
               headers: {
                 "Content-Type": "image/jpeg",
-                "Content-Length": "6437791",
+                "Content-Length": "25000001",
               },
-            })
-          : new Response(new Uint8Array(photos[1] ?? []), {
-              headers: { "Content-Type": "image/jpeg" },
             });
       if (url.pathname.endsWith(".jpeg"))
         return options.missingPhoto || options.photoStatus
@@ -284,8 +317,38 @@ test("Utah fails provided photo transport and storage errors without emitting op
     }),
   ).rejects.toThrow("Local photo storage unavailable");
 });
-test("Utah lists a donor without its photo when the published photo exceeds the preservation bound", async () => {
-  const requests = mockSource({ oversizedPhoto: true });
+test("Utah preserves a downscaled copy of a published photo above the storage bounds", async () => {
+  const requests = mockSource({ largeOgdenPhoto: "phone" });
+  const store = DonorPhotoStore.memory();
+  const result = await complete(1, store);
+  expect(result.cursor.phase).toBe("complete");
+  const ogden = result.vehicles.find((v) => v.stockNumber === "A039820");
+  const hash = ogden?.imageUrl?.split("/api/inventory-photos/")[1];
+  if (!hash) throw new Error("Expected Utah to preserve the large photo");
+  const stored = await store.load(hash);
+  if (!stored) throw new Error("Expected the downscaled photo in storage");
+  const metadata = await sharp(stored.bytes).metadata();
+  expect([metadata.width, metadata.height]).toEqual([2560, 1920]);
+  expect(stored.bytes.length).toBeLessThan(phonePhoto.length);
+  expect(requests.filter((path) => path.endsWith(".jpeg"))).toHaveLength(2);
+  expect(result.warnings.join(" ")).not.toContain("without photos");
+  // A fresh crawl of the same source photo resolves to the same stored image.
+  mockSource({ largeOgdenPhoto: "phone" });
+  const again = await complete(1, DonorPhotoStore.memory());
+  expect(
+    again.vehicles.find((v) => v.stockNumber === "A039820")?.imageUrl,
+  ).toBe(ogden?.imageUrl);
+});
+test("Utah keeps large photos that differ only in metadata as distinct donor images", async () => {
+  mockSource({ largeOgdenPhoto: "metadata twin" });
+  const result = await complete(1);
+  expect(result.cursor.phase).toBe("complete");
+  const urls = result.vehicles.map((v) => v.imageUrl);
+  expect(urls.every((url) => url !== null)).toBe(true);
+  expect(new Set(urls).size).toBe(2);
+});
+test("Utah lists a donor without its photo only beyond the download guard", async () => {
+  const requests = mockSource({ largeOgdenPhoto: "beyond download guard" });
   const result = await complete(1);
   expect(result.cursor.phase).toBe("complete");
   expect(
@@ -296,6 +359,7 @@ test("Utah lists a donor without its photo when the published photo exceeds the 
   ]);
   expect(requests.filter((path) => path.endsWith(".jpeg"))).toHaveLength(2);
   expect(result.warnings.join(" ")).toContain("A039820");
+  expect(result.warnings.join(" ")).toContain("download bound");
 });
 test("Utah preserves provided photos when optional colors are unknown", async () => {
   const requests = mockSource({

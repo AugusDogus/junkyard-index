@@ -10,7 +10,7 @@ import { fetchCrawlDocument } from "./crawl-traffic";
 import type { ChesterfieldYardName } from "./chesterfield-donor";
 import { Effect } from "effect";
 import { z } from "zod";
-import { DonorPhoto } from "./donor-photo";
+import { DonorPhoto, DonorPhotoOversized } from "./donor-photo";
 import type { DonorPhotoStore } from "./donor-photo-store";
 import type { ProviderRequestGate } from "./provider-http-client";
 
@@ -57,6 +57,23 @@ export function chesterfieldPhotoIdentity(raw: string): string | null {
   }
 }
 
+/** The private native archive accepts photo bodies up to 4,000,000 bytes. */
+const archivedPhotoBytes = 4_000_000;
+
+/** Native evidence is the provider's exact response, never a downscale. A
+ * larger source is not sent, so its chunk keeps no evidence receipt. */
+export function chesterfieldPhotoEvidence(photo: DonorPhoto) {
+  const source = DonorPhoto.source(photo);
+  return source.bytes.length > archivedPhotoBytes
+    ? null
+    : {
+        kind: "image" as const,
+        bytes: source.bytes,
+        mime: source.mime,
+        decoded: source.hash,
+      };
+}
+
 function allowedHop(url: URL): boolean {
   return (
     url.protocol === "https:" &&
@@ -68,6 +85,12 @@ function allowedHop(url: URL): boolean {
       url.hostname === "cap-uploads-production.s3.amazonaws.com")
   );
 }
+
+export type ChesterfieldPhoto =
+  | { status: "preserved"; hash: string }
+  /** Beyond the shared download, decode or re-encode guard: list the donor
+   * without its photo. Large photos within the guards are downscaled. */
+  | { status: "oversized"; detail: string };
 
 /** Fetch only published URLs through verified hosts. Never synthesize a renewal. */
 export function preserveChesterfieldPhoto(
@@ -93,7 +116,7 @@ export function preserveChesterfieldPhoto(
     });
     if (cached !== null) {
       recordCached(donor, cached);
-      return cached;
+      return { status: "preserved", hash: cached } satisfies ChesterfieldPhoto;
     }
     let current = new URL(raw);
     for (let hop = 0; hop < 4; hop++) {
@@ -139,13 +162,16 @@ export function preserveChesterfieldPhoto(
                 });
               return { kind: "redirect" as const, next };
             }
-            const photo = await DonorPhoto.read(response);
-            recordNative(read, {
-              kind: "image",
-              bytes: photo.bytes,
-              mime: photo.mime,
-              decoded: photo.hash,
-            });
+            let photo: DonorPhoto;
+            try {
+              photo = await DonorPhoto.read(response);
+            } catch (cause) {
+              if (cause instanceof DonorPhotoOversized)
+                return { kind: "oversized" as const, detail: cause.message };
+              throw cause;
+            }
+            const evidence = chesterfieldPhotoEvidence(photo);
+            if (evidence) recordNative(read, evidence);
             return { kind: "photo" as const, photo };
           },
           catch: (cause) =>
@@ -153,6 +179,11 @@ export function preserveChesterfieldPhoto(
         }),
       );
       if (result.kind === "redirect") current = result.next;
+      else if (result.kind === "oversized")
+        return {
+          status: "oversized",
+          detail: result.detail,
+        } satisfies ChesterfieldPhoto;
       else {
         const hash = yield* Effect.tryPromise({
           try: () => photoStoreOperation(() => store.save(result.photo.bytes)),
@@ -162,7 +193,7 @@ export function preserveChesterfieldPhoto(
         if (hash !== result.photo.hash)
           return yield* Effect.fail(
             new Error(
-              "Chesterfield preserved photo differs from the source bytes",
+              "Chesterfield preserved photo differs from the parsed bytes",
             ),
           );
         yield* Effect.tryPromise({
@@ -170,7 +201,7 @@ export function preserveChesterfieldPhoto(
           catch: (cause) =>
             cause instanceof Error ? cause : new Error(String(cause)),
         });
-        return hash;
+        return { status: "preserved", hash } satisfies ChesterfieldPhoto;
       }
     }
     return yield* Effect.fail(

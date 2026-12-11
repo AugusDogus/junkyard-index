@@ -32,6 +32,18 @@ const photos = await Promise.all(
       .toBuffer(),
   ),
 );
+// A 24 MP phone photo above the 4 MB and 16 MP storage bounds.
+const phonePhoto = await sharp({
+  create: {
+    width: 6000,
+    height: 4000,
+    channels: 3,
+    background: "gray",
+    noise: { type: "gaussian", mean: 128, sigma: 16 },
+  },
+})
+  .jpeg({ quality: 80 })
+  .toBuffer();
 const donors = ["Fort Lee", "Richmond", "Southside"].map(
   (yard, index): ChesterfieldRecord => {
     const signed = (pur: string) =>
@@ -72,6 +84,7 @@ function mockInventory(
       modelId: string | null,
     ) => ChesterfieldRecord[];
     samePhotos?: boolean;
+    largeFortLeePhoto?: "phone" | "beyond download guard";
   } = {},
 ) {
   const requests: string[] = [];
@@ -89,6 +102,17 @@ function mockInventory(
               chesterfieldPhotoIdentity(url.href),
           ),
         );
+        if (index === 0 && options.largeFortLeePhoto === "phone")
+          return new Response(new Uint8Array(phonePhoto), {
+            headers: { "content-type": "image/jpeg" },
+          });
+        if (index === 0 && options.largeFortLeePhoto)
+          return new Response(new Uint8Array(1), {
+            headers: {
+              "content-type": "image/jpeg",
+              "content-length": "25000001",
+            },
+          });
         const photo = photos[options.samePhotos ? 0 : index];
         if (!photo) throw new Error("Unknown donor photo in test");
         return new Response(new Uint8Array(photo), {
@@ -257,6 +281,44 @@ test("photo failure preserves the input cursor and prevents accepted output", as
   ).rejects.toThrow("published inventory is preserved");
   expect(cursor).toEqual(ChesterfieldCursor.initial);
   expect(vehicles).toHaveLength(0);
+});
+
+test("stores a downscaled copy of a photo above the storage bounds", async () => {
+  mockInventory({ largeFortLeePhoto: "phone" });
+  const store = DonorPhotoStore.memory();
+  const vehicles: ChesterfieldCanonicalVehicle[] = [];
+  const result = await run(ChesterfieldCursor.initial, store, vehicles, 32);
+  expect(result.status).toBe("complete");
+  expect(vehicles).toHaveLength(3);
+  const fortLee = vehicles.find((v) => v.stockNumber === donors[0]?.stock);
+  const hash = fortLee?.imageUrl?.split("/api/inventory-photos/")[1];
+  if (!hash) throw new Error("Expected Chesterfield to preserve the photo");
+  const stored = await store.load(hash);
+  if (!stored) throw new Error("Expected the downscaled photo in storage");
+  const metadata = await sharp(stored.bytes).metadata();
+  expect([metadata.width, metadata.height]).toEqual([2560, 1707]);
+  expect(result.warnings.join(" ")).not.toContain("without photos");
+});
+
+test("lists a donor without its photo only beyond the download guard", async () => {
+  mockInventory({ largeFortLeePhoto: "beyond download guard" });
+  const vehicles: ChesterfieldCanonicalVehicle[] = [];
+  const result = await run(
+    ChesterfieldCursor.initial,
+    DonorPhotoStore.memory(),
+    vehicles,
+    32,
+  );
+  expect(result.status).toBe("complete");
+  expect(result.accounting?.recordsRejected).toBe(0);
+  expect(
+    vehicles.map((v) => [v.stockNumber, v.imageUrl !== null]).sort(),
+  ).toEqual([
+    ["000000085373", false],
+    ["000000085374", true],
+    ["000000085375", true],
+  ]);
+  expect(result.warnings.join(" ")).toContain("download bound");
 });
 
 test("missing optional metadata emits null and requires no photo requests", async () => {

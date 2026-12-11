@@ -70,6 +70,11 @@ Absent, placeholder, malformed, ambiguous or mismatched optional photo reference
 become null without a photo request. A valid stock-bound photo URL still requires
 successful preservation. HTTP failures, invalid response bodies and storage errors
 abort the chunk without returning an advanced checkpoint or accepting reconciliation.
+A well-formed photo above 4 MB or 16 million pixels is downscaled to 2560 px on the
+long edge and the stored copy is hashed, so a re-crawl of the same source photo
+resolves to the same stored image. Only a body above 25 MB, an image above 100
+million pixels or a downscale still above 4 MB lists the donor without a photo,
+with a run warning naming the stock.
 
 Original XML capture was 02:29:48Z, photos were captured at 02:31:56-02:35:56Z
 with two earlier controls reused, and bounded XML rereads at 02:57:27Z were

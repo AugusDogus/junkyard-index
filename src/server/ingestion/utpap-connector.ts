@@ -285,7 +285,7 @@ export function streamUtpapInventoryWithRequestGate<E, R>(
           ? [
               "Utah listed " +
                 oversizedPhotos.length +
-                " donors without photos because their published images exceed the preservation bound: " +
+                " donors without photos because their published images exceed the download, decode or re-encode guard: " +
                 oversizedPhotos.join("; ") +
                 ".",
             ]
