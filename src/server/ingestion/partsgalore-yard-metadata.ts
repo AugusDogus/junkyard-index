@@ -2,6 +2,8 @@ import type { Yard } from "~/lib/yard";
 
 export type PartsGaloreYard = Yard & { source: "partsgalore" };
 
+export const PARTSGALORE_INVENTORY_URL = "https://parts-galore.com/inventory/";
+
 // Verified 2026-09-15: https://parts-galore.com/contact/ supplies address/phone
 // and a Google Maps embed for 0x8824d124792fbb4f:0xb02a1194b62a4d48.
 // Its embed response identifies Parts Galore at [42.448375,-83.00895]. These
