@@ -61,6 +61,8 @@ import { createPypCrawlLedger } from "./migrations/pyp-crawl-ledger.ts";
 import { createVehicleObservation } from "./migrations/vehicle-observation.ts";
 import { createIngestionSourceDay } from "./migrations/ingestion-source-day.ts";
 import { indexSearchGeoCoords } from "./migrations/search-geo-bbox.ts";
+import { indexSearchLowerMake } from "./migrations/search-lower-make-index.ts";
+import { indexSearchLowerMakeCover } from "./migrations/search-lower-make-cover.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -109,6 +111,8 @@ const migrate = PgMigrator.run({
     "43_packed_search_cards": addPackedSearchCards,
     "44_ingestion_source_day": createIngestionSourceDay,
     "45_search_geo_bbox": indexSearchGeoCoords,
+    "46_search_lower_make_index": indexSearchLowerMake,
+    "47_search_lower_make_cover": indexSearchLowerMakeCover,
   }),
 });
 
