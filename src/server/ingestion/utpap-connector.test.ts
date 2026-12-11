@@ -297,6 +297,42 @@ test("Utah lists a donor without its photo when the published photo exceeds the 
   expect(requests.filter((path) => path.endsWith(".jpeg"))).toHaveLength(2);
   expect(result.warnings.join(" ")).toContain("A039820");
 });
+test("Utah checkpoints a yard paused after a donor listed without its oversized photo", async () => {
+  const stocks = ["A039820", "A039821"];
+  const requests = mockSource({
+    oversizedPhoto: true,
+    change: (body, path) =>
+      path === "/1064_inventory.xml"
+        ? utpapTestXml(
+            stocks.map((stock, i) => ({
+              ...utpapTestRecord,
+              STOCKNUMBER: stock,
+              VIN: "2HNYD18664H50409" + i,
+            })),
+          )
+        : path === "/search-inventory_ogden.php"
+          ? body.replace(
+              /<tr><td>.*<\/tr>/,
+              stocks
+                .map(
+                  (stock) =>
+                    utpapTestPage({ stock }).match(/<tr><td>.*<\/tr>/)?.[0],
+                )
+                .join(""),
+            )
+          : body,
+  });
+  const result = await complete(1);
+  expect(result.cursor.phase).toBe("complete");
+  expect(
+    result.vehicles.map((v) => [v.stockNumber, v.imageUrl !== null]),
+  ).toEqual([
+    ["A039820", false],
+    ["A039821", false],
+    ["K039846", true],
+  ]);
+  expect(requests.filter((path) => path.endsWith(".jpeg"))).toHaveLength(3);
+});
 test("Utah preserves provided photos when optional colors are unknown", async () => {
   const requests = mockSource({
     change: (body, path) =>

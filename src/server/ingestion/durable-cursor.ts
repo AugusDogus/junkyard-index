@@ -109,8 +109,27 @@ type DurableCursorDefinition<Cursor extends SourceCursor> = {
   serialize: (cursor: Cursor) => string;
 };
 
-function invalidCursor(source: IngestionSource, value: string): Error {
-  return new Error(`Invalid ${source} ingestion cursor: ${value}`);
+// Checkpoints can hold whole catalogs; run errors are stored, so keep them
+// bounded and point at the failed checks instead of the full payload.
+const CURSOR_ERROR_PREVIEW = 500;
+
+function invalidCursor(
+  source: IngestionSource,
+  value: string,
+  issues: readonly z.ZodIssue[] = [],
+): Error {
+  const preview =
+    value.length > CURSOR_ERROR_PREVIEW
+      ? `${value.slice(0, CURSOR_ERROR_PREVIEW)}... (${value.length} characters)`
+      : value;
+  const failed = issues
+    .slice(0, 3)
+    .map((issue) => `${issue.path.join(".") || "cursor"}: ${issue.message}`)
+    .join("; ");
+  return new Error(
+    `Invalid ${source} ingestion cursor: ${preview}` +
+      (failed ? `. Failed checks: ${failed}` : ""),
+  );
 }
 
 function parseWithSchema<Cursor extends SourceCursor>(
@@ -120,7 +139,8 @@ function parseWithSchema<Cursor extends SourceCursor>(
   serializedValue: string,
 ): Cursor {
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw invalidCursor(source, serializedValue);
+  if (!parsed.success)
+    throw invalidCursor(source, serializedValue, parsed.error.issues);
   return parsed.data;
 }
 

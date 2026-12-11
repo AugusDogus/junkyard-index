@@ -162,6 +162,7 @@ export function streamUtpapInventoryWithRequestGate<E, R>(
           accounting.recordsProcessed++;
           let vehicle: UtpapCanonicalVehicle | null = null;
           let hashes = cursor.hashes;
+          let donors = cursor.donors;
           if (parsedDonor.status === "available") {
             if (parsedDonor.donor.photoUrl === null) {
               vehicle = transformUtpapDonor(
@@ -180,6 +181,12 @@ export function streamUtpapInventoryWithRequestGate<E, R>(
               if (photo.status === "oversized") {
                 oversizedPhotos.push(
                   entry.record.STOCKNUMBER + " (" + photo.detail + ")",
+                );
+                // The checkpoint accounts photos from its donors, so record
+                // this donor as photoless, matching what was emitted.
+                const at = cursor.index;
+                donors = donors.map((donor, i) =>
+                  i === at ? { ...donor, photo: null } : donor,
                 );
                 vehicle = transformUtpapDonor(
                   { ...parsedDonor.donor, photoUrl: null },
@@ -249,7 +256,16 @@ export function streamUtpapInventoryWithRequestGate<E, R>(
                     },
                   }
                 : { source: "utpap", phase: "complete" };
-          } else cursor = { ...cursor, index, rejected, emitted, vins, hashes };
+          } else
+            cursor = {
+              ...cursor,
+              donors,
+              index,
+              rejected,
+              emitted,
+              vins,
+              hashes,
+            };
           break;
         }
       }

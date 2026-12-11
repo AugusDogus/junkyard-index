@@ -543,6 +543,26 @@ describe("durable ingestion cursors", () => {
     );
   });
 
+  test("bounds rejected cursor errors and names the failed check", () => {
+    const wire = JSON.stringify({
+      ...DURABLE_SOURCE_DEFINITIONS.utpap.initialCursor,
+      history: { vins: [], hashes: [] },
+      padding: "x".repeat(400_000),
+    });
+    let message = "";
+    try {
+      parseDurableSourceCursor("utpap", wire);
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toStartWith(
+      'Invalid utpap ingestion cursor: {"source":"utpap"',
+    );
+    expect(message).toContain(wire.length + " characters");
+    expect(message).toContain("padding");
+    expect(message.length).toBeLessThan(2_000);
+  });
+
   test("round trips a Row52 cursor with its active yard group", () => {
     const cursor = {
       source: "row52" as const,
