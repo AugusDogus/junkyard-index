@@ -16,7 +16,7 @@ export const candidateRequest = Effect.gen(function* () {
 
   // The bearer credential belongs only to this project-owned workers.dev deployment.
   if (
-    !/^https:\/\/junkyard-index-rewrite-api-parallel-[a-z0-9]+\.augusdogus\.workers\.dev$/u.test(
+    !/^https:\/\/junkyard-index-rewrite-api-(?:parallel|production)-[a-z0-9]+\.augusdogus\.workers\.dev$/u.test(
       origin,
     )
   )

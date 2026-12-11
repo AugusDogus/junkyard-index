@@ -140,7 +140,7 @@ export default DailyIngestion.make(
       name: "junkyard-index-daily-ingestion",
       main: import.meta.url,
       build: workerBuild,
-      workersDev: false,
+      workersDev: true,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
       env,
     };
