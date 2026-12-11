@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 
 // Node's native fetch supplies Undici diagnostics. The fixture permits
 // only the owned Central URL, and routes every socket to local TLS.
-test("certifies Central's winning cursor, without extra sends or changes with capture disabled", () => {
+test("certifies Central's winning cursor and attributes each send to Franklin with capture on or off", () => {
   const script = `
     import assert from "node:assert/strict";
     import { execFileSync } from "node:child_process";
@@ -15,6 +15,8 @@ test("certifies Central's winning cursor, without extra sends or changes with ca
     import { Agent } from "undici";
     import { Effect } from "effect";
     import { CentralCursor } from "./src/server/ingestion/central-cursor.ts";
+    import { observeCrawlHttp } from "./src/server/ingestion/crawl-http-observer.ts";
+    import { CrawlTraffic, crawlTraffic } from "./src/server/ingestion/crawl-traffic.ts";
     import { streamCentralInventoryWithRequestGate } from "./src/server/ingestion/central-connector.ts";
     import { CENTRAL_MAKES, CENTRAL_ORIGIN, CENTRAL_ROOT } from "./src/server/ingestion/central-yard-metadata.ts";
     import { centralFixtureDirectory, centralFixtureMake, centralFixtureModel, centralFixtureModelPage, centralFixtureRecord, centralFixtureRoot } from "./src/server/ingestion/central-test-fixtures.ts";
@@ -67,8 +69,10 @@ test("certifies Central's winning cursor, without extra sends or changes with ca
     const store=async(pathname,compressed)=>{segments.push({pathname,compressed});};
     const initial=CentralCursor.serialize(CentralCursor.initial);
     const gate=request=>request;
+    observeCrawlHttp();
     async function crawl(enabled){
       const first=received.length;
+      const traffic = new CrawlTraffic();
       let cursor=CentralCursor.initial, offset=0, vehicles=[];
       for(let i=0;cursor.phase!=="complete";i++){
         assert(i<8);
@@ -78,10 +82,16 @@ test("certifies Central's winning cursor, without extra sends or changes with ca
           startCursor:cursor, maxPages:2, now:()=>Date.parse("2026-12-02T12:00:00Z"),
           onBatch:(batch)=>Effect.sync(()=>{vehicles=batch;}),
         },gate));
-        const result=await (collect?collect.run(execute):execute());
+        const result = await crawlTraffic.run(traffic, () => collect ? collect.run(execute) : execute());
         cursor=result.cursor;
         await collect?.checkpoint({before,after:CentralCursor.serialize(cursor),pagesBefore:offset,pagesAfter:offset+result.pagesProcessed,snapshotSha256:ordinaryProviderSnapshotDigest(cursor.phase==="complete"?vehicles:[],result.observedVins)});
         offset+=result.pagesProcessed;
+      }
+      const rows = traffic.rows();
+      assert.equal(rows.reduce((total, row) => total + row.count, 0), received.length - first);
+      for (const row of rows) {
+        assert.equal(row.host, "centralautoliq.com");
+        assert.equal(row.yard, "franklin");
       }
       return {vehicles,pages:offset,terminal:CentralCursor.serialize(cursor),targetOrder:received.slice(first)};
     }
@@ -97,7 +107,12 @@ test("certifies Central's winning cursor, without extra sends or changes with ca
       assert.equal(segments.length,4);
       const oracle={source:"central",origin:CENTRAL_ORIGIN,runId:step.runId,startCursor:initial,terminalCursor:actual.terminal,pages:actual.pages};
       const archive=compileOrdinaryProviderArchive(oracle,segments);
-      assert.deepEqual(archive.documents, actual.targetOrder.map(target=>({target,document:pages.get(target)})));
+      // Older ordinary producers omit the optional archive yard.
+      const documents = archive.documents.map(({ yard, ...document }) => {
+        if (yard !== undefined) assert.equal(yard, "franklin");
+        return document;
+      });
+      assert.deepEqual(documents, actual.targetOrder.map(target=>({target,document:pages.get(target)})));
       assert.equal(archive.checkpoints.at(-1).checkpoint.snapshotSha256, ordinaryProviderSnapshotDigest(actual.vehicles,[]));
       assert.throws(()=>compileOrdinaryProviderArchive(oracle,segments.slice(1)),/gap/);
       assert.throws(()=>compileOrdinaryProviderArchive(oracle,[...segments,segments[0]]),/gap|conflicting/);

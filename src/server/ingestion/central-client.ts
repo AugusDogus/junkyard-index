@@ -10,6 +10,7 @@ import { fetchProviderBody } from "./provider-http-client";
 import {
   CENTRAL_MAKES,
   CENTRAL_ROOT,
+  CENTRAL_YARD,
   centralBrowsePath,
 } from "./central-yard-metadata";
 
@@ -83,6 +84,7 @@ export function fetchCentralPage(url: string) {
     return fetchProviderBody({
       url,
       receipt: true,
+      yard: CENTRAL_YARD.code,
       context: "Central " + url,
       redirect: "manual",
       headers: { "User-Agent": "Mozilla/5.0", Accept: "text/html" },
