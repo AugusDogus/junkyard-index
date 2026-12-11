@@ -1,4 +1,4 @@
-import { distanceMeters } from "./search-distance.ts";
+import { distanceMeters, radiusBoundingBox } from "./search-distance.ts";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { BuyerAccess } from "./buyer-access.ts";
@@ -103,8 +103,11 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
     const distance =
       origin && (radius !== null || sort === "distance") ? distanceMeters(sql, origin) : null;
 
-    if (distance && radius !== null)
-      clauses.push(sql`${distance} <= ${Math.round(radius * 1609.344)}`);
+    if (distance && origin && radius !== null) {
+      const meters = Math.round(radius * 1609.344);
+      clauses.push(radiusBoundingBox(sql, { lat: origin.lat, lng: origin.lng, meters }));
+      clauses.push(sql`${distance} <= ${meters}`);
+    }
 
     const receiptEligible = base.receiptEligible && clauses.length === 0;
     const combinedServices = sql`service IN ('self_service','full_service','both')`;
