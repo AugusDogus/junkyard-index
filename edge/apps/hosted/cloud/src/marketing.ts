@@ -116,8 +116,106 @@ const serve = Effect.fnUntraced(function* (
 ) {
   const path = url.pathname;
   const env = yield* Cloudflare.WorkerEnvironment;
+  const productionWrites = stage === "production" && env.JUNKYARD_PRODUCTION_WRITES === "true";
 
   if (path === "/api/buyer-telemetry") return yield* buyerTelemetryResponse;
+
+  if (productionWrites && (path === "/api/webhooks/polar" || path === "/api/auth/polar/webhooks")) {
+    if (request.method !== "POST")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "POST" } });
+
+    const body = yield* request.arrayBuffer.pipe(Effect.mapError(() => new AssetUnavailable()));
+
+    const headers = new Headers();
+
+    for (const key of ["content-type", "webhook-id", "webhook-signature", "webhook-timestamp"]) {
+      const value = request.headers[key];
+
+      if (value !== undefined) headers.set(key, value);
+    }
+
+    return HttpServerResponse.fromWeb(
+      yield* api.readInventory(
+        new Request(url, { method: "POST", headers, body, redirect: "manual" }),
+      ),
+    );
+  }
+
+  if (productionWrites && path.startsWith("/api/auth/")) {
+    const headers = new Headers();
+
+    for (const [key, value] of Object.entries(request.headers)) {
+      if (value !== undefined) headers.set(key, value);
+    }
+
+    const body =
+      request.method === "GET" || request.method === "HEAD"
+        ? undefined
+        : yield* request.arrayBuffer.pipe(Effect.mapError(() => new AssetUnavailable()));
+
+    return HttpServerResponse.fromWeb(
+      yield* account.handleAuth(
+        new Request(url, {
+          method: request.method,
+          headers,
+          body: body ?? null,
+          redirect: "manual",
+        }),
+      ),
+    );
+  }
+
+  if (productionWrites && path === "/api/dashboard/billing-checkout") {
+    if (request.method !== "POST")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "POST" } });
+
+    if (request.headers.origin !== url.origin) return HttpServerResponse.empty({ status: 403 });
+    const cookie = sessionCookie(request.headers.cookie);
+
+    if (!cookie) return HttpServerResponse.empty({ status: 401 });
+
+    const body = yield* request.json.pipe(Effect.option);
+
+    const plan = Option.flatMap(body, (raw) =>
+      Schema.decodeUnknownOption(
+        Schema.Struct({
+          tier: Schema.Literals(["lite", "full"]),
+          interval: Schema.Literals(["monthly", "annual"]),
+        }),
+      )(raw),
+    );
+
+    if (Option.isNone(plan)) return HttpServerResponse.empty({ status: 400 });
+
+    const checkoutUrl = yield* account.createCheckout(cookie, plan.value.tier, plan.value.interval);
+
+    return checkoutUrl
+      ? yield* HttpServerResponse.json({ url: checkoutUrl })
+      : HttpServerResponse.empty({ status: 503 });
+  }
+
+  if (
+    productionWrites &&
+    (path === "/api/dashboard/billing-portal" || path === "/settings/billing")
+  ) {
+    const cookie = sessionCookie(request.headers.cookie);
+
+    if (!cookie)
+      return path === "/settings/billing"
+        ? HttpServerResponse.empty({
+            status: 307,
+            headers: { location: "/auth/sign-in?returnTo=%2Fsettings%2Fbilling" },
+          })
+        : HttpServerResponse.empty({ status: 401 });
+
+    const portalUrl = yield* account.createPortal(cookie);
+
+    if (!portalUrl) return HttpServerResponse.empty({ status: 503 });
+
+    return path === "/settings/billing"
+      ? HttpServerResponse.empty({ status: 307, headers: { location: portalUrl } })
+      : yield* HttpServerResponse.json({ url: portalUrl });
+  }
 
   const proofPath = killeenDocumentPath(path);
 
@@ -157,9 +255,25 @@ const serve = Effect.fnUntraced(function* (
     )
       return HttpServerResponse.empty({ status: 401 });
   } else {
-    if (request.method !== "GET" && request.method !== "HEAD")
-      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
     const route = path.endsWith("/") && path !== "/" ? path.slice(0, -1) : path;
+
+    const productionWriteRoute =
+      productionWrites &&
+      (route === "/api/dashboard/saved-searches" ||
+        route === "/api/dashboard/billing-overview" ||
+        route === "/api/contact" ||
+        route === "/api/request-yard" ||
+        route === "/api/forms/email" ||
+        route === "/unsubscribe" ||
+        route === "/api/unsubscribe" ||
+        route === "/api/unsubscribe-all" ||
+        route === "/subscribe" ||
+        route === "/settings/searches" ||
+        /^\/saved-searches\/[^/]+\/edit$/u.test(route) ||
+        AuthPage.fromPath(route) !== null);
+
+    if (!productionWriteRoute && request.method !== "GET" && request.method !== "HEAD")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
 
     if (stage === "verification") {
       const destination = rehearsalOwner(url);
@@ -171,7 +285,7 @@ const serve = Effect.fnUntraced(function* (
         });
     }
 
-    if (!isBuyerRead(route, routes)) {
+    if (!productionWriteRoute && !isBuyerRead(route, routes)) {
       if (
         path.startsWith("/api/") ||
         path.startsWith("/internal/") ||
@@ -192,7 +306,7 @@ const serve = Effect.fnUntraced(function* (
   if (path === "/api/dashboard/saved-searches") return yield* savedSearchResponse(account);
 
   if (path === "/api/contact" || path === "/api/request-yard" || path === "/api/forms/email")
-    return yield* formResponse(path, account);
+    return yield* formResponse(path, account, productionWrites);
 
   if (path === "/unsubscribe" || path === "/api/unsubscribe" || path === "/api/unsubscribe-all") {
     const assets = yield* decodeBinding(env.ASSETS);
@@ -241,7 +355,10 @@ const serve = Effect.fnUntraced(function* (
 
   if (subscribe || billingRequest) {
     // The rehearsal's checkout handoff must never point buyers back to the same origin.
-    if (["junkyardindex.com", "www.junkyardindex.com"].includes(url.hostname.replace(/\.$/u, "")))
+    if (
+      !productionWrites &&
+      ["junkyardindex.com", "www.junkyardindex.com"].includes(url.hostname.replace(/\.$/u, ""))
+    )
       return HttpServerResponse.empty({ status: 503 });
 
     if (billingRequest && request.method !== "GET")

@@ -3,19 +3,31 @@ import { arrivalLabel } from "@junkyard-index/inventory/search-card";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { destination, type RenderAlert, type RenderVehicle } from "./render-alert.ts";
 
-// The inbox cannot mint working unsubscribe credentials or address a real account.
-const origin = "https://test-inbox.invalid";
-const unsubscribeKey = "junkyard-test-inbox-fixture";
-const manage = origin + "/settings/searches";
-const accountAlias = "test-inbox-recipient";
+export interface EmailDeliveryContext {
+  readonly origin: string;
+  readonly unsubscribeKey: string;
+  readonly accountId: string;
+}
 
-function unsubscribe(searchId: string, target: "page" | "search" | "account") {
-  const id = target === "account" ? accountAlias : searchId;
+const defaultEmailContext: EmailDeliveryContext = {
+  origin: "https://test-inbox.invalid",
+  unsubscribeKey: "junkyard-test-inbox-fixture",
+  accountId: "test-inbox-recipient",
+};
+
+function unsubscribe(
+  searchId: string,
+  target: "page" | "search" | "account",
+  context: EmailDeliveryContext,
+) {
+  const id = target === "account" ? context.accountId : searchId;
 
   const key =
     target === "account"
-      ? createHmac("sha256", unsubscribeKey).update("junkyard-index:user-unsubscribe:key").digest()
-      : unsubscribeKey;
+      ? createHmac("sha256", context.unsubscribeKey)
+          .update("junkyard-index:user-unsubscribe:key")
+          .digest()
+      : context.unsubscribeKey;
 
   const token = createHmac("sha256", key).update(id).digest("hex");
 
@@ -25,7 +37,7 @@ function unsubscribe(searchId: string, target: "page" | "search" | "account") {
     page: "/unsubscribe",
   }[target];
 
-  return origin + path + "?id=" + encodeURIComponent(id) + "&token=" + token;
+  return context.origin + path + "?id=" + encodeURIComponent(id) + "&token=" + token;
 }
 
 const esc = (v: string) =>
@@ -106,7 +118,12 @@ function vehicleLines(v: RenderVehicle, hidden: readonly IngestionSource[]): Seg
   return out;
 }
 
-export function emailMessage(alerts: readonly RenderAlert[], hidden: readonly IngestionSource[]) {
+export function emailMessage(
+  alerts: readonly RenderAlert[],
+  hidden: readonly IngestionSource[],
+  context: EmailDeliveryContext = defaultEmailContext,
+) {
+  const manage = context.origin + "/settings/searches";
   const first = alerts[0];
 
   if (!first) throw Error("An email digest requires an eligible saved search.");
@@ -138,7 +155,7 @@ export function emailMessage(alerts: readonly RenderAlert[], hidden: readonly In
       body.push(paragraph(words("...and " + remaining + " more " + cars(remaining))));
     body.push(
       paragraph(link("View Results", alert.searchUrl)),
-      paragraph(link("Unsubscribe from this alert", unsubscribe(alert.searchId, "page"))),
+      paragraph(link("Unsubscribe from this alert", unsubscribe(alert.searchId, "page", context))),
     );
   }
 
@@ -187,7 +204,9 @@ export function emailMessage(alerts: readonly RenderAlert[], hidden: readonly In
     text: body.flatMap((item) => (item.text ? [item.text] : [])).join("\n\n"),
     headers: {
       "List-Unsubscribe":
-        "<" + unsubscribe(first.searchId, alerts.length === 1 ? "search" : "account") + ">",
+        "<" +
+        unsubscribe(first.searchId, alerts.length === 1 ? "search" : "account", context) +
+        ">",
       "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
     },
   };

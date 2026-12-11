@@ -46,7 +46,14 @@ export const ingressBindings = Effect.gen(function* () {
     return bindings;
   }
 
-  if (stage === "production") return { JUNKYARD_READ_INGRESS: "production" };
+  if (stage === "production") {
+    const writes = yield* Config.option(Config.NonEmptyString("JUNKYARD_PRODUCTION_WRITES"));
+
+    if (Option.isSome(writes))
+      return { JUNKYARD_READ_INGRESS: "production", JUNKYARD_PRODUCTION_WRITES: writes.value };
+
+    return { JUNKYARD_READ_INGRESS: "production" };
+  }
 
   if (stage !== "verification") return {};
 
