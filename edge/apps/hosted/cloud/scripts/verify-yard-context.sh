@@ -57,3 +57,5 @@ if seed "$context" --attach-verified-bootstrap > "$TEST_PG_SOCKET/rejected" 2>&1
   exit 1
 fi
 grep -qF "Verified history can only be attached to an existing bootstrap" "$TEST_PG_SOCKET/rejected"
+
+bun run verify:directory-sitemap

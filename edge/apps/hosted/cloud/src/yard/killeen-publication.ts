@@ -1,5 +1,4 @@
-import { Vehicle } from "@junkyard-index/inventory";
-import { YardListing } from "@junkyard-index/inventory/yard-listing";
+import { YardListing, type YardListingRow } from "@junkyard-index/inventory/yard-listing";
 import type { YardPage } from "@junkyard-index/inventory/yard-page";
 import { SqlClient } from "effect/sql";
 import {
@@ -12,7 +11,7 @@ type Page = NonNullable<ReturnType<typeof YardPage.document>>;
 
 type Published = typeof AcceptedKilleenPublication.Type;
 
-type Row = typeof Vehicle.Type;
+type Row = typeof YardListingRow.Type;
 
 export const acceptedKilleenPublication = (sql: SqlClient.SqlClient) => sql`(
   SELECT jsonb_build_object(
