@@ -1,0 +1,28 @@
+{
+  "name": "@junkyard-index/search",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/search.ts",
+    "./packed-card": "./src/packed-card.ts",
+    "./phrase-index": "./src/phrase-index.ts",
+    "./dashboard": "./src/dashboard-search.ts",
+    "./alert-preview": "./src/alert-preview.ts",
+    "./alert-match": "./src/alert-match.ts",
+    "./url": "./src/search-url.ts",
+    "./vin-pattern": "./src/alert-vin-pattern.ts",
+    "./filter-options": "./src/filter-options.ts",
+    "./expression": "./src/search-expression.ts",
+    "./editor-criteria": "./src/editor-criteria.ts",
+    "./saved-search": "./src/saved-search.ts"
+  },
+  "dependencies": {
+    "@junkyard-index/inventory": "workspace:*",
+    "effect": "4.1.4",
+    "nuqs": "2.10.3"
+  },
+  "devDependencies": {
+    "@effect/sql-pglite": "4.1.4",
+    "fast-check": "4.9.0"
+  }
+}

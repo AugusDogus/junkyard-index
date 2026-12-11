@@ -1,0 +1,20 @@
+---
+import SiteHead from "../../../components/SiteHead.astro";
+import { readMakeCatalog, describeMake, type MakePage } from "../../../content/make-catalog.ts";
+
+export async function getStaticPaths() {
+  const catalog = await readMakeCatalog();
+
+  return catalog?.pages.map(page => ({ params: { slug: page.slug }, props: { page } })) ?? [];
+}
+
+interface Props { page: MakePage; }
+
+const { page } = Astro.props;
+const { title, description } = describeMake(page);
+---
+<!doctype html>
+<html lang="en">
+  <head><SiteHead pageTitle={title} socialTitle={title} {description} canonicalPath={"/cars/" + page.slug} robots={page.indexable ? "index, follow" : "noindex, follow"} /></head>
+  <body></body>
+</html>

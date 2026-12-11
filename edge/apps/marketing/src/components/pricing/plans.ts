@@ -1,0 +1,106 @@
+import { Schema } from "effect";
+
+const Analytics = Schema.Struct({
+  token: Schema.String.check(Schema.isPattern(/^phc_[A-Za-z0-9]{20,100}$/u)),
+  host: Schema.Literals(["https://us.i.posthog.com", "https://eu.i.posthog.com"]),
+});
+
+export type PricingAnalytics = typeof Analytics.Type;
+
+export const Viewer = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("account") }),
+  Schema.Struct({ kind: Schema.Literal("guest"), analytics: Schema.optional(Analytics) }),
+]);
+
+export type PricingViewer = typeof Viewer.Type | { kind: "pending" } | { kind: "unavailable" };
+
+export type Interval = "monthly" | "annual";
+
+export const tiers = ["free", "lite", "full"] as const;
+
+export type Tier = (typeof tiers)[number];
+
+export const plans = {
+  free: {
+    name: "Free",
+    monthly: 0,
+    annual: 0,
+    description: "Look up vehicles across the yards we index.",
+    features: [
+      "Unlimited searches",
+      "Search by year, make, model, or VIN",
+      "Year range and distance radius filters",
+      "The first 24 results of every search",
+      "No credit card required",
+    ],
+  },
+  lite: {
+    name: "Lite",
+    monthly: 3,
+    annual: 30,
+    description: "Narrow your results and save your searches.",
+    features: [
+      "Everything in Free",
+      "Every result, not just the first 24",
+      "Filter by source, make, color, state, and yard",
+      "Unlimited saved searches",
+      "Keep your filters between visits",
+    ],
+  },
+  full: {
+    name: "Full",
+    monthly: 7,
+    annual: 60,
+    description: "Get notified when a matching vehicle arrives.",
+    features: [
+      "Everything in Lite",
+      "New vehicle alerts by email",
+      "New vehicle alerts in Discord",
+      "Choose alerts for each saved search",
+    ],
+  },
+} as const;
+
+export function price(tier: Tier, interval: Interval) {
+  const plan = plans[tier];
+  const monthly = interval === "monthly" ? plan.monthly : plan.annual / 12;
+  const amount = "$" + (Number.isInteger(monthly) ? monthly : monthly.toFixed(2));
+
+  const detail =
+    tier === "free"
+      ? "Free to use"
+      : interval === "annual"
+        ? "$" + plan.annual + " billed annually"
+        : "$" + plan.monthly * 12 + " / year, billed monthly";
+
+  return { amount, detail };
+}
+
+type PlanAction =
+  | { kind: "link"; href: string; label: string }
+  | { kind: "disabled"; label: string };
+
+export function planAction(viewer: PricingViewer, tier: Tier, interval: Interval): PlanAction {
+  switch (viewer.kind) {
+    case "pending":
+      return { kind: "disabled", label: "Checking account..." };
+    case "unavailable":
+      return { kind: "disabled", label: "Account unavailable" };
+    case "account":
+      return {
+        kind: "disabled",
+        label: tier === "free" ? "Free account active" : "Subscription unavailable",
+      };
+    case "guest": {
+      if (tier === "free")
+        return { kind: "link", label: "Create Free Account", href: "/auth/sign-up" };
+      const selection = new URLSearchParams({ tier, interval });
+
+      return {
+        kind: "link",
+        label: "Get " + plans[tier].name,
+        href: "/auth/sign-up?returnTo=" + encodeURIComponent("/subscribe?" + selection),
+      };
+    }
+  }
+}

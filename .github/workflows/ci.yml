@@ -24,9 +24,46 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Verify the parallel stack
         working-directory: edge
+        env:
+          CHAIN_PAGES: '[{"name":"Example","slug":"example","latest":null,"current":0,"stale":null,"yards":[{"name":"North","href":"/junkyards/ohio/north","city":"Dayton","state":"OH","region":{"name":"Ohio","country":"US"},"count":2,"service":null,"checkedLabel":null},{"name":"South","href":"/junkyards/ohio/south","city":"Dayton","state":"OH","region":{"name":"Ohio","country":"US"},"count":1,"service":null,"checkedLabel":"Last check unknown"}]}]'
+          REGION_PAGES: '{"latest":null,"current":0,"stale":null,"regions":[{"name":"Ohio","slug":"ohio","latest":null,"current":0,"stale":null,"weekly":1,"yards":[{"name":"North","href":"/junkyards/ohio/north","city":"Dayton","state":"OH","region":{"name":"Ohio","country":"US"},"count":2,"service":null,"checkedLabel":null}]}]}'
+          CARS_MAKE_BOARD: '[{"name":"Ford","href":"/cars/ford","count":20,"common":true},{"name":"AMC","href":"/cars/amc","count":2,"common":false}]'
         run: |
           bun install --frozen-lockfile
+          mkdir -p apps/marketing/.astro
+          fixture=apps/marketing/.astro/ci-make.json
+          echo '{"pages":[{"key":"FORD","slug":"ford","name":"Ford","count":20,"indexable":true,"latest":null,"current":0,"stale":null,"totalYards":0,"models":[],"topYards":[]}],"routes":{"live":[{"key":"FORD","slug":"ford"}],"retired":{}}}' > "$fixture"
+          read -r MAKE_CATALOG_SHA256 _ < <(sha256sum "$fixture")
+          export MAKE_CATALOG_SHA256
+          mv "$fixture" "apps/marketing/.astro/$MAKE_CATALOG_SHA256.json"
+          echo '{"paths":["/cars/ford"],"published":1000}' > "$fixture"
+          read -r CAR_SITEMAP_SHA256 _ < <(sha256sum "$fixture")
+          export CAR_SITEMAP_SHA256
+          mv "$fixture" "apps/marketing/.astro/$CAR_SITEMAP_SHA256.json"
           bun run check
+          test -s apps/hosted/cloud/.generated/site/cars/sitemap.xml
+          test -s apps/marketing/dist/chains/example/index.html
+          test -s apps/marketing/dist/junkyards/index.html
+          test -s apps/marketing/dist/junkyards/ohio/index.html
+          test -s apps/marketing/dist/cars/ford/index.html
+          test -s apps/marketing/dist/build-data/make-redirect/ford/index.html
+          test -s apps/marketing/dist/cars/index.html
+          bun run --cwd apps/hosted/cloud check:crawl-budget
+          bun run --cwd apps/hosted/cloud check:bristol-days
+          bun run --cwd apps/hosted/cloud check:bristol-accepted
+          bun run --cwd apps/hosted/cloud check:bristol-publication
+          bun run --cwd apps/hosted/cloud check:publication-history
+          bun run --cwd apps/hosted/cloud check:reconciliation
+          bun run --cwd apps/hosted/cloud check:yard-context
+          bun run --cwd apps/hosted/cloud check:default-count
+          bun run --cwd apps/hosted/cloud check:alert-handoff
+          bun run --cwd apps/hosted/cloud check:alert-inbox-worker
+          bun run --cwd apps/hosted/cloud check:alert-schedule-worker
+          bun run --cwd apps/hosted/cloud check:auth-transfer
+          bun run --cwd apps/hosted/cloud check:auth-schema
+          bun run --cwd apps/hosted/cloud check:account-worker
+          bun run --cwd apps/hosted/cloud check:saved-search-worker
+          bun run --cwd apps/hosted/cloud check:model-catalog
       - run: bun run lint
       - run: bun run typecheck
       - run: bun test scripts/verify-test-shards.test.ts

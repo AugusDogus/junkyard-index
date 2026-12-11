@@ -1,0 +1,80 @@
+import { expect, test } from "bun:test";
+import { Stage } from "alchemy/Stage";
+import { ConfigProvider, Effect, Schema } from "effect";
+import { ingressBindings } from "../../alchemy.ingress.ts";
+import { buyerCacheControl, isBuyerRead, readStage, RehearsalOrigin } from "./marketing-ingress.ts";
+
+const verification = "https://read-check.junkyardindex.com";
+const release = "https://junkyardindex.com";
+
+const config = (stage: string) =>
+  Effect.runPromise(
+    ingressBindings.pipe(
+      Effect.provideService(Stage, stage),
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromUnknown({ JUNKYARD_VERIFICATION_READ_ORIGIN: verification }),
+        ),
+      ),
+    ),
+  );
+
+test("only the configured release origin serves buyer reads", async () => {
+  expect(await config("parallel")).toEqual({});
+  expect(await config("verification")).toEqual({ JUNKYARD_READ_INGRESS: verification });
+  expect(await config("production")).toEqual({ JUNKYARD_READ_INGRESS: "production" });
+  expect(readStage(undefined, release)).toBe("private");
+  expect(readStage("production", verification)).toBe("private");
+  expect(readStage("production", release)).toBe("production");
+  expect(readStage(verification, verification)).toBe("verification");
+  expect(readStage(verification, release)).toBe("private");
+
+  for (const origin of [
+    release,
+    "https://www.junkyardindex.com",
+    verification + "/x",
+    "https://test.invalid",
+    "http://read-check.junkyardindex.com",
+  ])
+    expect(Schema.is(RehearsalOrigin)(origin)).toBe(false);
+});
+
+test("owner and service routes stay private", () => {
+  const documents = new Set(["/", "/pricing"]);
+
+  for (const path of [
+    "/search",
+    "/api/dashboard/search",
+    "/api/dashboard/search-browse",
+    "/api/yard-photos/ca22/images/26919/car.jpg",
+    "/junkyards/ohio/dayton",
+    "/pricing",
+  ])
+    expect(isBuyerRead(path, documents)).toBe(true);
+
+  for (const path of [
+    "/api/auth/sign-up",
+    "/api/contact",
+    "/api/request-yard",
+    "/api/dashboard/saved-searches",
+    "/api/unsubscribe",
+    "/internal/alert-match",
+    "/internal/polar/shadow",
+    "/build-data/yard-shell/index.html",
+  ])
+    expect(isBuyerRead(path, documents)).toBe(false);
+});
+
+test("only successful public build assets can be reused across buyer visits", () => {
+  for (const path of ["/assets/search-Ab12Cd34.js", "/_astro/public.CeBtUAEK.css"]) {
+    expect(buyerCacheControl("production", path, 200)).toBe("public, max-age=31536000, immutable");
+    expect(buyerCacheControl("verification", path, 200)).toBe("private, no-store");
+    expect(buyerCacheControl("private", path, 200)).toBe("private, no-store");
+    expect(buyerCacheControl("production", path, 404)).toBe("private, no-store");
+    expect(buyerCacheControl("production", path, 503)).toBe("private, no-store");
+  }
+
+  for (const path of ["/search", "/api/dashboard/viewer", "/assets/search.js"]) {
+    expect(buyerCacheControl("production", path, 200)).toBe("private, no-store");
+  }
+});

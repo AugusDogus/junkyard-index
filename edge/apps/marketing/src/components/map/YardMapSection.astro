@@ -1,0 +1,23 @@
+---
+import type { MapYard } from "@junkyard-index/inventory/landing-page";
+import { YardMap } from "./YardMap.tsx";
+
+interface Props {
+  yards: readonly MapYard[];
+  layout: "page" | "home";
+}
+
+const { yards, layout } = Astro.props;
+
+// The homepage supplies this fragment on its carousel.
+const standalone = layout === "page";
+const vehicleCount = yards.reduce((total, yard) => total + yard.vehicleCount, 0);
+---
+<YardMap {yards} {layout} {vehicleCount} client:load />
+<p
+  id={standalone ? "recent-vehicles" : undefined}
+  tabindex={standalone ? -1 : undefined}
+  class="text-ink-2 mt-3 text-sm text-pretty"
+>
+  Confirm vehicle availability with the yard before visiting.
+</p>

@@ -1,0 +1,37 @@
+import { appendFileSync } from "node:fs";
+
+Bun.serve({
+  hostname: "127.0.0.1",
+  port: 443,
+  tls: { cert: Bun.file("cert.pem"), key: Bun.file("key.pem") },
+  async fetch(request) {
+    const next = new URL(request.url);
+    next.host = "127.0.0.1:18487";
+    next.protocol = "http:";
+    if (request.method !== "GET" && request.headers.get("authorization") !== "Bearer joined-fixture")
+      return new Response("Incorrect synthetic credential", { status: 401 });
+    const headers = new Headers(request.headers);
+    headers.set("accept-encoding", "identity");
+    const response = await fetch(next, {
+      method: request.method,
+      body: request.method === "GET" ? undefined : await request.arrayBuffer(),
+      headers,
+    });
+    const output = new Headers(response.headers);
+    output.delete("content-encoding");
+    output.delete("content-length");
+    return new Response(response.body, { status: response.status, headers: output });
+  },
+});
+
+Bun.serve({
+  hostname: "127.0.0.1",
+  port: 18488,
+  async fetch(request) {
+    const { batch } = await request.json();
+    if (batch?.length !== 1 || batch[0].event !== "subscription_state_changed")
+      return new Response(null, { status: 400 });
+    appendFileSync("dispatch.log", batch[0].event + "\n");
+    return Response.json({ status: "Ok" }, { headers: { "x-request-id": "joined-receipt" } });
+  },
+});

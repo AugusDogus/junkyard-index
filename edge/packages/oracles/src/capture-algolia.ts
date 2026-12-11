@@ -12,6 +12,18 @@ const program = Effect.gen(function* () {
     });
   }
 
+  const offset = process.argv[3] ?? "0";
+
+  if (
+    process.argv.length > 4 ||
+    !/^(?:0|[1-9]\d*)$/u.test(offset) ||
+    !Number.isSafeInteger(Number(offset))
+  ) {
+    return yield* new CaptureFailed({
+      message: "Pass a private output filename and an optional nonnegative integer log offset.",
+    });
+  }
+
   const app = yield* Config.String("NEXT_PUBLIC_ALGOLIA_APP_ID");
   const key = yield* Config.Redacted("ALGOLIA_WRITE_API_KEY");
 
@@ -23,7 +35,7 @@ const program = Effect.gen(function* () {
 
   const response = yield* Effect.tryPromise({
     try: (signal) =>
-      fetch(`https://${app}.algolia.net/1/logs?type=query&length=1000`, {
+      fetch(`https://${app}.algolia.net/1/logs?type=query&length=1000&offset=${offset}`, {
         signal,
         redirect: "error",
         headers: { "x-algolia-application-id": app, "x-algolia-api-key": Redacted.value(key) },
@@ -64,7 +76,11 @@ const program = Effect.gen(function* () {
     return total;
   }, {});
 
-  yield* Effect.logInfo("Captured Algolia query logs", counts);
+  yield* Effect.logInfo("Captured Algolia query logs", {
+    offset: Number(offset),
+    entries: entries.length,
+    counts,
+  });
 });
 
 await Effect.runPromise(program);

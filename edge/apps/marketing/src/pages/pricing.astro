@@ -1,0 +1,31 @@
+---
+import PublicLayout from "../layouts/PublicLayout.astro";
+import SiteHead from "../components/SiteHead.astro";
+import PricingPlans from "../components/pricing/PricingPlans.tsx";
+import { plans } from "../components/pricing/plans.ts";
+
+const description = `Search salvage yard inventory free with year range and distance radius filters, upgrade to Lite ($${plans.lite.monthly}/mo) for state, yard and power filters and saved searches, or Full ($${plans.full.monthly}/mo) for email and Discord alerts on new matches.`;
+---
+<script>
+  import { startPricingTelemetry } from "../components/pricing/pricing-telemetry.ts";
+
+  startPricingTelemetry();
+</script>
+<PublicLayout mainClass="shell flex-1 py-16 sm:py-24" returnPath="/pricing">
+  <SiteHead slot="head" pageTitle="Pricing" canonicalPath="/pricing" description={description} />
+  <div>
+    <div class="max-w-2xl">
+      <h1 class="text-display-s leading-[1.02] font-medium">Pricing</h1>
+      <p class="text-ink-2 text-lead mt-4 text-pretty">Search by year range and distance radius for free. Add power filters, saved searches, or alerts when you need them.</p>
+    </div>
+    <div class="mt-10 sm:mt-12"><PricingPlans sourcePage="pricing" client:load /></div>
+    <div class="bg-paper-2 border-rule-strong mt-20 grid gap-6 border p-6 sm:p-10 lg:grid-cols-12 lg:items-end lg:gap-8">
+      <h2 class="text-title leading-tight font-medium lg:col-span-5">Keep searching for free.</h2>
+      <p class="text-ink-2 text-pretty lg:col-span-7">Every plan includes unlimited searches. Free shows the first 24 results of each search. Lite shows every result.</p>
+      <div class="flex flex-col gap-3 sm:flex-row lg:col-span-12">
+        <a href="/auth/sign-up" class="pricing-button" data-pricing-source="pricing" data-pricing-location="bottom_start_free">Start Free</a>
+        <a href="/search" class="pricing-button pricing-outline" data-pricing-source="pricing" data-pricing-location="bottom_search">Search Inventory</a>
+      </div>
+    </div>
+  </div>
+</PublicLayout>

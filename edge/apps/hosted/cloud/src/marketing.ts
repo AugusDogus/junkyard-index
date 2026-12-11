@@ -1,0 +1,651 @@
+import { donorPhotos } from "./photos/bucket.ts";
+import { photoPrefix } from "./photos/donor-photo.ts";
+import { preservedPhotoResponse } from "./photos/photo-response.ts";
+import {
+  permitsKilleenRead,
+  permitsPricingRead,
+  permitsRolloutRead,
+  readKilleenGrant,
+  readPricingGrant,
+  readRolloutGrant,
+} from "./infrastructure/rollout-read-grant.ts";
+import { workerArtifact } from "./infrastructure/worker-artifact.ts";
+import { ingressBindings } from "../alchemy.ingress.ts";
+import {
+  buyerCacheControl,
+  readStage,
+  isBuyerRead,
+  isPhotoRead,
+  rehearsalOwner,
+} from "./infrastructure/marketing-ingress.ts";
+import { savedSearchResponse } from "./account/saved-searches/route.ts";
+import type { BillingOverview } from "./subscriptions/billing-overview.ts";
+import { unsubscribeResponse } from "./subscriptions/unsubscribe-route.ts";
+import { formResponse } from "./forms/route.ts";
+import { buyerTelemetryResponse } from "./telemetry/posthog.ts";
+import { buyerTelemetry, telemetryBindings } from "../alchemy.telemetry.ts";
+import { reportFailure } from "./telemetry/sentry.ts";
+import * as Cloudflare from "alchemy/Cloudflare";
+import { Clock, Effect, Option, Predicate, Schema } from "effect";
+import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import { getSessionCookie } from "better-auth/cookies";
+import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
+import { Slug } from "@junkyard-index/inventory/slug";
+import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
+import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
+import { killeenDocumentPath, serveKilleenDocument } from "./infrastructure/killeen-document.ts";
+import { serveYardRedirect } from "./infrastructure/yard-redirect.ts";
+import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
+import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-location.ts";
+import { dashboardAssets, dashboardSite } from "../alchemy.dashboard-assets.ts";
+import { recoverDashboardAsset } from "./infrastructure/read-dashboard-asset.ts";
+import type { ReadBucketClient } from "alchemy/Cloudflare/R2";
+import { readDocumentApi } from "./dashboard/document.ts";
+import { Dashboard, type DashboardRenderer } from "./infrastructure/dashboard-worker.ts";
+import { Account, type ViewerService } from "./infrastructure/account-worker.ts";
+import { protectedRoute, sessionCookie } from "./account/guest-route.ts";
+import { Api, type InventoryReader } from "./infrastructure/api-worker.ts";
+import { Marketing } from "./infrastructure/marketing-worker.ts";
+import { serveModelPage } from "./infrastructure/model-page-route.ts";
+import { serveMakePage } from "./infrastructure/make-page-route.ts";
+import { legacyInventorySlug } from "./infrastructure/legacy-inventory-route.ts";
+import { sitemapKind } from "./infrastructure/sitemap-route.ts";
+import { marketingBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
+import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
+import { statusPath } from "./status/path.ts";
+import { statusUnavailable } from "./status/unavailable.ts";
+
+const FetchBinding = Schema.declare(
+  (value): value is { readonly fetch: (request: Request) => Promise<Response> } =>
+    Predicate.hasProperty(value, "fetch") && Predicate.isFunction(value.fetch),
+);
+
+class AssetUnavailable extends Schema.TaggedError<AssetUnavailable>()("AssetUnavailable", {}) {}
+
+const documents = new Set([
+  "/home",
+  "/pricing",
+  "/map",
+  "/privacy",
+  "/terms",
+  "/cars",
+  "/chains",
+  "/junkyards",
+  "/contact",
+  "/request-yard",
+]);
+
+const routes = new Set([
+  ...documents,
+  "/",
+  "/yards",
+  "/opengraph-image",
+  "/robots.txt",
+  "/sitemap.xml",
+  "/favicon.svg",
+  "/icon.png",
+  "/apple-icon.png",
+]);
+
+const redirect = (location: string) =>
+  HttpServerResponse.empty({ status: 308, headers: { location } });
+
+const decodeBinding = Schema.decodeUnknownEffect(FetchBinding);
+
+const fetchBinding = (target: typeof FetchBinding.Type, url: URL, method: string) =>
+  Effect.tryPromise({
+    try: () =>
+      target.fetch(
+        new Request(url, {
+          method,
+          redirect: "manual",
+        }),
+      ),
+    catch: () => new AssetUnavailable(),
+  }).pipe(Effect.map(HttpServerResponse.fromWeb));
+
+const serve = Effect.fnUntraced(function* (
+  dashboard: DashboardRenderer,
+  account: ViewerService,
+  api: InventoryReader,
+  archive: ReadBucketClient,
+  photos: ReadBucketClient,
+  request: HttpServerRequest.HttpServerRequest,
+  url: URL,
+  stage: ReturnType<typeof readStage>,
+) {
+  const path = url.pathname;
+  const env = yield* Cloudflare.WorkerEnvironment;
+
+  if (path === "/api/buyer-telemetry") return yield* buyerTelemetryResponse;
+
+  const proofPath = killeenDocumentPath(path);
+
+  if (proofPath) {
+    if (stage !== "private") return HttpServerResponse.empty({ status: 404 });
+
+    if (
+      !permitsKilleenRead(
+        readKilleenGrant(env.JUNKYARD_KILLEEN_READ_GRANT),
+        url,
+        request.method,
+        request.headers.cookie,
+        request.headers.authorization,
+        yield* Clock.currentTimeMillis,
+      )
+    )
+      return HttpServerResponse.empty({ status: 401 });
+  } else if (stage === "private") {
+    if (
+      !(yield* hasOracleAccess(request.headers.authorization)) &&
+      !permitsRolloutRead(
+        readRolloutGrant(env.JUNKYARD_ROLLOUT_READ_GRANT),
+        url,
+        request.method,
+        request.headers.cookie,
+        request.headers.authorization,
+        yield* Clock.currentTimeMillis,
+      ) &&
+      !permitsPricingRead(
+        readPricingGrant(env.JUNKYARD_PRICING_READ_GRANT),
+        url,
+        request.method,
+        request.headers.cookie,
+        request.headers.authorization,
+        yield* Clock.currentTimeMillis,
+      )
+    )
+      return HttpServerResponse.empty({ status: 401 });
+  } else {
+    if (request.method !== "GET" && request.method !== "HEAD")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
+    const route = path.endsWith("/") && path !== "/" ? path.slice(0, -1) : path;
+
+    if (stage === "verification") {
+      const destination = rehearsalOwner(url);
+
+      if (destination)
+        return HttpServerResponse.empty({
+          status: 307,
+          headers: { location: destination, "referrer-policy": "no-referrer" },
+        });
+    }
+
+    if (!isBuyerRead(route, routes)) {
+      if (
+        path.startsWith("/api/") ||
+        path.startsWith("/internal/") ||
+        path.startsWith("/build-data/")
+      )
+        return HttpServerResponse.empty({ status: 404 });
+      const assets = yield* decodeBinding(env.ASSETS);
+
+      return yield* fetchBinding(assets, new URL("/404.html", url), request.method).pipe(
+        Effect.map(HttpServerResponse.setStatus(404)),
+      );
+    }
+  }
+
+  if (path.startsWith(photoPrefix) && !path.endsWith("/"))
+    return yield* preservedPhotoResponse(path, photos);
+
+  if (path === "/api/dashboard/saved-searches") return yield* savedSearchResponse(account);
+
+  if (path === "/api/contact" || path === "/api/request-yard" || path === "/api/forms/email")
+    return yield* formResponse(path, account);
+
+  if (path === "/unsubscribe" || path === "/api/unsubscribe" || path === "/api/unsubscribe-all") {
+    const assets = yield* decodeBinding(env.ASSETS);
+
+    return yield* unsubscribeResponse(account, (kind) =>
+      assets.fetch(new Request(new URL("/build-data/unsubscribe/" + kind + "/index.html", url))),
+    );
+  }
+
+  const viewerRequest = path === "/api/dashboard/viewer";
+
+  const mapPreferenceRequest = path === "/api/map/location-preference";
+
+  if ((viewerRequest || mapPreferenceRequest) && request.method !== "GET")
+    return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
+
+  if (request.method !== "GET" && request.method !== "HEAD")
+    return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
+
+  const route = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
+
+  if (path !== route && !path.startsWith("//")) return redirect(route + url.search);
+
+  if (statusPath(path))
+    return yield* api
+      .readInventory(
+        new Request(new URL(path, url), { method: request.method, redirect: "manual" }),
+      )
+      .pipe(
+        Effect.map(HttpServerResponse.fromWeb),
+        Effect.tapCause(reportFailure("marketing.fetch")),
+        Effect.orElseSucceed(() => statusUnavailable),
+      );
+
+  if (mapPreferenceRequest) {
+    const cookie = sessionCookie(request.headers.cookie);
+
+    return yield* HttpServerResponse.json(cookie ? yield* account.mapPreference(cookie) : null);
+  }
+
+  const protectedPage = protectedRoute(url);
+
+  const subscribe = path === "/subscribe";
+  const billingRequest = path === "/api/dashboard/billing-overview";
+  let overview: BillingOverview | null = null;
+
+  if (subscribe || billingRequest) {
+    // The rehearsal's checkout handoff must never point buyers back to the same origin.
+    if (["junkyardindex.com", "www.junkyardindex.com"].includes(url.hostname.replace(/\.$/u, "")))
+      return HttpServerResponse.empty({ status: 503 });
+
+    if (billingRequest && request.method !== "GET")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
+    const cookie = sessionCookie(request.headers.cookie);
+
+    if (cookie) overview = yield* account.billingOverview(cookie);
+
+    if (billingRequest)
+      return overview === null
+        ? HttpServerResponse.empty({ status: 401 })
+        : yield* HttpServerResponse.json(overview);
+  }
+
+  let savedPage = false;
+
+  if (viewerRequest || (protectedPage && !overview)) {
+    const cookie = sessionCookie(request.headers.cookie);
+    const kind = cookie && !subscribe ? yield* account.viewer(cookie) : "guest";
+
+    if (viewerRequest) return yield* HttpServerResponse.json({ kind });
+
+    if (!protectedPage) return HttpServerResponse.empty({ status: 503 });
+
+    if (kind === "account") {
+      if (
+        !(path === "/settings/searches" || /^\/saved-searches\/[^/]+\/edit$/u.test(path)) ||
+        !cookie
+      )
+        return HttpServerResponse.empty({ status: 503 });
+      const saved = yield* account.readSavedSearches(cookie);
+
+      if (!("state" in saved)) return HttpServerResponse.empty({ status: saved.status });
+
+      if (saved.state.owner === "vercel") {
+        if (
+          ["junkyardindex.com", "www.junkyardindex.com"].includes(url.hostname.replace(/\.$/u, ""))
+        )
+          return HttpServerResponse.empty({ status: 503 });
+
+        return HttpServerResponse.empty({
+          status: 307,
+          headers: { location: "https://junkyardindex.com" + protectedPage.returnTo },
+        });
+      }
+
+      savedPage = true;
+    } else {
+      const html = `<!DOCTYPE html><html lang="en"><head><title>${protectedPage.title}</title><meta name="robots" content="noindex, nofollow"></head><body></body></html>`;
+
+      return HttpServerResponse.text(request.method === "HEAD" ? "" : html, {
+        contentType: "text/html; charset=utf-8",
+        status: 307,
+        headers: {
+          location: "/auth/sign-in?returnTo=" + encodeURIComponent(protectedPage.returnTo),
+        },
+      });
+    }
+  }
+
+  if (path === "/" && getSessionCookie(new Headers(request.headers)))
+    return HttpServerResponse.empty({ status: 307, headers: { location: "/search" } });
+
+  if (path === "/yards") return redirect("/junkyards" + url.search);
+
+  if (path === "/api/visitor-location") {
+    const geo = readEdgeLocation(request.source);
+
+    const location = Option.isSome(geo)
+      ? { lat: geo.value.cf.latitude, lng: geo.value.cf.longitude }
+      : null;
+
+    return request.method === "HEAD"
+      ? HttpServerResponse.empty({ headers: { "content-type": "application/json" } })
+      : yield* HttpServerResponse.json({ location });
+  }
+
+  if (path.startsWith("/api/yard-photos/")) return yield* serveYardPhoto(path, request.method);
+
+  if (path === "/api/dashboard/zip") {
+    if (request.method !== "GET")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
+
+    return yield* lookupZip(url.searchParams.get("zip"));
+  }
+
+  if (path === "/api/auth/ok")
+    return request.method === "HEAD"
+      ? HttpServerResponse.empty({ status: 200, headers: { "content-type": "application/json" } })
+      : yield* HttpServerResponse.json({ ok: false });
+
+  const readBrowseAsset = Effect.gen(function* () {
+    const assets = yield* decodeBinding(env.ASSETS);
+
+    const response = yield* fetchBinding(
+      assets,
+      new URL("/build-data/search-browse.json", url.origin),
+      "GET",
+    );
+
+    if (response.status !== 200) return HttpServerResponse.empty({ status: 503 });
+
+    return HttpServerResponse.setHeader(response, "content-type", "application/json");
+  });
+
+  const auth = AuthPage.fromPath(path);
+
+  if (path === "/search" || subscribe || auth || savedPage) {
+    const headers = new Headers();
+
+    for (const name of ["accept", "accept-language", "user-agent"]) {
+      const value = request.headers[name];
+
+      if (value !== undefined) headers.set(name, value);
+    }
+
+    if (overview) headers.set("x-jyi-billing-overview", overview);
+
+    const read = readDocumentApi(url.origin, () =>
+      Effect.runPromise(readBrowseAsset.pipe(Effect.map(HttpServerResponse.toWeb))),
+    );
+
+    let response = yield* dashboard.render(
+      new Request(auth ? AuthPage.documentUrl(url) : url, { headers }),
+      read,
+    );
+
+    if (request.method === "HEAD") {
+      const body = response.body;
+
+      if (body)
+        yield* Effect.tryPromise({
+          try: () => body.cancel(),
+          catch: () => new AssetUnavailable(),
+        });
+
+      response = new Response(null, response);
+    }
+
+    const document = HttpServerResponse.fromWeb(response);
+
+    return auth
+      ? HttpServerResponse.setHeader(document, "referrer-policy", "no-referrer")
+      : document;
+  }
+
+  if (path === "/api/dashboard/search-browse") {
+    if (request.method !== "GET")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
+
+    if (url.search) return HttpServerResponse.empty({ status: 404 });
+
+    return yield* readBrowseAsset;
+  }
+
+  if (path === "/api/dashboard/search" || path === "/api/dashboard/search-filters") {
+    if (request.method !== "GET")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
+
+    if (path === "/api/dashboard/search") {
+      applyAutomaticOrigin(url.searchParams, readEdgeLocation(request.source));
+      url.pathname = "/internal/dashboard-search";
+    } else url.pathname = "/internal/dashboard-search-filters";
+
+    const cookie = sessionCookie(request.headers.cookie);
+
+    return HttpServerResponse.fromWeb(
+      yield* api.readInventory(
+        new Request(url, {
+          headers: cookie ? { cookie } : {},
+          redirect: "manual",
+        }),
+      ),
+    );
+  }
+
+  let destination = path === "/home" ? "/" : undefined;
+  let missing = !routes.has(path) && !path.startsWith("/_astro/") && !path.startsWith("/assets/");
+  const slug = legacyInventorySlug(path);
+
+  if (path === "/cars/sitemap.xml") {
+    const assets = yield* decodeBinding(env.ASSETS);
+    const xml = yield* fetchBinding(assets, new URL(path, url), request.method);
+
+    if (xml.status !== 200) return HttpServerResponse.empty({ status: 503 });
+
+    return HttpServerResponse.setHeader(xml, "content-type", "application/xml");
+  }
+
+  if (sitemapKind(path) || slug) {
+    const lookup = HttpServerResponse.fromWeb(
+      yield* api.readInventory(new Request(url, { method: request.method, redirect: "manual" })),
+    );
+
+    if (!slug) return lookup;
+
+    if (lookup.status !== 404) {
+      if (lookup.status !== 308) return lookup;
+      destination = lookup.headers.location;
+
+      if (!destination) return HttpServerResponse.empty({ status: 503 });
+      missing = false;
+    }
+  }
+
+  const assets = yield* decodeBinding(env.ASSETS);
+
+  const yard = YardDetailRoute.parse(path);
+
+  if (proofPath || yard) {
+    const lookupUrl = new URL(url);
+
+    if (yard) lookupUrl.pathname = yard.path;
+
+    const lookup = yield* api.readInventory(
+      new Request(lookupUrl, {
+        redirect: "manual",
+        headers: { accept: "application/vnd.junkyard.yard-head+json" },
+      }),
+    );
+
+    if (yard && !proofPath && lookup.status === 308)
+      return yield* serveYardRedirect(lookup, assets, url, request.method);
+
+    if (lookup.status === 200) {
+      const wire = yield* Effect.tryPromise({
+        try: () => lookup.json(),
+        catch: () => new AssetUnavailable(),
+      });
+
+      const model = yield* Schema.decodeUnknownEffect(YardDocument)(wire);
+
+      const shell = yield* Effect.tryPromise({
+        try: async () => {
+          const response = await assets.fetch(
+            new Request(new URL("/build-data/yard-shell/index.html", url)),
+          );
+
+          if (!response.ok) throw new Error("Missing Astro yard shell.");
+
+          return response.text();
+        },
+        catch: () => new AssetUnavailable(),
+      });
+
+      const page = yardDocument(shell, model);
+
+      if (page === null) return HttpServerResponse.empty({ status: 503 });
+
+      return proofPath
+        ? yield* serveKilleenDocument(request.method, proofPath, shell, page, model)
+        : HttpServerResponse.html(request.method === "HEAD" ? "" : page);
+    }
+
+    if (proofPath || lookup.status !== 404) return HttpServerResponse.fromWeb(lookup);
+  }
+
+  const model = /^\/cars\/([^/]+)\/([^/]+)$/u.exec(path);
+
+  if (model?.[1] && model[2]) {
+    const page = yield* serveModelPage(assets, url, model[1], model[2], request.method);
+
+    if (page) return page;
+  }
+
+  const make = /^\/cars\/([^/]+)$/u.exec(path)?.[1];
+
+  if (make) {
+    const page = yield* serveMakePage(assets, url, make, request.method);
+
+    if (page) return page;
+  }
+
+  const directory = /^(\/(?:chains|junkyards)\/)([^/]+)$/u.exec(path);
+  const directorySlug = directory?.[2] && Slug.decodeUnreserved(directory[2]);
+
+  if (directory?.[1] && directorySlug && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(directorySlug)) {
+    url.pathname = directory[1] + directorySlug + "/index.html";
+    const page = yield* fetchBinding(assets, url, request.method);
+
+    if (page.status !== 404) return page;
+  }
+
+  if (destination) url.pathname = "/home/index.html";
+  else if (path === "/") url.pathname = "/index.html";
+  else if (missing) url.pathname = "/404.html";
+  else if (documents.has(path)) url.pathname = `${path}/index.html`;
+  else if (path === "/opengraph-image") url.pathname = "/social-card.png";
+
+  const response = yield* fetchBinding(assets, url, request.method);
+
+  if ((destination || missing) && response.status !== 200)
+    return HttpServerResponse.empty({ status: 503 });
+
+  if (destination)
+    return response.pipe(
+      HttpServerResponse.setStatus(308),
+      HttpServerResponse.setHeader("location", destination),
+    );
+
+  if (missing) return HttpServerResponse.setStatus(response, 404);
+
+  return yield* recoverDashboardAsset(path, request.method, response, archive);
+});
+
+export default Marketing.make(
+  Effect.gen(function* () {
+    if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
+    const site = yield* dashboardSite;
+    const posthog = yield* buyerTelemetry;
+
+    const env = {
+      ...(yield* ingressBindings),
+      ...(yield* telemetryBindings),
+      [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
+    };
+
+    return {
+      main: import.meta.url,
+      build: marketingBuild,
+      ...(yield* workerArtifact("MARKETING", "marketing.js")),
+      compatibility: marketingCompatibility,
+      workersDev: true,
+      env: posthog ? { ...env, JUNKYARD_BUYER_POSTHOG: JSON.stringify(posthog) } : env,
+      assets: {
+        directory: site.outdir,
+        hash: site.hash,
+        htmlHandling: "none",
+        notFoundHandling: "none",
+        runWorkerFirst: true,
+      },
+    };
+  }),
+  Effect.gen(function* () {
+    const archive = yield* Cloudflare.R2.ReadBucket(dashboardAssets).pipe(
+      Effect.provide(Cloudflare.R2.ReadBucketBinding),
+    );
+
+    const photos = yield* Cloudflare.R2.ReadBucket(donorPhotos).pipe(
+      Effect.provide(Cloudflare.R2.ReadBucketBinding),
+    );
+
+    // The uploaded module already has its handlers. Bind each independently released
+    // service by its recorded name without replanning that service's Worker.
+    if (!globalThis.__ALCHEMY_RUNTIME__ && process.env.JUNKYARD_MARKETING_ARTIFACT_DIR) {
+      const self = yield* Cloudflare.Worker;
+
+      for (const name of [Account.LogicalId, Api.LogicalId, Dashboard.LogicalId]) {
+        const target = yield* Cloudflare.Worker.ref(name);
+
+        yield* self.bind`${name}`({
+          bindings: [{ name, type: "service", service: target.workerName }],
+        });
+      }
+
+      return {};
+    }
+
+    const api = yield* Cloudflare.Workers.bindWorker(Api);
+    const account = yield* Cloudflare.Workers.bindWorker(Account);
+    const dashboard = yield* Cloudflare.Workers.bindWorker(Dashboard);
+
+    return {
+      fetch: Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const url = new URL(request.originalUrl);
+        const setting = (yield* Cloudflare.WorkerEnvironment).JUNKYARD_READ_INGRESS;
+
+        const stage = readStage(
+          Schema.is(Schema.String)(setting) ? setting : undefined,
+          url.origin,
+        );
+
+        const response = yield* serve(
+          dashboard,
+          account,
+          api,
+          archive,
+          photos,
+          request,
+          url,
+          stage,
+        ).pipe(
+          Effect.tapCause(reportFailure("marketing.fetch")),
+          Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
+        );
+
+        if (
+          stage === "production" &&
+          isPhotoRead(url.pathname) &&
+          response.headers["cache-control"]
+        )
+          return response;
+
+        const result = HttpServerResponse.setHeader(
+          response,
+          "cache-control",
+          buyerCacheControl(stage, url.pathname, response.status),
+        );
+
+        return killeenDocumentPath(url.pathname)
+          ? HttpServerResponse.setHeader(result, "x-robots-tag", "noindex, nofollow")
+          : result;
+      }),
+    };
+  }),
+);

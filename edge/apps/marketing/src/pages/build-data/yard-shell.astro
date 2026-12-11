@@ -1,0 +1,10 @@
+---
+import PublicLayout from "../../layouts/PublicLayout.astro";
+import SiteHead from "../../components/SiteHead.astro";
+---
+
+<PublicLayout mainClass="shell flex-1 pt-8 pb-24 sm:pt-12 sm:pb-32" returnPath="/YARD_CANONICAL_PATH" activeSection="/junkyards">
+  <SiteHead slot="head" pageTitle="YARD_DOCUMENT_TITLE" socialTitle="YARD_DOCUMENT_TITLE" description="YARD_DOCUMENT_DESCRIPTION" canonicalPath="/YARD_CANONICAL_PATH" />
+  <div data-yard-content></div>
+</PublicLayout>
+<script>import "../../components/yard/settle-photos.ts";</script>

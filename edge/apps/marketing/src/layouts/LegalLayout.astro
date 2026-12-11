@@ -1,0 +1,16 @@
+---
+import SiteHead from "../components/SiteHead.astro";
+import PublicLayout from "./PublicLayout.astro";
+
+interface Props {
+  title: string;
+  description: string;
+}
+
+const { title, description } = Astro.props;
+---
+<PublicLayout mainClass="mx-auto w-full max-w-3xl flex-1 px-4 py-12 sm:px-6 lg:px-8">
+  <SiteHead slot="head" pageTitle={title} description={description} canonicalPath={Astro.url.pathname.replace(/\/$/, "")} />
+  <h1 class="mb-8 text-4xl font-medium tracking-tight">{title}</h1>
+  <slot />
+</PublicLayout>

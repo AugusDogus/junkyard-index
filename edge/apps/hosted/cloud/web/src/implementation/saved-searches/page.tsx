@@ -1,0 +1,89 @@
+import { useLocation, useRouter } from "@tanstack/react-router";
+import { useSavedSearches } from "./client.ts";
+import { SavedEditor } from "./editor.tsx";
+import { SavedRows } from "./rows.tsx";
+import "./saved-searches.css";
+
+export function AccountSavedSearches({ id }: { id?: string }) {
+  const location = useLocation();
+  const router = useRouter();
+  const params = new URLSearchParams(location.searchStr);
+  const path = location.pathname + location.searchStr;
+  const client = useSavedSearches(true);
+
+  const close = () => {
+    void router.navigate({
+      href: params.get("from") === "search" ? "/search" : "/settings/searches",
+    });
+  };
+
+  const state = client.load;
+
+  if (state.kind === "loading")
+    return (
+      <main className="saved-page">
+        <p role="status">Loading saved searches…</p>
+      </main>
+    );
+
+  if (state.kind === "failure")
+    return (
+      <main className="saved-page">
+        <p role="alert">{state.failure.message}</p>
+        {state.failure.status === 401 ? (
+          <a href={"/auth/sign-in?returnTo=" + encodeURIComponent(path)}>Sign in</a>
+        ) : (
+          <button onClick={client.refresh}>Retry</button>
+        )}
+      </main>
+    );
+
+  if (state.value.owner === "vercel")
+    return (
+      <main className="saved-page">
+        <a href={"https://junkyardindex.com" + path}>Continue to saved searches</a>
+      </main>
+    );
+  const model = state.value;
+
+  if (id) {
+    const row = model.searches.find((value) => value.id === id);
+
+    return (
+      <main className="saved-page">
+        {row ? (
+          <SavedEditor
+            key={row.id}
+            mode={{ kind: "edit", row }}
+            client={client}
+            model={model}
+            close={close}
+            focusAlerts={params.get("focus") === "alerts"}
+          />
+        ) : (
+          <>
+            <h1>Saved search not found</h1>
+            <p>It may have been deleted or belong to another account.</p>
+            <button onClick={close}>Saved searches</button>
+          </>
+        )}
+      </main>
+    );
+  }
+
+  return (
+    <main className="saved-page">
+      <h1>Searches</h1>
+      <p>
+        Keep track of the vehicles you’re looking for, including those that haven’t arrived yet.
+      </p>
+      <SavedRows model={model} client={client} />
+      <section>
+        <h2>Search location</h2>
+        <a href="https://junkyardindex.com/settings/searches">
+          Manage your account’s search location
+        </a>
+      </section>
+    </main>
+  );
+}

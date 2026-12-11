@@ -1,0 +1,9 @@
+---
+import PublicLayout from "../layouts/PublicLayout.astro";
+import SiteHead from "../components/SiteHead.astro";
+import { SubmissionForm } from "../components/forms/SubmissionForm.tsx";
+---
+<PublicLayout mainClass="mx-auto w-full max-w-xl flex-1 px-4 py-12 sm:px-6 lg:px-8">
+  <SiteHead slot="head" pageTitle="Request a Yard" canonicalPath="/request-yard" description="Know a salvage yard we don't have yet? Submit a request and we'll look into adding it to Junkyard Index." robots="noindex, follow" />
+  <SubmissionForm kind="request-yard" client:load />
+</PublicLayout>

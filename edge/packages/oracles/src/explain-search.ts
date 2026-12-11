@@ -1,0 +1,85 @@
+import { PgClient } from "@effect/sql-pg";
+import { search } from "@junkyard-index/search";
+import { Config, Effect, Schema } from "effect";
+import { SqlClient, Statement } from "effect/sql";
+import { CaptureFailed, publishCapture } from "./private-capture.ts";
+import { parseRecordedRequest } from "./replay-request.ts";
+
+import { readRecordedSearches, type RecordedSearchEntry } from "./recorded-searches.ts";
+
+const Plan = Schema.Struct({
+  Plan: Schema.JsonObject,
+  "Planning Time": Schema.Number,
+  "Execution Time": Schema.Number,
+});
+
+const Rows = Schema.Tuple([Schema.Struct({ "QUERY PLAN": Schema.Tuple([Plan]) })]);
+const failure = (message: string) => new CaptureFailed({ message });
+
+function explainEntry(entry: RecordedSearchEntry) {
+  return Effect.gen(function* () {
+    const spec = yield* parseRecordedRequest(entry.pathname, entry.requestBody);
+    const sql = yield* SqlClient.SqlClient;
+    const statements: Statement.Statement<unknown>[] = [];
+
+    yield* search(spec).pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) =>
+        Effect.sync(() => {
+          statements.push(statement);
+
+          return statement;
+        }),
+      ),
+    );
+
+    const [statement] = statements;
+
+    if (statements.length !== 1 || !statement?.compile()[0].startsWith("SELECT "))
+      return yield* failure("Expected search to issue one SELECT containing its count and page.");
+
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
+
+        const rows = yield* sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statement}`;
+        const [row] = yield* Schema.decodeUnknownEffect(Rows)(rows);
+
+        return {
+          timestamp: entry.timestamp,
+          signature: entry.signature,
+          search: row["QUERY PLAN"][0],
+        };
+      }),
+    );
+  });
+}
+
+const program = Effect.gen(function* () {
+  const corpus = process.argv[2],
+    output = process.argv[3];
+
+  if (!corpus || !output)
+    return yield* failure("Pass a private corpus and a new private output filename.");
+
+  const { entries, eligible } = yield* readRecordedSearches(corpus);
+  const results = yield* Effect.forEach(eligible, explainEntry, { concurrency: 1 });
+  const summary = { entries, replayed: results.length, plans: results.length };
+  yield* publishCapture(output, JSON.stringify({ summary, results }));
+  yield* Effect.logInfo("Postgres search plans", summary);
+});
+
+await Effect.runPromise(
+  Effect.gen(function* () {
+    const url = yield* Config.Redacted("PG_MIGRATION_URL");
+    yield* program.pipe(
+      Effect.provide(PgClient.layer({ url, maxConnections: 1, prepare: false })),
+      Effect.mapError((error) =>
+        error instanceof CaptureFailed
+          ? error
+          : failure(
+              "Could not collect every plan. Check the private corpus, database connection and parallel search schema.",
+            ),
+      ),
+    );
+  }),
+);

@@ -1,0 +1,73 @@
+---
+import { yardLabel, years, type ModelYard } from "../content/model-catalog.ts";
+import { count } from "../content/inventory-format.ts";
+
+interface Props {
+  yards: readonly ModelYard[];
+  now: number;
+  board?: boolean;
+}
+
+const { yards, now, board = false } = Astro.props;
+---
+
+<ul
+  class:list={[
+    "border-t",
+    board ? "border-board-rule" : "border-rule-strong",
+    board && yards.length >= 4 ? "gap-x-10 sm:columns-2" : "max-w-2xl",
+  ]}
+>
+  {
+    yards.map((yard) => (
+      <li class:list={["break-inside-avoid border-b", board ? "border-board-rule" : "border-rule"]}>
+        <a
+          href={yard.href}
+          class:list={[
+            "board-step flex items-center justify-between gap-4 px-2 py-3",
+            board ? "hover:bg-board-2" : "hover:bg-paper-2",
+          ]}
+        >
+          <span class="min-w-0">
+            <span
+              class:list={[
+                "block text-[0.9375rem] leading-snug font-medium text-pretty",
+                board ? "text-board-ink" : "text-ink",
+              ]}
+            >
+              {yard.name}
+            </span>
+            <span
+              class:list={["block truncate text-sm", board ? "text-board-muted" : "text-ink-3"]}
+            >
+              {board ? yard.city + ", " + yard.state : yard.city}
+            </span>
+            {yardLabel(yard, now) && (
+              <span
+                class:list={[
+                  "mt-1 inline-block border px-1.5 py-0.5 text-xs font-medium",
+                  board ? "border-board-warning text-board-warning" : "border-warning text-warning",
+                ]}
+              >
+                {yardLabel(yard, now)}
+              </span>
+            )}
+          </span>
+          <span class="shrink-0 text-right tabular-nums">
+            <span
+              class:list={[
+                "block leading-tight font-medium",
+                board ? "text-figure text-title" : "text-ink text-lg",
+              ]}
+            >
+              {count(yard.count)}
+            </span>
+            <span class:list={["mt-1 block text-xs", board ? "text-board-muted" : "text-ink-3"]}>
+              {years(yard)}
+            </span>
+          </span>
+        </a>
+      </li>
+    ))
+  }
+</ul>
