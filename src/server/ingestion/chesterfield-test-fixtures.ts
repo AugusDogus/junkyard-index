@@ -68,6 +68,45 @@ export const chesterfieldBelowFormMinimumRecord: ChesterfieldRecord = {
   images: [],
 };
 
+/**
+ * Live search 300/5144 rows captured 2026-12-11 (photos omitted): one VIN
+ * listed at two yards. Prod's published Fort Lee listing is stock 87608, so
+ * by native position the later Richmond arrival is stock 86908.
+ */
+export const chesterfieldCrossYardVinPair: readonly [
+  ChesterfieldRecord,
+  ChesterfieldRecord,
+] = [
+  {
+    yard: "Richmond",
+    make: "DODGE",
+    model: "Grand Caravan",
+    year: "2012",
+    color: "SILVER",
+    body: "Minivan",
+    engine: "3.6L 6cyl",
+    position: "Chrysler 1 F",
+    arrivalDate: "12/9/2026",
+    stock: "000000086908",
+    vin: "2C4RDGCG6CR280515",
+    images: [],
+  },
+  {
+    yard: "Fort Lee",
+    make: "DODGE",
+    model: "Grand Caravan",
+    year: "2012",
+    color: "GREY",
+    body: "Minivan",
+    engine: "3.6L 6cyl",
+    position: "Chrysler 4 F",
+    arrivalDate: "11/27/2026",
+    stock: "000000087608",
+    vin: "2C4RDGCG6CR280515",
+    images: [],
+  },
+];
+
 export function chesterfieldPage(
   records: ChesterfieldRecord[] = [chesterfieldRecord],
   options: {

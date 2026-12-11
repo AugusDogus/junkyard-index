@@ -18,6 +18,14 @@ const description = {
 };
 const seen = z.union([
   z.object({ ...description, status: z.literal("incomplete") }).strict(),
+  // Another listing of the same VIN is kept; this one is never published.
+  z
+    .object({
+      ...description,
+      status: z.literal("duplicate"),
+      vin: z.string().min(1).max(17),
+    })
+    .strict(),
   z
     .object({
       ...description,
@@ -95,7 +103,7 @@ export const ChesterfieldCursorSchema = z
       valid &&= cursor.index < cursor.makes.length;
     else {
       const vins = cursor.seen.flatMap((entry) =>
-        entry.vin ? [entry.vin] : [],
+        entry.vin && entry.status !== "duplicate" ? [entry.vin] : [],
       );
       const available = cursor.seen.filter(
         (entry) => entry.status === "available",

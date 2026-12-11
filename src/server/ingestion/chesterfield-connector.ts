@@ -68,7 +68,10 @@ function validateCompletion(
       );
   }
   for (const yard of Object.keys(CHESTERFIELD_YARDS)) {
-    const donors = cursor.seen.filter((entry) => entry.yard === yard);
+    // A duplicate listing is neither published nor rejected.
+    const donors = cursor.seen.filter(
+      (entry) => entry.yard === yard && entry.status !== "duplicate",
+    );
     const rejected = donors.filter(
       (entry) => entry.status === "incomplete",
     ).length;
@@ -110,6 +113,7 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
     let count = 0;
     const observedVins: string[] = [];
     const unsearchableNewest: string[] = [];
+    const earlierSearchDuplicates: string[] = [];
     const accounting = {
       recordsProcessed: 0,
       recordsExcluded: 0,
@@ -271,6 +275,21 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
               "Checkpoint lacks ownership evidence for a previously processed row; retain prior inventory and restart the crawl",
             );
         }
+        // Decide each repeated VIN's kept listing from the whole page before
+        // emitting any row. Every resume refetches and hash-checks the page,
+        // so the decision holds across chunk boundaries.
+        const vins = records.map((record) => {
+          const result = ChesterfieldDonor.parse(record);
+          return result.status === "available" ? result.donor.vin : result.vin;
+        });
+        const kept = new Map<string, number>();
+        for (const [index, record] of records.entries()) {
+          const vin = vins[index];
+          if (!vin) continue;
+          const current = records[kept.get(vin) ?? -1];
+          if (!current || ChesterfieldDonor.keeps(record, current))
+            kept.set(vin, index);
+        }
         let index = cursor.rowIndex;
         for (; index < records.length; index++) {
           const record = records[index];
@@ -299,11 +318,6 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
             const result = ChesterfieldDonor.parse(record);
             const vin =
               result.status === "available" ? result.donor.vin : result.vin;
-            if (vin && seen.some((entry) => entry.vin === vin))
-              return yield* failure(
-                "VIN ownership",
-                "Different donor owners reuse VIN " + vin,
-              );
             let entry: ChesterfieldSeen;
             const evidence = {
               yard: owner.code,
@@ -311,7 +325,22 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
               identity: chesterfieldIdentity(record),
               description,
             };
-            if (result.status === "incomplete") {
+            // A listing kept on this page can still meet its VIN from an
+            // earlier search. That listing is already staged, and staging
+            // keeps the first listing of a VIN, so the earlier one stays.
+            const published = vin
+              ? seen.find(
+                  (entry) => entry.vin === vin && entry.status !== "duplicate",
+                )
+              : undefined;
+            if (vin && (kept.get(vin) !== index || published)) {
+              entry = { ...evidence, status: "duplicate", vin };
+              accounting.duplicateVehicles++;
+              if (published && kept.get(vin) === index)
+                earlierSearchDuplicates.push(
+                  `${vin} (${key} after ${chesterfieldDonorKey(published)})`,
+                );
+            } else if (result.status === "incomplete") {
               entry = { ...evidence, status: "incomplete", vin };
               accounting.recordsRejected++;
               if (vin) observedVins.push(vin);
@@ -427,6 +456,11 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
         ...(accounting.recordsRejected
           ? [
               "Chesterfield rejected incomplete donors; valid VINs supply presence evidence only.",
+            ]
+          : []),
+        ...(earlierSearchDuplicates.length
+          ? [
+              `Chesterfield VINs ${earlierSearchDuplicates.join(", ")} reappeared in a later search; the listing from the earlier search is kept regardless of arrival date.`,
             ]
           : []),
         ...(unsearchableNewest.length

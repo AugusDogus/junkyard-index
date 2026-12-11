@@ -13,6 +13,7 @@ import {
 } from "./durable-cursor";
 import {
   chesterfieldBelowFormMinimumRecord,
+  chesterfieldCrossYardVinPair,
   chesterfieldOffDirectoryRecord,
   chesterfieldPage,
   chesterfieldRecord,
@@ -294,6 +295,83 @@ test.each(["1885", "2028", "19xx"])(
   },
 );
 
+const [richmondListing, fortLeeListing] = chesterfieldCrossYardVinPair;
+// The live pair. Richmond carries a test photo, so keeping it needs photo hops
+// and a chunk can pause between the two listings.
+const richmond = { ...richmondListing, images: donors[1]?.images ?? [] };
+const fortLee = fortLeeListing;
+// A Fort Lee donor whose VIN no reachable control shares.
+const fortLeeHonda = {
+  ...(donors[0] ?? chesterfieldRecord),
+  vin: chesterfieldRecord.vin.slice(0, -1) + "A",
+};
+
+async function crawl() {
+  const vehicles: ChesterfieldCanonicalVehicle[] = [];
+  const store = DonorPhotoStore.memory();
+  const warnings: string[] = [];
+  const pausedRows: number[] = [];
+  let cursor: ChesterfieldCursor = ChesterfieldCursor.initial;
+  for (let chunk = 0; chunk < 20 && cursor.phase !== "complete"; chunk++) {
+    const result = await run(cursor, store, vehicles);
+    warnings.push(...result.warnings);
+    cursor = parseDurableSourceCursor(
+      "chesterfield",
+      serializeDurableSourceCursor(result.cursor),
+    );
+    if (cursor.phase === "inventory" && cursor.queryIndex === 0)
+      pausedRows.push(cursor.rowIndex);
+  }
+  return { cursor, vehicles, warnings, pausedRows };
+}
+
+test.each([
+  ["first", [fortLeeHonda, fortLee, richmond, ...reachableControls]],
+  ["second", [fortLeeHonda, richmond, fortLee, ...reachableControls]],
+])(
+  "one VIN listed at two yards keeps the later arrival when it is listed %s, across chunks",
+  async (_, page) => {
+    mockInventory({
+      records: page,
+      newestRecords: page,
+      extraMakes: [{ id: "300", label: "DODGE" }],
+    });
+    const result = await crawl();
+    expect(result.cursor.phase).toBe("complete");
+    // A chunk paused between the two listings of the first search page.
+    expect(result.pausedRows.some((row) => row === 1 || row === 2)).toBe(true);
+    const stocks = result.vehicles.map((vehicle) => vehicle.stockNumber);
+    expect(stocks).toContain(richmond.stock);
+    expect(stocks).not.toContain(fortLee.stock);
+    expect(
+      result.vehicles.find((vehicle) => vehicle.vin === richmond.vin),
+    ).toMatchObject({ row: "Chrysler 1 F", imageUrl: expect.any(String) });
+    expect(result.warnings.join(" ")).not.toContain("later search");
+  },
+);
+
+test("a VIN met again in a later search keeps the already staged listing", async () => {
+  const page = [fortLeeHonda, fortLee, richmond, ...reachableControls];
+  mockInventory({
+    records: page,
+    newestRecords: page,
+    extraMakes: [{ id: "300", label: "DODGE" }],
+    // The older Fort Lee listing comes back first, under another model.
+    alter: (records, _query, modelId) =>
+      records.filter(
+        (record) => record !== (modelId === "5017" ? richmond : fortLee),
+      ),
+  });
+  const result = await crawl();
+  expect(result.cursor.phase).toBe("complete");
+  const stocks = result.vehicles.map((vehicle) => vehicle.stockNumber);
+  expect(stocks).toContain(fortLee.stock);
+  expect(stocks).not.toContain(richmond.stock);
+  expect(result.warnings.join(" ")).toContain(
+    `${richmond.vin} (["Richmond","${richmond.stock}"] after ["Fort Lee","${fortLee.stock}"]) reappeared in a later search`,
+  );
+});
+
 test("changed official yard metadata fails before donor emission", async () => {
   mockInventory({ changed: true });
   await expect(run()).rejects.toThrow("yard metadata");
@@ -425,32 +503,62 @@ test.each(["blob", "content"] as const)(
   },
 );
 
-test("rejects a VIN reused by a different stock in a later native model query", async () => {
-  const first = donors[0];
+test("a VIN reused by a different stock in a later native model query counts as a duplicate", async () => {
+  const first = donors[0] && {
+    ...donors[0],
+    vin: chesterfieldRecord.vin.slice(0, -1) + "A",
+  };
   const second = donors[1];
   if (!first || !second) throw new Error("Missing test donor");
+  const reused = { ...second, vin: first.vin };
   mockInventory({
+    records: [...reachableControls, first, reused],
+    newestRecords: [...reachableControls, first, reused],
     alter: (records, _query, modelId) =>
-      modelId === "5017"
-        ? records.filter((record) => record.stock !== second.stock)
-        : [{ ...second, vin: first.vin }],
+      records.filter(
+        (record) => record !== (modelId === "5017" ? reused : first),
+      ),
   });
-  const { cursor, store, vehicles } = await donorCheckpoint();
-  await expect(run(cursor, store, vehicles, 32)).rejects.toThrow("reuse VIN");
-  expect(vehicles).toHaveLength(2);
+  const vehicles: ChesterfieldCanonicalVehicle[] = [];
+  const store = DonorPhotoStore.memory();
+  let cursor: ChesterfieldCursor = ChesterfieldCursor.initial;
+  let duplicateVehicles = 0;
+  for (let chunk = 0; chunk < 20 && cursor.phase !== "complete"; chunk++) {
+    const result = await run(cursor, store, vehicles, 32);
+    duplicateVehicles += result.accounting.duplicateVehicles;
+    cursor = result.cursor;
+  }
+  expect(cursor.phase).toBe("complete");
+  expect(vehicles.filter((vehicle) => vehicle.vin === first.vin)).toEqual([
+    expect.objectContaining({ stockNumber: first.stock }),
+  ]);
+  // The reused listing, plus the reachable controls the later query repeats.
+  expect(duplicateVehicles).toBe(1 + reachableControls.length);
 });
 
-test("duplicate VIN dialogs fail at the native parser boundary before emission", async () => {
-  const first = donors[0];
-  if (!first) throw new Error("Missing test donor");
+test("a VIN shared by two dialogs on one page keeps the lower stock when both arrived the same day", async () => {
+  const [kept, other] = reachableControls;
+  if (!kept || !other) throw new Error("Missing test donor");
+  // Same arrival date as `kept`, higher stock, listed first.
+  const shared = { ...other, stock: "000000086100", vin: kept.vin };
   mockInventory({
-    records: donors.map((donor, index) =>
-      index === 1 ? { ...donor, vin: first.vin } : donor,
-    ),
+    records: [shared, ...reachableControls],
+    newestRecords: [shared, ...reachableControls],
   });
-  await expect(
-    run(ChesterfieldCursor.initial, DonorPhotoStore.memory(), [], 32),
-  ).rejects.toThrow("duplicate Chesterfield donor dialog ID");
+  const vehicles: ChesterfieldCanonicalVehicle[] = [];
+  const result = await run(
+    ChesterfieldCursor.initial,
+    DonorPhotoStore.memory(),
+    vehicles,
+    32,
+  );
+  expect(result.status).toBe("complete");
+  expect(vehicles.filter((vehicle) => vehicle.vin === kept.vin)).toEqual([
+    expect.objectContaining({ stockNumber: kept.stock }),
+  ]);
+  expect(vehicles.map((vehicle) => vehicle.stockNumber)).not.toContain(
+    shared.stock,
+  );
 });
 
 test("a checkpoint cannot skip a row after its ownership evidence is removed", async () => {

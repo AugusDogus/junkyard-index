@@ -235,11 +235,13 @@ export function parseChesterfieldInventory(
   const modalStarts = [...html.matchAll(/<div\b[^>]*>/gi)].filter(([tag]) =>
     (attr(tag, "class") ?? "").split(/\s+/).includes("modal"),
   );
-  const modals = new Map<string, string>();
+  // A VIN the yard lists twice (live 2026-12-11: one Grand Caravan at
+  // Richmond and Fort Lee) renders two dialogs with one ID. Cards, rows and
+  // dialogs follow the same native order, so rows bind to them by position.
+  const modals = new Map<string, string[]>();
   for (const [index, match] of modalStarts.entries()) {
     const id = attr(match[0], "id");
-    if (!id || modals.has(id))
-      throw new Error("Missing or duplicate Chesterfield donor dialog ID");
+    if (!id) throw new Error("Missing Chesterfield donor dialog ID");
     const chunk = html.slice(match.index, modalStarts[index + 1]?.index);
     // The native dialogs contain nested divs. Require a balanced modal root.
     let depth = 0;
@@ -252,9 +254,10 @@ export function parseChesterfieldInventory(
       }
     }
     if (!end) throw new Error("Truncated Chesterfield donor dialog");
-    modals.set(id, chunk.slice(0, end));
+    modals.set(id, [...(modals.get(id) ?? []), chunk.slice(0, end)]);
   }
   const records: ChesterfieldRecord[] = [];
+  const targets: string[] = [];
   for (const table of tables) {
     const { body } = inventoryTableSections(table);
     const outsideRows = body.replace(/<tr\b[^>]*>[\s\S]*?<\/tr\s*>/gi, "");
@@ -291,7 +294,12 @@ export function parseChesterfieldInventory(
       if (buttons.length > 1)
         throw new Error("Ambiguous Chesterfield photo identity");
       const target = attr(buttons[0]?.[0] ?? "", "data-target") ?? "";
-      const modal = modals.get(target.slice(1)) ?? "";
+      const shared = modals.get(target.slice(1)) ?? [];
+      const modal =
+        shared.length > 1
+          ? (shared[targets.filter((t) => t === target).length] ?? "")
+          : (shared[0] ?? "");
+      targets.push(target);
       const titles = [
         ...modal.matchAll(/<h5\b([^>]*)>([\s\S]*?)<\/h5\s*>/gi),
       ].filter((m) =>
@@ -329,6 +337,19 @@ export function parseChesterfieldInventory(
         }),
       );
     }
+  }
+  for (const [id, shared] of modals) {
+    if (shared.length < 2) continue;
+    const owners = records.filter((_, index) => targets[index] === "#" + id);
+    const vin = owners[0]?.vin;
+    if (
+      owners.length !== shared.length ||
+      !vin ||
+      owners.some((owner) => owner.vin !== vin)
+    )
+      throw new Error(
+        `Chesterfield repeats donor dialog ID ${id} without one same-VIN row per dialog`,
+      );
   }
   const explicitEmpty = [
     ...html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2\s*>/gi),

@@ -76,6 +76,18 @@ function sourceDate(raw: string): string | null {
 }
 
 export const ChesterfieldDonor = {
+  /**
+   * Whether `listing` is kept over `other`, another listing of the same VIN.
+   * Buyers should find the car where it arrived last; equal or unreadable
+   * arrival dates keep the lower stock number.
+   */
+  keeps(listing: ChesterfieldRecord, other: ChesterfieldRecord): boolean {
+    const arrived = sourceDate(listing.arrivalDate) ?? "";
+    const otherArrived = sourceDate(other.arrivalDate) ?? "";
+    return arrived === otherArrived
+      ? listing.stock < other.stock
+      : arrived > otherArrived;
+  },
   /** Field admission only. A photo reference still requires byte preservation. */
   parse(record: ChesterfieldRecord): ChesterfieldDonorResult {
     const vin = inventoryVin(record.vin, record.year);
