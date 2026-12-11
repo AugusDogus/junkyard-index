@@ -51,6 +51,7 @@ test "$("${db[@]}" -c "SELECT count(*) FROM inventory.yard_page_context WHERE co
 seed "$context" --attach-verified-bootstrap | grep -q "already-seeded"
 test "$("${db[@]}" -c "SELECT context #>> '{yard,phone}' IS NULL FROM inventory.current_yard_context")" = t
 test "$("${db[@]}" -c "SELECT jsonb_array_length(inputs) FROM inventory.native_yard_directory WHERE committed_at IS NULL")" = 1
+"${db[@]}" -c "DELETE FROM inventory.native_yard_directory"
 bun run verify:directory-sitemap
 "${db[@]}" -c "DELETE FROM inventory.native_yard_directory; DELETE FROM inventory.yard_page_context; DELETE FROM inventory.yard_page_publication"
 if seed "$context" --attach-verified-bootstrap > "$TEST_PG_SOCKET/rejected" 2>&1; then
