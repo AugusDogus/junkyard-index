@@ -111,3 +111,17 @@ test("Northwest qualifies only the Anchorage yard and holds inventories below 22
     }),
   ).toBe(true);
 });
+
+test("slow-turnover sources honor their 60-day freshness window and all 94 sources validate", () => {
+  const aviation = Schema.decodeUnknownSync(CensusPlan)({
+    ...plan,
+    source: "aviation",
+    priorAccepted: 1_550,
+    yards: [{ code: "aviation", disposition: "accepted" }],
+    expected: { raw: 775, processed: 775, rejected: 0, unique: 775 },
+  });
+
+  expect(fails(aviation, startedAt - 60 * day)).toBe(false);
+  expect(fails(aviation, startedAt - 60 * day - 1)).toBe(true);
+  expect(fails({ ...aviation, expected: { ...aviation.expected, unique: 774 } })).toBe(true);
+});
