@@ -12,6 +12,7 @@ import {
   serializeDurableSourceCursor,
 } from "./durable-cursor";
 import {
+  chesterfieldBelowFormMinimumRecord,
   chesterfieldOffDirectoryRecord,
   chesterfieldPage,
   chesterfieldRecord,
@@ -72,6 +73,7 @@ function mockInventory(
       modelId: string | null,
     ) => ChesterfieldRecord[];
     samePhotos?: boolean;
+    extraMakes?: { id: string; label: string }[];
   } = {},
 ) {
   const requests: string[] = [];
@@ -95,15 +97,21 @@ function mockInventory(
           headers: { "content-type": "image/jpeg" },
         });
       }
-      const records = options.empty ? [] : (options.records ?? donors);
-      const results =
-        init?.method === "POST"
-          ? (options.alter?.(
-              records,
-              ++searches,
-              new URLSearchParams(String(init.body)).get("BasicSearch.ModelId"),
-            ) ?? records)
-          : [];
+      const body =
+        init?.method === "POST" ? new URLSearchParams(String(init.body)) : null;
+      const begin = Number(body?.get("BasicSearch.BeginYear"));
+      const end = Number(body?.get("BasicSearch.EndYear"));
+      // Like the live server, a search returns only donors in its year range.
+      const records = (options.empty ? [] : (options.records ?? donors)).filter(
+        (record) => Number(record.year) >= begin && Number(record.year) <= end,
+      );
+      const results = body
+        ? (options.alter?.(
+            records,
+            ++searches,
+            body.get("BasicSearch.ModelId"),
+          ) ?? records)
+        : [];
       const emptyTable = chesterfieldPage([]).match(
         /<table>[\s\S]*?<\/table>/,
       )?.[0];
@@ -111,12 +119,20 @@ function mockInventory(
         throw new Error("Test fixture needs an empty native table");
       const html =
         url.pathname === "/newest-cars"
-          ? chesterfieldPage(options.newestRecords ?? donors).replace(
-              "</table>",
-              "</table>" + emptyTable.repeat(2),
-            )
+          ? chesterfieldPage(options.newestRecords ?? donors, {
+              extraMakes: options.extraMakes,
+            }).replace("</table>", "</table>" + emptyTable.repeat(2))
           : chesterfieldPage(results, {
               makeId: url.searchParams.get("SelectedMake.Id") ?? "298",
+              extraMakes: options.extraMakes,
+              ...(body
+                ? {
+                    years: {
+                      begin: String(body.get("BasicSearch.BeginYear")),
+                      end: String(body.get("BasicSearch.EndYear")),
+                    },
+                  }
+                : {}),
             });
       return new Response(
         html.replace(
@@ -242,6 +258,41 @@ test("a newest car of an off-directory make that is not pinned unsearchable prev
   );
   expect(vehicles).toHaveLength(0);
 });
+
+test("a newest car below the published form years is searched and recovered", async () => {
+  mockInventory({
+    records: [...reachableControls, chesterfieldBelowFormMinimumRecord],
+    newestRecords: [...reachableControls, chesterfieldBelowFormMinimumRecord],
+    extraMakes: [{ id: "291", label: "CHEVROLET" }],
+  });
+  const vehicles: ChesterfieldCanonicalVehicle[] = [];
+  const result = await run(
+    ChesterfieldCursor.initial,
+    DonorPhotoStore.memory(),
+    vehicles,
+    16,
+  );
+  expect(result.status).toBe("complete");
+  expect(vehicles.map((vehicle) => vehicle.stockNumber)).toContain(
+    chesterfieldBelowFormMinimumRecord.stock,
+  );
+});
+
+test.each(["1885", "2028", "19xx"])(
+  "a newest car outside the search range (year %s) prevents traversal",
+  async (year) => {
+    mockInventory({
+      records: reachableControls,
+      newestRecords: [
+        ...reachableControls,
+        { ...chesterfieldBelowFormMinimumRecord, make: "HONDA", year },
+      ],
+    });
+    await expect(
+      run(ChesterfieldCursor.initial, DonorPhotoStore.memory(), [], 16),
+    ).rejects.toThrow("outside the 1886-2027 search range");
+  },
+);
 
 test("changed official yard metadata fails before donor emission", async () => {
   mockInventory({ changed: true });

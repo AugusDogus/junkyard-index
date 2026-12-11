@@ -48,17 +48,50 @@ export const chesterfieldOffDirectoryRecord: ChesterfieldRecord = {
   images: [],
 };
 
+/**
+ * Live /newest-cars row captured 2026-12-11 (photos omitted). Its year is
+ * below the native form's 1962 minimum, yet a search with BeginYear 1947 or
+ * lower returns it.
+ */
+export const chesterfieldBelowFormMinimumRecord: ChesterfieldRecord = {
+  yard: "Richmond",
+  make: "CHEVROLET",
+  model: "Stylemaster",
+  year: "1947",
+  color: "BLACK",
+  body: "4 DOOR/SEDAN",
+  engine: "3.5L 6cyl",
+  position: "GM 7 A",
+  arrivalDate: "12/10/2026",
+  stock: "000000087966",
+  vin: "14EKL64219",
+  images: [],
+};
+
 export function chesterfieldPage(
   records: ChesterfieldRecord[] = [chesterfieldRecord],
-  options: { token?: string; makeId?: string; tableCount?: 1 | 3 } = {},
+  options: {
+    token?: string;
+    makeId?: string;
+    tableCount?: 1 | 3;
+    /** Years a search response echoes; other pages show the published bounds. */
+    years?: { begin: string; end: string };
+    extraMakes?: { id: string; label: string }[];
+  } = {},
 ): string {
   const makeId = options.makeId ?? "298";
-  const makeName = makeId === "298" ? "HONDA" : "FORD";
+  const makes = [
+    { id: "298", label: "HONDA" },
+    { id: "287", label: "FORD" },
+    ...(options.extraMakes ?? []),
+  ];
+  const makeName = makes.find((make) => make.id === makeId)?.label ?? "FORD";
+  const years = options.years ?? { begin: "1962", end: "2026" };
   const form = `<form id="basic-search-form" method="post">
-  <select id="selected-make"><option value="${makeId}">${makeName}</option><option value="298">HONDA</option><option value="287">FORD</option></select>
+  <select id="selected-make"><option value="${makeId}">${makeName}</option>${makes.map((make) => `<option value="${make.id}">${make.label}</option>`).join("")}</select>
   <select id="selected-model"><option selected value="${makeId === "298" ? "5017" : "9001"}">${makeId === "298" ? "Accord" : "F-150"}</option></select>
-  <input name="BasicSearch.BeginYear" min="1962" max="2026" value="1962">
-  <input name="BasicSearch.EndYear" min="1962" max="2026" value="2026">
+  <input name="BasicSearch.BeginYear" min="1962" max="2026" value="${years.begin}">
+  <input name="BasicSearch.EndYear" min="1962" max="2026" value="${years.end}">
   <input name="__RequestVerificationToken" value="${options.token ?? "public-test-state-1"}"></form>`;
   const headers = [
     "Pics",

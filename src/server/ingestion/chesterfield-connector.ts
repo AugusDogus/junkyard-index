@@ -18,6 +18,7 @@ import {
   chesterfieldIdentity,
   chesterfieldPageHash,
 } from "./chesterfield-evidence";
+import { chesterfieldSearchYears } from "./chesterfield-parser";
 import { preserveChesterfieldPhoto } from "./chesterfield-photo";
 import {
   chesterfieldPhotoOrigin,
@@ -136,17 +137,17 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
       if (options.onYards) yield* options.onYards(yards);
       if (cursor.phase === "start") {
         const records = yield* session.newest();
-        if (
-          records.some(
-            (record) =>
-              !/^\d{4}$/.test(record.year) ||
-              Number(record.year) < Number(session.lower) ||
-              Number(record.year) > Number(session.upper),
-          )
-        )
+        const years = chesterfieldSearchYears(session);
+        const outside = records.filter(
+          (record) =>
+            !/^\d{4}$/.test(record.year) ||
+            Number(record.year) < Number(years.begin) ||
+            Number(record.year) > Number(years.end),
+        );
+        if (outside.length)
           return yield* failure(
             "newest controls",
-            "Native newest-car years fall outside the published search bounds; complete traversal is unproven",
+            `Native newest cars ${outside.map((record) => `${chesterfieldDonorKey(record)} year ${JSON.stringify(record.year)}`).join(", ")} fall outside the ${years.begin}-${years.end} search range; complete traversal is unproven. Confirm the native search returns them before widening chesterfieldSearchYears`,
           );
         // /newest-cars can list donors whose make the native search form does
         // not offer (live: a 1963 AMC Rambler). No make/model query can return

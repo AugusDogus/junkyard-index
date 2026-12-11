@@ -32,6 +32,37 @@ const table = `<table>${header}<tbody>${row}</tbody></table>`;
 const modal = `<div class="modal fade" id="HONDA1HGCB7669LA067658"><div class="modal-dialog"><div class="modal-content"><div class="modal-header"><h5 class="modal-title">Images for Stock# 000000085373</h5></div><div class="modal-body"><img class="yard-veh-img" src="https://api.yardsmartapp.com/rails/active_storage/blobs/redirect/published-signed-id/image.jpg?keep=1&amp;sig=2"></div></div></div></div>`;
 const page = (body = table + modal) =>
   `<html><body>${form}${body}</body></html>`;
+/** A search response echoes the submitted years, not the published bounds. */
+const searched = (body?: string) =>
+  page(body)
+    .replace('value="1962"', 'value="1886"')
+    .replace('value="2026"', 'value="2027"');
+
+// Live search for CHEVROLET/Stylemaster with BeginYear 1886, captured
+// 2026-12-11 and minimized: its 1947 donor is below the published 1962 minimum.
+const belowFormMinimumSearch = `<html><body><form id="basic-search-form" method="post">
+<select id="selected-make"><option value="291" selected="selected">CHEVROLET</option></select>
+<select id="selected-model"><option selected="selected" value="302735">Stylemaster</option></select>
+<input class="form-control" value="1886" min="1962" max="2026" type="number" data-val="true" data-val-required="The BeginYear field is required." id="BasicSearch_BeginYear" name="BasicSearch.BeginYear" />
+<input class="form-control" value="2027" min="1962" max="2026" type="number" data-val="true" data-val-required="The EndYear field is required." id="BasicSearch_EndYear" name="BasicSearch.EndYear" />
+<input name="__RequestVerificationToken" value="public-form-test-state"></form>
+<table class="d-none d-sm-none d-md-table table table-bordered table-hover table-responsive-md bg-light">${header}<tbody>
+<tr>
+<td><button type="button" class="btn btn-primary" data-toggle="modal" data-target="#CHEVROLET14EKL64219">Pics</button></td>
+<td>Richmond</td><td>CHEVROLET</td><td>Stylemaster</td><td>1947</td><td>BLACK</td><td>4 DOOR/SEDAN</td>
+<td>
+    3.5L
+    6cyl
+</td>
+<td>GM 7 A</td><td>12/10/2026</td>
+</tr>
+</tbody></table>
+<div class="modal fade" id="CHEVROLET14EKL64219" tabindex="-1" role="document" aria-labelledby="exampleModalLabel" aria-hidden="true">
+<div class="modal-dialog" role="document"><div class="modal-content"><div class="modal-header">
+<h5 class="modal-title" id="exampleModalLabel">Images for Stock# 000000087966</h5>
+<button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
+</div><div class="modal-body text-center"></div></div></div></div>
+</body></html>`;
 
 test("reads source fields and binds VIN, genuine stock and signed photo through the same dialog", () => {
   expect(parseChesterfieldInventory(page())).toEqual([
@@ -55,7 +86,7 @@ test("reads source fields and binds VIN, genuine stock and signed photo through 
 });
 
 test("deduplicates the native first make option and retains exact query bounds", () => {
-  const result = parseChesterfieldForm(page(), {
+  const result = parseChesterfieldForm(searched(), {
     makeId: "298",
     modelId: "5017",
   });
@@ -67,8 +98,42 @@ test("deduplicates the native first make option and retains exact query bounds",
   expect(result.lower).toBe("1962");
   expect(result.upper).toBe("2026");
   expect(() =>
-    parseChesterfieldForm(page(), { makeId: "287", modelId: "5017" }),
+    parseChesterfieldForm(searched(), { makeId: "287", modelId: "5017" }),
   ).toThrow("different");
+});
+
+test("a search echoing the widened years returns a donor below the published minimum", () => {
+  const form = parseChesterfieldForm(belowFormMinimumSearch, {
+    makeId: "291",
+    modelId: "302735",
+  });
+  expect([form.lower, form.upper]).toEqual(["1962", "2026"]);
+  expect(parseChesterfieldInventory(belowFormMinimumSearch)).toEqual([
+    {
+      yard: "Richmond",
+      make: "CHEVROLET",
+      model: "Stylemaster",
+      year: "1947",
+      color: "BLACK",
+      body: "4 DOOR/SEDAN",
+      engine: "3.5L 6cyl",
+      position: "GM 7 A",
+      arrivalDate: "12/10/2026",
+      stock: "000000087966",
+      vin: "14EKL64219",
+      images: [],
+    },
+  ]);
+});
+
+test.each([
+  // The server ignored the widened range and searched only the published bounds.
+  belowFormMinimumSearch.replace('value="1886"', 'value="1962"'),
+  belowFormMinimumSearch.replace('value="2027"', 'value="2026"'),
+])("rejects a search response that narrowed the submitted years", (html) => {
+  expect(() =>
+    parseChesterfieldForm(html, { makeId: "291", modelId: "302735" }),
+  ).toThrow("differ from the submitted search range 1886-2027");
 });
 
 test("missing photo dialogs never acquire invented VIN, stock or images", () => {
