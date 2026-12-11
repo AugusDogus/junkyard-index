@@ -136,6 +136,66 @@ test.each([
   ).toThrow("differ from the submitted search range 1886-2027");
 });
 
+// Live search 300/5144 captured 2026-12-11 and minimized (photo URLs
+// replaced): one VIN at two yards renders two dialogs with one ID.
+const crossYardRow = (yard: string, color: string, row: string, set: string) =>
+  `<tr> <td><button type="button" class="btn btn-primary" data-toggle="modal" data-target="#DODGE2C4RDGCG6CR280515">Pics</button></td> <td>${yard}</td> <td>DODGE</td> <td>Grand Caravan</td> <td>2012</td> <td>${color}</td> <td>Minivan</td> <td> 3.6L 6cyl </td> <td>${row}</td> <td>${set}</td> </tr>`;
+const crossYardModal = (stock: string, photo: string) =>
+  `<!-- Modal --> <div class="modal fade" id="DODGE2C4RDGCG6CR280515" tabindex="-1" role="document" aria-labelledby="exampleModalLabel" aria-hidden="true"> <div class="modal-dialog" role="document"> <div class="modal-content"> <div class="modal-header"> <h5 class="modal-title" id="exampleModalLabel">Images for Stock# ${stock}</h5> <button type="button" class="close" data-dismiss="modal" aria-label="Close"> <span aria-hidden="true">&times;</span> </button> </div> <div class="modal-body text-center"> <img class="yard-veh-img mb-1" src="https://api.yardsmartapp.com/rails/active_storage/blobs/redirect/${photo}/image.jpg" width="325" loading="lazy" /> </div> <div class="modal-footer"> <button type="button" class="btn btn-secondary" data-dismiss="modal">Close</button> </div> </div> </div> </div>`;
+const crossYardRows =
+  crossYardRow("Richmond", "SILVER", "Chrysler 1 F", "12/9/2026") +
+  crossYardRow("Fort Lee", "GREY", "Chrysler 4 F", "11/27/2026");
+const crossYardModals =
+  crossYardModal("000000086908", "richmond-photo") +
+  crossYardModal("000000087608", "fort-lee-photo");
+
+test("binds each listing of a VIN shared across yards to its own dialog by native position", () => {
+  const records = parseChesterfieldInventory(
+    page(
+      `<table>${header}<tbody>${crossYardRows}</tbody></table>${crossYardModals}`,
+    ),
+  );
+  expect(
+    records.map(({ yard, vin, stock, images }) => ({
+      yard,
+      vin,
+      stock,
+      images,
+    })),
+  ).toEqual([
+    {
+      yard: "Richmond",
+      vin: "2C4RDGCG6CR280515",
+      stock: "000000086908",
+      images: [
+        "https://api.yardsmartapp.com/rails/active_storage/blobs/redirect/richmond-photo/image.jpg",
+      ],
+    },
+    {
+      yard: "Fort Lee",
+      vin: "2C4RDGCG6CR280515",
+      stock: "000000087608",
+      images: [
+        "https://api.yardsmartapp.com/rails/active_storage/blobs/redirect/fort-lee-photo/image.jpg",
+      ],
+    },
+  ]);
+});
+
+test.each([
+  // One row for two dialogs: the second dialog has no listing.
+  `<table>${header}<tbody>${crossYardRow("Richmond", "SILVER", "Chrysler 1 F", "12/9/2026")}</tbody></table>${crossYardModals}`,
+  // Two rows share the dialog ID but not the VIN.
+  `<table>${header}<tbody>${crossYardRows.replace("<td>DODGE</td>", "<td>RAM</td>")}</tbody></table>${crossYardModals}`,
+])(
+  "rejects a repeated dialog ID without one same-VIN row per dialog",
+  (body) => {
+    expect(() => parseChesterfieldInventory(page(body))).toThrow(
+      "repeats donor dialog ID DODGE2C4RDGCG6CR280515",
+    );
+  },
+);
+
 test("missing photo dialogs never acquire invented VIN, stock or images", () => {
   const result = parseChesterfieldInventory(page(table));
   expect(result[0]?.stock).toBe("");
