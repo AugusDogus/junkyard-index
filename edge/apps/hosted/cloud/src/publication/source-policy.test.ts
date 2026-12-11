@@ -1,0 +1,113 @@
+import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
+import { expect, test } from "bun:test";
+import { Schema } from "effect";
+import { CensusPlan } from "./contracts.ts";
+import { sourceQuality } from "./source-policy.ts";
+
+const day = 86_400_000;
+const startedAt = Date.parse("2026-08-11T07:00:00Z");
+
+const plan = Schema.decodeUnknownSync(CensusPlan)({
+  source: "row52",
+  day: "2026-08-11",
+  runId: "quality-fixture",
+  closureSha256: "a".repeat(64),
+  startedAt,
+  priorAccepted: 20_001,
+  parts: ["b".repeat(64)],
+  yards: [{ code: "1", disposition: "accepted" }],
+  expected: { raw: 10_000, processed: 10_000, rejected: 0, unique: 10_000 },
+});
+
+const fails = (candidate: CensusPlan, latest: number | null = null) =>
+  sourceQuality(candidate, latest) !== null;
+
+test("Row52 requires both its absolute floor and half its latest accepted source census", () => {
+  expect(fails(plan)).toBe(false);
+  expect(fails({ ...plan, expected: { ...plan.expected, unique: 9_999 }, priorAccepted: 1 })).toBe(
+    true,
+  );
+  expect(fails({ ...plan, priorAccepted: 20_002 })).toBe(true);
+});
+
+test("a feed exactly 30 days old qualifies, one millisecond older fails, and undated feeds qualify", () => {
+  expect(fails(plan, startedAt - 30 * day)).toBe(false);
+  expect(fails(plan, startedAt - 30 * day - 1)).toBe(true);
+  expect(fails(plan, null)).toBe(false);
+});
+
+test("duplicate and rejection gates include native duplicate reports and preserve exact thresholds", () => {
+  const sample = (processed: number, unique: number, rejected: number, reportedDuplicates = 0) =>
+    fails({
+      ...plan,
+      expected: { raw: processed, processed, unique, rejected, reportedDuplicates },
+    });
+
+  expect(sample(16_000, 12_000, 0)).toBe(false);
+  expect(sample(16_001, 12_000, 0)).toBe(true);
+  expect(sample(12_000, 12_000, 0, 4_001)).toBe(true);
+  expect(sample(20_000, 18_000, 2_000)).toBe(false);
+  expect(sample(20_000, 17_999, 2_001)).toBe(true);
+});
+
+test("Hollander uses only accepted yard floors and requires an explicit disposition for its full roster", () => {
+  const [first] = HOLLANDER_YARDS;
+  expect(first).toBeDefined();
+
+  if (!first) throw new Error("The pinned Hollander roster is empty.");
+
+  const candidate = Schema.decodeUnknownSync(CensusPlan)({
+    ...plan,
+    source: "hollanderstores",
+    priorAccepted: first.minimum,
+    yards: HOLLANDER_YARDS.map((y) => ({
+      code: y.code,
+      disposition: y.code === first.code ? "accepted" : "preserved",
+    })),
+    expected: { raw: first.minimum, processed: first.minimum, rejected: 0, unique: first.minimum },
+  });
+
+  expect(fails(candidate)).toBe(false);
+  expect(
+    fails({ ...candidate, expected: { ...candidate.expected, unique: first.minimum - 1 } }),
+  ).toBe(true);
+  expect(fails({ ...candidate, yards: [{ code: first.code, disposition: "accepted" }] })).toBe(
+    true,
+  );
+});
+
+test("Calton requires its sole reviewed yard and the accepted source floor", () => {
+  const candidate = Schema.decodeUnknownSync(CensusPlan)({
+    ...plan,
+    source: "calton",
+    priorAccepted: 8_366,
+    yards: [{ code: "elkridge", disposition: "accepted" }],
+    expected: { raw: 4_183, processed: 4_183, rejected: 0, unique: 4_183 },
+  });
+
+  expect(fails(candidate)).toBe(false);
+  expect(fails({ ...candidate, yards: [{ code: "other", disposition: "accepted" }] })).toBe(true);
+  expect(
+    fails({ ...candidate, expected: { raw: 4_182, processed: 4_182, rejected: 0, unique: 4_182 } }),
+  ).toBe(true);
+});
+
+test("Northwest qualifies only the Anchorage yard and holds inventories below 2229 donors", () => {
+  const candidate = Schema.decodeUnknownSync(CensusPlan)({
+    ...plan,
+    source: "northwest",
+    priorAccepted: 4458,
+    yards: [{ code: "anchorage", disposition: "accepted" }],
+    expected: { raw: 2229, processed: 2229, rejected: 0, unique: 2229 },
+  });
+
+  expect(fails(candidate)).toBe(false);
+  expect(fails({ ...candidate, yards: [{ code: "other", disposition: "accepted" }] })).toBe(true);
+  expect(
+    fails({
+      ...candidate,
+      priorAccepted: 1,
+      expected: { raw: 2228, processed: 2228, rejected: 0, unique: 2228 },
+    }),
+  ).toBe(true);
+});

@@ -1,0 +1,20 @@
+{
+  "compatibility": {
+    "date": "2026-09-08",
+    "flags": ["nodejs_compat", "new_module_registry"]
+  },
+  "nativeBundleHash": "c62c27fd0745cc479edd6ddd52f57c0a99bb4a12817209cbe0c86c7718d98e6f",
+  "main": "vinplus-publisher.js",
+  "modules": [
+    {
+      "path": "vinplus-publisher.js",
+      "bytes": 647963,
+      "sha256": "cef802472555ed35b6f793b41e203c95689faeeb34e8d21444966394c8c927a0"
+    },
+    {
+      "path": "vinplus-publisher.js.map",
+      "bytes": 5398600,
+      "sha256": "a6ee54dcec01e9a2e0f7641c17c88e1d96aa9cff8ad50dfd4ca97e7b908a6e73"
+    }
+  ]
+}

@@ -1,0 +1,467 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { PgliteClient } from "@effect/sql-pglite";
+import { Arbitrary, Effect, ManagedRuntime, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import { checkedSecond, records, seedInventory } from "../test/search-inventory.ts";
+import { matchAlert } from "./alert-match.ts";
+import { searchDashboard, searchGuest } from "./dashboard-search.ts";
+import { search, searchForBuyer, type SearchSpec } from "./search.ts";
+
+const db = ManagedRuntime.make(PgliteClient.layer());
+
+beforeAll(() => db.runPromise(seedInventory), 30_000);
+
+afterAll(() => db.dispose());
+
+const browse: SearchSpec = {
+  terms: [],
+  makes: [],
+  models: [],
+  yardNames: [],
+  service: null,
+  earliestArrival: null,
+  minimumYear: null,
+  maximumYear: null,
+  page: 0,
+  hitsPerPage: 1000,
+};
+
+const all = {
+  query: "",
+  filters: {},
+  hiddenSources: [],
+  lastCheckedAtMs: null,
+  checkedThroughMs: checkedSecond * 1000 + 999,
+};
+
+test("ranks exact source-model phrases before split words and broader typo matches", async () => {
+  const result = await db.runPromise(search({ ...browse, terms: ["audi", "sq5"] }));
+  expect(result.nbHits).toBe(4);
+  expect(result.hits.map((hit) => hit.vin)).toEqual(records.slice(0, 4).map((card) => card.vin));
+});
+
+test("VIN prefixes and full VINs return only matching vehicles", async () => {
+  const vin = "1TEST000000000001";
+
+  for (const term of [vin.slice(0, 8), vin.slice(0, 16), vin, vin + "9"]) {
+    const result = await db.runPromise(search({ ...browse, terms: [term.toLowerCase()] }));
+
+    const expected = records
+      .filter((r) => r.vin.startsWith(term))
+      .map((r) => r.vin)
+      .sort();
+
+    expect(result.nbHits).toBe(expected.length);
+    expect(result.hits.map((r) => r.vin).sort()).toEqual(expected);
+  }
+});
+
+test("empty and count-only pages preserve the count before pagination", async () => {
+  for (const spec of [
+    { ...browse, hitsPerPage: 0 },
+    { ...browse, page: 1000, hitsPerPage: 5 },
+  ]) {
+    expect(await db.runPromise(search(spec))).toEqual({ nbHits: records.length, hits: [] });
+  }
+
+  expect(await db.runPromise(search({ ...browse, models: ["Absent Model"] }))).toEqual({
+    nbHits: 0,
+    hits: [],
+  });
+});
+
+test("buyer grants apply source exclusions before counting, sorting and paging", async () => {
+  const ordered = records.toSorted(
+    (a, b) =>
+      b.arrivalDateKnown - a.arrivalDateKnown ||
+      b.availableDateTs - a.availableDateTs ||
+      a.vin.localeCompare(b.vin),
+  );
+
+  const base = await db.runPromise(search(browse));
+  expect(base.nbHits).toBe(records.length);
+  expect(base.hits.map((r) => r.vin)).toEqual(ordered.map((r) => r.vin));
+
+  const free = await db.runPromise(
+    searchForBuyer(
+      { tier: "free", hiddenSources: ["allied"] },
+      { ...browse, page: 5, hitsPerPage: 1 },
+    ),
+  );
+
+  const shown = ordered.filter((r) => r.source !== "allied");
+  expect(free.nbHits).toBe(shown.length);
+  expect(free.hits.map((r) => r.vin)).toEqual(shown.slice(0, 24).map((r) => r.vin));
+
+  const full = await db.runPromise(
+    searchForBuyer({ tier: "full", hiddenSources: [] }, { ...browse, page: 1 }),
+  );
+
+  expect(full.nbHits).toBe(records.length);
+  expect(full.hits.map((r) => r.vin)).toEqual(ordered.slice(100, 200).map((r) => r.vin));
+});
+
+test("generated combinations of facets, year bounds and arrival dates preserve all eligible VINs", async () => {
+  const generated = Arbitrary.schema(
+    Schema.Struct({
+      make: Schema.Boolean,
+      model: Schema.Boolean,
+      yard: Schema.Boolean,
+      arrival: Schema.Boolean,
+      low: Schema.Boolean,
+      high: Schema.Boolean,
+      service: Schema.NullOr(Schema.Literals(["self_service", "full_service"])),
+      anchor: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: records.length - 1 })),
+    }),
+  );
+
+  const result = await db.runPromise(
+    Arbitrary.checkEffect(
+      generated,
+      (v) =>
+        Effect.gen(function* () {
+          const card = records.at(v.anchor);
+
+          if (!card) return false;
+
+          const spec = {
+            ...browse,
+            makes: v.make ? [card.make.toLowerCase()] : [],
+            models: v.model ? [card.model.toLowerCase()] : [],
+            yardNames: v.yard ? [card.locationName.toLowerCase()] : [],
+            service: v.service,
+            earliestArrival: v.arrival ? card.availableDateTs : null,
+            minimumYear: v.low ? card.year : null,
+            maximumYear: v.high ? card.year : null,
+          };
+
+          const expected = records.filter(
+            (r) =>
+              (!v.make || r.make === card.make) &&
+              (!v.model || r.model === card.model) &&
+              (!v.yard || r.locationName === card.locationName) &&
+              (!v.arrival || r.availableDateTs >= card.availableDateTs) &&
+              (!v.low || r.year >= card.year) &&
+              (!v.high || r.year <= card.year) &&
+              (v.service === null || r.yardTypes.includes(v.service)),
+          );
+
+          const hits = yield* search(spec);
+          const vins = new Set(hits.hits.map((hit) => hit.vin));
+
+          return (
+            hits.nbHits === expected.length &&
+            hits.hits.length === expected.length &&
+            vins.size === expected.length &&
+            expected.every((r) => vins.has(r.vin))
+          );
+        }),
+      { runs: 100, seed: 665103 },
+    ),
+  );
+
+  expect(result._tag).toBe("Passed");
+});
+
+test("initial and incremental alert windows differ on backfills and honor whole-second bounds", async () => {
+  const request = { ...all, filters: { makes: ["AUDI"] } };
+  const initial = await db.runPromise(matchAlert(request));
+  expect(initial.matchedCount).toBe(5);
+  expect(initial.vehicles.map((v) => v.model).sort()).toEqual(["A8", "Q5", "S5", "SQ5", "SQ5"]);
+
+  const bounded = await db.runPromise(
+    matchAlert({ ...request, lastCheckedAtMs: checkedSecond * 1000 - 1 }),
+  );
+
+  expect(bounded.matchedCount).toBe(3);
+  expect(bounded.vehicles.map((v) => v.model).sort()).toEqual(["S5", "SQ5", "SQ5"]);
+
+  const checked = await db.runPromise(
+    matchAlert({ ...request, lastCheckedAtMs: all.checkedThroughMs }),
+  );
+
+  expect(checked).toEqual({ matchedCount: 0, completion: { status: "complete" }, vehicles: [] });
+});
+
+test("alerts combine aliases, VIN positions, facets and reversed year bounds", async () => {
+  const filters = {
+    makes: [" Legacy Motors ", "Absent Make"],
+    states: [" iowa "],
+    colors: ["RED"],
+    salvageYards: [" example yard "],
+    minYear: 2018,
+    maxYear: 2017,
+    vinPattern: "1TEST00000000000[1-2]",
+    yardTypes: ["full_service"] as const,
+  };
+
+  const result = await db.runPromise(matchAlert({ ...all, filters }));
+  expect(result.matchedCount).toBe(1);
+  expect(result.vehicles.map((r) => r.vin)).toEqual(["1TEST000000000001"]);
+
+  const hidden = await db.runPromise(
+    matchAlert({ ...all, filters, hiddenSources: ["ipullupull"] }),
+  );
+
+  expect(hidden.matchedCount).toBe(0);
+
+  const wrongState = await db.runPromise(
+    matchAlert({ ...all, filters: { ...filters, states: ["Nebraska"] } }),
+  );
+
+  expect(wrongState.matchedCount).toBe(0);
+
+  const invalid = await db.runPromise(
+    matchAlert({ ...all, filters: { vinPattern: "*".repeat(17) } }),
+  );
+
+  expect(invalid).toEqual({ matchedCount: 0, completion: { status: "complete" }, vehicles: [] });
+});
+
+test("alert counts include eligible matches beyond the ordered ten-vehicle preview", async () => {
+  const result = await db.runPromise(
+    matchAlert({
+      ...all,
+      query: "Camry",
+      filters: { sources: ["pullnsave"], arrivalWindow: "24h" },
+    }),
+  );
+
+  const expected = records
+    .filter((r) => r.model === "Camry" && r.source === "pullnsave")
+    .toSorted((a, b) => b.availableDateTs - a.availableDateTs || a.vin.localeCompare(b.vin));
+
+  expect(result.matchedCount).toBe(expected.length);
+  expect(result.vehicles.map((v) => v.vin)).toEqual(expected.slice(0, 10).map((r) => r.vin));
+});
+
+test("arrival windows include both endpoints and exclude future arrivals", async () => {
+  for (const [arrivalWindow, count] of [
+    ["24h", 2],
+    ["48h", 3],
+    ["7d", 4],
+  ] as const) {
+    const result = await db.runPromise(
+      matchAlert({ ...all, filters: { makes: ["Volvo"], arrivalWindow } }),
+    );
+
+    expect(result.matchedCount).toBe(count);
+    expect(result.vehicles.map((r) => r.vin)).toEqual(
+      Array.from({ length: count }, (_, i) => "1TEST0000" + String(301 + i).padStart(8, "0")),
+    );
+  }
+});
+
+test("guest search derives the cap, hides both counts and cards, and keeps free facet policy", async () => {
+  const query = (raw: string) =>
+    db.runPromise(searchGuest(new URLSearchParams(raw), checkedSecond * 1000, ["allied"]));
+
+  const page = await query("yardTypes[]=all&sort=year-desc&makes[]=Toyota");
+  const expected = records.filter((row) => row.source !== "allied");
+  expect(page.nbHits).toBe(expected.length);
+  expect(page.hits.length).toBe(24);
+  expect(page.hits.every((row) => row.source !== "allied")).toBe(true);
+  expect(page.hits.map((row) => row.year)).toEqual(
+    expected
+      .map((row) => row.year)
+      .sort((a, b) => b - a)
+      .slice(0, 24),
+  );
+
+  const params = new URLSearchParams({
+    arrivalWindow: "24h",
+    sources: "ipullupull",
+    states: "Iowa",
+    yardTypes: "all",
+    q: "volvo",
+  });
+
+  expect((await query(params.toString())).hits.map((r) => r.vin)).toEqual(
+    records.slice(9, 11).map((r) => r.vin),
+  );
+  expect((await query("yardTypes=all&q=15+ford")).nbHits).toBe(
+    expected.filter((r) => r.year === 2015 && r.make === "Ford").length,
+  );
+  const vins = await query("yardTypes=all&q=1TEST***********2");
+  expect(vins.nbHits).toBe(expected.filter((row) => row.vin.endsWith("2")).length);
+  expect(vins.nbHits).toBeGreaterThan(0);
+  expect(vins.hits.every((row) => String(row.vin).endsWith("2"))).toBe(true);
+});
+
+test("radius requires an origin and malformed coordinates or server-owned grants fail", async () => {
+  const query = (raw: string) =>
+    db.runPromise(searchGuest(new URLSearchParams(raw), checkedSecond * 1000, []));
+
+  expect((await query("yardTypes=all&radius=25&lat=0&lng=0")).nbHits).toBe(0);
+  const nearby = await query("yardTypes=all&radius=25&lat=41&lng=-93");
+  expect(nearby.nbHits).toBe(records.length);
+  expect(nearby.hits[0]?._rankingInfo).toEqual({ geoDistance: 0 });
+  expect((await query("yardTypes=all&radius=25")).nbHits).toBe(records.length);
+
+  for (const raw of [
+    "lat=999&lng=1",
+    "lat=&lng=",
+    "tier=full",
+    "hitsPerPage=1000",
+    "hiddenSources[]=allied",
+  ])
+    await expect(query(raw)).rejects.toThrow();
+});
+
+test("guest text honors alternative tokens, exact phrases, exclusions and paid expression access", async () => {
+  const query = (text: string, expression = false) => {
+    const params = new URLSearchParams({ q: text, yardTypes: "all" });
+
+    if (expression) params.set("syntax", "expression");
+
+    return db.runPromise(searchGuest(params, checkedSecond * 1000, []));
+  };
+
+  for (const expression of [true, false]) {
+    expect((await query("(Ford OR Toyota) AND !Camry", expression)).nbHits).toBe(
+      records.filter((r) => r.make === "Ford").length,
+    );
+    expect((await query('"Audi SQ5"', expression)).hits.map((r) => r.vin)).toEqual([
+      records[0]?.vin,
+    ]);
+  }
+
+  await expect(query("make:Ford", true)).rejects.toThrow("advanced filters");
+  await expect(query("Ford OR")).rejects.toThrow();
+});
+
+test("guest phrases match whole fields, folded aliases and VINs", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT phrase_fixture`;
+          const vin = "1TEST000000000001";
+          yield* sql`UPDATE search.vehicle SET color='Blå-Grøn',
+            make_aliases=ARRAY['legacy motors','atelier brun'],
+            card=jsonb_set(card,'{sourceModel}','"F-150 XL"'::jsonb) WHERE vin=${vin}`;
+
+          const query = (q: string) =>
+            searchGuest(new URLSearchParams({ q, yardTypes: "all" }), checkedSecond * 1000, []);
+
+          for (const phrase of [vin.toLowerCase(), "F-150 XL", "Blå-Grøn", "Atelier Brun"]) {
+            const page = yield* query(JSON.stringify(phrase));
+            expect(page.hits.map((card) => card.vin)).toEqual([vin]);
+          }
+
+          expect((yield* query('"Audi S5"')).nbHits).toBe(0);
+          expect((yield* query('!"Atelier Brun"')).nbHits).toBe(records.length - 1);
+          yield* sql`ROLLBACK TO SAVEPOINT phrase_fixture`;
+        }),
+      );
+    }),
+  );
+});
+
+test("self-service recovery counts only additional visible full-service vehicles", async () => {
+  const [shown, all] = await Promise.all(
+    ["self_service", "all"].map((type) =>
+      db.runPromise(
+        searchGuest(new URLSearchParams({ yardTypes: type }), checkedSecond * 1000, ["ipullupull"]),
+      ),
+    ),
+  );
+
+  const visible = records.filter((row) => row.source !== "ipullupull");
+  expect(shown?.extraFullServiceCount).toBe(
+    visible.filter((row) => row.yardServiceType === "full_service").length,
+  );
+  expect(shown?.extraFullServiceCount).toBeGreaterThan(0);
+  expect(shown?.nbHits).toBe(
+    visible.filter((row) => row.yardTypes.includes("self_service")).length,
+  );
+  expect(all?.extraFullServiceCount).toBe(0);
+});
+
+test("default guest counts match the exact vehicle scan with visible or hidden sources", async () => {
+  for (const hidden of [[], ["allied"], ["ipullupull"], ["ipullupull", "allied"]] as const) {
+    const exact = await db.runPromise(
+      searchGuest(new URLSearchParams("sort=newest"), checkedSecond * 1000, hidden),
+    );
+
+    const indexed = await db.runPromise(
+      searchGuest(new URLSearchParams(), checkedSecond * 1000, hidden),
+    );
+
+    expect(indexed).toEqual(exact);
+  }
+});
+
+test("paid dashboard pages retain every visible VIN in order and honor the catalog facets", async () => {
+  const shown = records
+    .filter((r) => r.source !== "allied")
+    .toSorted(
+      (a, b) =>
+        b.arrivalDateKnown - a.arrivalDateKnown ||
+        b.availableDateTs - a.availableDateTs ||
+        a.vin.localeCompare(b.vin),
+    );
+
+  const query = (raw: string, tier: "free" | "lite" | "full") =>
+    db.runPromise(
+      searchDashboard(new URLSearchParams(raw), checkedSecond * 1000, {
+        tier,
+        hiddenSources: ["allied"],
+      }),
+    );
+
+  for (const tier of ["lite", "full"] as const) {
+    const vins = [];
+
+    for (let i = 0; i <= Math.ceil(shown.length / 24); i++) {
+      const page = await query("yardTypes=all&page=" + i, tier);
+      expect(page.nbHits).toBe(shown.length);
+      expect(page.hits.map((r) => r.vin)).toEqual(
+        shown.slice(i * 24, (i + 1) * 24).map((r) => r.vin),
+      );
+      vins.push(...page.hits.map((r) => r.vin));
+    }
+
+    expect(vins).toEqual(shown.map((r) => r.vin));
+
+    const scoped = await query(
+      "yardTypes=all&makes[]=Ford&colors[]=Red&states[]=Iowa&yards[]=West+Yard&sources[]=pullnsave",
+      tier,
+    );
+
+    expect(scoped.nbHits).toBe(
+      shown.filter((r) => r.make === "Ford" && r.locationName === "West Yard").length,
+    );
+    expect(scoped.hits.every((r) => r.make === "Ford")).toBe(true);
+
+    const expr = new URLSearchParams({
+      yardTypes: "all",
+      syntax: "expression",
+      q: "(make:Ford OR make:Volvo) year:>=2017 !color:Black",
+    });
+
+    expect((await query(expr.toString(), tier)).nbHits).toBe(
+      shown.filter((r) => ["Ford", "Volvo"].includes(r.make) && r.year >= 2017).length,
+    );
+    await expect(query("syntax=expression&q=make:Ford+OR+year:2017", tier)).rejects.toThrow(
+      "Year conditions",
+    );
+
+    for (const bad of [
+      "page=-1",
+      "page=1.5",
+      "page[]=1",
+      "page=1&page=2",
+      "hiddenSources[]=allied",
+      "tier=full",
+      "hitsPerPage=100",
+    ])
+      await expect(query(bad, tier)).rejects.toThrow();
+  }
+
+  expect(
+    (await query("yardTypes=all&makes[]=Ford&colors[]=Blue", "free")).hits.map((r) => r.vin),
+  ).toEqual(shown.slice(0, 24).map((r) => r.vin));
+  await expect(query("page=1", "free")).rejects.toThrow();
+});

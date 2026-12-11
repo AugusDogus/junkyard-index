@@ -1,0 +1,20 @@
+{
+  "compatibility": {
+    "date": "2026-09-08",
+    "flags": ["nodejs_compat", "new_module_registry"]
+  },
+  "nativeBundleHash": "c07bf0ccc69c2753145d108953a948303b1e9805aa330d4d4b52c470d84e4298",
+  "main": "crawl-budget-worker.js",
+  "modules": [
+    {
+      "path": "crawl-budget-worker.js",
+      "bytes": 579375,
+      "sha256": "e20f5202df2bec3ff9d276d1f8b9fcff692e5fedda9d172d031de70d8b3eecb9"
+    },
+    {
+      "path": "crawl-budget-worker.js.map",
+      "bytes": 5198791,
+      "sha256": "4c95393cfb92e635737641baf8e87269038c67c0116bee3896b0e557c403c5eb"
+    }
+  ]
+}

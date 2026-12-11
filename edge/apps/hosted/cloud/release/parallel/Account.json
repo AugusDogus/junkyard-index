@@ -1,0 +1,50 @@
+{
+  "compatibility": {
+    "date": "2026-09-08",
+    "flags": ["nodejs_compat", "no_brotli_content_encoding", "new_module_registry"]
+  },
+  "nativeBundleHash": "6928eb4c6ddb497de35563d0bf0245ec24f11efeb0b692b760bb0fcb11459c0d",
+  "main": "account.js",
+  "modules": [
+    {
+      "path": "account.js",
+      "bytes": 116,
+      "sha256": "da52b8ba9493c5fd34eb881623168b5eb7cb26660830c46b18d9beef3b649719"
+    },
+    {
+      "path": "_distilled_worker-entry__virtual_alchemy-entry_account-Cvy2PBtG.js",
+      "bytes": 1041782,
+      "sha256": "575758080df48751b8fa7b2572b49021e59f995f14cb5b046f6d9caab77f1324"
+    },
+    {
+      "path": "dist-BfGuwxpL.js",
+      "bytes": 5634,
+      "sha256": "75008d073646b9a8f69ecd541db9d3d61dad8c5fd5387d54f1faf4a0f1c360b5"
+    },
+    {
+      "path": "factory-olo6_er_.js",
+      "bytes": 141409,
+      "sha256": "d2f917a628307515271a46f41f18b8388e0b626f5297d83f0eea9da295f5d9f7"
+    },
+    {
+      "path": "rolldown-runtime-B0lUwjiP.js",
+      "bytes": 103,
+      "sha256": "9071d97a0b25321a15b3d30a5559f27e6f93b5c0e146dc1fd5b0bc0c4cc2faf2"
+    },
+    {
+      "path": "_distilled_worker-entry__virtual_alchemy-entry_account-Cvy2PBtG.js.map",
+      "bytes": 7802178,
+      "sha256": "8754de209c16f10a64158ebbadeea6b3662d76c09308ef501c66a983f56bd266"
+    },
+    {
+      "path": "dist-BfGuwxpL.js.map",
+      "bytes": 24395,
+      "sha256": "388713c335418486f251bd6cc0c11654046bc4688a67d9c884cab8e603a6590a"
+    },
+    {
+      "path": "factory-olo6_er_.js.map",
+      "bytes": 690250,
+      "sha256": "012f1c202b1c4a6c384a32573ef32b3922ef3e6896fc3b6a74dcd1144bc92f00"
+    }
+  ]
+}

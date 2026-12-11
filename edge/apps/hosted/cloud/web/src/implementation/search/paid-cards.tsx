@@ -1,0 +1,176 @@
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/reactivity";
+import { useWindowVirtualizer } from "@tanstack/react-virtual";
+import type { SearchCard } from "@junkyard-index/inventory/search-card";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { guestPageAtom, type BuyerPage } from "./guest-page.ts";
+import { VehicleCard } from "./vehicle-card.tsx";
+
+type Origin = { lat: number; lng: number } | null;
+
+function NextPage({
+  query,
+  viewer,
+  append,
+}: {
+  query: string;
+  viewer: "lite" | "full";
+  append(page: BuyerPage): void;
+}) {
+  const atom = guestPageAtom(query);
+  const value = useAtomValue(atom);
+  const retry = useAtomRefresh(atom);
+  const page = AsyncResult.isSuccess(value) ? value.value : undefined;
+
+  useEffect(() => {
+    if (page?.viewer === viewer) append(page);
+  }, [page, append, viewer]);
+
+  if (AsyncResult.isFailure(value) || (page && page.viewer !== viewer))
+    return (
+      <p role="alert">
+        The next page could not be loaded.{" "}
+        <button type="button" onClick={retry}>
+          Try again
+        </button>
+      </p>
+    );
+
+  return <p role="status">Loading more vehicles…</p>;
+}
+
+export function PaidCards({
+  first,
+  viewer,
+  query,
+  origin,
+}: {
+  first: BuyerPage;
+  viewer: "lite" | "full";
+  query: string;
+  origin: Origin;
+}) {
+  const [loaded, setLoaded] = useState({ hits: first.hits, total: first.nbHits, next: 1 });
+  const [loading, setLoading] = useState(false);
+  const tail = useRef<HTMLDivElement>(null);
+  const [grid, setGrid] = useState({ columns: 1, margin: 0, width: 0 });
+  useLayoutEffect(() => {
+    const element = tail.current;
+
+    if (!element) return;
+
+    const measure = () => {
+      const columns = window.matchMedia("(max-width: 767px)").matches
+        ? 1
+        : window.matchMedia("(max-width: 1023px)").matches
+          ? 2
+          : 3;
+
+      const margin = element.getBoundingClientRect().top + window.scrollY;
+      const width = element.clientWidth;
+      setGrid((g) =>
+        g.columns === columns && g.margin === margin && g.width === width
+          ? g
+          : { columns, margin, width },
+      );
+    };
+
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    const main = element.closest("main");
+
+    if (main) observer.observe(main);
+    window.addEventListener("resize", measure);
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+
+  const rowCount = Math.ceil(Math.max(0, loaded.hits.length - 3) / grid.columns);
+
+  const virtual = useWindowVirtualizer({
+    count: rowCount,
+    estimateSize: () => (((grid.width || 1000) / grid.columns) * 9) / 16 + 376,
+    scrollMargin: grid.margin,
+    // Three-column rows mount three cards each, so one buffered row per edge is enough.
+    overscan: grid.columns === 3 ? 1 : 2,
+  });
+
+  useLayoutEffect(() => {
+    virtual.measure();
+  }, [grid.columns, grid.width, virtual]);
+  const rows = virtual.getVirtualItems();
+  const last = rows.at(-1)?.index ?? -1;
+  const more = loaded.next * 24 < loaded.total;
+  useEffect(() => {
+    if (more && rowCount && last >= rowCount - 1) setLoading(true);
+  }, [more, rowCount, last]);
+
+  const append = useCallback((page: BuyerPage) => {
+    setLoaded((previous) => {
+      const ids = new Set(previous.hits.map((hit) => hit.objectID));
+
+      return {
+        hits: [...previous.hits, ...page.hits.filter((hit) => !ids.has(hit.objectID))],
+        total: page.nbHits,
+        next: previous.next + 1,
+      };
+    });
+    setLoading(false);
+  }, []);
+
+  const params = new URLSearchParams(query);
+  params.set("page", String(loaded.next));
+
+  return (
+    <>
+      <div className="guest-cards">
+        {loaded.hits.slice(0, 3).map((card, i) => (
+          <VehicleCard key={card.objectID} card={card} priority={i === 0} origin={origin} />
+        ))}
+      </div>
+      <div
+        ref={tail}
+        style={{ position: "relative", height: virtual.getTotalSize(), marginTop: "1rem" }}
+      >
+        {rows.map((row) => {
+          const start = 3 + row.index * grid.columns;
+
+          return (
+            <div
+              key={row.key}
+              data-index={row.index}
+              ref={virtual.measureElement}
+              className="guest-cards"
+              style={{
+                position: "absolute",
+                width: "100%",
+                paddingBottom: "1rem",
+                transform: `translateY(${row.start - grid.margin}px)`,
+              }}
+            >
+              {loaded.hits.slice(start, start + grid.columns).map((card: SearchCard) => (
+                <VehicleCard key={card.objectID} card={card} priority={false} origin={origin} />
+              ))}
+            </div>
+          );
+        })}
+      </div>
+      {more &&
+        (loading ? (
+          <NextPage key={loaded.next} query={"?" + params} viewer={viewer} append={append} />
+        ) : (
+          <button type="button" onClick={() => setLoading(true)}>
+            Load more vehicles
+          </button>
+        ))}
+      <p className="guest-summary">
+        {loaded.hits.length.toLocaleString("en-US")} of {loaded.total.toLocaleString("en-US")}{" "}
+        vehicles
+      </p>
+    </>
+  );
+}

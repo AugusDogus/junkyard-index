@@ -1,0 +1,60 @@
+---
+import SiteHead from "../components/SiteHead.astro";
+import PublicLayout from "./PublicLayout.astro";
+import { siteOrigin } from "../content/site-origin.ts";
+
+interface Props {
+  title: string;
+  noIndexFollow?: boolean;
+  description: string;
+  crumbs: readonly { name: string; href: string }[];
+  nodes?: readonly {
+    "@type": "ItemList";
+    name: string;
+    numberOfItems: number;
+    itemListOrder?: string;
+    itemListElement: readonly {
+      "@type": "ListItem";
+      position: number;
+      name: string;
+      url?: string;
+    }[];
+  }[];
+}
+
+const { title, description, crumbs, nodes = [] } = Astro.props;
+const canonical = crumbs.at(-1)?.href;
+
+const graph = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "BreadcrumbList",
+      itemListElement: crumbs.map((crumb, index) => ({
+        "@type": "ListItem",
+        position: index + 1,
+        name: crumb.name,
+        item: new URL(crumb.href, siteOrigin).href,
+      })),
+    },
+    ...nodes,
+  ],
+};
+---
+<PublicLayout mainClass="shell flex-1 pt-8 pb-24 sm:pt-12 sm:pb-32" returnPath={canonical}>
+  <SiteHead slot="head" pageTitle={title} socialTitle={title} description={description} canonicalPath={canonical} noIndexFollow={Astro.props.noIndexFollow} />
+  <script type="application/ld+json" set:html={JSON.stringify(graph).replaceAll("<", "\\u003c")} />
+  <nav aria-label="Breadcrumb" class="mb-6 sm:mb-8">
+    <ol class="text-ink-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm">
+      {crumbs.map((crumb, index) => (
+        <li class="flex min-w-0 items-center gap-1.5">
+          {index > 0 && <svg class="text-ink-3 size-3.5 shrink-0" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6" /></svg>}
+          {index === crumbs.length - 1
+            ? <span aria-current="page" class="text-ink font-medium">{crumb.name}</span>
+            : <a href={crumb.href} class="board-step hover:text-signal focus-visible:outline-focus active:text-ink underline decoration-1 underline-offset-[0.3em] outline-none hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid">{crumb.name}</a>}
+        </li>
+      ))}
+    </ol>
+  </nav>
+  <slot />
+</PublicLayout>

@@ -1,0 +1,120 @@
+import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
+import { RuntimeContext } from "alchemy";
+import type { ReadBucketClient } from "alchemy/Cloudflare/R2";
+import { Effect, Option, Schema } from "effect";
+import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import { photoHash, photoPrefix, photoSize, photoType } from "./donor-photo.ts";
+
+const missing = () =>
+  HttpServerResponse.empty({
+    status: 404,
+    headers: { "cache-control": "public, max-age=0, must-revalidate" },
+  });
+
+const unavailable = () =>
+  HttpServerResponse.empty({
+    status: 503,
+    headers: { "cache-control": "no-store", "retry-after": "60" },
+  });
+
+// A multipart range is served as the entire representation by the current CDN.
+function rangeOf(value: string | undefined, size: number) {
+  if (value === undefined || value.includes(",")) return null;
+  const match = /^bytes=(\d*)-(\d*)$/u.exec(value.trim());
+
+  if (!match || (!match[1] && !match[2])) return "invalid";
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+
+  return start <= end ? { start, end } : "invalid";
+}
+
+export const preservedPhotoResponse = Effect.fnUntraced(
+  function* (pathname: string, bucket: ReadBucketClient) {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+
+    if (request.method !== "GET" && request.method !== "HEAD")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
+
+    const decoded = Option.liftThrowable(decodeURIComponent)(pathname.slice(photoPrefix.length));
+    const hash = Option.getOrNull(decoded);
+
+    if (!Schema.is(photoHash)(hash)) return missing();
+
+    const object = yield* bucket
+      .get("donor-photos/" + hash)
+      .pipe(Effect.provide(RuntimeContext.phantom));
+
+    if (!object) return missing();
+    const type = object.httpMetadata?.contentType;
+
+    if (!Schema.is(photoSize)(object.size) || !Schema.is(photoType)(type)) return unavailable();
+
+    const bytes = yield* object.bytes();
+
+    if (
+      bytes.byteLength !== object.size ||
+      createHash("sha256").update(bytes).digest("hex") !== hash
+    )
+      return unavailable();
+
+    const signature = type === "image/jpeg" ? "ffd8ff" : "89504e470d0a1a0a";
+
+    if (!Buffer.from(bytes.subarray(0, signature.length / 2)).equals(Buffer.from(signature, "hex")))
+      return unavailable();
+
+    const etag = '"' + hash + '"';
+    const immutable = { etag, "cache-control": "public, max-age=31536000, immutable" };
+    const matches = request.headers["if-match"]?.split(",").map((tag) => tag.trim());
+
+    if (matches && !matches.includes("*") && !matches.includes(etag))
+      return HttpServerResponse.text("Precondition Failed", {
+        status: 412,
+        headers: { "cache-control": "public, max-age=0, must-revalidate" },
+      });
+
+    const tags = (request.headers["if-none-match"] ?? "").split(",").map((tag) => tag.trim());
+
+    if (tags.some((tag) => tag === "*" || tag === etag || tag === "W/" + etag))
+      return HttpServerResponse.empty({ status: 304, headers: immutable });
+
+    const ifRange = request.headers["if-range"];
+
+    const range = rangeOf(
+      !ifRange || ifRange === etag ? request.headers.range : undefined,
+      object.size,
+    );
+
+    if (range === "invalid")
+      return HttpServerResponse.text("Range Not Satisfiable", {
+        status: 416,
+        headers: {
+          ...immutable,
+          "content-range": "bytes */" + object.size,
+          "x-content-type-options": "nosniff",
+        },
+      });
+
+    const body = range ? bytes.subarray(range.start, range.end + 1) : bytes;
+
+    const headers = {
+      ...immutable,
+      "content-type": type,
+      "x-content-type-options": "nosniff",
+      "content-length": String(body.byteLength),
+    };
+
+    const options = {
+      status: range ? 206 : 200,
+      headers: range
+        ? { ...headers, "content-range": `bytes ${range.start}-${range.end}/${object.size}` }
+        : headers,
+    };
+
+    return request.method === "HEAD"
+      ? HttpServerResponse.empty(options)
+      : HttpServerResponse.uint8Array(body, options);
+  },
+  Effect.catch(() => Effect.succeed(unavailable())),
+);

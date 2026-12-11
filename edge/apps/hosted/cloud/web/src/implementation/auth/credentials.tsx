@@ -1,0 +1,177 @@
+import { plans } from "@junkyard-index/marketing/pricing-plans";
+import { useState, type FormEvent } from "react";
+import { AuthPage } from "../../contracts/auth-page.ts";
+import { credentialClient } from "./client.ts";
+import { DiscordIcon } from "./discord-icon.tsx";
+import { PasswordField } from "./password-field.tsx";
+
+type Props = {
+  readonly page: "sign-in" | "sign-up";
+  readonly destination: string;
+  readonly ready: boolean;
+};
+
+function NextCheckout({ destination }: { readonly destination: string }) {
+  const url = new URL(destination, AuthPage.site);
+
+  if (url.pathname !== "/subscribe") return null;
+
+  const tiers = url.searchParams.getAll("tier");
+  const intervals = url.searchParams.getAll("interval");
+  const plan = tiers.length === 1 && tiers[0] === "lite" ? plans.lite : plans.full;
+  const annual = intervals.length === 1 && intervals[0] === "annual";
+
+  return (
+    <p className="border-rule bg-paper-2 border px-3 py-2 text-sm">
+      {`Next: ${plan.name} plan checkout ($${annual ? plan.annual : plan.monthly}/${annual ? "yr" : "mo"})`}
+    </p>
+  );
+}
+
+export function Credentials({ page, destination, ready }: Props) {
+  const signup = page === "sign-up";
+  const { termsVersion } = AuthPage;
+  const [consent, setConsent] = useState(false);
+  const [pending, setPending] = useState<"email" | "discord" | null>(null);
+  const [error, setError] = useState("");
+  const blocked = !ready || pending !== null || (signup && !consent);
+
+  async function email(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (blocked) return;
+    const data = new FormData(event.currentTarget);
+    const email = String(data.get("email") ?? "");
+    const password = String(data.get("password") ?? "");
+
+    setPending("email");
+    setError("");
+
+    try {
+      const client = credentialClient();
+
+      const result = signup
+        ? await client.signUp.email({
+            email,
+            password,
+            name: String(data.get("name") ?? ""),
+            termsVersion,
+          })
+        : await client.signIn.email({ email, password });
+
+      if (result.error)
+        setError(result.error.message || (signup ? "Failed to sign up" : "Failed to sign in"));
+      else window.location.assign(destination);
+    } catch {
+      setError("An unexpected error occurred");
+    } finally {
+      setPending(null);
+    }
+  }
+
+  async function discord() {
+    if (blocked) return;
+    setPending("discord");
+    setError("");
+
+    try {
+      const client = credentialClient();
+
+      const result = await client.signIn.social({
+        provider: "discord",
+        callbackURL: destination,
+        disableRedirect: true,
+        requestSignUp: signup,
+        additionalData: signup ? { termsVersion } : undefined,
+      });
+
+      const url = AuthPage.discordAuthorization(result.data?.url);
+
+      if (url) window.location.assign(url);
+      else setError(result.error?.message || "Could not connect to Discord. Try again.");
+    } catch {
+      setError("An unexpected error occurred");
+    } finally {
+      setPending(null);
+    }
+  }
+
+  return (
+    <form method="post" onSubmit={email} className="space-y-4">
+      {signup && <NextCheckout destination={destination} />}
+      <fieldset disabled={!ready || pending !== null} className="space-y-4">
+        {signup && (
+          <div>
+            <label htmlFor="name">Name</label>
+            <input
+              name="name"
+              id="name"
+              type="text"
+              placeholder="Your name"
+              autoComplete="name"
+              required
+            />
+          </div>
+        )}
+        <div>
+          <label htmlFor="email">Email</label>
+          <input
+            name="email"
+            id="email"
+            type="email"
+            placeholder="you@example.com"
+            autoComplete="email"
+            required
+          />
+        </div>
+        <PasswordField
+          id="password"
+          label="Password"
+          placeholder={signup ? "Create a password" : "Enter your password"}
+          current={!signup}
+          forgot={signup ? undefined : AuthPage.href("forgot-password", destination)}
+        />
+        {signup && (
+          <div className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              id="legal-acceptance"
+              checked={consent}
+              onChange={(e) => setConsent(e.currentTarget.checked)}
+              required
+            />
+            <label htmlFor="legal-acceptance">
+              I agree to the <a href="/terms">Terms of Service</a> and acknowledge the{" "}
+              <a href="/privacy">Privacy Policy</a>.
+            </label>
+          </div>
+        )}
+        {error && <p role="alert">{error}</p>}
+        <button type="submit" className="auth-action" disabled={blocked}>
+          {signup
+            ? pending === "email"
+              ? "Creating free account..."
+              : "Create Free Account"
+            : pending === "email"
+              ? "Signing in..."
+              : "Sign in"}
+        </button>
+        <button type="button" className="auth-secondary" disabled={blocked} onClick={discord}>
+          <DiscordIcon className="mr-2 inline size-4" />
+          {pending === "discord" ? "Connecting..." : "Discord"}
+        </button>
+      </fieldset>
+      <p className="text-center text-sm">
+        {signup
+          ? "Search free with year and distance filters. Lite adds every result and saved searches; Full adds alerts."
+          : "Your saved searches and inventory tracking pick up where you left off."}
+      </p>
+      <p className="text-center text-sm">
+        {signup ? "Already have an account? " : "Don't have an account? "}
+        <a href={AuthPage.href(signup ? "sign-in" : "sign-up", destination)}>
+          {signup ? "Sign in" : "Sign up"}
+        </a>
+      </p>
+    </form>
+  );
+}

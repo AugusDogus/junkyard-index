@@ -1,0 +1,326 @@
+.guest-search {
+  padding-bottom: 2.5rem;
+  box-sizing: border-box;
+  color: var(--color-ink);
+}
+.guest-search button,
+.guest-search select,
+.guest-actions a,
+.guest-card-actions a,
+.guest-upgrade a,
+.guest-search input {
+  font: inherit;
+  color: inherit;
+  background: var(--color-paper);
+  border: 1px solid var(--color-rule-strong);
+  border-radius: 4px;
+  padding: 0.45rem 0.72rem;
+  box-sizing: border-box;
+}
+.guest-search button,
+.guest-actions a,
+.guest-card-actions a,
+.guest-upgrade a {
+  cursor: pointer;
+  text-decoration: none;
+}
+.guest-search button[aria-pressed="true"] {
+  background: var(--color-ink);
+  color: var(--color-paper);
+}
+.guest-toolbar {
+  position: sticky;
+  top: 4.5rem;
+  z-index: 2;
+  background: var(--color-paper);
+  padding: 0.75rem 0;
+}
+.guest-toolbar input {
+  width: 100%;
+  min-height: 3rem;
+  font-size: 1rem;
+}
+.guest-actions,
+.guest-chips,
+.guest-filters fieldset div,
+.guest-upgrade,
+.guest-card-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.guest-actions {
+  margin-top: 0.55rem;
+}
+.guest-actions a {
+  margin-left: auto;
+}
+.guest-chips {
+  margin: 0.5rem 0;
+}
+.guest-result-panel {
+  scroll-margin-top: 12rem;
+}
+.guest-result-panel h2 {
+  font-size: 1.1rem;
+  border-bottom: 1px solid var(--color-rule);
+  padding: 0.6rem 0;
+}
+.guest-filters,
+.guest-upgrade {
+  border: 1px solid var(--color-rule);
+  padding: 1rem;
+  border-radius: 5px;
+}
+.guest-filters fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0 0 1rem;
+}
+.guest-filters legend {
+  font-weight: 600;
+  margin-bottom: 0.4rem;
+}
+.guest-show-results {
+  display: none;
+}
+.guest-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+}
+.guest-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--color-rule);
+  overflow: hidden;
+}
+.guest-card-body,
+.guest-card-actions {
+  padding: 0.85rem;
+}
+.guest-card-body h3 {
+  font-size: 1.25rem;
+  line-height: 1.2;
+  margin: 0;
+}
+.guest-card-body p,
+.guest-card-body small {
+  display: block;
+  font-size: 0.8rem;
+  margin: 0.4rem 0;
+}
+.guest-card-body dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.3rem 0.75rem;
+  font-size: 0.8rem;
+}
+.guest-card-body dd {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.guest-position,
+.guest-no-photo {
+  background: var(--color-paper-2);
+  padding: 0.4rem 0.65rem;
+}
+.guest-photo {
+  aspect-ratio: 2;
+  position: relative;
+}
+.guest-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.guest-photo span {
+  position: absolute;
+  right: 0.4rem;
+  top: 0.4rem;
+  background: var(--color-paper);
+  padding: 0.25rem;
+  font-size: 0.75rem;
+}
+.guest-no-photo {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.75rem;
+}
+.guest-card-actions {
+  margin-top: auto;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: center;
+}
+.guest-card-actions p,
+.guest-card-actions details {
+  font-size: 0.8rem;
+  text-align: left;
+}
+.guest-card-actions a,
+.guest-card-actions button {
+  min-height: 44px;
+  display: grid;
+  place-items: center;
+}
+.guest-summary {
+  text-align: center;
+}
+.guest-upgrade {
+  max-width: 44rem;
+  margin: auto;
+}
+.guest-upgrade p,
+.guest-upgrade h3 {
+  width: 100%;
+  margin: 0.25rem 0;
+}
+.guest-location-dialog {
+  padding: 1.25rem;
+  width: min(95vw, 30rem);
+  max-height: 85dvh;
+  overflow: auto;
+  z-index: 5;
+}
+.guest-location-dialog::backdrop {
+  background: #0005;
+}
+.guest-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+@media (pointer: coarse) {
+  .guest-search :is(input, select) {
+    font-size: 16px;
+  }
+  .guest-search button,
+  .guest-actions a {
+    min-height: 44px;
+  }
+}
+@media (max-width: 767px) {
+  .guest-toolbar {
+    top: 4rem;
+  }
+  .guest-show-results {
+    display: inline-block;
+  }
+  .guest-filters {
+    position: fixed;
+    inset: auto 0 0;
+    max-height: 85dvh;
+    overflow: auto;
+    z-index: 3;
+    background: var(--color-paper);
+  }
+  .guest-actions {
+    gap: 0.4rem;
+    align-items: stretch;
+  }
+  .guest-actions a {
+    display: grid;
+    align-items: center;
+  }
+  .guest-result-panel {
+    scroll-margin-top: 11rem;
+  }
+}
+@media (max-height: 500px) {
+  .guest-toolbar {
+    position: static;
+  }
+}
+
+@media (max-width: 1023px) {
+  .guest-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 767px) {
+  .guest-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+dialog.guest-filters {
+  width: 100%;
+  margin: 0;
+  box-sizing: border-box;
+  color: inherit;
+}
+dialog.guest-filters::backdrop {
+  background: rgb(0 0 0/0.32);
+}
+
+.guest-filters .paid-filter-buttons,
+.guest-filters .paid-filters > div[role="group"] {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.guest-filters .paid-facet-choices {
+  margin-top: 0.5rem;
+  max-width: 24rem;
+}
+.guest-filters .paid-facet-choices input[type="search"] {
+  width: 100%;
+}
+.guest-filters .paid-facet-list {
+  display: grid;
+  justify-items: stretch;
+  max-height: 16rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.guest-filters .paid-facet-list label {
+  min-height: 2.25rem;
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+@media (pointer: coarse) {
+  .guest-filters .paid-facet-list label,
+  .guest-filters .paid-filters button {
+    min-height: 44px;
+  }
+}
+
+.paid-advanced {
+  display: grid;
+  gap: 0.75rem;
+}
+.paid-advanced textarea {
+  display: block;
+  width: 100%;
+  min-height: 5rem;
+  font: inherit;
+}
+.paid-advanced .se-builder-group {
+  padding: 0.5rem;
+  border: 1px solid var(--color-rule);
+}
+.paid-advanced input,
+.paid-advanced select,
+.paid-advanced textarea {
+  max-width: 100%;
+}
+.paid-condition {
+  display: grid;
+  gap: 0.5rem;
+}
+@media (pointer: coarse) {
+  .paid-advanced textarea,
+  .paid-advanced select,
+  .paid-advanced input {
+    font-size: 16px;
+  }
+}

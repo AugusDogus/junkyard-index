@@ -1,0 +1,114 @@
+import { YardPhotoRelay } from "@junkyard-index/inventory/photo-relay";
+import { ImageOff } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { siteOrigin } from "../../content/site-origin.ts";
+
+const widths = [32, 48, 64, 96, 128, 256, 384, 640, 750, 828, 1080, 1200, 1920, 2048, 3840];
+
+const resized = (url: string, width: number) =>
+  "https://wsrv.nl/?" + new URLSearchParams({ url, w: String(width), q: "75", output: "webp" });
+
+function MissingPhoto() {
+  return (
+    <div className="border-board-rule bg-board-2 text-board-muted flex min-h-9 items-center justify-between gap-3 border-b px-3 py-1.5 text-xs sm:px-4">
+      <span className="flex items-center gap-1.5">
+        <ImageOff aria-hidden="true" className="size-3.5 shrink-0" />
+        No photo
+      </span>
+    </div>
+  );
+}
+
+function Photo({ src }: { src: string }) {
+  const wsrv = YardPhotoRelay.wsrvSource(src, siteOrigin);
+
+  const [state, setState] = useState<"proxy" | "direct" | "failed">(
+    wsrv === null ? "direct" : "proxy",
+  );
+
+  const [loaded, setLoaded] = useState(false);
+  const element = useRef<HTMLImageElement | null>(null);
+
+  const fail = useCallback(() => {
+    setLoaded(false);
+    setState((current) => (current === "proxy" ? "direct" : "failed"));
+  }, []);
+
+  const ref = useCallback(
+    (image: HTMLImageElement | null) => {
+      element.current = image;
+
+      if (!image?.complete) return;
+
+      if (image.naturalWidth) setLoaded(true);
+      else fail();
+    },
+    [fail],
+  );
+
+  useEffect(() => {
+    const image = element.current;
+
+    if (state !== "proxy" || loaded || !image) return;
+    let timer: number | undefined;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          timer = window.setTimeout(
+            () => setState((current) => (current === "proxy" ? "direct" : current)),
+            4000,
+          );
+        }
+      },
+      { rootMargin: "200px" },
+    );
+
+    observer.observe(image);
+
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, [state, loaded]);
+
+  if (state === "failed") return <MissingPhoto />;
+  const proxied = state === "proxy" && wsrv !== null;
+
+  return (
+    <div className="bg-board-2 border-board-rule relative aspect-[4/3] w-full shrink-0 overflow-hidden border-b">
+      {!loaded && (
+        <span
+          aria-hidden="true"
+          data-photo-loading
+          className="bg-paper-2 absolute inset-0 animate-pulse"
+        />
+      )}
+      <img
+        ref={ref}
+        src={proxied ? resized(wsrv, 3840) : src}
+        srcSet={
+          proxied
+            ? widths.map((width) => resized(wsrv, width) + " " + width + "w").join(", ")
+            : undefined
+        }
+        sizes={proxied ? "(min-width: 640px) 304px, 256px" : undefined}
+        alt=""
+        className="absolute inset-0 size-full object-cover"
+        loading="lazy"
+        fetchPriority="auto"
+        decoding="async"
+        referrerPolicy={state === "direct" && wsrv !== null ? "no-referrer" : undefined}
+        onLoad={() => setLoaded(true)}
+        onError={fail}
+      />
+    </div>
+  );
+}
+
+export function ArrivalPhoto({ src }: { src: string | null }) {
+  const url = src?.trim();
+
+  return url ? <Photo key={url} src={url} /> : <MissingPhoto />;
+}

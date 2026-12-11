@@ -2,6 +2,7 @@ import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Config, Effect, Schema } from "effect";
 import { HttpServerRequest } from "effect/http";
+import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { serveBristolArchive } from "./bristol-archive-http.ts";
 
 export class BristolArchive extends Cloudflare.Worker<BristolArchive, {}>()("BristolArchive") {}
@@ -22,6 +23,9 @@ export default BristolArchive.make(
 
     return {
       main: import.meta.url,
+      ...(yield* workerArtifact("BRISTOL_ARCHIVE", "bristol-archive.js", [
+        "bristol-archive.js.map",
+      ])),
       name: "junkyard-index-bristol-archive",
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
       workersDev: true,

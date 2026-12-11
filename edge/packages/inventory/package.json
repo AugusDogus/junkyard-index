@@ -1,0 +1,42 @@
+{
+  "name": "@junkyard-index/inventory",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/projection.ts",
+    "./car-catalog": "./src/car-catalog.ts",
+    "./directory-catalog": "./src/directory-catalog.ts",
+    "./car-catalog-capture": "./src/car-catalog-capture.ts",
+    "./source-visibility": "./src/source-visibility.ts",
+    "./source": "./src/source.ts",
+    "./source-pause": "./src/source-pause.ts",
+    "./chain-directory": "./src/chain-directory.ts",
+    "./make-route": "./src/make-route.ts",
+    "./model-detail": "./src/model-detail.ts",
+    "./model-route": "./src/model-route.ts",
+    "./make-pages": "./src/make-pages.ts",
+    "./region-directory": "./src/region-directory.ts",
+    "./published-vehicle": "./src/published-vehicle.ts",
+    "./canonical-make": "./src/canonical-make.ts",
+    "./yard-listing": "./src/yard-listing.ts",
+    "./yard-directory": "./src/yard-directory.ts",
+    "./yard-detail-route": "./src/yard-detail-route.ts",
+    "./yard-context": "./src/yard-context.ts",
+    "./yard-page": "./src/yard-page.ts",
+    "./search-card": "./src/search-card.ts",
+    "./vehicle-destination": "./src/vehicle-destination.ts",
+    "./vehicle-card-details": "./src/vehicle-card-details.ts",
+    "./vehicle-name": "./src/vehicle-name.ts",
+    "./yard-website": "./src/yard-website.ts",
+    "./region": "./src/region.ts",
+    "./yard-service": "./src/yard-service.ts",
+    "./photo-relay": "./src/photo-relay.ts",
+    "./landing-page": "./src/landing-page.ts",
+    "./yard-path": "./src/yard-path.ts",
+    "./map-location": "./src/map-location.ts",
+    "./distance": "./src/distance.ts"
+  },
+  "dependencies": {
+    "effect": "4.1.4"
+  }
+}

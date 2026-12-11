@@ -1,0 +1,23 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "mutate": ["packages/search/src/**/*.ts", "!packages/search/src/**/*.test.ts"],
+  "commandRunner": {
+    "command": "bun test ./packages/search/src"
+  },
+  "coverageAnalysis": "off",
+  "concurrency": 4,
+  "reporters": ["clear-text", "json"],
+  "jsonReporter": {
+    "fileName": "../.rewrite-evidence/search-mutation.json"
+  },
+  "ignorePatterns": [
+    "apps/**",
+    ".agents/**",
+    "tools/**",
+    "packages/oracles/**",
+    "packages/crawl-evidence/**",
+    "tsconfig.json"
+  ],
+  "cleanTempDir": true,
+  "tempDirName": "../.rewrite-evidence/stryker-tmp"
+}
