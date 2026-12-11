@@ -73,6 +73,10 @@ test("Pratt adapter owns one GET with manual redirects, HTML acceptance and a re
   expect(calls[0]?.options?.method).toBe("GET");
   expect(calls[0]?.options?.redirect).toBe("manual");
   expect(calls[0]?.options?.signal?.aborted).toBe(true);
+  // Without it, /parts/ pages answer with a 408-byte cookie interstitial.
+  expect(new Headers(calls[0]?.options?.headers).get("Cookie")).toBe(
+    "urg_hc=1",
+  );
 });
 test("Pratt retains the winning bounded body without another supplier GET", async () => {
   const runId = "2cf5963e-0e89-40e8-b1cf-8314f9114053";

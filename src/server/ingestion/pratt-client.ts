@@ -81,7 +81,13 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
       method: "GET",
       redirect: "manual",
       signal,
-      headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+      headers: {
+        "User-Agent": "JunkyardIndex/1.0",
+        Accept: "text/html",
+        // Since December 9, 2026, /parts/ pages without it answer with a
+        // script that sets this static cookie and reloads.
+        Cookie: "urg_hc=1",
+      },
     }),
   );
   if (
