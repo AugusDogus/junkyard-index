@@ -1,11 +1,8 @@
-import { activeIngestionSources, IngestionSource } from "@junkyard-index/inventory/source";
-import { Schema } from "effect";
+import { activeIngestionSources, type IngestionSource } from "@junkyard-index/inventory/source";
 import type { IngestionSourceDay } from "./contracts.ts";
 
 export const MAX_ATTEMPTS_PER_DAY = 3;
 export const RETRY_DELAY_MS = 2 * 60 * 60 * 1000;
-
-const isSource = Schema.is(IngestionSource);
 
 function retryAt(day: IngestionSourceDay): number {
   return Math.max(day.lastStartedAt ?? 0, day.lastCompletedAt ?? 0) + RETRY_DELAY_MS;
@@ -28,15 +25,26 @@ export function parseEnabledSources(raw: string | undefined): readonly Ingestion
   const out: IngestionSource[] = [];
 
   for (const part of trimmed.split(",")) {
-    const candidate = part.trim();
+    const candidate = activeIngestionSources.find((source) => source === part.trim());
 
-    if (isSource(candidate) && !seen.has(candidate)) {
+    if (candidate && !seen.has(candidate)) {
       seen.add(candidate);
       out.push(candidate);
     }
   }
 
   return out;
+}
+
+export function selectPassSources(
+  enabled: readonly IngestionSource[],
+  requested?: readonly IngestionSource[],
+): readonly IngestionSource[] | null {
+  if (!requested) return enabled;
+
+  if (requested.some((source) => !enabled.includes(source))) return null;
+
+  return [...new Set(requested)];
 }
 
 export function dueSources(params: {
@@ -56,7 +64,7 @@ export function dueSources(params: {
     if (day.published || day.validationRejected || day.attempts >= MAX_ATTEMPTS_PER_DAY)
       return false;
 
-    return params.nowMs >= retryAt(day);
+    return day.lastCompletedAt !== null && params.nowMs >= retryAt(day);
   });
 }
 
@@ -77,7 +85,7 @@ export function nextRetryAt(params: {
       !day.published &&
       !day.validationRejected &&
       day.attempts < MAX_ATTEMPTS_PER_DAY &&
-      (day.lastStartedAt !== null || day.lastCompletedAt !== null)
+      day.lastCompletedAt !== null
     )
       times.push(retryAt(day));
   }
@@ -92,13 +100,19 @@ export function passComplete(params: {
 }): boolean {
   const bySource = new Map(params.days.map((day) => [day.source, day]));
 
-  return params.enabledSources.every((source) => {
-    if (params.pausedSources.has(source)) return true;
-    const day = bySource.get(source);
+  const active = params.enabledSources.filter((source) => !params.pausedSources.has(source));
 
-    return (
-      day !== undefined &&
-      (day.published || day.validationRejected || day.attempts >= MAX_ATTEMPTS_PER_DAY)
-    );
-  });
+  return (
+    active.length > 0 &&
+    active.every((source) => {
+      const day = bySource.get(source);
+
+      return (
+        day !== undefined &&
+        (day.published ||
+          day.validationRejected ||
+          (day.lastCompletedAt !== null && day.attempts >= MAX_ATTEMPTS_PER_DAY))
+      );
+    })
+  );
 }

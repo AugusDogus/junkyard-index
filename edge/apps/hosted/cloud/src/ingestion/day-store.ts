@@ -1,11 +1,8 @@
-import { createHash } from "node:crypto";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { IngestionDay, IngestionSourceDay } from "./contracts.ts";
-import { previousSourceCensus, seedSourceCensusBaseline } from "../publication/baseline.ts";
-
-const natural = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
+import { MAX_ATTEMPTS_PER_DAY, RETRY_DELAY_MS } from "./schedule.ts";
 
 export const listSourceDays = Effect.fnUntraced(function* (day: typeof IngestionDay.Type) {
   const sql = yield* SqlClient.SqlClient;
@@ -25,25 +22,6 @@ export const listSourceDays = Effect.fnUntraced(function* (day: typeof Ingestion
     ORDER BY source`;
 
   return yield* Schema.decodeUnknownEffect(Schema.Array(IngestionSourceDay))(rows);
-});
-
-export const readPausedSourceSet = Effect.fnUntraced(function* () {
-  const sql = yield* SqlClient.SqlClient;
-
-  const rows = yield* Schema.decodeUnknownEffect(
-    Schema.Array(
-      Schema.Struct({
-        ownerPaused: Schema.Array(Schema.String),
-        flagPaused: Schema.Array(Schema.String),
-      }),
-    ),
-  )(
-    yield* sql`SELECT owner_paused AS "ownerPaused", flag_paused AS "flagPaused" FROM inventory.source_pause WHERE singleton`,
-  );
-
-  const row = rows[0];
-
-  return new Set([...(row?.ownerPaused ?? []), ...(row?.flagPaused ?? [])]);
 });
 
 export const isSourcePublishedForDay = Effect.fnUntraced(function* (
@@ -66,105 +44,51 @@ export const recordAttemptStart = Effect.fnUntraced(function* (params: {
 }) {
   const sql = yield* SqlClient.SqlClient;
 
-  yield* sql`INSERT INTO inventory.ingestion_source_day(source, day, attempts, published, validation_rejected, last_started_at, last_run_id)
+  // The pass list is a snapshot. Only the winning claim may dispatch a chunk.
+  const claimed =
+    yield* sql`INSERT INTO inventory.ingestion_source_day AS d(source, day, attempts, published, validation_rejected, last_started_at, last_run_id)
     VALUES(${params.source}, ${params.day}::date, 1, false, false, ${params.startedAt}, ${params.runId})
     ON CONFLICT(source, day) DO UPDATE SET
-      attempts = inventory.ingestion_source_day.attempts + 1,
+      attempts = d.attempts + 1,
+      last_completed_at = NULL, last_error = NULL,
       last_started_at = ${params.startedAt},
-      last_run_id = ${params.runId}`;
+      last_run_id = ${params.runId}
+    WHERE NOT d.published AND NOT d.validation_rejected
+      AND d.attempts < ${MAX_ATTEMPTS_PER_DAY}
+      AND d.last_completed_at IS NOT NULL
+      AND greatest(d.last_started_at,d.last_completed_at) <= ${params.startedAt - RETRY_DELAY_MS}
+    RETURNING 1`;
+
+  return claimed.length === 1;
 });
 
 export const recordAttemptPublished = Effect.fnUntraced(function* (params: {
   readonly source: IngestionSource;
   readonly day: typeof IngestionDay.Type;
+  readonly runId: string;
   readonly completedAt: number;
 }) {
   const sql = yield* SqlClient.SqlClient;
 
   yield* sql`UPDATE inventory.ingestion_source_day
     SET published = true, validation_rejected = false, last_completed_at = ${params.completedAt}, last_error = NULL
-    WHERE source = ${params.source} AND day = ${params.day}::date`;
+    WHERE source = ${params.source} AND day = ${params.day}::date AND last_run_id = ${params.runId} AND last_completed_at IS NULL`;
 });
 
-export const recordAttemptFailed = Effect.fnUntraced(function* (params: {
+export const recordAttemptStop = Effect.fnUntraced(function* (params: {
   readonly source: IngestionSource;
   readonly day: typeof IngestionDay.Type;
-  readonly completedAt: number;
-  readonly validationRejected: boolean;
+  readonly runId: string;
+  readonly rejectedAt: number | null;
   readonly error: string;
 }) {
   const sql = yield* SqlClient.SqlClient;
 
   yield* sql`UPDATE inventory.ingestion_source_day
-    SET validation_rejected = ${params.validationRejected},
-      last_completed_at = ${params.completedAt},
+    SET validation_rejected = ${params.rejectedAt !== null},
+      last_completed_at = ${params.rejectedAt},
       last_error = ${params.error.slice(0, 1000)}
-    WHERE source = ${params.source} AND day = ${params.day}::date`;
-});
-
-/**
- * Ensures a source has a baseline row in `inventory.source_census_baseline` before
- * its first native census publication. When already seeded or previously published,
- * returns immediately without mutating anything.
- */
-export const ensureSourceBaseline = Effect.fnUntraced(function* (
-  source: IngestionSource,
-  startedAt: number,
-) {
-  const existing = yield* previousSourceCensus(source).pipe(Effect.option);
-
-  if (Option.isSome(existing)) return existing.value;
-
-  const sql = yield* SqlClient.SqlClient;
-
-  const yardCounts = yield* Schema.decodeUnknownEffect(
-    Schema.Array(Schema.Struct({ code: Schema.NonEmptyString, accepted: natural })),
-  )(
-    yield* sql`SELECT location_code AS code, count(*)::integer AS accepted
-      FROM inventory.vehicle
-      WHERE source = ${source} AND missing_since_at IS NULL
-      GROUP BY location_code
-      ORDER BY location_code COLLATE "C"`,
-  );
-
-  const accepted = yardCounts.reduce((sum, row) => sum + row.accepted, 0);
-
-  if (accepted > 0 && yardCounts.length > 0) {
-    const publishedAt = Math.max(1, startedAt - 1);
-
-    const sha256 = createHash("sha256")
-      .update(JSON.stringify({ source, publishedAt, accepted, yards: yardCounts }))
-      .digest("hex");
-
-    yield* seedSourceCensusBaseline({
-      source,
-      runId: `bootstrap-${source}-${publishedAt}`,
-      publishedAt,
-      accepted,
-      sha256,
-      yards: yardCounts,
-    });
-
-    return yield* previousSourceCensus(source);
-  }
-
-  // Brand-new source with zero prior vehicles in Postgres: seed minimal sentinel baseline.
-  const publishedAt = Math.max(1, startedAt - 1);
-
-  const sha256 = createHash("sha256")
-    .update(JSON.stringify({ source, publishedAt, empty: true }))
-    .digest("hex");
-
-  yield* seedSourceCensusBaseline({
-    source,
-    runId: `bootstrap-empty-${source}-${publishedAt}`,
-    publishedAt,
-    accepted: 1,
-    sha256,
-    yards: [{ code: "__bootstrap__", accepted: 1 }],
-  });
-
-  return yield* previousSourceCensus(source);
+    WHERE source = ${params.source} AND day = ${params.day}::date AND last_run_id = ${params.runId} AND last_completed_at IS NULL`;
 });
 
 export const listKnownSourceYards = Effect.fnUntraced(function* (source: IngestionSource) {
