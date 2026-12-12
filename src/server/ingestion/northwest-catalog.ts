@@ -1,6 +1,6 @@
 import type { NorthwestControl, NorthwestPage } from "./northwest-parser";
 import { NorthwestSnapshot } from "./northwest-snapshot";
-import { NORTHWEST_YARD } from "./northwest-yard-metadata";
+import { NORTHWEST_LOCATION } from "./northwest-yard-metadata";
 
 export interface NorthwestMake extends NorthwestControl {
   models: NorthwestControl[] | null;
@@ -19,13 +19,7 @@ export function northwestSnapshot(
     throw new Error("Northwest snapshot is missing published model evidence");
   const result = NorthwestSnapshot.fromNativeRecords(
     pages.flatMap((page) => page.records),
-    {
-      code: NORTHWEST_YARD.code,
-      name: NORTHWEST_YARD.name,
-      city: NORTHWEST_YARD.city,
-      lat: NORTHWEST_YARD.lat,
-      lng: NORTHWEST_YARD.lng,
-    },
+    NORTHWEST_LOCATION,
   );
   if (!result.ok) throw new Error(result.error.detail);
   const snapshot = result.value;
