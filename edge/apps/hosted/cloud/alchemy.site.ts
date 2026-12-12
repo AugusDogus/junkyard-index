@@ -5,7 +5,7 @@ import * as Command from "alchemy/Command";
 import { fromEffect } from "alchemy/Output";
 import { PgClient } from "@effect/sql-pg";
 import { storeMakeBuildInput } from "./src/make-build-input.ts";
-import { Config, Effect, Option } from "effect";
+import { Config, Duration, Effect, Option } from "effect";
 
 const siteEnvironment = Effect.gen(function* () {
   const origin = PgClient.layer({
@@ -17,6 +17,8 @@ const siteEnvironment = Effect.gen(function* () {
     ssl: { rejectUnauthorized: true },
     maxConnections: 1,
     prepare: false,
+    connectTimeout: Duration.seconds(30),
+    connectRetries: 3,
   });
 
   const catalog = yield* readSiteCatalog.pipe(Effect.provide(origin));

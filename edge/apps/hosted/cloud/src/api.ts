@@ -8,7 +8,12 @@ import {
   inboxKeyName,
 } from "./alert-inbox/settings.ts";
 import { sandboxWebhook, sandboxWebhookKey } from "./subscriptions/polar-shadow.ts";
-import { receiveShadowDelivery } from "./subscriptions/polar-shadow-route.ts";
+import {
+  livePolarWebhook,
+  livePolarWebhookKey,
+  receiveLivePolarWebhook,
+  receiveShadowDelivery,
+} from "./subscriptions/polar-shadow-route.ts";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
 import { AlchemyContext } from "alchemy/AlchemyContext";
@@ -102,25 +107,53 @@ export default Api.make(
     const { dev } = yield* AlchemyContext;
 
     const webhook = yield* sandboxWebhook.pipe(Effect.orDie);
-
+    const liveWebhook = yield* livePolarWebhook.pipe(Effect.orDie);
     const inbox = yield* inboxKey.pipe(Effect.orDie);
+
+    const alertMode = yield* Config.option(Config.NonEmptyString("ALERT_DELIVERY_MODE")).pipe(
+      Effect.orDie,
+    );
+
+    const resendApiKey = yield* Config.option(Config.Redacted("RESEND_API_KEY")).pipe(Effect.orDie);
+
+    const resendFromEmail = yield* Config.option(Config.NonEmptyString("RESEND_FROM_EMAIL")).pipe(
+      Effect.orDie,
+    );
+
+    const unsubscribeSecret = yield* Config.option(
+      Config.Redacted("PARALLEL_UNSUBSCRIBE_SECRET"),
+    ).pipe(Effect.orDie);
+
+    const discordBotToken = yield* Config.option(Config.Redacted("DISCORD_BOT_TOKEN")).pipe(
+      Effect.orDie,
+    );
 
     const env = {
       ...(yield* telemetryBindings),
       [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
       [inboxCronEnabledName]: String(yield* inboxCronEnabled.pipe(Effect.orDie)),
+      ...(Option.isSome(inbox) ? { [inboxKeyName]: inbox.value } : undefined),
+      ...(Option.isSome(webhook) ? { [sandboxWebhookKey]: webhook.value } : undefined),
+      ...(Option.isSome(liveWebhook) ? { [livePolarWebhookKey]: liveWebhook.value } : undefined),
+      ...(Option.isSome(alertMode) ? { ALERT_DELIVERY_MODE: alertMode.value } : undefined),
+      ...(Option.isSome(resendApiKey) ? { RESEND_API_KEY: resendApiKey.value } : undefined),
+      ...(Option.isSome(resendFromEmail)
+        ? { RESEND_FROM_EMAIL: resendFromEmail.value }
+        : undefined),
+      ...(Option.isSome(unsubscribeSecret)
+        ? { PARALLEL_UNSUBSCRIBE_SECRET: unsubscribeSecret.value }
+        : undefined),
+      ...(Option.isSome(discordBotToken)
+        ? { DISCORD_BOT_TOKEN: discordBotToken.value }
+        : undefined),
     };
-
-    const protectedEnv = Option.isSome(inbox) ? { ...env, [inboxKeyName]: inbox.value } : env;
 
     const props = {
       main: import.meta.url,
       build: workerBuild,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat" as const] },
       workersDev: true,
-      env: Option.isSome(webhook)
-        ? { ...protectedEnv, [sandboxWebhookKey]: webhook.value }
-        : protectedEnv,
+      env,
     };
 
     if (dev) return props;
@@ -156,6 +189,11 @@ export default Api.make(
           (path === "/internal/search" || path === "/internal/buyer-search");
 
         const shadow = req.method === "POST" && path === "/internal/polar/shadow";
+
+        const livePolar =
+          req.method === "POST" &&
+          (path === "/api/webhooks/polar" || path === "/api/auth/polar/webhooks");
+
         const inbox = req.method === "POST" && path === "/internal/alerts/test-inbox";
         const matching = req.method === "POST" && path === "/internal/alert-match";
 
@@ -180,6 +218,7 @@ export default Api.make(
           !matching &&
           !inbox &&
           !shadow &&
+          !livePolar &&
           !catalog &&
           !slug &&
           !status
@@ -188,7 +227,7 @@ export default Api.make(
 
         if (
           caller === "marketing" &&
-          !(dashboardSearch || browse || yard || catalog || slug || status)
+          !(dashboardSearch || browse || yard || catalog || slug || status || livePolar)
         )
           return HttpServerResponse.empty({ status: 404 });
 
@@ -237,6 +276,12 @@ export default Api.make(
 
         if (shadow)
           return yield* receiveShadowDelivery.pipe(
+            Effect.provide(database),
+            Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
+          );
+
+        if (livePolar)
+          return yield* receiveLivePolarWebhook.pipe(
             Effect.provide(database),
             Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
           );

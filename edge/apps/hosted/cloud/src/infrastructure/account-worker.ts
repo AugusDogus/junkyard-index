@@ -30,6 +30,13 @@ export type ViewerService = {
     ip: string,
   ) => Effect.Effect<string | null, RpcCallError>;
   readonly viewer: (cookie: string) => Effect.Effect<"guest" | "account", RpcCallError>;
+  readonly handleAuth: (request: Request) => Effect.Effect<Response, RpcCallError>;
+  readonly createCheckout: (
+    cookie: string,
+    tier: "lite" | "full",
+    interval: "monthly" | "annual",
+  ) => Effect.Effect<string | null, RpcCallError>;
+  readonly createPortal: (cookie: string) => Effect.Effect<string | null, RpcCallError>;
 };
 
 export class Account extends Cloudflare.Worker<Account, ViewerService>()("Account") {}

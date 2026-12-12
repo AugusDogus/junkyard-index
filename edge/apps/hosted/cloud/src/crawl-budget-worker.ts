@@ -1,3 +1,10 @@
+import { recoverPartsGalore } from "./partsgalore/reader.ts";
+import { PartsGaloreDemand } from "./partsgalore/day.ts";
+import {
+  ArmyAcquisitionDemand,
+  ordinaryArmyDocument,
+  recoverArmyDocument,
+} from "./single-catalog/army-acquisition.ts";
 import { storeUrgiisChunk } from "./urgiis/chunk.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import * as Cloudflare from "alchemy/Cloudflare";
@@ -98,6 +105,16 @@ export default CrawlBudget.make(
         const chunk = published || (path === "/v1/vercel/urgiis/chunk" && !target.search);
         const recover = path === "/v1/vercel/urgiis/recover" && !target.search;
         const urg = recover || (path === "/v1/vercel/urgiis/ordinary" && !target.search);
+
+        const partsGalore =
+          path === "/v1/vercel/partsgalore/recover" && target.href === target.origin + path;
+
+        const armyRecover = path === "/v1/vercel/army/recover";
+
+        const army =
+          (armyRecover || path === "/v1/vercel/army/ordinary") &&
+          target.href === target.origin + path;
+
         const ordinary = path === "/v1/vercel/bristol/document";
         const fallback = path === "/v1/vercel/bristol/fallback-admit";
         const pyp = path === "/v1/vercel/pyp/admit" && target.href === target.origin + path;
@@ -106,6 +123,8 @@ export default CrawlBudget.make(
           !chunk &&
           !urg &&
           !ordinary &&
+          !army &&
+          !partsGalore &&
           !fallback &&
           !pyp &&
           Option.isNone(route) &&
@@ -135,6 +154,8 @@ export default CrawlBudget.make(
         if (Option.isSome(native)) {
           const [, , , source, , id, operation] = native.value;
 
+          if (source === "partsgalore") return empty(404);
+
           if (operation === "large-card")
             return yield* receiveLargeCard(request, id, largeCardBucket(receipts));
 
@@ -157,6 +178,39 @@ export default CrawlBudget.make(
         const body = request.json.pipe(
           Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(16)),
         );
+
+        if (partsGalore) {
+          const demand = yield* body.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(PartsGaloreDemand, strict)),
+            Effect.option,
+          );
+
+          if (Option.isNone(demand)) return empty(400);
+
+          return yield* recoverPartsGalore(demand.value, nativeBucket(receipts)).pipe(
+            Effect.provide(database),
+            Effect.catch(() => Effect.succeed(empty(503))),
+          );
+        }
+
+        if (army) {
+          const demand = yield* body.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(ArmyAcquisitionDemand, strict)),
+            Effect.option,
+          );
+
+          if (Option.isNone(demand)) return empty(400);
+          const archive = nativeBucket(receipts);
+
+          return yield* (
+            armyRecover
+              ? recoverArmyDocument(demand.value, archive)
+              : ordinaryArmyDocument(demand.value, archive)
+          ).pipe(
+            Effect.provide(database),
+            Effect.catch(() => Effect.succeed(empty(503))),
+          );
+        }
 
         if (urg) {
           return yield* body.pipe(
@@ -235,6 +289,9 @@ export default CrawlBudget.make(
           if (Option.isNone(attempt)) return empty(400);
 
           const a = attempt.value;
+          const host = a.destination.url.hostname.replace(/\.$/, "").replace(/^www\./, "");
+
+          if (a.source === "army" || host === "armysauto.com") return empty(409);
 
           const ownerDay =
             a.source === "urgiis" ? new Date().toISOString().slice(0, 10) : undefined;

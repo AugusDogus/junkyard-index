@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Clock, Config, Effect, Option, Redacted, Schema } from "effect";
@@ -6,19 +7,32 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
 import { runSourceDailyIngestion } from "./ingestion/census-driver.ts";
-import { httpChunkRunner } from "./ingestion/container-client.ts";
+import { containerChunkRunner, httpChunkRunner } from "./ingestion/container-client.ts";
+import { containerSecretHeader, IngestionContainerRunner } from "./ingestion/container-do.ts";
 import { IngestionDay } from "./ingestion/contracts.ts";
-import { listSourceDays, readPausedSourceSet } from "./ingestion/day-store.ts";
+import { listSourceDays } from "./ingestion/day-store.ts";
+import {
+  parseHandoffPath,
+  readHandoffSnapshot,
+  storeHandoffSnapshot,
+  type HandoffSnapshot,
+} from "./ingestion/handoff-store.ts";
+import { readPausedSources } from "./source-pause.ts";
 import {
   dueSources,
   nextRetryAt,
   parseEnabledSources,
   passComplete,
+  selectPassSources,
 } from "./ingestion/schedule.ts";
 
 export class DailyIngestion extends Cloudflare.Worker<DailyIngestion, {}>()("DailyIngestion") {}
 
-const passCron = "0 7,9,11,13,15 * * *";
+const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {});
+
+const passCron = "*/15 5-6,9,11,13,15 * * *";
+const CRON_BATCH_LIMIT = 16;
+const CONTAINER_CONCURRENCY = 4;
 
 const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
 const containerUrl = Config.option(Config.NonEmptyString("INGESTION_CONTAINER_URL"));
@@ -55,15 +69,23 @@ function utcDay(nowMs: number): typeof IngestionDay.Type {
 
 interface PassInput {
   readonly day: typeof IngestionDay.Type;
-  readonly overrideSources?: readonly IngestionSource[];
+  readonly requestedSources?: readonly IngestionSource[];
   readonly maxSources?: number;
 }
 
-const runDuePass = Effect.fnUntraced(function* (params: PassInput) {
+const runDuePass = Effect.fnUntraced(function* (
+  params: PassInput,
+  callContainer: (
+    source: IngestionSource,
+    body: string,
+    authorization: string,
+  ) => Effect.Effect<{ readonly status: number; readonly text: string }>,
+  saveHandoff: (snapshot: HandoffSnapshot) => Effect.Effect<void>,
+) {
   const baseUrl = yield* containerUrl;
   const secret = yield* containerSecret;
 
-  if (Option.isNone(baseUrl) || Option.isNone(secret))
+  if (Option.isNone(secret))
     return {
       day: params.day,
       status: "unconfigured" as const,
@@ -72,28 +94,42 @@ const runDuePass = Effect.fnUntraced(function* (params: PassInput) {
 
   const rawEnabled = yield* enabledSourcesEnv;
 
-  const enabled = params.overrideSources ?? parseEnabledSources(Option.getOrUndefined(rawEnabled));
+  const enabled = selectPassSources(
+    parseEnabledSources(Option.getOrUndefined(rawEnabled)),
+    params.requestedSources,
+  );
+
+  if (enabled === null) return { day: params.day, status: "not_enrolled" as const, outcomes: [] };
+
+  if (!enabled.length) return { day: params.day, status: "disabled" as const, outcomes: [] };
 
   const nowMs = yield* Clock.currentTimeMillis;
   const days = yield* listSourceDays(params.day);
-  const paused = yield* readPausedSourceSet();
+  const paused = yield* readPausedSources(nowMs);
   const due = dueSources({ days, enabledSources: enabled, pausedSources: paused, nowMs });
   const batch = params.maxSources === undefined ? due : due.slice(0, params.maxSources);
-  const runner = httpChunkRunner(baseUrl.value, secret.value);
-  const outcomes = [];
 
-  for (const source of batch) {
-    const runId = `cf-${source}-${params.day}-${nowMs}`;
+  const outcomes = yield* Effect.forEach(
+    batch,
+    (source) => {
+      const runId = `cf-${source}-${params.day}-${nowMs}`;
 
-    const outcome = yield* runSourceDailyIngestion({
-      source,
-      day: params.day,
-      runId,
-      runner,
-    });
+      const runner = Option.isSome(baseUrl)
+        ? httpChunkRunner(baseUrl.value, secret.value)
+        : containerChunkRunner((body) =>
+            callContainer(source, body, containerSecretHeader(secret.value)),
+          );
 
-    outcomes.push(outcome);
-  }
+      return runSourceDailyIngestion({
+        source,
+        day: params.day,
+        runId,
+        runner,
+        onPublished: saveHandoff,
+      });
+    },
+    { concurrency: CONTAINER_CONCURRENCY },
+  );
 
   return {
     day: params.day,
@@ -126,18 +162,52 @@ export default DailyIngestion.make(
       name: "junkyard-index-daily-ingestion",
       main: import.meta.url,
       build: workerBuild,
-      workersDev: false,
+      workersDev: true,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
       env,
     };
   }),
   Effect.gen(function* () {
     const database = yield* requestDatabase;
+    const containerNamespace = yield* IngestionContainerRunner;
+
+    const handoffBucket = yield* Cloudflare.R2.ReadWriteBucket(handoffSnapshots).pipe(
+      Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
+    );
+
+    const saveHandoff = (snapshot: HandoffSnapshot) =>
+      storeHandoffSnapshot(handoffBucket, snapshot).pipe(
+        Effect.asVoid,
+        Effect.tapCause(() =>
+          Effect.logWarning("Failed to write ingestion handoff snapshot to R2", {
+            source: snapshot.source,
+            day: snapshot.day,
+          }),
+        ),
+        Effect.ignore,
+      );
+
+    const callContainer = (source: IngestionSource, body: string, authorization: string) =>
+      containerNamespace
+        .getByName(source)
+        .runChunk(body, authorization)
+        .pipe(
+          Effect.provide(RuntimeContext.phantom),
+          Effect.catch(() =>
+            Effect.succeed({ status: 503, text: "Ingestion container Durable Object failed." }),
+          ),
+        );
 
     yield* Cloudflare.Workers.cron(passCron, ({ scheduledTime }) =>
       Effect.gen(function* () {
         const day = utcDay(Number(scheduledTime));
-        const result = yield* runDuePass({ day }).pipe(Effect.provide(database));
+
+        const result = yield* runDuePass(
+          { day, maxSources: CRON_BATCH_LIMIT },
+          callContainer,
+          saveHandoff,
+        ).pipe(Effect.provide(database));
+
         yield* Effect.logInfo("Daily ingestion cron tick", result);
       }).pipe(Effect.tapCause(() => Effect.logError("Daily ingestion cron tick failed"))),
     );
@@ -163,7 +233,7 @@ export default DailyIngestion.make(
           const rawEnabled = yield* enabledSourcesEnv;
           const enabled = parseEnabledSources(Option.getOrUndefined(rawEnabled));
           const days = yield* listSourceDays(day).pipe(Effect.provide(database));
-          const paused = yield* readPausedSourceSet().pipe(Effect.provide(database));
+          const paused = yield* readPausedSources(nowMs).pipe(Effect.provide(database));
 
           return yield* HttpServerResponse.json({
             day,
@@ -176,22 +246,44 @@ export default DailyIngestion.make(
           });
         }
 
+        if (req.method === "GET" && url.pathname.startsWith("/handoff/")) {
+          const parsed = parseHandoffPath(url.pathname);
+
+          if (!parsed) return HttpServerResponse.empty({ status: 404 });
+
+          const body = yield* readHandoffSnapshot(handoffBucket, parsed.day, parsed.source);
+
+          if (body === null) return HttpServerResponse.empty({ status: 404 });
+
+          return HttpServerResponse.text(body, {
+            contentType: "application/json",
+            headers: { "cache-control": "private, no-store" },
+          });
+        }
+
         if (req.method === "POST" && url.pathname === "/run") {
           const rawBody = yield* req.json;
           const body = yield* Schema.decodeUnknownEffect(RunRequest)(rawBody);
-          const day = body.day ?? utcDay(nowMs);
+          const day = utcDay(nowMs);
+
+          if (body.day !== undefined && body.day !== day)
+            return HttpServerResponse.empty({ status: 400 });
 
           let passInput: PassInput = { day };
 
           if (body.sources !== undefined)
-            passInput = { ...passInput, overrideSources: body.sources };
+            passInput = { ...passInput, requestedSources: body.sources };
 
           if (body.maxSources !== undefined)
             passInput = { ...passInput, maxSources: body.maxSources };
 
-          const result = yield* runDuePass(passInput).pipe(Effect.provide(database));
+          const result = yield* runDuePass(passInput, callContainer, saveHandoff).pipe(
+            Effect.provide(database),
+          );
 
-          return yield* HttpServerResponse.json(result);
+          return yield* HttpServerResponse.json(result, {
+            status: result.status === "not_enrolled" ? 403 : 200,
+          });
         }
 
         return HttpServerResponse.empty({ status: 404 });
