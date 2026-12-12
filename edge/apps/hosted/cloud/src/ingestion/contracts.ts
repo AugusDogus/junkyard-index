@@ -64,9 +64,11 @@ export const SourceRunOutcome = Schema.Struct({
   status: Schema.Literals([
     "published",
     "rejected",
-    "failed",
+    "held",
     "paused_source",
     "already_published",
+    "missing_baseline",
+    "not_due",
   ]),
   accepted: Schema.optionalKey(natural),
   observed: Schema.optionalKey(natural),

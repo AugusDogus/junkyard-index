@@ -5,6 +5,7 @@ import {
   censusPartDigest,
   openSourceCensus,
   publishSourceCensus,
+  previousSourceCensus,
   scopedSourcePrior,
   stageSourceCensusPart,
 } from "../publication/source.ts";
@@ -16,13 +17,12 @@ import type {
   CensusYard,
 } from "../publication/contracts.ts";
 import type { ChunkRequest, IngestionDay, SourceRunOutcome } from "./contracts.ts";
+import { activePauseSources, readPausedSources } from "../source-pause.ts";
 import type { ChunkRunner } from "./container-client.ts";
 import {
-  ensureSourceBaseline,
   isSourcePublishedForDay,
   listKnownSourceYards,
-  readPausedSourceSet,
-  recordAttemptFailed,
+  recordAttemptStop,
   recordAttemptPublished,
   recordAttemptStart,
 } from "./day-store.ts";
@@ -118,16 +118,39 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   const { source, day, runId, runner } = params;
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
 
-  const paused = yield* readPausedSourceSet();
+  const startedAt = yield* Clock.currentTimeMillis;
 
-  if (paused.has(source))
+  if (new Date(startedAt).toISOString().slice(0, 10) !== day)
+    return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
+
+  const paused = yield* readPausedSources(startedAt);
+
+  if (!activePauseSources.has(source) || paused.has(source))
     return { source, day, runId, status: "paused_source" } satisfies SourceRunOutcome;
 
   if (yield* isSourcePublishedForDay(source, day))
     return { source, day, runId, status: "already_published" } satisfies SourceRunOutcome;
 
-  const startedAt = yield* Clock.currentTimeMillis;
-  yield* recordAttemptStart({ source, day, runId, startedAt });
+  const prior = yield* previousSourceCensus(source).pipe(
+    Effect.catchTag("SourceCensusConflict", () => Effect.succeed(null)),
+  );
+
+  if (!prior) return { source, day, runId, status: "missing_baseline" } satisfies SourceRunOutcome;
+
+  if (
+    prior.publishedAt >= startedAt ||
+    !(yield* recordAttemptStart({ source, day, runId, startedAt }))
+  )
+    return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
+
+  // The container may already have spent a supplier permit. A held attempt
+  // stays open until the original dispatch is reconciled.
+  const stop = Effect.fnUntraced(function* (status: "held" | "rejected", error: string) {
+    const rejectedAt = status === "rejected" ? yield* Clock.currentTimeMillis : null;
+    yield* recordAttemptStop({ source, day, runId, rejectedAt, error });
+
+    return { source, day, runId, status, error } satisfies SourceRunOutcome;
+  });
 
   const yardsByCode = new Map<string, CensusYard>();
   const vehiclesByVin = new Map<string, CensusVehicle>();
@@ -142,6 +165,16 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   let completed = false;
 
   for (let step = 0; step < maxChunks; step += 1) {
+    if (step > 0) {
+      const now = yield* Clock.currentTimeMillis;
+
+      if (new Date(now).toISOString().slice(0, 10) !== day)
+        return yield* stop("held", "The UTC day changed before the next chunk.");
+
+      if ((yield* readPausedSources(now)).has(source))
+        return yield* stop("held", "The source was paused during ingestion.");
+    }
+
     let chunkRequest: ChunkRequest = { source, day, runId };
 
     if (cursor !== undefined) chunkRequest = { ...chunkRequest, cursor };
@@ -150,27 +183,28 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     const chunkResult = yield* runner.runChunk(chunkRequest).pipe(Effect.result);
 
-    if (Result.isFailure(chunkResult)) {
-      const completedAt = yield* Clock.currentTimeMillis;
-      const validationRejected = !chunkResult.failure.transient;
-      yield* recordAttemptFailed({
-        source,
-        day,
-        completedAt,
-        validationRejected,
-        error: chunkResult.failure.message,
-      });
-
-      return {
-        source,
-        day,
-        runId,
-        status: validationRejected ? "rejected" : "failed",
-        error: chunkResult.failure.message,
-      } satisfies SourceRunOutcome;
-    }
+    if (Result.isFailure(chunkResult))
+      return yield* stop(
+        chunkResult.failure.transient ? "held" : "rejected",
+        chunkResult.failure.message,
+      );
 
     const chunk = chunkResult.success;
+
+    if (chunk.source !== source)
+      return yield* stop("rejected", "The chunk belongs to a different ingestion source.");
+
+    if (chunk.retryAfterMs !== undefined && chunk.retryAfterMs > 0)
+      return yield* stop(
+        "held",
+        `Supplier requested a cooldown of ${chunk.retryAfterMs} ms. Reconcile the original attempt before resuming.`,
+      );
+
+    if (chunk.status === "failed")
+      return yield* stop(
+        chunk.failureKind === "deterministic" ? "rejected" : "held",
+        chunk.errors.join("; ") || `Source ${source} chunk failed.`,
+      );
 
     if (chunk.restart) {
       yardsByCode.clear();
@@ -199,42 +233,23 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     cursor = chunk.cursor;
     checkpointState = chunk.checkpointState;
 
-    if (chunk.status === "failed") {
-      const completedAt = yield* Clock.currentTimeMillis;
-      const error = chunk.errors.join("; ") || `Source ${source} chunk failed.`;
-      const validationRejected = chunk.failureKind === "deterministic";
-      yield* recordAttemptFailed({ source, day, completedAt, validationRejected, error });
-
-      return {
-        source,
-        day,
-        runId,
-        status: validationRejected ? "rejected" : "failed",
-        error,
-      } satisfies SourceRunOutcome;
-    }
-
     if (chunk.status === "complete") {
-      if (!chunk.terminal) {
-        const completedAt = yield* Clock.currentTimeMillis;
-        const error = `Source ${source} returned complete status without terminal proof.`;
-        yield* recordAttemptFailed({ source, day, completedAt, validationRejected: true, error });
-
-        return { source, day, runId, status: "rejected", error } satisfies SourceRunOutcome;
-      }
+      if (!chunk.terminal)
+        return yield* stop(
+          "rejected",
+          `Source ${source} returned complete status without terminal proof.`,
+        );
 
       completed = true;
       break;
     }
   }
 
-  if (!completed) {
-    const completedAt = yield* Clock.currentTimeMillis;
-    const error = `Source ${source} exceeded ${maxChunks} chunks without reaching terminal completion.`;
-    yield* recordAttemptFailed({ source, day, completedAt, validationRejected: false, error });
-
-    return { source, day, runId, status: "failed", error } satisfies SourceRunOutcome;
-  }
+  if (!completed)
+    return yield* stop(
+      "held",
+      `Source ${source} exceeded ${maxChunks} chunks without reaching terminal completion.`,
+    );
 
   const yards = [...yardsByCode.values()].sort((a, b) => a.code.localeCompare(b.code));
   const vehicles = [...vehiclesByVin.values()].sort((a, b) => a.vin.localeCompare(b.vin));
@@ -245,13 +260,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     acceptedCodes.has(o.locationCode),
   );
 
-  if (yards.length === 0) {
-    const completedAt = yield* Clock.currentTimeMillis;
-    const error = `Source ${source} completed with zero accepted yards.`;
-    yield* recordAttemptFailed({ source, day, completedAt, validationRejected: true, error });
-
-    return { source, day, runId, status: "rejected", error } satisfies SourceRunOutcome;
-  }
+  if (yards.length === 0)
+    return yield* stop("rejected", `Source ${source} completed with zero accepted yards.`);
 
   const parts = buildCensusParts({
     yards,
@@ -271,7 +281,6 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   const closureSha256 = closureDigest({ source, day, runId, parts: partDigests });
 
   const publishEffect = Effect.gen(function* () {
-    yield* ensureSourceBaseline(source, startedAt);
     const knownYards = yield* listKnownSourceYards(source);
 
     const allCodes = [...new Set([...acceptedCodes, ...knownYards])].sort((a, b) =>
@@ -325,16 +334,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
   const published = yield* publishEffect.pipe(Effect.result);
 
-  if (Result.isFailure(published)) {
-    const completedAt = yield* Clock.currentTimeMillis;
-    const error = String(published.failure);
-    yield* recordAttemptFailed({ source, day, completedAt, validationRejected: true, error });
-
-    return { source, day, runId, status: "rejected", error } satisfies SourceRunOutcome;
-  }
+  if (Result.isFailure(published)) return yield* stop("rejected", String(published.failure));
 
   const completedAt = yield* Clock.currentTimeMillis;
-  yield* recordAttemptPublished({ source, day, completedAt });
+  yield* recordAttemptPublished({ source, day, runId, completedAt });
 
   return {
     source,

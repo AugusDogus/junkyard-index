@@ -7,6 +7,7 @@ import {
   nextRetryAt,
   parseEnabledSources,
   passComplete,
+  selectPassSources,
   RETRY_DELAY_MS,
 } from "./schedule.ts";
 
@@ -77,4 +78,31 @@ test("passComplete turns true once every non-paused enabled source is published,
 
   expect(passComplete({ days, enabledSources: enabled, pausedSources: paused })).toBe(true);
   expect(nextRetryAt({ days, enabledSources: enabled, pausedSources: paused })).toBeNull();
+});
+
+test("an empty or entirely paused wave cannot complete an ingestion pass", () => {
+  const params = { days: [], pausedSources: new Set(["army"]) };
+  expect(passComplete({ ...params, enabledSources: [] })).toBe(false);
+  expect(passComplete({ ...params, enabledSources: ["army"] })).toBe(false);
+  expect(parseEnabledSources("upullitne,brandywine")).toEqual([]);
+});
+
+test("an unresolved start remains held after the retry delay", () => {
+  const params = {
+    days: [dayRow({ lastCompletedAt: null })],
+    enabledSources: ["aero"] as const,
+    pausedSources: new Set<string>(),
+  };
+
+  expect(dueSources({ ...params, nowMs: T0 + RETRY_DELAY_MS * 2 })).toEqual([]);
+  expect(nextRetryAt(params)).toBeNull();
+  expect(passComplete(params)).toBe(false);
+});
+
+test("manual requests may only narrow a wave, never enroll or repeat sources", () => {
+  expect(selectPassSources([], ["army"])).toBeNull();
+  expect(selectPassSources(["aero"], ["aero", "army"])).toBeNull();
+  expect(selectPassSources(["aero", "army"], ["army", "army"])).toEqual(["army"]);
+  expect(selectPassSources(["aero"], [])).toEqual([]);
+  expect(selectPassSources(["aero"])).toEqual(["aero"]);
 });
