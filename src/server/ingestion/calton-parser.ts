@@ -131,6 +131,11 @@ export function parseCaltonDirectory(
     };
   });
 }
+/** The only native empty-result text each donor page kind may publish. */
+export const CALTON_NATIVE_EMPTY_RESULT = {
+  model: "No Results.. Try Browsing Our Parts Or Search Again",
+  arrivals: "No vehicles found.",
+} as const satisfies Record<CaltonContext["kind"], string>;
 export interface CaltonPage {
   sourceUrl: string;
   context: CaltonContext;
@@ -172,22 +177,32 @@ export function parseCaltonPage(
         "Donor page lacks an owned literal source and published parent",
       );
     const html = caltonDocument(raw, source);
+    // The homepage widget renders either its card grid or, with no grid, one
+    // native empty message (observed 2026-12-11 onward with model pages intact).
+    const arrivalsRegion = markers(html, "aps-la-grid")
+      ? "aps-la-grid"
+      : "aps-latest-arrivals";
     const inventory =
       context.kind === "model"
         ? caltonRegion(html, (tag) => caltonAttribute(tag, "id") === "iiscont")
-        : caltonRegion(html, (tag) => caltonClass(tag, "aps-la-grid"));
+        : caltonRegion(html, (tag) => caltonClass(tag, arrivalsRegion));
     const cards = caltonElements(inventory, "div", (tag) =>
       caltonClass(tag, "aps-la-card-premium"),
     );
-    const emptyMessages = caltonElements(inventory, "div", (tag) =>
-      caltonClass(tag, "aps-no-results__message"),
-    );
+    const emptyMessages =
+      context.kind === "model"
+        ? caltonElements(inventory, "div", (tag) =>
+            caltonClass(tag, "aps-no-results__message"),
+          )
+        : caltonElements(inventory, "p", (tag) =>
+            caltonClass(tag, "aps-la-no-results"),
+          );
+    const emptyText = caltonText(emptyMessages[0]?.body ?? "");
     const nativeEmptyResult =
-      context.kind === "model" &&
       emptyMessages.length === 1 &&
-      caltonText(emptyMessages[0]?.body ?? "") ===
-        "No Results.. Try Browsing Our Parts Or Search Again"
-        ? caltonText(emptyMessages[0]?.body ?? "")
+      emptyText === CALTON_NATIVE_EMPTY_RESULT[context.kind] &&
+      (context.kind === "model" || markers(html, "aps-la-no-results") === 1)
+        ? emptyText
         : null;
     if (
       (!cards.length && nativeEmptyResult === null) ||

@@ -22,6 +22,7 @@ import {
   serializeDurableSourceCursor,
 } from "./durable-source";
 import {
+  CALTON_EMPTY_ARRIVALS_REGION,
   CALTON_EMPTY_REGION,
   CALTON_TLX_FIXTURE,
   caltonFixtureDocument,
@@ -270,6 +271,31 @@ test("Calton serializes and resumes the exact graph, emitting only after termina
     streamCaltonInventory({ ...run.options, startCursor: last.cursor }),
   );
   expect(again.pagesProcessed).toBe(0);
+  expect(run.batches).toHaveLength(1);
+});
+test("a native empty arrivals widget still completes and checkpoints the model census", async () => {
+  const run = harness();
+  run.documents.set(
+    CALTON_ROOT,
+    caltonFixtureDocument(CALTON_EMPTY_ARRIVALS_REGION, "/"),
+  );
+  const first = await Effect.runPromise(
+    streamCaltonInventory({ ...run.options, maxPages: 1 }),
+  );
+  expect(first.cursor.phase).toBe("directory");
+  if (first.cursor.phase !== "directory")
+    throw new Error("Expected arrivals checkpoint");
+  expect(first.cursor.arrivals).toMatchObject({
+    records: [],
+    nativeEmptyResult: "No vehicles found.",
+  });
+  const wire = CaltonCursor.serialize(first.cursor, contract);
+  if (!wire.ok) throw new Error(wire.error.message);
+  const last = await Effect.runPromise(
+    streamCaltonInventory({ ...run.options, startCursor: wire.value }),
+  );
+  expect(last.status).toBe("complete");
+  expect(last.count).toBe(8);
   expect(run.batches).toHaveLength(1);
 });
 test("changed contracts, parents and serialized evidence cannot resume", async () => {

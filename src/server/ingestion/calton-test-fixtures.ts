@@ -495,3 +495,24 @@ export const CALTON_EMPTY_REGION = `<div class="container metro" id="iiscont" st
 </div>
 </div>
 </div>`;
+
+// Live homepage shortcode on 2026-12-12 (aps-pro-plugin 5.0.28): the Latest
+// Arrivals widget rendered its native empty state while model pages kept cards.
+export const CALTON_EMPTY_ARRIVALS_REGION = `<div class="elementor-shortcode"><div class="aps-latest-arrivals bootstrapiis">
+			<p class="aps-la-no-results">No vehicles found.</p>
+	
+	<!-- ── GALLERY LIGHTBOX MODAL ── -->
+	<div class="modal fade" id="apsLaGalleryModal" tabindex="-1" aria-label="Vehicle Image Gallery" aria-hidden="true">
+		<div id="apsLaGalleryCarousel" class="carousel slide" data-bs-ride="false" data-bs-interval="false">
+			<div class="carousel-inner" id="apsLaCarouselInner"></div>
+			<button class="carousel-control-prev aps-gallery-carousel-control" type="button" data-bs-target="#apsLaGalleryCarousel" data-bs-slide="prev" data-slide="prev">
+				<span class="carousel-control-prev-icon" aria-hidden="true"></span>
+				<span class="visually-hidden">Previous</span>
+			</button>
+			<button class="carousel-control-next aps-gallery-carousel-control" type="button" data-bs-target="#apsLaGalleryCarousel" data-bs-slide="next" data-slide="next">
+				<span class="carousel-control-next-icon" aria-hidden="true"></span>
+				<span class="visually-hidden">Next</span>
+			</button>
+		</div>
+	</div>
+</div></div>`;

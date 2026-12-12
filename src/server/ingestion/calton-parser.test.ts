@@ -14,6 +14,7 @@ import {
   CALTON_AUDI_CARD,
   CALTON_PHOTO_CARD,
   CALTON_EMPTY_REGION,
+  CALTON_EMPTY_ARRIVALS_REGION,
   caltonFixtureDocument,
 } from "./calton-test-fixtures";
 
@@ -132,6 +133,79 @@ test("the nine homepage arrivals are an unbound subset with native dates", () =>
     availableDate: "2026-11-09",
     imageUrl: null,
   });
+});
+
+test("the homepage's native empty arrivals widget is an explicit empty observation", () => {
+  const arrivals = {
+    kind: "arrivals",
+    sourceUrl: "https://caltonautoparts.com/",
+  } as const;
+  const page = value(
+    parseCaltonPage(
+      caltonFixtureDocument(CALTON_EMPTY_ARRIVALS_REGION, "/"),
+      arrivals,
+    ),
+  );
+  expect(page.records).toEqual([]);
+  expect(page.nativeEmptyResult).toBe("No vehicles found.");
+  expect(page.countCheck).toEqual({ kind: "unbound" });
+  expect(page.continuationControls).toEqual([]);
+});
+
+test("an arrivals page without the exact native grid or empty widget is rejected", () => {
+  const arrivals = {
+    kind: "arrivals",
+    sourceUrl: "https://caltonautoparts.com/",
+  } as const;
+  const firstCard = CALTON_ARRIVALS_FIXTURE.match(
+    /<div class="aps-la-card-premium">[\s\S]*?<\/a> <\/div>/,
+  )?.[0];
+  if (!firstCard) throw new Error("Missing saved arrival card");
+  for (const body of [
+    "<main></main>",
+    CALTON_EMPTY_ARRIVALS_REGION.replace("No vehicles found.", "Loading"),
+    CALTON_EMPTY_ARRIVALS_REGION.replace(
+      '<p class="aps-la-no-results">No vehicles found.</p>',
+      "",
+    ),
+    CALTON_EMPTY_ARRIVALS_REGION + CALTON_EMPTY_ARRIVALS_REGION,
+    CALTON_EMPTY_ARRIVALS_REGION.replace(
+      "</p>",
+      '</p><p class="aps-la-no-results">No vehicles found.</p>',
+    ),
+    CALTON_EMPTY_ARRIVALS_REGION + `<div>${firstCard}</div>`,
+    CALTON_EMPTY_ARRIVALS_REGION + '<div class="aps-la-grid"></div>',
+  ])
+    expect(parseCaltonPage(caltonFixtureDocument(body, "/"), arrivals).ok).toBe(
+      false,
+    );
+  expect(
+    parseCaltonPage(
+      caltonFixtureDocument(
+        CALTON_EMPTY_ARRIVALS_REGION.replace(
+          "aps-latest-arrivals",
+          'aps-latest-arrivals" id="iiscont',
+        ),
+        "/parts/ACURA/TLX",
+      ),
+      {
+        kind: "model",
+        sourceUrl: "https://caltonautoparts.com/parts/ACURA/TLX",
+        make: {
+          path: "/parts/ACURA",
+          literal: "https://caltonautoparts.com/parts/ACURA",
+          label: "ACURA",
+          count: 8,
+        },
+        model: {
+          path: "/parts/ACURA/TLX",
+          literal: "https://caltonautoparts.com/parts/ACURA/TLX",
+          label: "TLX",
+          count: 8,
+        },
+      },
+    ).ok,
+  ).toBe(false);
 });
 
 test("missing or malformed VINs reject their row without dropping other donors or repairing identity", () => {
