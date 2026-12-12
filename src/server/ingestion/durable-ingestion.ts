@@ -3,6 +3,7 @@ import { partsGaloreScheduledDays } from "./partsgalore-selection";
 import { armyOrdinaryCapture } from "./army-ordinary";
 import { armyEnrollments } from "./army-ordinary-selection";
 import { configuredArioOrdinaryCapture } from "./autorecycler-ordinary-retention";
+import { tryReadCloudflareHandoff } from "./cloudflare-handoff";
 import { installCrawlOriginGuard } from "./crawl-origin-guard";
 import { configuredProviderReceipts } from "./ordinary-provider-receipt-store";
 import {
@@ -461,35 +462,52 @@ export async function runDurableSourceChunk<
         )
       : null;
   const observer = ordinary ?? ario;
-  const fetchObserved = observer ? () => observer.run(capture) : capture;
-  const fetched = await fetchObserved().catch(async (error: unknown) => {
-    const deferral = ProviderChunkClock.deferralOf(error);
-    if (deferral)
-      return {
-        status: "deferred" as const,
+  const handoffConfig =
+    env.CLOUDFLARE_INGESTION_HANDOFF_URL && env.CLOUDFLARE_INGESTION_HANDOFF_KEY
+      ? {
+          url: env.CLOUDFLARE_INGESTION_HANDOFF_URL,
+          key: env.CLOUDFLARE_INGESTION_HANDOFF_KEY,
+        }
+      : null;
+  const handoffDay = new Date().toISOString().slice(0, 10);
+  const handoffChunk = !observer
+    ? await tryReadCloudflareHandoff({
         cursor: params.cursor,
-        message: `${params.cursor.source}: ${ProviderChunkClock.deferredChunkMessage(deferral)}`,
-        cooldown: ProviderChunkClock.cooldownOf(deferral),
-      };
-    const rejection = validationRejectionKind(error);
-    if (rejection === null) throw error;
-    return repository.markSourceFailed({
-      runId: params.runId,
-      source: params.cursor.source,
-      message:
-        error instanceof Error
-          ? error.message
-          : typeof error === "object" &&
-              error !== null &&
-              "message" in error &&
-              typeof error.message === "string"
+        day: handoffDay,
+        config: handoffConfig,
+      })
+    : null;
+  const fetchObserved = observer ? () => observer.run(capture) : capture;
+  const fetched =
+    handoffChunk ??
+    (await fetchObserved().catch(async (error: unknown) => {
+      const deferral = ProviderChunkClock.deferralOf(error);
+      if (deferral)
+        return {
+          status: "deferred" as const,
+          cursor: params.cursor,
+          message: `${params.cursor.source}: ${ProviderChunkClock.deferredChunkMessage(deferral)}`,
+          cooldown: ProviderChunkClock.cooldownOf(deferral),
+        };
+      const rejection = validationRejectionKind(error);
+      if (rejection === null) throw error;
+      return repository.markSourceFailed({
+        runId: params.runId,
+        source: params.cursor.source,
+        message:
+          error instanceof Error
             ? error.message
-            : "Provider validation rejected the frozen crawl; inspect the saved source evidence before retrying.",
-      // A transient rejection fails the source like any failure, so it
-      // retries after the usual delay; a deterministic one ends its day.
-      validationRejected: rejection === "deterministic",
-    });
-  });
+            : typeof error === "object" &&
+                error !== null &&
+                "message" in error &&
+                typeof error.message === "string"
+              ? error.message
+              : "Provider validation rejected the frozen crawl; inspect the saved source evidence before retrying.",
+        // A transient rejection fails the source like any failure, so it
+        // retries after the usual delay; a deterministic one ends its day.
+        validationRejected: rejection === "deterministic",
+      });
+    }));
   if (!("vehicles" in fetched)) return fetched;
   const next: DurableSourceCursor = fetched.cursor;
   const result = await repository.checkpointChunk({

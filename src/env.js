@@ -63,6 +63,12 @@ export const env = createEnv({
       .string()
       .regex(/^[0-9a-f]{64}$/)
       .optional(),
+    CLOUDFLARE_INGESTION_HANDOFF_URL: z
+      .string()
+      .url()
+      .startsWith("https://")
+      .optional(),
+    CLOUDFLARE_INGESTION_HANDOFF_KEY: z.string().min(32).optional(),
     UNSUBSCRIBE_SECRET: z.string().min(32),
     // Google Ads conversion tracking (optional)
     GOOGLE_ADS_CONVERSION_ID: z.string().optional(),
@@ -194,6 +200,10 @@ export const env = createEnv({
     PYP_NATIVE_ARCHIVE_KEY: process.env.PYP_NATIVE_ARCHIVE_KEY,
     CRAWL_EVIDENCE_URL: process.env.CRAWL_EVIDENCE_URL,
     CRAWL_EVIDENCE_KEY: process.env.CRAWL_EVIDENCE_KEY,
+    CLOUDFLARE_INGESTION_HANDOFF_URL:
+      process.env.CLOUDFLARE_INGESTION_HANDOFF_URL,
+    CLOUDFLARE_INGESTION_HANDOFF_KEY:
+      process.env.CLOUDFLARE_INGESTION_HANDOFF_KEY,
     UNSUBSCRIBE_SECRET: process.env.UNSUBSCRIBE_SECRET,
     GOOGLE_ADS_CONVERSION_ID: process.env.GOOGLE_ADS_CONVERSION_ID,
     GOOGLE_ADS_CONVERSION_LABEL: process.env.GOOGLE_ADS_CONVERSION_LABEL,
