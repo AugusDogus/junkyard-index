@@ -8,9 +8,14 @@ function retryAt(day: IngestionSourceDay): number {
   return Math.max(day.lastStartedAt ?? 0, day.lastCompletedAt ?? 0) + RETRY_DELAY_MS;
 }
 
+// These two catalogs use date-bound, single-request owners shared with Vercel.
+const waveSources: readonly IngestionSource[] = activeIngestionSources.filter(
+  (source) => source !== "partsgalore" && source !== "army",
+);
+
 /**
  * Parses the `INGESTION_ENABLED_SOURCES` wave configuration:
- * - `"*"` or `"all"` enables all 92 active sources.
+ * - `"*"` or `"all"` enables all sources owned by the general scheduler.
  * - A comma-separated list enables only those validated source IDs (for zero-double-crawl wave handoff).
  * - Empty or unset enables nothing (safe default until enrolled).
  */
@@ -19,13 +24,13 @@ export function parseEnabledSources(raw: string | undefined): readonly Ingestion
 
   if (!trimmed) return [];
 
-  if (trimmed === "*" || trimmed.toLowerCase() === "all") return activeIngestionSources;
+  if (trimmed === "*" || trimmed.toLowerCase() === "all") return waveSources;
 
   const seen = new Set<IngestionSource>();
   const out: IngestionSource[] = [];
 
   for (const part of trimmed.split(",")) {
-    const candidate = activeIngestionSources.find((source) => source === part.trim());
+    const candidate = waveSources.find((source) => source === part.trim());
 
     if (candidate && !seen.has(candidate)) {
       seen.add(candidate);
