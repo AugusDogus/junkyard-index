@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { RuntimeContext } from "alchemy";
+import { storeCrawlReport } from "./crawl-report-store.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { ByteSize, Config, Effect, Option, Redacted, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -70,24 +70,8 @@ export default CrawlEvidence.make(
 
         if (Option.isNone(parsed)) return empty(400);
 
-        const report = parsed.value;
-        const path = `v1/${report.stack}/${report.source}/${report.id}.json`;
-        const body = JSON.stringify(report);
-        const digest = sha256(body).toString("hex");
-
-        return yield* Effect.gen(function* () {
-          const created = yield* bucket.put(path, body, {
-            onlyIf: { etagDoesNotMatch: "*" },
-            customMetadata: { digest },
-          });
-
-          if (created !== null) return empty(201);
-
-          const prior = yield* bucket.head(path);
-
-          return empty(prior?.customMetadata?.digest === digest ? 204 : 409);
-        }).pipe(
-          Effect.provide(RuntimeContext.phantom),
+        return yield* storeCrawlReport(bucket, parsed.value).pipe(
+          Effect.map(empty),
           Effect.catch(() => Effect.succeed(empty(503))),
         );
       }),
