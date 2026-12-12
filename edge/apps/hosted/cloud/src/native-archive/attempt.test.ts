@@ -267,3 +267,48 @@ test("a finished legacy Chesterfield catalog remains replayable by its original 
 
   expect(read.kind).toBe("document");
 });
+
+test("Army accepts only the Cloudflare catalog for Lima and replays its run-scoped body", async () => {
+  const url = "https://armysauto.com/self-service-inventory/";
+
+  const army: NativeAttempt = {
+    ...directory,
+    source: "army",
+    stack: "cloudflare",
+    url,
+    localYards: ["lima"],
+  };
+
+  expect(archivePolicy(army)?.retain).toBe(true);
+  expect(archivePolicy({ ...army, stack: "vercel" })).toBeNull();
+  expect(archivePolicy({ ...army, method: "POST" })).toBeNull();
+  expect(archivePolicy({ ...army, url: url + "?page=1" })).toBeNull();
+  expect(archivePolicy({ ...army, localYards: [] })).toBeNull();
+
+  const bytes = new TextEncoder().encode("<html>catalog</html>");
+  const hash = sha256(bytes);
+  const expected = `archive/army/${army.day}/${army.runId}/document/${hash}`;
+
+  const result = await Effect.runPromise(
+    readVerifiedNativeAttempt(
+      army,
+      {
+        pending: () => Effect.succeed(false),
+        accept: () => Effect.succeed(false),
+        finished: () =>
+          Effect.succeed({
+            admittedAt: army.day + "T07:00:00Z",
+            finishedAt: army.day + "T07:00:01Z",
+            status: 200,
+            document: { status: 200, bytes: bytes.length, sha256: hash, contentType: "text/html" },
+          }),
+      },
+      {
+        readIfSize: (key, size) =>
+          Effect.succeed(key === expected && size === bytes.length ? bytes : null),
+      },
+    ),
+  );
+
+  expect(result.kind === "document" && result.bytes).toEqual(bytes);
+});
