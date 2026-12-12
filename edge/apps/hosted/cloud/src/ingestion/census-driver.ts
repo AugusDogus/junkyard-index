@@ -311,7 +311,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     const expected: CensusPlan["expected"] =
       reportedDuplicates > 0 ? { ...baseExpected, reportedDuplicates } : baseExpected;
 
-    const plan: CensusPlan = {
+    const basePlan: CensusPlan = {
       source,
       day,
       runId,
@@ -322,6 +322,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       yards: planYards,
       expected,
     };
+
+    const plan =
+      source === "partsgalore"
+        ? {
+            ...basePlan,
+            explicitlyObservedVins: [...new Set(extraObserved.map(({ vin }) => vin))].sort(),
+          }
+        : basePlan;
 
     const identity: CensusIdentity = { source, day, runId, closureSha256 };
 

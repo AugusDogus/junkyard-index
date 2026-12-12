@@ -68,18 +68,22 @@ export function reconcileYardInventory(
       : sql`SELECT vin FROM inventory.vehicle WHERE source=${scope.source} AND location_code=${scope.code} UNION ${vins(observed)}`;
 
     const prior = yield* Schema.decodeUnknownEffect(
-      Schema.Array(Schema.Struct({ vehicle: StoredVehicle })),
+      Schema.Array(
+        Schema.Struct({ vehicle: StoredVehicle, observed_at: Schema.NullOr(Schema.Int) }),
+      ),
     )(
-      yield* sql`SELECT row_to_json(v) AS vehicle FROM (
+      yield* sql`SELECT row_to_json(v) AS vehicle,o.observed_at::float8 AS observed_at FROM (
         ${candidates}
-      ) candidates(vin) JOIN inventory.vehicle v USING(vin)`,
+      ) candidates(vin) JOIN inventory.vehicle v USING(vin) LEFT JOIN inventory.vehicle_observation o USING(vin)`,
     );
 
     const existing = prior.map((row) => row.vehicle);
 
     if (
-      existing.some(
-        (row) => row.last_seen_at > commitClaimMs || (row.missing_since_at ?? 0) > commitClaimMs,
+      prior.some(
+        ({ vehicle, observed_at }) =>
+          Math.max(vehicle.last_seen_at, vehicle.missing_since_at ?? 0, observed_at ?? 0) >
+          commitClaimMs,
       )
     )
       return yield* bad(
@@ -137,6 +141,11 @@ export function reconcileYardInventory(
         ON CONFLICT(vin) DO UPDATE SET ${sql.csv(fields)}`;
     }
 
+    if (change.observedOnly.length)
+      yield* sql`INSERT INTO inventory.vehicle_observation AS o(vin,observed_at)
+        SELECT vin,${commitClaimMs} FROM (${vins(change.observedOnly)}) s(vin)
+        ON CONFLICT(vin) DO UPDATE SET observed_at=excluded.observed_at WHERE o.observed_at < excluded.observed_at`;
+
     yield* sql`UPDATE inventory.vehicle SET last_seen_at=${commitClaimMs}, missing_since_at=NULL, missing_run_count=0 WHERE vin IN (${vins(change.heartbeat)})`;
     yield* sql`DELETE FROM inventory.vehicle_departure d USING inventory.vehicle v WHERE d.vin=v.vin AND d.first_seen_at=v.first_seen_at AND v.missing_since_at IS NULL AND v.vin IN (${vins(change.withdrawals)})`;
     yield* sql`UPDATE inventory.vehicle SET missing_since_at=coalesce(missing_since_at,${commitClaimMs}), missing_run_count=coalesce(missing_run_count,0)+1 WHERE vin IN (${vins(change.missing)})`;
@@ -145,7 +154,14 @@ export function reconcileYardInventory(
       SELECT vin,source,location_code,year,make,model,available_date,first_seen_at,first_sighting,missing_since_at,${commitClaimMs}
       FROM inventory.vehicle WHERE vin IN (${vins([...change.missing, ...change.deleted])}) ON CONFLICT(vin,departed_at) DO NOTHING`;
     yield* sql`DELETE FROM inventory.vehicle_departure d USING inventory.vehicle v WHERE (d.vin,d.source,d.location_code,d.first_seen_at)=(v.vin,v.source,v.location_code,v.first_seen_at) AND v.vin IN (${vins(change.retiredMirrors)})`;
-    yield* sql`DELETE FROM inventory.vehicle WHERE vin IN (${vins([...change.deleted, ...change.retiredMirrors])})`;
+    const removals = [...change.deleted, ...change.retiredMirrors];
+
+    if (removals.length) {
+      const removed = vins(removals);
+      yield* sql`DELETE FROM inventory.vehicle_observation WHERE vin IN (${removed})`;
+      yield* sql`DELETE FROM inventory.vehicle WHERE vin IN (${removed})`;
+    }
+
     yield* sql`INSERT INTO inventory.yard_arrival_baseline(source,location_code,established_at) SELECT ${scope.source},${scope.code},${commitClaimMs}
       WHERE EXISTS(SELECT FROM inventory.vehicle WHERE source=${scope.source} AND location_code=${scope.code}) ON CONFLICT DO NOTHING`;
 
