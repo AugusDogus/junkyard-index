@@ -7,11 +7,13 @@ import { z } from "zod/v4";
 import {
   NORTHWEST_MAX_CURSOR_BYTES,
   NORTHWEST_MAX_REQUESTS,
+  type NorthwestCensus,
   NorthwestCursorSchema,
 } from "../../src/server/ingestion/northwest-cursor";
 import { northwestHash } from "../../src/server/ingestion/northwest-parser";
 import { NorthwestSnapshot } from "../../src/server/ingestion/northwest-snapshot";
 import {
+  NORTHWEST_LOCATION,
   NORTHWEST_ORIGIN,
   NORTHWEST_YARD,
 } from "../../src/server/ingestion/northwest-yard-metadata";
@@ -200,6 +202,15 @@ async function readSegments(token: string, runId: string) {
   return segments;
 }
 
+export function northwestArchiveSnapshot(census: NorthwestCensus) {
+  const snapshot = NorthwestSnapshot.fromNativeRecords(
+    census.models.flatMap(({ page }) => page.records),
+    NORTHWEST_LOCATION,
+  );
+  if (!snapshot.ok) throw new Error(snapshot.error.detail);
+  return snapshot.value;
+}
+
 async function main() {
   const [day, output] = process.argv.slice(2);
   const { TURSO_DATABASE_URL, TURSO_AUTH_TOKEN, BLOB_READ_WRITE_TOKEN } =
@@ -231,12 +242,9 @@ async function main() {
     throw new Error(
       "Northwest needs complete accepted terminal and predecessor cursors.",
     );
-  const snapshot = NorthwestSnapshot.fromNativeRecords(
-    terminal.census.models.flatMap(({ page }) => page.records),
-    NORTHWEST_YARD,
+  const { candidates, observedVins, accounting } = northwestArchiveSnapshot(
+    terminal.census,
   );
-  if (!snapshot.ok) throw new Error(snapshot.error.detail);
-  const { candidates, observedVins, accounting } = snapshot.value;
   const ordered = [...candidates].sort((a, b) =>
     a.vin < b.vin ? -1 : a.vin > b.vin ? 1 : 0,
   );
@@ -378,4 +386,4 @@ async function main() {
   );
 }
 
-await main();
+if (import.meta.main) await main();

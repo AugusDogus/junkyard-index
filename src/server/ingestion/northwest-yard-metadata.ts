@@ -1,5 +1,6 @@
 import type { Yard } from "~/lib/yard";
 import { NORTHWEST_ORIGIN } from "./northwest-html";
+import type { NorthwestLocation } from "./northwest-transform";
 
 export { NORTHWEST_ORIGIN, northwestBrowsePath } from "./northwest-html";
 export const NORTHWEST_ROOT = NORTHWEST_ORIGIN + "/search-inventory/";
@@ -22,3 +23,11 @@ export const NORTHWEST_YARD = {
   websiteUrl: NORTHWEST_ORIGIN + "/",
 } as const satisfies Omit<Yard, "source"> & { source: "northwest" };
 export type NorthwestYard = typeof NORTHWEST_YARD;
+
+export const NORTHWEST_LOCATION = {
+  code: NORTHWEST_YARD.code,
+  name: NORTHWEST_YARD.name,
+  city: NORTHWEST_YARD.city,
+  lat: NORTHWEST_YARD.lat,
+  lng: NORTHWEST_YARD.lng,
+} as const satisfies NorthwestLocation;

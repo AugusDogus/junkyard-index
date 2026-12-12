@@ -1,14 +1,17 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
+import { northwestArchiveSnapshot } from "../../../scripts/rewrite/northwest-accepted-archive";
 import {
   streamNorthwestInventoryWithRequestGate,
   type NorthwestStreamResult,
 } from "./northwest-connector";
 import { NorthwestCursor } from "./northwest-cursor";
+import { NorthwestSnapshot } from "./northwest-snapshot";
 import {
   NORTHWEST_MAKES,
   NORTHWEST_ORIGIN,
   NORTHWEST_ROOT,
+  NORTHWEST_YARD,
 } from "./northwest-yard-metadata";
 import { MODEL_CENSUS_DAY_MS } from "./model-census";
 
@@ -170,6 +173,28 @@ function summary(total: number, reasons: readonly string[]) {
   const parts = [...counts].map(([reason, n]) => `${reason} ${n}`);
   return `Northwest Read ${reasons.length} of ${total} model pages${parts.length ? ` (${parts.join(", ")})` : ""}; carried ${total - reasons.length}.`;
 }
+
+test("Northwest archive rebuilds the published inventory with the yard location", async () => {
+  const { terminal, vins } = await census(yard(), 600, null);
+  const parsed = NorthwestCursor.parse(JSON.stringify(terminal));
+  if (parsed.phase !== "complete" || !parsed.census)
+    throw new Error("Expected a terminal census");
+  const { candidates } = northwestArchiveSnapshot(parsed.census);
+  expect(candidates.map((row) => row.vin).sort()).toEqual(vins);
+  expect(candidates[0]).toMatchObject({
+    locationCode: NORTHWEST_YARD.code,
+    locationName: NORTHWEST_YARD.name,
+    locationCity: NORTHWEST_YARD.city,
+    lat: NORTHWEST_YARD.lat,
+    lng: NORTHWEST_YARD.lng,
+  });
+}, 120_000);
+
+test("Northwest snapshot rejects extra yard metadata", () => {
+  const result = NorthwestSnapshot.fromNativeRecords([], NORTHWEST_YARD);
+  expect(result.ok).toBe(false);
+  if (!result.ok) expect(result.error.detail).toContain("unrecognized_keys");
+});
 
 test("Northwest cold start reads every model and publishes its census", async () => {
   const native = yard();
