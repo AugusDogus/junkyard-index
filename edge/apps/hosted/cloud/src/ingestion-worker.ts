@@ -11,6 +11,12 @@ import { containerChunkRunner, httpChunkRunner } from "./ingestion/container-cli
 import { containerSecretHeader, IngestionContainerRunner } from "./ingestion/container-do.ts";
 import { IngestionDay } from "./ingestion/contracts.ts";
 import { listSourceDays } from "./ingestion/day-store.ts";
+import {
+  parseHandoffPath,
+  readHandoffSnapshot,
+  storeHandoffSnapshot,
+  type HandoffSnapshot,
+} from "./ingestion/handoff-store.ts";
 import { readPausedSources } from "./source-pause.ts";
 import {
   dueSources,
@@ -22,7 +28,9 @@ import {
 
 export class DailyIngestion extends Cloudflare.Worker<DailyIngestion, {}>()("DailyIngestion") {}
 
-const passCron = "0 7,9,11,13,15 * * *";
+const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {});
+
+const passCron = "0 5,9,11,13,15 * * *";
 
 const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
 const containerUrl = Config.option(Config.NonEmptyString("INGESTION_CONTAINER_URL"));
@@ -70,6 +78,7 @@ const runDuePass = Effect.fnUntraced(function* (
     body: string,
     authorization: string,
   ) => Effect.Effect<{ readonly status: number; readonly text: string }>,
+  saveHandoff: (snapshot: HandoffSnapshot) => Effect.Effect<void>,
 ) {
   const baseUrl = yield* containerUrl;
   const secret = yield* containerSecret;
@@ -113,6 +122,7 @@ const runDuePass = Effect.fnUntraced(function* (
       day: params.day,
       runId,
       runner,
+      onPublished: saveHandoff,
     });
 
     outcomes.push(outcome);
@@ -158,6 +168,22 @@ export default DailyIngestion.make(
     const database = yield* requestDatabase;
     const containerNamespace = yield* IngestionContainerRunner;
 
+    const handoffBucket = yield* Cloudflare.R2.ReadWriteBucket(handoffSnapshots).pipe(
+      Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
+    );
+
+    const saveHandoff = (snapshot: HandoffSnapshot) =>
+      storeHandoffSnapshot(handoffBucket, snapshot).pipe(
+        Effect.asVoid,
+        Effect.tapCause(() =>
+          Effect.logWarning("Failed to write ingestion handoff snapshot to R2", {
+            source: snapshot.source,
+            day: snapshot.day,
+          }),
+        ),
+        Effect.ignore,
+      );
+
     const callContainer = (source: IngestionSource, body: string, authorization: string) =>
       containerNamespace
         .getByName(source)
@@ -173,7 +199,10 @@ export default DailyIngestion.make(
       Effect.gen(function* () {
         const day = utcDay(Number(scheduledTime));
 
-        const result = yield* runDuePass({ day }, callContainer).pipe(Effect.provide(database));
+        const result = yield* runDuePass({ day }, callContainer, saveHandoff).pipe(
+          Effect.provide(database),
+        );
+
         yield* Effect.logInfo("Daily ingestion cron tick", result);
       }).pipe(Effect.tapCause(() => Effect.logError("Daily ingestion cron tick failed"))),
     );
@@ -212,6 +241,21 @@ export default DailyIngestion.make(
           });
         }
 
+        if (req.method === "GET" && url.pathname.startsWith("/handoff/")) {
+          const parsed = parseHandoffPath(url.pathname);
+
+          if (!parsed) return HttpServerResponse.empty({ status: 404 });
+
+          const body = yield* readHandoffSnapshot(handoffBucket, parsed.day, parsed.source);
+
+          if (body === null) return HttpServerResponse.empty({ status: 404 });
+
+          return HttpServerResponse.text(body, {
+            contentType: "application/json",
+            headers: { "cache-control": "private, no-store" },
+          });
+        }
+
         if (req.method === "POST" && url.pathname === "/run") {
           const rawBody = yield* req.json;
           const body = yield* Schema.decodeUnknownEffect(RunRequest)(rawBody);
@@ -228,7 +272,9 @@ export default DailyIngestion.make(
           if (body.maxSources !== undefined)
             passInput = { ...passInput, maxSources: body.maxSources };
 
-          const result = yield* runDuePass(passInput, callContainer).pipe(Effect.provide(database));
+          const result = yield* runDuePass(passInput, callContainer, saveHandoff).pipe(
+            Effect.provide(database),
+          );
 
           return yield* HttpServerResponse.json(result, {
             status: result.status === "not_enrolled" ? 403 : 200,

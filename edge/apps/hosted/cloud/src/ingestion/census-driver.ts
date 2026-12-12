@@ -17,6 +17,7 @@ import type {
   CensusYard,
 } from "../publication/contracts.ts";
 import type { ChunkRequest, IngestionDay, SourceRunOutcome } from "./contracts.ts";
+import type { HandoffSnapshot } from "./handoff-store.ts";
 import { activePauseSources, readPausedSources } from "../source-pause.ts";
 import type { ChunkRunner } from "./container-client.ts";
 import {
@@ -114,6 +115,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly runId: string;
   readonly runner: ChunkRunner;
   readonly maxChunks?: number;
+  readonly onPublished?: (snapshot: HandoffSnapshot) => Effect.Effect<void>;
 }) {
   const { source, day, runId, runner } = params;
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
@@ -157,6 +159,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   const observedByKey = new Map<string, { vin: string; locationCode: string }>();
 
   let raw = 0;
+  let pagesProcessed = 0;
   let processed = 0;
   let rejected = 0;
   let reportedDuplicates = 0;
@@ -210,6 +213,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       yardsByCode.clear();
       vehiclesByVin.clear();
       observedByKey.clear();
+      pagesProcessed = 0;
       raw = 0;
       processed = 0;
       rejected = 0;
@@ -226,6 +230,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
     }
 
+    pagesProcessed += chunk.pagesProcessed;
     raw += chunk.raw;
     processed += chunk.processed;
     rejected += chunk.rejected;
@@ -346,6 +351,30 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
   const completedAt = yield* Clock.currentTimeMillis;
   yield* recordAttemptPublished({ source, day, runId, completedAt });
+
+  if (params.onPublished) {
+    const observedVins = [
+      ...new Set([...vehicles.map((v) => v.vin), ...extraObserved.map((o) => o.vin)]),
+    ].sort();
+
+    yield* params.onPublished({
+      version: 1,
+      source,
+      day,
+      runId,
+      publishedAt: completedAt,
+      terminalCursor: cursor,
+      pagesProcessed,
+      vehiclesProcessed: Math.max(processed, vehicles.length + rejected),
+      uniqueVehicles: vehicles.length,
+      duplicateVehicles: reportedDuplicates,
+      rejectedVehicles: rejected,
+      errors: [],
+      vehicles,
+      yards,
+      observedVins,
+    });
+  }
 
   return {
     source,
