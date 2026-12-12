@@ -1,6 +1,6 @@
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { createRoot } from "react-dom/client";
-import { YardMap } from "~/components/home/YardMap";
+import { YardMapSection } from "~/components/home/YardMapSection";
 import type { MapYard } from "~/components/home/yard-map-data";
 
 const router = {
@@ -33,6 +33,11 @@ const yards: MapYard[] = Array.from({ length: 40 }, (_, index) => ({
 
 createRoot(document.body).render(
   <AppRouterContext.Provider value={router}>
-    <YardMap yards={yards} vehicleCount={5000} layout="home" />
+    <YardMapSection
+      yards={yards}
+      vehicleCount={5000}
+      layout={window.location.pathname === "/map" ? "page" : "home"}
+    />
+    <a href="/yards">Browse yards</a>
   </AppRouterContext.Provider>,
 );
