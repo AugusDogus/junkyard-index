@@ -61,7 +61,7 @@ export function readVerifiedNativeAttempt<E, F>(
       });
 
     if (!policy.retain) return { kind: "observation" as const, ...receipt, ...times };
-    const bytes = yield* archive.readIfSize(documentPath(attempt), receipt.bytes);
+    const bytes = yield* archive.readIfSize(documentPath(attempt, receipt.sha256), receipt.bytes);
 
     if (!bytes || bytes.byteLength !== receipt.bytes || sha256(bytes) !== receipt.sha256)
       return yield* new NativeArchiveUnavailable({

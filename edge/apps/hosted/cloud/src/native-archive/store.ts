@@ -33,7 +33,12 @@ export function writeNativeAttempt<E, F>(
 
     if (
       policy.retain &&
-      !(yield* archiveNativeBytes(archive, documentPath(attempt), bytes, response.sha256))
+      !(yield* archiveNativeBytes(
+        archive,
+        documentPath(attempt, response.sha256),
+        bytes,
+        response.sha256,
+      ))
     )
       return 409;
 

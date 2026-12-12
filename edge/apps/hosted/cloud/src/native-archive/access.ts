@@ -21,5 +21,7 @@ export interface ArchiveAuthority<E> {
   finished: (attempt: NativeAttempt) => Effect.Effect<FinishedAttempt | null, E>;
 }
 
-export const documentPath = (a: NativeAttempt) =>
-  "archive/native/" + a.stack + "/" + a.source + "/" + a.day + "/" + a.attemptId + "/body";
+export const documentPath = (a: NativeAttempt, sha256: string) =>
+  a.source === "army"
+    ? `archive/army/${a.day}/${a.runId}/document/${sha256}`
+    : "archive/native/" + a.stack + "/" + a.source + "/" + a.day + "/" + a.attemptId + "/body";
