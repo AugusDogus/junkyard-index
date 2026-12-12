@@ -45,13 +45,17 @@ type Journal = {
   attempts: WireAttempt[];
   cacheHits: Binding[];
 };
+type ArchiveResponseFailure = {
+  reason: "unexpected-status" | "etag-mismatch" | "response-cancel-failed";
+  httpStatus: number;
+};
 export type CapturePorts = {
   send: (
     id: string,
     headers: Record<string, string>,
     body: Uint8Array,
     signal: AbortSignal,
-  ) => Promise<void>;
+  ) => Promise<void | ArchiveResponseFailure>;
   retain: (journal: Journal) => Promise<void>;
 };
 const empty = new Uint8Array(0);
@@ -61,6 +65,10 @@ function outside<T>(work: () => T) {
 }
 function collector(runId: string, ports: CapturePorts) {
   const cacheHits: Binding[] = [];
+  let failedUpload:
+    | { attemptId: string; response?: ArchiveResponseFailure }
+    | undefined;
+  let skippedQueuedUploads = 0;
   let catalog: { catalogAttemptId: string; catalogSha256: string } | null =
     null;
   let complete = true,
@@ -136,16 +144,22 @@ function collector(runId: string, ports: CapturePorts) {
     }
     pendingBytes += body.byteLength;
     pending = pending
-      .then(() => {
+      .then(async () => {
         if (!complete || controller.signal.aborted) {
           complete = false;
+          if (failedUpload) skippedQueuedUploads++;
           return;
         }
-        return outside(() =>
+        const failure = await outside(() =>
           ports.send(attempt.id, headers, body, controller.signal),
         );
+        if (failure) {
+          failedUpload = { attemptId: attempt.id, response: failure };
+          complete = false;
+        }
       })
       .catch(() => {
+        failedUpload = { attemptId: attempt.id };
         complete = false;
       })
       .finally(() => {
@@ -171,10 +185,22 @@ function collector(runId: string, ports: CapturePorts) {
     fail: () => {
       complete = false;
     },
-    finish: async () => {
+    finish: async (chunkId: string) => {
       const timer = setTimeout(() => controller.abort(), 5000);
       try {
         await pending;
+        if (failedUpload) {
+          console.error(
+            "Chesterfield private observed upload failed. Hold the day and reconcile the attempt with the private receiver using retained evidence only.",
+            {
+              chunkId,
+              attemptId: failedUpload.attemptId,
+              reason: failedUpload.response?.reason ?? "send-failed",
+              httpStatus: failedUpload.response?.httpStatus ?? null,
+              skippedQueuedUploads,
+            },
+          );
+        }
         return complete;
       } finally {
         clearTimeout(timer);
@@ -209,7 +235,7 @@ export async function captureChesterfieldChunk<
     };
   } finally {
     const closedAt = Date.now();
-    const recorded = await capture.finish();
+    const recorded = await capture.finish(chunkId);
     const complete =
       next !== null &&
       next.status !== "failed" &&
