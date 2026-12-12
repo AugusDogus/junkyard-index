@@ -8,10 +8,7 @@ function retryAt(day: IngestionSourceDay): number {
   return Math.max(day.lastStartedAt ?? 0, day.lastCompletedAt ?? 0) + RETRY_DELAY_MS;
 }
 
-// These two catalogs use date-bound, single-request owners shared with Vercel.
-const waveSources: readonly IngestionSource[] = activeIngestionSources.filter(
-  (source) => source !== "partsgalore" && source !== "army",
-);
+const waveSources: readonly IngestionSource[] = activeIngestionSources;
 
 /**
  * Parses the `INGESTION_ENABLED_SOURCES` wave configuration:
