@@ -52,3 +52,25 @@ test("chunk endpoint enforces bearer auth and dispatches cleanly with terminal v
   expect(body.status).toBe("complete");
   expect(body.terminal).toBe(true);
 });
+
+test("the shared container refuses dedicated single-request catalogs before fetching", async () => {
+  let calls = 0;
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: async () => {
+      calls++;
+      throw new Error("Unexpected dispatch");
+    },
+  });
+  for (const source of ["army", "partsgalore"]) {
+    const response = await handler(
+      new Request("http://container/crawl/chunk", {
+        method: "POST",
+        headers: { authorization: "Bearer test-secret" },
+        body: JSON.stringify({ source, day: "2026-12-12", runId: "competing" }),
+      }),
+    );
+    expect(response.status).toBe(403);
+  }
+  expect(calls).toBe(0);
+});
