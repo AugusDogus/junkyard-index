@@ -174,9 +174,15 @@ function advance(state: AviationProgress, raw: string): AviationProgress {
           same(state.contact, parseAviationContact(raw), "official ownership");
           break;
         case "directory":
+          // Make badges drift with turnover during the hour-long crawl (Dec
+          // 12, 2026: one INFINITI donor left), so closing compares only each
+          // make's path and label, in order. Model pages carry the counts.
           same(
-            state.makes.map(({ models: _models, ...make }) => make),
-            parseAviationDirectory(raw, "makes"),
+            state.makes.map(({ path, label }) => ({ path, label })),
+            parseAviationDirectory(raw, "makes").map(({ path, label }) => ({
+              path,
+              label,
+            })),
             "make directory",
           );
           break;

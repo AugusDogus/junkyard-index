@@ -291,7 +291,13 @@ test("Aviation changed closing make directory fails without emission or an advan
   expect(first.status).toBe("paused");
   native.bodies.set(
     AVIATION_MAKES,
-    aviationFixtureDirectory([{ ...aviationFixtureMake, count: 999 }], "makes"),
+    aviationFixtureDirectory(
+      [
+        aviationFixtureMake,
+        { path: "/used-parts/AUDI", label: "AUDI", count: 1 },
+      ],
+      "makes",
+    ),
   );
   let callbacks = 0;
   await expect(
@@ -311,6 +317,42 @@ test("Aviation changed closing make directory fails without emission or an advan
   ).rejects.toThrow("Closing Aviation make directory");
   expect(callbacks).toBe(0);
   expect(first.cursor.phase).not.toBe("complete");
+});
+
+// Dec 12, 2026: one INFINITI donor left during the 57-minute crawl, so the
+// closing directory read 37 where the opening read 38 and the run was rejected.
+test("Aviation closing make directory accepts make badge drift from inventory turnover", async () => {
+  const native = transport();
+  const first = await Effect.runPromise(
+    streamAviationInventoryWithRequestGate(
+      { maxPages: 6, onBatch: () => Effect.void },
+      gate,
+    ),
+  );
+  expect(first.status).toBe("paused");
+  native.bodies.set(
+    AVIATION_MAKES,
+    aviationFixtureDirectory(
+      [{ ...aviationFixtureMake, count: aviationFixtureMake.count - 1 }],
+      "makes",
+    ),
+  );
+  const vehicles: AviationCanonicalVehicle[] = [];
+  const result = await Effect.runPromise(
+    streamAviationInventoryWithRequestGate(
+      {
+        startCursor: first.cursor,
+        maxPages: 8,
+        onBatch: (batch) =>
+          Effect.sync(() => {
+            vehicles.push(...batch);
+          }),
+      },
+      gate,
+    ),
+  );
+  expect(result.status).toBe("complete");
+  expect(vehicles).toHaveLength(21);
 });
 
 test("Aviation first HTTP failure has no retry and complete cursors perform no requests", async () => {
