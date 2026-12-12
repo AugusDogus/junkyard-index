@@ -22,6 +22,7 @@ import { createSourcePause } from "../migrations/source-pause.ts";
 import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
 import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import type { CensusVehicle, CensusYard } from "../publication/contracts.ts";
+import { reconcileYardInventory } from "../publication/reconcile-yard.ts";
 import { seedSourceCensusBaseline } from "../publication/baseline.ts";
 import { runSourceDailyIngestion } from "./census-driver.ts";
 import type { ChunkRunner } from "./container-client.ts";
@@ -349,6 +350,85 @@ test("a supplier cooldown holds the original attempt without requesting another 
       expect(held?.lastError).toContain("60000");
       expect((yield* runSourceDailyIngestion({ ...run, runId: "again" })).status).toBe("not_due");
       expect(calls).toBe(1);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("Parts Galore retains unchanged listing times while recording a new observation", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const source = "partsgalore";
+      const code = "PG-DETROIT";
+      const prior = Date.now() - 86_400_000;
+      const yard = makeYard(source, code, "Parts Galore");
+
+      const vehicles = Array.from({ length: 500 }, (_, i) =>
+        makeVehicle(source, code, i, new Date(prior).toISOString()),
+      );
+
+      const [unchanged, updated] = vehicles;
+
+      if (!unchanged || !updated) throw new Error("Missing test vehicles");
+
+      yield* seedSourceCensusBaseline({
+        source,
+        runId: "detroit-prior",
+        publishedAt: prior,
+        accepted: vehicles.length,
+        sha256: "b".repeat(64),
+        yards: [{ code, accepted: vehicles.length }],
+      });
+      yield* sql.withTransaction(
+        reconcileYardInventory(
+          {
+            yards: [yard],
+            vehicles: [unchanged, { ...updated, color: "Blue" }],
+            observedVins: [unchanged.vin, updated.vin],
+          },
+          prior,
+          { source, code, keepsOwner: () => false },
+        ),
+      );
+
+      const result = yield* runSourceDailyIngestion({
+        source,
+        runId: "detroit-today",
+        day: new Date().toISOString().slice(0, 10),
+        runner: {
+          runChunk: () =>
+            Effect.succeed({
+              source,
+              status: "complete",
+              terminal: true,
+              cursor: { catalog: 1 },
+              pagesProcessed: 1,
+              raw: vehicles.length,
+              processed: vehicles.length,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles,
+              yards: [yard],
+              observedVins: [],
+              errors: [],
+            }),
+        },
+      });
+
+      expect(result.status).toBe("published");
+
+      const rows =
+        yield* sql`SELECT last_seen_at::float8 AS listed, observed_at::float8 AS observed, color
+        FROM inventory.vehicle LEFT JOIN inventory.vehicle_observation USING(vin)
+        WHERE vin IN (${unchanged.vin}, ${updated.vin}) ORDER BY vin`;
+
+      expect(rows).toEqual([
+        { listed: prior, observed: expect.any(Number), color: "Silver" },
+        { listed: expect.any(Number), observed: null, color: "Silver" },
+      ]);
+      expect(rows[0]?.observed).toBeGreaterThan(prior);
+      expect(rows[1]?.listed).toEqual(rows[0]?.observed);
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);

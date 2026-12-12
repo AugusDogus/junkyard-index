@@ -16,11 +16,14 @@ export const openSourceCensus = Effect.fnUntraced(function* (input: CensusPlan) 
   const yards = new Set(plan.yards.map((y) => y.code));
 
   if (
+    (plan.explicitlyObservedVins !== undefined &&
+      (plan.source !== "partsgalore" ||
+        new Set(plan.explicitlyObservedVins).size !== plan.explicitlyObservedVins.length)) ||
     yards.size !== plan.yards.length ||
     new Date(plan.startedAt).toISOString().slice(0, 10) !== plan.day
   )
     return yield* conflict(
-      "The source closure contains duplicate yard dispositions or a mismatched UTC start day.",
+      "The source closure contains invalid explicit observations, duplicate yard dispositions or a mismatched UTC start day.",
     );
   yield* sql.withTransaction(
     Effect.gen(function* () {
