@@ -34,6 +34,7 @@ import {
   LITTLETON_INVENTORY_URL,
   LITTLETON_ORIGIN,
   LITTLETON_SEARCH_URL,
+  LITTLETON_YARD,
 } from "./littleton-yard-metadata";
 import { VinplusRequestHeaders } from "./vinplus-request-headers";
 
@@ -81,6 +82,7 @@ function read(
   return Effect.gen(function* () {
     const { response, text } = yield* fetchProviderBody({
       url,
+      yard: LITTLETON_YARD.code,
       context: "Littleton " + url,
       method: body === undefined ? "GET" : "POST",
       body,
