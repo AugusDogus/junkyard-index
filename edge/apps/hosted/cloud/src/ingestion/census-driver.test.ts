@@ -22,6 +22,7 @@ import { createSourcePause } from "../migrations/source-pause.ts";
 import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
 import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import type { CensusVehicle, CensusYard } from "../publication/contracts.ts";
+import { seedSourceCensusBaseline } from "../publication/baseline.ts";
 import { runSourceDailyIngestion } from "./census-driver.ts";
 import type { ChunkRunner } from "./container-client.ts";
 import { listSourceDays } from "./day-store.ts";
@@ -96,6 +97,16 @@ const setupSchema = Effect.gen(function* () {
   yield* createSourcePause;
   yield* createVehicleObservation;
   yield* createIngestionSourceDay;
+  yield* sql`INSERT INTO inventory.source_pause(singleton, captured_at, owner_paused, flag_paused, authority)
+    VALUES(true, 1000, '["aviation"]'::jsonb, '[]'::jsonb, 'native')`;
+  yield* seedSourceCensusBaseline({
+    source: "aero",
+    runId: "previous-aero",
+    publishedAt: Date.now() - 86_400_000,
+    accepted: 1100,
+    sha256: "a".repeat(64),
+    yards: [{ code: "chicago", accepted: 1100 }],
+  });
   yield* sql`INSERT INTO inventory.publication_bootstrap(singleton, sha256, index_version, baselines, departures, patterns)
     VALUES(true, repeat('0', 64), 1, 0, 0, 0)`;
 });
@@ -199,13 +210,12 @@ test("runs multi-chunk ingestion across >1000 vehicles, publishes atomically, an
       expect(calls).toBe(2);
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
-});
+}, 30_000);
 
 test("rejects below-floor runs cleanly and honors paused sources", async () => {
   await Effect.runPromise(
     Effect.gen(function* () {
       yield* setupSchema;
-      const sql = yield* SqlClient.SqlClient;
       const today = new Date().toISOString().slice(0, 10);
       const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
 
@@ -244,8 +254,6 @@ test("rejects below-floor runs cleanly and honors paused sources", async () => {
       expect(days[0]?.published).toBe(false);
 
       // Paused source never invokes runner.
-      yield* sql`INSERT INTO inventory.source_pause(singleton, captured_at, owner_paused, flag_paused, authority)
-        VALUES(true, 1000, '["aviation"]'::jsonb, '[]'::jsonb, 'native')`;
 
       let invoked = false;
 
@@ -268,4 +276,79 @@ test("rejects below-floor runs cleanly and honors paused sources", async () => {
       expect(invoked).toBe(false);
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
-});
+}, 30_000);
+
+test("an unverified baseline and an overlapping start cannot dispatch a chunk", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const day = new Date().toISOString().slice(0, 10);
+
+      const runner: ChunkRunner = {
+        runChunk: () => Effect.die("A held source must not contact the supplier"),
+      };
+
+      const run = { source: "army", day, runId: "missing", runner } as const;
+      const missing = yield* runSourceDailyIngestion(run);
+      expect(missing.status).toBe("missing_baseline");
+      expect(yield* listSourceDays(day)).toEqual([]);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO inventory.ingestion_source_day(source, day, attempts, last_started_at, last_run_id)
+        VALUES('aero', ${day}::date, 1, 1, 'original')`;
+
+      const duplicate = yield* runSourceDailyIngestion({
+        ...run,
+        source: "aero",
+        runId: "overlap",
+      });
+
+      expect(duplicate.status).toBe("not_due");
+      const [original] = yield* listSourceDays(day);
+      expect(original?.lastRunId).toBe("original");
+      expect(original?.attempts).toBe(1);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("a supplier cooldown holds the original attempt without requesting another page", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const day = new Date().toISOString().slice(0, 10);
+      let calls = 0;
+
+      const runner: ChunkRunner = {
+        runChunk: () => {
+          calls += 1;
+
+          return Effect.succeed({
+            source: "aero",
+            status: "paused",
+            terminal: false,
+            cursor: { page: 2 },
+            pagesProcessed: 0,
+            raw: 0,
+            processed: 0,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: [],
+            yards: [],
+            observedVins: [],
+            errors: [],
+            retryAfterMs: 60_000,
+          });
+        },
+      };
+
+      const run = { source: "aero", day, runId: "cooldown", runner, maxChunks: 2 } as const;
+      const first = yield* runSourceDailyIngestion(run);
+      expect(calls).toBe(1);
+      expect(first.status).toBe("held");
+      const [held] = yield* listSourceDays(day);
+      expect(held?.lastCompletedAt).toBeNull();
+      expect(held?.lastError).toContain("60000");
+      expect((yield* runSourceDailyIngestion({ ...run, runId: "again" })).status).toBe("not_due");
+      expect(calls).toBe(1);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);

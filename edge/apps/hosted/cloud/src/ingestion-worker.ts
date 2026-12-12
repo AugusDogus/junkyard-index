@@ -10,12 +10,14 @@ import { runSourceDailyIngestion } from "./ingestion/census-driver.ts";
 import { containerChunkRunner, httpChunkRunner } from "./ingestion/container-client.ts";
 import { containerSecretHeader, IngestionContainerRunner } from "./ingestion/container-do.ts";
 import { IngestionDay } from "./ingestion/contracts.ts";
-import { listSourceDays, readPausedSourceSet } from "./ingestion/day-store.ts";
+import { listSourceDays } from "./ingestion/day-store.ts";
+import { readPausedSources } from "./source-pause.ts";
 import {
   dueSources,
   nextRetryAt,
   parseEnabledSources,
   passComplete,
+  selectPassSources,
 } from "./ingestion/schedule.ts";
 
 export class DailyIngestion extends Cloudflare.Worker<DailyIngestion, {}>()("DailyIngestion") {}
@@ -57,7 +59,7 @@ function utcDay(nowMs: number): typeof IngestionDay.Type {
 
 interface PassInput {
   readonly day: typeof IngestionDay.Type;
-  readonly overrideSources?: readonly IngestionSource[];
+  readonly requestedSources?: readonly IngestionSource[];
   readonly maxSources?: number;
 }
 
@@ -81,11 +83,18 @@ const runDuePass = Effect.fnUntraced(function* (
 
   const rawEnabled = yield* enabledSourcesEnv;
 
-  const enabled = params.overrideSources ?? parseEnabledSources(Option.getOrUndefined(rawEnabled));
+  const enabled = selectPassSources(
+    parseEnabledSources(Option.getOrUndefined(rawEnabled)),
+    params.requestedSources,
+  );
+
+  if (enabled === null) return { day: params.day, status: "not_enrolled" as const, outcomes: [] };
+
+  if (!enabled.length) return { day: params.day, status: "disabled" as const, outcomes: [] };
 
   const nowMs = yield* Clock.currentTimeMillis;
   const days = yield* listSourceDays(params.day);
-  const paused = yield* readPausedSourceSet();
+  const paused = yield* readPausedSources(nowMs);
   const due = dueSources({ days, enabledSources: enabled, pausedSources: paused, nowMs });
   const batch = params.maxSources === undefined ? due : due.slice(0, params.maxSources);
   const outcomes = [];
@@ -190,7 +199,7 @@ export default DailyIngestion.make(
           const rawEnabled = yield* enabledSourcesEnv;
           const enabled = parseEnabledSources(Option.getOrUndefined(rawEnabled));
           const days = yield* listSourceDays(day).pipe(Effect.provide(database));
-          const paused = yield* readPausedSourceSet().pipe(Effect.provide(database));
+          const paused = yield* readPausedSources(nowMs).pipe(Effect.provide(database));
 
           return yield* HttpServerResponse.json({
             day,
@@ -206,19 +215,24 @@ export default DailyIngestion.make(
         if (req.method === "POST" && url.pathname === "/run") {
           const rawBody = yield* req.json;
           const body = yield* Schema.decodeUnknownEffect(RunRequest)(rawBody);
-          const day = body.day ?? utcDay(nowMs);
+          const day = utcDay(nowMs);
+
+          if (body.day !== undefined && body.day !== day)
+            return HttpServerResponse.empty({ status: 400 });
 
           let passInput: PassInput = { day };
 
           if (body.sources !== undefined)
-            passInput = { ...passInput, overrideSources: body.sources };
+            passInput = { ...passInput, requestedSources: body.sources };
 
           if (body.maxSources !== undefined)
             passInput = { ...passInput, maxSources: body.maxSources };
 
           const result = yield* runDuePass(passInput, callContainer).pipe(Effect.provide(database));
 
-          return yield* HttpServerResponse.json(result);
+          return yield* HttpServerResponse.json(result, {
+            status: result.status === "not_enrolled" ? 403 : 200,
+          });
         }
 
         return HttpServerResponse.empty({ status: 404 });
