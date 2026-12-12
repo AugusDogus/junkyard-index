@@ -30,12 +30,8 @@ test("parseEnabledSources supports wildcards, deduplicated wave lists, and safe 
   expect(parseEnabledSources(undefined)).toEqual([]);
   expect(parseEnabledSources("   ")).toEqual([]);
 
-  const expected = activeIngestionSources.filter(
-    (source) => source !== "partsgalore" && source !== "army",
-  );
-
-  expect(parseEnabledSources("*")).toEqual(expected);
-  expect(parseEnabledSources("all")).toEqual(expected);
+  expect(parseEnabledSources("*")).toEqual(activeIngestionSources);
+  expect(parseEnabledSources("all")).toEqual(activeIngestionSources);
   expect(parseEnabledSources("aero, aviation, aero, unknown_source")).toEqual(["aero", "aviation"]);
 });
 
@@ -112,12 +108,12 @@ test("manual requests may only narrow a wave, never enroll or repeat sources", (
   expect(selectPassSources(["aero"])).toEqual(["aero"]);
 });
 
-test("the general scheduler cannot dispatch catalogs with dedicated owners", () => {
-  for (const wave of ["*", "all", "partsgalore", "army", "aero,army,partsgalore"]) {
+test("the general scheduler covers army and partsgalore alongside all active sources", () => {
+  for (const wave of ["*", "all", "aero,army,partsgalore"]) {
     const enabled = parseEnabledSources(wave);
-    expect(enabled).not.toContain("army");
-    expect(selectPassSources(enabled, ["army"])).toBeNull();
-    expect(enabled).not.toContain("partsgalore");
-    expect(selectPassSources(enabled, ["partsgalore"])).toBeNull();
+    expect(enabled).toContain("army");
+    expect(selectPassSources(enabled, ["army"])).toEqual(["army"]);
+    expect(enabled).toContain("partsgalore");
+    expect(selectPassSources(enabled, ["partsgalore"])).toEqual(["partsgalore"]);
   }
 });

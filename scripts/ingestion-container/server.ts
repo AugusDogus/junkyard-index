@@ -133,12 +133,6 @@ export function createIngestionContainerHandler(options?: {
       if (typeof candidate.source !== "string" || !SOURCE_SET.has(candidate.source)) {
         return Response.json({ error: "Unknown ingestion source." }, { status: 400 });
       }
-      if (candidate.source === "partsgalore" || candidate.source === "army") {
-        return Response.json(
-          { error: "This catalog belongs to its dedicated daily workflow." },
-          { status: 403 },
-        );
-      }
       if (typeof candidate.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(candidate.day)) {
         return Response.json({ error: "Invalid day format (expected YYYY-MM-DD)." }, { status: 400 });
       }
