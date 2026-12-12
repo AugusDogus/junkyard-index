@@ -18,7 +18,7 @@ import {
   caltonDonorParents,
   type CaltonRecord,
 } from "./calton-record";
-import type { CaltonPage } from "./calton-parser";
+import { CALTON_NATIVE_EMPTY_RESULT, type CaltonPage } from "./calton-parser";
 import {
   ModelCensus,
   type ModelCensusControl,
@@ -242,8 +242,7 @@ function validatePage(entry: CaltonPage, expected: CaltonPage["context"]) {
     );
   if (
     entry.records.length === 0
-      ? entry.nativeEmptyResult !==
-        "No Results.. Try Browsing Our Parts Or Search Again"
+      ? entry.nativeEmptyResult !== CALTON_NATIVE_EMPTY_RESULT[expected.kind]
       : entry.nativeEmptyResult !== null
   )
     throw new Error(
