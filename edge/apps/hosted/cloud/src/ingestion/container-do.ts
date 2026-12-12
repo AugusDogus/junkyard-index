@@ -18,6 +18,7 @@ export class IngestionContainer extends Cloudflare.Container<IngestionContainer>
     );
 
     const hyperbrowserKey = yield* Config.option(Config.Redacted("HYPERBROWSER_API_KEY"));
+    const kernelKey = yield* Config.option(Config.Redacted("KERNEL_API_KEY"));
 
     const repoRoot = resolve(import.meta.dirname, "../../../../../..");
 
@@ -47,6 +48,7 @@ export class IngestionContainer extends Cloudflare.Container<IngestionContainer>
         ...(Option.isSome(hyperbrowserKey)
           ? { HYPERBROWSER_API_KEY: hyperbrowserKey.value }
           : undefined),
+        ...(Option.isSome(kernelKey) ? { KERNEL_API_KEY: kernelKey.value } : undefined),
       },
     };
   }),

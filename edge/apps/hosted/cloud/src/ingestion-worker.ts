@@ -30,7 +30,9 @@ export class DailyIngestion extends Cloudflare.Worker<DailyIngestion, {}>()("Dai
 
 const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {});
 
-const passCron = "0 5,9,11,13,15 * * *";
+const passCron = "*/15 5-6,9,11,13,15 * * *";
+const CRON_BATCH_LIMIT = 16;
+const CONTAINER_CONCURRENCY = 4;
 
 const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
 const containerUrl = Config.option(Config.NonEmptyString("INGESTION_CONTAINER_URL"));
@@ -106,27 +108,28 @@ const runDuePass = Effect.fnUntraced(function* (
   const paused = yield* readPausedSources(nowMs);
   const due = dueSources({ days, enabledSources: enabled, pausedSources: paused, nowMs });
   const batch = params.maxSources === undefined ? due : due.slice(0, params.maxSources);
-  const outcomes = [];
 
-  for (const source of batch) {
-    const runId = `cf-${source}-${params.day}-${nowMs}`;
+  const outcomes = yield* Effect.forEach(
+    batch,
+    (source) => {
+      const runId = `cf-${source}-${params.day}-${nowMs}`;
 
-    const runner = Option.isSome(baseUrl)
-      ? httpChunkRunner(baseUrl.value, secret.value)
-      : containerChunkRunner((body) =>
-          callContainer(source, body, containerSecretHeader(secret.value)),
-        );
+      const runner = Option.isSome(baseUrl)
+        ? httpChunkRunner(baseUrl.value, secret.value)
+        : containerChunkRunner((body) =>
+            callContainer(source, body, containerSecretHeader(secret.value)),
+          );
 
-    const outcome = yield* runSourceDailyIngestion({
-      source,
-      day: params.day,
-      runId,
-      runner,
-      onPublished: saveHandoff,
-    });
-
-    outcomes.push(outcome);
-  }
+      return runSourceDailyIngestion({
+        source,
+        day: params.day,
+        runId,
+        runner,
+        onPublished: saveHandoff,
+      });
+    },
+    { concurrency: CONTAINER_CONCURRENCY },
+  );
 
   return {
     day: params.day,
@@ -199,9 +202,11 @@ export default DailyIngestion.make(
       Effect.gen(function* () {
         const day = utcDay(Number(scheduledTime));
 
-        const result = yield* runDuePass({ day }, callContainer, saveHandoff).pipe(
-          Effect.provide(database),
-        );
+        const result = yield* runDuePass(
+          { day, maxSources: CRON_BATCH_LIMIT },
+          callContainer,
+          saveHandoff,
+        ).pipe(Effect.provide(database));
 
         yield* Effect.logInfo("Daily ingestion cron tick", result);
       }).pipe(Effect.tapCause(() => Effect.logError("Daily ingestion cron tick failed"))),

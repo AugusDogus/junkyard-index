@@ -53,7 +53,7 @@ test("chunk endpoint enforces bearer auth and dispatches cleanly with terminal v
   expect(body.terminal).toBe(true);
 });
 
-test("the shared container refuses dedicated single-request catalogs before fetching", async () => {
+test("the shared container dispatches army and partsgalore through the universal handoff", async () => {
   let calls = 0;
   const handler = createIngestionContainerHandler({
     secret: "test-secret",
@@ -67,10 +67,10 @@ test("the shared container refuses dedicated single-request catalogs before fetc
       new Request("http://container/crawl/chunk", {
         method: "POST",
         headers: { authorization: "Bearer test-secret" },
-        body: JSON.stringify({ source, day: "2026-12-12", runId: "competing" }),
+        body: JSON.stringify({ source, day: "2026-12-12", runId: "universal" }),
       }),
     );
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(500);
   }
-  expect(calls).toBe(0);
+  expect(calls).toBe(2);
 });
