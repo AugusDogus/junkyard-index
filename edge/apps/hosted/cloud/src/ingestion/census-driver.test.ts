@@ -25,7 +25,7 @@ import type { CensusVehicle, CensusYard } from "../publication/contracts.ts";
 import { reconcileYardInventory } from "../publication/reconcile-yard.ts";
 import { seedSourceCensusBaseline } from "../publication/baseline.ts";
 import { runSourceDailyIngestion } from "./census-driver.ts";
-import type { ChunkRunner } from "./container-client.ts";
+import { containerChunkRunner, type ChunkRunner } from "./container-client.ts";
 import { listSourceDays } from "./day-store.ts";
 
 const makeYard = (source: CensusYard["source"], code: string, name: string): CensusYard => ({
@@ -429,6 +429,32 @@ test("Parts Galore retains unchanged listing times while recording a new observa
       ]);
       expect(rows[0]?.observed).toBeGreaterThan(prior);
       expect(rows[1]?.listed).toEqual(rows[0]?.observed);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("transient container failures record lastCompletedAt so scheduled retries run", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const day = new Date().toISOString().slice(0, 10);
+
+      const runner = containerChunkRunner(() =>
+        Effect.succeed({ status: 503, text: "container busy" }),
+      );
+
+      const outcome = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "transient-503",
+        runner,
+      });
+
+      expect(outcome.status).toBe("held");
+      const [row] = yield* listSourceDays(day);
+      expect(row?.validationRejected).toBe(false);
+      expect(row?.lastCompletedAt).not.toBeNull();
+      expect(row?.lastError).toContain("503");
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);

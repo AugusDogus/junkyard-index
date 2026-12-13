@@ -30,9 +30,10 @@ export class DailyIngestion extends Cloudflare.Worker<DailyIngestion, {}>()("Dai
 
 const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {});
 
-const passCron = "*/15 5-6,9,11,13,15 * * *";
-const CRON_BATCH_LIMIT = 16;
+const passCron = "*/15 4-6,9,11,13,15 * * *";
+const CRON_BATCH_LIMIT = 8;
 const CONTAINER_CONCURRENCY = 4;
+const SOFT_PASS_DEADLINE_MS = 10 * 60 * 1000;
 
 const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
 const containerUrl = Config.option(Config.NonEmptyString("INGESTION_CONTAINER_URL"));
@@ -76,7 +77,7 @@ interface PassInput {
 const runDuePass = Effect.fnUntraced(function* (
   params: PassInput,
   callContainer: (
-    source: IngestionSource,
+    slotName: string,
     body: string,
     authorization: string,
   ) => Effect.Effect<{ readonly status: number; readonly text: string }>,
@@ -109,27 +110,50 @@ const runDuePass = Effect.fnUntraced(function* (
   const due = dueSources({ days, enabledSources: enabled, pausedSources: paused, nowMs });
   const batch = params.maxSources === undefined ? due : due.slice(0, params.maxSources);
 
-  const outcomes = yield* Effect.forEach(
-    batch,
-    (source) => {
-      const runId = `cf-${source}-${params.day}-${nowMs}`;
+  // Partition into fixed container pool lanes (pool-0..pool-3) so all 90
+  // sources reuse the same 4 warm container instances without hitting
+  // Cloudflare Container maxInstances limits.
+  const lanes = Array.from({ length: CONTAINER_CONCURRENCY }, (_, lane) =>
+    batch.filter((_, index) => index % CONTAINER_CONCURRENCY === lane),
+  );
 
-      const runner = Option.isSome(baseUrl)
-        ? httpChunkRunner(baseUrl.value, secret.value)
-        : containerChunkRunner((body) =>
-            callContainer(source, body, containerSecretHeader(secret.value)),
-          );
+  const laneResults = yield* Effect.forEach(
+    lanes,
+    (laneSources, laneIndex) =>
+      Effect.gen(function* () {
+        const slotName = `pool-${laneIndex}`;
+        const laneOutcomes = [];
 
-      return runSourceDailyIngestion({
-        source,
-        day: params.day,
-        runId,
-        runner,
-        onPublished: saveHandoff,
-      });
-    },
+        for (const source of laneSources) {
+          const currentMs = yield* Clock.currentTimeMillis;
+
+          if (currentMs - nowMs >= SOFT_PASS_DEADLINE_MS) break;
+
+          const runId = `cf-${source}-${params.day}-${currentMs}`;
+
+          const runner = Option.isSome(baseUrl)
+            ? httpChunkRunner(baseUrl.value, secret.value)
+            : containerChunkRunner((body) =>
+                callContainer(slotName, body, containerSecretHeader(secret.value)),
+              );
+
+          const outcome = yield* runSourceDailyIngestion({
+            source,
+            day: params.day,
+            runId,
+            runner,
+            onPublished: saveHandoff,
+          });
+
+          laneOutcomes.push(outcome);
+        }
+
+        return laneOutcomes;
+      }),
     { concurrency: CONTAINER_CONCURRENCY },
   );
+
+  const outcomes = laneResults.flat();
 
   return {
     day: params.day,
@@ -187,14 +211,17 @@ export default DailyIngestion.make(
         Effect.ignore,
       );
 
-    const callContainer = (source: IngestionSource, body: string, authorization: string) =>
+    const callContainer = (slotName: string, body: string, authorization: string) =>
       containerNamespace
-        .getByName(source)
+        .getByName(slotName)
         .runChunk(body, authorization)
         .pipe(
           Effect.provide(RuntimeContext.phantom),
-          Effect.catch(() =>
-            Effect.succeed({ status: 503, text: "Ingestion container Durable Object failed." }),
+          Effect.catchCause((cause) =>
+            Effect.succeed({
+              status: 503,
+              text: `Ingestion container Durable Object failed: ${String(cause)}`,
+            }),
           ),
         );
 

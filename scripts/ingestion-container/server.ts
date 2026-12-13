@@ -4,9 +4,11 @@ import {
   DURABLE_SOURCE_DEFINITIONS,
   type DurableSourceCursor,
   parseDurableSourceCursor,
+  serializeDurableSourceCursor,
 } from "../../src/server/ingestion/durable-source";
 import type { fetchDurableSourceChunk } from "../../src/server/ingestion/durable-source-fetch";
 import type { FetchedDurableSourceChunk } from "../../src/server/ingestion/durable-ingestion-types";
+import { IngestionSnapshotStore } from "../../src/server/ingestion/ingestion-snapshot-store";
 
 async function loadDefaultFetcher(): Promise<typeof fetchDurableSourceChunk> {
   const mod = await import("../../src/server/ingestion/durable-source-fetch");
@@ -50,17 +52,50 @@ export interface ChunkRequestPayload {
 export async function handleChunkRequest(
   payload: ChunkRequestPayload,
   fetcher?: typeof fetchDurableSourceChunk,
+  snapshotStore?: IngestionSnapshotStore,
 ) {
   const { source } = payload;
   const definition = DURABLE_SOURCE_DEFINITIONS[source];
   const cursor =
     payload.cursor === undefined
       ? definition.initialCursor
-      : parseDurableSourceCursor(source, JSON.stringify(payload.cursor));
+      : typeof payload.cursor === "string"
+        ? parseDurableSourceCursor(source, payload.cursor)
+        : parseDurableSourceCursor(
+            source,
+            serializeDurableSourceCursor(payload.cursor as DurableSourceCursor),
+          );
 
   const runFetch = fetcher ?? (await loadDefaultFetcher());
   const chunk = await runFetch(cursor as never);
-  const terminal = isTerminalChunk(source, chunk as never);
+
+  let nextCursor = chunk.cursor;
+  if (chunk.checkpointState !== undefined) {
+    const store =
+      snapshotStore ??
+      (process.env.BLOB_READ_WRITE_TOKEN
+        ? IngestionSnapshotStore.vercelBlob(process.env.BLOB_READ_WRITE_TOKEN)
+        : undefined);
+    if (store) {
+      const statePathname = await store.putCheckpointState({
+        runId: payload.runId,
+        source,
+        state: chunk.checkpointState,
+      });
+      nextCursor = parseDurableSourceCursor(
+        source,
+        JSON.stringify({
+          ...(chunk.cursor as Record<string, unknown>),
+          statePath: statePathname,
+        }),
+      ) as typeof chunk.cursor;
+    }
+  }
+
+  const terminal = isTerminalChunk(source, {
+    status: chunk.status,
+    cursor: nextCursor,
+  } as never);
 
   const locationByVin = new Map(chunk.vehicles.map((v) => [v.vin, v.locationCode]));
   const fallbackLocation = chunk.yards[0]?.code ?? "";
@@ -75,7 +110,7 @@ export async function handleChunkRequest(
     source,
     status: chunk.status,
     terminal,
-    cursor: chunk.cursor,
+    cursor: nextCursor,
     pagesProcessed: chunk.pagesProcessed,
     raw: Math.max(chunk.vehiclesProcessed, chunk.uniqueVehicles + chunk.rejectedVehicles),
     processed: chunk.vehiclesProcessed,
@@ -102,9 +137,11 @@ export async function handleChunkRequest(
 export function createIngestionContainerHandler(options?: {
   secret?: string;
   fetcher?: typeof fetchDurableSourceChunk;
+  snapshotStore?: IngestionSnapshotStore;
 }) {
   const secret = options?.secret ?? process.env.INGESTION_CONTAINER_SECRET;
   const fetcher = options?.fetcher;
+  const snapshotStore = options?.snapshotStore;
 
   return async function fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -150,6 +187,7 @@ export function createIngestionContainerHandler(options?: {
             checkpointState: candidate.checkpointState,
           },
           fetcher,
+          snapshotStore,
         );
         return Response.json(result);
       } catch (cause) {

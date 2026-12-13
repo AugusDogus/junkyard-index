@@ -145,11 +145,18 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   )
     return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
 
-  // The container may already have spent a supplier permit. A held attempt
-  // stays open until the original dispatch is reconciled.
-  const stop = Effect.fnUntraced(function* (status: "held" | "rejected", error: string) {
-    const rejectedAt = status === "rejected" ? yield* Clock.currentTimeMillis : null;
-    yield* recordAttemptStop({ source, day, runId, rejectedAt, error });
+  // Transient runtime failures mark last_completed_at so the 2h retry policy
+  // retries cleanly (up to MAX_ATTEMPTS_PER_DAY). Explicit supplier cooldowns
+  // leave last_completed_at NULL so the attempt stays held until reconciled.
+  const stop = Effect.fnUntraced(function* (
+    status: "held" | "rejected",
+    error: string,
+    options?: { readonly holdOpen?: boolean },
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const completedAt = options?.holdOpen ? null : now;
+    const validationRejected = status === "rejected";
+    yield* recordAttemptStop({ source, day, runId, completedAt, validationRejected, error });
 
     return { source, day, runId, status, error } satisfies SourceRunOutcome;
   });
@@ -201,6 +208,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       return yield* stop(
         "held",
         `Supplier requested a cooldown of ${chunk.retryAfterMs} ms. Reconcile the original attempt before resuming.`,
+        { holdOpen: true },
       );
 
     if (chunk.status === "failed")
