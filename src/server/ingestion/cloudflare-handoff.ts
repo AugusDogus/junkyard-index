@@ -5,6 +5,7 @@ import {
   DURABLE_SOURCE_DEFINITIONS,
   durableSourceCursorEquals,
   parseDurableSourceCursor,
+  serializeDurableSourceCursor,
   type DurableCursorFor,
   type DurableIngestionSource,
   type DurableSourceCursor,
@@ -139,9 +140,15 @@ export async function tryReadCloudflareHandoff<
 
   let terminalCursor: DurableCursorFor<Source>;
   try {
+    const serialized =
+      typeof parsed.terminalCursor === "string"
+        ? parsed.terminalCursor
+        : serializeDurableSourceCursor(
+            parsed.terminalCursor as DurableSourceCursor,
+          );
     terminalCursor = parseDurableSourceCursor(
       source,
-      JSON.stringify(parsed.terminalCursor),
+      serialized,
     ) as DurableCursorFor<Source>;
   } catch {
     return null;

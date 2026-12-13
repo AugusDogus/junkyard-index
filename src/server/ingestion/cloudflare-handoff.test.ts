@@ -95,4 +95,38 @@ describe("tryReadCloudflareHandoff", () => {
     });
     expect(result).toBeNull();
   });
+
+  it("accepts non-JSON pair/scalar terminal cursors such as pullapart", async () => {
+    const pullapartInitial = DURABLE_SOURCE_DEFINITIONS.pullapart.initialCursor;
+    const result = await tryReadCloudflareHandoff({
+      cursor: pullapartInitial,
+      day: "2026-12-14",
+      config: { url: "https://handoff.example.com", key: "secret-key" },
+      fetchImpl: async () =>
+        Response.json({
+          version: 1,
+          source: "pullapart",
+          day: "2026-12-14",
+          runId: "cf-pullapart-2026-12-14-1",
+          publishedAt: 1797224400000,
+          terminalCursor: { source: "pullapart", locationId: 35, makeId: 0 },
+          pagesProcessed: 12,
+          vehiclesProcessed: 1500,
+          uniqueVehicles: 1500,
+          duplicateVehicles: 0,
+          rejectedVehicles: 0,
+          errors: [],
+          vehicles: [],
+          yards: [],
+          observedVins: [],
+        }),
+    });
+    expect(result).not.toBeNull();
+    expect(result?.cursor).toEqual({
+      source: "pullapart",
+      locationId: 35,
+      makeId: 0,
+    });
+    expect(result?.status).toBe("complete");
+  });
 });
