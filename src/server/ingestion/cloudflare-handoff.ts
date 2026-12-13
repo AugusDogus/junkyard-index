@@ -11,6 +11,7 @@ import {
   type DurableSourceCursor,
 } from "./durable-source";
 import type { CanonicalVehicle } from "./types";
+import { YardCheckPolicy } from "./yard-check-policy";
 
 export interface CloudflareHandoffConfig {
   readonly url: string;
@@ -175,5 +176,6 @@ export async function tryReadCloudflareHandoff<
     vehicles: parsed.vehicles,
     yards: parsed.yards,
     observedVins: parsed.observedVins,
+    yardChecks: YardCheckPolicy.chunkReports(source, parsed.vehicles),
   };
 }
