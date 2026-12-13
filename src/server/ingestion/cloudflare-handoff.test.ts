@@ -128,5 +128,46 @@ describe("tryReadCloudflareHandoff", () => {
       makeId: 0,
     });
     expect(result?.status).toBe("complete");
+    expect(result?.yardChecks).toEqual([]);
+  });
+
+  it("computes per-yard fetched checks from snapshot vehicles via YardCheckPolicy", async () => {
+    const result = await tryReadCloudflareHandoff({
+      cursor: initialCursor,
+      day: "2026-12-14",
+      config: { url: "https://handoff.example.com", key: "secret-key" },
+      fetchImpl: async () =>
+        Response.json({
+          version: 1,
+          source: "wrenchapart",
+          day: "2026-12-14",
+          runId: "cf-wrenchapart-2026-12-14-1",
+          publishedAt: 1797224400000,
+          terminalCursor: initialCursor,
+          pagesProcessed: 1,
+          vehiclesProcessed: 3,
+          uniqueVehicles: 3,
+          duplicateVehicles: 0,
+          rejectedVehicles: 0,
+          errors: [],
+          vehicles: [
+            { locationCode: "TX-AUSTIN", vin: "1HGCM82633A004352" },
+            { locationCode: "TX-AUSTIN", vin: "1HGCM82633A004353" },
+            { locationCode: "TX-LUBBOCK", vin: "1HGCM82633A004354" },
+          ],
+          yards: [],
+          observedVins: [
+            "1HGCM82633A004352",
+            "1HGCM82633A004353",
+            "1HGCM82633A004354",
+          ],
+        }),
+    });
+
+    expect(result).not.toBeNull();
+    expect(result?.yardChecks).toEqual([
+      { locationCode: "TX-AUSTIN", outcome: "fetched" },
+      { locationCode: "TX-LUBBOCK", outcome: "fetched" },
+    ]);
   });
 });
