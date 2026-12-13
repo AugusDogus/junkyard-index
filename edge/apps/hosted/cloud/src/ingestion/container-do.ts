@@ -19,6 +19,9 @@ export class IngestionContainer extends Cloudflare.Container<IngestionContainer>
 
     const hyperbrowserKey = yield* Config.option(Config.Redacted("HYPERBROWSER_API_KEY"));
     const kernelKey = yield* Config.option(Config.Redacted("KERNEL_API_KEY"));
+    const blobToken = yield* Config.option(Config.Redacted("BLOB_READ_WRITE_TOKEN"));
+    const appUrl = yield* Config.option(Config.NonEmptyString("NEXT_PUBLIC_APP_URL"));
+    const hollanderYards = yield* Config.option(Config.NonEmptyString("HOLLANDER_NATIVE_YARDS"));
 
     const repoRoot = resolve(import.meta.dirname, "../../../../../..");
 
@@ -26,12 +29,13 @@ export class IngestionContainer extends Cloudflare.Container<IngestionContainer>
       context: repoRoot,
       dockerfile: resolve(repoRoot, "scripts/ingestion-container/Dockerfile"),
       instanceType: "standard-1" as const,
-      maxInstances: 4,
+      maxInstances: 6,
       ports: [{ name: "http", port: 8080 }],
       publish: { repository: "junkyard-index-ingestion" },
       env: {
         PORT: "8080",
         SKIP_ENV_VALIDATION: "1",
+        NEXT_PUBLIC_APP_URL: Option.getOrElse(appUrl, () => "https://junkyardindex.com"),
         INGESTION_CONTAINER_SECRET: secret,
         ...(Option.isSome(tursoUrl) ? { TURSO_DATABASE_URL: tursoUrl.value } : undefined),
         ...(Option.isSome(tursoToken) ? { TURSO_AUTH_TOKEN: tursoToken.value } : undefined),
@@ -49,6 +53,10 @@ export class IngestionContainer extends Cloudflare.Container<IngestionContainer>
           ? { HYPERBROWSER_API_KEY: hyperbrowserKey.value }
           : undefined),
         ...(Option.isSome(kernelKey) ? { KERNEL_API_KEY: kernelKey.value } : undefined),
+        ...(Option.isSome(blobToken) ? { BLOB_READ_WRITE_TOKEN: blobToken.value } : undefined),
+        ...(Option.isSome(hollanderYards)
+          ? { HOLLANDER_NATIVE_YARDS: hollanderYards.value }
+          : undefined),
       },
     };
   }),
@@ -76,8 +84,11 @@ export class IngestionContainerRunner extends Cloudflare.DurableObject<Ingestion
 
           return { status: response.status, text };
         }).pipe(
-          Effect.catch(() =>
-            Effect.succeed({ status: 503, text: "Ingestion container request failed." }),
+          Effect.catchCause((cause) =>
+            Effect.succeed({
+              status: 503,
+              text: `Ingestion container request failed: ${String(cause)}`,
+            }),
           ),
         ),
     });

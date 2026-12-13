@@ -79,14 +79,15 @@ export const recordAttemptStop = Effect.fnUntraced(function* (params: {
   readonly source: IngestionSource;
   readonly day: typeof IngestionDay.Type;
   readonly runId: string;
-  readonly rejectedAt: number | null;
+  readonly completedAt: number | null;
+  readonly validationRejected: boolean;
   readonly error: string;
 }) {
   const sql = yield* SqlClient.SqlClient;
 
   yield* sql`UPDATE inventory.ingestion_source_day
-    SET validation_rejected = ${params.rejectedAt !== null},
-      last_completed_at = ${params.rejectedAt},
+    SET validation_rejected = ${params.validationRejected},
+      last_completed_at = ${params.completedAt},
       last_error = ${params.error.slice(0, 1000)}
     WHERE source = ${params.source} AND day = ${params.day}::date AND last_run_id = ${params.runId} AND last_completed_at IS NULL`;
 });

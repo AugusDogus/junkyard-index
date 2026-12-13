@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { INGESTION_SOURCES } from "../../src/lib/ingestion-source";
+import { IngestionSnapshotStore } from "../../src/server/ingestion/ingestion-snapshot-store";
 import { createIngestionContainerHandler } from "./server";
 
 test("health endpoint advertises all 94 production ingestion sources", async () => {
@@ -73,4 +74,84 @@ test("the shared container dispatches army and partsgalore through the universal
     expect(response.status).toBe(500);
   }
   expect(calls).toBe(2);
+});
+
+test("non-JSON pair/scalar cursors like pullapart round-trip cleanly across chunks", async () => {
+  const seen: unknown[] = [];
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async (cursor: Record<string, unknown>) => {
+      seen.push(cursor);
+      return {
+        cursor: { source: "pullapart", locationId: 3, makeId: 25 },
+        status: "complete",
+        pagesProcessed: 1,
+        vehiclesProcessed: 0,
+        uniqueVehicles: 0,
+        duplicateVehicles: 0,
+        rejectedVehicles: 0,
+        errors: [],
+        vehicles: [],
+        yards: [],
+        observedVins: [],
+      };
+    }) as never,
+  });
+
+  const response = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: { authorization: "Bearer test-secret" },
+      body: JSON.stringify({
+        source: "pullapart",
+        day: "2026-12-13",
+        runId: "pa-1",
+        cursor: { source: "pullapart", locationId: 3, makeId: 24 },
+      }),
+    }),
+  );
+
+  expect(response.status).toBe(200);
+  expect(seen).toEqual([{ source: "pullapart", locationId: 3, makeId: 24 }]);
+});
+
+test("checkpointState is persisted to snapshotStore and attached to cursor.statePath", async () => {
+  const store = IngestionSnapshotStore.memory();
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    snapshotStore: store,
+    fetcher: (async () => ({
+      cursor: {
+        source: "autorecycler",
+        phase: "ario",
+        yardIndex: 0,
+      },
+      status: "paused",
+      pagesProcessed: 1,
+      vehiclesProcessed: 100,
+      uniqueVehicles: 100,
+      duplicateVehicles: 0,
+      rejectedVehicles: 0,
+      errors: [],
+      vehicles: [],
+      yards: [],
+      observedVins: [],
+      checkpointState: { session: {}, pages: { yardA: { "0": { total: 250 } } } },
+    })) as never,
+  });
+
+  const response = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: { authorization: "Bearer test-secret" },
+      body: JSON.stringify({ source: "autorecycler", day: "2026-12-13", runId: "ar-1" }),
+    }),
+  );
+
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as { cursor: { statePath: string | null } };
+  expect(typeof body.cursor.statePath).toBe("string");
+  expect(body.cursor.statePath).not.toBeNull();
+  const loaded = await store.load(body.cursor.statePath!);
+  expect(loaded.checkpointState).toEqual({ session: {}, pages: { yardA: { "0": { total: 250 } } } });
 });
