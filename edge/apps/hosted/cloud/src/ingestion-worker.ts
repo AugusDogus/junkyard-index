@@ -31,10 +31,10 @@ export class DailyIngestion extends Cloudflare.Worker<DailyIngestion, {}>()("Dai
 
 const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {});
 
-const passCron = "*/15 4-6,9,11,13,15 * * *";
+const passCron = "*/15 4-7,9,11,13,15 * * *";
 const CRON_BATCH_LIMIT = 8;
 const CONTAINER_CONCURRENCY = 4;
-const SOFT_PASS_DEADLINE_MS = 10 * 60 * 1000;
+const SOFT_PASS_DEADLINE_MS = 13 * 60 * 1000;
 
 const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
 const containerUrl = Config.option(Config.NonEmptyString("INGESTION_CONTAINER_URL"));

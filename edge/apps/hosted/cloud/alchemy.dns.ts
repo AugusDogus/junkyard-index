@@ -8,6 +8,7 @@ import { Stage } from "alchemy/Stage";
 import { Config, Effect, Option, Schema, Stream } from "effect";
 
 import RehearsalLive, { dnsRehearsalHostname, DnsRehearsal } from "./src/dns-rehearsal.ts";
+import { Api } from "./src/infrastructure/api-worker.ts";
 import { Marketing } from "./src/infrastructure/marketing-worker.ts";
 
 const site = "junkyardindex.com";
@@ -117,6 +118,19 @@ export default Alchemy.Stack(
       pattern: `https://${name}/*`,
       script: worker.workerName,
     });
+
+    if (stage === "production") {
+      const apiWorker = yield* Cloudflare.Worker.ref(Api.LogicalId, {
+        stack: "junkyard-index-rewrite",
+        stage: "production",
+      });
+
+      yield* Cloudflare.Workers.WorkerRoute("YardPhotoRoute", {
+        zoneId: zone.id,
+        pattern: `https://${name}/api/yard-photos/*`,
+        script: apiWorker.workerName,
+      });
+    }
 
     const metadata: Pick<Cloudflare.DNS.RecordProps, "comment" | "tags"> = {};
 

@@ -243,7 +243,7 @@ export default Api.make(
         )
           return HttpServerResponse.empty({ status: 404 });
 
-        if (caller === "http" && !(yield* hasOracleAccess(req.headers.authorization)))
+        if (caller === "http" && !yardPhoto && !(yield* hasOracleAccess(req.headers.authorization)))
           return HttpServerResponse.empty({ status: 401 });
 
         if (yardPhoto) return yield* serveYardPhoto(path, req.method === "HEAD" ? "HEAD" : "GET");
