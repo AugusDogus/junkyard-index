@@ -328,6 +328,7 @@ export function streamHollanderstoresInventory<E, R>(
       });
       cursor = next;
       pagesProcessed++;
+      if (start.phase === "decoding" && cursor.phase !== "decoding") break;
     }
     if (cursor.phase !== "ready")
       return {
