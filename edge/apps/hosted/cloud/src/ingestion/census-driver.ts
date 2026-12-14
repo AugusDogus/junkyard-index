@@ -115,9 +115,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly runId: string;
   readonly runner: ChunkRunner;
   readonly maxChunks?: number;
+  readonly deadlineMs?: number;
   readonly onPublished?: (snapshot: HandoffSnapshot) => Effect.Effect<void>;
 }) {
-  const { source, day, runId, runner } = params;
+  const { source, day, runId, runner, deadlineMs } = params;
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
 
   const startedAt = yield* Clock.currentTimeMillis;
@@ -180,6 +181,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       if (new Date(now).toISOString().slice(0, 10) !== day)
         return yield* stop("held", "The UTC day changed before the next chunk.");
+
+      if (deadlineMs !== undefined && now >= deadlineMs)
+        return yield* stop("held", "Pass soft deadline reached before terminal chunk.");
 
       if ((yield* readPausedSources(now)).has(source))
         return yield* stop("held", "The source was paused during ingestion.");

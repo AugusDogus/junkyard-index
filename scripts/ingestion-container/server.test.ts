@@ -149,9 +149,51 @@ test("checkpointState is persisted to snapshotStore and attached to cursor.state
   );
 
   expect(response.status).toBe(200);
-  const body = (await response.json()) as { cursor: { statePath: string | null } };
+  const body = (await response.json()) as {
+    cursor: { statePath: string | null };
+    checkpointState?: unknown;
+  };
   expect(typeof body.cursor.statePath).toBe("string");
   expect(body.cursor.statePath).not.toBeNull();
+  expect(body.checkpointState).toBeUndefined();
   const loaded = await store.load(body.cursor.statePath!);
   expect(loaded.checkpointState).toEqual({ session: {}, pages: { yardA: { "0": { total: 250 } } } });
+});
+
+test("cursor.retryAt deferrals like whitebradstreet propagate retryAfterMs", async () => {
+  const retryAt = Date.now() + 120_000;
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async () => ({
+      cursor: {
+        source: "whitebradstreet",
+        phase: "start",
+        rateLimit: { since: Date.now() - 1000, deferrals: 1 },
+        retryAt,
+      },
+      status: "paused",
+      pagesProcessed: 0,
+      vehiclesProcessed: 0,
+      uniqueVehicles: 0,
+      duplicateVehicles: 0,
+      rejectedVehicles: 0,
+      errors: [],
+      vehicles: [],
+      yards: [],
+      observedVins: [],
+    })) as never,
+  });
+
+  const response = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: { authorization: "Bearer test-secret" },
+      body: JSON.stringify({ source: "whitebradstreet", day: "2026-12-14", runId: "wb-1" }),
+    }),
+  );
+
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as { retryAfterMs?: number };
+  expect(body.retryAfterMs).toBeGreaterThan(60_000);
+  expect(body.retryAfterMs).toBeLessThanOrEqual(120_000);
 });
