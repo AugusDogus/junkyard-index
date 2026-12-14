@@ -61,3 +61,21 @@ test("a lost canonical asset fails the lookup before returning a false 404", asy
   const exit = await Effect.runPromiseExit(serveModelPage(damaged, url, "ford", "f-150", "GET"));
   expect(exit._tag).toBe("Failure");
 });
+
+test("retries transient Workers Static Assets 500 responses on GET and HEAD", async () => {
+  let calls = 0;
+
+  const flaky = {
+    fetch(request: Request) {
+      calls += 1;
+
+      if (calls <= 2) return Promise.resolve(new Response(null, { status: 500 }));
+
+      return assets.fetch(request);
+    },
+  };
+
+  const page = await Effect.runPromise(serveModelPage(flaky, url, "ford", "f-150", "GET"));
+  expect(page?.status).toBe(200);
+  expect(calls).toBe(3);
+});

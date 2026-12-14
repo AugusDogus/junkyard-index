@@ -46,7 +46,7 @@ import { protectedRoute, sessionCookie } from "./account/guest-route.ts";
 import { Api, type InventoryReader } from "./infrastructure/api-worker.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
 import { serveModelPage } from "./infrastructure/model-page-route.ts";
-import { serveMakePage } from "./infrastructure/make-page-route.ts";
+import { fetchSiteAsset, serveMakePage } from "./infrastructure/make-page-route.ts";
 import { legacyInventorySlug } from "./infrastructure/legacy-inventory-route.ts";
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
 import { marketingBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
@@ -92,16 +92,10 @@ const redirect = (location: string) =>
 const decodeBinding = Schema.decodeUnknownEffect(FetchBinding);
 
 const fetchBinding = (target: typeof FetchBinding.Type, url: URL, method: string) =>
-  Effect.tryPromise({
-    try: () =>
-      target.fetch(
-        new Request(url, {
-          method,
-          redirect: "manual",
-        }),
-      ),
-    catch: () => new AssetUnavailable(),
-  }).pipe(Effect.map(HttpServerResponse.fromWeb));
+  fetchSiteAsset(target, url, url.pathname + url.search, method).pipe(
+    Effect.mapError(() => new AssetUnavailable()),
+    Effect.map(HttpServerResponse.fromWeb),
+  );
 
 const serve = Effect.fnUntraced(function* (
   dashboard: DashboardRenderer,
