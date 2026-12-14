@@ -239,6 +239,12 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     }
 
     for (const obs of chunk.observedVins) {
+      if (source !== "partsgalore") {
+        const existing = vehiclesByVin.get(obs.vin);
+
+        if (existing && existing.locationCode === obs.locationCode) continue;
+      }
+
       observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
     }
 
@@ -269,13 +275,17 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     );
 
   const yards = [...yardsByCode.values()].sort((a, b) => a.code.localeCompare(b.code));
+  yardsByCode.clear();
   const vehicles = [...vehiclesByVin.values()].sort((a, b) => a.vin.localeCompare(b.vin));
+  vehiclesByVin.clear();
   const acceptedCodes = new Set(yards.map((y) => y.code));
 
   // Filter extra observations to accepted yards so stageSourceCensusPart accepts them cleanly.
   const extraObserved = [...observedByKey.values()].filter((o) =>
     acceptedCodes.has(o.locationCode),
   );
+
+  observedByKey.clear();
 
   if (yards.length === 0)
     return yield* stop("rejected", `Source ${source} completed with zero accepted yards.`);
