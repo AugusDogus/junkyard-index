@@ -458,7 +458,18 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     const beforePublishMs = yield* Clock.currentTimeMillis;
 
-    if (deadlineMs !== undefined && progressStore !== undefined && beforePublishMs >= deadlineMs) {
+    const publishCutoffMs =
+      deadlineMs === undefined
+        ? undefined
+        : vehicles.length >= 20_000
+          ? deadlineMs - 5 * 60 * 1000
+          : deadlineMs;
+
+    if (
+      publishCutoffMs !== undefined &&
+      progressStore !== undefined &&
+      beforePublishMs >= publishCutoffMs
+    ) {
       yield* progressStore.save({
         version: 1 as const,
         source,
