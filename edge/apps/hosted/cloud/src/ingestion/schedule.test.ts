@@ -59,7 +59,7 @@ test("dueSources respects pause flags, published state, validation rejections, a
   );
   expect(passComplete({ days, enabledSources: enabled, pausedSources: paused })).toBe(false);
 
-  // After retry delay elapses, "calton" becomes due again alongside "central".
+  // After retry delay elapses, "calton" becomes due again behind untouched "central".
   expect(
     dueSources({
       days,
@@ -67,7 +67,7 @@ test("dueSources respects pause flags, published state, validation rejections, a
       pausedSources: paused,
       nowMs: T0 + 5_000 + RETRY_DELAY_MS,
     }),
-  ).toEqual(["calton", "central"]);
+  ).toEqual(["central", "calton"]);
 });
 
 test("passComplete turns true once every non-paused enabled source is published, rejected, or exhausted", () => {
@@ -154,4 +154,25 @@ test("checkpoint-saved soft-deadline stops resume on the next pass up to the con
   expect(
     passComplete({ days: [exhausted], enabledSources: ["calton"], pausedSources: paused }),
   ).toBe(true);
+});
+
+test("dueSources prioritizes untouched sources ahead of multi-slice checkpointed retries", () => {
+  const paused = new Set<string>();
+
+  const multiSlice = dayRow({
+    source: "pontiac",
+    attempts: 5,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 11 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  expect(
+    dueSources({
+      days: [multiSlice],
+      enabledSources: ["pontiac", "budget"],
+      pausedSources: paused,
+      nowMs: T0 + 15 * 60_000,
+    }),
+  ).toEqual(["budget", "pontiac"]);
 });

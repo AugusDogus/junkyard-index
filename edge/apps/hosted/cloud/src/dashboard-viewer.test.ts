@@ -10,15 +10,21 @@ test("search authority comes from the session and verified billing state", async
     header: string | undefined,
     state: BillingOverview | null,
     hostname = "private.example",
+    productionWrites = false,
   ) =>
     Effect.runPromise(
-      resolveSearchViewer(hostname, header, {
-        billingOverview: (provided) => {
-          expect(provided).toBe(cookie);
+      resolveSearchViewer(
+        hostname,
+        header,
+        {
+          billingOverview: (provided) => {
+            expect(provided).toBe(cookie);
 
-          return Effect.succeed(state);
+            return Effect.succeed(state);
+          },
         },
-      }),
+        productionWrites,
+      ),
     );
 
   for (const header of [undefined, "tier=full", cookie + "; " + cookie])
@@ -33,5 +39,6 @@ test("search authority comes from the session and verified billing state", async
   ] as const)
     expect(await resolve("tier=full; " + cookie, state)).toBe(viewer);
   expect(await resolve(cookie, "unavailable")).toBe("unconfirmed");
-  await expect(resolve(cookie, "active-full", "junkyardindex.com")).rejects.toThrow();
+  await expect(resolve(cookie, "active-full", "junkyardindex.com", false)).rejects.toThrow();
+  expect(await resolve(cookie, "active-full", "junkyardindex.com", true)).toBe("full");
 });
