@@ -7,15 +7,21 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { SqlClient } from "effect/sql";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
-import { runSourceDailyIngestion } from "./ingestion/census-driver.ts";
+import {
+  runSourceDailyIngestion,
+  type ProgressCheckpointStore,
+} from "./ingestion/census-driver.ts";
 import { containerChunkRunner, httpChunkRunner } from "./ingestion/container-client.ts";
 import { containerSecretHeader, IngestionContainerRunner } from "./ingestion/container-do.ts";
 import { IngestionDay, type SourceRunOutcome } from "./ingestion/contracts.ts";
 import { listSourceDays } from "./ingestion/day-store.ts";
 import {
+  clearProgressCheckpoint,
   parseHandoffPath,
   readHandoffSnapshot,
+  readProgressCheckpoint,
   storeHandoffSnapshot,
+  storeProgressCheckpoint,
   type HandoffSnapshot,
 } from "./ingestion/handoff-store.ts";
 import { readPausedSources } from "./source-pause.ts";
@@ -31,7 +37,7 @@ export class DailyIngestion extends Cloudflare.Worker<DailyIngestion, {}>()("Dai
 
 const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {});
 
-const passCron = "*/15 4-7,9,11,13,15 * * *";
+const passCron = "*/15 4-9,11,13,15 * * *";
 const CRON_BATCH_LIMIT = 8;
 const CONTAINER_CONCURRENCY = 4;
 const SOFT_PASS_DEADLINE_MS = 13 * 60 * 1000;
@@ -93,6 +99,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     authorization: string,
   ) => Effect.Effect<{ readonly status: number; readonly text: string }>,
   saveHandoff: (snapshot: HandoffSnapshot) => Effect.Effect<void>,
+  progressStore: ProgressCheckpointStore,
 ) {
   const baseUrl = yield* containerUrl;
   const secret = yield* containerSecret;
@@ -170,6 +177,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
             runId,
             runner,
             deadlineMs: passDeadlineMs,
+            progressStore,
             onPublished: saveHandoff,
           }).pipe(
             Effect.provide(database),
@@ -259,6 +267,25 @@ export default DailyIngestion.make(
         Effect.ignore,
       );
 
+    const progressStore: ProgressCheckpointStore = {
+      load: (day, source) =>
+        readProgressCheckpoint(handoffBucket, day, source).pipe(
+          Effect.catchCause(() => Effect.succeed(null)),
+        ),
+      save: (checkpoint) =>
+        storeProgressCheckpoint(handoffBucket, checkpoint).pipe(
+          Effect.tapCause(() =>
+            Effect.logWarning("Failed to save ingestion progress checkpoint to R2", {
+              source: checkpoint.source,
+              day: checkpoint.day,
+            }),
+          ),
+          Effect.ignore,
+        ),
+      clear: (day, source) =>
+        clearProgressCheckpoint(handoffBucket, day, source).pipe(Effect.ignore),
+    };
+
     const callContainer = (slotName: string, body: string, authorization: string) =>
       containerNamespace
         .getByName(slotName)
@@ -282,6 +309,7 @@ export default DailyIngestion.make(
           database,
           callContainer,
           saveHandoff,
+          progressStore,
         );
 
         yield* Effect.logInfo("Daily ingestion cron tick", result);
@@ -357,7 +385,13 @@ export default DailyIngestion.make(
           if (body.maxSources !== undefined)
             passInput = { ...passInput, maxSources: body.maxSources };
 
-          const result = yield* runDuePass(passInput, database, callContainer, saveHandoff);
+          const result = yield* runDuePass(
+            passInput,
+            database,
+            callContainer,
+            saveHandoff,
+            progressStore,
+          );
 
           return yield* HttpServerResponse.json(result, {
             status: result.status === "not_enrolled" ? 403 : 200,

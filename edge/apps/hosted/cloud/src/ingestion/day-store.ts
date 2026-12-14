@@ -75,6 +75,22 @@ export const recordAttemptPublished = Effect.fnUntraced(function* (params: {
     WHERE source = ${params.source} AND day = ${params.day}::date AND last_run_id = ${params.runId} AND last_completed_at IS NULL`;
 });
 
+export const syncDayPublished = Effect.fnUntraced(function* (params: {
+  readonly source: IngestionSource;
+  readonly day: typeof IngestionDay.Type;
+  readonly completedAt: number;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`INSERT INTO inventory.ingestion_source_day(source, day, attempts, published, validation_rejected, last_started_at, last_completed_at, last_error)
+    VALUES(${params.source}, ${params.day}::date, 1, true, false, ${params.completedAt}, ${params.completedAt}, NULL)
+    ON CONFLICT(source, day) DO UPDATE SET
+      published = true,
+      validation_rejected = false,
+      last_completed_at = COALESCE(inventory.ingestion_source_day.last_completed_at, ${params.completedAt}),
+      last_error = NULL`;
+});
+
 export const recordAttemptStop = Effect.fnUntraced(function* (params: {
   readonly source: IngestionSource;
   readonly day: typeof IngestionDay.Type;
