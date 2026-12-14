@@ -458,3 +458,51 @@ test("transient container failures record lastCompletedAt so scheduled retries r
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("reaching the soft pass deadline stops cleanly with lastCompletedAt recorded", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const day = new Date().toISOString().slice(0, 10);
+      let calls = 0;
+
+      const runner: ChunkRunner = {
+        runChunk: () => {
+          calls += 1;
+
+          return Effect.succeed({
+            source: "aero",
+            status: "paused",
+            terminal: false,
+            cursor: { page: calls + 1 },
+            pagesProcessed: 1,
+            raw: 1,
+            processed: 1,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: [],
+            yards: [],
+            observedVins: [],
+            errors: [],
+          });
+        },
+      };
+
+      const outcome = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "deadline-stop",
+        runner,
+        maxChunks: 10,
+        deadlineMs: Date.now() - 1,
+      });
+
+      expect(calls).toBe(1);
+      expect(outcome.status).toBe("held");
+      const [row] = yield* listSourceDays(day);
+      expect(row?.validationRejected).toBe(false);
+      expect(row?.lastCompletedAt).not.toBeNull();
+      expect(row?.lastError).toContain("Pass soft deadline reached");
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);

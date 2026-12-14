@@ -70,6 +70,7 @@ export async function handleChunkRequest(
   const chunk = await runFetch(cursor as never);
 
   let nextCursor = chunk.cursor;
+  let checkpointStatePersisted = false;
   if (chunk.checkpointState !== undefined) {
     const store =
       snapshotStore ??
@@ -89,6 +90,7 @@ export async function handleChunkRequest(
           statePath: statePathname,
         }),
       ) as typeof chunk.cursor;
+      checkpointStatePersisted = true;
     }
   }
 
@@ -106,6 +108,20 @@ export async function handleChunkRequest(
     }))
     .filter((entry) => entry.vin.length > 0 && entry.locationCode.length > 0);
 
+  const cursorRetryAt =
+    typeof nextCursor === "object" &&
+    nextCursor !== null &&
+    "retryAt" in nextCursor &&
+    typeof (nextCursor as { retryAt?: unknown }).retryAt === "number"
+      ? (nextCursor as { retryAt: number }).retryAt
+      : undefined;
+  const cursorRetryAfterMs =
+    cursorRetryAt !== undefined ? Math.max(0, cursorRetryAt - Date.now()) : 0;
+  const pausedWaitMs = chunk.pausedWait
+    ? Math.max(chunk.pausedWait.cooldown.delayMs, chunk.pausedWait.cooldown.retryAfterMs)
+    : 0;
+  const retryAfterMs = Math.max(pausedWaitMs, cursorRetryAfterMs);
+
   return {
     source,
     status: chunk.status,
@@ -120,17 +136,12 @@ export async function handleChunkRequest(
     yards: chunk.yards,
     observedVins,
     errors: chunk.errors,
-    ...(chunk.checkpointState !== undefined ? { checkpointState: chunk.checkpointState } : {}),
+    ...(chunk.checkpointState !== undefined && !checkpointStatePersisted
+      ? { checkpointState: chunk.checkpointState }
+      : {}),
     ...(chunk.restart ? { restart: true } : {}),
     ...(chunk.failureKind ? { failureKind: chunk.failureKind } : {}),
-    ...(chunk.pausedWait
-      ? {
-          retryAfterMs: Math.max(
-            chunk.pausedWait.cooldown.delayMs,
-            chunk.pausedWait.cooldown.retryAfterMs,
-          ),
-        }
-      : {}),
+    ...(retryAfterMs > 0 ? { retryAfterMs } : {}),
   };
 }
 

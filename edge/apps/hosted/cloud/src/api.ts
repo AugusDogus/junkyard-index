@@ -45,6 +45,7 @@ import { readLegacyInventory } from "./legacy-inventory.ts";
 import { statusPath } from "./status/path.ts";
 import { statusResponse } from "./status/response.ts";
 import { statusUnavailable } from "./status/unavailable.ts";
+import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
 
 const queryReady = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -198,6 +199,7 @@ export default Api.make(
         const matching = req.method === "POST" && path === "/internal/alert-match";
 
         const read = req.method === "GET" || req.method === "HEAD";
+        const yardPhoto = read && path.startsWith("/api/yard-photos/");
         const status = read ? statusPath(path) : undefined;
         const catalog = read ? sitemapKind(path) : null;
         const slug = read ? legacyInventorySlug(path) : undefined;
@@ -213,6 +215,7 @@ export default Api.make(
           !browse &&
           !dashboardSearch &&
           !yard &&
+          !yardPhoto &&
           !ready &&
           !searching &&
           !matching &&
@@ -227,12 +230,23 @@ export default Api.make(
 
         if (
           caller === "marketing" &&
-          !(dashboardSearch || browse || yard || catalog || slug || status || livePolar)
+          !(
+            dashboardSearch ||
+            browse ||
+            yard ||
+            yardPhoto ||
+            catalog ||
+            slug ||
+            status ||
+            livePolar
+          )
         )
           return HttpServerResponse.empty({ status: 404 });
 
         if (caller === "http" && !(yield* hasOracleAccess(req.headers.authorization)))
           return HttpServerResponse.empty({ status: 401 });
+
+        if (yardPhoto) return yield* serveYardPhoto(path, req.method === "HEAD" ? "HEAD" : "GET");
 
         if (status)
           return yield* statusResponse(status).pipe(

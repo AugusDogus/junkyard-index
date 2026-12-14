@@ -32,7 +32,6 @@ import { getSessionCookie } from "better-auth/cookies";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { Slug } from "@junkyard-index/inventory/slug";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
-import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
 import { killeenDocumentPath, serveKilleenDocument } from "./infrastructure/killeen-document.ts";
 import { serveYardRedirect } from "./infrastructure/yard-redirect.ts";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
@@ -268,6 +267,7 @@ const serve = Effect.fnUntraced(function* (
         route === "/api/unsubscribe" ||
         route === "/api/unsubscribe-all" ||
         route === "/subscribe" ||
+        route === "/settings" ||
         route === "/settings/searches" ||
         /^\/saved-searches\/[^/]+\/edit$/u.test(route) ||
         AuthPage.fromPath(route) !== null);
@@ -346,6 +346,9 @@ const serve = Effect.fnUntraced(function* (
 
     return yield* HttpServerResponse.json(cookie ? yield* account.mapPreference(cookie) : null);
   }
+
+  if (path === "/settings")
+    return HttpServerResponse.empty({ status: 307, headers: { location: "/settings/searches" } });
 
   const protectedPage = protectedRoute(url);
 
@@ -436,7 +439,12 @@ const serve = Effect.fnUntraced(function* (
       : yield* HttpServerResponse.json({ location });
   }
 
-  if (path.startsWith("/api/yard-photos/")) return yield* serveYardPhoto(path, request.method);
+  if (path.startsWith("/api/yard-photos/"))
+    return HttpServerResponse.fromWeb(
+      yield* api.readInventory(
+        new Request(new URL(path, url), { method: request.method, redirect: "manual" }),
+      ),
+    );
 
   if (path === "/api/dashboard/zip") {
     if (request.method !== "GET")

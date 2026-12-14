@@ -17,6 +17,7 @@ export const connectRequestDatabase = (config: Cloudflare.Hyperdrive.Connection)
           PgClient.layer({
             url,
             maxConnections: 1,
+            idleTimeout: Duration.seconds(20),
             prepare: false,
             connectTimeout: Duration.millis(2500),
             connectRetries: 1,

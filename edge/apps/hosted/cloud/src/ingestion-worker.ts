@@ -2,14 +2,15 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { IngestionSource } from "@junkyard-index/inventory/source";
-import { Clock, Config, Effect, Option, Redacted, Schema } from "effect";
+import { Cause, Clock, Config, Effect, Layer, Option, Redacted, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import type { SqlClient } from "effect/sql";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
 import { runSourceDailyIngestion } from "./ingestion/census-driver.ts";
 import { containerChunkRunner, httpChunkRunner } from "./ingestion/container-client.ts";
 import { containerSecretHeader, IngestionContainerRunner } from "./ingestion/container-do.ts";
-import { IngestionDay } from "./ingestion/contracts.ts";
+import { IngestionDay, type SourceRunOutcome } from "./ingestion/contracts.ts";
 import { listSourceDays } from "./ingestion/day-store.ts";
 import {
   parseHandoffPath,
@@ -74,8 +75,9 @@ interface PassInput {
   readonly maxSources?: number;
 }
 
-const runDuePass = Effect.fnUntraced(function* (
+const runDuePass = Effect.fnUntraced(function* <DbErr>(
   params: PassInput,
+  database: Layer.Layer<SqlClient.SqlClient, DbErr>,
   callContainer: (
     slotName: string,
     body: string,
@@ -105,8 +107,15 @@ const runDuePass = Effect.fnUntraced(function* (
   if (!enabled.length) return { day: params.day, status: "disabled" as const, outcomes: [] };
 
   const nowMs = yield* Clock.currentTimeMillis;
-  const days = yield* listSourceDays(params.day);
-  const paused = yield* readPausedSources(nowMs);
+  const passDeadlineMs = nowMs + SOFT_PASS_DEADLINE_MS;
+
+  const { days, paused } = yield* Effect.gen(function* () {
+    const days = yield* listSourceDays(params.day);
+    const paused = yield* readPausedSources(nowMs);
+
+    return { days, paused };
+  }).pipe(Effect.provide(database));
+
   const due = dueSources({ days, enabledSources: enabled, pausedSources: paused, nowMs });
   const batch = params.maxSources === undefined ? due : due.slice(0, params.maxSources);
 
@@ -122,12 +131,12 @@ const runDuePass = Effect.fnUntraced(function* (
     (laneSources, laneIndex) =>
       Effect.gen(function* () {
         const slotName = `pool-${laneIndex}`;
-        const laneOutcomes = [];
+        const laneOutcomes: SourceRunOutcome[] = [];
 
         for (const source of laneSources) {
           const currentMs = yield* Clock.currentTimeMillis;
 
-          if (currentMs - nowMs >= SOFT_PASS_DEADLINE_MS) break;
+          if (currentMs >= passDeadlineMs) break;
 
           const runId = `cf-${source}-${params.day}-${currentMs}`;
 
@@ -142,8 +151,29 @@ const runDuePass = Effect.fnUntraced(function* (
             day: params.day,
             runId,
             runner,
+            deadlineMs: passDeadlineMs,
             onPublished: saveHandoff,
-          });
+          }).pipe(
+            Effect.provide(database),
+            Effect.catchCause((cause) => {
+              const pretty = Cause.pretty(cause);
+
+              return Effect.logError("Daily ingestion source failed", {
+                source,
+                day: params.day,
+                runId,
+                cause: pretty,
+              }).pipe(
+                Effect.as({
+                  source,
+                  day: params.day,
+                  runId,
+                  status: "held",
+                  error: pretty.slice(0, 500),
+                } satisfies SourceRunOutcome),
+              );
+            }),
+          );
 
           laneOutcomes.push(outcome);
         }
@@ -231,12 +261,17 @@ export default DailyIngestion.make(
 
         const result = yield* runDuePass(
           { day, maxSources: CRON_BATCH_LIMIT },
+          database,
           callContainer,
           saveHandoff,
-        ).pipe(Effect.provide(database));
+        );
 
         yield* Effect.logInfo("Daily ingestion cron tick", result);
-      }).pipe(Effect.tapCause(() => Effect.logError("Daily ingestion cron tick failed"))),
+      }).pipe(
+        Effect.tapCause((cause) =>
+          Effect.logError("Daily ingestion cron tick failed", { cause: Cause.pretty(cause) }),
+        ),
+      ),
     );
 
     return {
@@ -304,9 +339,7 @@ export default DailyIngestion.make(
           if (body.maxSources !== undefined)
             passInput = { ...passInput, maxSources: body.maxSources };
 
-          const result = yield* runDuePass(passInput, callContainer, saveHandoff).pipe(
-            Effect.provide(database),
-          );
+          const result = yield* runDuePass(passInput, database, callContainer, saveHandoff);
 
           return yield* HttpServerResponse.json(result, {
             status: result.status === "not_enrolled" ? 403 : 200,
