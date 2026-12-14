@@ -36,6 +36,15 @@ const CRON_BATCH_LIMIT = 8;
 const CONTAINER_CONCURRENCY = 4;
 const SOFT_PASS_DEADLINE_MS = 13 * 60 * 1000;
 
+const LARGE_SOURCES = new Set<IngestionSource>([
+  "hollanderstores",
+  "pyp",
+  "row52",
+  "pullapart",
+  "urgiis",
+  "autorecycler",
+]);
+
 const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
 const containerUrl = Config.option(Config.NonEmptyString("INGESTION_CONTAINER_URL"));
 const containerSecret = Config.option(Config.Redacted("INGESTION_CONTAINER_SECRET"));
@@ -117,7 +126,16 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
   }).pipe(Effect.provide(database));
 
   const due = dueSources({ days, enabledSources: enabled, pausedSources: paused, nowMs });
-  const batch = params.maxSources === undefined ? due : due.slice(0, params.maxSources);
+  const limited = params.maxSources === undefined ? due : due.slice(0, params.maxSources);
+
+  const firstLarge =
+    params.requestedSources === undefined
+      ? limited.find((source) => LARGE_SOURCES.has(source))
+      : undefined;
+
+  // Isolate >30k-vehicle sources in their own Worker invocation so concurrent
+  // large censuses cannot exceed the 128 MiB Cloudflare Worker memory limit.
+  const batch = firstLarge ? [firstLarge] : limited;
 
   // Partition into fixed container pool lanes (pool-0..pool-3) so all 90
   // sources reuse the same 4 warm container instances without hitting
