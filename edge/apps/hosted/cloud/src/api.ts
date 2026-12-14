@@ -180,11 +180,6 @@ export default Api.make(
       Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
     );
 
-    const productionWrites = yield* Config.Boolean("JUNKYARD_PRODUCTION_WRITES").pipe(
-      Config.withDefault(false),
-      Effect.orDie,
-    );
-
     yield* scheduleInbox(database);
 
     const handle = (caller: "http" | "marketing") =>
@@ -276,7 +271,12 @@ export default Api.make(
             Effect.orElseSucceed(() => statusUnavailable),
           );
 
-        if (dashboardSearch)
+        if (dashboardSearch) {
+          const productionWrites = yield* Config.Boolean("JUNKYARD_PRODUCTION_WRITES").pipe(
+            Config.withDefault(false),
+            Effect.orDie,
+          );
+
           return yield* resolveSearchViewer(
             url.hostname,
             req.headers.cookie,
@@ -300,6 +300,7 @@ export default Api.make(
               ),
             ),
           );
+        }
 
         if (inbox)
           return yield* runInboxTick.pipe(
