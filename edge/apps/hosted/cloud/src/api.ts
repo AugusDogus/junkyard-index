@@ -131,6 +131,10 @@ export default Api.make(
       Effect.orDie,
     );
 
+    const prodWrites = yield* Config.option(
+      Config.NonEmptyString("JUNKYARD_PRODUCTION_WRITES"),
+    ).pipe(Effect.orDie);
+
     const env = {
       ...(yield* telemetryBindings),
       [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
@@ -149,6 +153,7 @@ export default Api.make(
       ...(Option.isSome(discordBotToken)
         ? { DISCORD_BOT_TOKEN: discordBotToken.value }
         : undefined),
+      ...(Option.isSome(prodWrites) ? { JUNKYARD_PRODUCTION_WRITES: prodWrites.value } : undefined),
     };
 
     const props = {
@@ -173,6 +178,11 @@ export default Api.make(
 
     const donorPhotoBucket = yield* Cloudflare.R2.ReadWriteBucket(donorPhotos).pipe(
       Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
+    );
+
+    const productionWrites = yield* Config.Boolean("JUNKYARD_PRODUCTION_WRITES").pipe(
+      Config.withDefault(false),
+      Effect.orDie,
     );
 
     yield* scheduleInbox(database);
@@ -267,7 +277,12 @@ export default Api.make(
           );
 
         if (dashboardSearch)
-          return yield* resolveSearchViewer(url.hostname, req.headers.cookie, account).pipe(
+          return yield* resolveSearchViewer(
+            url.hostname,
+            req.headers.cookie,
+            account,
+            productionWrites,
+          ).pipe(
             Effect.flatMap((viewer) =>
               dashboardSearchResponse(
                 url.searchParams,

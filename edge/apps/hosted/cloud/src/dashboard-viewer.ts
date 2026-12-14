@@ -10,12 +10,16 @@ export const resolveSearchViewer = Effect.fnUntraced(function* (
   hostname: string,
   header: string | undefined,
   account: Pick<ViewerService, "billingOverview">,
+  productionWrites = false,
 ): Effect.fn.Return<SearchViewer, AccessUnavailable> {
   const cookie = sessionCookie(header);
 
   if (!cookie) return "guest";
 
-  if (["junkyardindex.com", "www.junkyardindex.com"].includes(hostname.replace(/\.$/u, "")))
+  if (
+    !productionWrites &&
+    ["junkyardindex.com", "www.junkyardindex.com"].includes(hostname.replace(/\.$/u, ""))
+  )
     return yield* new AccessUnavailable();
 
   const state = yield* account

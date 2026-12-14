@@ -70,17 +70,21 @@ export function dueSources(params: {
 }): readonly IngestionSource[] {
   const bySource = new Map(params.days.map((day) => [day.source, day]));
 
-  return params.enabledSources.filter((source) => {
-    if (params.pausedSources.has(source)) return false;
-    const day = bySource.get(source);
+  return params.enabledSources
+    .filter((source) => {
+      if (params.pausedSources.has(source)) return false;
+      const day = bySource.get(source);
 
-    if (!day) return true;
+      if (!day) return true;
 
-    if (day.published || day.validationRejected || day.attempts >= maxAttemptsFor(day))
-      return false;
+      if (day.published || day.validationRejected || day.attempts >= maxAttemptsFor(day))
+        return false;
 
-    return day.lastCompletedAt !== null && params.nowMs >= retryAt(day);
-  });
+      return day.lastCompletedAt !== null && params.nowMs >= retryAt(day);
+    })
+    .sort(
+      (left, right) => (bySource.get(left)?.attempts ?? 0) - (bySource.get(right)?.attempts ?? 0),
+    );
 }
 
 export function nextRetryAt(params: {
