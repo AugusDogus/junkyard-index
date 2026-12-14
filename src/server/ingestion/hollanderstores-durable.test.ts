@@ -18,7 +18,11 @@ import {
   hollanderstoresPreservedYards,
 } from "./hollanderstores-durable-cursor";
 import { HOLLANDERSTORES_YARDS } from "./hollanderstores-yard-metadata";
-import { streamHollanderstoresDurableInventory } from "./hollanderstores-durable";
+import {
+  HOLLANDERSTORES_DECODING_MAX_PAGES,
+  hollanderstoresChunkPages,
+  streamHollanderstoresDurableInventory,
+} from "./hollanderstores-durable";
 import { streamHollanderstoresInventory } from "./hollanderstores-connector";
 import { HollanderstoresCursor } from "./hollanderstores-cursor";
 import { hollanderstoresFixture } from "./hollanderstores-test-fixtures";
@@ -355,4 +359,51 @@ test("only the winning chunk links to retained cards and terminal state across o
     },
   );
   expect(failed).toBe(complete);
+});
+
+test("hollanderstoresChunkPages uses 8 batches per chunk only during decoding", () => {
+  const initial = HollanderstoresDurableCursor.initial();
+  expect(hollanderstoresChunkPages(initial, 1)).toBe(1);
+  expect(
+    hollanderstoresChunkPages(
+      {
+        source: "hollanderstores",
+        version: 2,
+        scope: "3548ddf2",
+        phase: "opening",
+        requests: 5,
+        checksum: "00000000",
+        statePath: "state.gz",
+      },
+      1,
+    ),
+  ).toBe(1);
+  expect(
+    hollanderstoresChunkPages(
+      {
+        source: "hollanderstores",
+        version: 2,
+        scope: "3548ddf2",
+        phase: "decoding",
+        requests: 428,
+        checksum: "00000000",
+        statePath: "state.gz",
+      },
+      1,
+    ),
+  ).toBe(HOLLANDERSTORES_DECODING_MAX_PAGES);
+  expect(
+    hollanderstoresChunkPages(
+      {
+        source: "hollanderstores",
+        version: 2,
+        scope: "3548ddf2",
+        phase: "closing",
+        requests: 500,
+        checksum: "00000000",
+        statePath: "state.gz",
+      },
+      1,
+    ),
+  ).toBe(1);
 });

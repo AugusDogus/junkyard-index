@@ -123,7 +123,10 @@ import { KANDR_CONTRACT } from "./kandr-configuration";
 import { KANDR_YARD } from "./kandr-snapshot";
 import { streamJimsimportInventoryFromProvider } from "./jimsimport-connector";
 import { streamLonestarimportsInventoryFromProvider } from "./lonestarimports-connector";
-import { streamHollanderstoresDurableInventory } from "./hollanderstores-durable";
+import {
+  hollanderstoresChunkPages,
+  streamHollanderstoresDurableInventory,
+} from "./hollanderstores-durable";
 import { streamHollanderstoresInventoryFromProvider } from "./hollanderstores-provider";
 import { streamAlshnedInventory } from "./alshned-connector";
 import { streamOemInventoryFromProvider } from "./oem-connector";
@@ -212,6 +215,7 @@ function toFetchedChunk<Source extends DurableIngestionSource, Cursor>(
 
 const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
   hollanderstores: async (cursor, context) => {
+    const chunkPages = hollanderstoresChunkPages(cursor, context.maxPages);
     const selected = new Set(
       process.env.HOLLANDER_NATIVE_YARDS?.split(",").map((code) => code.trim()),
     );
@@ -221,7 +225,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
         HOLLANDERSTORES_YARDS.some((y) => y.code === code),
       );
     const step =
-      configured && context.maxPages === 1 ? context.deliveryStep : undefined;
+      configured && chunkPages === 1 ? context.deliveryStep : undefined;
     let knownMakes: Readonly<Record<string, string>> | undefined;
     let observation: HollanderCardObservation | undefined;
     const next = toFetchedChunk<"hollanderstores", typeof cursor>(
@@ -252,7 +256,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
                 ).load(path)
               ).checkpointState,
             startCursor: cursor,
-            maxPages: context.maxPages,
+            maxPages: chunkPages,
             previousAcceptedCount: null,
             onBatch: context.onBatch,
             onYards: context.onYards,

@@ -6,6 +6,17 @@ import {
 } from "./hollanderstores-connector";
 import { HollanderstoresDurableCursor } from "./hollanderstores-durable-cursor";
 
+export const HOLLANDERSTORES_DECODING_MAX_PAGES = 8;
+
+export function hollanderstoresChunkPages(
+  cursor: HollanderstoresDurableCursor,
+  maxPages: number,
+): number {
+  return cursor.phase === "decoding"
+    ? Math.max(maxPages, HOLLANDERSTORES_DECODING_MAX_PAGES)
+    : maxPages;
+}
+
 /** Uses the repository's checkpointState protocol, also used by AutoRecycler. */
 export function streamHollanderstoresDurableInventory<E, R, StreamError>(
   options: Omit<HollanderstoresOptions<E, R>, "startCursor" | "decodeBatch"> & {

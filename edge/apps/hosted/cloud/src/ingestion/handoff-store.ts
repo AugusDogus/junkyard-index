@@ -117,10 +117,7 @@ export const ProgressCheckpoint = Schema.Struct({
 
 export type ProgressCheckpoint = typeof ProgressCheckpoint.Type;
 
-export function progressCheckpointKey(
-  day: typeof IngestionDay.Type,
-  source: IngestionSource,
-): string {
+function progressCheckpointKey(day: typeof IngestionDay.Type, source: IngestionSource): string {
   return `progress/v1/${day}/${source}.json`;
 }
 

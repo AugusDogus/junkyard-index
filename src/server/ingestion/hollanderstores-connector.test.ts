@@ -534,3 +534,67 @@ test("unknown native make prefixes reject one row without publishing a guessed m
   );
   expect(snapshot.errors).toEqual([]);
 });
+test("multi-page decoding chunks stop cleanly at the closing phase boundary", async () => {
+  const { checksum, ...initial } = HollanderstoresCursor.initial(null);
+  expect(checksum).toBeString();
+  const validVins: string[] = [];
+  for (let n = 100000; validVins.length < 75; n++) {
+    for (const cd of ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "X"]) {
+      const candidate = `5J8TB4H3${cd}DL${String(n)}`;
+      if (hollanderstoresVin(candidate)) {
+        validVins.push(candidate);
+        break;
+      }
+    }
+  }
+  const minimalPages = HOLLANDERSTORES_YARDS.map((yard, yardIdx) => ({
+    yard: yard.code,
+    total: yardIdx === 0 ? validVins.length : 1,
+    rows:
+      yardIdx === 0
+        ? validVins.map((vin, i) => ({
+            displayYear: "'13",
+            make: null,
+            model: "RDX",
+            stock: `s${i + 1}`,
+            vin,
+            url: `${yard.websiteUrl}VehicleDealerShowParts/${yard.tenant}/${i + 1}`,
+          }))
+        : [
+            {
+              displayYear: "'13",
+              make: "ACURA",
+              model: "RDX",
+              stock: "s1",
+              vin: "5J8TB4H35DL015046",
+              url: `${yard.websiteUrl}VehicleDealerShowParts/${yard.tenant}/1`,
+            },
+          ],
+  }));
+  const start = HollanderstoresCursor.checkpoint({
+    ...initial,
+    phase: "decoding",
+    startedAt: Date.now() - 10_000,
+    pages: minimalPages,
+    requests: minimalPages.length,
+  });
+  let decodeCalls = 0;
+  const result = await Effect.runPromise(
+    streamHollanderstoresInventory({
+      startCursor: start,
+      maxPages: 8,
+      decodeBatch: (vins) =>
+        Effect.sync(() => {
+          decodeCalls++;
+          return Object.fromEntries(vins.map((vin) => [vin, "ACURA"]));
+        }),
+      readPage: () =>
+        Effect.die("Decoding chunk must not spill into closing fetches"),
+      onBatch: () => Effect.die("Decoding chunk cannot publish"),
+    }),
+  );
+  expect(result.status).toBe("paused");
+  expect(result.cursor.phase).toBe("closing");
+  expect(result.pagesProcessed).toBe(2);
+  expect(decodeCalls).toBe(2);
+});
