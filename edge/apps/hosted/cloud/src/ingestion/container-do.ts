@@ -20,6 +20,8 @@ export class IngestionContainer extends Cloudflare.Container<IngestionContainer>
     const hyperbrowserKey = yield* Config.option(Config.Redacted("HYPERBROWSER_API_KEY"));
     const kernelKey = yield* Config.option(Config.Redacted("KERNEL_API_KEY"));
     const blobToken = yield* Config.option(Config.Redacted("BLOB_READ_WRITE_TOKEN"));
+    const donorMirrorToken = yield* Config.option(Config.Redacted("PARALLEL_ORACLE_KEY"));
+    const donorMirrorUrl = yield* Config.option(Config.NonEmptyString("DONOR_PHOTO_MIRROR_URL"));
     const appUrl = yield* Config.option(Config.NonEmptyString("NEXT_PUBLIC_APP_URL"));
     const hollanderYards = yield* Config.option(Config.NonEmptyString("HOLLANDER_NATIVE_YARDS"));
 
@@ -54,6 +56,16 @@ export class IngestionContainer extends Cloudflare.Container<IngestionContainer>
           : undefined),
         ...(Option.isSome(kernelKey) ? { KERNEL_API_KEY: kernelKey.value } : undefined),
         ...(Option.isSome(blobToken) ? { BLOB_READ_WRITE_TOKEN: blobToken.value } : undefined),
+        ...(Option.isSome(donorMirrorToken)
+          ? {
+              DONOR_PHOTO_MIRROR_TOKEN: donorMirrorToken.value,
+              DONOR_PHOTO_MIRROR_URL: Option.getOrElse(
+                donorMirrorUrl,
+                () =>
+                  "https://junkyard-index-rewrite-api-production-ogf6mfjcwijwgivh.augusdogus.workers.dev",
+              ),
+            }
+          : undefined),
         ...(Option.isSome(hollanderYards)
           ? { HOLLANDER_NATIVE_YARDS: hollanderYards.value }
           : undefined),
