@@ -39,7 +39,7 @@ const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {});
 
 const passCron = "*/15 4-19 * * *";
 const CRON_BATCH_LIMIT = 8;
-const CONTAINER_CONCURRENCY = 4;
+const CONTAINER_CONCURRENCY = 2;
 const SOFT_PASS_DEADLINE_MS = 11 * 60 * 1000;
 
 const LARGE_SOURCES = new Set<IngestionSource>([
@@ -49,6 +49,9 @@ const LARGE_SOURCES = new Set<IngestionSource>([
   "pullapart",
   "urgiis",
   "autorecycler",
+  "calton",
+  "pullnsave",
+  "wrenchapart",
 ]);
 
 const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
