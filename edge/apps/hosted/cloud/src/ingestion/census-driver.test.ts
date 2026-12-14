@@ -525,17 +525,17 @@ test("soft deadline checkpoints resume across invocations and already_published 
       );
 
       const cursors: unknown[] = [];
-      const box: { cp: import("./handoff-store.ts").ProgressCheckpoint | null } = { cp: null };
+      const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
 
       const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
-        load: () => Effect.succeed(box.cp),
+        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
         save: (cp) =>
           Effect.sync(() => {
-            box.cp = cp;
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
           }),
-        clear: () =>
+        clear: (d, s) =>
           Effect.sync(() => {
-            box.cp = null;
+            checkpoints.delete(`${d}:${s}`);
           }),
       };
 
@@ -588,8 +588,9 @@ test("soft deadline checkpoints resume across invocations and already_published 
       });
 
       expect(first.status).toBe("held");
-      expect(box.cp).not.toBeNull();
-      expect(box.cp?.cursor).toEqual({ page: 2 });
+      const saved = checkpoints.get(`${day}:aero`);
+      expect(saved).toBeDefined();
+      expect(saved?.cursor).toEqual({ page: 2 });
 
       // Simulate retry delay elapsing so the second invocation can claim and resume.
       yield* sql`UPDATE inventory.ingestion_source_day
@@ -607,7 +608,7 @@ test("soft deadline checkpoints resume across invocations and already_published 
 
       expect(second.status).toBe("published");
       expect(cursors).toEqual([undefined, { page: 2 }]);
-      expect(box.cp).toBeNull();
+      expect(checkpoints.size).toBe(0);
 
       // Simulate a desynced ingestion_source_day row while source_census already has receipt.
       yield* sql`UPDATE inventory.ingestion_source_day
