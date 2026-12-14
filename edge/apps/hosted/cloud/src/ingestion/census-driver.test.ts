@@ -835,3 +835,118 @@ test("a supplier cooldown with progressStore saves the checkpoint and resumes cl
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("a transient container 503 preserves the validated R2 checkpoint for resume", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+      let chunkCalls = 0;
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const nowIso = new Date().toISOString();
+      const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+
+      const batch = Array.from({ length: 1000 }, (_, i) =>
+        makeVehicle("aero", yard.code, i, nowIso),
+      );
+
+      const runner = containerChunkRunner((body) => {
+        chunkCalls += 1;
+
+        if (chunkCalls === 1) {
+          return Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              source: "aero",
+              status: "paused",
+              terminal: false,
+              cursor: { page: 2 },
+              pagesProcessed: 1,
+              raw: 500,
+              processed: 500,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: batch.slice(0, 500),
+              yards: [yard],
+              observedVins: batch
+                .slice(0, 500)
+                .map((v) => ({ vin: v.vin, locationCode: yard.code })),
+              errors: [],
+            }),
+          });
+        }
+
+        if (chunkCalls === 2) {
+          return Effect.succeed({
+            status: 503,
+            text: "Ingestion container request failed: ContainerCrashedError",
+          });
+        }
+
+        expect(JSON.parse(body)).toMatchObject({ cursor: { page: 2 } });
+
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            source: "aero",
+            status: "complete",
+            terminal: true,
+            cursor: { page: 3 },
+            pagesProcessed: 1,
+            raw: 500,
+            processed: 500,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: batch.slice(500),
+            yards: [yard],
+            observedVins: batch.slice(500).map((v) => ({ vin: v.vin, locationCode: yard.code })),
+            errors: [],
+          }),
+        });
+      });
+
+      const first = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "c503-1",
+        runner,
+        progressStore,
+      });
+
+      expect(first.status).toBe("held");
+      expect(chunkCalls).toBe(2);
+      expect(checkpoints.get(`${day}:aero`)?.vehicles).toHaveLength(500);
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 120000,
+            last_completed_at = last_completed_at - 120000
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const second = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "c503-2",
+        runner,
+        progressStore,
+      });
+
+      expect(second.status).toBe("published");
+      expect(chunkCalls).toBe(3);
+      expect(checkpoints.size).toBe(0);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);

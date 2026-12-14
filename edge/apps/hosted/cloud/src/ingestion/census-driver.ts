@@ -289,11 +289,43 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     const chunkResult = yield* runner.runChunk(chunkRequest).pipe(Effect.result);
 
-    if (Result.isFailure(chunkResult))
+    if (Result.isFailure(chunkResult)) {
+      if (
+        chunkResult.failure.transient &&
+        chunkResult.failure.message.startsWith("Container returned HTTP 503:") &&
+        progressStore &&
+        cursor !== undefined
+      ) {
+        const baseCheckpoint = {
+          version: 1 as const,
+          source,
+          day,
+          cursor,
+          pagesProcessed,
+          raw,
+          processed,
+          rejected,
+          reportedDuplicates,
+          yards: [...yardsByCode.values()],
+          vehicles: [...vehiclesByVin.values()],
+          observed: [...observedByKey.values()],
+        };
+
+        const checkpoint: ProgressCheckpoint =
+          checkpointState !== undefined ? { ...baseCheckpoint, checkpointState } : baseCheckpoint;
+
+        yield* progressStore.save(checkpoint);
+
+        return yield* stop("held", CHECKPOINT_RESUME_ERROR, {
+          preserveCheckpoint: true,
+        });
+      }
+
       return yield* stop(
         chunkResult.failure.transient ? "held" : "rejected",
         chunkResult.failure.message,
       );
+    }
 
     const chunk = chunkResult.success;
 
