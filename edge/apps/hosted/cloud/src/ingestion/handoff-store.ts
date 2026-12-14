@@ -92,3 +92,77 @@ export function readHandoffSnapshot(
     return yield* object.text();
   }).pipe(Effect.provide(RuntimeContext.phantom));
 }
+
+export const ProgressCheckpoint = Schema.Struct({
+  version: Schema.Literal(1),
+  source: IngestionSource,
+  day: IngestionDay,
+  cursor: Schema.Unknown,
+  checkpointState: Schema.optionalKey(Schema.Unknown),
+  pagesProcessed: natural,
+  raw: natural,
+  processed: natural,
+  rejected: natural,
+  reportedDuplicates: natural,
+  yards: Schema.Array(CensusYard),
+  vehicles: Schema.Array(CensusVehicle),
+  observed: Schema.Array(
+    Schema.Struct({
+      vin: Schema.NonEmptyString,
+      locationCode: Schema.NonEmptyString,
+    }),
+  ),
+});
+
+export type ProgressCheckpoint = typeof ProgressCheckpoint.Type;
+
+export function progressCheckpointKey(
+  day: typeof IngestionDay.Type,
+  source: IngestionSource,
+): string {
+  return `progress/v1/${day}/${source}.json`;
+}
+
+export function storeProgressCheckpoint(bucket: HandoffBucket, checkpoint: ProgressCheckpoint) {
+  const key = progressCheckpointKey(checkpoint.day, checkpoint.source);
+
+  return bucket
+    .put(key, JSON.stringify(checkpoint), {
+      httpMetadata: { contentType: "application/json" },
+    })
+    .pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom));
+}
+
+export function clearProgressCheckpoint(
+  bucket: HandoffBucket,
+  day: typeof IngestionDay.Type,
+  source: IngestionSource,
+) {
+  const key = progressCheckpointKey(day, source);
+
+  return bucket
+    .put(key, "", { httpMetadata: { contentType: "application/json" } })
+    .pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom));
+}
+
+export function readProgressCheckpoint(
+  bucket: HandoffBucket,
+  day: typeof IngestionDay.Type,
+  source: IngestionSource,
+) {
+  const key = progressCheckpointKey(day, source);
+
+  return Effect.gen(function* () {
+    const object = yield* bucket.get(key);
+
+    if (!object) return null;
+
+    const text = yield* object.text();
+
+    if (!text) return null;
+
+    const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(ProgressCheckpoint))(text);
+
+    return Option.isSome(decoded) ? decoded.value : null;
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}

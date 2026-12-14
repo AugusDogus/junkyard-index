@@ -17,7 +17,7 @@ import type {
   CensusYard,
 } from "../publication/contracts.ts";
 import type { ChunkRequest, IngestionDay, SourceRunOutcome } from "./contracts.ts";
-import type { HandoffSnapshot } from "./handoff-store.ts";
+import type { HandoffSnapshot, ProgressCheckpoint } from "./handoff-store.ts";
 import { activePauseSources, readPausedSources } from "../source-pause.ts";
 import type { ChunkRunner } from "./container-client.ts";
 import {
@@ -26,7 +26,17 @@ import {
   recordAttemptStop,
   recordAttemptPublished,
   recordAttemptStart,
+  syncDayPublished,
 } from "./day-store.ts";
+
+export interface ProgressCheckpointStore {
+  readonly load: (
+    day: typeof IngestionDay.Type,
+    source: IngestionSource,
+  ) => Effect.Effect<ProgressCheckpoint | null>;
+  readonly save: (checkpoint: ProgressCheckpoint) => Effect.Effect<void>;
+  readonly clear: (day: typeof IngestionDay.Type, source: IngestionSource) => Effect.Effect<void>;
+}
 
 const MAX_VEHICLES_PER_PART = 1000;
 const MAX_CHUNKS_PER_RUN = 250;
@@ -116,9 +126,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly runner: ChunkRunner;
   readonly maxChunks?: number;
   readonly deadlineMs?: number;
+  readonly progressStore?: ProgressCheckpointStore;
   readonly onPublished?: (snapshot: HandoffSnapshot) => Effect.Effect<void>;
 }) {
-  const { source, day, runId, runner, deadlineMs } = params;
+  const { source, day, runId, runner, deadlineMs, progressStore } = params;
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
 
   const startedAt = yield* Clock.currentTimeMillis;
@@ -131,8 +142,13 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   if (!activePauseSources.has(source) || paused.has(source))
     return { source, day, runId, status: "paused_source" } satisfies SourceRunOutcome;
 
-  if (yield* isSourcePublishedForDay(source, day))
+  if (yield* isSourcePublishedForDay(source, day)) {
+    yield* syncDayPublished({ source, day, completedAt: startedAt });
+
+    if (progressStore) yield* progressStore.clear(day, source);
+
     return { source, day, runId, status: "already_published" } satisfies SourceRunOutcome;
+  }
 
   const prior = yield* previousSourceCensus(source).pipe(
     Effect.catchTag("SourceCensusConflict", () => Effect.succeed(null)),
@@ -152,8 +168,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   const stop = Effect.fnUntraced(function* (
     status: "held" | "rejected",
     error: string,
-    options?: { readonly holdOpen?: boolean },
+    options?: { readonly holdOpen?: boolean; readonly preserveCheckpoint?: boolean },
   ) {
+    if (progressStore && !options?.preserveCheckpoint) yield* progressStore.clear(day, source);
+
     const now = yield* Clock.currentTimeMillis;
     const completedAt = options?.holdOpen ? null : now;
     const validationRejected = status === "rejected";
@@ -175,6 +193,24 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   let checkpointState: unknown = undefined;
   let completed = false;
 
+  const resumed = progressStore ? yield* progressStore.load(day, source) : null;
+
+  if (resumed && resumed.source === source && resumed.day === day) {
+    for (const yard of resumed.yards) yardsByCode.set(yard.code, yard);
+
+    for (const vehicle of resumed.vehicles) vehiclesByVin.set(vehicle.vin, vehicle);
+
+    for (const obs of resumed.observed) observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
+
+    raw = resumed.raw;
+    pagesProcessed = resumed.pagesProcessed;
+    processed = resumed.processed;
+    rejected = resumed.rejected;
+    reportedDuplicates = resumed.reportedDuplicates;
+    cursor = resumed.cursor;
+    checkpointState = resumed.checkpointState;
+  }
+
   for (let step = 0; step < maxChunks; step += 1) {
     if (step > 0) {
       const now = yield* Clock.currentTimeMillis;
@@ -182,8 +218,35 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       if (new Date(now).toISOString().slice(0, 10) !== day)
         return yield* stop("held", "The UTC day changed before the next chunk.");
 
-      if (deadlineMs !== undefined && now >= deadlineMs)
+      if (deadlineMs !== undefined && now >= deadlineMs) {
+        if (progressStore && cursor !== undefined) {
+          const baseCheckpoint = {
+            version: 1 as const,
+            source,
+            day,
+            cursor,
+            pagesProcessed,
+            raw,
+            processed,
+            rejected,
+            reportedDuplicates,
+            yards: [...yardsByCode.values()],
+            vehicles: [...vehiclesByVin.values()],
+            observed: [...observedByKey.values()],
+          };
+
+          const checkpoint: ProgressCheckpoint =
+            checkpointState !== undefined ? { ...baseCheckpoint, checkpointState } : baseCheckpoint;
+
+          yield* progressStore.save(checkpoint);
+
+          return yield* stop("held", "Pass soft deadline reached; checkpoint saved for resume.", {
+            preserveCheckpoint: true,
+          });
+        }
+
         return yield* stop("held", "Pass soft deadline reached before terminal chunk.");
+      }
 
       if ((yield* readPausedSources(now)).has(source))
         return yield* stop("held", "The source was paused during ingestion.");
@@ -373,6 +436,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
   const completedAt = yield* Clock.currentTimeMillis;
   yield* recordAttemptPublished({ source, day, runId, completedAt });
+
+  if (progressStore) yield* progressStore.clear(day, source);
 
   if (params.onPublished) {
     const observedVins = [

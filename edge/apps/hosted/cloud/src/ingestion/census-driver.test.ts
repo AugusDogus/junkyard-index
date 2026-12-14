@@ -506,3 +506,126 @@ test("reaching the soft pass deadline stops cleanly with lastCompletedAt recorde
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("soft deadline checkpoints resume across invocations and already_published syncs day status", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const nowIso = new Date().toISOString();
+      const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+
+      const firstBatch = Array.from({ length: 600 }, (_, i) =>
+        makeVehicle("aero", "chicago", i, nowIso),
+      );
+
+      const secondBatch = Array.from({ length: 500 }, (_, i) =>
+        makeVehicle("aero", "chicago", 600 + i, nowIso),
+      );
+
+      const cursors: unknown[] = [];
+      const box: { cp: import("./handoff-store.ts").ProgressCheckpoint | null } = { cp: null };
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: () => Effect.succeed(box.cp),
+        save: (cp) =>
+          Effect.sync(() => {
+            box.cp = cp;
+          }),
+        clear: () =>
+          Effect.sync(() => {
+            box.cp = null;
+          }),
+      };
+
+      const runner: ChunkRunner = {
+        runChunk: (req) => {
+          cursors.push(req.cursor);
+
+          if (req.cursor === undefined)
+            return Effect.succeed({
+              source: "aero",
+              status: "paused",
+              terminal: false,
+              cursor: { page: 2 },
+              pagesProcessed: 1,
+              raw: firstBatch.length,
+              processed: firstBatch.length,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: firstBatch,
+              yards: [yard],
+              observedVins: firstBatch.map((v) => ({ vin: v.vin, locationCode: yard.code })),
+              errors: [],
+            });
+
+          return Effect.succeed({
+            source: "aero",
+            status: "complete",
+            terminal: true,
+            cursor: { page: 3 },
+            pagesProcessed: 1,
+            raw: secondBatch.length,
+            processed: secondBatch.length,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: secondBatch,
+            yards: [yard],
+            observedVins: secondBatch.map((v) => ({ vin: v.vin, locationCode: yard.code })),
+            errors: [],
+          });
+        },
+      };
+
+      const first = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "resume-1",
+        runner,
+        deadlineMs: Date.now() - 1,
+        progressStore,
+      });
+
+      expect(first.status).toBe("held");
+      expect(box.cp).not.toBeNull();
+      expect(box.cp?.cursor).toEqual({ page: 2 });
+
+      // Simulate retry delay elapsing so the second invocation can claim and resume.
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 8000000,
+            last_completed_at = last_completed_at - 8000000
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const second = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "resume-2",
+        runner,
+        progressStore,
+      });
+
+      expect(second.status).toBe("published");
+      expect(cursors).toEqual([undefined, { page: 2 }]);
+      expect(box.cp).toBeNull();
+
+      // Simulate a desynced ingestion_source_day row while source_census already has receipt.
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET published = false, last_error = 'interrupted after publish'
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const third = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "resume-3",
+        runner,
+        progressStore,
+      });
+
+      expect(third.status).toBe("already_published");
+      const [row] = yield* listSourceDays(day);
+      expect(row?.published).toBe(true);
+      expect(row?.lastError).toBeNull();
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
