@@ -7,12 +7,37 @@ export const RETRY_DELAY_MS = 2 * 60 * 60 * 1000;
 export const CHECKPOINT_RESUME_DELAY_MS = 60 * 1000;
 export const CHECKPOINT_RESUME_ERROR = "Pass soft deadline reached; checkpoint saved for resume.";
 
+const CHECKPOINT_COOLDOWN_RE = /^Pass cooldown saved; checkpoint resumes after (\d+) ms\.$/;
+
+export function formatCheckpointCooldownError(retryAfterMs: number): string {
+  return `Pass cooldown saved; checkpoint resumes after ${Math.max(1, Math.ceil(retryAfterMs))} ms.`;
+}
+
+function parseCheckpointCooldownMs(error: string | null): number | null {
+  if (!error) return null;
+  const match = CHECKPOINT_COOLDOWN_RE.exec(error);
+
+  if (!match) return null;
+  const parsed = Number(match[1]);
+
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
 function isCheckpointResume(day: IngestionSourceDay): boolean {
-  return day.lastError === CHECKPOINT_RESUME_ERROR;
+  return (
+    day.lastError === CHECKPOINT_RESUME_ERROR || parseCheckpointCooldownMs(day.lastError) !== null
+  );
 }
 
 function retryAt(day: IngestionSourceDay): number {
-  const delay = isCheckpointResume(day) ? CHECKPOINT_RESUME_DELAY_MS : RETRY_DELAY_MS;
+  const cooldownMs = parseCheckpointCooldownMs(day.lastError);
+
+  const delay =
+    cooldownMs !== null
+      ? Math.max(CHECKPOINT_RESUME_DELAY_MS, cooldownMs)
+      : day.lastError === CHECKPOINT_RESUME_ERROR
+        ? CHECKPOINT_RESUME_DELAY_MS
+        : RETRY_DELAY_MS;
 
   return Math.max(day.lastStartedAt ?? 0, day.lastCompletedAt ?? 0) + delay;
 }
