@@ -28,6 +28,7 @@ import {
   recordAttemptStart,
   syncDayPublished,
 } from "./day-store.ts";
+import { CHECKPOINT_RESUME_ERROR } from "./schedule.ts";
 
 export interface ProgressCheckpointStore {
   readonly load: (
@@ -240,7 +241,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
           yield* progressStore.save(checkpoint);
 
-          return yield* stop("held", "Pass soft deadline reached; checkpoint saved for resume.", {
+          return yield* stop("held", CHECKPOINT_RESUME_ERROR, {
             preserveCheckpoint: true,
           });
         }

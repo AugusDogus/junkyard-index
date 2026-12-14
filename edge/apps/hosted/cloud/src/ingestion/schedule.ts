@@ -2,10 +2,23 @@ import { activeIngestionSources, type IngestionSource } from "@junkyard-index/in
 import type { IngestionSourceDay } from "./contracts.ts";
 
 export const MAX_ATTEMPTS_PER_DAY = 3;
+export const MAX_CHECKPOINT_ATTEMPTS_PER_DAY = 6;
 export const RETRY_DELAY_MS = 2 * 60 * 60 * 1000;
+export const CHECKPOINT_RESUME_DELAY_MS = 60 * 1000;
+export const CHECKPOINT_RESUME_ERROR = "Pass soft deadline reached; checkpoint saved for resume.";
+
+function isCheckpointResume(day: IngestionSourceDay): boolean {
+  return day.lastError === CHECKPOINT_RESUME_ERROR;
+}
 
 function retryAt(day: IngestionSourceDay): number {
-  return Math.max(day.lastStartedAt ?? 0, day.lastCompletedAt ?? 0) + RETRY_DELAY_MS;
+  const delay = isCheckpointResume(day) ? CHECKPOINT_RESUME_DELAY_MS : RETRY_DELAY_MS;
+
+  return Math.max(day.lastStartedAt ?? 0, day.lastCompletedAt ?? 0) + delay;
+}
+
+function maxAttemptsFor(day: IngestionSourceDay): number {
+  return isCheckpointResume(day) ? MAX_CHECKPOINT_ATTEMPTS_PER_DAY : MAX_ATTEMPTS_PER_DAY;
 }
 
 const waveSources: readonly IngestionSource[] = activeIngestionSources;
@@ -63,7 +76,7 @@ export function dueSources(params: {
 
     if (!day) return true;
 
-    if (day.published || day.validationRejected || day.attempts >= MAX_ATTEMPTS_PER_DAY)
+    if (day.published || day.validationRejected || day.attempts >= maxAttemptsFor(day))
       return false;
 
     return day.lastCompletedAt !== null && params.nowMs >= retryAt(day);
@@ -86,7 +99,7 @@ export function nextRetryAt(params: {
       day &&
       !day.published &&
       !day.validationRejected &&
-      day.attempts < MAX_ATTEMPTS_PER_DAY &&
+      day.attempts < maxAttemptsFor(day) &&
       day.lastCompletedAt !== null
     )
       times.push(retryAt(day));
@@ -113,7 +126,7 @@ export function passComplete(params: {
         day !== undefined &&
         (day.published ||
           day.validationRejected ||
-          (day.lastCompletedAt !== null && day.attempts >= MAX_ATTEMPTS_PER_DAY))
+          (day.lastCompletedAt !== null && day.attempts >= maxAttemptsFor(day)))
       );
     })
   );
