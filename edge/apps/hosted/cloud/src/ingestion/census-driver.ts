@@ -196,6 +196,34 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
   const resumed = progressStore ? yield* progressStore.load(day, source) : null;
 
+  if (
+    resumed &&
+    resumed.source === source &&
+    resumed.day === day &&
+    resumed.pendingPublish &&
+    resumed.pendingPublish.source === source &&
+    resumed.pendingPublish.day === day
+  ) {
+    const deferred = yield* publishSourceCensus(resumed.pendingPublish).pipe(Effect.result);
+
+    if (Result.isFailure(deferred)) return yield* stop("rejected", String(deferred.failure));
+
+    const completedAt = yield* Clock.currentTimeMillis;
+    yield* recordAttemptPublished({ source, day, runId, completedAt });
+
+    if (progressStore) yield* progressStore.clear(day, source);
+
+    return {
+      source,
+      day,
+      runId,
+      status: "published",
+      accepted: deferred.success.accepted,
+      observed: deferred.success.observed,
+      yards: deferred.success.yards,
+    } satisfies SourceRunOutcome;
+  }
+
   if (resumed && resumed.source === source && resumed.day === day) {
     for (const yard of resumed.yards) yardsByCode.set(yard.code, yard);
 
@@ -428,12 +456,39 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     for (const part of parts) yield* stageSourceCensusPart(identity, part);
 
-    return yield* publishSourceCensus(identity);
+    const beforePublishMs = yield* Clock.currentTimeMillis;
+
+    if (deadlineMs !== undefined && progressStore !== undefined && beforePublishMs >= deadlineMs) {
+      yield* progressStore.save({
+        version: 1 as const,
+        source,
+        day,
+        cursor: null,
+        pendingPublish: identity,
+        pagesProcessed: 0,
+        raw: 0,
+        processed: 0,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [],
+        vehicles: [],
+        observed: [],
+      });
+
+      return { deferred: true as const };
+    }
+
+    const receipt = yield* publishSourceCensus(identity);
+
+    return { deferred: false as const, receipt };
   });
 
   const published = yield* publishEffect.pipe(Effect.result);
 
   if (Result.isFailure(published)) return yield* stop("rejected", String(published.failure));
+
+  if (published.success.deferred)
+    return yield* stop("held", CHECKPOINT_RESUME_ERROR, { preserveCheckpoint: true });
 
   const completedAt = yield* Clock.currentTimeMillis;
   yield* recordAttemptPublished({ source, day, runId, completedAt });
@@ -469,8 +524,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     day,
     runId,
     status: "published",
-    accepted: published.success.accepted,
-    observed: published.success.observed,
-    yards: published.success.yards,
+    accepted: published.success.receipt.accepted,
+    observed: published.success.receipt.observed,
+    yards: published.success.receipt.yards,
   } satisfies SourceRunOutcome;
 });

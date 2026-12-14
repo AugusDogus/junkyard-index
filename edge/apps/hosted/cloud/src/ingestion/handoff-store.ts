@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { RuntimeContext } from "alchemy";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Effect, Option, Schema } from "effect";
-import { CensusVehicle, CensusYard } from "../publication/contracts.ts";
+import { CensusIdentity, CensusVehicle, CensusYard } from "../publication/contracts.ts";
 import { IngestionDay } from "./contracts.ts";
 
 const natural = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
@@ -99,6 +99,7 @@ export const ProgressCheckpoint = Schema.Struct({
   day: IngestionDay,
   cursor: Schema.Unknown,
   checkpointState: Schema.optionalKey(Schema.Unknown),
+  pendingPublish: Schema.optionalKey(CensusIdentity),
   pagesProcessed: natural,
   raw: natural,
   processed: natural,
