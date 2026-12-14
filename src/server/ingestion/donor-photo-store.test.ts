@@ -154,3 +154,32 @@ test("photo URL references survive a fresh adapter and never use a missing or co
   mock.saved.set(`donor-photos/${hash}`, Buffer.from("broken"));
   await expect(next.findByUrl(url)).rejects.toThrow();
 });
+
+test("withMirror replicates saved donor photos to the R2 mirror endpoint", async () => {
+  const calls: { url: string; auth: string | null; contentType: string | null; size: number }[] = [];
+  const store = DonorPhotoStore.withMirror(DonorPhotoStore.memory(), {
+    url: "https://api.example/",
+    token: "secret-token",
+    fetchFn: (async (input: string | URL | Request, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      const body = init?.body as Uint8Array;
+      calls.push({
+        url: String(input),
+        auth: headers.get("authorization"),
+        contentType: headers.get("content-type"),
+        size: body.byteLength,
+      });
+      return new Response(null, { status: 204 });
+    }) as unknown as typeof fetch,
+  });
+
+  const hash = await store.save(jpeg);
+  expect(calls).toEqual([
+    {
+      url: `https://api.example/internal/donor-photos/${hash}`,
+      auth: "Bearer secret-token",
+      contentType: "image/jpeg",
+      size: jpeg.byteLength,
+    },
+  ]);
+});

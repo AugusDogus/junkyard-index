@@ -46,6 +46,8 @@ import { statusPath } from "./status/path.ts";
 import { statusResponse } from "./status/response.ts";
 import { statusUnavailable } from "./status/unavailable.ts";
 import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
+import { donorPhotos } from "./photos/bucket.ts";
+import { storeDonorPhoto, storeDonorPhotoPath } from "./photos/donor-photo-write.ts";
 
 const queryReady = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -168,6 +170,11 @@ export default Api.make(
   Effect.gen(function* () {
     const database = yield* requestDatabase;
     const account = yield* Cloudflare.Workers.bindWorker(Account);
+
+    const donorPhotoBucket = yield* Cloudflare.R2.ReadWriteBucket(donorPhotos).pipe(
+      Effect.provide(Cloudflare.R2.ReadWriteBucketBinding),
+    );
+
     yield* scheduleInbox(database);
 
     const handle = (caller: "http" | "marketing") =>
@@ -197,6 +204,7 @@ export default Api.make(
 
         const inbox = req.method === "POST" && path === "/internal/alerts/test-inbox";
         const matching = req.method === "POST" && path === "/internal/alert-match";
+        const donorPhotoWrite = req.method === "PUT" && path.startsWith(storeDonorPhotoPath);
 
         const read = req.method === "GET" || req.method === "HEAD";
         const yardPhoto = read && path.startsWith("/api/yard-photos/");
@@ -220,6 +228,7 @@ export default Api.make(
           !searching &&
           !matching &&
           !inbox &&
+          !donorPhotoWrite &&
           !shadow &&
           !livePolar &&
           !catalog &&
@@ -247,6 +256,8 @@ export default Api.make(
           return HttpServerResponse.empty({ status: 401 });
 
         if (yardPhoto) return yield* serveYardPhoto(path, req.method === "HEAD" ? "HEAD" : "GET");
+
+        if (donorPhotoWrite) return yield* storeDonorPhoto(path, donorPhotoBucket);
 
         if (status)
           return yield* statusResponse(status).pipe(

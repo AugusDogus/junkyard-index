@@ -1604,15 +1604,27 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.vehiclesByVin,
       context.yardsByCode,
     ),
-  utpap: async (cursor, context) =>
-    toFetchedChunk(
+  utpap: async (cursor, context) => {
+    const basePhotoStore = DonorPhotoStore.vercelBlob(
+      env.BLOB_READ_WRITE_TOKEN,
+    );
+    const mirrorUrl = process.env.DONOR_PHOTO_MIRROR_URL;
+    const mirrorToken = process.env.DONOR_PHOTO_MIRROR_TOKEN;
+    const photoStore =
+      mirrorUrl && mirrorToken
+        ? DonorPhotoStore.withMirror(basePhotoStore, {
+            url: mirrorUrl,
+            token: mirrorToken,
+          })
+        : basePhotoStore;
+    return toFetchedChunk(
       await runIngestionEffect(
         streamUtpapInventory({
           startCursor: cursor,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
           onYards: context.onYards,
-          photoStore: DonorPhotoStore.vercelBlob(env.BLOB_READ_WRITE_TOKEN),
+          photoStore,
           appOrigin: env.NEXT_PUBLIC_APP_URL,
         }).pipe(
           Effect.tap((result) =>
@@ -1625,23 +1637,37 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
-  chesterfield: async (cursor, context) =>
-    toFetchedChunk(
+    );
+  },
+  chesterfield: async (cursor, context) => {
+    const basePhotoStore = DonorPhotoStore.vercelBlob(
+      env.BLOB_READ_WRITE_TOKEN,
+    );
+    const mirrorUrl = process.env.DONOR_PHOTO_MIRROR_URL;
+    const mirrorToken = process.env.DONOR_PHOTO_MIRROR_TOKEN;
+    const photoStore =
+      mirrorUrl && mirrorToken
+        ? DonorPhotoStore.withMirror(basePhotoStore, {
+            url: mirrorUrl,
+            token: mirrorToken,
+          })
+        : basePhotoStore;
+    return toFetchedChunk(
       await runIngestionEffect(
         streamChesterfieldInventory({
           startCursor: cursor,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
           onYards: context.onYards,
-          photoStore: DonorPhotoStore.vercelBlob(env.BLOB_READ_WRITE_TOKEN),
+          photoStore,
           appUrl: env.NEXT_PUBLIC_APP_URL,
         }),
       ),
       (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   vanderhaags: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(

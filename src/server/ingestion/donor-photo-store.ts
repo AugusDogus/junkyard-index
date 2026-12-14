@@ -93,6 +93,38 @@ export const DonorPhotoStore = {
     };
     return store;
   },
+  withMirror(
+    primary: DonorPhotoStore,
+    mirror: { url: string; token: string; fetchFn?: typeof fetch },
+  ): DonorPhotoStore {
+    const baseUrl = mirror.url.replace(/\/+$/u, "");
+    const send = mirror.fetchFn ?? fetch;
+    return {
+      findByUrl: (url) => primary.findByUrl(url),
+      rememberUrl: (url, hash) => primary.rememberUrl(url, hash),
+      load: (hash) => primary.load(hash),
+      async save(bytes) {
+        const photo = await DonorPhoto.parse(bytes);
+        const hash = await primary.save(photo.bytes);
+        const response = await send(
+          `${baseUrl}/internal/donor-photos/${hash}`,
+          {
+            method: "PUT",
+            headers: {
+              authorization: `Bearer ${mirror.token}`,
+              "content-type": photo.mime,
+            },
+            body: new Uint8Array(photo.bytes),
+          },
+        );
+        if (!response.ok)
+          throw new Error(
+            `Donor photo R2 mirror failed for ${hash} with HTTP ${response.status}`,
+          );
+        return hash;
+      },
+    };
+  },
   memory(): DonorPhotoStore {
     const saved = new Map<string, Buffer>();
     const references = new Map<string, string>();
