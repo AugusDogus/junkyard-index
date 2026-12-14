@@ -2,7 +2,7 @@ import { activeIngestionSources, type IngestionSource } from "@junkyard-index/in
 import type { IngestionSourceDay } from "./contracts.ts";
 
 export const MAX_ATTEMPTS_PER_DAY = 3;
-export const MAX_CHECKPOINT_ATTEMPTS_PER_DAY = 6;
+export const MAX_CHECKPOINT_ATTEMPTS_PER_DAY = 10;
 export const RETRY_DELAY_MS = 2 * 60 * 60 * 1000;
 export const CHECKPOINT_RESUME_DELAY_MS = 60 * 1000;
 export const CHECKPOINT_RESUME_ERROR = "Pass soft deadline reached; checkpoint saved for resume.";

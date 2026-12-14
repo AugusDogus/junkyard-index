@@ -37,10 +37,10 @@ export class DailyIngestion extends Cloudflare.Worker<DailyIngestion, {}>()("Dai
 
 const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {});
 
-const passCron = "*/15 4-9,11,13,15 * * *";
+const passCron = "*/15 4-15 * * *";
 const CRON_BATCH_LIMIT = 8;
 const CONTAINER_CONCURRENCY = 4;
-const SOFT_PASS_DEADLINE_MS = 13 * 60 * 1000;
+const SOFT_PASS_DEADLINE_MS = 11 * 60 * 1000;
 
 const LARGE_SOURCES = new Set<IngestionSource>([
   "hollanderstores",
