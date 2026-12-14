@@ -2,7 +2,13 @@ import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { IngestionDay, IngestionSourceDay } from "./contracts.ts";
-import { MAX_ATTEMPTS_PER_DAY, RETRY_DELAY_MS } from "./schedule.ts";
+import {
+  CHECKPOINT_RESUME_DELAY_MS,
+  CHECKPOINT_RESUME_ERROR,
+  MAX_ATTEMPTS_PER_DAY,
+  MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
+  RETRY_DELAY_MS,
+} from "./schedule.ts";
 
 export const listSourceDays = Effect.fnUntraced(function* (day: typeof IngestionDay.Type) {
   const sql = yield* SqlClient.SqlClient;
@@ -54,9 +60,16 @@ export const recordAttemptStart = Effect.fnUntraced(function* (params: {
       last_started_at = ${params.startedAt},
       last_run_id = ${params.runId}
     WHERE NOT d.published AND NOT d.validation_rejected
-      AND d.attempts < ${MAX_ATTEMPTS_PER_DAY}
       AND d.last_completed_at IS NOT NULL
-      AND greatest(d.last_started_at,d.last_completed_at) <= ${params.startedAt - RETRY_DELAY_MS}
+      AND (
+        (d.last_error = ${CHECKPOINT_RESUME_ERROR}
+          AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
+          AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - CHECKPOINT_RESUME_DELAY_MS})
+        OR
+        (coalesce(d.last_error, '') <> ${CHECKPOINT_RESUME_ERROR}
+          AND d.attempts < ${MAX_ATTEMPTS_PER_DAY}
+          AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - RETRY_DELAY_MS})
+      )
     RETURNING 1`;
 
   return claimed.length === 1;

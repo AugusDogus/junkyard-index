@@ -2,8 +2,11 @@ import { activeIngestionSources } from "@junkyard-index/inventory/source";
 import { expect, test } from "bun:test";
 import type { IngestionSourceDay } from "./contracts.ts";
 import {
+  CHECKPOINT_RESUME_DELAY_MS,
+  CHECKPOINT_RESUME_ERROR,
   dueSources,
   MAX_ATTEMPTS_PER_DAY,
+  MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   nextRetryAt,
   parseEnabledSources,
   passComplete,
@@ -116,4 +119,39 @@ test("the general scheduler covers army and partsgalore alongside all active sou
     expect(enabled).toContain("partsgalore");
     expect(selectPassSources(enabled, ["partsgalore"])).toEqual(["partsgalore"]);
   }
+});
+
+test("checkpoint-saved soft-deadline stops resume on the next pass up to the continuation cap", () => {
+  const paused = new Set<string>();
+
+  const resumable = dayRow({
+    source: "calton",
+    attempts: MAX_ATTEMPTS_PER_DAY,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 13 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  expect(
+    dueSources({
+      days: [resumable],
+      enabledSources: ["calton"],
+      pausedSources: paused,
+      nowMs: T0 + 13 * 60_000 + CHECKPOINT_RESUME_DELAY_MS,
+    }),
+  ).toEqual(["calton"]);
+
+  const exhausted = { ...resumable, attempts: MAX_CHECKPOINT_ATTEMPTS_PER_DAY };
+
+  expect(
+    dueSources({
+      days: [exhausted],
+      enabledSources: ["calton"],
+      pausedSources: paused,
+      nowMs: T0 + 24 * 60 * 60_000,
+    }),
+  ).toEqual([]);
+  expect(
+    passComplete({ days: [exhausted], enabledSources: ["calton"], pausedSources: paused }),
+  ).toBe(true);
 });
