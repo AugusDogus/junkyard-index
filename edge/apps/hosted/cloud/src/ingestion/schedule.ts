@@ -70,6 +70,12 @@ export function dueSources(params: {
 }): readonly IngestionSource[] {
   const bySource = new Map(params.days.map((day) => [day.source, day]));
 
+  const priorityOf = (day: IngestionSourceDay | undefined): number => {
+    if (!day) return 0;
+
+    return isCheckpointResume(day) ? 1 : 2;
+  };
+
   return params.enabledSources
     .filter((source) => {
       if (params.pausedSources.has(source)) return false;
@@ -82,9 +88,18 @@ export function dueSources(params: {
 
       return day.lastCompletedAt !== null && params.nowMs >= retryAt(day);
     })
-    .sort(
-      (left, right) => (bySource.get(left)?.attempts ?? 0) - (bySource.get(right)?.attempts ?? 0),
-    );
+    .sort((left, right) => {
+      const leftDay = bySource.get(left);
+      const rightDay = bySource.get(right);
+      const prioDiff = priorityOf(leftDay) - priorityOf(rightDay);
+
+      if (prioDiff !== 0) return prioDiff;
+
+      if (leftDay && rightDay && isCheckpointResume(leftDay) && isCheckpointResume(rightDay))
+        return rightDay.attempts - leftDay.attempts;
+
+      return (leftDay?.attempts ?? 0) - (rightDay?.attempts ?? 0);
+    });
 }
 
 export function nextRetryAt(params: {
