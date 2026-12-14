@@ -5,6 +5,7 @@ import {
   CHECKPOINT_RESUME_DELAY_MS,
   CHECKPOINT_RESUME_ERROR,
   dueSources,
+  formatCheckpointCooldownError,
   MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   nextRetryAt,
@@ -191,4 +192,34 @@ test("dueSources prioritizes untouched first, then deepest checkpoints depth-fir
       nowMs: T0 + 5_000 + RETRY_DELAY_MS,
     }),
   ).toEqual(["budget", "pontiac", "calton", "allied"]);
+});
+
+test("dueSources honors checkpoint cooldown duration before resuming a 429-paused source", () => {
+  const paused = new Set<string>();
+
+  const cooled = dayRow({
+    source: "whitebradstreet",
+    attempts: 2,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 10_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  expect(
+    dueSources({
+      days: [cooled],
+      enabledSources: ["whitebradstreet"],
+      pausedSources: paused,
+      nowMs: T0 + 10_000 + 299_999,
+    }),
+  ).toEqual([]);
+
+  expect(
+    dueSources({
+      days: [cooled],
+      enabledSources: ["whitebradstreet"],
+      pausedSources: paused,
+      nowMs: T0 + 10_000 + 300_000,
+    }),
+  ).toEqual(["whitebradstreet"]);
 });

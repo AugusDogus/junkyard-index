@@ -28,7 +28,7 @@ import {
   recordAttemptStart,
   syncDayPublished,
 } from "./day-store.ts";
-import { CHECKPOINT_RESUME_ERROR } from "./schedule.ts";
+import { CHECKPOINT_RESUME_ERROR, formatCheckpointCooldownError } from "./schedule.ts";
 
 export interface ProgressCheckpointStore {
   readonly load: (
@@ -300,12 +300,74 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     if (chunk.source !== source)
       return yield* stop("rejected", "The chunk belongs to a different ingestion source.");
 
-    if (chunk.retryAfterMs !== undefined && chunk.retryAfterMs > 0)
+    if (chunk.retryAfterMs !== undefined && chunk.retryAfterMs > 0) {
+      if (progressStore && chunk.status === "paused" && chunk.cursor !== undefined) {
+        if (chunk.restart) {
+          yardsByCode.clear();
+          vehiclesByVin.clear();
+          observedByKey.clear();
+          pagesProcessed = 0;
+          raw = 0;
+          processed = 0;
+          rejected = 0;
+          reportedDuplicates = 0;
+        }
+
+        for (const yard of chunk.yards) yardsByCode.set(yard.code, yard);
+
+        for (const vehicle of chunk.vehicles) {
+          if (!vehiclesByVin.has(vehicle.vin)) vehiclesByVin.set(vehicle.vin, vehicle);
+        }
+
+        for (const obs of chunk.observedVins) {
+          if (source !== "partsgalore") {
+            const existing = vehiclesByVin.get(obs.vin);
+
+            if (existing && existing.locationCode === obs.locationCode) continue;
+          }
+
+          observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
+        }
+
+        pagesProcessed += chunk.pagesProcessed;
+        raw += chunk.raw;
+        processed += chunk.processed;
+        rejected += chunk.rejected;
+        reportedDuplicates += chunk.duplicateVehicles;
+        cursor = chunk.cursor;
+        checkpointState = chunk.checkpointState;
+
+        const baseCheckpoint = {
+          version: 1 as const,
+          source,
+          day,
+          cursor,
+          pagesProcessed,
+          raw,
+          processed,
+          rejected,
+          reportedDuplicates,
+          yards: [...yardsByCode.values()],
+          vehicles: [...vehiclesByVin.values()],
+          observed: [...observedByKey.values()],
+        };
+
+        const checkpoint: ProgressCheckpoint =
+          checkpointState !== undefined ? { ...baseCheckpoint, checkpointState } : baseCheckpoint;
+
+        yield* progressStore.save(checkpoint);
+
+        return yield* stop("held", formatCheckpointCooldownError(chunk.retryAfterMs), {
+          preserveCheckpoint: true,
+        });
+      }
+
       return yield* stop(
         "held",
         `Supplier requested a cooldown of ${chunk.retryAfterMs} ms. Reconcile the original attempt before resuming.`,
         { holdOpen: true },
       );
+    }
 
     if (chunk.status === "failed")
       return yield* stop(

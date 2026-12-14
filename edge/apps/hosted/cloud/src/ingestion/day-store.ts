@@ -66,7 +66,13 @@ export const recordAttemptStart = Effect.fnUntraced(function* (params: {
           AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
           AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - CHECKPOINT_RESUME_DELAY_MS})
         OR
+        (d.last_error ~ '^Pass cooldown saved; checkpoint resumes after [0-9]+ ms\.$'
+          AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
+          AND greatest(d.last_started_at, d.last_completed_at)
+            + greatest(${CHECKPOINT_RESUME_DELAY_MS}::bigint, substring(d.last_error FROM '([0-9]+)')::bigint) <= ${params.startedAt})
+        OR
         (coalesce(d.last_error, '') <> ${CHECKPOINT_RESUME_ERROR}
+          AND coalesce(d.last_error, '') !~ '^Pass cooldown saved; checkpoint resumes after [0-9]+ ms\.$'
           AND d.attempts < ${MAX_ATTEMPTS_PER_DAY}
           AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - RETRY_DELAY_MS})
       )
