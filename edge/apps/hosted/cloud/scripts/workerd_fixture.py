@@ -46,12 +46,12 @@ def request(port, path, method="GET", headers=None, body=None):
         client.close()
 
 
-def wait_until_ready(server, port):
+def wait_until_ready(server, port, path="/api/dashboard/viewer"):
     for _ in range(100):
         if server.poll() is not None:
             raise RuntimeError("Account Worker startup failed.")
         try:
-            status, _, _ = request(port, "/api/dashboard/viewer")
+            status, _, _ = request(port, path)
         except ConnectionError:
             time.sleep(0.05)
             continue

@@ -104,7 +104,7 @@ test("Stripe checkout waits for open Polar sessions and recoverable payments", a
 
           return Response.json(page(status));
         },
-        "stripe-checkout",
+        { stripeLive: false },
       ),
     );
 
@@ -125,10 +125,18 @@ test("only a documented missing Polar customer can proceed through the other bil
           url.pathname.endsWith("/state")
             ? Response.json({ error }, { status: 404 })
             : Response.json({ items: [], pagination: { max_page: 1 } }),
-        "stripe-checkout",
+        { stripeLive: false },
       ),
     );
 
   expect(await read("ResourceNotFound")).toBe("none");
   await expect(read("UnknownRoute")).rejects.toThrow();
+});
+
+test("a sandbox Polar read cannot authorize live Stripe checkout", async () => {
+  const result = await Effect.runPromise(
+    readBillingOverview("buyer", secret, async () => Response.error(), { stripeLive: true }),
+  );
+
+  expect(result).toBe("unavailable");
 });
