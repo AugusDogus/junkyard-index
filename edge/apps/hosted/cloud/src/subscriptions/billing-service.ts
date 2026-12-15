@@ -69,6 +69,7 @@ export const portal = Effect.fnUntraced(function* (userId: string) {
       billing,
       "billing_portal/sessions",
       new URLSearchParams({
+        configuration: billing.portalConfiguration,
         customer: customer.customer_id,
         return_url: "https://junkyardindex.com/settings/searches",
       }),

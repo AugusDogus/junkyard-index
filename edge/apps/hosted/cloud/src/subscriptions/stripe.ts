@@ -1,3 +1,4 @@
+import { plans, type Interval } from "@junkyard-index/marketing/pricing-plans";
 import { Clock, Config, Effect, Option, Redacted, Schema } from "effect";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
@@ -14,8 +15,9 @@ const Prices = Schema.Struct({
 });
 
 const Settings = Schema.Struct({
-  secretKey: Schema.String.check(Schema.isPattern(/^[sr]k_(test|live)_.+$/u)),
+  secretKey: Schema.String.check(Schema.isPattern(/^(?:[sr]k_(?:test|live)|rkcs_test)_.+$/u)),
   webhookSecret: Schema.String.check(Schema.isPattern(/^whsec_.+$/u)),
+  portalConfiguration: Schema.String.check(Schema.isPattern(/^bpc_[a-zA-Z0-9]+$/u)),
   checkout: Schema.Boolean,
   prices: Prices,
 });
@@ -53,6 +55,7 @@ export const stripeSettings = Effect.gen(function* () {
     transport: (url: URL, init: RequestInit) => fetch(url, init),
     live,
     webhookSecret: Redacted.make(settings.webhookSecret),
+    portalConfiguration: settings.portalConfiguration,
     checkout: settings.checkout,
     prices: settings.prices,
   };
@@ -86,6 +89,51 @@ export const stripeRequest = (
     },
     catch: () => new StripeUnavailable({ operation: path.split("?")[0] ?? "request" }),
   }).pipe(Effect.timeout("5 seconds"));
+
+// IDs alone cannot distinguish a valid price accidentally assigned to the wrong plan.
+export const checkoutPrice = Effect.fnUntraced(function* (
+  billing: StripeBilling,
+  plan: { readonly tier: "lite" | "full"; readonly interval: Interval },
+) {
+  const annual = plan.interval === "annual";
+  const prices = billing.prices;
+
+  const id =
+    plan.tier === "lite"
+      ? annual
+        ? prices.liteAnnual
+        : prices.liteMonthly
+      : annual
+        ? prices.fullAnnual
+        : prices.fullMonthly;
+
+  const cents = plans[plan.tier][plan.interval] * 100;
+
+  const expected = Schema.Struct({
+    id: Schema.Literal(id),
+    active: Schema.Literal(true),
+    livemode: Schema.Literal(billing.live),
+    currency: Schema.Literal("usd"),
+    billing_scheme: Schema.Literal("per_unit"),
+    unit_amount: Schema.Literal(cents),
+    unit_amount_decimal: Schema.NumberFromString.check(
+      Schema.makeFilter((value) => value === cents),
+    ),
+    tax_behavior: Schema.Literal("exclusive"),
+    transform_quantity: Schema.Null,
+    recurring: Schema.Struct({
+      interval: Schema.Literal(annual ? "year" : "month"),
+      interval_count: Schema.Literal(1),
+      usage_type: Schema.Literal("licensed"),
+    }),
+  });
+
+  yield* Schema.decodeUnknownEffect(expected)(yield* stripeRequest(billing, "prices/" + id)).pipe(
+    Effect.mapError(() => new StripeUnavailable({ operation: "verify checkout price" })),
+  );
+
+  return id;
+});
 
 const Subscription = Schema.Struct({
   id: Schema.NonEmptyString,

@@ -9,6 +9,7 @@ import { startStripeCheckout, stripeCustomer, syncStripeCustomer } from "./strip
 import { expect, test } from "bun:test";
 import { ConfigProvider, Effect, Redacted } from "effect";
 import {
+  checkoutPrice,
   stripeKey,
   stripeSettings,
   stripeSnapshot,
@@ -24,16 +25,22 @@ const prices = {
 };
 
 test("Stripe must match the Worker environment and every price must be distinct", async () => {
-  const load = (secretKey: string, fullAnnual = prices.fullAnnual) =>
+  const load = (
+    secretKey: string,
+    fullAnnual = prices.fullAnnual,
+    portalConfiguration = "bpc_1",
+    production = true,
+  ) =>
     Effect.runPromise(
       stripeSettings.pipe(
         Effect.provide(
           ConfigProvider.layer(
             ConfigProvider.fromUnknown({
-              JUNKYARD_PRODUCTION_WRITES: "true",
+              JUNKYARD_PRODUCTION_WRITES: String(production),
               [stripeKey]: JSON.stringify({
                 secretKey,
                 webhookSecret: "whsec_fixture",
+                portalConfiguration,
                 prices: { ...prices, fullAnnual },
                 checkout: false,
               }),
@@ -44,8 +51,12 @@ test("Stripe must match the Worker environment and every price must be distinct"
     );
 
   expect((await load("rk_live_fixture"))?.checkout).toBe(false);
+  expect((await load("rkcs_test_fixture", prices.fullAnnual, "bpc_1", false))?.live).toBe(false);
+  await expect(load("rkcs_test_fixture")).rejects.toThrow();
+  await expect(load("rkcs_live_fixture")).rejects.toThrow();
   await expect(load("sk_test_fixture")).rejects.toThrow();
   await expect(load("sk_live_fixture", prices.liteMonthly)).rejects.toThrow();
+  await expect(load("rk_live_fixture", prices.fullAnnual, "price_F1")).rejects.toThrow();
 });
 
 const subscription = (status: string, price = "price_F1") => ({
@@ -82,10 +93,62 @@ test("only recognized active or trialing Stripe prices grant access", async () =
 const billing = (transport: StripeBilling["transport"]): StripeBilling => ({
   token: Redacted.make("fixture"),
   webhookSecret: Redacted.make("whsec_fixture"),
+  portalConfiguration: "bpc_1",
   live: true,
   checkout: true,
   prices,
   transport,
+});
+
+const stripePrice = (id: string, unitAmount: number, interval: string) => ({
+  id,
+  active: true,
+  livemode: true,
+  billing_scheme: "per_unit",
+  currency: "usd",
+  unit_amount: unitAmount,
+  unit_amount_decimal: String(unitAmount),
+  transform_quantity: null,
+  tax_behavior: "exclusive",
+  recurring: { interval, interval_count: 1, usage_type: "licensed" },
+});
+
+test("checkout only uses the USD price and billing interval the buyer selected", async () => {
+  for (const [tier, interval, id, amount] of [
+    ["lite", "monthly", "price_L1", 300],
+    ["lite", "annual", "price_L2", 3000],
+    ["full", "monthly", "price_F1", 700],
+    ["full", "annual", "price_F2", 6000],
+  ] as const) {
+    const price = stripePrice(id, amount, interval === "monthly" ? "month" : "year");
+
+    const settings = billing(async (url) => {
+      expect(url.pathname).toBe("/v1/prices/" + id);
+
+      return Response.json(price);
+    });
+
+    expect(await Effect.runPromise(checkoutPrice(settings, { tier, interval }))).toBe(id);
+  }
+
+  const monthly = stripePrice("price_L1", 300, "month");
+
+  for (const change of [
+    { active: false },
+    { livemode: false },
+    { id: "price_F2" },
+    { currency: "eur" },
+    { unit_amount: 700 },
+    { unit_amount_decimal: "300.4" },
+    { tax_behavior: "inclusive" },
+    { recurring: { ...monthly.recurring, interval: "year" } },
+    { recurring: { ...monthly.recurring, interval_count: 2 } },
+  ]) {
+    const settings = billing(async () => Response.json({ ...monthly, ...change }));
+    await expect(
+      Effect.runPromise(checkoutPrice(settings, { tier: "lite", interval: "monthly" })),
+    ).rejects.toThrow();
+  }
 });
 
 test("webhooks authenticate raw bytes, timestamp and mode, then return only the customer ID", async () => {
@@ -134,6 +197,12 @@ test("bind before checkout, retry with the same key, reconcile access and stop a
     const headers = new Headers(init.headers);
     paths.push(url.pathname);
 
+    if (url.pathname === "/v1/prices/price_L2")
+      return Response.json(stripePrice("price_L2", 3000, "year"));
+
+    if (url.pathname === "/v1/prices/price_F2")
+      return Response.json(stripePrice("price_F2", 6000, "year"));
+
     if (url.pathname === "/v1/customers") {
       expect(fields.get("metadata[userId]")).toBe(user.id);
       expect(headers.get("idempotency-key")).toBe("junkyard-customer-user");
@@ -150,6 +219,17 @@ test("bind before checkout, retry with the same key, reconcile access and stop a
     expect(url.pathname).toBe("/v1/checkout/sessions");
     keys.push(headers.get("idempotency-key") ?? "");
     expect(fields.get("line_items[0][price]")).toBe("price_L2");
+    expect(fields.get("line_items[0][quantity]")).toBe("1");
+    expect(fields.get("mode")).toBe("subscription");
+    expect(fields.get("automatic_tax[enabled]")).toBe("true");
+    expect(fields.get("customer_update[address]")).toBe("auto");
+    expect(fields.get("allowed_payment_method_types[0]")).toBe("card");
+    expect(fields.get("success_url")).toBe(
+      "https://junkyardindex.com/api/dashboard/billing-return",
+    );
+    expect(fields.get("cancel_url")).toBe(
+      "https://junkyardindex.com/subscribe?tier=lite&interval=annual",
+    );
     expect(fields.get("customer")).toBe("cus_1");
     expect(fields.get("metadata[terms_version]")).toBe("current");
 
@@ -172,7 +252,12 @@ test("bind before checkout, retry with the same key, reconcile access and stop a
       expect(yield* startStripeCheckout(settings, user, plan, undefined, "current")).toBe(
         "https://checkout.stripe.com/test",
       );
-      expect(paths).toEqual(["/v1/customers", "/v1/subscriptions", "/v1/checkout/sessions"]);
+      expect(paths).toEqual([
+        "/v1/prices/price_L2",
+        "/v1/customers",
+        "/v1/subscriptions",
+        "/v1/checkout/sessions",
+      ]);
       expect((yield* stripeCustomer(user.id))?.customer_id).toBe("cus_1");
       yield* startStripeCheckout(settings, user, plan, "cus_1", "current");
       expect(keys[0]).toBeTruthy();

@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { type StripeBilling, stripeRequest, stripeSnapshot, StripeUnavailable } from "./stripe.ts";
+import {
+  checkoutPrice,
+  type StripeBilling,
+  stripeRequest,
+  stripeSnapshot,
+  StripeUnavailable,
+} from "./stripe.ts";
 
 const Binding = Schema.Struct({
   customer_id: Schema.NonEmptyString,
@@ -102,6 +108,8 @@ export const startStripeCheckout = Effect.fnUntraced(function* (
 
   if (!billing.checkout) return null;
 
+  const price = yield* checkoutPrice(billing, plan);
+
   if (!existingId) {
     const created = yield* Schema.decodeUnknownEffect(
       Schema.Struct({
@@ -132,18 +140,6 @@ export const startStripeCheckout = Effect.fnUntraced(function* (
   const id = customer.customer_id;
 
   if ((yield* syncStripeCustomer(billing, id)) !== "none") return null;
-
-  const annual = plan.interval === "annual";
-  const prices = billing.prices;
-
-  const price =
-    plan.tier === "lite"
-      ? annual
-        ? prices.liteAnnual
-        : prices.liteMonthly
-      : annual
-        ? prices.fullAnnual
-        : prices.fullMonthly;
 
   // Persist before calling Checkout. Concurrent attempts and ambiguous network
   // failures reuse the same key and expiry, even if the first response was lost.
