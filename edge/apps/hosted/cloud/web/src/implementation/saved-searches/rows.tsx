@@ -124,7 +124,7 @@ export function SavedRows({
                     );
                   })}
                   {model.tier !== "full" && <a href="/pricing">Get alerts with Full</a>}
-                  <a href="/settings/notifications">Notification setup</a>
+                  {fromSearch && <a href="/settings/searches">Manage alert settings</a>}
                 </details>
               )}
               <a
