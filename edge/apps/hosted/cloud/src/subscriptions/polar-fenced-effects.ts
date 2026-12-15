@@ -46,6 +46,12 @@ export const applyFencedBillingChanges = Effect.fnUntraced(function* (
     if (completed.length !== 1)
       return yield* conflict("The checkout binding changed during fenced replay.");
   } else if (tier !== "full") {
+    // A delayed event for a retired Polar plan must not switch off Stripe alerts.
+    const [stripe] =
+      yield* sql`SELECT 1 FROM billing.stripe_customer WHERE user_id=${event.externalId}`;
+
+    if (stripe) return;
+
     const ambiguous =
       yield* sql`SELECT 1 FROM alerts.search_notification_intent WHERE user_id=${event.externalId}
       AND delivered_at IS NULL AND cancelled_at IS NULL AND (status<>'pending' OR attempts>0 OR claim_token IS NOT NULL) LIMIT 1`;

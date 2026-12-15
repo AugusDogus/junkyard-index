@@ -1,3 +1,4 @@
+import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 
 export const sandboxBillingKey = "PARALLEL_POLAR_SANDBOX_READ";
@@ -28,6 +29,8 @@ const subscriptions = Schema.Struct({
 });
 
 export type BillingOverview =
+  | "stripe-checkout"
+  | "checkout-paused"
   | "none"
   | "active-lite"
   | "active-full"
@@ -43,6 +46,7 @@ export const readBillingOverview = Effect.fnUntraced(function* (
   userId: string,
   secret: Redacted.Redacted<string>,
   read: (url: URL, init: RequestInit) => Promise<Response> = fetch,
+  purpose: "overview" | "stripe-checkout" = "overview",
 ): Effect.fn.Return<BillingOverview, BillingUnavailable | Schema.SchemaError> {
   const catalog = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Catalog))(
     Redacted.value(secret),
@@ -69,7 +73,17 @@ export const readBillingOverview = Effect.fnUntraced(function* (
           signal,
         });
 
-        if (allowNotFound && response.status === 404) return null;
+        if (allowNotFound && response.status === 404) {
+          // A first-time Polar user can browse plans without a customer record.
+          // Switching providers still requires a verified absence and a checkout search.
+          if (purpose === "overview") return undefined;
+          if (
+            Schema.is(Schema.Struct({ error: Schema.Literal("ResourceNotFound") }))(
+              await response.json(),
+            )
+          )
+            return { active_subscriptions: [] };
+        }
 
         if (!response.ok) throw new BillingUnavailable();
 
@@ -83,7 +97,7 @@ export const readBillingOverview = Effect.fnUntraced(function* (
     true,
   );
 
-  if (rawState === null) return "none";
+  if (rawState === undefined) return "none";
 
   const state = yield* Schema.decodeUnknownEffect(customer)(rawState);
 
@@ -96,6 +110,19 @@ export const readBillingOverview = Effect.fnUntraced(function* (
   const params = new URLSearchParams({ external_customer_id: userId, limit: "100" });
 
   for (const id of ids) params.append("product_id", id);
+
+  if (purpose === "stripe-checkout") {
+    const open = new URLSearchParams(params);
+    open.append("status", "open");
+    open.append("status", "confirmed");
+
+    const checkouts = yield* Schema.decodeUnknownEffect(
+      Schema.Struct({ items: Schema.Array(Schema.Unknown) }),
+    )(yield* get("/v1/checkouts/?" + open));
+
+    if (checkouts.items.length) return "unavailable";
+  }
+
   let attention = false;
 
   for (let page = 1; ; page++) {
@@ -131,23 +158,26 @@ function invalidateBillingOverviewCache(userId: string): void {
   overviewCache.delete(userId);
 }
 
-export const sandboxBillingOverview = (userId: string) =>
+export const polarOverview = (
+  userId: string,
+  purpose: "overview" | "stripe-checkout" = "overview",
+) =>
   Effect.gen(function* () {
     const now = Date.now();
     const cached = overviewCache.get(userId);
 
-    if (cached && cached.expiresAt > now) return cached.value;
+    if (purpose === "overview" && cached && cached.expiresAt > now) return cached.value;
 
     const secret = yield* sandboxBilling;
 
     if (Option.isNone(secret)) return "unavailable" as const;
 
-    const value = yield* readBillingOverview(userId, secret.value).pipe(
+    const value = yield* readBillingOverview(userId, secret.value, fetch, purpose).pipe(
       Effect.timeout("5 seconds"),
       Effect.catch(() => Effect.succeed("unavailable" as const)),
     );
 
-    if (value !== "unavailable") {
+    if (purpose === "overview" && value !== "unavailable") {
       if (overviewCache.size >= OVERVIEW_CACHE_MAX_ENTRIES) overviewCache.clear();
       overviewCache.set(userId, { value, expiresAt: now + OVERVIEW_CACHE_TTL_MS });
     }
@@ -167,8 +197,6 @@ const OpenCheckouts = Schema.Struct({
     }),
   ),
 });
-
-const TERMS_VERSION = "2026-08-24";
 
 export const createBillingCheckout = Effect.fnUntraced(function* (
   user: { readonly id: string; readonly email: string },
@@ -258,7 +286,7 @@ export const createBillingCheckout = Effect.fnUntraced(function* (
           success_url: "https://junkyardindex.com/api/billing/checkout-return",
           return_url: "https://junkyardindex.com/subscribe?" + returnParams,
           metadata: {
-            terms_version: TERMS_VERSION,
+            terms_version: AuthPage.termsVersion,
             terms_accepted_at: new Date().toISOString(),
           },
         }),

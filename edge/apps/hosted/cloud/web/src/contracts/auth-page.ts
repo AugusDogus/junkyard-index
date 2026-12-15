@@ -117,7 +117,7 @@ export const AuthPage = {
   site,
   documentUrl,
   discordAuthorization,
-  termsVersion: "2026-08-24",
+  termsVersion: "2026-12-15",
 } as const;
 
 export type AuthPage = Page;

@@ -42,10 +42,16 @@ export type ViewerService = {
   readonly handleAuthBuffered: (
     request: SerializedRequest,
   ) => Effect.Effect<SerializedResponse, RpcCallError>;
+  readonly stripeWebhook: (
+    body: ArrayBuffer,
+    signature: string,
+  ) => Effect.Effect<number, RpcCallError>;
+  readonly checkoutReturn: (cookie: string) => Effect.Effect<boolean | null, RpcCallError>;
   readonly createCheckout: (
     cookie: string,
     tier: "lite" | "full",
     interval: "monthly" | "annual",
+    provider: "stripe" | "polar",
   ) => Effect.Effect<
     { readonly status: 200; readonly url: string } | { readonly status: 401 | 503 },
     RpcCallError

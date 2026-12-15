@@ -34,8 +34,8 @@ import { buyerTelemetryResponse } from "./telemetry/posthog.ts";
 import { buyerTelemetry, telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
-import { Clock, Effect, Option, Predicate, Schema } from "effect";
-import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import { ByteSize, Clock, Effect, Option, Predicate, Schema } from "effect";
+import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { getSessionCookie } from "better-auth/cookies";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { Slug } from "@junkyard-index/inventory/slug";
@@ -206,6 +206,43 @@ const serve = Effect.fnUntraced(function* (
     return serializedResponseToHttp(authResponse);
   }
 
+  if (productionWrites && path === "/api/webhooks/stripe") {
+    if (request.method !== "POST")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "POST" } });
+
+    const signature = request.headers["stripe-signature"];
+
+    if (!signature) return HttpServerResponse.empty({ status: 400 });
+
+    const body = yield* request.arrayBuffer.pipe(
+      Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.mebibytes(1)),
+      Effect.option,
+    );
+
+    if (Option.isNone(body)) return HttpServerResponse.empty({ status: 400 });
+
+    return HttpServerResponse.empty({
+      status: yield* account.stripeWebhook(body.value, signature),
+    });
+  }
+
+  if (productionWrites && path === "/api/dashboard/billing-return") {
+    if (request.method !== "GET")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
+
+    const cookie = sessionCookie(request.headers.cookie);
+    const paid = cookie ? yield* account.checkoutReturn(cookie) : null;
+
+    const location =
+      paid === null
+        ? "/auth/sign-in?returnTo=%2Fapi%2Fdashboard%2Fbilling-return"
+        : paid
+          ? "/settings/searches?checkout=success"
+          : "/settings/searches";
+
+    return HttpServerResponse.empty({ status: 303, headers: { location } });
+  }
+
   if (productionWrites && path === "/api/dashboard/billing-checkout") {
     if (request.method !== "POST")
       return HttpServerResponse.empty({ status: 405, headers: { allow: "POST" } });
@@ -220,6 +257,8 @@ const serve = Effect.fnUntraced(function* (
     const plan = Option.flatMap(body, (raw) =>
       Schema.decodeUnknownOption(
         Schema.Struct({
+          provider: Schema.Literals(["stripe", "polar"]),
+          termsVersion: Schema.Literal(AuthPage.termsVersion),
           tier: Schema.Literals(["lite", "full"]),
           interval: Schema.Literals(["monthly", "annual"]),
         }),
@@ -228,7 +267,12 @@ const serve = Effect.fnUntraced(function* (
 
     if (Option.isNone(plan)) return HttpServerResponse.empty({ status: 400 });
 
-    const checkout = yield* account.createCheckout(cookie, plan.value.tier, plan.value.interval);
+    const checkout = yield* account.createCheckout(
+      cookie,
+      plan.value.tier,
+      plan.value.interval,
+      plan.value.provider,
+    );
 
     return checkout.status === 200
       ? yield* HttpServerResponse.json({ url: checkout.url })

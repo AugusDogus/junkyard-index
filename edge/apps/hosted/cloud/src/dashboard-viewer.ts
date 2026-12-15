@@ -30,6 +30,8 @@ export const resolveSearchViewer = Effect.fnUntraced(function* (
     case null:
       return "guest";
     case "none":
+    case "stripe-checkout":
+    case "checkout-paused":
     case "needs_attention":
       return "free";
     case "active-lite":
