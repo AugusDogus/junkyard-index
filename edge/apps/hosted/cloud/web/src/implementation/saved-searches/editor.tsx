@@ -220,7 +220,10 @@ export function SavedEditor({
                     Discord alerts
                   </label>
                   {!model.discordReady && (
-                    <a href="/settings/notifications">Set up Discord in notification settings</a>
+                    <p>
+                      Connect Discord at sign-in and install the Junkyard Index Discord app to
+                      enable Discord alerts.
+                    </p>
                   )}
                 </>
               )}

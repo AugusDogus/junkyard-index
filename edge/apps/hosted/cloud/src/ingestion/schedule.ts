@@ -5,7 +5,35 @@ export const MAX_ATTEMPTS_PER_DAY = 3;
 export const MAX_CHECKPOINT_ATTEMPTS_PER_DAY = 24;
 export const RETRY_DELAY_MS = 2 * 60 * 60 * 1000;
 export const CHECKPOINT_RESUME_DELAY_MS = 60 * 1000;
+export const IN_FLIGHT_CONFLICT_WINDOW_MS = 20 * 60 * 1000;
 export const CHECKPOINT_RESUME_ERROR = "Pass soft deadline reached; checkpoint saved for resume.";
+
+/**
+ * Sources that share an upstream origin/rate-limit backend across separate
+ * container instances (mirroring `src/server/ingestion/source-host-claims.ts`).
+ * Sources in the same group must never run concurrently in different container
+ * pool lanes or across overlapping cron ticks.
+ */
+const SHARED_ORIGIN_GROUP_BY_SOURCE: Readonly<Partial<Record<IngestionSource, string>>> = {
+  vinplus: "vinplus",
+  joliet: "vinplus",
+  littleton: "vinplus",
+  pickers: "vinplus",
+  pipes: "vinplus",
+  uwrench: "vinplus",
+  heavytruckparts: "heavytruckparts",
+  cstruck: "heavytruckparts",
+  dutchers: "heavytruckparts",
+  aviation: "urg:aws",
+  calton: "urg:aws",
+  scotts: "urg:aws",
+  central: "urg:aws-2",
+  jimsimport: "urg:aws-2",
+};
+
+function sharedOriginGroup(source: IngestionSource): string | null {
+  return SHARED_ORIGIN_GROUP_BY_SOURCE[source] ?? null;
+}
 
 const CHECKPOINT_COOLDOWN_RE = /^Pass cooldown saved; checkpoint resumes after (\d+) ms\.$/;
 
@@ -94,6 +122,21 @@ export function dueSources(params: {
   readonly nowMs: number;
 }): readonly IngestionSource[] {
   const bySource = new Map(params.days.map((day) => [day.source, day]));
+  const activeSharedGroups = new Set<string>();
+
+  for (const day of params.days) {
+    if (
+      !day.published &&
+      !day.validationRejected &&
+      day.lastStartedAt !== null &&
+      day.lastCompletedAt === null &&
+      params.nowMs - day.lastStartedAt < IN_FLIGHT_CONFLICT_WINDOW_MS
+    ) {
+      const group = sharedOriginGroup(day.source);
+
+      if (group !== null) activeSharedGroups.add(group);
+    }
+  }
 
   const priorityOf = (day: IngestionSourceDay | undefined): number => {
     if (day && isCheckpointResume(day)) return 0;
@@ -104,6 +147,9 @@ export function dueSources(params: {
   return params.enabledSources
     .filter((source) => {
       if (params.pausedSources.has(source)) return false;
+      const group = sharedOriginGroup(source);
+
+      if (group !== null && activeSharedGroups.has(group)) return false;
       const day = bySource.get(source);
 
       if (!day) return true;
@@ -154,6 +200,39 @@ export function selectPassBatch(params: {
   const nonLarge = params.due.filter((source) => !params.largeSources.has(source));
 
   return params.maxSources === undefined ? nonLarge : nonLarge.slice(0, params.maxSources);
+}
+
+/**
+ * Partition a pass batch across container pool lanes while keeping sources
+ * that share an upstream origin backend in the same lane so they run
+ * serially instead of tripping shared rate limits across containers.
+ */
+export function partitionPassLanes(
+  batch: readonly IngestionSource[],
+  concurrency: number,
+): readonly (readonly IngestionSource[])[] {
+  const laneCount = Math.max(1, Math.floor(concurrency));
+  const lanes: IngestionSource[][] = Array.from({ length: laneCount }, () => []);
+  const groupLane = new Map<string, number>();
+
+  for (const source of batch) {
+    const group = sharedOriginGroup(source);
+    let targetLane = group !== null ? groupLane.get(group) : undefined;
+
+    if (targetLane === undefined) {
+      targetLane = 0;
+
+      for (let index = 1; index < lanes.length; index += 1) {
+        if ((lanes[index]?.length ?? 0) < (lanes[targetLane]?.length ?? 0)) targetLane = index;
+      }
+
+      if (group !== null) groupLane.set(group, targetLane);
+    }
+
+    lanes[targetLane]?.push(source);
+  }
+
+  return lanes;
 }
 
 export function nextRetryAt(params: {

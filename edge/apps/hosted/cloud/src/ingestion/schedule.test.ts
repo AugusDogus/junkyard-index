@@ -6,10 +6,12 @@ import {
   CHECKPOINT_RESUME_ERROR,
   dueSources,
   formatCheckpointCooldownError,
+  IN_FLIGHT_CONFLICT_WINDOW_MS,
   MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   nextRetryAt,
   parseEnabledSources,
+  partitionPassLanes,
   passComplete,
   RETRY_DELAY_MS,
   selectPassBatch,
@@ -260,4 +262,52 @@ test("dueSources honors checkpoint cooldown duration before resuming a 429-pause
       nowMs: T0 + 10_000 + 300_000,
     }),
   ).toEqual(["whitebradstreet"]);
+});
+
+test("partitionPassLanes serializes shared-origin sources in the same lane while keeping unrelated sources parallel", () => {
+  const lanes = partitionPassLanes(
+    ["pickers", "joliet", "aero", "uwrench", "calton", "scotts", "budget"],
+    2,
+  );
+
+  expect(lanes).toHaveLength(2);
+  const pickersLane = lanes.findIndex((lane) => lane.includes("pickers"));
+  expect(lanes[pickersLane]).toContain("joliet");
+  expect(lanes[pickersLane]).toContain("uwrench");
+
+  const caltonLane = lanes.findIndex((lane) => lane.includes("calton"));
+  expect(lanes[caltonLane]).toContain("scotts");
+
+  // Unrelated sources still balance across both lanes.
+  expect(lanes[0]?.length).toBeGreaterThan(0);
+  expect(lanes[1]?.length).toBeGreaterThan(0);
+});
+
+test("dueSources defers shared-origin peers while a peer is actively in flight within the conflict window", () => {
+  const paused = new Set<string>();
+
+  const inFlight = dayRow({
+    source: "pickers",
+    lastStartedAt: T0,
+    lastCompletedAt: null,
+  });
+
+  expect(
+    dueSources({
+      days: [inFlight],
+      enabledSources: ["pickers", "joliet", "uwrench", "aero"],
+      pausedSources: paused,
+      nowMs: T0 + 5 * 60_000,
+    }),
+  ).toEqual(["aero"]);
+
+  // Once an unresolved start ages past the conflict window, peers are unblocked.
+  expect(
+    dueSources({
+      days: [inFlight],
+      enabledSources: ["pickers", "joliet", "aero"],
+      pausedSources: paused,
+      nowMs: T0 + IN_FLIGHT_CONFLICT_WINDOW_MS,
+    }),
+  ).toEqual(["joliet", "aero"]);
 });

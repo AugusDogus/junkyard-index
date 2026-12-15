@@ -1,4 +1,4 @@
-import { Clock, Config, Effect, Result } from "effect";
+import { Clock, Config, Effect, Option, Result } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { readPausedSources } from "../source-pause.ts";
 import { readAlertHealth } from "./alerts.ts";
@@ -22,9 +22,15 @@ export const statusResponse = (path: StatusPath) =>
     const now = yield* Clock.currentTimeMillis;
 
     if (path.kind === "alerts") {
-      const enabled = yield* Config.Boolean("JUNKYARD_CUSTOMER_ALERTS_ENABLED").pipe(
-        Config.withDefault(false),
+      const explicitEnabled = yield* Config.option(
+        Config.Boolean("JUNKYARD_CUSTOMER_ALERTS_ENABLED"),
       );
+
+      const alertMode = yield* Config.String("ALERT_DELIVERY_MODE").pipe(
+        Config.withDefault("capture"),
+      );
+
+      const enabled = Option.getOrElse(explicitEnabled, () => alertMode === "live");
 
       const body = yield* readAlertHealth(now, enabled);
 

@@ -41,7 +41,11 @@ export const readAlertHealth = (now: number, enabled: boolean) =>
       ]),
     )(
       yield* sql`SELECT
-      (SELECT max(day) FROM alerts.search_alert_check WHERE status='complete') AS "lastCompletedDay",
+      (SELECT max(day) FROM (
+        SELECT day FROM alerts.search_alert_check WHERE status='complete'
+        UNION ALL
+        SELECT day FROM alerts.inbox_check WHERE status='complete'
+      ) completed) AS "lastCompletedDay",
       EXISTS(SELECT 1 FROM alerts.transfer_generation WHERE singleton) AS transferred`,
     );
 
@@ -57,8 +61,12 @@ export const readAlertHealth = (now: number, enabled: boolean) =>
     const checks = yield* Schema.decodeUnknownEffect(
       Schema.Array(Schema.Struct({ day: Schema.String })),
     )(
-      yield* sql`SELECT day FROM alerts.search_alert_check
-        WHERE started_at <= ${new Date(now - 2 * hour)}
+      yield* sql`SELECT day FROM (
+          SELECT day, started_at AS began_at FROM alerts.search_alert_check
+          UNION ALL
+          SELECT day, last_progress_at AS began_at FROM alerts.inbox_check
+        ) checks
+        WHERE began_at <= ${new Date(now - 2 * hour)}
         AND (day=${yesterday} OR (day=${today} AND ${now >= todayStart + 13 * hour}))
         ORDER BY day DESC LIMIT 1`,
     );
@@ -78,7 +86,24 @@ export const readAlertHealth = (now: number, enabled: boolean) =>
         }),
       ]),
     )(
-      yield* sql`SELECT count(*)::int AS created,
+      yield* sql`WITH all_intents AS (
+          SELECT channel, user_id, status, attempts, last_error, created_at
+          FROM alerts.search_notification_intent
+          UNION ALL
+          SELECT i.channel, i.user_id,
+            coalesce(s.status, 'pending') AS status,
+            coalesce(s.attempts, 0) AS attempts,
+            s.reason AS last_error,
+            i.created_at
+          FROM alerts.inbox_intent i
+          LEFT JOIN alerts.inbox_state s USING (saved_search_id, publication_sequence, channel)
+          WHERE NOT EXISTS (
+            SELECT 1 FROM alerts.search_notification_intent l
+            WHERE (l.saved_search_id, l.publication_sequence, l.channel) =
+                  (i.saved_search_id, i.publication_sequence, i.channel)
+          )
+        )
+        SELECT count(*)::int AS created,
         count(*) FILTER (WHERE status='delivered')::int AS delivered,
         count(*) FILTER (WHERE status IN ('pending','sending','retry'))::int AS outstanding,
         count(*) FILTER (WHERE status='cancelled' AND last_error IN ${sql.in([...intended, ...operator])})::int AS cancelled,
@@ -86,12 +111,27 @@ export const readAlertHealth = (now: number, enabled: boolean) =>
         count(DISTINCT user_id) FILTER (WHERE status!='cancelled' OR last_error IS NULL OR last_error NOT IN ${sql.in(operator)})::int AS recipients,
         count(*) FILTER (WHERE status NOT IN ('pending','sending','retry','delivered','cancelled')
           OR (status='cancelled' AND (last_error IS NULL OR last_error NOT IN ${sql.in([...intended, ...operator])})))::int AS dropped
-        FROM alerts.search_notification_intent WHERE created_at >= ${since}`,
+        FROM all_intents WHERE created_at >= ${since}`,
     );
 
     const failingSends = yield* Schema.decodeUnknownEffect(Failures)(
-      yield* sql`SELECT channel,count(*)::int AS intents,count(DISTINCT user_id)::int AS recipients
-        FROM alerts.search_notification_intent
+      yield* sql`WITH all_intents AS (
+          SELECT channel, user_id, status, attempts
+          FROM alerts.search_notification_intent
+          UNION ALL
+          SELECT i.channel, i.user_id,
+            coalesce(s.status, 'pending') AS status,
+            coalesce(s.attempts, 0) AS attempts
+          FROM alerts.inbox_intent i
+          LEFT JOIN alerts.inbox_state s USING (saved_search_id, publication_sequence, channel)
+          WHERE NOT EXISTS (
+            SELECT 1 FROM alerts.search_notification_intent l
+            WHERE (l.saved_search_id, l.publication_sequence, l.channel) =
+                  (i.saved_search_id, i.publication_sequence, i.channel)
+          )
+        )
+        SELECT channel,count(*)::int AS intents,count(DISTINCT user_id)::int AS recipients
+        FROM all_intents
         WHERE (status='retry' AND attempts>=3) OR (status='sending' AND attempts>=4)
         GROUP BY channel ORDER BY channel`,
     );

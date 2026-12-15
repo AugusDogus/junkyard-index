@@ -262,6 +262,7 @@ const serve = Effect.fnUntraced(function* (
         route === "/api/unsubscribe-all" ||
         route === "/subscribe" ||
         route === "/settings" ||
+        route === "/settings/notifications" ||
         route === "/settings/searches" ||
         /^\/saved-searches\/[^/]+\/edit$/u.test(route) ||
         AuthPage.fromPath(route) !== null);
@@ -341,7 +342,7 @@ const serve = Effect.fnUntraced(function* (
     return yield* HttpServerResponse.json(cookie ? yield* account.mapPreference(cookie) : null);
   }
 
-  if (path === "/settings")
+  if (path === "/settings" || path === "/settings/notifications")
     return HttpServerResponse.empty({ status: 307, headers: { location: "/settings/searches" } });
 
   const protectedPage = protectedRoute(url);

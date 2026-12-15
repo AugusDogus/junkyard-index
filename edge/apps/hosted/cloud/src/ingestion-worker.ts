@@ -29,6 +29,7 @@ import {
   dueSources,
   nextRetryAt,
   parseEnabledSources,
+  partitionPassLanes,
   passComplete,
   selectPassBatch,
   selectPassSources,
@@ -145,12 +146,10 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     explicitRequest: params.requestedSources !== undefined,
   });
 
-  // Partition into fixed container pool lanes (pool-0..pool-3) so all 90
-  // sources reuse the same 4 warm container instances without hitting
-  // Cloudflare Container maxInstances limits.
-  const lanes = Array.from({ length: CONTAINER_CONCURRENCY }, (_, lane) =>
-    batch.filter((_, index) => index % CONTAINER_CONCURRENCY === lane),
-  );
+  // Partition into fixed container pool lanes (pool-0..pool-1) so warm
+  // containers are reused and sources sharing an upstream backend (e.g.
+  // VinPlus Cloud Run or URG AWS) run serially inside one lane.
+  const lanes = partitionPassLanes(batch, CONTAINER_CONCURRENCY);
 
   const laneResults = yield* Effect.forEach(
     lanes,
