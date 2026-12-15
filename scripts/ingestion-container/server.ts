@@ -9,6 +9,10 @@ import {
 import type { fetchDurableSourceChunk } from "../../src/server/ingestion/durable-source-fetch";
 import type { FetchedDurableSourceChunk } from "../../src/server/ingestion/durable-ingestion-types";
 import { IngestionSnapshotStore } from "../../src/server/ingestion/ingestion-snapshot-store";
+import { ProviderChunkClock } from "../../src/server/ingestion/provider-chunk-clock";
+
+const DEFAULT_DEFERRAL_DELAY_MS = 5 * 60_000;
+const MIN_DEFERRAL_DELAY_MS = 60_000;
 
 async function loadDefaultFetcher(): Promise<typeof fetchDurableSourceChunk> {
   const mod = await import("../../src/server/ingestion/durable-source-fetch");
@@ -67,7 +71,38 @@ export async function handleChunkRequest(
           );
 
   const runFetch = fetcher ?? (await loadDefaultFetcher());
-  const chunk = await runFetch(cursor as never);
+  let chunk: FetchedDurableSourceChunk<typeof source>;
+  try {
+    chunk = await runFetch(cursor as never);
+  } catch (cause) {
+    const deferral = ProviderChunkClock.deferralOf(cause);
+    if (!deferral) throw cause;
+    const cooldown = ProviderChunkClock.cooldownOf(deferral);
+    const retryAfterMs = Math.max(
+      MIN_DEFERRAL_DELAY_MS,
+      cooldown?.delayMs ?? DEFAULT_DEFERRAL_DELAY_MS,
+      cooldown?.retryAfterMs ?? 0,
+    );
+    return {
+      source,
+      status: "paused" as const,
+      terminal: false,
+      cursor,
+      pagesProcessed: 0,
+      raw: 0,
+      processed: 0,
+      rejected: 0,
+      duplicateVehicles: 0,
+      vehicles: [],
+      yards: [],
+      observedVins: [],
+      errors: [],
+      ...(payload.checkpointState !== undefined
+        ? { checkpointState: payload.checkpointState }
+        : {}),
+      retryAfterMs,
+    };
+  }
 
   let nextCursor = chunk.cursor;
   let checkpointStatePersisted = false;

@@ -117,6 +117,10 @@ export default Api.make(
       Effect.orDie,
     );
 
+    const customerAlertsEnabled = yield* Config.option(
+      Config.NonEmptyString("JUNKYARD_CUSTOMER_ALERTS_ENABLED"),
+    ).pipe(Effect.orDie);
+
     const resendApiKey = yield* Config.option(Config.Redacted("RESEND_API_KEY")).pipe(Effect.orDie);
 
     const resendFromEmail = yield* Config.option(Config.NonEmptyString("RESEND_FROM_EMAIL")).pipe(
@@ -143,6 +147,9 @@ export default Api.make(
       ...(Option.isSome(webhook) ? { [sandboxWebhookKey]: webhook.value } : undefined),
       ...(Option.isSome(liveWebhook) ? { [livePolarWebhookKey]: liveWebhook.value } : undefined),
       ...(Option.isSome(alertMode) ? { ALERT_DELIVERY_MODE: alertMode.value } : undefined),
+      ...(Option.isSome(customerAlertsEnabled)
+        ? { JUNKYARD_CUSTOMER_ALERTS_ENABLED: customerAlertsEnabled.value }
+        : undefined),
       ...(Option.isSome(resendApiKey) ? { RESEND_API_KEY: resendApiKey.value } : undefined),
       ...(Option.isSome(resendFromEmail)
         ? { RESEND_FROM_EMAIL: resendFromEmail.value }

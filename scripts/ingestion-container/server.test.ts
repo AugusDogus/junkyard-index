@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import { INGESTION_SOURCES } from "../../src/lib/ingestion-source";
 import { IngestionSnapshotStore } from "../../src/server/ingestion/ingestion-snapshot-store";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+  ProviderRefusedDeferred,
+} from "../../src/server/ingestion/provider-chunk-clock";
+import { ProviderFailure } from "../../src/server/ingestion/provider-failure";
 import { createIngestionContainerHandler } from "./server";
 
 test("health endpoint advertises all 94 production ingestion sources", async () => {
@@ -196,4 +202,92 @@ test("cursor.retryAt deferrals like whitebradstreet propagate retryAfterMs", asy
   const body = (await response.json()) as { retryAfterMs?: number };
   expect(body.retryAfterMs).toBeGreaterThan(60_000);
   expect(body.retryAfterMs).toBeLessThanOrEqual(120_000);
+});
+
+test("ProviderRefusedDeferred errors (e.g. VinPlus 429 or URG 20s timeout) return a paused cooldown checkpoint instead of HTTP 500", async () => {
+  const cursor = {
+    source: "pickers",
+    version: 2,
+    phase: "yard",
+    siteCode: "pickers-texarkana",
+    cursor: { source: "pickers", version: 1, phase: "start" },
+  };
+  const checkpointState = { marker: "preserved" };
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: async () => {
+      throw new ProviderRefusedDeferred({
+        failure: new ProviderFailure({
+          context: "Pickers https://inventory-search-api-581547763015.us-central1.run.app/searchVehicleHttp",
+          fault: { kind: "rate-limited", status: 429, retryAfterMs: 120_000 },
+        }),
+        cooldown: { delayMs: 10 * 60_000, doubling: false, limitMs: 30 * 60_000 },
+      });
+    },
+  });
+
+  const response = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: { authorization: "Bearer test-secret" },
+      body: JSON.stringify({
+        source: "pickers",
+        day: "2026-12-15",
+        runId: "pk-1",
+        cursor,
+        checkpointState,
+      }),
+    }),
+  );
+
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as {
+    source: string;
+    status: string;
+    terminal: boolean;
+    cursor: unknown;
+    checkpointState?: unknown;
+    retryAfterMs?: number;
+  };
+  expect(body.source).toBe("pickers");
+  expect(body.status).toBe("paused");
+  expect(body.terminal).toBe(false);
+  expect(body.cursor).toEqual(cursor);
+  expect(body.checkpointState).toEqual(checkpointState);
+  expect(body.retryAfterMs).toBe(10 * 60_000);
+});
+
+test("deferrals without an explicit cooldown fall back to the 5-minute default cooldown", async () => {
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: async () => {
+      throw new ProviderNotReadyDeferred({
+        provider: "Littleton",
+        detail: "SiteGround bot challenge.",
+      });
+    },
+  });
+
+  const response = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: { authorization: "Bearer test-secret" },
+      body: JSON.stringify({
+        source: "littleton",
+        day: "2026-12-15",
+        runId: "lt-1",
+      }),
+    }),
+  );
+
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as {
+    status: string;
+    retryAfterMs?: number;
+    cursor: { source: string };
+  };
+  expect(body.status).toBe("paused");
+  expect(body.retryAfterMs).toBe(5 * 60_000);
+  expect(body.cursor.source).toBe("littleton");
+  expect(ProviderChunkClock.deferralOf(new Error("boom"))).toBeNull();
 });
