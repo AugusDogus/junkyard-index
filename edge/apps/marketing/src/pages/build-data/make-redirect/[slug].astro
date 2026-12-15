@@ -15,6 +15,6 @@ const { title, description } = describeMake(page);
 ---
 <!doctype html>
 <html lang="en">
-  <head><SiteHead pageTitle={title} socialTitle={title} {description} canonicalPath={"/cars/" + page.slug} noIndexFollow={!page.indexable} /></head>
+  <head><SiteHead pageTitle={title} socialTitle={title} {description} canonicalPath={"/cars/" + page.slug} robots={page.indexable ? "index, follow" : "noindex, follow"} /></head>
   <body></body>
 </html>

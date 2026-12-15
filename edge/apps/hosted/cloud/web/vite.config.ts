@@ -31,12 +31,14 @@ export default defineConfig(({ command }) => ({
         entry: "implementation/router.tsx",
       },
       client: { entry: "client.tsx" },
-      server: { entry: "server.ts" },
+      server: { entry: "server.ts", build: { inlineCss: true } },
     }),
     relativeRouteFiles(),
     react(),
     tailwindcss(),
   ],
+  // A single stylesheet keeps hydration from fetching the CSS already in the search document.
+  build: { cssCodeSplit: false },
   environments: {
     ssr: {
       resolve:

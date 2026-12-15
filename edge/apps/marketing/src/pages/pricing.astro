@@ -6,6 +6,11 @@ import { plans } from "../components/pricing/plans.ts";
 
 const description = `Search salvage yard inventory free with year range and distance radius filters, upgrade to Lite ($${plans.lite.monthly}/mo) for state, yard and power filters and saved searches, or Full ($${plans.full.monthly}/mo) for email and Discord alerts on new matches.`;
 ---
+<script>
+  import { startPricingTelemetry } from "../components/pricing/pricing-telemetry.ts";
+
+  startPricingTelemetry();
+</script>
 <PublicLayout mainClass="shell flex-1 py-16 sm:py-24" returnPath="/pricing">
   <SiteHead slot="head" pageTitle="Pricing" canonicalPath="/pricing" description={description} />
   <div>

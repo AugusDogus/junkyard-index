@@ -1,8 +1,9 @@
 import { ModelRoutes, resolveModel } from "@junkyard-index/inventory/model-route";
+import { Slug } from "@junkyard-index/inventory/slug";
 import { Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 
-import { SiteAssetUnavailable, fetchSiteAsset, unreservedSegment } from "./make-page-route.ts";
+import { SiteAssetUnavailable, fetchSiteAsset } from "./make-page-route.ts";
 
 export const serveModelPage = Effect.fnUntraced(function* (
   assets: { fetch(request: Request): Promise<Response> },
@@ -11,8 +12,8 @@ export const serveModelPage = Effect.fnUntraced(function* (
   rawModel: string,
   method: string,
 ) {
-  const make = unreservedSegment(rawMake);
-  const model = unreservedSegment(rawModel);
+  const make = Slug.decodeUnreserved(rawMake);
+  const model = Slug.decodeUnreserved(rawModel);
   const path = "/cars/" + make + "/" + model;
 
   if (/^\/cars\/[a-z0-9]+(?:-[a-z0-9]+)*\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(path)) {
