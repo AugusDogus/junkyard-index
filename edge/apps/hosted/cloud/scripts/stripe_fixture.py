@@ -21,6 +21,7 @@ def stripe_fixture(database_socket, signer):
         polar = {"production": True, "token": "fixture", "liteMonthly": "lt-month",
                  "liteAnnual": "lt-year", "fullMonthly": "fl-month", "fullAnnual": "fl-year"}
         stripe = {"checkout": True, "secretKey": "rk_live_fixture", "webhookSecret": "whsec_fixture",
+                  "portalConfiguration": "bpc_fixture",
                   "prices": {"liteMonthly": "price_L1", "liteAnnual": "price_L2",
                              "fullMonthly": "price_F1", "fullAnnual": "price_F2"}}
         marketing = worker(fixture, "Marketing", '''
@@ -43,7 +44,14 @@ def stripe_fixture(database_socket, signer):
         (fixture / "providers.js").write_text("""let purchased = false;
         export default {async fetch(request) {
           const url = new URL(request.url);
-          if (url.origin === "https://api.polar.sh" && request.method === "GET") {
+          if (url.origin === "https://api.polar.sh") {
+            if (request.headers.get("authorization") !== "Bearer fixture") return Response.error();
+            if (url.pathname === "/v1/customer-sessions/" && request.method === "POST"
+                && (await request.json()).external_customer_id === "polar-owner")
+              return Response.json({customer_portal_url:"https://polar.sh/fixture"});
+            if (request.method !== "GET") return Response.error();
+            if (url.pathname === "/v1/customers/external/polar-owner/state")
+              return Response.json({active_subscriptions:[{product_id:"lt-month"}]});
             if (url.pathname.endsWith("/state")) return Response.json({active_subscriptions:[]});
             if (url.pathname === "/v1/checkouts/") return Response.json({items:[]});
             if (url.pathname === "/v1/subscriptions/") return Response.json({items:[],pagination:{max_page:1}});
@@ -52,6 +60,10 @@ def stripe_fixture(database_socket, signer):
               request.headers.get("authorization") !== "Bearer rk_live_fixture") return Response.error();
           const form = new URLSearchParams(await request.text());
           const customer = "cus_fixture";
+          if (url.pathname === "/v1/prices/price_F1" && request.method === "GET")
+            return Response.json({id:"price_F1",active:true,livemode:true,currency:"usd",
+              unit_amount:700,unit_amount_decimal:"700",tax_behavior:"exclusive",transform_quantity:null,
+              billing_scheme:"per_unit",recurring:{interval:"month",interval_count:1,usage_type:"licensed"}});
           if (url.pathname === "/v1/customers") return Response.json({id:customer,livemode:true});
           if (url.pathname === "/v1/subscriptions" && url.searchParams.get("customer") === customer)
             return Response.json({has_more:false,data:purchased ? [{
@@ -63,7 +75,7 @@ def stripe_fixture(database_socket, signer):
             purchased = true;
             return Response.json({url:"https://checkout.stripe.com/fixture"});
           }
-          if (url.pathname === "/v1/billing_portal/sessions")
+          if (url.pathname === "/v1/billing_portal/sessions" && form.get("configuration") === "bpc_fixture")
             return Response.json({url:"https://billing.stripe.com/fixture"});
           return Response.error();
         }}""")
