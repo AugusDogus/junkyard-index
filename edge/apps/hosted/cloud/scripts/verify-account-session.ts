@@ -1,5 +1,5 @@
 import { verifyMapPreference } from "./verify-map-preference.ts";
-import { verifySubscribeWorker } from "./verify-subscribe-worker.ts";
+import { verifyStripeWorker, verifySubscribeWorker } from "./verify-subscribe-worker.ts";
 import { verifyFormWorker } from "./verify-form-worker.ts";
 import assert from "node:assert/strict";
 import { PgClient } from "@effect/sql-pg";
@@ -81,6 +81,8 @@ await Effect.runPromise(
         const key = yield* Config.String("ACCOUNT_FIXTURE_KEY");
         yield* verifyMapPreference(port, key, cookie, row.userId);
         yield* Effect.promise(() => verifySubscribeWorker(port, key, cookie));
+        const stripePort = yield* Config.String("STRIPE_FIXTURE_PORT");
+        yield* Effect.promise(() => verifyStripeWorker(stripePort, cookie));
         yield* Effect.promise(() => verifyFormWorker(port, key, cookie));
         assert.deepEqual(yield* sql`SELECT name,email,message FROM form_test_inbox.contact`, [
           {

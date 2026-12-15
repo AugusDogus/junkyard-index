@@ -39,7 +39,8 @@ export const checkout = Effect.fnUntraced(function* (
 
   if (provider !== "stripe" || !billing.checkout) return null;
 
-  if (!customer && (yield* polarOverview(user.id, "stripe-checkout")) !== "none") return null;
+  if (!customer && (yield* polarOverview(user.id, { stripeLive: billing.live })) !== "none")
+    return null;
 
   return yield* startStripeCheckout(
     billing,

@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from stripe_fixture import stripe_fixture
 from workerd_fixture import cloud, edge, request, wait_until_ready, worker, workerd
 
 
@@ -112,7 +113,9 @@ with tempfile.TemporaryDirectory(prefix="jyi-account-worker-") as directory:
                    "ACCOUNT_FIXTURE_SIGNER": signer, "ACCOUNT_FIXTURE_KEY": key}
             subprocess.run(["python3", "scripts/check-unsubscribe.py"], cwd=cloud, check=True,
                            env={**env, "UNSUBSCRIBE_FIXTURE_SIGNER": unsubscribe_signer})
-            subprocess.run(["bun", "scripts/verify-account-session.ts"], cwd=cloud, check=True, env=env)
+            with stripe_fixture(database_socket, signer) as stripe_port:
+                subprocess.run(["bun", "scripts/verify-account-session.ts"], cwd=cloud, check=True,
+                               env={**env, "STRIPE_FIXTURE_PORT": str(stripe_port)})
         finally:
             server.terminate()
             server.wait(timeout=10)

@@ -46,11 +46,13 @@ export const readBillingOverview = Effect.fnUntraced(function* (
   userId: string,
   secret: Redacted.Redacted<string>,
   read: (url: URL, init: RequestInit) => Promise<Response> = fetch,
-  purpose: "overview" | "stripe-checkout" = "overview",
+  checkout?: { readonly stripeLive: boolean },
 ): Effect.fn.Return<BillingOverview, BillingUnavailable | Schema.SchemaError> {
   const catalog = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Catalog))(
     Redacted.value(secret),
   );
+
+  if (checkout && checkout.stripeLive !== (catalog.production ?? false)) return "unavailable";
 
   const full = [
     catalog.fullMonthly,
@@ -76,7 +78,7 @@ export const readBillingOverview = Effect.fnUntraced(function* (
         if (allowNotFound && response.status === 404) {
           // A first-time Polar user can browse plans without a customer record.
           // Switching providers still requires a verified absence and a checkout search.
-          if (purpose === "overview") return undefined;
+          if (!checkout) return undefined;
           if (
             Schema.is(Schema.Struct({ error: Schema.Literal("ResourceNotFound") }))(
               await response.json(),
@@ -111,7 +113,7 @@ export const readBillingOverview = Effect.fnUntraced(function* (
 
   for (const id of ids) params.append("product_id", id);
 
-  if (purpose === "stripe-checkout") {
+  if (checkout) {
     const open = new URLSearchParams(params);
     open.append("status", "open");
     open.append("status", "confirmed");
@@ -158,26 +160,23 @@ function invalidateBillingOverviewCache(userId: string): void {
   overviewCache.delete(userId);
 }
 
-export const polarOverview = (
-  userId: string,
-  purpose: "overview" | "stripe-checkout" = "overview",
-) =>
+export const polarOverview = (userId: string, checkout?: { readonly stripeLive: boolean }) =>
   Effect.gen(function* () {
     const now = Date.now();
     const cached = overviewCache.get(userId);
 
-    if (purpose === "overview" && cached && cached.expiresAt > now) return cached.value;
+    if (!checkout && cached && cached.expiresAt > now) return cached.value;
 
     const secret = yield* sandboxBilling;
 
     if (Option.isNone(secret)) return "unavailable" as const;
 
-    const value = yield* readBillingOverview(userId, secret.value, fetch, purpose).pipe(
+    const value = yield* readBillingOverview(userId, secret.value, fetch, checkout).pipe(
       Effect.timeout("5 seconds"),
       Effect.catch(() => Effect.succeed("unavailable" as const)),
     );
 
-    if (purpose === "overview" && value !== "unavailable") {
+    if (!checkout && value !== "unavailable") {
       if (overviewCache.size >= OVERVIEW_CACHE_MAX_ENTRIES) overviewCache.clear();
       overviewCache.set(userId, { value, expiresAt: now + OVERVIEW_CACHE_TTL_MS });
     }
