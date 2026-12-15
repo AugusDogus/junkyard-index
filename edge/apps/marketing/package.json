@@ -30,6 +30,7 @@
     "embla-carousel-react": "8.6.0",
     "lucide-react": "0.562.0",
     "pigeon-maps": "0.22.1",
+    "posthog-js": "1.352.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "tailwindcss": "4.3.3",

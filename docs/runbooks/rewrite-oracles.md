@@ -651,3 +651,26 @@ and the private Worker built from `3b9aad404` both scored 100 on mobile
 and 96 on desktop. Each median covers five runs on Lighthouse 13.6.0 and
 Chrome 145.0.7632.6. All 20 reports contained the complete map and every
 expected PNG, with 16 distinct tiles on mobile and 28 on desktop.
+
+### Guest search layout stability
+
+On December 2, five alternating cold mobile runs through the compiled Marketing
+and Dashboard Workers measured `/search` on Chrome 145.0.7632.6 and Lighthouse
+13.6.0. Both builds loaded all 24 synthetic vehicle cards after the same 120 ms
+response delay. The measurement VM denied all outbound connections.
+
+The unmodified build scored 55 in each run. When hydration briefly shortened the
+search panel, the browse links shifted into the viewport and moved out again
+when the results arrived. Cumulative layout shift was 1.004 in each trace.
+Reserving one viewport for the hydrated search panel reduced it to 0 in every
+run and raised all five scores to 79. Median largest contentful paint was
+5.50 s before the change and 5.48 s after it.
+
+The public Vercel navigation returned HTTP 429 with a security checkpoint.
+The paired runs qualify the local layout fix. The live search comparison and
+the site-wide Lighthouse gate remain open. Fixed monthly cost increased by $0.
+
+The December 4 integration checked the compiled Dashboard on an 823 px mobile
+viewport. While the search response was pending, the panel measured 240 px on
+the base revision and 823 px on the repaired revision. Both runs per revision
+rendered all 24 fixture cards.

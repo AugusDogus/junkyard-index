@@ -24,8 +24,14 @@ test("emitted search HTML includes the browse snapshot and deployable hydration 
   });
 
   const assets: string[] = [];
+  let css = "";
 
   const html = await new HTMLRewriter()
+    .on("style[data-tsr-inline-css]", {
+      text(chunk) {
+        css += chunk.text;
+      },
+    })
     .on('link[rel="modulepreload"], link[rel="stylesheet"], script[src]', {
       element(element) {
         const href = element.getAttribute("href") ?? element.getAttribute("src");
@@ -44,7 +50,9 @@ test("emitted search HTML includes the browse snapshot and deployable hydration 
   expect(html).toContain('rel="canonical" href="https://junkyardindex.com/search"');
   expect(html).toContain('href="/auth/sign-in?returnTo=%2Fsearch%3Fq%3D00123"');
   expect(html).toContain("Start search");
-  expect(assets.some((href) => href.endsWith(".css"))).toBe(true);
+  expect(assets.some((href) => href.endsWith(".css"))).toBe(false);
+  expect(css).toContain(".guest-card");
+  expect(css).toContain("--font-brand");
   expect(assets.some((href) => href.endsWith(".js"))).toBe(true);
 
   for (const href of assets) {
@@ -111,6 +119,8 @@ test("serves canonical authentication documents while keeping the reset token ou
     });
 
     const html = await response.text();
+    expect(html).toContain('rel="stylesheet"');
+    expect(html).not.toContain("data-tsr-inline-css");
 
     expect(response.status).toBe(200);
     expect(html).toContain(heading);

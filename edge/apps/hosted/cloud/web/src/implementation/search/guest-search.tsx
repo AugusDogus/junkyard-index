@@ -246,7 +246,7 @@ export function GuestSearch() {
   }
 
   return (
-    <main className="guest-search shell">
+    <main className="guest-search shell min-h-svh">
       <div className="guest-toolbar">
         <label className="guest-sr" htmlFor="guest-search-input">
           Search by year, make, model, or VIN
