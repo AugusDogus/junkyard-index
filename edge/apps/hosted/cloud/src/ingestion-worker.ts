@@ -30,6 +30,7 @@ import {
   nextRetryAt,
   parseEnabledSources,
   passComplete,
+  selectPassBatch,
   selectPassSources,
 } from "./ingestion/schedule.ts";
 
@@ -136,16 +137,13 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
   }).pipe(Effect.provide(database));
 
   const due = dueSources({ days, enabledSources: enabled, pausedSources: paused, nowMs });
-  const limited = params.maxSources === undefined ? due : due.slice(0, params.maxSources);
 
-  const firstLarge =
-    params.requestedSources === undefined
-      ? limited.find((source) => LARGE_SOURCES.has(source))
-      : undefined;
-
-  // Isolate >30k-vehicle sources in their own Worker invocation so concurrent
-  // large censuses cannot exceed the 128 MiB Cloudflare Worker memory limit.
-  const batch = firstLarge ? [firstLarge] : limited;
+  const batch = selectPassBatch({
+    due,
+    maxSources: params.maxSources,
+    largeSources: LARGE_SOURCES,
+    explicitRequest: params.requestedSources !== undefined,
+  });
 
   // Partition into fixed container pool lanes (pool-0..pool-3) so all 90
   // sources reuse the same 4 warm container instances without hitting

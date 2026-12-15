@@ -96,9 +96,9 @@ export function dueSources(params: {
   const bySource = new Map(params.days.map((day) => [day.source, day]));
 
   const priorityOf = (day: IngestionSourceDay | undefined): number => {
-    if (!day) return 0;
+    if (day && isCheckpointResume(day)) return 0;
 
-    return isCheckpointResume(day) ? 1 : 2;
+    return day ? 2 : 1;
   };
 
   return params.enabledSources
@@ -120,11 +120,40 @@ export function dueSources(params: {
 
       if (prioDiff !== 0) return prioDiff;
 
-      if (leftDay && rightDay && isCheckpointResume(leftDay) && isCheckpointResume(rightDay))
-        return rightDay.attempts - leftDay.attempts;
+      if (leftDay && rightDay && isCheckpointResume(leftDay) && isCheckpointResume(rightDay)) {
+        const attemptDiff = rightDay.attempts - leftDay.attempts;
+
+        if (attemptDiff !== 0) return attemptDiff;
+
+        return (rightDay.lastStartedAt ?? 0) - (leftDay.lastStartedAt ?? 0);
+      }
 
       return (leftDay?.attempts ?? 0) - (rightDay?.attempts ?? 0);
     });
+}
+
+export function selectPassBatch(params: {
+  readonly due: readonly IngestionSource[];
+  readonly maxSources?: number | undefined;
+  readonly largeSources: ReadonlySet<IngestionSource>;
+  readonly explicitRequest?: boolean | undefined;
+}): readonly IngestionSource[] {
+  const limited =
+    params.maxSources === undefined ? params.due : params.due.slice(0, params.maxSources);
+
+  if (params.explicitRequest || limited.length === 0) return limited;
+
+  const first = limited[0];
+
+  // Isolate >=10k-vehicle sources in their own Worker invocation so concurrent
+  // large censuses cannot exceed the 128 MiB Cloudflare Worker memory limit,
+  // while never letting a lower-priority large source jump ahead of an active
+  // checkpoint at the head of the queue.
+  if (first !== undefined && params.largeSources.has(first)) return [first];
+
+  const nonLarge = params.due.filter((source) => !params.largeSources.has(source));
+
+  return params.maxSources === undefined ? nonLarge : nonLarge.slice(0, params.maxSources);
 }
 
 export function nextRetryAt(params: {

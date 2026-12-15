@@ -11,8 +11,9 @@ import {
   nextRetryAt,
   parseEnabledSources,
   passComplete,
-  selectPassSources,
   RETRY_DELAY_MS,
+  selectPassBatch,
+  selectPassSources,
 } from "./schedule.ts";
 
 const T0 = Date.parse("2026-12-11T07:00:00Z");
@@ -157,7 +158,7 @@ test("checkpoint-saved soft-deadline stops resume on the next pass up to the con
   ).toBe(true);
 });
 
-test("dueSources prioritizes untouched first, then deepest checkpoints depth-first, then failure retries", () => {
+test("dueSources drains active checkpoints depth-first before starting untouched sources or failure retries", () => {
   const paused = new Set<string>();
 
   const deeperCheckpoint = dayRow({
@@ -168,11 +169,19 @@ test("dueSources prioritizes untouched first, then deepest checkpoints depth-fir
     lastError: CHECKPOINT_RESUME_ERROR,
   });
 
-  const shallowCheckpoint = dayRow({
+  const olderShallowCheckpoint = dayRow({
     source: "calton",
     attempts: 2,
     lastStartedAt: T0,
     lastCompletedAt: T0 + 11 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  const fresherShallowCheckpoint = dayRow({
+    source: "central",
+    attempts: 2,
+    lastStartedAt: T0 + 30 * 60_000,
+    lastCompletedAt: T0 + 41 * 60_000,
     lastError: CHECKPOINT_RESUME_ERROR,
   });
 
@@ -186,12 +195,41 @@ test("dueSources prioritizes untouched first, then deepest checkpoints depth-fir
 
   expect(
     dueSources({
-      days: [deeperCheckpoint, shallowCheckpoint, failureRetry],
-      enabledSources: ["allied", "calton", "pontiac", "budget"],
+      days: [deeperCheckpoint, olderShallowCheckpoint, fresherShallowCheckpoint, failureRetry],
+      enabledSources: ["allied", "calton", "central", "pontiac", "budget"],
       pausedSources: paused,
       nowMs: T0 + 5_000 + RETRY_DELAY_MS,
     }),
-  ).toEqual(["budget", "pontiac", "calton", "allied"]);
+  ).toEqual(["pontiac", "central", "calton", "budget", "allied"]);
+});
+
+test("selectPassBatch isolates a large source when it leads the queue without letting lower-priority large sources preempt active checkpoints", () => {
+  const large = new Set(["pyp", "hollanderstores"] as const);
+
+  expect(
+    selectPassBatch({
+      due: ["pyp", "central", "budget"],
+      maxSources: 8,
+      largeSources: large,
+    }),
+  ).toEqual(["pyp"]);
+
+  expect(
+    selectPassBatch({
+      due: ["central", "pyp", "budget", "hollanderstores", "aero"],
+      maxSources: 3,
+      largeSources: large,
+    }),
+  ).toEqual(["central", "budget", "aero"]);
+
+  expect(
+    selectPassBatch({
+      due: ["central", "pyp"],
+      maxSources: 8,
+      largeSources: large,
+      explicitRequest: true,
+    }),
+  ).toEqual(["central", "pyp"]);
 });
 
 test("dueSources honors checkpoint cooldown duration before resuming a 429-paused source", () => {
