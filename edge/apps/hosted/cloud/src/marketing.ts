@@ -562,6 +562,14 @@ const serve = Effect.fnUntraced(function* (
   if (viewerRequest || (protectedPage && !overview)) {
     const cookie = sessionCookie(request.headers.cookie);
 
+    if (viewerRequest && productionWrites && cookie && url.searchParams.get("kind") === "pricing") {
+      const billing = yield* account.billingOverview(cookie);
+
+      return yield* HttpServerResponse.json(
+        billing ? { kind: "account", billing } : { kind: "guest" },
+      );
+    }
+
     if (viewerRequest) {
       const kind = cookie && !subscribe ? yield* account.viewer(cookie) : "guest";
 

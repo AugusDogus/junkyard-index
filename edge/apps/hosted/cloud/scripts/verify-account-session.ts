@@ -1,5 +1,9 @@
 import { verifyMapPreference } from "./verify-map-preference.ts";
-import { verifyStripeWorker, verifySubscribeWorker } from "./verify-subscribe-worker.ts";
+import {
+  verifyPolarSubscriber,
+  verifyStripeWorker,
+  verifySubscribeWorker,
+} from "./verify-subscribe-worker.ts";
 import { verifyFormWorker } from "./verify-form-worker.ts";
 import assert from "node:assert/strict";
 import { PgClient } from "@effect/sql-pg";
@@ -82,6 +86,11 @@ await Effect.runPromise(
         yield* verifyMapPreference(port, key, cookie, row.userId);
         yield* Effect.promise(() => verifySubscribeWorker(port, key, cookie));
         const stripePort = yield* Config.String("STRIPE_FIXTURE_PORT");
+        yield* sql`INSERT INTO auth."user" (id,name,email) VALUES ('polar-owner','Polar','polar@example.invalid')`;
+        yield* sql`UPDATE auth.session SET user_id='polar-owner' WHERE id=${row.id}`;
+        yield* Effect.promise(() => verifyPolarSubscriber(stripePort, cookie));
+        assert.deepEqual(yield* sql`SELECT user_id FROM billing.stripe_customer`, []);
+        yield* sql`UPDATE auth.session SET user_id=${row.userId} WHERE id=${row.id}`;
         yield* Effect.promise(() => verifyStripeWorker(stripePort, cookie));
         yield* Effect.promise(() => verifyFormWorker(port, key, cookie));
         assert.deepEqual(yield* sql`SELECT name,email,message FROM form_test_inbox.contact`, [

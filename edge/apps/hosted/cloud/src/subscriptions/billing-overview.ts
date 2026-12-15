@@ -1,4 +1,5 @@
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
+import type { BillingOverview as Overview } from "@junkyard-index/marketing/pricing-plans";
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 
 export const sandboxBillingKey = "PARALLEL_POLAR_SANDBOX_READ";
@@ -28,14 +29,7 @@ const subscriptions = Schema.Struct({
   pagination: Schema.Struct({ max_page: Schema.Natural }),
 });
 
-export type BillingOverview =
-  | "stripe-checkout"
-  | "checkout-paused"
-  | "none"
-  | "active-lite"
-  | "active-full"
-  | "needs_attention"
-  | "unavailable";
+export type BillingOverview = typeof Overview.Type;
 
 class BillingUnavailable extends Schema.TaggedError<BillingUnavailable>()(
   "BillingUnavailable",

@@ -103,6 +103,40 @@ test("signed-in accounts get direct checkout links when free and billing portal 
   });
 });
 
+test("a verified free account reviews its selected plan without signing up again", () => {
+  for (const billing of ["none", "stripe-checkout"] as const) {
+    const viewer = Schema.decodeUnknownSync(Viewer)({ kind: "account", billing });
+
+    for (const interval of ["monthly", "annual"] as const) {
+      for (const tier of ["lite", "full"] as const)
+        expect(planAction(viewer, tier, interval)).toEqual({
+          kind: "link",
+          href: "/subscribe?tier=" + tier + "&interval=" + interval,
+          label: "Get " + plans[tier].name,
+        });
+    }
+
+    expect(planAction(viewer, "free", "annual").kind).toBe("disabled");
+  }
+});
+
+test("paid and recoverable subscriptions go to billing, and paused sales cannot start", () => {
+  for (const billing of ["active-full", "active-lite", "needs_attention"]) {
+    const viewer = Schema.decodeUnknownSync(Viewer)({ kind: "account", billing });
+
+    for (const tier of ["lite", "full"] as const)
+      expect(planAction(viewer, tier, "monthly")).toMatchObject({
+        kind: "link",
+        href: "/settings/billing",
+      });
+  }
+
+  for (const billing of ["checkout-paused", "unavailable"]) {
+    const viewer = Schema.decodeUnknownSync(Viewer)({ kind: "account", billing });
+    expect(planAction(viewer, "full", "monthly").kind).toBe("disabled");
+  }
+});
+
 test("the viewer endpoint must explicitly distinguish an account from a guest", () => {
   for (const kind of ["guest", "account"]) expect(Schema.is(Viewer)({ kind })).toBe(true);
 

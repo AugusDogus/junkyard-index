@@ -5,17 +5,7 @@ import { getRequestHeader } from "@tanstack/react-start/server";
 import { Result, Schema } from "effect";
 import { useState } from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
-import { plans, price } from "@junkyard-index/marketing/pricing-plans";
-
-const Overview = Schema.Literals([
-  "none",
-  "stripe-checkout",
-  "checkout-paused",
-  "active-lite",
-  "active-full",
-  "needs_attention",
-  "unavailable",
-]);
+import { BillingOverview as Overview, plans, price } from "@junkyard-index/marketing/pricing-plans";
 
 const checkoutFailure =
   "Could not start checkout. Refresh to check your plan. If you opened another plan, finish that checkout or wait up to an hour for it to expire.";
