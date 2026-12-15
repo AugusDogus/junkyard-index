@@ -11,6 +11,8 @@ type Operation =
   | "account.viewer"
   | "account.mapPreference"
   | "account.handleAuth"
+  | "account.stripeWebhook"
+  | "account.checkoutReturn"
   | "account.createCheckout"
   | "account.createPortal";
 

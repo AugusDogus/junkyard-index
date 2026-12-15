@@ -2,9 +2,9 @@ import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import {
   revokePolarSubscriptionsForDeletion,
-  sandboxBillingOverview,
   type BillingOverview,
 } from "../subscriptions/billing-overview.ts";
+import { billingOverview } from "../subscriptions/billing-service.ts";
 import { accountSession } from "./session.ts";
 import type { AccountSettingsAction } from "./settings-contract.ts";
 
@@ -15,7 +15,7 @@ interface AccountSettingsState {
     readonly email: string;
     readonly image: string | null;
   };
-  readonly billing: BillingOverview;
+  readonly billing: Exclude<BillingOverview, "stripe-checkout" | "checkout-paused">;
   readonly discord: {
     readonly linked: boolean;
     readonly discordId: string | null;
@@ -99,7 +99,7 @@ const loadStateForUser = Effect.fnUntraced(function* (userId: string) {
         FROM auth."user" WHERE id = ${userId}`.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(UserSettingsRow))),
       ),
-      sandboxBillingOverview(userId),
+      billingOverview(userId),
       Config.option(Config.NonEmptyString("DISCORD_CLIENT_ID")),
     ],
     { concurrency: "unbounded" },
@@ -123,7 +123,7 @@ const loadStateForUser = Effect.fnUntraced(function* (userId: string) {
       email: row.email,
       image: row.image,
     },
-    billing,
+    billing: billing === "stripe-checkout" || billing === "checkout-paused" ? "none" : billing,
     discord: {
       linked: discordId !== null,
       discordId,

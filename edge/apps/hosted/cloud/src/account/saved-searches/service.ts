@@ -5,7 +5,7 @@ import {
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { accountSession } from "../session.ts";
-import { sandboxBillingOverview } from "../../subscriptions/billing-overview.ts";
+import { billingOverview } from "../../subscriptions/billing-service.ts";
 import {
   listSavedSearches,
   mutateSavedSearch,
@@ -72,7 +72,7 @@ const currentPublication = Effect.gen(function* () {
 }).pipe(Effect.mapError(badFixture));
 
 const tierFor = (userId: string) =>
-  sandboxBillingOverview(userId).pipe(
+  billingOverview(userId).pipe(
     Effect.map((state) => {
       switch (state) {
         case "active-full":

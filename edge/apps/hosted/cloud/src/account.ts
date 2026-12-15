@@ -2,13 +2,15 @@ import { mutateAdminDashboard, readAdminDashboard } from "./account/admin-servic
 import { readMapPreference } from "./account/map-preference.ts";
 import { readSavedSearches, writeSavedSearch } from "./account/saved-searches/service.ts";
 import { mutateAccountSettings, readAccountSettings } from "./account/settings-service.ts";
+import { sandboxBilling, sandboxBillingKey } from "./subscriptions/billing-overview.ts";
 import {
-  createBillingCheckout,
-  createBillingPortal,
-  sandboxBilling,
-  sandboxBillingKey,
-  sandboxBillingOverview,
-} from "./subscriptions/billing-overview.ts";
+  billingOverview,
+  checkout,
+  checkoutReturn,
+  portal,
+  receiveStripeWebhook,
+} from "./subscriptions/billing-service.ts";
+import { stripeSecret, stripeKey } from "./subscriptions/stripe.ts";
 import { handleLiveAuthRequest, liveAuthConfig } from "./account/auth-handler.ts";
 import { unsubscribe } from "./subscriptions/unsubscribe.ts";
 import { createHmac } from "node:crypto";
@@ -44,6 +46,7 @@ export default Account.make(
   Effect.gen(function* () {
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
 
+    const stripe = yield* stripeSecret.pipe(Effect.orDie);
     const billingConfig = yield* sandboxBilling.pipe(Effect.orDie);
 
     const prodWrites = yield* Config.option(
@@ -80,6 +83,7 @@ export default Account.make(
       ...(yield* telemetryBindings),
       [unsubscribeKey]: yield* emailSigner.pipe(Effect.orDie),
       [keyName]: yield* signer.pipe(Effect.orDie),
+      ...(Option.isSome(stripe) ? { [stripeKey]: stripe.value } : undefined),
       ...(Option.isSome(billingConfig) ? { [sandboxBillingKey]: billingConfig.value } : undefined),
       ...(Option.isSome(prodWrites) ? { JUNKYARD_PRODUCTION_WRITES: prodWrites.value } : undefined),
       ...(Option.isSome(discordClientId)
@@ -131,7 +135,7 @@ export default Account.make(
         signer.pipe(
           Effect.flatMap((secret) => accountSession(cookie, secret)),
           Effect.flatMap((userId) =>
-            userId === null ? Effect.succeed(null) : sandboxBillingOverview(userId),
+            userId === null ? Effect.succeed(null) : billingOverview(userId),
           ),
           Effect.provide(database),
           Effect.mapError(() => unavailable("billingOverview")),
@@ -236,14 +240,32 @@ export default Account.make(
           Effect.mapError(() => unavailable("handleAuthBuffered")),
         );
       },
-      createCheckout: (cookie, tier, interval) =>
+      stripeWebhook: (body, signature) =>
+        receiveStripeWebhook(body, signature).pipe(
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.stripeWebhook")),
+          Effect.mapError(() => unavailable("stripeWebhook")),
+        ),
+      checkoutReturn: (cookie) =>
+        signer.pipe(
+          Effect.flatMap((secret) => accountSession(cookie, secret)),
+          Effect.flatMap((userId) =>
+            userId === null ? Effect.succeed(null) : checkoutReturn(userId),
+          ),
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.checkoutReturn")),
+          Effect.mapError(() => unavailable("checkoutReturn")),
+        ),
+      createCheckout: (cookie, tier, interval, provider) =>
         Effect.gen(function* () {
           const secret = yield* signer;
           const identity = yield* sessionIdentity(cookie, secret).pipe(Effect.provide(database));
 
           if (identity === null) return { status: 401 as const };
 
-          const url = yield* createBillingCheckout(identity, { tier, interval });
+          const url = yield* checkout(identity, provider, { tier, interval }).pipe(
+            Effect.provide(database),
+          );
 
           return url ? { status: 200 as const, url } : { status: 503 as const };
         }).pipe(
@@ -257,7 +279,7 @@ export default Account.make(
 
           if (userId === null) return { status: 401 as const };
 
-          const url = yield* createBillingPortal(userId);
+          const url = yield* portal(userId).pipe(Effect.provide(database));
 
           return url ? { status: 200 as const, url } : { status: 503 as const };
         }).pipe(

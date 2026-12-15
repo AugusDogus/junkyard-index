@@ -33,6 +33,8 @@ test("search authority comes from the session and verified billing state", async
   for (const [state, viewer] of [
     [null, "guest"],
     ["none", "free"],
+    ["stripe-checkout", "free"],
+    ["checkout-paused", "free"],
     ["needs_attention", "free"],
     ["active-lite", "lite"],
     ["active-full", "full"],

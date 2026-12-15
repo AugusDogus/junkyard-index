@@ -85,3 +85,50 @@ describe("Polar subscription reads", () => {
     expect(overview).toBe("none");
   });
 });
+
+test("Stripe checkout waits for open Polar sessions and recoverable payments", async () => {
+  const calls: URL[] = [];
+
+  const check = (pending: boolean, status: string) =>
+    Effect.runPromise(
+      readBillingOverview(
+        "buyer",
+        secret,
+        async (url) => {
+          calls.push(url);
+
+          if (url.pathname.endsWith("/state")) return Response.json(customer([]));
+
+          if (url.pathname === "/v1/checkouts/")
+            return Response.json({ items: pending ? [{}] : [] });
+
+          return Response.json(page(status));
+        },
+        "stripe-checkout",
+      ),
+    );
+
+  expect(await check(true, "canceled")).toBe("unavailable");
+  expect(calls[1]?.searchParams.getAll("status")).toEqual(["open", "confirmed"]);
+  expect(calls[1]?.searchParams.get("external_customer_id")).toBe("buyer");
+  expect(await check(false, "past_due")).toBe("needs_attention");
+  expect(await check(false, "canceled")).toBe("none");
+});
+
+test("only a documented missing Polar customer can proceed through the other billing checks", async () => {
+  const read = (error: string) =>
+    Effect.runPromise(
+      readBillingOverview(
+        "new",
+        secret,
+        async (url) =>
+          url.pathname.endsWith("/state")
+            ? Response.json({ error }, { status: 404 })
+            : Response.json({ items: [], pagination: { max_page: 1 } }),
+        "stripe-checkout",
+      ),
+    );
+
+  expect(await read("ResourceNotFound")).toBe("none");
+  await expect(read("UnknownRoute")).rejects.toThrow();
+});

@@ -11,10 +11,22 @@ const receipt = Schema.Array(
 
 const LIVE_DIGEST = "0".repeat(64);
 
-// The shadow inbox uses the project's frozen paid-account census. In live mode,
-// newly subscribed customers upserted into billing.polar_customer are also honored.
+// A Stripe binding supersedes the frozen Polar census. Retry an expired
+// snapshot until Stripe confirms renewal or cancellation.
 export const readInboxEntitlement = Effect.fnUntraced(function* (user: string, at: string) {
   const sql = yield* SqlClient.SqlClient;
+
+  const [stripe] = yield* sql<{ tier: string; digest: string; asOf: string; valid: boolean }>`SELECT
+    CASE overview WHEN 'active-full' THEN 'full' WHEN 'active-lite' THEN 'lite' ELSE 'free' END AS tier,
+    digest, to_char(synced_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "asOf",
+    live AND synced_at <= ${at}::timestamptz AND (paid_until IS NULL OR paid_until > ${at}::timestamptz) AS valid
+    FROM billing.stripe_customer WHERE user_id=${user}`;
+
+  if (stripe)
+    return stripe.valid
+      ? ((yield* Schema.decodeUnknownEffect(receipt)([stripe]))[0] ?? null)
+      : null;
+
   const installed = yield* sql`SELECT 1 WHERE to_regclass('auth_transfer.baseline') IS NOT NULL`;
 
   if (installed.length) {

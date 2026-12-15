@@ -4,15 +4,21 @@ import { createIsomorphicFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { Result, Schema } from "effect";
 import { useState } from "react";
+import { AuthPage } from "../../contracts/auth-page.ts";
 import { plans, price } from "@junkyard-index/marketing/pricing-plans";
 
 const Overview = Schema.Literals([
   "none",
+  "stripe-checkout",
+  "checkout-paused",
   "active-lite",
   "active-full",
   "needs_attention",
   "unavailable",
 ]);
+
+const checkoutFailure =
+  "Could not start checkout. Refresh to check your plan. If you opened another plan, finish that checkout or wait up to an hour for it to expire.";
 
 const decode = Schema.decodeUnknownResult(Overview);
 
@@ -91,6 +97,8 @@ function Subscribe() {
 
   const button = buttonVariants({ size: "lg", className: "mt-5 w-full" });
 
+  const stripe = overview === "stripe-checkout";
+
   const manage =
     overview === "active-lite" || overview === "active-full" || overview === "needs_attention";
 
@@ -117,7 +125,12 @@ function Subscribe() {
       const response = await fetch("/api/dashboard/billing-checkout", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ tier, interval }),
+        body: JSON.stringify({
+          tier,
+          interval,
+          provider: stripe ? "stripe" : "polar",
+          termsVersion: AuthPage.termsVersion,
+        }),
         redirect: "error",
       });
 
@@ -128,7 +141,7 @@ function Subscribe() {
       }
 
       if (!response.ok) {
-        setCheckoutError("Could not start Polar checkout. Please try again.");
+        setCheckoutError(checkoutFailure);
 
         return;
       }
@@ -138,9 +151,9 @@ function Subscribe() {
       );
 
       if (Result.isSuccess(data)) window.location.assign(data.success.url);
-      else setCheckoutError("Could not start Polar checkout. Please try again.");
+      else setCheckoutError(checkoutFailure);
     } catch {
-      setCheckoutError("Could not start Polar checkout. Please try again.");
+      setCheckoutError(checkoutFailure);
     } finally {
       setPending(false);
     }
@@ -158,6 +171,14 @@ function Subscribe() {
         <p className="border-destructive/30 bg-destructive/10 text-destructive mb-4 rounded-lg border p-3 text-sm">
           {checkoutError}
         </p>
+      )}
+      {overview === "checkout-paused" && (
+        <section className={panel}>
+          <h2 className="text-base font-semibold">Checkout is temporarily paused</h2>
+          <p className="text-ink-2 mt-2 text-sm">
+            Your account and saved searches are unchanged. Please try again later.
+          </p>
+        </section>
       )}
       {overview === "unavailable" && (
         <section className={panel}>
@@ -186,7 +207,7 @@ function Subscribe() {
           </a>
         </section>
       )}
-      {overview === "none" && (
+      {(overview === "none" || stripe) && (
         <section className={panel}>
           <h2 className="text-lg font-semibold">{plan.name} Plan</h2>
           <p className="text-ink-2 mt-1 text-sm">
@@ -206,8 +227,10 @@ function Subscribe() {
             {interval === "annual"
               ? " That is " + price(tier, interval).amount + " per month."
               : ""}{" "}
-            You can cancel anytime from Manage Subscription. Polar handles payment, taxes, billing,
-            and payment-related refunds.
+            You can cancel anytime from Manage Subscription.{" "}
+            {stripe
+              ? "You buy directly from whisp labs LLC. Stripe processes payment. Applicable taxes appear at checkout."
+              : "Polar handles payment, taxes, billing, and payment-related refunds."}
           </p>
           <label className="bg-muted/50 mt-6 flex cursor-pointer items-start gap-3 rounded-lg border p-4 text-sm">
             <input
@@ -235,20 +258,26 @@ function Subscribe() {
             disabled={!accepted || pending}
             onClick={() => void startCheckout()}
           >
-            {pending ? "Starting checkout..." : "Continue to Polar checkout"}
+            {pending
+              ? "Starting checkout..."
+              : stripe
+                ? "Continue to Stripe checkout"
+                : "Continue to Polar checkout"}
           </button>
-          <p className="text-ink-3 mt-4 text-center text-xs">
-            Your purchase is also subject to the{" "}
-            <a
-              href="https://polar.sh/legal/checkout-buyer-terms"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline underline-offset-4"
-            >
-              Polar Buyer Terms and Conditions
-            </a>
-            .
-          </p>
+          {!stripe && (
+            <p className="text-ink-3 mt-4 text-center text-xs">
+              Your purchase is also subject to the{" "}
+              <a
+                href="https://polar.sh/legal/checkout-buyer-terms"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-4"
+              >
+                Polar Buyer Terms and Conditions
+              </a>
+              .
+            </p>
+          )}
         </section>
       )}
     </main>
