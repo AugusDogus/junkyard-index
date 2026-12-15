@@ -9,6 +9,8 @@ export type PricingAnalytics = typeof Analytics.Type;
 
 export const BillingOverview = Schema.Literals([
   "none",
+  "stripe-checkout",
+  "checkout-paused",
   "active-lite",
   "active-full",
   "needs_attention",
@@ -101,6 +103,7 @@ export function planAction(viewer: PricingViewer, tier: Tier, interval: Interval
       return { kind: "disabled", label: "Account unavailable" };
     case "account": {
       switch (viewer.billing) {
+        case "stripe-checkout":
         case "none": {
           if (tier === "free") return { kind: "disabled", label: "Current plan" };
           const selection = new URLSearchParams({ tier, interval });
@@ -139,6 +142,8 @@ export function planAction(viewer: PricingViewer, tier: Tier, interval: Interval
             href: "/settings/billing",
           };
 
+        case "checkout-paused":
+          return { kind: "disabled", label: tier === "free" ? "Current plan" : "Checkout paused" };
         case "unavailable":
         case undefined:
           return {

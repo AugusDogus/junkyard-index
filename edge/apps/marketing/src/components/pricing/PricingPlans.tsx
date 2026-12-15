@@ -22,7 +22,7 @@ import { Tabs, TabsList, TabsTrigger } from "../ui/tabs.tsx";
 import { useInView } from "../landing/use-in-view.ts";
 import { cn } from "cn";
 
-const viewerUrl = "/api/dashboard/viewer";
+const viewerUrl = "/api/dashboard/viewer?kind=pricing";
 const billingUrl = "/api/dashboard/billing-overview";
 
 const readBillingOverview = Effect.tryPromise({
@@ -68,7 +68,7 @@ const readViewer: Effect.Effect<PricingViewer, Error> = Effect.tryPromise({
   Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Viewer))),
   Effect.mapError(() => new Error("The account lookup returned an unexpected response.")),
   Effect.flatMap((viewer): Effect.Effect<PricingViewer> => {
-    if (viewer.kind !== "account") return Effect.succeed(viewer);
+    if (viewer.kind !== "account" || viewer.billing !== undefined) return Effect.succeed(viewer);
 
     return readBillingOverview.pipe(
       Effect.map((billing): PricingViewer =>
