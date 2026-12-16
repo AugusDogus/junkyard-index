@@ -101,10 +101,13 @@ let cachedAdmin: { readonly state: AdminState; readonly at: number } | null = nu
 let inflightAdmin: Promise<AdminLoadState> | null = null;
 
 function setCachedAdmin(state: AdminState) {
+  if (!("document" in globalThis)) return;
   cachedAdmin = { state, at: Date.now() };
 }
 
 function readCachedAdmin(): AdminLoadState | null {
+  if (!("document" in globalThis)) return null;
+
   if (!cachedAdmin || Date.now() - cachedAdmin.at > CACHE_TTL_MS) return null;
 
   return { kind: "ready", state: cachedAdmin.state };
@@ -330,7 +333,7 @@ function AdminShell({
   active,
   title,
   description,
-  generatedAt,
+  load,
   refreshing,
   onRefresh,
   children,
@@ -338,11 +341,30 @@ function AdminShell({
   readonly active: "/admin" | "/admin/sources" | "/admin/alerts" | "/admin/analytics";
   readonly title: string;
   readonly description: string;
-  readonly generatedAt?: string;
+  readonly load: AdminLoadState;
   readonly refreshing: boolean;
   readonly onRefresh: () => void;
   readonly children: ReactNode;
 }) {
+  if (load.kind === "forbidden") {
+    return (
+      <main className="shell py-16">
+        <section className="border-rule-strong bg-paper mx-auto max-w-md border p-6">
+          <p className="text-ink-3 text-xs uppercase tracking-wider">404</p>
+          <h1 className="text-title mt-1 font-medium tracking-tight">Page not found</h1>
+          <p className="text-ink-2 mt-2 text-sm">
+            The page you requested does not exist or is unavailable.
+          </p>
+          <Link to="/search" preload="intent" className={btnClass + " mt-5"}>
+            ← Back to search
+          </Link>
+        </section>
+      </main>
+    );
+  }
+
+  const generatedAt = load.kind === "ready" ? load.state.generatedAt : undefined;
+
   return (
     <main className="shell py-10 sm:py-12">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
@@ -456,7 +478,7 @@ export function AdminOverviewPage({ initialLoad }: { readonly initialLoad?: Admi
       active="/admin"
       title="Overview"
       description="Live Cloudflare + PlanetScale inventory ingestion, alerts, users, and billing health."
-      {...(load.kind === "ready" ? { generatedAt: load.state.generatedAt } : undefined)}
+      load={load}
       refreshing={refreshing}
       onRefresh={() => void refresh()}
     >
@@ -475,7 +497,7 @@ export function AdminOverviewPage({ initialLoad }: { readonly initialLoad?: Admi
 
           return (
             <>
-              <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+              <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <StatCard
                   label="Live vehicles"
                   value={formatNumber(state.inventory.totalVehicles)}
@@ -553,7 +575,7 @@ export function AdminSourcesPage({ initialLoad }: { readonly initialLoad?: Admin
       active="/admin/sources"
       title="Sources"
       description="Every yard feed sorted problems-first. Toggle admin pause without redeploying."
-      {...(load.kind === "ready" ? { generatedAt: load.state.generatedAt } : undefined)}
+      load={load}
       refreshing={refreshing}
       onRefresh={() => void refresh()}
     >
@@ -689,7 +711,7 @@ export function AdminAlertsPage({ initialLoad }: { readonly initialLoad?: AdminL
       active="/admin/alerts"
       title="Alerts & search"
       description="Saved search adoption, 7-day alert deliveries, and recent alert check sweeps."
-      {...(load.kind === "ready" ? { generatedAt: load.state.generatedAt } : undefined)}
+      load={load}
       refreshing={refreshing}
       onRefresh={() => void refresh()}
     >
@@ -698,7 +720,7 @@ export function AdminAlertsPage({ initialLoad }: { readonly initialLoad?: AdminL
         onRefresh={() => void refresh()}
         render={(state) => (
           <>
-            <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+            <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <StatCard
                 label="Saved searches"
                 value={formatNumber(state.alerts.savedSearchesTotal)}
@@ -762,7 +784,7 @@ export function AdminAnalyticsPage({ initialLoad }: { readonly initialLoad?: Adm
       active="/admin/analytics"
       title="Analytics"
       description="User growth, Discord linking, paid subscription tiers, and recent Polar webhooks."
-      {...(load.kind === "ready" ? { generatedAt: load.state.generatedAt } : undefined)}
+      load={load}
       refreshing={refreshing}
       onRefresh={() => void refresh()}
     >
@@ -771,7 +793,7 @@ export function AdminAnalyticsPage({ initialLoad }: { readonly initialLoad?: Adm
         onRefresh={() => void refresh()}
         render={(state) => (
           <>
-            <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+            <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <StatCard
                 label="Total users"
                 value={formatNumber(state.analytics.usersTotal)}

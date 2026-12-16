@@ -1,30 +1,30 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import dashboard from "@junkyard-index/hosted-cloud-web/server";
 import { chromium, type Browser, type Page } from "playwright-core";
 
 const ORIGIN = "http://ui-matrix.test";
 const ASSETS = new URL("../dist/client/", import.meta.url);
 
-// Inline SVG data URLs with intentionally different aspect ratios (wide 16:9 vs tall 3:4)
+// Inline SVG data URLs with intentionally different aspect ratios (wide 2:1 vs tall 2:3)
 // to prove card photo containers lock to uniform 2:1 regardless of intrinsic dimensions.
 const WIDE_PHOTO =
   "data:image/svg+xml," +
   encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="#2c3e50"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="#2c3e50"/><text x="400" y="210" font-size="36" fill="#cbd5e1" text-anchor="middle" font-family="monospace">WIDE 2:1</text></svg>',
   );
 
 const TALL_PHOTO =
   "data:image/svg+xml," +
   encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="600"><rect width="400" height="600" fill="#3a4a3a"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="600"><rect width="400" height="600" fill="#3a4a3a"/><text x="200" y="310" font-size="32" fill="#d6edaf" text-anchor="middle" font-family="monospace">TALL 2:3</text></svg>',
   );
 
 const AVATAR_PHOTO =
   "data:image/svg+xml," +
   encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="32" fill="#4a6a1d"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="32" fill="#4a6a1d"/><text x="32" y="40" font-size="24" fill="#f2f3ed" text-anchor="middle" font-family="monospace">A</text></svg>',
   );
 
 const SAMPLE_CARDS = [
@@ -39,7 +39,7 @@ const SAMPLE_CARDS = [
     color: "White",
     trim: "Denali",
     transmission: null,
-    engine: null,
+    engine: "6.2L V8",
     imageUrl: "https://photos.test/wide.jpg",
     stockNumber: "1287-72546",
     detailsUrl: "https://example.test/v-1",
@@ -65,7 +65,7 @@ const SAMPLE_CARDS = [
     sourceModel: "S-CLASS",
     color: "Black",
     trim: "S430",
-    transmission: null,
+    transmission: "Automatic",
     engine: null,
     imageUrl: "https://photos.test/tall.jpg",
     stockNumber: "BWAP081798",
@@ -156,8 +156,8 @@ const SETTINGS_READY: SettingsFixture = {
 };
 
 const SAVED_READY = {
-  owner: "candidate",
-  tier: "full",
+  owner: "candidate" as const,
+  tier: "full" as const,
   discordReady: true,
   searches: [
     {
@@ -171,6 +171,13 @@ const SAVED_READY = {
   ],
 };
 
+const SAVED_EMPTY = {
+  owner: "candidate" as const,
+  tier: "full" as const,
+  discordReady: true,
+  searches: [],
+};
+
 const ADMIN_READY = {
   generatedAt: "2026-12-16T19:27:46.000Z",
   todayDay: "2026-12-16",
@@ -179,6 +186,7 @@ const ADMIN_READY = {
     totalYards: 620,
     sourcesTotal: 89,
     sourcesPublishedToday: 60,
+    sourcesResumingToday: 1,
     sourcesErroredToday: 19,
     sourcesRejectedToday: 0,
     sourcesPaused: 3,
@@ -189,6 +197,7 @@ const ADMIN_READY = {
       todayDay: "2026-12-16",
       todayPublished: false,
       todayRejected: false,
+      todayResuming: false,
       todayAttempts: 6,
       lastError: "Timeout 30000ms exceeded",
       lastCompletedAt: 1797447000000,
@@ -202,10 +211,29 @@ const ADMIN_READY = {
       flagPaused: false,
     },
     {
+      source: "hollanderstores",
+      todayDay: "2026-12-16",
+      todayPublished: false,
+      todayRejected: false,
+      todayResuming: true,
+      todayAttempts: 3,
+      lastError: "Pass soft deadline reached; checkpoint saved and will resume next tick.",
+      lastCompletedAt: 1797447000000,
+      latestPublishedAt: 1797360000000,
+      liveVehicles: 184000,
+      liveYards: 14,
+      runs14d: 14,
+      published14d: 14,
+      rejected14d: 0,
+      ownerPaused: false,
+      flagPaused: false,
+    },
+    {
       source: "pyp",
       todayDay: "2026-12-16",
       todayPublished: true,
       todayRejected: false,
+      todayResuming: false,
       todayAttempts: 1,
       lastError: null,
       lastCompletedAt: 1797447000000,
@@ -291,36 +319,43 @@ interface StateCase {
   readonly viewport: { readonly width: number; readonly height: number };
   readonly theme: "dark" | "light";
   readonly signedIn: boolean;
+  readonly searchStatus?: number;
   readonly searchPayload?: {
     readonly viewer: "guest" | "full";
     readonly nbHits: number;
     readonly extraFullServiceCount: number;
     readonly hits: typeof SAMPLE_CARDS;
   };
-  readonly settingsPayload?: typeof SETTINGS_READY;
+  readonly savedPayload?: typeof SAVED_READY | typeof SAVED_EMPTY;
+  readonly settingsPayload?: SettingsFixture;
+  readonly adminForbidden?: boolean;
   readonly billingOverview?: string;
   readonly expectText: string;
   readonly forbidText?: readonly string[];
   readonly checkSearchCards?: boolean;
   readonly checkThemeToggle?: boolean;
+  readonly interact?: (page: Page) => Promise<void>;
 }
 
 const DESKTOP = { width: 1280, height: 800 } as const;
 const MOBILE = { width: 390, height: 844 } as const;
 
+const FULL_SEARCH = {
+  viewer: "full" as const,
+  nbHits: 3,
+  extraFullServiceCount: 163624,
+  hits: SAMPLE_CARDS,
+};
+
 const CASES: readonly StateCase[] = [
+  // --- Search permutations ---
   {
     name: "search-full-dark-desktop",
     path: "/search",
     viewport: DESKTOP,
     theme: "dark",
     signedIn: true,
-    searchPayload: {
-      viewer: "full",
-      nbHits: 3,
-      extraFullServiceCount: 163624,
-      hits: SAMPLE_CARDS,
-    },
+    searchPayload: FULL_SEARCH,
     expectText: "2011 GMC Yukon",
     forbidText: ["Searching inventory", "Loading search"],
     checkSearchCards: true,
@@ -332,15 +367,81 @@ const CASES: readonly StateCase[] = [
     viewport: DESKTOP,
     theme: "light",
     signedIn: true,
-    searchPayload: {
-      viewer: "full",
-      nbHits: 3,
-      extraFullServiceCount: 163624,
-      hits: SAMPLE_CARDS,
-    },
+    searchPayload: FULL_SEARCH,
     expectText: "2011 GMC Yukon",
     forbidText: ["Searching inventory"],
     checkSearchCards: true,
+  },
+  {
+    name: "search-account-menu-open",
+    path: "/search",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: true,
+    searchPayload: FULL_SEARCH,
+    expectText: "Sign out",
+    forbidText: ["Searching inventory"],
+    interact: async (page) => {
+      await page.getByRole("button", { name: "Account menu" }).click();
+    },
+  },
+  {
+    name: "search-filters-open-dark",
+    path: "/search",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: true,
+    searchPayload: FULL_SEARCH,
+    expectText: "Advanced search",
+    forbidText: ["Searching inventory"],
+    interact: async (page) => {
+      await page.getByRole("button", { name: /^Filters/u }).click();
+    },
+  },
+  {
+    name: "search-advanced-open-dark",
+    path: "/search",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: true,
+    searchPayload: FULL_SEARCH,
+    expectText: "Advanced search",
+    forbidText: ["Searching inventory"],
+    interact: async (page) => {
+      await page.getByRole("button", { name: /^Filters/u }).click();
+      await page.getByRole("button", { name: "Advanced search" }).click();
+    },
+  },
+  {
+    name: "search-save-dialog-dark",
+    path: "/search?q=civic&saveSearch=1",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: true,
+    searchPayload: FULL_SEARCH,
+    expectText: "Search name",
+    forbidText: ["Searching inventory"],
+  },
+  {
+    name: "search-guest-capped-desktop",
+    path: "/search",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: false,
+    searchPayload: {
+      viewer: "guest",
+      nbHits: 500,
+      extraFullServiceCount: 0,
+      hits: Array.from({ length: 8 }, (_, round) =>
+        SAMPLE_CARDS.map((card, idx) => ({ ...card, objectID: `v-${round}-${idx}` })),
+      ).flat(),
+    },
+    expectText: "Upgrade to Lite",
+    forbidText: ["Searching inventory"],
+    checkSearchCards: true,
+    interact: async (page) => {
+      await page.locator(".guest-upgrade").scrollIntoViewIfNeeded();
+    },
   },
   {
     name: "search-guest-mobile",
@@ -374,12 +475,33 @@ const CASES: readonly StateCase[] = [
     forbidText: ["Searching inventory"],
   },
   {
+    name: "search-error-desktop",
+    path: "/search?q=broken",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: true,
+    searchStatus: 503,
+    expectText: "Search is temporarily unavailable",
+  },
+
+  // --- Settings & Saved Searches permutations ---
+  {
     name: "settings-searches-dark-desktop",
     path: "/settings/searches",
     viewport: DESKTOP,
     theme: "dark",
     signedIn: true,
     expectText: "pre-2000 volvo",
+    forbidText: ["Loading saved searches"],
+  },
+  {
+    name: "settings-searches-empty-light",
+    path: "/settings/searches",
+    viewport: DESKTOP,
+    theme: "light",
+    signedIn: true,
+    savedPayload: SAVED_EMPTY,
+    expectText: "No saved searches yet",
     forbidText: ["Loading saved searches"],
   },
   {
@@ -392,12 +514,30 @@ const CASES: readonly StateCase[] = [
     forbidText: ["Loading saved searches"],
   },
   {
-    name: "settings-notifications-dark-desktop",
+    name: "settings-notifications-verified",
     path: "/settings/notifications",
     viewport: DESKTOP,
     theme: "dark",
     signedIn: true,
     expectText: "Manage saved search alerts",
+    forbidText: ["Loading notification settings"],
+  },
+  {
+    name: "settings-notifications-install",
+    path: "/settings/notifications",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: true,
+    settingsPayload: {
+      ...SETTINGS_READY,
+      discord: {
+        linked: true,
+        discordId: "123456789012345678",
+        appInstalled: false,
+        appInstallUrl: "https://discord.com/oauth2/authorize?client_id=123",
+      },
+    },
+    expectText: "Install Discord app",
     forbidText: ["Loading notification settings"],
   },
   {
@@ -414,7 +554,7 @@ const CASES: readonly StateCase[] = [
     forbidText: ["Loading notification settings"],
   },
   {
-    name: "settings-billing-dark-desktop",
+    name: "settings-billing-full-dark",
     path: "/settings/billing",
     viewport: DESKTOP,
     theme: "dark",
@@ -423,13 +563,23 @@ const CASES: readonly StateCase[] = [
     forbidText: ["Loading billing status"],
   },
   {
-    name: "settings-billing-free",
+    name: "settings-billing-free-light",
     path: "/settings/billing",
     viewport: DESKTOP,
     theme: "light",
     signedIn: true,
     settingsPayload: { ...SETTINGS_READY, billing: "none" },
     expectText: "Compare plans",
+    forbidText: ["Loading billing status"],
+  },
+  {
+    name: "settings-billing-attention-dark",
+    path: "/settings/billing",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: true,
+    settingsPayload: { ...SETTINGS_READY, billing: "needs_attention" },
+    expectText: "Needs attention",
     forbidText: ["Loading billing status"],
   },
   {
@@ -450,6 +600,8 @@ const CASES: readonly StateCase[] = [
     expectText: "Edit saved search",
     forbidText: ["Loading saved searches"],
   },
+
+  // --- Admin permutations ---
   {
     name: "admin-overview-dark-desktop",
     path: "/admin",
@@ -496,7 +648,19 @@ const CASES: readonly StateCase[] = [
     forbidText: ["Loading admin data"],
   },
   {
-    name: "subscribe-desktop",
+    name: "admin-forbidden-desktop",
+    path: "/admin",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: false,
+    adminForbidden: true,
+    expectText: "Page not found",
+    forbidText: ["512,345", "Loading admin data", "Alerts & search", "Refresh"],
+  },
+
+  // --- Subscribe & Auth permutations ---
+  {
+    name: "subscribe-free-dark",
     path: "/subscribe?tier=full&interval=monthly",
     viewport: DESKTOP,
     theme: "dark",
@@ -505,16 +669,53 @@ const CASES: readonly StateCase[] = [
     expectText: "Subscribe to alerts",
   },
   {
-    name: "auth-sign-in-desktop",
+    name: "subscribe-active-light",
+    path: "/subscribe?tier=full&interval=monthly",
+    viewport: DESKTOP,
+    theme: "light",
+    signedIn: true,
+    billingOverview: "active-full",
+    expectText: "Subscribe to alerts",
+  },
+  {
+    name: "auth-sign-in-dark",
     path: "/auth/sign-in",
     viewport: DESKTOP,
     theme: "dark",
     signedIn: false,
     expectText: "Sign in to Junkyard Index",
   },
+  {
+    name: "auth-sign-up-light",
+    path: "/auth/sign-up",
+    viewport: DESKTOP,
+    theme: "light",
+    signedIn: false,
+    expectText: "Create your Junkyard Index account",
+  },
+  {
+    name: "auth-forgot-password-dark",
+    path: "/auth/forgot-password",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: false,
+    expectText: "Forgot password",
+  },
 ];
 
-async function runCase(browser: Browser, testCase: StateCase): Promise<readonly string[]> {
+interface CaseOutcome {
+  readonly name: string;
+  readonly viewport: { readonly width: number; readonly height: number };
+  readonly theme: "dark" | "light";
+  readonly failures: readonly string[];
+  readonly screenshotBase64?: string;
+}
+
+async function runCase(
+  browser: Browser,
+  testCase: StateCase,
+  captureScreenshot: boolean,
+): Promise<CaseOutcome> {
   const failures: string[] = [];
 
   const context = await browser.newContext({
@@ -527,7 +728,13 @@ async function runCase(browser: Browser, testCase: StateCase): Promise<readonly 
 
   page.on("pageerror", (err) => failures.push(`pageerror: ${err.message}`));
   page.on("console", (msg) => {
-    if (msg.type() === "error") failures.push(`console.error: ${msg.text()}`);
+    if (msg.type() === "error") {
+      if (testCase.searchStatus === 503 && msg.text().includes("503")) return;
+
+      if (testCase.adminForbidden && msg.text().includes("404")) return;
+
+      failures.push(`console.error: ${msg.text()}`);
+    }
   });
 
   await page.addInitScript((theme: string) => {
@@ -535,6 +742,7 @@ async function runCase(browser: Browser, testCase: StateCase): Promise<readonly 
   }, testCase.theme);
 
   const settingsData = testCase.settingsPayload ?? SETTINGS_READY;
+  const savedData = testCase.savedPayload ?? SAVED_READY;
   const searchData = testCase.searchPayload;
 
   await page.route("**/*", async (route) => {
@@ -571,7 +779,7 @@ async function runCase(browser: Browser, testCase: StateCase): Promise<readonly 
     }
 
     if (url.pathname === "/api/auth/ok") {
-      return route.fulfill({ json: { ok: false } });
+      return route.fulfill({ json: { ok: true } });
     }
 
     if (url.pathname === "/api/dashboard/viewer") {
@@ -589,10 +797,12 @@ async function runCase(browser: Browser, testCase: StateCase): Promise<readonly 
     }
 
     if (url.pathname === "/api/dashboard/saved-searches") {
-      return route.fulfill({ json: SAVED_READY });
+      return route.fulfill({ json: savedData });
     }
 
     if (url.pathname === "/api/dashboard/admin") {
+      if (testCase.adminForbidden) return route.fulfill({ status: 404, body: "" });
+
       return route.fulfill({ json: ADMIN_READY });
     }
 
@@ -604,7 +814,23 @@ async function runCase(browser: Browser, testCase: StateCase): Promise<readonly 
       return route.fulfill({ json: { regions: [], makes: [] } });
     }
 
+    if (url.pathname === "/api/dashboard/search-filters") {
+      return route.fulfill({
+        json: {
+          makes: ["Honda", "Ford", "GMC", "Volvo"],
+          colors: ["Black", "White", "Silver"],
+          states: ["CA", "TX"],
+          yards: ["Pick Your Part - Victorville", "Wrench-A-Part - Belton"],
+          sources: ["pyp", "wrenchapart"],
+        },
+      });
+    }
+
     if (url.pathname === "/api/dashboard/search") {
+      if (testCase.searchStatus && testCase.searchStatus !== 200) {
+        return route.fulfill({ status: testCase.searchStatus, body: "unavailable" });
+      }
+
       return route.fulfill({
         json: searchData ?? { viewer: "full", nbHits: 0, extraFullServiceCount: 0, hits: [] },
       });
@@ -617,7 +843,7 @@ async function runCase(browser: Browser, testCase: StateCase): Promise<readonly 
 
       if (testCase.signedIn) {
         ssrHeaders.set("x-jyi-settings-state", encodeURIComponent(JSON.stringify(settingsData)));
-        ssrHeaders.set("x-jyi-saved-searches", encodeURIComponent(JSON.stringify(SAVED_READY)));
+        ssrHeaders.set("x-jyi-saved-searches", encodeURIComponent(JSON.stringify(savedData)));
         ssrHeaders.set("x-jyi-location", encodeURIComponent(JSON.stringify(settingsData.location)));
         ssrHeaders.set(
           "x-jyi-account-hint",
@@ -652,11 +878,11 @@ async function runCase(browser: Browser, testCase: StateCase): Promise<readonly 
               return Response.json({ regions: [], makes: [] });
             }
 
-            if (p.startsWith("/api/dashboard/search") && searchData) {
+            if (p.startsWith("/api/dashboard/search") && searchData && !testCase.searchStatus) {
               return Response.json(searchData);
             }
 
-            if (p.startsWith("/api/dashboard/admin")) {
+            if (p.startsWith("/api/dashboard/admin") && !testCase.adminForbidden) {
               return Response.json(ADMIN_READY);
             }
 
@@ -679,8 +905,12 @@ async function runCase(browser: Browser, testCase: StateCase): Promise<readonly 
     return route.abort();
   });
 
+  let screenshotBase64: string | undefined;
+
   try {
     await page.goto(ORIGIN + testCase.path, { waitUntil: "networkidle" });
+
+    if (testCase.interact) await testCase.interact(page);
 
     const bodyText = await page.locator("body").innerText();
 
@@ -697,14 +927,12 @@ async function runCase(browser: Browser, testCase: StateCase): Promise<readonly 
     const layoutViolations = await page.evaluate((checkSearchCards: boolean) => {
       const issues: string[] = [];
 
-      // 1. Page-level horizontal overflow
       if (document.documentElement.scrollWidth > window.innerWidth + 1) {
         issues.push(
           `Horizontal page overflow: scrollWidth=${document.documentElement.scrollWidth} > innerWidth=${window.innerWidth}`,
         );
       }
 
-      // 2. Text / children overflowing bordered nav links, buttons, or cards
       const borderedControls = document.querySelectorAll<HTMLElement>(
         "nav a, main button, main a.border, section button",
       );
@@ -718,14 +946,12 @@ async function runCase(browser: Browser, testCase: StateCase): Promise<readonly 
 
         if (rect.width === 0 || rect.height === 0) continue;
 
-        // Check if text overflows the box horizontally (e.g. whitespace-nowrap inside narrow sidebar)
         if (el.scrollWidth > el.clientWidth + 2) {
           issues.push(
             `Control overflow: "${el.innerText.replace(/\s+/g, " ").trim().slice(0, 60)}" scrollWidth=${el.scrollWidth} > clientWidth=${el.clientWidth}`,
           );
         }
 
-        // Check every inline/block child stays within its parent's right edge
         for (const child of el.children) {
           const childRect = child.getBoundingClientRect();
 
@@ -740,16 +966,28 @@ async function runCase(browser: Browser, testCase: StateCase): Promise<readonly 
         }
       }
 
-      // 3. No broken images
       for (const img of document.querySelectorAll<HTMLImageElement>("img")) {
         const rect = img.getBoundingClientRect();
+        const inViewport = rect.bottom > 0 && rect.top < window.innerHeight;
+
+        if (img.loading === "lazy" && !inViewport) continue;
 
         if (rect.width > 0 && (!img.complete || img.naturalWidth === 0)) {
           issues.push(`Broken image: alt="${img.alt}" src="${img.src.slice(0, 80)}"`);
         }
       }
 
-      // 4. Search-specific card geometry & spacing invariants
+      for (const dialog of document.querySelectorAll<HTMLDialogElement>("dialog[open]")) {
+        if (dialog.classList.contains("guest-filters")) continue;
+        const rect = dialog.getBoundingClientRect();
+
+        if (window.innerWidth >= 768 && rect.width < window.innerWidth * 0.8 && rect.left < 16) {
+          issues.push(
+            `Open modal dialog pinned to left edge: left=${Math.round(rect.left)}px (missing margin: auto)`,
+          );
+        }
+      }
+
       if (checkSearchCards) {
         const photos = [...document.querySelectorAll<HTMLElement>(".guest-photo")];
 
@@ -790,7 +1028,11 @@ async function runCase(browser: Browser, testCase: StateCase): Promise<readonly 
 
     failures.push(...layoutViolations);
 
-    // 5. Interactive atomic Light/Dark theme switch check
+    if (captureScreenshot) {
+      const buf = await page.screenshot({ type: "png", fullPage: false });
+      screenshotBase64 = buf.toString("base64");
+    }
+
     if (testCase.checkThemeToggle) {
       await page.getByRole("button", { name: "Account menu" }).click();
       await page.getByRole("button", { name: "light", exact: true }).click();
@@ -825,10 +1067,104 @@ async function runCase(browser: Browser, testCase: StateCase): Promise<readonly 
     await context.close();
   }
 
-  return failures;
+  return {
+    name: testCase.name,
+    viewport: testCase.viewport,
+    theme: testCase.theme,
+    failures,
+    ...(screenshotBase64 ? { screenshotBase64 } : undefined),
+  };
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+async function writeSpriteSheets(
+  browser: Browser,
+  outcomes: readonly CaseOutcome[],
+  outDir: string,
+): Promise<readonly string[]> {
+  mkdirSync(outDir, { recursive: true });
+  const perSheet = 8;
+  const cols = 2;
+  const tileW = 640;
+  const written: string[] = [];
+
+  const context = await browser.newContext({
+    viewport: { width: cols * tileW + 64, height: 1800 },
+    deviceScaleFactor: 1,
+  });
+
+  const page = await context.newPage();
+
+  try {
+    for (let s = 0; s < outcomes.length; s += perSheet) {
+      const slice = outcomes.slice(s, s + perSheet);
+      const sheetIndex = Math.floor(s / perSheet) + 1;
+
+      const cardsHtml = slice
+        .map((item, idx) => {
+          const num = String(s + idx + 1).padStart(2, "0");
+          const ok = item.failures.length === 0;
+          const statusColor = ok ? "#4ade80" : "#f87171";
+          const statusLabel = ok ? "PASS" : `FAIL (${item.failures.length})`;
+
+          return `
+            <div style="background:#161a14;border:1px solid ${ok ? "#2c3229" : "#ef4444"};display:flex;flex-direction:column;">
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid #2c3229;font:600 13px/1.3 ui-monospace,monospace;color:#e6e9de;">
+                <span>#${num} ${escapeHtml(item.name)} (${item.viewport.width}×${item.viewport.height} · ${item.theme})</span>
+                <span style="color:${statusColor};">${statusLabel}</span>
+              </div>
+              <div style="padding:8px;display:flex;justify-content:center;align-items:flex-start;background:#0b0d0a;">
+                ${
+                  item.screenshotBase64
+                    ? `<img src="data:image/png;base64,${item.screenshotBase64}" style="max-width:100%;max-height:400px;width:auto;height:auto;border:1px solid #2c3229;display:block;" />`
+                    : `<div style="color:#969d90;padding:40px;font:12px monospace;">No screenshot</div>`
+                }
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      const html = `<!DOCTYPE html><html><body style="margin:0;padding:20px;background:#0a0c09;color:#e6e9de;">
+        <div style="font:600 15px ui-monospace,monospace;margin-bottom:14px;color:#d6edaf;">
+          Junkyard Index UI State Matrix — Sheet ${sheetIndex} (${s + 1}–${s + slice.length} of ${outcomes.length})
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(${cols}, ${tileW}px);gap:16px;align-items:start;">
+          ${cardsHtml}
+        </div>
+      </body></html>`;
+
+      await page.setContent(html, { waitUntil: "load" });
+      const filePath = resolve(outDir, `ui-sheet-${String(sheetIndex).padStart(2, "0")}.png`);
+      const png = await page.screenshot({ type: "png", fullPage: true });
+      writeFileSync(filePath, png);
+      written.push(filePath);
+    }
+  } finally {
+    await context.close();
+  }
+
+  return written;
+}
+
+function readSheetsDir(): string | null {
+  const flagIndex = process.argv.indexOf("--sheets");
+  const nextArg = flagIndex !== -1 ? process.argv[flagIndex + 1] : undefined;
+
+  if (nextArg) return nextArg;
+
+  return process.env.UI_STATE_SHEETS_DIR?.trim() || null;
 }
 
 const started = performance.now();
+const sheetsDir = readSheetsDir();
 const executablePath = findChromiumExecutable();
 
 const browser = await chromium.launch({
@@ -836,21 +1172,24 @@ const browser = await chromium.launch({
 });
 
 try {
-  // Run states in small parallel batches for speed
-  const results: { readonly name: string; readonly failures: readonly string[] }[] = [];
-  const batchSize = 4;
+  const results: CaseOutcome[] = [];
+  const batchSize = 5;
 
   for (let i = 0; i < CASES.length; i += batchSize) {
     const batch = CASES.slice(i, i + batchSize);
 
     const batchResults = await Promise.all(
-      batch.map(async (entry) => ({
-        name: entry.name,
-        failures: await runCase(browser, entry),
-      })),
+      batch.map((entry) => runCase(browser, entry, sheetsDir !== null)),
     );
 
     results.push(...batchResults);
+  }
+
+  if (sheetsDir) {
+    const files = await writeSpriteSheets(browser, results, sheetsDir);
+    console.log(`\nSprite sheets written (${files.length}):`);
+
+    for (const file of files) console.log(`  ${file}`);
   }
 
   const elapsed = ((performance.now() - started) / 1000).toFixed(2);

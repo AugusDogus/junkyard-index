@@ -20,10 +20,13 @@ let cachedSaved: { readonly value: SavedSearchState; readonly at: number } | nul
 let inflightSaved: Promise<SavedSearchLoad> | null = null;
 
 function setCachedSaved(value: SavedSearchState) {
+  if (!("document" in globalThis)) return;
   cachedSaved = { value, at: Date.now() };
 }
 
 function readCachedSaved(): SavedSearchLoad | null {
+  if (!("document" in globalThis)) return null;
+
   if (!cachedSaved || Date.now() - cachedSaved.at > CACHE_TTL_MS) return null;
 
   return { kind: "ready", value: cachedSaved.value };

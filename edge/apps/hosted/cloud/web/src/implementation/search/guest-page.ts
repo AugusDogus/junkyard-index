@@ -35,12 +35,18 @@ const SEED_TTL_MS = 15_000;
 
 const seededPages = new Map<string, { readonly page: BuyerPage; readonly at: number }>();
 
+const isBrowser = () => "document" in globalThis;
+
 export function seedGuestPage(queryString: string, page: BuyerPage): void {
+  if (!isBrowser()) return;
+
   if (seededPages.size > 24) seededPages.clear();
   seededPages.set(queryString, { page, at: Date.now() });
 }
 
 function readSeededPage(queryString: string): BuyerPage | null {
+  if (!isBrowser()) return null;
+
   const entry = seededPages.get(queryString);
 
   if (!entry || Date.now() - entry.at > SEED_TTL_MS) return null;

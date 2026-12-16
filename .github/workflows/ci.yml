@@ -194,13 +194,20 @@ jobs:
       - run: bun node_modules/playwright-core/cli.js install --only-shell chromium
       - name: Run browser fixtures
         run: bun test tests/browser --shard=${{ matrix.shard }}/2 --reporter=junit --reporter-outfile=test-results/browser/junit.xml
-      - name: Run edge UI state matrix
+      - name: Run edge UI state matrix & sprite sheets
         if: matrix.shard == 1
         working-directory: edge
         run: |
           bun install --frozen-lockfile
           bun run build:dashboard
-          bun run --cwd apps/hosted/cloud/web judge:ui-states
+          bun run --cwd apps/hosted/cloud/web judge:ui-states -- --sheets "$PWD/test-results/ui-sheets"
+      - uses: actions/upload-artifact@v4.6.2
+        if: always() && matrix.shard == 1
+        with:
+          name: edge-ui-sprite-sheets
+          path: edge/test-results/ui-sheets/
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@v4.6.2
         if: failure()
         with:

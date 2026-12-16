@@ -136,7 +136,8 @@
 .guest-empty-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  align-items: center;
+  gap: 0.75rem;
 }
 .guest-filters,
 .guest-upgrade {
@@ -330,8 +331,11 @@
   margin: 0.25rem 0;
 }
 .guest-location-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
   padding: 1.25rem;
-  width: min(95vw, 30rem);
+  width: min(95vw, 34rem);
   max-height: 85dvh;
   overflow: auto;
   z-index: 5;

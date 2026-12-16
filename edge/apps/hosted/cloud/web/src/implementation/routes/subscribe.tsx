@@ -86,10 +86,10 @@ function Subscribe() {
   }
 
   const plan = plans[tier];
-  const panel = "rounded border border-rule p-6";
+  const panel = "border-rule-strong bg-paper border p-6";
 
   const button =
-    "bg-primary text-primary-foreground mt-4 w-full rounded px-4 py-3 font-medium disabled:opacity-50";
+    "board-step border-ink bg-ink text-paper hover:opacity-90 mt-5 inline-flex w-full cursor-pointer items-center justify-center border px-4 py-3 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50";
 
   const manage =
     overview === "active-lite" || overview === "active-full" || overview === "needs_attention";
@@ -149,18 +149,18 @@ function Subscribe() {
   return (
     <main className="mx-auto max-w-xl px-4 py-12 sm:px-6 lg:px-8">
       <h1 className="mb-2 text-3xl font-medium tracking-tight">Subscribe to alerts</h1>
-      <p className="text-muted-foreground mb-8">
+      <p className="text-ink-2 mb-8 text-sm">
         Review the renewal terms before continuing to secure checkout.
       </p>
       {checkoutError && (
-        <p className="mb-4 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-800">
+        <p className="border-error text-error bg-paper-2 mb-4 border p-3 text-sm">
           {checkoutError}
         </p>
       )}
       {overview === "unavailable" && (
         <section className={panel}>
-          <h2>Subscription status unavailable</h2>
-          <p>
+          <h2 className="text-base font-medium">Subscription status unavailable</h2>
+          <p className="text-ink-2 mt-2 text-sm">
             We could not safely verify whether this account already has a subscription. No checkout
             was started.
           </p>
@@ -171,36 +171,34 @@ function Subscribe() {
       )}
       {manage && (
         <section className={panel}>
-          <h2>
+          <h2 className="text-base font-medium">
             {overview === "needs_attention"
               ? "Subscription needs attention"
               : "Subscription already active"}
           </h2>
-          <p>Manage your existing subscription instead of starting another checkout.</p>
-          <a
-            className={button + " block text-center"}
-            referrerPolicy="no-referrer"
-            href="/settings/billing"
-          >
+          <p className="text-ink-2 mt-2 text-sm">
+            Manage your existing subscription instead of starting another checkout.
+          </p>
+          <a className={button} referrerPolicy="no-referrer" href="/settings/billing">
             Manage Subscription
           </a>
         </section>
       )}
       {overview === "none" && (
         <section className={panel}>
-          <h2>{plan.name} Plan</h2>
-          <p>
+          <h2 className="text-lg font-medium">{plan.name} Plan</h2>
+          <p className="text-ink-2 mt-1 text-sm">
             {tier === "lite"
               ? "Advanced filters and saved searches."
               : "Advanced filters, saved searches, and alerts."}
           </p>
-          <p className="mt-6 text-3xl font-medium">
+          <p className="mt-5 text-3xl font-medium tabular-nums">
             ${plan[interval]}
-            <span className="text-base font-normal">
+            <span className="text-ink-2 text-base font-normal">
               /{interval === "annual" ? "year" : "month"}
             </span>
           </p>
-          <p>
+          <p className="text-ink-2 mt-3 text-sm leading-relaxed">
             Your subscription renews automatically{" "}
             {interval === "annual" ? "each year" : "each month"} until you cancel.
             {interval === "annual"
@@ -209,17 +207,24 @@ function Subscribe() {
             You can cancel anytime from Manage Subscription. Polar handles payment, taxes, billing,
             and payment-related refunds.
           </p>
-          <label className="mt-6 flex items-start gap-3 rounded border border-rule p-4">
+          <label className="border-rule-strong bg-paper-2 mt-6 flex cursor-pointer items-start gap-3 border p-4 text-sm">
             <input
               type="checkbox"
               required
               checked={accepted}
               onChange={(e) => setAccepted(e.target.checked)}
+              className="mt-0.5 shrink-0"
             />
             <span>
-              I agree to the <a href="/terms">Terms of Service</a> and acknowledge the{" "}
-              <a href="/privacy">Privacy Policy</a>, including the recurring auto-renewal and
-              cancellation terms above.
+              I agree to the{" "}
+              <a href="/terms" className="underline underline-offset-4">
+                Terms of Service
+              </a>{" "}
+              and acknowledge the{" "}
+              <a href="/privacy" className="underline underline-offset-4">
+                Privacy Policy
+              </a>
+              , including the recurring auto-renewal and cancellation terms above.
             </span>
           </label>
           <button
@@ -230,12 +235,13 @@ function Subscribe() {
           >
             {pending ? "Starting checkout..." : "Continue to Polar checkout"}
           </button>
-          <p className="mt-4 text-center text-xs">
+          <p className="text-ink-3 mt-4 text-center text-xs">
             Your purchase is also subject to the{" "}
             <a
               href="https://polar.sh/legal/checkout-buyer-terms"
               target="_blank"
               rel="noopener noreferrer"
+              className="underline underline-offset-4"
             >
               Polar Buyer Terms and Conditions
             </a>
