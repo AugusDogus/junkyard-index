@@ -174,12 +174,22 @@ export function fetchUtpapMake(
   );
 }
 
+function isTransientPhotoTransportError(cause: unknown): boolean {
+  const text = cause instanceof Error ? `${cause.name} ${cause.message}` : String(cause);
+  return /ECONNRESET|ETIMEDOUT|ECONNREFUSED|EPIPE|UND_ERR|TimeoutError|operation timed out|socket connection was closed|fetch failed/i.test(
+    text,
+  );
+}
+
 export function preserveUtpapPhoto(
   yard: UtpapYardCode,
   raw: string,
   store: DonorPhotoStore,
   gate: ProviderRequestGate,
+  options?: { readonly maxAttempts?: number; readonly retryDelayMs?: number },
 ) {
+  const maxAttempts = Math.max(1, options?.maxAttempts ?? 3);
+  const retryDelayMs = options?.retryDelayMs ?? 500;
   return gate(
     Effect.tryPromise({
       try: async (signal) => {
@@ -198,35 +208,51 @@ export function preserveUtpapPhoto(
           throw new Error(
             "Utah photo is not a published stock-specific donor image",
           );
-        const response = await fetchCrawlDocument(
-          url.href,
-          {
-            redirect: "manual",
-            signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-            headers: {
-              "User-Agent": "JunkyardIndex/1.0",
-              Accept: "image/jpeg",
-            },
-          },
-          yard,
-        );
-        if (response.status !== 200) {
-          await response.body?.cancel();
-          throw new Error(
-            "Provided Utah donor photo requires HTTP 200; received HTTP " +
-              response.status,
-          );
+        let photo: DonorPhoto | null = null;
+        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+          try {
+            const response = await fetchCrawlDocument(
+              url.href,
+              {
+                redirect: "manual",
+                signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+                headers: {
+                  "User-Agent": "JunkyardIndex/1.0",
+                  Accept: "image/jpeg",
+                },
+              },
+              yard,
+            );
+            if (response.status !== 200) {
+              await response.body?.cancel();
+              throw new Error(
+                "Provided Utah donor photo requires HTTP 200; received HTTP " +
+                  response.status,
+              );
+            }
+            try {
+              photo = await DonorPhoto.read(response);
+              break;
+            } catch (cause) {
+              // A well-formed oversized image is a native fact, not a transport
+              // failure: list the donor without it instead of stalling the source.
+              if (cause instanceof DonorPhotoOversized)
+                return { status: "oversized" as const, detail: cause.message };
+              throw cause;
+            }
+          } catch (cause) {
+            if (
+              attempt >= maxAttempts ||
+              signal.aborted ||
+              !isTransientPhotoTransportError(cause)
+            )
+              throw cause;
+            await new Promise((resolve) =>
+              setTimeout(resolve, retryDelayMs * attempt),
+            );
+          }
         }
-        let photo: DonorPhoto;
-        try {
-          photo = await DonorPhoto.read(response);
-        } catch (cause) {
-          // A well-formed oversized image is a native fact, not a transport
-          // failure: list the donor without it instead of stalling the source.
-          if (cause instanceof DonorPhotoOversized)
-            return { status: "oversized" as const, detail: cause.message };
-          throw cause;
-        }
+        if (!photo) throw new Error("Utah photo download produced no bytes");
         const hash = await store.save(photo.bytes);
         if (hash !== photo.hash)
           throw new Error("Utah preserved photo differs from the source bytes");

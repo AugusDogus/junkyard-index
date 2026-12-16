@@ -58,9 +58,18 @@ jobs:
           }
           if (!ready) throw new Error("Preview URL did not become ready in time.");
           for (const path of ["/", "/search", "/pricing", "/api/dashboard/search?q=Civic"]) {
-            const res = await fetch(base + path, { redirect: "manual" });
-            console.log(res.status, path, "x-robots-tag=" + (res.headers.get("x-robots-tag") ?? ""));
-            if (res.status !== 200) throw new Error(`Preview check failed for ${path}: HTTP ${res.status}`);
+            let status = 0;
+            let robots = "";
+            for (let attempt = 1; attempt <= 4; attempt += 1) {
+              const res = await fetch(base + path, { redirect: "manual" });
+              status = res.status;
+              robots = res.headers.get("x-robots-tag") ?? "";
+              if (status === 200) break;
+              console.log(`Retrying ${path} after HTTP ${status} (attempt ${attempt}/4)`);
+              await Bun.sleep(2000);
+            }
+            console.log(status, path, "x-robots-tag=" + robots);
+            if (status !== 200) throw new Error(`Preview check failed for ${path}: HTTP ${status}`);
           }
           '
 

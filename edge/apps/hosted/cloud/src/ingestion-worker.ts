@@ -245,6 +245,7 @@ export default DailyIngestion.make(
       build: workerBuild,
       workersDev: true,
       compatibility: { date: "2026-09-08", flags: ["nodejs_compat"] },
+      limits: { cpuMs: 300_000 },
       env,
     };
   }),

@@ -46,11 +46,27 @@ export interface ChesterfieldSession {
   newest(): Effect.Effect<ChesterfieldRecord[], ChesterfieldProviderError>;
 }
 
+function isTransientChesterfieldError(cause: unknown): boolean {
+  const text =
+    cause instanceof Error ? `${cause.name} ${cause.message}` : String(cause);
+  return /TimeoutError|operation timed out|ECONNRESET|ETIMEDOUT|ECONNREFUSED|socket connection was closed|fetch failed/i.test(
+    text,
+  );
+}
+
 export const ChesterfieldSession = {
   /** Same-session public form state stays in memory, outside durable cursors. */
   open(
     gate: ProviderRequestGate,
+    options?: {
+      readonly timeoutMs?: number;
+      readonly maxAttempts?: number;
+      readonly retryDelayMs?: number;
+    },
   ): Effect.Effect<ChesterfieldSession, ChesterfieldProviderError> {
+    const requestTimeoutMs = options?.timeoutMs ?? 35_000;
+    const maxAttempts = Math.max(1, options?.maxAttempts ?? 3);
+    const retryDelayMs = options?.retryDelayMs ?? 1_000;
     return Effect.gen(function* () {
       const cookies = new Map<string, string>();
       function request(key: string, path: string, body?: string) {
@@ -58,71 +74,91 @@ export const ChesterfieldSession = {
         return gate(
           Effect.tryPromise({
             try: async (signal) => {
-              const timeout = AbortSignal.any([
-                signal,
-                AbortSignal.timeout(20_000),
-              ]);
-              const read = catalogRead(url, key, body);
-              const response = await observeFetch(read, () =>
-                fetch(url, {
-                  method: body === undefined ? "GET" : "POST",
-                  body,
-                  redirect: "error",
-                  signal: timeout,
-                  headers: {
-                    "User-Agent": "JunkyardIndex/1.0",
-                    Accept: "text/html",
-                    ...(cookies.size
-                      ? {
-                          Cookie: [...cookies]
-                            .map(([name, value]) => `${name}=${value}`)
-                            .join("; "),
+              for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+                try {
+                  const timeout = AbortSignal.any([
+                    signal,
+                    AbortSignal.timeout(requestTimeoutMs),
+                  ]);
+                  const read = catalogRead(url, key, body);
+                  const response = await observeFetch(read, () =>
+                    fetch(url, {
+                      method: body === undefined ? "GET" : "POST",
+                      body,
+                      redirect: "error",
+                      signal: timeout,
+                      headers: {
+                        "User-Agent": "JunkyardIndex/1.0",
+                        Accept: "text/html",
+                        ...(cookies.size
+                          ? {
+                              Cookie: [...cookies]
+                                .map(([name, value]) => `${name}=${value}`)
+                                .join("; "),
+                            }
+                          : {}),
+                        ...(body === undefined
+                          ? {}
+                          : {
+                              "Content-Type":
+                                "application/x-www-form-urlencoded",
+                            }),
+                      },
+                    }),
+                  );
+                  if (
+                    response.status !== 200 ||
+                    response.headers.has("content-range") ||
+                    response.headers
+                      .get("content-type")
+                      ?.split(";")[0]
+                      ?.trim()
+                      .toLowerCase() !== "text/html" ||
+                    (response.url && response.url !== url)
+                  ) {
+                    await response.body?.cancel();
+                    throw new Error(
+                      `Native form returned unexpected HTTP ${response.status}, MIME, range or destination`,
+                    );
+                  }
+                  const html = await readIPullUPullResponseText(
+                    response,
+                    "Chesterfield " + path,
+                    timeout,
+                    undefined,
+                    undefined,
+                    read
+                      ? (bytes) => {
+                          recordNative(read, { kind: "html", bytes });
                         }
-                      : {}),
-                    ...(body === undefined
-                      ? {}
-                      : {
-                          "Content-Type": "application/x-www-form-urlencoded",
-                        }),
-                  },
-                }),
-              );
-              if (
-                response.status !== 200 ||
-                response.headers.has("content-range") ||
-                response.headers
-                  .get("content-type")
-                  ?.split(";")[0]
-                  ?.trim()
-                  .toLowerCase() !== "text/html" ||
-                (response.url && response.url !== url)
-              ) {
-                await response.body?.cancel();
-                throw new Error(
-                  `Native form returned unexpected HTTP ${response.status}, MIME, range or destination`,
-                );
+                      : undefined,
+                  );
+                  for (const cookie of response.headers.getSetCookie()) {
+                    const pair = /^([^=;\s]+)=([^;]*)/.exec(cookie);
+                    if (
+                      !pair?.[1] ||
+                      pair[2] === undefined ||
+                      cookie.length > 8192
+                    )
+                      throw new Error("Invalid native session cookie");
+                    cookies.set(pair[1], pair[2]);
+                  }
+                  if (cookies.size > 32)
+                    throw new Error("Native session cookie bound exceeded");
+                  return html;
+                } catch (cause) {
+                  if (
+                    attempt >= maxAttempts ||
+                    signal.aborted ||
+                    !isTransientChesterfieldError(cause)
+                  )
+                    throw cause;
+                  await new Promise((resolve) =>
+                    setTimeout(resolve, retryDelayMs * attempt),
+                  );
+                }
               }
-              const html = await readIPullUPullResponseText(
-                response,
-                "Chesterfield " + path,
-                timeout,
-                undefined,
-                undefined,
-                read
-                  ? (bytes) => {
-                      recordNative(read, { kind: "html", bytes });
-                    }
-                  : undefined,
-              );
-              for (const cookie of response.headers.getSetCookie()) {
-                const pair = /^([^=;\s]+)=([^;]*)/.exec(cookie);
-                if (!pair?.[1] || pair[2] === undefined || cookie.length > 8192)
-                  throw new Error("Invalid native session cookie");
-                cookies.set(pair[1], pair[2]);
-              }
-              if (cookies.size > 32)
-                throw new Error("Native session cookie bound exceeded");
-              return html;
+              throw new Error("Chesterfield public form request exhausted retries");
             },
             catch: (cause) =>
               new ChesterfieldProviderError({

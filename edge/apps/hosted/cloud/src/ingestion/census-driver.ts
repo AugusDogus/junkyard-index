@@ -569,18 +569,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     const beforePublishMs = yield* Clock.currentTimeMillis;
 
-    const publishCutoffMs =
-      deadlineMs === undefined
-        ? undefined
-        : vehicles.length >= 20_000
-          ? deadlineMs - 3 * 60 * 1000
-          : deadlineMs;
-
-    if (
-      publishCutoffMs !== undefined &&
+    // Large censuses (>= 20k vehicles) always hand off publishSourceCensus to a
+    // fresh Worker invocation via pendingPublish so staging and publishing never
+    // compete for the same 128 MiB isolate heap or CPU slice.
+    const shouldDeferPublish =
       progressStore !== undefined &&
-      beforePublishMs >= publishCutoffMs
-    ) {
+      (vehicles.length >= 20_000 || (deadlineMs !== undefined && beforePublishMs >= deadlineMs));
+
+    if (shouldDeferPublish) {
       yield* progressStore.save({
         version: 1 as const,
         source,
