@@ -320,6 +320,7 @@ test("admin routes SSR preloaded dashboard on byte 1 with zero loading flashes",
       totalYards: 620,
       sourcesTotal: 88,
       sourcesPublishedToday: 72,
+      sourcesResumingToday: 1,
       sourcesErroredToday: 1,
       sourcesRejectedToday: 0,
       sourcesPaused: 3,
@@ -330,6 +331,7 @@ test("admin routes SSR preloaded dashboard on byte 1 with zero loading flashes",
         todayDay: "2026-12-16",
         todayPublished: false,
         todayRejected: false,
+        todayResuming: false,
         todayAttempts: 2,
         lastError: "Upstream 503",
         lastCompletedAt: 1797447000000,
@@ -338,6 +340,24 @@ test("admin routes SSR preloaded dashboard on byte 1 with zero loading flashes",
         liveYards: 52,
         runs14d: 14,
         published14d: 13,
+        rejected14d: 0,
+        ownerPaused: false,
+        flagPaused: false,
+      },
+      {
+        source: "hollanderstores",
+        todayDay: "2026-12-16",
+        todayPublished: false,
+        todayRejected: false,
+        todayResuming: true,
+        todayAttempts: 4,
+        lastError: "Pass soft deadline reached; checkpoint saved for resume.",
+        lastCompletedAt: 1797447000000,
+        latestPublishedAt: 1797360000000,
+        liveVehicles: 60000,
+        liveYards: 63,
+        runs14d: 14,
+        published14d: 14,
         rejected14d: 0,
         ownerPaused: false,
         flagPaused: false,
@@ -385,11 +405,11 @@ test("admin routes SSR preloaded dashboard on byte 1 with zero loading flashes",
     return new Response(null, { status: 404 });
   };
 
-  for (const [path, needle] of [
-    ["/admin", "512,345"],
-    ["/admin/sources", "Upstream 503"],
-    ["/admin/alerts", "Recent alert check sweeps"],
-    ["/admin/analytics", "subscription.updated"],
+  for (const [path, needle, absent] of [
+    ["/admin", "512,345", "hollanderstores"],
+    ["/admin/sources", "Resuming", undefined],
+    ["/admin/alerts", "Recent alert check sweeps", undefined],
+    ["/admin/analytics", "subscription.updated", undefined],
   ] as const) {
     const response = await server.fetch(
       new Request("https://example.test" + path, { headers: { "user-agent": "Mozilla/5.0" } }),
@@ -397,8 +417,11 @@ test("admin routes SSR preloaded dashboard on byte 1 with zero loading flashes",
     );
 
     const html = await response.text();
+    const renderedMarkup = html.split("<script data-tsr-stream-part")[0] ?? html;
     expect(response.status).toBe(200);
-    expect(html).toContain(needle);
-    expect(html).not.toContain("Loading admin data");
+    expect(renderedMarkup).toContain(needle);
+    expect(renderedMarkup).not.toContain("Loading admin data");
+
+    if (absent) expect(renderedMarkup).not.toContain(absent);
   }
 });
