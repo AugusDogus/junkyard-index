@@ -42,7 +42,8 @@ const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {});
 const passCron = "*/15 4-23 * * *";
 const CRON_BATCH_LIMIT = 12;
 const CONTAINER_CONCURRENCY = 4;
-const SOFT_PASS_DEADLINE_MS = 11 * 60 * 1000;
+const SOFT_PASS_DEADLINE_MS = 6 * 60 * 1000;
+const CONTAINER_CHUNK_TIMEOUT = "4 minutes" as const;
 
 const LARGE_SOURCES = new Set<IngestionSource>([
   "hollanderstores",
@@ -292,6 +293,7 @@ export default DailyIngestion.make(
         .runChunk(body, authorization)
         .pipe(
           Effect.provide(RuntimeContext.phantom),
+          Effect.timeout(CONTAINER_CHUNK_TIMEOUT),
           Effect.catchCause((cause) =>
             Effect.succeed({
               status: 503,

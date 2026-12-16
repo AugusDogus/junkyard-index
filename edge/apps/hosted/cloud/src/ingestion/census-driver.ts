@@ -537,7 +537,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       deadlineMs === undefined
         ? undefined
         : vehicles.length >= 20_000
-          ? deadlineMs - 5 * 60 * 1000
+          ? deadlineMs - 3 * 60 * 1000
           : deadlineMs;
 
     if (
