@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
   accountInitials,
+  applyThemeChoice,
   readHasManageableSubscription,
   readSessionAccount,
+  readThemeChoice,
   signOutAccount,
   type SessionAccount,
+  type ThemeChoice,
 } from "./header-account.ts";
 
 const links = [
@@ -81,16 +84,22 @@ const menuItemClass =
 
 function HeaderAccountSlot({ signIn }: { readonly signIn: string }) {
   const [account, setAccount] = useState<SessionAccount | null>(null);
+  const [imageFailed, setImageFailed] = useState(false);
   const [open, setOpen] = useState(false);
   const [manageable, setManageable] = useState<boolean | null>(null);
+  const [theme, setTheme] = useState<ThemeChoice>("system");
   const [signingOut, setSigningOut] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    setTheme(readThemeChoice());
     const controller = new AbortController();
 
     void readSessionAccount(controller.signal).then((next) => {
-      if (!controller.signal.aborted) setAccount(next);
+      if (!controller.signal.aborted) {
+        setImageFailed(false);
+        setAccount(next);
+      }
     });
 
     return () => controller.abort();
@@ -155,10 +164,12 @@ function HeaderAccountSlot({ signIn }: { readonly signIn: string }) {
         onClick={() => setOpen((current) => !current)}
         className="border-rule-strong bg-paper text-ink hover:border-ink focus-visible:outline-focus relative inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
       >
-        {account.image ? (
+        {account.image && !imageFailed ? (
           <img
             src={account.image}
             alt={account.name ?? account.email}
+            referrerPolicy="no-referrer"
+            onError={() => setImageFailed(true)}
             className="size-full rounded-full object-cover"
           />
         ) : (
@@ -180,17 +191,51 @@ function HeaderAccountSlot({ signIn }: { readonly signIn: string }) {
             Search inventory
           </a>
           <a role="menuitem" href="/settings/searches" className={menuItemClass}>
-            Saved searches
+            Settings &amp; saved searches
           </a>
-          {manageable ? (
-            <a role="menuitem" href="/settings/billing" className={menuItemClass}>
-              Manage subscription
-            </a>
-          ) : (
-            <a role="menuitem" href="/pricing" className={menuItemClass}>
-              Plans &amp; pricing
-            </a>
-          )}
+          <a role="menuitem" href="/settings/notifications" className={menuItemClass}>
+            Notifications
+          </a>
+          <a role="menuitem" href="/settings/billing" className={menuItemClass}>
+            {manageable ? "Manage subscription" : "Plan & billing"}
+          </a>
+          <a role="menuitem" href="/settings/account" className={menuItemClass}>
+            Account
+          </a>
+          <div className="border-rule my-1 border-t" role="separator" />
+          <div className="px-3 py-1.5">
+            <p className="text-ink-3 mb-1.5 text-[0.6875rem] font-medium tracking-wider uppercase">
+              Theme
+            </p>
+            <div className="grid grid-cols-3 gap-1" role="group" aria-label="Theme">
+              {(["light", "dark", "system"] as const).map((choice) => (
+                <button
+                  key={choice}
+                  type="button"
+                  aria-pressed={theme === choice}
+                  onClick={() => {
+                    applyThemeChoice(choice);
+                    setTheme(choice);
+                  }}
+                  className={
+                    "board-step border px-2 py-1 text-xs capitalize " +
+                    (theme === choice
+                      ? "border-ink bg-paper-2 text-ink font-medium"
+                      : "border-rule text-ink-2 hover:border-rule-strong hover:text-ink")
+                  }
+                >
+                  {choice}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="border-rule my-1 border-t" role="separator" />
+          <a role="menuitem" href="/request-yard" className={menuItemClass + " text-ink-2 text-xs"}>
+            Request a Yard
+          </a>
+          <a role="menuitem" href="/contact" className={menuItemClass + " text-ink-2 text-xs"}>
+            Contact
+          </a>
           <div className="border-rule my-1 border-t" role="separator" />
           <button
             role="menuitem"

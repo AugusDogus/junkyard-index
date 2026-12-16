@@ -55,12 +55,12 @@ const RecipientRow = Schema.Struct({
 
 const DmChannel = Schema.Struct({ id: Schema.NonEmptyString });
 
-export const sendLiveMessages = Effect.fnUntraced(function* (
-  userId: string,
-  messages: readonly RenderedMessage[],
-  config: LiveDeliveryConfig,
-  transport: typeof fetch = fetch,
-) {
+export interface AlertRecipient {
+  readonly email: string;
+  readonly discord_id: string | null;
+}
+
+export const readAlertRecipient = Effect.fnUntraced(function* (userId: string) {
   const sql = yield* SqlClient.SqlClient;
 
   const [recipient] = yield* Schema.decodeUnknownEffect(Schema.Array(RecipientRow))(
@@ -71,85 +71,100 @@ export const sendLiveMessages = Effect.fnUntraced(function* (
 
   if (!recipient) return yield* new LiveDeliveryError({ message: "Alert recipient not found." });
 
-  for (const item of messages) {
-    if (item.channel === "email") {
-      yield* Effect.tryPromise({
-        try: async (signal) => {
-          const response = await transport("https://api.resend.com/emails", {
-            method: "POST",
-            headers: {
-              authorization: "Bearer " + Redacted.value(config.resendApiKey),
-              "content-type": "application/json",
-              "idempotency-key": item.groupId,
-            },
-            body: JSON.stringify({
-              from: "Junkyard Index <" + config.resendFromEmail + ">",
-              to: [recipient.email],
-              subject: item.message.subject,
-              html: item.message.html,
-              text: item.message.text,
-              headers: item.message.headers,
-            }),
-            signal,
-          });
+  return recipient;
+});
 
-          if (!response.ok) throw new Error("Resend returned HTTP " + String(response.status));
-        },
-        catch: (cause) =>
-          new LiveDeliveryError({
-            message: cause instanceof Error ? cause.message : "Email delivery failed.",
+export const sendSingleLiveMessage = Effect.fnUntraced(function* (
+  recipient: AlertRecipient,
+  item: RenderedMessage,
+  config: LiveDeliveryConfig,
+  transport: typeof fetch = fetch,
+) {
+  if (item.channel === "email") {
+    yield* Effect.tryPromise({
+      try: async (signal) => {
+        const response = await transport("https://api.resend.com/emails", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + Redacted.value(config.resendApiKey),
+            "content-type": "application/json",
+            "idempotency-key": item.groupId,
+          },
+          body: JSON.stringify({
+            from: "Junkyard Index <" + config.resendFromEmail + ">",
+            to: [recipient.email],
+            subject: item.message.subject,
+            html: item.message.html,
+            text: item.message.text,
+            headers: item.message.headers,
           }),
+          signal,
+        });
+
+        if (!response.ok) throw new Error("Resend returned HTTP " + String(response.status));
+      },
+      catch: (cause) =>
+        new LiveDeliveryError({
+          message: cause instanceof Error ? cause.message : "Email delivery failed.",
+        }),
+    });
+
+    return;
+  }
+
+  const token = Redacted.value(config.discordBotToken);
+
+  if (!token)
+    return yield* new LiveDeliveryError({ message: "DISCORD_BOT_TOKEN is not configured." });
+
+  if (!recipient.discord_id)
+    return yield* new LiveDeliveryError({ message: "Alert recipient has no Discord ID." });
+
+  const botHeader = "Bot " + token;
+
+  const channelId = yield* Effect.tryPromise({
+    try: async (signal) => {
+      const open = await transport("https://discord.com/api/v10/users/@me/channels", {
+        method: "POST",
+        headers: { authorization: botHeader, "content-type": "application/json" },
+        body: JSON.stringify({ recipient_id: recipient.discord_id }),
+        signal,
       });
-    } else if (recipient.discord_id && Redacted.value(config.discordBotToken)) {
-      const botHeader = "Bot " + Redacted.value(config.discordBotToken);
 
-      const channelId = yield* Effect.tryPromise({
-        try: async (signal) => {
-          const open = await transport("https://discord.com/api/v10/users/@me/channels", {
-            method: "POST",
-            headers: { authorization: botHeader, "content-type": "application/json" },
-            body: JSON.stringify({ recipient_id: recipient.discord_id }),
-            signal,
-          });
+      if (!open.ok) throw new Error("Discord DM channel returned HTTP " + String(open.status));
 
-          if (!open.ok) throw new Error("Discord DM channel returned HTTP " + String(open.status));
+      return open.json();
+    },
+    catch: (cause) =>
+      new LiveDeliveryError({
+        message: cause instanceof Error ? cause.message : "Discord DM open failed.",
+      }),
+  }).pipe(
+    Effect.flatMap((json) =>
+      Schema.decodeUnknownEffect(DmChannel)(json).pipe(
+        Effect.mapError(() => new LiveDeliveryError({ message: "Invalid Discord DM channel." })),
+      ),
+    ),
+    Effect.map((row) => row.id),
+  );
 
-          return open.json();
+  yield* Effect.tryPromise({
+    try: async (signal) => {
+      const send = await transport(
+        "https://discord.com/api/v10/channels/" + encodeURIComponent(channelId) + "/messages",
+        {
+          method: "POST",
+          headers: { authorization: botHeader, "content-type": "application/json" },
+          body: JSON.stringify(item.message),
+          signal,
         },
-        catch: (cause) =>
-          new LiveDeliveryError({
-            message: cause instanceof Error ? cause.message : "Discord DM open failed.",
-          }),
-      }).pipe(
-        Effect.flatMap((json) =>
-          Schema.decodeUnknownEffect(DmChannel)(json).pipe(
-            Effect.mapError(
-              () => new LiveDeliveryError({ message: "Invalid Discord DM channel." }),
-            ),
-          ),
-        ),
-        Effect.map((row) => row.id),
       );
 
-      yield* Effect.tryPromise({
-        try: async (signal) => {
-          const send = await transport(
-            "https://discord.com/api/v10/channels/" + encodeURIComponent(channelId) + "/messages",
-            {
-              method: "POST",
-              headers: { authorization: botHeader, "content-type": "application/json" },
-              body: JSON.stringify(item.message),
-              signal,
-            },
-          );
-
-          if (!send.ok) throw new Error("Discord send returned HTTP " + String(send.status));
-        },
-        catch: (cause) =>
-          new LiveDeliveryError({
-            message: cause instanceof Error ? cause.message : "Discord delivery failed.",
-          }),
-      });
-    }
-  }
+      if (!send.ok) throw new Error("Discord send returned HTTP " + String(send.status));
+    },
+    catch: (cause) =>
+      new LiveDeliveryError({
+        message: cause instanceof Error ? cause.message : "Discord delivery failed.",
+      }),
+  });
 });

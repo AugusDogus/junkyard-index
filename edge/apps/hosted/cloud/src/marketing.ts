@@ -42,6 +42,7 @@ import type { ReadBucketClient } from "alchemy/Cloudflare/R2";
 import { readDocumentApi } from "./dashboard/document.ts";
 import { Dashboard, type DashboardRenderer } from "./infrastructure/dashboard-worker.ts";
 import { Account, type ViewerService } from "./infrastructure/account-worker.ts";
+import { AccountSettingsAction } from "./account/settings-contract.ts";
 import { protectedRoute, sessionCookie } from "./account/guest-route.ts";
 import { Api, type InventoryReader } from "./infrastructure/api-worker.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
@@ -111,7 +112,25 @@ const serve = Effect.fnUntraced(function* (
   const env = yield* Cloudflare.WorkerEnvironment;
   const productionWrites = stage === "production" && env.JUNKYARD_PRODUCTION_WRITES === "true";
 
+  if (
+    stage === "production" &&
+    url.hostname.replace(/\.$/u, "") === "www.junkyardindex.com" &&
+    (request.method === "GET" || request.method === "HEAD")
+  ) {
+    return HttpServerResponse.empty({
+      status: 308,
+      headers: { location: "https://junkyardindex.com" + url.pathname + url.search },
+    });
+  }
+
   if (path === "/api/buyer-telemetry") return yield* buyerTelemetryResponse;
+
+  if (productionWrites && path === "/api/billing/checkout-return") {
+    return HttpServerResponse.empty({
+      status: 303,
+      headers: { location: "/search?subscription=success" },
+    });
+  }
 
   if (productionWrites && (path === "/api/webhooks/polar" || path === "/api/auth/polar/webhooks")) {
     if (request.method !== "POST")
@@ -180,34 +199,73 @@ const serve = Effect.fnUntraced(function* (
 
     if (Option.isNone(plan)) return HttpServerResponse.empty({ status: 400 });
 
-    const checkoutUrl = yield* account.createCheckout(cookie, plan.value.tier, plan.value.interval);
+    const checkout = yield* account.createCheckout(cookie, plan.value.tier, plan.value.interval);
 
-    return checkoutUrl
-      ? yield* HttpServerResponse.json({ url: checkoutUrl })
-      : HttpServerResponse.empty({ status: 503 });
+    return checkout.status === 200
+      ? yield* HttpServerResponse.json({ url: checkout.url })
+      : HttpServerResponse.empty({ status: checkout.status });
   }
 
-  if (
-    productionWrites &&
-    (path === "/api/dashboard/billing-portal" || path === "/settings/billing")
-  ) {
+  if (productionWrites && path === "/api/dashboard/billing-portal") {
+    if (request.method !== "POST")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "POST" } });
+
+    if (request.headers.origin !== url.origin) return HttpServerResponse.empty({ status: 403 });
     const cookie = sessionCookie(request.headers.cookie);
 
-    if (!cookie)
-      return path === "/settings/billing"
-        ? HttpServerResponse.empty({
-            status: 307,
-            headers: { location: "/auth/sign-in?returnTo=%2Fsettings%2Fbilling" },
-          })
-        : HttpServerResponse.empty({ status: 401 });
+    if (!cookie) return HttpServerResponse.empty({ status: 401 });
 
-    const portalUrl = yield* account.createPortal(cookie);
+    const portal = yield* account.createPortal(cookie);
 
-    if (!portalUrl) return HttpServerResponse.empty({ status: 503 });
+    return portal.status === 200
+      ? yield* HttpServerResponse.json({ url: portal.url })
+      : HttpServerResponse.empty({ status: portal.status });
+  }
 
-    return path === "/settings/billing"
-      ? HttpServerResponse.empty({ status: 307, headers: { location: portalUrl } })
-      : yield* HttpServerResponse.json({ url: portalUrl });
+  if (productionWrites && path === "/api/dashboard/settings") {
+    const cookie = sessionCookie(request.headers.cookie);
+
+    if (request.method === "GET") {
+      if (!cookie) return HttpServerResponse.empty({ status: 401 });
+
+      const result = yield* account.readSettings(cookie);
+
+      return result.ok
+        ? yield* HttpServerResponse.json(result.state)
+        : yield* HttpServerResponse.json({ error: result.error }, { status: result.status });
+    }
+
+    if (request.method !== "POST")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, POST" } });
+
+    if (request.headers.origin !== url.origin) return HttpServerResponse.empty({ status: 403 });
+
+    if (!cookie) return HttpServerResponse.empty({ status: 401 });
+
+    const body = yield* request.json.pipe(Effect.option);
+    const parsed = Option.flatMap(body, Schema.decodeUnknownOption(AccountSettingsAction));
+
+    if (Option.isNone(parsed))
+      return yield* HttpServerResponse.json({ error: "Invalid settings action." }, { status: 400 });
+
+    const result = yield* account.mutateSettings(cookie, parsed.value);
+
+    if (!result.ok)
+      return yield* HttpServerResponse.json({ error: result.error }, { status: result.status });
+
+    const response = yield* HttpServerResponse.json(
+      result.deleted ? { deleted: true } : { state: result.state },
+    );
+
+    if (result.deleted) {
+      return HttpServerResponse.setHeader(
+        response,
+        "set-cookie",
+        "__Secure-better-auth.session_token=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
+      );
+    }
+
+    return response;
   }
 
   const proofPath = killeenDocumentPath(path);
@@ -262,6 +320,8 @@ const serve = Effect.fnUntraced(function* (
         route === "/api/unsubscribe-all" ||
         route === "/subscribe" ||
         route === "/settings" ||
+        route === "/settings/account" ||
+        route === "/settings/billing" ||
         route === "/settings/notifications" ||
         route === "/settings/searches" ||
         /^\/saved-searches\/[^/]+\/edit$/u.test(route) ||
@@ -342,7 +402,7 @@ const serve = Effect.fnUntraced(function* (
     return yield* HttpServerResponse.json(cookie ? yield* account.mapPreference(cookie) : null);
   }
 
-  if (path === "/settings" || path === "/settings/notifications")
+  if (path === "/settings")
     return HttpServerResponse.empty({ status: 307, headers: { location: "/settings/searches" } });
 
   const protectedPage = protectedRoute(url);
@@ -382,28 +442,39 @@ const serve = Effect.fnUntraced(function* (
     if (!protectedPage) return HttpServerResponse.empty({ status: 503 });
 
     if (kind === "account") {
-      if (
-        !(path === "/settings/searches" || /^\/saved-searches\/[^/]+\/edit$/u.test(path)) ||
-        !cookie
-      )
+      const isSettingsWorkspace =
+        path === "/settings/account" ||
+        path === "/settings/billing" ||
+        path === "/settings/notifications";
+
+      if (isSettingsWorkspace && productionWrites) {
+        savedPage = true;
+      } else if (
+        (path === "/settings/searches" || /^\/saved-searches\/[^/]+\/edit$/u.test(path)) &&
+        cookie
+      ) {
+        const saved = yield* account.readSavedSearches(cookie);
+
+        if (!("state" in saved)) return HttpServerResponse.empty({ status: saved.status });
+
+        if (saved.state.owner === "vercel") {
+          if (
+            ["junkyardindex.com", "www.junkyardindex.com"].includes(
+              url.hostname.replace(/\.$/u, ""),
+            )
+          )
+            return HttpServerResponse.empty({ status: 503 });
+
+          return HttpServerResponse.empty({
+            status: 307,
+            headers: { location: "https://junkyardindex.com" + protectedPage.returnTo },
+          });
+        }
+
+        savedPage = true;
+      } else {
         return HttpServerResponse.empty({ status: 503 });
-      const saved = yield* account.readSavedSearches(cookie);
-
-      if (!("state" in saved)) return HttpServerResponse.empty({ status: saved.status });
-
-      if (saved.state.owner === "vercel") {
-        if (
-          ["junkyardindex.com", "www.junkyardindex.com"].includes(url.hostname.replace(/\.$/u, ""))
-        )
-          return HttpServerResponse.empty({ status: 503 });
-
-        return HttpServerResponse.empty({
-          status: 307,
-          headers: { location: "https://junkyardindex.com" + protectedPage.returnTo },
-        });
       }
-
-      savedPage = true;
     } else {
       const html = `<!DOCTYPE html><html lang="en"><head><title>${protectedPage.title}</title><meta name="robots" content="noindex, nofollow"></head><body></body></html>`;
 

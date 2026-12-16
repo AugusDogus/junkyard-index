@@ -61,7 +61,7 @@ export function Credentials({ page, destination, ready }: Props) {
 
       if (result.error)
         setError(result.error.message || (signup ? "Failed to sign up" : "Failed to sign in"));
-      else window.location.assign(destination);
+      else window.location.assign(destination.startsWith("/auth/") ? "/search" : destination);
     } catch {
       setError("An unexpected error occurred");
     } finally {

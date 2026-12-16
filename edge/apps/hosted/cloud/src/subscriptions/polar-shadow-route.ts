@@ -1,6 +1,6 @@
 import { ByteSize, Config, Effect, Option, type Redacted } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { applyPolarEvent, replayFencedPolarEvent } from "./polar-apply.ts";
+import { applyLivePolarEvent, applyPolarEvent } from "./polar-apply.ts";
 import { sandboxWebhook, verifyPolarDelivery } from "./polar-shadow.ts";
 
 export const livePolarWebhookKey = "POLAR_WEBHOOK_SECRET";
@@ -44,5 +44,5 @@ export const receiveShadowDelivery = sandboxWebhook.pipe(
 );
 
 export const receiveLivePolarWebhook = livePolarWebhook.pipe(
-  Effect.flatMap(receiveWithSecret(replayFencedPolarEvent)),
+  Effect.flatMap(receiveWithSecret(applyLivePolarEvent)),
 );
