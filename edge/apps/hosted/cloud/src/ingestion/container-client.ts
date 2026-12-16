@@ -10,6 +10,8 @@ export interface ChunkRunner {
   readonly runChunk: (request: ChunkRequest) => Effect.Effect<ChunkResponse, ChunkRunnerError>;
 }
 
+const isChunkResponse = Schema.is(ChunkResponse);
+
 function decodeChunkResponse(
   status: number,
   text: string,
@@ -22,7 +24,23 @@ function decodeChunkResponse(
       }),
     );
 
-  return Schema.decodeUnknownEffect(Schema.fromJsonString(ChunkResponse))(text).pipe(
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(text);
+  } catch (cause) {
+    return Effect.fail(
+      new ChunkRunnerError({
+        message: `Invalid chunk response contract: ${String(cause)}`,
+        transient: false,
+      }),
+    );
+  }
+
+  // Fast-path in-place validation avoids cloning large vehicle arrays on Workers.
+  if (isChunkResponse(parsed)) return Effect.succeed(parsed);
+
+  return Schema.decodeUnknownEffect(ChunkResponse)(parsed).pipe(
     Effect.mapError(
       (cause) =>
         new ChunkRunnerError({

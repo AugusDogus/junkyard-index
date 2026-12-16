@@ -143,6 +143,21 @@ export function clearProgressCheckpoint(
     .pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom));
 }
 
+const isProgressCheckpoint = Schema.is(ProgressCheckpoint);
+
+function parseProgressCheckpoint(text: string): ProgressCheckpoint | null {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+
+  // Validate in place without deep-cloning 60k+ vehicle objects on Worker resume.
+  return isProgressCheckpoint(parsed) ? parsed : null;
+}
+
 export function readProgressCheckpoint(
   bucket: HandoffBucket,
   day: typeof IngestionDay.Type,
@@ -159,8 +174,6 @@ export function readProgressCheckpoint(
 
     if (!text) return null;
 
-    const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(ProgressCheckpoint))(text);
-
-    return Option.isSome(decoded) ? decoded.value : null;
+    return parseProgressCheckpoint(text);
   }).pipe(Effect.provide(RuntimeContext.phantom));
 }

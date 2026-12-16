@@ -1,12 +1,16 @@
 import { describe, expect, it } from "bun:test";
+import { RuntimeContext } from "alchemy";
 import { Effect } from "effect";
 import {
   handoffKey,
   parseHandoffPath,
   readHandoffSnapshot,
+  readProgressCheckpoint,
   storeHandoffSnapshot,
+  storeProgressCheckpoint,
   type HandoffBucket,
   type HandoffSnapshot,
+  type ProgressCheckpoint,
 } from "./handoff-store.ts";
 
 function fakeBucket(): HandoffBucket {
@@ -72,5 +76,75 @@ describe("handoff-store", () => {
 
     const missing = await Effect.runPromise(readHandoffSnapshot(client, "2026-12-13", "row52"));
     expect(missing).toBeNull();
+  });
+
+  it("round-trips valid progress checkpoints in place and rejects malformed payloads", async () => {
+    const client = fakeBucket();
+
+    const checkpoint: ProgressCheckpoint = {
+      version: 1,
+      source: "pyp",
+      day: "2026-12-16",
+      cursor: { source: "pyp", storeIndex: 2 },
+      pagesProcessed: 12,
+      raw: 1,
+      processed: 1,
+      rejected: 0,
+      reportedDuplicates: 0,
+      yards: [],
+      vehicles: [
+        {
+          source: "pyp",
+          vin: "1HGCM82633A004352",
+          year: 2012,
+          make: "Honda",
+          model: "Civic",
+          color: "Blue",
+          stockNumber: "S1",
+          imageUrl: null,
+          availableDate: "2026-12-16",
+          locationCode: "1001",
+          locationName: "LKQ Pick Your Part",
+          locationCity: "Austin",
+          state: "Texas",
+          stateAbbr: "TX",
+          lat: 30.26,
+          lng: -97.74,
+          section: null,
+          row: "12",
+          space: null,
+          detailsUrl: null,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        },
+      ],
+      observed: [{ vin: "1HGCM82633A004352", locationCode: "1001" }],
+    };
+
+    await Effect.runPromise(storeProgressCheckpoint(client, checkpoint));
+
+    const loaded = await Effect.runPromise(readProgressCheckpoint(client, "2026-12-16", "pyp"));
+    expect(loaded).toEqual(checkpoint);
+
+    await Effect.runPromise(
+      client
+        .put("progress/v1/2026-12-16/row52.json", "{not-json")
+        .pipe(Effect.provide(RuntimeContext.phantom)),
+    );
+    expect(
+      await Effect.runPromise(readProgressCheckpoint(client, "2026-12-16", "row52")),
+    ).toBeNull();
+
+    await Effect.runPromise(
+      client
+        .put("progress/v1/2026-12-16/row52.json", JSON.stringify({ version: 2 }))
+        .pipe(Effect.provide(RuntimeContext.phantom)),
+    );
+    expect(
+      await Effect.runPromise(readProgressCheckpoint(client, "2026-12-16", "row52")),
+    ).toBeNull();
   });
 });
