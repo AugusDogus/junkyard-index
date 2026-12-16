@@ -27,9 +27,80 @@ test("annual comparisons display the monthly equivalent and the amount actually 
 });
 
 test("an account check never gives a signed-in or unknown visitor a guest checkout intent", () => {
-  for (const kind of ["pending", "account", "unavailable"] as const) {
+  for (const kind of ["pending", "unavailable"] as const) {
     for (const tier of tiers) expect(planAction({ kind }, tier, "annual").kind).toBe("disabled");
   }
+
+  for (const billing of [
+    undefined,
+    "none",
+    "active-lite",
+    "active-full",
+    "needs_attention",
+    "unavailable",
+  ] as const) {
+    for (const tier of tiers) {
+      const action = planAction(
+        billing === undefined ? { kind: "account" } : { kind: "account", billing },
+        tier,
+        "annual",
+      );
+
+      if (action.kind === "link") expect(action.href.startsWith("/auth/sign-up")).toBe(false);
+    }
+  }
+});
+
+test("signed-in accounts get direct checkout links when free and billing portal links when subscribed", () => {
+  expect(planAction({ kind: "account", billing: "none" }, "free", "annual")).toEqual({
+    kind: "disabled",
+    label: "Current plan",
+  });
+  expect(planAction({ kind: "account", billing: "none" }, "lite", "annual")).toEqual({
+    kind: "link",
+    label: "Get Lite",
+    href: "/subscribe?tier=lite&interval=annual",
+  });
+  expect(planAction({ kind: "account", billing: "none" }, "full", "monthly")).toEqual({
+    kind: "link",
+    label: "Get Full",
+    href: "/subscribe?tier=full&interval=monthly",
+  });
+
+  expect(planAction({ kind: "account", billing: "active-lite" }, "free", "annual").kind).toBe(
+    "disabled",
+  );
+  expect(planAction({ kind: "account", billing: "active-lite" }, "lite", "annual")).toEqual({
+    kind: "link",
+    label: "Manage Lite",
+    href: "/settings/billing",
+  });
+  expect(planAction({ kind: "account", billing: "active-lite" }, "full", "annual")).toEqual({
+    kind: "link",
+    label: "Change to Full",
+    href: "/settings/billing",
+  });
+
+  expect(planAction({ kind: "account", billing: "active-full" }, "full", "annual")).toEqual({
+    kind: "link",
+    label: "Manage Full",
+    href: "/settings/billing",
+  });
+  expect(planAction({ kind: "account", billing: "active-full" }, "lite", "annual")).toEqual({
+    kind: "link",
+    label: "Change to Lite",
+    href: "/settings/billing",
+  });
+
+  expect(planAction({ kind: "account", billing: "needs_attention" }, "full", "annual")).toEqual({
+    kind: "link",
+    label: "Manage Subscription",
+    href: "/settings/billing",
+  });
+  expect(planAction({ kind: "account", billing: "unavailable" }, "full", "annual")).toEqual({
+    kind: "disabled",
+    label: "Subscription unavailable",
+  });
 });
 
 test("the viewer endpoint must explicitly distinguish an account from a guest", () => {
