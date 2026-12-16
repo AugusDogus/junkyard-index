@@ -131,7 +131,7 @@ describe("handoff-store", () => {
 
     await Effect.runPromise(
       client
-        .put("progress/v1/2026-12-16/row52.json", "{not-json")
+        .put("progress/v2/2026-12-16/row52.json", "{not-json")
         .pipe(Effect.provide(RuntimeContext.phantom)),
     );
     expect(
@@ -140,11 +140,79 @@ describe("handoff-store", () => {
 
     await Effect.runPromise(
       client
-        .put("progress/v1/2026-12-16/row52.json", JSON.stringify({ version: 2 }))
+        .put("progress/v2/2026-12-16/row52.json", JSON.stringify({ version: 2 }))
         .pipe(Effect.provide(RuntimeContext.phantom)),
     );
     expect(
       await Effect.runPromise(readProgressCheckpoint(client, "2026-12-16", "row52")),
     ).toBeNull();
+  });
+
+  it("shards large progress checkpoints into bounded R2 vehicle parts and reassembles them", async () => {
+    const client = fakeBucket();
+
+    const baseVehicle = {
+      source: "pyp" as const,
+      year: 2012,
+      make: "Honda",
+      model: "Civic",
+      color: "Blue",
+      stockNumber: "S1",
+      imageUrl: null,
+      availableDate: "2026-12-16",
+      locationCode: "1001",
+      locationName: "LKQ Pick Your Part",
+      locationCity: "Austin",
+      state: "Texas",
+      stateAbbr: "TX",
+      lat: 30.26,
+      lng: -97.74,
+      section: null,
+      row: "12",
+      space: null,
+      detailsUrl: null,
+      partsUrl: null,
+      pricesUrl: null,
+      engine: null,
+      trim: null,
+      transmission: null,
+    };
+
+    const vehicles = [
+      { ...baseVehicle, vin: "1HGCM82633A000001" },
+      { ...baseVehicle, vin: "1HGCM82633A000002" },
+      { ...baseVehicle, vin: "1HGCM82633A000003" },
+      { ...baseVehicle, vin: "1HGCM82633A000004" },
+      { ...baseVehicle, vin: "1HGCM82633A000005" },
+    ];
+
+    const checkpoint: ProgressCheckpoint = {
+      version: 1,
+      source: "pyp",
+      day: "2026-12-16",
+      cursor: { source: "pyp", storeIndex: 2 },
+      pagesProcessed: 12,
+      raw: 5,
+      processed: 5,
+      rejected: 0,
+      reportedDuplicates: 0,
+      yards: [],
+      vehicles,
+      observed: [],
+    };
+
+    await Effect.runPromise(storeProgressCheckpoint(client, checkpoint, 2));
+
+    const loaded = await Effect.runPromise(readProgressCheckpoint(client, "2026-12-16", "pyp"));
+    expect(loaded?.vehicles).toEqual(vehicles);
+    expect(loaded?.vehicleParts).toBe(3);
+
+    // A missing shard fails closed so a partial checkpoint is never resumed.
+    await Effect.runPromise(
+      client
+        .put("progress/v2/2026-12-16/pyp.part-1.json", "")
+        .pipe(Effect.provide(RuntimeContext.phantom)),
+    );
+    expect(await Effect.runPromise(readProgressCheckpoint(client, "2026-12-16", "pyp"))).toBeNull();
   });
 });

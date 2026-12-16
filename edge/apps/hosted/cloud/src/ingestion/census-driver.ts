@@ -528,6 +528,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     for (const part of parts) yield* stageSourceCensusPart(identity, part);
 
+    // Drop staged part copies before publishing and snapshotting to keep Worker heap low.
+    parts.length = 0;
+
     const beforePublishMs = yield* Clock.currentTimeMillis;
 
     const publishCutoffMs =
