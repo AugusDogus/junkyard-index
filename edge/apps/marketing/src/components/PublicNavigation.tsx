@@ -82,12 +82,7 @@ function MainLinks({
 const menuItemClass =
   "board-step text-ink hover:bg-paper-2 focus-visible:outline-focus flex w-full items-center px-3 py-2 text-left text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid";
 
-export type InternalHeaderRoute =
-  | "/search"
-  | "/settings/searches"
-  | "/settings/notifications"
-  | "/settings/billing"
-  | "/settings/account";
+export type InternalHeaderRoute = "/settings/searches" | "/settings/billing";
 
 function HeaderAccountSlot({
   signIn,
@@ -241,11 +236,8 @@ function HeaderAccountSlot({
           </div>
           {(
             [
-              ["/search", "Search inventory"],
-              ["/settings/searches", "Settings & saved searches"],
-              ["/settings/notifications", "Notifications"],
+              ["/settings/searches", "Settings"],
               ["/settings/billing", "Plan & billing"],
-              ["/settings/account", "Account"],
             ] as const
           ).map(([href, label]) => (
             <a
@@ -303,13 +295,6 @@ function HeaderAccountSlot({
               ))}
             </div>
           </div>
-          <div className="border-rule my-1 border-t" role="separator" />
-          <a role="menuitem" href="/request-yard" className={menuItemClass + " text-ink-2 text-xs"}>
-            Request a Yard
-          </a>
-          <a role="menuitem" href="/contact" className={menuItemClass + " text-ink-2 text-xs"}>
-            Contact
-          </a>
           <div className="border-rule my-1 border-t" role="separator" />
           <button
             role="menuitem"

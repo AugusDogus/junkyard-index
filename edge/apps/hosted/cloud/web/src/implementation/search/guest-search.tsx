@@ -1,10 +1,10 @@
-import { useSavedSearches } from "../saved-searches/client.ts";
+import { useSavedSearches, type SavedSearchLoad } from "../saved-searches/client.ts";
 import { SavedDropdown } from "../saved-searches/rows.tsx";
 import { SavedEditor } from "../saved-searches/editor.tsx";
 import "../saved-searches/saved-searches.css";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
-import { guestPageAtom } from "./guest-page.ts";
+import { guestPageAtom, seedGuestPage, type InitialSearchPayload } from "./guest-page.ts";
 import { SearchUrl, SearchUrlOrder } from "@junkyard-index/search/url";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
@@ -55,7 +55,15 @@ function requestQuery(
   return query ? "?" + query : "";
 }
 
-export function GuestSearch() {
+export function GuestSearch({
+  initialSearch = null,
+  initialSaved,
+  initialLocation = null,
+}: {
+  readonly initialSearch?: InitialSearchPayload | null;
+  readonly initialSaved?: SavedSearchLoad;
+  readonly initialLocation?: Preference | null;
+} = {}) {
   const router = useRouter();
   const location = useLocation();
   const params = new URLSearchParams(location.searchStr);
@@ -65,7 +73,19 @@ export function GuestSearch() {
   const [filters, setFilters] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [locationOpen, setLocationOpen] = useState<"filter" | "sort" | null>(null);
-  const [place, setPlace] = useState(readLocation);
+  const [place, setPlace] = useState<Preference | null>(() => initialLocation);
+
+  useEffect(() => {
+    if (initialLocation) {
+      writeLocation(initialLocation);
+
+      return;
+    }
+
+    const stored = readLocation();
+
+    if (stored) setPlace(stored);
+  }, [initialLocation]);
 
   const [subscriptionNotice, setSubscriptionNotice] = useState(
     () => params.get("subscription") === "success",
@@ -90,10 +110,20 @@ export function GuestSearch() {
   );
 
   const queryString = requestQuery(params, search, place, device);
+
+  const matchingInitialPage =
+    initialSearch && initialSearch.queryString === queryString ? initialSearch.page : null;
+
+  if (matchingInitialPage) seedGuestPage(queryString, matchingInitialPage);
+
   const firstPage = useAtomValue(guestPageAtom(queryString));
-  const viewer = AsyncResult.isSuccess(firstPage) ? firstPage.value.viewer : undefined;
+
+  const viewer = AsyncResult.isSuccess(firstPage)
+    ? firstPage.value.viewer
+    : matchingInitialPage?.viewer;
+
   const paid = viewer === "lite" || viewer === "full";
-  const confirmingPlan = AsyncResult.isInitial(firstPage);
+  const confirmingPlan = AsyncResult.isInitial(firstPage) && !matchingInitialPage;
   const [previouslyPaid, setPreviouslyPaid] = useState(false);
 
   if (!confirmingPlan && previouslyPaid !== paid) setPreviouslyPaid(paid);
@@ -221,7 +251,7 @@ export function GuestSearch() {
   }
 
   const signedIn = Boolean(viewer && viewer !== "guest");
-  const saved = useSavedSearches(signedIn);
+  const saved = useSavedSearches(signedIn, initialSaved);
 
   useEffect(() => {
     if (!signedIn || place !== null) return;
@@ -460,6 +490,7 @@ export function GuestSearch() {
       <div ref={results} className="guest-result-panel">
         <GuestResults
           queryString={queryString}
+          initialPage={matchingInitialPage}
           origin={origin}
           signup={signup}
           save={accountSave ?? "/auth/sign-up?returnTo=" + callback}

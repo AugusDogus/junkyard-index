@@ -168,11 +168,8 @@ const { returnPath = pathname, activeSection } = Astro.props;
       return anchor;
     };
 
-    addLink("/search", "Search inventory");
-    addLink("/settings/searches", "Settings & saved searches");
-    addLink("/settings/notifications", "Notifications");
+    addLink("/settings/searches", "Settings");
     addLink("/settings/billing", "Plan & billing");
-    addLink("/settings/account", "Account");
 
     const themeDivider = document.createElement("div");
     themeDivider.className = "border-rule my-1 border-t";

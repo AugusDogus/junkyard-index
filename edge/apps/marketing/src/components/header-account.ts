@@ -264,7 +264,16 @@ export function applyThemeChoice(choice: ThemeChoice): void {
     choice === "dark" ||
     (choice === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
 
+  // Hold off CSS transitions (especially steps(1) board-step controls) for one frame
+  // so every surface and ink token flips atomically on the same paint.
+  const style = document.createElement("style");
+  style.textContent = "*,*::before,*::after{transition:none!important}";
+  document.head.append(style);
   document.documentElement.classList.toggle("dark", dark);
+  void window.getComputedStyle(document.body).color;
+  window.requestAnimationFrame(() => {
+    style.remove();
+  });
 }
 
 export async function refreshAccountAvatar(): Promise<string | null> {

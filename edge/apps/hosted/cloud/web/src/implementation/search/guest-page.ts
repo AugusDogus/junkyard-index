@@ -1,6 +1,7 @@
 import { SearchCard } from "@junkyard-index/inventory/search-card";
+import { createIsomorphicFn, getGlobalStartContext } from "@tanstack/react-start";
 import { Atom } from "effect/reactivity";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 
 const BadQuery = Schema.Struct({ message: Schema.NonEmptyString.check(Schema.isMaxLength(512)) });
 
@@ -17,6 +18,11 @@ export type BuyerPage = Omit<typeof BuyerPage.Type, "viewer"> & {
   readonly viewer: typeof Viewer.Type;
 };
 
+export interface InitialSearchPayload {
+  readonly queryString: string;
+  readonly page: BuyerPage;
+}
+
 class GuestSearchUnavailable extends Schema.TaggedError<GuestSearchUnavailable>()(
   "GuestSearchUnavailable",
   {
@@ -25,9 +31,83 @@ class GuestSearchUnavailable extends Schema.TaggedError<GuestSearchUnavailable>(
   },
 ) {}
 
+const SEED_TTL_MS = 15_000;
+
+const seededPages = new Map<string, { readonly page: BuyerPage; readonly at: number }>();
+
+export function seedGuestPage(queryString: string, page: BuyerPage): void {
+  if (seededPages.size > 24) seededPages.clear();
+  seededPages.set(queryString, { page, at: Date.now() });
+}
+
+function readSeededPage(queryString: string): BuyerPage | null {
+  const entry = seededPages.get(queryString);
+
+  if (!entry || Date.now() - entry.at > SEED_TTL_MS) return null;
+
+  return entry.page;
+}
+
+function validateBuyerPage(search: string, result: typeof BuyerPage.Type): BuyerPage | null {
+  const page = Number(new URLSearchParams(search).get("page") ?? 0);
+  const viewer = result.viewer ?? "guest";
+
+  if (
+    (page && viewer !== "lite" && viewer !== "full") ||
+    result.hits.length !== Math.min(24, Math.max(0, result.nbHits - 24 * page))
+  )
+    return null;
+
+  return { ...result, viewer };
+}
+
+const searchFetch = createIsomorphicFn()
+  .server(() => getGlobalStartContext()?.apiFetch)
+  .client(() => globalThis.fetch);
+
+export async function loadInitialSearch(
+  queryString: string,
+  signal: AbortSignal,
+): Promise<InitialSearchPayload | null> {
+  const warm = readSeededPage(queryString);
+
+  if (warm) return { queryString, page: warm };
+
+  const apiFetch = searchFetch();
+
+  if (!apiFetch) return null;
+
+  try {
+    const response = await apiFetch("/api/dashboard/search" + queryString, {
+      signal,
+      redirect: "manual",
+    });
+
+    if (!response.ok) return null;
+
+    const decoded = Schema.decodeUnknownOption(BuyerPage)(await response.json());
+
+    if (Option.isNone(decoded)) return null;
+
+    const page = validateBuyerPage(queryString, decoded.value);
+
+    if (!page) return null;
+
+    seedGuestPage(queryString, page);
+
+    return { queryString, page };
+  } catch {
+    return null;
+  }
+}
+
 export const guestPageAtom = Atom.family((search: string) =>
   Atom.make(
     Effect.gen(function* () {
+      const seeded = readSeededPage(search);
+
+      if (seeded) return seeded;
+
       const response = yield* Effect.tryPromise({
         try: (signal) => fetch("/api/dashboard/search" + search, { signal }),
         catch: () => new GuestSearchUnavailable({ reason: "request" }),
@@ -53,21 +133,17 @@ export const guestPageAtom = Atom.family((search: string) =>
         catch: () => new GuestSearchUnavailable({ reason: "response" }),
       });
 
-      const result = yield* Schema.decodeUnknownEffect(BuyerPage)(data).pipe(
+      const decoded = yield* Schema.decodeUnknownEffect(BuyerPage)(data).pipe(
         Effect.mapError(() => new GuestSearchUnavailable({ reason: "response" })),
       );
 
-      const page = Number(new URLSearchParams(search).get("page") ?? 0);
-      // Archived guest responses predate the viewer field. Only page zero can be a guest response.
-      const viewer = result.viewer ?? "guest";
+      const page = validateBuyerPage(search, decoded);
 
-      if (
-        (page && viewer !== "lite" && viewer !== "full") ||
-        result.hits.length !== Math.min(24, Math.max(0, result.nbHits - 24 * page))
-      )
-        return yield* new GuestSearchUnavailable({ reason: "response" });
+      if (!page) return yield* new GuestSearchUnavailable({ reason: "response" });
 
-      return { ...result, viewer };
+      seedGuestPage(search, page);
+
+      return page;
     }),
   ),
 );
