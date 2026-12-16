@@ -14,37 +14,36 @@ import DashboardLive from "./src/dashboard.ts";
 import MarketingLive from "./src/marketing.ts";
 import { Marketing } from "./src/infrastructure/marketing-worker.ts";
 
+const previewLayers = Layer.mergeAll(ApiLive, AccountLive, DashboardLive, MarketingLive);
+
+const fullLayers = Layer.mergeAll(CrawlerLive, CrawlBudgetLive, CrawlEvidenceLive, previewLayers);
+
 export const parallelSite = Effect.gen(function* () {
   const stage = yield* Stage;
-  yield* databaseConnection;
-  yield* donorPhotos;
 
   if (stage.startsWith("pr-")) {
+    return yield* Effect.gen(function* () {
+      yield* databaseConnection;
+      yield* donorPhotos;
+
+      return {
+        apiUrl: (yield* Api).url,
+        marketingUrl: (yield* Marketing).url,
+      };
+    }).pipe(Effect.provide(previewLayers));
+  }
+
+  return yield* Effect.gen(function* () {
+    yield* databaseConnection;
+    yield* donorPhotos;
+    const collector = yield* CrawlEvidence;
+    yield* Crawler;
+
     return {
+      crawlEvidenceUrl: collector.url,
+      crawlBudgetUrl: (yield* CrawlBudget).url,
       apiUrl: (yield* Api).url,
       marketingUrl: (yield* Marketing).url,
     };
-  }
-
-  const collector = yield* CrawlEvidence;
-  yield* Crawler;
-
-  return {
-    crawlEvidenceUrl: collector.url,
-    crawlBudgetUrl: (yield* CrawlBudget).url,
-    apiUrl: (yield* Api).url,
-    marketingUrl: (yield* Marketing).url,
-  };
-}).pipe(
-  Effect.provide(
-    Layer.mergeAll(
-      CrawlerLive,
-      CrawlBudgetLive,
-      CrawlEvidenceLive,
-      ApiLive,
-      AccountLive,
-      DashboardLive,
-      MarketingLive,
-    ),
-  ),
-);
+  }).pipe(Effect.provide(fullLayers));
+});
