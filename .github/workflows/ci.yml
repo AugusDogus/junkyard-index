@@ -196,10 +196,11 @@ jobs:
         run: bun test tests/browser --shard=${{ matrix.shard }}/2 --reporter=junit --reporter-outfile=test-results/browser/junit.xml
       - name: Run edge UI state matrix
         if: matrix.shard == 1
+        working-directory: edge
         run: |
-          bun --cwd edge install --frozen-lockfile
-          bun --cwd edge run build:dashboard
-          bun --cwd edge/apps/hosted/cloud/web run judge:ui-states
+          bun install --frozen-lockfile
+          bun run build:dashboard
+          bun run --cwd apps/hosted/cloud/web judge:ui-states
       - uses: actions/upload-artifact@v4.6.2
         if: failure()
         with:
