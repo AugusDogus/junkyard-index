@@ -226,3 +226,87 @@ test("settings and saved-search routes SSR preloaded state on byte 1 with zero l
     for (const forbidden of entry.absent) expect(html).not.toContain(forbidden);
   }
 });
+
+test("human /search visits SSR preloaded vehicles and saved searches on byte 1 without loading flashes", async () => {
+  const sampleCard = {
+    objectID: "v-1",
+    year: 2011,
+    make: "GMC",
+    model: "Yukon",
+    trim: "Denali",
+    sourceModel: "YUKON",
+    color: "White",
+    transmission: null,
+    engine: null,
+    vin: "1GKS2EEF8BR388272",
+    stockNumber: "1287-72546",
+    source: "pyp",
+    locationCode: "1287",
+    locationName: "Pick Your Part - Victorville",
+    locationCity: "Victorville",
+    stateAbbr: "CA",
+    section: null,
+    row: "718",
+    space: null,
+    arrivalDate: { kind: "yard", date: "2026-12-16" },
+    imageUrl: "https://example.test/yukon.jpg",
+    detailsUrl: "https://example.test/v-1",
+    isMissing: false,
+    missingSinceAt: null,
+    _geoloc: { lat: 34.5362, lng: -117.2912 },
+  };
+
+  const savedState = {
+    owner: "candidate",
+    tier: "full",
+    discordReady: true,
+    searches: [
+      {
+        id: "s1",
+        name: "pre-2000 volvo",
+        query: "volvo",
+        filters: {},
+        emailAlertsEnabled: true,
+        discordAlertsEnabled: false,
+      },
+    ],
+  };
+
+  const response = await server.fetch(
+    new Request("https://example.test/search", {
+      headers: {
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+        "x-jyi-saved-searches": encodeURIComponent(JSON.stringify(savedState)),
+      },
+    }),
+    {
+      context: {
+        apiFetch: async (url) => {
+          if (String(url).startsWith("/api/dashboard/search-browse")) {
+            return Response.json({ regions: [], makes: [] });
+          }
+
+          if (String(url).startsWith("/api/dashboard/search")) {
+            return Response.json({
+              viewer: "full",
+              nbHits: 1,
+              extraFullServiceCount: 42,
+              hits: [sampleCard],
+            });
+          }
+
+          return new Response(null, { status: 404 });
+        },
+      },
+    },
+  );
+
+  const html = await response.text();
+  expect(response.status).toBe(200);
+  expect(html).toContain("2011 GMC Yukon");
+  expect(html).toContain("Stock #<!-- -->1287-72546");
+  expect(html).toContain("Only a few self-service matches");
+  expect(html).toContain("Saved (<!-- -->1<!-- -->)");
+  expect(html).not.toContain("Searching inventory");
+  expect(html).not.toContain('aria-label="Loading search"');
+});

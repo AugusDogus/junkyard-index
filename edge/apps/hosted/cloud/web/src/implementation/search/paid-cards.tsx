@@ -89,14 +89,14 @@ export function PaidCards({
     };
   }, []);
 
-  const rowCount = Math.ceil(Math.max(0, loaded.hits.length - 3) / grid.columns);
+  const staticCount = 9;
+  const rowCount = Math.ceil(Math.max(0, loaded.hits.length - staticCount) / grid.columns);
 
   const virtual = useWindowVirtualizer({
     count: rowCount,
-    estimateSize: () => (((grid.width || 1000) / grid.columns) * 9) / 16 + 376,
+    estimateSize: () => Math.round((grid.width || 1100) / grid.columns / 2) + 336,
     scrollMargin: grid.margin,
-    // Three-column rows mount three cards each, so one buffered row per edge is enough.
-    overscan: grid.columns === 3 ? 1 : 2,
+    overscan: 3,
   });
 
   useLayoutEffect(() => {
@@ -106,7 +106,7 @@ export function PaidCards({
   const last = rows.at(-1)?.index ?? -1;
   const more = loaded.next * 24 < loaded.total;
   useEffect(() => {
-    if (more && rowCount && last >= rowCount - 1) setLoading(true);
+    if (more && rowCount && last >= rowCount - 2) setLoading(true);
   }, [more, rowCount, last]);
 
   const append = useCallback((page: BuyerPage) => {
@@ -128,37 +128,39 @@ export function PaidCards({
   return (
     <>
       <div className="guest-cards">
-        {loaded.hits.slice(0, 3).map((card, i) => (
-          <VehicleCard key={card.objectID} card={card} priority={i === 0} origin={origin} />
+        {loaded.hits.slice(0, staticCount).map((card, i) => (
+          <VehicleCard key={card.objectID} card={card} priority={i < 3} origin={origin} />
         ))}
       </div>
-      <div
-        ref={tail}
-        style={{ position: "relative", height: virtual.getTotalSize(), marginTop: "1rem" }}
-      >
-        {rows.map((row) => {
-          const start = 3 + row.index * grid.columns;
+      {rowCount > 0 && (
+        <div
+          ref={tail}
+          style={{ position: "relative", height: virtual.getTotalSize(), marginTop: "1rem" }}
+        >
+          {rows.map((row) => {
+            const start = staticCount + row.index * grid.columns;
 
-          return (
-            <div
-              key={row.key}
-              data-index={row.index}
-              ref={virtual.measureElement}
-              className="guest-cards"
-              style={{
-                position: "absolute",
-                width: "100%",
-                paddingBottom: "1rem",
-                transform: `translateY(${row.start - grid.margin}px)`,
-              }}
-            >
-              {loaded.hits.slice(start, start + grid.columns).map((card: SearchCard) => (
-                <VehicleCard key={card.objectID} card={card} priority={false} origin={origin} />
-              ))}
-            </div>
-          );
-        })}
-      </div>
+            return (
+              <div
+                key={row.key}
+                data-index={row.index}
+                ref={virtual.measureElement}
+                className="guest-cards"
+                style={{
+                  position: "absolute",
+                  width: "100%",
+                  paddingBottom: "1rem",
+                  transform: `translateY(${row.start - grid.margin}px)`,
+                }}
+              >
+                {loaded.hits.slice(start, start + grid.columns).map((card: SearchCard) => (
+                  <VehicleCard key={card.objectID} card={card} priority={false} origin={origin} />
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      )}
       {more &&
         (loading ? (
           <NextPage key={loaded.next} query={"?" + params} viewer={viewer} append={append} />

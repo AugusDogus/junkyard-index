@@ -95,6 +95,15 @@ const routes = new Set([
   "/apple-icon.png",
 ]);
 
+const nonPersonAgent =
+  /(?:^|[^u]|(?:^|[^c])u)bot(?:\b|[/_])|crawl|spider|slurp|facebookexternalhit|embedly|whatsapp|preview|inspectiontool|lighthouse|headless|curl\/|wget\/|python-|scrapy|okhttp|java\/|go-http-client|axios\/|node-fetch|undici/i;
+
+function isCrawlerUserAgent(userAgent: string | undefined): boolean {
+  const agent = userAgent?.trim();
+
+  return !agent || nonPersonAgent.test(agent);
+}
+
 const redirect = (location: string) =>
   HttpServerResponse.empty({ status: 308, headers: { location } });
 
@@ -660,11 +669,64 @@ const serve = Effect.fnUntraced(function* (
       if (value !== undefined) headers.set(name, value);
     }
 
+    let preloadedLocationJson: string | undefined;
+    let preloadedSearchBody: string | undefined;
+
+    if (
+      path === "/search" &&
+      request.method === "GET" &&
+      !isCrawlerUserAgent(request.headers["user-agent"])
+    ) {
+      const cookie = sessionCookie(request.headers.cookie);
+      const searchApiUrl = new URL(url);
+      searchApiUrl.pathname = "/internal/dashboard-search";
+      applyAutomaticOrigin(searchApiUrl.searchParams, readEdgeLocation(request.source));
+
+      const [searchRes, savedRes, locationRes] = yield* Effect.all(
+        [
+          api
+            .readInventory(
+              new Request(searchApiUrl, {
+                headers: cookie ? { cookie } : {},
+                redirect: "manual",
+              }),
+            )
+            .pipe(Effect.option),
+          cookie && productionWrites
+            ? account.readSavedSearches(cookie).pipe(Effect.option)
+            : Effect.succeed(Option.none()),
+          cookie
+            ? account.mapPreference(cookie).pipe(Effect.option)
+            : Effect.succeed(Option.none()),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      if (Option.isSome(searchRes) && searchRes.value.status === 200) {
+        const body = yield* Effect.tryPromise({
+          try: () => searchRes.value.text(),
+          catch: () => new AssetUnavailable(),
+        }).pipe(Effect.option);
+
+        if (Option.isSome(body)) preloadedSearchBody = body.value;
+      }
+
+      if (Option.isSome(savedRes) && "state" in savedRes.value) {
+        preloadedSavedSearchesJson = encodeURIComponent(JSON.stringify(savedRes.value.state));
+      }
+
+      if (Option.isSome(locationRes) && locationRes.value !== null) {
+        preloadedLocationJson = encodeURIComponent(JSON.stringify(locationRes.value));
+      }
+    }
+
     if (overview) headers.set("x-jyi-billing-overview", overview);
 
     if (preloadedSettingsJson) headers.set("x-jyi-settings-state", preloadedSettingsJson);
 
     if (preloadedSavedSearchesJson) headers.set("x-jyi-saved-searches", preloadedSavedSearchesJson);
+
+    if (preloadedLocationJson) headers.set("x-jyi-location", preloadedLocationJson);
 
     const hasSession = Boolean(getSessionCookie(new Headers(request.headers)));
     const cookieHint = hasSession ? parseAccountHintFromCookieHeader(request.headers.cookie) : null;
@@ -678,8 +740,18 @@ const serve = Effect.fnUntraced(function* (
 
     headers.set("x-jyi-account-hint", encodeHeaderSlot(initialSlot));
 
-    const read = readDocumentApi(url.origin, () =>
-      Effect.runPromise(readBrowseAsset.pipe(Effect.map(HttpServerResponse.toWeb))),
+    const read = readDocumentApi(
+      url.origin,
+      () => Effect.runPromise(readBrowseAsset.pipe(Effect.map(HttpServerResponse.toWeb))),
+      preloadedSearchBody !== undefined
+        ? () =>
+            Promise.resolve(
+              new Response(preloadedSearchBody, {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            )
+        : undefined,
     );
 
     let response = yield* dashboard.render(

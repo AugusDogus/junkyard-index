@@ -3,12 +3,36 @@ import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { Cause, Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { guestPageAtom } from "./guest-page.ts";
+import { guestPageAtom, type BuyerPage } from "./guest-page.ts";
 import { PaidCards } from "./paid-cards.tsx";
 import { VehicleCard } from "./vehicle-card.tsx";
 
+function ResultsSkeleton() {
+  return (
+    <div
+      className="guest-cards guest-cards-skeleton"
+      aria-busy="true"
+      aria-label="Loading vehicles"
+    >
+      {Array.from({ length: 6 }, (_, index) => (
+        <div key={index} className="guest-card">
+          <div className="guest-photo">
+            <span aria-hidden="true" className="guest-photo-shimmer" />
+          </div>
+          <div className="guest-card-body">
+            <div className="bg-paper-3 h-5 w-3/4 animate-pulse" />
+            <div className="bg-paper-3 mt-2 h-3.5 w-1/2 animate-pulse" />
+            <div className="bg-paper-3 mt-4 h-20 w-full animate-pulse" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function GuestResults({
   queryString,
+  initialPage,
   allYards,
   origin,
   includeAll,
@@ -18,6 +42,7 @@ export function GuestResults({
   save,
 }: {
   queryString: string;
+  initialPage?: BuyerPage | null;
   allYards: boolean;
   origin: { lat: number; lng: number } | null;
   includeAll(): void;
@@ -30,7 +55,20 @@ export function GuestResults({
   const result = useAtomValue(atom);
   const retry = useAtomRefresh(atom);
   const lastTracked = useRef("");
+  const lastPageRef = useRef<BuyerPage | null>(initialPage ?? null);
   const terms = new URLSearchParams(queryString).get("q")?.trim() ?? "";
+
+  if (AsyncResult.isSuccess(result)) {
+    lastPageRef.current = result.value;
+  } else if (initialPage) {
+    lastPageRef.current = initialPage;
+  }
+
+  const resolvedPage = AsyncResult.isSuccess(result)
+    ? result.value
+    : (initialPage ?? (AsyncResult.isInitial(result) ? lastPageRef.current : null));
+
+  const updating = AsyncResult.isInitial(result) && !initialPage && lastPageRef.current !== null;
 
   const reportedCount =
     AsyncResult.isSuccess(result) && !result.waiting ? result.value.nbHits : undefined;
@@ -47,8 +85,6 @@ export function GuestResults({
           },
     );
   }, [terms, reportedCount]);
-
-  if (AsyncResult.isInitial(result)) return <p role="status">Searching inventory…</p>;
 
   if (AsyncResult.isFailure(result)) {
     const problem = Option.getOrUndefined(Cause.findErrorOption(result.cause));
@@ -72,13 +108,15 @@ export function GuestResults({
     );
   }
 
-  const page = result.value;
+  if (!resolvedPage) return <ResultsSkeleton />;
+
+  const page = resolvedPage;
 
   const extra = page.extraFullServiceCount ?? 0;
 
   const fallback =
     extra > 0 && page.nbHits < 3 ? (
-      <section>
+      <section className="guest-results-fallback">
         <h2>{page.nbHits === 0 ? "No self-service matches" : "Only a few self-service matches"}</h2>
         <p>
           +{extra.toLocaleString("en-US")} more {extra === 1 ? "vehicle" : "vehicles"} at
@@ -94,17 +132,19 @@ export function GuestResults({
 
   if (!page.nbHits)
     return (
-      <section>
+      <section className="guest-results-empty">
         <h2>No vehicles found</h2>
         <p>No vehicles match this search. Try nearby years or remove a search term.</p>
-        <button type="button" onClick={clear}>
-          Clear filters
-        </button>
-        {!allYards && (
-          <button type="button" onClick={includeAll}>
-            Include all yards
+        <div className="guest-empty-actions">
+          <button type="button" onClick={clear}>
+            Clear filters
           </button>
-        )}
+          {!allYards && (
+            <button type="button" onClick={includeAll}>
+              Include all yards
+            </button>
+          )}
+        </div>
         <p>
           <a href={save}>Save this search</a> · <a href="/pricing">Get alerts</a>
         </p>
@@ -121,20 +161,26 @@ export function GuestResults({
   const vehicles = page.nbHits === 1 ? "vehicle" : "vehicles";
 
   return (
-    <section aria-label="Search results">
+    <section
+      aria-label="Search results"
+      aria-busy={updating || undefined}
+      className={updating ? "guest-results-updating" : undefined}
+    >
       {fallback ?? (
-        <h2>
-          {capped && visible + " of "}
-          {count} {vehicles}
-        </h2>
-      )}
-      {!fallback && extra > 0 && (
-        <p>
-          Also {extra.toLocaleString("en-US")} at full-service yards.{" "}
-          <button type="button" onClick={includeFullService}>
-            Show them
-          </button>
-        </p>
+        <div className="guest-results-header">
+          <h2>
+            {capped && visible + " of "}
+            {count} {vehicles}
+          </h2>
+          {extra > 0 && (
+            <p className="guest-results-extra">
+              Also {extra.toLocaleString("en-US")} at full-service yards.{" "}
+              <button type="button" onClick={includeFullService}>
+                Show them
+              </button>
+            </p>
+          )}
+        </div>
       )}
       {paid ? (
         <PaidCards
@@ -148,7 +194,7 @@ export function GuestResults({
         <>
           <div className="guest-cards">
             {page.hits.map((card, index) => (
-              <VehicleCard key={card.objectID} card={card} priority={index === 0} origin={origin} />
+              <VehicleCard key={card.objectID} card={card} priority={index < 3} origin={origin} />
             ))}
           </div>
           <p className="guest-summary">

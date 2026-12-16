@@ -38,12 +38,16 @@ function PendingSearch({ onStart }: { readonly onStart?: () => void }) {
 
 export function SearchAccess({
   crawler,
+  preloaded = false,
   children,
 }: {
   readonly crawler: boolean;
+  readonly preloaded?: boolean;
   readonly children: ReactNode;
 }) {
   const [started, setStarted] = useState(false);
+
+  if (!crawler && preloaded) return <>{children}</>;
 
   return (
     <ClientOnly fallback={<PendingSearch />}>

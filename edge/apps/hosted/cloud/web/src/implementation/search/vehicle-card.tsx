@@ -4,10 +4,12 @@ import { VehicleCardDetails } from "@junkyard-index/inventory/vehicle-card-detai
 import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 import { YardService } from "@junkyard-index/inventory/yard-service";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 function Photo({ card, title, priority }: { card: SearchCard; title: string; priority: boolean }) {
   const [stage, setStage] = useState<"proxy" | "direct" | "missing">("proxy");
+  const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement>(null);
   const source = card.imageUrl?.trim();
   const stock = VehicleCardDetails.text(card.stockNumber);
   const target = source && YardPhotoRelay.wsrvSource(source, "https://junkyardindex.com");
@@ -15,6 +17,12 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
   const proxy =
     target &&
     "https://wsrv.nl/?" + new URLSearchParams({ url: target, w: "640", q: "75", output: "webp" });
+
+  useEffect(() => {
+    const el = imgRef.current;
+
+    if (el && el.complete && el.naturalWidth > 0) setLoaded(true);
+  }, [stage, source]);
 
   if (!source || !/^https?:\/\//iu.test(source) || stage === "missing")
     return (
@@ -28,15 +36,22 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
 
   return (
     <div className="guest-photo">
+      {!loaded && <span aria-hidden="true" className="guest-photo-shimmer" />}
       <img
+        ref={imgRef}
         src={fromProxy && proxy ? proxy : source}
         alt={title}
         loading={priority ? "eager" : "lazy"}
+        fetchPriority={priority ? "high" : "auto"}
         decoding="async"
         referrerPolicy={stage === "direct" ? "no-referrer" : undefined}
-        onError={() => setStage(fromProxy ? "direct" : "missing")}
+        onLoad={() => setLoaded(true)}
+        onError={() => {
+          setLoaded(false);
+          setStage(fromProxy ? "direct" : "missing");
+        }}
       />
-      {stock && <span>Stock #{stock}</span>}
+      {stock && <span className="guest-photo-stock">Stock #{stock}</span>}
     </div>
   );
 }

@@ -6,9 +6,15 @@ export type DocumentRead = (url: string, init: { readonly method: string }) => P
 type HeldRead = DocumentRead & { dup?: () => HeldRead; [Symbol.dispose]?: () => void };
 
 const searchBrowsePath = "/api/dashboard/search-browse";
+const searchPagePath = "/api/dashboard/search";
 
-// SSR can request only the parameter-free browse response from the Site release.
-export function readDocumentApi(origin: string, read: () => Promise<Response>): DocumentRead {
+// SSR can request the parameter-free browse snapshot and, for human search visits,
+// the edge-preloaded initial search page for the current request.
+export function readDocumentApi(
+  origin: string,
+  read: () => Promise<Response>,
+  readSearch?: (search: string) => Promise<Response>,
+): DocumentRead {
   return (input, { method }) => {
     const target = URL.parse(input, origin);
 
@@ -17,14 +23,16 @@ export function readDocumentApi(origin: string, read: () => Promise<Response>): 
       target.origin !== origin ||
       target.username ||
       target.password ||
-      target.pathname !== searchBrowsePath ||
-      target.search ||
       target.hash ||
       method !== "GET"
     )
       return Promise.resolve(new Response(null, { status: 404 }));
 
-    return read();
+    if (target.pathname === searchBrowsePath && !target.search) return read();
+
+    if (target.pathname === searchPagePath && readSearch) return readSearch(target.search);
+
+    return Promise.resolve(new Response(null, { status: 404 }));
   };
 }
 
