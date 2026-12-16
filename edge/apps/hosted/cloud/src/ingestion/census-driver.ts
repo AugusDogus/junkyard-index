@@ -194,7 +194,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   let checkpointState: unknown = undefined;
   let completed = false;
 
-  const resumed = progressStore ? yield* progressStore.load(day, source) : null;
+  let resumed = progressStore ? yield* progressStore.load(day, source) : null;
 
   if (
     resumed &&
@@ -204,7 +204,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     resumed.pendingPublish.source === source &&
     resumed.pendingPublish.day === day
   ) {
-    const deferred = yield* publishSourceCensus(resumed.pendingPublish).pipe(Effect.result);
+    const pendingPublish = resumed.pendingPublish;
+    resumed = null;
+
+    const deferred = yield* publishSourceCensus(pendingPublish).pipe(Effect.result);
 
     if (Result.isFailure(deferred)) return yield* stop("rejected", String(deferred.failure));
 
@@ -240,6 +243,35 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     checkpointState = resumed.checkpointState;
   }
 
+  // Release checkpoint arrays before entering the chunk loop to keep Worker RSS low.
+  resumed = null;
+
+  const takeCheckpoint = (): ProgressCheckpoint => {
+    const yards = [...yardsByCode.values()];
+    yardsByCode.clear();
+    const vehicles = [...vehiclesByVin.values()];
+    vehiclesByVin.clear();
+    const observed = [...observedByKey.values()];
+    observedByKey.clear();
+
+    const baseCheckpoint = {
+      version: 1 as const,
+      source,
+      day,
+      cursor,
+      pagesProcessed,
+      raw,
+      processed,
+      rejected,
+      reportedDuplicates,
+      yards,
+      vehicles,
+      observed,
+    };
+
+    return checkpointState !== undefined ? { ...baseCheckpoint, checkpointState } : baseCheckpoint;
+  };
+
   for (let step = 0; step < maxChunks; step += 1) {
     if (step > 0) {
       const now = yield* Clock.currentTimeMillis;
@@ -249,25 +281,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
       if (deadlineMs !== undefined && now >= deadlineMs) {
         if (progressStore && cursor !== undefined) {
-          const baseCheckpoint = {
-            version: 1 as const,
-            source,
-            day,
-            cursor,
-            pagesProcessed,
-            raw,
-            processed,
-            rejected,
-            reportedDuplicates,
-            yards: [...yardsByCode.values()],
-            vehicles: [...vehiclesByVin.values()],
-            observed: [...observedByKey.values()],
-          };
-
-          const checkpoint: ProgressCheckpoint =
-            checkpointState !== undefined ? { ...baseCheckpoint, checkpointState } : baseCheckpoint;
-
-          yield* progressStore.save(checkpoint);
+          yield* progressStore.save(takeCheckpoint());
 
           return yield* stop("held", CHECKPOINT_RESUME_ERROR, {
             preserveCheckpoint: true,
@@ -296,25 +310,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         progressStore &&
         cursor !== undefined
       ) {
-        const baseCheckpoint = {
-          version: 1 as const,
-          source,
-          day,
-          cursor,
-          pagesProcessed,
-          raw,
-          processed,
-          rejected,
-          reportedDuplicates,
-          yards: [...yardsByCode.values()],
-          vehicles: [...vehiclesByVin.values()],
-          observed: [...observedByKey.values()],
-        };
-
-        const checkpoint: ProgressCheckpoint =
-          checkpointState !== undefined ? { ...baseCheckpoint, checkpointState } : baseCheckpoint;
-
-        yield* progressStore.save(checkpoint);
+        yield* progressStore.save(takeCheckpoint());
 
         return yield* stop("held", CHECKPOINT_RESUME_ERROR, {
           preserveCheckpoint: true,
@@ -369,25 +365,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         cursor = chunk.cursor;
         checkpointState = chunk.checkpointState;
 
-        const baseCheckpoint = {
-          version: 1 as const,
-          source,
-          day,
-          cursor,
-          pagesProcessed,
-          raw,
-          processed,
-          rejected,
-          reportedDuplicates,
-          yards: [...yardsByCode.values()],
-          vehicles: [...vehiclesByVin.values()],
-          observed: [...observedByKey.values()],
-        };
-
-        const checkpoint: ProgressCheckpoint =
-          checkpointState !== undefined ? { ...baseCheckpoint, checkpointState } : baseCheckpoint;
-
-        yield* progressStore.save(checkpoint);
+        yield* progressStore.save(takeCheckpoint());
 
         return yield* stop("held", formatCheckpointCooldownError(chunk.retryAfterMs), {
           preserveCheckpoint: true,
