@@ -3,6 +3,14 @@ import type { IngestionSourceDay } from "./contracts.ts";
 
 export const MAX_ATTEMPTS_PER_DAY = 3;
 export const MAX_CHECKPOINT_ATTEMPTS_PER_DAY = 24;
+
+/**
+ * Active soft-deadline checkpoints drain ahead of untouched sources up to this
+ * attempt count (~2.5h of 15m ticks, covering 1h-3h census lifetimes) before
+ * yielding to untouched sources so a marathon multi-hour crawl cannot starve
+ * untouched solo large sources all day.
+ */
+export const MARATHON_CHECKPOINT_ATTEMPTS = 10;
 export const RETRY_DELAY_MS = 2 * 60 * 60 * 1000;
 export const CHECKPOINT_RESUME_DELAY_MS = 60 * 1000;
 export const IN_FLIGHT_CONFLICT_WINDOW_MS = 20 * 60 * 1000;
@@ -139,11 +147,13 @@ export function dueSources(params: {
   }
 
   const priorityOf = (day: IngestionSourceDay | undefined): number => {
-    if (day?.lastError === CHECKPOINT_RESUME_ERROR) return 0;
+    if (day?.lastError === CHECKPOINT_RESUME_ERROR) {
+      return day.attempts < MARATHON_CHECKPOINT_ATTEMPTS ? 0 : 2;
+    }
 
-    if (day && parseCheckpointCooldownMs(day.lastError) !== null) return 1;
+    if (day && parseCheckpointCooldownMs(day.lastError) !== null) return 2;
 
-    return day ? 3 : 2;
+    return day ? 3 : 1;
   };
 
   return params.enabledSources
