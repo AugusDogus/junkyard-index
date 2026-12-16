@@ -50,6 +50,7 @@ import type { ReadBucketClient } from "alchemy/Cloudflare/R2";
 import { readDocumentApi } from "./dashboard/document.ts";
 import { Dashboard, type DashboardRenderer } from "./infrastructure/dashboard-worker.ts";
 import { Account, type ViewerService } from "./infrastructure/account-worker.ts";
+import { AdminAction } from "./account/admin-contract.ts";
 import { AccountSettingsAction } from "./account/settings-contract.ts";
 import { protectedRoute, sessionCookie } from "./account/guest-route.ts";
 import { Api, type InventoryReader } from "./infrastructure/api-worker.ts";
@@ -308,6 +309,39 @@ const serve = Effect.fnUntraced(function* (
     return response;
   }
 
+  if (productionWrites && path === "/api/dashboard/admin") {
+    const cookie = sessionCookie(request.headers.cookie);
+
+    if (request.method === "GET") {
+      if (!cookie) return HttpServerResponse.empty({ status: 404 });
+
+      const result = yield* account.readAdmin(cookie);
+
+      return result.ok
+        ? yield* HttpServerResponse.json(result.state)
+        : HttpServerResponse.empty({ status: result.status });
+    }
+
+    if (request.method !== "POST")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, POST" } });
+
+    if (request.headers.origin !== url.origin) return HttpServerResponse.empty({ status: 403 });
+
+    if (!cookie) return HttpServerResponse.empty({ status: 404 });
+
+    const body = yield* request.json.pipe(Effect.option);
+    const parsed = Option.flatMap(body, Schema.decodeUnknownOption(AdminAction));
+
+    if (Option.isNone(parsed))
+      return yield* HttpServerResponse.json({ error: "Invalid admin action." }, { status: 400 });
+
+    const result = yield* account.mutateAdmin(cookie, parsed.value);
+
+    return result.ok
+      ? yield* HttpServerResponse.json({ state: result.state })
+      : yield* HttpServerResponse.json({ error: result.error }, { status: result.status });
+  }
+
   const proofPath = killeenDocumentPath(path);
 
   if (proofPath) {
@@ -364,6 +398,10 @@ const serve = Effect.fnUntraced(function* (
         route === "/settings/billing" ||
         route === "/settings/notifications" ||
         route === "/settings/searches" ||
+        route === "/admin" ||
+        route === "/admin/sources" ||
+        route === "/admin/alerts" ||
+        route === "/admin/analytics" ||
         /^\/saved-searches\/[^/]+\/edit$/u.test(route) ||
         AuthPage.fromPath(route) !== null);
 
@@ -660,7 +698,40 @@ const serve = Effect.fnUntraced(function* (
 
   const auth = AuthPage.fromPath(path);
 
-  if (path === "/search" || subscribe || auth || savedPage) {
+  const isAdminRoute =
+    productionWrites &&
+    (path === "/admin" ||
+      path === "/admin/sources" ||
+      path === "/admin/alerts" ||
+      path === "/admin/analytics");
+
+  let preloadedAdminBody: string | undefined;
+
+  if (isAdminRoute) {
+    const cookie = sessionCookie(request.headers.cookie);
+
+    if (!cookie) {
+      const assets = yield* decodeBinding(env.ASSETS);
+
+      return yield* fetchBinding(assets, new URL("/404.html", url), request.method).pipe(
+        Effect.map(HttpServerResponse.setStatus(404)),
+      );
+    }
+
+    const adminResult = yield* account.readAdmin(cookie);
+
+    if (!adminResult.ok) {
+      const assets = yield* decodeBinding(env.ASSETS);
+
+      return yield* fetchBinding(assets, new URL("/404.html", url), request.method).pipe(
+        Effect.map(HttpServerResponse.setStatus(adminResult.status)),
+      );
+    }
+
+    preloadedAdminBody = JSON.stringify(adminResult.state);
+  }
+
+  if (path === "/search" || subscribe || auth || savedPage || isAdminRoute) {
     const headers = new Headers();
 
     for (const name of ["accept", "accept-language", "user-agent"]) {
@@ -747,6 +818,15 @@ const serve = Effect.fnUntraced(function* (
         ? () =>
             Promise.resolve(
               new Response(preloadedSearchBody, {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            )
+        : undefined,
+      preloadedAdminBody !== undefined
+        ? () =>
+            Promise.resolve(
+              new Response(preloadedAdminBody, {
                 status: 200,
                 headers: { "content-type": "application/json" },
               }),

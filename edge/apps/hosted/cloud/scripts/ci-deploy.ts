@@ -9,6 +9,7 @@ const StackUrlRow = Schema.Array(Schema.Struct({ url: Schema.NullOr(Schema.Strin
 type EnvMap = typeof DeployEnv.Type;
 
 const PREVIEW_STRIPPED_KEYS = new Set([
+  "ADMIN_USER_IDS",
   "JUNKYARD_PRODUCTION_WRITES",
   "JUNKYARD_CUSTOMER_ALERTS_ENABLED",
   "PARALLEL_ALERT_TEST_INBOX_CRON_ENABLED",
@@ -57,14 +58,26 @@ function loadDeployEnv(): EnvMap {
 }
 
 function runAlchemy(args: readonly string[], env: NodeJS.ProcessEnv) {
-  const result = spawnSync("bunx", ["alchemy", ...args], {
-    cwd: process.cwd(),
-    env,
-    stdio: "inherit",
-  });
+  const maxAttempts = 3;
 
-  if (result.status !== 0) {
-    throw new Error(`alchemy ${args.join(" ")} exited with status ${result.status ?? 1}.`);
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const result = spawnSync("bunx", ["alchemy", ...args], {
+      cwd: process.cwd(),
+      env,
+      stdio: "inherit",
+    });
+
+    if (result.status === 0) return;
+
+    if (attempt < maxAttempts) {
+      const waitSeconds = attempt * 15;
+      process.stderr.write(
+        `alchemy ${args.join(" ")} failed on attempt ${attempt}/${maxAttempts} (status ${result.status ?? 1}); retrying in ${waitSeconds}s...\n`,
+      );
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitSeconds * 1000);
+    } else {
+      throw new Error(`alchemy ${args.join(" ")} exited with status ${result.status ?? 1}.`);
+    }
   }
 }
 

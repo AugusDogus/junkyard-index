@@ -310,3 +310,95 @@ test("human /search visits SSR preloaded vehicles and saved searches on byte 1 w
   expect(html).not.toContain("Searching inventory");
   expect(html).not.toContain('aria-label="Loading search"');
 });
+
+test("admin routes SSR preloaded dashboard on byte 1 with zero loading flashes", async () => {
+  const adminPayload = {
+    generatedAt: "2026-12-16T19:00:00.000Z",
+    todayDay: "2026-12-16",
+    inventory: {
+      totalVehicles: 512345,
+      totalYards: 620,
+      sourcesTotal: 88,
+      sourcesPublishedToday: 72,
+      sourcesErroredToday: 1,
+      sourcesRejectedToday: 0,
+      sourcesPaused: 3,
+    },
+    sources: [
+      {
+        source: "pyp",
+        todayDay: "2026-12-16",
+        todayPublished: false,
+        todayRejected: false,
+        todayAttempts: 2,
+        lastError: "Upstream 503",
+        lastCompletedAt: 1797447000000,
+        latestPublishedAt: 1797360000000,
+        liveVehicles: 120000,
+        liveYards: 52,
+        runs14d: 14,
+        published14d: 13,
+        rejected14d: 0,
+        ownerPaused: false,
+        flagPaused: false,
+      },
+    ],
+    alerts: {
+      savedSearchesTotal: 42,
+      emailEnabled: 30,
+      discordEnabled: 12,
+      quarantined: 0,
+      deliveries7dEmail: 88,
+      deliveries7dDiscord: 19,
+      recentChecks: [
+        {
+          id: "chk-1",
+          day: "2026-12-16",
+          status: "completed",
+          startedAt: "2026-12-16T18:00:00Z",
+          completedAt: "2026-12-16T18:01:00Z",
+        },
+      ],
+    },
+    analytics: {
+      usersTotal: 150,
+      usersVerified: 140,
+      discordLinked: 25,
+      discordInstalled: 18,
+      signups7d: 14,
+      signups30d: 45,
+      paidByTier: [{ tier: "full", count: 12 }],
+      recentDeliveries: [
+        {
+          deliveryId: "del-1",
+          eventType: "subscription.updated",
+          outcome: "applied",
+          receivedAt: "2026-12-16T17:00:00Z",
+        },
+      ],
+    },
+  };
+
+  const apiFetch: DocumentContext["apiFetch"] = async (url) => {
+    if (String(url).startsWith("/api/dashboard/admin")) return Response.json(adminPayload);
+
+    return new Response(null, { status: 404 });
+  };
+
+  for (const [path, needle] of [
+    ["/admin", "512,345"],
+    ["/admin/sources", "Upstream 503"],
+    ["/admin/alerts", "Recent alert check sweeps"],
+    ["/admin/analytics", "subscription.updated"],
+  ] as const) {
+    const response = await server.fetch(
+      new Request("https://example.test" + path, { headers: { "user-agent": "Mozilla/5.0" } }),
+      { context: { apiFetch } },
+    );
+
+    const html = await response.text();
+    expect(response.status).toBe(200);
+    expect(html).toContain(needle);
+    expect(html).not.toContain("Loading admin data");
+  }
+});
