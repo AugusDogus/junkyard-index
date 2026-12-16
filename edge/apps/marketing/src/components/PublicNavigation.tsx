@@ -1,3 +1,12 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  accountInitials,
+  readHasManageableSubscription,
+  readSessionAccount,
+  signOutAccount,
+  type SessionAccount,
+} from "./header-account.ts";
+
 const links = [
   ["/junkyards", "Junkyards"],
   ["/map", "Map"],
@@ -67,6 +76,140 @@ function MainLinks({
   });
 }
 
+const menuItemClass =
+  "board-step text-ink hover:bg-paper-2 focus-visible:outline-focus flex w-full items-center px-3 py-2 text-left text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid";
+
+function HeaderAccountSlot({ signIn }: { readonly signIn: string }) {
+  const [account, setAccount] = useState<SessionAccount | null>(null);
+  const [open, setOpen] = useState(false);
+  const [manageable, setManageable] = useState<boolean | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    void readSessionAccount(controller.signal).then((next) => {
+      if (!controller.signal.aborted) setAccount(next);
+    });
+
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!open || manageable !== null) return;
+    const controller = new AbortController();
+
+    void readHasManageableSubscription(controller.signal).then((result) => {
+      if (!controller.signal.aborted) setManageable(result);
+    });
+
+    return () => controller.abort();
+  }, [open, manageable]);
+
+  useEffect(() => {
+    if (!open) return;
+
+    function handlePointerDown(event: MouseEvent) {
+      if (
+        containerRef.current &&
+        event.target instanceof Node &&
+        !containerRef.current.contains(event.target)
+      ) {
+        setOpen(false);
+      }
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
+  if (!account) {
+    return (
+      <a
+        data-sign-in=""
+        href={signIn}
+        className="board-step border-rule-strong text-ink hover:border-ink inline-flex h-11 shrink-0 items-center justify-center border px-4 text-sm font-medium whitespace-nowrap active:translate-y-px"
+      >
+        Sign in
+      </a>
+    );
+  }
+
+  return (
+    <div ref={containerRef} className="relative shrink-0" data-account-menu="">
+      <button
+        type="button"
+        aria-label="Account menu"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+        className="border-rule-strong bg-paper text-ink hover:border-ink focus-visible:outline-focus relative inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
+      >
+        {account.image ? (
+          <img
+            src={account.image}
+            alt={account.name ?? account.email}
+            className="size-full rounded-full object-cover"
+          />
+        ) : (
+          <span>{accountInitials(account)}</span>
+        )}
+      </button>
+      {open && (
+        <div
+          role="menu"
+          className="border-rule-strong bg-paper absolute right-0 z-50 mt-2 w-60 border py-1 shadow-lg"
+        >
+          <div className="border-rule border-b px-3 py-2.5">
+            {account.name && (
+              <p className="text-ink truncate text-sm leading-tight font-medium">{account.name}</p>
+            )}
+            <p className="text-ink-2 mt-0.5 truncate text-xs leading-tight">{account.email}</p>
+          </div>
+          <a role="menuitem" href="/search" className={menuItemClass}>
+            Search inventory
+          </a>
+          <a role="menuitem" href="/settings/searches" className={menuItemClass}>
+            Saved searches
+          </a>
+          {manageable ? (
+            <a role="menuitem" href="/settings/billing" className={menuItemClass}>
+              Manage subscription
+            </a>
+          ) : (
+            <a role="menuitem" href="/pricing" className={menuItemClass}>
+              Plans &amp; pricing
+            </a>
+          )}
+          <div className="border-rule my-1 border-t" role="separator" />
+          <button
+            role="menuitem"
+            type="button"
+            disabled={signingOut}
+            onClick={() => {
+              setSigningOut(true);
+              void signOutAccount();
+            }}
+            className={menuItemClass + " disabled:opacity-50"}
+          >
+            {signingOut ? "Signing out..." : "Sign out"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function PublicHeader({
   pathname,
   returnPath,
@@ -102,13 +245,7 @@ export function PublicHeader({
               <MainLinks pathname={pathname} activeSection={activeSection} />
             </nav>
             <div className="flex-1"></div>
-            <a
-              data-sign-in=""
-              href={signIn}
-              className="board-step border-rule-strong text-ink hover:border-ink inline-flex h-11 shrink-0 items-center justify-center border px-4 text-sm font-medium whitespace-nowrap active:translate-y-px"
-            >
-              Sign in
-            </a>
+            <HeaderAccountSlot signIn={signIn} />
           </div>
         </div>
       </header>
