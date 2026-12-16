@@ -39,10 +39,10 @@ export class DailyIngestion extends Cloudflare.Worker<DailyIngestion, {}>()("Dai
 
 const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {});
 
-const passCron = "*/15 4-23 * * *";
+const passCron = "*/5 4-23 * * *";
 const CRON_BATCH_LIMIT = 12;
 const CONTAINER_CONCURRENCY = 4;
-const SOFT_PASS_DEADLINE_MS = 6 * 60 * 1000;
+const SOFT_PASS_DEADLINE_MS = 7 * 60 * 1000;
 const CONTAINER_CHUNK_TIMEOUT = "4 minutes" as const;
 
 const LARGE_SOURCES = new Set<IngestionSource>([
@@ -147,16 +147,20 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     explicitRequest: params.requestedSources !== undefined,
   });
 
-  // Partition into fixed container pool lanes (pool-0..pool-1) so warm
+  // Partition into fixed container pool lanes (pool-0..pool-3) so warm
   // containers are reused and sources sharing an upstream backend (e.g.
-  // VinPlus Cloud Run or URG AWS) run serially inside one lane.
+  // VinPlus Cloud Run or URG AWS) run serially inside one lane. Solo large
+  // sources run on a dedicated pool-large lane (5th of maxInstances: 6) so
+  // overlapping 5m non-large ticks never contend with a large census container.
+  const isSoloLarge = batch.length === 1 && batch[0] !== undefined && LARGE_SOURCES.has(batch[0]);
+
   const lanes = partitionPassLanes(batch, CONTAINER_CONCURRENCY);
 
   const laneResults = yield* Effect.forEach(
     lanes,
     (laneSources, laneIndex) =>
       Effect.gen(function* () {
-        const slotName = `pool-${laneIndex}`;
+        const slotName = isSoloLarge ? "pool-large" : `pool-${laneIndex}`;
         const laneOutcomes: SourceRunOutcome[] = [];
 
         for (const source of laneSources) {

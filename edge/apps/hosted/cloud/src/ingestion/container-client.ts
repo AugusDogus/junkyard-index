@@ -64,7 +64,7 @@ function decodeChunkResponse(
   if (status < 200 || status >= 300)
     return Effect.fail(
       new ChunkRunnerError({
-        message: `Container returned HTTP ${status}: ${text.slice(0, 300)}`,
+        message: `Container returned HTTP ${status}: ${text.slice(0, 750)}`,
         transient: status >= 500 || status === 429,
       }),
     );

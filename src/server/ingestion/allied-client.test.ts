@@ -3,9 +3,12 @@ import { Clock, Effect, Fiber, TestClock, TestContext } from "effect";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
   ALLIED_MAX_BODY_BYTES,
+  ALLIED_REQUEST_TIMEOUT_MS,
+  acquireAlliedBrowser,
   alliedRequestGate,
   readAlliedPage,
 } from "./allied-client";
+import type { BrowserSessions } from "./document-transport";
 import { ALLIED_ORIGIN } from "./allied-html";
 
 const originalFetch = globalThis.fetch;
@@ -228,4 +231,51 @@ test("Allied sends parentheses literally only on routes probed to need it", asyn
     ALLIED_ORIGIN + "/parts/CHEVROLET/BLAZER.JIMMY_(FULL_SIZE)/",
     ALLIED_ORIGIN + "/parts/CHEVROLET/SPRINT_(CHEV)/",
   ]);
+});
+
+test("acquireAlliedBrowser passes Allied's 45s timeout to Playwright navigation", async () => {
+  const timeouts: number[] = [];
+  const sessions: BrowserSessions = {
+    provider: "kernel",
+    lease: Effect.void,
+    create: async () => ({ id: "sess-1", wsEndpoint: "ws://local.test" }),
+    stop: async () => undefined,
+    connect: async () => ({
+      close: async () => undefined,
+      page: {
+        url: () => "about:blank",
+        goto: async (_target, options) => {
+          timeouts.push(options.timeout);
+          const req = {
+            redirectedFrom: () => null,
+            response: async () => null,
+          };
+          return {
+            status: () => 200,
+            url: () => url,
+            headersArray: async () => [
+              { name: "content-type", value: "text/html" },
+            ],
+            body: async () => Buffer.from(complete),
+            request: () => req,
+          };
+        },
+        evaluate: async () => {
+          throw new Error("unexpected evaluate");
+        },
+        cancel: async () => undefined,
+      },
+    }),
+  };
+
+  const body = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const transport = yield* acquireAlliedBrowser(sessions);
+        return yield* readAlliedPage(url, direct, transport);
+      }),
+    ),
+  );
+  expect(body).toBe(complete);
+  expect(timeouts).toEqual([ALLIED_REQUEST_TIMEOUT_MS]);
 });
