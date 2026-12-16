@@ -41,6 +41,7 @@ export interface ProgressCheckpointStore {
 
 const MAX_VEHICLES_PER_PART = 1000;
 const MAX_CHUNKS_PER_RUN = 250;
+const MAX_BATCH_CONTINUATION_SLICES = 100;
 
 function closureDigest(params: {
   readonly source: IngestionSource;
@@ -192,6 +193,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   let reportedDuplicates = 0;
   let cursor: unknown = undefined;
   let checkpointState: unknown = undefined;
+  let batchContinuation: ChunkRequest["batchContinuation"] = undefined;
+  let batchSlices = 0;
   let completed = false;
 
   let resumed = progressStore ? yield* progressStore.load(day, source) : null;
@@ -272,8 +275,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     return checkpointState !== undefined ? { ...baseCheckpoint, checkpointState } : baseCheckpoint;
   };
 
-  for (let step = 0; step < maxChunks; step += 1) {
-    if (step > 0) {
+  let completedChunks = 0;
+
+  while (completedChunks < maxChunks) {
+    if (batchContinuation === undefined && completedChunks > 0) {
       const now = yield* Clock.currentTimeMillis;
 
       if (new Date(now).toISOString().slice(0, 10) !== day)
@@ -301,6 +306,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     if (checkpointState !== undefined) chunkRequest = { ...chunkRequest, checkpointState };
 
+    if (batchContinuation !== undefined) chunkRequest = { ...chunkRequest, batchContinuation };
+
     const chunkResult = yield* runner.runChunk(chunkRequest).pipe(Effect.result);
 
     if (Result.isFailure(chunkResult)) {
@@ -310,6 +317,12 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         progressStore &&
         cursor !== undefined
       ) {
+        yield* Effect.logWarning("Preserving ingestion checkpoint after container HTTP 503", {
+          source,
+          day,
+          runId,
+          error: chunkResult.failure.message,
+        });
         yield* progressStore.save(takeCheckpoint());
 
         return yield* stop("held", CHECKPOINT_RESUME_ERROR, {
@@ -327,6 +340,12 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     if (chunk.source !== source)
       return yield* stop("rejected", "The chunk belongs to a different ingestion source.");
+
+    if (chunk.batchContinuation !== undefined && chunk.status === "complete")
+      return yield* stop(
+        "rejected",
+        `Source ${source} returned complete status with pending batch continuation.`,
+      );
 
     if (chunk.retryAfterMs !== undefined && chunk.retryAfterMs > 0) {
       if (progressStore && chunk.status === "paused" && chunk.cursor !== undefined) {
@@ -419,6 +438,23 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     reportedDuplicates += chunk.duplicateVehicles;
     cursor = chunk.cursor;
     checkpointState = chunk.checkpointState;
+
+    if (chunk.batchContinuation !== undefined) {
+      batchContinuation = chunk.batchContinuation;
+      batchSlices += 1;
+
+      if (batchSlices > MAX_BATCH_CONTINUATION_SLICES)
+        return yield* stop(
+          "rejected",
+          `Source ${source} exceeded ${MAX_BATCH_CONTINUATION_SLICES} batch continuation slices.`,
+        );
+
+      continue;
+    }
+
+    batchContinuation = undefined;
+    batchSlices = 0;
+    completedChunks += 1;
 
     if (chunk.status === "complete") {
       if (!chunk.terminal)

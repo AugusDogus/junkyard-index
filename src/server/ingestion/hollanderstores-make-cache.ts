@@ -22,6 +22,9 @@ const makeSchema = z
   .min(1)
   .max(100)
   .refine((value) => !/^(?:unknown|none|other|n\/?a|null|0+)$/i.test(value));
+const CACHE_READ_BATCH_SIZE = 500;
+const CACHE_READ_CONCURRENCY = 8;
+
 export function cachedHollanderstoresMakes(
   vins: readonly string[],
   cache: HollanderstoresMakeCache,
@@ -35,21 +38,29 @@ export function cachedHollanderstoresMakes(
       if (seeded) result[vin] = seeded;
       else missing.push(vin);
     }
-    for (let offset = 0; offset < missing.length; offset += 50) {
-      const batch = missing.slice(offset, offset + 50);
-      const cached = yield* cache.read(batch);
-      yield* hollanderstoresAttempt(
-        "validate persistent VIN make cache",
-        () => {
-          if (cached.length !== batch.length)
-            throw new Error("VIN cache response length changed");
-          for (const [index, vin] of batch.entries()) {
-            const value = cached[index];
-            if (value !== null) result[vin] = makeSchema.parse(value);
-          }
-        },
-      );
+    const batches: string[][] = [];
+    for (let offset = 0; offset < missing.length; offset += CACHE_READ_BATCH_SIZE) {
+      batches.push(missing.slice(offset, offset + CACHE_READ_BATCH_SIZE));
     }
+    yield* Effect.forEach(
+      batches,
+      (batch) =>
+        Effect.gen(function* () {
+          const cached = yield* cache.read(batch);
+          yield* hollanderstoresAttempt(
+            "validate persistent VIN make cache",
+            () => {
+              if (cached.length !== batch.length)
+                throw new Error("VIN cache response length changed");
+              for (const [index, vin] of batch.entries()) {
+                const value = cached[index];
+                if (value !== null) result[vin] = makeSchema.parse(value);
+              }
+            },
+          );
+        }),
+      { concurrency: CACHE_READ_CONCURRENCY },
+    );
     return result;
   });
 }

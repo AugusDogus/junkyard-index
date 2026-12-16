@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { INGESTION_SOURCES, type IngestionSource } from "../../src/lib/ingestion-source";
 import {
   DURABLE_SOURCE_DEFINITIONS,
@@ -13,6 +13,14 @@ import { ProviderChunkClock } from "../../src/server/ingestion/provider-chunk-cl
 
 const DEFAULT_DEFERRAL_DELAY_MS = 5 * 60_000;
 const MIN_DEFERRAL_DELAY_MS = 60_000;
+export const DEFAULT_MAX_VEHICLES_PER_RESPONSE = 4_000;
+const MAX_PENDING_BATCHES = 8;
+const PENDING_BATCH_TTL_MS = 15 * 60_000;
+
+export interface BatchContinuation {
+  readonly id: string;
+  readonly offset: number;
+}
 
 async function loadDefaultFetcher(): Promise<typeof fetchDurableSourceChunk> {
   const mod = await import("../../src/server/ingestion/durable-source-fetch");
@@ -180,14 +188,62 @@ export async function handleChunkRequest(
   };
 }
 
+type ChunkResponsePayload = Awaited<ReturnType<typeof handleChunkRequest>>;
+
+interface PendingVehicleBatch {
+  readonly source: IngestionSource;
+  readonly day: string;
+  readonly runId: string;
+  readonly createdAt: number;
+  readonly preFetchCursor: unknown;
+  readonly preFetchCheckpointState: unknown;
+  readonly vehicles: readonly unknown[];
+  readonly finalResponse: Omit<ChunkResponsePayload, "vehicles" | "restart">;
+}
+
+function parseBatchContinuation(value: unknown): BatchContinuation | null | "invalid" {
+  if (value === undefined) return null;
+  if (typeof value !== "object" || value === null) return "invalid";
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.id !== "string" ||
+    record.id.length === 0 ||
+    typeof record.offset !== "number" ||
+    !Number.isSafeInteger(record.offset) ||
+    record.offset <= 0
+  ) {
+    return "invalid";
+  }
+  return { id: record.id, offset: record.offset };
+}
+
 export function createIngestionContainerHandler(options?: {
   secret?: string;
   fetcher?: typeof fetchDurableSourceChunk;
   snapshotStore?: IngestionSnapshotStore;
+  maxVehiclesPerResponse?: number;
 }) {
   const secret = options?.secret ?? process.env.INGESTION_CONTAINER_SECRET;
   const fetcher = options?.fetcher;
   const snapshotStore = options?.snapshotStore;
+  const maxVehiclesPerResponse = Math.max(
+    1,
+    options?.maxVehiclesPerResponse ?? DEFAULT_MAX_VEHICLES_PER_RESPONSE,
+  );
+  const pendingBatches = new Map<string, PendingVehicleBatch>();
+
+  function prunePendingBatches(now: number): void {
+    for (const [id, batch] of pendingBatches) {
+      if (now - batch.createdAt > PENDING_BATCH_TTL_MS) {
+        pendingBatches.delete(id);
+      }
+    }
+    while (pendingBatches.size >= MAX_PENDING_BATCHES) {
+      const oldest = pendingBatches.keys().next().value;
+      if (oldest === undefined) break;
+      pendingBatches.delete(oldest);
+    }
+  }
 
   return async function fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -223,10 +279,66 @@ export function createIngestionContainerHandler(options?: {
         return Response.json({ error: "Missing runId." }, { status: 400 });
       }
 
+      const batchContinuation = parseBatchContinuation(candidate.batchContinuation);
+      if (batchContinuation === "invalid") {
+        return Response.json({ error: "Invalid batchContinuation." }, { status: 400 });
+      }
+
+      const source = candidate.source as IngestionSource;
+      const now = Date.now();
+
+      if (batchContinuation !== null) {
+        prunePendingBatches(now);
+        const batch = pendingBatches.get(batchContinuation.id);
+        if (
+          !batch ||
+          batch.source !== source ||
+          batch.day !== candidate.day ||
+          batch.runId !== candidate.runId ||
+          batchContinuation.offset >= batch.vehicles.length
+        ) {
+          return Response.json(
+            { error: "Container batch continuation expired; retry chunk from checkpoint." },
+            { status: 503 },
+          );
+        }
+
+        const nextOffset = batchContinuation.offset + maxVehiclesPerResponse;
+        const slice = batch.vehicles.slice(batchContinuation.offset, nextOffset);
+
+        if (nextOffset < batch.vehicles.length) {
+          return Response.json({
+            source,
+            status: "paused" as const,
+            terminal: false,
+            cursor: batch.preFetchCursor,
+            pagesProcessed: 0,
+            raw: 0,
+            processed: 0,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: slice,
+            yards: [],
+            observedVins: [],
+            errors: [],
+            ...(batch.preFetchCheckpointState !== undefined
+              ? { checkpointState: batch.preFetchCheckpointState }
+              : {}),
+            batchContinuation: { id: batchContinuation.id, offset: nextOffset },
+          });
+        }
+
+        pendingBatches.delete(batchContinuation.id);
+        return Response.json({
+          ...batch.finalResponse,
+          vehicles: slice,
+        });
+      }
+
       try {
         const result = await handleChunkRequest(
           {
-            source: candidate.source as IngestionSource,
+            source,
             day: candidate.day,
             runId: candidate.runId,
             cursor: candidate.cursor,
@@ -235,7 +347,49 @@ export function createIngestionContainerHandler(options?: {
           fetcher,
           snapshotStore,
         );
-        return Response.json(result);
+
+        if (result.vehicles.length <= maxVehiclesPerResponse) {
+          return Response.json(result);
+        }
+
+        prunePendingBatches(now);
+        const id = randomUUID();
+        const preFetchCursor =
+          candidate.cursor === undefined
+            ? DURABLE_SOURCE_DEFINITIONS[source].initialCursor
+            : candidate.cursor;
+        const { vehicles, restart, ...finalResponse } = result;
+        pendingBatches.set(id, {
+          source,
+          day: candidate.day,
+          runId: candidate.runId,
+          createdAt: now,
+          preFetchCursor,
+          preFetchCheckpointState: candidate.checkpointState,
+          vehicles,
+          finalResponse,
+        });
+
+        return Response.json({
+          source,
+          status: "paused" as const,
+          terminal: false,
+          cursor: preFetchCursor,
+          pagesProcessed: 0,
+          raw: 0,
+          processed: 0,
+          rejected: 0,
+          duplicateVehicles: 0,
+          vehicles: vehicles.slice(0, maxVehiclesPerResponse),
+          yards: [],
+          observedVins: [],
+          errors: [],
+          ...(candidate.checkpointState !== undefined
+            ? { checkpointState: candidate.checkpointState }
+            : {}),
+          ...(restart ? { restart: true } : {}),
+          batchContinuation: { id, offset: maxVehiclesPerResponse },
+        });
       } catch (cause) {
         return Response.json(
           {

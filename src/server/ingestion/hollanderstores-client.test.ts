@@ -382,3 +382,34 @@ test("large HTML responses stream past 4 MiB while native list requests specify 
     large,
   );
 });
+
+test("cachedHollanderstoresMakes batches 500 VINs per cache read", async () => {
+  const weights = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
+  const transliterate = (c: string) =>
+    c >= "0" && c <= "9"
+      ? Number(c)
+      : ({
+          A: 1, B: 2, C: 3, D: 4, E: 5, F: 6, G: 7, H: 8,
+          J: 1, K: 2, L: 3, M: 4, N: 5, P: 7, R: 9,
+          S: 2, T: 3, U: 4, V: 5, W: 6, X: 7, Y: 8, Z: 9,
+        }[c] ?? 0);
+  const makeVin = (n: number) => {
+    const raw = `1HGCM82603A${String(n).padStart(6, "0")}`;
+    let sum = 0;
+    for (let i = 0; i < 17; i++) sum += transliterate(raw[i]!) * weights[i]!;
+    const check = sum % 11 === 10 ? "X" : String(sum % 11);
+    return `${raw.slice(0, 8)}${check}${raw.slice(9)}`;
+  };
+  const vins = Array.from({ length: 650 }, (_, i) => makeVin(i + 1));
+  const batchSizes: number[] = [];
+  const cache: HollanderstoresMakeCache = {
+    read: (batch) => {
+      batchSizes.push(batch.length);
+      return Effect.succeed(batch.map(() => "HONDA"));
+    },
+    write: () => Effect.void,
+  };
+  const result = await Effect.runPromise(cachedHollanderstoresMakes(vins, cache));
+  expect(Object.keys(result).length).toBe(650);
+  expect(batchSizes.sort((a, b) => b - a)).toEqual([500, 150]);
+});

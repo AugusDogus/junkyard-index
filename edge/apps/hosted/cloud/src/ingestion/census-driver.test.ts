@@ -950,3 +950,107 @@ test("a transient container 503 preserves the validated R2 checkpoint for resume
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("multi-slice batchContinuation responses drain and publish cleanly even with maxChunks=1", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const day = new Date().toISOString().slice(0, 10);
+      const nowIso = new Date().toISOString();
+      const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+
+      const batch = Array.from({ length: 1000 }, (_, i) =>
+        makeVehicle("aero", yard.code, i, nowIso),
+      );
+
+      let calls = 0;
+
+      const runner = containerChunkRunner((rawBody) => {
+        calls += 1;
+
+        const parsed: unknown = JSON.parse(rawBody);
+
+        if (calls === 1) {
+          expect(parsed).not.toHaveProperty("batchContinuation");
+
+          return Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              source: "aero",
+              status: "paused",
+              terminal: false,
+              cursor: { page: 1 },
+              pagesProcessed: 0,
+              raw: 0,
+              processed: 0,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: batch.slice(0, 400),
+              yards: [],
+              observedVins: [],
+              errors: [],
+              batchContinuation: { id: "batch-1", offset: 400 },
+            }),
+          });
+        }
+
+        if (calls === 2) {
+          expect(parsed).toMatchObject({ batchContinuation: { id: "batch-1", offset: 400 } });
+
+          return Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              source: "aero",
+              status: "paused",
+              terminal: false,
+              cursor: { page: 1 },
+              pagesProcessed: 0,
+              raw: 0,
+              processed: 0,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: batch.slice(400, 800),
+              yards: [],
+              observedVins: [],
+              errors: [],
+              batchContinuation: { id: "batch-1", offset: 800 },
+            }),
+          });
+        }
+
+        expect(parsed).toMatchObject({ batchContinuation: { id: "batch-1", offset: 800 } });
+
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            source: "aero",
+            status: "complete",
+            terminal: true,
+            cursor: { page: 2 },
+            pagesProcessed: 1,
+            raw: 1000,
+            processed: 1000,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: batch.slice(800),
+            yards: [yard],
+            observedVins: batch.map((v) => ({ vin: v.vin, locationCode: yard.code })),
+            errors: [],
+          }),
+        });
+      });
+
+      const outcome = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "batch-stream-1",
+        runner,
+        maxChunks: 1,
+        deadlineMs: Date.now() - 1000,
+      });
+
+      expect(outcome).toMatchObject({ status: "published", accepted: 1000 });
+      expect(calls).toBe(3);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
