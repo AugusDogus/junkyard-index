@@ -215,4 +215,57 @@ describe("handoff-store", () => {
     );
     expect(await Effect.runPromise(readProgressCheckpoint(client, "2026-12-16", "pyp"))).toBeNull();
   });
+
+  it("strips excess yard properties when reading legacy checkpoints", async () => {
+    const client = fakeBucket();
+
+    await Effect.runPromise(
+      client
+        .put(
+          "progress/v2/2026-12-16/pullsavewa.json",
+          JSON.stringify({
+            version: 1,
+            source: "pullsavewa",
+            day: "2026-12-16",
+            cursor: null,
+            pagesProcessed: 1,
+            raw: 0,
+            processed: 0,
+            rejected: 0,
+            reportedDuplicates: 0,
+            yards: [
+              {
+                source: "pullsavewa",
+                code: "mead",
+                name: "Pull & Save - Mead",
+                operator: null,
+                address: null,
+                city: "Mead",
+                state: "WA",
+                postalCode: null,
+                lat: null,
+                lng: null,
+                websiteUrl: null,
+                phone: null,
+                email: null,
+                inventoryUrl: "https://pullandsave.com/mead-inventory/",
+              },
+            ],
+            vehicles: [],
+            observed: [],
+          }),
+        )
+        .pipe(Effect.provide(RuntimeContext.phantom)),
+    );
+
+    const loaded = await Effect.runPromise(
+      readProgressCheckpoint(client, "2026-12-16", "pullsavewa"),
+    );
+
+    const yard = loaded?.yards[0];
+
+    if (!yard) throw new Error("Expected decoded yard");
+
+    expect(Object.hasOwn(yard, "inventoryUrl")).toBe(false);
+  });
 });

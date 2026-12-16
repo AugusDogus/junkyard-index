@@ -122,6 +122,57 @@ const CHECKPOINT_VEHICLE_PART_SIZE = 10_000;
 const ProgressCheckpointVehiclePart = Schema.Array(CensusVehicle);
 const isProgressCheckpointVehiclePart = Schema.is(ProgressCheckpointVehiclePart);
 
+const decodeProgressCheckpointVehiclePart = Schema.decodeUnknownOption(
+  ProgressCheckpointVehiclePart,
+);
+
+const PROGRESS_CHECKPOINT_KEYS = new Set(Object.keys(ProgressCheckpoint.fields));
+const CENSUS_YARD_KEYS = new Set(Object.keys(CensusYard.fields));
+const CENSUS_VEHICLE_KEYS = new Set(Object.keys(CensusVehicle.fields));
+const OBSERVED_KEYS = new Set(["vin", "locationCode"]);
+
+type StrictCheckpointRecord =
+  | ProgressCheckpoint
+  | typeof CensusYard.Type
+  | typeof CensusVehicle.Type
+  | ProgressCheckpoint["observed"][number];
+
+function hasExcessKeys(value: StrictCheckpointRecord, allowed: ReadonlySet<string>): boolean {
+  for (const key in value) {
+    if (!allowed.has(key)) return true;
+  }
+
+  return false;
+}
+
+function isStrictProgressCheckpoint(value: unknown): value is ProgressCheckpoint {
+  if (!isProgressCheckpoint(value) || hasExcessKeys(value, PROGRESS_CHECKPOINT_KEYS)) return false;
+
+  for (const yard of value.yards) {
+    if (hasExcessKeys(yard, CENSUS_YARD_KEYS)) return false;
+  }
+
+  for (const vehicle of value.vehicles) {
+    if (hasExcessKeys(vehicle, CENSUS_VEHICLE_KEYS)) return false;
+  }
+
+  for (const row of value.observed) {
+    if (hasExcessKeys(row, OBSERVED_KEYS)) return false;
+  }
+
+  return true;
+}
+
+function isStrictVehiclePart(value: unknown): value is readonly CensusVehicle[] {
+  if (!isProgressCheckpointVehiclePart(value)) return false;
+
+  for (const vehicle of value) {
+    if (hasExcessKeys(vehicle, CENSUS_VEHICLE_KEYS)) return false;
+  }
+
+  return true;
+}
+
 function progressCheckpointKey(day: typeof IngestionDay.Type, source: IngestionSource): string {
   return `progress/v2/${day}/${source}.json`;
 }
@@ -187,6 +238,7 @@ export function clearProgressCheckpoint(
 }
 
 const isProgressCheckpoint = Schema.is(ProgressCheckpoint);
+const decodeProgressCheckpoint = Schema.decodeUnknownOption(ProgressCheckpoint);
 
 function parseProgressCheckpoint(text: string): ProgressCheckpoint | null {
   let parsed: unknown;
@@ -197,8 +249,11 @@ function parseProgressCheckpoint(text: string): ProgressCheckpoint | null {
     return null;
   }
 
-  // Validate in place without deep-cloning 60k+ vehicle objects on Worker resume.
-  return isProgressCheckpoint(parsed) ? parsed : null;
+  // Validate in place without deep-cloning 60k+ vehicle objects on Worker resume,
+  // while falling back to decoding when excess properties need stripping.
+  if (isStrictProgressCheckpoint(parsed)) return parsed;
+
+  return Option.getOrNull(decodeProgressCheckpoint(parsed));
 }
 
 function parseProgressCheckpointPart(text: string): readonly CensusVehicle[] | null {
@@ -210,7 +265,9 @@ function parseProgressCheckpointPart(text: string): readonly CensusVehicle[] | n
     return null;
   }
 
-  return isProgressCheckpointVehiclePart(parsed) ? parsed : null;
+  if (isStrictVehiclePart(parsed)) return parsed;
+
+  return Option.getOrNull(decodeProgressCheckpointVehiclePart(parsed));
 }
 
 export function readProgressCheckpoint(
