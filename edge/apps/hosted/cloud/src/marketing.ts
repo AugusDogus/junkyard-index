@@ -1,3 +1,11 @@
+import {
+  clearAccountHintSetCookie,
+  encodeHeaderSlot,
+  hasAccountHintCookieInHeader,
+  parseAccountHintFromCookieHeader,
+  renderEdgeAccountSlotHtml,
+  type InitialAccountSlot,
+} from "@junkyard-index/marketing/header-account";
 import { donorPhotos } from "./photos/bucket.ts";
 import { photoPrefix } from "./photos/donor-photo.ts";
 import { preservedPhotoResponse } from "./photos/photo-response.ts";
@@ -165,16 +173,29 @@ const serve = Effect.fnUntraced(function* (
         ? undefined
         : yield* request.arrayBuffer.pipe(Effect.mapError(() => new AssetUnavailable()));
 
-    return HttpServerResponse.fromWeb(
-      yield* account.handleAuth(
-        new Request(url, {
-          method: request.method,
-          headers,
-          body: body ?? null,
-          redirect: "manual",
-        }),
-      ),
+    const authResponse = yield* account.handleAuth(
+      new Request(url, {
+        method: request.method,
+        headers,
+        body: body ?? null,
+        redirect: "manual",
+      }),
     );
+
+    if (path === "/api/auth/sign-out") {
+      const nextHeaders = new Headers(authResponse.headers);
+      nextHeaders.append("set-cookie", clearAccountHintSetCookie(url.protocol === "https:"));
+
+      return HttpServerResponse.fromWeb(
+        new Response(authResponse.body, {
+          status: authResponse.status,
+          statusText: authResponse.statusText,
+          headers: nextHeaders,
+        }),
+      );
+    }
+
+    return HttpServerResponse.fromWeb(authResponse);
   }
 
   if (productionWrites && path === "/api/dashboard/billing-checkout") {
@@ -258,10 +279,20 @@ const serve = Effect.fnUntraced(function* (
     );
 
     if (result.deleted) {
-      return HttpServerResponse.setHeader(
-        response,
+      const web = HttpServerResponse.toWeb(response);
+      const nextHeaders = new Headers(web.headers);
+      nextHeaders.append(
         "set-cookie",
         "__Secure-better-auth.session_token=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
+      );
+      nextHeaders.append("set-cookie", clearAccountHintSetCookie(url.protocol === "https:"));
+
+      return HttpServerResponse.fromWeb(
+        new Response(web.body, {
+          status: web.status,
+          statusText: web.statusText,
+          headers: nextHeaders,
+        }),
       );
     }
 
@@ -551,6 +582,17 @@ const serve = Effect.fnUntraced(function* (
 
     if (overview) headers.set("x-jyi-billing-overview", overview);
 
+    const hasSession = Boolean(getSessionCookie(new Headers(request.headers)));
+    const cookieHint = hasSession ? parseAccountHintFromCookieHeader(request.headers.cookie) : null;
+
+    const initialSlot: InitialAccountSlot = !hasSession
+      ? { state: "guest" }
+      : cookieHint
+        ? { state: "account", account: cookieHint }
+        : { state: "pending" };
+
+    headers.set("x-jyi-account-hint", encodeHeaderSlot(initialSlot));
+
     const read = readDocumentApi(url.origin, () =>
       Effect.runPromise(readBrowseAsset.pipe(Effect.map(HttpServerResponse.toWeb))),
     );
@@ -827,15 +869,68 @@ export default Marketing.make(
         )
           return response;
 
-        const result = HttpServerResponse.setHeader(
+        let result = HttpServerResponse.setHeader(
           response,
           "cache-control",
           buyerCacheControl(stage, url.pathname, response.status),
         );
 
-        return stage === "verification" || killeenDocumentPath(url.pathname)
-          ? HttpServerResponse.setHeader(result, "x-robots-tag", "noindex, nofollow")
-          : result;
+        if (stage === "verification" || killeenDocumentPath(url.pathname)) {
+          result = HttpServerResponse.setHeader(result, "x-robots-tag", "noindex, nofollow");
+        }
+
+        const hasSession = Boolean(getSessionCookie(new Headers(request.headers)));
+
+        if (!hasSession && hasAccountHintCookieInHeader(request.headers.cookie)) {
+          const web = HttpServerResponse.toWeb(result);
+          const nextHeaders = new Headers(web.headers);
+          nextHeaders.append("set-cookie", clearAccountHintSetCookie(url.protocol === "https:"));
+
+          return HttpServerResponse.fromWeb(
+            new Response(web.body, {
+              status: web.status,
+              statusText: web.statusText,
+              headers: nextHeaders,
+            }),
+          );
+        }
+
+        const isDashboardPath =
+          url.pathname === "/search" ||
+          url.pathname === "/subscribe" ||
+          url.pathname.startsWith("/settings") ||
+          url.pathname.startsWith("/saved-searches/") ||
+          AuthPage.fromPath(url.pathname) !== null;
+
+        const isStaticHtml =
+          request.method === "GET" &&
+          result.status === 200 &&
+          !isDashboardPath &&
+          (result.headers["content-type"] ?? "").startsWith("text/html");
+
+        if (hasSession && isStaticHtml && "HTMLRewriter" in globalThis) {
+          const cookieHint = parseAccountHintFromCookieHeader(request.headers.cookie);
+
+          const edgeSlot: InitialAccountSlot = cookieHint
+            ? { state: "account", account: cookieHint }
+            : { state: "pending" };
+
+          const slotHtml = renderEdgeAccountSlotHtml(edgeSlot);
+
+          if (slotHtml) {
+            const rewritten = new HTMLRewriter()
+              .on("a[data-sign-in]", {
+                element(element) {
+                  element.replace(slotHtml, { html: true });
+                },
+              })
+              .transform(HttpServerResponse.toWeb(result));
+
+            return HttpServerResponse.fromWeb(rewritten);
+          }
+        }
+
+        return result;
       }),
     };
   }),

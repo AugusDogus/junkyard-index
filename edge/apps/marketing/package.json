@@ -9,6 +9,7 @@
     "./buyer-browser": "./src/telemetry/buyer-browser.ts",
     "./yard-view": "./src/components/yard/YardView.tsx",
     "./public-navigation": "./src/components/PublicNavigation.tsx",
+    "./header-account": "./src/components/header-account.ts",
     "./public.css": "./src/styles/public.css",
     "./theme": "./src/styles/theme.ts",
     "./pricing-plans": "./src/components/pricing/plans.ts"
