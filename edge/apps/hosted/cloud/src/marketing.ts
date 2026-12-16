@@ -833,7 +833,7 @@ export default Marketing.make(
           buyerCacheControl(stage, url.pathname, response.status),
         );
 
-        return killeenDocumentPath(url.pathname)
+        return stage === "verification" || killeenDocumentPath(url.pathname)
           ? HttpServerResponse.setHeader(result, "x-robots-tag", "noindex, nofollow")
           : result;
       }),

@@ -16,6 +16,23 @@ const Preference = Schema.Union([
   Schema.Struct({ mode: Schema.Literal("zip"), zipCode: zip, lat, lng }),
 ]);
 
+const AccountLocationEnvelope = Schema.Struct({
+  location: Schema.Union([
+    Schema.Struct({
+      mode: Schema.Literal("auto"),
+      zipCode: Schema.Null,
+      lat: Schema.Null,
+      lng: Schema.Null,
+    }),
+    Schema.Struct({
+      mode: Schema.Literal("zip"),
+      zipCode: Schema.NullOr(Schema.String),
+      lat: Schema.NullOr(Schema.Number),
+      lng: Schema.NullOr(Schema.Number),
+    }),
+  ]),
+});
+
 export type Preference = typeof Preference.Type;
 
 const storageKey = "junkyard-index:location-preference";
@@ -29,6 +46,68 @@ export function readLocation(): Preference | null {
     return Result.getOrNull(Schema.decodeUnknownResult(Schema.fromJsonString(Preference))(value));
   } catch {
     return null;
+  }
+}
+
+export function writeLocation(value: Preference): boolean {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(value));
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchAccountLocation(signal: AbortSignal): Promise<Preference | null> {
+  try {
+    const response = await fetch("/api/dashboard/settings", {
+      credentials: "same-origin",
+      headers: { accept: "application/json" },
+      signal,
+    });
+
+    if (!response.ok) return null;
+
+    const raw: unknown = await response.json();
+    const decoded = Schema.decodeUnknownResult(AccountLocationEnvelope)(raw);
+
+    if (Result.isFailure(decoded)) return null;
+
+    const loc = decoded.success.location;
+
+    if (
+      loc.mode === "zip" &&
+      loc.zipCode !== null &&
+      loc.lat !== null &&
+      loc.lng !== null &&
+      Schema.is(zip)(loc.zipCode) &&
+      Schema.is(lat)(loc.lat) &&
+      Schema.is(lng)(loc.lng)
+    ) {
+      return { mode: "zip", zipCode: loc.zipCode, lat: loc.lat, lng: loc.lng };
+    }
+
+    return { mode: "auto", zipCode: null, lat: null, lng: null };
+  } catch {
+    return null;
+  }
+}
+
+async function persistAccountLocation(value: Preference): Promise<void> {
+  try {
+    await fetch("/api/dashboard/settings", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(
+        value.mode === "zip"
+          ? { kind: "update_location", mode: "zip", zipCode: value.zipCode }
+          : { kind: "update_location", mode: "auto" },
+      ),
+    });
+  } catch {
+    // Local preference is already applied; ignore background sync failures.
   }
 }
 
@@ -61,10 +140,12 @@ async function lookup(zipCode: string, signal: AbortSignal) {
 
 export function DistanceLocation({
   saved,
+  signedIn = false,
   onClose,
   onApply,
 }: {
   saved: Preference | null;
+  signedIn?: boolean;
   onClose(): void;
   onApply(value: Preference): void;
 }) {
@@ -114,13 +195,13 @@ export function DistanceLocation({
       value = { mode: "zip", zipCode, lat: result.success.lat, lng: result.success.lng };
     }
 
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(value));
-    } catch {
+    if (!writeLocation(value)) {
       setError("Could not save your location in this browser. Allow site storage and try again.");
 
       return;
     }
+
+    if (signedIn) void persistAccountLocation(value);
 
     onApply(value);
   }
@@ -167,11 +248,11 @@ export function DistanceLocation({
           />
         )}
         {error && <p role="alert">{error}</p>}
-        <div>
+        <div className="guest-dialog-actions">
           <button type="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" disabled={pending}>
+          <button type="submit" className="guest-btn-primary" disabled={pending}>
             {pending ? "Saving..." : "Save location"}
           </button>
         </div>

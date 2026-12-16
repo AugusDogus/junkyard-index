@@ -1,0 +1,102 @@
+name: Preview Deployment
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: preview-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.event.action != 'closed' }}
+
+jobs:
+  preview:
+    name: Deploy Cloudflare Preview
+    if: >-
+      github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4.4.0
+
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: "1.4.4"
+
+      - name: Install edge dependencies
+        working-directory: edge
+        run: bun install --frozen-lockfile
+
+      - name: Deploy PR preview stack
+        id: deploy
+        working-directory: edge/apps/hosted/cloud
+        env:
+          JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
+        run: bun run deploy:ci deploy-preview pr-${{ github.event.pull_request.number }}
+
+      - name: Smoke check preview URL
+        env:
+          PREVIEW_URL: ${{ steps.deploy.outputs.preview_url }}
+        run: |
+          bun -e '
+          const base = process.env.PREVIEW_URL;
+          for (const path of ["/", "/search", "/pricing", "/api/dashboard/search?q=Civic"]) {
+            const res = await fetch(base + path, { redirect: "manual" });
+            console.log(res.status, path, "x-robots-tag=" + (res.headers.get("x-robots-tag") ?? ""));
+            if (res.status !== 200) throw new Error(`Preview check failed for ${path}: HTTP ${res.status}`);
+          }
+          '
+
+      - name: Comment preview URL on PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_URL: ${{ steps.deploy.outputs.preview_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          marker="<!-- cloudflare-preview-comment -->"
+          body=$(cat <<EOF
+          ${marker}
+          ### Cloudflare Preview Deployment
+
+          - **URL:** ${PREVIEW_URL}
+          - **Stage:** \`pr-${PR_NUMBER}\`
+          - **Commit:** \`${COMMIT_SHA:0:9}\`
+          - **Mode:** Read-only preview (\`noindex, nofollow\`, crons & live writes disabled)
+          EOF
+          )
+          existing=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.body | contains(\"${marker}\")) | .id" | head -n 1)
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -f body="$body" >/dev/null
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="$body" >/dev/null
+          fi
+
+  cleanup:
+    name: Destroy Cloudflare Preview
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4.4.0
+
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: "1.4.4"
+
+      - name: Install edge dependencies
+        working-directory: edge
+        run: bun install --frozen-lockfile
+
+      - name: Destroy PR preview stack
+        working-directory: edge/apps/hosted/cloud
+        env:
+          JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
+        run: bun run deploy:ci destroy-preview pr-${{ github.event.pull_request.number }}

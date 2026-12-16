@@ -22,8 +22,24 @@ export const RehearsalOrigin = Schema.String.check(
   }),
 );
 
+const PreviewOrigin = Schema.String.check(
+  Schema.makeFilter((value) => {
+    const url = URL.parse(value);
+
+    return (
+      Boolean(url) &&
+      value === url?.origin &&
+      url.protocol === "https:" &&
+      !url.port &&
+      /^[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/u.test(url.hostname)
+    );
+  }),
+);
+
 export const readStage = (setting: string | undefined, origin: string) => {
   if (setting === "production" && productionOrigins.has(origin)) return "production";
+
+  if (setting === "preview" && Schema.is(PreviewOrigin)(origin)) return "verification";
 
   if (setting === origin && Schema.is(RehearsalOrigin)(origin)) return "verification";
 
