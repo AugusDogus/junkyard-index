@@ -1,7 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { AccountSettingsPage } from "../settings/workspace.tsx";
+import { AccountSettingsPage, loadAccountSettings } from "../settings/workspace.tsx";
 
 export const Route = createFileRoute("/settings/account")({
+  loader: () => loadAccountSettings(),
   head: () => ({
     meta: [
       { title: "Account settings | Junkyard Index" },
@@ -9,5 +10,11 @@ export const Route = createFileRoute("/settings/account")({
       { name: "referrer", content: "no-referrer" },
     ],
   }),
-  component: () => <AccountSettingsPage />,
+  component: AccountSettings,
 });
+
+function AccountSettings() {
+  const initialLoad = Route.useLoaderData();
+
+  return <AccountSettingsPage initialLoad={initialLoad} />;
+}

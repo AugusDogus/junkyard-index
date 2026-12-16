@@ -1,4 +1,6 @@
-import { useRouter } from "@tanstack/react-router";
+import { Link, useRouter } from "@tanstack/react-router";
+import { createIsomorphicFn } from "@tanstack/react-start";
+import { getRequestHeader } from "@tanstack/react-start/server";
 import { Option, Schema } from "effect";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 
@@ -73,18 +75,55 @@ function syncLocationStorage(location: SettingsState["location"]) {
   }
 }
 
-type LoadState =
+export type SettingsLoadState =
   | { readonly kind: "loading" }
   | { readonly kind: "unauthorized" }
   | { readonly kind: "error"; readonly message: string }
   | { readonly kind: "ready"; readonly state: SettingsState };
 
-function useAccountSettings() {
-  const [load, setLoad] = useState<LoadState>({ kind: "loading" });
+const SETTINGS_CACHE_TTL_MS = 60_000;
 
-  const refresh = useCallback(async () => {
-    setLoad({ kind: "loading" });
+let cachedSettings: { readonly state: SettingsState; readonly at: number } | null = null;
+let inflightSettings: Promise<SettingsLoadState> | null = null;
 
+function setCachedSettings(state: SettingsState) {
+  cachedSettings = { state, at: Date.now() };
+  syncLocationStorage(state.location);
+}
+
+function clearCachedSettings() {
+  cachedSettings = null;
+}
+
+function readCachedSettings(): SettingsLoadState | null {
+  if (!cachedSettings || Date.now() - cachedSettings.at > SETTINGS_CACHE_TTL_MS) return null;
+
+  return { kind: "ready", state: cachedSettings.state };
+}
+
+function decodeEncodedSettingsHeader(raw: string | undefined): SettingsLoadState {
+  if (!raw) return { kind: "loading" };
+
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(raw));
+    const decoded = decodeSettings(parsed);
+
+    return Option.isSome(decoded) ? { kind: "ready", state: decoded.value } : { kind: "loading" };
+  } catch {
+    return { kind: "loading" };
+  }
+}
+
+async function fetchAccountSettingsClient(force = false): Promise<SettingsLoadState> {
+  if (!force) {
+    const warm = readCachedSettings();
+
+    if (warm) return warm;
+
+    if (inflightSettings) return inflightSettings;
+  }
+
+  const run = (async (): Promise<SettingsLoadState> => {
     try {
       const response = await fetch("/api/dashboard/settings", {
         cache: "no-store",
@@ -93,35 +132,67 @@ function useAccountSettings() {
       });
 
       if (response.status === 401) {
-        setLoad({ kind: "unauthorized" });
+        clearCachedSettings();
 
-        return;
+        return { kind: "unauthorized" };
       }
 
       if (!response.ok) {
-        setLoad({ kind: "error", message: "Could not load account settings. Please try again." });
-
-        return;
+        return { kind: "error", message: "Could not load account settings. Please try again." };
       }
 
       const decoded = decodeSettings(await response.json());
 
       if (Option.isNone(decoded)) {
-        setLoad({ kind: "error", message: "Unexpected settings response." });
-
-        return;
+        return { kind: "error", message: "Unexpected settings response." };
       }
 
-      syncLocationStorage(decoded.value.location);
-      setLoad({ kind: "ready", state: decoded.value });
+      setCachedSettings(decoded.value);
+
+      return { kind: "ready", state: decoded.value };
     } catch {
-      setLoad({ kind: "error", message: "Could not load account settings. Please try again." });
+      return { kind: "error", message: "Could not load account settings. Please try again." };
+    } finally {
+      inflightSettings = null;
     }
+  })();
+
+  inflightSettings = run;
+
+  return run;
+}
+
+export const loadAccountSettings = createIsomorphicFn()
+  .server((): SettingsLoadState =>
+    decodeEncodedSettingsHeader(getRequestHeader("x-jyi-settings-state")),
+  )
+  .client((): Promise<SettingsLoadState> => fetchAccountSettingsClient(false));
+
+function useAccountSettings(initialLoad?: SettingsLoadState) {
+  const [load, setLoad] = useState<SettingsLoadState>(() => {
+    if (initialLoad && initialLoad.kind !== "loading") return initialLoad;
+
+    return readCachedSettings() ?? { kind: "loading" };
+  });
+
+  const refresh = useCallback(async (force = true) => {
+    setLoad((current) => (current.kind === "ready" ? current : { kind: "loading" }));
+    const next = await fetchAccountSettingsClient(force);
+    setLoad(next);
   }, []);
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    if (initialLoad?.kind === "ready") {
+      setCachedSettings(initialLoad.state);
+      setLoad(initialLoad);
+
+      return;
+    }
+
+    if (load.kind === "ready") return;
+
+    void fetchAccountSettingsClient(false).then(setLoad);
+  }, [initialLoad]);
 
   const mutate = useCallback(
     async (
@@ -147,6 +218,7 @@ function useAccountSettings() {
         const raw: unknown = await response.json().catch(() => null);
 
         if (response.status === 401) {
+          clearCachedSettings();
           setLoad({ kind: "unauthorized" });
 
           return { ok: false, error: "Please sign in again." };
@@ -165,8 +237,10 @@ function useAccountSettings() {
 
         const parsed = decodeAction(raw);
 
-        if (Option.isSome(parsed) && parsed.value.state) {
-          syncLocationStorage(parsed.value.state.location);
+        if (Option.isSome(parsed) && parsed.value.deleted === true) {
+          clearCachedSettings();
+        } else if (Option.isSome(parsed) && parsed.value.state) {
+          setCachedSettings(parsed.value.state);
           setLoad({ kind: "ready", state: parsed.value.state });
         }
 
@@ -206,12 +280,13 @@ export function SettingsShell({
   return (
     <main className="shell py-10 sm:py-14">
       <div className="mb-6">
-        <a
-          href="/search"
+        <Link
+          to="/search"
+          preload="intent"
           className="text-ink-2 hover:text-ink inline-flex items-center gap-1.5 text-sm font-medium underline underline-offset-4"
         >
           ← Back to search
-        </a>
+        </Link>
       </div>
       <div className="grid gap-8 lg:grid-cols-[220px_minmax(0,1fr)] lg:gap-12">
         <nav
@@ -222,9 +297,10 @@ export function SettingsShell({
             const current = item.href === active;
 
             return (
-              <a
+              <Link
                 key={item.href}
-                href={item.href}
+                to={item.href}
+                preload="intent"
                 aria-current={current ? "page" : undefined}
                 className={
                   "board-step px-3 py-2 text-sm font-medium whitespace-nowrap border " +
@@ -234,7 +310,7 @@ export function SettingsShell({
                 }
               >
                 {item.label}
-              </a>
+              </Link>
             );
           })}
         </nav>
@@ -256,10 +332,21 @@ const primaryBtnClass =
 const secondaryBtnClass =
   "board-step border-rule-strong text-ink hover:border-ink inline-flex h-10 items-center justify-center border px-4 text-sm font-medium disabled:opacity-50";
 
-export function LocationSettingsCard() {
-  const { load, mutate } = useAccountSettings();
-  const [mode, setMode] = useState<"auto" | "zip">("auto");
-  const [zip, setZip] = useState("");
+export function LocationSettingsCard({
+  initialLoad,
+}: {
+  readonly initialLoad?: SettingsLoadState;
+}) {
+  const { load, mutate } = useAccountSettings(initialLoad);
+
+  const [mode, setMode] = useState<"auto" | "zip">(() =>
+    load.kind === "ready" ? load.state.location.mode : "auto",
+  );
+
+  const [zip, setZip] = useState(() =>
+    load.kind === "ready" ? (load.state.location.zipCode ?? "") : "",
+  );
+
   const [saving, setSaving] = useState(false);
 
   const [notice, setNotice] = useState<{
@@ -361,8 +448,12 @@ export function LocationSettingsCard() {
   );
 }
 
-export function NotificationsSettingsPage() {
-  const { load, refresh, mutate } = useAccountSettings();
+export function NotificationsSettingsPage({
+  initialLoad,
+}: {
+  readonly initialLoad?: SettingsLoadState;
+}) {
+  const { load, refresh, mutate } = useAccountSettings(initialLoad);
   const [busy, setBusy] = useState(false);
 
   const [notice, setNotice] = useState<{
@@ -523,9 +614,9 @@ export function NotificationsSettingsPage() {
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-3">
-                <a href="/settings/searches" className={primaryBtnClass}>
+                <Link to="/settings/searches" preload="intent" className={primaryBtnClass}>
                   Manage saved search alerts
-                </a>
+                </Link>
                 <button
                   type="button"
                   disabled={busy}
@@ -586,8 +677,8 @@ const planCopy = {
   },
 } as const;
 
-export function BillingSettingsPage() {
-  const { load, refresh } = useAccountSettings();
+export function BillingSettingsPage({ initialLoad }: { readonly initialLoad?: SettingsLoadState }) {
+  const { load, refresh } = useAccountSettings(initialLoad);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -698,9 +789,9 @@ export function BillingSettingsPage() {
   );
 }
 
-export function AccountSettingsPage() {
+export function AccountSettingsPage({ initialLoad }: { readonly initialLoad?: SettingsLoadState }) {
   const router = useRouter();
-  const { load, refresh, mutate } = useAccountSettings();
+  const { load, refresh, mutate } = useAccountSettings(initialLoad);
   const [confirmText, setConfirmText] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);

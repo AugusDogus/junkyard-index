@@ -132,3 +132,97 @@ test("serves canonical authentication documents while keeping the reset token ou
     if (page === "sign-up") expect(html).toContain("Lite plan checkout");
   }
 });
+
+test("settings and saved-search routes SSR preloaded state on byte 1 with zero loading flashes", async () => {
+  const settingsState = {
+    user: {
+      id: "user-1",
+      name: "☁˚｡⋆ 𝑠𝑖𝑙𝑘𝑦 ⋆｡˚☁",
+      email: "silky@example.com",
+      image: "https://cdn.discordapp.com/avatars/123/abc.png",
+    },
+    billing: "active-full",
+    discord: {
+      linked: true,
+      discordId: "123456789012345678",
+      appInstalled: true,
+      appInstallUrl: "https://discord.com/oauth2/authorize?client_id=123",
+    },
+    location: {
+      mode: "zip",
+      zipCode: "78701",
+      lat: 30.2672,
+      lng: -97.7431,
+    },
+  };
+
+  const savedSearchesState = {
+    owner: "candidate",
+    tier: "full",
+    discordReady: true,
+    searches: [
+      {
+        id: "s1",
+        name: "Civic Si ☁",
+        query: "civic",
+        filters: { makes: ["Honda"] },
+        emailAlertsEnabled: true,
+        discordAlertsEnabled: false,
+      },
+    ],
+  };
+
+  const headers = {
+    "user-agent": "Mozilla/5.0",
+    "x-jyi-settings-state": encodeURIComponent(JSON.stringify(settingsState)),
+    "x-jyi-saved-searches": encodeURIComponent(JSON.stringify(savedSearchesState)),
+  };
+
+  const noApiFetch: DocumentContext["apiFetch"] = async () => {
+    throw new Error("Unexpected document API read");
+  };
+
+  const cases = [
+    {
+      path: "/settings/account",
+      present: ["☁˚｡⋆ 𝑠𝑖𝑙𝑘𝑦 ⋆｡˚☁", "silky@example.com", "Delete account"],
+      absent: ["Loading account details"],
+    },
+    {
+      path: "/settings/billing",
+      present: ["Current plan", "Full", "Open billing portal"],
+      absent: ["Loading billing status"],
+    },
+    {
+      path: "/settings/notifications",
+      present: ["Discord direct messages", "Manage saved search alerts"],
+      absent: ["Loading notification settings"],
+    },
+    {
+      path: "/settings/searches",
+      present: ["Civic Si ☁", "Search location", 'value="78701"'],
+      absent: ["Loading saved searches"],
+    },
+    {
+      path: "/saved-searches/s1/edit",
+      present: ["Edit saved search", "Civic Si ☁"],
+      absent: ["Loading saved searches"],
+    },
+  ] as const;
+
+  for (const entry of cases) {
+    const response = await server.fetch(
+      new Request("https://example.test" + entry.path, { headers }),
+      {
+        context: { apiFetch: noApiFetch },
+      },
+    );
+
+    const html = await response.text();
+    expect(response.status).toBe(200);
+
+    for (const needle of entry.present) expect(html).toContain(needle);
+
+    for (const forbidden of entry.absent) expect(html).not.toContain(forbidden);
+  }
+});

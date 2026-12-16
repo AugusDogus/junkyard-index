@@ -1,17 +1,46 @@
-import { Effect, Result, Schema } from "effect";
+import { createIsomorphicFn } from "@tanstack/react-start";
+import { getRequestHeader } from "@tanstack/react-start/server";
+import { Effect, Option, Result, Schema } from "effect";
 import { SavedSearchState, type SavedSearchCommand } from "@junkyard-index/search/saved-search";
 import { useEffect, useRef, useState } from "react";
 
 const endpoint = "/api/dashboard/saved-searches";
 const Message = Schema.Struct({ message: Schema.NonEmptyString.check(Schema.isMaxLength(1024)) });
 const Changed = Schema.Struct({ id: Schema.NonEmptyString });
+const CACHE_TTL_MS = 60_000;
 
 type Failure = { readonly status: number; readonly message: string };
 
-type Load =
+export type SavedSearchLoad =
   | { readonly kind: "loading" }
   | { readonly kind: "ready"; readonly value: SavedSearchState }
   | { readonly kind: "failure"; readonly failure: Failure };
+
+let cachedSaved: { readonly value: SavedSearchState; readonly at: number } | null = null;
+let inflightSaved: Promise<SavedSearchLoad> | null = null;
+
+function setCachedSaved(value: SavedSearchState) {
+  cachedSaved = { value, at: Date.now() };
+}
+
+function readCachedSaved(): SavedSearchLoad | null {
+  if (!cachedSaved || Date.now() - cachedSaved.at > CACHE_TTL_MS) return null;
+
+  return { kind: "ready", value: cachedSaved.value };
+}
+
+function decodeEncodedSavedHeader(raw: string | undefined): SavedSearchLoad {
+  if (!raw) return { kind: "loading" };
+
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(raw));
+    const decoded = Schema.decodeUnknownOption(SavedSearchState)(parsed);
+
+    return Option.isSome(decoded) ? { kind: "ready", value: decoded.value } : { kind: "loading" };
+  } catch {
+    return { kind: "loading" };
+  }
+}
 
 function request(init: RequestInit) {
   return Effect.gen(function* () {
@@ -52,17 +81,89 @@ function request(init: RequestInit) {
   });
 }
 
-export function useSavedSearches(enabled: boolean) {
-  const [load, setLoad] = useState<Load>({ kind: "loading" });
+async function fetchSavedSearchesClient(force = false): Promise<SavedSearchLoad> {
+  if (!force) {
+    const warm = readCachedSaved();
+
+    if (warm) return warm;
+
+    if (inflightSaved) return inflightSaved;
+  }
+
+  const run = (async (): Promise<SavedSearchLoad> => {
+    const read = request({}).pipe(
+      Effect.flatMap((body) =>
+        Schema.decodeUnknownEffect(SavedSearchState)(body).pipe(
+          Effect.mapError((): Failure => ({
+            status: 502,
+            message: "Saved searches returned an unexpected response. Try again.",
+          })),
+        ),
+      ),
+    );
+
+    try {
+      const result = await Effect.runPromise(Effect.result(read));
+
+      if (Result.isSuccess(result)) {
+        setCachedSaved(result.success);
+
+        return { kind: "ready", value: result.success };
+      }
+
+      if (result.failure.status === 401) cachedSaved = null;
+
+      return { kind: "failure", failure: result.failure };
+    } finally {
+      inflightSaved = null;
+    }
+  })();
+
+  inflightSaved = run;
+
+  return run;
+}
+
+export const loadSavedSearches = createIsomorphicFn()
+  .server((): SavedSearchLoad => decodeEncodedSavedHeader(getRequestHeader("x-jyi-saved-searches")))
+  .client((): Promise<SavedSearchLoad> => fetchSavedSearchesClient(false));
+
+export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad) {
+  const [load, setLoad] = useState<SavedSearchLoad>(() => {
+    if (!enabled) return { kind: "loading" };
+
+    if (initialLoad && initialLoad.kind !== "loading") return initialLoad;
+
+    return readCachedSaved() ?? { kind: "loading" };
+  });
+
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const inFlight = useRef(false);
+
   useEffect(() => {
     if (!enabled) {
       setLoad({ kind: "loading" });
 
       return;
+    }
+
+    if (version === 0 && initialLoad?.kind === "ready") {
+      setCachedSaved(initialLoad.value);
+      setLoad(initialLoad);
+
+      return;
+    }
+
+    if (version === 0) {
+      const warm = readCachedSaved();
+
+      if (warm) {
+        setLoad(warm);
+
+        return;
+      }
     }
 
     const controller = new AbortController();
@@ -80,18 +181,21 @@ export function useSavedSearches(enabled: boolean) {
 
     void Effect.runPromise(Effect.result(read)).then((result) => {
       if (controller.signal.aborted) return;
-      setLoad(
-        Result.isSuccess(result)
-          ? { kind: "ready", value: result.success }
-          : { kind: "failure", failure: result.failure },
-      );
+
+      if (Result.isSuccess(result)) {
+        setCachedSaved(result.success);
+        setLoad({ kind: "ready", value: result.success });
+      } else {
+        setLoad({ kind: "failure", failure: result.failure });
+      }
     });
 
     return () => controller.abort();
-  }, [enabled, version]);
+  }, [enabled, version, initialLoad]);
 
   function refresh() {
-    setLoad({ kind: "loading" });
+    cachedSaved = null;
+    setLoad((current) => (current.kind === "ready" ? current : { kind: "loading" }));
     setVersion((v) => v + 1);
   }
 

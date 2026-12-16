@@ -1,16 +1,28 @@
 import { useLocation, useRouter } from "@tanstack/react-router";
-import { LocationSettingsCard, SettingsShell } from "../settings/workspace.tsx";
-import { useSavedSearches } from "./client.ts";
+import {
+  LocationSettingsCard,
+  SettingsShell,
+  type SettingsLoadState,
+} from "../settings/workspace.tsx";
+import { useSavedSearches, type SavedSearchLoad } from "./client.ts";
 import { SavedEditor } from "./editor.tsx";
 import { SavedRows } from "./rows.tsx";
 import "./saved-searches.css";
 
-export function AccountSavedSearches({ id }: { id?: string }) {
+export function AccountSavedSearches({
+  id,
+  initialSaved,
+  initialSettings,
+}: {
+  readonly id?: string;
+  readonly initialSaved?: SavedSearchLoad;
+  readonly initialSettings?: SettingsLoadState;
+}) {
   const location = useLocation();
   const router = useRouter();
   const params = new URLSearchParams(location.searchStr);
   const path = location.pathname + location.searchStr;
-  const client = useSavedSearches(true);
+  const client = useSavedSearches(true, initialSaved);
 
   const close = () => {
     void router.navigate({
@@ -81,7 +93,7 @@ export function AccountSavedSearches({ id }: { id?: string }) {
       <div className="saved-page !m-0 !max-w-none !p-0">
         <SavedRows model={model} client={client} />
       </div>
-      <LocationSettingsCard />
+      <LocationSettingsCard {...(initialSettings ? { initialLoad: initialSettings } : undefined)} />
     </SettingsShell>
   );
 }
