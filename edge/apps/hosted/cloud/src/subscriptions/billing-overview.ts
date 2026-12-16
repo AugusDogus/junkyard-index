@@ -119,20 +119,56 @@ export const readBillingOverview = Effect.fnUntraced(function* (
   return attention ? "needs_attention" : "none";
 });
 
+const OVERVIEW_CACHE_TTL_MS = 60_000;
+const OVERVIEW_CACHE_MAX_ENTRIES = 1_000;
+
+const overviewCache = new Map<
+  string,
+  { readonly value: BillingOverview; readonly expiresAt: number }
+>();
+
+function invalidateBillingOverviewCache(userId: string): void {
+  overviewCache.delete(userId);
+}
+
 export const sandboxBillingOverview = (userId: string) =>
-  sandboxBilling.pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.succeed("unavailable" as const),
-        onSome: (secret) => readBillingOverview(userId, secret),
-      }),
-    ),
-    Effect.timeout("5 seconds"),
-    Effect.catch(() => Effect.succeed("unavailable" as const)),
-  );
+  Effect.gen(function* () {
+    const now = Date.now();
+    const cached = overviewCache.get(userId);
+
+    if (cached && cached.expiresAt > now) return cached.value;
+
+    const secret = yield* sandboxBilling;
+
+    if (Option.isNone(secret)) return "unavailable" as const;
+
+    const value = yield* readBillingOverview(userId, secret.value).pipe(
+      Effect.timeout("5 seconds"),
+      Effect.catch(() => Effect.succeed("unavailable" as const)),
+    );
+
+    if (value !== "unavailable") {
+      if (overviewCache.size >= OVERVIEW_CACHE_MAX_ENTRIES) overviewCache.clear();
+      overviewCache.set(userId, { value, expiresAt: now + OVERVIEW_CACHE_TTL_MS });
+    }
+
+    return value;
+  });
 
 const CheckoutResponse = Schema.Struct({ url: Schema.NonEmptyString });
 const PortalResponse = Schema.Struct({ customer_portal_url: Schema.NonEmptyString });
+
+const OpenCheckouts = Schema.Struct({
+  items: Schema.Array(
+    Schema.Struct({
+      url: Schema.NonEmptyString,
+      status: Schema.NonEmptyString,
+      product_id: Schema.NullOr(Schema.NonEmptyString),
+    }),
+  ),
+});
+
+const TERMS_VERSION = "2026-08-24";
 
 export const createBillingCheckout = Effect.fnUntraced(function* (
   user: { readonly id: string; readonly email: string },
@@ -149,6 +185,16 @@ export const createBillingCheckout = Effect.fnUntraced(function* (
 
   if (Option.isNone(catalog)) return null;
 
+  invalidateBillingOverviewCache(user.id);
+
+  // Prevent duplicate subscriptions: only users with no active/recoverable plan can start checkout.
+  const current = yield* readBillingOverview(user.id, secret.value, read).pipe(
+    Effect.timeout("5 seconds"),
+    Effect.catch(() => Effect.succeed("unavailable" as const)),
+  );
+
+  if (current !== "none") return null;
+
   const productId =
     plan.tier === "full"
       ? plan.interval === "annual"
@@ -158,9 +204,48 @@ export const createBillingCheckout = Effect.fnUntraced(function* (
         ? catalog.value.liteAnnual
         : catalog.value.liteMonthly;
 
+  const baseUrl = polarBase(catalog.value);
+
+  // Reuse an existing open Polar checkout for the same product if present.
+  const openList = yield* Effect.tryPromise({
+    try: async (signal) => {
+      const params = new URLSearchParams({
+        external_customer_id: user.id,
+        product_id: productId,
+        status: "open",
+        limit: "10",
+      });
+
+      const res = await read(new URL("/v1/checkouts/?" + params, baseUrl), {
+        headers: { authorization: "Bearer " + catalog.value.token },
+        redirect: "manual",
+        signal,
+      });
+
+      if (!res.ok) return null;
+
+      return res.json();
+    },
+    catch: () => new BillingUnavailable(),
+  }).pipe(Effect.timeout("5 seconds"), Effect.option);
+
+  if (Option.isSome(openList) && openList.value !== null) {
+    const parsed = Schema.decodeUnknownOption(OpenCheckouts)(openList.value);
+
+    if (Option.isSome(parsed)) {
+      const reusable = parsed.value.items.find(
+        (item) => item.status === "open" && item.product_id === productId,
+      );
+
+      if (reusable) return reusable.url;
+    }
+  }
+
+  const returnParams = new URLSearchParams({ tier: plan.tier, interval: plan.interval });
+
   const response = yield* Effect.tryPromise({
     try: async (signal) => {
-      const res = await read(new URL("/v1/checkouts/", polarBase(catalog.value)), {
+      const res = await read(new URL("/v1/checkouts/", baseUrl), {
         method: "POST",
         headers: {
           authorization: "Bearer " + catalog.value.token,
@@ -170,7 +255,12 @@ export const createBillingCheckout = Effect.fnUntraced(function* (
           products: [productId],
           external_customer_id: user.id,
           customer_email: user.email,
-          success_url: "https://junkyardindex.com/settings/searches?checkout=success",
+          success_url: "https://junkyardindex.com/api/billing/checkout-return",
+          return_url: "https://junkyardindex.com/subscribe?" + returnParams,
+          metadata: {
+            terms_version: TERMS_VERSION,
+            terms_accepted_at: new Date().toISOString(),
+          },
         }),
         redirect: "manual",
         signal,
@@ -181,7 +271,7 @@ export const createBillingCheckout = Effect.fnUntraced(function* (
       return res.json();
     },
     catch: () => new BillingUnavailable(),
-  }).pipe(Effect.option);
+  }).pipe(Effect.timeout("10 seconds"), Effect.option);
 
   if (Option.isNone(response)) return null;
 
@@ -190,6 +280,107 @@ export const createBillingCheckout = Effect.fnUntraced(function* (
   );
 
   return Option.isSome(decoded) ? decoded.value.url : null;
+});
+
+export const revokePolarSubscriptionsForDeletion = Effect.fnUntraced(function* (
+  userId: string,
+  read: (url: URL, init: RequestInit) => Promise<Response> = fetch,
+) {
+  const secret = yield* sandboxBilling;
+
+  if (Option.isNone(secret)) return true;
+
+  const catalog = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Catalog))(
+    Redacted.value(secret.value),
+  ).pipe(Effect.option);
+
+  if (Option.isNone(catalog)) return false;
+
+  const baseUrl = polarBase(catalog.value);
+
+  const full = [
+    catalog.value.fullMonthly,
+    catalog.value.fullAnnual,
+    ...(catalog.value.legacyFull ? [catalog.value.legacyFull] : []),
+  ];
+
+  const ids = [...full, catalog.value.liteMonthly, catalog.value.liteAnnual];
+
+  const SubscriptionList = Schema.Struct({
+    items: Schema.Array(
+      Schema.Struct({
+        id: Schema.NonEmptyString,
+        product_id: Schema.NonEmptyString,
+        status: Schema.NonEmptyString,
+      }),
+    ),
+    pagination: Schema.Struct({ max_page: Schema.Natural }),
+  });
+
+  const params = new URLSearchParams({ external_customer_id: userId, limit: "100" });
+
+  for (const id of ids) params.append("product_id", id);
+
+  const toRevoke: string[] = [];
+
+  for (let page = 1; ; page++) {
+    params.set("page", String(page));
+
+    const data = yield* Effect.tryPromise({
+      try: async (signal) => {
+        const res = await read(new URL("/v1/subscriptions/?" + params, baseUrl), {
+          headers: { authorization: "Bearer " + catalog.value.token },
+          redirect: "manual",
+          signal,
+        });
+
+        if (res.status === 404) return { items: [], pagination: { max_page: 1 } };
+
+        if (!res.ok) throw new BillingUnavailable();
+
+        return res.json();
+      },
+      catch: () => new BillingUnavailable(),
+    }).pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(SubscriptionList)),
+      Effect.timeout("10 seconds"),
+      Effect.option,
+    );
+
+    if (Option.isNone(data)) return false;
+
+    for (const item of data.value.items) {
+      if (!ids.includes(item.product_id)) continue;
+
+      if (["active", "incomplete", "past_due", "trialing"].includes(item.status)) {
+        toRevoke.push(item.id);
+      }
+    }
+
+    if (page >= data.value.pagination.max_page) break;
+  }
+
+  for (const subId of toRevoke) {
+    const revoked = yield* Effect.tryPromise({
+      try: async (signal) => {
+        const res = await read(new URL("/v1/subscriptions/" + encodeURIComponent(subId), baseUrl), {
+          method: "DELETE",
+          headers: { authorization: "Bearer " + catalog.value.token },
+          redirect: "manual",
+          signal,
+        });
+
+        if (!res.ok && res.status !== 404) throw new BillingUnavailable();
+      },
+      catch: () => new BillingUnavailable(),
+    }).pipe(Effect.timeout("10 seconds"), Effect.option);
+
+    if (Option.isNone(revoked)) return false;
+  }
+
+  invalidateBillingOverviewCache(userId);
+
+  return true;
 });
 
 export const createBillingPortal = Effect.fnUntraced(function* (

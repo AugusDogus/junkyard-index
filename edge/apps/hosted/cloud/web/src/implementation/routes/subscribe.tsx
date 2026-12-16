@@ -180,7 +180,7 @@ function Subscribe() {
           <a
             className={button + " block text-center"}
             referrerPolicy="no-referrer"
-            href="https://junkyardindex.com/settings/billing"
+            href="/settings/billing"
           >
             Manage Subscription
           </a>
@@ -230,10 +230,6 @@ function Subscribe() {
           >
             {pending ? "Starting checkout..." : "Continue to Polar checkout"}
           </button>
-          <p className="mt-4 text-sm">
-            During the parallel run, Junkyard Index verifies your account and completes checkout on
-            junkyardindex.com.
-          </p>
           <p className="mt-4 text-center text-xs">
             Your purchase is also subject to the{" "}
             <a

@@ -147,6 +147,7 @@ export const handleLiveAuthRequest = Effect.fnUntraced(function* (
       const auth = betterAuth({
         ...options,
         baseURL: "https://junkyardindex.com",
+        trustedOrigins: ["https://junkyardindex.com", "https://www.junkyardindex.com"],
         logger: { disabled: true },
         secret: Redacted.value(config.secret),
         advanced: {

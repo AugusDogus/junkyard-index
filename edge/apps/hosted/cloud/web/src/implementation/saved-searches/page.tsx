@@ -1,4 +1,5 @@
 import { useLocation, useRouter } from "@tanstack/react-router";
+import { LocationSettingsCard, SettingsShell } from "../settings/workspace.tsx";
 import { useSavedSearches } from "./client.ts";
 import { SavedEditor } from "./editor.tsx";
 import { SavedRows } from "./rows.tsx";
@@ -72,18 +73,15 @@ export function AccountSavedSearches({ id }: { id?: string }) {
   }
 
   return (
-    <main className="saved-page">
-      <h1>Searches</h1>
-      <p>
-        Keep track of the vehicles you’re looking for, including those that haven’t arrived yet.
-      </p>
-      <SavedRows model={model} client={client} />
-      <section>
-        <h2>Search location</h2>
-        <a href="https://junkyardindex.com/settings/searches">
-          Manage your account’s search location
-        </a>
-      </section>
-    </main>
+    <SettingsShell
+      active="/settings/searches"
+      title="Searches"
+      description="Keep track of the vehicles you’re looking for, including those that haven’t arrived yet."
+    >
+      <div className="saved-page !m-0 !max-w-none !p-0">
+        <SavedRows model={model} client={client} />
+      </div>
+      <LocationSettingsCard />
+    </SettingsShell>
   );
 }

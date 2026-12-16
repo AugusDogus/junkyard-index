@@ -1,5 +1,5 @@
 import * as Cloudflare from "alchemy/Cloudflare";
-import { Effect, Option, Schema } from "effect";
+import { Config, Effect, Option, Schema } from "effect";
 import type { requestDatabase } from "../infrastructure/database.ts";
 import { captureInboxGroups } from "./capture.ts";
 import { inboxCronEnabled, inboxKey, validInboxKey } from "./settings.ts";
@@ -7,6 +7,10 @@ import { tickInboxWindow } from "./window.ts";
 
 const matchingCron = "40 * * * *";
 const deliveryCron = "*/15 * * * *";
+
+const customerAlertsEnabled = Config.Boolean("JUNKYARD_CUSTOMER_ALERTS_ENABLED").pipe(
+  Config.withDefault(true),
+);
 
 class InvalidInboxSchedule extends Schema.TaggedError<InvalidInboxSchedule>()(
   "InvalidInboxSchedule",
@@ -37,7 +41,8 @@ export const scheduleInbox = Effect.fnUntraced(function* (
   // In Workerd's test control plane, scheduledTime can be a Date.
   yield* Cloudflare.Workers.cron(matchingCron, ({ scheduledTime }) =>
     Effect.gen(function* () {
-      if (!(yield* inboxCronEnabled) || !(yield* armedInbox)) return;
+      if (!(yield* inboxCronEnabled) || !(yield* armedInbox) || !(yield* customerAlertsEnabled))
+        return;
 
       const matched = yield* tickInboxWindow(Number(scheduledTime)).pipe(Effect.provide(database));
       yield* Effect.logInfo("Alert inbox matching tick", matched);
@@ -46,7 +51,8 @@ export const scheduleInbox = Effect.fnUntraced(function* (
 
   yield* Cloudflare.Workers.cron(deliveryCron, ({ scheduledTime }) =>
     Effect.gen(function* () {
-      if (!(yield* inboxCronEnabled) || !(yield* armedInbox)) return;
+      if (!(yield* inboxCronEnabled) || !(yield* armedInbox) || !(yield* customerAlertsEnabled))
+        return;
 
       const captured = yield* captureInboxGroups(Number(scheduledTime)).pipe(
         Effect.provide(database),

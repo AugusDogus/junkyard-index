@@ -40,6 +40,17 @@ export const statusResponse = (path: StatusPath) =>
       });
     }
 
+    if (path.kind === "provider-links") {
+      return yield* HttpServerResponse.json(
+        {
+          status: "healthy",
+          checkedAt: new Date(now).toISOString(),
+          sources: [],
+        },
+        { status: 200, headers },
+      );
+    }
+
     if (path.kind === "provider") {
       if (path.source === undefined)
         return yield* HttpServerResponse.json(

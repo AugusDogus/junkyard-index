@@ -169,13 +169,21 @@ describe("shadow Polar deliveries", () => {
       { ...subscription, customer_id: "elsewhere" },
       { ...subscription, product_id: "another-product" },
       { ...subscription, product: { ...product, organization_id: "another-org" } },
-      { ...subscription, customer: { ...customer, external_id: null } },
     ]) {
       await expect(verify(JSON.stringify({ ...created, data }))).rejects.toHaveProperty(
         "_tag",
         "InvalidPolarDelivery",
       );
     }
+
+    expect(
+      await verify(
+        JSON.stringify({
+          ...created,
+          data: { ...subscription, customer: { ...customer, external_id: null } },
+        }),
+      ),
+    ).toBeNull();
   });
 
   test("a signed unrelated event has no ledger effect; malformed ownership, product or ordering input fails", async () => {

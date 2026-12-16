@@ -1,5 +1,6 @@
 import { readMapPreference } from "./account/map-preference.ts";
 import { readSavedSearches, writeSavedSearch } from "./account/saved-searches/service.ts";
+import { mutateAccountSettings, readAccountSettings } from "./account/settings-service.ts";
 import {
   createBillingCheckout,
   createBillingPortal,
@@ -61,6 +62,14 @@ export default Account.make(
       Effect.orDie,
     );
 
+    const contactEmail = yield* Config.option(Config.NonEmptyString("CONTACT_EMAIL")).pipe(
+      Effect.orDie,
+    );
+
+    const discordBotToken = yield* Config.option(Config.Redacted("DISCORD_BOT_TOKEN")).pipe(
+      Effect.orDie,
+    );
+
     const env = {
       ...(yield* telemetryBindings),
       [unsubscribeKey]: yield* emailSigner.pipe(Effect.orDie),
@@ -76,6 +85,10 @@ export default Account.make(
       ...(Option.isSome(resendApiKey) ? { RESEND_API_KEY: resendApiKey.value } : undefined),
       ...(Option.isSome(resendFromEmail)
         ? { RESEND_FROM_EMAIL: resendFromEmail.value }
+        : undefined),
+      ...(Option.isSome(contactEmail) ? { CONTACT_EMAIL: contactEmail.value } : undefined),
+      ...(Option.isSome(discordBotToken)
+        ? { DISCORD_BOT_TOKEN: discordBotToken.value }
         : undefined),
     };
 
@@ -191,26 +204,44 @@ export default Account.make(
           Effect.mapError(() => unavailable("handleAuth")),
         ),
       createCheckout: (cookie, tier, interval) =>
-        signer.pipe(
-          Effect.flatMap((secret) =>
-            sessionIdentity(cookie, secret).pipe(Effect.provide(database)),
-          ),
-          Effect.flatMap((identity) =>
-            identity === null
-              ? Effect.succeed(null)
-              : createBillingCheckout(identity, { tier, interval }),
-          ),
+        Effect.gen(function* () {
+          const secret = yield* signer;
+          const identity = yield* sessionIdentity(cookie, secret).pipe(Effect.provide(database));
+
+          if (identity === null) return { status: 401 as const };
+
+          const url = yield* createBillingCheckout(identity, { tier, interval });
+
+          return url ? { status: 200 as const, url } : { status: 503 as const };
+        }).pipe(
           Effect.tapCause(reportFailure("account.createCheckout")),
           Effect.mapError(() => unavailable("createCheckout")),
         ),
       createPortal: (cookie) =>
-        signer.pipe(
-          Effect.flatMap((secret) => accountSession(cookie, secret).pipe(Effect.provide(database))),
-          Effect.flatMap((userId) =>
-            userId === null ? Effect.succeed(null) : createBillingPortal(userId),
-          ),
+        Effect.gen(function* () {
+          const secret = yield* signer;
+          const userId = yield* accountSession(cookie, secret).pipe(Effect.provide(database));
+
+          if (userId === null) return { status: 401 as const };
+
+          const url = yield* createBillingPortal(userId);
+
+          return url ? { status: 200 as const, url } : { status: 503 as const };
+        }).pipe(
           Effect.tapCause(reportFailure("account.createPortal")),
           Effect.mapError(() => unavailable("createPortal")),
+        ),
+      readSettings: (cookie) =>
+        signer.pipe(
+          Effect.flatMap((secret) => readAccountSettings(cookie, secret)),
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("readSettings")),
+        ),
+      mutateSettings: (cookie, action) =>
+        signer.pipe(
+          Effect.flatMap((secret) => mutateAccountSettings(cookie, secret, action)),
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("mutateSettings")),
         ),
     });
   }),

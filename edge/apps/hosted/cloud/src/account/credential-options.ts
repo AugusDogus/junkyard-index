@@ -66,7 +66,11 @@ export function credentialOptions(services: CredentialServices) {
       sendResetPassword: ({ user, url }) => services.sendReset(user.email, url),
     },
     socialProviders: {
-      discord: { ...services.discord, disableImplicitSignUp: true },
+      discord: {
+        ...services.discord,
+        disableImplicitSignUp: true,
+        overrideUserInfoOnSignIn: true,
+      },
     },
     databaseHooks: {
       user: {

@@ -13,7 +13,10 @@ export function AuthScreen({ page, search }: { readonly page: AuthPage; readonly
     "pending",
   );
 
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setToken] = useState<string | null>(() =>
+    page === "reset-password" ? new URLSearchParams(search).get("token") : null,
+  );
+
   const destination = AuthPage.returnTo(search);
   const identity = page === "sign-in" || page === "sign-up";
   const config = AuthPage.pages[page];

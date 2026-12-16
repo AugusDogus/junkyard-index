@@ -1,5 +1,5 @@
 import { useSavedSearches } from "../saved-searches/client.ts";
-import { SavedDropdown, SavedRows } from "../saved-searches/rows.tsx";
+import { SavedDropdown } from "../saved-searches/rows.tsx";
 import { SavedEditor } from "../saved-searches/editor.tsx";
 import "../saved-searches/saved-searches.css";
 import { useAtomValue } from "@effect/atom-react";
@@ -60,6 +60,24 @@ export function GuestSearch() {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [locationOpen, setLocationOpen] = useState<"filter" | "sort" | null>(null);
   const [place, setPlace] = useState(readLocation);
+
+  const [subscriptionNotice, setSubscriptionNotice] = useState(
+    () => params.get("subscription") === "success",
+  );
+
+  useEffect(() => {
+    const route = new URLSearchParams(location.searchStr);
+
+    if (route.get("subscription") !== "success") return;
+    setSubscriptionNotice(true);
+    route.delete("subscription");
+    const next = route.toString();
+    void router.navigate({
+      href: "/search" + (next ? "?" + next : "") + (location.hash ? "#" + location.hash : ""),
+      replace: true,
+      resetScroll: false,
+    });
+  }, [location.searchStr, location.hash, router]);
 
   const device = useDeviceLocation(
     Boolean((search.radius || search.sort === "distance") && !search.area && place?.mode !== "zip"),
@@ -218,10 +236,7 @@ export function GuestSearch() {
   saveParams.set("saveSearch", "1");
   const callback = encodeURIComponent("/search?" + saveParams.toString());
 
-  const accountSave =
-    viewer && viewer !== "guest"
-      ? (model ? "/search?" : "https://junkyardindex.com/search?") + saveParams.toString()
-      : null;
+  const accountSave = viewer && viewer !== "guest" ? "/search?" + saveParams.toString() : null;
 
   const signup = "/auth/sign-up?returnTo=" + encodeURIComponent("/search" + location.searchStr);
   const yardTypes = search.yardTypes ?? ["self_service"];
@@ -308,10 +323,25 @@ export function GuestSearch() {
             (model ? (
               <SavedDropdown model={model} />
             ) : (
-              <a href="https://junkyardindex.com/settings/searches">Saved searches</a>
+              <a href="/settings/searches">Saved searches</a>
             ))}
         </div>
       </div>
+      {subscriptionNotice && (
+        <div
+          role="status"
+          className="border-rule-strong bg-paper-2 mb-4 flex items-center justify-between gap-4 border px-4 py-3 text-sm"
+        >
+          <span>Subscription active — full results and filters are unlocked.</span>
+          <button
+            type="button"
+            onClick={() => setSubscriptionNotice(false)}
+            className="text-ink-2 hover:text-ink underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {model && params.get("saveSearch") === "1" && (
         <SavedEditor
           mode={{
@@ -326,7 +356,6 @@ export function GuestSearch() {
           close={closeSave}
         />
       )}
-      {model && !queryString && <SavedRows model={model} client={saved} fromSearch />}
       {filters && (
         <SearchFilters
           paid={showPaidFilters}
