@@ -12,6 +12,7 @@ export const AccountSettingsAction = Schema.Union([
   }),
   Schema.Struct({ kind: Schema.Literal("verify_discord") }),
   Schema.Struct({ kind: Schema.Literal("disconnect_discord") }),
+  Schema.Struct({ kind: Schema.Literal("refresh_avatar") }),
   Schema.Struct({ kind: Schema.Literal("delete_account") }),
 ]);
 

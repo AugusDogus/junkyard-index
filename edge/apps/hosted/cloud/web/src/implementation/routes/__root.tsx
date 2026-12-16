@@ -1,4 +1,9 @@
 import { brandFontUrls } from "@junkyard-index/marketing/font-preloads";
+import {
+  decodeHeaderSlot,
+  readAccountHintCookie,
+  type InitialAccountSlot,
+} from "@junkyard-index/marketing/header-account";
 import { PublicFooter, PublicHeader } from "@junkyard-index/marketing/public-navigation";
 import { themeScript } from "@junkyard-index/marketing/theme";
 import {
@@ -8,11 +13,22 @@ import {
   Scripts,
   useRouterState,
 } from "@tanstack/react-router";
+import { createIsomorphicFn } from "@tanstack/react-start";
+import { getRequestHeader } from "@tanstack/react-start/server";
 import type { ReactNode } from "react";
 import "../../styles.css";
 
+const resolveInitialAccount = createIsomorphicFn()
+  .server((): InitialAccountSlot => decodeHeaderSlot(getRequestHeader("x-jyi-account-hint")))
+  .client((): InitialAccountSlot => {
+    const hinted = readAccountHintCookie();
+
+    return hinted ? { state: "account", account: hinted } : { state: "guest" };
+  });
+
 function Document({ children }: { readonly children: ReactNode }) {
   const location = useRouterState({ select: (state) => state.location });
+  const initialAccount = Route.useLoaderData();
   const query = new URLSearchParams(location.searchStr).toString();
   const returnPath = location.pathname + (query ? "?" + query : "");
 
@@ -28,6 +44,7 @@ function Document({ children }: { readonly children: ReactNode }) {
         <PublicHeader
           pathname={location.pathname}
           returnPath={location.pathname.startsWith("/auth/") ? null : returnPath}
+          initialAccount={initialAccount}
         />
         <div id="main-content" tabIndex={-1} className="min-h-screen flex-1">
           {children}
@@ -40,6 +57,7 @@ function Document({ children }: { readonly children: ReactNode }) {
 }
 
 export const Route = createRootRoute({
+  loader: () => resolveInitialAccount(),
   head: () => ({
     links: [
       ...brandFontUrls.map((href) => ({

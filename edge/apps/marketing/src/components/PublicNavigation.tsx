@@ -5,8 +5,9 @@ import {
   readHasManageableSubscription,
   readSessionAccount,
   readThemeChoice,
+  refreshAccountAvatar,
   signOutAccount,
-  type SessionAccount,
+  type InitialAccountSlot,
   type ThemeChoice,
 } from "./header-account.ts";
 
@@ -82,9 +83,16 @@ function MainLinks({
 const menuItemClass =
   "board-step text-ink hover:bg-paper-2 focus-visible:outline-focus flex w-full items-center px-3 py-2 text-left text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid";
 
-function HeaderAccountSlot({ signIn }: { readonly signIn: string }) {
-  const [account, setAccount] = useState<SessionAccount | null>(null);
+function HeaderAccountSlot({
+  signIn,
+  initialAccount = { state: "guest" },
+}: {
+  readonly signIn: string;
+  readonly initialAccount?: InitialAccountSlot;
+}) {
+  const [slot, setSlot] = useState<InitialAccountSlot>(initialAccount);
   const [imageFailed, setImageFailed] = useState(false);
+  const [avatarRetried, setAvatarRetried] = useState(false);
   const [open, setOpen] = useState(false);
   const [manageable, setManageable] = useState<boolean | null>(null);
   const [theme, setTheme] = useState<ThemeChoice>("system");
@@ -96,9 +104,19 @@ function HeaderAccountSlot({ signIn }: { readonly signIn: string }) {
     const controller = new AbortController();
 
     void readSessionAccount(controller.signal).then((next) => {
-      if (!controller.signal.aborted) {
-        setImageFailed(false);
-        setAccount(next);
+      if (controller.signal.aborted) return;
+
+      if (next) {
+        setSlot((current) => {
+          if (current.state === "account" && current.account.image !== next.image) {
+            setImageFailed(false);
+            setAvatarRetried(false);
+          }
+
+          return { state: "account", account: next };
+        });
+      } else {
+        setSlot({ state: "guest" });
       }
     });
 
@@ -142,7 +160,24 @@ function HeaderAccountSlot({ signIn }: { readonly signIn: string }) {
     };
   }, [open]);
 
-  if (!account) {
+  if (slot.state === "pending") {
+    return (
+      <div className="relative shrink-0" data-account-menu="">
+        <button
+          type="button"
+          aria-label="Account menu"
+          aria-haspopup="menu"
+          aria-expanded={false}
+          aria-busy="true"
+          className="border-rule-strong bg-paper text-ink relative inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium"
+        >
+          <span className="bg-paper-2 size-full rounded-full" />
+        </button>
+      </div>
+    );
+  }
+
+  if (slot.state === "guest") {
     return (
       <a
         data-sign-in=""
@@ -153,6 +188,8 @@ function HeaderAccountSlot({ signIn }: { readonly signIn: string }) {
       </a>
     );
   }
+
+  const { account } = slot;
 
   return (
     <div ref={containerRef} className="relative shrink-0" data-account-menu="">
@@ -169,7 +206,24 @@ function HeaderAccountSlot({ signIn }: { readonly signIn: string }) {
             src={account.image}
             alt={account.name ?? account.email}
             referrerPolicy="no-referrer"
-            onError={() => setImageFailed(true)}
+            onError={() => {
+              if (!avatarRetried && account.image?.includes("cdn.discordapp.com")) {
+                setAvatarRetried(true);
+                void refreshAccountAvatar().then((fresh) => {
+                  if (fresh && fresh !== account.image) {
+                    setSlot((current) =>
+                      current.state === "account"
+                        ? { state: "account", account: { ...current.account, image: fresh } }
+                        : current,
+                    );
+                  } else {
+                    setImageFailed(true);
+                  }
+                });
+              } else {
+                setImageFailed(true);
+              }
+            }}
             className="size-full rounded-full object-cover"
           />
         ) : (
@@ -259,10 +313,12 @@ export function PublicHeader({
   pathname,
   returnPath,
   activeSection,
+  initialAccount,
 }: {
   readonly pathname: string;
   readonly returnPath: string | null;
   readonly activeSection?: string;
+  readonly initialAccount?: InitialAccountSlot;
 }) {
   const signIn = returnPath
     ? "/auth/sign-in?returnTo=" + encodeURIComponent(returnPath)
@@ -290,7 +346,10 @@ export function PublicHeader({
               <MainLinks pathname={pathname} activeSection={activeSection} />
             </nav>
             <div className="flex-1"></div>
-            <HeaderAccountSlot signIn={signIn} />
+            <HeaderAccountSlot
+              signIn={signIn}
+              {...(initialAccount ? { initialAccount } : undefined)}
+            />
           </div>
         </div>
       </header>

@@ -14,29 +14,74 @@ const { returnPath = pathname, activeSection } = Astro.props;
   import {
     accountInitials,
     applyThemeChoice,
+    readAccountHintCookie,
     readHasManageableSubscription,
     readSessionAccount,
     readThemeChoice,
+    refreshAccountAvatar,
     signOutAccount,
     type SessionAccount,
     type ThemeChoice,
   } from "./header-account.ts";
 
-  const link = document.querySelector<HTMLAnchorElement>("a[data-sign-in]");
+  const query = new URLSearchParams(location.search).toString();
 
-  if (link) {
-    const query = new URLSearchParams(location.search).toString();
-    link.href =
-      "/auth/sign-in?returnTo=" +
-      encodeURIComponent(location.pathname + (query ? "?" + query : ""));
+  const signInHref =
+    "/auth/sign-in?returnTo=" +
+    encodeURIComponent(location.pathname + (query ? "?" + query : ""));
 
+  const existingMenu = document.querySelector<HTMLDivElement>("div[data-account-menu]");
+  const existingLink = document.querySelector<HTMLAnchorElement>("a[data-sign-in]");
+
+  if (existingLink) existingLink.href = signInHref;
+
+  const makeSignInLink = () => {
+    const anchor = document.createElement("a");
+    anchor.dataset.signIn = "";
+    anchor.href = signInHref;
+    anchor.className =
+      "board-step border-rule-strong text-ink hover:border-ink inline-flex h-11 shrink-0 items-center justify-center border px-4 text-sm font-medium whitespace-nowrap active:translate-y-px";
+    anchor.textContent = "Sign in";
+
+    return anchor;
+  };
+
+  let activeTarget: HTMLElement | null = existingMenu ?? existingLink;
+
+  if (existingMenu && existingMenu.dataset.accountSsr === "hint") {
+    const hinted = readAccountHintCookie();
+
+    if (hinted) activeTarget = mountAccountMenu(existingMenu, hinted);
+  }
+
+  if (activeTarget) {
     void readSessionAccount().then((account) => {
-      if (!account || !link.isConnected) return;
-      mountAccountMenu(link, account);
+      if (!activeTarget || !activeTarget.isConnected) return;
+
+      if (!account) {
+        if (activeTarget.dataset.accountMenu !== undefined) {
+          const restored = makeSignInLink();
+          activeTarget.replaceWith(restored);
+          activeTarget = restored;
+        }
+
+        return;
+      }
+
+      activeTarget = mountAccountMenu(activeTarget, account);
     });
   }
 
-  function mountAccountMenu(signInLink: HTMLAnchorElement, account: SessionAccount) {
+  function mountAccountMenu(target: HTMLElement, account: SessionAccount): HTMLDivElement {
+    const existingButton =
+      target.dataset.accountMenu !== undefined ? target.querySelector("button") : null;
+
+    const existingImg = existingButton?.querySelector("img");
+
+    const reusePaintedImg = Boolean(
+      existingImg && account.image && existingImg.getAttribute("src") === account.image,
+    );
+
     const wrapper = document.createElement("div");
     wrapper.className = "relative shrink-0";
     wrapper.dataset.accountMenu = "";
@@ -57,13 +102,33 @@ const { returnPath = pathname, activeSection } = Astro.props;
     };
 
     if (account.image) {
-      const img = document.createElement("img");
-      img.src = account.image;
-      img.alt = account.name ?? account.email;
-      img.referrerPolicy = "no-referrer";
-      img.className = "size-full rounded-full object-cover";
-      img.addEventListener("error", () => img.replaceWith(makeInitials()));
+      const img = reusePaintedImg && existingImg ? existingImg : document.createElement("img");
+
+      if (!reusePaintedImg) {
+        img.src = account.image;
+        img.alt = account.name ?? account.email;
+        img.referrerPolicy = "no-referrer";
+        img.className = "size-full rounded-full object-cover";
+      }
+
+      let retried = false;
+
+      const handleBroken = () => {
+        if (!retried && img.src.includes("cdn.discordapp.com")) {
+          retried = true;
+          void refreshAccountAvatar().then((fresh) => {
+            if (fresh && fresh !== img.src) img.src = fresh;
+            else img.replaceWith(makeInitials());
+          });
+        } else {
+          img.replaceWith(makeInitials());
+        }
+      };
+
+      img.addEventListener("error", handleBroken);
       trigger.append(img);
+
+      if (img.complete && img.naturalWidth === 0) handleBroken();
     } else {
       trigger.append(makeInitials());
     }
@@ -200,6 +265,8 @@ const { returnPath = pathname, activeSection } = Astro.props;
     });
 
     wrapper.append(trigger, menu);
-    signInLink.replaceWith(wrapper);
+    target.replaceWith(wrapper);
+
+    return wrapper;
   }
 </script>

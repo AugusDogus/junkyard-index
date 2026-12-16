@@ -64,6 +64,10 @@ const ZipLookup = Schema.Struct({
   ),
 });
 
+const DiscordUserProfile = Schema.Struct({
+  avatar: Schema.optional(Schema.NullOr(Schema.String)),
+});
+
 const DmChannel = Schema.Struct({ id: Schema.NonEmptyString });
 
 const DISCORD_SNOWFLAKE_RE = /^\d{15,22}$/u;
@@ -214,6 +218,52 @@ export const mutateAccountSettings = Effect.fnUntraced(function* (
       SET location_preference_mode = 'zip', location_zip_code = ${zip},
           location_lat = ${lat}, location_lng = ${lng}, updated_at = now()
       WHERE id = ${userId}`;
+
+    const state = yield* loadStateForUser(userId);
+
+    return state ? { ok: true, state } : { ok: false, status: 401, error: "Account not found." };
+  }
+
+  if (action.kind === "refresh_avatar") {
+    const [row] = yield* Schema.decodeUnknownEffect(
+      Schema.Array(Schema.Struct({ discord_id: Schema.NullOr(Schema.String) })),
+    )(yield* sql`SELECT discord_id FROM auth."user" WHERE id = ${userId}`);
+
+    if (!row) return { ok: false, status: 401, error: "Account not found." };
+
+    const discordId = yield* backfillDiscordId(userId, row.discord_id);
+    const botToken = yield* Config.option(Config.Redacted("DISCORD_BOT_TOKEN"));
+
+    if (discordId && Option.isSome(botToken) && Redacted.value(botToken.value)) {
+      const botHeader = "Bot " + Redacted.value(botToken.value);
+
+      const freshAvatar = yield* Effect.tryPromise({
+        try: async (signal) => {
+          const response = await fetch(`https://discord.com/api/v10/users/${discordId}`, {
+            headers: { authorization: botHeader, accept: "application/json" },
+            signal,
+          });
+
+          if (!response.ok) return null;
+
+          const decoded = Schema.decodeUnknownOption(DiscordUserProfile)(await response.json());
+          const avatar = Option.isSome(decoded) ? decoded.value.avatar : null;
+
+          if (!avatar) return null;
+          const ext = avatar.startsWith("a_") ? "gif" : "png";
+
+          return `https://cdn.discordapp.com/avatars/${discordId}/${avatar}.${ext}`;
+        },
+        catch: () => null,
+      }).pipe(
+        Effect.timeout("5 seconds"),
+        Effect.catch(() => Effect.succeed(null)),
+      );
+
+      if (freshAvatar) {
+        yield* sql`UPDATE auth."user" SET image = ${freshAvatar}, updated_at = now() WHERE id = ${userId}`;
+      }
+    }
 
     const state = yield* loadStateForUser(userId);
 
