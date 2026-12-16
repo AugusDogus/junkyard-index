@@ -67,4 +67,21 @@ describe("Polar subscription reads", () => {
     expect((await judge([customer([]), page("new-provider-state")])).overview).toBe("unavailable");
     expect((await judge([{ active_subscriptions: null }])).overview).toBe("unavailable");
   });
+  test("a 404 customer lookup means a free account with no Polar record yet", async () => {
+    const read = async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+
+      if (url.pathname.endsWith("/state")) return new Response("Not Found", { status: 404 });
+
+      return new Response("Unexpected call", { status: 500 });
+    };
+
+    const overview = await Effect.runPromise(
+      readBillingOverview("new-user", secret, read).pipe(
+        Effect.catch(() => Effect.succeed("unavailable" as const)),
+      ),
+    );
+
+    expect(overview).toBe("none");
+  });
 });

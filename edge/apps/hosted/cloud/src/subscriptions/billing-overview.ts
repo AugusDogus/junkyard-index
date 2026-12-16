@@ -60,7 +60,7 @@ export const readBillingOverview = Effect.fnUntraced(function* (
 
   const baseUrl = polarBase(catalog);
 
-  const get = (path: string) =>
+  const get = (path: string, allowNotFound = false) =>
     Effect.tryPromise({
       try: async (signal) => {
         const response = await read(new URL(path, baseUrl), {
@@ -69,6 +69,8 @@ export const readBillingOverview = Effect.fnUntraced(function* (
           signal,
         });
 
+        if (allowNotFound && response.status === 404) return null;
+
         if (!response.ok) throw new BillingUnavailable();
 
         return response.json();
@@ -76,9 +78,14 @@ export const readBillingOverview = Effect.fnUntraced(function* (
       catch: () => new BillingUnavailable(),
     });
 
-  const state = yield* Schema.decodeUnknownEffect(customer)(
-    yield* get("/v1/customers/external/" + encodeURIComponent(userId) + "/state"),
+  const rawState = yield* get(
+    "/v1/customers/external/" + encodeURIComponent(userId) + "/state",
+    true,
   );
+
+  if (rawState === null) return "none";
+
+  const state = yield* Schema.decodeUnknownEffect(customer)(rawState);
 
   if (state.active_subscriptions.some((s) => !ids.includes(s.product_id))) return "unavailable";
 

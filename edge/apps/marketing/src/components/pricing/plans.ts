@@ -7,8 +7,21 @@ const Analytics = Schema.Struct({
 
 export type PricingAnalytics = typeof Analytics.Type;
 
+export const BillingOverview = Schema.Literals([
+  "none",
+  "active-lite",
+  "active-full",
+  "needs_attention",
+  "unavailable",
+]);
+
+export type BillingOverview = typeof BillingOverview.Type;
+
 export const Viewer = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("account") }),
+  Schema.Struct({
+    kind: Schema.Literal("account"),
+    billing: Schema.optional(BillingOverview),
+  }),
   Schema.Struct({ kind: Schema.Literal("guest"), analytics: Schema.optional(Analytics) }),
 ]);
 
@@ -86,11 +99,55 @@ export function planAction(viewer: PricingViewer, tier: Tier, interval: Interval
       return { kind: "disabled", label: "Checking account..." };
     case "unavailable":
       return { kind: "disabled", label: "Account unavailable" };
-    case "account":
-      return {
-        kind: "disabled",
-        label: tier === "free" ? "Free account active" : "Subscription unavailable",
-      };
+    case "account": {
+      switch (viewer.billing) {
+        case "none": {
+          if (tier === "free") return { kind: "disabled", label: "Current plan" };
+          const selection = new URLSearchParams({ tier, interval });
+
+          return {
+            kind: "link",
+            label: "Get " + plans[tier].name,
+            href: "/subscribe?" + selection,
+          };
+        }
+
+        case "active-lite":
+          if (tier === "free") return { kind: "disabled", label: "Included in Lite" };
+
+          return {
+            kind: "link",
+            label: tier === "lite" ? "Manage Lite" : "Change to Full",
+            href: "/settings/billing",
+          };
+
+        case "active-full":
+          if (tier === "free") return { kind: "disabled", label: "Included in Full" };
+
+          return {
+            kind: "link",
+            label: tier === "full" ? "Manage Full" : "Change to Lite",
+            href: "/settings/billing",
+          };
+
+        case "needs_attention":
+          if (tier === "free") return { kind: "disabled", label: "Free account active" };
+
+          return {
+            kind: "link",
+            label: "Manage Subscription",
+            href: "/settings/billing",
+          };
+
+        case "unavailable":
+        case undefined:
+          return {
+            kind: "disabled",
+            label: tier === "free" ? "Free account active" : "Subscription unavailable",
+          };
+      }
+    }
+
     case "guest": {
       if (tier === "free")
         return { kind: "link", label: "Create Free Account", href: "/auth/sign-up" };

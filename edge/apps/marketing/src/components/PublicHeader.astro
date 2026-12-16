@@ -11,10 +11,138 @@ const { returnPath = pathname, activeSection } = Astro.props;
 ---
 <PublicHeader pathname={pathname} returnPath={returnPath} activeSection={activeSection} />
 <script>
+  import {
+    accountInitials,
+    readHasManageableSubscription,
+    readSessionAccount,
+    signOutAccount,
+    type SessionAccount,
+  } from "./header-account.ts";
+
   const link = document.querySelector<HTMLAnchorElement>("a[data-sign-in]");
 
   if (link) {
     const query = new URLSearchParams(location.search).toString();
-    link.href = "/auth/sign-in?returnTo=" + encodeURIComponent(location.pathname + (query ? "?" + query : ""));
+    link.href =
+      "/auth/sign-in?returnTo=" +
+      encodeURIComponent(location.pathname + (query ? "?" + query : ""));
+
+    void readSessionAccount().then((account) => {
+      if (!account || !link.isConnected) return;
+      mountAccountMenu(link, account);
+    });
+  }
+
+  function mountAccountMenu(signInLink: HTMLAnchorElement, account: SessionAccount) {
+    const wrapper = document.createElement("div");
+    wrapper.className = "relative shrink-0";
+    wrapper.dataset.accountMenu = "";
+
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.setAttribute("aria-label", "Account menu");
+    trigger.setAttribute("aria-haspopup", "menu");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.className =
+      "border-rule-strong bg-paper text-ink hover:border-ink focus-visible:outline-focus relative inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid";
+
+    if (account.image) {
+      const img = document.createElement("img");
+      img.src = account.image;
+      img.alt = account.name ?? account.email;
+      img.className = "size-full rounded-full object-cover";
+      trigger.append(img);
+    } else {
+      const span = document.createElement("span");
+      span.textContent = accountInitials(account);
+      trigger.append(span);
+    }
+
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.hidden = true;
+    menu.className =
+      "border-rule-strong bg-paper absolute right-0 z-50 mt-2 w-60 border py-1 shadow-lg";
+
+    const identity = document.createElement("div");
+    identity.className = "border-rule border-b px-3 py-2.5";
+
+    if (account.name) {
+      const nameEl = document.createElement("p");
+      nameEl.className = "text-ink truncate text-sm leading-tight font-medium";
+      nameEl.textContent = account.name;
+      identity.append(nameEl);
+    }
+
+    const emailEl = document.createElement("p");
+    emailEl.className = "text-ink-2 mt-0.5 truncate text-xs leading-tight";
+    emailEl.textContent = account.email;
+    identity.append(emailEl);
+    menu.append(identity);
+
+    const itemClass =
+      "board-step text-ink hover:bg-paper-2 focus-visible:outline-focus flex w-full items-center px-3 py-2 text-left text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid";
+
+    const addLink = (href: string, label: string) => {
+      const anchor = document.createElement("a");
+      anchor.setAttribute("role", "menuitem");
+      anchor.href = href;
+      anchor.className = itemClass;
+      anchor.textContent = label;
+      menu.append(anchor);
+
+      return anchor;
+    };
+
+    addLink("/search", "Search inventory");
+    addLink("/settings/searches", "Saved searches");
+    const billingLink = addLink("/pricing", "Plans & pricing");
+
+    const divider = document.createElement("div");
+    divider.className = "border-rule my-1 border-t";
+    divider.setAttribute("role", "separator");
+    menu.append(divider);
+
+    const signOutBtn = document.createElement("button");
+    signOutBtn.setAttribute("role", "menuitem");
+    signOutBtn.type = "button";
+    signOutBtn.className = itemClass + " disabled:opacity-50";
+    signOutBtn.textContent = "Sign out";
+    signOutBtn.addEventListener("click", () => {
+      signOutBtn.disabled = true;
+      signOutBtn.textContent = "Signing out...";
+      void signOutAccount();
+    });
+    menu.append(signOutBtn);
+
+    let billingChecked = false;
+
+    const setOpen = (next: boolean) => {
+      menu.hidden = !next;
+      trigger.setAttribute("aria-expanded", String(next));
+
+      if (next && !billingChecked) {
+        billingChecked = true;
+        void readHasManageableSubscription().then((manageable) => {
+          if (manageable) {
+            billingLink.href = "/settings/billing";
+            billingLink.textContent = "Manage subscription";
+          }
+        });
+      }
+    };
+
+    trigger.addEventListener("click", () => setOpen(menu.hidden));
+    document.addEventListener("mousedown", (event) => {
+      if (!menu.hidden && event.target instanceof Node && !wrapper.contains(event.target)) {
+        setOpen(false);
+      }
+    });
+    document.addEventListener("keydown", (event) => {
+      if (!menu.hidden && event.key === "Escape") setOpen(false);
+    });
+
+    wrapper.append(trigger, menu);
+    signInLink.replaceWith(wrapper);
   }
 </script>

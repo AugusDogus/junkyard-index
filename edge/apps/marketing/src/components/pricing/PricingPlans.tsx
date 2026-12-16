@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { useEffect, useRef, useState } from "react";
 import {
+  BillingOverview,
   planAction,
   plans,
   price,
@@ -14,11 +15,38 @@ import { configurePricingAnalytics } from "./pricing-telemetry.ts";
 import "./pricing.css";
 
 const viewerUrl = "/api/dashboard/viewer";
+const billingUrl = "/api/dashboard/billing-overview";
 
-const readViewer = Effect.tryPromise({
+const readBillingOverview = Effect.tryPromise({
+  try: async (signal) => {
+    const response = await fetch(billingUrl, {
+      signal,
+      cache: "no-store",
+      redirect: "error",
+      credentials: "same-origin",
+    });
+
+    if (response.status === 401) return null;
+
+    if (!response.ok) return '"unavailable"';
+
+    return response.text();
+  },
+  catch: () => new Error("The billing lookup could not finish."),
+}).pipe(
+  Effect.flatMap((text) =>
+    text === null
+      ? Effect.succeed(null)
+      : Schema.decodeUnknownEffect(Schema.fromJsonString(BillingOverview))(text),
+  ),
+  Effect.catch(() => Effect.succeed("unavailable" as const)),
+);
+
+const readViewer: Effect.Effect<PricingViewer, Error> = Effect.tryPromise({
   try: async (signal) => {
     const response = await fetch(viewerUrl, {
       signal,
+      cache: "no-store",
       redirect: "error",
       credentials: "same-origin",
     });
@@ -28,7 +56,19 @@ const readViewer = Effect.tryPromise({
     return response.text();
   },
   catch: () => new Error("The account lookup could not finish."),
-}).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Viewer))));
+}).pipe(
+  Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Viewer))),
+  Effect.mapError(() => new Error("The account lookup returned an unexpected response.")),
+  Effect.flatMap((viewer): Effect.Effect<PricingViewer> => {
+    if (viewer.kind !== "account") return Effect.succeed(viewer);
+
+    return readBillingOverview.pipe(
+      Effect.map((billing): PricingViewer =>
+        billing === null ? { kind: "guest" } : { kind: "account", billing },
+      ),
+    );
+  }),
+);
 
 type SourcePage = "home" | "pricing";
 
