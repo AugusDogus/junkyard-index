@@ -11,6 +11,10 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as SearchRouteImport } from './routes/search'
 import { Route as SubscribeRouteImport } from './routes/subscribe'
+import { Route as AdminIndexRouteImport } from './routes/admin.index'
+import { Route as AdminAlertsRouteImport } from './routes/admin.alerts'
+import { Route as AdminAnalyticsRouteImport } from './routes/admin.analytics'
+import { Route as AdminSourcesRouteImport } from './routes/admin.sources'
 import { Route as AuthSplatRouteImport } from './routes/auth.$'
 import { Route as SettingsAccountRouteImport } from './routes/settings.account'
 import { Route as SettingsBillingRouteImport } from './routes/settings.billing'
@@ -26,6 +30,26 @@ const SearchRoute = SearchRouteImport.update({
 const SubscribeRoute = SubscribeRouteImport.update({
   id: '/subscribe',
   path: '/subscribe',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminIndexRoute = AdminIndexRouteImport.update({
+  id: '/admin/',
+  path: '/admin/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminAlertsRoute = AdminAlertsRouteImport.update({
+  id: '/admin/alerts',
+  path: '/admin/alerts',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminAnalyticsRoute = AdminAnalyticsRouteImport.update({
+  id: '/admin/analytics',
+  path: '/admin/analytics',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminSourcesRoute = AdminSourcesRouteImport.update({
+  id: '/admin/sources',
+  path: '/admin/sources',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthSplatRoute = AuthSplatRouteImport.update({
@@ -62,32 +86,44 @@ const SavedSearchesIdEditRoute = SavedSearchesIdEditRouteImport.update({
 export interface FileRoutesByFullPath {
   '/search': typeof SearchRoute
   '/subscribe': typeof SubscribeRoute
+  '/admin/alerts': typeof AdminAlertsRoute
+  '/admin/analytics': typeof AdminAnalyticsRoute
+  '/admin/sources': typeof AdminSourcesRoute
   '/auth/$': typeof AuthSplatRoute
   '/settings/account': typeof SettingsAccountRoute
   '/settings/billing': typeof SettingsBillingRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/searches': typeof SettingsSearchesRoute
+  '/admin/': typeof AdminIndexRoute
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
 export interface FileRoutesByTo {
   '/search': typeof SearchRoute
   '/subscribe': typeof SubscribeRoute
+  '/admin/alerts': typeof AdminAlertsRoute
+  '/admin/analytics': typeof AdminAnalyticsRoute
+  '/admin/sources': typeof AdminSourcesRoute
   '/auth/$': typeof AuthSplatRoute
   '/settings/account': typeof SettingsAccountRoute
   '/settings/billing': typeof SettingsBillingRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/searches': typeof SettingsSearchesRoute
+  '/admin': typeof AdminIndexRoute
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/search': typeof SearchRoute
   '/subscribe': typeof SubscribeRoute
+  '/admin/alerts': typeof AdminAlertsRoute
+  '/admin/analytics': typeof AdminAnalyticsRoute
+  '/admin/sources': typeof AdminSourcesRoute
   '/auth/$': typeof AuthSplatRoute
   '/settings/account': typeof SettingsAccountRoute
   '/settings/billing': typeof SettingsBillingRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/searches': typeof SettingsSearchesRoute
+  '/admin/': typeof AdminIndexRoute
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
 export interface FileRouteTypes {
@@ -95,42 +131,58 @@ export interface FileRouteTypes {
   fullPaths:
     | '/search'
     | '/subscribe'
+    | '/admin/alerts'
+    | '/admin/analytics'
+    | '/admin/sources'
     | '/auth/$'
     | '/settings/account'
     | '/settings/billing'
     | '/settings/notifications'
     | '/settings/searches'
+    | '/admin/'
     | '/saved-searches/$id/edit'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/search'
     | '/subscribe'
+    | '/admin/alerts'
+    | '/admin/analytics'
+    | '/admin/sources'
     | '/auth/$'
     | '/settings/account'
     | '/settings/billing'
     | '/settings/notifications'
     | '/settings/searches'
+    | '/admin'
     | '/saved-searches/$id/edit'
   id:
     | '__root__'
     | '/search'
     | '/subscribe'
+    | '/admin/alerts'
+    | '/admin/analytics'
+    | '/admin/sources'
     | '/auth/$'
     | '/settings/account'
     | '/settings/billing'
     | '/settings/notifications'
     | '/settings/searches'
+    | '/admin/'
     | '/saved-searches/$id/edit'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   SearchRoute: typeof SearchRoute
   SubscribeRoute: typeof SubscribeRoute
+  AdminAlertsRoute: typeof AdminAlertsRoute
+  AdminAnalyticsRoute: typeof AdminAnalyticsRoute
+  AdminSourcesRoute: typeof AdminSourcesRoute
   AuthSplatRoute: typeof AuthSplatRoute
   SettingsAccountRoute: typeof SettingsAccountRoute
   SettingsBillingRoute: typeof SettingsBillingRoute
   SettingsNotificationsRoute: typeof SettingsNotificationsRoute
   SettingsSearchesRoute: typeof SettingsSearchesRoute
+  AdminIndexRoute: typeof AdminIndexRoute
   SavedSearchesIdEditRoute: typeof SavedSearchesIdEditRoute
 }
 
@@ -148,6 +200,34 @@ declare module '@tanstack/react-router' {
       path: '/subscribe'
       fullPath: '/subscribe'
       preLoaderRoute: typeof SubscribeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin/': {
+      id: '/admin/'
+      path: '/admin'
+      fullPath: '/admin/'
+      preLoaderRoute: typeof AdminIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin/alerts': {
+      id: '/admin/alerts'
+      path: '/admin/alerts'
+      fullPath: '/admin/alerts'
+      preLoaderRoute: typeof AdminAlertsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin/analytics': {
+      id: '/admin/analytics'
+      path: '/admin/analytics'
+      fullPath: '/admin/analytics'
+      preLoaderRoute: typeof AdminAnalyticsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin/sources': {
+      id: '/admin/sources'
+      path: '/admin/sources'
+      fullPath: '/admin/sources'
+      preLoaderRoute: typeof AdminSourcesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/auth/$': {
@@ -198,11 +278,15 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   SearchRoute: SearchRoute,
   SubscribeRoute: SubscribeRoute,
+  AdminAlertsRoute: AdminAlertsRoute,
+  AdminAnalyticsRoute: AdminAnalyticsRoute,
+  AdminSourcesRoute: AdminSourcesRoute,
   AuthSplatRoute: AuthSplatRoute,
   SettingsAccountRoute: SettingsAccountRoute,
   SettingsBillingRoute: SettingsBillingRoute,
   SettingsNotificationsRoute: SettingsNotificationsRoute,
   SettingsSearchesRoute: SettingsSearchesRoute,
+  AdminIndexRoute: AdminIndexRoute,
   SavedSearchesIdEditRoute: SavedSearchesIdEditRoute,
 }
 export const routeTree = rootRouteImport

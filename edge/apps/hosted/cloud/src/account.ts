@@ -1,3 +1,4 @@
+import { mutateAdminDashboard, readAdminDashboard } from "./account/admin-service.ts";
 import { readMapPreference } from "./account/map-preference.ts";
 import { readSavedSearches, writeSavedSearch } from "./account/saved-searches/service.ts";
 import { mutateAccountSettings, readAccountSettings } from "./account/settings-service.ts";
@@ -70,6 +71,10 @@ export default Account.make(
       Effect.orDie,
     );
 
+    const adminUserIds = yield* Config.option(Config.NonEmptyString("ADMIN_USER_IDS")).pipe(
+      Effect.orDie,
+    );
+
     const env = {
       ...(yield* telemetryBindings),
       [unsubscribeKey]: yield* emailSigner.pipe(Effect.orDie),
@@ -90,6 +95,7 @@ export default Account.make(
       ...(Option.isSome(discordBotToken)
         ? { DISCORD_BOT_TOKEN: discordBotToken.value }
         : undefined),
+      ...(Option.isSome(adminUserIds) ? { ADMIN_USER_IDS: adminUserIds.value } : undefined),
     };
 
     return {
@@ -242,6 +248,18 @@ export default Account.make(
           Effect.flatMap((secret) => mutateAccountSettings(cookie, secret, action)),
           Effect.provide(database),
           Effect.mapError(() => unavailable("mutateSettings")),
+        ),
+      readAdmin: (cookie) =>
+        signer.pipe(
+          Effect.flatMap((secret) => readAdminDashboard(cookie, secret)),
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("readAdmin")),
+        ),
+      mutateAdmin: (cookie, action) =>
+        signer.pipe(
+          Effect.flatMap((secret) => mutateAdminDashboard(cookie, secret, action)),
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("mutateAdmin")),
         ),
     });
   }),
