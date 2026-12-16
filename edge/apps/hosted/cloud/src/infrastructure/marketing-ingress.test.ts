@@ -23,9 +23,14 @@ test("only the configured release origin serves buyer reads", async () => {
   expect(await config("parallel")).toEqual({});
   expect(await config("verification")).toEqual({ JUNKYARD_READ_INGRESS: verification });
   expect(await config("production")).toEqual({ JUNKYARD_READ_INGRESS: "production" });
+  expect(await config("pr-942")).toEqual({ JUNKYARD_READ_INGRESS: "preview" });
   expect(readStage(undefined, release)).toBe("private");
   expect(readStage("production", verification)).toBe("private");
   expect(readStage("production", release)).toBe("production");
+  expect(
+    readStage("preview", "https://junkyard-index-rewrite-marketing-pr-942.augusdogus.workers.dev"),
+  ).toBe("verification");
+  expect(readStage("preview", release)).toBe("private");
   expect(readStage(verification, verification)).toBe("verification");
   expect(readStage(verification, release)).toBe("private");
 

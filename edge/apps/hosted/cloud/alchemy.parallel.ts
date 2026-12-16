@@ -1,3 +1,4 @@
+import { Stage } from "alchemy/Stage";
 import { Effect, Layer } from "effect";
 
 import CrawlerLive, { Crawler } from "./src/crawler-worker.ts";
@@ -14,8 +15,17 @@ import MarketingLive from "./src/marketing.ts";
 import { Marketing } from "./src/infrastructure/marketing-worker.ts";
 
 export const parallelSite = Effect.gen(function* () {
+  const stage = yield* Stage;
   yield* databaseConnection;
   yield* donorPhotos;
+
+  if (stage.startsWith("pr-")) {
+    return {
+      apiUrl: (yield* Api).url,
+      marketingUrl: (yield* Marketing).url,
+    };
+  }
+
   const collector = yield* CrawlEvidence;
   yield* Crawler;
 

@@ -104,13 +104,13 @@ export function VehicleCard({
       <Photo card={card} title={title} priority={priority} />
       <div className="guest-card-body">
         <h3>{title}</h3>
-        {card.trim && <p>{card.trim}</p>}
+        {card.trim && <p className="guest-card-trim">{card.trim}</p>}
         {card.sourceModel && card.sourceModel !== card.model && (
-          <small>Yard model: {card.sourceModel}</small>
+          <small className="guest-card-muted">Yard model: {card.sourceModel}</small>
         )}
-        {VehicleCardDetails.text(card.color) && <p>{card.color}</p>}
+        {VehicleCardDetails.text(card.color) && <p className="guest-card-muted">{card.color}</p>}
         {card.isMissing && (
-          <p>
+          <p className="guest-badge-missing">
             {card.missingSinceAt === null
               ? "Marked missing"
               : "Missing since " +
@@ -120,9 +120,9 @@ export function VehicleCard({
                 })}
           </p>
         )}
-        {serviceLabel && <p>Yard type: {serviceLabel}</p>}
+        {serviceLabel && <p className="guest-badge-service">Yard type: {serviceLabel}</p>}
         {service.kind === "full_service" && (
-          <small>Parts may already be pulled. Call the yard.</small>
+          <small className="guest-card-muted">Parts may already be pulled. Call the yard.</small>
         )}
         {position && <p className="guest-position">{position}</p>}
         <dl>
@@ -141,11 +141,11 @@ export function VehicleCard({
             </>
           )}
           <dt>VIN</dt>
-          <dd>{card.vin || "N/A"}</dd>
+          <dd className="guest-vin">{card.vin || "N/A"}</dd>
           <dt>Available</dt>
           <dd>{arrivalLabel(card.arrivalDate)}</dd>
         </dl>
-        <p>
+        <p className="guest-card-location">
           {card.locationCity && card.locationCity !== "Unknown" ? card.locationCity + ", " : ""}
           {card.stateAbbr || "Unknown"}
           {miles && <span aria-label={miles + " from your location"}> · {miles}</span>}

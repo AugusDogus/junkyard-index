@@ -8,6 +8,7 @@ import { Stage } from "alchemy/Stage";
 import { Config, Effect, Option, Schema, Stream } from "effect";
 
 import RehearsalLive, { dnsRehearsalHostname, DnsRehearsal } from "./src/dns-rehearsal.ts";
+import { stackState } from "./alchemy.state.ts";
 import { Api } from "./src/infrastructure/api-worker.ts";
 import { Marketing } from "./src/infrastructure/marketing-worker.ts";
 
@@ -80,7 +81,7 @@ const manageUniversalSsl = Effect.fnUntraced(function* (zoneId: string) {
 
 export default Alchemy.Stack(
   "junkyard-index-dns",
-  { providers: Cloudflare.providers(), state: Alchemy.localState() },
+  { providers: Cloudflare.providers(), state: stackState },
   Effect.gen(function* () {
     const stage = yield* Stage;
 

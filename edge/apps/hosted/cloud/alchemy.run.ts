@@ -3,13 +3,13 @@ import * as Cloudflare from "alchemy/Cloudflare";
 import * as Command from "alchemy/Command";
 import { Stage } from "alchemy/Stage";
 import { Effect, Layer } from "effect";
+import { stackState } from "./alchemy.state.ts";
 
 export default Alchemy.Stack(
   "junkyard-index-rewrite",
   {
     providers: Layer.mergeAll(Cloudflare.providers(), Command.providers()),
-    // The shared Cloudflare state Worker belongs to another project.
-    state: Alchemy.localState(),
+    state: stackState,
   },
   Effect.gen(function* () {
     if ((yield* Stage) === "hollander-daily") {

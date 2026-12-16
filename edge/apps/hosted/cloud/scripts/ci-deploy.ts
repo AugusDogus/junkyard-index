@@ -1,0 +1,240 @@
+import { spawnSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
+import { SQL } from "bun";
+import { Schema } from "effect";
+
+const DeployEnv = Schema.Record(Schema.String, Schema.String);
+const StackUrlRow = Schema.Array(Schema.Struct({ url: Schema.NullOr(Schema.String) }));
+
+type EnvMap = typeof DeployEnv.Type;
+
+const PREVIEW_STRIPPED_KEYS = new Set([
+  "JUNKYARD_PRODUCTION_WRITES",
+  "JUNKYARD_CUSTOMER_ALERTS_ENABLED",
+  "PARALLEL_ALERT_TEST_INBOX_CRON_ENABLED",
+  "JUNKYARD_TELEMETRY_ENABLED",
+  "JUNKYARD_PRODUCTION_SENTRY_DSN",
+  "JUNKYARD_PRODUCTION_POSTHOG_TOKEN",
+  "JUNKYARD_PRODUCTION_POSTHOG_HOST",
+  "RESEND_API_KEY",
+  "DISCORD_BOT_TOKEN",
+  "POLAR_WEBHOOK_SECRET",
+  "INGESTION_OPERATOR_KEY",
+  "INGESTION_CONTAINER_SECRET",
+  "INGESTION_ENABLED_SOURCES",
+  "CRAWL_BUDGET_CLOUDFLARE_KEY",
+  "CRAWL_BUDGET_VERCEL_KEY",
+  "CRAWL_EVIDENCE_KEY",
+  "TURSO_DATABASE_URL",
+  "TURSO_AUTH_TOKEN",
+  "UPSTASH_REDIS_REST_URL",
+  "UPSTASH_REDIS_REST_TOKEN",
+  "BROWSERBASE_API_KEY",
+  "HYPERBROWSER_API_KEY",
+  "KERNEL_API_KEY",
+  "BLOB_READ_WRITE_TOKEN",
+]);
+
+const SENSITIVE_KEY = /(?:SECRET|TOKEN|PASSWORD|KEY|DATABASE_URL|DSN)/iu;
+
+function loadDeployEnv(): EnvMap {
+  const raw = process.env.JUNKYARD_DEPLOY_ENV_JSON;
+
+  if (!raw) throw new Error("JUNKYARD_DEPLOY_ENV_JSON is required.");
+
+  const parsed: unknown = JSON.parse(raw);
+  const env = Schema.decodeUnknownSync(DeployEnv)(parsed);
+
+  if (process.env.GITHUB_ACTIONS === "true") {
+    for (const [key, value] of Object.entries(env)) {
+      if (value.length >= 6 && SENSITIVE_KEY.test(key)) {
+        process.stdout.write(`::add-mask::${value}\n`);
+      }
+    }
+  }
+
+  return env;
+}
+
+function runAlchemy(args: readonly string[], env: NodeJS.ProcessEnv) {
+  const result = spawnSync("bunx", ["alchemy", ...args], {
+    cwd: process.cwd(),
+    env,
+    stdio: "inherit",
+  });
+
+  if (result.status !== 0) {
+    throw new Error(`alchemy ${args.join(" ")} exited with status ${result.status ?? 1}.`);
+  }
+}
+
+function previewEnv(base: EnvMap): EnvMap {
+  const out: Record<string, string> = {};
+
+  for (const [key, value] of Object.entries(base)) {
+    if (!PREVIEW_STRIPPED_KEYS.has(key)) out[key] = value;
+  }
+
+  out.PARALLEL_ALERT_TEST_INBOX_CRON_ENABLED = "false";
+  out.JUNKYARD_TELEMETRY_ENABLED = "false";
+
+  return Schema.decodeUnknownSync(DeployEnv)(out);
+}
+
+function writeGithubOutput(key: string, value: string) {
+  const outputPath = process.env.GITHUB_OUTPUT;
+
+  if (outputPath) appendFileSync(outputPath, `${key}=${value}\n`);
+}
+
+async function readStackMarketingUrl(databaseUrl: string, stage: string): Promise<string | null> {
+  const sql = new SQL(databaseUrl);
+
+  try {
+    const rows = Schema.decodeUnknownSync(StackUrlRow)(
+      await sql`
+        SELECT value->>'marketingUrl' AS url
+        FROM alchemy_stack_output
+        WHERE stack = 'junkyard-index-rewrite' AND stage = ${stage}
+      `,
+    );
+
+    const url = rows[0]?.url;
+
+    return url !== null && url !== undefined && url.startsWith("https://") ? url : null;
+  } finally {
+    await sql.close();
+  }
+}
+
+const R2ListResponse = Schema.Struct({
+  result: Schema.optionalKey(
+    Schema.Struct({
+      buckets: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String }))),
+    }),
+  ),
+});
+
+const R2ObjectsResponse = Schema.Struct({
+  result: Schema.optionalKey(Schema.Array(Schema.Struct({ key: Schema.String }))),
+});
+
+async function cleanupPreviewBuckets(env: NodeJS.ProcessEnv, stage: string) {
+  const accountId = env.CLOUDFLARE_ACCOUNT_ID;
+  const token = env.CLOUDFLARE_API_TOKEN;
+
+  if (!accountId || !token) return;
+
+  const headers = { authorization: `Bearer ${token}` };
+  const base = `https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets`;
+  const listRes = await fetch(base, { headers });
+
+  if (!listRes.ok) return;
+
+  const decoded = Schema.decodeUnknownSync(R2ListResponse)(await listRes.json());
+  const needle = `-${stage}-`;
+
+  const targets = (decoded.result?.buckets ?? [])
+    .map((bucket) => bucket.name)
+    .filter((name) => name.startsWith("junkyard-index-rewrite-") && name.includes(needle));
+
+  for (const bucketName of targets) {
+    // Empty any uploaded dashboard assets from the preview bucket before deleting it.
+    let cursor: string | undefined;
+
+    for (let page = 0; page < 20; page += 1) {
+      const objectsUrl = new URL(`${base}/${encodeURIComponent(bucketName)}/objects`);
+      objectsUrl.searchParams.set("per_page", "100");
+
+      if (cursor) objectsUrl.searchParams.set("cursor", cursor);
+
+      const objRes = await fetch(objectsUrl, { headers });
+
+      if (!objRes.ok) break;
+
+      const objData = Schema.decodeUnknownSync(R2ObjectsResponse)(await objRes.json());
+      const keys = (objData.result ?? []).map((item) => item.key);
+
+      if (keys.length === 0) break;
+
+      for (const key of keys) {
+        await fetch(
+          `${base}/${encodeURIComponent(bucketName)}/objects/${encodeURIComponent(key)}`,
+          {
+            method: "DELETE",
+            headers,
+          },
+        );
+      }
+
+      if (keys.length < 100) break;
+      cursor = keys[keys.length - 1];
+    }
+
+    const delRes = await fetch(`${base}/${encodeURIComponent(bucketName)}`, {
+      method: "DELETE",
+      headers,
+    });
+
+    process.stdout.write(`Preview R2 cleanup ${bucketName}: HTTP ${delRes.status}\n`);
+  }
+}
+
+const [command, stageArg] = process.argv.slice(2);
+const deployEnv = loadDeployEnv();
+
+if (command === "deploy-production") {
+  const releaseSha = process.env.GITHUB_SHA?.slice(0, 9);
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...deployEnv,
+    ...(releaseSha ? { JUNKYARD_TELEMETRY_RELEASE: releaseSha } : undefined),
+  };
+
+  runAlchemy(["deploy", "alchemy.run.ts", "--stage", "production", "--yes", "--no-input"], env);
+
+  if (process.env.DEPLOY_INGESTION === "true") {
+    runAlchemy(
+      ["deploy", "alchemy.ingestion.ts", "--stage", "production", "--yes", "--no-input"],
+      env,
+    );
+  }
+} else if (command === "deploy-preview") {
+  if (!stageArg || !/^pr-\d+$/u.test(stageArg)) {
+    throw new Error(`Expected preview stage like pr-123, got: ${String(stageArg)}`);
+  }
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...previewEnv(deployEnv),
+  };
+
+  runAlchemy(["deploy", "alchemy.run.ts", "--stage", stageArg, "--yes", "--no-input"], env);
+
+  const dbUrl = env.ALCHEMY_STATE_DATABASE_URL;
+  const marketingUrl = dbUrl ? await readStackMarketingUrl(dbUrl, stageArg) : null;
+
+  if (!marketingUrl) {
+    throw new Error(`Could not read marketingUrl output for preview stage ${stageArg}.`);
+  }
+
+  writeGithubOutput("preview_url", marketingUrl);
+  process.stdout.write(`Preview URL (${stageArg}): ${marketingUrl}\n`);
+} else if (command === "destroy-preview") {
+  if (!stageArg || !/^pr-\d+$/u.test(stageArg)) {
+    throw new Error(`Expected preview stage like pr-123, got: ${String(stageArg)}`);
+  }
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...previewEnv(deployEnv),
+  };
+
+  runAlchemy(["destroy", "alchemy.run.ts", "--stage", stageArg, "--yes", "--no-input"], env);
+  await cleanupPreviewBuckets(env, stageArg);
+} else {
+  throw new Error(
+    "Usage: bun scripts/ci-deploy.ts <deploy-production|deploy-preview|destroy-preview> [pr-N]",
+  );
+}

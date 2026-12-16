@@ -13,7 +13,13 @@ import { AdvancedSearch } from "./advanced-search.tsx";
 import { ActiveFilters } from "./active-filters.tsx";
 import { sorts } from "./sort-options.ts";
 import { SearchFilters } from "./filters.tsx";
-import { DistanceLocation, readLocation, type Preference } from "./location.tsx";
+import {
+  DistanceLocation,
+  fetchAccountLocation,
+  readLocation,
+  writeLocation,
+  type Preference,
+} from "./location.tsx";
 import { GuestResults } from "./results.tsx";
 import "./search.css";
 
@@ -217,6 +223,19 @@ export function GuestSearch() {
   const signedIn = Boolean(viewer && viewer !== "guest");
   const saved = useSavedSearches(signedIn);
 
+  useEffect(() => {
+    if (!signedIn || place !== null) return;
+    const controller = new AbortController();
+
+    void fetchAccountLocation(controller.signal).then((accountPlace) => {
+      if (controller.signal.aborted || !accountPlace) return;
+      writeLocation(accountPlace);
+      setPlace(accountPlace);
+    });
+
+    return () => controller.abort();
+  }, [signedIn, place]);
+
   const model =
     signedIn && saved.load.kind === "ready" && saved.load.value.owner === "candidate"
       ? saved.load.value
@@ -240,6 +259,17 @@ export function GuestSearch() {
 
   const signup = "/auth/sign-up?returnTo=" + encodeURIComponent("/search" + location.searchStr);
   const yardTypes = search.yardTypes ?? ["self_service"];
+
+  const activeFilterCount =
+    (search.arrivalWindow ? 1 : 0) +
+    (search.radius ? 1 : 0) +
+    (yardTypes.length !== 1 || yardTypes[0] !== "self_service" ? 1 : 0) +
+    (search.minYear || search.maxYear ? 1 : 0) +
+    Object.values(search.facets ?? {}).filter((values) => (values?.length ?? 0) > 0).length;
+
+  const trimmedInput = input.trim();
+  const looksLikeVin = /^[A-HJ-NPR-Z0-9]{11,17}$/iu.test(trimmedInput);
+  const looksLikeBoolean = /\b(?:AND|OR|NOT)\b/u.test(trimmedInput);
 
   function clearFilters() {
     const next = { ...search };
@@ -302,7 +332,7 @@ export function GuestSearch() {
         </form>
         <div className="guest-actions">
           <button type="button" aria-pressed={filters} onClick={() => setFilters(!filters)}>
-            Filters
+            Filters{activeFilterCount > 0 ? `(${activeFilterCount})` : ""}
           </button>
           <select
             aria-label={
@@ -318,14 +348,23 @@ export function GuestSearch() {
               </option>
             ))}
           </select>
-          <a href={accountSave ?? "/auth/sign-in?returnTo=" + callback}>Save search</a>
-          {signedIn &&
-            (model ? (
-              <SavedDropdown model={model} />
-            ) : (
-              <a href="/settings/searches">Saved searches</a>
-            ))}
+          <div className="guest-actions-right">
+            <a href={accountSave ?? "/auth/sign-in?returnTo=" + callback}>Save search</a>
+            {signedIn &&
+              (model ? (
+                <SavedDropdown model={model} />
+              ) : (
+                <a href="/settings/searches">Saved searches</a>
+              ))}
+          </div>
         </div>
+        {(looksLikeVin || looksLikeBoolean) && (
+          <p className="guest-query-hint" role="status">
+            {looksLikeVin
+              ? "Searching by VIN."
+              : "Using Boolean search operators — open Filters → Advanced search to build complex queries."}
+          </p>
+        )}
       </div>
       {subscriptionNotice && (
         <div
@@ -392,6 +431,7 @@ export function GuestSearch() {
       {locationOpen && (
         <DistanceLocation
           saved={place}
+          signedIn={signedIn}
           onClose={() => setLocationOpen(null)}
           onApply={(value) => {
             setPlace(value);
