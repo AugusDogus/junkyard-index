@@ -791,3 +791,128 @@ test("Pick-A-Part VA set-date search destinations are as narrow as catalog pages
     pickapartvaSearchUrl(makeUrl("FORD"), "2026-10-16", "TT87"),
   ).toBeNull();
 });
+
+test("Pick-A-Part VA accepts a terminal undated PROCESSING tail without polluting tie dates or arrival dates", () => {
+  const basePages = catalog.map((response, index) => ({
+    url: response.url,
+    page: parsePickapartvaPage(response.body, index + 1),
+  }));
+  const baseTies = pickapartvaTies(basePages);
+  const recoveries = baseTies.map((tie) =>
+    PickapartvaRecovery.record(
+      PickapartvaRecovery.plan(tie, 1),
+      searchUrl(tie.date),
+      parsePickapartvaSearch(searches.get(searchUrl(tie.date)) ?? "", tie.date),
+    ),
+  );
+  const lastEntry = basePages.at(-1);
+  if (!lastEntry) throw new Error("Expected terminal page");
+
+  const tailDonors = [
+    {
+      cardId: "PAP016901",
+      stock: "PAP016901",
+      year: "2003",
+      make: "HONDA",
+      model: "ACCORD",
+      vin: "1HGCM82633A004352",
+      yardCode: "TT87" as const,
+      row: "PROCESSING",
+      setDate: "2026-12-16",
+      imageUrl: null,
+    },
+    {
+      cardId: "PAP016902",
+      stock: "PAP016902",
+      year: "2012",
+      make: "ACURA",
+      model: "TSX",
+      vin: "JH4TB2H26CC000000",
+      yardCode: "TT87" as const,
+      row: "PROCESSING",
+      setDate: "2026-12-16",
+      imageUrl: null,
+    },
+  ];
+
+  // Append an undated PROCESSING tail whose rendered date is newer than the
+  // preceding ordered cards (live 2026-12-15/16 failure mode).
+  const withTail = [
+    ...basePages.slice(0, -1),
+    {
+      ...lastEntry,
+      page: {
+        ...lastEntry.page,
+        records: [...lastEntry.page.records, ...tailDonors],
+      },
+    },
+  ];
+  expect(pickapartvaTies(withTail)).toEqual(baseTies);
+  const snapshot = buildPickapartvaSnapshot(withTail, recoveries);
+  const tailVehicles = snapshot.buckets
+    .flatMap((bucket) => bucket.vehicles)
+    .filter((vehicle) =>
+      ["1HGCM82633A004352", "JH4TB2H26CC000000"].includes(vehicle.vin),
+    );
+  expect(tailVehicles).toHaveLength(2);
+  expect(tailVehicles.every((v) => v.availableDate === null)).toBe(true);
+  expect(tailVehicles.every((v) => v.row === "PROCESSING")).toBe(true);
+
+  // Even when the PHP-defaulted tail date collides with an earlier tie date,
+  // the terminal PROCESSING tail must not pollute that tie's `shown` set.
+  const collisionDate = baseTies[0]?.date ?? "2026-11-07";
+  const withTieCollisionTail = [
+    ...basePages.slice(0, -1),
+    {
+      ...lastEntry,
+      page: {
+        ...lastEntry.page,
+        records: [
+          ...lastEntry.page.records,
+          ...tailDonors.map((donor) => ({ ...donor, setDate: collisionDate })),
+        ],
+      },
+    },
+  ];
+  expect(pickapartvaTies(withTieCollisionTail)).toEqual(baseTies);
+  expect(buildPickapartvaSnapshot(withTieCollisionTail, recoveries).hash).toMatch(
+    /^[a-f0-9]{64}$/,
+  );
+
+  // Fail closed when a trailing out-of-order card is not in PROCESSING.
+  const withNonProcessingTail = [
+    ...basePages.slice(0, -1),
+    {
+      ...lastEntry,
+      page: {
+        ...lastEntry.page,
+        records: [
+          ...lastEntry.page.records,
+          { ...tailDonors[0]!, row: "999" },
+        ],
+      },
+    },
+  ];
+  expect(() => pickapartvaTies(withNonProcessingTail)).toThrow(
+    "no longer ordered by Set Date",
+  );
+
+  // Fail closed when an out-of-order PROCESSING card appears before an older normal card.
+  const withMidPageProcessing = [
+    ...basePages.slice(0, -1),
+    {
+      ...lastEntry,
+      page: {
+        ...lastEntry.page,
+        records: [
+          ...lastEntry.page.records.slice(0, -1),
+          tailDonors[0]!,
+          lastEntry.page.records.at(-1)!,
+        ],
+      },
+    },
+  ];
+  expect(() => pickapartvaTies(withMidPageProcessing)).toThrow(
+    "no longer ordered by Set Date",
+  );
+});

@@ -85,6 +85,49 @@ interface RepeatSlot {
 }
 
 /**
+ * Pick-A-Part VA orders its catalog by SQL `set_date DESC`, which places
+ * unplaced `PROCESSING` donors with a NULL/empty database `set_date` at the
+ * very end of the terminal page while the IIS PHP template renders an empty
+ * date as today's date (and `search=<today>` does not return them).
+ *
+ * Returns the index on the terminal page where such a trailing `PROCESSING`
+ * suffix begins, or `terminal.length` if there is none. Only a contiguous
+ * suffix of `Row: PROCESSING` cards sharing one rendered `setDate` strictly
+ * newer than the card immediately before the suffix qualifies.
+ */
+function terminalUnsetProcessingTailStart(
+  pages: Array<{ url: string; page: PickapartvaPage }>,
+): number {
+  const terminal = pages.at(-1)?.page.records;
+  if (!terminal || terminal.length === 0) return 0;
+  const tailDate = terminal.at(-1)?.setDate ?? "";
+  let tailStart = terminal.length;
+  while (tailStart > 0) {
+    const candidate = terminal[tailStart - 1];
+    if (
+      !candidate ||
+      candidate.row.trim().toUpperCase() !== "PROCESSING" ||
+      candidate.setDate !== tailDate
+    )
+      break;
+    tailStart--;
+  }
+  if (tailStart === terminal.length) return terminal.length;
+  let predecessor: PickapartvaRecord | undefined =
+    tailStart > 0 ? terminal[tailStart - 1] : undefined;
+  for (
+    let pageIndex = pages.length - 2;
+    predecessor === undefined && pageIndex >= 0;
+    pageIndex--
+  ) {
+    const records = pages[pageIndex]?.page.records;
+    if (records && records.length > 0) predecessor = records.at(-1);
+  }
+  if (!predecessor || tailDate <= predecessor.setDate) return terminal.length;
+  return tailStart;
+}
+
+/**
  * The catalog orders by Set Date with LIMIT/OFFSET on that non-unique key, so
  * each offset may order a date's donors differently. A date's donors still
  * fill one fixed contiguous run of slots, so every card of that date repeated
@@ -94,7 +137,7 @@ interface RepeatSlot {
  */
 function pickapartvaRepeatSlots(
   pages: Array<{ url: string; page: PickapartvaPage }>,
-): RepeatSlot[] {
+): { repeats: RepeatSlot[]; tailStart: number } {
   const terminal = pages.at(-1)?.page;
   if (
     !terminal ||
@@ -113,15 +156,20 @@ function pickapartvaRepeatSlots(
     throw new Error(
       "Pick-A-Part VA global native page chain is incomplete or repeated",
     );
+  const tailStart = terminalUnsetProcessingTailStart(pages);
   const seen = new Set<string>();
   const repeats: RepeatSlot[] = [];
   let previous: string | null = null;
   let ordered = true;
-  for (const entry of pages) {
+  pages.forEach((entry, pageIndex) => {
+    const isTerminalPage = pageIndex === pages.length - 1;
     const onPage = new Set<string>();
     entry.page.records.forEach((record, index) => {
-      if (previous !== null && record.setDate > previous) ordered = false;
-      previous = record.setDate;
+      const isTerminalUnsetTail = isTerminalPage && index >= tailStart;
+      if (!isTerminalUnsetTail) {
+        if (previous !== null && record.setDate > previous) ordered = false;
+        previous = record.setDate;
+      }
       const key = cardKey(record);
       // One page is one native query, so it can list a donor only once.
       if (onPage.has(key))
@@ -129,16 +177,17 @@ function pickapartvaRepeatSlots(
           `Pick-A-Part VA catalog lists one donor card twice on page ${entry.page.page} (stock ${record.stock}, Set Date ${record.setDate}), so its repeated slots cannot be counted`,
         );
       onPage.add(key);
-      if (seen.has(key))
+      if (seen.has(key)) {
+        if (isTerminalUnsetTail) ordered = false;
         repeats.push({ page: entry.page.page, index, date: record.setDate });
-      else seen.add(key);
+      } else seen.add(key);
     });
-  }
+  });
   if (repeats.length && !ordered)
     throw new Error(
       "Pick-A-Part VA catalog repeats donors across pages but is no longer ordered by Set Date, so the hidden donors cannot be located",
     );
-  return repeats;
+  return { repeats, tailStart };
 }
 
 /** The Set Dates whose donors the page chain repeated, in catalog order, each
@@ -147,16 +196,20 @@ function pickapartvaRepeatSlots(
 export function pickapartvaTies(
   pages: Array<{ url: string; page: PickapartvaPage }>,
 ): PickapartvaTie[] {
-  const repeats = pickapartvaRepeatSlots(pages);
+  const { repeats, tailStart } = pickapartvaRepeatSlots(pages);
   const dates = [...new Set(repeats.map((slot) => slot.date))];
   return dates.map((date) => ({
     date,
     slots: repeats.filter((slot) => slot.date === date).length,
     shown: [
       ...new Set(
-        pages.flatMap((entry) =>
+        pages.flatMap((entry, pageIndex) =>
           entry.page.records
-            .filter((record) => record.setDate === date)
+            .filter(
+              (record, index) =>
+                !(pageIndex === pages.length - 1 && index >= tailStart) &&
+                record.setDate === date,
+            )
             .map(cardKey),
         ),
       ),
@@ -171,7 +224,7 @@ export function buildPickapartvaSnapshot(
   pages: Array<{ url: string; page: PickapartvaPage }>,
   recoveries: readonly PickapartvaRecovery[],
 ): PickapartvaSnapshot {
-  const repeats = pickapartvaRepeatSlots(pages);
+  const { repeats, tailStart } = pickapartvaRepeatSlots(pages);
   const ties = pickapartvaTies(pages);
   if (
     recoveries.length !== ties.length ||
@@ -201,8 +254,12 @@ export function buildPickapartvaSnapshot(
   for (const recovery of recoveries) {
     // A card key holds stock, VIN and Set Date, so a search that lists a
     // shown donor under another stock or VIN text would pass as hidden.
-    const dated = pages.flatMap((entry) =>
-      entry.page.records.filter((record) => record.setDate === recovery.date),
+    const dated = pages.flatMap((entry, pageIndex) =>
+      entry.page.records.filter(
+        (record, index) =>
+          !(pageIndex === pages.length - 1 && index >= tailStart) &&
+          record.setDate === recovery.date,
+      ),
     );
     const held = new Set(dated.flatMap(identifiers));
     const reused = recovery.hidden.find(({ record }) =>
@@ -265,7 +322,8 @@ export function buildPickapartvaSnapshot(
     for (const donor of recovery.hidden) bind(donor.record);
   const observedVins = new Set<string>();
   const buckets: PickapartvaBucket[] = [];
-  for (const entry of pages) {
+  pages.forEach((entry, pageIndex) => {
+    const isTerminalPage = pageIndex === pages.length - 1;
     const accounting: ConnectorChunkAccounting = {
       recordsProcessed: entry.page.records.length,
       recordsExcluded: 0,
@@ -274,7 +332,11 @@ export function buildPickapartvaSnapshot(
     };
     entry.page.records.forEach((shownRecord, index) => {
       const replacement = replacements.get(`${entry.page.page}:${index}`);
-      const record = replacement?.record ?? shownRecord;
+      const isTerminalUnsetTail =
+        !replacement && isTerminalPage && index >= tailStart;
+      const record = isTerminalUnsetTail
+        ? { ...shownRecord, setDate: "" }
+        : (replacement?.record ?? shownRecord);
       const counts = yards[record.yardCode];
       counts.processed++;
       const result = transformPickapartvaRecord(
@@ -304,7 +366,7 @@ export function buildPickapartvaSnapshot(
       }
     });
     buckets.push({ page: entry.page.page, vehicles: [], accounting });
-  }
+  });
   for (const group of groups.values()) {
     const bucket = buckets[group.firstPage - 1];
     if (!bucket)

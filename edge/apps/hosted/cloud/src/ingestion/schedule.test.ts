@@ -7,6 +7,7 @@ import {
   dueSources,
   formatCheckpointCooldownError,
   IN_FLIGHT_CONFLICT_WINDOW_MS,
+  MARATHON_CHECKPOINT_ATTEMPTS,
   MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   nextRetryAt,
@@ -310,4 +311,93 @@ test("dueSources defers shared-origin peers while a peer is actively in flight w
       nowMs: T0 + IN_FLIGHT_CONFLICT_WINDOW_MS,
     }),
   ).toEqual(["joliet", "aero"]);
+});
+
+test("untouched large sources are not starved by rate-limited cooldown checkpoints or marathon soft-deadline crawls", () => {
+  const paused = new Set<string>();
+  const large = new Set(["pullnsave", "hollanderstores", "urgiis"] as const);
+
+  const marathon = dayRow({
+    source: "weberbrothers",
+    attempts: MARATHON_CHECKPOINT_ATTEMPTS,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 6 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  const activeShortCheckpoint = dayRow({
+    source: "central",
+    attempts: 2,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 6 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  const cooldown = dayRow({
+    source: "joliet",
+    attempts: 15,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 15_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  const failureRetry = dayRow({
+    source: "allied",
+    attempts: 1,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 5_000,
+    lastError: "HTTP 502",
+  });
+
+  // Short-lived soft-deadline checkpoint still drains first, then untouched sources
+  // (including large sources), then marathon/cooldown checkpoints, then failure retries.
+  const orderedWithShort = dueSources({
+    days: [marathon, activeShortCheckpoint, cooldown, failureRetry],
+    enabledSources: [
+      "joliet",
+      "weberbrothers",
+      "pullnsave",
+      "hollanderstores",
+      "central",
+      "allied",
+    ],
+    pausedSources: paused,
+    nowMs: T0 + 6 * 60_000 + RETRY_DELAY_MS,
+  });
+
+  expect(orderedWithShort).toEqual([
+    "central",
+    "pullnsave",
+    "hollanderstores",
+    "joliet",
+    "weberbrothers",
+    "allied",
+  ]);
+
+  // Once no short soft-deadline checkpoint is active, untouched large sources lead the
+  // queue and get selected solo instead of being starved behind VinPlus cooldowns or
+  // marathon soft-deadline checkpoints.
+  const orderedWithoutShort = dueSources({
+    days: [marathon, cooldown, failureRetry],
+    enabledSources: ["joliet", "weberbrothers", "pullnsave", "hollanderstores", "urgiis", "allied"],
+    pausedSources: paused,
+    nowMs: T0 + 6 * 60_000 + RETRY_DELAY_MS,
+  });
+
+  expect(orderedWithoutShort).toEqual([
+    "pullnsave",
+    "hollanderstores",
+    "urgiis",
+    "joliet",
+    "weberbrothers",
+    "allied",
+  ]);
+
+  expect(
+    selectPassBatch({
+      due: orderedWithoutShort,
+      maxSources: 12,
+      largeSources: large,
+    }),
+  ).toEqual(["pullnsave"]);
 });
