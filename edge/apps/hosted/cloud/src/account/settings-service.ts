@@ -92,17 +92,22 @@ const backfillDiscordId = Effect.fnUntraced(function* (userId: string, existing:
 const loadStateForUser = Effect.fnUntraced(function* (userId: string) {
   const sql = yield* SqlClient.SqlClient;
 
-  const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(UserSettingsRow))(
-    yield* sql`SELECT id, name, email, image, discord_id, discord_app_installed,
-      location_preference_mode, location_zip_code, location_lat, location_lng
-      FROM auth."user" WHERE id = ${userId}`,
+  const [[row], billing, discordClientId] = yield* Effect.all(
+    [
+      sql`SELECT id, name, email, image, discord_id, discord_app_installed,
+        location_preference_mode, location_zip_code, location_lat, location_lng
+        FROM auth."user" WHERE id = ${userId}`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(UserSettingsRow))),
+      ),
+      sandboxBillingOverview(userId),
+      Config.option(Config.NonEmptyString("DISCORD_CLIENT_ID")),
+    ],
+    { concurrency: "unbounded" },
   );
 
   if (!row) return null;
 
   const discordId = yield* backfillDiscordId(userId, row.discord_id);
-  const billing = yield* sandboxBillingOverview(userId);
-  const discordClientId = yield* Config.option(Config.NonEmptyString("DISCORD_CLIENT_ID"));
 
   const appInstallUrl = Option.isSome(discordClientId)
     ? `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(discordClientId.value)}&integration_type=1&scope=applications.commands`

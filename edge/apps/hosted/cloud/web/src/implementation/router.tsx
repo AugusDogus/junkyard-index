@@ -15,6 +15,8 @@ export const getRouter = () => {
     parseSearch: RouterSearch.parse,
     stringifySearch: RouterSearch.stringify,
     scrollRestoration: true,
+    defaultPreload: "intent",
+    defaultPreloadStaleTime: 30_000,
     Wrap: ({ children }) => (
       <RegistryContext.Provider value={registry}>{children}</RegistryContext.Provider>
     ),

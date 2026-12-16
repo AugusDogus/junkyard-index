@@ -1,7 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { NotificationsSettingsPage } from "../settings/workspace.tsx";
+import { loadAccountSettings, NotificationsSettingsPage } from "../settings/workspace.tsx";
 
 export const Route = createFileRoute("/settings/notifications")({
+  loader: () => loadAccountSettings(),
   head: () => ({
     meta: [
       { title: "Notification settings | Junkyard Index" },
@@ -9,5 +10,11 @@ export const Route = createFileRoute("/settings/notifications")({
       { name: "referrer", content: "no-referrer" },
     ],
   }),
-  component: () => <NotificationsSettingsPage />,
+  component: NotificationsSettings,
 });
+
+function NotificationsSettings() {
+  const initialLoad = Route.useLoaderData();
+
+  return <NotificationsSettingsPage initialLoad={initialLoad} />;
+}

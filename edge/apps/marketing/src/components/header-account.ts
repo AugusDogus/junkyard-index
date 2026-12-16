@@ -22,8 +22,6 @@ const AccountHintPayload = Schema.Struct({
   i: Schema.NullOr(Schema.String),
 });
 
-const ManageableBilling = Schema.Literals(["active-lite", "active-full", "needs_attention"]);
-
 const RefreshAvatarPayload = Schema.Struct({
   account: Schema.Struct({
     image: Schema.NullOr(Schema.String),
@@ -43,7 +41,6 @@ export type InitialAccountSlot =
 
 const decodeSession = Schema.decodeUnknownOption(SessionPayload);
 const decodeHintJson = Schema.decodeUnknownOption(Schema.fromJsonString(AccountHintPayload));
-const decodeManageable = Schema.decodeUnknownOption(ManageableBilling);
 const decodeRefreshedAvatar = Schema.decodeUnknownOption(RefreshAvatarPayload);
 
 function safeHttpUrl(value: string | null | undefined): string | null {
@@ -239,23 +236,6 @@ export async function readSessionAccount(signal?: AbortSignal): Promise<SessionA
     return account;
   } catch {
     return null;
-  }
-}
-
-export async function readHasManageableSubscription(signal?: AbortSignal): Promise<boolean> {
-  try {
-    const response = await fetch("/api/dashboard/billing-overview", {
-      cache: "no-store",
-      credentials: "same-origin",
-      redirect: "error",
-      ...(signal ? { signal } : undefined),
-    });
-
-    if (!response.ok) return false;
-
-    return Option.isSome(decodeManageable(await response.json()));
-  } catch {
-    return false;
   }
 }
 

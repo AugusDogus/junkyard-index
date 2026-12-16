@@ -100,9 +100,11 @@ export const readSavedSearches = Effect.fnUntraced(
     const userId = cookie ? yield* accountSession(cookie, secret) : null;
 
     if (!userId) return unauthorized;
-    const tier = yield* tierFor(userId);
-    const discordReady = yield* savedSearchDiscordReady(userId);
-    const searches = yield* listSavedSearches(userId);
+
+    const [tier, discordReady, searches] = yield* Effect.all(
+      [tierFor(userId), savedSearchDiscordReady(userId), listSavedSearches(userId)],
+      { concurrency: "unbounded" },
+    );
 
     return {
       state: { owner: "candidate", tier, discordReady, searches },

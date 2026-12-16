@@ -463,50 +463,35 @@ const serve = Effect.fnUntraced(function* (
   }
 
   let savedPage = false;
+  let preloadedSettingsJson: string | undefined;
+  let preloadedSavedSearchesJson: string | undefined;
+
+  let preloadedAccountHint: {
+    readonly name: string | null;
+    readonly email: string;
+    readonly image: string | null;
+  } | null = null;
 
   if (viewerRequest || (protectedPage && !overview)) {
     const cookie = sessionCookie(request.headers.cookie);
-    const kind = cookie && !subscribe ? yield* account.viewer(cookie) : "guest";
 
-    if (viewerRequest) return yield* HttpServerResponse.json({ kind });
+    if (viewerRequest) {
+      const kind = cookie && !subscribe ? yield* account.viewer(cookie) : "guest";
+
+      return yield* HttpServerResponse.json({ kind });
+    }
 
     if (!protectedPage) return HttpServerResponse.empty({ status: 503 });
 
-    if (kind === "account") {
-      const isSettingsWorkspace =
-        path === "/settings/account" ||
-        path === "/settings/billing" ||
-        path === "/settings/notifications";
+    const isSettingsWorkspace =
+      path === "/settings/account" ||
+      path === "/settings/billing" ||
+      path === "/settings/notifications";
 
-      if (isSettingsWorkspace && productionWrites) {
-        savedPage = true;
-      } else if (
-        (path === "/settings/searches" || /^\/saved-searches\/[^/]+\/edit$/u.test(path)) &&
-        cookie
-      ) {
-        const saved = yield* account.readSavedSearches(cookie);
+    const isSavedSearchRoute =
+      path === "/settings/searches" || /^\/saved-searches\/[^/]+\/edit$/u.test(path);
 
-        if (!("state" in saved)) return HttpServerResponse.empty({ status: saved.status });
-
-        if (saved.state.owner === "vercel") {
-          if (
-            ["junkyardindex.com", "www.junkyardindex.com"].includes(
-              url.hostname.replace(/\.$/u, ""),
-            )
-          )
-            return HttpServerResponse.empty({ status: 503 });
-
-          return HttpServerResponse.empty({
-            status: 307,
-            headers: { location: "https://junkyardindex.com" + protectedPage.returnTo },
-          });
-        }
-
-        savedPage = true;
-      } else {
-        return HttpServerResponse.empty({ status: 503 });
-      }
-    } else {
+    if (!cookie) {
       const html = `<!DOCTYPE html><html lang="en"><head><title>${protectedPage.title}</title><meta name="robots" content="noindex, nofollow"></head><body></body></html>`;
 
       return HttpServerResponse.text(request.method === "HEAD" ? "" : html, {
@@ -516,6 +501,101 @@ const serve = Effect.fnUntraced(function* (
           location: "/auth/sign-in?returnTo=" + encodeURIComponent(protectedPage.returnTo),
         },
       });
+    }
+
+    if (isSettingsWorkspace && productionWrites) {
+      const settingsResult = yield* account.readSettings(cookie);
+
+      if (!settingsResult.ok) {
+        if (settingsResult.status === 401) {
+          const html = `<!DOCTYPE html><html lang="en"><head><title>${protectedPage.title}</title><meta name="robots" content="noindex, nofollow"></head><body></body></html>`;
+
+          return HttpServerResponse.text(request.method === "HEAD" ? "" : html, {
+            contentType: "text/html; charset=utf-8",
+            status: 307,
+            headers: {
+              location: "/auth/sign-in?returnTo=" + encodeURIComponent(protectedPage.returnTo),
+            },
+          });
+        }
+
+        return HttpServerResponse.empty({ status: settingsResult.status });
+      }
+
+      preloadedSettingsJson = encodeURIComponent(JSON.stringify(settingsResult.state));
+      preloadedAccountHint = {
+        name: settingsResult.state.user.name.trim() || null,
+        email: settingsResult.state.user.email,
+        image: settingsResult.state.user.image,
+      };
+      savedPage = true;
+    } else if (isSavedSearchRoute) {
+      const [saved, settingsResult] = yield* Effect.all(
+        [
+          account.readSavedSearches(cookie),
+          productionWrites
+            ? account.readSettings(cookie).pipe(Effect.option)
+            : Effect.succeed(Option.none()),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      if (!("state" in saved)) {
+        if (saved.status === 401) {
+          const html = `<!DOCTYPE html><html lang="en"><head><title>${protectedPage.title}</title><meta name="robots" content="noindex, nofollow"></head><body></body></html>`;
+
+          return HttpServerResponse.text(request.method === "HEAD" ? "" : html, {
+            contentType: "text/html; charset=utf-8",
+            status: 307,
+            headers: {
+              location: "/auth/sign-in?returnTo=" + encodeURIComponent(protectedPage.returnTo),
+            },
+          });
+        }
+
+        return HttpServerResponse.empty({ status: saved.status });
+      }
+
+      if (saved.state.owner === "vercel") {
+        if (
+          ["junkyardindex.com", "www.junkyardindex.com"].includes(url.hostname.replace(/\.$/u, ""))
+        )
+          return HttpServerResponse.empty({ status: 503 });
+
+        return HttpServerResponse.empty({
+          status: 307,
+          headers: { location: "https://junkyardindex.com" + protectedPage.returnTo },
+        });
+      }
+
+      preloadedSavedSearchesJson = encodeURIComponent(JSON.stringify(saved.state));
+
+      if (Option.isSome(settingsResult) && settingsResult.value.ok) {
+        preloadedSettingsJson = encodeURIComponent(JSON.stringify(settingsResult.value.state));
+        preloadedAccountHint = {
+          name: settingsResult.value.state.user.name.trim() || null,
+          email: settingsResult.value.state.user.email,
+          image: settingsResult.value.state.user.image,
+        };
+      }
+
+      savedPage = true;
+    } else {
+      const kind = !subscribe ? yield* account.viewer(cookie) : "guest";
+
+      if (kind !== "account") {
+        const html = `<!DOCTYPE html><html lang="en"><head><title>${protectedPage.title}</title><meta name="robots" content="noindex, nofollow"></head><body></body></html>`;
+
+        return HttpServerResponse.text(request.method === "HEAD" ? "" : html, {
+          contentType: "text/html; charset=utf-8",
+          status: 307,
+          headers: {
+            location: "/auth/sign-in?returnTo=" + encodeURIComponent(protectedPage.returnTo),
+          },
+        });
+      }
+
+      return HttpServerResponse.empty({ status: 503 });
     }
   }
 
@@ -582,13 +662,18 @@ const serve = Effect.fnUntraced(function* (
 
     if (overview) headers.set("x-jyi-billing-overview", overview);
 
+    if (preloadedSettingsJson) headers.set("x-jyi-settings-state", preloadedSettingsJson);
+
+    if (preloadedSavedSearchesJson) headers.set("x-jyi-saved-searches", preloadedSavedSearchesJson);
+
     const hasSession = Boolean(getSessionCookie(new Headers(request.headers)));
     const cookieHint = hasSession ? parseAccountHintFromCookieHeader(request.headers.cookie) : null;
+    const resolvedHint = cookieHint ?? preloadedAccountHint;
 
     const initialSlot: InitialAccountSlot = !hasSession
       ? { state: "guest" }
-      : cookieHint
-        ? { state: "account", account: cookieHint }
+      : resolvedHint
+        ? { state: "account", account: resolvedHint }
         : { state: "pending" };
 
     headers.set("x-jyi-account-hint", encodeHeaderSlot(initialSlot));

@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { type SavedSearchRow, savedSearchUrl } from "@junkyard-index/search/saved-search";
 import { SearchUrl } from "@junkyard-index/search/url";
 import type { Candidate, SavedSearchClient } from "./client.ts";
@@ -26,7 +27,9 @@ export function SavedDropdown({ model }: { model: Candidate }) {
             </small>
           </div>
         ))}
-        <a href="/settings/searches">Manage saved searches</a>
+        <Link to="/settings/searches" preload="intent">
+          Manage saved searches
+        </Link>
       </div>
     </details>
   );
@@ -45,9 +48,13 @@ export function SavedRows({
     <section className="saved-rows" aria-label="Saved searches">
       <div className="saved-actions">
         <h2>Saved searches{fromSearch ? " (" + model.searches.length + ")" : ""}</h2>
-        <a href={fromSearch ? "/settings/searches" : "/search?advanced=1"}>
-          {fromSearch ? "Manage" : "New search"}
-        </a>
+        {fromSearch ? (
+          <Link to="/settings/searches" preload="intent">
+            Manage
+          </Link>
+        ) : (
+          <a href="/search?advanced=1">New search</a>
+        )}
       </div>
       {!model.searches.length && (
         <>
@@ -124,20 +131,22 @@ export function SavedRows({
                     );
                   })}
                   {model.tier !== "full" && <a href="/pricing">Get alerts with Full</a>}
-                  {fromSearch && <a href="/settings/searches">Manage alert settings</a>}
+                  {fromSearch && (
+                    <Link to="/settings/searches" preload="intent">
+                      Manage alert settings
+                    </Link>
+                  )}
                 </details>
               )}
-              <a
+              <Link
                 aria-label={"Edit saved search " + row.name}
-                href={
-                  "/saved-searches/" +
-                  encodeURIComponent(row.id) +
-                  "/edit" +
-                  (fromSearch ? "?from=search" : "")
-                }
+                to="/saved-searches/$id/edit"
+                params={{ id: row.id }}
+                search={fromSearch ? { from: "search" } : {}}
+                preload="intent"
               >
                 Edit
-              </a>
+              </Link>
             </div>
           </article>
         );

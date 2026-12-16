@@ -11,6 +11,7 @@ import {
   HeadContent,
   Outlet,
   Scripts,
+  useRouter,
   useRouterState,
 } from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
@@ -27,6 +28,7 @@ const resolveInitialAccount = createIsomorphicFn()
   });
 
 function Document({ children }: { readonly children: ReactNode }) {
+  const router = useRouter();
   const location = useRouterState({ select: (state) => state.location });
   const initialAccount = Route.useLoaderData();
   const query = new URLSearchParams(location.searchStr).toString();
@@ -45,6 +47,12 @@ function Document({ children }: { readonly children: ReactNode }) {
           pathname={location.pathname}
           returnPath={location.pathname.startsWith("/auth/") ? null : returnPath}
           initialAccount={initialAccount}
+          onInternalIntent={(href) => {
+            void router.preloadRoute({ to: href });
+          }}
+          onInternalNavigate={(href) => {
+            void router.navigate({ href });
+          }}
         />
         <div id="main-content" tabIndex={-1} className="min-h-screen flex-1">
           {children}

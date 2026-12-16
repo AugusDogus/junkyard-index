@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   accountInitials,
   applyThemeChoice,
-  readHasManageableSubscription,
   readSessionAccount,
   readThemeChoice,
   refreshAccountAvatar,
@@ -83,18 +82,28 @@ function MainLinks({
 const menuItemClass =
   "board-step text-ink hover:bg-paper-2 focus-visible:outline-focus flex w-full items-center px-3 py-2 text-left text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid";
 
+export type InternalHeaderRoute =
+  | "/search"
+  | "/settings/searches"
+  | "/settings/notifications"
+  | "/settings/billing"
+  | "/settings/account";
+
 function HeaderAccountSlot({
   signIn,
   initialAccount = { state: "guest" },
+  onInternalNavigate,
+  onInternalIntent,
 }: {
   readonly signIn: string;
   readonly initialAccount?: InitialAccountSlot;
+  readonly onInternalNavigate?: (href: InternalHeaderRoute) => void;
+  readonly onInternalIntent?: (href: InternalHeaderRoute) => void;
 }) {
   const [slot, setSlot] = useState<InitialAccountSlot>(initialAccount);
   const [imageFailed, setImageFailed] = useState(false);
   const [avatarRetried, setAvatarRetried] = useState(false);
   const [open, setOpen] = useState(false);
-  const [manageable, setManageable] = useState<boolean | null>(null);
   const [theme, setTheme] = useState<ThemeChoice>("system");
   const [signingOut, setSigningOut] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -122,17 +131,6 @@ function HeaderAccountSlot({
 
     return () => controller.abort();
   }, []);
-
-  useEffect(() => {
-    if (!open || manageable !== null) return;
-    const controller = new AbortController();
-
-    void readHasManageableSubscription(controller.signal).then((result) => {
-      if (!controller.signal.aborted) setManageable(result);
-    });
-
-    return () => controller.abort();
-  }, [open, manageable]);
 
   useEffect(() => {
     if (!open) return;
@@ -241,21 +239,43 @@ function HeaderAccountSlot({
             )}
             <p className="text-ink-2 mt-0.5 truncate text-xs leading-tight">{account.email}</p>
           </div>
-          <a role="menuitem" href="/search" className={menuItemClass}>
-            Search inventory
-          </a>
-          <a role="menuitem" href="/settings/searches" className={menuItemClass}>
-            Settings &amp; saved searches
-          </a>
-          <a role="menuitem" href="/settings/notifications" className={menuItemClass}>
-            Notifications
-          </a>
-          <a role="menuitem" href="/settings/billing" className={menuItemClass}>
-            {manageable ? "Manage subscription" : "Plan & billing"}
-          </a>
-          <a role="menuitem" href="/settings/account" className={menuItemClass}>
-            Account
-          </a>
+          {(
+            [
+              ["/search", "Search inventory"],
+              ["/settings/searches", "Settings & saved searches"],
+              ["/settings/notifications", "Notifications"],
+              ["/settings/billing", "Plan & billing"],
+              ["/settings/account", "Account"],
+            ] as const
+          ).map(([href, label]) => (
+            <a
+              key={href}
+              role="menuitem"
+              href={href}
+              className={menuItemClass}
+              onMouseEnter={() => onInternalIntent?.(href)}
+              onFocus={() => onInternalIntent?.(href)}
+              onClick={(event) => {
+                if (
+                  !onInternalNavigate ||
+                  event.defaultPrevented ||
+                  event.button !== 0 ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                ) {
+                  return;
+                }
+
+                event.preventDefault();
+                setOpen(false);
+                onInternalNavigate(href);
+              }}
+            >
+              {label}
+            </a>
+          ))}
           <div className="border-rule my-1 border-t" role="separator" />
           <div className="px-3 py-1.5">
             <p className="text-ink-3 mb-1.5 text-[0.6875rem] font-medium tracking-wider uppercase">
@@ -314,11 +334,15 @@ export function PublicHeader({
   returnPath,
   activeSection,
   initialAccount,
+  onInternalNavigate,
+  onInternalIntent,
 }: {
   readonly pathname: string;
   readonly returnPath: string | null;
   readonly activeSection?: string;
   readonly initialAccount?: InitialAccountSlot;
+  readonly onInternalNavigate?: (href: InternalHeaderRoute) => void;
+  readonly onInternalIntent?: (href: InternalHeaderRoute) => void;
 }) {
   const signIn = returnPath
     ? "/auth/sign-in?returnTo=" + encodeURIComponent(returnPath)
@@ -349,6 +373,8 @@ export function PublicHeader({
             <HeaderAccountSlot
               signIn={signIn}
               {...(initialAccount ? { initialAccount } : undefined)}
+              {...(onInternalNavigate ? { onInternalNavigate } : undefined)}
+              {...(onInternalIntent ? { onInternalIntent } : undefined)}
             />
           </div>
         </div>

@@ -15,7 +15,6 @@ const { returnPath = pathname, activeSection } = Astro.props;
     accountInitials,
     applyThemeChoice,
     readAccountHintCookie,
-    readHasManageableSubscription,
     readSessionAccount,
     readThemeChoice,
     refreshAccountAvatar,
@@ -172,7 +171,7 @@ const { returnPath = pathname, activeSection } = Astro.props;
     addLink("/search", "Search inventory");
     addLink("/settings/searches", "Settings & saved searches");
     addLink("/settings/notifications", "Notifications");
-    const billingLink = addLink("/settings/billing", "Plan & billing");
+    addLink("/settings/billing", "Plan & billing");
     addLink("/settings/account", "Account");
 
     const themeDivider = document.createElement("div");
@@ -237,21 +236,9 @@ const { returnPath = pathname, activeSection } = Astro.props;
     });
     menu.append(signOutBtn);
 
-    let billingChecked = false;
-
     const setOpen = (next: boolean) => {
       menu.hidden = !next;
       trigger.setAttribute("aria-expanded", String(next));
-
-      if (next && !billingChecked) {
-        billingChecked = true;
-        void readHasManageableSubscription().then((manageable) => {
-          if (manageable) {
-            billingLink.href = "/settings/billing";
-            billingLink.textContent = "Manage subscription";
-          }
-        });
-      }
     };
 
     trigger.addEventListener("click", () => setOpen(menu.hidden));
