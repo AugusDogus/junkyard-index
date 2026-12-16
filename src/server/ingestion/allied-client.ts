@@ -179,7 +179,11 @@ function readAlliedDocument(url: string, transport: DocumentTransport) {
  * fetch. It loads nothing else from the site, so every request that reaches
  * it is a document read inside the gate and shared host slot. */
 export const acquireAlliedBrowser = (sessions: BrowserSessions) =>
-  DocumentTransport.acquireBrowser(sessions, "fetch");
+  DocumentTransport.acquireBrowser(
+    sessions,
+    "fetch",
+    ALLIED_REQUEST_TIMEOUT_MS,
+  );
 
 /** Allied's sessions from its provider in `BROWSER_PROVIDERS`, metered
  * against Allied's Kernel caps in `Database` when that is Kernel. */

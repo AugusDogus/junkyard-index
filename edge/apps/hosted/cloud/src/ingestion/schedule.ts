@@ -2,7 +2,7 @@ import { activeIngestionSources, type IngestionSource } from "@junkyard-index/in
 import type { IngestionSourceDay } from "./contracts.ts";
 
 export const MAX_ATTEMPTS_PER_DAY = 3;
-export const MAX_CHECKPOINT_ATTEMPTS_PER_DAY = 24;
+export const MAX_CHECKPOINT_ATTEMPTS_PER_DAY = 48;
 
 /**
  * Active soft-deadline checkpoints drain ahead of untouched sources up to this
@@ -12,7 +12,7 @@ export const MAX_CHECKPOINT_ATTEMPTS_PER_DAY = 24;
  */
 export const MARATHON_CHECKPOINT_ATTEMPTS = 10;
 export const RETRY_DELAY_MS = 2 * 60 * 60 * 1000;
-export const CHECKPOINT_RESUME_DELAY_MS = 60 * 1000;
+export const CHECKPOINT_RESUME_DELAY_MS = 15 * 1000;
 export const IN_FLIGHT_CONFLICT_WINDOW_MS = 20 * 60 * 1000;
 export const CHECKPOINT_RESUME_ERROR = "Pass soft deadline reached; checkpoint saved for resume.";
 

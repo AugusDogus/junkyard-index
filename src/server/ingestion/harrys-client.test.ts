@@ -98,3 +98,31 @@ test("Harry's rejects partial responses and foreign scope before parsing invento
     mock.mockRestore();
   }
 });
+
+test("Harry's retries transient HTTP 5xx responses before succeeding", async () => {
+  let calls = 0;
+  const mock = spyOn(globalThis, "fetch").mockImplementation(
+    fetchImplementation(async () => {
+      calls++;
+      if (calls === 1) {
+        return new Response("bad gateway", {
+          status: 502,
+          headers: { "content-type": "text/html" },
+        });
+      }
+      return new Response(raw("first"), {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    }),
+  );
+  try {
+    const result = await Effect.runPromise(
+      readHarrysPage(harrysPageUrl(0), (e) => e, 0),
+    );
+    expect(result).toBe(raw("first"));
+    expect(calls).toBe(2);
+  } finally {
+    mock.mockRestore();
+  }
+});
