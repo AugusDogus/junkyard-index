@@ -120,3 +120,17 @@ test.each([403, 206, 302])(
     ).rejects.toThrow("preserved");
   },
 );
+
+test("retries transient timeout and socket errors before opening native form session", async () => {
+  let requests = 0;
+  respond(async () => {
+    requests++;
+    if (requests === 1) throw new Error("The operation timed out.");
+    return htmlResponse(chesterfieldPage([], { token: "recovered" }));
+  });
+  const session = await Effect.runPromise(
+    ChesterfieldSession.open(gate, { retryDelayMs: 1 }),
+  );
+  expect(requests).toBe(2);
+  expect(session.makes.length).toBeGreaterThan(0);
+});

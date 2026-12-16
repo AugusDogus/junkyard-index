@@ -107,33 +107,42 @@ function doFetchPage(
     const result = yield* Effect.tryPromise(() =>
       page.evaluate(
         async ({ requestedPage, timeoutMs }) => {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(
-            () =>
-              controller.abort(
-                new Error(
-                  `U Pull It Davie inventory request timed out after ${timeoutMs}ms`,
+          const maxAttempts = 3;
+          let lastStatus = 0;
+          for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(
+              () =>
+                controller.abort(
+                  new Error(
+                    `U Pull It Davie inventory request timed out after ${timeoutMs}ms`,
+                  ),
                 ),
-              ),
-            timeoutMs,
-          );
-          try {
-            const response = await fetch(
-              `/api/inventory/search?page=${encodeURIComponent(String(requestedPage))}`,
-              {
-                cache: "no-store",
-                headers: { Accept: "application/json" },
-                signal: controller.signal,
-              },
+              timeoutMs,
             );
-            if (!response.ok) {
-              return { ok: false as const, status: response.status };
+            try {
+              const response = await fetch(
+                `/api/inventory/search?page=${encodeURIComponent(String(requestedPage))}`,
+                {
+                  cache: "no-store",
+                  headers: { Accept: "application/json" },
+                  signal: controller.signal,
+                },
+              );
+              if (response.ok) {
+                const body: unknown = await response.json();
+                return { ok: true as const, body };
+              }
+              lastStatus = response.status;
+              if (response.status < 500 || attempt >= maxAttempts) {
+                return { ok: false as const, status: response.status };
+              }
+            } finally {
+              clearTimeout(timeoutId);
             }
-            const body: unknown = await response.json();
-            return { ok: true as const, body };
-          } finally {
-            clearTimeout(timeoutId);
+            await new Promise((resolve) => setTimeout(resolve, 1_500 * attempt));
           }
+          return { ok: false as const, status: lastStatus };
         },
         {
           requestedPage: pageNumber,

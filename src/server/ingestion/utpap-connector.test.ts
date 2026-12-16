@@ -2,6 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
 import sharp from "sharp";
 import { DonorPhotoStore } from "./donor-photo-store";
+import { preserveUtpapPhoto } from "./utpap-client";
+import { UTPAP_ORIGIN } from "./utpap-yard-metadata";
 import { streamUtpapInventoryWithRequestGate } from "./utpap-connector";
 import { UtpapCursor, UtpapCursorSchema } from "./utpap-cursor";
 import {
@@ -451,3 +453,32 @@ test.each([1, 2])(
     expect(requests).toEqual([]);
   },
 );
+
+test("preserveUtpapPhoto retries transient ECONNRESET socket errors before failing", async () => {
+  let attempts = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error(
+          "ECONNRESET: The socket connection was closed unexpectedly.",
+        );
+      }
+      return new Response(new Uint8Array(photos[0] ?? []), {
+        headers: { "content-type": "image/jpeg" },
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const result = await Effect.runPromise(
+    preserveUtpapPhoto(
+      "1064",
+      `${UTPAP_ORIGIN}/Ogden-inventory-photos/A123456.jpeg`,
+      DonorPhotoStore.memory(),
+      gate,
+      { retryDelayMs: 1 },
+    ),
+  );
+  expect(attempts).toBe(2);
+  expect(result.status).toBe("preserved");
+});
