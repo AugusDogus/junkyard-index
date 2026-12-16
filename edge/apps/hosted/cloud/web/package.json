@@ -15,7 +15,8 @@
     "build": "vp build",
     "typecheck": "tsc --noEmit",
     "judge:saved-searches": "bun scripts/judge-saved-searches.ts",
-    "judge:paid-controls": "bun scripts/judge-paid-controls.ts"
+    "judge:paid-controls": "bun scripts/judge-paid-controls.ts",
+    "judge:ui-states": "bun scripts/judge-ui-states.ts"
   },
   "dependencies": {
     "@effect/atom-react": "4.1.4",

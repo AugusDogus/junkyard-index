@@ -358,7 +358,7 @@ function AdminShell({
           </button>
         </div>
       </div>
-      <div className="grid gap-8 lg:grid-cols-[220px_minmax(0,1fr)] lg:gap-12">
+      <div className="grid gap-8 lg:grid-cols-[240px_minmax(0,1fr)] lg:gap-12">
         <nav
           aria-label="Admin"
           className="flex gap-2 overflow-x-auto border-b border-rule pb-3 lg:flex-col lg:border-r lg:border-b-0 lg:pr-6 lg:pb-0"
@@ -376,7 +376,7 @@ function AdminShell({
                 preload="intent"
                 aria-current={current ? "page" : undefined}
                 className={
-                  "board-step border px-3 py-2 text-sm font-medium whitespace-nowrap " +
+                  "board-step border px-3 py-2 text-sm font-medium whitespace-nowrap lg:whitespace-normal " +
                   (current
                     ? "border-ink bg-paper-2 text-ink"
                     : "border-transparent text-ink-2 hover:border-rule-strong hover:text-ink")

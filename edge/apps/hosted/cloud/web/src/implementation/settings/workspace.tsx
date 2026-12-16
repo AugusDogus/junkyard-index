@@ -303,7 +303,7 @@ export function SettingsShell({
                 preload="intent"
                 aria-current={current ? "page" : undefined}
                 className={
-                  "board-step px-3 py-2 text-sm font-medium whitespace-nowrap border " +
+                  "board-step px-3 py-2 text-sm font-medium whitespace-nowrap lg:whitespace-normal border " +
                   (current
                     ? "border-ink bg-paper-2 text-ink"
                     : "border-transparent text-ink-2 hover:border-rule-strong hover:text-ink")
