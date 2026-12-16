@@ -1,4 +1,5 @@
 import { Effect, Redacted, Schema } from "effect";
+import { CensusVehicle, CensusYard } from "../publication/contracts.ts";
 import { ChunkRequest, ChunkResponse } from "./contracts.ts";
 
 class ChunkRunnerError extends Schema.TaggedError<ChunkRunnerError>()("ChunkRunnerError", {
@@ -11,6 +12,42 @@ export interface ChunkRunner {
 }
 
 const isChunkResponse = Schema.is(ChunkResponse);
+const CHUNK_RESPONSE_KEYS = new Set(Object.keys(ChunkResponse.fields));
+const CENSUS_YARD_KEYS = new Set(Object.keys(CensusYard.fields));
+const CENSUS_VEHICLE_KEYS = new Set(Object.keys(CensusVehicle.fields));
+const OBSERVED_VIN_KEYS = new Set(["vin", "locationCode"]);
+
+type StrictRecord =
+  | ChunkResponse
+  | typeof CensusYard.Type
+  | typeof CensusVehicle.Type
+  | ChunkResponse["observedVins"][number];
+
+function hasExcessKeys(value: StrictRecord, allowed: ReadonlySet<string>): boolean {
+  for (const key in value) {
+    if (!allowed.has(key)) return true;
+  }
+
+  return false;
+}
+
+function isStrictChunkResponse(value: unknown): value is ChunkResponse {
+  if (!isChunkResponse(value) || hasExcessKeys(value, CHUNK_RESPONSE_KEYS)) return false;
+
+  for (const yard of value.yards) {
+    if (hasExcessKeys(yard, CENSUS_YARD_KEYS)) return false;
+  }
+
+  for (const vehicle of value.vehicles) {
+    if (hasExcessKeys(vehicle, CENSUS_VEHICLE_KEYS)) return false;
+  }
+
+  for (const row of value.observedVins) {
+    if (hasExcessKeys(row, OBSERVED_VIN_KEYS)) return false;
+  }
+
+  return true;
+}
 
 function decodeChunkResponse(
   status: number,
@@ -37,8 +74,10 @@ function decodeChunkResponse(
     );
   }
 
-  // Fast-path in-place validation avoids cloning large vehicle arrays on Workers.
-  if (isChunkResponse(parsed)) return Effect.succeed(parsed);
+  // Fast-path in-place validation avoids cloning large vehicle arrays on Workers,
+  // while falling back to decoding when excess properties (e.g. yard `inventoryUrl`)
+  // must be stripped before strict census part staging.
+  if (isStrictChunkResponse(parsed)) return Effect.succeed(parsed);
 
   return Schema.decodeUnknownEffect(ChunkResponse)(parsed).pipe(
     Effect.mapError(
