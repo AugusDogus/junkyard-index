@@ -105,16 +105,27 @@ function parseEpochMs(value: string | null): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
-function sourceSeverity(row: AdminSourceRow): number {
-  if (row.lastError && !row.todayPublished) return 0;
+const CHECKPOINT_RESUME_MESSAGE = "Pass soft deadline reached; checkpoint saved for resume.";
+const CHECKPOINT_COOLDOWN_RE = /^Pass cooldown saved; checkpoint resumes after \d+ ms\.$/u;
+
+export function isCheckpointResumeMessage(message: string | null): boolean {
+  if (!message) return false;
+
+  return message === CHECKPOINT_RESUME_MESSAGE || CHECKPOINT_COOLDOWN_RE.test(message);
+}
+
+export function sourceSeverity(row: AdminSourceRow): number {
+  if (row.lastError && !row.todayResuming && !row.todayPublished) return 0;
 
   if (row.todayRejected && !row.todayPublished) return 1;
 
   if (row.ownerPaused || row.flagPaused) return 2;
 
-  if (!row.todayPublished) return 3;
+  if (row.todayResuming && !row.todayPublished) return 3;
 
-  return 4;
+  if (!row.todayPublished) return 4;
+
+  return 5;
 }
 
 const requireAdminUser = Effect.fnUntraced(function* (
@@ -280,13 +291,21 @@ const loadAdminState = Effect.fnUntraced(function* () {
       const live = liveBySource.get(source);
       const pub = pubBySource.get(source);
 
+      const todayPublished = day?.today_published ?? false;
+      const todayRejected = day?.today_rejected ?? false;
+      const lastError = day?.last_error ?? null;
+
+      const todayResuming =
+        !todayPublished && !todayRejected && isCheckpointResumeMessage(lastError);
+
       return {
         source,
         todayDay: day?.latest_day ?? null,
-        todayPublished: day?.today_published ?? false,
-        todayRejected: day?.today_rejected ?? false,
+        todayPublished,
+        todayRejected,
+        todayResuming,
         todayAttempts: day?.today_attempts ?? 0,
-        lastError: day?.last_error ?? null,
+        lastError,
         lastCompletedAt: parseEpochMs(day?.last_completed_at ?? null),
         latestPublishedAt: parseEpochMs(pub?.latest_committed_at ?? null),
         liveVehicles: live?.live_vehicles ?? 0,
@@ -312,7 +331,12 @@ const loadAdminState = Effect.fnUntraced(function* () {
       totalYards: yardCountRows[0]?.count ?? 0,
       sourcesTotal: sources.length,
       sourcesPublishedToday: sources.filter((s) => s.todayPublished).length,
-      sourcesErroredToday: sources.filter((s) => Boolean(s.lastError) && !s.todayPublished).length,
+      sourcesResumingToday: sources.filter(
+        (s) => s.todayResuming && !s.todayPublished && !s.ownerPaused && !s.flagPaused,
+      ).length,
+      sourcesErroredToday: sources.filter(
+        (s) => Boolean(s.lastError) && !s.todayResuming && !s.todayPublished,
+      ).length,
       sourcesRejectedToday: sources.filter((s) => s.todayRejected && !s.todayPublished).length,
       sourcesPaused: sources.filter((s) => s.ownerPaused || s.flagPaused).length,
     },

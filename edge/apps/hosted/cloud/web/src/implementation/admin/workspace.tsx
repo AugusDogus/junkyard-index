@@ -8,6 +8,7 @@ const AdminSourceRow = Schema.Struct({
   todayDay: Schema.NullOr(Schema.String),
   todayPublished: Schema.Boolean,
   todayRejected: Schema.Boolean,
+  todayResuming: Schema.Boolean,
   todayAttempts: Schema.Number,
   lastError: Schema.NullOr(Schema.String),
   lastCompletedAt: Schema.NullOr(Schema.Number),
@@ -44,6 +45,7 @@ const AdminState = Schema.Struct({
     totalYards: Schema.Number,
     sourcesTotal: Schema.Number,
     sourcesPublishedToday: Schema.Number,
+    sourcesResumingToday: Schema.Number,
     sourcesErroredToday: Schema.Number,
     sourcesRejectedToday: Schema.Number,
     sourcesPaused: Schema.Number,
@@ -305,7 +307,7 @@ function sourceStatusBadge(row: SourceRow) {
     };
   }
 
-  if (row.lastError && !row.todayPublished) {
+  if (row.lastError && !row.todayResuming && !row.todayPublished) {
     return { label: "Errored", tone: "border-error text-error" };
   }
 
@@ -315,6 +317,10 @@ function sourceStatusBadge(row: SourceRow) {
 
   if (row.todayPublished) {
     return { label: "Published", tone: "border-rule-strong text-signal" };
+  }
+
+  if (row.todayResuming) {
+    return { label: "Resuming", tone: "border-rule-strong text-ink-2" };
   }
 
   return { label: "Pending", tone: "border-rule text-ink-3" };
@@ -459,7 +465,8 @@ export function AdminOverviewPage({ initialLoad }: { readonly initialLoad?: Admi
         onRefresh={() => void refresh()}
         render={(state) => {
           const problemSources = state.sources.filter(
-            (s) => (Boolean(s.lastError) || s.todayRejected) && !s.todayPublished,
+            (s) =>
+              ((Boolean(s.lastError) && !s.todayResuming) || s.todayRejected) && !s.todayPublished,
           );
 
           const paidTotal = state.analytics.paidByTier
@@ -477,7 +484,7 @@ export function AdminOverviewPage({ initialLoad }: { readonly initialLoad?: Admi
                 <StatCard
                   label={`Published (${state.todayDay})`}
                   value={`${state.inventory.sourcesPublishedToday} / ${state.inventory.sourcesTotal}`}
-                  hint={`${state.inventory.sourcesErroredToday} errored · ${state.inventory.sourcesRejectedToday} rejected · ${state.inventory.sourcesPaused} paused`}
+                  hint={`${state.inventory.sourcesErroredToday} errored · ${state.inventory.sourcesResumingToday} resuming · ${state.inventory.sourcesRejectedToday} rejected · ${state.inventory.sourcesPaused} paused`}
                 />
                 <StatCard
                   label="Users"
@@ -604,7 +611,9 @@ export function AdminSourcesPage({ initialLoad }: { readonly initialLoad?: Admin
                             <div>{row.source}</div>
                             {row.lastError && (
                               <details className="text-ink-2 mt-1 max-w-sm font-normal">
-                                <summary className="cursor-pointer underline">Error detail</summary>
+                                <summary className="cursor-pointer underline">
+                                  {row.todayResuming ? "Checkpoint detail" : "Error detail"}
+                                </summary>
                                 <pre className="mt-1 whitespace-pre-wrap break-words text-[11px]">
                                   {row.lastError}
                                 </pre>
