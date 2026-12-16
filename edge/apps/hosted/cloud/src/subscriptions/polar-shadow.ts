@@ -29,7 +29,7 @@ const eventTime = Schema.String.check(
 
 export const polarPayload = Schema.Struct({ type: id, timestamp: eventTime, data: Schema.Unknown });
 
-const owner = Schema.Struct({ id, organization_id: id, external_id: id });
+const owner = Schema.Struct({ id, organization_id: id, external_id: Schema.NullOr(id) });
 
 const state = Schema.Struct({
   ...owner.fields,
@@ -94,6 +94,8 @@ export const decodeAuthenticatedPolarPayload = Effect.fnUntraced(function* (
       Effect.mapError(() => new InvalidPolarDelivery()),
     );
 
+    if (customer.external_id === null) return null;
+
     return {
       ...receipt,
       type: delivery.type,
@@ -109,6 +111,8 @@ export const decodeAuthenticatedPolarPayload = Effect.fnUntraced(function* (
   const created = yield* Schema.decodeUnknownEffect(subscription)(delivery.data).pipe(
     Effect.mapError(() => new InvalidPolarDelivery()),
   );
+
+  if (created.customer.external_id === null) return null;
 
   if (
     created.customer_id !== created.customer.id ||

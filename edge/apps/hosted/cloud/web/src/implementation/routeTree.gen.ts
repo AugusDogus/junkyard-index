@@ -12,6 +12,9 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as SearchRouteImport } from './routes/search'
 import { Route as SubscribeRouteImport } from './routes/subscribe'
 import { Route as AuthSplatRouteImport } from './routes/auth.$'
+import { Route as SettingsAccountRouteImport } from './routes/settings.account'
+import { Route as SettingsBillingRouteImport } from './routes/settings.billing'
+import { Route as SettingsNotificationsRouteImport } from './routes/settings.notifications'
 import { Route as SettingsSearchesRouteImport } from './routes/settings.searches'
 import { Route as SavedSearchesIdEditRouteImport } from './routes/saved-searches.$id.edit'
 
@@ -30,6 +33,21 @@ const AuthSplatRoute = AuthSplatRouteImport.update({
   path: '/auth/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsAccountRoute = SettingsAccountRouteImport.update({
+  id: '/settings/account',
+  path: '/settings/account',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsBillingRoute = SettingsBillingRouteImport.update({
+  id: '/settings/billing',
+  path: '/settings/billing',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsNotificationsRoute = SettingsNotificationsRouteImport.update({
+  id: '/settings/notifications',
+  path: '/settings/notifications',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsSearchesRoute = SettingsSearchesRouteImport.update({
   id: '/settings/searches',
   path: '/settings/searches',
@@ -45,6 +63,9 @@ export interface FileRoutesByFullPath {
   '/search': typeof SearchRoute
   '/subscribe': typeof SubscribeRoute
   '/auth/$': typeof AuthSplatRoute
+  '/settings/account': typeof SettingsAccountRoute
+  '/settings/billing': typeof SettingsBillingRoute
+  '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/searches': typeof SettingsSearchesRoute
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
@@ -52,6 +73,9 @@ export interface FileRoutesByTo {
   '/search': typeof SearchRoute
   '/subscribe': typeof SubscribeRoute
   '/auth/$': typeof AuthSplatRoute
+  '/settings/account': typeof SettingsAccountRoute
+  '/settings/billing': typeof SettingsBillingRoute
+  '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/searches': typeof SettingsSearchesRoute
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
@@ -60,6 +84,9 @@ export interface FileRoutesById {
   '/search': typeof SearchRoute
   '/subscribe': typeof SubscribeRoute
   '/auth/$': typeof AuthSplatRoute
+  '/settings/account': typeof SettingsAccountRoute
+  '/settings/billing': typeof SettingsBillingRoute
+  '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/searches': typeof SettingsSearchesRoute
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
@@ -69,6 +96,9 @@ export interface FileRouteTypes {
     | '/search'
     | '/subscribe'
     | '/auth/$'
+    | '/settings/account'
+    | '/settings/billing'
+    | '/settings/notifications'
     | '/settings/searches'
     | '/saved-searches/$id/edit'
   fileRoutesByTo: FileRoutesByTo
@@ -76,6 +106,9 @@ export interface FileRouteTypes {
     | '/search'
     | '/subscribe'
     | '/auth/$'
+    | '/settings/account'
+    | '/settings/billing'
+    | '/settings/notifications'
     | '/settings/searches'
     | '/saved-searches/$id/edit'
   id:
@@ -83,6 +116,9 @@ export interface FileRouteTypes {
     | '/search'
     | '/subscribe'
     | '/auth/$'
+    | '/settings/account'
+    | '/settings/billing'
+    | '/settings/notifications'
     | '/settings/searches'
     | '/saved-searches/$id/edit'
   fileRoutesById: FileRoutesById
@@ -91,6 +127,9 @@ export interface RootRouteChildren {
   SearchRoute: typeof SearchRoute
   SubscribeRoute: typeof SubscribeRoute
   AuthSplatRoute: typeof AuthSplatRoute
+  SettingsAccountRoute: typeof SettingsAccountRoute
+  SettingsBillingRoute: typeof SettingsBillingRoute
+  SettingsNotificationsRoute: typeof SettingsNotificationsRoute
   SettingsSearchesRoute: typeof SettingsSearchesRoute
   SavedSearchesIdEditRoute: typeof SavedSearchesIdEditRoute
 }
@@ -118,6 +157,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/account': {
+      id: '/settings/account'
+      path: '/settings/account'
+      fullPath: '/settings/account'
+      preLoaderRoute: typeof SettingsAccountRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings/billing': {
+      id: '/settings/billing'
+      path: '/settings/billing'
+      fullPath: '/settings/billing'
+      preLoaderRoute: typeof SettingsBillingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings/notifications': {
+      id: '/settings/notifications'
+      path: '/settings/notifications'
+      fullPath: '/settings/notifications'
+      preLoaderRoute: typeof SettingsNotificationsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/settings/searches': {
       id: '/settings/searches'
       path: '/settings/searches'
@@ -139,6 +199,9 @@ const rootRouteChildren: RootRouteChildren = {
   SearchRoute: SearchRoute,
   SubscribeRoute: SubscribeRoute,
   AuthSplatRoute: AuthSplatRoute,
+  SettingsAccountRoute: SettingsAccountRoute,
+  SettingsBillingRoute: SettingsBillingRoute,
+  SettingsNotificationsRoute: SettingsNotificationsRoute,
   SettingsSearchesRoute: SettingsSearchesRoute,
   SavedSearchesIdEditRoute: SavedSearchesIdEditRoute,
 }

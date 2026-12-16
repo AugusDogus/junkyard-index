@@ -1,6 +1,11 @@
 import type { AccountMapPreference } from "@junkyard-index/inventory/map-location";
 import type { SavedSearchCommand } from "@junkyard-index/search/saved-search";
 import type { SavedListResult, SavedWriteResult } from "../account/saved-searches/service.ts";
+import type { AccountSettingsAction } from "../account/settings-contract.ts";
+import type {
+  AccountSettingsActionResult,
+  AccountSettingsReadResult,
+} from "../account/settings-service.ts";
 import type { BillingOverview } from "../subscriptions/billing-overview.ts";
 import type { Unsubscribe, UnsubscribeState } from "../subscriptions/unsubscribe.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
@@ -35,8 +40,21 @@ export type ViewerService = {
     cookie: string,
     tier: "lite" | "full",
     interval: "monthly" | "annual",
-  ) => Effect.Effect<string | null, RpcCallError>;
-  readonly createPortal: (cookie: string) => Effect.Effect<string | null, RpcCallError>;
+  ) => Effect.Effect<
+    { readonly status: 200; readonly url: string } | { readonly status: 401 | 503 },
+    RpcCallError
+  >;
+  readonly createPortal: (
+    cookie: string,
+  ) => Effect.Effect<
+    { readonly status: 200; readonly url: string } | { readonly status: 401 | 503 },
+    RpcCallError
+  >;
+  readonly readSettings: (cookie: string) => Effect.Effect<AccountSettingsReadResult, RpcCallError>;
+  readonly mutateSettings: (
+    cookie: string,
+    action: AccountSettingsAction,
+  ) => Effect.Effect<AccountSettingsActionResult, RpcCallError>;
 };
 
 export class Account extends Cloudflare.Worker<Account, ViewerService>()("Account") {}

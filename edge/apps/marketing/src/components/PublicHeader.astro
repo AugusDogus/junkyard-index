@@ -13,10 +13,13 @@ const { returnPath = pathname, activeSection } = Astro.props;
 <script>
   import {
     accountInitials,
+    applyThemeChoice,
     readHasManageableSubscription,
     readSessionAccount,
+    readThemeChoice,
     signOutAccount,
     type SessionAccount,
+    type ThemeChoice,
   } from "./header-account.ts";
 
   const link = document.querySelector<HTMLAnchorElement>("a[data-sign-in]");
@@ -46,16 +49,23 @@ const { returnPath = pathname, activeSection } = Astro.props;
     trigger.className =
       "border-rule-strong bg-paper text-ink hover:border-ink focus-visible:outline-focus relative inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid";
 
+    const makeInitials = () => {
+      const span = document.createElement("span");
+      span.textContent = accountInitials(account);
+
+      return span;
+    };
+
     if (account.image) {
       const img = document.createElement("img");
       img.src = account.image;
       img.alt = account.name ?? account.email;
+      img.referrerPolicy = "no-referrer";
       img.className = "size-full rounded-full object-cover";
+      img.addEventListener("error", () => img.replaceWith(makeInitials()));
       trigger.append(img);
     } else {
-      const span = document.createElement("span");
-      span.textContent = accountInitials(account);
-      trigger.append(span);
+      trigger.append(makeInitials());
     }
 
     const menu = document.createElement("div");
@@ -95,8 +105,55 @@ const { returnPath = pathname, activeSection } = Astro.props;
     };
 
     addLink("/search", "Search inventory");
-    addLink("/settings/searches", "Saved searches");
-    const billingLink = addLink("/pricing", "Plans & pricing");
+    addLink("/settings/searches", "Settings & saved searches");
+    addLink("/settings/notifications", "Notifications");
+    const billingLink = addLink("/settings/billing", "Plan & billing");
+    addLink("/settings/account", "Account");
+
+    const themeDivider = document.createElement("div");
+    themeDivider.className = "border-rule my-1 border-t";
+    themeDivider.setAttribute("role", "separator");
+    menu.append(themeDivider);
+
+    const themeWrap = document.createElement("div");
+    themeWrap.className = "px-3 py-1.5";
+    const themeLabel = document.createElement("p");
+    themeLabel.className = "text-ink-3 mb-1.5 text-[0.6875rem] font-medium tracking-wider uppercase";
+    themeLabel.textContent = "Theme";
+    const themeGroup = document.createElement("div");
+    themeGroup.className = "grid grid-cols-3 gap-1";
+    themeGroup.setAttribute("role", "group");
+    themeGroup.setAttribute("aria-label", "Theme");
+
+    const themeButtons: { readonly choice: ThemeChoice; readonly el: HTMLButtonElement }[] = [];
+
+    const syncThemeButtons = (activeChoice: ThemeChoice) => {
+      for (const item of themeButtons) {
+        const active = item.choice === activeChoice;
+        item.el.setAttribute("aria-pressed", String(active));
+        item.el.className =
+          "board-step border px-2 py-1 text-xs capitalize " +
+          (active
+            ? "border-ink bg-paper-2 text-ink font-medium"
+            : "border-rule text-ink-2 hover:border-rule-strong hover:text-ink");
+      }
+    };
+
+    for (const choice of ["light", "dark", "system"] as const) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = choice;
+      btn.addEventListener("click", () => {
+        applyThemeChoice(choice);
+        syncThemeButtons(choice);
+      });
+      themeButtons.push({ choice, el: btn });
+      themeGroup.append(btn);
+    }
+
+    syncThemeButtons(readThemeChoice());
+    themeWrap.append(themeLabel, themeGroup);
+    menu.append(themeWrap);
 
     const divider = document.createElement("div");
     divider.className = "border-rule my-1 border-t";

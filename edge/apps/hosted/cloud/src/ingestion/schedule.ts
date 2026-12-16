@@ -139,9 +139,11 @@ export function dueSources(params: {
   }
 
   const priorityOf = (day: IngestionSourceDay | undefined): number => {
-    if (day && isCheckpointResume(day)) return 0;
+    if (day?.lastError === CHECKPOINT_RESUME_ERROR) return 0;
 
-    return day ? 2 : 1;
+    if (day && parseCheckpointCooldownMs(day.lastError) !== null) return 1;
+
+    return day ? 3 : 2;
   };
 
   return params.enabledSources
@@ -198,8 +200,23 @@ export function selectPassBatch(params: {
   if (first !== undefined && params.largeSources.has(first)) return [first];
 
   const nonLarge = params.due.filter((source) => !params.largeSources.has(source));
+  const seenGroups = new Set<string>();
+  const batch: IngestionSource[] = [];
 
-  return params.maxSources === undefined ? nonLarge : nonLarge.slice(0, params.maxSources);
+  for (const source of nonLarge) {
+    const group = sharedOriginGroup(source);
+
+    if (group !== null) {
+      if (seenGroups.has(group)) continue;
+      seenGroups.add(group);
+    }
+
+    batch.push(source);
+
+    if (params.maxSources !== undefined && batch.length >= params.maxSources) break;
+  }
+
+  return batch;
 }
 
 /**

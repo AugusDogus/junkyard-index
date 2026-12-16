@@ -85,6 +85,34 @@ export async function readHasManageableSubscription(signal?: AbortSignal): Promi
   }
 }
 
+export type ThemeChoice = "light" | "dark" | "system";
+
+export function readThemeChoice(): ThemeChoice {
+  try {
+    const stored = window.localStorage.getItem("theme");
+
+    if (stored === "light" || stored === "dark" || stored === "system") return stored;
+  } catch {
+    // Ignore storage errors.
+  }
+
+  return "system";
+}
+
+export function applyThemeChoice(choice: ThemeChoice): void {
+  try {
+    window.localStorage.setItem("theme", choice);
+  } catch {
+    // Ignore storage errors.
+  }
+
+  const dark =
+    choice === "dark" ||
+    (choice === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+
+  document.documentElement.classList.toggle("dark", dark);
+}
+
 export async function signOutAccount(): Promise<void> {
   try {
     await fetch("/api/auth/sign-out", {

@@ -10,7 +10,7 @@ export const readLegacyInventory = (encoded: string) =>
   Effect.gen(function* () {
     const slug = decodeSlug(encoded);
 
-    if (Option.isNone(slug)) return HttpServerResponse.empty({ status: 500 });
+    if (Option.isNone(slug)) return HttpServerResponse.empty({ status: 404 });
     const code = /-(\d+)$/u.exec(slug.value)?.[1];
 
     if (!code) return HttpServerResponse.empty({ status: 404 });
