@@ -151,9 +151,9 @@ export function dueSources(params: {
       return day.attempts < MARATHON_CHECKPOINT_ATTEMPTS ? 0 : 2;
     }
 
-    if (day && parseCheckpointCooldownMs(day.lastError) !== null) return 2;
+    if (day && parseCheckpointCooldownMs(day.lastError) !== null) return 3;
 
-    return day ? 3 : 1;
+    return day ? 4 : 1;
   };
 
   return params.enabledSources
@@ -178,12 +178,28 @@ export function dueSources(params: {
 
       if (prioDiff !== 0) return prioDiff;
 
-      if (leftDay && rightDay && isCheckpointResume(leftDay) && isCheckpointResume(rightDay)) {
+      if (
+        leftDay?.lastError === CHECKPOINT_RESUME_ERROR &&
+        rightDay?.lastError === CHECKPOINT_RESUME_ERROR
+      ) {
         const attemptDiff = rightDay.attempts - leftDay.attempts;
 
         if (attemptDiff !== 0) return attemptDiff;
 
         return (rightDay.lastStartedAt ?? 0) - (leftDay.lastStartedAt ?? 0);
+      }
+
+      if (
+        leftDay &&
+        rightDay &&
+        parseCheckpointCooldownMs(leftDay.lastError) !== null &&
+        parseCheckpointCooldownMs(rightDay.lastError) !== null
+      ) {
+        const completedDiff = (leftDay.lastCompletedAt ?? 0) - (rightDay.lastCompletedAt ?? 0);
+
+        if (completedDiff !== 0) return completedDiff;
+
+        return leftDay.attempts - rightDay.attempts;
       }
 
       return (leftDay?.attempts ?? 0) - (rightDay?.attempts ?? 0);

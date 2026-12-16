@@ -350,7 +350,8 @@ test("untouched large sources are not starved by rate-limited cooldown checkpoin
   });
 
   // Short-lived soft-deadline checkpoint still drains first, then untouched sources
-  // (including large sources), then marathon/cooldown checkpoints, then failure retries.
+  // (including large sources), then marathon soft-deadline checkpoints, then
+  // rate-limited cooldown checkpoints, then failure retries.
   const orderedWithShort = dueSources({
     days: [marathon, activeShortCheckpoint, cooldown, failureRetry],
     enabledSources: [
@@ -369,8 +370,8 @@ test("untouched large sources are not starved by rate-limited cooldown checkpoin
     "central",
     "pullnsave",
     "hollanderstores",
-    "joliet",
     "weberbrothers",
+    "joliet",
     "allied",
   ]);
 
@@ -388,8 +389,8 @@ test("untouched large sources are not starved by rate-limited cooldown checkpoin
     "pullnsave",
     "hollanderstores",
     "urgiis",
-    "joliet",
     "weberbrothers",
+    "joliet",
     "allied",
   ]);
 
@@ -400,4 +401,41 @@ test("untouched large sources are not starved by rate-limited cooldown checkpoin
       largeSources: large,
     }),
   ).toEqual(["pullnsave"]);
+});
+
+test("rate-limited cooldown loops cannot starve marathon soft-deadline crawls or older cooldown peers", () => {
+  const paused = new Set<string>();
+
+  const marathonLarge = dayRow({
+    source: "urgiis",
+    attempts: MARATHON_CHECKPOINT_ATTEMPTS,
+    lastStartedAt: T0 + 20 * 60_000,
+    lastCompletedAt: T0 + 27 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  const recentHighAttemptCooldown = dayRow({
+    source: "littleton",
+    attempts: 35,
+    lastStartedAt: T0 + 30 * 60_000,
+    lastCompletedAt: T0 + 30 * 60_000 + 15_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  const olderLowAttemptCooldown = dayRow({
+    source: "calton",
+    attempts: 2,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 30_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  expect(
+    dueSources({
+      days: [marathonLarge, recentHighAttemptCooldown, olderLowAttemptCooldown],
+      enabledSources: ["littleton", "urgiis", "calton"],
+      pausedSources: paused,
+      nowMs: T0 + 40 * 60_000,
+    }),
+  ).toEqual(["urgiis", "calton", "littleton"]);
 });
