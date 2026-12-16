@@ -291,3 +291,123 @@ test("deferrals without an explicit cooldown fall back to the 5-minute default c
   expect(body.cursor.source).toBe("littleton");
   expect(ProviderChunkClock.deferralOf(new Error("boom"))).toBeNull();
 });
+
+test("large chunk vehicle payloads stream in bounded batchContinuation slices", async () => {
+  let fetchCalls = 0;
+  const preCursor = { source: "pullapart", locationId: 3, makeId: 24 };
+  const vehicles = Array.from({ length: 5 }, (_, i) => ({
+    vin: `1HGCM82633A${String(i).padStart(6, "0")}`,
+    locationCode: "yard-1",
+  }));
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    maxVehiclesPerResponse: 2,
+    fetcher: (async () => {
+      fetchCalls += 1;
+      return {
+        cursor: { source: "pullapart", locationId: 3, makeId: 25 },
+        status: "complete",
+        pagesProcessed: 1,
+        vehiclesProcessed: 5,
+        uniqueVehicles: 5,
+        duplicateVehicles: 0,
+        rejectedVehicles: 0,
+        errors: [],
+        vehicles,
+        yards: [{ code: "yard-1", name: "Yard 1" }],
+        observedVins: vehicles.map((v) => v.vin),
+        restart: true,
+      };
+    }) as never,
+  });
+
+  const post = (payload: Record<string, unknown>) =>
+    handler(
+      new Request("http://container/crawl/chunk", {
+        method: "POST",
+        headers: { authorization: "Bearer test-secret" },
+        body: JSON.stringify(payload),
+      }),
+    );
+
+  const r1 = await post({
+    source: "pullapart",
+    day: "2026-12-16",
+    runId: "big-1",
+    cursor: preCursor,
+  });
+  expect(r1.status).toBe(200);
+  const b1 = (await r1.json()) as {
+    status: string;
+    terminal: boolean;
+    cursor: unknown;
+    vehicles: unknown[];
+    yards: unknown[];
+    pagesProcessed: number;
+    restart?: boolean;
+    batchContinuation?: { id: string; offset: number };
+  };
+  expect(b1.status).toBe("paused");
+  expect(b1.terminal).toBe(false);
+  expect(b1.cursor).toEqual(preCursor);
+  expect(b1.vehicles).toEqual(vehicles.slice(0, 2));
+  expect(b1.yards).toEqual([]);
+  expect(b1.pagesProcessed).toBe(0);
+  expect(b1.restart).toBe(true);
+  expect(b1.batchContinuation?.offset).toBe(2);
+
+  const r2 = await post({
+    source: "pullapart",
+    day: "2026-12-16",
+    runId: "big-1",
+    cursor: preCursor,
+    batchContinuation: b1.batchContinuation,
+  });
+  expect(r2.status).toBe(200);
+  const b2 = (await r2.json()) as typeof b1;
+  expect(b2.status).toBe("paused");
+  expect(b2.terminal).toBe(false);
+  expect(b2.cursor).toEqual(preCursor);
+  expect(b2.vehicles).toEqual(vehicles.slice(2, 4));
+  expect(b2.restart).toBeUndefined();
+  expect(b2.batchContinuation?.offset).toBe(4);
+
+  const r3 = await post({
+    source: "pullapart",
+    day: "2026-12-16",
+    runId: "big-1",
+    cursor: preCursor,
+    batchContinuation: b2.batchContinuation,
+  });
+  expect(r3.status).toBe(200);
+  const b3 = (await r3.json()) as typeof b1 & { observedVins: unknown[]; raw: number };
+  expect(b3.status).toBe("complete");
+  expect(b3.terminal).toBe(true);
+  expect(b3.cursor).toEqual({ source: "pullapart", locationId: 3, makeId: 25 });
+  expect(b3.vehicles).toEqual(vehicles.slice(4, 5));
+  expect(b3.yards).toEqual([{ code: "yard-1", name: "Yard 1" }]);
+  expect(b3.observedVins).toHaveLength(5);
+  expect(b3.pagesProcessed).toBe(1);
+  expect(b3.raw).toBe(5);
+  expect(b3.restart).toBeUndefined();
+  expect(b3.batchContinuation).toBeUndefined();
+  expect(fetchCalls).toBe(1);
+
+  // Reusing a drained batch returns HTTP 503 so the worker retries from preFetchCursor.
+  const expired = await post({
+    source: "pullapart",
+    day: "2026-12-16",
+    runId: "big-1",
+    cursor: preCursor,
+    batchContinuation: b2.batchContinuation,
+  });
+  expect(expired.status).toBe(503);
+
+  const invalid = await post({
+    source: "pullapart",
+    day: "2026-12-16",
+    runId: "big-1",
+    batchContinuation: { id: "", offset: -1 },
+  });
+  expect(invalid.status).toBe(400);
+});

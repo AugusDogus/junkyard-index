@@ -20,12 +20,18 @@ export const IngestionSourceDay = Schema.Struct({
 
 export type IngestionSourceDay = typeof IngestionSourceDay.Type;
 
+const BatchContinuation = Schema.Struct({
+  id: Schema.NonEmptyString,
+  offset: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+
 export const ChunkRequest = Schema.Struct({
   source: IngestionSource,
   day: IngestionDay,
   runId: Schema.NonEmptyString,
   cursor: Schema.optionalKey(Schema.Unknown),
   checkpointState: Schema.optionalKey(Schema.Unknown),
+  batchContinuation: Schema.optionalKey(BatchContinuation),
 });
 
 export type ChunkRequest = typeof ChunkRequest.Type;
@@ -53,6 +59,7 @@ export const ChunkResponse = Schema.Struct({
   restart: Schema.optionalKey(Schema.Boolean),
   failureKind: Schema.optionalKey(Schema.Literals(["deterministic", "transient"])),
   retryAfterMs: Schema.optionalKey(natural),
+  batchContinuation: Schema.optionalKey(BatchContinuation),
 });
 
 export type ChunkResponse = typeof ChunkResponse.Type;
