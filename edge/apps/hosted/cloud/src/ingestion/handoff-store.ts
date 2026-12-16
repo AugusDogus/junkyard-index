@@ -113,22 +113,65 @@ export const ProgressCheckpoint = Schema.Struct({
       locationCode: Schema.NonEmptyString,
     }),
   ),
+  vehicleParts: Schema.optionalKey(natural),
 });
 
 export type ProgressCheckpoint = typeof ProgressCheckpoint.Type;
 
+const CHECKPOINT_VEHICLE_PART_SIZE = 10_000;
+const ProgressCheckpointVehiclePart = Schema.Array(CensusVehicle);
+const isProgressCheckpointVehiclePart = Schema.is(ProgressCheckpointVehiclePart);
+
 function progressCheckpointKey(day: typeof IngestionDay.Type, source: IngestionSource): string {
-  return `progress/v1/${day}/${source}.json`;
+  return `progress/v2/${day}/${source}.json`;
 }
 
-export function storeProgressCheckpoint(bucket: HandoffBucket, checkpoint: ProgressCheckpoint) {
+function progressCheckpointPartKey(
+  day: typeof IngestionDay.Type,
+  source: IngestionSource,
+  partIndex: number,
+): string {
+  return `progress/v2/${day}/${source}.part-${partIndex}.json`;
+}
+
+export function storeProgressCheckpoint(
+  bucket: HandoffBucket,
+  checkpoint: ProgressCheckpoint,
+  partSize = CHECKPOINT_VEHICLE_PART_SIZE,
+) {
   const key = progressCheckpointKey(checkpoint.day, checkpoint.source);
 
-  return bucket
-    .put(key, JSON.stringify(checkpoint), {
+  return Effect.gen(function* () {
+    if (checkpoint.vehicles.length <= partSize) {
+      yield* bucket.put(key, JSON.stringify(checkpoint), {
+        httpMetadata: { contentType: "application/json" },
+      });
+
+      return;
+    }
+
+    const partCount = Math.ceil(checkpoint.vehicles.length / partSize);
+
+    for (let index = 0; index < partCount; index += 1) {
+      const slice = checkpoint.vehicles.slice(index * partSize, (index + 1) * partSize);
+
+      yield* bucket.put(
+        progressCheckpointPartKey(checkpoint.day, checkpoint.source, index),
+        JSON.stringify(slice),
+        { httpMetadata: { contentType: "application/json" } },
+      );
+    }
+
+    const manifest: ProgressCheckpoint = {
+      ...checkpoint,
+      vehicles: [],
+      vehicleParts: partCount,
+    };
+
+    yield* bucket.put(key, JSON.stringify(manifest), {
       httpMetadata: { contentType: "application/json" },
-    })
-    .pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom));
+    });
+  }).pipe(Effect.provide(RuntimeContext.phantom));
 }
 
 export function clearProgressCheckpoint(
@@ -158,6 +201,18 @@ function parseProgressCheckpoint(text: string): ProgressCheckpoint | null {
   return isProgressCheckpoint(parsed) ? parsed : null;
 }
 
+function parseProgressCheckpointPart(text: string): readonly CensusVehicle[] | null {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+
+  return isProgressCheckpointVehiclePart(parsed) ? parsed : null;
+}
+
 export function readProgressCheckpoint(
   bucket: HandoffBucket,
   day: typeof IngestionDay.Type,
@@ -174,6 +229,35 @@ export function readProgressCheckpoint(
 
     if (!text) return null;
 
-    return parseProgressCheckpoint(text);
+    const manifest = parseProgressCheckpoint(text);
+
+    if (!manifest) return null;
+
+    const partCount = manifest.vehicleParts ?? 0;
+
+    if (partCount === 0) return manifest;
+
+    const vehicles: CensusVehicle[] = [...manifest.vehicles];
+
+    for (let index = 0; index < partCount; index += 1) {
+      const partObj = yield* bucket.get(progressCheckpointPartKey(day, source, index));
+
+      if (!partObj) return null;
+
+      const partText = yield* partObj.text();
+
+      if (!partText) return null;
+
+      const partVehicles = parseProgressCheckpointPart(partText);
+
+      if (!partVehicles) return null;
+
+      for (const vehicle of partVehicles) vehicles.push(vehicle);
+    }
+
+    return {
+      ...manifest,
+      vehicles,
+    } satisfies ProgressCheckpoint;
   }).pipe(Effect.provide(RuntimeContext.phantom));
 }
