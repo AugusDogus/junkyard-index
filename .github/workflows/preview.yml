@@ -44,6 +44,19 @@ jobs:
         run: |
           bun -e '
           const base = process.env.PREVIEW_URL;
+          // Brand-new *.workers.dev routes can take a few seconds to propagate at the edge.
+          let ready = false;
+          for (let attempt = 1; attempt <= 20; attempt += 1) {
+            const res = await fetch(base + "/", { redirect: "manual" });
+            if (res.status === 200 && res.headers.get("x-robots-tag")?.includes("noindex")) {
+              console.log(`Preview edge ready on attempt ${attempt}`);
+              ready = true;
+              break;
+            }
+            console.log(`Waiting for workers.dev propagation (attempt ${attempt}: HTTP ${res.status})`);
+            await Bun.sleep(3000);
+          }
+          if (!ready) throw new Error("Preview URL did not become ready in time.");
           for (const path of ["/", "/search", "/pricing", "/api/dashboard/search?q=Civic"]) {
             const res = await fetch(base + path, { redirect: "manual" });
             console.log(res.status, path, "x-robots-tag=" + (res.headers.get("x-robots-tag") ?? ""));
