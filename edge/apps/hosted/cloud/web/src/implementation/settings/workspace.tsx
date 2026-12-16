@@ -87,6 +87,7 @@ let cachedSettings: { readonly state: SettingsState; readonly at: number } | nul
 let inflightSettings: Promise<SettingsLoadState> | null = null;
 
 function setCachedSettings(state: SettingsState) {
+  if (!("document" in globalThis)) return;
   cachedSettings = { state, at: Date.now() };
   syncLocationStorage(state.location);
 }
@@ -96,6 +97,8 @@ function clearCachedSettings() {
 }
 
 function readCachedSettings(): SettingsLoadState | null {
+  if (!("document" in globalThis)) return null;
+
   if (!cachedSettings || Date.now() - cachedSettings.at > SETTINGS_CACHE_TTL_MS) return null;
 
   return { kind: "ready", state: cachedSettings.state };

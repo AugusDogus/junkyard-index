@@ -16,7 +16,8 @@
     "typecheck": "tsc --noEmit",
     "judge:saved-searches": "bun scripts/judge-saved-searches.ts",
     "judge:paid-controls": "bun scripts/judge-paid-controls.ts",
-    "judge:ui-states": "bun scripts/judge-ui-states.ts"
+    "judge:ui-states": "bun scripts/judge-ui-states.ts",
+    "judge:ui-sheets": "bun scripts/judge-ui-states.ts --sheets .ui-sheets"
   },
   "dependencies": {
     "@effect/atom-react": "4.1.4",

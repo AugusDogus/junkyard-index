@@ -91,7 +91,7 @@ export function GuestResults({
     const reason = problem?.reason;
 
     return (
-      <section role="alert">
+      <section role="alert" className="guest-results-empty">
         <h2>
           {reason === "parameters"
             ? "This search could not be run"
@@ -102,8 +102,14 @@ export function GuestResults({
             ? (problem?.detail ?? "Check the search terms and filters, then try again.")
             : "Your filters are preserved. Try the search again in a moment."}
         </p>
-        {reason !== "parameters" && <button onClick={retry}>Try again</button>}
-        <a href="/junkyards">Browse yards</a>
+        <div className="guest-empty-actions">
+          {reason !== "parameters" && (
+            <button type="button" onClick={retry}>
+              Try again
+            </button>
+          )}
+          <a href="/junkyards">Browse yards</a>
+        </div>
       </section>
     );
   }

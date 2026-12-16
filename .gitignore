@@ -65,3 +65,5 @@ yarn-error.log*
 /edge/**/.astro/
 /.rewrite-evidence/
 /edge/apps/hosted/cloud/.generated/
+/edge/apps/hosted/cloud/web/.ui-sheets/
+/edge/test-results/
