@@ -7,6 +7,27 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Metric-matched fallbacks computed via Next.js's next/font/local
+ * getFallbackMetricsFromFontFile algorithm (letter-frequency weighted width
+ * ratio against Arial/Liberation Sans) to prevent font-swap CLS. */
+@font-face {
+  font-family: "Geist Fallback";
+  src: local("Arial"), local("Liberation Sans");
+  ascent-override: 94.56%;
+  descent-override: 27.76%;
+  line-gap-override: 0%;
+  size-adjust: 106.28%;
+}
+
+@font-face {
+  font-family: "Ioskeley Mono Fallback";
+  src: local("Arial"), local("Liberation Sans");
+  ascent-override: 73.39%;
+  descent-override: 16.73%;
+  line-gap-override: 4.94%;
+  size-adjust: 131.49%;
+}
+
 @font-face {
   font-family: "Ioskeley Mono";
   src: url("../fonts/ioskeley-mono/IoskeleyMono-Regular.woff2") format("woff2");

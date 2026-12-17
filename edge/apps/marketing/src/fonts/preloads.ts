@@ -1,4 +1,3 @@
-import medium from "./ioskeley-mono/IoskeleyMono-Medium.woff2?url";
-import regular from "./ioskeley-mono/IoskeleyMono-Regular.woff2?url";
+import geistLatin from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url";
 
-export const brandFontUrls = [medium, regular] as const;
+export const brandFontUrls = [geistLatin] as const;
