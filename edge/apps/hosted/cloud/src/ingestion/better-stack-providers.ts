@@ -8,6 +8,7 @@ import { Effect, Schema } from "effect";
 const BETTER_STACK_API_URL = "https://uptime.betterstack.com/api/v2";
 const PING_TIMEOUT_MS = 5_000;
 const API_TIMEOUT_MS = 10_000;
+const MAX_REPORT_PAGES = 20;
 
 export const DEFAULT_BETTER_STACK_STATUS_PAGE_ID = 239393;
 
@@ -56,7 +57,27 @@ const StatusReport = Schema.Struct({
 
 const ReportList = Schema.Struct({
   data: Schema.Array(StatusReport),
+  pagination: Schema.optionalKey(
+    Schema.Struct({
+      next: Schema.NullOr(Schema.String),
+    }),
+  ),
 });
+
+function nextReportPagePath(nextUrl: string | null | undefined): string | null {
+  if (!nextUrl) return null;
+
+  try {
+    const parsed = new URL(nextUrl);
+    const base = new URL(BETTER_STACK_API_URL);
+
+    if (parsed.origin !== base.origin || !parsed.pathname.startsWith(base.pathname)) return null;
+
+    return `${parsed.pathname.slice(base.pathname.length)}${parsed.search}`;
+  } catch {
+    return null;
+  }
+}
 
 export class BetterStackReportError extends Schema.TaggedError<BetterStackReportError>()(
   "BetterStackReportError",
@@ -179,28 +200,38 @@ export function reportBetterStackProvider(params: {
     const reportsPath = `/status-pages/${statusPageId}/status-reports`;
     const resourceId = String(provider.resourceId);
 
-    const listResponse = yield* apiFetch(`${reportsPath}?per_page=50`);
+    const allReports: (typeof StatusReport.Type)[] = [];
+    let nextPath: string | null = `${reportsPath}?per_page=50`;
 
-    const rawReportsText = yield* Effect.tryPromise({
-      try: () => listResponse.text(),
-      catch: (cause) =>
-        new BetterStackReportError({
-          message: `Better Stack GET ${reportsPath}?per_page=50 failed to read body while reporting ${name}: ${cause instanceof Error ? cause.message : String(cause)}`,
-        }),
-    });
+    for (let page = 0; page < MAX_REPORT_PAGES && nextPath !== null; page += 1) {
+      const currentPath: string = nextPath;
+      const listResponse = yield* apiFetch(currentPath);
 
-    const reports = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ReportList))(
-      rawReportsText,
-    ).pipe(
-      Effect.mapError(
-        (error) =>
+      const rawReportsText = yield* Effect.tryPromise({
+        try: () => listResponse.text(),
+        catch: (cause) =>
           new BetterStackReportError({
-            message: `Better Stack status reports payload invalid while reporting ${name}: ${String(error)}`,
+            message: `Better Stack GET ${currentPath} failed to read body while reporting ${name}: ${cause instanceof Error ? cause.message : String(cause)}`,
           }),
-      ),
-    );
+      });
 
-    const open = reports.data.find((report) =>
+      const reports = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ReportList))(
+        rawReportsText,
+      ).pipe(
+        Effect.mapError(
+          (error) =>
+            new BetterStackReportError({
+              message: `Better Stack status reports payload invalid while reporting ${name}: ${String(error)}`,
+            }),
+        ),
+      );
+
+      allReports.push(...reports.data);
+      const candidateNext = nextReportPagePath(reports.pagination?.next);
+      nextPath = candidateNext && candidateNext !== currentPath ? candidateNext : null;
+    }
+
+    const openReports = allReports.filter((report) =>
       report.attributes.affected_resources.some(
         (resource) =>
           String(resource.status_page_resource_id) === resourceId && resource.status === "degraded",
@@ -208,7 +239,7 @@ export function reportBetterStackProvider(params: {
     );
 
     if (params.state === "retrying") {
-      if (open) return;
+      if (openReports.length > 0) return;
 
       const createResponse = yield* apiFetch(reportsPath, {
         method: "POST",
@@ -226,17 +257,17 @@ export function reportBetterStackProvider(params: {
       return;
     }
 
-    if (!open) return;
+    for (const open of openReports) {
+      const resolveResponse = yield* apiFetch(`${reportsPath}/${String(open.id)}/status-updates`, {
+        method: "POST",
+        body: JSON.stringify({
+          message: `${name} inventory updated successfully.`,
+          notify_subscribers: false,
+          affected_resources: [{ status_page_resource_id: resourceId, status: "resolved" }],
+        }),
+      });
 
-    const resolveResponse = yield* apiFetch(`${reportsPath}/${String(open.id)}/status-updates`, {
-      method: "POST",
-      body: JSON.stringify({
-        message: `${name} inventory updated successfully.`,
-        notify_subscribers: false,
-        affected_resources: [{ status_page_resource_id: resourceId, status: "resolved" }],
-      }),
-    });
-
-    yield* Effect.promise(() => resolveResponse.text());
+      yield* Effect.promise(() => resolveResponse.text());
+    }
   });
 }

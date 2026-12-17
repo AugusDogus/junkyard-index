@@ -208,3 +208,89 @@ test("reportBetterStackProvider skips sources not configured in BETTERSTACK_PROV
 
   expect(requests).toHaveLength(0);
 });
+
+test("reportBetterStackProvider paginates status reports so retrying does not duplicate and published resolves all open reports", async () => {
+  const providers: BetterStackProvidersMap = {
+    northwest: { resourceId: 9058048 },
+  };
+
+  const makePaginatedFetch = () =>
+    fakeFetch((req) => {
+      if (req.method === "GET" && req.url.endsWith("/status-reports?per_page=50")) {
+        return Response.json({
+          data: [
+            {
+              id: "1001",
+              attributes: {
+                affected_resources: [{ status_page_resource_id: "9058048", status: "resolved" }],
+              },
+            },
+          ],
+          pagination: {
+            next: "https://uptime.betterstack.com/api/v2/status-pages/239393/status-reports?page=2&per_page=50",
+          },
+        });
+      }
+
+      if (req.method === "GET" && req.url.endsWith("/status-reports?page=2&per_page=50")) {
+        return Response.json({
+          data: [
+            {
+              id: "2001",
+              attributes: {
+                affected_resources: [{ status_page_resource_id: "9058048", status: "degraded" }],
+              },
+            },
+            {
+              id: "2002",
+              attributes: {
+                affected_resources: [{ status_page_resource_id: "9058048", status: "degraded" }],
+              },
+            },
+          ],
+          pagination: { next: null },
+        });
+      }
+
+      return Response.json({ data: { id: "3000" } }, { status: 201 });
+    });
+
+  const retryRun = makePaginatedFetch();
+
+  await Effect.runPromise(
+    reportBetterStackProvider({
+      providers,
+      apiToken: "bs-secret-token",
+      statusPageId: 239393,
+      source: "northwest",
+      state: "retrying",
+      fetchImpl: retryRun.fetchImpl,
+    }),
+  );
+
+  expect(retryRun.requests).toHaveLength(2);
+  expect(retryRun.requests.every((req) => req.method === "GET")).toBe(true);
+
+  const publishRun = makePaginatedFetch();
+
+  await Effect.runPromise(
+    reportBetterStackProvider({
+      providers,
+      apiToken: "bs-secret-token",
+      statusPageId: 239393,
+      source: "northwest",
+      state: "published",
+      fetchImpl: publishRun.fetchImpl,
+    }),
+  );
+
+  expect(publishRun.requests).toHaveLength(4);
+  expect(publishRun.requests[2]).toMatchObject({
+    url: "https://uptime.betterstack.com/api/v2/status-pages/239393/status-reports/2001/status-updates",
+    method: "POST",
+  });
+  expect(publishRun.requests[3]).toMatchObject({
+    url: "https://uptime.betterstack.com/api/v2/status-pages/239393/status-reports/2002/status-updates",
+    method: "POST",
+  });
+});
