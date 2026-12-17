@@ -113,25 +113,22 @@ export const YardDirectory = memo(function YardDirectory({
                   className="focus-visible:after:outline-focus block w-full px-4 pt-3 pb-1 text-left outline-none after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-solid"
                 >
                   <span className="block min-w-0">
-                    <span
-                      className={cn(
-                        "block truncate text-[0.9375rem] font-medium",
-                        selected === yard && "text-signal",
-                      )}
-                      title={yard.name}
-                    >
-                      {yard.name}
+                    <span className="flex items-baseline justify-between gap-2">
+                      <span
+                        className={cn(
+                          "min-w-0 truncate text-[0.9375rem] font-semibold",
+                          selected === yard && "text-signal",
+                        )}
+                        title={yard.name}
+                      >
+                        {yard.name}
+                      </span>
+                      <span className="bg-paper-2 border-rule text-ink font-mono shrink-0 border px-1.5 py-0.5 text-xs font-medium whitespace-nowrap tabular-nums">
+                        {yard.vehicleCount.toLocaleString("en-US")}
+                      </span>
                     </span>
-                    <span className="text-ink-3 mt-0.5 flex items-center justify-between gap-3 text-sm">
-                      <span className="min-w-0 truncate">
-                        {yard.city}, {yard.state}
-                      </span>
-                      <span className="text-ink shrink-0 whitespace-nowrap">
-                        <span className="font-medium">
-                          {yard.vehicleCount.toLocaleString("en-US")}
-                        </span>{" "}
-                        {yard.vehicleCount === 1 ? "vehicle" : "vehicles"}
-                      </span>
+                    <span className="text-ink-2 mt-0.5 block truncate text-sm">
+                      {yard.city}, {yard.state}
                     </span>
                   </span>
                 </button>

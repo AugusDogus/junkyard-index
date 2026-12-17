@@ -32,6 +32,14 @@ function savedNearby() {
   return nearby;
 }
 
+const QUICK_SEARCHES = [
+  "Honda Civic",
+  "Ford F-150",
+  "Toyota Tacoma",
+  "BMW 3 Series",
+  "Jeep Cherokee",
+] as const;
+
 export function HomeSearchHero() {
   const [query, setQuery] = useState("");
 
@@ -53,12 +61,9 @@ export function HomeSearchHero() {
         <label htmlFor="home-search" className="sr-only">
           Search by year, make, model, or VIN
         </label>
-        <div className="has-[input:focus-visible]:outline-focus flex h-12 min-w-0 items-stretch has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-3 has-[input:focus-visible]:outline-solid">
-          <div className="border-rule-strong bg-paper-3 flex min-w-0 flex-1 items-center gap-1 border border-r-0 px-1">
-            <Search
-              className="text-ink-2 ml-2 hidden size-5 shrink-0 sm:block"
-              aria-hidden="true"
-            />
+        <div className="has-[input:focus-visible]:outline-focus flex h-14 min-w-0 items-stretch has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-3 has-[input:focus-visible]:outline-solid">
+          <div className="border-rule-strong bg-paper-3 flex min-w-0 flex-1 items-center gap-2 border border-r-0 px-3">
+            <Search className="text-ink-3 hidden size-5 shrink-0 sm:block" aria-hidden="true" />
             <input
               id="home-search"
               name="q"
@@ -70,18 +75,21 @@ export function HomeSearchHero() {
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
-              placeholder="Year, make, model or VIN"
+              placeholder="Try “2008 Honda Civic”, “F-150”, or a 17-digit VIN"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              className="placeholder:text-ink-3 h-10 min-w-0 flex-1 border-0 bg-transparent px-2 text-base outline-none [&::-webkit-search-cancel-button]:hidden"
+              className="placeholder:text-ink-3 text-ink h-full min-w-0 flex-1 border-0 bg-transparent px-1 text-base outline-none [&::-webkit-search-cancel-button]:hidden"
             />
           </div>
-          <button type="submit" className={primary + " h-auto px-3 sm:px-6"}>
+          <button
+            type="submit"
+            className={primary + " h-auto px-5 text-base font-semibold sm:px-8"}
+          >
             Search
           </button>
         </div>
       </form>
-      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">
+      <div className="mt-3.5 flex flex-wrap items-center gap-2">
         <a
           href={nearby}
           onClick={(event) => {
@@ -93,13 +101,22 @@ export function HomeSearchHero() {
               window.location.assign(href);
             }
           }}
-          className="text-signal inline-flex min-h-11 items-center font-medium underline underline-offset-4"
+          className="board-step border-signal text-signal hover:bg-paper-2 inline-flex min-h-9 items-center border px-3 py-1.5 text-sm font-semibold"
         >
           New near me
         </a>
-        <span className="text-ink-2 text-sm text-pretty">
-          This week’s arrivals within 50 miles. Choose a ZIP or use your saved location.
+        <span className="text-ink-3 hidden text-xs sm:inline" aria-hidden="true">
+          Popular:
         </span>
+        {QUICK_SEARCHES.map((term) => (
+          <a
+            key={term}
+            href={"/search?q=" + encodeURIComponent(term)}
+            className="board-step border-rule bg-paper-2 text-ink-2 hover:border-rule-strong hover:text-ink inline-flex min-h-9 items-center border px-3 py-1.5 text-sm font-medium"
+          >
+            {term}
+          </a>
+        ))}
       </div>
     </div>
   );

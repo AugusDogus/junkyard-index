@@ -13,37 +13,39 @@
   --text-lead: clamp(1rem, 0.25vw + 0.9rem, 1.125rem);
   --color-error: oklch(52% 0.19 27);
   --color-success: oklch(50% 0.12 150);
-  --color-paper: #f2f3ed;
-  --color-paper-2: #e7e9e0;
-  --color-paper-3: #fafbf6;
+  --color-paper: #f4f5f0;
+  --color-paper-2: #eaede4;
+  --color-paper-3: #fcfcf9;
   --color-ink: #111410;
-  --color-ink-2: #353a31;
-  --color-ink-3: #5c6356;
+  --color-ink-2: #363c32;
+  --color-ink-3: #596153;
   --color-rule: #d5d9cd;
-  --color-rule-strong: #7a8173;
+  --color-rule-strong: #808878;
   --color-ink-rule: #555b50;
-  --color-signal: #4a6a1d;
+  --color-signal: #3e6014;
   --color-signal-fill: #111410;
-  --color-signal-ink: #f2f3ed;
-  --color-signal-fill-hover: #2f352c;
+  --color-signal-ink: #f4f5f0;
+  --color-signal-fill-hover: #2c3329;
   --color-figure: #d6edaf;
   /* Stale data: a muted amber, outlined, never the lime of live marks. */
   --color-warning: #8a5c00;
-  --color-board-warning: #d9a650;
-  --color-focus: #4a6a1d;
-  --color-board: #161a14;
-  --color-board-ink: #e6e9de;
-  --color-board-2: #1e231c;
-  --color-board-muted: #a7afa0;
-  --color-board-rule: #2c3229;
+  --color-board-warning: #e0ad58;
+  --color-focus: #3e6014;
+  --color-board: #141812;
+  --color-board-ink: #f1f3ec;
+  --color-board-2: #1c2219;
+  --color-board-muted: #b6bea9;
+  --color-board-rule: #2d342a;
   --color-scrim: oklch(8% 0.01 130 / 0.25);
-  --font-display: var(--font-brand), ui-monospace, monospace;
-  --font-body: var(--font-display);
-  --font-outlier: var(--font-body);
+  --font-sans: var(--font-brand-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: var(--font-brand), ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: var(--font-sans);
+  --font-body: var(--font-sans);
+  --font-outlier: var(--font-mono);
   --radius-card: 0;
   --radius-pill: 999px;
   --shadow-card: 0 16px 32px -20px oklch(8% 0.01 130 / 0.5);
-  --tracking-display: -0.045em;
+  --tracking-display: -0.025em;
 }
 :root {
   color-scheme: light;
@@ -76,32 +78,32 @@
   --z-tooltip: 600;
   --rule-hair: 1px;
   --rule-bar: 1px;
-  --display-weight: 500;
+  --display-weight: 600;
 }
 /* Night: the warm green-black page. The primary action is the off-white
  * plate with dark text; the pale lime marks focus, links on hover and live
  * figures. */
 .dark {
   color-scheme: dark;
-  --color-paper: #111410;
-  --color-paper-2: #1a1e18;
-  --color-paper-3: #151914;
-  --color-ink: #e6e9de;
-  --color-ink-2: #c3c9b8;
-  --color-ink-3: #969d90;
-  --color-rule: #2c3229;
-  --color-rule-strong: #646b5f;
-  --color-ink-rule: #555b50;
+  --color-paper: #0e110d;
+  --color-paper-2: #161b14;
+  --color-paper-3: #1c2219;
+  --color-ink: #f1f3ec;
+  --color-ink-2: #c6ccb9;
+  --color-ink-3: #97a08f;
+  --color-rule: #2a3127;
+  --color-rule-strong: #535d4e;
+  --color-ink-rule: #4b5446;
   --color-signal: #d6edaf;
-  --color-signal-fill: #e6e9de;
-  --color-signal-ink: #111410;
+  --color-signal-fill: #f1f3ec;
+  --color-signal-ink: #0e110d;
   --color-signal-fill-hover: #ffffff;
   --color-error: #ffb5a7;
-  --color-warning: #d9a650;
+  --color-warning: #e0ad58;
   --color-focus: #d6edaf;
-  --color-board: #181c16;
-  --color-board-2: #20251e;
-  --color-board-rule: #343a31;
+  --color-board: #141812;
+  --color-board-2: #1c2219;
+  --color-board-rule: #323a2f;
   --color-scrim: oklch(4% 0.01 130 / 0.5);
   --shadow-card: 0 16px 32px -20px oklch(2% 0.01 130 / 0.9);
 }

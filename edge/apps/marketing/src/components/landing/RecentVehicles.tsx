@@ -4,7 +4,6 @@ import useEmblaCarousel from "embla-carousel-react";
 import { useInView } from "./use-in-view.ts";
 import { useEffect, useRef, useState } from "react";
 import { ArrivalPhoto } from "./ArrivalPhoto.tsx";
-import { outline } from "./buttons.ts";
 
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 
@@ -96,23 +95,25 @@ export function RecentVehicles({
       ref={ref}
       aria-labelledby="recent-vehicles-title"
       aria-roledescription="carousel"
-      className="bg-board text-board-ink border-rule-strong border-y py-14 sm:py-20"
+      className="bg-board text-board-ink border-rule-strong border-y py-12 sm:py-16"
     >
       <div className="shell">
-        <div className="mb-8 flex items-end justify-between gap-6">
-          <h2 id="recent-vehicles-title" className="text-section leading-[1.02] font-medium">
-            Recently indexed vehicles
-          </h2>
+        <div className="mb-7 flex items-end justify-between gap-6">
+          <div>
+            <h2 id="recent-vehicles-title" className="text-section leading-[1.06] font-semibold">
+              Recently indexed vehicles
+            </h2>
+            <p className="text-board-muted mt-1.5 text-sm">
+              Fresh arrivals pulled from yard inventory feeds.
+            </p>
+          </div>
           {!reducedMotion && vehicles.length > 1 && (
             <button
               type="button"
               onClick={() => setPaused(!paused)}
               aria-label={paused ? "Play recent vehicles" : "Pause recent vehicles"}
               aria-pressed={paused}
-              className={
-                outline +
-                " border-board-rule text-board-ink hover:bg-board-ink hover:text-board focus-visible:outline-figure size-12 [&_svg]:size-4"
-              }
+              className="board-step border-board-rule bg-board-2 text-board-ink hover:border-board-ink focus-visible:outline-figure inline-flex size-11 shrink-0 cursor-pointer items-center justify-center border outline-none active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid [&_svg]:size-4"
             >
               {paused ? <Play /> : <Pause />}
             </button>
@@ -154,9 +155,9 @@ export function RecentVehicles({
                     className="board-step border-board-rule hover:bg-board-2 focus-visible:outline-figure group flex min-w-0 flex-[0_0_16rem] flex-col border-y border-r outline-none focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-solid sm:flex-[0_0_19rem]"
                   >
                     <ArrivalPhoto key={vehicle.imageUrl} src={vehicle.imageUrl} />
-                    <div className="flex min-w-0 flex-1 flex-col gap-1 p-4">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5 p-4">
                       <p className="flex items-start justify-between gap-3">
-                        <span className="line-clamp-2 text-base leading-snug font-medium">
+                        <span className="line-clamp-2 text-base leading-snug font-semibold">
                           {title}
                         </span>
                         <ArrowUpRight
@@ -168,15 +169,15 @@ export function RecentVehicles({
                         {vehicle.city}, {vehicle.state}
                       </p>
                       {vehicle.lastChecked && (
-                        <p className="border-board-warning text-board-warning self-start border px-1.5 py-0.5 text-xs font-medium">
+                        <p className="border-board-warning text-board-warning font-mono self-start border px-1.5 py-0.5 text-[11px] font-medium">
                           {vehicle.lastChecked}
                         </p>
                       )}
-                      <p className="text-board-muted mt-auto pt-2 text-sm">
-                        Indexed{" "}
+                      <p className="text-board-muted mt-auto flex items-baseline justify-between gap-2 pt-3 text-xs">
+                        <span>Indexed</span>
                         <time
                           dateTime={vehicle.indexedAt}
-                          className="text-figure text-2xl leading-none font-medium tracking-[-0.03em]"
+                          className="text-figure font-mono text-lg leading-none font-medium tabular-nums"
                         >
                           {new Date(vehicle.indexedAt).toLocaleDateString("en-US", {
                             month: "short",

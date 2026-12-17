@@ -136,12 +136,14 @@ function PlanCard({
             : "border-rule-strong bg-paper-3 dark:bg-paper border")
         }
       >
-        <Heading className="text-title leading-tight font-medium">{plan.name}</Heading>
-        <p className={"mt-2 min-h-12 text-sm text-pretty " + muted}>{plan.description}</p>
-        <p className="mt-8 flex items-baseline gap-2">
+        <Heading className="text-title leading-tight font-semibold">{plan.name}</Heading>
+        <p className={"mt-2 min-h-12 text-sm leading-relaxed text-pretty " + muted}>
+          {plan.description}
+        </p>
+        <p className="mt-6 flex items-baseline gap-2">
           <span
             className={
-              "text-[3.25rem] leading-none font-medium tracking-[-0.04em] " +
+              "font-mono text-[3rem] leading-none font-medium tracking-[-0.03em] tabular-nums " +
               (featured ? "text-figure" : "")
             }
           >
@@ -149,8 +151,8 @@ function PlanCard({
           </span>
           <span className={"text-sm " + muted}>/ month</span>
         </p>
-        <p className={"mt-3 text-sm " + muted}>{amount.detail}</p>
-        <div className="mt-8">
+        <p className={"mt-2.5 text-sm " + muted}>{amount.detail}</p>
+        <div className="mt-6">
           {action.kind === "link" ? (
             <a
               href={action.href}

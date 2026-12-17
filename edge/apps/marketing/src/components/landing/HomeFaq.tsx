@@ -83,19 +83,21 @@ export function HomeFaq() {
   return (
     <section
       aria-labelledby="home-faq-title"
-      className="shell grid gap-10 py-24 sm:py-36 lg:grid-cols-12 lg:gap-8"
+      className="shell border-rule grid gap-8 border-t py-14 sm:py-20 lg:grid-cols-12 lg:gap-8"
     >
-      <h2
-        id="home-faq-title"
-        className="text-section leading-[1.02] font-medium lg:sticky lg:top-28 lg:col-span-4 lg:self-start"
-      >
-        Frequently asked questions
-      </h2>
+      <div className="lg:sticky lg:top-28 lg:col-span-4 lg:self-start">
+        <h2 id="home-faq-title" className="text-section leading-[1.06] font-semibold">
+          Frequently asked questions
+        </h2>
+        <p className="text-ink-2 mt-2.5 text-sm leading-relaxed">
+          How inventory indexing, search limits, and arrival alerts work.
+        </p>
+      </div>
       <div className="border-rule-strong border-t lg:col-span-8">
         {FAQ_ITEMS.map(({ question, answer }) => (
           <details key={question} className="group border-rule border-b">
-            <summary className="board-step hover:text-signal focus-visible:outline-focus flex w-full list-none items-center justify-between gap-6 py-6 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid sm:py-7 [&::-webkit-details-marker]:hidden">
-              <h3 className="text-title leading-tight font-medium tracking-[-0.02em]">
+            <summary className="board-step hover:text-signal focus-visible:outline-focus flex w-full cursor-pointer list-none items-center justify-between gap-6 py-5 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid [&::-webkit-details-marker]:hidden">
+              <h3 className="text-title leading-snug font-semibold tracking-[-0.015em]">
                 {question}
               </h3>
               <span
@@ -106,7 +108,7 @@ export function HomeFaq() {
                 <Minus className="hidden size-4 group-open:block" />
               </span>
             </summary>
-            <div className="text-ink-2 max-w-[65ch] pr-12 pb-8 text-base leading-relaxed text-pretty">
+            <div className="text-ink-2 max-w-[65ch] pr-12 pb-6 text-base leading-relaxed text-pretty">
               {answer}
             </div>
           </details>
