@@ -43,6 +43,17 @@ test("creates a single-node PS-5 branch from the newest successful backup and pr
         name: "pr-961",
         state: pollCount >= 3 ? "ready" : "pending",
         ready: pollCount >= 3,
+        production: true,
+      });
+    }
+
+    if (method === "POST" && url.endsWith("/branches/pr-961/demote")) {
+      return Response.json({
+        id: "br961",
+        name: "pr-961",
+        state: "ready",
+        ready: true,
+        production: false,
       });
     }
 
@@ -109,6 +120,12 @@ test("creates a single-node PS-5 branch from the newest successful backup and pr
     cluster_size: "PS_5_AWS_ARM",
     replicas: 0,
   });
+
+  const demoteCall = calls.find(
+    (call) => call.method === "POST" && call.url.endsWith("/branches/pr-961/demote"),
+  );
+
+  expect(demoteCall).toBeDefined();
 
   const roleCall = calls.find(
     (call) => call.method === "POST" && call.url.endsWith("/branches/pr-961/roles"),

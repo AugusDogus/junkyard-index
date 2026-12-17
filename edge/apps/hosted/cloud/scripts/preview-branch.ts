@@ -13,6 +13,7 @@ const BranchResponse = Schema.Struct({
   name: Schema.NonEmptyString,
   ready: Schema.Boolean,
   state: Schema.String,
+  production: Schema.optional(Schema.Boolean),
 });
 
 const BackupListResponse = Schema.Struct({
@@ -213,6 +214,20 @@ export async function ensurePreviewBranch(
   }
 
   log(`PlanetScale branch ${branch} is ready (id=${branchState.id}).`);
+
+  if (branchState.production) {
+    log(`Demoting restored preview branch ${branch} from production to development...`);
+
+    const demoteRes = await request(`${branchUrl}/demote`, { method: "POST" });
+
+    if (!demoteRes.ok) {
+      throw new Error(
+        `Failed to demote PlanetScale branch ${branch}: HTTP ${demoteRes.status} ${await readErrorBody(demoteRes)}`,
+      );
+    }
+
+    branchState = Schema.decodeUnknownSync(BranchResponse)(await demoteRes.json());
+  }
 
   const rolesRes = await request(`${branchUrl}/roles`);
 
