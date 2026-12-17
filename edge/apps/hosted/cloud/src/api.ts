@@ -37,6 +37,7 @@ import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
 
 import { Api } from "./infrastructure/api-worker.ts";
+import { deserializeRequest, serializeResponse } from "./infrastructure/rpc-http.ts";
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
 import { readDirectorySitemap } from "./directory-sitemap.ts";
 import { readCarSitemap } from "./car-sitemap.ts";
@@ -382,6 +383,25 @@ export default Api.make(
               HttpServerResponse.toWeb(response, { withoutBody: request.method === "HEAD" }),
             ),
           ),
+        readInventoryBuffered: (wire) => {
+          const request = deserializeRequest(wire);
+
+          return handle("marketing").pipe(
+            Effect.tapCause(reportFailure("api.read")),
+            Effect.provideService(
+              HttpServerRequest.HttpServerRequest,
+              HttpServerRequest.fromWeb(request),
+            ),
+            Effect.flatMap((response) =>
+              Effect.promise(() =>
+                serializeResponse(
+                  HttpServerResponse.toWeb(response, { withoutBody: wire.method === "HEAD" }),
+                  { withoutBody: wire.method === "HEAD" },
+                ),
+              ),
+            ),
+          );
+        },
       }),
     };
   }).pipe(Effect.provide(Cloudflare.Workers.CronEventSourceLive)),

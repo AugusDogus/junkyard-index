@@ -13,6 +13,7 @@ export const MAX_CHECKPOINT_ATTEMPTS_PER_DAY = 48;
 export const MARATHON_CHECKPOINT_ATTEMPTS = 10;
 export const RETRY_DELAY_MS = 2 * 60 * 60 * 1000;
 export const CHECKPOINT_RESUME_DELAY_MS = 15 * 1000;
+export const MAX_CHECKPOINT_COOLDOWN_MS = 60 * 60 * 1000;
 export const IN_FLIGHT_CONFLICT_WINDOW_MS = 20 * 60 * 1000;
 export const CHECKPOINT_RESUME_ERROR = "Pass soft deadline reached; checkpoint saved for resume.";
 
@@ -65,12 +66,37 @@ function isCheckpointResume(day: IngestionSourceDay): boolean {
   );
 }
 
-function retryAt(day: IngestionSourceDay): number {
+function sharedGroupCooldownCounts(
+  days: readonly IngestionSourceDay[],
+): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+
+  for (const day of days) {
+    if (
+      day.published ||
+      day.validationRejected ||
+      day.attempts >= maxAttemptsFor(day) ||
+      parseCheckpointCooldownMs(day.lastError) === null
+    )
+      continue;
+    const group = sharedOriginGroup(day.source);
+
+    if (group !== null) counts.set(group, (counts.get(group) ?? 0) + 1);
+  }
+
+  return counts;
+}
+
+function retryAt(day: IngestionSourceDay, groupCooldownCount = 1): number {
   const cooldownMs = parseCheckpointCooldownMs(day.lastError);
 
   const delay =
     cooldownMs !== null
-      ? Math.max(CHECKPOINT_RESUME_DELAY_MS, cooldownMs)
+      ? Math.min(
+          MAX_CHECKPOINT_COOLDOWN_MS,
+          Math.max(CHECKPOINT_RESUME_DELAY_MS, cooldownMs) *
+            (groupCooldownCount > 1 ? 2 ** Math.min(3, groupCooldownCount - 1) : 1),
+        )
       : day.lastError === CHECKPOINT_RESUME_ERROR
         ? CHECKPOINT_RESUME_DELAY_MS
         : RETRY_DELAY_MS;
@@ -130,20 +156,27 @@ export function dueSources(params: {
   readonly nowMs: number;
 }): readonly IngestionSource[] {
   const bySource = new Map(params.days.map((day) => [day.source, day]));
+  const cooldownCounts = sharedGroupCooldownCounts(params.days);
   const activeSharedGroups = new Set<string>();
 
   for (const day of params.days) {
-    if (
-      !day.published &&
-      !day.validationRejected &&
+    if (day.published || day.validationRejected) continue;
+    const group = sharedOriginGroup(day.source);
+
+    if (group === null) continue;
+
+    const inFlight =
       day.lastStartedAt !== null &&
       day.lastCompletedAt === null &&
-      params.nowMs - day.lastStartedAt < IN_FLIGHT_CONFLICT_WINDOW_MS
-    ) {
-      const group = sharedOriginGroup(day.source);
+      params.nowMs - day.lastStartedAt < IN_FLIGHT_CONFLICT_WINDOW_MS;
 
-      if (group !== null) activeSharedGroups.add(group);
-    }
+    const inCooldown =
+      day.lastCompletedAt !== null &&
+      day.attempts < maxAttemptsFor(day) &&
+      parseCheckpointCooldownMs(day.lastError) !== null &&
+      params.nowMs < retryAt(day, cooldownCounts.get(group) ?? 1);
+
+    if (inFlight || inCooldown) activeSharedGroups.add(group);
   }
 
   const priorityOf = (day: IngestionSourceDay | undefined): number => {
@@ -169,7 +202,9 @@ export function dueSources(params: {
       if (day.published || day.validationRejected || day.attempts >= maxAttemptsFor(day))
         return false;
 
-      return day.lastCompletedAt !== null && params.nowMs >= retryAt(day);
+      const groupCount = group !== null ? (cooldownCounts.get(group) ?? 1) : 1;
+
+      return day.lastCompletedAt !== null && params.nowMs >= retryAt(day, groupCount);
     })
     .sort((left, right) => {
       const leftDay = bySource.get(left);
@@ -284,6 +319,7 @@ export function nextRetryAt(params: {
   readonly pausedSources: ReadonlySet<string>;
 }): number | null {
   const bySource = new Map(params.days.map((day) => [day.source, day]));
+  const cooldownCounts = sharedGroupCooldownCounts(params.days);
   const times: number[] = [];
 
   for (const source of params.enabledSources) {
@@ -296,8 +332,12 @@ export function nextRetryAt(params: {
       !day.validationRejected &&
       day.attempts < maxAttemptsFor(day) &&
       day.lastCompletedAt !== null
-    )
-      times.push(retryAt(day));
+    ) {
+      const group = sharedOriginGroup(source);
+      const groupCount = group !== null ? (cooldownCounts.get(group) ?? 1) : 1;
+
+      times.push(retryAt(day, groupCount));
+    }
   }
 
   return times.length === 0 ? null : Math.min(...times);

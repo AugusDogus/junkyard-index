@@ -10,6 +10,7 @@ import {
   MARATHON_CHECKPOINT_ATTEMPTS,
   MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
+  MAX_CHECKPOINT_COOLDOWN_MS,
   nextRetryAt,
   parseEnabledSources,
   partitionPassLanes,
@@ -438,4 +439,136 @@ test("rate-limited cooldown loops cannot starve marathon soft-deadline crawls or
       nowMs: T0 + 40 * 60_000,
     }),
   ).toEqual(["urgiis", "calton", "littleton"]);
+});
+
+test("dueSources holds shared-origin peers while any peer is in an active cooldown window", () => {
+  const paused = new Set<string>();
+
+  const jolietCooled = dayRow({
+    source: "joliet",
+    attempts: 1,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 10_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  // While joliet's 5m cooldown is active, untouched and due VinPlus peers must wait
+  // while unrelated sources still run.
+  expect(
+    dueSources({
+      days: [jolietCooled],
+      enabledSources: ["joliet", "littleton", "pickers", "uwrench", "aero"],
+      pausedSources: paused,
+      nowMs: T0 + 10_000 + 299_999,
+    }),
+  ).toEqual(["aero"]);
+
+  // Once joliet's cooldown expires, VinPlus peers unblock and selectPassBatch picks only one.
+  const unblocked = dueSources({
+    days: [jolietCooled],
+    enabledSources: ["joliet", "littleton", "pickers", "aero"],
+    pausedSources: paused,
+    nowMs: T0 + 10_000 + 300_000,
+  });
+
+  expect(unblocked).toEqual(["littleton", "pickers", "aero", "joliet"]);
+  expect(
+    selectPassBatch({
+      due: unblocked,
+      maxSources: 4,
+      largeSources: new Set(),
+    }),
+  ).toEqual(["littleton", "aero"]);
+});
+
+test("shared-origin cooldown escalates exponentially as multiple peers hit 429 and caps at 60m", () => {
+  const paused = new Set<string>();
+
+  const joliet = dayRow({
+    source: "joliet",
+    attempts: 2,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 10_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  const littleton = dayRow({
+    source: "littleton",
+    attempts: 2,
+    lastStartedAt: T0 + 6 * 60_000,
+    lastCompletedAt: T0 + 6 * 60_000 + 10_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  // 2 peers in cooldown -> 2x base cooldown (10m) from latest completion (T0 + 6m10s -> T0 + 16m10s).
+  expect(
+    dueSources({
+      days: [joliet, littleton],
+      enabledSources: ["joliet", "littleton", "pickers", "aero"],
+      pausedSources: paused,
+      nowMs: T0 + 16 * 60_000 + 9_999,
+    }),
+  ).toEqual(["aero"]);
+
+  expect(
+    dueSources({
+      days: [joliet, littleton],
+      enabledSources: ["joliet", "littleton", "pickers", "aero"],
+      pausedSources: paused,
+      nowMs: T0 + 16 * 60_000 + 10_000,
+    }),
+  ).toEqual(["pickers", "aero", "joliet", "littleton"]);
+
+  // 4 peers in cooldown including vinplus (10m base) -> 8x capped at MAX_CHECKPOINT_COOLDOWN_MS (60m).
+  const pickers = dayRow({
+    source: "pickers",
+    attempts: 2,
+    lastStartedAt: T0 + 17 * 60_000,
+    lastCompletedAt: T0 + 17 * 60_000 + 10_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  const vinplus = dayRow({
+    source: "vinplus",
+    attempts: 2,
+    lastStartedAt: T0 + 38 * 60_000,
+    lastCompletedAt: T0 + 38 * 60_000 + 10_000,
+    lastError: formatCheckpointCooldownError(600_000),
+  });
+
+  expect(
+    dueSources({
+      days: [joliet, littleton, pickers, vinplus],
+      enabledSources: ["joliet", "littleton", "pickers", "vinplus", "pipes"],
+      pausedSources: paused,
+      nowMs: T0 + 38 * 60_000 + 10_000 + MAX_CHECKPOINT_COOLDOWN_MS - 1,
+    }),
+  ).toEqual([]);
+
+  expect(
+    dueSources({
+      days: [joliet, littleton, pickers, vinplus],
+      enabledSources: ["joliet", "littleton", "pickers", "vinplus", "pipes"],
+      pausedSources: paused,
+      nowMs: T0 + 38 * 60_000 + 10_000 + MAX_CHECKPOINT_COOLDOWN_MS,
+    }),
+  ).toEqual(["pipes", "joliet", "littleton", "pickers", "vinplus"]);
+
+  expect(
+    nextRetryAt({
+      days: [joliet, littleton],
+      enabledSources: ["joliet", "littleton"],
+      pausedSources: paused,
+    }),
+  ).toBe(T0 + 10_000 + 600_000);
+
+  // Once a peer publishes, remaining single peer drops back to 1x base cooldown.
+  expect(
+    dueSources({
+      days: [{ ...joliet, published: true, lastError: null }, littleton],
+      enabledSources: ["joliet", "littleton", "pickers"],
+      pausedSources: paused,
+      nowMs: T0 + 6 * 60_000 + 10_000 + 300_000,
+    }),
+  ).toEqual(["pickers", "littleton"]);
 });

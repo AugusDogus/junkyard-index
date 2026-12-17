@@ -15,6 +15,7 @@ import type { RpcCallError } from "alchemy/Rpc";
 import type { Effect } from "effect";
 
 import type { Contact, YardRequest } from "../forms/input.ts";
+import type { SerializedRequest, SerializedResponse } from "./rpc-http.ts";
 
 export type ViewerService = {
   readonly readSavedSearches: (cookie: string) => Effect.Effect<SavedListResult, RpcCallError>;
@@ -38,6 +39,9 @@ export type ViewerService = {
   ) => Effect.Effect<string | null, RpcCallError>;
   readonly viewer: (cookie: string) => Effect.Effect<"guest" | "account", RpcCallError>;
   readonly handleAuth: (request: Request) => Effect.Effect<Response, RpcCallError>;
+  readonly handleAuthBuffered: (
+    request: SerializedRequest,
+  ) => Effect.Effect<SerializedResponse, RpcCallError>;
   readonly createCheckout: (
     cookie: string,
     tier: "lite" | "full",

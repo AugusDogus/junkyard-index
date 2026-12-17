@@ -5,7 +5,7 @@ import { Config, Effect, Option, Schema } from "effect";
 import { dashboardSite } from "../alchemy.dashboard-assets.ts";
 import { Dashboard } from "./infrastructure/dashboard-worker.ts";
 import { dashboardBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
-import { renderDocument } from "./dashboard/document.ts";
+import { renderBufferedDocument, renderDocument } from "./dashboard/document.ts";
 
 const retainedBuild = Config.schema(
   Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
@@ -36,6 +36,11 @@ export default Dashboard.make(
     Dashboard.of({
       render: (request, read) =>
         Effect.promise(() => renderDocument(request, read, server)).pipe(
+          Effect.tapCause(reportFailure("dashboard.render")),
+          Effect.tap(reportDashboardResponse),
+        ),
+      renderBuffered: (request, preloads) =>
+        Effect.promise(() => renderBufferedDocument(request, preloads, server)).pipe(
           Effect.tapCause(reportFailure("dashboard.render")),
           Effect.tap(reportDashboardResponse),
         ),

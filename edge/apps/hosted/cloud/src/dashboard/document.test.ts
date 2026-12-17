@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { readDocumentApi, renderDocument } from "./document.ts";
+import { serializedResponseText, serializeRequestInit } from "../infrastructure/rpc-http.ts";
+import { readDocumentApi, renderBufferedDocument, renderDocument } from "./document.ts";
 
 const origin = "https://candidate.example";
 const request = new Request(origin + "/search?q=audi");
@@ -106,4 +107,67 @@ test("duplicated SSR read survives streaming and is released on every terminal s
   expect(cancelled).toBeTrue();
   expect(copies).toBe(5);
   expect(released).toBe(5);
+});
+
+test("renderBufferedDocument serves preloads locally without RPC stubs and omits body on HEAD", async () => {
+  const wire = serializeRequestInit(origin + "/search?q=audi", {
+    headers: { accept: "text/html" },
+  });
+
+  const rendered = await renderBufferedDocument(
+    wire,
+    {
+      browseJson: '{"makes":["Audi"]}',
+      searchJson: '{"total":4}',
+      adminJson: '{"ok":true}',
+    },
+    async () => ({
+      async fetch(req, { context }) {
+        expect(req.url).toBe(origin + "/search?q=audi");
+        expect(req.method).toBe("GET");
+        const browse = await context.apiFetch("/api/dashboard/search-browse");
+        const search = await context.apiFetch("/api/dashboard/search?q=audi");
+        const admin = await context.apiFetch("/api/dashboard/admin");
+        const denied = await context.apiFetch("https://other.example/api/dashboard/search-browse");
+
+        expect(denied.status).toBe(404);
+
+        return new Response(`${await browse.text()}|${await search.text()}|${await admin.text()}`, {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      },
+    }),
+  );
+
+  expect(rendered.status).toBe(200);
+  expect(rendered.body).toBeInstanceOf(Uint8Array);
+  expect(serializedResponseText(rendered)).toBe('{"makes":["Audi"]}|{"total":4}|{"ok":true}');
+
+  // HEAD request invokes SSR with GET for headers, then cancels/omits the streamed body.
+  let cancelled = false;
+
+  const headRendered = await renderBufferedDocument(
+    serializeRequestInit(origin + "/search", { method: "HEAD" }),
+    { browseJson: null },
+    async () => ({
+      async fetch(req, { context }) {
+        expect(req.method).toBe("GET");
+        expect((await context.apiFetch("/api/dashboard/search-browse")).status).toBe(503);
+
+        return new Response(
+          new ReadableStream({
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+        );
+      },
+    }),
+  );
+
+  expect(cancelled).toBeTrue();
+  expect(headRendered.body).toBeNull();
+  expect(headRendered.status).toBe(200);
 });

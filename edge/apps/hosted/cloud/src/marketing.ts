@@ -47,9 +47,14 @@ import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-l
 import { dashboardAssets, dashboardSite } from "../alchemy.dashboard-assets.ts";
 import { recoverDashboardAsset } from "./infrastructure/read-dashboard-asset.ts";
 import type { ReadBucketClient } from "alchemy/Cloudflare/R2";
-import { readDocumentApi } from "./dashboard/document.ts";
 import { Dashboard, type DashboardRenderer } from "./infrastructure/dashboard-worker.ts";
 import { Account, type ViewerService } from "./infrastructure/account-worker.ts";
+import {
+  serializedResponseText,
+  serializedResponseToHttp,
+  serializedResponseToWeb,
+  serializeRequestInit,
+} from "./infrastructure/rpc-http.ts";
 import { AdminAction } from "./account/admin-contract.ts";
 import { AccountSettingsAction } from "./account/settings-contract.ts";
 import { protectedRoute, sessionCookie } from "./account/guest-route.ts";
@@ -164,9 +169,9 @@ const serve = Effect.fnUntraced(function* (
       if (value !== undefined) headers.set(key, value);
     }
 
-    return HttpServerResponse.fromWeb(
-      yield* api.readInventory(
-        new Request(url, { method: "POST", headers, body, redirect: "manual" }),
+    return serializedResponseToHttp(
+      yield* api.readInventoryBuffered(
+        serializeRequestInit(url, { method: "POST", headers, body }),
       ),
     );
   }
@@ -183,29 +188,21 @@ const serve = Effect.fnUntraced(function* (
         ? undefined
         : yield* request.arrayBuffer.pipe(Effect.mapError(() => new AssetUnavailable()));
 
-    const authResponse = yield* account.handleAuth(
-      new Request(url, {
+    const authResponse = yield* account.handleAuthBuffered(
+      serializeRequestInit(url, {
         method: request.method,
         headers,
         body: body ?? null,
-        redirect: "manual",
       }),
     );
 
     if (path === "/api/auth/sign-out") {
-      const nextHeaders = new Headers(authResponse.headers);
-      nextHeaders.append("set-cookie", clearAccountHintSetCookie(url.protocol === "https:"));
-
-      return HttpServerResponse.fromWeb(
-        new Response(authResponse.body, {
-          status: authResponse.status,
-          statusText: authResponse.statusText,
-          headers: nextHeaders,
-        }),
-      );
+      return serializedResponseToHttp(authResponse, [
+        clearAccountHintSetCookie(url.protocol === "https:"),
+      ]);
     }
 
-    return HttpServerResponse.fromWeb(authResponse);
+    return serializedResponseToHttp(authResponse);
   }
 
   if (productionWrites && path === "/api/dashboard/billing-checkout") {
@@ -465,11 +462,9 @@ const serve = Effect.fnUntraced(function* (
 
   if (statusPath(path))
     return yield* api
-      .readInventory(
-        new Request(new URL(path, url), { method: request.method, redirect: "manual" }),
-      )
+      .readInventoryBuffered(serializeRequestInit(new URL(path, url), { method: request.method }))
       .pipe(
-        Effect.map(HttpServerResponse.fromWeb),
+        Effect.map((response) => serializedResponseToHttp(response)),
         Effect.tapCause(reportFailure("marketing.fetch")),
         Effect.orElseSucceed(() => statusUnavailable),
       );
@@ -664,9 +659,9 @@ const serve = Effect.fnUntraced(function* (
   }
 
   if (path.startsWith("/api/yard-photos/"))
-    return HttpServerResponse.fromWeb(
-      yield* api.readInventory(
-        new Request(new URL(path, url), { method: request.method, redirect: "manual" }),
+    return serializedResponseToHttp(
+      yield* api.readInventoryBuffered(
+        serializeRequestInit(new URL(path, url), { method: request.method }),
       ),
     );
 
@@ -742,6 +737,26 @@ const serve = Effect.fnUntraced(function* (
 
     let preloadedLocationJson: string | undefined;
     let preloadedSearchBody: string | undefined;
+    let browseJson: string | null | undefined;
+
+    const readBrowseAssetText = Effect.gen(function* () {
+      const assets = yield* decodeBinding(env.ASSETS);
+      const asset = yield* fetchSiteAsset(assets, url, "/build-data/search-browse.json", "GET");
+
+      if (asset.status !== 200) {
+        yield* Effect.tryPromise({
+          try: () => asset.body?.cancel() ?? Promise.resolve(),
+          catch: () => new AssetUnavailable(),
+        }).pipe(Effect.ignore);
+
+        return null;
+      }
+
+      return yield* Effect.tryPromise({
+        try: () => asset.text(),
+        catch: () => new AssetUnavailable(),
+      });
+    }).pipe(Effect.orElseSucceed(() => null));
 
     if (
       path === "/search" &&
@@ -753,13 +768,13 @@ const serve = Effect.fnUntraced(function* (
       searchApiUrl.pathname = "/internal/dashboard-search";
       applyAutomaticOrigin(searchApiUrl.searchParams, readEdgeLocation(request.source));
 
-      const [searchRes, savedRes, locationRes] = yield* Effect.all(
+      const [loadedBrowse, searchRes, savedRes, locationRes] = yield* Effect.all(
         [
+          readBrowseAssetText,
           api
-            .readInventory(
-              new Request(searchApiUrl, {
-                headers: cookie ? { cookie } : {},
-                redirect: "manual",
+            .readInventoryBuffered(
+              serializeRequestInit(searchApiUrl, {
+                headers: cookie ? { cookie } : undefined,
               }),
             )
             .pipe(Effect.option),
@@ -773,13 +788,10 @@ const serve = Effect.fnUntraced(function* (
         { concurrency: "unbounded" },
       );
 
-      if (Option.isSome(searchRes) && searchRes.value.status === 200) {
-        const body = yield* Effect.tryPromise({
-          try: () => searchRes.value.text(),
-          catch: () => new AssetUnavailable(),
-        }).pipe(Effect.option);
+      browseJson = loadedBrowse;
 
-        if (Option.isSome(body)) preloadedSearchBody = body.value;
+      if (Option.isSome(searchRes) && searchRes.value.status === 200) {
+        preloadedSearchBody = serializedResponseText(searchRes.value);
       }
 
       if (Option.isSome(savedRes) && "state" in savedRes.value) {
@@ -789,6 +801,8 @@ const serve = Effect.fnUntraced(function* (
       if (Option.isSome(locationRes) && locationRes.value !== null) {
         preloadedLocationJson = encodeURIComponent(JSON.stringify(locationRes.value));
       }
+    } else if (path === "/search") {
+      browseJson = yield* readBrowseAssetText;
     }
 
     if (overview) headers.set("x-jyi-billing-overview", overview);
@@ -811,47 +825,19 @@ const serve = Effect.fnUntraced(function* (
 
     headers.set("x-jyi-account-hint", encodeHeaderSlot(initialSlot));
 
-    const read = readDocumentApi(
-      url.origin,
-      () => Effect.runPromise(readBrowseAsset.pipe(Effect.map(HttpServerResponse.toWeb))),
-      preloadedSearchBody !== undefined
-        ? () =>
-            Promise.resolve(
-              new Response(preloadedSearchBody, {
-                status: 200,
-                headers: { "content-type": "application/json" },
-              }),
-            )
-        : undefined,
-      preloadedAdminBody !== undefined
-        ? () =>
-            Promise.resolve(
-              new Response(preloadedAdminBody, {
-                status: 200,
-                headers: { "content-type": "application/json" },
-              }),
-            )
-        : undefined,
+    const response = yield* dashboard.renderBuffered(
+      serializeRequestInit(auth ? AuthPage.documentUrl(url) : url, {
+        method: request.method,
+        headers,
+      }),
+      {
+        browseJson,
+        searchJson: preloadedSearchBody,
+        adminJson: preloadedAdminBody,
+      },
     );
 
-    let response = yield* dashboard.render(
-      new Request(auth ? AuthPage.documentUrl(url) : url, { headers }),
-      read,
-    );
-
-    if (request.method === "HEAD") {
-      const body = response.body;
-
-      if (body)
-        yield* Effect.tryPromise({
-          try: () => body.cancel(),
-          catch: () => new AssetUnavailable(),
-        });
-
-      response = new Response(null, response);
-    }
-
-    const document = HttpServerResponse.fromWeb(response);
+    const document = serializedResponseToHttp(response);
 
     return auth
       ? HttpServerResponse.setHeader(document, "referrer-policy", "no-referrer")
@@ -878,11 +864,10 @@ const serve = Effect.fnUntraced(function* (
 
     const cookie = sessionCookie(request.headers.cookie);
 
-    return HttpServerResponse.fromWeb(
-      yield* api.readInventory(
-        new Request(url, {
-          headers: cookie ? { cookie } : {},
-          redirect: "manual",
+    return serializedResponseToHttp(
+      yield* api.readInventoryBuffered(
+        serializeRequestInit(url, {
+          headers: cookie ? { cookie } : undefined,
         }),
       ),
     );
@@ -902,8 +887,8 @@ const serve = Effect.fnUntraced(function* (
   }
 
   if (sitemapKind(path) || slug) {
-    const lookup = HttpServerResponse.fromWeb(
-      yield* api.readInventory(new Request(url, { method: request.method, redirect: "manual" })),
+    const lookup = serializedResponseToHttp(
+      yield* api.readInventoryBuffered(serializeRequestInit(url, { method: request.method })),
     );
 
     if (!slug) return lookup;
@@ -926,19 +911,18 @@ const serve = Effect.fnUntraced(function* (
 
     if (yard) lookupUrl.pathname = yard.path;
 
-    const lookup = yield* api.readInventory(
-      new Request(lookupUrl, {
-        redirect: "manual",
+    const lookup = yield* api.readInventoryBuffered(
+      serializeRequestInit(lookupUrl, {
         headers: { accept: "application/vnd.junkyard.yard-head+json" },
       }),
     );
 
     if (yard && !proofPath && lookup.status === 308)
-      return yield* serveYardRedirect(lookup, assets, url, request.method);
+      return yield* serveYardRedirect(serializedResponseToWeb(lookup), assets, url, request.method);
 
     if (lookup.status === 200) {
-      const wire = yield* Effect.tryPromise({
-        try: () => lookup.json(),
+      const wire = yield* Effect.try({
+        try: () => JSON.parse(serializedResponseText(lookup)),
         catch: () => new AssetUnavailable(),
       });
 
@@ -966,7 +950,7 @@ const serve = Effect.fnUntraced(function* (
         : HttpServerResponse.html(request.method === "HEAD" ? "" : page);
     }
 
-    if (proofPath || lookup.status !== 404) return HttpServerResponse.fromWeb(lookup);
+    if (proofPath || lookup.status !== 404) return serializedResponseToHttp(lookup);
   }
 
   const model = /^\/cars\/([^/]+)\/([^/]+)$/u.exec(path);
