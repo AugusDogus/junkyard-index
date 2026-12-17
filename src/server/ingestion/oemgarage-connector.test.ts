@@ -3,6 +3,11 @@ import { Effect } from "effect";
 import { streamOemgarageInventory } from "./oemgarage-connector";
 import { OemgarageCursor } from "./oemgarage-cursor";
 import { OemgarageProviderError, readOemgaragePage } from "./oemgarage-client";
+import { PausedChunkWait } from "./paused-chunk-wait";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
 import { oemgarageHash } from "./oemgarage-parser";
 import {
   oemgarageSnapshot,
@@ -302,6 +307,63 @@ describe("oeM Garage complete donor guards", () => {
           ),
         ),
       ).rejects.toThrow("text/html");
+    } finally {
+      mocked.mockRestore();
+    }
+  });
+  test("HTTP 429 and 503 defer cleanly with Retry-After and preserve mid-chunk progress", async () => {
+    const preconnect = globalThis.fetch.preconnect;
+    const mocked = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        async () =>
+          new Response("rate limited", {
+            status: 429,
+            headers: {
+              "content-type": "text/html",
+              "retry-after": "120",
+            },
+          }),
+        { preconnect },
+      ),
+    );
+    try {
+      const outcome = await Effect.runPromise(
+        Effect.either(
+          readOemgaragePage(
+            "https://oe-mgarage.com/collections/donor-100",
+            (effect) => effect,
+          ),
+        ),
+      );
+      expect(outcome._tag).toBe("Left");
+      if (outcome._tag !== "Left") throw new Error("Expected deferral");
+      expect(outcome.left).toBeInstanceOf(ProviderRefusedDeferred);
+      const deferral = ProviderChunkClock.deferralOf(outcome.left);
+      expect(deferral).not.toBeNull();
+      expect(ProviderChunkClock.cooldownOf(deferral!)?.retryAfterMs).toBe(
+        120_000,
+      );
+
+      // Mid-chunk 429 after owner page preserves the advanced checkpoint + wait.
+      const { result, wait } = await PausedChunkWait.around(() =>
+        Effect.runPromise(
+          PausedChunkWait.bind(
+            streamOemgarageInventory({
+              previousUniqueInventory: null,
+              maxPages: 4,
+              readPage: (url) =>
+                url === "https://oe-mgarage.com/"
+                  ? Effect.succeed(oemgarageFixture("dov-oemgarage").body)
+                  : readOemgaragePage(url, (effect) => effect),
+              onBatch: () => Effect.void,
+            }),
+          ),
+        ),
+      );
+      expect(result.status).toBe("paused");
+      expect(result.cursor.phase).toBe("catalog");
+      expect(result.pagesProcessed).toBe(1);
+      expect(wait?.cooldown.retryAfterMs).toBe(120_000);
     } finally {
       mocked.mockRestore();
     }

@@ -1,6 +1,12 @@
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
 import type { ProviderRequestGate } from "./provider-http-client";
+import { shopifyRetryAfter } from "./shopify-yard-client";
 import { oemgarageDonorId } from "./oemgarage-parser";
 import {
   OEMGARAGE_CATALOG,
@@ -26,6 +32,12 @@ export const oemgarageRequestGate: ProviderRequestGate = (request) =>
     request.pipe(Effect.ensuring(Effect.sleep("2500 millis"))),
   );
 
+const OEMGARAGE_REFUSAL_COOLDOWN = {
+  delayMs: 5 * 60_000,
+  doubling: true,
+  limitMs: 30 * 60_000,
+} as const;
+
 async function document(url: string, signal: AbortSignal): Promise<string> {
   const response = await fetch(url, {
     method: "GET",
@@ -48,9 +60,28 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
       ?.trim()
       .toLowerCase() !== expected
   ) {
-    const failure = new Error(
-      `Expected complete owned HTTP200 ${expected} at ${url}; received HTTP${response.status}`,
-    );
+    const retryHeader = response.headers.get("retry-after");
+    const retryAfterMs =
+      retryHeader === null ? null : shopifyRetryAfter(retryHeader);
+    const failure =
+      response.status === 429 || response.status === 503
+        ? new ProviderRefusedDeferred({
+            failure: new ProviderFailure({
+              context: `oeM Garage ${url}`,
+              fault:
+                response.status === 429
+                  ? { kind: "rate-limited", status: 429, retryAfterMs }
+                  : {
+                      kind: "origin-unavailable",
+                      status: response.status,
+                      retryAfterMs,
+                    },
+            }),
+            cooldown: OEMGARAGE_REFUSAL_COOLDOWN,
+          })
+        : new Error(
+            `Expected complete owned HTTP200 ${expected} at ${url}; received HTTP${response.status}`,
+          );
     try {
       await response.body?.cancel();
     } catch (cleanup) {
@@ -99,7 +130,9 @@ export function readOemgaragePage(
           return pending;
         },
         catch: (cause) =>
-          new OemgarageProviderError("request/body " + url, cause),
+          ProviderChunkClock.isDeferral(cause)
+            ? cause
+            : new OemgarageProviderError("request/body " + url, cause),
       }).pipe(
         Effect.ensuring(
           Effect.promise(async () => {

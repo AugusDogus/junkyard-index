@@ -1,4 +1,5 @@
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
   alshnedRequestGate,
@@ -206,11 +207,14 @@ export function streamAlshnedInventoryWithRequestGate<E, R>(
         }
         return nextUrl(current);
       });
-      const raw = yield* fetchAlshnedPage(url, gate);
+      const raw = yield* fetchAlshnedPage(url, gate).pipe(
+        ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
+      );
+      if (Option.isNone(raw)) break;
       cursor = yield* alshnedValidated(
         "native " + current.phase,
         (): AlshnedCursor =>
-          advance(current, raw, options.previousAcceptedCount ?? null),
+          advance(current, raw.value, options.previousAcceptedCount ?? null),
       );
       pagesProcessed++;
     }

@@ -111,7 +111,7 @@ import { streamDentonInventoryFromProvider } from "./denton-connector";
 import { streamScottsInventory } from "./scotts-connector";
 import { streamDutchersInventory } from "./dutchers-connector";
 import { streamChasencarsInventoryFromProvider } from "./chasencars-connector";
-import { streamWeberbrothersInventory } from "./weberbrothers-connector";
+import { streamWeberbrothersInventoryFromProvider } from "./weberbrothers-provider";
 import { streamHawaiipartsInventory } from "./hawaiiparts-connector";
 import { streamModernmuscleInventory } from "./modernmuscle-connector";
 import { streamCarsandpartsInventory } from "./carsandparts-connector";
@@ -500,7 +500,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
   weberbrothers: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(
-        streamWeberbrothersInventory({
+        streamWeberbrothersInventoryFromProvider({
           startCursor: cursor,
           maxPages: context.maxPages,
           minimumUniqueInventory:

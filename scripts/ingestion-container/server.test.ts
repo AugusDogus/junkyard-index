@@ -7,6 +7,7 @@ import {
   ProviderRefusedDeferred,
 } from "../../src/server/ingestion/provider-chunk-clock";
 import { ProviderFailure } from "../../src/server/ingestion/provider-failure";
+import { ShopifyYardProviderError } from "../../src/server/ingestion/shopify-yard-client";
 import { createIngestionContainerHandler } from "./server";
 
 test("health endpoint advertises all 94 production ingestion sources", async () => {
@@ -410,4 +411,72 @@ test("large chunk vehicle payloads stream in bounded batchContinuation slices", 
     batchContinuation: { id: "", offset: -1 },
   });
   expect(invalid.status).toBe(400);
+});
+
+test("ShopifyYardProviderError with retryAt defers as paused cooldown instead of HTTP 500", async () => {
+  const retryAt = Date.now() + 90_000;
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: async () => {
+      throw new ShopifyYardProviderError(
+        "carsandparts",
+        "request/body https://www.carsandpartshub.com/collections/donor-cars",
+        new Error("received HTTP429; resume after Retry-After 90"),
+        retryAt,
+      );
+    },
+  });
+
+  const res = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "carsandparts",
+        day: "2026-12-17",
+        runId: "cp-429",
+      }),
+    }),
+  );
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as {
+    status: string;
+    terminal: boolean;
+    retryAfterMs?: number;
+  };
+  expect(body.status).toBe("paused");
+  expect(body.terminal).toBe(false);
+  expect(body.retryAfterMs).toBeGreaterThanOrEqual(60_000);
+  expect(body.retryAfterMs).toBeLessThanOrEqual(95_000);
+
+  // Without retryAt (e.g. HTTP 403), it still fails as HTTP 500.
+  const hardFail = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: async () => {
+      throw new ShopifyYardProviderError(
+        "carsandparts",
+        "request/body https://www.carsandpartshub.com/collections/donor-cars",
+        new Error("received HTTP403"),
+        null,
+      );
+    },
+  });
+  const res500 = await hardFail(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "carsandparts",
+        day: "2026-12-17",
+        runId: "cp-403",
+      }),
+    }),
+  );
+  expect(res500.status).toBe(500);
 });
