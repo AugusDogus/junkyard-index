@@ -7,9 +7,17 @@ import {
   parseStoredLocationPreference,
 } from "../map/map-location.ts";
 import { SearchUrl } from "@junkyard-index/search/url";
-import { primary } from "./buttons.ts";
+import { Button } from "../ui/button.tsx";
+import { Input } from "../ui/input.tsx";
 
 const nearby = "/search?arrivalWindow%5B%5D=7d&radius=50";
+
+const QUICK_SEARCHES = [
+  { label: "Civic", query: "Honda Civic" },
+  { label: "F-150", query: "Ford F-150" },
+  { label: "Tacoma", query: "Toyota Tacoma" },
+  { label: "BMW 3 Series", query: "BMW 3 Series" },
+] as const;
 
 function savedNearby() {
   try {
@@ -36,7 +44,7 @@ export function HomeSearchHero() {
   const [query, setQuery] = useState("");
 
   return (
-    <div className="w-full min-w-0">
+    <div className="flex w-full min-w-0 flex-col gap-3">
       <form
         action="/search"
         role="search"
@@ -49,39 +57,38 @@ export function HomeSearchHero() {
           });
           window.location.assign(value ? "/search?q=" + encodeURIComponent(value) : "/search");
         }}
+        className="flex w-full items-center gap-2"
       >
         <label htmlFor="home-search" className="sr-only">
           Search by year, make, model, or VIN
         </label>
-        <div className="has-[input:focus-visible]:outline-focus flex h-12 min-w-0 items-stretch has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-3 has-[input:focus-visible]:outline-solid">
-          <div className="border-rule-strong bg-paper-3 flex min-w-0 flex-1 items-center gap-1 border border-r-0 px-1">
-            <Search
-              className="text-ink-2 ml-2 hidden size-5 shrink-0 sm:block"
-              aria-hidden="true"
-            />
-            <input
-              id="home-search"
-              name="q"
-              type="search"
-              role="searchbox"
-              inputMode="search"
-              enterKeyHint="search"
-              autoComplete="off"
-              autoCorrect="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              placeholder="Year, make, model or VIN"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              className="placeholder:text-ink-3 h-10 min-w-0 flex-1 border-0 bg-transparent px-2 text-base outline-none [&::-webkit-search-cancel-button]:hidden"
-            />
-          </div>
-          <button type="submit" className={primary + " h-auto px-3 sm:px-6"}>
-            Search
-          </button>
+        <div className="relative min-w-0 flex-1">
+          <Search
+            className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2"
+            aria-hidden="true"
+          />
+          <Input
+            id="home-search"
+            name="q"
+            type="search"
+            role="searchbox"
+            inputMode="search"
+            enterKeyHint="search"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder="Make, model, year, or VIN..."
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            className="h-11 bg-card pl-9 text-base shadow-xs md:text-sm [&::-webkit-search-cancel-button]:hidden"
+          />
         </div>
+        <Button type="submit" size="lg" className="h-11 px-5">
+          Search
+        </Button>
       </form>
-      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">
+      <div className="text-muted-foreground flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-sm">
         <a
           href={nearby}
           onClick={(event) => {
@@ -93,13 +100,21 @@ export function HomeSearchHero() {
               window.location.assign(href);
             }
           }}
-          className="text-signal inline-flex min-h-11 items-center font-medium underline underline-offset-4"
+          className="text-foreground font-medium underline underline-offset-4 hover:opacity-80"
         >
           New near me
         </a>
-        <span className="text-ink-2 text-sm text-pretty">
-          This week’s arrivals within 50 miles. Choose a ZIP or use your saved location.
-        </span>
+        <span aria-hidden="true">·</span>
+        <span className="text-xs sm:text-sm">Try:</span>
+        {QUICK_SEARCHES.map((item) => (
+          <a
+            key={item.query}
+            href={"/search?q=" + encodeURIComponent(item.query)}
+            className="hover:text-foreground text-xs underline-offset-4 hover:underline sm:text-sm"
+          >
+            {item.label}
+          </a>
+        ))}
       </div>
     </div>
   );

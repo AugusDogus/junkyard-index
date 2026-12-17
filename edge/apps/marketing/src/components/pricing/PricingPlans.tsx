@@ -1,5 +1,6 @@
+import { Check } from "lucide-react";
 import { Effect, Schema } from "effect";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   BillingOverview,
   planAction,
@@ -12,7 +13,12 @@ import {
   type Tier,
 } from "./plans.ts";
 import { configurePricingAnalytics } from "./pricing-telemetry.ts";
-import "./pricing.css";
+import { Badge } from "../ui/badge.tsx";
+import { Button, buttonVariants } from "../ui/button.tsx";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../ui/card.tsx";
+import { Separator } from "../ui/separator.tsx";
+import { Tabs, TabsList, TabsTrigger } from "../ui/tabs.tsx";
+import { cn } from "cn";
 
 const viewerUrl = "/api/dashboard/viewer";
 const billingUrl = "/api/dashboard/billing-overview";
@@ -84,114 +90,66 @@ function PlanCard({
   sourcePage: SourcePage;
 }) {
   const featured = tier === "lite";
-  const ref = useRef<HTMLElement>(null);
-  const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    if (!featured || !ref.current) return;
-
-    const observer = new IntersectionObserver(([entry]) =>
-      setVisible(entry?.isIntersecting === true),
-    );
-
-    observer.observe(ref.current);
-
-    return () => observer.disconnect();
-  }, [featured]);
   const plan = plans[tier];
   const amount = price(tier, interval);
   const action = planAction(viewer, tier, interval);
   const Heading = sourcePage === "home" ? "h3" : "h2";
-  const muted = featured ? "text-board-muted" : "text-ink-2";
-
-  const actionClass = featured
-    ? "pricing-button pricing-featured-button w-full"
-    : "pricing-button pricing-outline w-full";
 
   return (
-    <article
-      ref={ref}
-      className={
-        "relative isolate h-full " + (featured ? "featured-pricing-plan bg-board-rule p-px" : "")
-      }
-      data-animated={featured && visible}
-    >
-      {featured && (
-        <>
-          <div
-            className="pricing-plan-glow pointer-events-none absolute -inset-1.5 -z-10 overflow-hidden"
-            aria-hidden="true"
-          >
-            <div className="pricing-plan-border-beam absolute -inset-full" />
-          </div>
-          <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-            <div className="pricing-plan-border-beam absolute -inset-full" />
-          </div>
-        </>
-      )}
-      <div
-        className={
-          "relative flex h-full flex-col p-6 lg:p-8 " +
-          (featured
-            ? "bg-board text-board-ink"
-            : "border-rule-strong bg-paper-3 dark:bg-paper border")
-        }
-      >
-        <Heading className="text-title leading-tight font-medium">{plan.name}</Heading>
-        <p className={"mt-2 min-h-12 text-sm text-pretty " + muted}>{plan.description}</p>
-        <p className="mt-8 flex items-baseline gap-2">
-          <span
-            className={
-              "text-[3.25rem] leading-none font-medium tracking-[-0.04em] " +
-              (featured ? "text-figure" : "")
-            }
-          >
-            {amount.amount}
-          </span>
-          <span className={"text-sm " + muted}>/ month</span>
-        </p>
-        <p className={"mt-3 text-sm " + muted}>{amount.detail}</p>
-        <div className="mt-8">
-          {action.kind === "link" ? (
-            <a
-              href={action.href}
-              className={actionClass}
-              data-pricing-source={sourcePage}
-              data-pricing-location="pricing_plan"
-            >
-              {action.label}
-            </a>
-          ) : (
-            <button type="button" className={actionClass} disabled>
-              {action.label}
-            </button>
-          )}
+    <Card className={cn("h-full gap-6 py-6", featured && "ring-2 ring-primary")}>
+      <CardHeader className="px-6">
+        <div className="flex items-center justify-between gap-2">
+          <CardTitle>
+            <Heading className="text-lg font-semibold">{plan.name}</Heading>
+          </CardTitle>
+          {featured && <Badge>Popular</Badge>}
         </div>
-        <ul
-          className={
-            "mt-8 space-y-3 border-t pt-6 text-sm " +
-            (featured ? "border-board-rule" : "border-rule-strong")
-          }
-        >
+        <CardDescription className="min-h-10 text-pretty">{plan.description}</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-1 flex-col gap-6 px-6">
+        <div className="flex flex-col gap-1">
+          <p className="flex items-baseline gap-1.5">
+            <span className="font-mono text-4xl leading-none font-semibold tracking-tight tabular-nums">
+              {amount.amount}
+            </span>
+            <span className="text-muted-foreground text-sm">/ month</span>
+          </p>
+          <p className="text-muted-foreground text-xs">{amount.detail}</p>
+        </div>
+        {action.kind === "link" ? (
+          <a
+            href={action.href}
+            className={cn(
+              buttonVariants({ variant: featured ? "default" : "outline", size: "lg" }),
+              "w-full",
+            )}
+            data-pricing-source={sourcePage}
+            data-pricing-location="pricing_plan"
+          >
+            {action.label}
+          </a>
+        ) : (
+          <Button
+            type="button"
+            variant={featured ? "default" : "outline"}
+            size="lg"
+            className="w-full"
+            disabled
+          >
+            {action.label}
+          </Button>
+        )}
+        <Separator />
+        <ul className="flex flex-col gap-2.5 text-sm">
           {plan.features.map((feature) => (
-            <li key={feature} className="flex items-start gap-3">
-              <svg
-                className="mt-0.5 size-4 shrink-0"
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="m20 6-11 11-5-5" />
-              </svg>
-              <span className={muted}>{feature}</span>
+            <li key={feature} className="flex items-start gap-2.5">
+              <Check className="text-foreground mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span className="text-muted-foreground">{feature}</span>
             </li>
           ))}
         </ul>
-      </div>
-    </article>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -222,28 +180,19 @@ export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage })
   }, [analytics, sourcePage]);
 
   return (
-    <div>
-      <div
-        className="border-rule-strong flex w-fit border"
-        aria-label="Billing interval"
-        role="group"
+    <div className="flex flex-col gap-6">
+      <Tabs
+        value={interval}
+        onValueChange={(value) => {
+          if (value === "monthly" || value === "annual") setInterval(value);
+        }}
       >
-        {(["monthly", "annual"] as const).map((option) => (
-          <button
-            key={option}
-            type="button"
-            className={
-              "board-step focus-visible:outline-focus not-first:border-rule-strong h-11 px-5 text-sm font-medium outline-none not-first:border-l focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid " +
-              (option === interval ? "bg-ink text-paper" : "text-ink hover:bg-paper-2")
-            }
-            aria-pressed={option === interval}
-            onClick={() => setInterval(option)}
-          >
-            {option === "annual" ? "Annual" : "Monthly"}
-          </button>
-        ))}
-      </div>
-      <div className="mt-8 grid gap-4 md:grid-cols-3 lg:gap-8">
+        <TabsList aria-label="Billing interval">
+          <TabsTrigger value="monthly">Monthly</TabsTrigger>
+          <TabsTrigger value="annual">Annual</TabsTrigger>
+        </TabsList>
+      </Tabs>
+      <div className="grid gap-4 md:grid-cols-3 lg:gap-6">
         {tiers.map((tier) => (
           <PlanCard
             key={tier}
@@ -255,7 +204,7 @@ export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage })
         ))}
       </div>
       {interval === "annual" && (
-        <p className="text-ink-2 mt-6 text-sm">
+        <p className="text-muted-foreground text-xs sm:text-sm">
           Annual plans are billed once per year. Manage or cancel anytime from your subscription
           portal.
         </p>

@@ -6,20 +6,19 @@ import { yardPhoneHref } from "../yard/phone.ts";
 import { appleMapsUrl, googleDirectionsUrl } from "./map-directions.ts";
 
 const linkClassName =
-  "board-step pointer-events-auto hover:text-signal focus-visible:outline-focus inline-flex min-h-9 shrink-0 items-center gap-1 whitespace-nowrap underline decoration-1 underline-offset-[0.3em] hover:decoration-2 outline-none focus-visible:outline-2 focus-visible:outline-solid";
+  "pointer-events-auto text-muted-foreground hover:text-foreground inline-flex min-h-7 shrink-0 items-center gap-1 whitespace-nowrap text-xs underline-offset-4 hover:underline outline-none";
 
 export function YardLinks({ yard, tabIndex = 0 }: { yard: MapYard; tabIndex?: 0 | -1 }) {
   const phoneHref = yardPhoneHref(yard.phone);
 
   return (
-    <div className="text-ink-2 pointer-events-none relative z-10 flex flex-wrap items-center gap-x-3.5 text-[0.8125rem]">
+    <div className="text-muted-foreground pointer-events-none relative z-10 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
       {yard.path && (
         <a
           tabIndex={tabIndex}
           href={yard.path.href}
-
           aria-label={`Inventory at ${yard.name}`}
-          className={`${linkClassName} text-ink font-medium`}
+          className="border-border bg-background hover:bg-muted text-foreground pointer-events-auto inline-flex h-6 shrink-0 items-center rounded-md border px-2 text-xs font-medium whitespace-nowrap transition-colors"
         >
           Inventory
         </a>
@@ -45,7 +44,7 @@ export function YardLinks({ yard, tabIndex = 0 }: { yard: MapYard; tabIndex?: 0 
         aria-label={`Directions to ${yard.name} in ${yard.city}, ${yard.state} (opens in a new tab)`}
         className={linkClassName}
       >
-        <MapPin className="size-3 shrink-0" aria-hidden="true" /> Directions
+        <MapPin className="size-3 shrink-0" aria-hidden="true" /> Maps
       </a>
       <a
         tabIndex={tabIndex}
@@ -55,7 +54,7 @@ export function YardLinks({ yard, tabIndex = 0 }: { yard: MapYard; tabIndex?: 0 
         aria-label={`Apple Maps directions to ${yard.name} in ${yard.city}, ${yard.state} (opens in a new tab)`}
         className={linkClassName}
       >
-        Apple Maps
+        Apple
       </a>
       <div className="ml-auto flex items-center gap-1">
         {phoneHref && yard.phone && (

@@ -1,6 +1,11 @@
 @import "tailwindcss" source("../");
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
 @import "./tokens.css";
 @import "./base.css" layer(base);
+
+@custom-variant dark (&:is(.dark *));
 
 @font-face {
   font-family: "Ioskeley Mono";
@@ -20,14 +25,10 @@
   --font-brand: "Ioskeley Mono";
 }
 
-@theme inline {
-  --color-muted-foreground: var(--color-ink-3);
-}
-
 @utility board-step {
   transition-property: color, background-color, border-color;
-  transition-duration: var(--dur-micro);
-  transition-timing-function: steps(1);
+  transition-duration: 150ms;
+  transition-timing-function: ease;
 }
 
 @layer components {
@@ -36,7 +37,7 @@
   }
 
   .yard-list-link {
-    @apply board-step grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-6 gap-y-0.5 px-2 py-3.5 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)_7rem] lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)_8rem];
+    @apply board-step grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-6 gap-y-0.5 rounded-lg px-3 py-3.5 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)_7rem] lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)_8rem];
   }
 
   .yard-list-name {
@@ -52,7 +53,7 @@
   }
 
   .yard-list-figure {
-    @apply col-start-2 row-span-2 row-start-1 text-right text-lg leading-tight font-medium tabular-nums sm:col-start-3 sm:row-span-1;
+    @apply col-start-2 row-span-2 row-start-1 text-right font-mono text-base leading-tight font-medium tabular-nums sm:col-start-3 sm:row-span-1;
   }
 
   .yard-list-unit {

@@ -1,7 +1,8 @@
-import { Minus, Plus } from "lucide-react";
+import { ChevronDown } from "lucide-react";
+import { Card } from "../ui/card.tsx";
 
 const inlineLinkClassName =
-  "text-ink hover:text-signal whitespace-nowrap underline decoration-1 underline-offset-[0.3em] hover:decoration-2 focus-visible:outline-focus focus-visible:outline-2 focus-visible:outline-solid";
+  "text-foreground font-medium whitespace-nowrap underline underline-offset-4 hover:opacity-80";
 
 const FAQ_ITEMS = [
   {
@@ -83,35 +84,32 @@ export function HomeFaq() {
   return (
     <section
       aria-labelledby="home-faq-title"
-      className="shell grid gap-10 py-24 sm:py-36 lg:grid-cols-12 lg:gap-8"
+      className="shell border-border grid gap-8 border-t py-14 sm:py-20 lg:grid-cols-12"
     >
-      <h2
-        id="home-faq-title"
-        className="text-section leading-[1.02] font-medium lg:sticky lg:top-28 lg:col-span-4 lg:self-start"
-      >
-        Frequently asked questions
-      </h2>
-      <div className="border-rule-strong border-t lg:col-span-8">
+      <div className="flex flex-col gap-2 lg:sticky lg:top-24 lg:col-span-4 lg:self-start">
+        <h2 id="home-faq-title" className="text-2xl font-semibold tracking-tight sm:text-3xl">
+          Frequently asked questions
+        </h2>
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          How inventory indexing, search limits, and arrival alerts work.
+        </p>
+      </div>
+      <Card className="divide-border gap-0 divide-y py-0 lg:col-span-8">
         {FAQ_ITEMS.map(({ question, answer }) => (
-          <details key={question} className="group border-rule border-b">
-            <summary className="board-step hover:text-signal focus-visible:outline-focus flex w-full list-none items-center justify-between gap-6 py-6 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid sm:py-7 [&::-webkit-details-marker]:hidden">
-              <h3 className="text-title leading-tight font-medium tracking-[-0.02em]">
-                {question}
-              </h3>
-              <span
-                className="border-rule-strong group-open:border-ink grid size-9 shrink-0 place-items-center border"
+          <details key={question} className="group">
+            <summary className="hover:bg-muted/50 flex w-full cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-left transition-colors outline-none [&::-webkit-details-marker]:hidden">
+              <h3 className="text-sm leading-snug font-medium sm:text-base">{question}</h3>
+              <ChevronDown
+                className="text-muted-foreground size-4 shrink-0 transition-transform group-open:rotate-180"
                 aria-hidden="true"
-              >
-                <Plus className="size-4 group-open:hidden" />
-                <Minus className="hidden size-4 group-open:block" />
-              </span>
+              />
             </summary>
-            <div className="text-ink-2 max-w-[65ch] pr-12 pb-8 text-base leading-relaxed text-pretty">
+            <div className="text-muted-foreground max-w-[65ch] px-5 pb-5 text-sm leading-relaxed text-pretty">
               {answer}
             </div>
           </details>
         ))}
-      </div>
+      </Card>
     </section>
   );
 }

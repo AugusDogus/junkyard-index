@@ -175,7 +175,7 @@ function HeaderAccountSlot({
       <a
         data-sign-in=""
         href={signIn}
-        className="board-step border-rule-strong text-ink hover:border-ink inline-flex h-11 shrink-0 items-center justify-center border px-4 text-sm font-medium whitespace-nowrap active:translate-y-px"
+        className="border-border bg-background hover:bg-muted text-foreground inline-flex h-8 shrink-0 items-center justify-center rounded-lg border px-3 text-sm font-medium whitespace-nowrap transition-colors"
       >
         Sign in
       </a>
@@ -335,19 +335,19 @@ export function PublicHeader({
 
   return (
     <>
-      <header className="bg-paper border-rule-strong sticky top-0 z-50 border-b">
+      <header className="bg-background/95 border-border sticky top-0 z-50 border-b backdrop-blur-sm">
         <a
           href="#main-content"
-          className="bg-paper text-ink fixed top-2 left-2 z-50 -translate-y-[200%] border px-4 py-3 focus:translate-y-0"
+          className="bg-background text-foreground fixed top-2 left-2 z-50 -translate-y-[200%] rounded-lg border px-4 py-3 focus:translate-y-0"
         >
           Skip to content
         </a>
         <div className="shell">
-          <div className="flex h-16 items-center gap-2 sm:h-18 sm:gap-4 md:gap-8">
+          <div className="flex h-14 items-center gap-2 sm:gap-4 md:gap-8">
             <a
               data-brand-link=""
               href="/"
-              className="text-ink shrink-0 text-lg leading-none font-medium tracking-[-0.055em] whitespace-nowrap sm:text-xl md:text-2xl"
+              className="text-foreground shrink-0 text-base leading-none font-semibold tracking-tight whitespace-nowrap sm:text-lg"
             >
               Junkyard Index
             </a>
@@ -364,10 +364,10 @@ export function PublicHeader({
           </div>
         </div>
       </header>
-      <div className="border-rule-strong shell border-b md:hidden">
+      <div className="border-border shell border-b md:hidden">
         <nav
           aria-label="Main"
-          className="flex h-10 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          className="flex h-9 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           <MainLinks pathname={pathname} activeSection={activeSection} />
         </nav>
