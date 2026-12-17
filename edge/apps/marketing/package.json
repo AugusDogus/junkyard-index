@@ -17,6 +17,7 @@
     "./ui/card": "./src/components/ui/card.tsx",
     "./ui/badge": "./src/components/ui/badge.tsx",
     "./ui/input": "./src/components/ui/input.tsx",
+    "./ui/select": "./src/components/ui/select.tsx",
     "./ui/separator": "./src/components/ui/separator.tsx",
     "./ui/tabs": "./src/components/ui/tabs.tsx"
   },

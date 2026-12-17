@@ -399,6 +399,39 @@ async function stickyToolbarViolations(page: Page): Promise<readonly string[]> {
   return issues;
 }
 
+// Let the popover's entrance animation finish before the screenshot.
+async function settlePopover(page: Page) {
+  await page.waitForTimeout(250);
+}
+
+// An open facet popover must float over the results, never over a filter control.
+async function expectPopoverBelowFilters(page: Page) {
+  const overlap = await page.evaluate(() => {
+    const popover = document.querySelector(".guest-filters .filter-popover");
+    const panel = document.querySelector("section.guest-filters");
+
+    if (!popover || !panel) return "facet popover or filters panel is missing";
+    const box = popover.getBoundingClientRect();
+
+    const hit = [...panel.querySelectorAll("button, select, input, a")].find((control) => {
+      if (popover.contains(control)) return false;
+      const rect = control.getBoundingClientRect();
+
+      return (
+        rect.width > 0 &&
+        rect.left < box.right &&
+        rect.right > box.left &&
+        rect.top < box.bottom &&
+        rect.bottom > box.top
+      );
+    });
+
+    return hit ? `facet popover covers ${hit.outerHTML.slice(0, 120)}` : null;
+  });
+
+  if (overlap) throw new Error(overlap);
+}
+
 const CASES: readonly StateCase[] = [
   // --- Search permutations ---
   {
@@ -440,6 +473,41 @@ const CASES: readonly StateCase[] = [
     },
   },
   {
+    name: "search-sort-open-dark",
+    path: "/search",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: true,
+    searchPayload: FULL_SEARCH,
+    expectText: "Distance (Nearest)",
+    forbidText: ["Searching inventory"],
+    interact: async (page) => {
+      await page.getByRole("combobox", { name: /^Sort vehicles:/u }).click();
+      await page.getByRole("option", { name: "Distance (Nearest)" }).waitFor({ state: "visible" });
+      await page.waitForTimeout(150);
+    },
+  },
+  {
+    name: "search-advanced-guest-dark",
+    path: "/search",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: false,
+    searchPayload: {
+      viewer: "guest",
+      nbHits: 3,
+      extraFullServiceCount: 163_624,
+      hits: SAMPLE_CARDS,
+    },
+    expectText: "Upgrade to use advanced search",
+    forbidText: ["Searching inventory"],
+    interact: async (page) => {
+      await page.getByRole("button", { name: /^Filters/u }).click();
+      await page.getByRole("button", { name: "Advanced search, upgrade required" }).click();
+      await page.getByRole("link", { name: "Compare plans" }).waitFor({ state: "visible" });
+    },
+  },
+  {
     name: "search-filters-open-dark",
     path: "/search",
     viewport: DESKTOP,
@@ -450,6 +518,73 @@ const CASES: readonly StateCase[] = [
     forbidText: ["Searching inventory"],
     interact: async (page) => {
       await page.getByRole("button", { name: /^Filters/u }).click();
+    },
+  },
+  {
+    name: "search-filters-guest-open-dark",
+    path: "/search",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: false,
+    searchPayload: {
+      viewer: "guest",
+      nbHits: 3,
+      extraFullServiceCount: 163_624,
+      hits: SAMPLE_CARDS,
+    },
+    expectText: "Unlock with Lite",
+    forbidText: ["Searching inventory"],
+    interact: async (page) => {
+      await page.getByRole("button", { name: /^Filters/u }).click();
+    },
+  },
+  {
+    name: "search-filters-state-open-dark",
+    path: "/search?makes%5B%5D=Honda",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: true,
+    searchPayload: FULL_SEARCH,
+    expectText: "Search states",
+    forbidText: ["Searching inventory"],
+    interact: async (page) => {
+      await page.getByRole("button", { name: /^Filters/u }).click();
+      await page.getByRole("button", { name: "State", exact: true }).click();
+      await page.getByRole("checkbox", { name: "TX" }).check();
+      await settlePopover(page);
+      await expectPopoverBelowFilters(page);
+    },
+  },
+  {
+    name: "search-filters-sources-open-light",
+    path: "/search?arrivalWindow%5B%5D=7d&minYear=1998&maxYear=2005",
+    viewport: DESKTOP,
+    theme: "light",
+    signedIn: true,
+    searchPayload: FULL_SEARCH,
+    expectText: "All sources",
+    forbidText: ["Searching inventory"],
+    interact: async (page) => {
+      await page.getByRole("button", { name: /^Filters/u }).click();
+      await page.getByRole("button", { name: "Inventory sources", exact: true }).click();
+      await settlePopover(page);
+    },
+  },
+  {
+    name: "search-filters-mobile-sheet",
+    path: "/search",
+    viewport: MOBILE,
+    theme: "dark",
+    signedIn: true,
+    searchPayload: FULL_SEARCH,
+    expectText: "Show results",
+    forbidText: ["Searching inventory"],
+    interact: async (page) => {
+      await page.getByRole("button", { name: /^Filters/u }).click();
+      await page.getByRole("button", { name: "Add filter", exact: true }).click();
+      await page.getByRole("button", { name: "State", exact: true }).click();
+      await page.getByRole("checkbox", { name: "CA" }).check();
+      await settlePopover(page);
     },
   },
   {
@@ -1063,6 +1198,17 @@ async function runCase(
               `Child pokes past border: "${label}" childRight=${Math.round(childRect.right)} > parentRight=${Math.round(rect.right)}`,
             );
           }
+        }
+      }
+
+      // Anchored filter popovers must stay fully inside the viewport.
+      for (const popover of document.querySelectorAll<HTMLElement>(".filter-popover")) {
+        const rect = popover.getBoundingClientRect();
+
+        if (rect.left < 0 || rect.right > document.documentElement.clientWidth) {
+          issues.push(
+            `Filter popover clipped by viewport: left=${Math.round(rect.left)} right=${Math.round(rect.right)}`,
+          );
         }
       }
 

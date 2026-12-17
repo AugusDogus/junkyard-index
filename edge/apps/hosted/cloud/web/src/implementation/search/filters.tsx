@@ -1,19 +1,34 @@
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@junkyard-index/marketing/ui/select";
 import { YardTypeFilter } from "./yard-type-filter.tsx";
 import type { SearchUrl } from "@junkyard-index/search/url";
 import { PaidFilters } from "./paid-filters.tsx";
 import { YearFilter } from "./year-filter.tsx";
-import { ListFilter, MapPin } from "lucide-react";
+import { ArrowRight, ListFilter, Lock, MapPin, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 type Update = (search: SearchUrl) => void;
 
 const windows = [
-  ["24h", "Last 24 hours"],
-  ["48h", "Last 48 hours"],
-  ["7d", "Last 7 days"],
+  ["24h", "Last 24 hours", "24h"],
+  ["48h", "Last 48 hours", "48h"],
+  ["7d", "Last 7 days", "7d"],
 ] as const;
 
+const lockedFacets = ["Make", "State", "Salvage yard", "Color", "Sources"] as const;
+
 const radii = [25, 50, 100, 250, 500] as const;
+
+const distanceItems = [
+  { value: "", label: "Any distance" },
+  ...radii.map((value) => ({ value: String(value), label: `Within ${value} mi` })),
+];
 
 export function SearchFilters({
   search,
@@ -22,6 +37,7 @@ export function SearchFilters({
   locationLabel,
   chooseLocation,
   chooseAdvanced,
+  activeCount,
   update,
   close,
   clear,
@@ -32,11 +48,13 @@ export function SearchFilters({
   locationLabel: string;
   chooseLocation(): void;
   chooseAdvanced(): void;
+  activeCount: number;
   update: Update;
   close(): void;
   clear(): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [dialogEl, setDialogEl] = useState<HTMLDialogElement | null>(null);
   const [mobile, setMobile] = useState(() => window.matchMedia("(max-width: 767px)").matches);
   useEffect(() => {
     const media = window.matchMedia("(max-width: 767px)");
@@ -59,35 +77,63 @@ export function SearchFilters({
     update(next);
   }
 
-  const content = (
-    <>
+  const advanced = (
+    <button
+      type="button"
+      className="guest-filters-advanced"
+      disabled={confirmingPlan}
+      aria-haspopup="dialog"
+      aria-label={paid ? "Advanced search" : "Advanced search, upgrade required"}
+      onClick={chooseAdvanced}
+    >
+      <ListFilter aria-hidden="true" />
+      Advanced search
+    </button>
+  );
+
+  const clearAll = (
+    <button type="button" className="guest-btn-ghost" disabled={activeCount === 0} onClick={clear}>
+      Clear all
+    </button>
+  );
+
+  const layout = mobile ? "sheet" : "panel";
+
+  const primary = (
+    <div className="guest-filters-row">
       <fieldset>
         <legend>Arrived</legend>
-        <div role="group" aria-label="Arrival window">
-          <button type="button" aria-pressed={!search.arrivalWindow} onClick={clearArrival}>
-            Any arrival date
+        <div className="guest-segmented" role="group" aria-label="Arrival window">
+          <button
+            type="button"
+            aria-label="Any arrival date"
+            aria-pressed={!search.arrivalWindow}
+            onClick={clearArrival}
+          >
+            Any
           </button>
-          {windows.map(([value, label]) => (
+          {windows.map(([value, label, short]) => (
             <button
               key={value}
               type="button"
+              aria-label={label}
               aria-pressed={search.arrivalWindow === value}
               onClick={() => update({ ...search, arrivalWindow: value })}
             >
-              {label}
+              {short}
             </button>
           ))}
         </div>
       </fieldset>
+      <YardTypeFilter search={search} update={update} />
       <fieldset>
         <legend>Distance</legend>
-        <label>
-          Within{" "}
-          <select
-            aria-label="Distance radius"
-            value={search.radius ?? ""}
-            onChange={(event) => {
-              const radius = radii.find((value) => String(value) === event.target.value);
+        <div className="guest-distance">
+          <Select
+            items={distanceItems}
+            value={search.radius ? String(search.radius) : ""}
+            onValueChange={(value) => {
+              const radius = radii.find((item) => String(item) === value);
               const next = { ...search };
 
               if (radius) next.radius = radius;
@@ -99,57 +145,94 @@ export function SearchFilters({
               update(next);
             }}
           >
-            <option value="">Any distance</option>
-            {radii.map((value) => (
-              <option key={value} value={value}>
-                {value} miles
-              </option>
-            ))}
-          </select>
-        </label>{" "}
-        of
-        <button type="button" onClick={chooseLocation}>
-          <MapPin aria-hidden="true" />
-          {locationLabel}
-        </button>
+            <SelectTrigger className="guest-distance-select" aria-label="Distance radius">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="start" container={mobile ? dialogEl : undefined}>
+              <SelectGroup>
+                {distanceItems.map((item) => (
+                  <SelectItem key={item.value || "any"} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          <button type="button" onClick={chooseLocation}>
+            <MapPin aria-hidden="true" />
+            {locationLabel}
+          </button>
+        </div>
       </fieldset>
-      <YardTypeFilter search={search} update={update} />
       <YearFilter search={search} update={update} />
-      {paid ? (
-        <PaidFilters search={search} update={update} mobile={mobile} disabled={confirmingPlan} />
-      ) : (
-        <p>
-          Filter by make, color, state, yard and source with Lite. <a href="/pricing">See plans</a>
-        </p>
-      )}
-      <div className="guest-filters-footer">
-        <button
-          type="button"
-          disabled={confirmingPlan}
-          aria-haspopup="dialog"
-          aria-label={paid ? "Advanced search" : "Advanced search, upgrade required"}
-          onClick={chooseAdvanced}
-        >
-          <ListFilter aria-hidden="true" />
-          Advanced search
-        </button>
-        <button className="guest-show-results" type="button" onClick={clear}>
-          Clear all
-        </button>
-        <button className="guest-show-results guest-btn-primary" type="button" onClick={close}>
-          Show results
-        </button>
-      </div>
-    </>
+    </div>
+  );
+
+  const refine = paid ? (
+    <PaidFilters search={search} update={update} layout={layout} disabled={confirmingPlan} />
+  ) : (
+    <div className="guest-filters-locked">
+      <ul aria-label="Filters included with Lite">
+        {lockedFacets.map((facet) => (
+          <li key={facet}>
+            <Lock aria-hidden="true" />
+            {facet}
+          </li>
+        ))}
+      </ul>
+      <a href="/pricing" className="guest-filters-unlock">
+        Unlock with Lite
+        <ArrowRight aria-hidden="true" />
+      </a>
+    </div>
   );
 
   return mobile ? (
-    <dialog ref={dialog} className="guest-filters" aria-label="Filters" onCancel={close}>
-      {content}
+    <dialog
+      ref={(node) => {
+        dialog.current = node;
+        setDialogEl(node);
+      }}
+      className="guest-filters"
+      aria-label="Filters"
+      onCancel={close}
+    >
+      <header className="guest-filters-header">
+        <h2>Filters</h2>
+        <button
+          type="button"
+          className="guest-filters-close"
+          aria-label="Close filters"
+          onClick={close}
+        >
+          <X aria-hidden="true" />
+        </button>
+      </header>
+      <div className="guest-filters-body">
+        {primary}
+        <div className="guest-filters-refine">{refine}</div>
+        <div className="guest-filters-more">{advanced}</div>
+      </div>
+      <footer className="guest-filters-footer">
+        {clearAll}
+        <button className="guest-btn-primary guest-show-results" type="button" onClick={close}>
+          Show results
+        </button>
+      </footer>
     </dialog>
   ) : (
     <section className="guest-filters" aria-label="Filters">
-      {content}
+      {primary}
+      <div className="guest-filters-bar">
+        {refine}
+        <div className="guest-filters-actions">
+          {advanced}
+          {clearAll}
+          <button className="guest-btn-primary" type="button" onClick={close}>
+            Done
+          </button>
+        </div>
+      </div>
     </section>
   );
 }

@@ -1,3 +1,11 @@
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@junkyard-index/marketing/ui/select";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { useEffect, useId, useState, type Dispatch, type SetStateAction } from "react";
@@ -32,6 +40,13 @@ const COMPARISONS: Record<Comparison, string> = {
   ">=": "at or after",
 };
 
+const FIELD_ITEMS = FIELDS.map((field) => ({ value: field, label: LABELS[field] }));
+
+const OPERATOR_ITEMS = [
+  { value: "AND", label: "all" },
+  { value: "OR", label: "any" },
+];
+
 const EMPTY: Condition = {
   kind: "condition",
   field: "make",
@@ -46,11 +61,13 @@ function ConditionForm({
   onApply,
   onCancel,
   setPending,
+  portalContainer,
 }: {
   initial?: Condition;
   onApply(value: Condition): void;
   onCancel(): void;
   setPending: Pending;
+  portalContainer?: HTMLElement | null | undefined;
 }) {
   const [condition, setCondition] = useState(initial);
   const options = useAtomValue(paidFilterOptions);
@@ -79,51 +96,67 @@ function ConditionForm({
   const valid =
     condition.value.trim().length > 0 && parseExpression(serializeExpression(condition)).success;
 
+  const comparisonItems = Object.entries(COMPARISONS)
+    .filter(
+      ([key]) =>
+        condition.field === "year" ||
+        key === "is" ||
+        (key === "not" && condition.field !== "yardType"),
+    )
+    .map(([value, label]) => ({ value, label }));
+
   return (
     <fieldset className="paid-condition">
       <legend>{initial.value ? "Edit condition" : "New condition"}</legend>
       <label>
         Field{" "}
-        <select
+        <Select
+          items={FIELD_ITEMS}
           value={condition.field}
-          onChange={(event) => {
-            const field = FIELDS.find((item) => item === event.target.value);
+          onValueChange={(value) => {
+            const field = FIELDS.find((item) => item === value);
 
             if (field) setCondition({ ...EMPTY, field });
           }}
         >
-          {FIELDS.map((field) => (
-            <option key={field} value={field}>
-              {LABELS[field]}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger aria-label="Field" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="start" container={portalContainer}>
+            <SelectGroup>
+              {FIELD_ITEMS.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
       </label>
       <label>
         Match{" "}
-        <select
+        <Select
+          items={comparisonItems}
           value={condition.comparison}
-          onChange={(event) => {
-            const choice = Object.keys(COMPARISONS).find(
-              (key): key is Comparison => key === event.target.value,
-            );
+          onValueChange={(value) => {
+            const choice = Object.keys(COMPARISONS).find((key): key is Comparison => key === value);
 
             if (choice) setCondition({ ...condition, comparison: choice });
           }}
         >
-          {Object.entries(COMPARISONS)
-            .filter(
-              ([key]) =>
-                condition.field === "year" ||
-                key === "is" ||
-                (key === "not" && condition.field !== "yardType"),
-            )
-            .map(([key, name]) => (
-              <option key={key} value={key}>
-                {name}
-              </option>
-            ))}
-        </select>
+          <SelectTrigger aria-label="Match" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="start" container={portalContainer}>
+            <SelectGroup>
+              {comparisonItems.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
       </label>
       <label>
         {LABELS[condition.field]}{" "}
@@ -140,16 +173,19 @@ function ConditionForm({
         ))}
       </datalist>
       <p>Apply or cancel this condition before saving or switching modes.</p>
-      <button
-        type="button"
-        disabled={!valid}
-        onClick={() => onApply({ ...condition, value: condition.value.trim() })}
-      >
-        Apply condition
-      </button>
-      <button type="button" onClick={onCancel}>
-        Cancel
-      </button>
+      <div className="guest-dialog-actions">
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="guest-btn-primary"
+          disabled={!valid}
+          onClick={() => onApply({ ...condition, value: condition.value.trim() })}
+        >
+          Apply condition
+        </button>
+      </div>
     </fieldset>
   );
 }
@@ -160,12 +196,14 @@ export function ExpressionBuilder({
   nested = false,
   pending,
   setPending,
+  portalContainer,
 }: {
   expression: Expression;
   onChange: (value: Expression) => void;
   nested?: boolean;
   pending: number;
   setPending: Pending;
+  portalContainer?: HTMLElement | null | undefined;
 }) {
   const group =
     expression.kind === "group"
@@ -191,20 +229,30 @@ export function ExpressionBuilder({
     >
       <label className="se-group-match">
         Match
-        <select
-          aria-label={nested ? "Group matching" : "Search matching"}
+        <Select
+          items={OPERATOR_ITEMS}
           disabled={pending > 0}
           value={group.operator}
-          onChange={(event) =>
+          onValueChange={(value) =>
             onChange({
               ...group,
-              operator: event.target.value === "OR" ? "OR" : "AND",
+              operator: value === "OR" ? "OR" : "AND",
             })
           }
         >
-          <option value="AND">all</option>
-          <option value="OR">any</option>
-        </select>
+          <SelectTrigger aria-label={nested ? "Group matching" : "Search matching"} size="sm">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="start" container={portalContainer}>
+            <SelectGroup>
+              {OPERATOR_ITEMS.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
         of these conditions
       </label>
       <div className="se-builder-conditions">
@@ -216,12 +264,14 @@ export function ExpressionBuilder({
                 setPending={setPending}
                 expression={node}
                 nested
+                portalContainer={portalContainer}
                 onChange={(value) => replace(index, value)}
               />
             ) : editing === index ? (
               <ConditionForm
                 setPending={setPending}
                 initial={node}
+                portalContainer={portalContainer}
                 onApply={(value) => {
                   replace(index, value);
                   setEditing(null);
@@ -263,6 +313,7 @@ export function ExpressionBuilder({
       {(editing === "new" || editing === "group") && (
         <ConditionForm
           setPending={setPending}
+          portalContainer={portalContainer}
           onCancel={() => setEditing(null)}
           onApply={(value) => {
             onChange({

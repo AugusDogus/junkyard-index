@@ -1,25 +1,20 @@
 /*
  * /search surfaces, styled to match shadcn/ui base-nova (see marketing/src/components/ui).
- * Raw <button>, <a>, <select> and <input> elements here mirror the outline Button and Input
- * recipes so the search page reads as one system without rewriting every control.
+ * Raw <button>, <a> and <input> elements here mirror the outline Button and Input recipes so
+ * the search page reads as one system without rewriting every control; dropdowns use the
+ * shared Base UI Select component.
  */
 .guest-search {
   --control-h: 2.25rem;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23858585' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' viewBox='0 0 24 24'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   padding-bottom: 3rem;
   color: var(--foreground);
 }
 
 /* --- Controls -------------------------------------------------------------------------- */
-.guest-search :is(button, select, input:not([type="checkbox"], [type="radio"], [type="range"])),
+.guest-search :is(button, input:not([type="checkbox"], [type="radio"], [type="range"])),
 .guest-search :is(.guest-actions, .guest-card-actions, .guest-upgrade, .guest-empty-actions) a,
 .guest-location-dialog
-  :is(
-    button,
-    a:not(.guest-link),
-    select,
-    input:not([type="checkbox"], [type="radio"], [type="range"])
-  ) {
+  :is(button, a:not(.guest-link), input:not([type="checkbox"], [type="radio"], [type="range"])) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -46,37 +41,30 @@
 }
 :where(.dark)
   .guest-search
-  :is(button, select, input:not([type="checkbox"], [type="radio"], [type="range"])),
+  :is(button, input:not([type="checkbox"], [type="radio"], [type="range"])),
 :where(.dark)
   .guest-search
   :is(.guest-actions, .guest-card-actions, .guest-upgrade, .guest-empty-actions)
   a,
 :where(.dark)
   .guest-location-dialog
-  :is(
-    button,
-    a:not(.guest-link),
-    select,
-    input:not([type="checkbox"], [type="radio"], [type="range"])
-  ) {
+  :is(button, a:not(.guest-link), input:not([type="checkbox"], [type="radio"], [type="range"])) {
   border-color: var(--input);
   background: color-mix(in oklch, var(--input) 30%, var(--background));
 }
-.guest-search :is(input, select):not([type="checkbox"], [type="radio"], [type="range"]),
-.guest-location-dialog :is(input, select):not([type="checkbox"], [type="radio"], [type="range"]) {
+.guest-search input:not([type="checkbox"], [type="radio"], [type="range"]),
+.guest-location-dialog input:not([type="checkbox"], [type="radio"], [type="range"]) {
   justify-content: flex-start;
   font-weight: 400;
   cursor: text;
 }
-.guest-search select:not([multiple]),
-.guest-location-dialog select:not([multiple]) {
-  appearance: none;
-  padding-right: 2rem;
-  background-image: var(--select-chevron);
-  background-repeat: no-repeat;
-  background-position: right 0.625rem center;
-  background-size: 1rem;
-  cursor: pointer;
+.guest-search [data-slot="select-trigger"],
+.guest-location-dialog [data-slot="select-trigger"] {
+  justify-content: space-between;
+  gap: 0.5rem;
+  height: auto;
+  min-height: var(--control-h, 2.25rem);
+  padding: 0 0.625rem 0 0.75rem;
 }
 .guest-search :is(input, textarea)::placeholder,
 .guest-location-dialog :is(input, textarea)::placeholder {
@@ -88,10 +76,9 @@
     .guest-actions a,
     .guest-card-actions a,
     .guest-upgrade a,
-    .guest-empty-actions a,
-    select
+    .guest-empty-actions a
   ):hover:not(:disabled),
-.guest-location-dialog :is(button, a:not(.guest-link), select):hover:not(:disabled) {
+.guest-location-dialog :is(button, a:not(.guest-link)):hover:not(:disabled) {
   background-color: var(--muted);
 }
 .guest-search :is(input, select, button, a, textarea, summary):focus-visible,
@@ -111,15 +98,18 @@
   height: 1rem;
 }
 
-/* Primary and toggled controls use the solid primary recipe. */
+/*
+ * Primary and toggled controls use the solid primary recipe. `:is(button, a)` matches the
+ * base control rule's specificity so the later primary recipe wins.
+ */
 .guest-search button[aria-pressed="true"],
-.guest-search .guest-btn-primary,
-.guest-location-dialog .guest-btn-primary,
+.guest-search :is(button, a).guest-btn-primary,
+.guest-location-dialog :is(button, a).guest-btn-primary,
 .guest-location-dialog button[type="submit"],
 .guest-upgrade a.guest-btn-primary,
 :where(.dark) .guest-search button[aria-pressed="true"],
-:where(.dark) .guest-search .guest-btn-primary,
-:where(.dark) .guest-location-dialog .guest-btn-primary,
+:where(.dark) .guest-search :is(button, a).guest-btn-primary,
+:where(.dark) .guest-location-dialog :is(button, a).guest-btn-primary,
 :where(.dark) .guest-location-dialog button[type="submit"],
 :where(.dark) .guest-search .guest-upgrade a.guest-btn-primary {
   background: var(--primary);
@@ -127,8 +117,8 @@
   color: var(--primary-foreground);
 }
 .guest-search button[aria-pressed="true"]:hover:not(:disabled),
-.guest-search .guest-btn-primary:hover:not(:disabled),
-.guest-location-dialog .guest-btn-primary:hover:not(:disabled),
+.guest-search :is(button, a).guest-btn-primary:hover:not(:disabled),
+.guest-location-dialog :is(button, a).guest-btn-primary:hover:not(:disabled),
 .guest-location-dialog button[type="submit"]:hover:not(:disabled),
 .guest-search .guest-upgrade a.guest-btn-primary:hover {
   background: color-mix(in oklch, var(--primary) 85%, var(--background));
@@ -232,7 +222,6 @@
 .guest-actions,
 .guest-actions-right,
 .guest-chips,
-.guest-filters fieldset div,
 .guest-card-actions,
 .guest-empty-actions {
   display: flex;
@@ -407,139 +396,6 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: 0.25rem 1rem;
-}
-
-/* --- Filters panel --------------------------------------------------------------------- */
-.guest-filters {
-  display: grid;
-  gap: 1.25rem;
-  margin: 0 0 1.25rem;
-  padding: 1.25rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
-  background: var(--card);
-  color: var(--card-foreground);
-}
-.guest-filters fieldset {
-  display: grid;
-  gap: 0.625rem;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-.guest-filters fieldset fieldset {
-  gap: 0.5rem;
-}
-.guest-filters legend {
-  padding: 0;
-  margin-bottom: 0.625rem;
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-  font-weight: 500;
-}
-.guest-filters > fieldset > label,
-.guest-filters > fieldset {
-  font-size: 0.875rem;
-}
-.guest-filters > fieldset:has(> label) {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-.guest-filters > fieldset > label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-.guest-search .guest-filters [role="group"] button,
-.guest-search .guest-filters .paid-filter-buttons button {
-  border-radius: 999px;
-}
-.guest-filters > p {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: 0.875rem;
-}
-.guest-filters label:has(> input[type="range"]) {
-  display: grid;
-  gap: 0.375rem;
-  font-size: 0.8125rem;
-  font-variant-numeric: tabular-nums;
-}
-.guest-filters input[type="range"] {
-  width: min(100%, 20rem);
-  accent-color: var(--primary);
-}
-.guest-filters-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--border);
-}
-.guest-search .guest-filters .guest-show-results {
-  display: none;
-}
-.guest-filters .paid-filter-buttons,
-.guest-filters .paid-filters > div[role="group"] {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-.guest-filters .paid-filters {
-  gap: 0.75rem;
-}
-.guest-filters .paid-facet-choices {
-  max-width: 26rem;
-  padding: 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--background);
-}
-.guest-search .guest-filters .paid-facet-choices input[type="search"] {
-  width: 100%;
-}
-.guest-filters .paid-facet-list {
-  display: grid;
-  max-height: 16rem;
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-.guest-filters .paid-facet-list label {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  min-height: 2.25rem;
-  padding: 0 0.5rem;
-  border-radius: var(--radius-md);
-  font-size: 0.875rem;
-  cursor: pointer;
-}
-.guest-filters .paid-facet-list label:hover {
-  background: var(--muted);
-}
-.guest-filters .paid-facet-list p {
-  margin: 0.5rem;
-  color: var(--muted-foreground);
-  font-size: 0.875rem;
-}
-.guest-filters .paid-facet-choices > a {
-  display: inline-block;
-  margin-top: 0.5rem;
-  font-size: 0.8125rem;
-  color: var(--muted-foreground);
-}
-dialog.guest-filters {
-  width: 100%;
-  max-width: none;
-  margin: 0;
-  color: var(--card-foreground);
-}
-dialog.guest-filters::backdrop {
-  background: oklch(0 0 0 / 0.5);
 }
 
 /* --- Vehicle cards --------------------------------------------------------------------- */
@@ -945,7 +801,7 @@ dialog.guest-filters::backdrop {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
 }
-.paid-advanced :is(input, select, textarea) {
+.paid-advanced :is(input, [data-slot="select-trigger"], textarea) {
   max-width: 100%;
 }
 .paid-advanced fieldset {
@@ -960,13 +816,7 @@ dialog.guest-filters::backdrop {
   font-size: 0.75rem;
   font-weight: 500;
 }
-.paid-advanced fieldset div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-.guest-location-dialog .paid-advanced [role="group"]:not(:first-of-type) button,
-.guest-location-dialog .paid-advanced .paid-filter-buttons button {
+.guest-location-dialog .paid-advanced [role="group"]:not(:first-of-type, .guest-segmented) button {
   border-radius: 999px;
 }
 .paid-advanced > p {
@@ -978,7 +828,7 @@ dialog.guest-filters::backdrop {
   color: var(--muted-foreground);
   font-size: 0.75rem;
 }
-.paid-advanced > label :is(input, select) {
+.paid-advanced > label :is(input, [data-slot="select-trigger"]) {
   width: 100%;
   color: var(--foreground);
 }
@@ -990,6 +840,715 @@ dialog.guest-filters::backdrop {
 .paid-condition {
   display: grid;
   gap: 0.5rem;
+}
+
+/* --- Filters panel ------------------------------------------------------------------- */
+/*
+ * Desktop: a two-row strip. Row one holds the scope controls at their natural widths; row two
+ * holds the facet triggers (or the locked Lite chips) and the actions. Facet popovers open from
+ * the bottom row, so they float over the results and never over another filter. The panel
+ * stays `overflow: visible` and its stacking context sits above cards, below the toolbar.
+ */
+.guest-filters {
+  position: relative;
+  z-index: 5;
+  margin: 0 0 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--card);
+  color: var(--card-foreground);
+  box-shadow: 0 1px 2px 0 oklch(0 0 0 / 0.04);
+}
+.guest-filters fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.guest-filters legend {
+  padding: 0;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1rem;
+}
+/* Floated legends sit above their control instead of on the fieldset's border edge. */
+.guest-filters-row > fieldset > legend {
+  float: left;
+  width: 100%;
+  margin: 0 0 0.375rem;
+}
+.guest-filters-row > fieldset > legend + * {
+  clear: left;
+}
+.guest-filters-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.875rem 1.75rem;
+  padding: 0.75rem 1rem 0.875rem;
+}
+.guest-filters-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.5rem 0.75rem 0.5rem 1rem;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 calc(var(--radius-xl) - 1px) calc(var(--radius-xl) - 1px);
+  background: color-mix(in oklch, var(--muted) 35%, var(--card));
+}
+.guest-filters-bar .paid-filters > legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.guest-filters-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin-left: auto;
+}
+.guest-search .guest-filters-actions .guest-filters-advanced {
+  font-weight: 500;
+}
+section.guest-filters {
+  --control-h: 2rem;
+}
+section.guest-filters .guest-segmented {
+  --control-h: 1.625rem;
+}
+.guest-search section.guest-filters :is(button, input) {
+  font-size: 0.8125rem;
+}
+.guest-search button.guest-btn-ghost,
+:where(.dark) .guest-search button.guest-btn-ghost {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.guest-search button.guest-btn-ghost:disabled {
+  opacity: 0.4;
+}
+
+/* Distance: "[radius] [location]" as one joined pair. */
+.guest-distance {
+  display: flex;
+  align-items: center;
+}
+.guest-search .guest-distance .guest-distance-select {
+  min-width: 0;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.guest-search .guest-distance > button:not(.guest-distance-select) {
+  min-width: 0;
+  max-width: 14rem;
+  margin-left: -1px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.guest-search .guest-distance > :focus-visible {
+  position: relative;
+  z-index: 1;
+}
+
+/* Locked Lite facets for free and guest viewers. */
+.guest-filters-locked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.75rem;
+  min-width: 0;
+}
+.guest-filters-locked ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.guest-filters-locked li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: var(--control-h, 2rem);
+  padding: 0 0.625rem;
+  border: 1px dashed color-mix(in oklch, var(--foreground) 16%, transparent);
+  border-radius: var(--radius-lg);
+  color: color-mix(in oklch, var(--muted-foreground) 80%, transparent);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  user-select: none;
+}
+.guest-search .guest-filters-locked li > svg {
+  width: 0.75rem;
+  height: 0.75rem;
+  opacity: 0.8;
+}
+.guest-search a.guest-filters-unlock {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 1.75rem;
+  padding: 0 0.75rem;
+  border: 1px solid color-mix(in oklch, var(--primary) 22%, transparent);
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--primary) 8%, transparent);
+  color: var(--foreground);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.guest-search a.guest-filters-unlock:hover {
+  border-color: color-mix(in oklch, var(--primary) 40%, transparent);
+  background: color-mix(in oklch, var(--primary) 14%, transparent);
+}
+.guest-search a.guest-filters-unlock > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  transition: translate 150ms ease;
+}
+.guest-search a.guest-filters-unlock:hover > svg {
+  translate: 2px 0;
+}
+
+/* --- Segmented control (Tabs list recipe) ---------------------------------------------- */
+.guest-segmented {
+  --control-h: 1.75rem;
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  gap: 0.125rem;
+  padding: 0.1875rem;
+  border-radius: var(--radius-lg);
+  background: var(--muted);
+}
+:is(.guest-search, .guest-location-dialog) .guest-segmented button,
+:where(.dark) :is(.guest-search, .guest-location-dialog) .guest-segmented button {
+  flex: 0 0 auto;
+  min-width: 2.5rem;
+  padding: 0 0.625rem;
+  border-color: transparent;
+  border-radius: calc(var(--radius-lg) - 0.1875rem);
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+:is(.guest-search, .guest-location-dialog) .guest-segmented button:hover:not(:disabled) {
+  background: transparent;
+  color: var(--foreground);
+}
+:is(.guest-search, .guest-location-dialog) .guest-segmented button[aria-pressed="true"],
+:is(.guest-search, .guest-location-dialog)
+  .guest-segmented
+  button[aria-pressed="true"]:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow:
+    0 1px 2px 0 oklch(0 0 0 / 0.08),
+    0 0 0 1px oklch(0 0 0 / 0.04);
+}
+:where(.dark)
+  :is(.guest-search, .guest-location-dialog)
+  .guest-segmented
+  button[aria-pressed="true"],
+:where(.dark)
+  :is(.guest-search, .guest-location-dialog)
+  .guest-segmented
+  button[aria-pressed="true"]:hover:not(:disabled) {
+  border-color: var(--input);
+  background: color-mix(in oklch, var(--input) 60%, var(--muted));
+}
+:is(.guest-search, .guest-location-dialog) .guest-segmented button:focus-visible {
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+}
+
+/* --- Filter triggers (select-like buttons that open a popover or drawer) --------------- */
+.filter-anchor {
+  position: relative;
+  min-width: 0;
+}
+:is(.guest-search, .guest-location-dialog) button.filter-trigger {
+  justify-content: flex-start;
+  width: 100%;
+  gap: 0.5rem;
+  padding: 0 0.625rem 0 0.75rem;
+  font-weight: 400;
+}
+/* Desktop strip: shadcn data-table faceted filter buttons at their natural width. */
+.guest-filters-bar .filter-popover {
+  top: calc(100% + 0.5rem);
+}
+section.guest-filters button.filter-trigger {
+  width: auto;
+  gap: 0.375rem;
+  padding: 0 0.5rem 0 0.625rem;
+  border-style: dashed;
+  box-shadow: none;
+  font-weight: 500;
+}
+section.guest-filters button.filter-trigger[data-active],
+section.guest-filters button.filter-trigger[aria-expanded="true"] {
+  border-style: solid;
+}
+:is(.guest-search, .guest-location-dialog) button.filter-trigger[data-active] {
+  border-color: color-mix(in oklch, var(--foreground) 28%, var(--border));
+}
+:is(.guest-search, .guest-location-dialog) button.filter-trigger[aria-expanded="true"] {
+  border-color: var(--ring);
+  background-color: var(--muted);
+}
+.filter-trigger-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.filter-trigger-value {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 9rem;
+  height: 1.25rem;
+  padding: 0 0.4375rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+:is(.guest-search, .guest-location-dialog) .filter-trigger > svg {
+  margin-left: auto;
+  color: var(--muted-foreground);
+  transition: rotate 150ms ease;
+}
+.filter-trigger[aria-expanded="true"] > svg {
+  rotate: 180deg;
+}
+
+/* Anchored popover (desktop panel). The hook shifts it left when it would cross the viewport. */
+.filter-popover {
+  position: absolute;
+  top: calc(100% + 0.375rem);
+  left: 0;
+  z-index: var(--z-dropdown);
+  width: max(100%, 18rem);
+  max-width: calc(100vw - 2rem);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow:
+    0 10px 15px -3px oklch(0 0 0 / 0.1),
+    0 4px 6px -4px oklch(0 0 0 / 0.1);
+  transform-origin: top left;
+  animation: filter-popover-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+:where(.dark) .filter-popover {
+  border-color: oklch(1 0 0 / 12%);
+  box-shadow:
+    0 16px 32px -8px oklch(0 0 0 / 0.6),
+    0 4px 8px -4px oklch(0 0 0 / 0.4);
+}
+@keyframes filter-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .filter-popover {
+    animation: none;
+  }
+}
+
+/* Inline drawer (mobile sheet and Advanced search dialog, which scroll and would clip). */
+.filter-drawer {
+  margin-top: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--background);
+}
+
+/* --- Facets ---------------------------------------------------------------------------- */
+.paid-filter-buttons {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: 0.5rem;
+}
+.guest-filters-bar .paid-filter-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+:is(.guest-search, .guest-location-dialog) .paid-filter-add,
+:where(.dark) :is(.guest-search, .guest-location-dialog) .paid-filter-add {
+  border-style: dashed;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted-foreground);
+}
+.paid-filter-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+:is(.guest-search, .guest-location-dialog) .paid-filter-choices button {
+  border-radius: 999px;
+}
+.paid-facet-choices {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.paid-facet-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+}
+:is(.guest-search, .guest-location-dialog) .paid-facet-search > svg {
+  position: absolute;
+  left: 0.75rem;
+  width: 1rem;
+  height: 1rem;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+:is(.guest-search, .guest-location-dialog) .paid-facet-search input[type="search"],
+:where(.dark) :is(.guest-search, .guest-location-dialog) .paid-facet-search input[type="search"] {
+  width: 100%;
+  min-height: 2.5rem;
+  padding: 0 2.25rem;
+  border: 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: transparent;
+  box-shadow: none;
+}
+.paid-facet-search input::-webkit-search-cancel-button {
+  appearance: none;
+}
+:is(.guest-search, .guest-location-dialog) button.paid-facet-search-clear,
+:where(.dark) :is(.guest-search, .guest-location-dialog) button.paid-facet-search-clear {
+  position: absolute;
+  right: 0.375rem;
+  width: 1.75rem;
+  min-height: 1.75rem;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted-foreground);
+}
+:is(.guest-search, .guest-location-dialog) button.paid-facet-add,
+:where(.dark) :is(.guest-search, .guest-location-dialog) button.paid-facet-add {
+  justify-content: flex-start;
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.paid-facet-list {
+  display: grid;
+  max-height: 15rem;
+  padding: 0.25rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.paid-facet-list label,
+.guest-location-dialog .paid-facet-list label {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2rem;
+  padding: 0.375rem 0.5rem;
+  border-radius: var(--radius-md);
+  font-size: 0.875rem;
+  font-weight: 400;
+  cursor: pointer;
+}
+.paid-facet-list label:hover {
+  background: var(--accent);
+}
+.paid-facet-list label > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.paid-facet-list p,
+.guest-location-dialog .paid-facet-list p {
+  margin: 0.75rem 0.5rem;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  text-align: center;
+}
+:is(.guest-search, .guest-location-dialog) .paid-facet-list input[type="checkbox"] {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  appearance: none;
+  border: 1px solid color-mix(in oklch, var(--foreground) 25%, transparent);
+  border-radius: 0.25rem;
+  background: transparent center / 0.75rem no-repeat;
+  box-shadow: 0 1px 2px 0 oklch(0 0 0 / 0.05);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+:is(.guest-search, .guest-location-dialog) .paid-facet-list input[type="checkbox"]:checked {
+  border-color: var(--primary);
+  background-color: var(--primary);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' stroke='%23fafafa' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' viewBox='0 0 24 24'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+}
+:where(.dark)
+  :is(.guest-search, .guest-location-dialog)
+  .paid-facet-list
+  input[type="checkbox"]:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' stroke='%23262626' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' viewBox='0 0 24 24'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+}
+:is(.guest-search, .guest-location-dialog) .paid-facet-list input[type="checkbox"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+}
+.paid-facet-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.5rem;
+  padding: 0.25rem 0.375rem 0.25rem 0.75rem;
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+.paid-facet-footer > span {
+  margin-right: auto;
+}
+.paid-facet-footer a {
+  color: var(--muted-foreground);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+:is(.guest-search, .guest-location-dialog) .paid-facet-footer button,
+:where(.dark) :is(.guest-search, .guest-location-dialog) .paid-facet-footer button {
+  --control-h: 1.75rem;
+  padding: 0 0.625rem;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  font-size: 0.75rem;
+}
+.paid-facet-status {
+  padding: 0.75rem;
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+}
+.paid-facet-status p,
+.guest-location-dialog .paid-facet-status p {
+  margin: 0 0 0.5rem;
+}
+
+/* --- Year range (inline "from – to") ----------------------------------------------------- */
+.year-inline {
+  display: inline-flex;
+  align-items: center;
+  height: var(--control-h, 2.25rem);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--background);
+  box-shadow: 0 1px 2px 0 oklch(0 0 0 / 0.04);
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+:where(.dark) .year-inline {
+  border-color: var(--input);
+  background: color-mix(in oklch, var(--input) 30%, var(--background));
+}
+.year-inline[data-active] {
+  border-color: color-mix(in oklch, var(--foreground) 28%, var(--border));
+}
+.year-inline:focus-within {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+}
+.year-inline > span {
+  font-size: 0.8125rem;
+}
+:is(.guest-search, .guest-location-dialog) .year-inline input,
+:where(.dark) :is(.guest-search, .guest-location-dialog) .year-inline input {
+  width: 3.5rem;
+  min-height: 0;
+  height: 100%;
+  padding: 0 0.5rem;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--foreground);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+:is(.guest-search, .guest-location-dialog) .year-inline input:focus-visible {
+  border: 0;
+  box-shadow: none;
+}
+:is(.guest-search, .guest-location-dialog) button.year-inline-clear,
+:where(.dark) :is(.guest-search, .guest-location-dialog) button.year-inline-clear {
+  width: 1.5rem;
+  min-height: 1.5rem;
+  margin-right: 0.25rem;
+  padding: 0;
+  border-color: transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted-foreground);
+}
+:is(.guest-search, .guest-location-dialog) button.year-inline-clear:hover:not(:disabled) {
+  background: var(--muted);
+  color: var(--foreground);
+}
+:is(.guest-search, .guest-location-dialog) button.year-inline-clear:focus-visible {
+  border-color: transparent;
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--ring) 60%, transparent);
+}
+.guest-search .year-inline-clear > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+/* --- Mobile filters sheet -------------------------------------------------------------- */
+dialog.guest-filters {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: var(--z-modal);
+  width: 100%;
+  max-width: none;
+  max-height: min(92dvh, calc(100dvh - 1.5rem));
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border-bottom: 0;
+  border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
+  color: var(--card-foreground);
+}
+dialog.guest-filters[open] {
+  display: flex;
+  flex-direction: column;
+}
+dialog.guest-filters::backdrop {
+  background: oklch(0 0 0 / 0.5);
+}
+.guest-filters-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.625rem 0.625rem 0.625rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+}
+.guest-filters-header h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.guest-search button.guest-filters-close,
+:where(.dark) .guest-search button.guest-filters-close {
+  width: var(--control-h);
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted-foreground);
+}
+.guest-filters-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+dialog.guest-filters .guest-filters-row {
+  display: grid;
+  gap: 0;
+  padding: 0;
+}
+dialog.guest-filters .guest-filters-row > fieldset {
+  padding: 1rem 1.25rem;
+}
+dialog.guest-filters .guest-filters-row > fieldset + fieldset {
+  border-top: 1px solid var(--border);
+}
+dialog.guest-filters .guest-filters-row > fieldset > legend {
+  margin-bottom: 0.5rem;
+}
+dialog.guest-filters .guest-segmented {
+  width: 100%;
+}
+:is(.guest-search) dialog.guest-filters .guest-segmented button {
+  flex: 1 1 0;
+}
+dialog.guest-filters .guest-distance .guest-distance-select {
+  flex: 1 1 auto;
+}
+dialog.guest-filters .year-inline {
+  width: 100%;
+}
+:is(.guest-search) dialog.guest-filters .year-inline input {
+  flex: 1 1 0;
+}
+.guest-filters-refine {
+  padding: 1rem 1.25rem;
+  border-top: 1px solid var(--border);
+}
+.guest-filters-refine .paid-filters > legend {
+  margin-bottom: 0.5rem;
+}
+.guest-filters-more {
+  padding: 0 1.25rem 1.25rem;
+}
+dialog.guest-filters .guest-filters-footer {
+  display: flex;
+  gap: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+.guest-search .guest-filters-more .guest-filters-advanced,
+:where(.dark) .guest-search .guest-filters-more .guest-filters-advanced {
+  width: 100%;
+  border-color: var(--border);
+}
+dialog.guest-filters .guest-filters-footer {
+  flex: none;
+  padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom));
+  border-radius: 0;
+  background: var(--card);
+}
+.guest-search dialog.guest-filters .guest-show-results {
+  flex: 1;
 }
 
 @media (pointer: coarse) {
@@ -1004,8 +1563,12 @@ dialog.guest-filters::backdrop {
   .guest-search .guest-toolbar input[type="search"] {
     min-height: 2.75rem;
   }
-  .guest-filters .paid-facet-list label {
+  .paid-facet-list label,
+  .guest-location-dialog .paid-facet-list label {
     min-height: 44px;
+  }
+  .guest-segmented {
+    --control-h: 2.5rem;
   }
 }
 @media (max-width: 1023px) {
@@ -1021,25 +1584,10 @@ dialog.guest-filters::backdrop {
   .guest-kbd {
     display: none;
   }
-  .guest-search .guest-filters .guest-show-results {
-    display: inline-flex;
-  }
   .guest-cards {
     grid-template-columns: minmax(0, 1fr);
   }
-  .guest-filters {
-    position: fixed;
-    inset: auto 0 0;
-    z-index: var(--z-modal);
-    max-height: 85dvh;
-    overflow: auto;
-    border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
-    padding-bottom: calc(1.25rem + env(safe-area-inset-bottom));
-  }
-  .guest-search .guest-filters-footer .guest-show-results {
-    flex: 1;
-  }
-  .guest-actions select {
+  .guest-actions .guest-sort-trigger {
     flex: 1 1 8.5rem;
     min-width: 0;
   }

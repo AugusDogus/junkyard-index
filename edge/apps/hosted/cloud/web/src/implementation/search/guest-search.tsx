@@ -12,6 +12,14 @@ import { useEffect, useRef, useState } from "react";
 import { useDeviceLocation } from "./device-location.ts";
 import { AdvancedSearch } from "./advanced-search.tsx";
 import { ActiveFilters } from "./active-filters.tsx";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@junkyard-index/marketing/ui/select";
 import { sorts } from "./sort-options.ts";
 import { SearchFilters } from "./filters.tsx";
 import {
@@ -23,6 +31,8 @@ import {
 } from "./location.tsx";
 import { GuestResults } from "./results.tsx";
 import "./search.css";
+
+const sortItems = sorts.map(([value, label]) => ({ value, label }));
 
 function searchParameters(params: URLSearchParams) {
   const known = new URLSearchParams();
@@ -395,20 +405,32 @@ export function GuestSearch({
               </>
             )}
           </button>
-          <select
-            aria-label={
-              "Sort vehicles: " +
-              (sorts.find(([key]) => key === (search.sort ?? "newest"))?.[1] ?? "Newest First")
-            }
+          <Select
+            items={sortItems}
             value={search.sort ?? "newest"}
-            onChange={(event) => sortBy(event.target.value)}
+            onValueChange={(value) => {
+              if (value) sortBy(value);
+            }}
           >
-            {sorts.map(([key, label]) => (
-              <option value={key} key={key}>
-                {label}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger
+              className="guest-sort-trigger"
+              aria-label={
+                "Sort vehicles: " +
+                (sorts.find(([key]) => key === (search.sort ?? "newest"))?.[1] ?? "Newest First")
+              }
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              <SelectGroup>
+                {sortItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
           <div className="guest-actions-right">
             <a href={accountSave ?? "/auth/sign-in?returnTo=" + callback} aria-label="Save search">
               <BookmarkPlus aria-hidden="true" />
@@ -475,6 +497,7 @@ export function GuestSearch({
 
             if (window.matchMedia("(max-width: 767px)").matches) setFilters(false);
           }}
+          activeCount={activeFilterCount}
           update={change}
           close={closeFilters}
           clear={clearFilters}
