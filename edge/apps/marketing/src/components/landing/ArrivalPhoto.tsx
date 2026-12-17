@@ -17,7 +17,7 @@ function MissingPhoto() {
   );
 }
 
-function Photo({ src }: { src: string }) {
+function Photo({ src, eager }: { src: string; eager: boolean }) {
   const wsrv = YardPhotoRelay.wsrvSource(src, siteOrigin);
 
   const [state, setState] = useState<"proxy" | "direct" | "failed">(
@@ -94,8 +94,8 @@ function Photo({ src }: { src: string }) {
         sizes={proxied ? "(min-width: 640px) 304px, 256px" : undefined}
         alt=""
         className="absolute inset-0 size-full object-cover"
-        loading="lazy"
-        fetchPriority="auto"
+        loading={eager ? "eager" : "lazy"}
+        fetchPriority={eager ? "high" : "auto"}
         decoding="async"
         referrerPolicy={state === "direct" && wsrv !== null ? "no-referrer" : undefined}
         onLoad={() => setLoaded(true)}
@@ -105,8 +105,8 @@ function Photo({ src }: { src: string }) {
   );
 }
 
-export function ArrivalPhoto({ src }: { src: string | null }) {
+export function ArrivalPhoto({ src, eager = false }: { src: string | null; eager?: boolean }) {
   const url = src?.trim();
 
-  return url ? <Photo key={url} src={url} /> : <MissingPhoto />;
+  return url ? <Photo key={url} src={url} eager={eager} /> : <MissingPhoto />;
 }

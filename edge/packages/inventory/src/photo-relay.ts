@@ -12,6 +12,14 @@ const CDN_ORIGIN = "https://da8h1v3w8q6n5.cloudfront.net";
 const PHOTO_PATH = /^\/[a-z]{2}\d{2}\/images\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\.jpe?g$/;
 const RELAY_PATH = "/api/yard-photos";
 
+/**
+ * Photo CDNs whose WAF answers 403 to wsrv's empty User-Agent while already
+ * serving right-sized thumbnails directly to browsers (e.g. Vander Haag's
+ * `/640/*.JPG` on CloudFront). Skip wsrv so browsers don't eat a 404 + ORB
+ * failure before hydration can fall back.
+ */
+const DIRECT_BROWSER_ORIGINS = new Set(["https://pix.vanderhaags.com"]);
+
 export const YardPhotoRelay = {
   /** Resolve the encoded catch-all pathname against the shared photo CDN. */
   upstreamUrl(path: string): URL | null {
@@ -29,11 +37,13 @@ export const YardPhotoRelay = {
   },
   /**
    * The URL wsrv should read a photo from: the photo itself, or the relay
-   * for a CDN photo. Null for a CDN photo the relay does not serve, which
-   * only a browser can load.
+   * for a CDN photo. Null for hosts that block wsrv or CDN paths the relay
+   * does not serve, which only a browser can load directly.
    */
   wsrvSource(src: string, appOrigin: string): string | null {
     const url = parseProviderUrl(src);
+
+    if (url && DIRECT_BROWSER_ORIGINS.has(url.origin)) return null;
 
     if (url?.origin !== CDN_ORIGIN) return src;
 

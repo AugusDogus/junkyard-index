@@ -150,7 +150,11 @@ export function RecentVehicles({
                     className="group block min-w-0 flex-[0_0_16.5rem] pl-4 outline-none sm:flex-[0_0_19rem]"
                   >
                     <Card className="h-full gap-0 py-0 transition-colors hover:ring-foreground/25">
-                      <ArrivalPhoto key={vehicle.imageUrl} src={vehicle.imageUrl} />
+                      <ArrivalPhoto
+                        key={vehicle.imageUrl}
+                        src={vehicle.imageUrl}
+                        eager={index < 6}
+                      />
                       <CardContent className="flex flex-1 flex-col gap-1.5 p-4">
                         <div className="flex items-start justify-between gap-2">
                           <span className="text-foreground line-clamp-2 text-sm leading-snug font-medium sm:text-base">
