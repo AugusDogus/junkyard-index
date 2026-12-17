@@ -1,25 +1,20 @@
 /*
  * /search surfaces, styled to match shadcn/ui base-nova (see marketing/src/components/ui).
- * Raw <button>, <a>, <select> and <input> elements here mirror the outline Button and Input
- * recipes so the search page reads as one system without rewriting every control.
+ * Raw <button>, <a> and <input> elements here mirror the outline Button and Input recipes so
+ * the search page reads as one system without rewriting every control; dropdowns use the
+ * shared Base UI Select component.
  */
 .guest-search {
   --control-h: 2.25rem;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23858585' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' viewBox='0 0 24 24'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   padding-bottom: 3rem;
   color: var(--foreground);
 }
 
 /* --- Controls -------------------------------------------------------------------------- */
-.guest-search :is(button, select, input:not([type="checkbox"], [type="radio"], [type="range"])),
+.guest-search :is(button, input:not([type="checkbox"], [type="radio"], [type="range"])),
 .guest-search :is(.guest-actions, .guest-card-actions, .guest-upgrade, .guest-empty-actions) a,
 .guest-location-dialog
-  :is(
-    button,
-    a:not(.guest-link),
-    select,
-    input:not([type="checkbox"], [type="radio"], [type="range"])
-  ) {
+  :is(button, a:not(.guest-link), input:not([type="checkbox"], [type="radio"], [type="range"])) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -46,37 +41,30 @@
 }
 :where(.dark)
   .guest-search
-  :is(button, select, input:not([type="checkbox"], [type="radio"], [type="range"])),
+  :is(button, input:not([type="checkbox"], [type="radio"], [type="range"])),
 :where(.dark)
   .guest-search
   :is(.guest-actions, .guest-card-actions, .guest-upgrade, .guest-empty-actions)
   a,
 :where(.dark)
   .guest-location-dialog
-  :is(
-    button,
-    a:not(.guest-link),
-    select,
-    input:not([type="checkbox"], [type="radio"], [type="range"])
-  ) {
+  :is(button, a:not(.guest-link), input:not([type="checkbox"], [type="radio"], [type="range"])) {
   border-color: var(--input);
   background: color-mix(in oklch, var(--input) 30%, var(--background));
 }
-.guest-search :is(input, select):not([type="checkbox"], [type="radio"], [type="range"]),
-.guest-location-dialog :is(input, select):not([type="checkbox"], [type="radio"], [type="range"]) {
+.guest-search input:not([type="checkbox"], [type="radio"], [type="range"]),
+.guest-location-dialog input:not([type="checkbox"], [type="radio"], [type="range"]) {
   justify-content: flex-start;
   font-weight: 400;
   cursor: text;
 }
-.guest-search select:not([multiple]),
-.guest-location-dialog select:not([multiple]) {
-  appearance: none;
-  padding-right: 2rem;
-  background-image: var(--select-chevron);
-  background-repeat: no-repeat;
-  background-position: right 0.625rem center;
-  background-size: 1rem;
-  cursor: pointer;
+.guest-search [data-slot="select-trigger"],
+.guest-location-dialog [data-slot="select-trigger"] {
+  justify-content: space-between;
+  gap: 0.5rem;
+  height: auto;
+  min-height: var(--control-h, 2.25rem);
+  padding: 0 0.625rem 0 0.75rem;
 }
 .guest-search :is(input, textarea)::placeholder,
 .guest-location-dialog :is(input, textarea)::placeholder {
@@ -88,10 +76,9 @@
     .guest-actions a,
     .guest-card-actions a,
     .guest-upgrade a,
-    .guest-empty-actions a,
-    select
+    .guest-empty-actions a
   ):hover:not(:disabled),
-.guest-location-dialog :is(button, a:not(.guest-link), select):hover:not(:disabled) {
+.guest-location-dialog :is(button, a:not(.guest-link)):hover:not(:disabled) {
   background-color: var(--muted);
 }
 .guest-search :is(input, select, button, a, textarea, summary):focus-visible,
@@ -814,7 +801,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
 }
-.paid-advanced :is(input, select, textarea) {
+.paid-advanced :is(input, [data-slot="select-trigger"], textarea) {
   max-width: 100%;
 }
 .paid-advanced fieldset {
@@ -841,7 +828,7 @@
   color: var(--muted-foreground);
   font-size: 0.75rem;
 }
-.paid-advanced > label :is(input, select) {
+.paid-advanced > label :is(input, [data-slot="select-trigger"]) {
   width: 100%;
   color: var(--foreground);
 }
@@ -934,7 +921,7 @@ section.guest-filters {
 section.guest-filters .guest-segmented {
   --control-h: 1.625rem;
 }
-.guest-search section.guest-filters :is(button, select, input) {
+.guest-search section.guest-filters :is(button, input) {
   font-size: 0.8125rem;
 }
 .guest-search button.guest-btn-ghost,
@@ -952,12 +939,12 @@ section.guest-filters .guest-segmented {
   display: flex;
   align-items: center;
 }
-.guest-search .guest-distance select {
+.guest-search .guest-distance .guest-distance-select {
   min-width: 0;
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
-.guest-search .guest-distance > button {
+.guest-search .guest-distance > button:not(.guest-distance-select) {
   min-width: 0;
   max-width: 14rem;
   margin-left: -1px;
@@ -1525,7 +1512,7 @@ dialog.guest-filters .guest-segmented {
 :is(.guest-search) dialog.guest-filters .guest-segmented button {
   flex: 1 1 0;
 }
-dialog.guest-filters .guest-distance select {
+dialog.guest-filters .guest-distance .guest-distance-select {
   flex: 1 1 auto;
 }
 dialog.guest-filters .year-inline {
@@ -1600,7 +1587,7 @@ dialog.guest-filters .guest-filters-footer {
   .guest-cards {
     grid-template-columns: minmax(0, 1fr);
   }
-  .guest-actions select {
+  .guest-actions .guest-sort-trigger {
     flex: 1 1 8.5rem;
     min-width: 0;
   }

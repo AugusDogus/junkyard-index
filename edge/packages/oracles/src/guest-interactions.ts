@@ -48,9 +48,11 @@ export async function verifyGuestInteractions(
   await page.getByRole("button", { name: /^Filters/u }).click();
   const initialRequests = requestCount();
   const radius = page.getByRole("combobox", { name: "Distance radius" });
-  await radius.selectOption("50");
+  await radius.click();
+  await page.getByRole("option", { name: "Within 50 mi" }).click();
   await page.waitForURL((url) => url.searchParams.get("radius") === "50");
-  await radius.selectOption("100");
+  await radius.click();
+  await page.getByRole("option", { name: "Within 100 mi" }).click();
   await page.waitForURL((url) => url.searchParams.get("radius") === "100");
   await page.waitForTimeout(1000);
 

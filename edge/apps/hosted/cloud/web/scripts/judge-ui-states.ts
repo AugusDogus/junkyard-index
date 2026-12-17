@@ -473,6 +473,41 @@ const CASES: readonly StateCase[] = [
     },
   },
   {
+    name: "search-sort-open-dark",
+    path: "/search",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: true,
+    searchPayload: FULL_SEARCH,
+    expectText: "Distance (Nearest)",
+    forbidText: ["Searching inventory"],
+    interact: async (page) => {
+      await page.getByRole("combobox", { name: /^Sort vehicles:/u }).click();
+      await page.getByRole("option", { name: "Distance (Nearest)" }).waitFor({ state: "visible" });
+      await page.waitForTimeout(150);
+    },
+  },
+  {
+    name: "search-advanced-guest-dark",
+    path: "/search",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: false,
+    searchPayload: {
+      viewer: "guest",
+      nbHits: 3,
+      extraFullServiceCount: 163_624,
+      hits: SAMPLE_CARDS,
+    },
+    expectText: "Upgrade to use advanced search",
+    forbidText: ["Searching inventory"],
+    interact: async (page) => {
+      await page.getByRole("button", { name: /^Filters/u }).click();
+      await page.getByRole("button", { name: "Advanced search, upgrade required" }).click();
+      await page.getByRole("link", { name: "Compare plans" }).waitFor({ state: "visible" });
+    },
+  },
+  {
     name: "search-filters-open-dark",
     path: "/search",
     viewport: DESKTOP,

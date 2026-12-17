@@ -1,3 +1,11 @@
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@junkyard-index/marketing/ui/select";
 import { YardTypeFilter } from "./yard-type-filter.tsx";
 import type { SearchUrl } from "@junkyard-index/search/url";
 import { PaidFilters } from "./paid-filters.tsx";
@@ -16,6 +24,11 @@ const windows = [
 const lockedFacets = ["Make", "State", "Salvage yard", "Color", "Sources"] as const;
 
 const radii = [25, 50, 100, 250, 500] as const;
+
+const distanceItems = [
+  { value: "", label: "Any distance" },
+  ...radii.map((value) => ({ value: String(value), label: `Within ${value} mi` })),
+];
 
 export function SearchFilters({
   search,
@@ -41,6 +54,7 @@ export function SearchFilters({
   clear(): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [dialogEl, setDialogEl] = useState<HTMLDialogElement | null>(null);
   const [mobile, setMobile] = useState(() => window.matchMedia("(max-width: 767px)").matches);
   useEffect(() => {
     const media = window.matchMedia("(max-width: 767px)");
@@ -115,11 +129,11 @@ export function SearchFilters({
       <fieldset>
         <legend>Distance</legend>
         <div className="guest-distance">
-          <select
-            aria-label="Distance radius"
-            value={search.radius ?? ""}
-            onChange={(event) => {
-              const radius = radii.find((value) => String(value) === event.target.value);
+          <Select
+            items={distanceItems}
+            value={search.radius ? String(search.radius) : ""}
+            onValueChange={(value) => {
+              const radius = radii.find((item) => String(item) === value);
               const next = { ...search };
 
               if (radius) next.radius = radius;
@@ -131,13 +145,19 @@ export function SearchFilters({
               update(next);
             }}
           >
-            <option value="">Any distance</option>
-            {radii.map((value) => (
-              <option key={value} value={value}>
-                Within {value} mi
-              </option>
-            ))}
-          </select>
+            <SelectTrigger className="guest-distance-select" aria-label="Distance radius">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="start" container={mobile ? dialogEl : undefined}>
+              <SelectGroup>
+                {distanceItems.map((item) => (
+                  <SelectItem key={item.value || "any"} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
           <button type="button" onClick={chooseLocation}>
             <MapPin aria-hidden="true" />
             {locationLabel}
@@ -168,7 +188,15 @@ export function SearchFilters({
   );
 
   return mobile ? (
-    <dialog ref={dialog} className="guest-filters" aria-label="Filters" onCancel={close}>
+    <dialog
+      ref={(node) => {
+        dialog.current = node;
+        setDialogEl(node);
+      }}
+      className="guest-filters"
+      aria-label="Filters"
+      onCancel={close}
+    >
       <header className="guest-filters-header">
         <h2>Filters</h2>
         <button

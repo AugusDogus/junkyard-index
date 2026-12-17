@@ -1,3 +1,11 @@
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@junkyard-index/marketing/ui/select";
 import { basicCriteria, editorExpression } from "@junkyard-index/search/editor-criteria";
 import { YardTypeFilter } from "./yard-type-filter.tsx";
 import { parseExpression, serializeExpression } from "@junkyard-index/search/expression";
@@ -12,6 +20,15 @@ import { sorts } from "./sort-options.ts";
 type Mode = "Basic search" | "Advanced search" | "VIN search";
 
 const modes: readonly Mode[] = ["Basic search", "Advanced search", "VIN search"];
+
+const arrivalItems = [
+  { value: "", label: "Any arrival date" },
+  { value: "24h", label: "Last 24 hours" },
+  { value: "48h", label: "Last 48 hours" },
+  { value: "7d", label: "Last 7 days" },
+];
+
+const sortItems = sorts.map(([value, label]) => ({ value, label }));
 
 export function PaidAdvanced({
   search,
@@ -47,6 +64,7 @@ export function PaidAdvanced({
   const [builder, setBuilder] = useState(false);
   const [pending, setPending] = useState(0);
   const [error, setError] = useState("");
+  const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
   const parsed = parseExpression(expression);
 
   const transferable = parsed.success ? basicCriteria(parsed.value, keywords, latest) : null;
@@ -137,6 +155,7 @@ export function PaidAdvanced({
 
   return (
     <form
+      ref={(node) => setPortalContainer(node?.closest("dialog") ?? null)}
       onSubmit={(event) => {
         event.preventDefault();
         submit();
@@ -178,6 +197,7 @@ export function PaidAdvanced({
               }}
               pending={pending}
               setPending={setPending}
+              portalContainer={portalContainer}
             />
           )}
           <label>
@@ -251,23 +271,30 @@ export function PaidAdvanced({
       )}
       <label>
         Arrival window{" "}
-        <select
+        <Select
+          items={arrivalItems}
           value={draft.arrivalWindow ?? ""}
-          onChange={(event) => {
+          onValueChange={(value) => {
             const next = { ...draft };
-            const window = event.target.value;
 
-            if (window === "24h" || window === "48h" || window === "7d")
-              next.arrivalWindow = window;
+            if (value === "24h" || value === "48h" || value === "7d") next.arrivalWindow = value;
             else delete next.arrivalWindow;
             setDraft(next);
           }}
         >
-          <option value="">Any arrival date</option>
-          <option value="24h">Last 24 hours</option>
-          <option value="48h">Last 48 hours</option>
-          <option value="7d">Last 7 days</option>
-        </select>
+          <SelectTrigger aria-label="Arrival window" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="start" container={portalContainer}>
+            <SelectGroup>
+              {arrivalItems.map((item) => (
+                <SelectItem key={item.value || "any"} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
       </label>
       {draft.radius && (
         <p>
@@ -287,22 +314,31 @@ export function PaidAdvanced({
       )}
       <label>
         Sort by{" "}
-        <select
+        <Select
+          items={sortItems}
           value={draft.sort ?? "newest"}
-          onChange={(event) => {
+          onValueChange={(value) => {
+            if (!value) return;
             const next = { ...draft };
 
-            if (event.target.value === "newest") delete next.sort;
-            else next.sort = event.target.value;
+            if (value === "newest") delete next.sort;
+            else next.sort = value;
             setDraft(next);
           }}
         >
-          {sorts.map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger aria-label="Sort by" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="start" container={portalContainer}>
+            <SelectGroup>
+              {sortItems.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
       </label>
       {error && <p role="alert">{error}</p>}
       <div className="guest-dialog-actions">

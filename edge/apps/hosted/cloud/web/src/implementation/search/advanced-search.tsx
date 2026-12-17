@@ -37,10 +37,14 @@ export function AdvancedSearch({
         <>
           <h2 id="advanced-search-title">Upgrade to use advanced search</h2>
           <p>Build Boolean queries and combine inventory filters on a paid plan.</p>
-          <a href="/pricing">Compare plans</a>
-          <button type="button" aria-label="Close advanced search" onClick={close}>
-            Close
-          </button>
+          <div className="guest-dialog-actions">
+            <button type="button" aria-label="Close advanced search" onClick={close}>
+              Close
+            </button>
+            <a href="/pricing" className="guest-btn-primary">
+              Compare plans
+            </a>
+          </div>
         </>
       )}
     </dialog>
