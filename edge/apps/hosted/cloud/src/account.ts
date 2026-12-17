@@ -20,6 +20,7 @@ import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { accountSession, sessionIdentity } from "./account/session.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { Account } from "./infrastructure/account-worker.ts";
+import { deserializeRequest, serializeResponse } from "./infrastructure/rpc-http.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { accountBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
 
@@ -209,6 +210,32 @@ export default Account.make(
           Effect.tapCause(reportFailure("account.handleAuth")),
           Effect.mapError(() => unavailable("handleAuth")),
         ),
+      handleAuthBuffered: (wire) => {
+        const request = deserializeRequest(wire);
+
+        return liveAuthConfig.pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () =>
+                Effect.succeed(
+                  Response.json(
+                    { ok: false },
+                    { status: new URL(request.url).pathname === "/api/auth/ok" ? 200 : 404 },
+                  ),
+                ),
+              onSome: (config) =>
+                handleLiveAuthRequest(request, config).pipe(Effect.provide(database)),
+            }),
+          ),
+          Effect.flatMap((response) =>
+            Effect.promise(() =>
+              serializeResponse(response, { withoutBody: wire.method === "HEAD" }),
+            ),
+          ),
+          Effect.tapCause(reportFailure("account.handleAuth")),
+          Effect.mapError(() => unavailable("handleAuthBuffered")),
+        );
+      },
       createCheckout: (cookie, tier, interval) =>
         Effect.gen(function* () {
           const secret = yield* signer;

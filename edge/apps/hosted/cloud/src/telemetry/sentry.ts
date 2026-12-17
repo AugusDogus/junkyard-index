@@ -117,7 +117,7 @@ class DashboardRenderFailed extends Schema.TaggedError<DashboardRenderFailed>()(
   {},
 ) {}
 
-export const reportDashboardResponse = (response: Response) =>
+export const reportDashboardResponse = (response: Pick<Response, "status">) =>
   response.status >= 500
     ? reportFailure("dashboard.render")(Cause.fail(new DashboardRenderFailed()))
     : Effect.void;

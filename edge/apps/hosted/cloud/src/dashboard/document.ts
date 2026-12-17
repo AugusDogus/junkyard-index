@@ -1,7 +1,19 @@
 import type { DocumentContext } from "@junkyard-index/hosted-cloud-web/document";
 import type server from "@junkyard-index/hosted-cloud-web/server";
+import {
+  deserializeRequest,
+  type SerializedRequest,
+  type SerializedResponse,
+  serializeResponse,
+} from "../infrastructure/rpc-http.ts";
 
 export type DocumentRead = (url: string, init: { readonly method: string }) => Promise<Response>;
+
+export type DocumentPreloads = {
+  readonly browseJson?: string | null | undefined;
+  readonly searchJson?: string | undefined;
+  readonly adminJson?: string | undefined;
+};
 
 type HeldRead = DocumentRead & { dup?: () => HeldRead; [Symbol.dispose]?: () => void };
 
@@ -101,4 +113,59 @@ export async function renderDocument(
   });
 
   return new Response(body, response);
+}
+
+export async function renderBufferedDocument(
+  wireRequest: SerializedRequest,
+  preloads: DocumentPreloads,
+  loadServer: () => Promise<typeof server>,
+): Promise<SerializedResponse> {
+  const withoutBody = wireRequest.method === "HEAD";
+  const request = deserializeRequest(withoutBody ? { ...wireRequest, method: "GET" } : wireRequest);
+  const origin = new URL(request.url).origin;
+
+  const read = readDocumentApi(
+    origin,
+    () =>
+      Promise.resolve(
+        preloads.browseJson !== undefined && preloads.browseJson !== null
+          ? new Response(preloads.browseJson, {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          : new Response(null, { status: 503 }),
+      ),
+    preloads.searchJson !== undefined
+      ? () =>
+          Promise.resolve(
+            new Response(preloads.searchJson, {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          )
+      : undefined,
+    preloads.adminJson !== undefined
+      ? () =>
+          Promise.resolve(
+            new Response(preloads.adminJson, {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          )
+      : undefined,
+  );
+
+  const apiFetch: DocumentContext["apiFetch"] = (input, init) => {
+    const target =
+      input instanceof Request
+        ? new Request(input, init)
+        : new Request(new URL(String(input), request.url), init);
+
+    return read(target.url, { method: target.method });
+  };
+
+  const srv = await loadServer();
+  const response = await srv.fetch(request, { context: { apiFetch } });
+
+  return serializeResponse(response, { withoutBody });
 }
