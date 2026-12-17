@@ -7,13 +7,13 @@ import { buyerCacheControl, isBuyerRead, readStage, RehearsalOrigin } from "./ma
 const verification = "https://read-check.junkyardindex.com";
 const release = "https://junkyardindex.com";
 
-const config = (stage: string) =>
+const config = (stage: string, extra: Record<string, string> = {}) =>
   Effect.runPromise(
     ingressBindings.pipe(
       Effect.provideService(Stage, stage),
       Effect.provide(
         ConfigProvider.layer(
-          ConfigProvider.fromUnknown({ JUNKYARD_VERIFICATION_READ_ORIGIN: verification }),
+          ConfigProvider.fromUnknown({ JUNKYARD_VERIFICATION_READ_ORIGIN: verification, ...extra }),
         ),
       ),
     ),
@@ -24,6 +24,10 @@ test("only the configured release origin serves buyer reads", async () => {
   expect(await config("verification")).toEqual({ JUNKYARD_READ_INGRESS: verification });
   expect(await config("production")).toEqual({ JUNKYARD_READ_INGRESS: "production" });
   expect(await config("pr-942")).toEqual({ JUNKYARD_READ_INGRESS: "preview" });
+  expect(await config("pr-942", { JUNKYARD_PREVIEW_WRITES: "true" })).toEqual({
+    JUNKYARD_READ_INGRESS: "preview",
+    JUNKYARD_PREVIEW_WRITES: "true",
+  });
   expect(readStage(undefined, release)).toBe("private");
   expect(readStage("production", verification)).toBe("private");
   expect(readStage("production", release)).toBe("production");

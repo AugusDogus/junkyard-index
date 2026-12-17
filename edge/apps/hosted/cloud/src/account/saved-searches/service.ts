@@ -25,6 +25,8 @@ const productionWrites = Config.Boolean("JUNKYARD_PRODUCTION_WRITES").pipe(
   Config.withDefault(false),
 );
 
+const previewWrites = Config.Boolean("JUNKYARD_PREVIEW_WRITES").pipe(Config.withDefault(false));
+
 const failure = {
   status: 503,
   message: "The saved-search rehearsal database could not be verified. No changes were made.",
@@ -94,7 +96,8 @@ const domainFailure = (error: SavedSearchProblem): Failure => ({
 
 export const readSavedSearches = Effect.fnUntraced(
   function* (cookie: string, secret: Redacted.Redacted<string>) {
-    const writable = (yield* productionWrites) || Boolean(yield* fixtureNonce);
+    const writable =
+      (yield* productionWrites) || (yield* previewWrites) || Boolean(yield* fixtureNonce);
 
     if (!writable) return { state: { owner: "vercel" } } satisfies SavedListResult;
     const userId = cookie ? yield* accountSession(cookie, secret) : null;
@@ -115,7 +118,8 @@ export const readSavedSearches = Effect.fnUntraced(
 
 export const writeSavedSearch = Effect.fnUntraced(
   function* (cookie: string, secret: Redacted.Redacted<string>, command: SavedSearchCommand) {
-    const writable = (yield* productionWrites) || Boolean(yield* fixtureNonce);
+    const writable =
+      (yield* productionWrites) || (yield* previewWrites) || Boolean(yield* fixtureNonce);
 
     if (!writable)
       return {

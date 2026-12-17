@@ -55,7 +55,17 @@ export const ingressBindings = Effect.gen(function* () {
     return { JUNKYARD_READ_INGRESS: "production" };
   }
 
-  if (stage.startsWith("pr-")) return { JUNKYARD_READ_INGRESS: "preview" };
+  if (stage.startsWith("pr-")) {
+    const previewWrites = yield* Config.option(Config.NonEmptyString("JUNKYARD_PREVIEW_WRITES"));
+
+    if (Option.isSome(previewWrites))
+      return {
+        JUNKYARD_READ_INGRESS: "preview",
+        JUNKYARD_PREVIEW_WRITES: previewWrites.value,
+      };
+
+    return { JUNKYARD_READ_INGRESS: "preview" };
+  }
 
   if (stage !== "verification") return {};
 

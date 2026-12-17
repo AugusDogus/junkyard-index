@@ -1,5 +1,6 @@
 import { kyselyAdapter } from "@better-auth/kysely-adapter";
 import { betterAuth } from "better-auth/minimal";
+import { oAuthProxy } from "better-auth/plugins/oauth-proxy";
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import {
@@ -11,13 +12,17 @@ import {
   PostgresIntrospector,
   PostgresQueryCompiler,
 } from "kysely";
+import { PreviewOrigin } from "../infrastructure/marketing-ingress.ts";
 import { credentialOptions } from "./credential-options.ts";
 
 class AuthHandlerError extends Schema.TaggedError<AuthHandlerError>()("AuthHandlerError", {
   message: Schema.String,
 }) {}
 
+const PRODUCTION_URL = "https://junkyardindex.com";
+
 export interface LiveAuthConfig {
+  readonly previewMode: boolean;
   readonly secret: Redacted.Redacted<string>;
   readonly discordClientId: string;
   readonly discordClientSecret: Redacted.Redacted<string>;
@@ -26,11 +31,15 @@ export interface LiveAuthConfig {
 }
 
 export const liveAuthConfig = Effect.gen(function* () {
-  const enabled = yield* Config.Boolean("JUNKYARD_PRODUCTION_WRITES").pipe(
+  const productionWrites = yield* Config.Boolean("JUNKYARD_PRODUCTION_WRITES").pipe(
     Config.withDefault(false),
   );
 
-  if (!enabled) return Option.none<LiveAuthConfig>();
+  const previewWrites = yield* Config.Boolean("JUNKYARD_PREVIEW_WRITES").pipe(
+    Config.withDefault(false),
+  );
+
+  if (!productionWrites && !previewWrites) return Option.none<LiveAuthConfig>();
 
   const secret = yield* Config.Redacted("PARALLEL_AUTH_SECRET");
   const discordClientId = yield* Config.option(Config.NonEmptyString("DISCORD_CLIENT_ID"));
@@ -45,6 +54,7 @@ export const liveAuthConfig = Effect.gen(function* () {
     return Option.none<LiveAuthConfig>();
 
   return Option.some<LiveAuthConfig>({
+    previewMode: !productionWrites && previewWrites,
     secret,
     discordClientId: discordClientId.value,
     discordClientSecret: discordClientSecret.value,
@@ -52,6 +62,26 @@ export const liveAuthConfig = Effect.gen(function* () {
     resendFromEmail,
   });
 });
+
+export function resolveAuthOrigins(requestUrl: string, previewMode: boolean) {
+  if (!previewMode) {
+    return {
+      baseURL: PRODUCTION_URL,
+      currentURL: PRODUCTION_URL,
+      trustedOrigins: [PRODUCTION_URL, "https://www.junkyardindex.com"],
+    } as const;
+  }
+
+  const origin = URL.parse(requestUrl)?.origin;
+
+  if (!origin || !Schema.is(PreviewOrigin)(origin)) return null;
+
+  return {
+    baseURL: origin,
+    currentURL: origin,
+    trustedOrigins: [origin],
+  } as const;
+}
 
 function writableAuthDatabase(connection: DatabaseConnection) {
   class WritableDriver extends DummyDriver {
@@ -144,10 +174,20 @@ export const handleLiveAuthRequest = Effect.fnUntraced(function* (
         },
       });
 
+      const origins = resolveAuthOrigins(request.url, config.previewMode);
+
+      if (!origins) return Response.json({ error: "Untrusted auth origin." }, { status: 403 });
+
       const auth = betterAuth({
         ...options,
-        baseURL: "https://junkyardindex.com",
-        trustedOrigins: ["https://junkyardindex.com", "https://www.junkyardindex.com"],
+        baseURL: origins.baseURL,
+        trustedOrigins: [...origins.trustedOrigins],
+        plugins: [
+          oAuthProxy({
+            productionURL: PRODUCTION_URL,
+            currentURL: origins.currentURL,
+          }),
+        ],
         logger: { disabled: true },
         secret: Redacted.value(config.secret),
         advanced: {

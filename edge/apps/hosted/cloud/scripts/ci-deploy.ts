@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { SQL } from "bun";
 import { Schema } from "effect";
+import { deletePreviewBranch, ensurePreviewBranch } from "./preview-branch.ts";
 
 const DeployEnv = Schema.Record(Schema.String, Schema.String);
 const StackUrlRow = Schema.Array(Schema.Struct({ url: Schema.NullOr(Schema.String) }));
@@ -9,10 +10,14 @@ const StackUrlRow = Schema.Array(Schema.Struct({ url: Schema.NullOr(Schema.Strin
 type EnvMap = typeof DeployEnv.Type;
 
 const PREVIEW_STRIPPED_KEYS = new Set([
-  "ADMIN_USER_IDS",
   "JUNKYARD_DEPLOY_ENV_JSON",
   "JUNKYARD_STRIPE_BILLING",
   "JUNKYARD_PRODUCTION_WRITES",
+  "PARALLEL_POLAR_SANDBOX_READ",
+  "PARALLEL_POLAR_SANDBOX_WEBHOOK",
+  "PARALLEL_POLAR_WEBHOOK_SECRET",
+  "PLANETSCALE_PREVIEW_TOKEN",
+  "ALERT_DELIVERY_MODE",
   "JUNKYARD_CUSTOMER_ALERTS_ENABLED",
   "PARALLEL_ALERT_TEST_INBOX_CRON_ENABLED",
   "JUNKYARD_TELEMETRY_ENABLED",
@@ -241,7 +246,46 @@ if (command === "deploy-production") {
     throw new Error(`Expected preview stage like pr-123, got: ${String(stageArg)}`);
   }
 
-  const env = previewEnv(deployEnv);
+  const psToken = process.env.PLANETSCALE_PREVIEW_TOKEN?.trim();
+
+  if (!psToken) {
+    throw new Error(
+      "PLANETSCALE_PREVIEW_TOKEN is required to provision an isolated preview database branch.",
+    );
+  }
+
+  const branchCreds = await ensurePreviewBranch(psToken, stageArg);
+
+  if (process.env.GITHUB_ACTIONS === "true") {
+    process.stdout.write(`::add-mask::${branchCreds.password}\n`);
+    process.stdout.write(`::add-mask::${branchCreds.migrationUrl}\n`);
+  }
+
+  if (branchCreds.user === deployEnv.PG_ORIGIN_USER) {
+    throw new Error("Refusing preview deploy: branch role matched production PG_ORIGIN_USER.");
+  }
+
+  const migrateResult = spawnSync("bun", ["run", "migrate"], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PG_MIGRATION_URL: branchCreds.migrationUrl,
+    },
+    stdio: "inherit",
+  });
+
+  if (migrateResult.status !== 0) {
+    throw new Error(`Preview branch migration exited with status ${migrateResult.status ?? 1}.`);
+  }
+
+  const env: NodeJS.ProcessEnv = {
+    ...previewEnv(deployEnv),
+    PG_ORIGIN_HOST: branchCreds.host,
+    PG_ORIGIN_DATABASE: branchCreds.database,
+    PG_ORIGIN_USER: branchCreds.user,
+    PG_ORIGIN_PASSWORD: branchCreds.password,
+    JUNKYARD_PREVIEW_WRITES: "true",
+  };
 
   runAlchemy(["deploy", "alchemy.run.ts", "--stage", stageArg, "--yes", "--no-input"], env);
 
@@ -263,6 +307,12 @@ if (command === "deploy-production") {
 
   runAlchemy(["destroy", "alchemy.run.ts", "--stage", stageArg, "--yes", "--no-input"], env);
   await cleanupPreviewBuckets(env, stageArg);
+
+  const psToken = process.env.PLANETSCALE_PREVIEW_TOKEN?.trim();
+
+  if (psToken) {
+    await deletePreviewBranch(psToken, stageArg);
+  }
 } else {
   throw new Error(
     "Usage: bun scripts/ci-deploy.ts <deploy-production|deploy-preview|destroy-preview> [pr-N]",
