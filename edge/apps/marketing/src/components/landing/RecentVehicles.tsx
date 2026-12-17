@@ -137,7 +137,7 @@ export function RecentVehicles({
             onPointerLeave={() => setHovered(false)}
             onFocusCapture={() => setPaused(true)}
           >
-            <div className="flex touch-pan-y touch-pinch-zoom gap-4">
+            <div className="-ml-4 flex touch-pan-y touch-pinch-zoom">
               {vehicles.map((vehicle, index) => {
                 const title = `${vehicle.year} ${VehicleName.display(vehicle.make)} ${VehicleName.display(vehicle.model)}`;
 
@@ -147,7 +147,7 @@ export function RecentVehicles({
                     href={vehicle.yardHref ?? `/search?q=${encodeURIComponent(title)}`}
                     rel={vehicle.yardHref ? undefined : "nofollow"}
                     draggable={false}
-                    className="group block min-w-0 flex-[0_0_15.5rem] outline-none sm:flex-[0_0_18rem]"
+                    className="group block min-w-0 flex-[0_0_16.5rem] pl-4 outline-none sm:flex-[0_0_19rem]"
                   >
                     <Card className="h-full gap-0 py-0 transition-colors hover:ring-foreground/25">
                       <ArrivalPhoto key={vehicle.imageUrl} src={vehicle.imageUrl} />

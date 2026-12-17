@@ -16,7 +16,7 @@ const QUICK_SEARCHES = [
   { label: "Civic", query: "Honda Civic" },
   { label: "F-150", query: "Ford F-150" },
   { label: "Tacoma", query: "Toyota Tacoma" },
-  { label: "BMW 3 Series", query: "BMW 3 Series" },
+  { label: "E46", query: "BMW 3 Series" },
 ] as const;
 
 function savedNearby() {

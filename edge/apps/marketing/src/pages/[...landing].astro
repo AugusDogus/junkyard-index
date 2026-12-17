@@ -25,11 +25,12 @@ const totalVehicles = inventory.yards.reduce((sum, yard) => sum + yard.vehicleCo
   <script type="application/ld+json" set:html={JSON.stringify(homeStructuredData).replaceAll("<", "\\u003c")} />
   <section class="shell pt-10 pb-10 sm:pt-16 sm:pb-14" aria-labelledby="home-title">
     <div class="mx-auto flex max-w-2xl flex-col items-center gap-4 text-center">
-      <div class="bg-secondary text-secondary-foreground inline-flex items-center gap-2 rounded-full border border-border px-3 py-1 text-xs font-medium">
-        <span class="font-mono tabular-nums">{inventory.yards.length.toLocaleString("en-US")}</span>
-        yards ·
-        <span class="font-mono tabular-nums">{Math.floor(totalVehicles / 1000).toLocaleString("en-US")}k+</span>
-        live vehicles · updated daily
+      <div class="bg-secondary text-secondary-foreground inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs font-medium">
+        <span><span class="font-mono tabular-nums">{inventory.yards.length.toLocaleString("en-US")}</span> yards</span>
+        <span aria-hidden="true">·</span>
+        <span><span class="font-mono tabular-nums">{Math.floor(totalVehicles / 1000).toLocaleString("en-US")}k+</span> live vehicles</span>
+        <span aria-hidden="true">·</span>
+        <span>updated daily</span>
       </div>
       <h1
         id="home-title"
