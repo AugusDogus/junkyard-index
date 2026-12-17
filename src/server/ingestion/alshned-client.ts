@@ -2,7 +2,13 @@ import { bristolRequestOrigin } from "./crawl-traffic";
 import { ingestionValidation } from "./ingestion-validation";
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
 import type { ProviderRequestGate } from "./provider-http-client";
+import { shopifyRetryAfter } from "./shopify-yard-client";
 import {
   alshnedDonorHandle,
   alshnedListingPage,
@@ -29,6 +35,12 @@ export const alshnedRequestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(
     request.pipe(Effect.ensuring(Effect.sleep("2500 millis"))),
   );
+const ALSHNED_REFUSAL_COOLDOWN = {
+  delayMs: 5 * 60_000,
+  doubling: true,
+  limitMs: 30 * 60_000,
+} as const;
+
 async function readDocument(url: string, signal: AbortSignal): Promise<string> {
   const response = await bristolRequestOrigin.run(ALSHNED_ORIGIN, () =>
     fetch(url, {
@@ -49,9 +61,28 @@ async function readDocument(url: string, signal: AbortSignal): Promise<string> {
       ?.trim()
       .toLowerCase() !== "text/html"
   ) {
-    const failure = new Error(
-      `Expected complete unredirected HTTP200 HTML at ${url}; received ${response.status}`,
-    );
+    const retryHeader = response.headers.get("retry-after");
+    const retryAfterMs =
+      retryHeader === null ? null : shopifyRetryAfter(retryHeader);
+    const failure =
+      response.status === 429 || response.status === 503
+        ? new ProviderRefusedDeferred({
+            failure: new ProviderFailure({
+              context: `Alshned ${url}`,
+              fault:
+                response.status === 429
+                  ? { kind: "rate-limited", status: 429, retryAfterMs }
+                  : {
+                      kind: "origin-unavailable",
+                      status: response.status,
+                      retryAfterMs,
+                    },
+            }),
+            cooldown: ALSHNED_REFUSAL_COOLDOWN,
+          })
+        : new Error(
+            `Expected complete unredirected HTTP200 HTML at ${url}; received ${response.status}`,
+          );
     try {
       await response.body?.cancel();
     } catch (cleanup) {
@@ -119,7 +150,9 @@ export function fetchAlshnedPage(
         }),
       );
     }),
-  ).pipe(Effect.mapError((cause) => new AlshnedProviderError(url, cause)));
+  ).pipe(
+    ProviderChunkClock.wrapFailure((cause) => new AlshnedProviderError(url, cause)),
+  );
 }
 export function alshnedValidated<T>(operation: string, read: () => T) {
   return ingestionValidation({

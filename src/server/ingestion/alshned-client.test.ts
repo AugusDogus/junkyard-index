@@ -2,9 +2,18 @@ import { afterEach, expect, test } from "bun:test";
 import { Deferred, Effect, Fiber, TestClock, TestContext } from "effect";
 import { bristolRequestOrigin } from "./crawl-traffic";
 import { fetchAlshnedPage } from "./alshned-client";
-import { streamAlshnedInventory } from "./alshned-connector";
+import {
+  streamAlshnedInventory,
+  streamAlshnedInventoryWithRequestGate,
+} from "./alshned-connector";
+import { PausedChunkWait } from "./paused-chunk-wait";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { ALSHNED_CATALOG, ALSHNED_ORIGIN } from "./alshned-parser";
+import { alshnedFixture } from "./alshned-test-fixtures";
 
 const originalFetch = globalThis.fetch;
 const direct: ProviderRequestGate = (request) => request;
@@ -185,4 +194,60 @@ test("scopes the native Bristol GET to its reviewed origin", async () => {
   ).toBe("body");
   expect(observed).toBe(ALSHNED_ORIGIN);
   expect(bristolRequestOrigin.getStore()).toBeUndefined();
+});
+
+test("Alshned HTTP 429 and 503 defer with Retry-After and preserve mid-chunk progress", async () => {
+  stub(
+    async () =>
+      new Response("too many requests", {
+        status: 429,
+        headers: {
+          "content-type": "text/html",
+          "retry-after": "75",
+        },
+      }),
+  );
+  const directOutcome = await Effect.runPromise(
+    Effect.either(fetchAlshnedPage(ALSHNED_CATALOG, direct)),
+  );
+  expect(directOutcome._tag).toBe("Left");
+  if (directOutcome._tag !== "Left") throw new Error("Expected deferral");
+  expect(directOutcome.left).toBeInstanceOf(ProviderRefusedDeferred);
+  const deferral = ProviderChunkClock.deferralOf(directOutcome.left);
+  expect(deferral).not.toBeNull();
+  expect(ProviderChunkClock.cooldownOf(deferral!)?.retryAfterMs).toBe(75_000);
+
+  let call = 0;
+  stub(async () => {
+    call++;
+    return call === 1
+      ? new Response(alshnedFixture("contact"), {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        })
+      : new Response("too many requests", {
+          status: 429,
+          headers: {
+            "content-type": "text/html",
+            "retry-after": "75",
+          },
+        });
+  });
+  const { result, wait } = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      PausedChunkWait.bind(
+        streamAlshnedInventoryWithRequestGate(
+          {
+            maxPages: 4,
+            onBatch: () => Effect.void,
+          },
+          direct,
+        ),
+      ),
+    ),
+  );
+  expect(result.status).toBe("paused");
+  expect(result.cursor.phase).toBe("catalog");
+  expect(result.pagesProcessed).toBe(1);
+  expect(wait?.cooldown.retryAfterMs).toBe(75_000);
 });

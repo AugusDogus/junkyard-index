@@ -23,6 +23,10 @@ import {
   type WeberbrothersRecord,
   type WeberbrothersPost,
 } from "./weberbrothers-parser";
+import {
+  loadCachedWeberbrothersDetails,
+  type WeberbrothersDetailCache,
+} from "./weberbrothers-detail-cache";
 import { validateWeberbrothersSnapshot } from "./weberbrothers-snapshot";
 import type { WeberbrothersCanonicalVehicle } from "./weberbrothers-transform";
 import {
@@ -31,11 +35,12 @@ import {
   type WeberbrothersYard,
 } from "./weberbrothers-yard-metadata";
 
-interface WeberbrothersOptions<E, R> {
+export interface WeberbrothersOptions<E, R> {
   startCursor?: WeberbrothersCursor;
   maxPages?: number;
   minimumUniqueInventory: number;
   previousUniqueInventory: number | null;
+  detailCache?: WeberbrothersDetailCache;
   onBatch: (
     vehicles: WeberbrothersCanonicalVehicle[],
   ) => Effect.Effect<void, E, R>;
@@ -57,6 +62,7 @@ const validated = <A>(operation: string, run: () => A) =>
     try: run,
     catch: (cause) => new WeberbrothersProviderError({ operation, cause }),
   });
+const DETAIL_CACHE_LOOKAHEAD = 500;
 const serial = Effect.runSync(Effect.makeSemaphore(1));
 const requestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(
@@ -105,7 +111,10 @@ export function streamWeberbrothersInventoryWithRequestGate<E, R>(
     );
     let requests = usage.requests,
       bytes = usage.bytes,
-      pagesProcessed = 0;
+      pagesProcessed = 0,
+      cachedHits = 0;
+    const cachedDetails = new Map<string, WeberbrothersRecord>();
+    let cacheFetchedThrough = cursor.records.length;
     const stopAt = Date.now() + 85_000;
     while (
       cursor.phase !== "complete" &&
@@ -157,6 +166,56 @@ export function streamWeberbrothersInventoryWithRequestGate<E, R>(
         const posts: WeberbrothersPost[] = cursor.pages.flatMap(
           (page) => page.posts,
         );
+        if (options.detailCache && cursor.records.length >= cacheFetchedThrough) {
+          const lookahead = posts.slice(
+            cursor.records.length,
+            cursor.records.length + DETAIL_CACHE_LOOKAHEAD,
+          );
+          const loaded = yield* loadCachedWeberbrothersDetails(
+            lookahead,
+            options.detailCache,
+          ).pipe(
+            ProviderChunkClock.unlessDeferred(
+              pagesProcessed > 0 || cachedHits > 0,
+            ),
+          );
+          if (Option.isNone(loaded)) break;
+          for (const [postId, cachedRecord] of Object.entries(loaded.value)) {
+            cachedDetails.set(postId, cachedRecord);
+          }
+          cacheFetchedThrough = cursor.records.length + lookahead.length;
+        }
+        if (options.detailCache) {
+          let nextRecords: WeberbrothersRecord[] | null = null;
+          let index = cursor.records.length;
+          while (
+            index < posts.length &&
+            requests < WEBERBROTHERS_MAX_RUN_REQUESTS &&
+            bytes <=
+              WEBERBROTHERS_MAX_RUN_BYTES - WEBERBROTHERS_MAX_RESPONSE_BYTES &&
+            stopAt - Date.now() >= 5_000
+          ) {
+            const candidate = posts[index];
+            const cached = candidate
+              ? cachedDetails.get(candidate.nativePostId)
+              : undefined;
+            if (!cached) break;
+            nextRecords ??= cursor.records.slice();
+            nextRecords.push(cached);
+            bytes += cached.receipt.bytes;
+            requests++;
+            cachedHits++;
+            index++;
+          }
+          if (nextRecords) {
+            cursor = {
+              ...cursor,
+              records: nextRecords,
+              phase: nextRecords.length === posts.length ? "closing" : "details",
+            };
+            continue;
+          }
+        }
         const post = posts[cursor.records.length];
         if (!post)
           return yield* new WeberbrothersProviderError({
@@ -164,12 +223,24 @@ export function streamWeberbrothersInventoryWithRequestGate<E, R>(
             cause: "No next native donor destination",
           });
         const html = yield* fetchWeberbrothersPage(post.url, gate).pipe(
-          ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
+          ProviderChunkClock.unlessDeferred(
+            pagesProcessed > 0 || cachedHits > 0,
+          ),
         );
         if (Option.isNone(html)) break;
         const record = yield* validated("detail " + post.url, () =>
           parseWeberbrothersDetail(html.value, post),
         );
+        if (options.detailCache) {
+          const saved = yield* options.detailCache
+            .write({ [post.nativePostId]: record })
+            .pipe(
+              ProviderChunkClock.unlessDeferred(
+                pagesProcessed > 0 || cachedHits > 0,
+              ),
+            );
+          if (Option.isNone(saved)) break;
+        }
         const records: WeberbrothersRecord[] = [...cursor.records, record];
         cursor = {
           ...cursor,
@@ -185,7 +256,9 @@ export function streamWeberbrothersInventoryWithRequestGate<E, R>(
             cause: "No corresponding opening listing",
           });
         const html = yield* fetchWeberbrothersPage(opening.url, gate).pipe(
-          ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
+          ProviderChunkClock.unlessDeferred(
+            pagesProcessed > 0 || cachedHits > 0,
+          ),
         );
         if (Option.isNone(html)) break;
         const page = yield* validated("closing " + opening.url, () =>

@@ -1,6 +1,10 @@
 import { ingestionValidation } from "./ingestion-validation";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
+import {
+  ProviderChunkClock,
+  type ProviderChunkDeferral,
+} from "./provider-chunk-clock";
 import { OemgarageProviderError, readOemgaragePage } from "./oemgarage-client";
 import { OemgarageCursor } from "./oemgarage-cursor";
 import {
@@ -25,7 +29,9 @@ export interface OemgarageOptions<E, R> {
   previousUniqueInventory: number | null;
   startCursor?: unknown;
   maxPages?: number;
-  readPage: (url: string) => Effect.Effect<string, OemgarageProviderError>;
+  readPage: (
+    url: string,
+  ) => Effect.Effect<string, OemgarageProviderError | ProviderChunkDeferral>;
   onBatch: (vehicles: OemgarageVehicle[]) => Effect.Effect<void, E, R>;
   onYards?: (yards: OemgarageYard[]) => Effect.Effect<void, E, R>;
 }
@@ -111,7 +117,11 @@ export function streamOemgarageInventory<E, R>(
             "Missing exact next donor destination",
           ),
         );
-      const raw = yield* options.readPage(url);
+      const page = yield* options
+        .readPage(url)
+        .pipe(ProviderChunkClock.unlessDeferred(summary.pagesProcessed > 0));
+      if (Option.isNone(page)) break;
+      const raw = page.value;
       summary.pagesProcessed++;
       switch (current.phase) {
         case "owner":

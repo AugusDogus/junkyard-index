@@ -102,28 +102,52 @@ export function oemDocument(raw: string, sourceUrl: string): string {
   );
   const sellers = [...raw.matchAll(/\bvar\s+urgid\s*=\s*(['"])(.*?)\1\s*;/g)];
   const text = oemText(html);
+  const htmlCount = [...html.matchAll(/<html\b/gi)].length;
+  const bodyCount = [...html.matchAll(/<body\b/gi)].length;
+  const closeBodyCount = [...html.matchAll(/<\/body\s*>/gi)].length;
+  const closeHtmlCount = [...html.matchAll(/<\/html\s*>/gi)].length;
+  const byteLength = Buffer.byteLength(raw);
+  const requiredClaims = [
+    "OEM Auto Recyclers",
+    "481 Township Road 27",
+    "Bluffton, OH 45817",
+  ];
+  const missingClaims = requiredClaims.filter((claim) => !text.includes(claim));
+  const reasons: string[] = [];
+  if (!source) reasons.push("invalid-source-url");
+  if (canonicalTags.length > 1)
+    reasons.push(`canonical-count=${canonicalTags.length}`);
+  if (
+    canonicalTags.length === 1 &&
+    (!canonical ||
+      !source ||
+      canonical.pathname.replace(/\/$/, "") !==
+        source.pathname.replace(/\/$/, ""))
+  )
+    reasons.push(
+      `canonical-mismatch(${canonical?.pathname ?? "invalid"}!=${source?.pathname ?? "invalid"})`,
+    );
+  if (byteLength > 4 * 1024 * 1024) reasons.push(`oversize(${byteLength})`);
+  if (
+    htmlCount !== 1 ||
+    bodyCount !== 1 ||
+    closeBodyCount !== 1 ||
+    closeHtmlCount !== 1
+  )
+    reasons.push(
+      `doc-tags(html=${htmlCount},body=${bodyCount},/body=${closeBodyCount},/html=${closeHtmlCount})`,
+    );
+  if (!/<\/body\s*>\s*<\/html\s*>\s*$/i.test(html))
+    reasons.push("unclosed-html-tail");
+  if (!sellers.length || sellers.some((m) => m[2] !== "OH40"))
+    reasons.push(`urgid=${sellers.map((m) => m[2]).join(",") || "none"}`);
+  if (missingClaims.length)
+    reasons.push(`missing-claims=${missingClaims.join("|")}`);
   // Native IIS virtual routes omit WordPress canonicals. A published canonical,
   // when present, remains an assertion and must agree with the requested route.
-  if (
-    !source ||
-    canonicalTags.length > 1 ||
-    (canonicalTags.length === 1 &&
-      (!canonical ||
-        canonical.pathname.replace(/\/$/, "") !==
-          source.pathname.replace(/\/$/, ""))) ||
-    Buffer.byteLength(raw) > 4 * 1024 * 1024 ||
-    [/<html\b/gi, /<body\b/gi, /<\/body\s*>/gi, /<\/html\s*>/gi].some(
-      (pattern) => [...html.matchAll(pattern)].length !== 1,
-    ) ||
-    !/<\/body\s*>\s*<\/html\s*>\s*$/i.test(html) ||
-    !sellers.length ||
-    sellers.some((m) => m[2] !== "OH40") ||
-    !["OEM Auto Recyclers", "481 Township Road 27", "Bluffton, OH 45817"].every(
-      (claim) => text.includes(claim),
-    )
-  )
+  if (reasons.length)
     throw new Error(
-      "OEM response lost its complete document, OH40 owner, native canonical URL or physical identity",
+      `OEM response lost its complete document, OH40 owner, native canonical URL or physical identity (${sourceUrl}: ${reasons.join(", ")})`,
     );
   return html;
 }

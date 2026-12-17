@@ -1,4 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { Cause, Runtime } from "effect";
 import { INGESTION_SOURCES, type IngestionSource } from "../../src/lib/ingestion-source";
 import {
   DURABLE_SOURCE_DEFINITIONS,
@@ -10,9 +11,31 @@ import type { fetchDurableSourceChunk } from "../../src/server/ingestion/durable
 import type { FetchedDurableSourceChunk } from "../../src/server/ingestion/durable-ingestion-types";
 import { IngestionSnapshotStore } from "../../src/server/ingestion/ingestion-snapshot-store";
 import { ProviderChunkClock } from "../../src/server/ingestion/provider-chunk-clock";
+import { ShopifyYardProviderError } from "../../src/server/ingestion/shopify-yard-client";
 
 const DEFAULT_DEFERRAL_DELAY_MS = 5 * 60_000;
 const MIN_DEFERRAL_DELAY_MS = 60_000;
+const MAX_SHOPIFY_DEFERRAL_DELAY_MS = 60 * 60_000;
+
+function shopifyRetryAfterMs(error: unknown, now = Date.now()): number | null {
+  const candidates: unknown[] = [error];
+  if (Runtime.isFiberFailure(error)) {
+    candidates.push(...Cause.failures(error[Runtime.FiberFailureCauseId]));
+  }
+  for (const candidate of candidates) {
+    if (
+      candidate instanceof ShopifyYardProviderError &&
+      candidate.retryAt !== null &&
+      Number.isFinite(candidate.retryAt)
+    ) {
+      return Math.min(
+        MAX_SHOPIFY_DEFERRAL_DELAY_MS,
+        Math.max(MIN_DEFERRAL_DELAY_MS, Math.ceil(candidate.retryAt - now)),
+      );
+    }
+  }
+  return null;
+}
 export const DEFAULT_MAX_VEHICLES_PER_RESPONSE = 4_000;
 const MAX_PENDING_BATCHES = 8;
 const PENDING_BATCH_TTL_MS = 15 * 60_000;
@@ -84,13 +107,17 @@ export async function handleChunkRequest(
     chunk = await runFetch(cursor as never);
   } catch (cause) {
     const deferral = ProviderChunkClock.deferralOf(cause);
-    if (!deferral) throw cause;
-    const cooldown = ProviderChunkClock.cooldownOf(deferral);
-    const retryAfterMs = Math.max(
-      MIN_DEFERRAL_DELAY_MS,
-      cooldown?.delayMs ?? DEFAULT_DEFERRAL_DELAY_MS,
-      cooldown?.retryAfterMs ?? 0,
-    );
+    const shopifyRetry = deferral ? null : shopifyRetryAfterMs(cause);
+    if (!deferral && shopifyRetry === null) throw cause;
+    const cooldown = deferral ? ProviderChunkClock.cooldownOf(deferral) : null;
+    const retryAfterMs =
+      shopifyRetry !== null
+        ? shopifyRetry
+        : Math.max(
+            MIN_DEFERRAL_DELAY_MS,
+            cooldown?.delayMs ?? DEFAULT_DEFERRAL_DELAY_MS,
+            cooldown?.retryAfterMs ?? 0,
+          );
     return {
       source,
       status: "paused" as const,
