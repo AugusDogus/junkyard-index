@@ -175,9 +175,10 @@ const applyLive = Effect.fnUntraced(function* (event: PolarEvent) {
     return "duplicate" as const;
   }
 
-  const [user] = yield* sql<{
-    id: string;
-  }>`SELECT id FROM auth."user" WHERE id=${event.externalId}`;
+  // Record delayed Polar deliveries, but only the current provider owns alert access.
+  const [user] = yield* sql<{ stripe: boolean }>`SELECT EXISTS (
+    SELECT 1 FROM billing.stripe_customer WHERE user_id=u.id
+  ) AS stripe FROM auth."user" u WHERE u.id=${event.externalId}`;
 
   if (!user) {
     yield* sql`INSERT INTO billing.polar_delivery(delivery_id,digest,event,outcome,canonical_delivery_id)
@@ -245,7 +246,7 @@ const applyLive = Effect.fnUntraced(function* (event: PolarEvent) {
           state_at=EXCLUDED.state_at,
           state_products=EXCLUDED.state_products`;
 
-      if (tier !== "full") {
+      if (tier !== "full" && !user.stripe) {
         yield* sql`UPDATE alerts.saved_search
           SET email_alerts_enabled=false,discord_alerts_enabled=false,
             email_config_version=email_config_version+1,discord_config_version=discord_config_version+1,
@@ -266,7 +267,7 @@ const applyLive = Effect.fnUntraced(function* (event: PolarEvent) {
     const kinds =
       event.type === "subscription.created"
         ? ["checkout_completion", "subscription_created", "conversion"]
-        : tier === "full"
+        : tier === "full" || user.stripe
           ? ["subscription_state_changed"]
           : ["subscription_state_changed", "disable_alerts"];
 
