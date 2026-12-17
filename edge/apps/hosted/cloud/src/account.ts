@@ -53,6 +53,10 @@ export default Account.make(
       Config.NonEmptyString("JUNKYARD_PRODUCTION_WRITES"),
     ).pipe(Effect.orDie);
 
+    const previewWrites = yield* Config.option(
+      Config.NonEmptyString("JUNKYARD_PREVIEW_WRITES"),
+    ).pipe(Effect.orDie);
+
     const discordClientId = yield* Config.option(Config.NonEmptyString("DISCORD_CLIENT_ID")).pipe(
       Effect.orDie,
     );
@@ -86,6 +90,9 @@ export default Account.make(
       ...(Option.isSome(stripe) ? { [stripeKey]: stripe.value } : undefined),
       ...(Option.isSome(billingConfig) ? { [sandboxBillingKey]: billingConfig.value } : undefined),
       ...(Option.isSome(prodWrites) ? { JUNKYARD_PRODUCTION_WRITES: prodWrites.value } : undefined),
+      ...(Option.isSome(previewWrites)
+        ? { JUNKYARD_PREVIEW_WRITES: previewWrites.value }
+        : undefined),
       ...(Option.isSome(discordClientId)
         ? { DISCORD_CLIENT_ID: discordClientId.value }
         : undefined),

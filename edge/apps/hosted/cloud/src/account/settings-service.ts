@@ -385,23 +385,34 @@ export const mutateAccountSettings = Effect.fnUntraced(function* (
       const [owner] = yield* sql`SELECT id FROM auth."user" WHERE id=${userId} FOR UPDATE`;
 
       if (!owner) return { ok: false, status: 401, error: "Account not found." };
-      const stripe = yield* stopStripeForDeletion(userId).pipe(Effect.option);
 
-      if (Option.isSome(stripe) && stripe.value === "pending")
-        return {
-          ok: false,
-          status: 409,
-          error:
-            "Your account is still active. Finish checkout or let it expire before deleting your account.",
-        };
+      const productionWrites = yield* Config.Boolean("JUNKYARD_PRODUCTION_WRITES").pipe(
+        Config.withDefault(false),
+      );
 
-      if (Option.isNone(stripe) || !(yield* revokePolarSubscriptionsForDeletion(userId)))
-        return {
-          ok: false,
-          status: 503,
-          error:
-            "We couldn’t confirm that billing has stopped. Your account is still active. Try again or contact support.",
-        };
+      const previewWrites = yield* Config.Boolean("JUNKYARD_PREVIEW_WRITES").pipe(
+        Config.withDefault(false),
+      );
+
+      if (productionWrites || !previewWrites) {
+        const stripe = yield* stopStripeForDeletion(userId).pipe(Effect.option);
+
+        if (Option.isSome(stripe) && stripe.value === "pending")
+          return {
+            ok: false,
+            status: 409,
+            error:
+              "Your account is still active. Finish checkout or let it expire before deleting your account.",
+          };
+
+        if (Option.isNone(stripe) || !(yield* revokePolarSubscriptionsForDeletion(userId)))
+          return {
+            ok: false,
+            status: 503,
+            error:
+              "We couldn’t confirm that billing has stopped. Your account is still active. Try again or contact support.",
+          };
+      }
 
       yield* sql`DELETE FROM billing.stripe_customer WHERE user_id = ${userId}`;
       yield* sql`DELETE FROM alerts.saved_search WHERE user_id = ${userId}`;

@@ -136,6 +136,13 @@ const serve = Effect.fnUntraced(function* (
   const env = yield* Cloudflare.WorkerEnvironment;
   const productionWrites = stage === "production" && env.JUNKYARD_PRODUCTION_WRITES === "true";
 
+  const previewWrites =
+    stage === "verification" &&
+    env.JUNKYARD_READ_INGRESS === "preview" &&
+    env.JUNKYARD_PREVIEW_WRITES === "true";
+
+  const interactiveWrites = productionWrites || previewWrites;
+
   if (
     stage === "production" &&
     url.hostname.replace(/\.$/u, "") === "www.junkyardindex.com" &&
@@ -177,7 +184,7 @@ const serve = Effect.fnUntraced(function* (
     );
   }
 
-  if (productionWrites && path.startsWith("/api/auth/")) {
+  if (interactiveWrites && path.startsWith("/api/auth/")) {
     const headers = new Headers();
 
     for (const [key, value] of Object.entries(request.headers)) {
@@ -295,7 +302,7 @@ const serve = Effect.fnUntraced(function* (
       : HttpServerResponse.empty({ status: portal.status });
   }
 
-  if (productionWrites && path === "/api/dashboard/settings") {
+  if (interactiveWrites && path === "/api/dashboard/settings") {
     const cookie = sessionCookie(request.headers.cookie);
 
     if (request.method === "GET") {
@@ -351,7 +358,7 @@ const serve = Effect.fnUntraced(function* (
     return response;
   }
 
-  if (productionWrites && path === "/api/dashboard/admin") {
+  if (interactiveWrites && path === "/api/dashboard/admin") {
     const cookie = sessionCookie(request.headers.cookie);
 
     if (request.method === "GET") {
@@ -424,8 +431,8 @@ const serve = Effect.fnUntraced(function* (
   } else {
     const route = path.endsWith("/") && path !== "/" ? path.slice(0, -1) : path;
 
-    const productionWriteRoute =
-      productionWrites &&
+    const interactiveWriteRoute =
+      interactiveWrites &&
       (route === "/api/dashboard/saved-searches" ||
         route === "/api/dashboard/billing-overview" ||
         route === "/api/contact" ||
@@ -447,10 +454,10 @@ const serve = Effect.fnUntraced(function* (
         /^\/saved-searches\/[^/]+\/edit$/u.test(route) ||
         AuthPage.fromPath(route) !== null);
 
-    if (!productionWriteRoute && request.method !== "GET" && request.method !== "HEAD")
+    if (!interactiveWriteRoute && request.method !== "GET" && request.method !== "HEAD")
       return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
 
-    if (stage === "verification") {
+    if (stage === "verification" && !previewWrites) {
       const destination = rehearsalOwner(url);
 
       if (destination)
@@ -460,7 +467,7 @@ const serve = Effect.fnUntraced(function* (
         });
     }
 
-    if (!productionWriteRoute && !isBuyerRead(route, routes)) {
+    if (!interactiveWriteRoute && !isBuyerRead(route, routes)) {
       if (
         path.startsWith("/api/") ||
         path.startsWith("/internal/") ||
@@ -562,7 +569,12 @@ const serve = Effect.fnUntraced(function* (
   if (viewerRequest || (protectedPage && !overview)) {
     const cookie = sessionCookie(request.headers.cookie);
 
-    if (viewerRequest && productionWrites && cookie && url.searchParams.get("kind") === "pricing") {
+    if (
+      viewerRequest &&
+      interactiveWrites &&
+      cookie &&
+      url.searchParams.get("kind") === "pricing"
+    ) {
       const billing = yield* account.billingOverview(cookie);
 
       return yield* HttpServerResponse.json(
@@ -598,7 +610,7 @@ const serve = Effect.fnUntraced(function* (
       });
     }
 
-    if (isSettingsWorkspace && productionWrites) {
+    if (isSettingsWorkspace && interactiveWrites) {
       const settingsResult = yield* account.readSettings(cookie);
 
       if (!settingsResult.ok) {
@@ -628,7 +640,7 @@ const serve = Effect.fnUntraced(function* (
       const [saved, settingsResult] = yield* Effect.all(
         [
           account.readSavedSearches(cookie),
-          productionWrites
+          interactiveWrites
             ? account.readSettings(cookie).pipe(Effect.option)
             : Effect.succeed(Option.none()),
         ],
@@ -754,7 +766,7 @@ const serve = Effect.fnUntraced(function* (
   const auth = AuthPage.fromPath(path);
 
   const isAdminRoute =
-    productionWrites &&
+    interactiveWrites &&
     (path === "/admin" ||
       path === "/admin/sources" ||
       path === "/admin/alerts" ||
@@ -838,7 +850,7 @@ const serve = Effect.fnUntraced(function* (
               }),
             )
             .pipe(Effect.option),
-          cookie && productionWrites
+          cookie && interactiveWrites
             ? account.readSavedSearches(cookie).pipe(Effect.option)
             : Effect.succeed(Option.none()),
           cookie
