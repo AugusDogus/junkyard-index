@@ -65,7 +65,7 @@ export function Recovery({
 
   if (reset && !token)
     return (
-      <div className="space-y-4">
+      <div className="flex flex-col gap-4">
         <p role="alert">
           Invalid or missing reset token. Please request a new password reset link.
         </p>
@@ -75,7 +75,7 @@ export function Recovery({
 
   if (sent)
     return (
-      <div className="space-y-4">
+      <div className="flex flex-col gap-4">
         <p role="status">
           {reset
             ? "Your password has been reset successfully. Redirecting to sign in..."
@@ -87,7 +87,7 @@ export function Recovery({
 
   return (
     <form method="post" onSubmit={submit}>
-      <fieldset disabled={!ready || busy} className="space-y-4">
+      <fieldset disabled={!ready || busy} className="flex flex-col gap-4">
         {reset ? (
           <>
             <PasswordField id="password" label="New Password" placeholder="Enter new password" />
@@ -121,7 +121,7 @@ export function Recovery({
               : "Send Reset Link"}
         </button>
       </fieldset>
-      <p className="mt-4 text-center text-sm">
+      <p className="text-muted-foreground mt-4 text-center text-sm">
         {reset && "Remember your password? "}
         <a href={signin}>{reset ? "Sign in" : "Back to sign in"}</a>
       </p>

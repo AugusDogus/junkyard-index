@@ -1,3 +1,4 @@
+import { CloudOff, SearchX } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
@@ -20,9 +21,9 @@ function ResultsSkeleton() {
             <span aria-hidden="true" className="guest-photo-shimmer" />
           </div>
           <div className="guest-card-body">
-            <div className="bg-paper-3 h-5 w-3/4 animate-pulse" />
-            <div className="bg-paper-3 mt-2 h-3.5 w-1/2 animate-pulse" />
-            <div className="bg-paper-3 mt-4 h-20 w-full animate-pulse" />
+            <div className="bg-muted h-5 w-3/4 animate-pulse rounded-md" />
+            <div className="bg-muted h-3.5 w-1/2 animate-pulse rounded-md" />
+            <div className="bg-muted h-24 w-full animate-pulse rounded-md" />
           </div>
         </div>
       ))}
@@ -92,6 +93,9 @@ export function GuestResults({
 
     return (
       <section role="alert" className="guest-results-empty">
+        <span className="guest-empty-icon" aria-hidden="true">
+          <CloudOff />
+        </span>
         <h2>
           {reason === "parameters"
             ? "This search could not be run"
@@ -128,9 +132,11 @@ export function GuestResults({
           +{extra.toLocaleString("en-US")} more {extra === 1 ? "vehicle" : "vehicles"} at
           full-service yards. They pull the parts for you, so call first.
         </p>
-        <button type="button" onClick={includeFullService}>
-          Show full-service results
-        </button>
+        <div className="guest-empty-actions">
+          <button type="button" onClick={includeFullService}>
+            Show full-service results
+          </button>
+        </div>
       </section>
     ) : null;
 
@@ -139,6 +145,9 @@ export function GuestResults({
   if (!page.nbHits)
     return (
       <section className="guest-results-empty">
+        <span className="guest-empty-icon" aria-hidden="true">
+          <SearchX />
+        </span>
         <h2>No vehicles found</h2>
         <p>No vehicles match this search. Try nearby years or remove a search term.</p>
         <div className="guest-empty-actions">
@@ -151,11 +160,12 @@ export function GuestResults({
             </button>
           )}
         </div>
-        <p>
-          <a href={save}>Save this search</a> · <a href="/pricing">Get alerts</a>
-        </p>
-        <p>
-          Missing a salvage yard? <a href="/request-yard">Request it</a>
+        <p className="guest-empty-links">
+          <a href={save}>Save this search</a>
+          <a href="/pricing">Get alerts</a>
+          <span>
+            Missing a salvage yard? <a href="/request-yard">Request it</a>
+          </span>
         </p>
       </section>
     );
@@ -220,15 +230,21 @@ export function GuestResults({
       )}
       {capped && page.viewer !== "unconfirmed" && (
         <aside className="guest-upgrade">
-          <p>Want the rest of the results?</p>
+          <p className="guest-upgrade-eyebrow">Want the rest of the results?</p>
           <h3>Upgrade to Lite to see every result.</h3>
           <p>
             Free search shows the first {visible} results. Lite is $3/mo for every result, state,
             yard and power filters and saved searches. Full is $7/mo and adds email and Discord
             alerts when new matches arrive.
           </p>
-          {page.viewer === "guest" && <a href={signup}>Create Free Account</a>}{" "}
-          <a href="/pricing">See Pricing</a>
+          <div className="guest-upgrade-actions">
+            {page.viewer === "guest" && (
+              <a className="guest-btn-primary" href={signup}>
+                Create Free Account
+              </a>
+            )}
+            <a href="/pricing">See Pricing</a>
+          </div>
         </aside>
       )}
     </section>

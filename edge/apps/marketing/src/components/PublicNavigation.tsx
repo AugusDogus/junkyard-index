@@ -49,7 +49,7 @@ const groups = [
 ] as const;
 
 const linkClass =
-  "board-step inline-flex min-h-11 items-center whitespace-nowrap text-ink underline decoration-transparent decoration-2 underline-offset-[0.3em] hover:text-signal hover:decoration-current sm:min-h-9";
+  "inline-flex min-h-10 items-center whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground sm:min-h-8";
 
 function MainLinks({
   pathname,
@@ -71,7 +71,7 @@ function MainLinks({
         key={href}
         href={href}
         aria-current={current}
-        className="board-step text-ink-2 hover:text-signal focus-visible:outline-focus flex items-center border-b border-transparent px-1.5 text-[0.8125rem] font-medium whitespace-nowrap first:-ml-1.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid aria-[current]:border-ink aria-[current]:text-ink sm:px-3 sm:text-[0.9375rem] sm:first:-ml-3"
+        className="text-muted-foreground hover:text-foreground focus-visible:outline-ring flex items-center border-b-2 border-transparent px-1.5 text-[0.8125rem] font-medium whitespace-nowrap transition-colors first:-ml-1.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid aria-[current]:border-foreground aria-[current]:text-foreground sm:px-3 sm:text-sm sm:first:-ml-3"
       >
         {label}
       </a>
@@ -80,7 +80,7 @@ function MainLinks({
 }
 
 const menuItemClass =
-  "board-step text-ink hover:bg-paper-2 focus-visible:outline-focus flex w-full items-center px-3 py-2 text-left text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid";
+  "text-foreground hover:bg-accent focus-visible:bg-accent flex w-full items-center rounded-md px-2 py-1.5 text-left text-sm outline-none transition-colors";
 
 export type InternalHeaderRoute = "/settings/searches" | "/settings/billing";
 
@@ -162,9 +162,9 @@ function HeaderAccountSlot({
           aria-haspopup="menu"
           aria-expanded={false}
           aria-busy="true"
-          className="border-rule-strong bg-paper text-ink relative inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium"
+          className="bg-muted text-foreground relative inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium"
         >
-          <span className="bg-paper-2 size-full rounded-full" />
+          <span className="bg-muted size-full rounded-full" />
         </button>
       </div>
     );
@@ -192,7 +192,7 @@ function HeaderAccountSlot({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((current) => !current)}
-        className="border-rule-strong bg-paper text-ink hover:border-ink focus-visible:outline-focus relative inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
+        className="bg-muted text-foreground hover:ring-foreground/15 focus-visible:ring-ring/50 relative inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium outline-none transition-shadow hover:ring-3 focus-visible:ring-3"
       >
         {account.image && !imageFailed ? (
           <img
@@ -226,13 +226,17 @@ function HeaderAccountSlot({
       {open && (
         <div
           role="menu"
-          className="border-rule-strong bg-paper absolute right-0 z-50 mt-2 w-60 border py-1 shadow-lg"
+          className="bg-popover text-popover-foreground absolute right-0 z-50 mt-2 w-60 rounded-lg border p-1 shadow-md"
         >
-          <div className="border-rule border-b px-3 py-2.5">
+          <div className="mb-1 border-b px-2 pt-1.5 pb-2">
             {account.name && (
-              <p className="text-ink truncate text-sm leading-tight font-medium">{account.name}</p>
+              <p className="text-foreground truncate text-sm leading-tight font-medium">
+                {account.name}
+              </p>
             )}
-            <p className="text-ink-2 mt-0.5 truncate text-xs leading-tight">{account.email}</p>
+            <p className="text-muted-foreground mt-0.5 truncate text-xs leading-tight">
+              {account.email}
+            </p>
           </div>
           {(
             [
@@ -268,12 +272,14 @@ function HeaderAccountSlot({
               {label}
             </a>
           ))}
-          <div className="border-rule my-1 border-t" role="separator" />
-          <div className="px-3 py-1.5">
-            <p className="text-ink-3 mb-1.5 text-[0.6875rem] font-medium tracking-wider uppercase">
-              Theme
-            </p>
-            <div className="grid grid-cols-3 gap-1" role="group" aria-label="Theme">
+          <div className="bg-border -mx-1 my-1 h-px" role="separator" />
+          <div className="px-2 py-1.5">
+            <p className="text-muted-foreground mb-1.5 text-xs font-medium">Theme</p>
+            <div
+              className="bg-muted grid grid-cols-3 gap-0.5 rounded-md p-0.5"
+              role="group"
+              aria-label="Theme"
+            >
               {(["light", "dark", "system"] as const).map((choice) => (
                 <button
                   key={choice}
@@ -284,10 +290,10 @@ function HeaderAccountSlot({
                     setTheme(choice);
                   }}
                   className={
-                    "board-step border px-2 py-1 text-xs capitalize " +
+                    "rounded-[calc(var(--radius-md)-2px)] px-2 py-1 text-xs capitalize transition-colors " +
                     (theme === choice
-                      ? "border-ink bg-paper-2 text-ink font-medium"
-                      : "border-rule text-ink-2 hover:border-rule-strong hover:text-ink")
+                      ? "bg-background text-foreground font-medium shadow-xs"
+                      : "text-muted-foreground hover:text-foreground")
                   }
                 >
                   {choice}
@@ -295,7 +301,7 @@ function HeaderAccountSlot({
               ))}
             </div>
           </div>
-          <div className="border-rule my-1 border-t" role="separator" />
+          <div className="bg-border -mx-1 my-1 h-px" role="separator" />
           <button
             role="menuitem"
             type="button"
@@ -335,15 +341,15 @@ export function PublicHeader({
 
   return (
     <>
-      <header className="bg-background/95 border-border sticky top-0 z-50 border-b backdrop-blur-sm">
+      <header className="bg-background border-border sticky top-0 z-50 h-(--site-header-height) border-b">
         <a
           href="#main-content"
           className="bg-background text-foreground fixed top-2 left-2 z-50 -translate-y-[200%] rounded-lg border px-4 py-3 focus:translate-y-0"
         >
           Skip to content
         </a>
-        <div className="shell">
-          <div className="flex h-14 items-center gap-2 sm:gap-4 md:gap-8">
+        <div className="shell h-full">
+          <div className="flex h-full items-center gap-2 sm:gap-4 md:gap-8">
             <a
               data-brand-link=""
               href="/"
@@ -378,25 +384,35 @@ export function PublicHeader({
 
 export function PublicFooter() {
   return (
-    <footer className="border-rule-strong bg-paper border-t">
-      <div className="shell pt-14 pb-12 sm:pt-16">
-        <p className="text-ink text-section tracking-display leading-none font-medium">
-          Junkyard Index
-        </p>
-        <div className="border-rule-strong mt-8 grid gap-10 border-t pt-8 lg:grid-cols-12 lg:gap-8">
-          <nav
-            aria-label="Footer"
-            className="grid grid-cols-2 gap-x-8 gap-y-10 sm:grid-cols-3 lg:col-span-9"
+    <footer className="bg-background border-t">
+      <div className="shell grid gap-10 pt-12 pb-10 sm:pt-14 lg:grid-cols-12 lg:gap-8">
+        <div className="flex flex-col gap-2 lg:col-span-4">
+          <p className="text-foreground text-base leading-none font-semibold tracking-tight">
+            Junkyard Index
+          </p>
+          <p className="text-muted-foreground max-w-[32ch] text-sm text-pretty">
+            Live donor vehicle inventory from salvage yards across North America.
+          </p>
+          <a
+            href="https://status.junkyardindex.com"
+            target="_blank"
+            rel="noopener noreferrer"
+            className={linkClass + " text-sm"}
           >
+            System status
+          </a>
+        </div>
+        <div className="lg:col-span-8">
+          <nav aria-label="Footer" className="grid grid-cols-2 gap-x-8 gap-y-8 sm:grid-cols-3">
             {groups.map(({ label, links }) => (
               <div key={label}>
                 <p
                   id={`footer-${label.toLowerCase()}`}
-                  className="text-ink-3 mb-3 text-sm font-medium"
+                  className="text-foreground mb-2 text-sm font-medium"
                 >
                   {label}
                 </p>
-                <ul aria-labelledby={`footer-${label.toLowerCase()}`} className="text-[0.9375rem]">
+                <ul aria-labelledby={`footer-${label.toLowerCase()}`} className="text-sm">
                   {links.map(([href, text]) => (
                     <li key={href}>
                       <a href={href} className={linkClass}>
@@ -408,16 +424,6 @@ export function PublicFooter() {
               </div>
             ))}
           </nav>
-          <div className="lg:col-span-3 lg:justify-self-end">
-            <a
-              href="https://status.junkyardindex.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className={linkClass}
-            >
-              System status
-            </a>
-          </div>
         </div>
       </div>
     </footer>

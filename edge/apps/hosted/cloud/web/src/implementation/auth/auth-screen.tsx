@@ -67,17 +67,16 @@ export function AuthScreen({ page, search }: { readonly page: AuthPage; readonly
   return (
     <main className="shell w-full py-8 md:py-12">
       <section
-        className="auth-card border-rule-strong bg-paper-3 mx-auto w-full max-w-md border p-6 sm:p-8"
+        className="auth-card bg-card text-card-foreground mx-auto w-full max-w-sm rounded-xl border p-6 sm:p-8"
         aria-labelledby="auth-title"
       >
-        <div className="mb-8 space-y-3">
-          <h1
-            id="auth-title"
-            className="text-ink text-2xl leading-tight font-medium tracking-tight"
-          >
+        <div className="mb-6 flex flex-col gap-1.5 text-center">
+          <h1 id="auth-title" className="text-xl leading-tight font-semibold tracking-tight">
             {config.heading}
           </h1>
-          <p className="text-ink-2 text-sm leading-relaxed">{config.description}</p>
+          <p className="text-muted-foreground text-sm leading-relaxed text-pretty">
+            {config.description}
+          </p>
         </div>
         <noscript>
           <p className="mb-4">Enable JavaScript to use account forms.</p>

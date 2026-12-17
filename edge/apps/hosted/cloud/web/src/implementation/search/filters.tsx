@@ -2,6 +2,7 @@ import { YardTypeFilter } from "./yard-type-filter.tsx";
 import type { SearchUrl } from "@junkyard-index/search/url";
 import { PaidFilters } from "./paid-filters.tsx";
 import { YearFilter } from "./year-filter.tsx";
+import { ListFilter, MapPin } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 type Update = (search: SearchUrl) => void;
@@ -106,7 +107,11 @@ export function SearchFilters({
             ))}
           </select>
         </label>{" "}
-        of <button onClick={chooseLocation}>{locationLabel}</button>
+        of
+        <button type="button" onClick={chooseLocation}>
+          <MapPin aria-hidden="true" />
+          {locationLabel}
+        </button>
       </fieldset>
       <YardTypeFilter search={search} update={update} />
       <YearFilter search={search} update={update} />
@@ -117,20 +122,24 @@ export function SearchFilters({
           Filter by make, color, state, yard and source with Lite. <a href="/pricing">See plans</a>
         </p>
       )}
-      <button
-        disabled={confirmingPlan}
-        aria-haspopup="dialog"
-        aria-label={paid ? "Advanced search" : "Advanced search, upgrade required"}
-        onClick={chooseAdvanced}
-      >
-        Advanced search
-      </button>
-      <button className="guest-show-results" type="button" onClick={clear}>
-        Clear all
-      </button>
-      <button className="guest-show-results" type="button" onClick={close}>
-        Show results
-      </button>
+      <div className="guest-filters-footer">
+        <button
+          type="button"
+          disabled={confirmingPlan}
+          aria-haspopup="dialog"
+          aria-label={paid ? "Advanced search" : "Advanced search, upgrade required"}
+          onClick={chooseAdvanced}
+        >
+          <ListFilter aria-hidden="true" />
+          Advanced search
+        </button>
+        <button className="guest-show-results" type="button" onClick={clear}>
+          Clear all
+        </button>
+        <button className="guest-show-results guest-btn-primary" type="button" onClick={close}>
+          Show results
+        </button>
+      </div>
     </>
   );
 

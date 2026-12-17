@@ -134,6 +134,8 @@
   --dur-short: 220ms;
   --dur-long: 420ms;
   --container: 1280px;
+  /* Shared by the sticky site header and anything that docks beneath it. */
+  --site-header-height: 3.5rem;
   --gutter: 32px;
   --gap-columns: 24px;
   --section-gap-s: 80px;

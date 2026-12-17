@@ -123,7 +123,7 @@ export const YardDirectory = memo(function YardDirectory({
                       >
                         {yard.name}
                       </span>
-                      <span className="bg-secondary text-secondary-foreground font-mono shrink-0 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap tabular-nums">
+                      <span className="bg-secondary text-secondary-foreground shrink-0 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap tabular-nums">
                         {yard.vehicleCount.toLocaleString("en-US")}
                       </span>
                     </span>

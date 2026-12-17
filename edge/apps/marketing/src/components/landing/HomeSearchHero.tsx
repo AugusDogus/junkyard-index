@@ -1,5 +1,5 @@
 import { recordBuyerEvent } from "../../telemetry/record-buyer-event.ts";
-import { Search } from "lucide-react";
+import { MapPin, Search } from "lucide-react";
 import { useState } from "react";
 import {
   hasFiniteCoordinates,
@@ -88,7 +88,7 @@ export function HomeSearchHero() {
           Search
         </Button>
       </form>
-      <div className="text-muted-foreground flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-sm">
+      <div className="text-muted-foreground flex flex-wrap items-center justify-center gap-1.5 text-xs">
         <a
           href={nearby}
           onClick={(event) => {
@@ -100,17 +100,17 @@ export function HomeSearchHero() {
               window.location.assign(href);
             }
           }}
-          className="text-foreground font-medium underline underline-offset-4 hover:opacity-80"
+          className="bg-card text-foreground hover:bg-muted inline-flex h-7 items-center gap-1.5 rounded-full border px-3 font-medium shadow-xs transition-colors"
         >
+          <MapPin aria-hidden="true" className="size-3.5" />
           New near me
         </a>
-        <span aria-hidden="true">·</span>
-        <span className="text-xs sm:text-sm">Try:</span>
+        <span className="ml-1.5">Try</span>
         {QUICK_SEARCHES.map((item) => (
           <a
             key={item.query}
             href={"/search?q=" + encodeURIComponent(item.query)}
-            className="hover:text-foreground text-xs underline-offset-4 hover:underline sm:text-sm"
+            className="bg-secondary text-secondary-foreground hover:bg-secondary/70 inline-flex h-7 items-center rounded-full px-3 font-medium transition-colors"
           >
             {item.label}
           </a>

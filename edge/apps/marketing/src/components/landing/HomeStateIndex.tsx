@@ -49,7 +49,7 @@ export function HomeStateIndex({
                   className="hover:bg-muted flex items-center justify-between gap-2 rounded-lg px-3 py-2 transition-colors"
                 >
                   <span className="truncate text-sm font-medium">{name}</span>
-                  <span className="text-muted-foreground font-mono shrink-0 text-xs whitespace-nowrap tabular-nums">
+                  <span className="text-muted-foreground shrink-0 text-xs whitespace-nowrap tabular-nums">
                     {count(yards)}
                     {yards === 1 ? " yard" : " yards"}
                   </span>
@@ -76,7 +76,7 @@ export function HomeStateIndex({
                     className="hover:bg-muted flex items-center justify-between gap-3 rounded-lg px-3 py-2 transition-colors"
                   >
                     <span className="truncate text-sm font-medium">{chain.name} inventory</span>
-                    <span className="text-muted-foreground font-mono shrink-0 text-xs whitespace-nowrap tabular-nums">
+                    <span className="text-muted-foreground shrink-0 text-xs whitespace-nowrap tabular-nums">
                       {count(chain.yards)} yards
                     </span>
                   </a>

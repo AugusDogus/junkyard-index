@@ -1,3 +1,4 @@
+import { buttonVariants } from "@junkyard-index/marketing/ui/button";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
@@ -86,10 +87,9 @@ function Subscribe() {
   }
 
   const plan = plans[tier];
-  const panel = "border-rule-strong bg-paper border p-6";
+  const panel = "bg-card text-card-foreground rounded-xl border p-6 shadow-xs";
 
-  const button =
-    "board-step border-ink bg-ink text-paper hover:opacity-90 mt-5 inline-flex w-full cursor-pointer items-center justify-center border px-4 py-3 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50";
+  const button = buttonVariants({ size: "lg", className: "mt-5 w-full" });
 
   const manage =
     overview === "active-lite" || overview === "active-full" || overview === "needs_attention";
@@ -148,18 +148,20 @@ function Subscribe() {
 
   return (
     <main className="mx-auto max-w-xl px-4 py-12 sm:px-6 lg:px-8">
-      <h1 className="mb-2 text-3xl font-medium tracking-tight">Subscribe to alerts</h1>
+      <h1 className="mb-2 text-2xl font-semibold tracking-tight text-balance sm:text-3xl">
+        Subscribe to alerts
+      </h1>
       <p className="text-ink-2 mb-8 text-sm">
         Review the renewal terms before continuing to secure checkout.
       </p>
       {checkoutError && (
-        <p className="border-error text-error bg-paper-2 mb-4 border p-3 text-sm">
+        <p className="border-destructive/30 bg-destructive/10 text-destructive mb-4 rounded-lg border p-3 text-sm">
           {checkoutError}
         </p>
       )}
       {overview === "unavailable" && (
         <section className={panel}>
-          <h2 className="text-base font-medium">Subscription status unavailable</h2>
+          <h2 className="text-base font-semibold">Subscription status unavailable</h2>
           <p className="text-ink-2 mt-2 text-sm">
             We could not safely verify whether this account already has a subscription. No checkout
             was started.
@@ -171,7 +173,7 @@ function Subscribe() {
       )}
       {manage && (
         <section className={panel}>
-          <h2 className="text-base font-medium">
+          <h2 className="text-base font-semibold">
             {overview === "needs_attention"
               ? "Subscription needs attention"
               : "Subscription already active"}
@@ -186,13 +188,13 @@ function Subscribe() {
       )}
       {overview === "none" && (
         <section className={panel}>
-          <h2 className="text-lg font-medium">{plan.name} Plan</h2>
+          <h2 className="text-lg font-semibold">{plan.name} Plan</h2>
           <p className="text-ink-2 mt-1 text-sm">
             {tier === "lite"
               ? "Advanced filters and saved searches."
               : "Advanced filters, saved searches, and alerts."}
           </p>
-          <p className="mt-5 text-3xl font-medium tabular-nums">
+          <p className="mt-5 text-3xl font-semibold tracking-tight tabular-nums">
             ${plan[interval]}
             <span className="text-ink-2 text-base font-normal">
               /{interval === "annual" ? "year" : "month"}
@@ -207,7 +209,7 @@ function Subscribe() {
             You can cancel anytime from Manage Subscription. Polar handles payment, taxes, billing,
             and payment-related refunds.
           </p>
-          <label className="border-rule-strong bg-paper-2 mt-6 flex cursor-pointer items-start gap-3 border p-4 text-sm">
+          <label className="bg-muted/50 mt-6 flex cursor-pointer items-start gap-3 rounded-lg border p-4 text-sm">
             <input
               type="checkbox"
               required

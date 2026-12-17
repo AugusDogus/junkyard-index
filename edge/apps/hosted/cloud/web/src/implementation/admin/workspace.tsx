@@ -1,3 +1,4 @@
+import { buttonVariants } from "@junkyard-index/marketing/ui/button";
 import { Link } from "@tanstack/react-router";
 import { createIsomorphicFn, getGlobalStartContext } from "@tanstack/react-start";
 import { Option, Schema } from "effect";
@@ -260,10 +261,12 @@ const navItems = [
   { to: "/admin/analytics", label: "Analytics", description: "Users, paid tiers & Polar" },
 ] as const;
 
-const cardClass = "border-rule-strong bg-paper border p-5";
+const cardClass = "bg-card text-card-foreground rounded-xl border p-5 shadow-xs";
 
-const btnClass =
-  "board-step border-rule-strong text-ink hover:border-ink inline-flex h-9 items-center justify-center border px-3 text-xs font-medium disabled:opacity-50";
+const btnClass = buttonVariants({ variant: "outline" });
+
+const badgeClass =
+  "inline-flex h-5 items-center rounded-full px-2 text-[0.6875rem] font-medium whitespace-nowrap ";
 
 function formatNumber(value: number): string {
   return value.toLocaleString("en-US");
@@ -295,9 +298,9 @@ function StatCard({
 }) {
   return (
     <div className={cardClass}>
-      <dt className="text-ink-3 text-xs uppercase tracking-wider">{label}</dt>
-      <dd className="text-ink mt-1.5 text-2xl font-medium tabular-nums">{value}</dd>
-      {hint && <p className="text-ink-2 mt-1 text-xs">{hint}</p>}
+      <dt className="text-muted-foreground text-sm font-medium">{label}</dt>
+      <dd className="mt-1.5 text-2xl font-semibold tracking-tight tabular-nums">{value}</dd>
+      {hint && <p className="text-muted-foreground mt-1 text-xs">{hint}</p>}
     </div>
   );
 }
@@ -306,27 +309,27 @@ function sourceStatusBadge(row: SourceRow) {
   if (row.ownerPaused || row.flagPaused) {
     return {
       label: row.ownerPaused ? "Paused (admin)" : "Paused (flag)",
-      tone: "border-warning text-warning",
+      tone: "bg-warning/15 text-warning",
     };
   }
 
   if (row.lastError && !row.todayResuming && !row.todayPublished) {
-    return { label: "Errored", tone: "border-error text-error" };
+    return { label: "Errored", tone: "bg-destructive/10 text-destructive" };
   }
 
   if (row.todayRejected && !row.todayPublished) {
-    return { label: "Rejected", tone: "border-warning text-warning" };
+    return { label: "Rejected", tone: "bg-warning/15 text-warning" };
   }
 
   if (row.todayPublished) {
-    return { label: "Published", tone: "border-rule-strong text-signal" };
+    return { label: "Published", tone: "bg-success/15 text-success" };
   }
 
   if (row.todayResuming) {
-    return { label: "Resuming", tone: "border-rule-strong text-ink-2" };
+    return { label: "Resuming", tone: "bg-secondary text-secondary-foreground" };
   }
 
-  return { label: "Pending", tone: "border-rule text-ink-3" };
+  return { label: "Pending", tone: "border border-border text-muted-foreground" };
 }
 
 function AdminShell({
@@ -349,9 +352,9 @@ function AdminShell({
   if (load.kind === "forbidden") {
     return (
       <main className="shell py-16">
-        <section className="border-rule-strong bg-paper mx-auto max-w-md border p-6">
-          <p className="text-ink-3 text-xs uppercase tracking-wider">404</p>
-          <h1 className="text-title mt-1 font-medium tracking-tight">Page not found</h1>
+        <section className="bg-card text-card-foreground mx-auto max-w-md rounded-xl border p-6 shadow-xs">
+          <p className="text-muted-foreground text-sm font-medium tabular-nums">404</p>
+          <h1 className="mt-1 text-xl font-semibold tracking-tight">Page not found</h1>
           <p className="text-ink-2 mt-2 text-sm">
             The page you requested does not exist or is unavailable.
           </p>
@@ -371,7 +374,7 @@ function AdminShell({
         <Link
           to="/search"
           preload="intent"
-          className="text-ink-2 hover:text-ink inline-flex items-center gap-1.5 text-sm font-medium underline underline-offset-4"
+          className="text-muted-foreground hover:text-foreground -ml-1 inline-flex items-center gap-1.5 rounded-md px-1 py-1 text-sm font-medium transition-colors"
         >
           ← Back to search
         </Link>
@@ -387,11 +390,8 @@ function AdminShell({
         </div>
       </div>
       <div className="grid gap-8 lg:grid-cols-[240px_minmax(0,1fr)] lg:gap-12">
-        <nav
-          aria-label="Admin"
-          className="flex gap-2 overflow-x-auto border-b border-rule pb-3 lg:flex-col lg:border-r lg:border-b-0 lg:pr-6 lg:pb-0"
-        >
-          <p className="text-ink-3 mb-1 hidden px-3 text-xs font-medium uppercase tracking-wider lg:block">
+        <nav aria-label="Admin" className="flex flex-wrap gap-1 lg:flex-col lg:flex-nowrap">
+          <p className="text-muted-foreground mb-1 hidden px-3 text-xs font-medium lg:block">
             Admin
           </p>
           {navItems.map((item) => {
@@ -404,14 +404,14 @@ function AdminShell({
                 preload="intent"
                 aria-current={current ? "page" : undefined}
                 className={
-                  "board-step border px-3 py-2 text-sm font-medium whitespace-nowrap lg:whitespace-normal " +
+                  "rounded-lg px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors lg:whitespace-normal " +
                   (current
-                    ? "border-ink bg-paper-2 text-ink"
-                    : "border-transparent text-ink-2 hover:border-rule-strong hover:text-ink")
+                    ? "bg-muted text-foreground"
+                    : "text-muted-foreground hover:bg-muted/60 hover:text-foreground")
                 }
               >
                 <span className="block">{item.label}</span>
-                <span className="text-ink-3 mt-0.5 hidden text-xs font-normal lg:block">
+                <span className="text-muted-foreground mt-0.5 hidden text-xs font-normal lg:block">
                   {item.description}
                 </span>
               </Link>
@@ -419,9 +419,9 @@ function AdminShell({
           })}
         </nav>
         <div className="min-w-0">
-          <h1 className="text-title font-medium tracking-tight">{title}</h1>
-          <p className="text-ink-2 mt-1.5 text-sm">{description}</p>
-          <div className="mt-8 space-y-8">{children}</div>
+          <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+          <p className="text-muted-foreground mt-1 text-sm">{description}</p>
+          <div className="mt-6 flex flex-col gap-6">{children}</div>
         </div>
       </div>
     </main>
@@ -448,7 +448,7 @@ function AdminGate({
   if (load.kind === "forbidden") {
     return (
       <section className={cardClass}>
-        <h2 className="text-base font-medium">Page not found</h2>
+        <h2 className="text-base font-semibold">Page not found</h2>
         <p className="text-ink-2 mt-1 text-sm">This page requires administrator access.</p>
       </section>
     );
@@ -457,7 +457,7 @@ function AdminGate({
   if (load.kind === "error") {
     return (
       <section className={cardClass}>
-        <p role="alert" className="text-error text-sm">
+        <p role="alert" className="text-destructive text-sm">
           {load.message}
         </p>
         <button type="button" onClick={onRefresh} className={btnClass + " mt-3"}>
@@ -517,13 +517,13 @@ export function AdminOverviewPage({ initialLoad }: { readonly initialLoad?: Admi
 
               <section className={cardClass}>
                 <div className="flex items-center justify-between gap-4">
-                  <h2 className="text-base font-medium">
+                  <h2 className="text-base font-semibold">
                     Needs attention ({problemSources.length})
                   </h2>
                   <Link
                     to="/admin/sources"
                     preload="intent"
-                    className="text-ink-2 hover:text-ink text-xs underline underline-offset-4"
+                    className="text-muted-foreground hover:text-foreground text-sm font-medium transition-colors"
                   >
                     All sources →
                   </Link>
@@ -541,9 +541,7 @@ export function AdminOverviewPage({ initialLoad }: { readonly initialLoad?: Admi
                         <li key={source.source} className="py-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-medium">{source.source}</span>
-                            <span className={"border px-1.5 py-0.5 text-xs " + badge.tone}>
-                              {badge.label}
-                            </span>
+                            <span className={badgeClass + badge.tone}>{badge.label}</span>
                           </div>
                           {source.lastError && (
                             <p className="text-ink-2 mt-1 break-words text-xs">
@@ -590,7 +588,7 @@ export function AdminSourcesPage({ initialLoad }: { readonly initialLoad?: Admin
             : state.sources;
 
           return (
-            <div className="space-y-4">
+            <div className="flex flex-col gap-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <input
                   type="search"
@@ -598,7 +596,7 @@ export function AdminSourcesPage({ initialLoad }: { readonly initialLoad?: Admin
                   onChange={(event) => setFilter(event.target.value)}
                   placeholder="Filter sources..."
                   aria-label="Filter sources"
-                  className="border-rule-strong bg-paper text-ink h-9 w-64 border px-3 text-sm"
+                  className="border-input dark:bg-input/30 focus-visible:border-ring focus-visible:ring-ring/50 h-8 w-64 rounded-lg border bg-transparent px-2.5 text-sm shadow-xs outline-none focus-visible:ring-3"
                 />
                 <p className="text-ink-3 text-xs tabular-nums">
                   Showing {visible.length} of {state.sources.length} sources · UTC day{" "}
@@ -610,9 +608,9 @@ export function AdminSourcesPage({ initialLoad }: { readonly initialLoad?: Admin
                   {notice}
                 </p>
               )}
-              <div className="border-rule-strong overflow-x-auto border">
-                <table className="w-full min-w-[46rem] text-left text-xs">
-                  <thead className="border-rule bg-paper-2 text-ink-3 border-b uppercase">
+              <div className="bg-card overflow-x-auto rounded-xl border shadow-xs">
+                <table className="w-full min-w-[46rem] text-left text-sm">
+                  <thead className="bg-muted/50 text-muted-foreground border-b">
                     <tr>
                       <th className="px-3 py-2.5 font-medium">Source</th>
                       <th className="px-3 py-2.5 font-medium">Today</th>
@@ -643,9 +641,7 @@ export function AdminSourcesPage({ initialLoad }: { readonly initialLoad?: Admin
                             )}
                           </td>
                           <td className="px-3 py-2.5 whitespace-nowrap">
-                            <span className={"border px-1.5 py-0.5 " + badge.tone}>
-                              {badge.label}
-                            </span>
+                            <span className={badgeClass + badge.tone}>{badge.label}</span>
                             {row.todayAttempts > 0 && (
                               <span className="text-ink-3 ml-1.5 tabular-nums">
                                 ({row.todayAttempts}x)
@@ -680,7 +676,7 @@ export function AdminSourcesPage({ initialLoad }: { readonly initialLoad?: Admin
                                   );
                                 });
                               }}
-                              className={btnClass + " h-7 px-2.5"}
+                              className={buttonVariants({ variant: "outline", size: "sm" })}
                             >
                               {busySource === row.source
                                 ? "..."
@@ -739,13 +735,13 @@ export function AdminAlertsPage({ initialLoad }: { readonly initialLoad?: AdminL
             </dl>
 
             <section className={cardClass}>
-              <h2 className="text-base font-medium">Recent alert check sweeps</h2>
+              <h2 className="text-base font-semibold">Recent alert check sweeps</h2>
               {state.alerts.recentChecks.length === 0 ? (
                 <p className="text-ink-2 mt-3 text-sm">No alert checks recorded yet.</p>
               ) : (
                 <div className="mt-4 overflow-x-auto">
                   <table className="w-full text-left text-xs">
-                    <thead className="border-rule text-ink-3 border-b uppercase">
+                    <thead className="text-muted-foreground border-b">
                       <tr>
                         <th className="py-2 pr-3 font-medium">Day</th>
                         <th className="py-2 pr-3 font-medium">Status</th>
@@ -811,7 +807,7 @@ export function AdminAnalyticsPage({ initialLoad }: { readonly initialLoad?: Adm
             </dl>
 
             <section className={cardClass}>
-              <h2 className="text-base font-medium">Polar customers by tier</h2>
+              <h2 className="text-base font-semibold">Polar customers by tier</h2>
               {state.analytics.paidByTier.length === 0 ? (
                 <p className="text-ink-2 mt-3 text-sm">No Polar customer records yet.</p>
               ) : (
@@ -827,13 +823,13 @@ export function AdminAnalyticsPage({ initialLoad }: { readonly initialLoad?: Adm
             </section>
 
             <section className={cardClass}>
-              <h2 className="text-base font-medium">Recent Polar deliveries</h2>
+              <h2 className="text-base font-semibold">Recent Polar deliveries</h2>
               {state.analytics.recentDeliveries.length === 0 ? (
                 <p className="text-ink-2 mt-3 text-sm">No webhook deliveries recorded yet.</p>
               ) : (
                 <div className="mt-4 overflow-x-auto">
                   <table className="w-full text-left text-xs">
-                    <thead className="border-rule text-ink-3 border-b uppercase">
+                    <thead className="text-muted-foreground border-b">
                       <tr>
                         <th className="py-2 pr-3 font-medium">Event</th>
                         <th className="py-2 pr-3 font-medium">Outcome</th>

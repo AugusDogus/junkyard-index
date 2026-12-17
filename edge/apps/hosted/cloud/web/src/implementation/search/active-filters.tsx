@@ -1,5 +1,6 @@
 import { IngestionSource, sourceDisplayNames } from "@junkyard-index/inventory/source";
 import { Schema } from "effect";
+import { X } from "lucide-react";
 import type { SearchUrl } from "@junkyard-index/search/url";
 import type { Preference } from "./location.tsx";
 
@@ -121,11 +122,12 @@ export function ActiveFilters({
           aria-label={"Remove " + chip.label}
           onClick={chip.remove}
         >
-          {chip.label} ×
+          {chip.label}
+          <X aria-hidden="true" />
         </button>
       ))}
       {chips.length > 1 && (
-        <button type="button" onClick={clear}>
+        <button type="button" className="guest-chip-clear" onClick={clear}>
           Clear all
         </button>
       )}

@@ -10,11 +10,9 @@ const resized = (url: string, width: number) =>
 
 function MissingPhoto() {
   return (
-    <div className="border-board-rule bg-board-2 text-board-muted flex min-h-9 items-center justify-between gap-3 border-b px-3 py-1.5 text-xs sm:px-4">
-      <span className="flex items-center gap-1.5">
-        <ImageOff aria-hidden="true" className="size-3.5 shrink-0" />
-        No photo
-      </span>
+    <div className="bg-muted text-muted-foreground flex aspect-[4/3] w-full shrink-0 flex-col items-center justify-center gap-1.5 border-b text-xs">
+      <ImageOff aria-hidden="true" className="size-5 opacity-70" />
+      No photo
     </div>
   );
 }
@@ -77,12 +75,12 @@ function Photo({ src }: { src: string }) {
   const proxied = state === "proxy" && wsrv !== null;
 
   return (
-    <div className="bg-board-2 border-board-rule relative aspect-[4/3] w-full shrink-0 overflow-hidden border-b">
+    <div className="bg-muted relative aspect-[4/3] w-full shrink-0 overflow-hidden border-b">
       {!loaded && (
         <span
           aria-hidden="true"
           data-photo-loading
-          className="bg-paper-2 absolute inset-0 animate-pulse"
+          className="bg-muted absolute inset-0 animate-pulse"
         />
       )}
       <img

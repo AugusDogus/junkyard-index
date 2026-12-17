@@ -7,6 +7,7 @@ import { AsyncResult } from "effect/reactivity";
 import { guestPageAtom, seedGuestPage, type InitialSearchPayload } from "./guest-page.ts";
 import { SearchUrl, SearchUrlOrder } from "@junkyard-index/search/url";
 import { useLocation, useRouter } from "@tanstack/react-router";
+import { BookmarkPlus, Search, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useDeviceLocation } from "./device-location.ts";
 import { AdvancedSearch } from "./advanced-search.tsx";
@@ -333,28 +334,49 @@ export function GuestSearch({
             commit(input, true);
           }}
         >
-          <input
-            ref={field}
-            id="guest-search-input"
-            type="search"
-            autoCorrect="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            autoComplete="off"
-            aria-describedby="search-hint"
-            placeholder="Year, make, model or VIN"
-            value={input}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && event.nativeEvent.isComposing) event.preventDefault();
-            }}
-            onChange={(event) => {
-              const value = event.target.value;
-              setInput(value);
-              stopTyping();
-              draft.current ??= location.href;
-              timer.current = setTimeout(() => commit(value, false), 1200);
-            }}
-          />
+          <div className="guest-search-field">
+            <Search aria-hidden="true" />
+            <input
+              ref={field}
+              id="guest-search-input"
+              type="search"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              autoComplete="off"
+              aria-describedby="search-hint"
+              placeholder="Year, make, model or VIN"
+              value={input}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && event.nativeEvent.isComposing) event.preventDefault();
+              }}
+              onChange={(event) => {
+                const value = event.target.value;
+                setInput(value);
+                stopTyping();
+                draft.current ??= location.href;
+                timer.current = setTimeout(() => commit(value, false), 1200);
+              }}
+            />
+            {input ? (
+              <button
+                type="button"
+                className="guest-search-clear"
+                aria-label="Clear search"
+                onClick={() => {
+                  setInput("");
+                  commit("", true);
+                  field.current?.focus();
+                }}
+              >
+                <X aria-hidden="true" />
+              </button>
+            ) : (
+              <kbd className="guest-kbd" aria-hidden="true">
+                ⌘K
+              </kbd>
+            )}
+          </div>
           <p id="search-hint" className="guest-sr">
             Results update when you pause typing or press Enter. Press Command K or Control K to
             focus this field.
@@ -362,7 +384,16 @@ export function GuestSearch({
         </form>
         <div className="guest-actions">
           <button type="button" aria-pressed={filters} onClick={() => setFilters(!filters)}>
-            Filters{activeFilterCount > 0 ? `(${activeFilterCount})` : ""}
+            <SlidersHorizontal aria-hidden="true" />
+            Filters
+            {activeFilterCount > 0 && (
+              <>
+                <span className="guest-count" aria-hidden="true">
+                  {activeFilterCount}
+                </span>
+                <span className="guest-sr">, {activeFilterCount} active</span>
+              </>
+            )}
           </button>
           <select
             aria-label={
@@ -379,7 +410,10 @@ export function GuestSearch({
             ))}
           </select>
           <div className="guest-actions-right">
-            <a href={accountSave ?? "/auth/sign-in?returnTo=" + callback}>Save search</a>
+            <a href={accountSave ?? "/auth/sign-in?returnTo=" + callback} aria-label="Save search">
+              <BookmarkPlus aria-hidden="true" />
+              Save<span className="guest-actions-label"> search</span>
+            </a>
             {signedIn &&
               (model ? (
                 <SavedDropdown model={model} />
@@ -399,14 +433,10 @@ export function GuestSearch({
       {subscriptionNotice && (
         <div
           role="status"
-          className="border-rule-strong bg-paper-2 mb-4 flex items-center justify-between gap-4 border px-4 py-3 text-sm"
+          className="bg-card text-card-foreground mb-4 flex items-center justify-between gap-4 rounded-xl border px-4 py-3 text-sm"
         >
           <span>Subscription active — full results and filters are unlocked.</span>
-          <button
-            type="button"
-            onClick={() => setSubscriptionNotice(false)}
-            className="text-ink-2 hover:text-ink underline"
-          >
+          <button type="button" onClick={() => setSubscriptionNotice(false)} className="guest-link">
             Dismiss
           </button>
         </div>
@@ -482,9 +512,11 @@ export function GuestSearch({
         clear={clearFilters}
       />
       {search.radius && !origin && !place && (
-        <p>
-          Choose a location to see arrivals within this radius.{" "}
-          <button onClick={() => setLocationOpen("filter")}>Choose location</button>
+        <p className="text-muted-foreground mb-4 flex flex-wrap items-center gap-3 text-sm">
+          Choose a location to see arrivals within this radius.
+          <button type="button" onClick={() => setLocationOpen("filter")}>
+            Choose location
+          </button>
         </p>
       )}
       <div ref={results} className="guest-result-panel">

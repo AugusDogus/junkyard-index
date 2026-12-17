@@ -4,6 +4,7 @@ import { VehicleCardDetails } from "@junkyard-index/inventory/vehicle-card-detai
 import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 import { YardService } from "@junkyard-index/inventory/yard-service";
+import { ArrowUpRight, Copy, ImageOff, MapPin } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 function Photo({ card, title, priority }: { card: SearchCard; title: string; priority: boolean }) {
@@ -27,8 +28,9 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
   if (!source || !/^https?:\/\//iu.test(source) || stage === "missing")
     return (
       <div className="guest-no-photo">
+        <ImageOff aria-hidden="true" />
         <span>No photo</span>
-        {stock && <span>Stock #{stock}</span>}
+        {stock && <span className="guest-photo-stock">Stock #{stock}</span>}
       </div>
     );
 
@@ -81,6 +83,7 @@ function Destination({ card, title }: { card: SearchCard; title: string }) {
       )}
       {destination.kind !== "inventory" && card.vin.trim() && (
         <button type="button" onClick={copyVin}>
+          <Copy aria-hidden="true" />
           Copy VIN
         </button>
       )}
@@ -92,7 +95,8 @@ function Destination({ card, title }: { card: SearchCard; title: string }) {
           rel="noopener noreferrer"
           aria-label={`${destination.label} for the ${title} (opens in a new tab)`}
         >
-          {destination.label} ↗
+          {destination.label}
+          <ArrowUpRight aria-hidden="true" />
         </a>
       )}
     </div>
@@ -113,36 +117,63 @@ export function VehicleCard({
   const miles = VehicleCardDetails.miles(VehicleCardDetails.distance(card, origin));
   const service = YardService.resolve(card.source, card.locationCode);
   const serviceLabel = YardService.label(service);
+  const color = VehicleCardDetails.text(card.color);
 
   return (
     <article aria-label={title} className="guest-card">
       <Photo card={card} title={title} priority={priority} />
       <div className="guest-card-body">
-        <h3>{title}</h3>
-        {card.trim && <p className="guest-card-trim">{card.trim}</p>}
-        {card.sourceModel && card.sourceModel !== card.model && (
-          <small className="guest-card-muted">Yard model: {card.sourceModel}</small>
+        <div className="guest-card-heading">
+          <h3>{title}</h3>
+          {(card.trim || color) && (
+            <p className="guest-card-sub">
+              {card.trim && <span className="guest-card-trim">{card.trim}</span>}
+              {color && <span>{color}</span>}
+            </p>
+          )}
+          {card.sourceModel && card.sourceModel !== card.model && (
+            <small className="guest-card-muted">Yard model: {card.sourceModel}</small>
+          )}
+        </div>
+        {(position || serviceLabel || card.isMissing) && (
+          <div className="guest-card-badges">
+            {position && (
+              <span className="guest-badge guest-position">
+                <MapPin aria-hidden="true" />
+                {position}
+              </span>
+            )}
+            {serviceLabel && (
+              <span className="guest-badge guest-badge-service">
+                <span className="guest-sr">Yard type: </span>
+                {serviceLabel}
+              </span>
+            )}
+            {card.isMissing && (
+              <span className="guest-badge guest-badge-missing">
+                {card.missingSinceAt === null
+                  ? "Marked missing"
+                  : "Missing since " +
+                    arrivalLabel({
+                      kind: "yard",
+                      date: new Date(card.missingSinceAt * 1000).toISOString(),
+                    })}
+              </span>
+            )}
+          </div>
         )}
-        {VehicleCardDetails.text(card.color) && <p className="guest-card-muted">{card.color}</p>}
-        {card.isMissing && (
-          <p className="guest-badge-missing">
-            {card.missingSinceAt === null
-              ? "Marked missing"
-              : "Missing since " +
-                arrivalLabel({
-                  kind: "yard",
-                  date: new Date(card.missingSinceAt * 1000).toISOString(),
-                })}
-          </p>
-        )}
-        {serviceLabel && <p className="guest-badge-service">Yard type: {serviceLabel}</p>}
         {service.kind === "full_service" && (
           <small className="guest-card-muted">Parts may already be pulled. Call the yard.</small>
         )}
-        {position && <p className="guest-position">{position}</p>}
         <dl>
           <dt>Yard</dt>
           <dd>{card.locationName || "N/A"}</dd>
+          <dt>Location</dt>
+          <dd>
+            {card.locationCity && card.locationCity !== "Unknown" ? card.locationCity + ", " : ""}
+            {card.stateAbbr || "Unknown"}
+            {miles && <span aria-label={miles + " from your location"}> · {miles}</span>}
+          </dd>
           {VehicleCardDetails.text(card.engine) && (
             <>
               <dt>Engine</dt>
@@ -160,11 +191,6 @@ export function VehicleCard({
           <dt>Available</dt>
           <dd>{arrivalLabel(card.arrivalDate)}</dd>
         </dl>
-        <p className="guest-card-location">
-          {card.locationCity && card.locationCity !== "Unknown" ? card.locationCity + ", " : ""}
-          {card.stateAbbr || "Unknown"}
-          {miles && <span aria-label={miles + " from your location"}> · {miles}</span>}
-        </p>
       </div>
       <Destination card={card} title={title} />
     </article>

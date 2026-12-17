@@ -1,5 +1,6 @@
 import { useAtom } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
+import { ArrowUp } from "lucide-react";
 import { useEffect } from "react";
 
 const aboveFold = Atom.make(false);
@@ -19,20 +20,10 @@ export function ScrollToTop() {
     <button
       type="button"
       aria-label="Scroll to top"
-      className="bg-paper-3 text-ink border-rule fixed right-6 bottom-6 z-50 grid h-10 w-10 place-items-center rounded-full border shadow-lg"
+      className="bg-background text-foreground hover:bg-muted fixed right-[max(1rem,env(safe-area-inset-right))] bottom-[max(1rem,env(safe-area-inset-bottom))] z-40 grid size-10 place-items-center rounded-full border shadow-md transition-colors"
       onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
     >
-      <svg
-        viewBox="0 0 24 24"
-        width="20"
-        height="20"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        aria-hidden="true"
-      >
-        <path d="M12 19V5m-7 7 7-7 7 7" />
-      </svg>
+      <ArrowUp className="size-4" aria-hidden="true" />
     </button>
   ) : null;
 }

@@ -162,7 +162,7 @@ export function YardMap({ yards, vehicleCount, layout }: YardMapProps) {
           <h2 id="yard-map-title" className="text-foreground text-base font-semibold">
             Yard map
           </h2>
-          <span className="text-muted-foreground font-mono text-xs tabular-nums sm:text-sm">
+          <span className="text-muted-foreground text-xs tabular-nums sm:text-sm">
             {yards.length.toLocaleString("en-US")} yards · {vehicleCount.toLocaleString("en-US")}{" "}
             vehicles
           </span>

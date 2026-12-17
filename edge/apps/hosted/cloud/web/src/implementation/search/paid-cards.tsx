@@ -28,7 +28,7 @@ function NextPage({
 
   if (AsyncResult.isFailure(value) || (page && page.viewer !== viewer))
     return (
-      <p role="alert">
+      <p role="alert" className="guest-summary">
         The next page could not be loaded.{" "}
         <button type="button" onClick={retry}>
           Try again
@@ -36,7 +36,11 @@ function NextPage({
       </p>
     );
 
-  return <p role="status">Loading more vehicles…</p>;
+  return (
+    <p role="status" className="guest-summary">
+      Loading more vehicles…
+    </p>
+  );
 }
 
 export function PaidCards({
@@ -165,7 +169,7 @@ export function PaidCards({
         (loading ? (
           <NextPage key={loaded.next} query={"?" + params} viewer={viewer} append={append} />
         ) : (
-          <button type="button" onClick={() => setLoading(true)}>
+          <button type="button" className="guest-load-more" onClick={() => setLoading(true)}>
             Load more vehicles
           </button>
         ))}

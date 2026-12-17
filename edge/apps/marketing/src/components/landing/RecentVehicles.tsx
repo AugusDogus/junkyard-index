@@ -165,13 +165,16 @@ export function RecentVehicles({
                           {vehicle.city}, {vehicle.state}
                         </p>
                         {vehicle.lastChecked && (
-                          <Badge variant="outline" className="mt-1 font-mono text-[11px]">
+                          <Badge
+                            variant="outline"
+                            className="text-muted-foreground mt-1 font-normal"
+                          >
                             {vehicle.lastChecked}
                           </Badge>
                         )}
                         <div className="text-muted-foreground mt-auto flex items-center justify-between gap-2 pt-3 text-xs">
                           <span>Indexed</span>
-                          <Badge variant="secondary" className="font-mono tabular-nums">
+                          <Badge variant="secondary" className="tabular-nums">
                             <time dateTime={vehicle.indexedAt}>
                               {new Date(vehicle.indexedAt).toLocaleDateString("en-US", {
                                 month: "short",
