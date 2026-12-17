@@ -404,6 +404,34 @@ async function settlePopover(page: Page) {
   await page.waitForTimeout(250);
 }
 
+// An open facet popover must float over the results, never over a filter control.
+async function expectPopoverBelowFilters(page: Page) {
+  const overlap = await page.evaluate(() => {
+    const popover = document.querySelector(".guest-filters .filter-popover");
+    const panel = document.querySelector("section.guest-filters");
+
+    if (!popover || !panel) return "facet popover or filters panel is missing";
+    const box = popover.getBoundingClientRect();
+
+    const hit = [...panel.querySelectorAll("button, select, input, a")].find((control) => {
+      if (popover.contains(control)) return false;
+      const rect = control.getBoundingClientRect();
+
+      return (
+        rect.width > 0 &&
+        rect.left < box.right &&
+        rect.right > box.left &&
+        rect.top < box.bottom &&
+        rect.bottom > box.top
+      );
+    });
+
+    return hit ? `facet popover covers ${hit.outerHTML.slice(0, 120)}` : null;
+  });
+
+  if (overlap) throw new Error(overlap);
+}
+
 const CASES: readonly StateCase[] = [
   // --- Search permutations ---
   {
@@ -458,6 +486,24 @@ const CASES: readonly StateCase[] = [
     },
   },
   {
+    name: "search-filters-guest-open-dark",
+    path: "/search",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: false,
+    searchPayload: {
+      viewer: "guest",
+      nbHits: 3,
+      extraFullServiceCount: 163_624,
+      hits: SAMPLE_CARDS,
+    },
+    expectText: "Unlock with Lite",
+    forbidText: ["Searching inventory"],
+    interact: async (page) => {
+      await page.getByRole("button", { name: /^Filters/u }).click();
+    },
+  },
+  {
     name: "search-filters-state-open-dark",
     path: "/search?makes%5B%5D=Honda",
     viewport: DESKTOP,
@@ -471,11 +517,12 @@ const CASES: readonly StateCase[] = [
       await page.getByRole("button", { name: "State", exact: true }).click();
       await page.getByRole("checkbox", { name: "TX" }).check();
       await settlePopover(page);
+      await expectPopoverBelowFilters(page);
     },
   },
   {
     name: "search-filters-sources-open-light",
-    path: "/search?arrivalWindow%5B%5D=7d",
+    path: "/search?arrivalWindow%5B%5D=7d&minYear=1998&maxYear=2005",
     viewport: DESKTOP,
     theme: "light",
     signedIn: true,
@@ -485,21 +532,6 @@ const CASES: readonly StateCase[] = [
     interact: async (page) => {
       await page.getByRole("button", { name: /^Filters/u }).click();
       await page.getByRole("button", { name: "Inventory sources", exact: true }).click();
-      await settlePopover(page);
-    },
-  },
-  {
-    name: "search-filters-year-open-light",
-    path: "/search?minYear=1998&maxYear=2005",
-    viewport: DESKTOP,
-    theme: "light",
-    signedIn: true,
-    searchPayload: FULL_SEARCH,
-    expectText: "Year range",
-    forbidText: ["Searching inventory"],
-    interact: async (page) => {
-      await page.getByRole("button", { name: /^Filters/u }).click();
-      await page.getByRole("button", { name: "Year: 1998–2005" }).click();
       await settlePopover(page);
     },
   },

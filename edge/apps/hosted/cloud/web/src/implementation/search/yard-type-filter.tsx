@@ -24,7 +24,7 @@ export function YardTypeFilter({
           aria-label="All yards, including unclassified"
           onClick={() => update({ ...search, yardTypes: [] })}
         >
-          All yards
+          All
         </button>
         {types.map(([value, label]) => (
           <button

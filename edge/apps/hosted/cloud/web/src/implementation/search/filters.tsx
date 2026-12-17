@@ -2,16 +2,18 @@ import { YardTypeFilter } from "./yard-type-filter.tsx";
 import type { SearchUrl } from "@junkyard-index/search/url";
 import { PaidFilters } from "./paid-filters.tsx";
 import { YearFilter } from "./year-filter.tsx";
-import { ListFilter, MapPin, X } from "lucide-react";
+import { ArrowRight, ListFilter, Lock, MapPin, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 type Update = (search: SearchUrl) => void;
 
 const windows = [
-  ["24h", "Last 24 hours", "24 hours"],
-  ["48h", "Last 48 hours", "48 hours"],
-  ["7d", "Last 7 days", "7 days"],
+  ["24h", "Last 24 hours", "24h"],
+  ["48h", "Last 48 hours", "48h"],
+  ["7d", "Last 7 days", "7d"],
 ] as const;
+
+const lockedFacets = ["Make", "State", "Salvage yard", "Color", "Sources"] as const;
 
 const radii = [25, 50, 100, 250, 500] as const;
 
@@ -81,85 +83,88 @@ export function SearchFilters({
     </button>
   );
 
-  const body = (
-    <>
-      <div className="guest-filters-grid">
-        <fieldset>
-          <legend>Arrived</legend>
-          <div className="guest-segmented" role="group" aria-label="Arrival window">
+  const layout = mobile ? "sheet" : "panel";
+
+  const primary = (
+    <div className="guest-filters-row">
+      <fieldset>
+        <legend>Arrived</legend>
+        <div className="guest-segmented" role="group" aria-label="Arrival window">
+          <button
+            type="button"
+            aria-label="Any arrival date"
+            aria-pressed={!search.arrivalWindow}
+            onClick={clearArrival}
+          >
+            Any
+          </button>
+          {windows.map(([value, label, short]) => (
             <button
+              key={value}
               type="button"
-              aria-label="Any arrival date"
-              aria-pressed={!search.arrivalWindow}
-              onClick={clearArrival}
+              aria-label={label}
+              aria-pressed={search.arrivalWindow === value}
+              onClick={() => update({ ...search, arrivalWindow: value })}
             >
-              Any
+              {short}
             </button>
-            {windows.map(([value, label, short]) => (
-              <button
-                key={value}
-                type="button"
-                aria-label={label}
-                aria-pressed={search.arrivalWindow === value}
-                onClick={() => update({ ...search, arrivalWindow: value })}
-              >
-                {short}
-              </button>
+          ))}
+        </div>
+      </fieldset>
+      <YardTypeFilter search={search} update={update} />
+      <fieldset>
+        <legend>Distance</legend>
+        <div className="guest-distance">
+          <select
+            aria-label="Distance radius"
+            value={search.radius ?? ""}
+            onChange={(event) => {
+              const radius = radii.find((value) => String(value) === event.target.value);
+              const next = { ...search };
+
+              if (radius) next.radius = radius;
+              else {
+                delete next.radius;
+                delete next.area;
+              }
+
+              update(next);
+            }}
+          >
+            <option value="">Any distance</option>
+            {radii.map((value) => (
+              <option key={value} value={value}>
+                Within {value} mi
+              </option>
             ))}
-          </div>
-        </fieldset>
-        <YardTypeFilter search={search} update={update} />
-        <fieldset>
-          <legend>Distance</legend>
-          <div className="guest-distance">
-            <label>
-              Within
-              <select
-                aria-label="Distance radius"
-                value={search.radius ?? ""}
-                onChange={(event) => {
-                  const radius = radii.find((value) => String(value) === event.target.value);
-                  const next = { ...search };
+          </select>
+          <button type="button" onClick={chooseLocation}>
+            <MapPin aria-hidden="true" />
+            {locationLabel}
+          </button>
+        </div>
+      </fieldset>
+      <YearFilter search={search} update={update} />
+    </div>
+  );
 
-                  if (radius) next.radius = radius;
-                  else {
-                    delete next.radius;
-                    delete next.area;
-                  }
-
-                  update(next);
-                }}
-              >
-                <option value="">Any distance</option>
-                {radii.map((value) => (
-                  <option key={value} value={value}>
-                    {value} miles
-                  </option>
-                ))}
-              </select>
-            </label>
-            <span>of</span>
-            <button type="button" onClick={chooseLocation}>
-              <MapPin aria-hidden="true" />
-              {locationLabel}
-            </button>
-          </div>
-        </fieldset>
-        <YearFilter search={search} update={update} layout={mobile ? "sheet" : "panel"} />
-      </div>
-      {paid ? (
-        <PaidFilters
-          search={search}
-          update={update}
-          layout={mobile ? "sheet" : "panel"}
-          disabled={confirmingPlan}
-        />
-      ) : (
-        <p className="guest-filters-upsell">
-          Filter by make, color, state, yard and source with Lite. <a href="/pricing">See plans</a>
-        </p>
-      )}
-    </>
+  const refine = paid ? (
+    <PaidFilters search={search} update={update} layout={layout} disabled={confirmingPlan} />
+  ) : (
+    <div className="guest-filters-locked">
+      <ul aria-label="Filters included with Lite">
+        {lockedFacets.map((facet) => (
+          <li key={facet}>
+            <Lock aria-hidden="true" />
+            {facet}
+          </li>
+        ))}
+      </ul>
+      <a href="/pricing" className="guest-filters-unlock">
+        Unlock with Lite
+        <ArrowRight aria-hidden="true" />
+      </a>
+    </div>
   );
 
   return mobile ? (
@@ -176,7 +181,8 @@ export function SearchFilters({
         </button>
       </header>
       <div className="guest-filters-body">
-        {body}
+        {primary}
+        <div className="guest-filters-refine">{refine}</div>
         <div className="guest-filters-more">{advanced}</div>
       </div>
       <footer className="guest-filters-footer">
@@ -188,16 +194,17 @@ export function SearchFilters({
     </dialog>
   ) : (
     <section className="guest-filters" aria-label="Filters">
-      {body}
-      <footer className="guest-filters-footer">
-        {advanced}
-        <div className="guest-filters-footer-end">
+      {primary}
+      <div className="guest-filters-bar">
+        {refine}
+        <div className="guest-filters-actions">
+          {advanced}
           {clearAll}
           <button className="guest-btn-primary" type="button" onClick={close}>
             Done
           </button>
         </div>
-      </footer>
+      </div>
     </section>
   );
 }

@@ -855,10 +855,12 @@
   gap: 0.5rem;
 }
 
-/* --- Filters panel --------------------------------------------------------------------- */
+/* --- Filters panel ------------------------------------------------------------------- */
 /*
- * The panel stays `overflow: visible` so anchored facet and year popovers float over the
- * results. Its stacking context sits above result cards and below the sticky toolbar.
+ * Desktop: a two-row strip. Row one holds the scope controls at their natural widths; row two
+ * holds the facet triggers (or the locked Lite chips) and the actions. Facet popovers open from
+ * the bottom row, so they float over the results and never over another filter. The panel
+ * stays `overflow: visible` and its stacking context sits above cards, below the toolbar.
  */
 .guest-filters {
   position: relative;
@@ -881,54 +883,59 @@
   color: var(--muted-foreground);
   font-size: 0.75rem;
   font-weight: 500;
+  line-height: 1rem;
 }
-/* Floated legends flow with the fieldset's padding instead of sitting on its border edge. */
-.guest-filters :is(.guest-filters-grid > fieldset, .paid-filters) > legend {
+/* Floated legends sit above their control instead of on the fieldset's border edge. */
+.guest-filters-row > fieldset > legend {
   float: left;
   width: 100%;
-  margin: 0 0 0.5rem;
+  margin: 0 0 0.375rem;
 }
-.guest-filters :is(.guest-filters-grid > fieldset, .paid-filters) > legend + * {
+.guest-filters-row > fieldset > legend + * {
   clear: left;
 }
-.guest-filters-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+.guest-filters-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.875rem 1.75rem;
+  padding: 0.75rem 1rem 0.875rem;
 }
-.guest-filters-grid > fieldset {
-  padding: 1rem 1.25rem 1.125rem;
-}
-.guest-filters-grid > fieldset:nth-child(even) {
-  border-left: 1px solid var(--border);
-}
-.guest-filters-grid > fieldset:nth-child(n + 3) {
-  border-top: 1px solid var(--border);
-}
-.guest-filters .paid-filters {
-  padding: 1rem 1.25rem 1.125rem;
-  border-top: 1px solid var(--border);
-}
-.guest-filters-upsell {
-  margin: 0;
-  padding: 1rem 1.25rem;
-  border-top: 1px solid var(--border);
-  color: var(--muted-foreground);
-  font-size: 0.875rem;
-}
-.guest-filters-footer {
+.guest-filters-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.75rem 1.25rem;
+  gap: 0.5rem 1rem;
+  padding: 0.5rem 0.75rem 0.5rem 1rem;
   border-top: 1px solid var(--border);
   border-radius: 0 0 calc(var(--radius-xl) - 1px) calc(var(--radius-xl) - 1px);
-  background: color-mix(in oklch, var(--muted) 40%, var(--card));
+  background: color-mix(in oklch, var(--muted) 35%, var(--card));
 }
-.guest-filters-footer-end {
+.guest-filters-bar .paid-filters > legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.guest-filters-actions {
   display: flex;
-  gap: 0.5rem;
+  flex-wrap: wrap;
+  gap: 0.375rem;
   margin-left: auto;
+}
+.guest-search .guest-filters-actions .guest-filters-advanced {
+  font-weight: 500;
+}
+section.guest-filters {
+  --control-h: 2rem;
+}
+section.guest-filters .guest-segmented {
+  --control-h: 1.625rem;
+}
+.guest-search section.guest-filters :is(button, select, input) {
+  font-size: 0.8125rem;
 }
 .guest-search button.guest-btn-ghost,
 :where(.dark) .guest-search button.guest-btn-ghost {
@@ -936,35 +943,105 @@
   background: transparent;
   box-shadow: none;
 }
+.guest-search button.guest-btn-ghost:disabled {
+  opacity: 0.4;
+}
 
-/* Distance: "Within [radius] of [location]". */
+/* Distance: "[radius] [location]" as one joined pair. */
 .guest-distance {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
-  color: var(--muted-foreground);
-  font-size: 0.875rem;
-}
-.guest-distance label {
-  display: inline-flex;
-  flex: 1 1 12rem;
-  align-items: center;
-  gap: 0.5rem;
-  min-width: 0;
 }
 .guest-search .guest-distance select {
-  flex: 1;
-  min-width: 8.5rem;
+  min-width: 0;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
 }
 .guest-search .guest-distance > button {
   min-width: 0;
+  max-width: 14rem;
+  margin-left: -1px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.guest-search .guest-distance > :focus-visible {
+  position: relative;
+  z-index: 1;
+}
+
+/* Locked Lite facets for free and guest viewers. */
+.guest-filters-locked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.75rem;
+  min-width: 0;
+}
+.guest-filters-locked ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.guest-filters-locked li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: var(--control-h, 2rem);
+  padding: 0 0.625rem;
+  border: 1px dashed color-mix(in oklch, var(--foreground) 16%, transparent);
+  border-radius: var(--radius-lg);
+  color: color-mix(in oklch, var(--muted-foreground) 80%, transparent);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  user-select: none;
+}
+.guest-search .guest-filters-locked li > svg {
+  width: 0.75rem;
+  height: 0.75rem;
+  opacity: 0.8;
+}
+.guest-search a.guest-filters-unlock {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 1.75rem;
+  padding: 0 0.75rem;
+  border: 1px solid color-mix(in oklch, var(--primary) 22%, transparent);
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--primary) 8%, transparent);
+  color: var(--foreground);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.guest-search a.guest-filters-unlock:hover {
+  border-color: color-mix(in oklch, var(--primary) 40%, transparent);
+  background: color-mix(in oklch, var(--primary) 14%, transparent);
+}
+.guest-search a.guest-filters-unlock > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  transition: translate 150ms ease;
+}
+.guest-search a.guest-filters-unlock:hover > svg {
+  translate: 2px 0;
 }
 
 /* --- Segmented control (Tabs list recipe) ---------------------------------------------- */
 .guest-segmented {
-  --control-h: 1.875rem;
+  --control-h: 1.75rem;
   display: flex;
+  width: fit-content;
+  max-width: 100%;
   gap: 0.125rem;
   padding: 0.1875rem;
   border-radius: var(--radius-lg);
@@ -972,9 +1049,9 @@
 }
 :is(.guest-search, .guest-location-dialog) .guest-segmented button,
 :where(.dark) :is(.guest-search, .guest-location-dialog) .guest-segmented button {
-  flex: 1 1 0;
-  min-width: 0;
-  padding: 0 0.5rem;
+  flex: 0 0 auto;
+  min-width: 2.5rem;
+  padding: 0 0.625rem;
   border-color: transparent;
   border-radius: calc(var(--radius-lg) - 0.1875rem);
   background: transparent;
@@ -1024,6 +1101,22 @@
   padding: 0 0.625rem 0 0.75rem;
   font-weight: 400;
 }
+/* Desktop strip: shadcn data-table faceted filter buttons at their natural width. */
+.guest-filters-bar .filter-popover {
+  top: calc(100% + 0.5rem);
+}
+section.guest-filters button.filter-trigger {
+  width: auto;
+  gap: 0.375rem;
+  padding: 0 0.5rem 0 0.625rem;
+  border-style: dashed;
+  box-shadow: none;
+  font-weight: 500;
+}
+section.guest-filters button.filter-trigger[data-active],
+section.guest-filters button.filter-trigger[aria-expanded="true"] {
+  border-style: solid;
+}
 :is(.guest-search, .guest-location-dialog) button.filter-trigger[data-active] {
   border-color: color-mix(in oklch, var(--foreground) 28%, var(--border));
 }
@@ -1036,9 +1129,6 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.year-filter .filter-trigger:not([data-active]) .filter-trigger-label {
-  color: var(--muted-foreground);
 }
 .filter-trigger-value {
   flex: 0 1 auto;
@@ -1089,11 +1179,6 @@
     0 16px 32px -8px oklch(0 0 0 / 0.6),
     0 4px 8px -4px oklch(0 0 0 / 0.4);
 }
-.year-popover {
-  width: max(100%, 22rem);
-  max-width: min(26rem, calc(100vw - 2rem));
-  padding: 0.875rem 1rem 1rem;
-}
 @keyframes filter-popover-in {
   from {
     opacity: 0;
@@ -1113,15 +1198,17 @@
   border-radius: var(--radius-lg);
   background: var(--background);
 }
-.filter-drawer > .year-range {
-  padding: 0.875rem 1rem 1rem;
-}
 
 /* --- Facets ---------------------------------------------------------------------------- */
 .paid-filter-buttons {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
   gap: 0.5rem;
+}
+.guest-filters-bar .paid-filter-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
 }
 :is(.guest-search, .guest-location-dialog) .paid-filter-add,
 :where(.dark) :is(.guest-search, .guest-location-dialog) .paid-filter-add {
@@ -1297,147 +1384,75 @@
   margin: 0 0 0.5rem;
 }
 
-/* --- Year range ------------------------------------------------------------------------ */
-.year-range {
-  min-width: 0;
-  margin: 0;
-  padding: 0;
+/* --- Year range (inline "from – to") ----------------------------------------------------- */
+.year-inline {
+  display: inline-flex;
+  align-items: center;
+  height: var(--control-h, 2.25rem);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--background);
+  box-shadow: 0 1px 2px 0 oklch(0 0 0 / 0.04);
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+:where(.dark) .year-inline {
+  border-color: var(--input);
+  background: color-mix(in oklch, var(--input) 30%, var(--background));
+}
+.year-inline[data-active] {
+  border-color: color-mix(in oklch, var(--foreground) 28%, var(--border));
+}
+.year-inline:focus-within {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+}
+.year-inline > span {
+  font-size: 0.8125rem;
+}
+:is(.guest-search, .guest-location-dialog) .year-inline input,
+:where(.dark) :is(.guest-search, .guest-location-dialog) .year-inline input {
+  width: 3.5rem;
+  min-height: 0;
+  height: 100%;
+  padding: 0 0.5rem;
   border: 0;
-}
-.year-range > legend,
-.guest-filters .year-range > legend,
-.paid-advanced .year-range > legend {
-  float: left;
-  margin: 0;
-  padding: 0;
+  background: transparent;
+  box-shadow: none;
   color: var(--foreground);
-  font-size: 0.875rem;
-  font-weight: 500;
-  line-height: 1.75rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
-:is(.guest-search, .guest-location-dialog) button.year-range-reset,
-:where(.dark) :is(.guest-search, .guest-location-dialog) button.year-range-reset {
-  --control-h: 1.75rem;
-  float: right;
-  padding: 0 0.625rem;
+:is(.guest-search, .guest-location-dialog) .year-inline input:focus-visible {
+  border: 0;
+  box-shadow: none;
+}
+:is(.guest-search, .guest-location-dialog) button.year-inline-clear,
+:where(.dark) :is(.guest-search, .guest-location-dialog) button.year-inline-clear {
+  width: 1.5rem;
+  min-height: 1.5rem;
+  margin-right: 0.25rem;
+  padding: 0;
   border-color: transparent;
+  border-radius: var(--radius-md);
   background: transparent;
   box-shadow: none;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
 }
-.year-range-inputs {
-  clear: both;
-  display: flex;
-  align-items: flex-end;
-  gap: 0.5rem;
-  padding-top: 0.625rem;
-}
-.year-range-inputs > span {
-  padding-bottom: 0.5rem;
-  color: var(--muted-foreground);
-}
-.year-range-inputs label,
-.guest-location-dialog .year-range-inputs label {
-  display: grid;
-  flex: 1;
-  gap: 0.25rem;
-  min-width: 0;
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-  font-weight: 500;
-}
-:is(.guest-search, .guest-location-dialog) .year-range-inputs input {
-  width: 100%;
-  color: var(--foreground);
-  font-variant-numeric: tabular-nums;
-}
-.year-slider {
-  --thumb: 1rem;
-  position: relative;
-  height: 1.25rem;
-  margin-top: 1rem;
-}
-.year-slider::before,
-.year-slider::after {
-  content: "";
-  position: absolute;
-  top: 50%;
-  height: 0.375rem;
-  border-radius: 999px;
-  translate: 0 -50%;
-}
-.year-slider::before {
-  right: calc(var(--thumb) / 2);
-  left: calc(var(--thumb) / 2);
+:is(.guest-search, .guest-location-dialog) button.year-inline-clear:hover:not(:disabled) {
   background: var(--muted);
+  color: var(--foreground);
 }
-.year-slider::after {
-  right: calc(var(--thumb) / 2 + (100% - var(--thumb)) * (1 - var(--to)));
-  left: calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--from));
-  background: var(--primary);
+:is(.guest-search, .guest-location-dialog) button.year-inline-clear:focus-visible {
+  border-color: transparent;
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--ring) 60%, transparent);
 }
-.year-slider input[type="range"] {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  appearance: none;
-  background: transparent;
-  pointer-events: none;
-}
-.year-slider input[type="range"][data-raised] {
-  z-index: 2;
-}
-.year-slider input[type="range"]:focus-visible {
-  outline: none;
-}
-.year-slider input[type="range"]::-webkit-slider-runnable-track {
-  height: 100%;
-  background: transparent;
-}
-.year-slider input[type="range"]::-moz-range-track {
-  background: transparent;
-}
-.year-slider input[type="range"]::-webkit-slider-thumb {
-  width: var(--thumb);
-  height: var(--thumb);
-  margin-top: calc((1.25rem - var(--thumb)) / 2);
-  appearance: none;
-  border: 1px solid var(--primary);
-  border-radius: 50%;
-  background: oklch(1 0 0);
-  box-shadow: 0 1px 3px 0 oklch(0 0 0 / 0.2);
-  cursor: grab;
-  pointer-events: auto;
-  transition: box-shadow 120ms ease;
-}
-.year-slider input[type="range"]::-moz-range-thumb {
-  width: var(--thumb);
-  height: var(--thumb);
-  box-sizing: border-box;
-  border: 1px solid var(--primary);
-  border-radius: 50%;
-  background: oklch(1 0 0);
-  box-shadow: 0 1px 3px 0 oklch(0 0 0 / 0.2);
-  cursor: grab;
-  pointer-events: auto;
-}
-.year-slider input[type="range"]:is(:hover, :focus-visible)::-webkit-slider-thumb {
-  box-shadow: 0 0 0 4px color-mix(in oklch, var(--ring) 40%, transparent);
-}
-.year-slider input[type="range"]:is(:hover, :focus-visible)::-moz-range-thumb {
-  box-shadow: 0 0 0 4px color-mix(in oklch, var(--ring) 40%, transparent);
-}
-.year-range-scale {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 0.375rem;
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-variant-numeric: tabular-nums;
+.guest-search .year-inline-clear > svg {
+  width: 0.875rem;
+  height: 0.875rem;
 }
 
 /* --- Mobile filters sheet -------------------------------------------------------------- */
@@ -1490,17 +1505,49 @@ dialog.guest-filters::backdrop {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-dialog.guest-filters .guest-filters-grid {
-  grid-template-columns: minmax(0, 1fr);
+dialog.guest-filters .guest-filters-row {
+  display: grid;
+  gap: 0;
+  padding: 0;
 }
-dialog.guest-filters .guest-filters-grid > fieldset:nth-child(even) {
-  border-left: 0;
+dialog.guest-filters .guest-filters-row > fieldset {
+  padding: 1rem 1.25rem;
 }
-dialog.guest-filters .guest-filters-grid > fieldset + fieldset {
+dialog.guest-filters .guest-filters-row > fieldset + fieldset {
   border-top: 1px solid var(--border);
+}
+dialog.guest-filters .guest-filters-row > fieldset > legend {
+  margin-bottom: 0.5rem;
+}
+dialog.guest-filters .guest-segmented {
+  width: 100%;
+}
+:is(.guest-search) dialog.guest-filters .guest-segmented button {
+  flex: 1 1 0;
+}
+dialog.guest-filters .guest-distance select {
+  flex: 1 1 auto;
+}
+dialog.guest-filters .year-inline {
+  width: 100%;
+}
+:is(.guest-search) dialog.guest-filters .year-inline input {
+  flex: 1 1 0;
+}
+.guest-filters-refine {
+  padding: 1rem 1.25rem;
+  border-top: 1px solid var(--border);
+}
+.guest-filters-refine .paid-filters > legend {
+  margin-bottom: 0.5rem;
 }
 .guest-filters-more {
   padding: 0 1.25rem 1.25rem;
+}
+dialog.guest-filters .guest-filters-footer {
+  display: flex;
+  gap: 0.5rem;
+  border-top: 1px solid var(--border);
 }
 .guest-search .guest-filters-more .guest-filters-advanced,
 :where(.dark) .guest-search .guest-filters-more .guest-filters-advanced {

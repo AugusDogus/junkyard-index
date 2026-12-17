@@ -239,7 +239,7 @@ export function PaidAdvanced({
             </p>
           )}
           <YardTypeFilter search={draft} update={setDraft} />
-          <YearFilter search={draft} update={setDraft} layout="dialog" />
+          <YearFilter search={draft} update={setDraft} />
           <PaidFilters
             search={draft}
             update={setDraft}
