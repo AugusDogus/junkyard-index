@@ -351,8 +351,8 @@ test("untouched large sources are not starved by rate-limited cooldown checkpoin
   });
 
   // Short-lived soft-deadline checkpoint still drains first, then untouched sources
-  // (including large sources), then marathon soft-deadline checkpoints, then
-  // bounded 2h failure retries, then rate-limited cooldown checkpoints.
+  // (including large sources), then bounded 2h failure retries, then marathon
+  // soft-deadline checkpoints, then rate-limited cooldown checkpoints.
   const orderedWithShort = dueSources({
     days: [marathon, activeShortCheckpoint, cooldown, failureRetry],
     enabledSources: [
@@ -371,8 +371,8 @@ test("untouched large sources are not starved by rate-limited cooldown checkpoin
     "central",
     "pullnsave",
     "hollanderstores",
-    "weberbrothers",
     "allied",
+    "weberbrothers",
     "joliet",
   ]);
 
@@ -390,8 +390,8 @@ test("untouched large sources are not starved by rate-limited cooldown checkpoin
     "pullnsave",
     "hollanderstores",
     "urgiis",
-    "weberbrothers",
     "allied",
+    "weberbrothers",
     "joliet",
   ]);
 
@@ -441,9 +441,17 @@ test("rate-limited cooldown loops cannot starve marathon soft-deadline crawls or
   ).toEqual(["urgiis", "calton", "littleton"]);
 });
 
-test("bounded failure retries run ahead of 429 cooldown loops so large transient retries are not starved all day", () => {
+test("bounded failure retries run ahead of marathon checkpoints and 429 cooldown loops so large transient retries are not starved all day", () => {
   const paused = new Set<string>();
-  const large = new Set(["pullnsave", "calton", "vinplus"] as const);
+  const large = new Set(["pullnsave", "calton", "vinplus", "urgiis"] as const);
+
+  const marathon = dayRow({
+    source: "urgiis",
+    attempts: MARATHON_CHECKPOINT_ATTEMPTS + 10,
+    lastStartedAt: T0 + RETRY_DELAY_MS,
+    lastCompletedAt: T0 + RETRY_DELAY_MS + 7 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
 
   const cooldownLoop = dayRow({
     source: "vinplus",
@@ -462,13 +470,13 @@ test("bounded failure retries run ahead of 429 cooldown loops so large transient
   });
 
   const due = dueSources({
-    days: [cooldownLoop, transientRetry],
-    enabledSources: ["vinplus", "pullnsave"],
+    days: [marathon, cooldownLoop, transientRetry],
+    enabledSources: ["urgiis", "vinplus", "pullnsave"],
     pausedSources: paused,
     nowMs: T0 + RETRY_DELAY_MS + 620_000,
   });
 
-  expect(due).toEqual(["pullnsave", "vinplus"]);
+  expect(due).toEqual(["pullnsave", "urgiis", "vinplus"]);
   expect(selectPassBatch({ due, maxSources: 12, largeSources: large })).toEqual(["pullnsave"]);
 });
 

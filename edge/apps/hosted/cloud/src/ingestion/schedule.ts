@@ -181,12 +181,12 @@ export function dueSources(params: {
 
   const priorityOf = (day: IngestionSourceDay | undefined): number => {
     if (day?.lastError === CHECKPOINT_RESUME_ERROR) {
-      return day.attempts < MARATHON_CHECKPOINT_ATTEMPTS ? 0 : 2;
+      return day.attempts < MARATHON_CHECKPOINT_ATTEMPTS ? 0 : 3;
     }
 
     if (day && parseCheckpointCooldownMs(day.lastError) !== null) return 4;
 
-    return day ? 3 : 1;
+    return day ? 2 : 1;
   };
 
   return params.enabledSources
