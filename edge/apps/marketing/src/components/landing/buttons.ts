@@ -1,5 +1,5 @@
 const button =
-  "board-step inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap border text-sm font-medium outline-none active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid";
+  "board-step inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-xl border text-sm font-semibold outline-none active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid";
 
 export const primary =
   button +

@@ -111,29 +111,31 @@ function PlanCard({
     <article
       ref={ref}
       className={
-        "relative isolate h-full " + (featured ? "featured-pricing-plan bg-board-rule p-px" : "")
+        "relative isolate h-full " +
+        (featured ? "featured-pricing-plan bg-board-rule rounded-2xl p-px" : "")
       }
       data-animated={featured && visible}
     >
       {featured && (
         <>
           <div
-            className="pricing-plan-glow pointer-events-none absolute -inset-1.5 -z-10 overflow-hidden"
+            className="pricing-plan-glow pointer-events-none absolute -inset-1.5 -z-10 overflow-hidden rounded-2xl"
             aria-hidden="true"
           >
             <div className="pricing-plan-border-beam absolute -inset-full" />
           </div>
-          <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+          <div
+            className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl"
+            aria-hidden="true"
+          >
             <div className="pricing-plan-border-beam absolute -inset-full" />
           </div>
         </>
       )}
       <div
         className={
-          "relative flex h-full flex-col p-6 lg:p-8 " +
-          (featured
-            ? "bg-board text-board-ink"
-            : "border-rule-strong bg-paper-3 dark:bg-paper border")
+          "relative flex h-full flex-col rounded-2xl p-6 lg:p-8 " +
+          (featured ? "bg-board text-board-ink" : "border-rule bg-paper-3 dark:bg-paper-2 border")
         }
       >
         <Heading className="text-title leading-tight font-semibold">{plan.name}</Heading>
@@ -226,7 +228,7 @@ export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage })
   return (
     <div>
       <div
-        className="border-rule-strong flex w-fit border"
+        className="border-rule bg-paper-2 inline-flex rounded-full border p-1"
         aria-label="Billing interval"
         role="group"
       >
@@ -235,8 +237,8 @@ export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage })
             key={option}
             type="button"
             className={
-              "board-step focus-visible:outline-focus not-first:border-rule-strong h-11 px-5 text-sm font-medium outline-none not-first:border-l focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid " +
-              (option === interval ? "bg-ink text-paper" : "text-ink hover:bg-paper-2")
+              "board-step focus-visible:outline-focus h-9 cursor-pointer rounded-full px-5 text-sm font-medium outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid " +
+              (option === interval ? "bg-ink text-paper shadow-sm" : "text-ink-2 hover:text-ink")
             }
             aria-pressed={option === interval}
             onClick={() => setInterval(option)}

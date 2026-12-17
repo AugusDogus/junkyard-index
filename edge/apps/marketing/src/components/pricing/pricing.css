@@ -37,10 +37,10 @@
   align-items: center;
   justify-content: center;
   border: 1px solid var(--color-signal-fill);
-  border-radius: 0;
+  border-radius: 0.75rem;
   padding-inline: 1.25rem;
   font-size: 0.875rem;
-  font-weight: 500;
+  font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
   color: var(--color-signal-ink);

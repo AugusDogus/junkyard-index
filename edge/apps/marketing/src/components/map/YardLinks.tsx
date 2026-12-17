@@ -18,7 +18,7 @@ export function YardLinks({ yard, tabIndex = 0 }: { yard: MapYard; tabIndex?: 0 
           tabIndex={tabIndex}
           href={yard.path.href}
           aria-label={`Inventory at ${yard.name}`}
-          className="board-step border-rule-strong bg-paper-2 text-ink hover:border-ink pointer-events-auto inline-flex min-h-7 shrink-0 items-center border px-2 py-0.5 text-xs font-semibold whitespace-nowrap outline-none focus-visible:outline-2 focus-visible:outline-solid"
+          className="board-step border-rule-strong bg-paper-2 text-ink hover:border-ink pointer-events-auto inline-flex min-h-7 shrink-0 items-center rounded-lg border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap outline-none focus-visible:outline-2 focus-visible:outline-solid"
         >
           Inventory
         </a>

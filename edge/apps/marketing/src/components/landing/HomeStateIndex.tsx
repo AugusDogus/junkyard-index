@@ -18,7 +18,10 @@ export function HomeStateIndex({
   chains: readonly { name: string; href: string; yards: number }[];
 }) {
   return (
-    <section aria-labelledby="home-states-title" className="shell py-14 sm:py-18">
+    <section
+      aria-labelledby="home-states-title"
+      className="shell border-rule border-t py-14 sm:py-18"
+    >
       <div className="grid gap-y-2 lg:grid-cols-12 lg:items-end lg:gap-x-8">
         <h2
           id="home-states-title"
@@ -38,14 +41,14 @@ export function HomeStateIndex({
           .
         </p>
       </div>
-      <ul className="border-rule-strong mt-8 grid grid-cols-2 border-t border-l sm:grid-cols-3 lg:grid-cols-4">
+      <ul className="border-rule bg-paper-2 mt-7 grid grid-cols-2 gap-1 rounded-2xl border p-2 sm:grid-cols-3 lg:grid-cols-4">
         {regions.map(({ name, href, yards }) => (
-          <li key={href} className="border-rule border-r border-b">
+          <li key={href}>
             <a
               href={href}
-              className="group board-step hover:bg-paper-2 active:bg-paper-2 focus-visible:outline-focus flex items-center justify-between gap-2 px-3 py-2.5 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
+              className="group board-step hover:bg-paper-3 active:bg-paper-3 focus-visible:outline-focus flex items-center justify-between gap-2 rounded-xl px-3 py-2 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
             >
-              <span className="board-step group-hover:text-signal truncate text-sm font-medium sm:text-[0.9375rem]">
+              <span className="board-step group-hover:text-signal truncate text-sm font-medium">
                 {name}
               </span>
               <span className="text-ink-3 font-mono shrink-0 text-xs whitespace-nowrap tabular-nums">
@@ -66,15 +69,15 @@ export function HomeStateIndex({
           </h3>
           <ul
             aria-labelledby="home-chains-title"
-            className="border-rule-strong mt-5 grid grid-cols-1 border-t border-l sm:grid-cols-2 lg:grid-cols-3"
+            className="border-rule bg-paper-2 mt-4 grid grid-cols-1 gap-1 rounded-2xl border p-2 sm:grid-cols-2 lg:grid-cols-3"
           >
             {chains.map((chain) => (
-              <li key={chain.href} className="border-rule border-r border-b">
+              <li key={chain.href}>
                 <a
                   href={chain.href}
-                  className="group board-step hover:bg-paper-2 active:bg-paper-2 focus-visible:outline-focus flex items-center justify-between gap-3 px-3.5 py-2.5 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
+                  className="group board-step hover:bg-paper-3 active:bg-paper-3 focus-visible:outline-focus flex items-center justify-between gap-3 rounded-xl px-3 py-2 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
                 >
-                  <span className="board-step group-hover:text-signal truncate text-sm font-medium sm:text-[0.9375rem]">
+                  <span className="board-step group-hover:text-signal truncate text-sm font-medium">
                     {chain.name} inventory
                   </span>
                   <span className="text-ink-3 font-mono shrink-0 text-xs whitespace-nowrap tabular-nums">

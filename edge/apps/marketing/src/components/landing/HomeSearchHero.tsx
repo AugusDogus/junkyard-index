@@ -33,11 +33,10 @@ function savedNearby() {
 }
 
 const QUICK_SEARCHES = [
-  "Honda Civic",
-  "Ford F-150",
-  "Toyota Tacoma",
-  "BMW 3 Series",
-  "Jeep Cherokee",
+  { label: "Civic", query: "Honda Civic" },
+  { label: "F-150", query: "Ford F-150" },
+  { label: "Tacoma", query: "Toyota Tacoma" },
+  { label: "BMW E46", query: "BMW 3 Series" },
 ] as const;
 
 export function HomeSearchHero() {
@@ -61,9 +60,9 @@ export function HomeSearchHero() {
         <label htmlFor="home-search" className="sr-only">
           Search by year, make, model, or VIN
         </label>
-        <div className="has-[input:focus-visible]:outline-focus flex h-14 min-w-0 items-stretch has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-3 has-[input:focus-visible]:outline-solid">
-          <div className="border-rule-strong bg-paper-3 flex min-w-0 flex-1 items-center gap-2 border border-r-0 px-3">
-            <Search className="text-ink-3 hidden size-5 shrink-0 sm:block" aria-hidden="true" />
+        <div className="border-rule-strong bg-paper-3 shadow-card has-[input:focus-visible]:border-signal flex items-center gap-1.5 rounded-2xl border p-1.5 transition-colors">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5 pl-2.5 sm:pl-3.5">
+            <Search className="text-ink-3 size-5 shrink-0" aria-hidden="true" />
             <input
               id="home-search"
               name="q"
@@ -75,21 +74,21 @@ export function HomeSearchHero() {
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
-              placeholder="Try “2008 Honda Civic”, “F-150”, or a 17-digit VIN"
+              placeholder="Make, model, year, or VIN..."
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              className="placeholder:text-ink-3 text-ink h-full min-w-0 flex-1 border-0 bg-transparent px-1 text-base outline-none [&::-webkit-search-cancel-button]:hidden"
+              className="placeholder:text-ink-3 text-ink h-11 min-w-0 flex-1 border-0 bg-transparent text-base outline-none [&::-webkit-search-cancel-button]:hidden"
             />
           </div>
           <button
             type="submit"
-            className={primary + " h-auto px-5 text-base font-semibold sm:px-8"}
+            className={primary + " h-11 rounded-xl px-5 text-sm font-semibold sm:px-7 sm:text-base"}
           >
             Search
           </button>
         </div>
       </form>
-      <div className="mt-3.5 flex flex-wrap items-center gap-2">
+      <div className="mt-3.5 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-sm">
         <a
           href={nearby}
           onClick={(event) => {
@@ -101,22 +100,25 @@ export function HomeSearchHero() {
               window.location.assign(href);
             }
           }}
-          className="board-step border-signal text-signal hover:bg-paper-2 inline-flex min-h-9 items-center border px-3 py-1.5 text-sm font-semibold"
+          className="text-signal inline-flex items-center font-semibold underline decoration-1 underline-offset-4 hover:decoration-2"
         >
           New near me
         </a>
-        <span className="text-ink-3 hidden text-xs sm:inline" aria-hidden="true">
-          Popular:
+        <span className="text-ink-3 hidden sm:inline" aria-hidden="true">
+          ·
         </span>
-        {QUICK_SEARCHES.map((term) => (
-          <a
-            key={term}
-            href={"/search?q=" + encodeURIComponent(term)}
-            className="board-step border-rule bg-paper-2 text-ink-2 hover:border-rule-strong hover:text-ink inline-flex min-h-9 items-center border px-3 py-1.5 text-sm font-medium"
-          >
-            {term}
-          </a>
-        ))}
+        <div className="text-ink-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs sm:text-sm">
+          <span>Try:</span>
+          {QUICK_SEARCHES.map((item) => (
+            <a
+              key={item.query}
+              href={"/search?q=" + encodeURIComponent(item.query)}
+              className="text-ink-2 hover:text-ink font-medium underline decoration-transparent underline-offset-4 hover:decoration-current"
+            >
+              {item.label}
+            </a>
+          ))}
+        </div>
       </div>
     </div>
   );

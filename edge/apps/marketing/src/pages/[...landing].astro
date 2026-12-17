@@ -23,37 +23,24 @@ const totalVehicles = inventory.yards.reduce((sum, yard) => sum + yard.vehicleCo
 <PublicLayout mainClass="flex-1" returnPath="/">
   <SiteHead slot="head" {...homeMetadata(inventory.yards.length)} />
   <script type="application/ld+json" set:html={JSON.stringify(homeStructuredData).replaceAll("<", "\\u003c")} />
-  <section class="shell pt-8 pb-12 sm:pt-12 sm:pb-14" aria-labelledby="home-title">
-    <div class="grid gap-6 pb-6 lg:grid-cols-12 lg:items-end lg:gap-8">
-      <div class="lg:col-span-8">
-        <h1
-          id="home-title"
-          class="text-[clamp(2rem,3vw+1rem,3.25rem)] leading-[1.06] font-bold tracking-[-0.03em]"
-        >
-          Search {inventory.yards.length.toLocaleString("en-US")} salvage yards at once
-        </h1>
-        <p class="text-ink-2 mt-3 max-w-[54ch] text-base leading-relaxed sm:text-lg">
-          Find donor vehicles by year, make, model, or VIN across self-service and full-service yards — updated daily.
-        </p>
-      </div>
-      <dl class="border-rule-strong bg-paper-2 grid grid-cols-3 divide-x divide-rule border lg:col-span-4">
-        <div class="px-3.5 py-2.5">
-          <dt class="text-ink-3 text-xs font-medium">Yards</dt>
-          <dd class="text-ink font-mono mt-0.5 text-lg font-medium tabular-nums sm:text-xl">
-            {inventory.yards.length.toLocaleString("en-US")}
-          </dd>
-        </div>
-        <div class="px-3.5 py-2.5">
-          <dt class="text-ink-3 text-xs font-medium">Vehicles</dt>
-          <dd class="text-ink font-mono mt-0.5 text-lg font-medium tabular-nums sm:text-xl">
-            {Math.floor(totalVehicles / 1000).toLocaleString("en-US")}k+
-          </dd>
-        </div>
-        <div class="px-3.5 py-2.5">
-          <dt class="text-ink-3 text-xs font-medium">Refreshed</dt>
-          <dd class="text-signal font-mono mt-0.5 text-lg font-medium sm:text-xl">Daily</dd>
-        </div>
-      </dl>
+  <section class="shell pt-10 pb-10 sm:pt-16 sm:pb-12" aria-labelledby="home-title">
+    <div class="mx-auto max-w-3xl text-center">
+      <p class="border-rule bg-paper-2 text-ink-2 inline-flex items-center gap-2 rounded-full border px-3.5 py-1 text-xs font-medium">
+        <span class="bg-signal size-2 rounded-full" aria-hidden="true" />
+        <span class="font-mono tabular-nums">{inventory.yards.length.toLocaleString("en-US")}</span>
+        yards ·
+        <span class="font-mono tabular-nums">{Math.floor(totalVehicles / 1000).toLocaleString("en-US")}k+</span>
+        live vehicles · updated daily
+      </p>
+      <h1
+        id="home-title"
+        class="mt-5 text-[clamp(2.125rem,4vw+1rem,3.625rem)] leading-[1.06] font-bold tracking-[-0.032em]"
+      >
+        Search every salvage yard at once.
+      </h1>
+      <p class="text-ink-2 mx-auto mt-4 max-w-[50ch] text-base leading-relaxed sm:text-lg">
+        Live donor inventory across LKQ, Pull-A-Part, Pick-n-Pull, and regional yards.
+      </p>
     </div>
     <script>
       import { startBuyerTelemetry } from "../telemetry/buyer-browser.ts";
@@ -62,12 +49,16 @@ const totalVehicles = inventory.yards.reduce((sum, yard) => sum + yard.vehicleCo
 
       if (token) startBuyerTelemetry(token, "/");
     </script>
-    <HomeSearchHero client:load />
-    <div class="mt-6"><YardMapSection yards={inventory.yards} layout="home" /></div>
+    <div class="mx-auto mt-7 max-w-2xl">
+      <HomeSearchHero client:load />
+    </div>
   </section>
   <RecentVehicles vehicles={inventory.recentVehicles} client:load />
-  <HomeStateIndex regions={inventory.regions} chains={inventory.chains} />
-  <HomeFaq />
+  <section class="shell py-12 sm:py-16" aria-label="Salvage yard map">
+    <YardMapSection yards={inventory.yards} layout="home" />
+  </section>
   <HomePricing />
+  <HomeFaq />
+  <HomeStateIndex regions={inventory.regions} chains={inventory.chains} />
   <HomeClosingCta />
 </PublicLayout>

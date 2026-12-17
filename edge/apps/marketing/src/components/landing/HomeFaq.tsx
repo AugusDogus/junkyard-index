@@ -93,22 +93,22 @@ export function HomeFaq() {
           How inventory indexing, search limits, and arrival alerts work.
         </p>
       </div>
-      <div className="border-rule-strong border-t lg:col-span-8">
+      <div className="border-rule bg-paper-2 divide-rule divide-y overflow-hidden rounded-2xl border lg:col-span-8">
         {FAQ_ITEMS.map(({ question, answer }) => (
-          <details key={question} className="group border-rule border-b">
-            <summary className="board-step hover:text-signal focus-visible:outline-focus flex w-full cursor-pointer list-none items-center justify-between gap-6 py-5 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid [&::-webkit-details-marker]:hidden">
-              <h3 className="text-title leading-snug font-semibold tracking-[-0.015em]">
+          <details key={question} className="group">
+            <summary className="board-step hover:text-signal focus-visible:outline-focus flex w-full cursor-pointer list-none items-center justify-between gap-6 px-5 py-5 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid sm:px-6 [&::-webkit-details-marker]:hidden">
+              <h3 className="text-base leading-snug font-semibold tracking-[-0.015em] sm:text-lg">
                 {question}
               </h3>
               <span
-                className="border-rule-strong group-open:border-ink grid size-9 shrink-0 place-items-center border"
+                className="border-rule-strong bg-paper-3 group-open:border-ink grid size-8 shrink-0 place-items-center rounded-lg border"
                 aria-hidden="true"
               >
                 <Plus className="size-4 group-open:hidden" />
                 <Minus className="hidden size-4 group-open:block" />
               </span>
             </summary>
-            <div className="text-ink-2 max-w-[65ch] pr-12 pb-6 text-base leading-relaxed text-pretty">
+            <div className="text-ink-2 max-w-[65ch] px-5 pr-12 pb-6 text-sm leading-relaxed text-pretty sm:px-6 sm:text-base">
               {answer}
             </div>
           </details>

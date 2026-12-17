@@ -95,16 +95,16 @@ export function RecentVehicles({
       ref={ref}
       aria-labelledby="recent-vehicles-title"
       aria-roledescription="carousel"
-      className="bg-board text-board-ink border-rule-strong border-y py-12 sm:py-16"
+      className="py-6 sm:py-10"
     >
       <div className="shell">
-        <div className="mb-7 flex items-end justify-between gap-6">
+        <div className="mb-5 flex items-end justify-between gap-6">
           <div>
-            <h2 id="recent-vehicles-title" className="text-section leading-[1.06] font-semibold">
-              Recently indexed vehicles
+            <h2 id="recent-vehicles-title" className="text-title font-semibold sm:text-2xl">
+              Fresh arrivals
             </h2>
-            <p className="text-board-muted mt-1.5 text-sm">
-              Fresh arrivals pulled from yard inventory feeds.
+            <p className="text-ink-2 mt-1 text-sm">
+              Recently indexed donor vehicles across our yard network.
             </p>
           </div>
           {!reducedMotion && vehicles.length > 1 && (
@@ -113,18 +113,18 @@ export function RecentVehicles({
               onClick={() => setPaused(!paused)}
               aria-label={paused ? "Play recent vehicles" : "Pause recent vehicles"}
               aria-pressed={paused}
-              className="board-step border-board-rule bg-board-2 text-board-ink hover:border-board-ink focus-visible:outline-figure inline-flex size-11 shrink-0 cursor-pointer items-center justify-center border outline-none active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid [&_svg]:size-4"
+              className="board-step border-rule-strong bg-paper-2 text-ink hover:border-ink focus-visible:outline-focus inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border outline-none active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid [&_svg]:size-4"
             >
               {paused ? <Play /> : <Pause />}
             </button>
           )}
         </div>
         {vehicles.length === 0 ? (
-          <p className="text-board-muted text-lead">
+          <p className="text-ink-2 text-base">
             No recent vehicles to show.{" "}
             <a
               href="/search"
-              className="text-board-ink focus-visible:outline-figure underline underline-offset-[0.3em] focus-visible:outline-2 focus-visible:outline-solid"
+              className="text-ink focus-visible:outline-focus underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-solid"
             >
               Search the inventory
             </a>
@@ -133,14 +133,14 @@ export function RecentVehicles({
         ) : (
           <div
             ref={viewportRef}
-            className="recent-vehicles border-board-rule overflow-hidden border-l"
+            className="recent-vehicles overflow-hidden"
             onPointerEnter={(event) => {
               if (event.pointerType === "mouse") setHovered(true);
             }}
             onPointerLeave={() => setHovered(false)}
             onFocusCapture={() => setPaused(true)}
           >
-            <div className="flex touch-pan-y touch-pinch-zoom">
+            <div className="flex touch-pan-y touch-pinch-zoom gap-4">
               {vehicles.map((vehicle, index) => {
                 const title = `${vehicle.year} ${VehicleName.display(vehicle.make)} ${VehicleName.display(vehicle.model)}`;
 
@@ -152,32 +152,32 @@ export function RecentVehicles({
                     href={vehicle.yardHref ?? `/search?q=${encodeURIComponent(title)}`}
                     rel={vehicle.yardHref ? undefined : "nofollow"}
                     draggable={false}
-                    className="board-step border-board-rule hover:bg-board-2 focus-visible:outline-figure group flex min-w-0 flex-[0_0_16rem] flex-col border-y border-r outline-none focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-solid sm:flex-[0_0_19rem]"
+                    className="board-step border-rule bg-paper-2 hover:border-rule-strong focus-visible:outline-focus group flex min-w-0 flex-[0_0_15.5rem] flex-col overflow-hidden rounded-2xl border outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid sm:flex-[0_0_18rem]"
                   >
                     <ArrivalPhoto key={vehicle.imageUrl} src={vehicle.imageUrl} />
                     <div className="flex min-w-0 flex-1 flex-col gap-1.5 p-4">
-                      <p className="flex items-start justify-between gap-3">
-                        <span className="line-clamp-2 text-base leading-snug font-semibold">
+                      <p className="flex items-start justify-between gap-2">
+                        <span className="text-ink line-clamp-2 text-[0.9375rem] leading-snug font-semibold">
                           {title}
                         </span>
                         <ArrowUpRight
-                          className="text-board-muted group-hover:text-board-ink mt-0.5 size-4 shrink-0"
+                          className="text-ink-3 group-hover:text-ink mt-0.5 size-4 shrink-0"
                           aria-hidden="true"
                         />
                       </p>
-                      <p className="text-board-muted truncate text-sm">
+                      <p className="text-ink-2 truncate text-sm">
                         {vehicle.city}, {vehicle.state}
                       </p>
                       {vehicle.lastChecked && (
-                        <p className="border-board-warning text-board-warning font-mono self-start border px-1.5 py-0.5 text-[11px] font-medium">
+                        <p className="text-warning border-warning/40 font-mono mt-0.5 self-start rounded-md border px-2 py-0.5 text-[11px] font-medium">
                           {vehicle.lastChecked}
                         </p>
                       )}
-                      <p className="text-board-muted mt-auto flex items-baseline justify-between gap-2 pt-3 text-xs">
+                      <p className="text-ink-3 mt-auto flex items-center justify-between gap-2 pt-3 text-xs">
                         <span>Indexed</span>
                         <time
                           dateTime={vehicle.indexedAt}
-                          className="text-figure font-mono text-lg leading-none font-medium tabular-nums"
+                          className="bg-paper-3 border-rule text-ink font-mono rounded-md border px-2 py-0.5 text-xs font-medium tabular-nums"
                         >
                           {new Date(vehicle.indexedAt).toLocaleDateString("en-US", {
                             month: "short",

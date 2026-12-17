@@ -39,7 +39,7 @@ const { returnPath = pathname, activeSection } = Astro.props;
     anchor.dataset.signIn = "";
     anchor.href = signInHref;
     anchor.className =
-      "board-step border-rule-strong text-ink hover:border-ink inline-flex h-11 shrink-0 items-center justify-center border px-4 text-sm font-medium whitespace-nowrap active:translate-y-px";
+      "board-step border-rule-strong bg-paper-2 text-ink hover:border-ink inline-flex h-9 shrink-0 items-center justify-center rounded-lg border px-3.5 text-sm font-medium whitespace-nowrap active:translate-y-px";
     anchor.textContent = "Sign in";
 
     return anchor;

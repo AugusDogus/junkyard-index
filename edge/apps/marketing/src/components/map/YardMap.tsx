@@ -146,44 +146,38 @@ export function YardMap({ yards, vehicleCount, layout }: YardMapProps) {
   );
 
   return (
-    <section id="yards" aria-labelledby="yard-map-title" className="border-rule-strong border">
+    <section
+      id="yards"
+      aria-labelledby="yard-map-title"
+      className="border-rule bg-paper-2 overflow-hidden rounded-2xl border"
+    >
       <a
         href="#recent-vehicles"
         className="focus:outline-focus sr-only focus:not-sr-only focus:block focus:p-4 focus:outline-2"
       >
         Skip map
       </a>
-      <div className="bg-board text-board-ink flex min-h-16 items-center justify-between gap-4 px-4 py-2 sm:px-5">
-        <h2
-          id="yard-map-title"
-          className="flex flex-wrap items-baseline gap-x-6 gap-y-0 text-sm font-medium tracking-normal"
-        >
-          <span>
-            <span className="text-figure text-2xl font-medium tracking-[-0.03em] sm:text-3xl">
-              {yards.length.toLocaleString("en-US")}
-            </span>{" "}
-            yards
-          </span>
-          <span>
-            <span className="text-figure text-2xl font-medium tracking-[-0.03em] sm:text-3xl">
-              {vehicleCount.toLocaleString("en-US")}
-            </span>{" "}
+      <div className="border-rule flex min-h-15 flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-5">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h2 id="yard-map-title" className="text-ink text-base font-semibold sm:text-lg">
+            Yard map
+          </h2>
+          <span className="text-ink-2 font-mono text-xs tabular-nums sm:text-sm">
+            {yards.length.toLocaleString("en-US")} yards · {vehicleCount.toLocaleString("en-US")}{" "}
             vehicles
           </span>
-        </h2>
+        </div>
         <a
           href="/request-yard"
-          className="board-step focus-visible:outline-figure flex min-h-11 items-center gap-2 text-sm whitespace-nowrap underline decoration-1 underline-offset-[0.3em] hover:decoration-2 focus-visible:outline-2 focus-visible:outline-solid"
+          className="board-step text-ink-2 hover:text-ink focus-visible:outline-focus inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap underline decoration-1 underline-offset-4 sm:text-sm focus-visible:outline-2 focus-visible:outline-solid"
         >
-          <span>
-            <span className="hidden sm:inline">Missing a yard? </span>Request it
-          </span>
-          <ArrowUpRight className="size-4" aria-hidden="true" />
+          <span>Request a yard</span>
+          <ArrowUpRight className="size-3.5" aria-hidden="true" />
         </a>
       </div>
       <div
         className={cn(
-          "border-rule-strong grid grid-cols-[minmax(0,1fr)] overflow-hidden border-t lg:grid-cols-[minmax(0,1fr)_360px]",
+          "grid grid-cols-[minmax(0,1fr)] overflow-hidden lg:grid-cols-[minmax(0,1fr)_360px]",
           yardMapLayoutClasses[layout].layout,
         )}
       >

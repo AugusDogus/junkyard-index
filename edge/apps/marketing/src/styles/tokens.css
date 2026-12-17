@@ -13,39 +13,39 @@
   --text-lead: clamp(1rem, 0.25vw + 0.9rem, 1.125rem);
   --color-error: oklch(52% 0.19 27);
   --color-success: oklch(50% 0.12 150);
-  --color-paper: #f4f5f0;
-  --color-paper-2: #eaede4;
-  --color-paper-3: #fcfcf9;
-  --color-ink: #111410;
-  --color-ink-2: #363c32;
-  --color-ink-3: #596153;
-  --color-rule: #d5d9cd;
-  --color-rule-strong: #808878;
+  --color-paper: #f7f8f6;
+  --color-paper-2: #eef0ec;
+  --color-paper-3: #ffffff;
+  --color-ink: #0f1310;
+  --color-ink-2: #464e46;
+  --color-ink-3: #6a7369;
+  --color-rule: #e1e5de;
+  --color-rule-strong: #c5ccc0;
   --color-ink-rule: #555b50;
-  --color-signal: #3e6014;
-  --color-signal-fill: #111410;
-  --color-signal-ink: #f4f5f0;
-  --color-signal-fill-hover: #2c3329;
-  --color-figure: #d6edaf;
+  --color-signal: #2f6b1b;
+  --color-signal-fill: #111612;
+  --color-signal-ink: #f7f8f6;
+  --color-signal-fill-hover: #252e27;
+  --color-figure: #b9f55b;
   /* Stale data: a muted amber, outlined, never the lime of live marks. */
   --color-warning: #8a5c00;
   --color-board-warning: #e0ad58;
-  --color-focus: #3e6014;
-  --color-board: #141812;
-  --color-board-ink: #f1f3ec;
-  --color-board-2: #1c2219;
-  --color-board-muted: #b6bea9;
-  --color-board-rule: #2d342a;
+  --color-focus: #2f6b1b;
+  --color-board: #111512;
+  --color-board-ink: #f4f6f2;
+  --color-board-2: #191f1b;
+  --color-board-muted: #9da89b;
+  --color-board-rule: #252c27;
   --color-scrim: oklch(8% 0.01 130 / 0.25);
   --font-sans: var(--font-brand-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: var(--font-brand), ui-monospace, SFMono-Regular, Menlo, monospace;
   --font-display: var(--font-sans);
   --font-body: var(--font-sans);
   --font-outlier: var(--font-mono);
-  --radius-card: 0;
+  --radius-card: 1rem;
   --radius-pill: 999px;
-  --shadow-card: 0 16px 32px -20px oklch(8% 0.01 130 / 0.5);
-  --tracking-display: -0.025em;
+  --shadow-card: 0 12px 32px -12px oklch(10% 0.01 130 / 0.16);
+  --tracking-display: -0.028em;
 }
 :root {
   color-scheme: light;
@@ -85,27 +85,27 @@
  * figures. */
 .dark {
   color-scheme: dark;
-  --color-paper: #0e110d;
-  --color-paper-2: #161b14;
-  --color-paper-3: #1c2219;
-  --color-ink: #f1f3ec;
-  --color-ink-2: #c6ccb9;
-  --color-ink-3: #97a08f;
-  --color-rule: #2a3127;
-  --color-rule-strong: #535d4e;
-  --color-ink-rule: #4b5446;
-  --color-signal: #d6edaf;
-  --color-signal-fill: #f1f3ec;
-  --color-signal-ink: #0e110d;
+  --color-paper: #090b0a;
+  --color-paper-2: #121613;
+  --color-paper-3: #181d19;
+  --color-ink: #f4f6f2;
+  --color-ink-2: #a5afa2;
+  --color-ink-3: #7d877b;
+  --color-rule: #222823;
+  --color-rule-strong: #364038;
+  --color-ink-rule: #3c463e;
+  --color-signal: #b9f55b;
+  --color-signal-fill: #f4f6f2;
+  --color-signal-ink: #090b0a;
   --color-signal-fill-hover: #ffffff;
   --color-error: #ffb5a7;
   --color-warning: #e0ad58;
-  --color-focus: #d6edaf;
-  --color-board: #141812;
-  --color-board-2: #1c2219;
-  --color-board-rule: #323a2f;
-  --color-scrim: oklch(4% 0.01 130 / 0.5);
-  --shadow-card: 0 16px 32px -20px oklch(2% 0.01 130 / 0.9);
+  --color-focus: #b9f55b;
+  --color-board: #121613;
+  --color-board-2: #1a201b;
+  --color-board-rule: #272f29;
+  --color-scrim: oklch(4% 0.01 130 / 0.55);
+  --shadow-card: 0 20px 44px -18px oklch(0% 0 0 / 0.65);
 }
 @media (max-width: 60rem) {
   :root {
