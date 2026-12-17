@@ -22,7 +22,7 @@ export const RehearsalOrigin = Schema.String.check(
   }),
 );
 
-const PreviewOrigin = Schema.String.check(
+export const PreviewOrigin = Schema.String.check(
   Schema.makeFilter((value) => {
     const url = URL.parse(value);
 
