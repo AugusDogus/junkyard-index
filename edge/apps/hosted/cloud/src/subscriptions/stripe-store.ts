@@ -5,6 +5,7 @@ import {
   checkoutPrice,
   type StripeBilling,
   stripeRequest,
+  stripeSettings,
   stripeSnapshot,
   StripeUnavailable,
 } from "./stripe.ts";
@@ -28,6 +29,20 @@ export const stripeCustomer = Effect.fnUntraced(function* (userId: string) {
   return customer;
 });
 
+const readStripeSnapshot = Effect.fnUntraced(function* (billing: StripeBilling, customer: string) {
+  // The default list excludes cancelled subscriptions. Never act on a truncated list.
+  const subscriptions = yield* Schema.decodeUnknownEffect(
+    Schema.Struct({ has_more: Schema.Literal(false), data: Schema.Array(Schema.Unknown) }),
+  )(
+    yield* stripeRequest(
+      billing,
+      "subscriptions?" + new URLSearchParams({ customer, limit: "100" }),
+    ),
+  );
+
+  return yield* stripeSnapshot(subscriptions.data, customer, billing.prices);
+});
+
 // Lock before contacting Stripe. A slower delivery cannot overwrite a newer
 // read, and a failed refresh leaves the previous snapshot and preferences intact.
 export const syncStripeCustomer = Effect.fnUntraced(function* (
@@ -44,25 +59,7 @@ export const syncStripeCustomer = Effect.fnUntraced(function* (
 
       if (!binding) return null;
 
-      // Omit status to list all non-canceled subscriptions. A truncated
-      // response cannot establish that there is only one chargeable plan.
-      const subscriptions = yield* Schema.decodeUnknownEffect(
-        Schema.Struct({
-          has_more: Schema.Literal(false),
-          data: Schema.Array(Schema.Unknown),
-        }),
-      )(
-        yield* stripeRequest(
-          billing,
-          "subscriptions?" +
-            new URLSearchParams({
-              customer: customerId,
-              limit: "100",
-            }),
-        ),
-      );
-
-      const snapshot = yield* stripeSnapshot(subscriptions.data, customerId, billing.prices);
+      const snapshot = yield* readStripeSnapshot(billing, customerId);
       const { overview, subscription } = snapshot;
 
       const until =
@@ -95,6 +92,50 @@ export const syncStripeCustomer = Effect.fnUntraced(function* (
       return overview;
     }),
   );
+});
+
+// Hold the binding lock through account deletion. A new checkout must either reserve
+// its session first or lose the binding before it can contact Checkout.
+export const stopStripeForDeletion = Effect.fnUntraced(function* (userId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const [binding] = yield* sql<{ customer_id: string; live: boolean; pending: boolean }>`
+    SELECT customer_id, live, coalesce(checkout_expires_at > clock_timestamp(),false) AS pending
+    FROM billing.stripe_customer WHERE user_id=${userId} FOR UPDATE`;
+
+  if (!binding) return "ready" as const;
+
+  if (binding.pending) return "pending" as const;
+  const billing = yield* stripeSettings;
+
+  if (!billing || billing.live !== binding.live)
+    return yield* new StripeUnavailable({ operation: "verify account deletion environment" });
+
+  const customer = binding.customer_id;
+
+  const sessions = yield* Schema.decodeUnknownEffect(
+    Schema.Struct({ data: Schema.Array(Schema.Unknown), has_more: Schema.Boolean }),
+  )(
+    yield* stripeRequest(
+      billing,
+      "checkout/sessions?" + new URLSearchParams({ customer, status: "open", limit: "1" }),
+    ),
+  );
+
+  if (sessions.has_more || sessions.data.length) return "pending" as const;
+  const { subscription } = yield* readStripeSnapshot(billing, customer);
+
+  if (subscription) {
+    yield* Schema.decodeUnknownEffect(
+      Schema.Struct({
+        id: Schema.Literal(subscription.id),
+        customer: Schema.Literal(customer),
+        status: Schema.Literal("canceled"),
+      }),
+    )(yield* stripeRequest(billing, "subscriptions/" + subscription.id, "DELETE"));
+  }
+
+  return "ready" as const;
 });
 
 export const startStripeCheckout = Effect.fnUntraced(function* (

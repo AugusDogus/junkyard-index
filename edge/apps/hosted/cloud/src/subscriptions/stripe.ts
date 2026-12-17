@@ -66,19 +66,19 @@ export type StripeBilling = NonNullable<Effect.Success<typeof stripeSettings>>;
 export const stripeRequest = (
   billing: StripeBilling,
   path: string,
-  fields?: URLSearchParams,
+  fields?: URLSearchParams | "DELETE",
   key?: string,
 ) =>
   Effect.tryPromise({
     try: async (signal) => {
       const response = await billing.transport(new URL("https://api.stripe.com/v1/" + path), {
-        method: fields ? "POST" : "GET",
+        method: fields === "DELETE" ? "DELETE" : fields ? "POST" : "GET",
         headers: {
           authorization: "Bearer " + Redacted.value(billing.token),
           "stripe-version": "2026-11-18.endive",
           ...(key ? { "idempotency-key": key } : undefined),
         },
-        body: fields ?? null,
+        body: fields instanceof URLSearchParams ? fields : null,
         redirect: "manual",
         signal,
       });
@@ -136,7 +136,7 @@ export const checkoutPrice = Effect.fnUntraced(function* (
 });
 
 const Subscription = Schema.Struct({
-  id: Schema.NonEmptyString,
+  id: Schema.String.check(Schema.isPattern(/^sub_[a-zA-Z0-9]+$/u)),
   customer: Schema.NonEmptyString,
   status: Schema.Literals([
     "active",

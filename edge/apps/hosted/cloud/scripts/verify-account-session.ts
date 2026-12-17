@@ -90,8 +90,13 @@ await Effect.runPromise(
         yield* sql`UPDATE auth.session SET user_id='polar-owner' WHERE id=${row.id}`;
         yield* Effect.promise(() => verifyPolarSubscriber(stripePort, cookie));
         assert.deepEqual(yield* sql`SELECT user_id FROM billing.stripe_customer`, []);
-        yield* sql`UPDATE auth.session SET user_id=${row.userId} WHERE id=${row.id}`;
+        yield* sql`INSERT INTO auth."user" (id,name,email) VALUES ('stripe-owner','Stripe','stripe@example.invalid')`;
+        yield* sql`UPDATE auth.session SET user_id='stripe-owner' WHERE id=${row.id}`;
         yield* Effect.promise(() => verifyStripeWorker(stripePort, cookie));
+        assert.deepEqual(yield* sql`SELECT id FROM auth."user" WHERE id='stripe-owner'`, []);
+        assert.deepEqual(yield* sql`SELECT user_id FROM billing.stripe_customer`, []);
+        assert.equal(yield* lookup(cookie), null);
+        yield* sql`INSERT INTO auth.session (id,user_id,token,updated_at,expires_at) VALUES (${row.id},${row.userId},${row.token},${now},now()+interval '5 days')`;
         yield* Effect.promise(() => verifyFormWorker(port, key, cookie));
         assert.deepEqual(yield* sql`SELECT name,email,message FROM form_test_inbox.contact`, [
           {

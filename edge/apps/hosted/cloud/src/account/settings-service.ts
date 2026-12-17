@@ -5,6 +5,7 @@ import {
   type BillingOverview,
 } from "../subscriptions/billing-overview.ts";
 import { billingOverview } from "../subscriptions/billing-service.ts";
+import { stopStripeForDeletion } from "../subscriptions/stripe-store.ts";
 import { accountSession } from "./session.ts";
 import type { AccountSettingsAction } from "./settings-contract.ts";
 
@@ -374,23 +375,39 @@ export const mutateAccountSettings = Effect.fnUntraced(function* (
     return state ? { ok: true, state } : { ok: false, status: 401, error: "Account not found." };
   }
 
-  // Delete account: revoke active Polar subscriptions first so no deleted user is ever billed.
-  const revoked = yield* revokePolarSubscriptionsForDeletion(userId);
+  return yield* sql.withTransaction(
+    Effect.gen(function* (): Effect.fn.Return<
+      AccountSettingsActionResult,
+      unknown,
+      SqlClient.SqlClient
+    > {
+      // Block a concurrent first checkout from inserting a new customer binding.
+      const [owner] = yield* sql`SELECT id FROM auth."user" WHERE id=${userId} FOR UPDATE`;
 
-  if (!revoked)
-    return {
-      ok: false,
-      status: 503,
-      error:
-        "Could not verify or cancel your billing subscription right now. Please try again or contact support before deleting your account.",
-    };
+      if (!owner) return { ok: false, status: 401, error: "Account not found." };
+      const stripe = yield* stopStripeForDeletion(userId).pipe(Effect.option);
 
-  yield* sql.withTransaction(
-    Effect.gen(function* () {
+      if (Option.isSome(stripe) && stripe.value === "pending")
+        return {
+          ok: false,
+          status: 409,
+          error:
+            "Your account is still active. Finish checkout or let it expire before deleting your account.",
+        };
+
+      if (Option.isNone(stripe) || !(yield* revokePolarSubscriptionsForDeletion(userId)))
+        return {
+          ok: false,
+          status: 503,
+          error:
+            "We couldn’t confirm that billing has stopped. Your account is still active. Try again or contact support.",
+        };
+
+      yield* sql`DELETE FROM billing.stripe_customer WHERE user_id = ${userId}`;
       yield* sql`DELETE FROM alerts.saved_search WHERE user_id = ${userId}`;
       yield* sql`DELETE FROM auth."user" WHERE id = ${userId}`;
+
+      return { ok: true, deleted: true };
     }),
   );
-
-  return { ok: true, deleted: true };
 });
