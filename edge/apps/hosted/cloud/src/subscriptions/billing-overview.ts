@@ -73,6 +73,7 @@ export const readBillingOverview = Effect.fnUntraced(function* (
           // A first-time Polar user can browse plans without a customer record.
           // Switching providers still requires a verified absence and a checkout search.
           if (!checkout) return undefined;
+
           if (
             Schema.is(Schema.Struct({ error: Schema.Literal("ResourceNotFound") }))(
               await response.json(),
