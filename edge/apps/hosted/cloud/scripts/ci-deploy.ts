@@ -39,6 +39,12 @@ const PREVIEW_STRIPPED_KEYS = new Set([
   "BLOB_READ_WRITE_TOKEN",
 ]);
 
+const OPTIONAL_ENV_OVERRIDES = [
+  "BETTERSTACK_PROVIDERS",
+  "BETTERSTACK_API_TOKEN",
+  "BETTERSTACK_STATUS_PAGE_ID",
+] as const;
+
 const SENSITIVE_KEY = /(?:SECRET|TOKEN|PASSWORD|KEY|DATABASE_URL|DSN|BETTERSTACK_PROVIDERS)/iu;
 
 function loadDeployEnv(): EnvMap {
@@ -47,7 +53,13 @@ function loadDeployEnv(): EnvMap {
   if (!raw) throw new Error("JUNKYARD_DEPLOY_ENV_JSON is required.");
 
   const parsed: unknown = JSON.parse(raw);
-  const env = Schema.decodeUnknownSync(DeployEnv)(parsed);
+  const env = { ...Schema.decodeUnknownSync(DeployEnv)(parsed) };
+
+  for (const key of OPTIONAL_ENV_OVERRIDES) {
+    const override = process.env[key]?.trim();
+
+    if (override) env[key] = override;
+  }
 
   if (process.env.GITHUB_ACTIONS === "true") {
     for (const [key, value] of Object.entries(env)) {
@@ -57,7 +69,7 @@ function loadDeployEnv(): EnvMap {
     }
   }
 
-  return env;
+  return Schema.decodeUnknownSync(DeployEnv)(env);
 }
 
 function runAlchemy(args: readonly string[], env: NodeJS.ProcessEnv) {
@@ -207,6 +219,10 @@ if (command === "deploy-production") {
     ...deployEnv,
     ...(releaseSha ? { JUNKYARD_TELEMETRY_RELEASE: releaseSha } : undefined),
   };
+
+  for (const key of OPTIONAL_ENV_OVERRIDES) {
+    if (!env[key]?.trim()) delete env[key];
+  }
 
   runAlchemy(["deploy", "alchemy.run.ts", "--stage", "production", "--yes", "--no-input"], env);
 

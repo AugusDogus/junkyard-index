@@ -69,7 +69,27 @@ const containerSecret = Config.option(Config.Redacted("INGESTION_CONTAINER_SECRE
 const enabledSourcesEnv = Config.option(Config.String("INGESTION_ENABLED_SOURCES"));
 const betterStackProvidersEnv = Config.option(Config.Redacted("BETTERSTACK_PROVIDERS"));
 const betterStackApiTokenEnv = Config.option(Config.Redacted("BETTERSTACK_API_TOKEN"));
-const betterStackStatusPageIdEnv = Config.option(Config.Int("BETTERSTACK_STATUS_PAGE_ID"));
+const betterStackStatusPageIdEnv = Config.option(Config.String("BETTERSTACK_STATUS_PAGE_ID"));
+
+function optionalNonEmptyRedacted(
+  value: Option.Option<Redacted.Redacted<string>>,
+): string | undefined {
+  if (Option.isNone(value)) return undefined;
+  const trimmed = Redacted.value(value.value).trim();
+
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function parseOptionalStatusPageId(value: Option.Option<string>): number | undefined {
+  if (Option.isNone(value)) return undefined;
+  const trimmed = value.value.trim();
+
+  if (trimmed.length === 0) return undefined;
+
+  if (!/^[1-9]\d*$/u.test(trimmed)) return undefined;
+
+  return Number(trimmed);
+}
 
 const RunRequest = Schema.Struct({
   day: Schema.optionalKey(IngestionDay),
@@ -248,9 +268,12 @@ export default DailyIngestion.make(
     const url = yield* containerUrl.pipe(Effect.orDie);
     const sec = yield* containerSecret.pipe(Effect.orDie);
     const enabled = yield* enabledSourcesEnv.pipe(Effect.orDie);
-    const bsProviders = yield* betterStackProvidersEnv.pipe(Effect.orDie);
-    const bsApiToken = yield* betterStackApiTokenEnv.pipe(Effect.orDie);
-    const bsStatusPageId = yield* betterStackStatusPageIdEnv.pipe(Effect.orDie);
+    const bsProviders = optionalNonEmptyRedacted(yield* betterStackProvidersEnv.pipe(Effect.orDie));
+    const bsApiToken = optionalNonEmptyRedacted(yield* betterStackApiTokenEnv.pipe(Effect.orDie));
+
+    const bsStatusPageId = parseOptionalStatusPageId(
+      yield* betterStackStatusPageIdEnv.pipe(Effect.orDie),
+    );
 
     if (Option.isSome(op)) env.INGESTION_OPERATOR_KEY = Redacted.value(op.value);
 
@@ -260,12 +283,11 @@ export default DailyIngestion.make(
 
     if (Option.isSome(enabled)) env.INGESTION_ENABLED_SOURCES = enabled.value;
 
-    if (Option.isSome(bsProviders)) env.BETTERSTACK_PROVIDERS = Redacted.value(bsProviders.value);
+    if (bsProviders !== undefined) env.BETTERSTACK_PROVIDERS = bsProviders;
 
-    if (Option.isSome(bsApiToken)) env.BETTERSTACK_API_TOKEN = Redacted.value(bsApiToken.value);
+    if (bsApiToken !== undefined) env.BETTERSTACK_API_TOKEN = bsApiToken;
 
-    if (Option.isSome(bsStatusPageId))
-      env.BETTERSTACK_STATUS_PAGE_ID = String(bsStatusPageId.value);
+    if (bsStatusPageId !== undefined) env.BETTERSTACK_STATUS_PAGE_ID = String(bsStatusPageId);
 
     return {
       name: "junkyard-index-daily-ingestion",
@@ -333,18 +355,18 @@ export default DailyIngestion.make(
 
     const reportProviderStatus = (source: IngestionSource, state: ProviderReportState) =>
       Effect.gen(function* () {
-        const rawProviders = yield* betterStackProvidersEnv;
+        const rawProviders = optionalNonEmptyRedacted(yield* betterStackProvidersEnv);
 
-        if (Option.isNone(rawProviders)) return;
+        if (rawProviders === undefined) return;
 
-        const providers = yield* parseBetterStackProviders(Redacted.value(rawProviders.value));
-        const rawToken = yield* betterStackApiTokenEnv;
-        const pageId = yield* betterStackStatusPageIdEnv;
+        const providers = yield* parseBetterStackProviders(rawProviders);
+        const apiToken = optionalNonEmptyRedacted(yield* betterStackApiTokenEnv);
+        const pageId = parseOptionalStatusPageId(yield* betterStackStatusPageIdEnv);
 
         yield* reportBetterStackProvider({
           providers,
-          apiToken: Option.isSome(rawToken) ? Redacted.value(rawToken.value) : undefined,
-          statusPageId: Option.getOrElse(pageId, () => DEFAULT_BETTER_STACK_STATUS_PAGE_ID),
+          apiToken,
+          statusPageId: pageId ?? DEFAULT_BETTER_STACK_STATUS_PAGE_ID,
           source,
           state,
         });
