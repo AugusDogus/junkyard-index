@@ -17,7 +17,7 @@ export function YardTypeFilter({
   return (
     <fieldset>
       <legend>Yard type</legend>
-      <div role="group" aria-label="Yard type">
+      <div className="guest-segmented" role="group" aria-label="Yard type">
         <button
           type="button"
           aria-pressed={selected.length === 0}

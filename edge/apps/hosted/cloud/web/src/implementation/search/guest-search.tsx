@@ -475,6 +475,7 @@ export function GuestSearch({
 
             if (window.matchMedia("(max-width: 767px)").matches) setFilters(false);
           }}
+          activeCount={activeFilterCount}
           update={change}
           close={closeFilters}
           clear={clearFilters}
