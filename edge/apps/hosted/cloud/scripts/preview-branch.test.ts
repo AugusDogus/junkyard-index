@@ -137,7 +137,7 @@ test("creates a single-node PS-5 branch from the newest successful backup and pr
   });
 });
 
-test("reuses an existing ready branch and resets the preview-runtime role password", async () => {
+test("reuses an existing ready branch and prefers resetting rewrite-migrations role", async () => {
   const calls: string[] = [];
 
   const fetchImpl = async (url: string, init?: RequestInit): Promise<Response> => {
@@ -150,17 +150,18 @@ test("reuses an existing ready branch and resets the preview-runtime role passwo
     if (url.endsWith("/branches/pr-962/roles")) {
       return Response.json({
         data: [
-          { id: "other", name: "rewrite-prod-runtime" },
-          { id: "r2", name: "preview-runtime" },
+          { id: "r-prod", name: "rewrite-prod-runtime" },
+          { id: "r-mig", name: "rewrite-migrations" },
+          { id: "r-prev", name: "preview-runtime" },
         ],
       });
     }
 
-    if (init?.method === "POST" && url.endsWith("/branches/pr-962/roles/r2/reset")) {
+    if (init?.method === "POST" && url.endsWith("/branches/pr-962/roles/r-mig/reset")) {
       return Response.json({
-        id: "r2",
-        name: "preview-runtime",
-        username: "pscale_api_r2.br962",
+        id: "r-mig",
+        name: "rewrite-migrations",
+        username: "pscale_api_r_mig.br962",
         password: "rotated-password",
         access_host_url: "us-east-1.pg.psdb.cloud",
         database_url: null,
@@ -177,9 +178,9 @@ test("reuses an existing ready branch and resets the preview-runtime role passwo
   });
 
   expect(creds.created).toBe(false);
-  expect(creds.user).toBe("pscale_api_r2.br962");
+  expect(creds.user).toBe("pscale_api_r_mig.br962");
   expect(creds.password).toBe("rotated-password");
-  expect(calls.some((entry) => entry.includes("/roles/r2/reset"))).toBe(true);
+  expect(calls.some((entry) => entry.includes("/roles/r-mig/reset"))).toBe(true);
 });
 
 test("deletePreviewBranch treats 204 and 404 as success", async () => {

@@ -5,7 +5,8 @@ const DEFAULT_ORG = "whisp";
 const DEFAULT_DATABASE = "junkyard-index-rewrite";
 const DEFAULT_PARENT_BRANCH = "main";
 const DEFAULT_CLUSTER_SIZE = "PS_5_AWS_ARM";
-const DEFAULT_ROLE_NAME = "preview-runtime";
+const PREFERRED_ROLE_NAMES = ["rewrite-migrations", "preview-runtime"] as const;
+const FALLBACK_ROLE_NAME = "preview-runtime";
 const PREVIEW_BRANCH_RE = /^pr-\d+$/u;
 
 const BranchResponse = Schema.Struct({
@@ -238,7 +239,10 @@ export async function ensurePreviewBranch(
   }
 
   const roles = Schema.decodeUnknownSync(RoleListResponse)(await rolesRes.json());
-  const existingRole = roles.data.find((role) => role.name === DEFAULT_ROLE_NAME);
+
+  const existingRole = PREFERRED_ROLE_NAMES.map((name) =>
+    roles.data.find((role) => role.name === name),
+  ).find((role) => role !== undefined);
 
   const credsRes = existingRole
     ? await request(`${branchUrl}/roles/${encodeURIComponent(existingRole.id)}/reset`, {
@@ -247,7 +251,7 @@ export async function ensurePreviewBranch(
     : await request(`${branchUrl}/roles`, {
         method: "POST",
         body: JSON.stringify({
-          name: DEFAULT_ROLE_NAME,
+          name: FALLBACK_ROLE_NAME,
           inherited_roles: ["postgres"],
         }),
       });
