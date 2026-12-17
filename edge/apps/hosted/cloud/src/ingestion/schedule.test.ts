@@ -352,7 +352,7 @@ test("untouched large sources are not starved by rate-limited cooldown checkpoin
 
   // Short-lived soft-deadline checkpoint still drains first, then untouched sources
   // (including large sources), then marathon soft-deadline checkpoints, then
-  // rate-limited cooldown checkpoints, then failure retries.
+  // bounded 2h failure retries, then rate-limited cooldown checkpoints.
   const orderedWithShort = dueSources({
     days: [marathon, activeShortCheckpoint, cooldown, failureRetry],
     enabledSources: [
@@ -372,8 +372,8 @@ test("untouched large sources are not starved by rate-limited cooldown checkpoin
     "pullnsave",
     "hollanderstores",
     "weberbrothers",
-    "joliet",
     "allied",
+    "joliet",
   ]);
 
   // Once no short soft-deadline checkpoint is active, untouched large sources lead the
@@ -391,8 +391,8 @@ test("untouched large sources are not starved by rate-limited cooldown checkpoin
     "hollanderstores",
     "urgiis",
     "weberbrothers",
-    "joliet",
     "allied",
+    "joliet",
   ]);
 
   expect(
@@ -439,6 +439,37 @@ test("rate-limited cooldown loops cannot starve marathon soft-deadline crawls or
       nowMs: T0 + 40 * 60_000,
     }),
   ).toEqual(["urgiis", "calton", "littleton"]);
+});
+
+test("bounded failure retries run ahead of 429 cooldown loops so large transient retries are not starved all day", () => {
+  const paused = new Set<string>();
+  const large = new Set(["pullnsave", "calton", "vinplus"] as const);
+
+  const cooldownLoop = dayRow({
+    source: "vinplus",
+    attempts: 2,
+    lastStartedAt: T0 + RETRY_DELAY_MS,
+    lastCompletedAt: T0 + RETRY_DELAY_MS + 10_000,
+    lastError: formatCheckpointCooldownError(600_000),
+  });
+
+  const transientRetry = dayRow({
+    source: "pullnsave",
+    attempts: 1,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 15_000,
+    lastError: "Container returned HTTP 500: transient upstream 503",
+  });
+
+  const due = dueSources({
+    days: [cooldownLoop, transientRetry],
+    enabledSources: ["vinplus", "pullnsave"],
+    pausedSources: paused,
+    nowMs: T0 + RETRY_DELAY_MS + 620_000,
+  });
+
+  expect(due).toEqual(["pullnsave", "vinplus"]);
+  expect(selectPassBatch({ due, maxSources: 12, largeSources: large })).toEqual(["pullnsave"]);
 });
 
 test("dueSources holds shared-origin peers while any peer is in an active cooldown window", () => {
