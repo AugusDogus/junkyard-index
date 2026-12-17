@@ -2,7 +2,7 @@ import { activeIngestionSources, type IngestionSource } from "@junkyard-index/in
 import type { IngestionSourceDay } from "./contracts.ts";
 
 export const MAX_ATTEMPTS_PER_DAY = 3;
-export const MAX_CHECKPOINT_ATTEMPTS_PER_DAY = 48;
+export const MAX_CHECKPOINT_ATTEMPTS_PER_DAY = 96;
 
 /**
  * Active soft-deadline checkpoints drain ahead of untouched sources up to this
@@ -184,9 +184,9 @@ export function dueSources(params: {
       return day.attempts < MARATHON_CHECKPOINT_ATTEMPTS ? 0 : 2;
     }
 
-    if (day && parseCheckpointCooldownMs(day.lastError) !== null) return 3;
+    if (day && parseCheckpointCooldownMs(day.lastError) !== null) return 4;
 
-    return day ? 4 : 1;
+    return day ? 3 : 1;
   };
 
   return params.enabledSources
