@@ -42,6 +42,7 @@ def stripe_fixture(database_socket, signer):
           return env.Marketing.fetch(new Request("https://junkyardindex.com"+url.pathname+url.search,request));
         }}""")
         (fixture / "providers.js").write_text("""let purchased = false;
+        let cancellationAttempts = 0;
         export default {async fetch(request) {
           const url = new URL(request.url);
           if (url.origin === "https://api.polar.sh") {
@@ -65,6 +66,14 @@ def stripe_fixture(database_socket, signer):
               unit_amount:700,unit_amount_decimal:"700",tax_behavior:"exclusive",transform_quantity:null,
               billing_scheme:"per_unit",recurring:{interval:"month",interval_count:1,usage_type:"licensed"}});
           if (url.pathname === "/v1/customers") return Response.json({id:customer,livemode:true});
+          if (url.pathname === "/v1/subscriptions/sub_fixture" && request.method === "DELETE" && purchased) {
+            if (++cancellationAttempts === 1) return new Response(null,{status:503});
+            purchased = false;
+            return Response.json({id:"sub_fixture",customer,status:"canceled"});
+          }
+          if (url.pathname === "/v1/checkout/sessions" && request.method === "GET"
+              && url.searchParams.get("customer") === customer && url.searchParams.get("status") === "open")
+            return Response.json({has_more:false,data:[]});
           if (url.pathname === "/v1/subscriptions" && url.searchParams.get("customer") === customer)
             return Response.json({has_more:false,data:purchased ? [{
               id:"sub_fixture",customer,status:"active",cancel_at_period_end:false,

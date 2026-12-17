@@ -149,6 +149,15 @@ export async function verifyStripeWorker(port: string, cookie: string) {
   assert.equal(session.status, 200);
   assert.deepEqual(await session.json(), { url: "https://checkout.stripe.com/fixture" });
 
+  const deleteAccount = () =>
+    fetch(root + "/api/dashboard/settings", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ kind: "delete_account" }),
+    });
+
+  assert.equal((await deleteAccount()).status, 409);
+
   const returned = await fetch(root + "/api/dashboard/billing-return", {
     headers,
     redirect: "manual",
@@ -186,4 +195,13 @@ export async function verifyStripeWorker(port: string, cookie: string) {
   assert.equal((await deliver(event)).status, 204);
   assert.equal((await deliver(event)).status, 204);
   assert.equal(await overview(), "active-full");
+
+  // The fixture fails the first cancellation. The account must survive for a retry.
+  assert.equal((await deleteAccount()).status, 503);
+  assert.equal(await overview(), "active-full");
+  const deleted = await deleteAccount();
+  assert.equal(deleted.status, 200);
+  assert.deepEqual(await deleted.json(), { deleted: true });
+  assert.equal((await deleteAccount()).status, 401);
+  assert.equal((await deliver(event)).status, 204);
 }
