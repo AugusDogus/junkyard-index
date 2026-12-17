@@ -36,6 +36,7 @@ jobs:
         working-directory: edge/apps/hosted/cloud
         env:
           JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
+          PLANETSCALE_PREVIEW_TOKEN: ${{ secrets.PLANETSCALE_PREVIEW_TOKEN }}
         run: bun run deploy:ci deploy-preview pr-${{ github.event.pull_request.number }}
 
       - name: Smoke check preview URL
@@ -57,14 +58,20 @@ jobs:
             await Bun.sleep(3000);
           }
           if (!ready) throw new Error("Preview URL did not become ready in time.");
-          for (const path of ["/", "/search", "/pricing", "/api/dashboard/search?q=Civic"]) {
+          for (const path of ["/", "/search", "/pricing", "/auth/sign-in", "/api/auth/ok", "/api/dashboard/search?q=Civic"]) {
             let status = 0;
             let robots = "";
             for (let attempt = 1; attempt <= 4; attempt += 1) {
               const res = await fetch(base + path, { redirect: "manual" });
               status = res.status;
               robots = res.headers.get("x-robots-tag") ?? "";
-              if (status === 200) break;
+              if (status === 200) {
+                if (path === "/api/auth/ok") {
+                  const data = await res.json();
+                  if (data?.ok !== true) throw new Error(`Expected preview /api/auth/ok to return ok:true, got ${JSON.stringify(data)}`);
+                }
+                break;
+              }
               console.log(`Retrying ${path} after HTTP ${status} (attempt ${attempt}/4)`);
               await Bun.sleep(2000);
             }
@@ -88,7 +95,7 @@ jobs:
           - **URL:** ${PREVIEW_URL}
           - **Stage:** \`pr-${PR_NUMBER}\`
           - **Commit:** \`${COMMIT_SHA:0:9}\`
-          - **Mode:** Read-only preview (\`noindex, nofollow\`, crons & live writes disabled)
+          - **Mode:** Isolated preview (\`pr-${PR_NUMBER}\` PlanetScale branch, full auth & writes enabled, live billing/emails/crons off, \`noindex, nofollow\`)
           EOF
           )
           existing=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
@@ -121,4 +128,5 @@ jobs:
         working-directory: edge/apps/hosted/cloud
         env:
           JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
+          PLANETSCALE_PREVIEW_TOKEN: ${{ secrets.PLANETSCALE_PREVIEW_TOKEN }}
         run: bun run deploy:ci destroy-preview pr-${{ github.event.pull_request.number }}
