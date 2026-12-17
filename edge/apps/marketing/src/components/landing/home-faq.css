@@ -1,0 +1,56 @@
+/* The FAQ's open control: a plus whose upright bar turns flat into a minus. */
+.home-faq-toggle::before,
+.home-faq-toggle::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 11px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: currentColor;
+  translate: -50% -50%;
+  transition: rotate var(--dur-short) cubic-bezier(0.2, 0, 0, 1);
+}
+
+.home-faq-toggle::after {
+  rotate: 90deg;
+}
+
+.home-faq-item[open] .home-faq-toggle::after {
+  rotate: 0deg;
+}
+
+.home-faq-item summary:hover .home-faq-toggle,
+.home-faq-item[open] .home-faq-toggle {
+  border-color: var(--color-foreground);
+  background: var(--color-foreground);
+  color: var(--color-background);
+}
+
+.home-faq-item summary:focus-visible .home-faq-toggle {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 2px;
+}
+
+/* The answer slides open where the browser can animate to auto height. */
+@supports (interpolate-size: allow-keywords) {
+  .home-faq-item {
+    interpolate-size: allow-keywords;
+  }
+
+  .home-faq-item::details-content {
+    block-size: 0;
+    overflow: clip;
+    opacity: 0;
+    transition:
+      block-size var(--dur-short) cubic-bezier(0.2, 0, 0, 1),
+      opacity var(--dur-short) ease,
+      content-visibility var(--dur-short) allow-discrete;
+  }
+
+  .home-faq-item[open]::details-content {
+    block-size: auto;
+    opacity: 1;
+  }
+}

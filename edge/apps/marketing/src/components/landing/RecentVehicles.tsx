@@ -4,16 +4,11 @@ import useEmblaCarousel from "embla-carousel-react";
 import { useInView } from "./use-in-view.ts";
 import { useEffect, useRef, useState } from "react";
 import { ArrivalPhoto } from "./ArrivalPhoto.tsx";
-import { outline } from "./buttons.ts";
-
+import { Badge } from "../ui/badge.tsx";
+import { Button } from "../ui/button.tsx";
+import { Card, CardContent } from "../ui/card.tsx";
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 
-/**
- * The visitor's reduced-motion setting, or null until the browser answers.
- * motion's useReducedMotion reads matchMedia during the first client render,
- * so a visitor who prefers reduced motion hydrated a pause button the server
- * never rendered and the page threw a hydration error.
- */
 function usePrefersReducedMotion(): boolean | null {
   const [reduced, setReduced] = useState<boolean | null>(null);
   useEffect(() => {
@@ -96,35 +91,38 @@ export function RecentVehicles({
       ref={ref}
       aria-labelledby="recent-vehicles-title"
       aria-roledescription="carousel"
-      className="bg-board text-board-ink border-rule-strong border-y py-14 sm:py-20"
+      className="py-6 sm:py-10"
     >
-      <div className="shell">
-        <div className="mb-8 flex items-end justify-between gap-6">
-          <h2 id="recent-vehicles-title" className="text-section leading-[1.02] font-medium">
-            Recently indexed vehicles
-          </h2>
+      <div className="shell flex flex-col gap-5">
+        <div className="flex items-end justify-between gap-4">
+          <div className="flex flex-col gap-1">
+            <h2
+              id="recent-vehicles-title"
+              className="text-xl font-semibold tracking-tight sm:text-2xl"
+            >
+              Fresh arrivals
+            </h2>
+            <p className="text-muted-foreground text-sm">
+              Recently indexed donor vehicles from across our yard network.
+            </p>
+          </div>
           {!reducedMotion && vehicles.length > 1 && (
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="icon-lg"
               onClick={() => setPaused(!paused)}
               aria-label={paused ? "Play recent vehicles" : "Pause recent vehicles"}
               aria-pressed={paused}
-              className={
-                outline +
-                " border-board-rule text-board-ink hover:bg-board-ink hover:text-board focus-visible:outline-figure size-12 [&_svg]:size-4"
-              }
             >
               {paused ? <Play /> : <Pause />}
-            </button>
+            </Button>
           )}
         </div>
         {vehicles.length === 0 ? (
-          <p className="text-board-muted text-lead">
+          <p className="text-muted-foreground text-sm">
             No recent vehicles to show.{" "}
-            <a
-              href="/search"
-              className="text-board-ink focus-visible:outline-figure underline underline-offset-[0.3em] focus-visible:outline-2 focus-visible:outline-solid"
-            >
+            <a href="/search" className="text-foreground font-medium underline underline-offset-4">
               Search the inventory
             </a>
             .
@@ -132,60 +130,66 @@ export function RecentVehicles({
         ) : (
           <div
             ref={viewportRef}
-            className="recent-vehicles border-board-rule overflow-hidden border-l"
+            className="recent-vehicles overflow-hidden py-1"
             onPointerEnter={(event) => {
               if (event.pointerType === "mouse") setHovered(true);
             }}
             onPointerLeave={() => setHovered(false)}
             onFocusCapture={() => setPaused(true)}
           >
-            <div className="flex touch-pan-y touch-pinch-zoom">
+            <div className="-ml-4 flex touch-pan-y touch-pinch-zoom">
               {vehicles.map((vehicle, index) => {
                 const title = `${vehicle.year} ${VehicleName.display(vehicle.make)} ${VehicleName.display(vehicle.model)}`;
 
                 return (
                   <a
                     key={index}
-                    // The yard's page lists the car, newest first. A search
-                    // result page is noindexed, so crawlers skip it.
                     href={vehicle.yardHref ?? `/search?q=${encodeURIComponent(title)}`}
                     rel={vehicle.yardHref ? undefined : "nofollow"}
                     draggable={false}
-                    className="board-step border-board-rule hover:bg-board-2 focus-visible:outline-figure group flex min-w-0 flex-[0_0_16rem] flex-col border-y border-r outline-none focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-solid sm:flex-[0_0_19rem]"
+                    className="group block min-w-0 flex-[0_0_16.5rem] pl-4 outline-none sm:flex-[0_0_19rem]"
                   >
-                    <ArrivalPhoto key={vehicle.imageUrl} src={vehicle.imageUrl} />
-                    <div className="flex min-w-0 flex-1 flex-col gap-1 p-4">
-                      <p className="flex items-start justify-between gap-3">
-                        <span className="line-clamp-2 text-base leading-snug font-medium">
-                          {title}
-                        </span>
-                        <ArrowUpRight
-                          className="text-board-muted group-hover:text-board-ink mt-0.5 size-4 shrink-0"
-                          aria-hidden="true"
-                        />
-                      </p>
-                      <p className="text-board-muted truncate text-sm">
-                        {vehicle.city}, {vehicle.state}
-                      </p>
-                      {vehicle.lastChecked && (
-                        <p className="border-board-warning text-board-warning self-start border px-1.5 py-0.5 text-xs font-medium">
-                          {vehicle.lastChecked}
+                    <Card className="h-full gap-0 py-0 transition-colors hover:ring-foreground/25">
+                      <ArrivalPhoto
+                        key={vehicle.imageUrl}
+                        src={vehicle.imageUrl}
+                        eager={index < 6}
+                      />
+                      <CardContent className="flex flex-1 flex-col gap-1.5 p-4">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-foreground line-clamp-2 text-sm leading-snug font-medium sm:text-base">
+                            {title}
+                          </span>
+                          <ArrowUpRight
+                            className="text-muted-foreground group-hover:text-foreground mt-0.5 size-4 shrink-0"
+                            aria-hidden="true"
+                          />
+                        </div>
+                        <p className="text-muted-foreground truncate text-xs sm:text-sm">
+                          {vehicle.city}, {vehicle.state}
                         </p>
-                      )}
-                      <p className="text-board-muted mt-auto pt-2 text-sm">
-                        Indexed{" "}
-                        <time
-                          dateTime={vehicle.indexedAt}
-                          className="text-figure text-2xl leading-none font-medium tracking-[-0.03em]"
-                        >
-                          {new Date(vehicle.indexedAt).toLocaleDateString("en-US", {
-                            month: "short",
-                            day: "numeric",
-                            timeZone: "UTC",
-                          })}
-                        </time>
-                      </p>
-                    </div>
+                        {vehicle.lastChecked && (
+                          <Badge
+                            variant="outline"
+                            className="text-muted-foreground mt-1 font-normal"
+                          >
+                            {vehicle.lastChecked}
+                          </Badge>
+                        )}
+                        <div className="text-muted-foreground mt-auto flex items-center justify-between gap-2 pt-3 text-xs">
+                          <span>Indexed</span>
+                          <Badge variant="secondary" className="tabular-nums">
+                            <time dateTime={vehicle.indexedAt}>
+                              {new Date(vehicle.indexedAt).toLocaleDateString("en-US", {
+                                month: "short",
+                                day: "numeric",
+                                timeZone: "UTC",
+                              })}
+                            </time>
+                          </Badge>
+                        </div>
+                      </CardContent>
+                    </Card>
                   </a>
                 );
               })}

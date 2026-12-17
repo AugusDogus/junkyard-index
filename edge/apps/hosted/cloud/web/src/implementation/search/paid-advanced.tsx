@@ -305,10 +305,12 @@ export function PaidAdvanced({
         </select>
       </label>
       {error && <p role="alert">{error}</p>}
-      <button type="button" onClick={close}>
-        Cancel
-      </button>{" "}
-      <button type="submit">{submitLabel}</button>
+      <div className="guest-dialog-actions">
+        <button type="button" onClick={close}>
+          Cancel
+        </button>
+        <button type="submit">{submitLabel}</button>
+      </div>
     </form>
   );
 }

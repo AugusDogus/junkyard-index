@@ -6,29 +6,35 @@ import { YardLocationFooter } from "./YardLocationFooter.tsx";
 type Props = {
   approximateLocation: YardLocation | null;
   onLocation: (location: YardLocation | null) => void;
-  requestOnMount: boolean;
+  onLocating: (locating: boolean) => void;
+  /** Each increase asks the browser for the visitor's location once. */
+  requestToken: number;
 };
 
 export default memo(function YardLocationControls(props: Props) {
   return <LocationContent {...props} />;
 });
 
-function LocationContent({ approximateLocation, onLocation, requestOnMount }: Props) {
+function LocationContent({ approximateLocation, onLocation, onLocating, requestToken }: Props) {
   const state = useYardLocation(approximateLocation);
   const lat = state.location?.lat ?? null;
   const lng = state.location?.lng ?? null;
-  const requested = useRef(false);
+  const requested = useRef(0);
 
   useEffect(() => {
     onLocation(lat === null || lng === null ? null : { lat, lng });
   }, [lat, lng, onLocation]);
 
   useEffect(() => {
-    if (requestOnMount && !requested.current) {
-      requested.current = true;
+    onLocating(state.locating);
+  }, [state.locating, onLocating]);
+
+  useEffect(() => {
+    if (requestToken > requested.current) {
+      requested.current = requestToken;
       state.requestLocation();
     }
-  }, [requestOnMount, state.requestLocation]);
+  }, [requestToken, state.requestLocation]);
 
   return <YardLocationFooter {...state} />;
 }

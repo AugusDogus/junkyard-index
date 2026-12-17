@@ -37,3 +37,12 @@ test("decodes a catch-all pathname once and rejects malformed or unsupported pat
   ])
     expect(YardPhotoRelay.upstreamUrl(path)).toBeNull();
 });
+
+test("skips wsrv for photo CDNs that block empty User-Agent requests", () => {
+  expect(
+    YardPhotoRelay.wsrvSource(
+      "https://pix.vanderhaags.com/640/truck-fld120sd-freightliner-84b621cb7b.JPG",
+      site,
+    ),
+  ).toBeNull();
+});

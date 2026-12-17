@@ -1,7 +1,9 @@
+import { buttonVariants } from "@junkyard-index/marketing/ui/button";
 import { Link, useRouter } from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { Option, Schema } from "effect";
+import { ArrowLeft } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 const SettingsState = Schema.Struct({
@@ -281,21 +283,20 @@ export function SettingsShell({
   readonly children: ReactNode;
 }) {
   return (
-    <main className="shell py-10 sm:py-14">
-      <div className="mb-6">
+    <main className="shell py-8 sm:py-12">
+      <div className="mb-8 flex flex-col gap-1">
         <Link
           to="/search"
           preload="intent"
-          className="text-ink-2 hover:text-ink inline-flex items-center gap-1.5 text-sm font-medium underline underline-offset-4"
+          className="text-muted-foreground hover:text-foreground -ml-1 inline-flex w-fit items-center gap-1.5 rounded-md px-1 py-1 text-sm font-medium transition-colors"
         >
-          ← Back to search
+          <ArrowLeft className="size-4" aria-hidden="true" />
+          Back to search
         </Link>
+        <p className="text-2xl font-semibold tracking-tight">Settings</p>
       </div>
-      <div className="grid gap-8 lg:grid-cols-[220px_minmax(0,1fr)] lg:gap-12">
-        <nav
-          aria-label="Settings"
-          className="flex gap-2 overflow-x-auto border-b border-rule pb-3 lg:flex-col lg:border-r lg:border-b-0 lg:pr-6 lg:pb-0"
-        >
+      <div className="grid gap-6 lg:grid-cols-[200px_minmax(0,1fr)] lg:gap-12">
+        <nav aria-label="Settings" className="flex flex-wrap gap-1 lg:flex-col lg:flex-nowrap">
           {navItems.map((item) => {
             const current = item.href === active;
 
@@ -306,10 +307,10 @@ export function SettingsShell({
                 preload="intent"
                 aria-current={current ? "page" : undefined}
                 className={
-                  "board-step px-3 py-2 text-sm font-medium whitespace-nowrap lg:whitespace-normal border " +
+                  "rounded-lg px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors lg:whitespace-normal " +
                   (current
-                    ? "border-ink bg-paper-2 text-ink"
-                    : "border-transparent text-ink-2 hover:border-rule-strong hover:text-ink")
+                    ? "bg-muted text-foreground"
+                    : "text-muted-foreground hover:bg-muted/60 hover:text-foreground")
                 }
               >
                 {item.label}
@@ -318,22 +319,23 @@ export function SettingsShell({
           })}
         </nav>
         <div className="min-w-0 max-w-2xl">
-          <h1 className="text-title font-medium tracking-tight">{title}</h1>
-          <p className="text-ink-2 mt-2 text-sm">{description}</p>
-          <div className="mt-8 space-y-6">{children}</div>
+          <h1 className="text-lg font-semibold tracking-tight">{title}</h1>
+          <p className="text-muted-foreground mt-1 text-sm text-pretty">{description}</p>
+          <div className="mt-6 flex flex-col gap-6">{children}</div>
         </div>
       </div>
     </main>
   );
 }
 
-const cardClass = "border-rule-strong bg-paper border p-6";
+const cardClass = "bg-card text-card-foreground rounded-xl border p-6 shadow-xs";
 
-const primaryBtnClass =
-  "board-step bg-ink text-paper hover:opacity-90 inline-flex h-10 items-center justify-center px-4 text-sm font-medium disabled:opacity-50";
+const primaryBtnClass = buttonVariants({ size: "lg" });
 
-const secondaryBtnClass =
-  "board-step border-rule-strong text-ink hover:border-ink inline-flex h-10 items-center justify-center border px-4 text-sm font-medium disabled:opacity-50";
+const secondaryBtnClass = buttonVariants({ variant: "outline", size: "lg" });
+
+const inputClass =
+  "border-input dark:bg-input/30 focus-visible:border-ring focus-visible:ring-ring/50 h-10 rounded-lg border bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:ring-3";
 
 export function LocationSettingsCard({
   initialLoad,
@@ -393,13 +395,16 @@ export function LocationSettingsCard({
 
   return (
     <section className={cardClass}>
-      <h2 className="text-base font-medium">Search location</h2>
-      <p className="text-ink-2 mt-1 text-sm">
+      <h2 className="text-base font-semibold">Search location</h2>
+      <p className="text-muted-foreground mt-1 text-sm">
         Choose the default origin used for distance sorting, radius filters, and the yard map.
       </p>
-      <form onSubmit={(event) => void saveLocation(event)} className="mt-4 space-y-4">
-        <div className="space-y-2">
-          <label className="flex items-center gap-2 text-sm">
+      <form
+        onSubmit={(event) => void saveLocation(event)}
+        className="mt-4 flex flex-col items-start gap-4"
+      >
+        <div className="flex flex-col gap-2">
+          <label className="flex items-center gap-2.5 text-sm">
             <input
               type="radio"
               name="location-mode"
@@ -408,7 +413,7 @@ export function LocationSettingsCard({
             />
             <span>Automatic (use IP / browser location)</span>
           </label>
-          <label className="flex items-center gap-2 text-sm">
+          <label className="flex items-center gap-2.5 text-sm">
             <input
               type="radio"
               name="location-mode"
@@ -431,7 +436,7 @@ export function LocationSettingsCard({
               value={zip}
               onChange={(event) => setZip(event.target.value.replace(/\D/gu, "").slice(0, 5))}
               placeholder="78701"
-              className="border-rule-strong bg-paper text-ink mt-1.5 h-10 w-36 border px-3 text-sm"
+              className={inputClass + " mt-2 w-36 tabular-nums"}
             />
           </div>
         )}
@@ -441,7 +446,9 @@ export function LocationSettingsCard({
         {notice && (
           <p
             role={notice.kind === "err" ? "alert" : "status"}
-            className={notice.kind === "err" ? "text-signal text-sm" : "text-ink-2 text-sm"}
+            className={
+              notice.kind === "err" ? "text-destructive text-sm" : "text-muted-foreground text-sm"
+            }
           >
             {notice.text}
           </p>
@@ -541,7 +548,7 @@ export function NotificationsSettingsPage({
       description="Connect Discord to receive direct message alerts when matching vehicles arrive."
     >
       {load.kind === "loading" && (
-        <p role="status" className="text-ink-2 text-sm">
+        <p role="status" className="text-muted-foreground text-sm">
           Loading notification settings…
         </p>
       )}
@@ -552,7 +559,7 @@ export function NotificationsSettingsPage({
       )}
       {load.kind === "error" && (
         <div className={cardClass}>
-          <p role="alert" className="text-signal text-sm">
+          <p role="alert" className="text-destructive text-sm">
             {load.message}
           </p>
           <button
@@ -566,17 +573,17 @@ export function NotificationsSettingsPage({
       )}
       {load.kind === "ready" && (
         <section className={cardClass}>
-          <h2 className="text-base font-medium">Discord direct messages</h2>
-          <p className="text-ink-2 mt-1 text-sm">
+          <h2 className="text-base font-semibold">Discord direct messages</h2>
+          <p className="text-muted-foreground mt-1 text-sm">
             {load.state.discord.appInstalled
               ? "Discord alerts are verified and ready. Turn Discord alerts on or off per saved search."
               : "Full plan subscribers can receive new-vehicle alerts via Discord DM."}
           </p>
 
-          <div className="mt-5 space-y-4">
+          <div className="mt-5 flex flex-col gap-4">
             {!load.state.discord.linked ? (
               <div>
-                <p className="text-ink-2 mb-3 text-sm">
+                <p className="text-muted-foreground mb-3 text-sm">
                   Step 1: Link your Discord account to Junkyard Index.
                 </p>
                 <button
@@ -589,8 +596,8 @@ export function NotificationsSettingsPage({
                 </button>
               </div>
             ) : !load.state.discord.appInstalled ? (
-              <div className="space-y-4">
-                <p className="text-ink text-sm">
+              <div className="flex flex-col gap-4">
+                <p className="text-sm">
                   Discord account linked. Install the Junkyard Index Discord app, then click Verify
                   to receive a test DM.
                 </p>
@@ -642,7 +649,11 @@ export function NotificationsSettingsPage({
             {notice && (
               <p
                 role={notice.kind === "err" ? "alert" : "status"}
-                className={notice.kind === "err" ? "text-signal text-sm" : "text-ink-2 text-sm"}
+                className={
+                  notice.kind === "err"
+                    ? "text-destructive text-sm"
+                    : "text-muted-foreground text-sm"
+                }
               >
                 {notice.text}
               </p>
@@ -726,7 +737,7 @@ export function BillingSettingsPage({ initialLoad }: { readonly initialLoad?: Se
       description="View your current plan, upgrade, or manage payment methods and invoices."
     >
       {load.kind === "loading" && (
-        <p role="status" className="text-ink-2 text-sm">
+        <p role="status" className="text-muted-foreground text-sm">
           Loading billing status…
         </p>
       )}
@@ -737,7 +748,7 @@ export function BillingSettingsPage({ initialLoad }: { readonly initialLoad?: Se
       )}
       {load.kind === "error" && (
         <div className={cardClass}>
-          <p role="alert" className="text-signal text-sm">
+          <p role="alert" className="text-destructive text-sm">
             {load.message}
           </p>
           <button
@@ -751,9 +762,13 @@ export function BillingSettingsPage({ initialLoad }: { readonly initialLoad?: Se
       )}
       {load.kind === "ready" && (
         <section className={cardClass}>
-          <p className="text-ink-2 text-xs font-medium tracking-wider uppercase">Current plan</p>
-          <h2 className="mt-1 text-xl font-medium">{planCopy[load.state.billing].name}</h2>
-          <p className="text-ink-2 mt-2 text-sm">{planCopy[load.state.billing].detail}</p>
+          <p className="text-muted-foreground text-xs font-medium">Current plan</p>
+          <h2 className="mt-1 text-xl font-semibold tracking-tight">
+            {planCopy[load.state.billing].name}
+          </h2>
+          <p className="text-muted-foreground mt-2 text-sm">
+            {planCopy[load.state.billing].detail}
+          </p>
           <div className="mt-5 flex flex-wrap gap-3">
             {load.state.billing === "none" && (
               <a href="/pricing" className={primaryBtnClass}>
@@ -782,7 +797,7 @@ export function BillingSettingsPage({ initialLoad }: { readonly initialLoad?: Se
             )}
           </div>
           {error && (
-            <p role="alert" className="text-signal mt-3 text-sm">
+            <p role="alert" className="text-destructive mt-3 text-sm">
               {error}
             </p>
           )}
@@ -823,7 +838,7 @@ export function AccountSettingsPage({ initialLoad }: { readonly initialLoad?: Se
       description="Review your account details or permanently delete your account."
     >
       {load.kind === "loading" && (
-        <p role="status" className="text-ink-2 text-sm">
+        <p role="status" className="text-muted-foreground text-sm">
           Loading account details…
         </p>
       )}
@@ -834,7 +849,7 @@ export function AccountSettingsPage({ initialLoad }: { readonly initialLoad?: Se
       )}
       {load.kind === "error" && (
         <div className={cardClass}>
-          <p role="alert" className="text-signal text-sm">
+          <p role="alert" className="text-destructive text-sm">
             {load.message}
           </p>
           <button
@@ -849,15 +864,15 @@ export function AccountSettingsPage({ initialLoad }: { readonly initialLoad?: Se
       {load.kind === "ready" && (
         <>
           <section className={cardClass}>
-            <h2 className="text-base font-medium">Account details</h2>
-            <dl className="mt-4 space-y-3 text-sm">
+            <h2 className="text-base font-semibold">Account details</h2>
+            <dl className="mt-4 flex flex-col gap-3 text-sm">
               <div>
-                <dt className="text-ink-2 text-xs uppercase">Name</dt>
-                <dd className="text-ink mt-0.5 font-medium">{load.state.user.name || "—"}</dd>
+                <dt className="text-muted-foreground text-xs">Name</dt>
+                <dd className="mt-0.5 font-medium">{load.state.user.name || "—"}</dd>
               </div>
               <div>
-                <dt className="text-ink-2 text-xs uppercase">Email</dt>
-                <dd className="text-ink mt-0.5 font-medium">{load.state.user.email}</dd>
+                <dt className="text-muted-foreground text-xs">Email</dt>
+                <dd className="mt-0.5 font-medium">{load.state.user.email}</dd>
               </div>
             </dl>
             <div className="mt-5">
@@ -871,13 +886,16 @@ export function AccountSettingsPage({ initialLoad }: { readonly initialLoad?: Se
             </div>
           </section>
 
-          <section className="border-signal/60 bg-paper border p-6">
-            <h2 className="text-signal text-base font-medium">Delete account</h2>
-            <p className="text-ink-2 mt-1 text-sm">
+          <section className="border-destructive/30 bg-card text-card-foreground rounded-xl border p-6 shadow-xs">
+            <h2 className="text-destructive text-base font-semibold">Delete account</h2>
+            <p className="text-muted-foreground mt-1 text-sm">
               Permanently deletes your Junkyard Index account, saved searches, alert preferences,
               and cancels any active subscription. This cannot be undone.
             </p>
-            <form onSubmit={(event) => void handleDelete(event)} className="mt-4 space-y-3">
+            <form
+              onSubmit={(event) => void handleDelete(event)}
+              className="mt-4 flex flex-col items-start gap-3"
+            >
               <label htmlFor="delete-confirm" className="block text-sm font-medium">
                 Type <strong>DELETE</strong> to confirm
               </label>
@@ -887,19 +905,19 @@ export function AccountSettingsPage({ initialLoad }: { readonly initialLoad?: Se
                 value={confirmText}
                 onChange={(event) => setConfirmText(event.target.value)}
                 placeholder="DELETE"
-                className="border-rule-strong bg-paper text-ink h-10 w-48 border px-3 text-sm"
+                className={inputClass + " w-48"}
               />
               <div>
                 <button
                   type="submit"
                   disabled={deleting || confirmText.trim().toUpperCase() !== "DELETE"}
-                  className="board-step bg-signal text-paper inline-flex h-10 items-center justify-center px-4 text-sm font-medium disabled:opacity-40"
+                  className={buttonVariants({ variant: "destructive", size: "lg" })}
                 >
                   {deleting ? "Deleting account..." : "Delete account permanently"}
                 </button>
               </div>
               {error && (
-                <p role="alert" className="text-signal text-sm">
+                <p role="alert" className="text-destructive text-sm">
                   {error}
                 </p>
               )}

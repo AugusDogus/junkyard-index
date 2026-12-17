@@ -1,9 +1,9 @@
-import { mapButton } from "./map-classes.ts";
+import { classes as cn } from "./map-classes.ts";
 import { nextYardPin } from "./yard-map-focus.ts";
 import { YardMapMarker } from "./yard-map-marker.ts";
 import { YardMapUrl } from "./yard-map-url.ts";
 import { YardPath } from "@junkyard-index/inventory/yard-path";
-import { Minus, Plus, Scan } from "lucide-react";
+import { LocateFixed, LoaderCircle, Minus, Plus, Scan } from "lucide-react";
 import { Map as TileMap } from "pigeon-maps";
 import { YardMapTile, YardMapTilesReady } from "./YardMapTile.tsx";
 import { yardTileProvider } from "./yard-map-tiles.ts";
@@ -27,11 +27,14 @@ import {
   useState,
 } from "react";
 import type { MapYard, YardMapSelection } from "./yard-map-data.ts";
+import type { YardLocation } from "./yard-directory.ts";
 import {
   getYardMapFitCss,
   getYardMapView,
   hasMapCoordinates,
+  isLower48,
   projectYardLocation,
+  type YardMapFrame,
   type YardMapView,
 } from "./yard-map-projection.ts";
 
@@ -42,17 +45,39 @@ import {
  */
 const PIN_BATCH = 64;
 
+/** The unfiltered overview the visitor picked: the lower 48, or every yard. */
+type YardMapScope = Exclude<YardMapFrame, "matches">;
+
+/** The yards a locate frames around the visitor, nearest first. */
+const LOCATE_NEIGHBORS = 5;
+
+/** One button in a floating control group. */
+const mapControl =
+  "text-foreground hover:bg-muted focus-visible:outline-ring inline-flex size-9 items-center justify-center transition-colors outline-none first:rounded-t-[inherit] last:rounded-b-[inherit] focus-visible:outline-2 focus-visible:-outline-offset-2 disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4";
+
 const YardMapCanvas = memo(function YardMapCanvas({
   yards,
+  filterKey,
   selection,
   onSelect,
   onChoose,
+  location,
+  locating,
+  onLocate,
 }: {
+  /** The yards the directory filter matches, nearest first when located. */
   yards: readonly MapYard[];
+  /** The directory filter, empty when it shows every yard. A change refits the map. */
+  filterKey: string;
   selection: YardMapSelection | null;
   onSelect: (selection: YardMapSelection | null) => void;
   /** A tap landed on several stacked dots; offer these yards to pick from. */
   onChoose: (yards: MapYard[]) => void;
+  /** Where the visitor is, once known, and whether a locate is in progress. */
+  location: YardLocation | null;
+  locating: boolean;
+  /** Ask for the visitor's precise location. */
+  onLocate: () => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const pins = useMemo(() => yards.filter(hasMapCoordinates), [yards]);
@@ -106,9 +131,14 @@ const YardMapCanvas = memo(function YardMapCanvas({
     };
   }, []);
 
+  const [scope, setScope] = useState<YardMapScope>("lower48");
+  const frame: YardMapFrame = filterKey ? "matches" : scope;
+  // Alaska and Hawaii sit outside the default frame; offer them only when indexed.
+  const hasOutlying = useMemo(() => pins.some((yard) => !isLower48(yard)), [pins]);
+
   const overview = useMemo(
-    () => getYardMapView(yards, size.width, size.height),
-    [yards, size.width, size.height],
+    () => getYardMapView(yards, size.width, size.height, frame),
+    [yards, size.width, size.height, frame],
   );
 
   const { view, requestView, syncView, loading, loadError } = useYardMapView(
@@ -282,10 +312,10 @@ const YardMapCanvas = memo(function YardMapCanvas({
       view
         ? null
         : {
-            wide: getYardMapFitCss(yards, overview, false),
-            narrow: getYardMapFitCss(yards, overview, true),
+            wide: getYardMapFitCss(yards, overview, false, frame),
+            narrow: getYardMapFitCss(yards, overview, true, frame),
           },
-    [yards, overview, view],
+    [yards, overview, view, frame],
   );
 
   const mapStyle = {
@@ -348,6 +378,61 @@ const YardMapCanvas = memo(function YardMapCanvas({
     requestView(null);
   };
 
+  // A new filter or overview frames its yards, even after the visitor panned.
+  // Not on the first render, which keeps a view restored from the URL.
+  const fitTarget = `${frame}:${filterKey}`;
+  const fitted = useRef(fitTarget);
+  useEffect(() => {
+    if (fitted.current === fitTarget) return;
+    fitted.current = fitTarget;
+    setHoveredKey(null);
+    requestView(null);
+  }, [fitTarget, requestView]);
+
+  // A locate frames the visitor and their nearest yards once the location
+  // arrives. The first location after the press counts, even if it matches
+  // the approximate one already shown.
+  const locatePending = useRef(false);
+  const locateLat = location?.lat ?? null;
+  const locateLng = location?.lng ?? null;
+  useEffect(() => {
+    if (!locatePending.current || locating || locateLat === null || locateLng === null) return;
+    locatePending.current = false;
+    const here = { lat: locateLat, lng: locateLng };
+    // `pins` is nearest first once a location is known.
+    const nearby = pins.slice(0, LOCATE_NEIGHBORS);
+
+    requestView(YardMapMarker.frame([here, ...nearby], 3, size.width, size.height));
+    // Only a new location or the end of a locate frames; not a resize.
+  }, [locating, locateLat, locateLng, pins, requestView]);
+
+  const locate = () => {
+    locatePending.current = true;
+    onLocate();
+  };
+
+  // The hovered pin's place in the map, for its tooltip, by projection from
+  // the live view: the pins' own boxes move a render later.
+  const hovered = hoveredKey ? pins.find((yard) => YardPath.key(yard) === hoveredKey) : undefined;
+
+  const tip =
+    hovered && hovered !== selected
+      ? (() => {
+          const point = projectYardLocation(hovered);
+          const center = projectYardLocation({ lat: current.center[0], lng: current.center[1] });
+          const scale = 2 ** (current.zoom - 2);
+
+          return {
+            yard: hovered,
+            x: size.width / 2 + (point.x - center.x) * scale,
+            y: size.height / 2 + (point.y - center.y) * scale,
+          };
+        })()
+      : null;
+
+  const locationPoint =
+    location && hasMapCoordinates(location) ? yardMapPinOffset(location, anchor) : null;
+
   const zoomBy = (amount: number) => {
     requestView((pending) => {
       const target = pending ?? overview;
@@ -372,7 +457,10 @@ const YardMapCanvas = memo(function YardMapCanvas({
       onPointerDown={(event) => {
         if (event.pointerType === "mouse") setWheelZoom(true);
       }}
-      onPointerLeave={() => setWheelZoom(false)}
+      onPointerLeave={() => {
+        setWheelZoom(false);
+        setHoveredKey(null);
+      }}
       onKeyDown={(event) => {
         const pinIndex = pins.findIndex(
           (yard) => markerRefs.current.get(YardPath.key(yard)) === event.target,
@@ -461,6 +549,13 @@ const YardMapCanvas = memo(function YardMapCanvas({
             />
             <YardMapPinLayer anchor={anchor.center} view={anchor}>
               {markersDrawn ? null : <YardMapStaticDots pins={pins} view={anchor} />}
+              {locationPoint && (
+                <span
+                  aria-hidden="true"
+                  className="yard-map-you"
+                  style={{ left: locationPoint.x, top: locationPoint.y }}
+                />
+              )}
               {/* Interactive pins mount in batches at the map's real
               size, so the server's HTML, hydration and the first style
               pass stay light. */}
@@ -469,29 +564,80 @@ const YardMapCanvas = memo(function YardMapCanvas({
           </TileMap>
         </YardMapTilesReady.Provider>
       </div>
-      <a
-        href="https://www.openstreetmap.org/copyright"
-        target="_blank"
-        rel="noreferrer"
-        className="bg-paper-3 text-ink-2 hover:text-signal focus-visible:outline-focus absolute right-0 bottom-0 px-1.5 py-0.5 text-[11px] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
-      >
-        © OpenStreetMap contributors
-      </a>
-      <div className="absolute right-3 bottom-7 flex flex-col gap-2">
-        <button
-          type="button"
-          className={mapButton("outline", "size-9 bg-paper-3")}
-          aria-label="Return to the map overview"
-          title="Map overview"
-          onClick={showOverview}
+      {tip && (
+        <div aria-hidden="true" className="yard-map-tip" style={{ left: tip.x, top: tip.y }}>
+          <p className="max-w-56 truncate font-medium">{tip.yard.name}</p>
+          <p className="text-muted-foreground tabular-nums">
+            {tip.yard.city}, {tip.yard.state} · {tip.yard.vehicleCount.toLocaleString("en-US")}{" "}
+            {tip.yard.vehicleCount === 1 ? "vehicle" : "vehicles"}
+          </p>
+        </div>
+      )}
+      {!filterKey && hasOutlying && (
+        <div
+          role="group"
+          aria-label="Map area"
+          className="yard-map-control absolute top-3 right-3 flex p-0.5 text-xs font-medium"
         >
-          <Scan aria-hidden="true" />
-        </button>
-        <div className="bg-paper-3 border-rule-strong flex flex-col border">
+          {(
+            [
+              ["lower48", "Lower 48"],
+              ["all", "All yards"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={scope === value}
+              title={value === "all" ? "Include Alaska and Hawaii" : "Contiguous US and Canada"}
+              onClick={() => {
+                setScope(value);
+                onSelect(null);
+              }}
+              className={cn(
+                "focus-visible:outline-ring h-7 rounded-md px-2.5 transition-colors outline-none focus-visible:outline-2",
+                scope === value
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="absolute right-3 bottom-8 flex flex-col items-end gap-2">
+        <div className="yard-map-control flex flex-col">
           <button
             type="button"
-            className={mapButton("ghost", "size-8")}
+            className={mapControl}
+            aria-label="Show my location"
+            title="Show my location"
+            disabled={locating}
+            onClick={locate}
+          >
+            {locating ? (
+              <LoaderCircle className="animate-spin" aria-hidden="true" />
+            ) : (
+              <LocateFixed aria-hidden="true" />
+            )}
+          </button>
+          <button
+            type="button"
+            className={cn(mapControl, "border-border border-t")}
+            aria-label="Reset the map view"
+            title="Reset view"
+            onClick={showOverview}
+          >
+            <Scan aria-hidden="true" />
+          </button>
+        </div>
+        <div className="yard-map-control flex flex-col">
+          <button
+            type="button"
+            className={mapControl}
             aria-label="Zoom in"
+            title="Zoom in"
             disabled={current.zoom >= 18}
             onClick={() => zoomBy(1)}
           >
@@ -499,8 +645,9 @@ const YardMapCanvas = memo(function YardMapCanvas({
           </button>
           <button
             type="button"
-            className={mapButton("ghost", "border-t-rule-strong size-8 border-t")}
+            className={cn(mapControl, "border-border border-t")}
             aria-label="Zoom out"
+            title="Zoom out"
             disabled={current.zoom <= 1}
             onClick={() => zoomBy(-1)}
           >
@@ -508,11 +655,16 @@ const YardMapCanvas = memo(function YardMapCanvas({
           </button>
         </div>
       </div>
+      <a
+        href="https://www.openstreetmap.org/copyright"
+        target="_blank"
+        rel="noreferrer"
+        className="bg-background/80 text-muted-foreground hover:text-foreground focus-visible:outline-ring absolute right-0 bottom-0 rounded-tl-md px-1.5 py-0.5 text-[11px] backdrop-blur-sm focus-visible:outline-2 focus-visible:-outline-offset-2"
+      >
+        © OpenStreetMap contributors
+      </a>
       {(loading ? showLoading : tileError || loadError) && (
-        <p
-          role="status"
-          className="bg-paper-3 border-rule-strong absolute bottom-3 left-3 max-w-60 border p-3 text-xs"
-        >
+        <p role="status" className="yard-map-control absolute bottom-3 left-3 max-w-60 p-3 text-xs">
           {loading
             ? "Loading map…"
             : loadError

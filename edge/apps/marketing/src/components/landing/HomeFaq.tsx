@@ -1,7 +1,8 @@
-import { Minus, Plus } from "lucide-react";
+import "./home-faq.css";
+import { ArrowUpRight } from "lucide-react";
 
 const inlineLinkClassName =
-  "text-ink hover:text-signal whitespace-nowrap underline decoration-1 underline-offset-[0.3em] hover:decoration-2 focus-visible:outline-focus focus-visible:outline-2 focus-visible:outline-solid";
+  "text-foreground font-medium whitespace-nowrap underline underline-offset-4 hover:opacity-80";
 
 const FAQ_ITEMS = [
   {
@@ -81,36 +82,53 @@ const FAQ_ITEMS = [
 
 export function HomeFaq() {
   return (
-    <section
-      aria-labelledby="home-faq-title"
-      className="shell grid gap-10 py-24 sm:py-36 lg:grid-cols-12 lg:gap-8"
-    >
-      <h2
-        id="home-faq-title"
-        className="text-section leading-[1.02] font-medium lg:sticky lg:top-28 lg:col-span-4 lg:self-start"
-      >
-        Frequently asked questions
-      </h2>
-      <div className="border-rule-strong border-t lg:col-span-8">
-        {FAQ_ITEMS.map(({ question, answer }) => (
-          <details key={question} className="group border-rule border-b">
-            <summary className="board-step hover:text-signal focus-visible:outline-focus flex w-full list-none items-center justify-between gap-6 py-6 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid sm:py-7 [&::-webkit-details-marker]:hidden">
-              <h3 className="text-title leading-tight font-medium tracking-[-0.02em]">
-                {question}
-              </h3>
-              <span
-                className="border-rule-strong group-open:border-ink grid size-9 shrink-0 place-items-center border"
-                aria-hidden="true"
-              >
-                <Plus className="size-4 group-open:hidden" />
-                <Minus className="hidden size-4 group-open:block" />
-              </span>
-            </summary>
-            <div className="text-ink-2 max-w-[65ch] pr-12 pb-8 text-base leading-relaxed text-pretty">
-              {answer}
-            </div>
-          </details>
-        ))}
+    <section aria-labelledby="home-faq-title" className="border-border border-t">
+      <div className="shell grid gap-10 py-16 sm:py-24 lg:grid-cols-12 lg:gap-8">
+        <div className="flex flex-col gap-4 lg:sticky lg:top-24 lg:col-span-4 lg:self-start">
+          <h2
+            id="home-faq-title"
+            className="text-3xl leading-[1.1] font-semibold tracking-tight text-balance sm:text-4xl"
+          >
+            Before you head to the yard
+          </h2>
+          <p className="text-muted-foreground max-w-[36ch] text-[0.9375rem] leading-relaxed text-pretty">
+            How the index works, what it costs, and what a listing can and can&rsquo;t promise.
+          </p>
+          <a
+            href="/contact"
+            className="text-foreground group/contact mt-2 inline-flex w-fit items-center gap-1 text-sm font-medium underline-offset-4 hover:underline"
+          >
+            Ask us something else
+            <ArrowUpRight
+              className="size-3.5 transition-transform group-hover/contact:translate-x-0.5 group-hover/contact:-translate-y-0.5"
+              aria-hidden="true"
+            />
+          </a>
+        </div>
+        <div className="border-border border-t lg:col-span-8">
+          {FAQ_ITEMS.map(({ question, answer }, index) => (
+            <details key={question} className="home-faq-item border-border group border-b">
+              <summary className="flex w-full cursor-pointer list-none items-start gap-4 py-5 text-left outline-none sm:gap-6 sm:py-6 [&::-webkit-details-marker]:hidden">
+                <span
+                  aria-hidden="true"
+                  className="text-muted-foreground w-6 shrink-0 pt-0.5 font-mono text-xs tabular-nums sm:pt-1"
+                >
+                  {String(index + 1).padStart(2, "0")}
+                </span>
+                <h3 className="text-foreground flex-1 text-base leading-snug font-medium text-pretty sm:text-lg">
+                  {question}
+                </h3>
+                <span
+                  aria-hidden="true"
+                  className="home-faq-toggle border-border text-foreground relative mt-px size-7 shrink-0 rounded-full border transition-colors"
+                />
+              </summary>
+              <div className="text-muted-foreground max-w-[62ch] pb-6 pl-10 text-[0.9375rem] leading-7 text-pretty sm:pb-7 sm:pl-12 [&_a]:text-foreground">
+                {answer}
+              </div>
+            </details>
+          ))}
+        </div>
       </div>
     </section>
   );

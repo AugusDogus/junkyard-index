@@ -1,26 +1,71 @@
-import { primary, outline } from "./buttons.ts";
+import { ArrowRight } from "lucide-react";
+import { buttonVariants } from "../ui/button.tsx";
+import { cn } from "cn";
 
-/** The close: the head beside its two actions, on the quiet second surface. */
+const STEPS = [
+  {
+    title: "Search every yard at once",
+    body: "Year, make, model, or the VIN off the part you're replacing. One search covers every yard we index.",
+  },
+  {
+    title: "See where it sits",
+    body: "Each result names its yard and the day it arrived, so you can go while it's still fresh.",
+  },
+  {
+    title: "Get word when one lands",
+    body: "Save the search on the Full plan and we'll email you or ping Discord when a match is set out.",
+  },
+] as const;
+
 export function HomeClosingCta() {
   return (
-    <section aria-labelledby="home-cta-title" className="bg-paper-2 text-ink border-rule border-t">
-      <div className="shell grid gap-8 py-20 sm:py-28 lg:grid-cols-12 lg:items-end lg:gap-8">
-        <h2 id="home-cta-title" className="text-display-s leading-[1.02] font-medium lg:col-span-7">
-          Find your next donor vehicle.
-        </h2>
-        <div className="lg:col-span-5">
-          <p className="text-lead text-ink-2 text-pretty">
-            Search by year, make, model, or VIN across the yards we index.
+    <section
+      aria-labelledby="home-cta-title"
+      className="border-border bg-muted/50 dark:bg-muted/30 border-t"
+    >
+      <div className="shell grid gap-12 py-16 sm:py-24 lg:grid-cols-12 lg:gap-8">
+        <div className="flex flex-col gap-6 lg:col-span-6">
+          <h2
+            id="home-cta-title"
+            className="text-4xl leading-[1.05] font-semibold tracking-tight text-balance sm:text-5xl"
+          >
+            Get to the part before the crusher does.
+          </h2>
+          <p className="text-muted-foreground max-w-[46ch] text-base leading-relaxed text-pretty sm:text-lg">
+            Yards rotate their rows constantly, and the good donors get picked over fast. Know which
+            yard has yours before you load the toolbox.
           </p>
-          <div className="mt-8 flex flex-wrap gap-3">
-            <a className={primary + " h-12 px-5"} href="/search">
+          <div className="flex flex-wrap gap-3">
+            <a href="/search" className={cn(buttonVariants({ size: "lg" }), "h-11 gap-1.5 px-5")}>
               Search inventory
+              <ArrowRight aria-hidden="true" />
             </a>
-            <a className={outline + " h-12 px-5"} href="/auth/sign-up">
+            <a
+              href="/auth/sign-up"
+              className={cn(buttonVariants({ variant: "outline", size: "lg" }), "h-11 px-5")}
+            >
               Create a free account
             </a>
           </div>
         </div>
+        <ol className="border-border flex flex-col border-t lg:col-span-5 lg:col-start-8 lg:self-end">
+          {STEPS.map((step, index) => (
+            <li key={step.title} className="border-border flex gap-5 border-b py-5">
+              <span
+                aria-hidden="true"
+                className="text-muted-foreground w-6 shrink-0 pt-0.5 font-mono text-xs tabular-nums"
+              >
+                {String(index + 1).padStart(2, "0")}
+              </span>
+              <div className="flex flex-col gap-1">
+                <h3 className="text-foreground text-base font-medium">{step.title}</h3>
+                <p className="text-muted-foreground text-sm leading-relaxed text-pretty">
+                  {step.body}
+                </p>
+              </div>
+            </li>
+          ))}
+        </ol>
       </div>
     </section>
   );

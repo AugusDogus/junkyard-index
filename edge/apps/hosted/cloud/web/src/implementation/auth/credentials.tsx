@@ -22,7 +22,7 @@ function NextCheckout({ destination }: { readonly destination: string }) {
   const annual = intervals.length === 1 && intervals[0] === "annual";
 
   return (
-    <p className="border-rule bg-paper-2 border px-3 py-2 text-sm">
+    <p className="bg-muted text-foreground rounded-lg px-3 py-2 text-sm">
       {`Next: ${plan.name} plan checkout ($${annual ? plan.annual : plan.monthly}/${annual ? "yr" : "mo"})`}
     </p>
   );
@@ -97,9 +97,9 @@ export function Credentials({ page, destination, ready }: Props) {
   }
 
   return (
-    <form method="post" onSubmit={email} className="space-y-4">
+    <form method="post" onSubmit={email} className="flex flex-col gap-4">
       {signup && <NextCheckout destination={destination} />}
-      <fieldset disabled={!ready || pending !== null} className="space-y-4">
+      <fieldset disabled={!ready || pending !== null} className="flex flex-col gap-4">
         {signup && (
           <div>
             <label htmlFor="name">Name</label>
@@ -156,17 +156,18 @@ export function Credentials({ page, destination, ready }: Props) {
               ? "Signing in..."
               : "Sign in"}
         </button>
+        <div className="auth-divider">or continue with</div>
         <button type="button" className="auth-secondary" disabled={blocked} onClick={discord}>
-          <DiscordIcon className="mr-2 inline size-4" />
+          <DiscordIcon className="size-4" />
           {pending === "discord" ? "Connecting..." : "Discord"}
         </button>
       </fieldset>
-      <p className="text-center text-sm">
+      <p className="text-muted-foreground text-center text-xs leading-relaxed text-pretty">
         {signup
           ? "Search free with year and distance filters. Lite adds every result and saved searches; Full adds alerts."
           : "Your saved searches and inventory tracking pick up where you left off."}
       </p>
-      <p className="text-center text-sm">
+      <p className="text-muted-foreground text-center text-sm">
         {signup ? "Already have an account? " : "Don't have an account? "}
         <a href={AuthPage.href(signup ? "sign-in" : "sign-up", destination)}>
           {signup ? "Sign in" : "Sign up"}

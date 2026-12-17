@@ -1,0 +1,54 @@
+/* The featured plan's frame: a light runs around its 1px rounded border. The
+ * beam is a conic sweep under the card, so only the frame shows it; a blurred
+ * copy just outside reads as a glow. Ported from the Next app's
+ * .pricing-plan-border-beam, in the base-nova palette and card radius. The
+ * beam is the foreground colour, so it shows on the light and dark page. */
+.pricing-plan-frame {
+  border-radius: var(--radius-xl);
+  background: color-mix(in oklab, var(--color-foreground) 14%, transparent);
+}
+
+.pricing-plan-frame > [data-slot="card"] {
+  border-radius: calc(var(--radius-xl) - 1px);
+}
+
+.pricing-plan-beam-clip {
+  border-radius: inherit;
+}
+
+.pricing-plan-glow {
+  border-radius: calc(var(--radius-xl) + 6px);
+  filter: blur(6px);
+  opacity: 0.28;
+}
+
+.dark .pricing-plan-glow {
+  opacity: 0.55;
+}
+
+.pricing-plan-border-beam {
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 250deg,
+    color-mix(in oklab, var(--color-foreground) 35%, transparent) 300deg,
+    var(--color-foreground) 340deg,
+    transparent 360deg
+  );
+  animation: pricing-plan-border 8s linear infinite paused;
+}
+
+.pricing-plan-frame[data-animated="true"] .pricing-plan-border-beam {
+  animation-play-state: running;
+}
+
+@keyframes pricing-plan-border {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pricing-plan-border-beam {
+    animation: none;
+  }
+}

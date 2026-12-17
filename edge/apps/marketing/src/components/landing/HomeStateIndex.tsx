@@ -1,7 +1,8 @@
 import { count } from "../../content/inventory-format.ts";
+import { Card } from "../ui/card.tsx";
 
 const inlineLinkClassName =
-  "text-ink hover:text-signal underline decoration-1 underline-offset-[0.3em] hover:decoration-2 focus-visible:outline-focus focus-visible:outline-2 focus-visible:outline-solid";
+  "text-foreground font-medium underline underline-offset-4 hover:opacity-80";
 
 /**
  * Every state hub and chain hub as a plain link. The yard directory above is
@@ -18,75 +19,72 @@ export function HomeStateIndex({
   chains: readonly { name: string; href: string; yards: number }[];
 }) {
   return (
-    <section aria-labelledby="home-states-title" className="shell py-12">
-      <div className="grid gap-y-3 lg:grid-cols-12 lg:items-baseline lg:gap-x-8">
-        <h2
-          id="home-states-title"
-          className="text-section leading-[1.02] font-medium lg:col-span-5"
-        >
-          Junkyards by state
-        </h2>
-        <p className="text-lead text-ink-2 leading-[1.45] lg:col-span-7">
-          Every yard we track, with its full inventory. See{" "}
-          <a href="/junkyards" className={inlineLinkClassName}>
-            all junkyards
-          </a>{" "}
-          or{" "}
-          <a href="/chains" className={inlineLinkClassName}>
-            yards by chain
-          </a>
-          .
-        </p>
-      </div>
-      <ul className="border-rule-strong mt-(--space-xl) gap-x-10 border-t sm:columns-2 lg:columns-4">
-        {regions.map(({ name, href, yards }) => (
-          <li key={href} className="border-rule break-inside-avoid border-b">
-            <a
-              href={href}
-
-              className="group board-step hover:bg-paper-2 active:bg-paper-2 focus-visible:outline-focus flex items-baseline justify-between gap-4 px-2 py-2.5 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
-            >
-              <span className="board-step group-hover:text-signal text-[0.9375rem] leading-snug font-medium">
-                {name}
-              </span>
-              <span className="text-ink-2 text-sm whitespace-nowrap tabular-nums">
-                {count(yards)}
-                {yards === 1 ? " yard" : " yards"}
-              </span>
+    <section
+      aria-labelledby="home-states-title"
+      className="shell border-border flex flex-col gap-10 border-t py-14 sm:py-20"
+    >
+      <div className="flex flex-col gap-5">
+        <div className="flex flex-col gap-1.5">
+          <h2 id="home-states-title" className="text-2xl font-semibold tracking-tight sm:text-3xl">
+            Junkyards by state
+          </h2>
+          <p className="text-muted-foreground text-sm leading-relaxed sm:text-base">
+            Every yard we track, with its full inventory. See{" "}
+            <a href="/junkyards" className={inlineLinkClassName}>
+              all junkyards
+            </a>{" "}
+            or{" "}
+            <a href="/chains" className={inlineLinkClassName}>
+              yards by chain
             </a>
-          </li>
-        ))}
-      </ul>
-      {chains.length > 0 && (
-        <>
-          <h3
-            id="home-chains-title"
-            className="text-title mt-(--space-2xl) leading-[1.1] font-medium"
-          >
-            Junkyards by chain
-          </h3>
-          <ul
-            aria-labelledby="home-chains-title"
-            className="border-rule-strong mt-(--space-lg) gap-x-10 border-t sm:columns-2 lg:columns-3"
-          >
-            {chains.map((chain) => (
-              <li key={chain.href} className="border-rule break-inside-avoid border-b">
+            .
+          </p>
+        </div>
+        <Card className="gap-0 p-2">
+          <ul className="grid grid-cols-2 gap-0.5 sm:grid-cols-3 lg:grid-cols-4">
+            {regions.map(({ name, href, yards }) => (
+              <li key={href}>
                 <a
-                  href={chain.href}
-
-                  className="group board-step hover:bg-paper-2 active:bg-paper-2 focus-visible:outline-focus flex items-baseline justify-between gap-4 px-2 py-2.5 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
+                  href={href}
+                  className="hover:bg-muted flex items-center justify-between gap-2 rounded-lg px-3 py-2 transition-colors"
                 >
-                  <span className="board-step group-hover:text-signal text-[0.9375rem] leading-snug font-medium">
-                    {chain.name} inventory
-                  </span>
-                  <span className="text-ink-2 text-sm whitespace-nowrap tabular-nums">
-                    {count(chain.yards)} yards
+                  <span className="truncate text-sm font-medium">{name}</span>
+                  <span className="text-muted-foreground shrink-0 text-xs whitespace-nowrap tabular-nums">
+                    {count(yards)}
+                    {yards === 1 ? " yard" : " yards"}
                   </span>
                 </a>
               </li>
             ))}
           </ul>
-        </>
+        </Card>
+      </div>
+      {chains.length > 0 && (
+        <div className="flex flex-col gap-4">
+          <h3 id="home-chains-title" className="text-lg font-semibold tracking-tight sm:text-xl">
+            Junkyards by chain
+          </h3>
+          <Card className="gap-0 p-2">
+            <ul
+              aria-labelledby="home-chains-title"
+              className="grid grid-cols-1 gap-0.5 sm:grid-cols-2 lg:grid-cols-3"
+            >
+              {chains.map((chain) => (
+                <li key={chain.href}>
+                  <a
+                    href={chain.href}
+                    className="hover:bg-muted flex items-center justify-between gap-3 rounded-lg px-3 py-2 transition-colors"
+                  >
+                    <span className="truncate text-sm font-medium">{chain.name} inventory</span>
+                    <span className="text-muted-foreground shrink-0 text-xs whitespace-nowrap tabular-nums">
+                      {count(chain.yards)} yards
+                    </span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        </div>
       )}
     </section>
   );

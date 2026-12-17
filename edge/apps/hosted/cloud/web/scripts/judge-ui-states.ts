@@ -334,6 +334,7 @@ interface StateCase {
   readonly forbidText?: readonly string[];
   readonly checkSearchCards?: boolean;
   readonly checkThemeToggle?: boolean;
+  readonly checkStickyToolbar?: boolean;
   readonly interact?: (page: Page) => Promise<void>;
 }
 
@@ -346,6 +347,57 @@ const FULL_SEARCH = {
   extraFullServiceCount: 163624,
   hits: SAMPLE_CARDS,
 };
+
+const STICKY_SCROLL_Y = 600;
+
+async function scrollResults(page: Page) {
+  await page.evaluate((y) => window.scrollTo(0, y), STICKY_SCROLL_Y);
+  await page.waitForTimeout(100);
+}
+
+// Scrolled results must never show through between the sticky site header and the search toolbar.
+async function stickyToolbarViolations(page: Page): Promise<readonly string[]> {
+  const startY = await page.evaluate(() => window.scrollY);
+  await scrollResults(page);
+
+  const geometry = await page.evaluate(() => {
+    const header = document.querySelector("body > header");
+    const toolbar = document.querySelector<HTMLElement>(".guest-toolbar");
+
+    if (!header || !toolbar) return null;
+
+    return {
+      scrollY: window.scrollY,
+      headerBottom: header.getBoundingClientRect().bottom,
+      toolbarTop: toolbar.getBoundingClientRect().top,
+      toolbarBackground: getComputedStyle(toolbar).backgroundColor,
+    };
+  });
+
+  if (startY === 0) await page.evaluate(() => window.scrollTo(0, 0));
+
+  if (!geometry) return ["Sticky check: missing body > header or .guest-toolbar"];
+
+  const issues: string[] = [];
+
+  if (geometry.scrollY < STICKY_SCROLL_Y / 2) {
+    issues.push(
+      `Sticky check: page could not scroll to ${STICKY_SCROLL_Y}px (scrollY=${geometry.scrollY})`,
+    );
+  }
+
+  if (geometry.toolbarTop > geometry.headerBottom + 1) {
+    issues.push(
+      `Sticky header/toolbar bleed gap: toolbar.top=${geometry.toolbarTop.toFixed(1)} > header.bottom=${geometry.headerBottom.toFixed(1)} + 1 at scrollY=${geometry.scrollY}`,
+    );
+  }
+
+  if (/rgba\(.*,\s*0\)$|transparent/u.test(geometry.toolbarBackground)) {
+    issues.push(`Sticky toolbar background is transparent: ${geometry.toolbarBackground}`);
+  }
+
+  return issues;
+}
 
 const CASES: readonly StateCase[] = [
   // --- Search permutations ---
@@ -360,6 +412,7 @@ const CASES: readonly StateCase[] = [
     forbidText: ["Searching inventory", "Loading search"],
     checkSearchCards: true,
     checkThemeToggle: true,
+    checkStickyToolbar: true,
   },
   {
     name: "search-full-light-desktop",
@@ -371,6 +424,7 @@ const CASES: readonly StateCase[] = [
     expectText: "2011 GMC Yukon",
     forbidText: ["Searching inventory"],
     checkSearchCards: true,
+    checkStickyToolbar: true,
   },
   {
     name: "search-account-menu-open",
@@ -458,6 +512,36 @@ const CASES: readonly StateCase[] = [
     expectText: "2011 GMC Yukon",
     forbidText: ["Searching inventory"],
     checkSearchCards: true,
+    checkStickyToolbar: true,
+  },
+  {
+    name: "search-scrolled-sticky-desktop",
+    path: "/search",
+    viewport: DESKTOP,
+    theme: "light",
+    signedIn: true,
+    searchPayload: FULL_SEARCH,
+    expectText: "2011 GMC Yukon",
+    forbidText: ["Searching inventory"],
+    checkStickyToolbar: true,
+    interact: scrollResults,
+  },
+  {
+    name: "search-scrolled-sticky-mobile",
+    path: "/search",
+    viewport: MOBILE,
+    theme: "dark",
+    signedIn: false,
+    searchPayload: {
+      viewer: "guest",
+      nbHits: 3,
+      extraFullServiceCount: 0,
+      hits: SAMPLE_CARDS,
+    },
+    expectText: "2011 GMC Yukon",
+    forbidText: ["Searching inventory"],
+    checkStickyToolbar: true,
+    interact: scrollResults,
   },
   {
     name: "search-empty-desktop",
@@ -757,6 +841,22 @@ async function runCase(
       return route.fulfill({ contentType: "image/svg+xml", body });
     }
 
+    // The footer's live status chip reads the public status page.
+    if (url.origin === "https://status.junkyardindex.com" && url.pathname === "/index.json") {
+      return route.fulfill({
+        json: {
+          included: [
+            { type: "status_page_section", id: "1", attributes: { position: 0 } },
+            {
+              type: "status_page_resource",
+              attributes: { status_page_section_id: 1, status: "operational" },
+            },
+          ],
+        },
+        headers: { "access-control-allow-origin": "*" },
+      });
+    }
+
     if (url.origin !== ORIGIN) return route.abort();
 
     if (
@@ -1027,6 +1127,8 @@ async function runCase(
     }, Boolean(testCase.checkSearchCards));
 
     failures.push(...layoutViolations);
+
+    if (testCase.checkStickyToolbar) failures.push(...(await stickyToolbarViolations(page)));
 
     if (captureScreenshot) {
       const buf = await page.screenshot({ type: "png", fullPage: false });

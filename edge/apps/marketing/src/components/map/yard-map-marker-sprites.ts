@@ -41,6 +41,7 @@ function create<Image>(
     const plain =
       look.emphasis === 1 &&
       !look.selected &&
+      !look.hovered &&
       (look.size === YardMapMarkerPaint.DOT_PX || look.size === YardMapMarkerPaint.PIN_PX);
 
     if (!plain) {
@@ -64,6 +65,7 @@ function create<Image>(
             size: look.size * density,
             emphasis: density,
             selected: false,
+            hovered: false,
           },
           colors,
         ),

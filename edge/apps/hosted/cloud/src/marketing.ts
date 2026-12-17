@@ -93,6 +93,7 @@ const routes = new Set([
   ...documents,
   "/",
   "/yards",
+  "/status",
   "/opengraph-image",
   "/robots.txt",
   "/sitemap.xml",
@@ -645,6 +646,13 @@ const serve = Effect.fnUntraced(function* (
     return HttpServerResponse.empty({ status: 307, headers: { location: "/search" } });
 
   if (path === "/yards") return redirect("/junkyards" + url.search);
+
+  // The public status page is hosted by Better Stack; keep the old path working.
+  if (path === "/status")
+    return HttpServerResponse.empty({
+      status: 302,
+      headers: { location: "https://status.junkyardindex.com" },
+    });
 
   if (path === "/api/visitor-location") {
     const geo = readEdgeLocation(request.source);

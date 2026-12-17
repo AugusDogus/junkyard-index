@@ -39,7 +39,7 @@ const { returnPath = pathname, activeSection } = Astro.props;
     anchor.dataset.signIn = "";
     anchor.href = signInHref;
     anchor.className =
-      "board-step border-rule-strong text-ink hover:border-ink inline-flex h-11 shrink-0 items-center justify-center border px-4 text-sm font-medium whitespace-nowrap active:translate-y-px";
+      "border-border bg-background hover:bg-muted text-foreground inline-flex h-8 shrink-0 items-center justify-center rounded-lg border px-3 text-sm font-medium whitespace-nowrap transition-colors";
     anchor.textContent = "Sign in";
 
     return anchor;
@@ -91,7 +91,7 @@ const { returnPath = pathname, activeSection } = Astro.props;
     trigger.setAttribute("aria-haspopup", "menu");
     trigger.setAttribute("aria-expanded", "false");
     trigger.className =
-      "border-rule-strong bg-paper text-ink hover:border-ink focus-visible:outline-focus relative inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid";
+      "bg-muted text-foreground hover:ring-foreground/15 focus-visible:ring-ring/50 relative inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium outline-none transition-shadow hover:ring-3 focus-visible:ring-3";
 
     const makeInitials = () => {
       const span = document.createElement("span");
@@ -136,26 +136,26 @@ const { returnPath = pathname, activeSection } = Astro.props;
     menu.setAttribute("role", "menu");
     menu.hidden = true;
     menu.className =
-      "border-rule-strong bg-paper absolute right-0 z-50 mt-2 w-60 border py-1 shadow-lg";
+      "bg-popover text-popover-foreground absolute right-0 z-50 mt-2 w-60 rounded-lg border p-1 shadow-md";
 
     const identity = document.createElement("div");
-    identity.className = "border-rule border-b px-3 py-2.5";
+    identity.className = "mb-1 border-b px-2 pt-1.5 pb-2";
 
     if (account.name) {
       const nameEl = document.createElement("p");
-      nameEl.className = "text-ink truncate text-sm leading-tight font-medium";
+      nameEl.className = "text-foreground truncate text-sm leading-tight font-medium";
       nameEl.textContent = account.name;
       identity.append(nameEl);
     }
 
     const emailEl = document.createElement("p");
-    emailEl.className = "text-ink-2 mt-0.5 truncate text-xs leading-tight";
+    emailEl.className = "text-muted-foreground mt-0.5 truncate text-xs leading-tight";
     emailEl.textContent = account.email;
     identity.append(emailEl);
     menu.append(identity);
 
     const itemClass =
-      "board-step text-ink hover:bg-paper-2 focus-visible:outline-focus flex w-full items-center px-3 py-2 text-left text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid";
+      "text-foreground hover:bg-accent focus-visible:bg-accent flex w-full items-center rounded-md px-2 py-1.5 text-left text-sm outline-none transition-colors";
 
     const addLink = (href: string, label: string) => {
       const anchor = document.createElement("a");
@@ -172,17 +172,17 @@ const { returnPath = pathname, activeSection } = Astro.props;
     addLink("/settings/billing", "Plan & billing");
 
     const themeDivider = document.createElement("div");
-    themeDivider.className = "border-rule my-1 border-t";
+    themeDivider.className = "bg-border -mx-1 my-1 h-px";
     themeDivider.setAttribute("role", "separator");
     menu.append(themeDivider);
 
     const themeWrap = document.createElement("div");
-    themeWrap.className = "px-3 py-1.5";
+    themeWrap.className = "px-2 py-1.5";
     const themeLabel = document.createElement("p");
-    themeLabel.className = "text-ink-3 mb-1.5 text-[0.6875rem] font-medium tracking-wider uppercase";
+    themeLabel.className = "text-muted-foreground mb-1.5 text-xs font-medium";
     themeLabel.textContent = "Theme";
     const themeGroup = document.createElement("div");
-    themeGroup.className = "grid grid-cols-3 gap-1";
+    themeGroup.className = "bg-muted grid grid-cols-3 gap-0.5 rounded-md p-0.5";
     themeGroup.setAttribute("role", "group");
     themeGroup.setAttribute("aria-label", "Theme");
 
@@ -193,10 +193,10 @@ const { returnPath = pathname, activeSection } = Astro.props;
         const active = item.choice === activeChoice;
         item.el.setAttribute("aria-pressed", String(active));
         item.el.className =
-          "board-step border px-2 py-1 text-xs capitalize " +
+          "rounded-[calc(var(--radius-md)-2px)] px-2 py-1 text-xs capitalize transition-colors " +
           (active
-            ? "border-ink bg-paper-2 text-ink font-medium"
-            : "border-rule text-ink-2 hover:border-rule-strong hover:text-ink");
+            ? "bg-background text-foreground font-medium shadow-xs"
+            : "text-muted-foreground hover:text-foreground");
       }
     };
 
@@ -217,7 +217,7 @@ const { returnPath = pathname, activeSection } = Astro.props;
     menu.append(themeWrap);
 
     const divider = document.createElement("div");
-    divider.className = "border-rule my-1 border-t";
+    divider.className = "bg-border -mx-1 my-1 h-px";
     divider.setAttribute("role", "separator");
     menu.append(divider);
 

@@ -18,14 +18,22 @@ export async function getStaticPaths() {
 }
 
 const { inventory } = Astro.props;
+const totalVehicles = inventory.yards.reduce((sum, yard) => sum + yard.vehicleCount, 0);
 ---
 <PublicLayout mainClass="flex-1" returnPath="/">
   <SiteHead slot="head" {...homeMetadata(inventory.yards.length)} />
   <script type="application/ld+json" set:html={JSON.stringify(homeStructuredData).replaceAll("<", "\\u003c")} />
-  <section class="shell pt-6 pb-12 sm:pt-8" aria-labelledby="home-title">
-    <div class="pb-5">
-      <h1 id="home-title" class="text-[clamp(1.75rem,1.6vw+1rem,2.5rem)] leading-[1.04] font-medium">Search {inventory.yards.length.toLocaleString("en-US")} salvage yards at once</h1>
-      <p class="text-ink-2 text-lead mt-2">Year, make, model, or VIN across every yard on this map.</p>
+  <section class="shell pt-10 pb-10 sm:pt-16 sm:pb-14" aria-labelledby="home-title">
+    <div class="mx-auto flex max-w-2xl flex-col items-center gap-4 text-center">
+      <h1
+        id="home-title"
+        class="text-3xl leading-tight font-semibold tracking-tight sm:text-5xl"
+      >
+        Search every salvage yard at once
+      </h1>
+      <p class="text-muted-foreground max-w-xl text-base leading-relaxed text-pretty sm:text-lg">
+        <span class="text-foreground font-medium tabular-nums">{totalVehicles.toLocaleString("en-US")}</span> donor vehicles across <span class="text-foreground font-medium tabular-nums">{inventory.yards.length.toLocaleString("en-US")}</span> yards, from LKQ and Pick-n-Pull to the local regionals. Rechecked daily.
+      </p>
     </div>
     <script>
       import { startBuyerTelemetry } from "../telemetry/buyer-browser.ts";
@@ -34,12 +42,16 @@ const { inventory } = Astro.props;
 
       if (token) startBuyerTelemetry(token, "/");
     </script>
-    <HomeSearchHero client:load />
-    <div class="mt-4"><YardMapSection yards={inventory.yards} layout="home" /></div>
+    <div class="mx-auto mt-7 max-w-xl">
+      <HomeSearchHero client:load />
+    </div>
   </section>
   <RecentVehicles vehicles={inventory.recentVehicles} client:load />
-  <HomeStateIndex regions={inventory.regions} chains={inventory.chains} />
-  <HomeFaq />
+  <section class="shell py-10 sm:py-14" aria-label="Salvage yard map">
+    <YardMapSection yards={inventory.yards} layout="home" />
+  </section>
   <HomePricing />
+  <HomeFaq />
+  <HomeStateIndex regions={inventory.regions} chains={inventory.chains} />
   <HomeClosingCta />
 </PublicLayout>
