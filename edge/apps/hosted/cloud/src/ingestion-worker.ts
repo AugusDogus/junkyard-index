@@ -8,6 +8,12 @@ import type { SqlClient } from "effect/sql";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
 import {
+  DEFAULT_BETTER_STACK_STATUS_PAGE_ID,
+  parseBetterStackProviders,
+  reportBetterStackProvider,
+  type ProviderReportState,
+} from "./ingestion/better-stack-providers.ts";
+import {
   runSourceDailyIngestion,
   type ProgressCheckpointStore,
 } from "./ingestion/census-driver.ts";
@@ -61,6 +67,9 @@ const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
 const containerUrl = Config.option(Config.NonEmptyString("INGESTION_CONTAINER_URL"));
 const containerSecret = Config.option(Config.Redacted("INGESTION_CONTAINER_SECRET"));
 const enabledSourcesEnv = Config.option(Config.String("INGESTION_ENABLED_SOURCES"));
+const betterStackProvidersEnv = Config.option(Config.Redacted("BETTERSTACK_PROVIDERS"));
+const betterStackApiTokenEnv = Config.option(Config.Redacted("BETTERSTACK_API_TOKEN"));
+const betterStackStatusPageIdEnv = Config.option(Config.Int("BETTERSTACK_STATUS_PAGE_ID"));
 
 const RunRequest = Schema.Struct({
   day: Schema.optionalKey(IngestionDay),
@@ -106,6 +115,10 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
   ) => Effect.Effect<{ readonly status: number; readonly text: string }>,
   saveHandoff: (snapshot: HandoffSnapshot) => Effect.Effect<void>,
   progressStore: ProgressCheckpointStore,
+  reportProviderStatus: (
+    source: IngestionSource,
+    state: ProviderReportState,
+  ) => Effect.Effect<void>,
 ) {
   const baseUrl = yield* containerUrl;
   const secret = yield* containerSecret;
@@ -184,6 +197,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
             deadlineMs: passDeadlineMs,
             progressStore,
             onPublished: saveHandoff,
+            onProviderStatus: (state) => reportProviderStatus(source, state),
           }).pipe(
             Effect.provide(database),
             Effect.catchCause((cause) => {
@@ -234,6 +248,9 @@ export default DailyIngestion.make(
     const url = yield* containerUrl.pipe(Effect.orDie);
     const sec = yield* containerSecret.pipe(Effect.orDie);
     const enabled = yield* enabledSourcesEnv.pipe(Effect.orDie);
+    const bsProviders = yield* betterStackProvidersEnv.pipe(Effect.orDie);
+    const bsApiToken = yield* betterStackApiTokenEnv.pipe(Effect.orDie);
+    const bsStatusPageId = yield* betterStackStatusPageIdEnv.pipe(Effect.orDie);
 
     if (Option.isSome(op)) env.INGESTION_OPERATOR_KEY = Redacted.value(op.value);
 
@@ -242,6 +259,13 @@ export default DailyIngestion.make(
     if (Option.isSome(sec)) env.INGESTION_CONTAINER_SECRET = Redacted.value(sec.value);
 
     if (Option.isSome(enabled)) env.INGESTION_ENABLED_SOURCES = enabled.value;
+
+    if (Option.isSome(bsProviders)) env.BETTERSTACK_PROVIDERS = Redacted.value(bsProviders.value);
+
+    if (Option.isSome(bsApiToken)) env.BETTERSTACK_API_TOKEN = Redacted.value(bsApiToken.value);
+
+    if (Option.isSome(bsStatusPageId))
+      env.BETTERSTACK_STATUS_PAGE_ID = String(bsStatusPageId.value);
 
     return {
       name: "junkyard-index-daily-ingestion",
@@ -307,6 +331,34 @@ export default DailyIngestion.make(
           ),
         );
 
+    const reportProviderStatus = (source: IngestionSource, state: ProviderReportState) =>
+      Effect.gen(function* () {
+        const rawProviders = yield* betterStackProvidersEnv;
+
+        if (Option.isNone(rawProviders)) return;
+
+        const providers = yield* parseBetterStackProviders(Redacted.value(rawProviders.value));
+        const rawToken = yield* betterStackApiTokenEnv;
+        const pageId = yield* betterStackStatusPageIdEnv;
+
+        yield* reportBetterStackProvider({
+          providers,
+          apiToken: Option.isSome(rawToken) ? Redacted.value(rawToken.value) : undefined,
+          statusPageId: Option.getOrElse(pageId, () => DEFAULT_BETTER_STACK_STATUS_PAGE_ID),
+          source,
+          state,
+        });
+      }).pipe(
+        Effect.tapCause((cause) =>
+          Effect.logWarning("Better Stack provider status report failed", {
+            source,
+            state,
+            cause: Cause.pretty(cause),
+          }),
+        ),
+        Effect.ignore,
+      );
+
     yield* Cloudflare.Workers.cron(passCron, ({ scheduledTime }) =>
       Effect.gen(function* () {
         const day = utcDay(Number(scheduledTime));
@@ -317,6 +369,7 @@ export default DailyIngestion.make(
           callContainer,
           saveHandoff,
           progressStore,
+          reportProviderStatus,
         );
 
         yield* Effect.logInfo("Daily ingestion cron tick", result);
@@ -398,6 +451,7 @@ export default DailyIngestion.make(
             callContainer,
             saveHandoff,
             progressStore,
+            reportProviderStatus,
           );
 
           return yield* HttpServerResponse.json(result, {

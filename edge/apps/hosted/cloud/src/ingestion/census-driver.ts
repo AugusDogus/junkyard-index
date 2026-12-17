@@ -29,6 +29,7 @@ import {
   syncDayPublished,
 } from "./day-store.ts";
 import { CHECKPOINT_RESUME_ERROR, formatCheckpointCooldownError } from "./schedule.ts";
+import type { ProviderReportState } from "./better-stack-providers.ts";
 
 export interface ProgressCheckpointStore {
   readonly load: (
@@ -130,6 +131,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly deadlineMs?: number;
   readonly progressStore?: ProgressCheckpointStore;
   readonly onPublished?: (snapshot: HandoffSnapshot) => Effect.Effect<void>;
+  readonly onProviderStatus?: (state: ProviderReportState) => Effect.Effect<void>;
 }) {
   const { source, day, runId, runner, deadlineMs, progressStore } = params;
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
@@ -179,6 +181,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     const validationRejected = status === "rejected";
     yield* recordAttemptStop({ source, day, runId, completedAt, validationRejected, error });
 
+    if (params.onProviderStatus && !options?.preserveCheckpoint)
+      yield* params.onProviderStatus("retrying");
+
     return { source, day, runId, status, error } satisfies SourceRunOutcome;
   });
 
@@ -218,6 +223,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     yield* recordAttemptPublished({ source, day, runId, completedAt });
 
     if (progressStore) yield* progressStore.clear(day, source);
+
+    if (params.onProviderStatus) yield* params.onProviderStatus("published");
 
     return {
       source,
@@ -636,6 +643,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       observedVins,
     });
   }
+
+  if (params.onProviderStatus) yield* params.onProviderStatus("published");
 
   return {
     source,
