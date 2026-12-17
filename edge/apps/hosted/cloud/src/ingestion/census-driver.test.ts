@@ -1054,3 +1054,125 @@ test("multi-slice batchContinuation responses drain and publish cleanly even wit
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("onProviderStatus reports published on completion, retrying on failure, and skips checkpoint pauses", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+
+      const day = new Date().toISOString().slice(0, 10);
+      const nowIso = new Date().toISOString();
+
+      const reported: string[] = [];
+
+      // 1. Cooldown checkpoint pause must NOT report retrying.
+      const saved = new Map<string, unknown>();
+
+      const pauseOutcome = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "bs-pause-1",
+        runner: containerChunkRunner(() =>
+          Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              source: "aero",
+              status: "paused",
+              terminal: false,
+              cursor: { page: 1 },
+              retryAfterMs: 300_000,
+              pagesProcessed: 1,
+              raw: 10,
+              processed: 10,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [],
+              yards: [],
+              observedVins: [],
+              errors: [],
+            }),
+          }),
+        ),
+        progressStore: {
+          load: () => Effect.succeed(null),
+          save: (cp) => Effect.sync(() => void saved.set(cp.source, cp)),
+          clear: () => Effect.void,
+        },
+        onProviderStatus: (state) => Effect.sync(() => void reported.push(state)),
+      });
+
+      expect(pauseOutcome.status).toBe("held");
+      expect(reported).toEqual([]);
+      expect(saved.has("aero")).toBe(true);
+
+      // 2. Real failure reports retrying.
+      yield* seedSourceCensusBaseline({
+        source: "budget",
+        runId: "seed-bs-2",
+        sha256: "b".repeat(64),
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 50,
+        yards: [{ code: "BUD1", accepted: 50 }],
+      });
+
+      const failOutcome = yield* runSourceDailyIngestion({
+        source: "budget",
+        day,
+        runId: "bs-fail-1",
+        runner: containerChunkRunner(() =>
+          Effect.succeed({ status: 500, text: JSON.stringify({ error: "boom" }) }),
+        ),
+        onProviderStatus: (state) => Effect.sync(() => void reported.push(`budget:${state}`)),
+      });
+
+      expect(failOutcome.status).toBe("held");
+      expect(reported).toEqual(["budget:retrying"]);
+
+      // 3. Accepted publication reports published.
+      const chazYard = makeYard("chaz", "CHAZ1", "Chaz Yard");
+
+      const vehicles = Array.from({ length: 1000 }, (_, i) =>
+        makeVehicle("chaz", chazYard.code, i + 1, nowIso),
+      );
+
+      yield* seedSourceCensusBaseline({
+        source: "chaz",
+        runId: "seed-bs-3",
+        sha256: "c".repeat(64),
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 1000,
+        yards: [{ code: chazYard.code, accepted: 1000 }],
+      });
+
+      const pubOutcome = yield* runSourceDailyIngestion({
+        source: "chaz",
+        day,
+        runId: "bs-pub-1",
+        runner: containerChunkRunner(() =>
+          Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              source: "chaz",
+              status: "complete",
+              terminal: true,
+              cursor: { page: 1 },
+              pagesProcessed: 1,
+              raw: 1000,
+              processed: 1000,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles,
+              yards: [chazYard],
+              observedVins: vehicles.map((v) => ({ vin: v.vin, locationCode: chazYard.code })),
+              errors: [],
+            }),
+          }),
+        ),
+        onProviderStatus: (state) => Effect.sync(() => void reported.push(`chaz:${state}`)),
+      });
+
+      expect(pubOutcome).toMatchObject({ status: "published", accepted: 1000 });
+      expect(reported).toEqual(["budget:retrying", "chaz:published"]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
