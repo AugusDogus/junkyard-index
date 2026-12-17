@@ -21,7 +21,14 @@ export type YardMarkerTween = { from: number; to: number; start: number };
 /** The 2D canvas calls the markers draw with. */
 export type YardMarkerContext = Pick<
   CanvasRenderingContext2D,
-  "beginPath" | "arc" | "fill" | "stroke" | "fillStyle" | "strokeStyle" | "lineWidth"
+  | "beginPath"
+  | "arc"
+  | "fill"
+  | "stroke"
+  | "fillStyle"
+  | "strokeStyle"
+  | "lineWidth"
+  | "globalAlpha"
 >;
 
 /** One marker as drawn: its center and diameter, in CSS pixels. */
@@ -32,6 +39,8 @@ export type YardMarkerLook = {
   /** The hover or selection scale; the edges grow with it. */
   emphasis: number;
   selected: boolean;
+  /** Under the mouse; ringed so it reads before a click. */
+  hovered: boolean;
 };
 
 /** One frame of every marker, from Pigeon's live view. */
@@ -59,11 +68,35 @@ const easeOut = (t: number) => 1 - (1 - t) ** 3;
 
 /**
  * A filled circle with a 1px paper halo, so neighbors stay apart where they
- * overlap. The open yard takes the accent fill and a 2px ring 2px outside
- * it. The only function that knows the marker's shape.
+ * overlap. A hovered yard gets a thin ring; the open yard a soft beacon and
+ * a 2px ring, so both read on grey tiles without colour. The only function
+ * that knows the marker's shape.
  */
 function drawMarker(context: YardMarkerContext, look: YardMarkerLook, colors: YardMarkerColors) {
   const radius = look.size / 2;
+
+  if (look.selected) {
+    context.globalAlpha = 0.16;
+    context.fillStyle = colors.signal;
+    context.beginPath();
+    context.arc(look.x, look.y, radius + 9 * look.emphasis, 0, 2 * Math.PI);
+    context.fill();
+    context.globalAlpha = 1;
+  }
+
+  if (look.selected || look.hovered) {
+    // A paper gap between the dot and its ring keeps the ring crisp.
+    context.fillStyle = colors.paper;
+    context.beginPath();
+    context.arc(look.x, look.y, radius + 4 * look.emphasis, 0, 2 * Math.PI);
+    context.fill();
+    context.strokeStyle = look.selected ? colors.signal : colors.ink;
+    context.lineWidth = (look.selected ? 2 : 1.5) * look.emphasis;
+    context.beginPath();
+    context.arc(look.x, look.y, radius + 3 * look.emphasis, 0, 2 * Math.PI);
+    context.stroke();
+  }
+
   context.fillStyle = colors.paper;
   context.beginPath();
   context.arc(look.x, look.y, radius, 0, 2 * Math.PI);
@@ -72,14 +105,6 @@ function drawMarker(context: YardMarkerContext, look: YardMarkerLook, colors: Ya
   context.beginPath();
   context.arc(look.x, look.y, Math.max(0, radius - look.emphasis), 0, 2 * Math.PI);
   context.fill();
-
-  if (look.selected) {
-    context.strokeStyle = colors.signal;
-    context.lineWidth = 2 * look.emphasis;
-    context.beginPath();
-    context.arc(look.x, look.y, radius + 3 * look.emphasis, 0, 2 * Math.PI);
-    context.stroke();
-  }
 }
 
 /**
@@ -121,9 +146,10 @@ function frame(
     }
 
     const selected = marker.key === view.selectedKey;
+    const hovered = !selected && marker.key === view.hoveredKey;
     // The open yard stands out at full size among dots.
     const base = view.sizes[index] === "dot" && !selected ? DOT_PX : PIN_PX;
-    const emphasis = selected ? SELECTED_SCALE : marker.key === view.hoveredKey ? HOVER_SCALE : 1;
+    const emphasis = selected ? SELECTED_SCALE : hovered ? HOVER_SCALE : 1;
     const target = base * emphasis;
     const known = tweens.get(marker.key);
     const tween = known ?? { from: target, to: target, start: 0 };
@@ -143,7 +169,7 @@ function frame(
       if (progress < 1) animating = true;
     }
 
-    stamp({ x: snap(x), y: snap(y), size, emphasis, selected });
+    stamp({ x: snap(x), y: snap(y), size, emphasis, selected, hovered });
   };
 
   // The hovered and then the open yard sit above their neighbors.

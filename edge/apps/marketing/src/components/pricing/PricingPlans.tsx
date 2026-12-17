@@ -1,6 +1,7 @@
+import "./pricing-plans.css";
 import { Check } from "lucide-react";
 import { Effect, Schema } from "effect";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BillingOverview,
   planAction,
@@ -18,6 +19,7 @@ import { Button, buttonVariants } from "../ui/button.tsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../ui/card.tsx";
 import { Separator } from "../ui/separator.tsx";
 import { Tabs, TabsList, TabsTrigger } from "../ui/tabs.tsx";
+import { useInView } from "../landing/use-in-view.ts";
 import { cn } from "cn";
 
 const viewerUrl = "/api/dashboard/viewer";
@@ -78,6 +80,37 @@ const readViewer: Effect.Effect<PricingViewer, Error> = Effect.tryPromise({
 
 type SourcePage = "home" | "pricing";
 
+/**
+ * The featured plan's animated frame (pricing-plans.css). The light runs
+ * only while the card is on screen, and not at all with reduced motion.
+ */
+function FeaturedFrame({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const inView = useInView(ref);
+
+  return (
+    <div
+      ref={ref}
+      className="pricing-plan-frame relative isolate h-full p-px"
+      data-animated={inView}
+    >
+      <div
+        className="pricing-plan-glow pointer-events-none absolute -inset-1.5 -z-10 overflow-hidden"
+        aria-hidden="true"
+      >
+        <div className="pricing-plan-border-beam absolute -inset-full" />
+      </div>
+      <div
+        className="pricing-plan-beam-clip pointer-events-none absolute inset-0 overflow-hidden"
+        aria-hidden="true"
+      >
+        <div className="pricing-plan-border-beam absolute -inset-full" />
+      </div>
+      {children}
+    </div>
+  );
+}
+
 function PlanCard({
   tier,
   interval,
@@ -95,8 +128,8 @@ function PlanCard({
   const action = planAction(viewer, tier, interval);
   const Heading = sourcePage === "home" ? "h3" : "h2";
 
-  return (
-    <Card className={cn("h-full gap-6 py-6", featured && "ring-2 ring-primary")}>
+  const card = (
+    <Card className={cn("h-full gap-6 py-6", featured && "relative ring-0")}>
       <CardHeader className="px-6">
         <div className="flex items-center justify-between gap-2">
           <CardTitle>
@@ -151,6 +184,8 @@ function PlanCard({
       </CardContent>
     </Card>
   );
+
+  return featured ? <FeaturedFrame>{card}</FeaturedFrame> : card;
 }
 
 export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage }) {

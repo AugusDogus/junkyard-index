@@ -841,6 +841,22 @@ async function runCase(
       return route.fulfill({ contentType: "image/svg+xml", body });
     }
 
+    // The footer's live status chip reads the public status page.
+    if (url.origin === "https://status.junkyardindex.com" && url.pathname === "/index.json") {
+      return route.fulfill({
+        json: {
+          included: [
+            { type: "status_page_section", id: "1", attributes: { position: 0 } },
+            {
+              type: "status_page_resource",
+              attributes: { status_page_section_id: 1, status: "operational" },
+            },
+          ],
+        },
+        headers: { "access-control-allow-origin": "*" },
+      });
+    }
+
     if (url.origin !== ORIGIN) return route.abort();
 
     if (

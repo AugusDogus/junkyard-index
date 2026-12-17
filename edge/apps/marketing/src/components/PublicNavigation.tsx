@@ -9,6 +9,7 @@ import {
   type InitialAccountSlot,
   type ThemeChoice,
 } from "./header-account.ts";
+import { SiteStatus, statusPageUrl } from "./status/site-status.ts";
 
 const links = [
   ["/junkyards", "Junkyards"],
@@ -382,6 +383,48 @@ export function PublicHeader({
   );
 }
 
+/**
+ * The footer's link to the status page. It renders the neutral "System
+ * status" and fills in the live state after load (`data-status`), so cached
+ * pages never show a stale outage: hydrated, from its own effect; on static
+ * Astro pages, from PublicFooter.astro's script.
+ */
+function StatusChip() {
+  const [status, setStatus] = useState<SiteStatus>("unknown");
+
+  useEffect(() => {
+    let cancelled = false;
+    void SiteStatus.load(AbortSignal.timeout(3000)).then((next) => {
+      if (!cancelled) setStatus(next);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return (
+    <a
+      data-status-chip=""
+      data-status={status}
+      href={statusPageUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="group/status border-border bg-card hover:bg-muted text-foreground focus-visible:outline-ring mt-3 inline-flex h-8 w-fit items-center gap-2 rounded-full border pr-2.5 pl-3 text-xs font-medium shadow-xs transition-colors outline-none focus-visible:outline-2 focus-visible:outline-offset-2"
+    >
+      <span
+        aria-hidden="true"
+        className="bg-muted-foreground/50 size-2 shrink-0 rounded-full transition-colors group-data-[status=degraded]/status:bg-amber-500 group-data-[status=degraded]/status:shadow-[0_0_0_3px_--alpha(var(--color-amber-500)/20%)] group-data-[status=downtime]/status:bg-red-500 group-data-[status=downtime]/status:shadow-[0_0_0_3px_--alpha(var(--color-red-500)/20%)] group-data-[status=operational]/status:bg-emerald-500 group-data-[status=operational]/status:shadow-[0_0_0_3px_--alpha(var(--color-emerald-500)/20%)]"
+      />
+      <span data-status-label="">{SiteStatus.label(status)}</span>
+      <span className="text-muted-foreground -ml-0.5" aria-hidden="true">
+        ↗
+      </span>
+      <span className="sr-only">(opens in a new tab)</span>
+    </a>
+  );
+}
+
 export function PublicFooter() {
   return (
     <footer className="bg-background border-t">
@@ -393,14 +436,7 @@ export function PublicFooter() {
           <p className="text-muted-foreground max-w-[32ch] text-sm text-pretty">
             Live donor vehicle inventory from salvage yards across North America.
           </p>
-          <a
-            href="https://status.junkyardindex.com"
-            target="_blank"
-            rel="noopener noreferrer"
-            className={linkClass + " text-sm"}
-          >
-            System status
-          </a>
+          <StatusChip />
         </div>
         <div className="lg:col-span-8">
           <nav aria-label="Footer" className="grid grid-cols-2 gap-x-8 gap-y-8 sm:grid-cols-3">

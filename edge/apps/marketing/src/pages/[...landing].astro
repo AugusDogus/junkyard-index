@@ -25,21 +25,14 @@ const totalVehicles = inventory.yards.reduce((sum, yard) => sum + yard.vehicleCo
   <script type="application/ld+json" set:html={JSON.stringify(homeStructuredData).replaceAll("<", "\\u003c")} />
   <section class="shell pt-10 pb-10 sm:pt-16 sm:pb-14" aria-labelledby="home-title">
     <div class="mx-auto flex max-w-2xl flex-col items-center gap-4 text-center">
-      <div class="bg-secondary text-secondary-foreground inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs font-medium">
-        <span><span class="tabular-nums">{inventory.yards.length.toLocaleString("en-US")}</span> yards</span>
-        <span aria-hidden="true">·</span>
-        <span><span class="tabular-nums">{Math.floor(totalVehicles / 1000).toLocaleString("en-US")}k+</span> live vehicles</span>
-        <span aria-hidden="true">·</span>
-        <span>updated daily</span>
-      </div>
       <h1
         id="home-title"
         class="text-3xl leading-tight font-semibold tracking-tight sm:text-5xl"
       >
         Search every salvage yard at once
       </h1>
-      <p class="text-muted-foreground max-w-[48ch] text-base leading-relaxed sm:text-lg">
-        Live donor inventory across LKQ, Pull-A-Part, Pick-n-Pull, and regional yards.
+      <p class="text-muted-foreground max-w-[50ch] text-base leading-relaxed text-pretty sm:text-lg">
+        <span class="text-foreground font-medium tabular-nums">{totalVehicles.toLocaleString("en-US")}</span> donor vehicles across <span class="text-foreground font-medium tabular-nums">{inventory.yards.length.toLocaleString("en-US")}</span> yards, from LKQ and Pick-n-Pull to the local regionals. Rechecked daily.
       </p>
     </div>
     <script>

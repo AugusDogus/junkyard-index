@@ -4,15 +4,19 @@ import { YardLinks } from "./YardLinks.tsx";
 import type { MapYard } from "./yard-map-data.ts";
 import { YardPath } from "@junkyard-index/inventory/yard-path";
 import { classes as cn } from "./map-classes.ts";
+import { formatYardDistance, type YardLocation } from "./yard-directory.ts";
 
 export const YardDirectory = memo(function YardDirectory({
   yards,
   selected,
   onSelect,
+  location,
 }: {
   yards: readonly MapYard[];
   selected: MapYard | null;
   onSelect: (yard: MapYard) => void;
+  /** Where distances are measured from; none hides them. */
+  location: YardLocation | null;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
@@ -32,7 +36,7 @@ export const YardDirectory = memo(function YardDirectory({
 
       return yard ? YardPath.key(yard) : index;
     },
-    estimateSize: () => 132,
+    estimateSize: () => 96,
     initialRect: { width: 360, height: 256 },
     overscan: 3,
     // Keep the active row mounted, including its contact links and focus.
@@ -75,8 +79,8 @@ export const YardDirectory = memo(function YardDirectory({
       }}
     >
       {yards.length === 0 ? (
-        <p className="text-ink-2 p-5 text-sm">
-          No matching yards. Try another city or state abbreviation.
+        <p className="text-muted-foreground p-5 text-sm text-pretty">
+          No yards match. Try a city, a state abbreviation like TX, or a chain like LKQ.
         </p>
       ) : (
         <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
@@ -85,6 +89,8 @@ export const YardDirectory = memo(function YardDirectory({
 
             if (!yard) return null;
             const active = item.index === activeIndex;
+            const isSelected = selected === yard;
+            const distance = formatYardDistance(location, yard);
 
             return (
               <div
@@ -97,11 +103,11 @@ export const YardDirectory = memo(function YardDirectory({
                 style={{ transform: `translateY(${item.start}px)` }}
                 onFocusCapture={() => setFocusedKey(YardPath.key(yard))}
                 className={cn(
-                  "board-step border-rule hover:bg-paper-2 focus-within:bg-paper-2 absolute top-0 left-0 w-full min-w-0 border-b",
-                  // The chosen row: a surface that differs at night and an ink bar, so
-                  // it reads without its accent colour.
-                  selected === yard &&
-                    "bg-accent hover:bg-accent focus-within:bg-accent shadow-[inset_3px_0_0_var(--color-ink)]",
+                  "border-border hover:bg-muted/60 focus-within:bg-muted/60 absolute top-0 left-0 w-full min-w-0 border-b transition-colors",
+                  // The chosen row: a tinted surface and a bar at its edge, so it
+                  // reads without colour.
+                  isSelected &&
+                    "bg-muted hover:bg-muted focus-within:bg-muted shadow-[inset_3px_0_0_var(--color-foreground)]",
                 )}
               >
                 <button
@@ -109,31 +115,40 @@ export const YardDirectory = memo(function YardDirectory({
                   type="button"
                   tabIndex={active ? 0 : -1}
                   onClick={() => onSelect(yard)}
-                  aria-pressed={selected === yard}
-                  className="focus-visible:after:outline-focus block w-full px-4 pt-3 pb-1 text-left outline-none after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-solid"
+                  aria-pressed={isSelected}
+                  className="focus-visible:after:outline-ring block w-full px-4 pt-3 pb-2 text-left outline-none after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-solid"
                 >
-                  <span className="block min-w-0">
-                    <span className="flex items-baseline justify-between gap-2">
-                      <span
-                        className={cn(
-                          "min-w-0 truncate text-sm font-medium",
-                          selected === yard && "text-foreground",
-                        )}
-                        title={yard.name}
-                      >
-                        {yard.name}
-                      </span>
-                      <span className="bg-secondary text-secondary-foreground shrink-0 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap tabular-nums">
-                        {yard.vehicleCount.toLocaleString("en-US")}
-                      </span>
+                  <span className="flex items-baseline justify-between gap-3">
+                    <span
+                      className="text-foreground min-w-0 truncate text-sm font-medium"
+                      title={yard.name}
+                    >
+                      {yard.name}
                     </span>
-                    <span className="text-muted-foreground mt-0.5 block truncate text-xs">
-                      {yard.city}, {yard.state}
+                    <span className="text-foreground shrink-0 text-xs font-medium whitespace-nowrap tabular-nums">
+                      {yard.vehicleCount.toLocaleString("en-US")}
+                      <span className="text-muted-foreground font-normal">
+                        {yard.vehicleCount === 1 ? " vehicle" : " vehicles"}
+                      </span>
                     </span>
                   </span>
+                  <span className="text-muted-foreground mt-0.5 flex min-w-0 items-center gap-1.5 text-xs">
+                    <span className="truncate">
+                      {yard.city}, {yard.state}
+                    </span>
+                    {distance && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-foreground/80 shrink-0 tabular-nums">
+                          {distance}
+                          <span className="sr-only"> away</span>
+                        </span>
+                      </>
+                    )}
+                  </span>
                 </button>
-                <div className="px-4 pb-2">
-                  <YardLinks yard={yard} tabIndex={active ? 0 : -1} />
+                <div className="px-4 pb-2.5">
+                  <YardLinks yard={yard} tabIndex={active ? 0 : -1} variant="compact" />
                 </div>
               </div>
             );

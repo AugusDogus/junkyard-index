@@ -24,15 +24,15 @@ export function hasMapCoordinates(location: YardLocation) {
 }
 
 /**
- * Below this width, the map frames the lower 48 for phones. The map's
- * `@max-[640px]` container query must match it.
+ * Below this width, the map keeps its right edge for the controls. The
+ * map's `@max-[640px]` container query must match it.
  */
 const NARROW_WIDTH = 640;
 
 // The zoom and fullscreen buttons' column at the map's right edge.
 const NARROW_CONTROLS = 56;
 
-/** Whether a map this wide frames the lower 48 instead of every yard. */
+/** Whether a map this wide keeps its right edge for the controls. */
 function isNarrowYardMap(width: number): boolean {
   return width < NARROW_WIDTH;
 }
@@ -43,23 +43,46 @@ function yardMapControlsInset(width: number): number {
 }
 
 /**
- * The projected area the overview frames. Wide maps fit every yard; narrow
- * maps fit the lower 48 and Canada and leave Alaska and Hawaii, far to the
- * west, to panning, so the dense East is not squeezed into a corner.
+ * What the overview frames. `lower48` fits the contiguous US and southern
+ * Canada and leaves Alaska and Hawaii, far to the west, to panning, so the
+ * dense East is not squeezed into a corner. `all` fits every yard. `matches`
+ * fits only the given yards, for a filtered map; with none it falls back to
+ * `lower48`.
  */
-export function getYardMapBounds(locations: readonly YardLocation[], narrow = false) {
-  const points = locations.flatMap((location) =>
-    hasMapCoordinates(location) && (!narrow || location.lng >= -130)
-      ? [projectYardLocation(location)]
-      : [],
+export type YardMapFrame = "lower48" | "all" | "matches";
+
+/** Whether a location falls in the area the `lower48` overview frames. */
+export function isLower48(location: YardLocation): boolean {
+  return location.lng >= -130 && location.lat >= 23;
+}
+
+/** Projected units kept around a `matches` frame, so lone pins are not at the edge. */
+const MATCHES_PADDING = 1.5;
+
+/** The projected area the overview frames (see `YardMapFrame`). */
+export function getYardMapBounds(
+  locations: readonly YardLocation[],
+  frame: YardMapFrame = "lower48",
+) {
+  const valid = locations.filter(hasMapCoordinates);
+  const scope = frame === "matches" && valid.length === 0 ? "lower48" : frame;
+
+  const points = valid.flatMap((location) =>
+    scope !== "lower48" || isLower48(location) ? [projectYardLocation(location)] : [],
   );
 
-  const northwest = projectYardLocation(narrow ? { lat: 49, lng: -124 } : { lat: 55, lng: -125 });
-  const southeast = projectYardLocation(narrow ? { lat: 25, lng: -67 } : { lat: 25, lng: -70 });
-  const left = Math.min(northwest.x, ...points.map((point) => point.x)) - 1;
-  const top = Math.min(northwest.y, ...points.map((point) => point.y)) - 1;
-  const right = Math.max(southeast.x, ...points.map((point) => point.x)) + 1;
-  const bottom = Math.max(southeast.y, ...points.map((point) => point.y)) + 1;
+  // `matches` frames only its yards; the others always include the lower 48.
+  const base =
+    scope === "matches"
+      ? []
+      : [projectYardLocation({ lat: 49, lng: -124 }), projectYardLocation({ lat: 25, lng: -67 })];
+
+  const all = [...base, ...points];
+  const padding = scope === "matches" ? MATCHES_PADDING : 1;
+  const left = Math.min(...all.map((point) => point.x)) - padding;
+  const top = Math.min(...all.map((point) => point.y)) - padding;
+  const right = Math.max(...all.map((point) => point.x)) + padding;
+  const bottom = Math.max(...all.map((point) => point.y)) + padding;
 
   return { left, top, width: right - left, height: bottom - top };
 }
@@ -69,7 +92,8 @@ export type YardMapFitCss = { scale: string; x: string; y: string };
 
 /**
  * CSS that makes a map drawn at `drawn`, the view for a guessed size, show
- * the narrow or wide overview `getYardMapView` gives the map's real size.
+ * the overview `getYardMapView` gives the map's real size, with or without
+ * the narrow map's controls column.
  * It reads that size from the container (`--yard-map-width` and
  * `--yard-map-height`, from `cqw` and `cqh` in globals.css), so it is right
  * before any script measures it. The offset applies after the scale.
@@ -78,8 +102,9 @@ export function getYardMapFitCss(
   locations: readonly YardLocation[],
   drawn: YardMapView,
   narrow: boolean,
+  frame: YardMapFrame = "lower48",
 ): YardMapFitCss {
-  const bounds = getYardMapBounds(locations, narrow);
+  const bounds = getYardMapBounds(locations, frame);
   const controls = narrow ? NARROW_CONTROLS : 0;
   // Pixels per projected unit, as getYardMapView's clamped zoom gives them.
   // tan(atan2(a, b)) is a / b as a plain number. Dividing one length by
@@ -105,20 +130,23 @@ export function getYardMapFitCss(
 
 export type YardMapView = { center: [number, number]; zoom: number };
 
+/** The closest an overview zooms: a filtered map of one yard shows its town. */
+const MAX_OVERVIEW_ZOOM = { lower48: 7, all: 7, matches: 10 } as const;
+
 export function getYardMapView(
   locations: readonly YardLocation[],
   width: number,
   height: number,
+  frame: YardMapFrame = "lower48",
 ): YardMapView {
-  const narrow = isNarrowYardMap(width);
-  const bounds = getYardMapBounds(locations, narrow);
+  const bounds = getYardMapBounds(locations, frame);
   const controls = yardMapControlsInset(width);
 
   // Pigeon uses a 256px world at zoom 0. Reserve 16px around the pins.
   const zoom = Math.max(
     1,
     Math.min(
-      7,
+      MAX_OVERVIEW_ZOOM[frame],
       2 +
         Math.log2(
           Math.min(
