@@ -10,6 +10,8 @@ type EnvMap = typeof DeployEnv.Type;
 
 const PREVIEW_STRIPPED_KEYS = new Set([
   "ADMIN_USER_IDS",
+  "JUNKYARD_DEPLOY_ENV_JSON",
+  "JUNKYARD_STRIPE_BILLING",
   "JUNKYARD_PRODUCTION_WRITES",
   "JUNKYARD_CUSTOMER_ALERTS_ENABLED",
   "PARALLEL_ALERT_TEST_INBOX_CRON_ENABLED",
@@ -40,12 +42,14 @@ const PREVIEW_STRIPPED_KEYS = new Set([
 ]);
 
 const OPTIONAL_ENV_OVERRIDES = [
+  "JUNKYARD_STRIPE_BILLING",
   "BETTERSTACK_PROVIDERS",
   "BETTERSTACK_API_TOKEN",
   "BETTERSTACK_STATUS_PAGE_ID",
 ] as const;
 
-const SENSITIVE_KEY = /(?:SECRET|TOKEN|PASSWORD|KEY|DATABASE_URL|DSN|BETTERSTACK_PROVIDERS)/iu;
+const SENSITIVE_KEY =
+  /(?:SECRET|TOKEN|PASSWORD|KEY|DATABASE_URL|DSN|BETTERSTACK_PROVIDERS|STRIPE_BILLING)/iu;
 
 function loadDeployEnv(): EnvMap {
   const raw = process.env.JUNKYARD_DEPLOY_ENV_JSON;
@@ -96,17 +100,15 @@ function runAlchemy(args: readonly string[], env: NodeJS.ProcessEnv) {
   }
 }
 
-function previewEnv(base: EnvMap): EnvMap {
-  const out: Record<string, string> = {};
+function previewEnv(base: EnvMap): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...process.env, ...base };
 
-  for (const [key, value] of Object.entries(base)) {
-    if (!PREVIEW_STRIPPED_KEYS.has(key)) out[key] = value;
-  }
+  for (const key of PREVIEW_STRIPPED_KEYS) delete out[key];
 
   out.PARALLEL_ALERT_TEST_INBOX_CRON_ENABLED = "false";
   out.JUNKYARD_TELEMETRY_ENABLED = "false";
 
-  return Schema.decodeUnknownSync(DeployEnv)(out);
+  return out;
 }
 
 function writeGithubOutput(key: string, value: string) {
@@ -224,9 +226,11 @@ if (command === "deploy-production") {
     if (!env[key]?.trim()) delete env[key];
   }
 
+  delete env.JUNKYARD_DEPLOY_ENV_JSON;
   runAlchemy(["deploy", "alchemy.run.ts", "--stage", "production", "--yes", "--no-input"], env);
 
   if (process.env.DEPLOY_INGESTION === "true") {
+    delete env.JUNKYARD_STRIPE_BILLING;
     runAlchemy(
       ["deploy", "alchemy.ingestion.ts", "--stage", "production", "--yes", "--no-input"],
       env,
@@ -237,10 +241,7 @@ if (command === "deploy-production") {
     throw new Error(`Expected preview stage like pr-123, got: ${String(stageArg)}`);
   }
 
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...previewEnv(deployEnv),
-  };
+  const env = previewEnv(deployEnv);
 
   runAlchemy(["deploy", "alchemy.run.ts", "--stage", stageArg, "--yes", "--no-input"], env);
 
@@ -258,10 +259,7 @@ if (command === "deploy-production") {
     throw new Error(`Expected preview stage like pr-123, got: ${String(stageArg)}`);
   }
 
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...previewEnv(deployEnv),
-  };
+  const env = previewEnv(deployEnv);
 
   runAlchemy(["destroy", "alchemy.run.ts", "--stage", stageArg, "--yes", "--no-input"], env);
   await cleanupPreviewBuckets(env, stageArg);
