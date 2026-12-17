@@ -81,9 +81,7 @@ function loadDeployEnv(): EnvMap {
   return Schema.decodeUnknownSync(DeployEnv)(env);
 }
 
-function runAlchemy(args: readonly string[], env: NodeJS.ProcessEnv) {
-  const maxAttempts = 3;
-
+function runAlchemy(args: readonly string[], env: NodeJS.ProcessEnv, maxAttempts = 5) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const result = spawnSync("bunx", ["alchemy", ...args], {
       cwd: process.cwd(),
@@ -304,15 +302,30 @@ if (command === "deploy-production") {
   }
 
   const env = previewEnv(deployEnv);
-
-  runAlchemy(["destroy", "alchemy.run.ts", "--stage", stageArg, "--yes", "--no-input"], env);
-  await cleanupPreviewBuckets(env, stageArg);
-
   const psToken = process.env.PLANETSCALE_PREVIEW_TOKEN?.trim();
+  let destroyError: unknown;
+
+  try {
+    runAlchemy(["destroy", "alchemy.run.ts", "--stage", stageArg, "--yes", "--no-input"], env);
+  } catch (error) {
+    destroyError = error;
+  }
+
+  try {
+    await cleanupPreviewBuckets(env, stageArg);
+  } catch (error) {
+    if (!destroyError) destroyError = error;
+  }
 
   if (psToken) {
-    await deletePreviewBranch(psToken, stageArg);
+    try {
+      await deletePreviewBranch(psToken, stageArg);
+    } catch (error) {
+      if (!destroyError) destroyError = error;
+    }
   }
+
+  if (destroyError) throw destroyError;
 } else {
   throw new Error(
     "Usage: bun scripts/ci-deploy.ts <deploy-production|deploy-preview|destroy-preview> [pr-N]",
