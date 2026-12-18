@@ -139,6 +139,7 @@ function PlanCard({
             <Heading className="text-lg font-semibold">{plan.name}</Heading>
           </CardTitle>
           {featured && <Badge>Popular</Badge>}
+          {tier === "full" && <Badge variant="secondary">7-day free trial</Badge>}
         </div>
         <CardDescription className="min-h-10 text-pretty">{plan.description}</CardDescription>
       </CardHeader>

@@ -69,6 +69,7 @@ export const plans = {
     description: "Get notified when a matching vehicle arrives.",
     features: [
       "Everything in Lite",
+      "7-day free trial for new subscribers",
       "New vehicle alerts by email",
       "New vehicle alerts in Discord",
       "Choose alerts for each saved search",
@@ -158,7 +159,7 @@ export function planAction(viewer: PricingViewer, tier: Tier, interval: Interval
 
           return {
             kind: "link",
-            label: "Get " + plans[tier].name,
+            label: tier === "full" ? "Start 7-day free trial" : "Get " + plans[tier].name,
             href: "/subscribe?" + selection,
           };
         }
@@ -208,7 +209,7 @@ export function planAction(viewer: PricingViewer, tier: Tier, interval: Interval
 
       return {
         kind: "link",
-        label: "Get " + plans[tier].name,
+        label: tier === "full" ? "Start 7-day free trial" : "Get " + plans[tier].name,
         href: "/auth/sign-up?returnTo=" + encodeURIComponent("/subscribe?" + selection),
       };
     }

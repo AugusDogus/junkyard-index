@@ -80,12 +80,24 @@ export const checkout = Effect.fnUntraced(function* (
   if (!customer && (yield* polarOverview(user.id, { stripeLive: billing.live })) !== "none")
     return null;
 
+  let priorSubscription = false;
+
+  if (plan.tier === "full") {
+    const sql = yield* SqlClient.SqlClient;
+
+    const priorPolar = yield* sql`SELECT 1 FROM billing.polar_subscription
+      WHERE user_id = ${user.id} LIMIT 1`;
+
+    priorSubscription = priorPolar.length > 0;
+  }
+
   return yield* startStripeCheckout(
     billing,
     user,
     plan,
     customer?.customer_id,
     AuthPage.termsVersion,
+    { priorSubscription },
   );
 });
 

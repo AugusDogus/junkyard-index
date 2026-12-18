@@ -72,7 +72,7 @@ test("signed-in accounts get direct checkout links when free and billing portal 
   });
   expect(planAction({ kind: "account", billing: "none" }, "full", "monthly")).toEqual({
     kind: "link",
-    label: "Get Full",
+    label: "Start 7-day free trial",
     href: "/subscribe?tier=full&interval=monthly",
   });
 
@@ -121,7 +121,7 @@ test("a verified free account reviews its selected plan without signing up again
         expect(planAction(viewer, tier, interval)).toEqual({
           kind: "link",
           href: "/subscribe?tier=" + tier + "&interval=" + interval,
-          label: "Get " + plans[tier].name,
+          label: tier === "full" ? "Start 7-day free trial" : "Get " + plans[tier].name,
         });
     }
 
