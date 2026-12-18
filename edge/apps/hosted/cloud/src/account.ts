@@ -65,9 +65,15 @@ export default Account.make(
       Effect.orDie,
     );
 
-    const resendApiKey = yield* Config.option(Config.Redacted("RESEND_API_KEY")).pipe(Effect.orDie);
+    const nightmailApiKey = yield* Config.option(Config.Redacted("NIGHTMAIL_API_KEY")).pipe(
+      Effect.orDie,
+    );
 
-    const resendFromEmail = yield* Config.option(Config.NonEmptyString("RESEND_FROM_EMAIL")).pipe(
+    const nightmailFromEmail = yield* Config.option(
+      Config.NonEmptyString("NIGHTMAIL_FROM_EMAIL"),
+    ).pipe(Effect.orDie);
+
+    const nightmailBaseUrl = yield* Config.option(Config.NonEmptyString("NIGHTMAIL_BASE_URL")).pipe(
       Effect.orDie,
     );
 
@@ -99,9 +105,14 @@ export default Account.make(
       ...(Option.isSome(discordClientSecret)
         ? { DISCORD_CLIENT_SECRET: discordClientSecret.value }
         : undefined),
-      ...(Option.isSome(resendApiKey) ? { RESEND_API_KEY: resendApiKey.value } : undefined),
-      ...(Option.isSome(resendFromEmail)
-        ? { RESEND_FROM_EMAIL: resendFromEmail.value }
+      ...(Option.isSome(nightmailApiKey)
+        ? { NIGHTMAIL_API_KEY: nightmailApiKey.value }
+        : undefined),
+      ...(Option.isSome(nightmailFromEmail)
+        ? { NIGHTMAIL_FROM_EMAIL: nightmailFromEmail.value }
+        : undefined),
+      ...(Option.isSome(nightmailBaseUrl)
+        ? { NIGHTMAIL_BASE_URL: nightmailBaseUrl.value }
         : undefined),
       ...(Option.isSome(contactEmail) ? { CONTACT_EMAIL: contactEmail.value } : undefined),
       ...(Option.isSome(discordBotToken)

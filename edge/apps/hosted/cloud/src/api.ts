@@ -37,6 +37,7 @@ import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
 
 import { Api } from "./infrastructure/api-worker.ts";
+import { receiveNightmailWebhook } from "./infrastructure/nightmail-webhook.ts";
 import { deserializeRequest, serializeResponse } from "./infrastructure/rpc-http.ts";
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
 import { readDirectorySitemap } from "./directory-sitemap.ts";
@@ -122,11 +123,21 @@ export default Api.make(
       Config.NonEmptyString("JUNKYARD_CUSTOMER_ALERTS_ENABLED"),
     ).pipe(Effect.orDie);
 
-    const resendApiKey = yield* Config.option(Config.Redacted("RESEND_API_KEY")).pipe(Effect.orDie);
-
-    const resendFromEmail = yield* Config.option(Config.NonEmptyString("RESEND_FROM_EMAIL")).pipe(
+    const nightmailApiKey = yield* Config.option(Config.Redacted("NIGHTMAIL_API_KEY")).pipe(
       Effect.orDie,
     );
+
+    const nightmailFromEmail = yield* Config.option(
+      Config.NonEmptyString("NIGHTMAIL_FROM_EMAIL"),
+    ).pipe(Effect.orDie);
+
+    const nightmailBaseUrl = yield* Config.option(Config.NonEmptyString("NIGHTMAIL_BASE_URL")).pipe(
+      Effect.orDie,
+    );
+
+    const nightmailWebhookSecret = yield* Config.option(
+      Config.Redacted("NIGHTMAIL_WEBHOOK_SECRET"),
+    ).pipe(Effect.orDie);
 
     const contactEmail = yield* Config.option(Config.NonEmptyString("CONTACT_EMAIL")).pipe(
       Effect.orDie,
@@ -155,9 +166,17 @@ export default Api.make(
       ...(Option.isSome(customerAlertsEnabled)
         ? { JUNKYARD_CUSTOMER_ALERTS_ENABLED: customerAlertsEnabled.value }
         : undefined),
-      ...(Option.isSome(resendApiKey) ? { RESEND_API_KEY: resendApiKey.value } : undefined),
-      ...(Option.isSome(resendFromEmail)
-        ? { RESEND_FROM_EMAIL: resendFromEmail.value }
+      ...(Option.isSome(nightmailApiKey)
+        ? { NIGHTMAIL_API_KEY: nightmailApiKey.value }
+        : undefined),
+      ...(Option.isSome(nightmailFromEmail)
+        ? { NIGHTMAIL_FROM_EMAIL: nightmailFromEmail.value }
+        : undefined),
+      ...(Option.isSome(nightmailBaseUrl)
+        ? { NIGHTMAIL_BASE_URL: nightmailBaseUrl.value }
+        : undefined),
+      ...(Option.isSome(nightmailWebhookSecret)
+        ? { NIGHTMAIL_WEBHOOK_SECRET: nightmailWebhookSecret.value }
         : undefined),
       ...(Option.isSome(contactEmail) ? { CONTACT_EMAIL: contactEmail.value } : undefined),
       ...(Option.isSome(unsubscribeSecret)
@@ -220,6 +239,8 @@ export default Api.make(
           req.method === "POST" &&
           (path === "/api/webhooks/polar" || path === "/api/auth/polar/webhooks");
 
+        const liveNightmail = req.method === "POST" && path === "/api/webhooks/nightmail";
+
         const inbox = req.method === "POST" && path === "/internal/alerts/test-inbox";
         const matching = req.method === "POST" && path === "/internal/alert-match";
         const donorPhotoWrite = req.method === "PUT" && path.startsWith(storeDonorPhotoPath);
@@ -249,6 +270,7 @@ export default Api.make(
           !donorPhotoWrite &&
           !shadow &&
           !livePolar &&
+          !liveNightmail &&
           !catalog &&
           !slug &&
           !status
@@ -265,7 +287,8 @@ export default Api.make(
             catalog ||
             slug ||
             status ||
-            livePolar
+            livePolar ||
+            liveNightmail
           )
         )
           return HttpServerResponse.empty({ status: 404 });
@@ -337,6 +360,11 @@ export default Api.make(
         if (livePolar)
           return yield* receiveLivePolarWebhook.pipe(
             Effect.provide(database),
+            Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
+          );
+
+        if (liveNightmail)
+          return yield* receiveNightmailWebhook.pipe(
             Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
           );
 

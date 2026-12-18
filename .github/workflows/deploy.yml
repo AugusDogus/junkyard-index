@@ -67,6 +67,9 @@ jobs:
           BETTERSTACK_STATUS_PAGE_ID: ${{ secrets.BETTERSTACK_STATUS_PAGE_ID }}
           JUNKYARD_OPS_WEBHOOK_URL: ${{ secrets.JUNKYARD_OPS_WEBHOOK_URL }}
           JUNKYARD_OPS_WEBHOOK_SECRET: ${{ secrets.JUNKYARD_OPS_WEBHOOK_SECRET }}
+          NIGHTMAIL_API_KEY: ${{ secrets.NIGHTMAIL_API_KEY }}
+          NIGHTMAIL_FROM_EMAIL: ${{ secrets.NIGHTMAIL_FROM_EMAIL }}
+          NIGHTMAIL_WEBHOOK_SECRET: ${{ secrets.NIGHTMAIL_WEBHOOK_SECRET }}
           DEPLOY_INGESTION: ${{ steps.changes.outputs.ingestion }}
         run: bun run deploy:ci deploy-production
 

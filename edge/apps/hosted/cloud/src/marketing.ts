@@ -163,7 +163,12 @@ const serve = Effect.fnUntraced(function* (
     });
   }
 
-  if (productionWrites && (path === "/api/webhooks/polar" || path === "/api/auth/polar/webhooks")) {
+  if (
+    productionWrites &&
+    (path === "/api/webhooks/polar" ||
+      path === "/api/auth/polar/webhooks" ||
+      path === "/api/webhooks/nightmail")
+  ) {
     if (request.method !== "POST")
       return HttpServerResponse.empty({ status: 405, headers: { allow: "POST" } });
 

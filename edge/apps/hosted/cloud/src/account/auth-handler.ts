@@ -13,6 +13,7 @@ import {
   PostgresQueryCompiler,
 } from "kysely";
 import { PreviewOrigin } from "../infrastructure/marketing-ingress.ts";
+import { nightmailBaseUrlConfig, sendNightmailEmail } from "../infrastructure/nightmail.ts";
 import { credentialOptions } from "./credential-options.ts";
 
 class AuthHandlerError extends Schema.TaggedError<AuthHandlerError>()("AuthHandlerError", {
@@ -26,8 +27,9 @@ export interface LiveAuthConfig {
   readonly secret: Redacted.Redacted<string>;
   readonly discordClientId: string;
   readonly discordClientSecret: Redacted.Redacted<string>;
-  readonly resendApiKey: Redacted.Redacted<string>;
-  readonly resendFromEmail: string;
+  readonly nightmailApiKey: Redacted.Redacted<string>;
+  readonly nightmailFromEmail: string;
+  readonly nightmailBaseUrl: string;
 }
 
 export const liveAuthConfig = Effect.gen(function* () {
@@ -44,11 +46,13 @@ export const liveAuthConfig = Effect.gen(function* () {
   const secret = yield* Config.Redacted("PARALLEL_AUTH_SECRET");
   const discordClientId = yield* Config.option(Config.NonEmptyString("DISCORD_CLIENT_ID"));
   const discordClientSecret = yield* Config.option(Config.Redacted("DISCORD_CLIENT_SECRET"));
-  const resendApiKey = yield* Config.option(Config.Redacted("RESEND_API_KEY"));
+  const nightmailApiKey = yield* Config.option(Config.Redacted("NIGHTMAIL_API_KEY"));
 
-  const resendFromEmail = yield* Config.NonEmptyString("RESEND_FROM_EMAIL").pipe(
-    Config.withDefault("alerts@notifications.junkyardindex.com"),
+  const nightmailFromEmail = yield* Config.NonEmptyString("NIGHTMAIL_FROM_EMAIL").pipe(
+    Config.withDefault("alerts@junkyardindex.com"),
   );
+
+  const nightmailBaseUrl = yield* nightmailBaseUrlConfig;
 
   if (Option.isNone(discordClientId) || Option.isNone(discordClientSecret))
     return Option.none<LiveAuthConfig>();
@@ -58,8 +62,9 @@ export const liveAuthConfig = Effect.gen(function* () {
     secret,
     discordClientId: discordClientId.value,
     discordClientSecret: discordClientSecret.value,
-    resendApiKey: Option.getOrElse(resendApiKey, () => Redacted.make("")),
-    resendFromEmail,
+    nightmailApiKey: Option.getOrElse(nightmailApiKey, () => Redacted.make("")),
+    nightmailFromEmail,
+    nightmailBaseUrl,
   });
 });
 
@@ -100,33 +105,38 @@ function writableAuthDatabase(connection: DatabaseConnection) {
   }).withSchema("auth");
 }
 
-async function sendPasswordResetEmail(
-  apiKey: string,
+export async function sendPasswordResetEmail(
+  apiKey: Redacted.Redacted<string>,
   fromEmail: string,
   toEmail: string,
   resetUrl: string,
+  baseUrl?: string,
+  transport: typeof fetch = fetch,
 ) {
-  if (!apiKey) return;
+  if (!Redacted.value(apiKey)) return;
 
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      authorization: "Bearer " + apiKey,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      from: "Junkyard Index <" + fromEmail + ">",
-      to: [toEmail],
-      subject: "Reset your password",
-      text: "Reset your Junkyard Index password using this link:\n\n" + resetUrl,
-      html:
-        '<p>Reset your Junkyard Index password:</p><p><a href="' +
-        resetUrl.replaceAll('"', "&quot;") +
-        '">Reset Password</a></p>',
-    }),
-  });
-
-  if (!response.ok) throw new Error("Password reset email delivery failed.");
+  await Effect.runPromise(
+    sendNightmailEmail(
+      {
+        apiKey,
+        baseUrl,
+        from: "Junkyard Index <" + fromEmail + ">",
+        to: [toEmail],
+        replyTo: ["support@junkyardindex.com"],
+        subject: "Reset your password",
+        text: "Reset your Junkyard Index password using this link:\n\n" + resetUrl,
+        html:
+          '<p>Reset your Junkyard Index password:</p><p><a href="' +
+          resetUrl.replaceAll('"', "&quot;") +
+          '">Reset Password</a></p>',
+      },
+      transport,
+    ).pipe(
+      Effect.mapError(
+        (error) => new Error("Password reset email delivery failed: " + error.message),
+      ),
+    ),
+  );
 }
 
 export const handleLiveAuthRequest = Effect.fnUntraced(function* (
@@ -157,10 +167,11 @@ export const handleLiveAuthRequest = Effect.fnUntraced(function* (
       const options = credentialOptions({
         sendReset: (email, url) =>
           sendPasswordResetEmail(
-            Redacted.value(config.resendApiKey),
-            config.resendFromEmail,
+            config.nightmailApiKey,
+            config.nightmailFromEmail,
             email,
             url,
+            config.nightmailBaseUrl,
           ),
         recordDiscord: async (userId, discordId) => {
           await Effect.runPromiseWith(context)(

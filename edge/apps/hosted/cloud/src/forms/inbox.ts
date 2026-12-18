@@ -1,5 +1,6 @@
-import { Config, Effect, Option, Redacted, Schema } from "effect";
+import { Config, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { nightmailBaseUrlConfig, sendNightmailEmail } from "../infrastructure/nightmail.ts";
 import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
 import { type Contact, normalizedWebsite, type YardRequest } from "./input.ts";
 
@@ -23,90 +24,67 @@ function sanitizeSubject(text: string): string {
     .slice(0, 120);
 }
 
-const liveFormMailConfig = Effect.gen(function* () {
+export const liveFormMailConfig = Effect.gen(function* () {
   const prodWrites = yield* Config.Boolean("JUNKYARD_PRODUCTION_WRITES").pipe(
     Config.withDefault(false),
   );
 
   if (!prodWrites) return Option.none();
 
-  const resendApiKey = yield* Config.option(Config.Redacted("RESEND_API_KEY"));
+  const nightmailApiKey = yield* Config.option(Config.Redacted("NIGHTMAIL_API_KEY"));
 
-  if (Option.isNone(resendApiKey)) return Option.none();
+  if (Option.isNone(nightmailApiKey)) return Option.none();
 
-  const fromEmail = yield* Config.NonEmptyString("RESEND_FROM_EMAIL").pipe(
-    Config.withDefault("noreply@notifications.junkyardindex.com"),
+  const fromEmail = yield* Config.NonEmptyString("NIGHTMAIL_FROM_EMAIL").pipe(
+    Config.withDefault("support@junkyardindex.com"),
   );
 
   const contactEmail = yield* Config.NonEmptyString("CONTACT_EMAIL").pipe(
     Config.withDefault("augie@junkyardindex.com"),
   );
 
+  const baseUrl = yield* nightmailBaseUrlConfig;
+
   return Option.some({
-    resendApiKey: resendApiKey.value,
+    nightmailApiKey: nightmailApiKey.value,
     fromEmail,
     contactEmail,
+    baseUrl,
   });
 });
 
-const sendResendEmail = (params: {
-  readonly apiKey: Redacted.Redacted<string>;
-  readonly from: string;
-  readonly to: string;
-  readonly replyTo?: string | undefined;
-  readonly subject: string;
-  readonly text: string;
-  readonly html: string;
-}) =>
-  Effect.tryPromise({
-    try: async (signal) => {
-      const response = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          authorization: "Bearer " + Redacted.value(params.apiKey),
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          from: params.from,
-          to: [params.to],
-          ...(params.replyTo ? { reply_to: params.replyTo } : undefined),
-          subject: params.subject,
-          text: params.text,
-          html: params.html,
-        }),
-        signal,
-      });
-
-      if (!response.ok) throw new Error("Resend returned HTTP " + String(response.status));
-    },
-    catch: (cause) =>
-      new FormDeliveryError({
-        message: cause instanceof Error ? cause.message : "Failed to send form email.",
-      }),
-  });
-
-export const receiveContact = Effect.fnUntraced(function* (input: typeof Contact.Type) {
+export const receiveContact = Effect.fnUntraced(function* (
+  input: typeof Contact.Type,
+  transport: typeof fetch = fetch,
+) {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`INSERT INTO form_test_inbox.contact (name,email,message) VALUES (${input.name},${input.email},${input.message})`;
 
   const mail = yield* liveFormMailConfig;
 
   if (Option.isSome(mail)) {
-    yield* sendResendEmail({
-      apiKey: mail.value.resendApiKey,
-      from: `Junkyard Index Contact <${mail.value.fromEmail}>`,
-      to: mail.value.contactEmail,
-      replyTo: input.email,
-      subject: `Contact Form: ${sanitizeSubject(input.name)}`,
-      text: `Name: ${input.name}\nEmail: ${input.email}\n\nMessage:\n${input.message}`,
-      html: `<h2>New Contact Form Submission</h2><p><strong>Name:</strong> ${escapeHtml(input.name)}</p><p><strong>Email:</strong> ${escapeHtml(input.email)}</p><hr /><p><strong>Message:</strong></p><p style="white-space: pre-wrap;">${escapeHtml(input.message)}</p>`,
-    });
+    yield* sendNightmailEmail(
+      {
+        apiKey: mail.value.nightmailApiKey,
+        baseUrl: mail.value.baseUrl,
+        from: `Junkyard Index Contact <${mail.value.fromEmail}>`,
+        to: [mail.value.contactEmail],
+        replyTo: [input.email],
+        subject: `Contact Form: ${sanitizeSubject(input.name)}`,
+        text: `Name: ${input.name}\nEmail: ${input.email}\n\nMessage:\n${input.message}`,
+        html: `<h2>New Contact Form Submission</h2><p><strong>Name:</strong> ${escapeHtml(input.name)}</p><p><strong>Email:</strong> ${escapeHtml(input.email)}</p><hr /><p><strong>Message:</strong></p><p style="white-space: pre-wrap;">${escapeHtml(input.message)}</p>`,
+      },
+      transport,
+    ).pipe(Effect.mapError((error) => new FormDeliveryError({ message: error.message })));
 
-    yield* emitOpsWebhook({
-      event: "form.contact",
-      key: new Date().toISOString().slice(0, 16),
-      data: { name: sanitizeSubject(input.name).slice(0, 80) },
-    });
+    yield* emitOpsWebhook(
+      {
+        event: "form.contact",
+        key: new Date().toISOString().slice(0, 16),
+        data: { name: sanitizeSubject(input.name).slice(0, 80) },
+      },
+      transport,
+    );
   }
 });
 
@@ -114,6 +92,7 @@ export const receiveYard = Effect.fnUntraced(function* (
   input: typeof YardRequest.Type,
   userId: string | null,
   rateKey: string,
+  transport: typeof fetch = fetch,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const website = normalizedWebsite(input);
@@ -141,25 +120,32 @@ export const receiveYard = Effect.fnUntraced(function* (
     const mail = yield* liveFormMailConfig;
 
     if (Option.isSome(mail)) {
-      yield* sendResendEmail({
-        apiKey: mail.value.resendApiKey,
-        from: `Junkyard Index <${mail.value.fromEmail}>`,
-        to: mail.value.contactEmail,
-        replyTo: input.requesterEmail ?? undefined,
-        subject: `Yard Request: ${sanitizeSubject(input.yardName)}`,
-        text: `Yard: ${input.yardName}\nWebsite: ${website ?? "(none)"}\nRequester: ${input.requesterEmail ?? "(none)"}\nUser ID: ${userId ?? "(guest)"}\nRequest ID: ${id}`,
-        html: `<h2>New Yard Request</h2><p><strong>Yard:</strong> ${escapeHtml(input.yardName)}</p><p><strong>Website:</strong> ${escapeHtml(website ?? "(none)")}</p><p><strong>Requester:</strong> ${escapeHtml(input.requesterEmail ?? "(none)")}</p><p><strong>User ID:</strong> ${escapeHtml(userId ?? "(guest)")}</p>`,
-      }).pipe(Effect.ignore);
-
-      yield* emitOpsWebhook({
-        event: "form.yard_request",
-        key: id,
-        data: {
-          requestId: id,
-          yardName: sanitizeSubject(input.yardName).slice(0, 120),
-          website,
+      yield* sendNightmailEmail(
+        {
+          apiKey: mail.value.nightmailApiKey,
+          baseUrl: mail.value.baseUrl,
+          from: `Junkyard Index <${mail.value.fromEmail}>`,
+          to: [mail.value.contactEmail],
+          replyTo: input.requesterEmail ? [input.requesterEmail] : undefined,
+          subject: `Yard Request: ${sanitizeSubject(input.yardName)}`,
+          text: `Yard: ${input.yardName}\nWebsite: ${website ?? "(none)"}\nRequester: ${input.requesterEmail ?? "(none)"}\nUser ID: ${userId ?? "(guest)"}\nRequest ID: ${id}`,
+          html: `<h2>New Yard Request</h2><p><strong>Yard:</strong> ${escapeHtml(input.yardName)}</p><p><strong>Website:</strong> ${escapeHtml(website ?? "(none)")}</p><p><strong>Requester:</strong> ${escapeHtml(input.requesterEmail ?? "(none)")}</p><p><strong>User ID:</strong> ${escapeHtml(userId ?? "(guest)")}</p>`,
         },
-      });
+        transport,
+      ).pipe(Effect.ignore);
+
+      yield* emitOpsWebhook(
+        {
+          event: "form.yard_request",
+          key: id,
+          data: {
+            requestId: id,
+            yardName: sanitizeSubject(input.yardName).slice(0, 120),
+            website,
+          },
+        },
+        transport,
+      );
     }
   }
 
