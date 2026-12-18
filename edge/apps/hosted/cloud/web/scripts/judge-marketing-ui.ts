@@ -418,6 +418,65 @@ const CASES: readonly MarketingStateCase[] = [
       }),
   },
   {
+    id: "mkt-pricing-desktop-dark",
+    label: "/pricing · Desktop 1440px Dark",
+    path: "/pricing",
+    theme: "dark",
+    viewport: { width: 1440, height: 900 },
+    check: async (page) => {
+      const checkAlignment = async (mode: string) =>
+        page.evaluate((currentMode) => {
+          const errors: string[] = [];
+          const cards = [...document.querySelectorAll<HTMLElement>('[data-slot="card"]')];
+
+          if (cards.length !== 3) {
+            return [`/pricing (${currentMode}) expected 3 plan cards, found ${cards.length}`];
+          }
+
+          const ctaTops = cards.map((card) =>
+            Math.round(
+              card
+                .querySelector<HTMLElement>('[data-pricing-location="pricing_plan"], button')
+                ?.getBoundingClientRect().top ?? -1,
+            ),
+          );
+
+          const sepTops = cards.map((card) =>
+            Math.round(
+              card.querySelector<HTMLElement>('[data-slot="separator"]')?.getBoundingClientRect()
+                .top ?? -1,
+            ),
+          );
+
+          const ctaSpread = Math.max(...ctaTops) - Math.min(...ctaTops);
+          const sepSpread = Math.max(...sepTops) - Math.min(...sepTops);
+
+          if (ctaTops.some((top) => top < 0) || ctaSpread > 2) {
+            errors.push(
+              `/pricing (${currentMode}) plan CTA buttons misaligned (${ctaTops.join(", ")}px)`,
+            );
+          }
+
+          if (sepTops.some((top) => top < 0) || sepSpread > 2) {
+            errors.push(
+              `/pricing (${currentMode}) plan card separators misaligned (${sepTops.join(", ")}px)`,
+            );
+          }
+
+          return errors;
+        }, mode);
+
+      const annualErrors = await checkAlignment("annual");
+      await page.getByRole("tab", { name: "Monthly" }).click();
+      await page.waitForTimeout(150);
+      const monthlyErrors = await checkAlignment("monthly");
+      await page.getByRole("tab", { name: "Annual" }).click();
+      await page.waitForTimeout(150);
+
+      return [...annualErrors, ...monthlyErrors];
+    },
+  },
+  {
     id: "mkt-contact-mobile-dark",
     label: "/contact · Mobile 360px Dark",
     path: "/contact",
