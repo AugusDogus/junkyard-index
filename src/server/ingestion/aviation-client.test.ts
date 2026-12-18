@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect, Fiber, TestClock, TestContext } from "effect";
-import { AviationProviderError, fetchAviationPage } from "./aviation-client";
+import { fetchAviationPage } from "./aviation-client";
 import { ProviderFailure } from "./provider-failure";
 import {
   ProviderChunkClock,
@@ -77,9 +77,12 @@ test("Aviation does not fetch hidden inventory failures, donor details, images o
 
 test.each([
   { status: 429, kind: "rate-limited" },
+  { status: 500, kind: "origin-unavailable" },
+  { status: 502, kind: "origin-unavailable" },
   { status: 503, kind: "origin-unavailable" },
+  { status: 504, kind: "origin-unavailable" },
 ])(
-  "Aviation HTTP $status reaches its error as the shared $kind failure, not its own non-200 check",
+  "Aviation HTTP $status defers through the shared $kind refusal path with the shared-lane cooldown",
   async ({ status, kind }) => {
     globalThis.fetch = Object.assign(
       async () =>
@@ -94,20 +97,15 @@ test.each([
     );
     expect(result._tag).toBe("Left");
     if (result._tag !== "Left") return;
-    // A 429 defers the chunk through the shared client; a 503 fails it.
-    const left = result.left;
-    const cause =
-      left instanceof ProviderRefusedDeferred
-        ? left.failure
-        : left instanceof AviationProviderError
-          ? left.cause
-          : null;
-    expect(left).toBeInstanceOf(
-      status === 429 ? ProviderRefusedDeferred : AviationProviderError,
-    );
-    expect(cause).toBeInstanceOf(ProviderFailure);
-    expect(cause).toMatchObject({
+    expect(result.left).toBeInstanceOf(ProviderRefusedDeferred);
+    if (!(result.left instanceof ProviderRefusedDeferred)) return;
+    expect(result.left.failure).toBeInstanceOf(ProviderFailure);
+    expect(result.left.failure).toMatchObject({
       fault: { kind, status, retryAfterMs: 30_000 },
+    });
+    expect(ProviderChunkClock.cooldownOf(result.left)).toEqual({
+      ...SHARED_LANE_DEFERRAL_COOLDOWN,
+      retryAfterMs: 30_000,
     });
   },
 );

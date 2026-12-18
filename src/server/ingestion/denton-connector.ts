@@ -1,7 +1,10 @@
 import { Effect, Option } from "effect";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
 import type { ProviderRequestGate } from "./provider-http-client";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  type ProviderChunkDeferral,
+} from "./provider-chunk-clock";
 import { sharedProviderHostTurn } from "./shared-provider-host";
 import {
   dentonRequestGate,
@@ -39,7 +42,9 @@ export interface DentonOptions<E, R> {
   now?: () => number;
   /** One unit is one physical GET, including the native slash HTTP 301. */
   maxPages?: number;
-  readPage: (url: string) => Effect.Effect<DentonResponse, DentonError>;
+  readPage: (
+    url: string,
+  ) => Effect.Effect<DentonResponse, DentonError | ProviderChunkDeferral>;
   /** Pacing around each GET's shared host turn, after its lease is released.
    * Saved fixtures need none. */
   gate?: ProviderRequestGate;

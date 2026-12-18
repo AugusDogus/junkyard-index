@@ -1,6 +1,6 @@
 import {
-  SHARED_LANE_DEFERRAL_COOLDOWN,
   sharedProviderHostSlot,
+  URG_LANE_REQUEST_RETRY,
 } from "./shared-provider-host";
 import { Data, Effect } from "effect";
 import { fetchProviderBody } from "./provider-http-client";
@@ -56,12 +56,7 @@ export function fetchAviationPage(url: string) {
       context: "Aviation " + url,
       method: "GET",
       redirect: "manual",
-      retry: {
-        timeoutMs: 20_000,
-        retryLimit: 0,
-        retryNetworkErrors: false,
-        cooldown: SHARED_LANE_DEFERRAL_COOLDOWN,
-      },
+      retry: URG_LANE_REQUEST_RETRY,
       onResponse: (response) => {
         if (
           response.status !== 200 ||

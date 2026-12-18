@@ -1329,3 +1329,177 @@ test("multi-pass checkpoint stops do not consume failed_attempts and allow bound
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("mid-crawl HTTP 403 preserves the validated R2 checkpoint while still bounding failed_attempts and firing retrying status", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+      const statuses: string[] = [];
+      let chunkCalls = 0;
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const nowIso = new Date().toISOString();
+      const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+
+      const batch = Array.from({ length: 1000 }, (_, i) =>
+        makeVehicle("aero", yard.code, i, nowIso),
+      );
+
+      const runner = containerChunkRunner((body) => {
+        chunkCalls += 1;
+
+        if (chunkCalls === 1) {
+          return Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              source: "aero",
+              status: "paused",
+              terminal: false,
+              cursor: { page: 2 },
+              pagesProcessed: 1,
+              raw: 500,
+              processed: 500,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: batch.slice(0, 500),
+              yards: [yard],
+              observedVins: batch
+                .slice(0, 500)
+                .map((v) => ({ vin: v.vin, locationCode: yard.code })),
+              errors: [],
+            }),
+          });
+        }
+
+        if (chunkCalls === 2) {
+          return Effect.succeed({
+            status: 500,
+            text: JSON.stringify({
+              error:
+                "Scotts https://hondapartsused.com/used-parts/CHEVROLET/CORVETTE: Expected complete unredirected Scotts HTTP200 text/html, received 403. No advanced checkpoint was accepted; prior inventory is preserved.",
+            }),
+          });
+        }
+
+        expect(JSON.parse(body)).toMatchObject({ cursor: { page: 2 } });
+
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            source: "aero",
+            status: "complete",
+            terminal: true,
+            cursor: { page: 3 },
+            pagesProcessed: 1,
+            raw: 500,
+            processed: 500,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: batch.slice(500),
+            yards: [yard],
+            observedVins: batch.slice(500).map((v) => ({ vin: v.vin, locationCode: yard.code })),
+            errors: [],
+          }),
+        });
+      });
+
+      const first = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "c403-1",
+        runner,
+        progressStore,
+        onProviderStatus: (state) =>
+          Effect.sync(() => {
+            statuses.push(state);
+          }),
+      });
+
+      expect(first.status).toBe("held");
+      expect(chunkCalls).toBe(2);
+      expect(checkpoints.get(`${day}:aero`)?.vehicles).toHaveLength(500);
+      expect(statuses).toEqual(["retrying"]);
+
+      const after403 = (yield* listSourceDays(day)).find((r) => r.source === "aero");
+      expect(after403?.failedAttempts).toBe(1);
+      expect(after403?.lastError).toContain("received 403");
+
+      // After the 2h retry delay elapses, the retry resumes from the saved cursor and publishes.
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 7200001,
+            last_completed_at = last_completed_at - 7200001
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const second = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "c403-2",
+        runner,
+        progressStore,
+        onProviderStatus: (state) =>
+          Effect.sync(() => {
+            statuses.push(state);
+          }),
+      });
+
+      expect(second.status).toBe("published");
+      expect(chunkCalls).toBe(3);
+      expect(checkpoints.size).toBe(0);
+      expect(statuses).toEqual(["retrying", "published"]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("root HTTP 403 before any validated cursor does not save a checkpoint", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const day = new Date().toISOString().slice(0, 10);
+      const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const outcome = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "root-403",
+        progressStore,
+        runner: containerChunkRunner(() =>
+          Effect.succeed({
+            status: 500,
+            text: JSON.stringify({ error: "Expected HTTP 200, received HTTP 403." }),
+          }),
+        ),
+      });
+
+      expect(outcome.status).toBe("held");
+      expect(checkpoints.size).toBe(0);
+      const row = (yield* listSourceDays(day)).find((r) => r.source === "aero");
+      expect(row?.failedAttempts).toBe(1);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);

@@ -5,6 +5,17 @@ import {
   dentonRequestGate,
   readDentonPage,
 } from "./denton-client";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
+import {
+  deferralForRefusal,
+  deferralForTimeout,
+  SHARED_REFUSALS,
+} from "./provider-refusal-test-support";
+import { SHARED_LANE_DEFERRAL_COOLDOWN } from "./shared-provider-host";
 
 const originalFetch = globalThis.fetch;
 const url = "https://dentonauto.com/used-parts/ACURA";
@@ -139,4 +150,39 @@ test("Denton shared gate serializes chunks with 1600ms padding, including failur
   );
   expect(starts).toHaveLength(2);
   expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBe(1600);
+});
+
+test.each(SHARED_REFUSALS)(
+  "Denton $label defers through the shared refusal path instead of wrapping into DentonError",
+  async (refusal) => {
+    const { deferral, requests, released } = await deferralForRefusal(
+      readDentonPage(url),
+      refusal,
+    );
+    expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+    if (!(deferral instanceof ProviderRefusedDeferred)) return;
+    expect(deferral.failure).toBeInstanceOf(ProviderFailure);
+    expect(deferral.failure.fault).toEqual(refusal.fault);
+    expect(ProviderChunkClock.cooldownOf(deferral)).toEqual({
+      ...SHARED_LANE_DEFERRAL_COOLDOWN,
+      retryAfterMs: refusal.fault.retryAfterMs ?? 0,
+    });
+    expect(requests).toBe(1);
+    expect(released).toBe(true);
+  },
+);
+
+test("a Denton page that does not answer in 20 s defers through the shared timeout path", async () => {
+  const { deferral, requests, aborted } = await deferralForTimeout(
+    readDentonPage(url),
+    20_000,
+  );
+  expect(deferral).toBeInstanceOf(ProviderRefusedDeferred);
+  expect(deferral?.message).toContain("timed out");
+  expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
+    ...SHARED_LANE_DEFERRAL_COOLDOWN,
+    retryAfterMs: 0,
+  });
+  expect(requests).toBe(1);
+  expect(aborted).toBe(true);
 });

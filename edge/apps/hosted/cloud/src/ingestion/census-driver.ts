@@ -31,6 +31,7 @@ import {
 import {
   CHECKPOINT_RESUME_ERROR,
   formatCheckpointCooldownError,
+  isCheckpointResumeError,
   MAX_ATTEMPTS_PER_DAY,
 } from "./schedule.ts";
 import type { ProviderReportState } from "./better-stack-providers.ts";
@@ -47,6 +48,7 @@ export interface ProgressCheckpointStore {
 const MAX_VEHICLES_PER_PART = 1000;
 const MAX_CHUNKS_PER_RUN = 250;
 const MAX_BATCH_CONTINUATION_SLICES = 100;
+const MID_CRAWL_HTTP_403_RE = /\b(?:HTTP\s*403|received\s+(?:HTTP\s*)?403)\b/iu;
 
 function closureDigest(params: {
   readonly source: IngestionSource;
@@ -202,11 +204,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       error,
     });
 
-    if (params.onProviderStatus && !options?.preserveCheckpoint)
+    if (params.onProviderStatus && !isCheckpointResumeError(error))
       yield* params.onProviderStatus("retrying");
 
     const isExhausted =
-      !options?.preserveCheckpoint &&
+      !isCheckpointResumeError(error) &&
       (validationRejected ||
         (recorded !== null && recorded.failedAttempts >= MAX_ATTEMPTS_PER_DAY));
 
@@ -369,6 +371,28 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         yield* progressStore.save(takeCheckpoint());
 
         return yield* stop("held", CHECKPOINT_RESUME_ERROR, {
+          preserveCheckpoint: true,
+        });
+      }
+
+      if (
+        chunkResult.failure.transient &&
+        MID_CRAWL_HTTP_403_RE.test(chunkResult.failure.message) &&
+        progressStore &&
+        cursor !== undefined
+      ) {
+        yield* Effect.logWarning(
+          "Preserving validated ingestion checkpoint after mid-crawl HTTP 403",
+          {
+            source,
+            day,
+            runId,
+            error: chunkResult.failure.message,
+          },
+        );
+        yield* progressStore.save(takeCheckpoint());
+
+        return yield* stop("held", chunkResult.failure.message, {
           preserveCheckpoint: true,
         });
       }

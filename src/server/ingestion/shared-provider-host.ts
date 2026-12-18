@@ -70,13 +70,16 @@ export const URG_LANE_REQUEST_RETRY = {
  * addresses. See docs/runbooks/provider-launch-readiness.md. */
 const URG_SERVERS: Readonly<Record<string, readonly string[]>> = {
   // URG's own AWS load balancer (`x-urg-storage` header, six shared IPs).
-  // Its five sources read about 2,800 model pages a day; one lane took about
-  // 7 hours, so two lanes of about 1,400 GETs each split them. The balancer
-  // then sees at most two of our requests at once, each lane still with its
-  // own gap. The first lane keeps the single lane's key (`urg:aws`), so runs
-  // still on an older deployment queue with it during a rolling deploy.
-  aws: ["aviationauto.com", "caltonautoparts.com", "hondapartsused.com"],
-  "aws-2": ["centralautoliq.com", "jimsimport.com"],
+  // All five sources resolve to the exact same six AWS ALB addresses; running
+  // two containers concurrently across `urg:aws` and `urg:aws-2` tripped
+  // mid-crawl HTTP 403 rate limits on Dec 16-18, so all five share one lane.
+  aws: [
+    "aviationauto.com",
+    "caltonautoparts.com",
+    "centralautoliq.com",
+    "hondapartsused.com",
+    "jimsimport.com",
+  ],
   // Vultr 66.42.115.19 (Cloudways).
   "66.42.115.19": ["lambertsalvage.com", "prattsautosalvage.com"],
   // Vultr 149.28.120.41, shared with Metro, which is not a source.

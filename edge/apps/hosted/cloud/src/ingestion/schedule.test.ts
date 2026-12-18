@@ -791,3 +791,60 @@ test("overlapping cron ticks yield while a large source is in flight so the shar
     }),
   ).toBe(false);
 });
+
+test("all five URG AWS ALB sources share one urg:aws group so containers never hit the balancer concurrently", () => {
+  const paused = new Set<string>();
+  const urgAwsSources = ["aviation", "calton", "central", "jimsimport", "scotts"] as const;
+
+  // selectPassBatch allows at most one URG AWS ALB source per tick even when all are due.
+  expect(
+    selectPassBatch({
+      due: [...urgAwsSources, "aero"],
+      maxSources: 12,
+      largeSources: new Set(["calton"]),
+    }),
+  ).toEqual(["aviation", "aero"]);
+
+  // partitionPassLanes keeps all five in the same lane even on explicit operator batches.
+  const lanes = partitionPassLanes([...urgAwsSources, "aero"], 4);
+  const urgLane = lanes.findIndex((lane) => lane.includes("aviation"));
+  expect(urgLane).toBeGreaterThanOrEqual(0);
+
+  for (const source of urgAwsSources) {
+    expect(lanes[urgLane]).toContain(source);
+  }
+
+  // While central is in flight or in cooldown, aviation/scotts/calton/jimsimport all wait.
+  const centralInFlight = dayRow({
+    source: "central",
+    attempts: 1,
+    lastStartedAt: T0,
+    lastCompletedAt: null,
+  });
+
+  expect(
+    dueSources({
+      days: [centralInFlight],
+      enabledSources: [...urgAwsSources, "aero"],
+      pausedSources: paused,
+      nowMs: T0 + 2 * 60_000,
+    }),
+  ).toEqual(["aero"]);
+
+  const scottsCooldown = dayRow({
+    source: "scotts",
+    attempts: 2,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 10_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  expect(
+    dueSources({
+      days: [scottsCooldown],
+      enabledSources: [...urgAwsSources, "aero"],
+      pausedSources: paused,
+      nowMs: T0 + 10_000 + 60_000,
+    }),
+  ).toEqual(["aero"]);
+});
