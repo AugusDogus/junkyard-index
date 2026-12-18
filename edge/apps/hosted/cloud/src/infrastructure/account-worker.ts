@@ -3,6 +3,7 @@ import type { SavedSearchCommand } from "@junkyard-index/search/saved-search";
 import type { SavedListResult, SavedWriteResult } from "../account/saved-searches/service.ts";
 import type { AdminAction } from "../account/admin-contract.ts";
 import type { AdminMutateResult, AdminReadResult } from "../account/admin-service.ts";
+import type { PersonalInviteProfile } from "../account/personal-invite.ts";
 import type { AccountSettingsAction } from "../account/settings-contract.ts";
 import type {
   AccountSettingsActionResult,
@@ -72,6 +73,9 @@ export type ViewerService = {
     cookie: string,
     action: AdminAction,
   ) => Effect.Effect<AdminMutateResult, RpcCallError>;
+  readonly readPersonalInvite: (
+    token: string,
+  ) => Effect.Effect<PersonalInviteProfile, RpcCallError>;
 };
 
 export class Account extends Cloudflare.Worker<Account, ViewerService>()("Account") {}

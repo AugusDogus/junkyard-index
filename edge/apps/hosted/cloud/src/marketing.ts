@@ -56,6 +56,7 @@ import {
   serializeRequestInit,
 } from "./infrastructure/rpc-http.ts";
 import { AdminAction } from "./account/admin-contract.ts";
+import { loadPersonalInvitePayload } from "./account/personal-invite-loader.ts";
 import { AccountSettingsAction } from "./account/settings-contract.ts";
 import { protectedRoute, sessionCookie } from "./account/guest-route.ts";
 import { Api, type InventoryReader } from "./infrastructure/api-worker.ts";
@@ -803,7 +804,43 @@ const serve = Effect.fnUntraced(function* (
     preloadedAdminBody = JSON.stringify(adminResult.state);
   }
 
-  if (path === "/search" || subscribe || auth || savedPage || isAdminRoute) {
+  const personalInviteMatch = /^\/for\/([^/]+)$/u.exec(path);
+  const personalInviteToken = personalInviteMatch?.[1] ?? null;
+
+  if (path.startsWith("/api/for/")) {
+    if (request.method !== "GET")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
+
+    const apiToken = /^\/api\/for\/([^/]+)$/u.exec(path)?.[1];
+
+    if (!apiToken) return HttpServerResponse.empty({ status: 404 });
+
+    const payload = yield* loadPersonalInvitePayload(apiToken, url, account, api);
+
+    return yield* HttpServerResponse.json(payload, {
+      headers: {
+        "cache-control": "private, no-store",
+        "referrer-policy": "no-referrer",
+        "x-robots-tag": "noindex, nofollow",
+      },
+    });
+  }
+
+  let preloadedPersonalInviteBody: string | undefined;
+
+  if (personalInviteToken !== null) {
+    const payload = yield* loadPersonalInvitePayload(personalInviteToken, url, account, api);
+    preloadedPersonalInviteBody = JSON.stringify(payload);
+  }
+
+  if (
+    path === "/search" ||
+    subscribe ||
+    auth ||
+    savedPage ||
+    isAdminRoute ||
+    personalInviteToken !== null
+  ) {
     const headers = new Headers();
 
     for (const name of ["accept", "accept-language", "user-agent"]) {
@@ -911,10 +948,19 @@ const serve = Effect.fnUntraced(function* (
         browseJson,
         searchJson: preloadedSearchBody,
         adminJson: preloadedAdminBody,
+        personalInviteJson: preloadedPersonalInviteBody,
       },
     );
 
     const document = serializedResponseToHttp(response);
+
+    if (personalInviteToken !== null) {
+      return document.pipe(
+        HttpServerResponse.setHeader("cache-control", "private, no-store"),
+        HttpServerResponse.setHeader("referrer-policy", "no-referrer"),
+        HttpServerResponse.setHeader("x-robots-tag", "noindex, nofollow"),
+      );
+    }
 
     return auth
       ? HttpServerResponse.setHeader(document, "referrer-policy", "no-referrer")

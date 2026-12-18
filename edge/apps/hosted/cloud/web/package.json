@@ -8,7 +8,8 @@
       "default": "./dist/server/server.js"
     },
     "./auth-page": "./src/contracts/auth-page.ts",
-    "./document": "./src/contracts/document.ts"
+    "./document": "./src/contracts/document.ts",
+    "./personal-invite": "./src/contracts/personal-invite.ts"
   },
   "scripts": {
     "dev": "vp dev",

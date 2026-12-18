@@ -16,6 +16,7 @@ import { Route as AdminAlertsRouteImport } from './routes/admin.alerts'
 import { Route as AdminAnalyticsRouteImport } from './routes/admin.analytics'
 import { Route as AdminSourcesRouteImport } from './routes/admin.sources'
 import { Route as AuthSplatRouteImport } from './routes/auth.$'
+import { Route as ForTokenRouteImport } from './routes/for.$token'
 import { Route as SettingsAccountRouteImport } from './routes/settings.account'
 import { Route as SettingsBillingRouteImport } from './routes/settings.billing'
 import { Route as SettingsNotificationsRouteImport } from './routes/settings.notifications'
@@ -57,6 +58,11 @@ const AuthSplatRoute = AuthSplatRouteImport.update({
   path: '/auth/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ForTokenRoute = ForTokenRouteImport.update({
+  id: '/for/$token',
+  path: '/for/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsAccountRoute = SettingsAccountRouteImport.update({
   id: '/settings/account',
   path: '/settings/account',
@@ -90,6 +96,7 @@ export interface FileRoutesByFullPath {
   '/admin/analytics': typeof AdminAnalyticsRoute
   '/admin/sources': typeof AdminSourcesRoute
   '/auth/$': typeof AuthSplatRoute
+  '/for/$token': typeof ForTokenRoute
   '/settings/account': typeof SettingsAccountRoute
   '/settings/billing': typeof SettingsBillingRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
@@ -104,6 +111,7 @@ export interface FileRoutesByTo {
   '/admin/analytics': typeof AdminAnalyticsRoute
   '/admin/sources': typeof AdminSourcesRoute
   '/auth/$': typeof AuthSplatRoute
+  '/for/$token': typeof ForTokenRoute
   '/settings/account': typeof SettingsAccountRoute
   '/settings/billing': typeof SettingsBillingRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
@@ -119,6 +127,7 @@ export interface FileRoutesById {
   '/admin/analytics': typeof AdminAnalyticsRoute
   '/admin/sources': typeof AdminSourcesRoute
   '/auth/$': typeof AuthSplatRoute
+  '/for/$token': typeof ForTokenRoute
   '/settings/account': typeof SettingsAccountRoute
   '/settings/billing': typeof SettingsBillingRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
@@ -135,6 +144,7 @@ export interface FileRouteTypes {
     | '/admin/analytics'
     | '/admin/sources'
     | '/auth/$'
+    | '/for/$token'
     | '/settings/account'
     | '/settings/billing'
     | '/settings/notifications'
@@ -149,6 +159,7 @@ export interface FileRouteTypes {
     | '/admin/analytics'
     | '/admin/sources'
     | '/auth/$'
+    | '/for/$token'
     | '/settings/account'
     | '/settings/billing'
     | '/settings/notifications'
@@ -163,6 +174,7 @@ export interface FileRouteTypes {
     | '/admin/analytics'
     | '/admin/sources'
     | '/auth/$'
+    | '/for/$token'
     | '/settings/account'
     | '/settings/billing'
     | '/settings/notifications'
@@ -178,6 +190,7 @@ export interface RootRouteChildren {
   AdminAnalyticsRoute: typeof AdminAnalyticsRoute
   AdminSourcesRoute: typeof AdminSourcesRoute
   AuthSplatRoute: typeof AuthSplatRoute
+  ForTokenRoute: typeof ForTokenRoute
   SettingsAccountRoute: typeof SettingsAccountRoute
   SettingsBillingRoute: typeof SettingsBillingRoute
   SettingsNotificationsRoute: typeof SettingsNotificationsRoute
@@ -237,6 +250,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/for/$token': {
+      id: '/for/$token'
+      path: '/for/$token'
+      fullPath: '/for/$token'
+      preLoaderRoute: typeof ForTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/settings/account': {
       id: '/settings/account'
       path: '/settings/account'
@@ -282,6 +302,7 @@ const rootRouteChildren: RootRouteChildren = {
   AdminAnalyticsRoute: AdminAnalyticsRoute,
   AdminSourcesRoute: AdminSourcesRoute,
   AuthSplatRoute: AuthSplatRoute,
+  ForTokenRoute: ForTokenRoute,
   SettingsAccountRoute: SettingsAccountRoute,
   SettingsBillingRoute: SettingsBillingRoute,
   SettingsNotificationsRoute: SettingsNotificationsRoute,

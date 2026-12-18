@@ -13,6 +13,7 @@ export type DocumentPreloads = {
   readonly browseJson?: string | null | undefined;
   readonly searchJson?: string | undefined;
   readonly adminJson?: string | undefined;
+  readonly personalInviteJson?: string | undefined;
 };
 
 type HeldRead = DocumentRead & { dup?: () => HeldRead; [Symbol.dispose]?: () => void };
@@ -20,14 +21,16 @@ type HeldRead = DocumentRead & { dup?: () => HeldRead; [Symbol.dispose]?: () => 
 const searchBrowsePath = "/api/dashboard/search-browse";
 const searchPagePath = "/api/dashboard/search";
 const adminPath = "/api/dashboard/admin";
+const personalInvitePath = "/api/dashboard/personal-invite";
 
 // SSR can request the parameter-free browse snapshot and, for eligible visits,
-// the edge-preloaded initial search or admin payload for the current request.
+// the edge-preloaded initial search, admin, or personal invite payload for the current request.
 export function readDocumentApi(
   origin: string,
   read: () => Promise<Response>,
   readSearch?: (search: string) => Promise<Response>,
   readAdmin?: () => Promise<Response>,
+  readPersonalInvite?: () => Promise<Response>,
 ): DocumentRead {
   return (input, { method }) => {
     const target = URL.parse(input, origin);
@@ -47,6 +50,9 @@ export function readDocumentApi(
     if (target.pathname === searchPagePath && readSearch) return readSearch(target.search);
 
     if (target.pathname === adminPath && !target.search && readAdmin) return readAdmin();
+
+    if (target.pathname === personalInvitePath && !target.search && readPersonalInvite)
+      return readPersonalInvite();
 
     return Promise.resolve(new Response(null, { status: 404 }));
   };
@@ -148,6 +154,15 @@ export async function renderBufferedDocument(
       ? () =>
           Promise.resolve(
             new Response(preloads.adminJson, {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          )
+      : undefined,
+    preloads.personalInviteJson !== undefined
+      ? () =>
+          Promise.resolve(
+            new Response(preloads.personalInviteJson, {
               status: 200,
               headers: { "content-type": "application/json" },
             }),

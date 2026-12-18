@@ -1,4 +1,5 @@
 import { mutateAdminDashboard, readAdminDashboard } from "./account/admin-service.ts";
+import { readPersonalInviteProfile } from "./account/personal-invite.ts";
 import { readMapPreference } from "./account/map-preference.ts";
 import { readSavedSearches, writeSavedSearch } from "./account/saved-searches/service.ts";
 import { mutateAccountSettings, readAccountSettings } from "./account/settings-service.ts";
@@ -327,6 +328,13 @@ export default Account.make(
           Effect.flatMap((secret) => mutateAdminDashboard(cookie, secret, action)),
           Effect.provide(database),
           Effect.mapError(() => unavailable("mutateAdmin")),
+        ),
+      readPersonalInvite: (token) =>
+        emailSigner.pipe(
+          Effect.flatMap((secret) => readPersonalInviteProfile(token, secret)),
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.readPersonalInvite")),
+          Effect.mapError(() => unavailable("readPersonalInvite")),
         ),
     });
   }),
