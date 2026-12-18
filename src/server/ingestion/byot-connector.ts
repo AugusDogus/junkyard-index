@@ -103,25 +103,25 @@ export function streamByotInventory<E, R>(
       );
     if (
       (cursor.phase === "arrivals" || cursor.phase === "search") &&
-      cursor.paceFrom !== undefined
+      cursor.paceFrom?.workMs !== undefined
     ) {
-      // Fail before sending when this attempt's observed pace, chunk
-      // transitions included, cannot finish the sweep inside the run limit.
+      // Fail before sending when this attempt's observed active request pace
+      // (excluding idle scheduler wait between chunks) cannot finish the sweep
+      // inside the run limit.
       const sent = byotRequestsSent(cursor);
       const measured = sent - cursor.paceFrom.sent;
-      const pace = (now - cursor.paceFrom.at) / Math.max(1, measured);
-      const remaining = BYOT_RUN_REQUESTS - sent;
-      const finish = now + remaining * pace;
-      if (
-        measured >= BYOT_CHUNK_REQUESTS &&
-        finish - cursor.startedAt > BYOT_MAX_RUN_MS
-      )
-        return yield* Effect.fail(
-          ByotResult.error(
-            "daily run deadline",
-            `At this attempt's observed ${(pace / 1_000).toFixed(1)} s per request, its ${remaining} remaining requests would end at about ${new Date(finish).toISOString()}, after the ${BYOT_MAX_RUN_MS / 3_600_000}-hour limit for evidence from ${new Date(cursor.startedAt).toISOString()}. No request was sent in this chunk; published inventory is unchanged and the checkpoint after ${sent} requests is kept. Check BYOT response times before the next attempt`,
-          ),
-        );
+      if (measured >= BYOT_CHUNK_REQUESTS) {
+        const pace = cursor.paceFrom.workMs / measured;
+        const remaining = BYOT_RUN_REQUESTS - sent;
+        const finish = now + remaining * pace;
+        if (finish - cursor.startedAt > BYOT_MAX_RUN_MS)
+          return yield* Effect.fail(
+            ByotResult.error(
+              "daily run deadline",
+              `At this attempt's observed ${(pace / 1_000).toFixed(1)} s per request (active request time), its ${remaining} remaining requests would end at about ${new Date(finish).toISOString()}, after the ${BYOT_MAX_RUN_MS / 3_600_000}-hour limit for evidence from ${new Date(cursor.startedAt).toISOString()}. No request was sent in this chunk; published inventory is unchanged and the checkpoint after ${sent} requests is kept. Check BYOT response times before the next attempt`,
+            ),
+          );
+      }
     }
     // Requests advance one working state, which the chunk seals and
     // validates once at the end. After a request has succeeded, a failed one
@@ -130,6 +130,11 @@ export function streamByotInventory<E, R>(
     // again.
     let state: ByotCursorState = cursor;
     let pagesProcessed = 0;
+    let chunkWorkMs = 0;
+    const sentBeforeChunk =
+      cursor.phase === "arrivals" || cursor.phase === "search"
+        ? byotRequestsSent(cursor)
+        : 0;
     const read = (
       url: string,
       code: string,
@@ -175,6 +180,7 @@ export function streamByotInventory<E, R>(
               "Arrival index is outside the native location list",
             ),
           );
+        const requestStartedAt = yield* Clock.currentTimeMillis;
         const fetched = yield* read(
           BYOT_ARRIVALS_URL,
           yard.code,
@@ -188,6 +194,10 @@ export function streamByotInventory<E, R>(
           }
           return yield* Effect.fail(fetched.left);
         }
+        chunkWorkMs += Math.max(
+          0,
+          Math.round((yield* Clock.currentTimeMillis) - requestStartedAt),
+        );
         const records = fetched.right;
         const feeds = [...state.feeds, records];
         state =
@@ -207,6 +217,7 @@ export function streamByotInventory<E, R>(
         const index =
           (state.sweepStart + Math.floor(state.progress / BYOT_YARDS.length)) %
           BYOT_QUERIES.length;
+        const requestStartedAt = yield* Clock.currentTimeMillis;
         const fetched = yield* read(
           byotSearchUrl(yard.code, index),
           yard.code,
@@ -223,6 +234,10 @@ export function streamByotInventory<E, R>(
           }
           return yield* Effect.fail(fetched.left);
         }
+        chunkWorkMs += Math.max(
+          0,
+          Math.round((yield* Clock.currentTimeMillis) - requestStartedAt),
+        );
         const records = fetched.right;
         const startedAt = state.startedAt;
         const query = byotQueryKey(index);
@@ -243,8 +258,29 @@ export function streamByotInventory<E, R>(
       }
       pagesProcessed++;
     }
-    if (pagesProcessed > 0)
+    if (pagesProcessed > 0) {
+      if (
+        state.phase === "arrivals" ||
+        state.phase === "search" ||
+        state.phase === "ready"
+      ) {
+        state = {
+          ...state,
+          paceFrom:
+            state.paceFrom?.workMs !== undefined
+              ? {
+                  ...state.paceFrom,
+                  workMs: state.paceFrom.workMs + chunkWorkMs,
+                }
+              : {
+                  at: Math.max(state.startedAt, Math.trunc(now)),
+                  sent: sentBeforeChunk,
+                  workMs: chunkWorkMs,
+                },
+        };
+      }
       cursor = yield* unwrap(ByotCursor.checkpoint(state));
+    }
     if (cursor.phase !== "ready")
       return {
         source: "byot",
