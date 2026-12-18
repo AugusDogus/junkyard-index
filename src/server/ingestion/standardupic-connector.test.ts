@@ -21,6 +21,7 @@ import {
 import {
   STANDARDUPIC_CATALOG,
   STANDARDUPIC_MINIMUM,
+  STANDARDUPIC_PUBLISHED_CSV_URL,
   STANDARDUPIC_YARD,
   STANDARDUPIC_YARD_URL,
 } from "./standardupic-yard-metadata";
@@ -208,10 +209,35 @@ describe("Standard Auto Wreckers Toronto U-PIC connector", () => {
       StandardupicCursor.fromWire(" ".repeat(16 * 1024 + 1)),
     ).toThrow("16 KiB");
 
-    // Upstream deferral propagates cleanly without emitting.
-    const deferred = await Effect.runPromise(
+    // Page deferral (e.g. geo-blocked container POP) falls back to the verified published CSV URL.
+    let fallbackCsvUrl = "";
+    const fallbackResult = await Effect.runPromise(
       streamStandardupicInventory({
         readPage: () =>
+          Effect.fail(
+            new ProviderNotReadyDeferred({
+              provider: "Standard Auto Wreckers",
+              detail: "HTTP 403",
+            }),
+          ),
+        readCsv: (url) => {
+          fallbackCsvUrl = url;
+          return Effect.succeed(samples.csv);
+        },
+        onBatch: () => Effect.void,
+      }),
+    );
+    expect(fallbackResult.status).toBe("complete");
+    expect(fallbackResult.pagesProcessed).toBe(1);
+    expect(fallbackResult.count).toBeGreaterThanOrEqual(STANDARDUPIC_MINIMUM);
+    expect(fallbackResult.warnings).toHaveLength(1);
+    expect(fallbackCsvUrl).toBe(STANDARDUPIC_PUBLISHED_CSV_URL);
+
+    // CSV deferral propagates cleanly without emitting.
+    const deferred = await Effect.runPromise(
+      streamStandardupicInventory({
+        readPage: () => Effect.succeed(samples.page),
+        readCsv: () =>
           Effect.fail(
             new ProviderNotReadyDeferred({
               provider: "Standard Auto Wreckers",
