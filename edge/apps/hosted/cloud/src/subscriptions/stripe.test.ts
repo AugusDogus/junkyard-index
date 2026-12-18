@@ -224,6 +224,7 @@ test("bind before checkout, retry with the same key, reconcile access and stop a
     expect(fields.get("automatic_tax[enabled]")).toBe("true");
     expect(fields.get("customer_update[address]")).toBe("auto");
     expect(fields.get("allowed_payment_method_types[0]")).toBe("card");
+    expect(fields.get("allow_promotion_codes")).toBe("true");
     expect(fields.get("success_url")).toBe(
       "https://junkyardindex.com/api/dashboard/billing-return",
     );
