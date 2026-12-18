@@ -184,7 +184,13 @@
   text-align: center;
   text-wrap: balance;
   pointer-events: none;
-  box-shadow: 0 6px 18px -4px oklch(0 0 0 / 0.35);
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--color-background) 18%, transparent),
+    0 6px 18px -4px oklch(0 0 0 / 0.35);
+  /* Pigeon clears its warning 300ms after touchmove; its default 300ms opacity
+     transition leaves the pill translucent over marker dots for its entire
+     lifetime. Fade quickly so it reads at full contrast immediately. */
+  transition: opacity 90ms ease-out !important;
 }
 
 /* Narrow maps place the scope toggle at the top-right and zoom controls along
