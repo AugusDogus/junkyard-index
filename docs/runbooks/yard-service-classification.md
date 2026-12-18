@@ -409,6 +409,12 @@ The tests compare this census with exported configured yards, including every Ho
 | `ipullupull` | `IPULLUPULL-SACRAMENTO-CA` iPull-uPull - Sacramento (Sacramento, CA) | `both` | Our professional crew offers full-service parts pulling at every location ([yard](https://ipullupull.com/)) | high       |
 | `ipullupull` | `IPULLUPULL-STOCKTON-CA` iPull-uPull - Stockton (Stockton, CA)       | `both` | Our professional crew offers full-service parts pulling at every location ([yard](https://ipullupull.com/)) | high       |
 
+### ipullupullca
+
+| Source         | Yard (canonical location code)                          | Type           | Evidence                                                                                                              | Confidence |
+| -------------- | ------------------------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `ipullupullca` | `edmonton` iPull-uPull - Edmonton (Edmonton, AB)        | `self_service` | Self-service U-Pull auto salvage yard in Edmonton, Alberta ([yard](https://ipullupullcanada.ca/edmonton/))            | high       |
+
 ### jimsimport
 
 | Source       | Yard (canonical location code)                           | Type           | Evidence                                                                | Confidence |
