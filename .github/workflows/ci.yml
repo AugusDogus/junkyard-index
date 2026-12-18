@@ -201,6 +201,7 @@ jobs:
           bun install --frozen-lockfile
           bun run build:dashboard
           bun run --cwd apps/hosted/cloud/web judge:ui-states -- --sheets "$PWD/test-results/ui-sheets"
+          bun run --cwd apps/hosted/cloud/web judge:marketing-ui -- --sheets "$PWD/test-results/ui-sheets"
       - uses: actions/upload-artifact@v4.6.2
         if: always() && matrix.shard == 1
         with:

@@ -1,0 +1,612 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { extname, join, resolve } from "node:path";
+import { chromium, type Browser, type Page } from "playwright-core";
+
+const ORIGIN = "http://marketing-ui.test";
+const MARKETING_DIR = resolve(import.meta.dirname, "../../../../marketing");
+const MARKETING_DIST = join(MARKETING_DIR, "dist");
+
+const MIME_TYPES = new Map<string, string>([
+  [".html", "text/html; charset=utf-8"],
+  [".js", "text/javascript; charset=utf-8"],
+  [".mjs", "text/javascript; charset=utf-8"],
+  [".css", "text/css; charset=utf-8"],
+  [".svg", "image/svg+xml"],
+  [".png", "image/png"],
+  [".woff2", "font/woff2"],
+  [".json", "application/json; charset=utf-8"],
+]);
+
+const FIXTURE_PHOTO =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="#262626"/><text x="400" y="210" font-size="32" fill="#a3a3a3" text-anchor="middle" font-family="monospace">DONOR CAR</text></svg>',
+  );
+
+const LANDING_FIXTURE = {
+  yards: [
+    {
+      source: "pyp",
+      code: "1287",
+      name: "LKQ Pick Your Part - Austin",
+      city: "Austin",
+      state: "TX",
+      lat: 30.2672,
+      lng: -97.7431,
+      vehicleCount: 1420,
+      address: "7900 S Congress Ave, Austin, TX 78745",
+      phone: "(512) 555-0101",
+      email: null,
+      path: { href: "/junkyards/texas/lkq-pick-your-part-austin" },
+      website: { href: "https://example.test/austin", kind: "provider" },
+    },
+    {
+      source: "row52",
+      code: "101",
+      name: "Pick-n-Pull - Columbus",
+      city: "Columbus",
+      state: "OH",
+      lat: 39.9612,
+      lng: -82.9988,
+      vehicleCount: 980,
+      address: "2400 Groveport Rd, Columbus, OH 43207",
+      phone: "(614) 555-0102",
+      email: null,
+      path: { href: "/junkyards/ohio/pick-n-pull-columbus" },
+      website: { href: "https://example.test/columbus", kind: "provider" },
+    },
+    {
+      source: "pyp",
+      code: "1211",
+      name: "LKQ Pick Your Part - Ontario",
+      city: "Ontario",
+      state: "CA",
+      lat: 34.0633,
+      lng: -117.6509,
+      vehicleCount: 1860,
+      address: "1100 E Holt Blvd, Ontario, CA 91761",
+      phone: "(909) 555-0103",
+      email: null,
+      path: { href: "/junkyards/california/lkq-pick-your-part-ontario" },
+      website: { href: "https://example.test/ontario", kind: "provider" },
+    },
+    {
+      source: "northwest",
+      code: "anc",
+      name: "Northwest Auto Parts - Anchorage",
+      city: "Anchorage",
+      state: "AK",
+      lat: 61.2181,
+      lng: -149.9003,
+      vehicleCount: 410,
+      address: "500 Post Rd, Anchorage, AK 99501",
+      phone: "(907) 555-0104",
+      email: null,
+      path: { href: "/junkyards/alaska/northwest-auto-parts-anchorage" },
+      website: { href: "https://example.test/anchorage", kind: "yard" },
+    },
+  ],
+  recentVehicles: [
+    {
+      year: 2015,
+      make: "Ford",
+      model: "F-150",
+      source: "pyp",
+      locationCode: "1287",
+      city: "Austin",
+      state: "TX",
+      imageUrl: FIXTURE_PHOTO,
+      indexedAt: "2026-12-18T12:00:00.000Z",
+      lastChecked: null,
+      yardHref: "/junkyards/texas/lkq-pick-your-part-austin",
+    },
+    {
+      year: 2012,
+      make: "Honda",
+      model: "Civic",
+      source: "row52",
+      locationCode: "101",
+      city: "Columbus",
+      state: "OH",
+      imageUrl: FIXTURE_PHOTO,
+      indexedAt: "2026-12-18T11:30:00.000Z",
+      lastChecked: "Last checked 2 days ago",
+      yardHref: "/junkyards/ohio/pick-n-pull-columbus",
+    },
+  ],
+  regions: [
+    { name: "Texas", href: "/junkyards/texas", yards: 1 },
+    { name: "Ohio", href: "/junkyards/ohio", yards: 1 },
+    { name: "California", href: "/junkyards/california", yards: 1 },
+    { name: "Alaska", href: "/junkyards/alaska", yards: 1 },
+  ],
+  chains: [
+    { name: "LKQ Pick Your Part", href: "/chains/lkq-pick-your-part", yards: 2 },
+    { name: "Pick-n-Pull", href: "/chains/pick-n-pull", yards: 1 },
+  ],
+};
+
+function findChromium(): string | undefined {
+  const roots = [
+    process.env.PLAYWRIGHT_BROWSERS_PATH,
+    join(homedir(), ".cache", "ms-playwright"),
+  ].filter((value): value is string => Boolean(value));
+
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+
+    for (const entry of readdirSync(root).toSorted().toReversed()) {
+      for (const candidate of [
+        join(root, entry, "chrome-linux64", "chrome"),
+        join(root, entry, "chrome-headless-shell-linux64", "chrome-headless-shell"),
+        join(root, entry, "chrome-linux", "chrome"),
+      ]) {
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+function buildMarketingWithFixture(): () => void {
+  const payload = JSON.stringify(LANDING_FIXTURE);
+  const digest = createHash("sha256").update(payload).digest("hex");
+  const astroDir = join(MARKETING_DIR, ".astro");
+  const fixturePath = join(astroDir, `${digest}.json`);
+  mkdirSync(astroDir, { recursive: true });
+  writeFileSync(fixturePath, payload);
+
+  const result = spawnSync("bun", ["run", "build"], {
+    cwd: MARKETING_DIR,
+    env: {
+      ...process.env,
+      LANDING_CATALOG_SHA256: digest,
+    },
+    stdio: "pipe",
+  });
+
+  if (result.status !== 0) {
+    rmSync(fixturePath, { force: true });
+    throw new Error(
+      `Marketing fixture build failed (exit ${result.status ?? 1}):\n${result.stderr.toString()}`,
+    );
+  }
+
+  return () => rmSync(fixturePath, { force: true });
+}
+
+interface MarketingStateCase {
+  readonly id: string;
+  readonly label: string;
+  readonly path: string;
+  readonly theme: "dark" | "light";
+  readonly viewport: { readonly width: number; readonly height: number };
+  readonly prepare?: (page: Page) => Promise<void>;
+  readonly check?: (page: Page) => Promise<string[]>;
+}
+
+async function triggerMapTouchHint(page: Page): Promise<void> {
+  const mapEl = page.locator(".yard-map").first();
+  await mapEl.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
+
+  await page.evaluate(() => {
+    const target =
+      document.querySelector(".yard-map .pigeon-overlays")?.parentElement ??
+      document.querySelector(".yard-map");
+
+    if (!target) return;
+
+    const r = target.getBoundingClientRect();
+
+    const t1 = new Touch({
+      identifier: 1,
+      target,
+      clientX: r.left + r.width * 0.4,
+      clientY: r.top + r.height * 0.4,
+    });
+
+    const t2 = new Touch({
+      identifier: 1,
+      target,
+      clientX: r.left + r.width * 0.4,
+      clientY: r.top + r.height * 0.65,
+    });
+
+    target.dispatchEvent(
+      new TouchEvent("touchstart", {
+        touches: [t1],
+        targetTouches: [t1],
+        changedTouches: [t1],
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+
+    target.dispatchEvent(
+      new TouchEvent("touchmove", {
+        touches: [t2],
+        targetTouches: [t2],
+        changedTouches: [t2],
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+
+  await page.waitForTimeout(150);
+}
+
+async function assertMapTouchHintClear(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const errors: string[] = [];
+    const map = document.querySelector(".yard-map");
+    const warn = document.querySelector(".yard-map .pigeon-overlay-warning");
+
+    if (!map) return ["missing .yard-map container"];
+
+    if (!warn) return ["missing .pigeon-overlay-warning after single-finger touch"];
+
+    const mr = map.getBoundingClientRect();
+    const wr = warn.getBoundingClientRect();
+
+    if (wr.width < 40 || wr.height < 16) {
+      errors.push(`map touch warning collapsed (${Math.round(wr.width)}x${Math.round(wr.height)})`);
+    }
+
+    if (
+      wr.left < mr.left + 4 ||
+      wr.right > mr.right - 4 ||
+      wr.top < mr.top + 4 ||
+      wr.bottom > mr.bottom - 4
+    ) {
+      errors.push(
+        `map touch warning clipped outside map (${Math.round(wr.left)}..${Math.round(wr.right)} vs ${Math.round(mr.left)}..${Math.round(mr.right)})`,
+      );
+    }
+
+    const controls = [
+      ...document.querySelectorAll(".yard-map .yard-map-control"),
+      ...document.querySelectorAll('.yard-map a[href*="openstreetmap.org"]'),
+    ];
+
+    for (const control of controls) {
+      const cr = control.getBoundingClientRect();
+
+      if (cr.width === 0 || cr.height === 0) continue;
+
+      const overlaps = !(
+        wr.right <= cr.left + 1 ||
+        wr.left >= cr.right - 1 ||
+        wr.bottom <= cr.top + 1 ||
+        wr.top >= cr.bottom - 1
+      );
+
+      if (overlaps) {
+        const label =
+          control.getAttribute("aria-label") ??
+          control.textContent?.trim().slice(0, 30) ??
+          control.tagName;
+
+        errors.push(`map touch warning overlaps map control "${label}"`);
+      }
+    }
+
+    return errors;
+  });
+}
+
+const CASES: readonly MarketingStateCase[] = [
+  {
+    id: "mkt-home-mobile-dark",
+    label: "Home · Mobile 360px Dark",
+    path: "/",
+    theme: "dark",
+    viewport: { width: 360, height: 800 },
+  },
+  {
+    id: "mkt-home-map-touch-dark",
+    label: "Home Map Touch Hint · 360px Dark",
+    path: "/",
+    theme: "dark",
+    viewport: { width: 360, height: 800 },
+    prepare: triggerMapTouchHint,
+    check: assertMapTouchHintClear,
+  },
+  {
+    id: "mkt-home-map-touch-light",
+    label: "Home Map Touch Hint · 360px Light",
+    path: "/",
+    theme: "light",
+    viewport: { width: 360, height: 800 },
+    prepare: triggerMapTouchHint,
+    check: assertMapTouchHintClear,
+  },
+  {
+    id: "mkt-map-page-touch-dark",
+    label: "/map Touch Hint · 360px Dark",
+    path: "/map",
+    theme: "dark",
+    viewport: { width: 360, height: 800 },
+    prepare: triggerMapTouchHint,
+    check: assertMapTouchHintClear,
+  },
+  {
+    id: "mkt-map-directory-mobile",
+    label: "/map Directory Open · 360px Dark",
+    path: "/map",
+    theme: "dark",
+    viewport: { width: 360, height: 800 },
+    prepare: async (page) => {
+      const btn = page.getByRole("button", { name: /Browse/i }).first();
+      await btn.click();
+      await page.waitForTimeout(250);
+      await page.locator("#yard-directory").scrollIntoViewIfNeeded();
+      await page.waitForTimeout(150);
+    },
+    check: async (page) => {
+      const visible = await page.locator("#yard-directory input").isVisible();
+
+      return visible ? [] : ["yard directory search input not visible after tapping Browse"];
+    },
+  },
+  {
+    id: "mkt-pricing-mobile-dark",
+    label: "/pricing · Mobile 360px Dark",
+    path: "/pricing",
+    theme: "dark",
+    viewport: { width: 360, height: 800 },
+  },
+  {
+    id: "mkt-contact-mobile-dark",
+    label: "/contact · Mobile 360px Dark",
+    path: "/contact",
+    theme: "dark",
+    viewport: { width: 360, height: 800 },
+  },
+  {
+    id: "mkt-request-yard-mobile-dark",
+    label: "/request-yard · Mobile 360px Dark",
+    path: "/request-yard",
+    theme: "dark",
+    viewport: { width: 360, height: 800 },
+  },
+];
+
+function resolveStaticFile(pathname: string): string | null {
+  const clean = pathname.replace(/\/+$/u, "");
+
+  const candidates =
+    clean === ""
+      ? [join(MARKETING_DIST, "index.html")]
+      : [join(MARKETING_DIST, clean.slice(1)), join(MARKETING_DIST, clean.slice(1), "index.html")];
+
+  for (const candidate of candidates) {
+    if (existsSync(candidate) && statSync(candidate).isFile()) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+interface CaptureResult {
+  readonly id: string;
+  readonly label: string;
+  readonly ok: boolean;
+  readonly errors: readonly string[];
+  readonly png: Buffer;
+}
+
+async function runCase(browser: Browser, state: MarketingStateCase): Promise<CaptureResult> {
+  const context = await browser.newContext({
+    viewport: state.viewport,
+    deviceScaleFactor: 2,
+    isMobile: state.viewport.width <= 480,
+    hasTouch: state.viewport.width <= 480,
+    colorScheme: state.theme,
+  });
+
+  const page = await context.newPage();
+
+  try {
+    await page.route("**/*", async (route) => {
+      const url = new URL(route.request().url());
+
+      if (url.origin !== ORIGIN) {
+        if (url.pathname.endsWith(".png") || url.hostname.includes("openstreetmap")) {
+          // Return a lightweight 1x1 transparent PNG for map tiles so Pigeon mounts cleanly offline.
+          await route.fulfill({
+            status: 200,
+            contentType: "image/png",
+            body: Buffer.from(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+              "base64",
+            ),
+          });
+
+          return;
+        }
+
+        await route.abort();
+
+        return;
+      }
+
+      if (url.pathname === "/api/dashboard/viewer") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ kind: "guest" }),
+        });
+
+        return;
+      }
+
+      if (
+        url.pathname === "/api/visitor-location" ||
+        url.pathname === "/api/map/location-preference"
+      ) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ location: null }),
+        });
+
+        return;
+      }
+
+      const filePath = resolveStaticFile(url.pathname);
+
+      if (!filePath) {
+        await route.fulfill({ status: 404, body: "Not found" });
+
+        return;
+      }
+
+      const mime = MIME_TYPES.get(extname(filePath)) ?? "application/octet-stream";
+      await route.fulfill({
+        status: 200,
+        contentType: mime,
+        body: readFileSync(filePath),
+      });
+    });
+
+    await page.addInitScript((theme: string) => {
+      localStorage.setItem("theme", theme);
+    }, state.theme);
+
+    await page.goto(`${ORIGIN}${state.path}`, { waitUntil: "networkidle" });
+    await page.waitForTimeout(300);
+
+    if (state.prepare) await state.prepare(page);
+
+    const errors: string[] = [];
+
+    const overflow = await page.evaluate(
+      () =>
+        Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) -
+        window.innerWidth,
+    );
+
+    if (overflow > 1) {
+      errors.push(`horizontal overflow ${overflow}px`);
+    }
+
+    if (state.check) {
+      errors.push(...(await state.check(page)));
+    }
+
+    const png = await page.screenshot({ type: "png" });
+
+    return {
+      id: state.id,
+      label: state.label,
+      ok: errors.length === 0,
+      errors,
+      png,
+    };
+  } finally {
+    await context.close();
+  }
+}
+
+async function writeSpriteSheet(
+  browser: Browser,
+  results: readonly CaptureResult[],
+  outDir: string,
+): Promise<string> {
+  mkdirSync(outDir, { recursive: true });
+  const sheetPath = join(outDir, "marketing-mobile-sheet-01.png");
+
+  const tilesHtml = results
+    .map((item) => {
+      const badgeBg = item.ok ? "#166534" : "#991b1b";
+      const badgeText = item.ok ? "PASS" : "FAIL";
+      const dataUrl = `data:image/png;base64,${item.png.toString("base64")}`;
+
+      return `<div class="tile">
+        <div class="bar">
+          <span class="label">${item.label}</span>
+          <span class="badge" style="background:${badgeBg}">${badgeText}</span>
+        </div>
+        <div class="frame"><img src="${dataUrl}" /></div>
+      </div>`;
+    })
+    .join("");
+
+  const html = `<!doctype html><html><head><style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, sans-serif; }
+    body { background: #111; color: #f5f5f5; padding: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(4, 320px); gap: 16px; }
+    .tile { background: #1c1c1c; border: 1px solid #333; border-radius: 10px; overflow: hidden; }
+    .bar { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; font-size: 12px; gap: 8px; }
+    .label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .badge { color: #fff; font-weight: 700; font-size: 10px; padding: 2px 6px; border-radius: 999px; flex-shrink: 0; }
+    .frame { height: 520px; overflow: hidden; background: #000; display: flex; justify-content: center; }
+    .frame img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+  </style></head><body><div class="grid">${tilesHtml}</div></body></html>`;
+
+  const page = await browser.newPage({ viewport: { width: 1360, height: 1200 } });
+
+  try {
+    await page.setContent(html, { waitUntil: "load" });
+    await page.screenshot({ path: sheetPath, fullPage: true });
+  } finally {
+    await page.close();
+  }
+
+  return sheetPath;
+}
+
+const sheetsIdx = process.argv.indexOf("--sheets");
+const sheetsDir = sheetsIdx !== -1 ? process.argv[sheetsIdx + 1] : undefined;
+
+const cleanupFixture = buildMarketingWithFixture();
+const executablePath = findChromium();
+
+const browser = await chromium.launch({
+  ...(executablePath ? { executablePath } : undefined),
+  args: ["--no-sandbox"],
+});
+
+try {
+  const results: CaptureResult[] = [];
+
+  for (const state of CASES) {
+    const result = await runCase(browser, state);
+    results.push(result);
+
+    const status = result.ok ? "PASS" : `FAIL (${result.errors.join("; ")})`;
+    process.stdout.write(`[${status}] ${result.id} — ${result.label}\n`);
+  }
+
+  if (sheetsDir) {
+    const sheet = await writeSpriteSheet(browser, results, sheetsDir);
+    process.stdout.write(`Wrote marketing mobile sprite sheet: ${sheet}\n`);
+  }
+
+  const failed = results.filter((item) => !item.ok);
+  process.stdout.write(
+    `Marketing mobile UI matrix: ${results.length - failed.length}/${results.length} passed.\n`,
+  );
+
+  if (failed.length > 0) {
+    process.exitCode = 1;
+  }
+} finally {
+  await browser.close();
+  cleanupFixture();
+}
