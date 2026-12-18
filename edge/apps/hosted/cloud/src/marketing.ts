@@ -1186,6 +1186,7 @@ export default Marketing.make(
       fetch: Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const url = new URL(request.originalUrl);
+        const requestPath = url.pathname;
         const setting = (yield* Cloudflare.WorkerEnvironment).JUNKYARD_READ_INGRESS;
 
         const stage = readStage(
@@ -1261,7 +1262,7 @@ export default Marketing.make(
             : { state: "pending" };
 
           const slotHtml = renderEdgeAccountSlotHtml(edgeSlot);
-          const isPricingHtml = url.pathname === "/pricing" || url.pathname === "/";
+          const isPricingHtml = requestPath === "/pricing" || requestPath === "/";
           const cookie = isPricingHtml ? sessionCookie(request.headers.cookie) : null;
 
           const edgeBilling = cookie
@@ -1313,7 +1314,7 @@ export default Marketing.make(
                 },
               });
 
-              rewriter.on("body", {
+              rewriter.on("head", {
                 element(element) {
                   const safeJson = JSON.stringify(edgePricingViewer).replaceAll("<", "\\u003c");
                   element.append(
