@@ -93,6 +93,65 @@ export function readHandoffSnapshot(
   }).pipe(Effect.provide(RuntimeContext.phantom));
 }
 
+const MAX_TERMINAL_CURSOR_BYTES = 8 * 1024 * 1024;
+
+const TerminalCursorRecord = Schema.Struct({
+  version: Schema.Literal(1),
+  source: IngestionSource,
+  day: IngestionDay,
+  runId: Schema.NonEmptyString,
+  publishedAt: natural,
+  terminalCursor: Schema.Unknown,
+});
+
+type TerminalCursorRecord = typeof TerminalCursorRecord.Type;
+
+const decodeTerminalCursorRecord = Schema.decodeUnknownOption(TerminalCursorRecord);
+
+export function terminalCursorKey(source: IngestionSource): string {
+  return `terminal-cursor/v1/${source}.json`;
+}
+
+export function storeTerminalCursor(bucket: HandoffBucket, record: TerminalCursorRecord) {
+  const body = JSON.stringify(record);
+
+  if (new TextEncoder().encode(body).byteLength > MAX_TERMINAL_CURSOR_BYTES)
+    return Effect.succeed(false);
+
+  return bucket
+    .put(terminalCursorKey(record.source), body, {
+      httpMetadata: { contentType: "application/json" },
+      customMetadata: { day: record.day, runId: record.runId },
+    })
+    .pipe(Effect.as(true), Effect.provide(RuntimeContext.phantom));
+}
+
+export function readTerminalCursor(bucket: HandoffBucket, source: IngestionSource) {
+  return Effect.gen(function* () {
+    const object = yield* bucket.get(terminalCursorKey(source));
+
+    if (!object) return null;
+
+    const text = yield* object.text();
+
+    if (!text) return null;
+
+    let parsed: unknown;
+
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return null;
+    }
+
+    const decoded = decodeTerminalCursorRecord(parsed);
+
+    if (Option.isNone(decoded) || decoded.value.source !== source) return null;
+
+    return decoded.value;
+  }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
 export const ProgressCheckpoint = Schema.Struct({
   version: Schema.Literal(1),
   source: IngestionSource,

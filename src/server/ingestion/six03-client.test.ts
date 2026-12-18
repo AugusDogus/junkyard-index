@@ -1,6 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect, Fiber } from "effect";
-import { fetchSix03Page } from "./six03-client";
+import {
+  fetchSix03Page,
+  Six03ProviderError,
+  Six03TransientFailure,
+} from "./six03-client";
 import { SIX03_CATALOG } from "./six03-yard-metadata";
 
 const original = globalThis.fetch;
@@ -217,4 +221,74 @@ test("Six03 does not fetch images, invented listings, queries or foreign routes"
       "outside the finite",
     );
   expect(requests).toBe(0);
+});
+
+test("Six03 classifies timeouts, HTTP 5xx and HTTP 429 as Six03TransientFailure while non-transient refusals stay Six03ProviderError", async () => {
+  globalThis.fetch = Object.assign(
+    async () =>
+      new Response("upstream error", {
+        status: 503,
+        headers: { "content-type": "text/html" },
+      }),
+    { preconnect: original.preconnect },
+  );
+  const res503 = await Effect.runPromise(
+    Effect.either(fetchSix03Page(SIX03_CATALOG, gate)),
+  );
+  expect(res503._tag).toBe("Left");
+  if (res503._tag === "Left") {
+    expect(res503.left).toBeInstanceOf(Six03TransientFailure);
+    if (res503.left instanceof Six03TransientFailure) {
+      expect(res503.left.rateLimited).toBeNull();
+    }
+  }
+
+  globalThis.fetch = Object.assign(
+    async () =>
+      new Response("slow down", {
+        status: 429,
+        headers: { "content-type": "text/html", "retry-after": "120" },
+      }),
+    { preconnect: original.preconnect },
+  );
+  const res429 = await Effect.runPromise(
+    Effect.either(fetchSix03Page(SIX03_CATALOG, gate)),
+  );
+  expect(res429._tag).toBe("Left");
+  if (res429._tag === "Left") {
+    expect(res429.left).toBeInstanceOf(Six03TransientFailure);
+    if (res429.left instanceof Six03TransientFailure) {
+      expect(res429.left.rateLimited?.retryAfterMs).toBe(120_000);
+    }
+  }
+
+  globalThis.fetch = Object.assign(
+    async () => {
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    },
+    { preconnect: original.preconnect },
+  );
+  const resTimeout = await Effect.runPromise(
+    Effect.either(fetchSix03Page(SIX03_CATALOG, gate)),
+  );
+  expect(resTimeout._tag).toBe("Left");
+  if (resTimeout._tag === "Left") {
+    expect(resTimeout.left).toBeInstanceOf(Six03TransientFailure);
+  }
+
+  globalThis.fetch = Object.assign(
+    async () =>
+      new Response("forbidden", {
+        status: 403,
+        headers: { "content-type": "text/html" },
+      }),
+    { preconnect: original.preconnect },
+  );
+  const res403 = await Effect.runPromise(
+    Effect.either(fetchSix03Page(SIX03_CATALOG, gate)),
+  );
+  expect(res403._tag).toBe("Left");
+  if (res403._tag === "Left") {
+    expect(res403.left).toBeInstanceOf(Six03ProviderError);
+  }
 });

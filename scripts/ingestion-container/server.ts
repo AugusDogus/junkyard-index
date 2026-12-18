@@ -82,6 +82,7 @@ export interface ChunkRequestPayload {
   runId: string;
   cursor?: unknown;
   checkpointState?: unknown;
+  previousCursor?: unknown;
 }
 
 export async function handleChunkRequest(
@@ -104,7 +105,16 @@ export async function handleChunkRequest(
   const runFetch = fetcher ?? (await loadDefaultFetcher());
   let chunk: FetchedDurableSourceChunk<typeof source>;
   try {
-    chunk = await runFetch(cursor as never);
+    chunk =
+      payload.previousCursor !== undefined
+        ? await runFetch(
+            cursor as never,
+            undefined,
+            undefined,
+            undefined,
+            payload.previousCursor,
+          )
+        : await runFetch(cursor as never);
   } catch (cause) {
     const deferral = ProviderChunkClock.deferralOf(cause);
     const shopifyRetry = deferral ? null : shopifyRetryAfterMs(cause);
@@ -118,6 +128,11 @@ export async function handleChunkRequest(
             cooldown?.delayMs ?? DEFAULT_DEFERRAL_DELAY_MS,
             cooldown?.retryAfterMs ?? 0,
           );
+    const deferralMessage = deferral
+      ? deferral.message
+      : cause instanceof Error
+        ? cause.message
+        : String(cause);
     return {
       source,
       status: "paused" as const,
@@ -131,7 +146,7 @@ export async function handleChunkRequest(
       vehicles: [],
       yards: [],
       observedVins: [],
-      errors: [],
+      errors: deferralMessage ? [deferralMessage] : [],
       ...(payload.checkpointState !== undefined
         ? { checkpointState: payload.checkpointState }
         : {}),
@@ -370,6 +385,7 @@ export function createIngestionContainerHandler(options?: {
             runId: candidate.runId,
             cursor: candidate.cursor,
             checkpointState: candidate.checkpointState,
+            previousCursor: candidate.previousCursor,
           },
           fetcher,
           snapshotStore,

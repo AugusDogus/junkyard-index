@@ -32,6 +32,7 @@ export const ChunkRequest = Schema.Struct({
   runId: Schema.NonEmptyString,
   cursor: Schema.optionalKey(Schema.Unknown),
   checkpointState: Schema.optionalKey(Schema.Unknown),
+  previousCursor: Schema.optionalKey(Schema.Unknown),
   batchContinuation: Schema.optionalKey(BatchContinuation),
 });
 

@@ -1,10 +1,12 @@
 import { ingestionValidation } from "./ingestion-validation";
-import { Effect, RateLimiter } from "effect";
+import { Effect, Either, Option, RateLimiter } from "effect";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
 import {
   acquireSix03Browser,
   fetchSix03Page,
+  SIX03_REQUEST_TIMEOUT_MS,
   Six03ProviderError,
+  Six03TransientFailure,
 } from "./six03-client";
 import {
   Six03Cursor,
@@ -41,7 +43,16 @@ import {
   type LazyDocumentTransport,
 } from "./document-transport";
 import { Config, Database } from "./context";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+} from "./provider-chunk-clock";
+
+const SIX03_TRANSIENT_RETRY_DELAY_MS = 2_000;
+const SIX03_RATE_LIMIT_RETRY_DELAY_MS = 15_000;
+const SIX03_DEFER_COOLDOWN_MS = 60_000;
+const SIX03_DEFER_LIMIT_MS = 30 * 60_000;
+const SIX03_COMPLETION_RESERVE_MS = 10_000;
 
 interface Six03Options<E, R> {
   startCursor?: Six03Cursor;
@@ -50,6 +61,8 @@ interface Six03Options<E, R> {
   previousCursor?: unknown;
   now?: () => number;
   maxPages?: number;
+  requestTimeoutMs?: number;
+  retryDelayMs?: number;
   onBatch: (vehicles: Six03CanonicalVehicle[]) => Effect.Effect<void, E, R>;
   onYards?: (yards: Six03Yard[]) => Effect.Effect<void, E, R>;
 }
@@ -85,9 +98,13 @@ export function streamSix03InventoryWithRequestGate<E, R>(
   gate: ProviderRequestGate,
   transport: LazyDocumentTransport = DocumentTransport.nativeLazy,
 ) {
-  const load = (url: string) =>
+  const requestTimeoutMs = options.requestTimeoutMs ?? SIX03_REQUEST_TIMEOUT_MS;
+  const baseRetryDelayMs = options.retryDelayMs ?? SIX03_TRANSIENT_RETRY_DELAY_MS;
+  const loadOnce = (url: string) =>
     transport.open.pipe(
-      Effect.flatMap((documents) => fetchSix03Page(url, gate, documents)),
+      Effect.flatMap((documents) =>
+        fetchSix03Page(url, gate, documents, requestTimeoutMs),
+      ),
     );
   return Effect.gen(function* () {
     const validated = Six03CursorSchema.safeParse(
@@ -126,11 +143,71 @@ export function streamSix03InventoryWithRequestGate<E, R>(
       recordsRejected: 0,
       duplicateVehicles: 0,
     };
+    const load = (url: string) =>
+      Effect.gen(function* () {
+        let fetched = yield* Effect.either(loadOnce(url));
+        if (
+          Either.isLeft(fetched) &&
+          fetched.left instanceof Six03TransientFailure
+        ) {
+          const waitMs =
+            fetched.left.rateLimited !== null
+              ? Math.max(
+                  SIX03_RATE_LIMIT_RETRY_DELAY_MS,
+                  fetched.left.rateLimited.retryAfterMs,
+                )
+              : baseRetryDelayMs;
+          const fits =
+            Number.isFinite(waitMs) &&
+            (yield* ProviderChunkClock.workFits(
+              waitMs + requestTimeoutMs + SIX03_COMPLETION_RESERVE_MS,
+            ));
+          if (fits) {
+            if (waitMs > 0) yield* Effect.sleep(waitMs);
+            fetched = yield* Effect.either(loadOnce(url));
+          }
+        }
+        if (Either.isRight(fetched)) return Option.some(fetched.right);
+        const failure = fetched.left;
+        if (!(failure instanceof Six03TransientFailure))
+          return yield* Effect.fail(failure);
+        const detail =
+          failure.cause instanceof Error
+            ? failure.cause.message
+            : String(failure.cause);
+        if (pagesProcessed > 0) {
+          yield* Effect.logWarning(
+            `Six03 ${url} hit a transient failure (${detail}); returning the last validated checkpoint so the next chunk resumes at this GET.`,
+          );
+          return Option.none<string>();
+        }
+        const rateWait =
+          failure.rateLimited !== null &&
+          Number.isFinite(failure.rateLimited.retryAfterMs)
+            ? failure.rateLimited.retryAfterMs
+            : 0;
+        return yield* Effect.fail(
+          new ProviderNotReadyDeferred({
+            provider: "Six03",
+            detail: `${url}: ${detail}.`,
+            cooldown: {
+              delayMs: Math.min(
+                SIX03_DEFER_LIMIT_MS,
+                Math.max(SIX03_DEFER_COOLDOWN_MS, rateWait),
+              ),
+              doubling: true,
+              limitMs: SIX03_DEFER_LIMIT_MS,
+            },
+          }),
+        );
+      });
     while (cursor.phase !== "complete" && pagesProcessed < budget) {
       const state: Six03Progress = cursor;
       switch (state.phase) {
         case "contact": {
-          const html = yield* load(SIX03_CONTACT);
+          const loaded = yield* load(SIX03_CONTACT);
+          if (Option.isNone(loaded)) return buildPausedResult();
+          const html = loaded.value;
           const contact = yield* parse("native contact", () =>
             parseSix03Contact(html),
           );
@@ -145,7 +222,9 @@ export function streamSix03InventoryWithRequestGate<E, R>(
           break;
         }
         case "catalog": {
-          const html = yield* load(SIX03_CATALOG);
+          const loaded = yield* load(SIX03_CATALOG);
+          if (Option.isNone(loaded)) return buildPausedResult();
+          const html = loaded.value;
           const catalog = yield* parse("complete native catalog", () =>
             parseSix03Catalog(html),
           );
@@ -185,7 +264,9 @@ export function streamSix03InventoryWithRequestGate<E, R>(
                 cause: "Native donor control is missing",
               }),
             );
-          const html = yield* load(SIX03_ORIGIN + post[0]);
+          const loaded = yield* load(SIX03_ORIGIN + post[0]);
+          if (Option.isNone(loaded)) return buildPausedResult();
+          const html = loaded.value;
           const record = yield* parse("native donor " + post[0], () =>
             parseSix03Detail(html, post),
           );
@@ -218,7 +299,9 @@ export function streamSix03InventoryWithRequestGate<E, R>(
               }),
             );
           if (state.closing === 0) {
-            const html = yield* load(SIX03_CONTACT);
+            const loaded = yield* load(SIX03_CONTACT);
+            if (Option.isNone(loaded)) return buildPausedResult();
+            const html = loaded.value;
             const actual = yield* parse("closing physical contact", () =>
               parseSix03Contact(html),
             );
@@ -230,7 +313,9 @@ export function streamSix03InventoryWithRequestGate<E, R>(
                 }),
               );
           } else if (state.closing === 1) {
-            const html = yield* load(SIX03_CATALOG);
+            const loaded = yield* load(SIX03_CATALOG);
+            if (Option.isNone(loaded)) return buildPausedResult();
+            const html = loaded.value;
             const actual = yield* parse("closing complete native catalog", () =>
               parseSix03Catalog(html),
             );
@@ -261,7 +346,9 @@ export function streamSix03InventoryWithRequestGate<E, R>(
             const expected =
               index === undefined ? undefined : state.details[index];
             if (post && expected) {
-              const html = yield* load(SIX03_ORIGIN + post[0]);
+              const loaded = yield* load(SIX03_ORIGIN + post[0]);
+              if (Option.isNone(loaded)) return buildPausedResult();
+              const html = loaded.value;
               const actual = yield* parse("closing native donor", () =>
                 parseSix03Detail(html, post),
               );
@@ -329,22 +416,38 @@ export function streamSix03InventoryWithRequestGate<E, R>(
       }
       pagesProcessed++;
     }
-    return {
-      source: "six03",
-      status: cursor.phase === "complete" ? "complete" : "paused",
-      cursor,
-      count,
-      pagesProcessed,
-      accounting,
-      observedVins,
-      errors: [],
-      warnings: accounting.recordsRejected
-        ? [
-            ...warnings,
-            "603 retained every required-identity rejection and quarantined all conflicting owned-donor groups. Valid rejected VINs supply presence only.",
-          ]
-        : warnings,
-    } satisfies Six03StreamResult;
+    return buildResult();
+    function buildPausedResult(): Six03StreamResult {
+      return {
+        source: "six03",
+        status: "paused",
+        cursor,
+        count,
+        pagesProcessed,
+        accounting,
+        observedVins,
+        errors: [],
+        warnings,
+      };
+    }
+    function buildResult(): Six03StreamResult {
+      return {
+        source: "six03",
+        status: cursor.phase === "complete" ? "complete" : "paused",
+        cursor,
+        count,
+        pagesProcessed,
+        accounting,
+        observedVins,
+        errors: [],
+        warnings: accounting.recordsRejected
+          ? [
+              ...warnings,
+              "603 retained every required-identity rejection and quarantined all conflicting owned-donor groups. Valid rejected VINs supply presence only.",
+            ]
+          : warnings,
+      };
+    }
   }).pipe(
     // Waiting for the browser session lease is not provider work.
     ProviderChunkClock.deadline({
