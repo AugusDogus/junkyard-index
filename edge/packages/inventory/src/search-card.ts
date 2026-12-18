@@ -48,8 +48,10 @@ export type SearchCard = typeof SearchCard.Type;
 export function arrivalLabel(arrival: typeof Arrival.Type) {
   if (arrival.kind === "unknown") return "Date unknown";
 
+  // Always format in UTC so Cloudflare Worker SSR and client browsers in any
+  // local timezone produce identical text and avoid React hydration #418 errors.
   const day = new Date(arrival.date).toLocaleDateString("en-US", {
-    timeZone: /^\d{4}-\d{2}-\d{2}$/.test(arrival.date) ? "UTC" : undefined,
+    timeZone: "UTC",
     month: "short",
     day: "numeric",
     year: "numeric",
