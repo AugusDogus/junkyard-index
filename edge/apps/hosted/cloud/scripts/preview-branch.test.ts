@@ -98,6 +98,8 @@ test("creates a single-node PS-5 branch from the newest successful backup and pr
     fetchImpl,
     sleepImpl: async () => {},
     pollIntervalMs: 1,
+    rolePollIntervalMs: 1,
+    rolePollMaxAttempts: 2,
     log: () => {},
   });
 
@@ -181,6 +183,51 @@ test("reuses an existing ready branch and prefers resetting rewrite-migrations r
   expect(creds.user).toBe("pscale_api_r_mig.br962");
   expect(creds.password).toBe("rotated-password");
   expect(calls.some((entry) => entry.includes("/roles/r-mig/reset"))).toBe(true);
+});
+
+test("waits for cloned rewrite-migrations role when PlanetScale finishes role import after ready", async () => {
+  let roleListCalls = 0;
+
+  const fetchImpl = async (url: string, init?: RequestInit): Promise<Response> => {
+    if (url.endsWith("/branches/pr-966")) {
+      return Response.json({ id: "br966", name: "pr-966", state: "ready", ready: true });
+    }
+
+    if (url.endsWith("/branches/pr-966/roles")) {
+      roleListCalls += 1;
+
+      if (roleListCalls < 3) return Response.json({ data: [] });
+
+      return Response.json({
+        data: [{ id: "r-mig", name: "rewrite-migrations" }],
+      });
+    }
+
+    if (init?.method === "POST" && url.endsWith("/branches/pr-966/roles/r-mig/reset")) {
+      return Response.json({
+        id: "r-mig",
+        name: "rewrite-migrations",
+        username: "pscale_api_ki9vsffq2d06.br966",
+        password: "owner-password",
+        access_host_url: "us-east-4.pg.psdb.cloud",
+        database_url: null,
+      });
+    }
+
+    return new Response("unexpected", { status: 500 });
+  };
+
+  const creds = await ensurePreviewBranch("id123:tok456", "pr-966", {
+    fetchImpl,
+    sleepImpl: async () => {},
+    rolePollIntervalMs: 1,
+    rolePollMaxAttempts: 5,
+    log: () => {},
+  });
+
+  expect(roleListCalls).toBe(3);
+  expect(creds.user).toBe("pscale_api_ki9vsffq2d06.br966");
+  expect(creds.password).toBe("owner-password");
 });
 
 test("deletePreviewBranch treats 204 and 404 as success", async () => {
