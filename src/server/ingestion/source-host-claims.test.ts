@@ -30,15 +30,12 @@ describe("SourceHostClaims.of", () => {
   });
 
   test("puts sources that share a URG server in one lane", () => {
-    expect(SourceHostClaims.of("aviation").lanes).toEqual(
-      SourceHostClaims.of("calton").lanes,
-    );
-    expect(SourceHostClaims.of("central").lanes).toEqual(
-      SourceHostClaims.of("jimsimport").lanes,
-    );
-    expect(SourceHostClaims.of("aviation").lanes).not.toEqual(
-      SourceHostClaims.of("central").lanes,
-    );
+    const awsLane = SourceHostClaims.of("aviation").lanes;
+    expect(SourceHostClaims.of("calton").lanes).toEqual(awsLane);
+    expect(SourceHostClaims.of("central").lanes).toEqual(awsLane);
+    expect(SourceHostClaims.of("jimsimport").lanes).toEqual(awsLane);
+    expect(SourceHostClaims.of("scotts").lanes).toEqual(awsLane);
+    expect(awsLane).not.toEqual(SourceHostClaims.of("pratt").lanes);
   });
 
   test("claims every URG IIS tenant lane, with one URG place", () => {
