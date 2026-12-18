@@ -30,7 +30,10 @@ import {
 } from "./oem-transform";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
 import { ModelCensus } from "./model-census";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  type ProviderChunkDeferral,
+} from "./provider-chunk-clock";
 import { sharedProviderHostTurn } from "./shared-provider-host";
 
 export interface OemOptions<E, R> {
@@ -43,7 +46,9 @@ export interface OemOptions<E, R> {
   location: OemLocation;
   minimumUniqueInventory: number;
   previousUniqueInventory: number | null;
-  readPage: (url: string) => Effect.Effect<string, OemProviderError>;
+  readPage: (
+    url: string,
+  ) => Effect.Effect<string, OemProviderError | ProviderChunkDeferral>;
   onBatch: (vehicles: OemCanonicalVehicle[]) => Effect.Effect<void, E, R>;
 }
 const attempt = <A>(operation: string, run: () => A) =>

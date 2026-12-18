@@ -4,6 +4,7 @@ import {
   inventoryHtmlAttribute,
   inventoryTableSections,
 } from "./inventory-html";
+import { htmlDiagnosticSummary } from "./html-diagnostics";
 
 // One unpaginated catalog: 1,059 rows on 2026-09-15. Leave growth headroom,
 // but fail rather than truncate if the single-checkpoint contract changes.
@@ -83,7 +84,7 @@ function parse(html: string): (PartsGaloreRecord | null)[] {
   ].filter(([opening]) => inventoryHtmlAttribute(opening, "id") === "alldata");
   const opening = openings[0];
   if (openings.length !== 1 || !opening)
-    fail("expected exactly one table #alldata");
+    fail(`expected exactly one table #alldata (${htmlDiagnosticSummary(html)})`);
   const rest = clean.slice(opening.index + opening[0].length);
   const end = rest.search(/<\/table\s*>/i);
   if (end < 0) fail("unclosed inventory table");

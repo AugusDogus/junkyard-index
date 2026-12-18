@@ -1,6 +1,7 @@
 import { validationRejection } from "./ingestion-validation";
-import { Data, Effect, RateLimiter } from "effect";
+import { Data, Effect, Option, RateLimiter } from "effect";
 import type { ConnectorChunkResult } from "./connector-chunk";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
   fetchRtpContext,
   fetchRtpPage,
@@ -54,9 +55,14 @@ export function streamRtpInventoryWithRequestGate<E, R>(
     const seenVins = new Set<string>();
     let pagesProcessed = 0;
     let count = 0;
-    while (cursor.phase !== "complete" && pagesProcessed < maxPages) {
+    let deferred = false;
+    while (cursor.phase !== "complete" && pagesProcessed < maxPages && !deferred) {
       const yardCode = cursor.yardCode;
-      const context = yield* fetchRtpContext(yardCode, gate);
+      const contextOpt = yield* fetchRtpContext(yardCode, gate).pipe(
+        ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
+      );
+      if (Option.isNone(contextOpt)) break;
+      const context = contextOpt.value;
       // Each checkpoint refreshes its public CSRF state; reuse it within this yard.
       while (
         cursor.phase !== "complete" &&
@@ -64,8 +70,17 @@ export function streamRtpInventoryWithRequestGate<E, R>(
         pagesProcessed < maxPages
       ) {
         const offset: number = cursor.phase === "start" ? 0 : cursor.offset;
-        const page: { total: number; records: RtpRecord[] } =
-          yield* fetchRtpPage(yardCode, offset, context.nonce, gate);
+        const pageOpt = yield* fetchRtpPage(
+          yardCode,
+          offset,
+          context.nonce,
+          gate,
+        ).pipe(ProviderChunkClock.unlessDeferred(pagesProcessed > 0));
+        if (Option.isNone(pageOpt)) {
+          deferred = true;
+          break;
+        }
+        const page: { total: number; records: RtpRecord[] } = pageOpt.value;
         if (cursor.phase === "page" && cursor.total !== page.total)
           return yield* new RtpStreamError({
             message: `RTP yard ${yardCode} total changed from ${cursor.total} to ${page.total}; start a fresh run to prove complete enumeration`,

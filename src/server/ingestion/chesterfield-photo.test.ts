@@ -7,10 +7,17 @@ import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
 import sharp from "sharp";
 import {
+  CHESTERFIELD_EXPIRED_PHOTO_COOLDOWN_MS,
+  ChesterfieldPhotoUnavailable,
+  chesterfieldPhotoExpiry,
   chesterfieldPhotoIdentity,
   preserveChesterfieldPhoto,
 } from "./chesterfield-photo";
 import { DonorPhotoStore } from "./donor-photo-store";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
 
 const originalFetch = globalThis.fetch;
 function respond(
@@ -107,17 +114,20 @@ test.each([
   },
 );
 
-test("fails expired references without synthesizing or fetching replacement URLs", async () => {
+test("defers expired 404 references without synthesizing or fetching replacement URLs", async () => {
   let requests = 0;
   let writes = 0;
   respond(async () => {
     requests++;
-    return new Response("expired", { status: 404 });
+    return new Response("expired", {
+      status: 404,
+      headers: { "content-type": "text/html" },
+    });
   });
-  await expect(
-    Effect.runPromise(
+  const outcome = await Effect.runPromise(
+    Effect.either(
       preserveChesterfieldPhoto(
-        reference(),
+        reference("2026-11-12T07:00:00Z"),
         {
           ...DonorPhotoStore.memory(),
           async save() {
@@ -129,11 +139,76 @@ test("fails expired references without synthesizing or fetching replacement URLs
           },
         },
         gate,
+        "Fort Lee",
+        "000000087968",
+        { now: () => Date.parse("2026-11-12T07:15:00Z") },
       ),
     ),
-  ).rejects.toThrow("complete HTTP 200 JPEG");
+  );
+  expect(outcome._tag).toBe("Left");
+  if (outcome._tag !== "Left") throw new Error("Expected deferral");
+  expect(outcome.left).toBeInstanceOf(ProviderRefusedDeferred);
+  const deferral = ProviderChunkClock.deferralOf(outcome.left);
+  expect(deferral).not.toBeNull();
+  expect(ProviderChunkClock.cooldownOf(deferral!)?.delayMs).toBe(
+    CHESTERFIELD_EXPIRED_PHOTO_COOLDOWN_MS,
+  );
   expect(requests).toBe(1);
   expect(writes).toBe(0);
+});
+
+test("classifies non-expired 404 donor photos as unavailable without retrying", async () => {
+  let requests = 0;
+  respond(async () => {
+    requests++;
+    return new Response("not found", {
+      status: 404,
+      headers: { "content-type": "text/html" },
+    });
+  });
+  expect(chesterfieldPhotoExpiry(reference("2099-01-01T00:00:00Z"))).toBe(
+    Date.parse("2099-01-01T00:00:00Z"),
+  );
+  const outcome = await Effect.runPromise(
+    Effect.either(
+      preserveChesterfieldPhoto(
+        reference("2099-01-01T00:00:00Z"),
+        DonorPhotoStore.memory(),
+        gate,
+        "Fort Lee",
+        "000000087968",
+        { now: () => Date.parse("2026-12-18T14:00:00Z") },
+      ),
+    ),
+  );
+  expect(outcome._tag).toBe("Left");
+  if (outcome._tag !== "Left") throw new Error("Expected unavailable");
+  expect(outcome.left).toBeInstanceOf(ChesterfieldPhotoUnavailable);
+  expect(requests).toBe(1);
+});
+
+test("retries transient ECONNRESET photo errors before succeeding", async () => {
+  let requests = 0;
+  respond(async () => {
+    requests++;
+    if (requests === 1) throw new Error("ECONNRESET");
+    return new Response(new Uint8Array(jpeg), {
+      headers: { "content-type": "image/jpeg" },
+    });
+  });
+  const store = DonorPhotoStore.memory();
+  const hash = await Effect.runPromise(
+    preserveChesterfieldPhoto(
+      reference("2099-01-01T00:00:00Z"),
+      store,
+      gate,
+      "Fort Lee",
+      "000000087968",
+      { retryDelayMs: 1 },
+    ),
+  );
+  expect(requests).toBe(2);
+  expect((await store.load(hash))?.bytes).toEqual(jpeg);
 });
 
 test("bounds redirect loops", async () => {

@@ -2,6 +2,7 @@ import {
   inventoryHtmlAttribute,
   stripInventoryRawText,
 } from "./inventory-html";
+import { htmlDiagnosticSummary } from "./html-diagnostics";
 
 export const OEM_ORIGIN = "https://oemautorecyclers.com";
 export const OEM_ARRIVALS = OEM_ORIGIN + "/latest-arrivals/";
@@ -147,7 +148,7 @@ export function oemDocument(raw: string, sourceUrl: string): string {
   // when present, remains an assertion and must agree with the requested route.
   if (reasons.length)
     throw new Error(
-      `OEM response lost its complete document, OH40 owner, native canonical URL or physical identity (${sourceUrl}: ${reasons.join(", ")})`,
+      `OEM response lost its complete document, OH40 owner, native canonical URL or physical identity (${sourceUrl}: ${reasons.join(", ")}; ${htmlDiagnosticSummary(raw)})`,
     );
   return html;
 }

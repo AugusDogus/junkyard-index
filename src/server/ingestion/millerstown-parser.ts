@@ -2,6 +2,7 @@ import {
   inventoryHtmlAttribute,
   stripInventoryRawText,
 } from "./inventory-html";
+import { htmlDiagnosticSummary } from "./html-diagnostics";
 import {
   MILLERSTOWN_INVENTORY_URL,
   MILLERSTOWN_ORIGIN,
@@ -18,13 +19,16 @@ const attributeText = (text: string) =>
 function requirePage(condition: boolean, reason: string): asserts condition {
   if (!condition) throw new Error(`Millerstown native page: ${reason}`);
 }
-function element(clean: string, id: string) {
+function element(clean: string, id: string, raw: string) {
   // A footer widget nests a div of the same type. Find its opening independently
   // so an outer containing div cannot consume it in a global match.
   const openings = [...clean.matchAll(/<(?:div|h1)\b[^>]*>/gi)].filter(
     ([tag]) => inventoryHtmlAttribute(tag, "id") === id,
   );
-  requirePage(openings.length === 1, `expected one ${id} ownership element`);
+  requirePage(
+    openings.length === 1,
+    `expected one ${id} ownership element (${htmlDiagnosticSummary(raw)})`,
+  );
   const opening = openings[0];
   requirePage(opening !== undefined, `missing ${id}`);
   const rest = clean.slice(opening.index + opening[0].length);
@@ -38,9 +42,9 @@ function owner(html: string, url: string) {
     html.length <= 4 * 1024 * 1024 && /<\/html>\s*$/i.test(clean),
     "oversized or incomplete HTML",
   );
-  const name = element(clean, "site_title");
-  const address = element(clean, "text-4");
-  const contact = element(clean, "text-5");
+  const name = element(clean, "site_title", html);
+  const address = element(clean, "text-4", html);
+  const contact = element(clean, "text-5", html);
   requirePage(
     name === "Millerstown Pic-A-Part Yard" &&
       address === "Location: 3148 Lardintown Road Tarentum, PA 15084" &&

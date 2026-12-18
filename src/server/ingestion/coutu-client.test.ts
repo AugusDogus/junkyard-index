@@ -2,6 +2,10 @@ import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { fetchCoutuPage } from "./coutu-client";
 import { COUTU_ROOT } from "./coutu-protocol";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
 
 const original = globalThis.fetch;
 afterEach(() => {
@@ -87,4 +91,23 @@ test("Coutu never fetches donor details, images, component categories or foreign
       "outside the finite",
     );
   expect(requests).toBe(0);
+});
+
+test("Coutu defers HTTP 429 with Retry-After instead of failing closed", async () => {
+  globalThis.fetch = Object.assign(
+    async () =>
+      new Response("rate limited", {
+        status: 429,
+        headers: { "content-type": "text/html", "retry-after": "360" },
+      }),
+    { preconnect: original.preconnect },
+  );
+  const outcome = await Effect.runPromise(
+    Effect.either(fetchCoutuPage(COUTU_ROOT, gate)),
+  );
+  expect(outcome._tag).toBe("Left");
+  if (outcome._tag !== "Left") throw new Error("Expected deferral");
+  expect(outcome.left).toBeInstanceOf(ProviderRefusedDeferred);
+  const deferral = ProviderChunkClock.deferralOf(outcome.left);
+  expect(ProviderChunkClock.cooldownOf(deferral!)?.retryAfterMs).toBe(360_000);
 });

@@ -106,4 +106,13 @@ describe("Parts Galore table contract", () => {
       parse(" ".repeat(PARTSGALORE_MAX_HTML_LENGTH + 1)),
     ).rejects.toThrow("bound");
   });
+  test("includes HTML diagnostic summary when #alldata table is missing", async () => {
+    await expect(
+      parse(
+        "<html><head><title>Maintenance</title></head><body>Updating inventory</body></html>",
+      ),
+    ).rejects.toThrow(
+      /expected exactly one table #alldata.*title="Maintenance".*snippet="Updating inventory"/,
+    );
+  });
 });

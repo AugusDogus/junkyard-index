@@ -105,3 +105,12 @@ test("irrelevant markup leaves normalized ownership and inventory proof unchange
     ),
   ).toEqual(parseMillerstownInventory(inventory));
 });
+test("includes HTML diagnostic summary when site_title is missing", () => {
+  expect(() =>
+    parseMillerstownRoot(
+      "<html><head><title>Checking browser</title></head><body>One moment please</body></html>",
+    ),
+  ).toThrow(
+    /expected one site_title ownership element.*title="Checking browser".*snippet="One moment please"/,
+  );
+});

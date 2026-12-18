@@ -100,3 +100,11 @@ test("Coutu rejects truncated documents, changed ownership, wrong graph bindings
       parseCoutuModel(changed, coutuFixtureMake, coutuFixtureModel, ["FORD"]),
     ).toThrow();
 });
+
+test("Coutu includes HTML diagnostic summary when footer is missing", () => {
+  expect(() =>
+    parseCoutuHome(
+      "<html><head><title>Verify Human</title></head><body>Please wait</body></html>",
+    ),
+  ).toThrow(/Expected one Coutu footer region.*title="Verify Human".*snippet="Please wait"/);
+});

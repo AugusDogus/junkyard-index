@@ -2,7 +2,15 @@ import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
-import type { ProviderRequestGate } from "./provider-http-client";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
+import {
+  parseRetryAfterMs,
+  type ProviderRequestGate,
+} from "./provider-http-client";
 import { OEM_ARRIVALS, OEM_MAKES, oemOwnedUrl } from "./oem-html";
 import { OEM_MAX_BODY_BYTES } from "./oem-cursor";
 import { fetchCrawlDocument } from "./crawl-traffic";
@@ -43,6 +51,42 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
       ),
     OEM_YARD.code,
   );
+  if (
+    response.status === 429 ||
+    response.status === 502 ||
+    response.status === 503 ||
+    response.status === 504
+  ) {
+    const retryAfterMs = parseRetryAfterMs(
+      response.headers.get("Retry-After"),
+      Date.now(),
+    );
+    const delayMs = Math.max(5 * 60_000, retryAfterMs);
+    const deferral = new ProviderRefusedDeferred({
+      failure: new ProviderFailure({
+        context: "OEM " + url,
+        fault:
+          response.status === 429
+            ? {
+                kind: "rate-limited",
+                status: 429,
+                retryAfterMs: retryAfterMs > 0 ? retryAfterMs : null,
+              }
+            : {
+                kind: "origin-unavailable",
+                status: response.status,
+                retryAfterMs: retryAfterMs > 0 ? retryAfterMs : null,
+              },
+      }),
+      cooldown: { delayMs, doubling: true, limitMs: 60 * 60_000 },
+    });
+    try {
+      await response.body?.cancel();
+    } catch {
+      // ignore unread body cancellation failure on transient refusal
+    }
+    throw deferral;
+  }
   if (
     response.status !== 200 ||
     response.redirected ||
@@ -109,7 +153,9 @@ export function readOemPage(
           return pending;
         },
         catch: (cause) =>
-          new OemProviderError({ operation: "request/body " + url, cause }),
+          ProviderChunkClock.isDeferral(cause)
+            ? cause
+            : new OemProviderError({ operation: "request/body " + url, cause }),
       }).pipe(
         Effect.ensuring(
           Effect.promise(async () => {
@@ -133,10 +179,10 @@ export function readOemPage(
     }),
   ).pipe(
     sharedProviderHostSlot(url),
-    Effect.mapError((cause) =>
-      cause instanceof Error
-        ? new OemProviderError({ operation: "shared host " + url, cause })
-        : cause,
+    ProviderChunkClock.wrapFailure((cause) =>
+      cause instanceof OemProviderError
+        ? cause
+        : new OemProviderError({ operation: "shared host " + url, cause }),
     ),
   );
 }

@@ -20,7 +20,11 @@ import {
 } from "./chesterfield-test-fixtures";
 import type { ChesterfieldCanonicalVehicle } from "./chesterfield-transform";
 import type { ChesterfieldRecord } from "./chesterfield-parser";
-import { chesterfieldPhotoIdentity } from "./chesterfield-photo";
+import {
+  CHESTERFIELD_EXPIRED_PHOTO_COOLDOWN_MS,
+  chesterfieldPhotoIdentity,
+} from "./chesterfield-photo";
+import { PausedChunkWait } from "./paused-chunk-wait";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -65,7 +69,8 @@ function mockInventory(
   options: {
     empty?: boolean;
     changed?: boolean;
-    mediaFailure?: boolean;
+    mediaFailure?: boolean | number;
+    missingPhotoStock?: string;
     records?: ChesterfieldRecord[];
     newestRecords?: ChesterfieldRecord[];
     alter?: (
@@ -84,15 +89,32 @@ function mockInventory(
       const url = new URL(input instanceof Request ? input.url : String(input));
       requests.push(url.href);
       if (url.hostname === "api.yardsmartapp.com") {
-        if (options.mediaFailure) return new Response(null, { status: 404 });
-        const index = donors.findIndex((donor) =>
+        if (options.mediaFailure)
+          return new Response("error", {
+            status:
+              typeof options.mediaFailure === "number"
+                ? options.mediaFailure
+                : 500,
+            headers: { "content-type": "text/html" },
+          });
+        const activeRecords = options.records ?? donors;
+        const index = activeRecords.findIndex((donor) =>
           donor.images.some(
             (reference) =>
               chesterfieldPhotoIdentity(reference) ===
               chesterfieldPhotoIdentity(url.href),
           ),
         );
-        const photo = photos[options.samePhotos ? 0 : index];
+        if (
+          options.missingPhotoStock &&
+          activeRecords[index]?.stock === options.missingPhotoStock
+        ) {
+          return new Response("not found", {
+            status: 404,
+            headers: { "content-type": "text/html" },
+          });
+        }
+        const photo = photos[options.samePhotos ? 0 : index % photos.length];
         if (!photo) throw new Error("Unknown donor photo in test");
         return new Response(new Uint8Array(photo), {
           headers: { "content-type": "image/jpeg" },
@@ -378,7 +400,7 @@ test("changed official yard metadata fails before donor emission", async () => {
 });
 
 test("photo failure preserves the input cursor and prevents accepted output", async () => {
-  mockInventory({ mediaFailure: true });
+  mockInventory({ mediaFailure: 500 });
   const vehicles: ChesterfieldCanonicalVehicle[] = [];
   const cursor = structuredClone(ChesterfieldCursor.initial);
   await expect(
@@ -386,6 +408,123 @@ test("photo failure preserves the input cursor and prevents accepted output", as
   ).rejects.toThrow("published inventory is preserved");
   expect(cursor).toEqual(ChesterfieldCursor.initial);
   expect(vehicles).toHaveLength(0);
+});
+
+test("single missing non-expired donor photo warns and completes the catalog without aborting", async () => {
+  const futureDonors = donors.map((donor) => ({
+    ...donor,
+    images: donor.images.map((reference) => {
+      const token =
+        Buffer.from(
+          JSON.stringify({
+            _rails: {
+              pur: "blob_id",
+              message: chesterfieldPhotoIdentity(reference),
+              exp: "2099-01-01T00:00:00Z",
+            },
+          }),
+        ).toString("base64url") +
+        "--" +
+        "c".repeat(40);
+      return reference.replace(/redirect\/[^/]+\//, "redirect/" + token + "/");
+    }),
+  }));
+  mockInventory({
+    records: futureDonors,
+    newestRecords: futureDonors,
+    missingPhotoStock: futureDonors[1]?.stock,
+  });
+  const vehicles: ChesterfieldCanonicalVehicle[] = [];
+  const result = await run(
+    ChesterfieldCursor.initial,
+    DonorPhotoStore.memory(),
+    vehicles,
+    32,
+  );
+  expect(result.status).toBe("complete");
+  expect(vehicles).toHaveLength(3);
+  expect(vehicles[0]?.imageUrl).toMatch(/^https:\/\/index\.example\/api\/inventory-photos\//);
+  expect(vehicles[1]?.imageUrl).toBeNull();
+  expect(vehicles[2]?.imageUrl).toMatch(/^https:\/\/index\.example\/api\/inventory-photos\//);
+  expect(result.warnings.join(" ")).toContain(futureDonors[1]!.stock);
+});
+
+test("expired signed photo URL returning 404 defers mid-chunk and resumes cleanly after URL renewal", async () => {
+  const expiredDonors = donors.map((donor) => ({
+    ...donor,
+    images: donor.images.map((reference) => {
+      const token =
+        Buffer.from(
+          JSON.stringify({
+            _rails: {
+              pur: "blob_id",
+              message: chesterfieldPhotoIdentity(reference),
+              exp: "2020-01-01T00:00:00Z",
+            },
+          }),
+        ).toString("base64url") +
+        "--" +
+        "d".repeat(40);
+      return reference.replace(/redirect\/[^/]+\//, "redirect/" + token + "/");
+    }),
+  }));
+  mockInventory({
+    records: expiredDonors,
+    newestRecords: expiredDonors,
+    missingPhotoStock: expiredDonors[1]?.stock,
+  });
+  const store = DonorPhotoStore.memory();
+  const vehicles: ChesterfieldCanonicalVehicle[] = [];
+  const { result: paused, wait } = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      PausedChunkWait.bind(
+        streamChesterfieldInventoryWithRequestGate(
+          {
+            startCursor: ChesterfieldCursor.initial,
+            photoStore: store,
+            appUrl: "https://index.example",
+            maxPages: 16,
+            onBatch: (batch) =>
+              Effect.sync(() => {
+                vehicles.push(...batch);
+              }),
+          },
+          gate,
+        ),
+      ),
+    ),
+  );
+  expect(paused.status).toBe("paused");
+  expect(paused.cursor.phase).toBe("inventory");
+  if (paused.cursor.phase !== "inventory") throw new Error("Expected inventory");
+  expect(paused.cursor.rowIndex).toBe(1);
+  expect(vehicles).toHaveLength(1);
+  expect(wait?.cooldown.delayMs).toBe(CHESTERFIELD_EXPIRED_PHOTO_COOLDOWN_MS);
+
+  // Renewed URLs share the same blob_id so pageHash matches and resume finishes with all 3 photos.
+  const renewedDonors = donors.map((donor) => ({
+    ...donor,
+    images: donor.images.map((reference) => {
+      const token =
+        Buffer.from(
+          JSON.stringify({
+            _rails: {
+              pur: "blob_id",
+              message: chesterfieldPhotoIdentity(reference),
+              exp: "2099-01-01T00:00:00Z",
+            },
+          }),
+        ).toString("base64url") +
+        "--" +
+        "e".repeat(40);
+      return reference.replace(/redirect\/[^/]+\//, "redirect/" + token + "/");
+    }),
+  }));
+  mockInventory({ records: renewedDonors, newestRecords: renewedDonors });
+  const resumed = await run(paused.cursor, store, vehicles, 16);
+  expect(resumed.status).toBe("complete");
+  expect(vehicles).toHaveLength(3);
+  expect(vehicles.every((v) => v.imageUrl !== null)).toBe(true);
 });
 
 test("missing optional metadata emits null and requires no photo requests", async () => {
