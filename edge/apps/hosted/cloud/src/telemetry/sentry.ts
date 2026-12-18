@@ -15,7 +15,8 @@ type Operation =
   | "account.stripeWebhook"
   | "account.checkoutReturn"
   | "account.createCheckout"
-  | "account.createPortal";
+  | "account.createPortal"
+  | "account.readPersonalInvite";
 
 const knownFailure = Schema.decodeUnknownOption(
   Schema.Struct({

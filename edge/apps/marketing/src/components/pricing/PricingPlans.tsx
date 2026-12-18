@@ -139,7 +139,7 @@ function PlanCard({
             <Heading className="text-lg font-semibold">{plan.name}</Heading>
           </CardTitle>
           {featured && <Badge>Popular</Badge>}
-          {tier === "full" && <Badge variant="secondary">7-day free trial</Badge>}
+          {tier === "full" && <Badge>7-day free trial</Badge>}
         </div>
         <CardDescription className="min-h-10 text-pretty">{plan.description}</CardDescription>
       </CardHeader>
@@ -155,6 +155,11 @@ function PlanCard({
             <p className="text-muted-foreground text-xs">{amount.detail}</p>
             {savings > 0 && <Badge variant="secondary">Save {savings}%</Badge>}
           </div>
+          {tier === "full" && (
+            <p className="text-foreground text-xs font-medium">
+              Free for 7 days for first-time subscribers
+            </p>
+          )}
         </div>
         {action.kind === "link" ? (
           <a

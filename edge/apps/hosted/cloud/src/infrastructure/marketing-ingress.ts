@@ -75,7 +75,7 @@ export const isBuyerRead = (path: string, documents: ReadonlySet<string>) =>
   statusPath(path) !== undefined ||
   isPhotoRead(path) ||
   path === "/search" ||
-  /^\/(?:cars|chains|junkyards|inventory|assets|_astro)\//u.test(path);
+  /^\/(?:cars|chains|junkyards|inventory|assets|_astro|for|api\/for)\//u.test(path);
 
 export function rehearsalOwner(url: URL) {
   const target = new URL(url);
