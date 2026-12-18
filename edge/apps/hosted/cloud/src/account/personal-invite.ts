@@ -5,6 +5,7 @@ import { SqlClient } from "effect/sql";
 
 const PERSONAL_INVITE_SCOPE = "junkyard-index:personal-invite:v1";
 const TOKEN_PATTERN = /^([1-4])\.([A-Za-z0-9_-]{8,64})\.([0-9a-f]{24})$/u;
+const SLUG_PATTERN = /^([a-z0-9]+(?:-[a-z0-9]+)*)-([1-4])([0-9a-f]{7})$/u;
 const PROFANITY_RE = /\b(fuck|shit|poop|bitch|asshole|cunt)\b/i;
 
 const NON_PERSON_FULL_NAMES = new Set([
@@ -85,15 +86,87 @@ function deriveKey(secret: Redacted.Redacted<string>) {
   return createHmac("sha256", Redacted.value(secret)).update(PERSONAL_INVITE_SCOPE).digest();
 }
 
+function slugPart(raw: string, maxLen: number): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, maxLen)
+    .replace(/-+$/gu, "");
+}
+
+function hmacPrefixHex(
+  segment: PersonalInviteSegment,
+  userId: string,
+  secret: Redacted.Redacted<string>,
+  hexChars: number,
+): string {
+  return createHmac("sha256", deriveKey(secret))
+    .update(`${String(segment)}:${userId}`)
+    .digest("hex")
+    .slice(0, hexChars);
+}
+
+export function signPersonalInviteSlug(
+  input: {
+    readonly segment: PersonalInviteSegment;
+    readonly userId: string;
+    readonly firstName?: string | null | undefined;
+    readonly vehicleLabel?: string | null | undefined;
+    readonly zip?: string | null | undefined;
+  },
+  secret: Redacted.Redacted<string>,
+): string {
+  const parts: string[] = [];
+  const nameSlug = input.firstName ? slugPart(input.firstName, 16) : "";
+  parts.push(nameSlug || "you");
+
+  if (input.segment === 1 && input.vehicleLabel) {
+    const carSlug = slugPart(input.vehicleLabel, 24);
+
+    if (carSlug) parts.push(carSlug);
+  } else if (input.zip) {
+    const zipSlug = slugPart(input.zip, 5);
+
+    if (zipSlug) parts.push(zipSlug);
+  }
+
+  const sig7 = hmacPrefixHex(input.segment, input.userId, secret, 7);
+
+  return `${parts.join("-")}-${String(input.segment)}${sig7}`;
+}
+
+export function parsePersonalInviteSlug(token: string): {
+  readonly namePrefix: string | null;
+  readonly segment: PersonalInviteSegment;
+  readonly sig7: string;
+} | null {
+  const match = SLUG_PATTERN.exec(token.trim().toLowerCase());
+
+  if (!match) return null;
+  const rawSeg = Number(match[2]);
+
+  if (rawSeg !== 1 && rawSeg !== 2 && rawSeg !== 3 && rawSeg !== 4) return null;
+  const slugBody = match[1];
+  const sig7 = match[3];
+
+  if (!slugBody || !sig7) return null;
+  const firstSegment = slugBody.split("-")[0] ?? "";
+
+  const namePrefix =
+    firstSegment && firstSegment !== "you" && /^[a-z]{2,15}$/u.test(firstSegment)
+      ? firstSegment
+      : null;
+
+  return { namePrefix, segment: rawSeg, sig7 };
+}
+
 export function signPersonalInviteToken(
   segment: PersonalInviteSegment,
   userId: string,
   secret: Redacted.Redacted<string>,
 ): string {
-  const sig = createHmac("sha256", deriveKey(secret))
-    .update(`${String(segment)}:${userId}`)
-    .digest("hex")
-    .slice(0, 24);
+  const sig = hmacPrefixHex(segment, userId, secret, 24);
 
   return `${String(segment)}.${userId}.${sig}`;
 }
@@ -113,10 +186,7 @@ export function verifyPersonalInviteToken(
 
   if (!userId || !providedHex) return null;
 
-  const expectedHex = createHmac("sha256", deriveKey(secret))
-    .update(`${String(rawSeg)}:${userId}`)
-    .digest("hex")
-    .slice(0, 24);
+  const expectedHex = hmacPrefixHex(rawSeg, userId, secret, 24);
 
   const a = Buffer.from(providedHex, "hex");
   const b = Buffer.from(expectedHex, "hex");
@@ -193,6 +263,68 @@ const NetworkStatsRow = Schema.Struct({
   yards: Schema.Number,
 });
 
+const CandidateIdRow = Schema.Struct({
+  id: Schema.String,
+});
+
+function findMatchingUserId(
+  rows: readonly { readonly id: string }[],
+  segment: PersonalInviteSegment,
+  sig7: string,
+  secret: Redacted.Redacted<string>,
+): string | null {
+  const target = Buffer.from(sig7, "utf8");
+
+  for (const row of rows) {
+    const expected = Buffer.from(hmacPrefixHex(segment, row.id, secret, 7), "utf8");
+
+    if (expected.length === target.length && timingSafeEqual(expected, target)) {
+      return row.id;
+    }
+  }
+
+  return null;
+}
+
+const resolveInviteToken = Effect.fnUntraced(function* (
+  token: string,
+  secret: Redacted.Redacted<string>,
+): Effect.fn.Return<
+  { readonly segment: PersonalInviteSegment; readonly userId: string } | null,
+  Schema.SchemaError | import("effect/sql/SqlError").SqlError,
+  SqlClient.SqlClient
+> {
+  const legacy = verifyPersonalInviteToken(token, secret);
+
+  if (legacy) return legacy;
+
+  const slug = parsePersonalInviteSlug(token);
+
+  if (!slug) return null;
+
+  const sql = yield* SqlClient.SqlClient;
+
+  if (slug.namePrefix) {
+    const narrowed = yield* sql`
+      SELECT id
+      FROM auth."user"
+      WHERE lower(trim(COALESCE(name, ''))) LIKE ${slug.namePrefix + "%"}
+    `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(CandidateIdRow))));
+
+    const matched = findMatchingUserId(narrowed, slug.segment, slug.sig7, secret);
+
+    if (matched) return { segment: slug.segment, userId: matched };
+  }
+
+  const allUsers = yield* sql`SELECT id FROM auth."user"`.pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(CandidateIdRow))),
+  );
+
+  const matched = findMatchingUserId(allUsers, slug.segment, slug.sig7, secret);
+
+  return matched ? { segment: slug.segment, userId: matched } : null;
+});
+
 export const readPersonalInviteProfile = Effect.fnUntraced(function* (
   token: string,
   secret: Redacted.Redacted<string>,
@@ -201,7 +333,7 @@ export const readPersonalInviteProfile = Effect.fnUntraced(function* (
   Schema.SchemaError | import("effect/sql/SqlError").SqlError,
   SqlClient.SqlClient
 > {
-  const verified = verifyPersonalInviteToken(token, secret);
+  const verified = yield* resolveInviteToken(token, secret);
 
   if (!verified) return { kind: "invalid" };
 
