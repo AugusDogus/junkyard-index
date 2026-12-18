@@ -10,6 +10,7 @@ export const IngestionSourceDay = Schema.Struct({
   source: IngestionSource,
   day: IngestionDay,
   attempts: natural,
+  failedAttempts: Schema.optionalKey(natural),
   published: Schema.Boolean,
   validationRejected: Schema.Boolean,
   lastStartedAt: Schema.NullOr(natural),

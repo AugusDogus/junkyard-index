@@ -5,6 +5,7 @@ import { IngestionDay, IngestionSourceDay } from "./contracts.ts";
 import {
   CHECKPOINT_RESUME_DELAY_MS,
   CHECKPOINT_RESUME_ERROR,
+  isCheckpointResumeError,
   MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   RETRY_DELAY_MS,
@@ -17,6 +18,7 @@ export const listSourceDays = Effect.fnUntraced(function* (day: typeof Ingestion
     source,
     to_char(day, 'YYYY-MM-DD') AS day,
     attempts,
+    failed_attempts AS "failedAttempts",
     published,
     validation_rejected AS "validationRejected",
     last_started_at::float8 AS "lastStartedAt",
@@ -73,7 +75,8 @@ export const recordAttemptStart = Effect.fnUntraced(function* (params: {
         OR
         (coalesce(d.last_error, '') <> ${CHECKPOINT_RESUME_ERROR}
           AND coalesce(d.last_error, '') !~ '^Pass cooldown saved; checkpoint resumes after [0-9]+ ms\.$'
-          AND d.attempts < ${MAX_ATTEMPTS_PER_DAY}
+          AND d.failed_attempts < ${MAX_ATTEMPTS_PER_DAY}
+          AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
           AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - RETRY_DELAY_MS})
       )
     RETURNING 1`;
@@ -120,8 +123,12 @@ export const recordAttemptStop = Effect.fnUntraced(function* (params: {
 }) {
   const sql = yield* SqlClient.SqlClient;
 
+  const failedAttemptDelta =
+    params.completedAt !== null && !isCheckpointResumeError(params.error) ? 1 : 0;
+
   yield* sql`UPDATE inventory.ingestion_source_day
     SET validation_rejected = ${params.validationRejected},
+      failed_attempts = failed_attempts + ${failedAttemptDelta},
       last_completed_at = ${params.completedAt},
       last_error = ${params.error.slice(0, 1000)}
     WHERE source = ${params.source} AND day = ${params.day}::date AND last_run_id = ${params.runId} AND last_completed_at IS NULL`;
