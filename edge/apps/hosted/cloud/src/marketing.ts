@@ -6,6 +6,7 @@ import {
   renderEdgeAccountSlotHtml,
   type InitialAccountSlot,
 } from "@junkyard-index/marketing/header-account";
+import { planAction, type PricingViewer } from "@junkyard-index/marketing/pricing-plans";
 import { donorPhotos } from "./photos/bucket.ts";
 import { photoPrefix } from "./photos/donor-photo.ts";
 import { preservedPhotoResponse } from "./photos/photo-response.ts";
@@ -1260,15 +1261,70 @@ export default Marketing.make(
             : { state: "pending" };
 
           const slotHtml = renderEdgeAccountSlotHtml(edgeSlot);
+          const isPricingHtml = url.pathname === "/pricing" || url.pathname === "/";
+          const cookie = isPricingHtml ? sessionCookie(request.headers.cookie) : null;
 
-          if (slotHtml) {
-            const rewritten = new HTMLRewriter()
-              .on("a[data-sign-in]", {
+          const edgeBilling = cookie
+            ? yield* account.billingOverview(cookie).pipe(Effect.orElseSucceed(() => null))
+            : null;
+
+          const edgePricingViewer: PricingViewer | null = isPricingHtml
+            ? edgeBilling !== null
+              ? { kind: "account", billing: edgeBilling }
+              : { kind: "guest" }
+            : null;
+
+          if (slotHtml || edgePricingViewer) {
+            const rewriter = new HTMLRewriter();
+
+            if (slotHtml) {
+              rewriter.on("a[data-sign-in]", {
                 element(element) {
                   element.replace(slotHtml, { html: true });
                 },
-              })
-              .transform(HttpServerResponse.toWeb(result));
+              });
+            }
+
+            if (edgePricingViewer) {
+              rewriter.on("a[data-pricing-tier]", {
+                element(element) {
+                  const tier = element.getAttribute("data-pricing-tier");
+
+                  if (tier !== "free" && tier !== "lite" && tier !== "full") return;
+                  const action = planAction(edgePricingViewer, tier, "annual");
+
+                  if (action.kind === "link") {
+                    element.setAttribute("href", action.href);
+                    element.setInnerContent(action.label);
+                  } else {
+                    const cls = element.getAttribute("class") ?? "";
+                    const escapedCls = cls.replaceAll('"', "&quot;");
+
+                    const escapedLabel = action.label
+                      .replaceAll("&", "&amp;")
+                      .replaceAll("<", "&lt;")
+                      .replaceAll(">", "&gt;");
+
+                    element.replace(
+                      `<button type="button" disabled class="${escapedCls}" data-pricing-tier="${tier}">${escapedLabel}</button>`,
+                      { html: true },
+                    );
+                  }
+                },
+              });
+
+              rewriter.on("body", {
+                element(element) {
+                  const safeJson = JSON.stringify(edgePricingViewer).replaceAll("<", "\\u003c");
+                  element.append(
+                    `<script id="jyi-pricing-viewer" type="application/json">${safeJson}</script>`,
+                    { html: true },
+                  );
+                },
+              });
+            }
+
+            const rewritten = rewriter.transform(HttpServerResponse.toWeb(result));
 
             return HttpServerResponse.fromWeb(rewritten);
           }

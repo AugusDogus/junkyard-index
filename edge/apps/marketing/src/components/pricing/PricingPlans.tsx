@@ -1,6 +1,6 @@
 import "./pricing-plans.css";
 import { Check } from "lucide-react";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   annualSavingsPercent,
@@ -25,6 +25,24 @@ import { cn } from "cn";
 
 const viewerUrl = "/api/dashboard/viewer?kind=pricing";
 const billingUrl = "/api/dashboard/billing-overview";
+const decodeInitialViewer = Schema.decodeUnknownOption(Schema.fromJsonString(Viewer));
+
+interface InitialPricingViewer {
+  readonly viewer: PricingViewer;
+  readonly fromEdge: boolean;
+}
+
+function readInitialPricingViewer(): InitialPricingViewer {
+  if (!("document" in globalThis)) return { viewer: { kind: "guest" }, fromEdge: false };
+  const raw = document.getElementById("jyi-pricing-viewer")?.textContent;
+
+  if (!raw) return { viewer: { kind: "guest" }, fromEdge: false };
+  const parsed = decodeInitialViewer(raw);
+
+  return Option.isSome(parsed)
+    ? { viewer: parsed.value, fromEdge: true }
+    : { viewer: { kind: "guest" }, fromEdge: false };
+}
 
 const readBillingOverview = Effect.tryPromise({
   try: async (signal) => {
@@ -165,6 +183,7 @@ function PlanCard({
             )}
             data-pricing-source={sourcePage}
             data-pricing-location="pricing_plan"
+            data-pricing-tier={tier}
           >
             {action.label}
           </a>
@@ -174,6 +193,7 @@ function PlanCard({
             variant={featured ? "default" : "outline"}
             size="lg"
             className="w-full"
+            data-pricing-tier={tier}
             disabled
           >
             {action.label}
@@ -197,19 +217,19 @@ function PlanCard({
 
 export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage }) {
   const [interval, setInterval] = useState<Interval>("annual");
-
-  const [viewer, setViewer] = useState<PricingViewer>({
-    kind: sourcePage === "home" ? "guest" : "pending",
-  });
+  const initialRef = useRef(readInitialPricingViewer());
+  const [viewer, setViewer] = useState<PricingViewer>(() => initialRef.current.viewer);
 
   useEffect(() => {
+    if (initialRef.current.fromEdge && initialRef.current.viewer.kind === "account") return;
+
     const controller = new AbortController();
     void Effect.runPromise(readViewer, { signal: controller.signal }).then(
       (value) => {
         if (!controller.signal.aborted) setViewer(value);
       },
       () => {
-        if (!controller.signal.aborted) setViewer({ kind: "unavailable" });
+        // Keep the guest CTA state rather than flashing an unavailable error for signed-out visitors.
       },
     );
 
