@@ -4,8 +4,10 @@ import type { IngestionSourceDay } from "./contracts.ts";
 import {
   CHECKPOINT_RESUME_DELAY_MS,
   CHECKPOINT_RESUME_ERROR,
+  CONTAINER_UNAVAILABLE_COOLDOWN_MS,
   dueSources,
   formatCheckpointCooldownError,
+  formatContainerUnavailableCooldownError,
   hasActiveLargeSource,
   IN_FLIGHT_CONFLICT_WINDOW_MS,
   LARGE_IN_FLIGHT_WINDOW_MS,
@@ -14,6 +16,7 @@ import {
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_COOLDOWN_MS,
   nextRetryAt,
+  parseContainerUnavailableDeferrals,
   parseEnabledSources,
   partitionPassLanes,
   passComplete,
@@ -847,4 +850,57 @@ test("all five URG AWS ALB sources share one urg:aws group so containers never h
       nowMs: T0 + 10_000 + 60_000,
     }),
   ).toEqual(["aero"]);
+});
+
+test("container-unavailable chunk-1 deferrals retry after 60s without blocking shared-origin peers or exhausting sources", () => {
+  const paused = new Set<string>();
+  const deferredError = formatContainerUnavailableCooldownError(2);
+
+  expect(parseContainerUnavailableDeferrals(deferredError)).toBe(2);
+  expect(parseContainerUnavailableDeferrals(formatCheckpointCooldownError(60_000))).toBe(0);
+
+  const scottsDeferred = dayRow({
+    source: "scotts",
+    attempts: 4,
+    failedAttempts: 2,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 5_000,
+    lastError: deferredError,
+  });
+
+  // Before 60s elapse, scotts waits out its 60s deferral while shared-origin peers remain unblocked.
+  expect(
+    dueSources({
+      days: [scottsDeferred],
+      enabledSources: ["scotts", "central", "aero"],
+      pausedSources: paused,
+      nowMs: T0 + 5_000 + CONTAINER_UNAVAILABLE_COOLDOWN_MS - 1,
+    }),
+  ).toEqual(["central", "aero"]);
+
+  // After 60s elapse, scotts becomes due again and does not double an unrelated peer's 429 cooldown.
+  const centralRateLimited = dayRow({
+    source: "central",
+    attempts: 2,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 10_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  expect(
+    dueSources({
+      days: [scottsDeferred],
+      enabledSources: ["scotts"],
+      pausedSources: paused,
+      nowMs: T0 + 5_000 + CONTAINER_UNAVAILABLE_COOLDOWN_MS,
+    }),
+  ).toEqual(["scotts"]);
+
+  expect(
+    nextRetryAt({
+      days: [scottsDeferred, centralRateLimited],
+      enabledSources: ["central"],
+      pausedSources: paused,
+    }),
+  ).toBe(T0 + 10_000 + 300_000);
 });

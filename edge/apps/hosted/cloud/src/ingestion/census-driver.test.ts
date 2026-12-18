@@ -25,9 +25,15 @@ import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import type { CensusVehicle, CensusYard } from "../publication/contracts.ts";
 import { reconcileYardInventory } from "../publication/reconcile-yard.ts";
 import { seedSourceCensusBaseline } from "../publication/baseline.ts";
-import { runSourceDailyIngestion } from "./census-driver.ts";
+import { runSourceDailyIngestion, type TerminalSourceFailure } from "./census-driver.ts";
 import { containerChunkRunner, type ChunkRunner } from "./container-client.ts";
 import { listSourceDays } from "./day-store.ts";
+import {
+  CONTAINER_UNAVAILABLE_COOLDOWN_MS,
+  formatContainerUnavailableCooldownError,
+  MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
+  MAX_CONTAINER_UNAVAILABLE_DEFERRALS,
+} from "./schedule.ts";
 
 const makeYard = (source: CensusYard["source"], code: string, name: string): CensusYard => ({
   source,
@@ -1638,6 +1644,254 @@ test("consecutive zero-progress cooldowns preserve checkpoints up to 4 passes th
       const afterExhausted = (yield* listSourceDays(day)).find((r) => r.source === "aero");
       expect(afterExhausted?.failedAttempts).toBe(1);
       expect(afterExhausted?.lastError).toContain("stayed in cooldown for 5 consecutive passes");
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("chunk-1 NoContainerInstanceError 503 defers 60s without burning failed_attempts or firing exhaustion alerts, then publishes on recovery", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+
+      const batch = Array.from({ length: 1000 }, (_, i) =>
+        makeVehicle("aero", yard.code, i, nowIso),
+      );
+
+      // Seed 2 prior real failures (just like oem/rtp before a container rollout deploy).
+      yield* sql`INSERT INTO inventory.ingestion_source_day(
+          source, day, attempts, failed_attempts, published, validation_rejected,
+          last_started_at, last_completed_at, last_run_id, last_error
+        )
+        VALUES(
+          'aero', ${day}::date, 2, 2, false, false,
+          ${nowMs - 8_000_000}, ${nowMs - 7_500_000}, 'prior-fail-2', 'Upstream HTTP 502'
+        )`;
+
+      let calls = 0;
+      const statuses: string[] = [];
+      const terminalFailures: TerminalSourceFailure[] = [];
+
+      const runner = containerChunkRunner(() => {
+        calls += 1;
+
+        if (calls === 1) {
+          return Effect.succeed({
+            status: 503,
+            text: "Ingestion container request failed: NoContainerInstanceError: No container instance available (cause: Error: There is no container instance that can be provided to this Durable Object, try again later)",
+          });
+        }
+
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            source: "aero",
+            status: "complete",
+            terminal: true,
+            cursor: { page: 1 },
+            pagesProcessed: 1,
+            raw: batch.length,
+            processed: batch.length,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: batch,
+            yards: [yard],
+            observedVins: batch.map((v) => ({ vin: v.vin, locationCode: yard.code })),
+            errors: [],
+          }),
+        });
+      });
+
+      const first = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "rollout-503-1",
+        runner,
+        onProviderStatus: (state) =>
+          Effect.sync(() => {
+            statuses.push(state);
+          }),
+        onTerminalFailure: (failure) =>
+          Effect.sync(() => {
+            terminalFailures.push(failure);
+          }),
+      });
+
+      expect(first.status).toBe("held");
+      expect(calls).toBe(1);
+      expect(statuses).toEqual([]);
+      expect(terminalFailures).toEqual([]);
+
+      const [deferred] = yield* listSourceDays(day);
+      expect(deferred?.attempts).toBe(3);
+      expect(deferred?.failedAttempts).toBe(2);
+      expect(deferred?.lastCompletedAt).not.toBeNull();
+      expect(deferred?.lastError).toBe(formatContainerUnavailableCooldownError(1));
+
+      // Before the 60s cooldown elapses, the source cannot claim again.
+      const tooEarly = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "rollout-503-early",
+        runner,
+      });
+
+      expect(tooEarly.status).toBe("not_due");
+      expect(calls).toBe(1);
+
+      // After 60s elapse, the source claims and publishes cleanly.
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - ${CONTAINER_UNAVAILABLE_COOLDOWN_MS + 1000},
+            last_completed_at = last_completed_at - ${CONTAINER_UNAVAILABLE_COOLDOWN_MS + 1000}
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const recovered = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "rollout-503-2",
+        runner,
+        onProviderStatus: (state) =>
+          Effect.sync(() => {
+            statuses.push(state);
+          }),
+        onTerminalFailure: (failure) =>
+          Effect.sync(() => {
+            terminalFailures.push(failure);
+          }),
+      });
+
+      expect(recovered.status).toBe("published");
+      expect(calls).toBe(2);
+      expect(statuses).toEqual(["published"]);
+      expect(terminalFailures).toEqual([]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("repeated chunk-1 NoContainerInstanceError 503s stop deferring at the cap and emit exhaustion when failed_attempts or daily attempts exhaust", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const nowMs = Date.now();
+      const statuses: string[] = [];
+      const terminalFailures: TerminalSourceFailure[] = [];
+
+      const brokenRunner = containerChunkRunner(() =>
+        Effect.succeed({
+          status: 503,
+          text: "Ingestion container request failed: NoContainerInstanceError: No container instance available (cause: Error: There is no container instance that can be provided to this Durable Object, try again later)",
+        }),
+      );
+
+      // Seed 2 prior real failures so the first post-cap failure immediately reaches MAX_ATTEMPTS_PER_DAY.
+      yield* sql`INSERT INTO inventory.ingestion_source_day(
+          source, day, attempts, failed_attempts, published, validation_rejected,
+          last_started_at, last_completed_at, last_run_id, last_error
+        )
+        VALUES(
+          'aero', ${day}::date, 2, 2, false, false,
+          ${nowMs - 8_000_000}, ${nowMs - 7_500_000}, 'prior-fail-2', 'Upstream HTTP 502'
+        )`;
+
+      for (let deferral = 1; deferral <= MAX_CONTAINER_UNAVAILABLE_DEFERRALS; deferral += 1) {
+        const outcome = yield* runSourceDailyIngestion({
+          source: "aero",
+          day,
+          runId: `cap-defer-${deferral}`,
+          runner: brokenRunner,
+          onProviderStatus: (state) =>
+            Effect.sync(() => {
+              statuses.push(state);
+            }),
+          onTerminalFailure: (failure) =>
+            Effect.sync(() => {
+              terminalFailures.push(failure);
+            }),
+        });
+
+        expect(outcome.status).toBe("held");
+        const [row] = yield* listSourceDays(day);
+        expect(row?.failedAttempts).toBe(2);
+        expect(row?.lastError).toBe(formatContainerUnavailableCooldownError(deferral));
+        expect(statuses).toEqual([]);
+        expect(terminalFailures).toEqual([]);
+
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - ${CONTAINER_UNAVAILABLE_COOLDOWN_MS + 1000},
+              last_completed_at = last_completed_at - ${CONTAINER_UNAVAILABLE_COOLDOWN_MS + 1000}
+          WHERE source = 'aero' AND day = ${day}::date`;
+      }
+
+      // Next attempt exceeds MAX_CONTAINER_UNAVAILABLE_DEFERRALS -> records real failure and alerts.
+      const exhausted = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "cap-exhausted",
+        runner: brokenRunner,
+        onProviderStatus: (state) =>
+          Effect.sync(() => {
+            statuses.push(state);
+          }),
+        onTerminalFailure: (failure) =>
+          Effect.sync(() => {
+            terminalFailures.push(failure);
+          }),
+      });
+
+      expect(exhausted.status).toBe("held");
+      const [row] = yield* listSourceDays(day);
+      expect(row?.failedAttempts).toBe(3);
+      expect(row?.lastError).toContain("NoContainerInstanceError");
+      expect(statuses).toEqual(["retrying"]);
+      expect(terminalFailures).toHaveLength(1);
+      expect(terminalFailures[0]?.failedAttempts).toBe(3);
+      expect(terminalFailures[0]?.error).toContain("NoContainerInstanceError");
+
+      // Also verify hitting MAX_CHECKPOINT_ATTEMPTS_PER_DAY refuses to defer and alerts cleanly.
+      yield* seedSourceCensusBaseline({
+        source: "budget",
+        runId: "previous-budget",
+        publishedAt: nowMs - 86_400_000,
+        accepted: 50,
+        sha256: "d".repeat(64),
+        yards: [{ code: "BUD1", accepted: 50 }],
+      });
+
+      yield* sql`INSERT INTO inventory.ingestion_source_day(
+          source, day, attempts, failed_attempts, published, validation_rejected,
+          last_started_at, last_completed_at, last_run_id, last_error
+        )
+        VALUES(
+          'budget', ${day}::date, ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY - 1}, 0, false, false,
+          ${nowMs - 8_000_000}, ${nowMs - 7_500_000}, 'budget-95', 'Upstream HTTP 502'
+        )`;
+
+      const capFailures: TerminalSourceFailure[] = [];
+
+      const dailyCapOutcome = yield* runSourceDailyIngestion({
+        source: "budget",
+        day,
+        runId: "budget-96",
+        runner: brokenRunner,
+        onTerminalFailure: (failure) =>
+          Effect.sync(() => {
+            capFailures.push(failure);
+          }),
+      });
+
+      expect(dailyCapOutcome.status).toBe("held");
+      const budgetRow = (yield* listSourceDays(day)).find((r) => r.source === "budget");
+      expect(budgetRow?.attempts).toBe(MAX_CHECKPOINT_ATTEMPTS_PER_DAY);
+      expect(budgetRow?.failedAttempts).toBe(1);
+      expect(budgetRow?.lastError).toContain("NoContainerInstanceError");
+      expect(capFailures).toHaveLength(1);
+      expect(capFailures[0]?.source).toBe("budget");
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
