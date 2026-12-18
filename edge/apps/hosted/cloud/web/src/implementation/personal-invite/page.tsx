@@ -6,7 +6,7 @@ import { Badge } from "@junkyard-index/marketing/ui/badge";
 import { buttonVariants } from "@junkyard-index/marketing/ui/button";
 import { createIsomorphicFn, getGlobalStartContext } from "@tanstack/react-start";
 import { Option, Schema } from "effect";
-import { ArrowRight, Bell, Bookmark, Check, SlidersHorizontal } from "lucide-react";
+import { ArrowRight, Bell, Bookmark, SlidersHorizontal } from "lucide-react";
 import { VehicleCard } from "../search/vehicle-card.tsx";
 import "../search/search.css";
 
@@ -145,12 +145,12 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
             You can still search live inventory across 400+ salvage yards nationwide or start a
             7-day free trial on the Full plan.
           </p>
-          <div className="mt-6 flex flex-wrap gap-3">
-            <a href="/pricing" className={buttonVariants({ size: "lg" })}>
-              See plans &amp; 7-day free trial
-            </a>
+          <div className="mt-6 flex flex-wrap justify-end gap-3">
             <a href="/search" className={outlineButtonClass("lg")}>
               Search inventory
+            </a>
+            <a href="/pricing" className={buttonVariants({ size: "lg" })}>
+              See plans &amp; 7-day free trial
             </a>
           </div>
         </section>
@@ -168,7 +168,7 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
       <section className="bg-card text-card-foreground rounded-2xl border p-6 shadow-xs sm:p-10">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="secondary">
-            {data.firstName ? `Prepared for ${data.firstName}` : "Personal invite from Augie"}
+            {data.firstName ? `Prepared for ${data.firstName}` : "Junkyard Index invite"}
           </Badge>
           <Badge>{data.isPaid ? "Active subscriber" : "7-day free trial"}</Badge>
         </div>
@@ -181,19 +181,22 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
           {intro}
         </p>
 
-        <div className="mt-7 flex flex-wrap items-center gap-3">
+        <div className="mt-7 flex flex-wrap items-center justify-end gap-3">
           {data.isPaid ? (
             <>
+              <a href={data.searchHref} className={outlineButtonClass("lg")}>
+                {secondaryLabel}
+              </a>
               <a href="/settings/searches" className={buttonVariants({ size: "lg" })}>
                 Manage your alerts
                 <ArrowRight className="ml-1.5 size-4" aria-hidden="true" />
               </a>
-              <a href={data.searchHref} className={outlineButtonClass("lg")}>
-                {secondaryLabel}
-              </a>
             </>
           ) : (
             <>
+              <a href={data.searchHref} className={outlineButtonClass("lg")}>
+                {secondaryLabel}
+              </a>
               <a
                 href="/subscribe?tier=full&interval=monthly"
                 className={buttonVariants({ size: "lg" })}
@@ -201,15 +204,12 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
                 Start 7-day free trial
                 <ArrowRight className="ml-1.5 size-4" aria-hidden="true" />
               </a>
-              <a href={data.searchHref} className={outlineButtonClass("lg")}>
-                {secondaryLabel}
-              </a>
             </>
           )}
         </div>
 
         {!data.isPaid && (
-          <p className="text-muted-foreground mt-4 text-xs sm:text-sm">
+          <p className="text-muted-foreground mt-4 text-right text-xs sm:text-sm">
             Free for 7 days, then $7/mo (or{" "}
             <a
               href="/subscribe?tier=full&interval=annual"
@@ -290,12 +290,10 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
 
       <section className="bg-muted/40 mt-10 flex flex-col justify-between gap-4 rounded-xl border p-6 sm:flex-row sm:items-center">
         <div>
-          <p className="flex items-center gap-2 text-sm font-medium">
-            <Check className="size-4 shrink-0" aria-hidden="true" />
-            Built by Augie at Junkyard Index
-          </p>
+          <p className="text-sm font-medium">Missing a local salvage yard?</p>
           <p className="text-muted-foreground mt-1 text-sm">
-            Missing a local salvage yard near you? Reply directly to my email or send it over here.
+            Reply directly to the email or submit the yard here and we&apos;ll look into indexing
+            it.
           </p>
         </div>
         <a href="/request-yard" className={outlineButtonClass("sm")}>
