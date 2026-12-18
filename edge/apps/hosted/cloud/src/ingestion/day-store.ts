@@ -3,6 +3,7 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { IngestionDay, IngestionSourceDay } from "./contracts.ts";
 import {
+  CHECKPOINT_COOLDOWN_SQL_RE,
   CHECKPOINT_RESUME_DELAY_MS,
   CHECKPOINT_RESUME_ERROR,
   isCheckpointResumeError,
@@ -53,35 +54,55 @@ export const recordAttemptStart = Effect.fnUntraced(function* (params: {
   const sql = yield* SqlClient.SqlClient;
 
   // The pass list is a snapshot. Only the winning claim may dispatch a chunk.
-  const claimed =
-    yield* sql`INSERT INTO inventory.ingestion_source_day AS d(source, day, attempts, published, validation_rejected, last_started_at, last_run_id)
-    VALUES(${params.source}, ${params.day}::date, 1, false, false, ${params.startedAt}, ${params.runId})
-    ON CONFLICT(source, day) DO UPDATE SET
-      attempts = d.attempts + 1,
-      last_completed_at = NULL, last_error = NULL,
-      last_started_at = ${params.startedAt},
-      last_run_id = ${params.runId}
-    WHERE NOT d.published AND NOT d.validation_rejected
-      AND d.last_completed_at IS NOT NULL
-      AND (
-        (d.last_error = ${CHECKPOINT_RESUME_ERROR}
-          AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
-          AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - CHECKPOINT_RESUME_DELAY_MS})
-        OR
-        (d.last_error ~ '^Pass cooldown saved; checkpoint resumes after [0-9]+ ms\.$'
-          AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
-          AND greatest(d.last_started_at, d.last_completed_at)
-            + greatest(${CHECKPOINT_RESUME_DELAY_MS}::bigint, substring(d.last_error FROM '([0-9]+)')::bigint) <= ${params.startedAt})
-        OR
-        (coalesce(d.last_error, '') <> ${CHECKPOINT_RESUME_ERROR}
-          AND coalesce(d.last_error, '') !~ '^Pass cooldown saved; checkpoint resumes after [0-9]+ ms\.$'
-          AND d.failed_attempts < ${MAX_ATTEMPTS_PER_DAY}
-          AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
-          AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - RETRY_DELAY_MS})
-      )
-    RETURNING 1`;
+  const rows = yield* sql`WITH prior AS (
+      SELECT last_error FROM inventory.ingestion_source_day
+      WHERE source = ${params.source} AND day = ${params.day}::date
+    ),
+    claimed AS (
+      INSERT INTO inventory.ingestion_source_day AS d(source, day, attempts, published, validation_rejected, last_started_at, last_run_id)
+      VALUES(${params.source}, ${params.day}::date, 1, false, false, ${params.startedAt}, ${params.runId})
+      ON CONFLICT(source, day) DO UPDATE SET
+        attempts = d.attempts + 1,
+        last_completed_at = NULL, last_error = NULL,
+        last_started_at = ${params.startedAt},
+        last_run_id = ${params.runId}
+      WHERE NOT d.published AND NOT d.validation_rejected
+        AND d.last_completed_at IS NOT NULL
+        AND (
+          (d.last_error = ${CHECKPOINT_RESUME_ERROR}
+            AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
+            AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - CHECKPOINT_RESUME_DELAY_MS})
+          OR
+          (d.last_error ~ ${CHECKPOINT_COOLDOWN_SQL_RE}
+            AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
+            AND greatest(d.last_started_at, d.last_completed_at)
+              + greatest(${CHECKPOINT_RESUME_DELAY_MS}::bigint, substring(d.last_error FROM '([0-9]+)')::bigint) <= ${params.startedAt})
+          OR
+          (coalesce(d.last_error, '') <> ${CHECKPOINT_RESUME_ERROR}
+            AND coalesce(d.last_error, '') !~ ${CHECKPOINT_COOLDOWN_SQL_RE}
+            AND d.failed_attempts < ${MAX_ATTEMPTS_PER_DAY}
+            AND d.attempts < ${MAX_CHECKPOINT_ATTEMPTS_PER_DAY}
+            AND greatest(d.last_started_at, d.last_completed_at) <= ${params.startedAt - RETRY_DELAY_MS})
+        )
+      RETURNING attempts, failed_attempts AS "failedAttempts"
+    )
+    SELECT
+      claimed.attempts,
+      claimed."failedAttempts",
+      (SELECT last_error FROM prior) AS "previousError"
+    FROM claimed`;
 
-  return claimed.length === 1;
+  const decoded = yield* Schema.decodeUnknownEffect(
+    Schema.Array(
+      Schema.Struct({
+        attempts: Schema.Number,
+        failedAttempts: Schema.Number,
+        previousError: Schema.NullOr(Schema.String),
+      }),
+    ),
+  )(rows);
+
+  return decoded[0] ?? null;
 });
 
 export const recordAttemptPublished = Effect.fnUntraced(function* (params: {

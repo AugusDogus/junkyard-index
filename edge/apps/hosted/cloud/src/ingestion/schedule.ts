@@ -13,6 +13,8 @@ export const MAX_CHECKPOINT_ATTEMPTS_PER_DAY = 96;
 export const MARATHON_CHECKPOINT_ATTEMPTS = 10;
 export const RETRY_DELAY_MS = 2 * 60 * 60 * 1000;
 export const CHECKPOINT_RESUME_DELAY_MS = 15 * 1000;
+export const CONTAINER_UNAVAILABLE_COOLDOWN_MS = 60 * 1000;
+export const MAX_CONTAINER_UNAVAILABLE_DEFERRALS = 6;
 export const MAX_CHECKPOINT_COOLDOWN_MS = 60 * 60 * 1000;
 export const IN_FLIGHT_CONFLICT_WINDOW_MS = 20 * 60 * 1000;
 export const LARGE_IN_FLIGHT_WINDOW_MS = 12 * 60 * 1000;
@@ -45,10 +47,35 @@ function sharedOriginGroup(source: IngestionSource): string | null {
   return SHARED_ORIGIN_GROUP_BY_SOURCE[source] ?? null;
 }
 
-const CHECKPOINT_COOLDOWN_RE = /^Pass cooldown saved; checkpoint resumes after (\d+) ms\.$/;
+export const CHECKPOINT_COOLDOWN_SQL_RE =
+  "^Pass cooldown saved; checkpoint resumes after [0-9]+ ms( \\(container unavailable [0-9]+/[0-9]+\\))?\\.$";
+
+const CHECKPOINT_COOLDOWN_RE =
+  /^Pass cooldown saved; checkpoint resumes after (\d+) ms(?: \(container unavailable (\d+)\/(\d+)\))?\.$/;
 
 export function formatCheckpointCooldownError(retryAfterMs: number): string {
   return `Pass cooldown saved; checkpoint resumes after ${Math.max(1, Math.ceil(retryAfterMs))} ms.`;
+}
+
+export function formatContainerUnavailableCooldownError(
+  deferral: number,
+  retryAfterMs = CONTAINER_UNAVAILABLE_COOLDOWN_MS,
+): string {
+  return `Pass cooldown saved; checkpoint resumes after ${Math.max(1, Math.ceil(retryAfterMs))} ms (container unavailable ${Math.max(1, Math.floor(deferral))}/${MAX_CONTAINER_UNAVAILABLE_DEFERRALS}).`;
+}
+
+export function parseContainerUnavailableDeferrals(error: string | null): number {
+  if (!error) return 0;
+  const match = CHECKPOINT_COOLDOWN_RE.exec(error);
+
+  if (!match?.[2]) return 0;
+  const parsed = Number(match[2]);
+
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function isContainerUnavailableCooldownError(error: string | null): boolean {
+  return parseContainerUnavailableDeferrals(error) > 0;
 }
 
 function parseCheckpointCooldownMs(error: string | null): number | null {
@@ -93,7 +120,8 @@ function sharedGroupCooldownCounts(
       day.published ||
       day.validationRejected ||
       isExhausted(day) ||
-      parseCheckpointCooldownMs(day.lastError) === null
+      parseCheckpointCooldownMs(day.lastError) === null ||
+      isContainerUnavailableCooldownError(day.lastError)
     )
       continue;
     const group = sharedOriginGroup(day.source);
@@ -107,12 +135,16 @@ function sharedGroupCooldownCounts(
 function retryAt(day: IngestionSourceDay, groupCooldownCount = 1): number {
   const cooldownMs = parseCheckpointCooldownMs(day.lastError);
 
+  const effectiveGroupCount = isContainerUnavailableCooldownError(day.lastError)
+    ? 1
+    : groupCooldownCount;
+
   const delay =
     cooldownMs !== null
       ? Math.min(
           MAX_CHECKPOINT_COOLDOWN_MS,
           Math.max(CHECKPOINT_RESUME_DELAY_MS, cooldownMs) *
-            (groupCooldownCount > 1 ? 2 ** Math.min(3, groupCooldownCount - 1) : 1),
+            (effectiveGroupCount > 1 ? 2 ** Math.min(3, effectiveGroupCount - 1) : 1),
         )
       : day.lastError === CHECKPOINT_RESUME_ERROR
         ? CHECKPOINT_RESUME_DELAY_MS
@@ -187,6 +219,7 @@ export function dueSources(params: {
       day.lastCompletedAt !== null &&
       !isExhausted(day) &&
       parseCheckpointCooldownMs(day.lastError) !== null &&
+      !isContainerUnavailableCooldownError(day.lastError) &&
       params.nowMs < retryAt(day, cooldownCounts.get(group) ?? 1);
 
     if (inFlight || inCooldown) activeSharedGroups.add(group);

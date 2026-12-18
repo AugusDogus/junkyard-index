@@ -30,9 +30,14 @@ import {
 } from "./day-store.ts";
 import {
   CHECKPOINT_RESUME_ERROR,
+  CONTAINER_UNAVAILABLE_COOLDOWN_MS,
   formatCheckpointCooldownError,
+  formatContainerUnavailableCooldownError,
   isCheckpointResumeError,
   MAX_ATTEMPTS_PER_DAY,
+  MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
+  MAX_CONTAINER_UNAVAILABLE_DEFERRALS,
+  parseContainerUnavailableDeferrals,
 } from "./schedule.ts";
 import type { ProviderReportState } from "./better-stack-providers.ts";
 
@@ -176,11 +181,12 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
   if (!prior) return { source, day, runId, status: "missing_baseline" } satisfies SourceRunOutcome;
 
-  if (
-    prior.publishedAt >= startedAt ||
-    !(yield* recordAttemptStart({ source, day, runId, startedAt }))
-  )
+  if (prior.publishedAt >= startedAt)
     return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
+
+  const attempt = yield* recordAttemptStart({ source, day, runId, startedAt });
+
+  if (!attempt) return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
 
   // Transient runtime failures mark last_completed_at so the 2h retry policy
   // retries cleanly (up to MAX_ATTEMPTS_PER_DAY). Explicit supplier cooldowns
@@ -211,7 +217,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     const isExhausted =
       !isCheckpointResumeError(error) &&
       (validationRejected ||
-        (recorded !== null && recorded.failedAttempts >= MAX_ATTEMPTS_PER_DAY));
+        (recorded !== null &&
+          (recorded.failedAttempts >= MAX_ATTEMPTS_PER_DAY ||
+            recorded.attempts >= MAX_CHECKPOINT_ATTEMPTS_PER_DAY)));
 
     if (params.onTerminalFailure && isExhausted) {
       yield* params.onTerminalFailure({
@@ -379,6 +387,57 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         return yield* stop("held", CHECKPOINT_RESUME_ERROR, {
           preserveCheckpoint: true,
         });
+      }
+
+      if (
+        chunkResult.failure.transient &&
+        chunkResult.failure.message.startsWith("Container returned HTTP 503:") &&
+        chunkResult.failure.message.includes("NoContainerInstanceError") &&
+        cursor === undefined &&
+        completedChunks === 0 &&
+        batchContinuation === undefined
+      ) {
+        const priorDeferrals = parseContainerUnavailableDeferrals(attempt.previousError);
+
+        if (
+          priorDeferrals < MAX_CONTAINER_UNAVAILABLE_DEFERRALS &&
+          attempt.attempts < MAX_CHECKPOINT_ATTEMPTS_PER_DAY
+        ) {
+          const nextDeferral = priorDeferrals + 1;
+
+          yield* Effect.logWarning(
+            "Deferring chunk-1 ingestion after container unavailability HTTP 503",
+            {
+              source,
+              day,
+              runId,
+              deferral: nextDeferral,
+              maxDeferrals: MAX_CONTAINER_UNAVAILABLE_DEFERRALS,
+              error: chunkResult.failure.message,
+            },
+          );
+
+          return yield* stop(
+            "held",
+            formatContainerUnavailableCooldownError(
+              nextDeferral,
+              CONTAINER_UNAVAILABLE_COOLDOWN_MS,
+            ),
+          );
+        }
+
+        yield* Effect.logWarning(
+          "Container unavailability deferral cap reached on chunk 1; recording failure",
+          {
+            source,
+            day,
+            runId,
+            deferrals: priorDeferrals,
+            maxDeferrals: MAX_CONTAINER_UNAVAILABLE_DEFERRALS,
+            attempts: attempt.attempts,
+            error: chunkResult.failure.message,
+          },
+        );
       }
 
       if (

@@ -35,6 +35,11 @@ describe("admin source status classification", () => {
     expect(
       isCheckpointResumeMessage("Pass cooldown saved; checkpoint resumes after 600000 ms."),
     ).toBe(true);
+    expect(
+      isCheckpointResumeMessage(
+        "Pass cooldown saved; checkpoint resumes after 60000 ms (container unavailable 1/6).",
+      ),
+    ).toBe(true);
     expect(isCheckpointResumeMessage("Container returned HTTP 500: boom")).toBe(false);
     expect(isCheckpointResumeMessage(null)).toBe(false);
   });

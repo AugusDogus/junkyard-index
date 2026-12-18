@@ -1,5 +1,6 @@
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { isCheckpointResumeError } from "../ingestion/schedule.ts";
 import type { AdminAction, AdminDashboardState, AdminSourceRow } from "./admin-contract.ts";
 import { accountSession } from "./session.ts";
 
@@ -105,13 +106,8 @@ function parseEpochMs(value: string | null): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
-const CHECKPOINT_RESUME_MESSAGE = "Pass soft deadline reached; checkpoint saved for resume.";
-const CHECKPOINT_COOLDOWN_RE = /^Pass cooldown saved; checkpoint resumes after \d+ ms\.$/u;
-
 export function isCheckpointResumeMessage(message: string | null): boolean {
-  if (!message) return false;
-
-  return message === CHECKPOINT_RESUME_MESSAGE || CHECKPOINT_COOLDOWN_RE.test(message);
+  return isCheckpointResumeError(message);
 }
 
 export function sourceSeverity(row: AdminSourceRow): number {
