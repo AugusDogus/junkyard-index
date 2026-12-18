@@ -5,6 +5,7 @@ import {
   shopifyRetryAfter,
   shopifyYardReader,
 } from "./shopify-yard-client";
+import { PausedChunkWait } from "./paused-chunk-wait";
 import { streamHawaiipartsInventory } from "./hawaiiparts-connector";
 import { HAWAIIPARTS_CATALOG } from "./hawaiiparts-yard-metadata";
 import { shopifyYardFixture } from "./shopify-yard-test-fixtures";
@@ -115,36 +116,44 @@ describe("Shopify yard owned HTTP", () => {
     );
   });
   test.each(["60", "Sun, 15 Nov 2026 12:01:00 GMT"])(
-    "waits within the budget for Retry-After %s",
+    "fails immediately with future retryAt and gates subsequent calls for Retry-After %s",
     async (header) => {
       const now = Date.UTC(2026, 10, 15, 12);
-      respond(
-        async () =>
-          new Response("limited", {
-            status: 429,
-            headers: { "Retry-After": header },
-          }),
-      );
-      let completed = false;
+      let calls = 0;
+      respond(async () => {
+        calls++;
+        return calls === 1
+          ? new Response("limited", {
+              status: 429,
+              headers: { "Retry-After": header },
+            })
+          : new Response("recovered", {
+              status: 200,
+              headers: { "Content-Type": "text/html" },
+            });
+      });
+      const read = reader();
       await Effect.runPromise(
         Effect.gen(function* () {
           yield* TestClock.setTime(now);
-          const fiber = yield* Effect.fork(
-            Effect.either(reader()(url)).pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  completed = true;
-                }),
-              ),
-            ),
-          );
+          const first = yield* Effect.either(read(url));
+          expect(first._tag).toBe("Left");
+          if (first._tag === "Left")
+            expect(first.left.retryAt).toBe(now + 60_000);
+          expect(yield* Clock.currentTimeMillis).toBe(now);
+          expect(calls).toBe(1);
+
+          // A subsequent call in the same process still honors the Retry-After pause.
+          const second = yield* Effect.fork(Effect.either(read(url)));
           yield* TestClock.adjust("59 seconds");
-          expect(completed).toBe(false);
+          expect(calls).toBe(1);
           yield* TestClock.adjust("1 second");
-          const result = yield* Fiber.join(fiber);
-          expect(result._tag).toBe("Left");
-          if (result._tag === "Left")
-            expect(result.left.retryAt).toBe(now + 60_000);
+          expect(calls).toBe(2);
+          yield* TestClock.adjust("12 seconds");
+          const recovered = yield* Fiber.join(second);
+          expect(recovered._tag).toBe("Right");
+          if (recovered._tag === "Right")
+            expect(recovered.right).toBe("recovered");
         }).pipe(Effect.provide(TestContext.TestContext)),
       );
     },
@@ -214,11 +223,14 @@ describe("Shopify yard owned HTTP", () => {
           headers: { "Retry-After": "60" },
         }),
     );
+    const read = reader();
     await Effect.runPromise(
       Effect.gen(function* () {
+        const first = yield* Effect.either(read(url));
+        expect(first._tag).toBe("Left");
         const fiber = yield* Effect.fork(
           Effect.either(
-            reader()(url).pipe(
+            read(url).pipe(
               Effect.timeoutFail({
                 duration: "1 second",
                 onTimeout: () => new Error("cancelled"),
@@ -234,7 +246,7 @@ describe("Shopify yard owned HTTP", () => {
       }).pipe(Effect.provide(TestContext.TestContext)),
     );
   });
-  test("uses the remaining chunk budget after earlier pages and emits no partial inventory", async () => {
+  test("preserves advanced checkpoint on mid-chunk 429, records cooldown, and honors remaining budget without emitting partial inventory", async () => {
     const now = Date.UTC(2026, 10, 15, 12);
     let emitted = false;
     let pages = 0;
@@ -250,37 +262,50 @@ describe("Shopify yard owned HTTP", () => {
       "hawaiiparts",
       new Map([[HAWAIIPARTS_CATALOG, "text/html"]]),
     );
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        yield* TestClock.setTime(now);
-        const fiber = yield* Effect.fork(
-          Effect.either(
-            streamHawaiipartsInventory({
-              previousUniqueInventory: null,
-              readPage: (target, options) => {
-                pages++;
-                return pages === 1
-                  ? Effect.sleep("2 minutes").pipe(
-                      Effect.as(shopifyYardFixture("hawaiiparts-home")),
-                    )
-                  : read(target, options);
-              },
-              onBatch: () =>
-                Effect.sync(() => {
-                  emitted = true;
-                }),
-            }),
-          ),
-        );
-        yield* TestClock.adjust("2 minutes");
-        expect((yield* Fiber.poll(fiber))._tag).toBe("Some");
-        const result = yield* Fiber.join(fiber);
-        if (result._tag !== "Left")
-          throw new Error("Expected rate-limit failure");
-        expect(result.left.retryAt).toBe(now + 210_000);
-        expect(emitted).toBe(false);
-        expect(requests).toBe(1);
-      }).pipe(Effect.provide(TestContext.TestContext)),
+    const { result, wait } = await PausedChunkWait.around(() =>
+      Effect.runPromise(
+        PausedChunkWait.bind(
+          Effect.gen(function* () {
+            yield* TestClock.setTime(now);
+            const fiber = yield* Effect.fork(
+              streamHawaiipartsInventory({
+                previousUniqueInventory: null,
+                readPage: (target, options) => {
+                  pages++;
+                  return pages === 1
+                    ? Effect.sleep("2 minutes").pipe(
+                        Effect.as(shopifyYardFixture("hawaiiparts-home")),
+                      )
+                    : read(target, options);
+                },
+                onBatch: () =>
+                  Effect.sync(() => {
+                    emitted = true;
+                  }),
+              }),
+            );
+            yield* TestClock.adjust("2 minutes");
+            expect((yield* Fiber.poll(fiber))._tag).toBe("Some");
+            const chunk = yield* Fiber.join(fiber);
+            // A follow-up request within the same remaining budget fails immediately without fetching.
+            const gated = yield* Effect.either(
+              read(HAWAIIPARTS_CATALOG, { deadline: now + 180_000 }),
+            );
+            expect(gated._tag).toBe("Left");
+            if (gated._tag === "Left")
+              expect(gated.left.retryAt).toBe(now + 210_000);
+            return chunk;
+          }).pipe(Effect.provide(TestContext.TestContext)),
+        ),
+      ),
     );
+    expect(result.status).toBe("paused");
+    expect(result.pagesProcessed).toBe(1);
+    expect(result.cursor.phase).toBe("opening");
+    expect(result.count).toBe(0);
+    expect(wait?.cooldown.delayMs).toBe(90_000);
+    expect(wait?.cooldown.retryAfterMs).toBe(90_000);
+    expect(emitted).toBe(false);
+    expect(requests).toBe(1);
   });
 });

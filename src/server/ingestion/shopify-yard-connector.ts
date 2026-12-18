@@ -1,7 +1,8 @@
 import { ingestionValidation } from "./ingestion-validation";
-import { Clock, Effect } from "effect";
+import { Clock, Effect, Option } from "effect";
 import type { IngestionSource } from "~/lib/ingestion-source";
 import type { Yard } from "~/lib/yard";
+import { PausedChunkWait } from "./paused-chunk-wait";
 import { ShopifyYardProviderError } from "./shopify-yard-client";
 import {
   shopifyYardHash,
@@ -86,12 +87,40 @@ export function streamShopifyYard<S extends IngestionSource, E, R>(
     };
     while (cursor.phase !== "complete" && pagesProcessed < budget) {
       const current = cursor;
-      const raw = yield* (options.readPage ?? config.readPage)(
+      const rawOption = yield* (options.readPage ?? config.readPage)(
         current.phase === "owner" || current.phase === "owner-closing"
           ? config.ownerUrl
           : config.catalogUrl,
         { deadline },
+      ).pipe(
+        Effect.map(Option.some),
+        Effect.catchIf(
+          (error): error is ShopifyYardProviderError =>
+            pagesProcessed > 0 &&
+            error instanceof ShopifyYardProviderError &&
+            error.retryAt !== null,
+          (error) =>
+            Effect.gen(function* () {
+              const now = yield* Clock.currentTimeMillis;
+              const waitMs = Math.min(
+                60 * 60_000,
+                Math.max(60_000, Math.ceil((error.retryAt ?? now) - now)),
+              );
+              yield* PausedChunkWait.record({
+                message: error.message,
+                cooldown: {
+                  delayMs: waitMs,
+                  doubling: false,
+                  limitMs: 60 * 60_000,
+                  retryAfterMs: waitMs,
+                },
+              });
+              return Option.none<string>();
+            }),
+        ),
       );
+      if (Option.isNone(rawOption)) break;
+      const raw = rawOption.value;
       pagesProcessed++;
       if (current.phase === "owner") {
         yield* checked("opening physical owner", () => config.parseOwner(raw));
