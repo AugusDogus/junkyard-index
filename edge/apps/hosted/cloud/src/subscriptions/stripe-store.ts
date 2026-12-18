@@ -211,6 +211,7 @@ export const startStripeCheckout = Effect.fnUntraced(function* (
         "line_items[0][quantity]": "1",
         expires_at: String(claim.expires),
         "allowed_payment_method_types[0]": "card",
+        allow_promotion_codes: "true",
         "automatic_tax[enabled]": "true",
         "customer_update[address]": "auto",
         "metadata[terms_version]": termsVersion,
