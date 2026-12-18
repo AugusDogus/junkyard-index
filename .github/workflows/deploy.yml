@@ -65,6 +65,8 @@ jobs:
           BETTERSTACK_PROVIDERS: ${{ secrets.BETTERSTACK_PROVIDERS }}
           BETTERSTACK_API_TOKEN: ${{ secrets.BETTERSTACK_API_TOKEN }}
           BETTERSTACK_STATUS_PAGE_ID: ${{ secrets.BETTERSTACK_STATUS_PAGE_ID }}
+          JUNKYARD_OPS_WEBHOOK_URL: ${{ secrets.JUNKYARD_OPS_WEBHOOK_URL }}
+          JUNKYARD_OPS_WEBHOOK_SECRET: ${{ secrets.JUNKYARD_OPS_WEBHOOK_SECRET }}
           DEPLOY_INGESTION: ${{ steps.changes.outputs.ingestion }}
         run: bun run deploy:ci deploy-production
 
@@ -96,3 +98,23 @@ jobs:
           }
           console.log(lines.join("\n"));
           '
+
+      - name: Notify T3 ops webhook on deploy success
+        if: success()
+        working-directory: edge/apps/hosted/cloud
+        env:
+          JUNKYARD_OPS_WEBHOOK_URL: ${{ secrets.JUNKYARD_OPS_WEBHOOK_URL }}
+          JUNKYARD_OPS_WEBHOOK_SECRET: ${{ secrets.JUNKYARD_OPS_WEBHOOK_SECRET }}
+        run: >-
+          bun run ops:webhook deploy.succeeded "${GITHUB_SHA::9}"
+          "{\"sha\":\"${GITHUB_SHA}\",\"runUrl\":\"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\",\"ingestionDeployed\":${{ steps.changes.outputs.ingestion == 'true' }}}"
+
+      - name: Notify T3 ops webhook on deploy failure
+        if: failure()
+        working-directory: edge/apps/hosted/cloud
+        env:
+          JUNKYARD_OPS_WEBHOOK_URL: ${{ secrets.JUNKYARD_OPS_WEBHOOK_URL }}
+          JUNKYARD_OPS_WEBHOOK_SECRET: ${{ secrets.JUNKYARD_OPS_WEBHOOK_SECRET }}
+        run: >-
+          bun run ops:webhook deploy.failed "${GITHUB_RUN_ID}"
+          "{\"sha\":\"${GITHUB_SHA}\",\"runUrl\":\"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
