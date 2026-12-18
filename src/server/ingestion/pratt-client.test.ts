@@ -9,13 +9,16 @@ import { Clock, Effect, Either, Fiber, TestClock, TestContext } from "effect";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
   PRATT_MAX_BODY_BYTES,
+  PRATT_MID_CRAWL_403_COOLDOWN,
   PRATT_REQUEST_ATTEMPTS,
+  PRATT_REQUEST_GAP_MS,
   prattRequestGate,
   readPrattPage,
 } from "./pratt-client";
 import { PRATT_ORIGIN } from "./pratt-html";
 import {
   ProviderChunkClock,
+  ProviderNotReadyDeferred,
   ProviderTurnDeferred,
 } from "./provider-chunk-clock";
 
@@ -360,6 +363,44 @@ test("Pratt fails closed on client errors without retry", async () => {
     expect(response.body?.locked).toBe(false);
   }
 });
+test("Pratt defers mid-crawl HTTP 403 with a bounded cooldown without retrying while keeping other 4xx fail-closed", async () => {
+  let calls = 0;
+  const blocked = new Response("forbidden", { status: 403 });
+  stub(async () => {
+    calls++;
+    return blocked;
+  });
+  const deferred = await onTestClock(
+    readPrattPage(url, direct, { deferHttp403: true }),
+  );
+  expect(Either.isLeft(deferred)).toBe(true);
+  if (Either.isLeft(deferred)) {
+    expect(deferred.left).toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(
+      ProviderChunkClock.cooldownOf(deferred.left as ProviderNotReadyDeferred),
+    ).toEqual({ ...PRATT_MID_CRAWL_403_COOLDOWN, retryAfterMs: 0 });
+  }
+  expect(calls).toBe(1);
+  expect(blocked.body?.locked).toBe(false);
+
+  // Other client errors stay fatal even when mid-crawl 403 deferral is enabled.
+  for (const status of [400, 404, 429]) {
+    let statusCalls = 0;
+    stub(async () => {
+      statusCalls++;
+      return new Response("refused", { status });
+    });
+    const result = await onTestClock(
+      readPrattPage(url, direct, { deferHttp403: true }),
+    );
+    expect(Either.isLeft(result)).toBe(true);
+    if (Either.isLeft(result)) {
+      expect(result.left).not.toBeInstanceOf(ProviderNotReadyDeferred);
+      expect(result.left.message).toContain("received HTTP" + status);
+    }
+    expect(statusCalls).toBe(1);
+  }
+});
 test("Pratt sends no attempt that could outlast the chunk's work deadline", async () => {
   let calls = 0;
   stub(async () => {
@@ -382,7 +423,7 @@ test("Pratt sends no attempt that could outlast the chunk's work deadline", asyn
   );
   expect(calls).toBe(0);
 });
-test("Pratt shared request gate serializes callers and preserves the 1.6-second gap", async () => {
+test("Pratt shared request gate serializes callers and preserves the 3.5-second gap", async () => {
   const starts: number[] = [];
   await Effect.runPromise(
     Effect.gen(function* () {
@@ -393,11 +434,11 @@ test("Pratt shared request gate serializes callers and preserves the 1.6-second 
       );
       const first = yield* Effect.fork(request);
       const second = yield* Effect.fork(request);
-      yield* TestClock.adjust("3200 millis");
+      yield* TestClock.adjust(`${PRATT_REQUEST_GAP_MS * 2} millis`);
       yield* Fiber.join(first);
       yield* Fiber.join(second);
     }).pipe(Effect.provide(TestContext.TestContext)),
   );
   expect(starts).toHaveLength(2);
-  expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBe(1600);
+  expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBe(PRATT_REQUEST_GAP_MS);
 });

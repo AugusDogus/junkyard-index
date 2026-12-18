@@ -17,29 +17,41 @@ import {
 import { PrattResult, type PrattError } from "./pratt-result";
 import {
   ProviderChunkClock,
+  ProviderNotReadyDeferred,
+  type DeferralCooldown,
   type ProviderTurnDeferred,
 } from "./provider-chunk-clock";
 
 export const PRATT_REQUEST_TIMEOUT_MS = 20_000;
 export const PRATT_MAX_BODY_BYTES = 2 * 1024 * 1024;
+/** Pace Pratt at 3.5 s/request to match Lambert (`pacingMs: 3500`) and URG's
+ * `gapMs` on their shared Vultr/Cloudways server (`66.42.115.19`), since the
+ * ingestion container runs without the Vercel-scoped `sharedProviderHostTurn`
+ * lease gap. */
+export const PRATT_REQUEST_GAP_MS = 3_500;
+export const PRATT_MID_CRAWL_403_COOLDOWN = {
+  delayMs: 10 * 60_000,
+  doubling: true,
+  limitMs: 60 * 60_000,
+} as const satisfies DeferralCooldown;
 /** The shared Pratt and Lambert server intermittently answers HTTP 5xx, drops
  * connections or stalls, and one such answer in a roughly 520-request run used
  * to fail the whole run. Two more attempts follow 5 then 10 seconds apart, so
  * one page takes at most about 80 seconds, inside the 110-second URG turn. */
 export const PRATT_REQUEST_ATTEMPTS = 3;
-/** Chunk work one attempt may take: its deadline, the 1.6-second client gap,
+/** Chunk work one attempt may take: its deadline, the 3.5-second client gap,
  * the 3.5-second URG gap its turn holds after the page, up to 5 seconds for
  * the turn's lease release and a margin for checkpoint validation. A failed
  * attempt that leaves no room for the next one's backoff and work defers at
  * once, so the turn holds that gap only once. */
 const PRATT_ATTEMPT_WORK_MS =
-  PRATT_REQUEST_TIMEOUT_MS + 1_600 + 3_500 + 5_000 + 5_000;
+  PRATT_REQUEST_TIMEOUT_MS + PRATT_REQUEST_GAP_MS + 3_500 + 5_000 + 5_000;
 const serial = Effect.runSync(Effect.makeSemaphore(1));
 /** Hold the permit through body completion and padding, including failures.
  * Module scope preserves the gap across consecutive connector chunks. */
 export const prattRequestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(
-    request.pipe(Effect.ensuring(Effect.sleep("1600 millis"))),
+    request.pipe(Effect.ensuring(Effect.sleep(PRATT_REQUEST_GAP_MS))),
   );
 
 /** An attempt that failed without saying anything about the page: HTTP 5xx,
@@ -75,7 +87,11 @@ function isTransientCause(cause: unknown): boolean {
   );
 }
 
-async function document(url: string, signal: AbortSignal): Promise<string> {
+async function document(
+  url: string,
+  signal: AbortSignal,
+  deferHttp403 = false,
+): Promise<string> {
   const response = await observeProviderDocument(url, "GET", undefined, () =>
     fetch(url, {
       method: "GET",
@@ -90,6 +106,19 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
       },
     }),
   );
+  if (response.status === 403 && deferHttp403) {
+    try {
+      await response.body?.cancel();
+    } catch {
+      // Preserve the bounded deferral even if unread body cancellation throws.
+    }
+    throw new ProviderNotReadyDeferred({
+      provider: "Pratt " + url,
+      detail:
+        "HTTP 403 mid-crawl rate limit or temporary refusal; backing off before resuming the last validated checkpoint.",
+      cooldown: PRATT_MID_CRAWL_403_COOLDOWN,
+    });
+  }
   if (
     response.status !== 200 ||
     response.redirected ||
@@ -136,7 +165,12 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
 export function readPrattPage(
   url: string,
   gate: ProviderRequestGate = prattRequestGate,
-): Effect.Effect<string, PrattError | ProviderTurnDeferred> {
+  options: { deferHttp403?: boolean } = {},
+): Effect.Effect<
+  string,
+  PrattError | ProviderTurnDeferred | ProviderNotReadyDeferred
+> {
+  const { deferHttp403 = false } = options;
   const request = gate(
     Effect.suspend(() => {
       if (
@@ -160,10 +194,12 @@ export function readPrattPage(
           pending = document(
             url,
             AbortSignal.any([lifetime.signal, interrupted, deadline]),
+            deferHttp403,
           );
           return pending;
         },
         catch: (cause) => {
+          if (cause instanceof ProviderNotReadyDeferred) return cause;
           const error = carryRejection(
             cause,
             PrattResult.error(
@@ -199,10 +235,13 @@ export function readPrattPage(
     }),
   ).pipe(
     sharedProviderHostSlot(url),
-    Effect.mapError((cause) =>
-      cause instanceof Error
-        ? PrattResult.error("shared host " + url, cause.message)
-        : cause,
+    Effect.mapError(
+      (cause): PrattError | PrattTransientFailure | ProviderNotReadyDeferred =>
+        cause instanceof ProviderNotReadyDeferred
+          ? cause
+          : cause instanceof Error
+            ? PrattResult.error("shared host " + url, cause.message)
+            : cause,
     ),
   );
   return Effect.gen(function* () {
@@ -220,6 +259,8 @@ export function readPrattPage(
       const outcome = yield* Effect.either(request);
       if (Either.isRight(outcome)) return outcome.right;
       const failure = outcome.left;
+      if (failure instanceof ProviderNotReadyDeferred)
+        return yield* Effect.fail(failure);
       if (failure.tag === "PrattError") return yield* Effect.fail(failure);
       if (attempt === PRATT_REQUEST_ATTEMPTS)
         return yield* Effect.fail(failure.error);

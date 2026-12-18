@@ -6,7 +6,11 @@ import {
   PRATT_MAX_REQUESTS,
   PRATT_MAX_TOTAL_BYTES,
 } from "./pratt-cursor";
-import { PRATT_MAX_BODY_BYTES, readPrattPage } from "./pratt-client";
+import {
+  PRATT_MAX_BODY_BYTES,
+  prattRequestGate,
+  readPrattPage,
+} from "./pratt-client";
 import { prattNextUrl, prattAdvance } from "./pratt-traversal";
 import { PrattResult, type PrattError } from "./pratt-result";
 import { prattSnapshot, validatePrattSnapshot } from "./pratt-snapshot";
@@ -16,7 +20,7 @@ import { IisModelRoute } from "./iis-model-route";
 import { validationRejection } from "./ingestion-validation";
 import {
   ProviderChunkClock,
-  type ProviderTurnDeferred,
+  type ProviderChunkDeferral,
 } from "./provider-chunk-clock";
 import { sharedProviderHostTurn } from "./shared-provider-host";
 
@@ -30,7 +34,8 @@ export interface PrattOptions<E, R> {
    * A deferred read ends an advanced chunk at its last validated checkpoint. */
   readPage: (
     url: string,
-  ) => Effect.Effect<string, PrattError | ProviderTurnDeferred>;
+    options?: { deferHttp403?: boolean },
+  ) => Effect.Effect<string, PrattError | ProviderChunkDeferral>;
   onBatch: (vehicles: PrattCanonicalVehicle[]) => Effect.Effect<void, E, R>;
   onYards?: (yards: PrattYard[]) => Effect.Effect<void, E, R>;
 }
@@ -150,7 +155,7 @@ export function streamPrattInventory<E, R>(options: PrattOptions<E, R>) {
           );
         const url = yield* unwrap(prattNextUrl(cursor));
         const page = yield* options
-          .readPage(url)
+          .readPage(url, { deferHttp403: cursor.phase !== "owner" })
           .pipe(
             sharedProviderHostTurn(url),
             ProviderChunkClock.unlessDeferred(summary.pagesProcessed > 0),
@@ -183,5 +188,9 @@ export function streamPrattInventory<E, R>(options: PrattOptions<E, R>) {
 export function streamPrattInventoryFromProvider<E, R>(
   options: Omit<PrattOptions<E, R>, "readPage">,
 ) {
-  return streamPrattInventory({ ...options, readPage: readPrattPage });
+  return streamPrattInventory({
+    ...options,
+    readPage: (url, readOptions) =>
+      readPrattPage(url, prattRequestGate, readOptions),
+  });
 }
