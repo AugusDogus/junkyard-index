@@ -683,6 +683,11 @@ export const DURABLE_SOURCE_DEFINITIONS: DurableSourceRegistry = {
     maxPagesPerChunk: 8,
     terminal: COMPLETE_PHASE,
   },
+  ipullupullca: {
+    initialCursor: { source: "ipullupullca", catalog: 0 },
+    maxPagesPerChunk: 1,
+    terminal: { kind: "cursor", isTerminal: (cursor) => cursor.catalog === 1 },
+  },
 };
 
 export function getDurableSourceDefinition<

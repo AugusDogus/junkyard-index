@@ -20,6 +20,7 @@ const manualSearchUrls: Partial<Record<IngestionSource, string>> = {
   idipull: "https://ifipull.com/inventory/",
   bigd: "https://bigdsalvage.com/inventory/",
   harrys: "https://wegotused.com/our-inventory/",
+  ipullupullca: "https://ipullupullcanada.ca/inventory-pricing/",
   littleton: "https://littletonupullit.com/vehicle-inventory",
   joliet: "https://www.jolietupullit.com/inventory",
   pickers: "https://pickerstxk.com/Home/Inventory",

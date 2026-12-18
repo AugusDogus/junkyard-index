@@ -17,6 +17,7 @@ import { streamAlsautoInventoryFromProvider } from "./alsauto-connector";
 import { streamBigdInventory } from "./bigd-connector";
 import { streamHarrysInventory } from "./harrys-connector";
 import { streamBudgetInventory } from "./budget-connector";
+import { streamIPullUPullCaInventory } from "./ipullupullca-connector";
 import { streamHeavytruckpartsInventory } from "./heavytruckparts-connector";
 import { streamVinplusInventory } from "./vinplus-connector";
 import { captureUrgiisChunk, type UrgiisRun } from "./urgiis-ordinary";
@@ -1763,6 +1764,19 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
         }),
       ),
       (catalog) => ({ source: "ipullupull", catalog }),
+      context.vehiclesByVin,
+      context.yardsByCode,
+    ),
+  ipullupullca: async (cursor, context) =>
+    toFetchedChunk(
+      await runIngestionEffect(
+        streamIPullUPullCaInventory({
+          startCursor: cursor.catalog,
+          onBatch: context.onBatch,
+          onYards: context.onYards,
+        }),
+      ),
+      (catalog) => ({ source: "ipullupullca", catalog }),
       context.vehiclesByVin,
       context.yardsByCode,
     ),
