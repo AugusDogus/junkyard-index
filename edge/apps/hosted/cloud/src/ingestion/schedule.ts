@@ -41,6 +41,8 @@ const SHARED_ORIGIN_GROUP_BY_SOURCE: Readonly<Partial<Record<IngestionSource, st
   central: "urg:aws",
   jimsimport: "urg:aws",
   scotts: "urg:aws",
+  pratt: "urg:66.42.115.19",
+  urgiis: "urg:66.42.115.19",
 };
 
 function sharedOriginGroup(source: IngestionSource): string | null {

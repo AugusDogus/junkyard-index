@@ -904,3 +904,75 @@ test("container-unavailable chunk-1 deferrals retry after 60s without blocking s
     }),
   ).toBe(T0 + 10_000 + 300_000);
 });
+
+test("pratt and urgiis share the urg:66.42.115.19 origin group so Cloudways 66.42.115.19 is never crawled concurrently", () => {
+  const paused = new Set<string>();
+
+  // partitionPassLanes keeps pratt and urgiis in the same lane even on explicit operator runs.
+  const lanes = partitionPassLanes(["pratt", "urgiis", "aero", "budget"], 4);
+  const sharedLane = lanes.findIndex((lane) => lane.includes("pratt"));
+  expect(sharedLane).toBeGreaterThanOrEqual(0);
+  expect(lanes[sharedLane]).toContain("urgiis");
+
+  // selectPassBatch never admits both pratt and urgiis into the same non-large batch.
+  expect(
+    selectPassBatch({
+      due: ["pratt", "urgiis", "aero"],
+      maxSources: 12,
+      largeSources: new Set(),
+    }),
+  ).toEqual(["pratt", "aero"]);
+
+  // While pratt is in flight (even though pratt is not a large source), urgiis waits.
+  const prattInFlight = dayRow({
+    source: "pratt",
+    attempts: 2,
+    lastStartedAt: T0,
+    lastCompletedAt: null,
+  });
+
+  expect(
+    dueSources({
+      days: [prattInFlight],
+      enabledSources: ["pratt", "urgiis", "aero"],
+      pausedSources: paused,
+      nowMs: T0 + 5 * 60_000,
+    }),
+  ).toEqual(["aero"]);
+
+  // While pratt is in a mid-crawl 403 cooldown, urgiis waits out the cooldown too.
+  const prattCooldown = dayRow({
+    source: "pratt",
+    attempts: 4,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 60_000,
+    lastError: formatCheckpointCooldownError(600_000),
+  });
+
+  expect(
+    dueSources({
+      days: [prattCooldown],
+      enabledSources: ["pratt", "urgiis", "aero"],
+      pausedSources: paused,
+      nowMs: T0 + 60_000 + 300_000,
+    }),
+  ).toEqual(["aero"]);
+
+  // While urgiis is in cooldown, pratt waits as well.
+  const urgiisCooldown = dayRow({
+    source: "urgiis",
+    attempts: 3,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 60_000,
+    lastError: formatCheckpointCooldownError(600_000),
+  });
+
+  expect(
+    dueSources({
+      days: [urgiisCooldown],
+      enabledSources: ["pratt", "urgiis", "aero"],
+      pausedSources: paused,
+      nowMs: T0 + 60_000 + 300_000,
+    }),
+  ).toEqual(["aero"]);
+});

@@ -14,6 +14,12 @@ import {
   prattGzipFixture,
   prattOnlyControl,
 } from "./pratt-test-fixtures";
+import { PRATT_MID_CRAWL_403_COOLDOWN, readPrattPage } from "./pratt-client";
+import { PausedChunkWait } from "./paused-chunk-wait";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+} from "./provider-chunk-clock";
 import { runWithQueuedHost } from "./provider-host-test-support";
 
 const originalFetch = globalThis.fetch;
@@ -479,3 +485,108 @@ test("Pratt returns its checkpoint instead of backing off past the work deadline
   expect(second.result.right.count).toBe(61);
   expect(run.batches).toHaveLength(1);
 }, 120_000);
+
+test("Pratt defers mid-crawl HTTP 403 with bounded cooldown and preserves in-chunk checkpoints while keeping cold-start 403 fail-closed", async () => {
+  const run = harness();
+  const direct = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect;
+  const directReader = (url: string, options?: { deferHttp403?: boolean }) =>
+    readPrattPage(url, direct, options);
+
+  // 1. Cold-start HTTP 403 on root (phase === "owner") fails closed with PrattError.
+  let coldCalls = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      coldCalls += 1;
+      return new Response("forbidden", { status: 403 });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const coldStart = await Effect.runPromise(
+    Effect.either(
+      streamPrattInventory({
+        ...run.options,
+        readPage: directReader,
+        maxPages: 4,
+      }),
+    ),
+  );
+  expect(coldCalls).toBe(1);
+  expect(Either.isLeft(coldStart)).toBe(true);
+  if (Either.isLeft(coldStart)) {
+    expect(coldStart.left).not.toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(coldStart.left.message).toContain("received HTTP403");
+  }
+
+  // 2. Mid-crawl HTTP 403 after advancing within a chunk preserves in-chunk progress
+  // as paused and records a PausedChunkWait cooldown.
+  let midChunkCalls = 0;
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const target =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      midChunkCalls += 1;
+      if (target === PRATT_MAKES)
+        return new Response("forbidden", { status: 403 });
+      const body = run.documents.get(target);
+      if (body === undefined)
+        throw new Error("Unexpected fixture request " + target);
+      return new Response(body, { headers: { "content-type": "text/html" } });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const { result: partial, wait } = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      PausedChunkWait.bind(
+        streamPrattInventory({
+          ...run.options,
+          readPage: directReader,
+          maxPages: 4,
+        }),
+      ),
+    ),
+  );
+  expect(midChunkCalls).toBe(3);
+  expect(partial.status).toBe("paused");
+  expect(partial.pagesProcessed).toBe(2);
+  expect(partial.cursor.phase).toBe("directory");
+  expect(wait).not.toBeNull();
+  expect(wait?.cooldown).toEqual({
+    ...PRATT_MID_CRAWL_403_COOLDOWN,
+    retryAfterMs: 0,
+  });
+
+  // 3. Mid-crawl HTTP 403 on the first page of a resumed chunk propagates
+  // ProviderNotReadyDeferred with the 10-minute cooldown (no in-place retries).
+  let resumedCalls = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      resumedCalls += 1;
+      return new Response("forbidden", { status: 403 });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const firstPageDeferred = await Effect.runPromise(
+    Effect.either(
+      streamPrattInventory({
+        ...run.options,
+        startCursor: partial.cursor,
+        readPage: directReader,
+        maxPages: 4,
+      }),
+    ),
+  );
+  expect(resumedCalls).toBe(1);
+  expect(Either.isLeft(firstPageDeferred)).toBe(true);
+  if (Either.isLeft(firstPageDeferred)) {
+    expect(firstPageDeferred.left).toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(
+      ProviderChunkClock.cooldownOf(
+        firstPageDeferred.left as ProviderNotReadyDeferred,
+      ),
+    ).toEqual({ ...PRATT_MID_CRAWL_403_COOLDOWN, retryAfterMs: 0 });
+  }
+});
