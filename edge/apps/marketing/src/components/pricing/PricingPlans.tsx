@@ -144,7 +144,7 @@ function PlanCard({
         <CardDescription className="min-h-10 text-pretty">{plan.description}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-1 flex-col gap-6 px-6">
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1 md:min-h-24 lg:min-h-20">
           <p className="flex items-baseline gap-1.5">
             <span className="text-4xl leading-none font-semibold tracking-tight tabular-nums">
               {amount.amount}
