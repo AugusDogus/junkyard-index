@@ -54,6 +54,16 @@ export type OpsWebhookInput =
       readonly data: {
         readonly name: string;
       };
+    }
+  | {
+      readonly event: "mail.inbound";
+      readonly key: string;
+      readonly data: {
+        readonly messageId: string;
+        readonly threadId: string;
+        readonly to: string;
+        readonly subject: string;
+      };
     };
 
 const WebhookUrl = Schema.String.check(Schema.isPattern(/^https:\/\/[^\s/$.?#].[^\s]*$/u));

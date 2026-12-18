@@ -1,5 +1,10 @@
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import {
+  extractUnsubscribeUrl,
+  nightmailBaseUrlConfig,
+  sendNightmailEmail,
+} from "../infrastructure/nightmail.ts";
 import type { EmailDeliveryContext } from "./render-email.ts";
 import type { RenderedMessage } from "./render.ts";
 
@@ -8,8 +13,9 @@ class LiveDeliveryError extends Schema.TaggedError<LiveDeliveryError>()("LiveDel
 }) {}
 
 export interface LiveDeliveryConfig {
-  readonly resendApiKey: Redacted.Redacted<string>;
-  readonly resendFromEmail: string;
+  readonly nightmailApiKey: Redacted.Redacted<string>;
+  readonly nightmailFromEmail: string;
+  readonly nightmailBaseUrl: string;
   readonly unsubscribeSecret: Redacted.Redacted<string>;
   readonly discordBotToken: Redacted.Redacted<string>;
 }
@@ -19,21 +25,24 @@ export const liveDeliveryConfig = Effect.gen(function* () {
 
   if (mode !== "live") return Option.none<LiveDeliveryConfig>();
 
-  const resendApiKey = yield* Config.option(Config.Redacted("RESEND_API_KEY"));
+  const nightmailApiKey = yield* Config.option(Config.Redacted("NIGHTMAIL_API_KEY"));
 
-  const resendFromEmail = yield* Config.NonEmptyString("RESEND_FROM_EMAIL").pipe(
-    Config.withDefault("alerts@notifications.junkyardindex.com"),
+  const nightmailFromEmail = yield* Config.NonEmptyString("NIGHTMAIL_FROM_EMAIL").pipe(
+    Config.withDefault("alerts@junkyardindex.com"),
   );
+
+  const nightmailBaseUrl = yield* nightmailBaseUrlConfig;
 
   const unsubscribeSecret = yield* Config.option(Config.Redacted("PARALLEL_UNSUBSCRIBE_SECRET"));
   const discordBotToken = yield* Config.option(Config.Redacted("DISCORD_BOT_TOKEN"));
 
-  if (Option.isNone(resendApiKey) || Option.isNone(unsubscribeSecret))
+  if (Option.isNone(nightmailApiKey) || Option.isNone(unsubscribeSecret))
     return Option.none<LiveDeliveryConfig>();
 
   return Option.some<LiveDeliveryConfig>({
-    resendApiKey: resendApiKey.value,
-    resendFromEmail,
+    nightmailApiKey: nightmailApiKey.value,
+    nightmailFromEmail,
+    nightmailBaseUrl,
     unsubscribeSecret: unsubscribeSecret.value,
     discordBotToken: Option.getOrElse(discordBotToken, () => Redacted.make("")),
   });
@@ -81,33 +90,21 @@ export const sendSingleLiveMessage = Effect.fnUntraced(function* (
   transport: typeof fetch = fetch,
 ) {
   if (item.channel === "email") {
-    yield* Effect.tryPromise({
-      try: async (signal) => {
-        const response = await transport("https://api.resend.com/emails", {
-          method: "POST",
-          headers: {
-            authorization: "Bearer " + Redacted.value(config.resendApiKey),
-            "content-type": "application/json",
-            "idempotency-key": item.groupId,
-          },
-          body: JSON.stringify({
-            from: "Junkyard Index <" + config.resendFromEmail + ">",
-            to: [recipient.email],
-            subject: item.message.subject,
-            html: item.message.html,
-            text: item.message.text,
-            headers: item.message.headers,
-          }),
-          signal,
-        });
-
-        if (!response.ok) throw new Error("Resend returned HTTP " + String(response.status));
+    yield* sendNightmailEmail(
+      {
+        apiKey: config.nightmailApiKey,
+        baseUrl: config.nightmailBaseUrl,
+        from: "Junkyard Index <" + config.nightmailFromEmail + ">",
+        to: [recipient.email],
+        replyTo: ["support@reply.junkyardindex.com"],
+        subject: item.message.subject,
+        html: item.message.html,
+        text: item.message.text,
+        unsubscribeUrl: extractUnsubscribeUrl(item.message.headers),
+        idempotencyKey: item.groupId,
       },
-      catch: (cause) =>
-        new LiveDeliveryError({
-          message: cause instanceof Error ? cause.message : "Email delivery failed.",
-        }),
-    });
+      transport,
+    ).pipe(Effect.mapError((error) => new LiveDeliveryError({ message: error.message })));
 
     return;
   }

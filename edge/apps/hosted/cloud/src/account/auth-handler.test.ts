@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { ConfigProvider, Effect, Option } from "effect";
-import { liveAuthConfig, resolveAuthOrigins } from "./auth-handler.ts";
+import { ConfigProvider, Effect, Option, Redacted } from "effect";
+import { liveAuthConfig, resolveAuthOrigins, sendPasswordResetEmail } from "./auth-handler.ts";
 
 const readConfig = (values: Record<string, string>) =>
   Effect.runPromise(
@@ -53,5 +53,56 @@ test("liveAuthConfig enables preview mode only when JUNKYARD_PREVIEW_WRITES is s
 
   expect(Option.isSome(production)).toBe(true);
 
-  if (Option.isSome(production)) expect(production.value.previewMode).toBe(false);
+  if (Option.isSome(production)) {
+    expect(production.value.previewMode).toBe(false);
+    expect(production.value.nightmailFromEmail).toBe("alerts@junkyardindex.com");
+  }
+});
+
+test("sendPasswordResetEmail sends via Nightmail and skips when API key is empty", async () => {
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+
+  const transport: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+
+      return new Response(
+        JSON.stringify({ id: "email_reset", status: "queued", simulated: false }),
+        {
+          status: 202,
+          headers: { "content-type": "application/json" },
+        },
+      );
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  await sendPasswordResetEmail(
+    Redacted.make(""),
+    "alerts@junkyardindex.com",
+    "driver@example.invalid",
+    "https://junkyardindex.com/auth/reset-password?token=abc",
+    undefined,
+    transport,
+  );
+  expect(calls).toHaveLength(0);
+
+  await sendPasswordResetEmail(
+    Redacted.make("nm_reset_key"),
+    "alerts@junkyardindex.com",
+    "driver@example.invalid",
+    "https://junkyardindex.com/auth/reset-password?token=abc",
+    undefined,
+    transport,
+  );
+
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.url).toBe("https://nightmail.dev/v1/emails/send");
+  expect(JSON.parse(String(calls[0]?.init?.body))).toMatchObject({
+    from: "Junkyard Index <alerts@junkyardindex.com>",
+    to: ["driver@example.invalid"],
+    replyTo: ["support@junkyardindex.com"],
+    kind: "transactional",
+    subject: "Reset your password",
+  });
 });

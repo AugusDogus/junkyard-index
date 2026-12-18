@@ -211,7 +211,7 @@ export const captureInboxGroup = Effect.fnUntraced(function* (
   const deliveredIds: string[] = [];
   const failedIds: string[] = [];
 
-  // Send external Resend / Discord HTTP requests outside any Postgres transaction
+  // Send external Nightmail / Discord HTTP requests outside any Postgres transaction
   // so transient errors record retry attempts instead of rolling back state.
   for (const item of plan.messages) {
     const outcome = yield* sendSingleLiveMessage(plan.recipient, item, plan.liveConfig).pipe(
