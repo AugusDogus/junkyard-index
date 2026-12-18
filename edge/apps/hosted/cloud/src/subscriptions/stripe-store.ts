@@ -138,12 +138,31 @@ export const stopStripeForDeletion = Effect.fnUntraced(function* (userId: string
   return "ready" as const;
 });
 
+const FULL_TRIAL_DAYS = 7;
+
+const hasPriorStripeSubscription = Effect.fnUntraced(function* (
+  billing: StripeBilling,
+  customer: string,
+) {
+  const history = yield* Schema.decodeUnknownEffect(
+    Schema.Struct({ data: Schema.Array(Schema.Unknown) }),
+  )(
+    yield* stripeRequest(
+      billing,
+      "subscriptions?" + new URLSearchParams({ customer, status: "all", limit: "1" }),
+    ),
+  );
+
+  return history.data.length > 0;
+});
+
 export const startStripeCheckout = Effect.fnUntraced(function* (
   billing: StripeBilling,
   user: { readonly id: string; readonly email: string },
   plan: { readonly tier: "lite" | "full"; readonly interval: "monthly" | "annual" },
   existingId: string | undefined,
   termsVersion: string,
+  options?: { readonly priorSubscription?: boolean },
 ) {
   const sql = yield* SqlClient.SqlClient;
 
@@ -196,32 +215,34 @@ export const startStripeCheckout = Effect.fnUntraced(function* (
 
   if (!claim) return null;
 
+  const grantTrial =
+    plan.tier === "full" &&
+    !options?.priorSubscription &&
+    !(yield* hasPriorStripeSubscription(billing, id));
+
+  const fields = new URLSearchParams({
+    customer: id,
+    mode: "subscription",
+    "line_items[0][price]": price,
+    "line_items[0][quantity]": "1",
+    expires_at: String(claim.expires),
+    "allowed_payment_method_types[0]": "card",
+    allow_promotion_codes: "true",
+    "automatic_tax[enabled]": "true",
+    "customer_update[address]": "auto",
+    "metadata[terms_version]": termsVersion,
+    "metadata[terms_accepted_at]": new Date((claim.expires - 3600) * 1000).toISOString(),
+    success_url: "https://junkyardindex.com/api/dashboard/billing-return",
+    cancel_url: "https://junkyardindex.com/subscribe?" + new URLSearchParams(plan),
+  });
+
+  if (grantTrial) fields.set("subscription_data[trial_period_days]", String(FULL_TRIAL_DAYS));
+
   const session = yield* Schema.decodeUnknownEffect(
     Schema.Struct({
       url: Schema.String.check(Schema.isStartingWith("https://checkout.stripe.com/")),
     }),
-  )(
-    yield* stripeRequest(
-      billing,
-      "checkout/sessions",
-      new URLSearchParams({
-        customer: id,
-        mode: "subscription",
-        "line_items[0][price]": price,
-        "line_items[0][quantity]": "1",
-        expires_at: String(claim.expires),
-        "allowed_payment_method_types[0]": "card",
-        allow_promotion_codes: "true",
-        "automatic_tax[enabled]": "true",
-        "customer_update[address]": "auto",
-        "metadata[terms_version]": termsVersion,
-        "metadata[terms_accepted_at]": new Date((claim.expires - 3600) * 1000).toISOString(),
-        success_url: "https://junkyardindex.com/api/dashboard/billing-return",
-        cancel_url: "https://junkyardindex.com/subscribe?" + new URLSearchParams(plan),
-      }),
-      claim.key,
-    ),
-  );
+  )(yield* stripeRequest(billing, "checkout/sessions", fields, claim.key));
 
   return session.url;
 });

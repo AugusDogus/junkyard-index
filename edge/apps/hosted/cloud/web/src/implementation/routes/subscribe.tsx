@@ -211,8 +211,15 @@ function Subscribe() {
               /{interval === "annual" ? "year" : "month"}
             </span>
           </p>
+          {tier === "full" && stripe && (
+            <p className="text-foreground mt-2 text-sm font-medium">
+              Includes a 7-day free trial for first-time subscribers.
+            </p>
+          )}
           <p className="text-ink-2 mt-3 text-sm leading-relaxed">
-            Your subscription renews automatically{" "}
+            {tier === "full" && stripe
+              ? "First-time subscribers will not be charged until the 7-day trial ends. Your subscription then renews automatically "
+              : "Your subscription renews automatically "}
             {interval === "annual" ? "each year" : "each month"} until you cancel.
             {interval === "annual"
               ? " That is " + price(tier, interval).amount + " per month."

@@ -225,6 +225,7 @@ test("bind before checkout, retry with the same key, reconcile access and stop a
     expect(fields.get("customer_update[address]")).toBe("auto");
     expect(fields.get("allowed_payment_method_types[0]")).toBe("card");
     expect(fields.get("allow_promotion_codes")).toBe("true");
+    expect(fields.get("subscription_data[trial_period_days]")).toBeNull();
     expect(fields.get("success_url")).toBe(
       "https://junkyardindex.com/api/dashboard/billing-return",
     );
@@ -287,4 +288,102 @@ test("bind before checkout, retry with the same key, reconcile access and stop a
       ).toEqual([{ email_alerts_enabled: false, email_config_version: 2 }]);
     }).pipe(Effect.provide(PgliteClient.layer())),
   );
+}, 15000);
+
+test("Full checkout grants a 7-day free trial only to first-time subscribers", async () => {
+  const seenTrialDays: Array<string | null> = [];
+  let priorStripeSub = false;
+
+  const settings = billing(async (url, init) => {
+    const fields = new URLSearchParams(String(init.body));
+
+    if (url.pathname === "/v1/prices/price_F1")
+      return Response.json(stripePrice("price_F1", 700, "month"));
+
+    if (url.pathname === "/v1/prices/price_F2")
+      return Response.json(stripePrice("price_F2", 6000, "year"));
+
+    if (url.pathname === "/v1/customers") {
+      return Response.json({ id: "cus_" + fields.get("metadata[userId]"), livemode: true });
+    }
+
+    if (url.pathname === "/v1/subscriptions") {
+      if (url.searchParams.get("status") === "all") {
+        return Response.json({
+          data: priorStripeSub ? [subscription("canceled")] : [],
+          has_more: false,
+        });
+      }
+
+      return Response.json({ data: [], has_more: false });
+    }
+
+    expect(url.pathname).toBe("/v1/checkout/sessions");
+    seenTrialDays.push(fields.get("subscription_data[trial_period_days]"));
+
+    return Response.json({ url: "https://checkout.stripe.com/trial-test" });
+  });
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* createAuth;
+      yield* sql`CREATE SCHEMA billing`;
+      yield* createStripeBilling;
+      yield* sql`INSERT INTO auth."user"(id,name,email) VALUES
+        ('u1','First Monthly','u1@example.invalid'),
+        ('u2','First Annual','u2@example.invalid'),
+        ('u3','Returning Stripe','u3@example.invalid'),
+        ('u4','Former Polar','u4@example.invalid')`;
+
+      priorStripeSub = false;
+      expect(
+        yield* startStripeCheckout(
+          settings,
+          { id: "u1", email: "u1@example.invalid" },
+          { tier: "full", interval: "monthly" },
+          undefined,
+          "current",
+          { priorSubscription: false },
+        ),
+      ).toBe("https://checkout.stripe.com/trial-test");
+
+      expect(
+        yield* startStripeCheckout(
+          settings,
+          { id: "u2", email: "u2@example.invalid" },
+          { tier: "full", interval: "annual" },
+          undefined,
+          "current",
+          { priorSubscription: false },
+        ),
+      ).toBe("https://checkout.stripe.com/trial-test");
+
+      priorStripeSub = true;
+      expect(
+        yield* startStripeCheckout(
+          settings,
+          { id: "u3", email: "u3@example.invalid" },
+          { tier: "full", interval: "monthly" },
+          undefined,
+          "current",
+          { priorSubscription: false },
+        ),
+      ).toBe("https://checkout.stripe.com/trial-test");
+
+      priorStripeSub = false;
+      expect(
+        yield* startStripeCheckout(
+          settings,
+          { id: "u4", email: "u4@example.invalid" },
+          { tier: "full", interval: "monthly" },
+          undefined,
+          "current",
+          { priorSubscription: true },
+        ),
+      ).toBe("https://checkout.stripe.com/trial-test");
+    }).pipe(Effect.provide(PgliteClient.layer())),
+  );
+
+  expect(seenTrialDays).toEqual(["7", "7", null, null]);
 }, 15000);
