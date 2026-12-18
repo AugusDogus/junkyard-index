@@ -9,7 +9,6 @@ import {
   planAction,
   plans,
   price,
-  tiers,
   Viewer,
   type Interval,
   type PricingViewer,
@@ -113,6 +112,8 @@ function FeaturedFrame({ children }: { children: ReactNode }) {
   );
 }
 
+const displayTiers: readonly Tier[] = ["free", "full", "lite"];
+
 function PlanCard({
   tier,
   interval,
@@ -124,7 +125,7 @@ function PlanCard({
   viewer: PricingViewer;
   sourcePage: SourcePage;
 }) {
-  const featured = tier === "lite";
+  const featured = tier === "full";
   const plan = plans[tier];
   const amount = price(tier, interval);
   const savings = interval === "annual" ? annualSavingsPercent(tier) : 0;
@@ -138,8 +139,7 @@ function PlanCard({
           <CardTitle>
             <Heading className="text-lg font-semibold">{plan.name}</Heading>
           </CardTitle>
-          {featured && <Badge>Popular</Badge>}
-          {tier === "full" && <Badge>7-day free trial</Badge>}
+          {featured && <Badge>7-day free trial</Badge>}
         </div>
         <CardDescription className="min-h-10 text-pretty">{plan.description}</CardDescription>
       </CardHeader>
@@ -151,15 +151,10 @@ function PlanCard({
             </span>
             <span className="text-muted-foreground text-sm">/ month</span>
           </p>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-h-5 flex-wrap items-center gap-2">
             <p className="text-muted-foreground text-xs">{amount.detail}</p>
             {savings > 0 && <Badge variant="secondary">Save {savings}%</Badge>}
           </div>
-          {tier === "full" && (
-            <p className="text-foreground text-xs font-medium">
-              Free for 7 days for first-time subscribers
-            </p>
-          )}
         </div>
         {action.kind === "link" ? (
           <a
@@ -245,7 +240,7 @@ export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage })
         {maxSavings > 0 && <Badge variant="secondary">Save up to {maxSavings}% annually</Badge>}
       </div>
       <div className="grid gap-4 md:grid-cols-3 lg:gap-6">
-        {tiers.map((tier) => (
+        {displayTiers.map((tier) => (
           <PlanCard
             key={tier}
             tier={tier}
