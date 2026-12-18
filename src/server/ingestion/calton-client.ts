@@ -6,7 +6,11 @@ import { Effect } from "effect";
 import { carryRejection } from "./ingestion-validation";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+  type DeferralCooldown,
+} from "./provider-chunk-clock";
 import {
   fetchProviderBody,
   type ProviderRequestGate,
@@ -18,18 +22,133 @@ import { CALTON_YARD } from "./calton-configuration";
 /** Saved census: largest observed body 1,240,697 bytes at 493 Accord cards.
  * This matches the capture's 2 MiB guard, not the small test graph. */
 export const CALTON_MAX_BODY_BYTES = 2 * 1024 * 1024;
+/** Pace Calton at 3.5 s/request to match URG's `gapMs` on the shared `urg:aws`
+ * ALB lane, since the ingestion container runs without the Vercel-scoped
+ * `sharedProviderHostTurn` lease gap. */
+export const CALTON_REQUEST_GAP_MS = 3_500;
+export const CALTON_MID_CRAWL_403_COOLDOWN = {
+  delayMs: 10 * 60_000,
+  doubling: true,
+  limitMs: 60 * 60_000,
+} as const satisfies DeferralCooldown;
+const NON_200_DIAGNOSTIC_HEADERS = [
+  "server",
+  "cf-ray",
+  "cf-mitigated",
+  "wpo-cache-status",
+  "x-urg-storage",
+] as const;
+const NON_200_SNIPPET_MAX_BYTES = 1_024;
+const NON_200_SNIPPET_MAX_CHARS = 180;
+const NON_200_SNIPPET_TIMEOUT_MS = 2_000;
 const serial = Effect.runSync(Effect.makeSemaphore(1));
 export const caltonRequestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(
-    request.pipe(Effect.ensuring(Effect.sleep("1600 millis"))),
+    request.pipe(Effect.ensuring(Effect.sleep(CALTON_REQUEST_GAP_MS))),
   );
 
-/** Owned complete HTML only: a refused envelope cancels its unread body. */
+function sanitizeDiagnosticSnippet(raw: string): string {
+  return raw
+    .replace(
+      /<!--[\s\S]*?-->|<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+      " ",
+    )
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, NON_200_SNIPPET_MAX_CHARS);
+}
+
+/** Collect compact header and body-prefix diagnostics for a refused response,
+ * then cancel and unlock its stream so the connection is always released. */
+async function readCaltonRefusalDiagnostics(
+  response: Response,
+  signal: AbortSignal,
+): Promise<{ diagnostics: string; cancelError: unknown }> {
+  const parts: string[] = [];
+  for (const name of NON_200_DIAGNOSTIC_HEADERS) {
+    const value = response.headers.get(name)?.trim();
+    if (value) parts.push(`${name}=${value}`);
+  }
+  const body = response.body;
+  let cancelError: unknown = null;
+  if (body) {
+    const reader = body.getReader();
+    let done = false;
+    let aborted = signal.aborted;
+    const onAbort = () => {
+      aborted = true;
+      void reader.cancel().catch(() => undefined);
+    };
+    const timer = setTimeout(onAbort, NON_200_SNIPPET_TIMEOUT_MS);
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      if (!aborted) {
+        const chunks: Uint8Array[] = [];
+        let length = 0;
+        while (!aborted && length < NON_200_SNIPPET_MAX_BYTES) {
+          const next = await reader.read();
+          if (next.done) {
+            done = true;
+            break;
+          }
+          chunks.push(next.value);
+          length += next.value.byteLength;
+        }
+        if (length > 0) {
+          const bytes = new Uint8Array(length);
+          let offset = 0;
+          for (const chunk of chunks) {
+            bytes.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
+          const snippet = sanitizeDiagnosticSnippet(
+            new TextDecoder().decode(
+              bytes.subarray(0, NON_200_SNIPPET_MAX_BYTES),
+            ),
+          );
+          if (snippet.length > 0)
+            parts.push(`snippet=${JSON.stringify(snippet)}`);
+        }
+      }
+    } catch {
+      // Never mask the original HTTP refusal when reading a diagnostic prefix fails.
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      try {
+        if (!done) await reader.cancel();
+      } catch (cause) {
+        cancelError = cause;
+      } finally {
+        reader.releaseLock();
+      }
+    }
+  }
+  return {
+    diagnostics: parts.length > 0 ? ` (${parts.join(", ")})` : "",
+    cancelError,
+  };
+}
+
+/** Owned complete HTML only: a refused envelope captures diagnostics and cancels its unread body. */
 async function document(
   response: Response,
   url: string,
   signal: AbortSignal,
+  deferHttp403 = false,
 ): Promise<string> {
+  if (response.status === 403 && deferHttp403) {
+    const { diagnostics } = await readCaltonRefusalDiagnostics(
+      response,
+      signal,
+    );
+    throw new ProviderNotReadyDeferred({
+      provider: "Calton " + url,
+      detail: `HTTP 403 mid-crawl rate limit or temporary refusal${diagnostics}; backing off before resuming the last validated checkpoint.`,
+      cooldown: CALTON_MID_CRAWL_403_COOLDOWN,
+    });
+  }
   if (
     response.status !== 200 ||
     response.redirected ||
@@ -41,14 +160,16 @@ async function document(
       ?.trim()
       .toLowerCase() !== "text/html"
   ) {
-    const failure = new Error(
-      `Expected complete owned HTTP 200 text/html at ${url}; received HTTP ${response.status}`,
+    const { diagnostics, cancelError } = await readCaltonRefusalDiagnostics(
+      response,
+      signal,
     );
-    try {
-      await response.body?.cancel();
-    } catch (cleanup) {
+    const failure = new Error(
+      `Expected complete owned HTTP 200 text/html at ${url}; received HTTP ${response.status}${diagnostics}`,
+    );
+    if (cancelError !== null) {
       throw new AggregateError(
-        [failure, cleanup],
+        [failure, cancelError],
         failure.message + "; unread response cancellation also failed",
       );
     }
@@ -65,10 +186,15 @@ async function document(
 
 /** One request/body lifetime with no in-place retry, redirects or hidden
  * detail endpoint. HTTP 429, a 5xx and a 20 s timeout defer the chunk through
- * the shared client (`URG_LANE_REQUEST_RETRY`), so it keeps its validated
- * pages. Callers pace it with `caltonRequestGate` outside the shared host
- * turn, so the gate does not hold the lane. */
-export function readCaltonPage(url: string) {
+ * the shared client (`URG_LANE_REQUEST_RETRY`), and mid-crawl HTTP 403 defers
+ * with `CALTON_MID_CRAWL_403_COOLDOWN` when `deferHttp403` is enabled, so the
+ * crawl keeps its validated pages. Callers pace it with `caltonRequestGate`
+ * outside the shared host turn, so the gate does not hold the lane. */
+export function readCaltonPage(
+  url: string,
+  options: { deferHttp403?: boolean } = {},
+) {
+  const { deferHttp403 = false } = options;
   return Effect.suspend(() => {
     const parsed = caltonOwnedUrl(url);
     if (
@@ -90,7 +216,7 @@ export function readCaltonPage(url: string) {
       redirect: "manual",
       headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
       retry: URG_LANE_REQUEST_RETRY,
-      read: (response, signal) => document(response, url, signal),
+      read: (response, signal) => document(response, url, signal, deferHttp403),
     }).pipe(
       Effect.mapError((cause) =>
         ProviderChunkClock.isDeferral(cause)

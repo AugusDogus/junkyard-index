@@ -37,6 +37,7 @@ export interface CaltonOptions<E, R> {
   /** Complete bounded HTTP 200 documents, or saved fixtures. No retry here. */
   readPage: (
     url: string,
+    options?: { deferHttp403?: boolean },
   ) => Effect.Effect<string, CaltonError | ProviderChunkDeferral>;
   /** Pacing around each page's shared host turn, after its lease is released.
    * Saved fixtures need none. */
@@ -183,7 +184,9 @@ export function streamCaltonInventory<E, R>(options: CaltonOptions<E, R>) {
           );
         const url = yield* unwrap(caltonNextUrl(cursor));
         // The gate runs after the turn releases the shared lane.
-        const turn = options.readPage(url).pipe(sharedProviderHostTurn(url));
+        const turn = options
+          .readPage(url, { deferHttp403: cursor.phase !== "arrivals" })
+          .pipe(sharedProviderHostTurn(url));
         const page = yield* (options.gate ? options.gate(turn) : turn).pipe(
           ProviderChunkClock.unlessDeferred(summary.pagesProcessed > 0),
         );

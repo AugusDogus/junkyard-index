@@ -31,8 +31,11 @@ import {
   queuedHostPacing,
   runWithQueuedHost,
 } from "./provider-host-test-support";
+import { CALTON_MID_CRAWL_403_COOLDOWN, readCaltonPage } from "./calton-client";
+import { PausedChunkWait } from "./paused-chunk-wait";
 import {
   ProviderChunkClock,
+  ProviderNotReadyDeferred,
   ProviderRefusedDeferred,
 } from "./provider-chunk-clock";
 
@@ -135,9 +138,9 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-test("Calton's own 1.6 s gate runs after its shared host lease", async () => {
+test("Calton's own 3.5 s gate runs after its shared host lease", async () => {
   // Calton shares URG's AWS lane with other sources. A gate inside the lease
-  // idled the lane for 1.6 s after every request on top of its 3.5 s gap.
+  // would idle the lane for 3.5 s after every request on top of its 3.5 s gap.
   const { documents } = harness();
   globalThis.fetch = Object.assign(
     async (input: string | URL | Request) => {
@@ -170,8 +173,8 @@ test("Calton's own 1.6 s gate runs after its shared host lease", async () => {
   const pacing = queuedHostPacing(chunk);
   // The request (instant here) and the 3.5 s gap, in whole test seconds.
   expect(pacing.longestLeaseMs).toBeLessThanOrEqual(4_000);
-  // The gap and the gate still both pass before the source's next request.
-  expect(pacing.shortestGapMs).toBeGreaterThanOrEqual(5_000);
+  // The host gap (3.5 s) and client gate (3.5 s) both pass before the next request.
+  expect(pacing.shortestGapMs).toBeGreaterThanOrEqual(7_000);
 }, 60_000);
 
 test("a Calton refusal after a validated page returns that checkpoint, and before one defers the chunk", async () => {
@@ -625,3 +628,125 @@ test("a complete cold Calton crawl serializes a terminal census cursor and a mid
   expect(mid.phase).toBe("models");
   expect(isDurableSourceCursorTerminal("calton", midWire)).toBe(false);
 }, 30_000);
+
+test("Calton defers mid-crawl HTTP 403 with bounded cooldown and preserves in-chunk checkpoints while keeping cold-start 403 fail-closed", async () => {
+  const run = harness();
+  const blockedHeaders = {
+    server: "nginx/1.28.3 (Ubuntu)",
+    "wpo-cache-status": "not cached",
+    "x-urg-storage": "LOCAL-GP3",
+  };
+
+  // 1. Cold-start HTTP 403 on arrivals (phase === "arrivals") fails closed with CaltonError.
+  let coldCalls = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      coldCalls += 1;
+      return new Response("<h1>403 Forbidden</h1>", {
+        status: 403,
+        headers: blockedHeaders,
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const coldStart = await Effect.runPromise(
+    Effect.either(
+      streamCaltonInventory({
+        ...run.options,
+        readPage: readCaltonPage,
+        maxPages: 4,
+      }),
+    ),
+  );
+  expect(coldCalls).toBe(1);
+  expect(Either.isLeft(coldStart)).toBe(true);
+  if (Either.isLeft(coldStart)) {
+    expect(coldStart.left).not.toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(coldStart.left.message).toContain("received HTTP 403");
+    expect(coldStart.left.message).toContain("server=nginx/1.28.3 (Ubuntu)");
+    expect(coldStart.left.message).toContain("x-urg-storage=LOCAL-GP3");
+  }
+
+  // 2. Mid-crawl HTTP 403 after advancing within a chunk preserves in-chunk progress
+  // as paused and records a PausedChunkWait cooldown.
+  let midChunkCalls = 0;
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const target =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      midChunkCalls += 1;
+      if (target === CALTON_MAKES)
+        return new Response("<h1>403 Forbidden</h1>", {
+          status: 403,
+          headers: blockedHeaders,
+        });
+      const body = run.documents.get(target);
+      if (body === undefined)
+        throw new Error("Unexpected fixture request " + target);
+      return new Response(body, { headers: { "content-type": "text/html" } });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const { result: partial, wait } = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      PausedChunkWait.bind(
+        streamCaltonInventory({
+          ...run.options,
+          readPage: readCaltonPage,
+          maxPages: 4,
+        }),
+      ),
+    ),
+  );
+  expect(midChunkCalls).toBe(2);
+  expect(partial.status).toBe("paused");
+  expect(partial.pagesProcessed).toBe(1);
+  expect(partial.cursor.phase).toBe("directory");
+  expect(wait).not.toBeNull();
+  expect(wait?.cooldown).toEqual({
+    ...CALTON_MID_CRAWL_403_COOLDOWN,
+    retryAfterMs: 0,
+  });
+  expect(wait?.message).toContain("server=nginx/1.28.3 (Ubuntu)");
+  expect(wait?.message).toContain("wpo-cache-status=not cached");
+
+  // 3. Mid-crawl HTTP 403 on the first page of a resumed chunk propagates
+  // ProviderNotReadyDeferred with the 10-minute cooldown (no in-place retries).
+  let resumedCalls = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      resumedCalls += 1;
+      return new Response("<h1>403 Forbidden</h1>", {
+        status: 403,
+        headers: blockedHeaders,
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const firstPageDeferred = await Effect.runPromise(
+    Effect.either(
+      streamCaltonInventory({
+        ...run.options,
+        startCursor: partial.cursor,
+        readPage: readCaltonPage,
+        maxPages: 4,
+      }),
+    ),
+  );
+  expect(resumedCalls).toBe(1);
+  expect(Either.isLeft(firstPageDeferred)).toBe(true);
+  if (Either.isLeft(firstPageDeferred)) {
+    expect(firstPageDeferred.left).toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(
+      ProviderChunkClock.cooldownOf(
+        firstPageDeferred.left as ProviderNotReadyDeferred,
+      ),
+    ).toEqual({ ...CALTON_MID_CRAWL_403_COOLDOWN, retryAfterMs: 0 });
+    expect(firstPageDeferred.left.message).toContain("x-urg-storage=LOCAL-GP3");
+    expect(firstPageDeferred.left.message).toContain("403 Forbidden");
+  }
+});
