@@ -114,8 +114,13 @@ export function vehicleSelection(
         );
       } else {
         const word = wordQuery(term, i === searchTerms.length - 1);
-        words.push(word.all);
-        exactWords.push(word.exact);
+        // PostgreSQL's simple parser turns hyphenated letter-digit model codes
+        // ("F-150", "CX-5", "S-10") into signed integer lexemes ("-150", "-5",
+        // "-10"). Match both unsigned and hyphen-prefixed digit tokens so
+        // hyphenated queries and space-separated queries both match indexed models.
+        const numericLexeme = /^[0-9]+$/u.test(term) ? `(${word.exact} | -${word.exact})` : null;
+        words.push(numericLexeme ?? word.all);
+        exactWords.push(numericLexeme ?? word.exact);
 
         if (!makeMatchesTerm && word.interior !== null)
           penalties.push(sql`CASE

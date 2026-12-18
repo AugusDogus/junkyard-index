@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
 import { Arbitrary, Effect, ManagedRuntime, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { checkedSecond, records, seedInventory } from "../test/search-inventory.ts";
+import { checkedSecond, fixture, records, seedInventory } from "../test/search-inventory.ts";
 import { matchAlert } from "./alert-match.ts";
 import { searchDashboard, searchGuest } from "./dashboard-search.ts";
 import { search, searchForBuyer, type SearchSpec } from "./search.ts";
@@ -776,4 +776,53 @@ test("paid dashboard pages retain every visible VIN in order and honor the catal
     (await query("yardTypes=all&makes[]=Ford&colors[]=Blue", "free")).hits.map((r) => r.vin),
   ).toEqual(shown.slice(0, 24).map((r) => r.vin));
   await expect(query("page=1", "free")).rejects.toThrow();
+});
+
+test("hyphenated letter-digit model queries match Postgres signed-integer lexemes", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      const extra = [
+        fixture(901, { make: "Ford", model: "F-150", source_model: "F-150" }),
+        fixture(902, { make: "Mazda", model: "CX-5", source_model: "CX-5" }),
+        fixture(903, { make: "Dodge", model: "Ram 1500", source_model: "RAM 1500" }),
+      ];
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT hyphen_models`;
+          yield* sql`INSERT INTO search.vehicle (
+            vin, search_vin, source, make, color, year, service, known, arrival_ts,
+            first_seen, alert_eligible, make_aliases, vin_tokens, search_tokens, words, card
+          ) SELECT card->>'vin', upper(card->>'vin'), card->>'source', card->>'make',
+              card->>'color', (card->>'year')::int, card->>'yardServiceType',
+              (card->>'arrivalDateKnown')::int, (card->>'availableDateTs')::bigint,
+              (card->>'firstSeenAt')::bigint, card->>'firstSighting' = 'arrival',
+              ARRAY(SELECT lower(a) FROM jsonb_array_elements_text(card->'makeAliases') a),
+              ARRAY(SELECT jsonb_array_elements_text(card->'vinPositionTokens')),
+              ARRAY(SELECT jsonb_array_elements_text(card->'searchTokens')),
+              to_tsvector('simple', concat_ws(' ',card->>'make',card->>'model',card->>'sourceModel',
+                card->>'sourceMake',card->>'year',card->>'color')), card
+            FROM jsonb_array_elements(${JSON.stringify(extra)}::jsonb) AS card`;
+
+          for (const q of ["F-150", "Ford F-150", "F 150", "F-15"]) {
+            const res = yield* searchGuest(new URLSearchParams({ q }), checkedSecond * 1000, []);
+
+            expect(res.hits.map((h) => h.vin)).toEqual(["1TEST000000000901"]);
+          }
+
+          const cx5 = yield* searchGuest(
+            new URLSearchParams({ q: "CX-5" }),
+            checkedSecond * 1000,
+            [],
+          );
+
+          expect(cx5.hits.map((h) => h.vin)).toEqual(["1TEST000000000902"]);
+
+          yield* sql`ROLLBACK TO SAVEPOINT hyphen_models`;
+        }),
+      );
+    }),
+  );
 });

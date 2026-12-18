@@ -266,6 +266,12 @@ async function assertMapTouchHintClear(page: Page): Promise<string[]> {
       errors.push(`map touch warning collapsed (${Math.round(wr.width)}x${Math.round(wr.height)})`);
     }
 
+    const opacity = Number.parseFloat(window.getComputedStyle(warn).opacity);
+
+    if (!Number.isFinite(opacity) || opacity < 0.95) {
+      errors.push(`map touch warning too translucent over markers (opacity ${opacity.toFixed(2)})`);
+    }
+
     if (
       wr.left < mr.left + 4 ||
       wr.right > mr.right - 4 ||
@@ -368,6 +374,34 @@ const CASES: readonly MarketingStateCase[] = [
     path: "/pricing",
     theme: "dark",
     viewport: { width: 360, height: 800 },
+    check: async (page) =>
+      page.evaluate(() => {
+        const errors: string[] = [];
+
+        for (const loc of ["bottom_start_free", "bottom_search"]) {
+          const el = document.querySelector<HTMLElement>(`[data-pricing-location="${loc}"]`);
+
+          if (!el) {
+            errors.push(`missing /pricing CTA [data-pricing-location="${loc}"]`);
+            continue;
+          }
+
+          const rect = el.getBoundingClientRect();
+          const style = window.getComputedStyle(el);
+
+          if (rect.height < 36) {
+            errors.push(
+              `/pricing CTA "${loc}" lost button height (${Math.round(rect.height)}px < 36px)`,
+            );
+          }
+
+          if (Number.parseFloat(style.paddingLeft) < 8) {
+            errors.push(`/pricing CTA "${loc}" lost horizontal button padding`);
+          }
+        }
+
+        return errors;
+      }),
   },
   {
     id: "mkt-contact-mobile-dark",
