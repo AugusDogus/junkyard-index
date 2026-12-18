@@ -1,12 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
-import { Clock, Effect, Fiber, TestClock, TestContext } from "effect";
+import { Clock, Effect, Either, Fiber, TestClock, TestContext } from "effect";
 import {
   CALTON_MAX_BODY_BYTES,
+  CALTON_MID_CRAWL_403_COOLDOWN,
+  CALTON_REQUEST_GAP_MS,
   caltonRequestGate,
   readCaltonPage,
 } from "./calton-client";
 import {
   ProviderChunkClock,
+  ProviderNotReadyDeferred,
   ProviderRefusedDeferred,
 } from "./provider-chunk-clock";
 import {
@@ -66,6 +69,9 @@ test("Calton preserves the exact literal dot control and owns one bounded manual
   expect(calls[0]?.options?.redirect).toBe("manual");
   expect(new Headers(calls[0]?.options?.headers).get("user-agent")).toBe(
     "JunkyardIndex/1.0",
+  );
+  expect(new Headers(calls[0]?.options?.headers).get("accept")).toBe(
+    "text/html",
   );
   // The lifetime ends with the body read: its reader is released.
   expect(calls[0]?.options?.signal).toBeInstanceOf(AbortSignal);
@@ -138,7 +144,7 @@ test("Calton interruption aborts a stalled body and releases its reader", async 
   expect(canceled).toBe(true);
   expect(response.body?.locked).toBe(false);
 });
-test("Calton shared request gate serializes callers with a 1.6-second gap", async () => {
+test("Calton shared request gate serializes callers with a 3.5-second gap", async () => {
   const starts: number[] = [];
   await Effect.runPromise(
     Effect.gen(function* () {
@@ -149,13 +155,94 @@ test("Calton shared request gate serializes callers with a 1.6-second gap", asyn
       );
       const first = yield* Effect.fork(request);
       const second = yield* Effect.fork(request);
-      yield* TestClock.adjust("3200 millis");
+      yield* TestClock.adjust(`${CALTON_REQUEST_GAP_MS * 2} millis`);
       yield* Fiber.join(first);
       yield* Fiber.join(second);
     }).pipe(Effect.provide(TestContext.TestContext)),
   );
   expect(starts).toHaveLength(2);
-  expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBe(1600);
+  expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBe(CALTON_REQUEST_GAP_MS);
+});
+test("Calton defers mid-crawl HTTP 403 with bounded cooldown and diagnostics while keeping cold-start 403 and other 4xx fail-closed", async () => {
+  const diagnosticHeaders = {
+    server: "nginx/1.28.3 (Ubuntu)",
+    "cf-ray": "91234abcd-IAD",
+    "wpo-cache-status": "not cached",
+    "x-urg-storage": "LOCAL-GP3",
+  };
+  let calls = 0;
+  const blocked = new Response(
+    "<html><head><title>403 Forbidden</title></head><body><h1>403 Forbidden</h1><p>nginx</p></body></html>",
+    { status: 403, headers: diagnosticHeaders },
+  );
+  stub(async () => {
+    calls++;
+    return blocked;
+  });
+  const deferred = await Effect.runPromise(
+    Effect.either(readCaltonPage(url, { deferHttp403: true })),
+  );
+  expect(calls).toBe(1);
+  expect(blocked.body?.locked).toBe(false);
+  expect(Either.isLeft(deferred)).toBe(true);
+  if (Either.isLeft(deferred)) {
+    expect(deferred.left).toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(
+      ProviderChunkClock.cooldownOf(deferred.left as ProviderNotReadyDeferred),
+    ).toEqual({ ...CALTON_MID_CRAWL_403_COOLDOWN, retryAfterMs: 0 });
+    expect(deferred.left.message).toContain("server=nginx/1.28.3 (Ubuntu)");
+    expect(deferred.left.message).toContain("cf-ray=91234abcd-IAD");
+    expect(deferred.left.message).toContain("wpo-cache-status=not cached");
+    expect(deferred.left.message).toContain("x-urg-storage=LOCAL-GP3");
+    expect(deferred.left.message).toContain("403 Forbidden");
+  }
+
+  // Cold-start 403 (default deferHttp403=false) stays fatal and includes diagnostics.
+  let coldCalls = 0;
+  const coldBlocked = new Response("Access Denied by WAF", {
+    status: 403,
+    headers: diagnosticHeaders,
+  });
+  stub(async () => {
+    coldCalls++;
+    return coldBlocked;
+  });
+  const cold = await Effect.runPromise(Effect.either(readCaltonPage(url)));
+  expect(coldCalls).toBe(1);
+  expect(coldBlocked.body?.locked).toBe(false);
+  expect(Either.isLeft(cold)).toBe(true);
+  if (Either.isLeft(cold)) {
+    expect(cold.left).not.toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(cold.left.message).toContain("received HTTP 403");
+    expect(cold.left.message).toContain("server=nginx/1.28.3 (Ubuntu)");
+    expect(cold.left.message).toContain("x-urg-storage=LOCAL-GP3");
+    expect(cold.left.message).toContain("Access Denied by WAF");
+  }
+
+  // Other 4xx stay fatal even when mid-crawl 403 deferral is enabled.
+  for (const status of [400, 404]) {
+    let statusCalls = 0;
+    const response = new Response("not found", {
+      status,
+      headers: { server: "nginx/1.28.3 (Ubuntu)" },
+    });
+    stub(async () => {
+      statusCalls++;
+      return response;
+    });
+    const result = await Effect.runPromise(
+      Effect.either(readCaltonPage(url, { deferHttp403: true })),
+    );
+    expect(statusCalls).toBe(1);
+    expect(response.body?.locked).toBe(false);
+    expect(Either.isLeft(result)).toBe(true);
+    if (Either.isLeft(result)) {
+      expect(result.left).not.toBeInstanceOf(ProviderNotReadyDeferred);
+      expect(result.left.message).toContain(`received HTTP ${status}`);
+      expect(result.left.message).toContain("server=nginx/1.28.3 (Ubuntu)");
+      expect(result.left.message).toContain('snippet="not found"');
+    }
+  }
 });
 // Dec 1: the URG AWS lane answered 503 from 07:33 to about 11:40 and Calton
 // failed its attempts; Calton pages also time out at 20 s. These defer the

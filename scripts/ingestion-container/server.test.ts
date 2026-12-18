@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { INGESTION_SOURCES } from "../../src/lib/ingestion-source";
+import { CALTON_MID_CRAWL_403_COOLDOWN } from "../../src/server/ingestion/calton-client";
 import { IngestionSnapshotStore } from "../../src/server/ingestion/ingestion-snapshot-store";
 import {
   ProviderChunkClock,
@@ -619,4 +620,49 @@ test("previousCursor is forwarded to the fetcher on chunk 1", async () => {
   );
   expect(res.status).toBe(200);
   expect(seenPrevious).toEqual([previousCursor]);
+});
+
+test("Calton mid-crawl HTTP 403 ProviderNotReadyDeferred pauses with 10-minute cooldown and diagnostic message instead of HTTP 500", async () => {
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: async () => {
+      throw new ProviderNotReadyDeferred({
+        provider: "Calton https://caltonautoparts.com/parts/TOYOTA/TERCEL",
+        detail:
+          'HTTP 403 mid-crawl rate limit or temporary refusal (server=nginx/1.28.3 (Ubuntu), wpo-cache-status=not cached, x-urg-storage=LOCAL-GP3, snippet="403 Forbidden"); backing off before resuming the last validated checkpoint.',
+        cooldown: CALTON_MID_CRAWL_403_COOLDOWN,
+      });
+    },
+  });
+
+  const res = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "calton",
+        day: "2026-12-18",
+        runId: "calton-403",
+      }),
+    }),
+  );
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as {
+    source: string;
+    status: string;
+    terminal: boolean;
+    retryAfterMs?: number;
+    errors: string[];
+  };
+  expect(body.source).toBe("calton");
+  expect(body.status).toBe("paused");
+  expect(body.terminal).toBe(false);
+  expect(body.retryAfterMs).toBe(10 * 60_000);
+  expect(body.errors).toHaveLength(1);
+  expect(body.errors[0]).toContain("server=nginx/1.28.3 (Ubuntu)");
+  expect(body.errors[0]).toContain("x-urg-storage=LOCAL-GP3");
+  expect(body.errors[0]).toContain("403 Forbidden");
 });
