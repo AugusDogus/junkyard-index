@@ -8,6 +8,8 @@ import { SpartanCursor } from "./spartan-cursor";
 import { SpartanPage } from "./spartan-parser";
 import { SpartanOwner } from "./spartan-owner";
 import { spartanSnapshot } from "./spartan-snapshot";
+import { PausedChunkWait } from "./paused-chunk-wait";
+import { ShopifyYardProviderError } from "./shopify-yard-client";
 import { streamSpartanInventory } from "./spartan-connector";
 import {
   SPARTAN_MINIMUM,
@@ -267,4 +269,104 @@ test("donor identity survives absent optional stock, color and photos", () => {
       (row) => row.stock === "" && row.color === null && row.imageUrl === null,
     ),
   ).toBe(true);
+});
+
+test("mid-crawl HTTP 403 defers with a retryAt cooldown and preserves in-chunk progress without deferring cold-start owner 403", async () => {
+  const opening = pages("opening");
+  const coldStart = await Effect.runPromise(
+    Effect.either(
+      streamSpartanInventory({
+        previousUniqueInventory: null,
+        startCursor: SpartanCursor.initial(),
+        maxPages: 4,
+        readPage: () =>
+          Effect.fail(
+            new ShopifyYardProviderError(
+              "spartan",
+              "request/body " + SPARTAN_OWNER,
+              new Error("Expected complete owned HTTP200 text/html; received HTTP403"),
+              null,
+              403,
+            ),
+          ),
+        onBatch: () => Effect.void,
+      }),
+    ),
+  );
+  expect(coldStart._tag).toBe("Left");
+  if (coldStart._tag === "Left") {
+    expect(coldStart.left).toBeInstanceOf(ShopifyYardProviderError);
+    expect((coldStart.left as ShopifyYardProviderError).retryAt).toBeNull();
+  }
+
+  // Mid-crawl HTTP 403 on first page of a resumed chunk attaches a 10-minute retryAt
+  // so the container returns a paused cooldown instead of HTTP 500 wiping checkpoints.
+  const midCursor = SpartanCursor.checkpoint({
+    phase: "opening",
+    startedAt: Date.now(),
+    pages: opening.slice(0, 2),
+  });
+  const firstPage403 = await Effect.runPromise(
+    Effect.either(
+      streamSpartanInventory({
+        previousUniqueInventory: null,
+        startCursor: midCursor,
+        maxPages: 4,
+        readPage: (url) =>
+          Effect.fail(
+            new ShopifyYardProviderError(
+              "spartan",
+              "request/body " + url,
+              new Error("Expected complete owned HTTP200 application/json; received HTTP403"),
+              null,
+              403,
+            ),
+          ),
+        onBatch: () => Effect.void,
+      }),
+    ),
+  );
+  expect(firstPage403._tag).toBe("Left");
+  if (firstPage403._tag === "Left") {
+    const err = firstPage403.left as ShopifyYardProviderError;
+    expect(err.retryAt).not.toBeNull();
+    expect((err.retryAt ?? 0) - Date.now()).toBeGreaterThan(5 * 60_000);
+  }
+
+  // Mid-crawl HTTP 403 after advancing 1 page in the same chunk returns the advanced
+  // cursor as paused and records a PausedChunkWait cooldown.
+  let calls = 0;
+  const { result: partial, wait } = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      PausedChunkWait.bind(
+        streamSpartanInventory({
+          previousUniqueInventory: null,
+          startCursor: midCursor,
+          maxPages: 4,
+          readPage: (url) => {
+            calls += 1;
+            if (calls === 1) return Effect.succeed(body("opening-auto-3"));
+            return Effect.fail(
+              new ShopifyYardProviderError(
+                "spartan",
+                "request/body " + url,
+                new Error("Expected complete owned HTTP200 application/json; received HTTP403"),
+                null,
+                403,
+              ),
+            );
+          },
+          onBatch: () => Effect.void,
+        }),
+      ),
+    ),
+  );
+  expect(partial.status).toBe("paused");
+  expect(partial.pagesProcessed).toBe(1);
+  expect(partial.cursor.phase).toBe("opening");
+  if (partial.cursor.phase === "opening") {
+    expect(partial.cursor.pages).toHaveLength(3);
+  }
+  expect(wait).not.toBeNull();
+  expect(wait?.cooldown.delayMs).toBeGreaterThanOrEqual(9 * 60_000);
 });

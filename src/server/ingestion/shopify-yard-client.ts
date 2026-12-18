@@ -9,6 +9,7 @@ export class ShopifyYardProviderError extends Error {
     readonly operation: string,
     cause: unknown,
     readonly retryAt: number | null = null,
+    readonly status: number | null = null,
   ) {
     super(
       `${source} ${operation}: ${cause instanceof Error ? cause.message : String(cause)}.${retryAt === null ? "" : " Retry at " + new Date(retryAt).toISOString() + "."} Prior inventory is preserved; retain the last checkpoint and inspect the owned response before resuming.`,
@@ -96,6 +97,7 @@ export function shopifyYardReader(
         const lifetime = new AbortController();
         let pending: Promise<string> | null = null;
         let retryAt: number | null = null;
+        let responseStatus: number | null = null;
         return Effect.tryPromise({
           try: (interruption) => {
             pending = (async () => {
@@ -115,6 +117,7 @@ export function shopifyYardReader(
                   "Accept-Language": "en-US,en;q=0.9",
                 },
               });
+              responseStatus = response.status;
               if (response.status === 429 || response.status === 503) {
                 const now = clock.unsafeCurrentTimeMillis();
                 retryAt =
@@ -153,6 +156,7 @@ export function shopifyYardReader(
               "request/body " + url,
               cause,
               retryAt,
+              responseStatus,
             ),
         }).pipe(
           Effect.ensuring(

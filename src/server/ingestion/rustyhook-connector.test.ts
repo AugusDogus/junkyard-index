@@ -5,6 +5,8 @@ import {
 } from "./durable-source";
 import { Effect } from "effect";
 import { soakRustyhookInventory } from "../../../scripts/soak-rustyhook";
+import { PausedChunkWait } from "./paused-chunk-wait";
+import { ProviderChunkClock, ProviderNotReadyDeferred } from "./provider-chunk-clock";
 import { streamRustyhookInventoryWithRequestGate } from "./rustyhook-connector";
 import {
   RUSTYHOOK_MAX_CURSOR_BYTES,
@@ -252,4 +254,72 @@ test("Rusty Hook reconstructs cursor ancestry and optional bindings even with a 
       })),
     }),
   ).toThrow("image binding");
+});
+
+test("Rusty Hook requests text/html and defers mid-crawl HTTP 403 while preserving progress", async () => {
+  const accepts: (string | null)[] = [];
+  mockInventory();
+  const wrappedFetch = globalThis.fetch;
+  globalThis.fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      accepts.push(new Headers(init?.headers).get("accept"));
+      return wrappedFetch(input, init);
+    },
+    { preconnect: wrappedFetch.preconnect },
+  );
+  const firstPage = await run(RustyhookCursor.initial, 1);
+  expect(firstPage.cursor.pages).toHaveLength(1);
+  expect(accepts).toEqual(["text/html"]);
+
+  // Resumed chunk hitting HTTP 403 on page 2 defers with 10m cooldown instead of wiping page 1.
+  globalThis.fetch = Object.assign(
+    async () =>
+      new Response("Forbidden", {
+        status: 403,
+        headers: { "content-type": "text/html" },
+      }),
+    { preconnect: wrappedFetch.preconnect },
+  );
+  const deferred = await Effect.runPromise(
+    Effect.either(
+      streamRustyhookInventoryWithRequestGate(
+        { startCursor: firstPage.cursor, maxPages: 2, onBatch: () => Effect.void },
+        gate,
+      ),
+    ),
+  );
+  expect(deferred._tag).toBe("Left");
+  if (deferred._tag === "Left") {
+    expect(deferred.left).toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(
+      ProviderChunkClock.cooldownOf(deferred.left as ProviderNotReadyDeferred)?.delayMs,
+    ).toBe(10 * 60_000);
+  }
+
+  // Mid-crawl HTTP 403 after advancing 1 page in the same chunk returns paused + PausedChunkWait.
+  let call = 0;
+  globalThis.fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      call += 1;
+      if (call === 1) return wrappedFetch(input, init);
+      return new Response("Forbidden", {
+        status: 403,
+        headers: { "content-type": "text/html" },
+      });
+    },
+    { preconnect: wrappedFetch.preconnect },
+  );
+  const { result: partial, wait } = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      PausedChunkWait.bind(
+        streamRustyhookInventoryWithRequestGate(
+          { startCursor: firstPage.cursor, maxPages: 3, onBatch: () => Effect.void },
+          gate,
+        ),
+      ),
+    ),
+  );
+  expect(partial.status).toBe("paused");
+  expect(partial.pagesProcessed).toBe(1);
+  expect(wait?.cooldown.delayMs).toBe(10 * 60_000);
 });

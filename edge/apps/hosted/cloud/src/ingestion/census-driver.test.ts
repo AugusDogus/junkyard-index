@@ -1503,3 +1503,141 @@ test("root HTTP 403 before any validated cursor does not save a checkpoint", asy
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("consecutive zero-progress cooldowns preserve checkpoints up to 4 passes then clear and increment failed_attempts", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const saved = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(saved.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            saved.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            saved.delete(`${d}:${s}`);
+          }),
+      };
+
+      const yard = makeYard("aero", "chicago", "Chicago Yard");
+
+      // Pass 1 advances 1 page and hits a cooldown (consecutiveCooldowns stays 0).
+      const first = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "cd-1",
+        progressStore,
+        runner: containerChunkRunner(() =>
+          Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              source: "aero",
+              status: "paused",
+              terminal: false,
+              cursor: { page: 1 },
+              retryAfterMs: 600_000,
+              pagesProcessed: 1,
+              raw: 1,
+              processed: 1,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [makeVehicle("aero", yard.code, 1, new Date().toISOString())],
+              yards: [yard],
+              observedVins: [],
+              errors: [],
+            }),
+          }),
+        ),
+      });
+
+      expect(first.status).toBe("held");
+      expect(saved.get(`${day}:aero`)?.consecutiveCooldowns).toBeUndefined();
+
+      // Passes 2-5 return zero-progress cooldowns -> checkpoint stays preserved with counter 1..4.
+      for (let i = 1; i <= 4; i += 1) {
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - 700000,
+            last_completed_at = last_completed_at - 700000
+          WHERE source = 'aero' AND day = ${day}::date`;
+
+        const outcome = yield* runSourceDailyIngestion({
+          source: "aero",
+          day,
+          runId: `cd-zero-${i}`,
+          progressStore,
+          runner: containerChunkRunner(() =>
+            Effect.succeed({
+              status: 200,
+              text: JSON.stringify({
+                source: "aero",
+                status: "paused",
+                terminal: false,
+                cursor: { page: 1 },
+                retryAfterMs: 600_000,
+                pagesProcessed: 0,
+                raw: 0,
+                processed: 0,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: [],
+                yards: [],
+                observedVins: [],
+                errors: [],
+              }),
+            }),
+          ),
+        });
+
+        expect(outcome.status).toBe("held");
+        expect(saved.get(`${day}:aero`)?.consecutiveCooldowns).toBe(i);
+        const row = (yield* listSourceDays(day)).find((r) => r.source === "aero");
+        expect(row?.failedAttempts).toBe(0);
+      }
+
+      // Pass 6 (5th consecutive zero-progress cooldown) clears stale checkpoint and increments failed_attempts.
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 700000,
+          last_completed_at = last_completed_at - 700000
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const exhausted = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "cd-zero-5",
+        progressStore,
+        runner: containerChunkRunner(() =>
+          Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              source: "aero",
+              status: "paused",
+              terminal: false,
+              cursor: { page: 1 },
+              retryAfterMs: 600_000,
+              pagesProcessed: 0,
+              raw: 0,
+              processed: 0,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [],
+              yards: [],
+              observedVins: [],
+              errors: [],
+            }),
+          }),
+        ),
+      });
+
+      expect(exhausted.status).toBe("held");
+      expect(saved.has(`${day}:aero`)).toBe(false);
+      const afterExhausted = (yield* listSourceDays(day)).find((r) => r.source === "aero");
+      expect(afterExhausted?.failedAttempts).toBe(1);
+      expect(afterExhausted?.lastError).toContain("stayed in cooldown for 5 consecutive passes");
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);

@@ -23,7 +23,16 @@ import {
   PONTIAC_ORIGIN,
   PONTIAC_YARD,
 } from "./pontiac-yard-metadata";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+} from "./provider-chunk-clock";
+
+const PONTIAC_MID_CRAWL_403_COOLDOWN = {
+  delayMs: 15 * 60_000,
+  doubling: true,
+  limitMs: 60 * 60_000,
+} as const;
 
 export class PontiacProviderError extends Data.TaggedError(
   "PontiacProviderError",
@@ -46,8 +55,9 @@ function request(
   path: string,
   gate: ProviderRequestGate,
   kind: "html" | "json",
-  allowMissing = false,
+  options: { allowMissing?: boolean; deferHttp403?: boolean } = {},
 ) {
+  const { allowMissing = false, deferHttp403 = false } = options;
   const url = PONTIAC_ORIGIN + path;
   return Effect.gen(function* () {
     return yield* fetchProviderBody({
@@ -80,6 +90,15 @@ function request(
           await response.body?.cancel();
           return null;
         }
+        if (response.status === 403 && deferHttp403) {
+          await response.body?.cancel();
+          throw new ProviderNotReadyDeferred({
+            provider: "Pontiac " + path,
+            detail:
+              "HTTP 403 mid-crawl rate limit or temporary challenge; backing off before resuming the last validated checkpoint.",
+            cooldown: PONTIAC_MID_CRAWL_403_COOLDOWN,
+          });
+        }
         if (!response.ok) throw new Error("HTTP " + response.status);
         const mime = response.headers
           .get("content-type")
@@ -110,9 +129,10 @@ function json<T>(
   path: string,
   schema: z.ZodType<T>,
   gate: ProviderRequestGate,
+  deferHttp403 = false,
 ) {
   return Effect.gen(function* () {
-    const text = yield* request(path, gate, "json");
+    const text = yield* request(path, gate, "json", { deferHttp403 });
     return yield* ingestionValidation({
       try: () => schema.parse(JSON.parse(text ?? "")),
       catch: (cause) => new PontiacProviderError({ operation: path, cause }),
@@ -148,7 +168,10 @@ export function fetchPontiacYard(gate: ProviderRequestGate) {
     ),
   );
 }
-export const fetchPontiacControls = (gate: ProviderRequestGate) =>
+export const fetchPontiacControls = (
+  gate: ProviderRequestGate,
+  deferHttp403 = false,
+) =>
   json(
     "/api/vehicles/recent/105",
     distinct(PontiacControlSchema, 100, (c) => c.vehicleID).refine(
@@ -156,8 +179,12 @@ export const fetchPontiacControls = (gate: ProviderRequestGate) =>
       "Missing positive controls",
     ),
     gate,
+    deferHttp403,
   );
-export const fetchPontiacYears = (gate: ProviderRequestGate) =>
+export const fetchPontiacYears = (
+  gate: ProviderRequestGate,
+  deferHttp403 = false,
+) =>
   json(
     "/api/vehicles/years",
     distinct(
@@ -166,8 +193,13 @@ export const fetchPontiacYears = (gate: ProviderRequestGate) =>
       (y) => y.modelYear,
     ).refine((rows) => rows.length > 0, "Missing native years"),
     gate,
+    deferHttp403,
   );
-export const fetchPontiacMakes = (year: number, gate: ProviderRequestGate) =>
+export const fetchPontiacMakes = (
+  year: number,
+  gate: ProviderRequestGate,
+  deferHttp403 = false,
+) =>
   json(
     "/api/vehicles/make/" + year,
     distinct(
@@ -176,11 +208,13 @@ export const fetchPontiacMakes = (year: number, gate: ProviderRequestGate) =>
       (m) => m.vehicleMake,
     ),
     gate,
+    deferHttp403,
   );
 export const fetchPontiacModels = (
   year: number,
   make: string,
   gate: ProviderRequestGate,
+  deferHttp403 = false,
 ) =>
   json(
     "/api/vehicles/model/" + year + "/" + encodeURIComponent(make),
@@ -188,19 +222,26 @@ export const fetchPontiacModels = (
       JSON.stringify([m.hollanderModel, m.trueModel, m.mmdCD, m.mmdCategory]),
     ),
     gate,
+    deferHttp403,
   );
 export const fetchPontiacSearch = (
   query: PontiacQuery,
   gate: ProviderRequestGate,
+  deferHttp403 = false,
 ) =>
   json(
     pontiacSearchPath(query),
     distinct(PontiacSearchSchema, 100, (d) => d.vehicleID),
     gate,
+    deferHttp403,
   );
-export function fetchPontiacDetail(id: number, gate: ProviderRequestGate) {
+export function fetchPontiacDetail(
+  id: number,
+  gate: ProviderRequestGate,
+  deferHttp403 = false,
+) {
   const path = "/api/vehicles/" + id;
-  return request(path, gate, "json", true).pipe(
+  return request(path, gate, "json", { allowMissing: true, deferHttp403 }).pipe(
     Effect.flatMap((text) =>
       text === null
         ? Effect.succeed(null)
