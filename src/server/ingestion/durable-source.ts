@@ -1,6 +1,7 @@
 import { AlsautoCursor } from "./alsauto-cursor";
 import { HarrysCursor } from "./harrys-cursor";
 import { BudgetCursor } from "./budget-cursor";
+import { StandardupicCursor } from "./standardupic-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
 import { UrgiisCursor } from "./urgiis-cursor";
@@ -687,6 +688,11 @@ export const DURABLE_SOURCE_DEFINITIONS: DurableSourceRegistry = {
     initialCursor: { source: "ipullupullca", catalog: 0 },
     maxPagesPerChunk: 1,
     terminal: { kind: "cursor", isTerminal: (cursor) => cursor.catalog === 1 },
+  },
+  standardupic: {
+    initialCursor: StandardupicCursor.initial(),
+    maxPagesPerChunk: 2,
+    terminal: COMPLETE_PHASE,
   },
 };
 

@@ -96,6 +96,7 @@ const INGESTION_SOURCES = [
   "harrys",
   "budget",
   "ipullupullca",
+  "standardupic",
 ] as const;
 
 export const IngestionSource = Schema.Literals(INGESTION_SOURCES);
@@ -202,4 +203,5 @@ export const sourceDisplayNames = {
   harrys: "Harry's U-Pull It",
   budget: "Budget U Pull It",
   ipullupullca: "iPull-uPull Canada",
+  standardupic: "Standard Auto Wreckers",
 } as const satisfies Record<IngestionSource, string>;

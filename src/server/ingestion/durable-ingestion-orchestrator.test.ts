@@ -103,6 +103,7 @@ const COMPLETED_INGESTION: DurableIngestionResult = {
     harrys: 0,
     budget: 0,
     ipullupullca: 0,
+    standardupic: 0,
     scotts: 0,
     oem: 0,
     dutchers: 0,
