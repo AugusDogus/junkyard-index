@@ -129,6 +129,9 @@ function buildSecondaryCtaLabel(data: PersonalInviteReady): string {
   return "Browse all vehicles";
 }
 
+const outlineButtonClass = (size: "sm" | "lg") =>
+  `${buttonVariants({ variant: "outline", size })} !border-border dark:!border-input`;
+
 export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayload }) {
   if (data.kind === "invalid") {
     return (
@@ -146,7 +149,7 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
             <a href="/pricing" className={buttonVariants({ size: "lg" })}>
               See plans &amp; 7-day free trial
             </a>
-            <a href="/search" className={buttonVariants({ variant: "outline", size: "lg" })}>
+            <a href="/search" className={outlineButtonClass("lg")}>
               Search inventory
             </a>
           </div>
@@ -185,10 +188,7 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
                 Manage your alerts
                 <ArrowRight className="ml-1.5 size-4" aria-hidden="true" />
               </a>
-              <a
-                href={data.searchHref}
-                className={buttonVariants({ variant: "outline", size: "lg" })}
-              >
+              <a href={data.searchHref} className={outlineButtonClass("lg")}>
                 {secondaryLabel}
               </a>
             </>
@@ -201,10 +201,7 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
                 Start 7-day free trial
                 <ArrowRight className="ml-1.5 size-4" aria-hidden="true" />
               </a>
-              <a
-                href={data.searchHref}
-                className={buttonVariants({ variant: "outline", size: "lg" })}
-              >
+              <a href={data.searchHref} className={outlineButtonClass("lg")}>
                 {secondaryLabel}
               </a>
             </>
@@ -241,24 +238,23 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
                 index.
               </p>
             </div>
-            <a
-              href={data.searchHref}
-              className={buttonVariants({ variant: "outline", size: "sm" })}
-            >
+            <a href={data.searchHref} className={outlineButtonClass("sm")}>
               View all in search
               <ArrowRight className="ml-1.5 size-3.5" aria-hidden="true" />
             </a>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {data.cards.map((card, index) => (
-              <VehicleCard
-                key={`${card.source}-${card.locationCode}-${card.vin}-${index}`}
-                card={card}
-                priority={index < 3}
-                origin={data.origin}
-              />
-            ))}
+          <div className="guest-search !pb-0">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {data.cards.map((card, index) => (
+                <VehicleCard
+                  key={`${card.source}-${card.locationCode}-${card.vin}-${index}`}
+                  card={card}
+                  priority={index < 3}
+                  origin={data.origin}
+                />
+              ))}
+            </div>
           </div>
         </section>
       )}
@@ -302,7 +298,7 @@ export function PersonalInvitePage({ data }: { readonly data: PersonalInvitePayl
             Missing a local salvage yard near you? Reply directly to my email or send it over here.
           </p>
         </div>
-        <a href="/request-yard" className={buttonVariants({ variant: "outline", size: "sm" })}>
+        <a href="/request-yard" className={outlineButtonClass("sm")}>
           Request a yard
         </a>
       </section>
