@@ -177,11 +177,21 @@ interface FetchContext {
   deliveryStep?: BristolStep;
   row52Run?: Row52Run;
   urgiisRun?: UrgiisRun;
+  previousCursor?: unknown;
   maxPages: number;
   onBatch: OnVehicleBatch;
   onYards: OnYards;
   yardsByCode: Map<string, Yard>;
   vehiclesByVin: Map<string, CanonicalVehicle>;
+}
+
+async function resolvePreviousCursor(
+  source: DurableIngestionSource,
+  context: FetchContext,
+): Promise<unknown> {
+  return context.previousCursor !== undefined
+    ? context.previousCursor
+    : await loadPublishedSourceCursor(db, source);
 }
 
 type DurableSourceFetcher<Source extends DurableIngestionSource> = (
@@ -366,7 +376,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           startCursor: cursor,
           previousCursor:
             cursor.phase !== "complete" && cursor.day === null
-              ? await loadPublishedSourceCursor(db, "jimsimport")
+              ? await resolvePreviousCursor("jimsimport", context)
               : null,
           maxPages: context.maxPages,
           // Shared validation compares the prior published complete count.
@@ -581,7 +591,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           startCursor: cursor,
           previousCursor:
             cursor.state.phase === "arrivals" && cursor.state.day === null
-              ? await loadPublishedSourceCursor(db, "oem")
+              ? await resolvePreviousCursor("oem", context)
               : null,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
@@ -609,7 +619,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           startCursor: cursor,
           previousCursor:
             cursor.phase !== "complete" && cursor.day === null
-              ? await loadPublishedSourceCursor(db, "scotts")
+              ? await resolvePreviousCursor("scotts", context)
               : null,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
@@ -699,7 +709,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           startCursor: cursor,
           previousCursor:
             cursor.phase !== "complete" && cursor.day === null
-              ? await loadPublishedSourceCursor(db, "denton")
+              ? await resolvePreviousCursor("denton", context)
               : null,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
@@ -765,7 +775,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
         startCursor: cursor,
         previousCursor:
           cursor.phase !== "complete" && cursor.day === null
-            ? await loadPublishedSourceCursor(db, "calton")
+            ? await resolvePreviousCursor("calton", context)
             : null,
         maxPages: context.maxPages,
         onBatch: context.onBatch,
@@ -1041,7 +1051,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           startCursor: cursor,
           previousCursor:
             cursor.phase !== "complete" && cursor.day === null
-              ? await loadPublishedSourceCursor(db, "six03")
+              ? await resolvePreviousCursor("six03", context)
               : null,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
@@ -1065,7 +1075,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           startCursor: cursor,
           previousCursor:
             cursor.phase !== "complete" && cursor.day === null
-              ? await loadPublishedSourceCursor(db, "central")
+              ? await resolvePreviousCursor("central", context)
               : null,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
@@ -1089,7 +1099,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           startCursor: cursor,
           previousCursor:
             cursor.phase !== "complete" && cursor.day === null
-              ? await loadPublishedSourceCursor(db, "northwest")
+              ? await resolvePreviousCursor("northwest", context)
               : null,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
@@ -1127,7 +1137,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           startCursor: cursor,
           previousCursor:
             cursor.phase !== "complete" && cursor.day === null
-              ? await loadPublishedSourceCursor(db, "aplus")
+              ? await resolvePreviousCursor("aplus", context)
               : null,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
@@ -1179,7 +1189,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           startCursor: cursor,
           previousCursor:
             cursor.phase !== "complete" && cursor.day === null
-              ? await loadPublishedSourceCursor(db, "citymotors")
+              ? await resolvePreviousCursor("citymotors", context)
               : null,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
@@ -1203,7 +1213,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           startCursor: cursor,
           previousCursor:
             cursor.phase !== "complete" && cursor.day === null
-              ? await loadPublishedSourceCursor(db, "chaz")
+              ? await resolvePreviousCursor("chaz", context)
               : null,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
@@ -1227,7 +1237,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           startCursor: cursor,
           previousCursor:
             cursor.phase !== "complete" && cursor.day === null
-              ? await loadPublishedSourceCursor(db, "aviation")
+              ? await resolvePreviousCursor("aviation", context)
               : null,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
@@ -2037,6 +2047,7 @@ export async function fetchDurableSourceChunk<
   row52Run?: Row52Run,
   deliveryStep?: BristolStep,
   urgiisRun?: UrgiisRun,
+  previousCursor?: unknown,
 ): Promise<FetchedDurableSourceChunk<Source>> {
   const vehiclesByVin = new Map<string, CanonicalVehicle>();
   const yardsByCode = new Map<string, Yard>();
@@ -2057,6 +2068,7 @@ export async function fetchDurableSourceChunk<
       row52Run,
       deliveryStep,
       urgiisRun,
+      previousCursor,
       maxPages,
       onBatch,
       onYards,

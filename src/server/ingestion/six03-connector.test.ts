@@ -7,6 +7,7 @@ import {
   serializeDurableSourceCursor,
 } from "./durable-source";
 import { ModelCensus } from "./model-census";
+import { ProviderNotReadyDeferred } from "./provider-chunk-clock";
 import { streamSix03InventoryWithRequestGate } from "./six03-connector";
 import {
   Six03Cursor,
@@ -290,4 +291,95 @@ test("603 a completed checkpoint performs no requests or repeated emission", asy
   expect(result.count).toBe(0);
   expect(callbacks).toBe(0);
   expect(requests).toHaveLength(0);
+});
+
+test("603 retries a single transient donor timeout once in-chunk and completes the chunk", async () => {
+  const attemptsByUrl = new Map<string, number>();
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      const attempt = (attemptsByUrl.get(url) ?? 0) + 1;
+      attemptsByUrl.set(url, attempt);
+      if (url === SIX03_CATALOG && attempt === 1) {
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      }
+      const html = documents.get(url);
+      if (!html) throw new Error("Unexpected native GET " + url);
+      return new Response(html, { headers: { "content-type": "text/html" } });
+    },
+    { preconnect: original.preconnect },
+  );
+  const result = await Effect.runPromise(
+    streamSix03InventoryWithRequestGate(
+      { maxPages: 3, retryDelayMs: 0, onBatch: () => Effect.void },
+      gate,
+    ),
+  );
+  expect(result.status).toBe("paused");
+  expect(result.pagesProcessed).toBe(3);
+  expect(result.cursor.phase).toBe("details");
+  expect(attemptsByUrl.get(SIX03_CATALOG)).toBe(2);
+});
+
+test("603 preserves validated mid-chunk checkpoint when a transient timeout persists after retry", async () => {
+  let catalogAttempts = 0;
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (url === SIX03_CATALOG) {
+        catalogAttempts++;
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      }
+      const html = documents.get(url);
+      if (!html) throw new Error("Unexpected native GET " + url);
+      return new Response(html, { headers: { "content-type": "text/html" } });
+    },
+    { preconnect: original.preconnect },
+  );
+  const result = await Effect.runPromise(
+    streamSix03InventoryWithRequestGate(
+      { maxPages: 4, retryDelayMs: 0, onBatch: () => Effect.void },
+      gate,
+    ),
+  );
+  expect(result.status).toBe("paused");
+  expect(result.pagesProcessed).toBe(1);
+  expect(result.cursor.phase).toBe("catalog");
+  expect(catalogAttempts).toBe(2);
+});
+
+test("603 defers with ProviderNotReadyDeferred when page 0 persistently times out so prior checkpoints are not cleared", async () => {
+  let contactAttempts = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      contactAttempts++;
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    },
+    { preconnect: original.preconnect },
+  );
+  const result = await Effect.runPromise(
+    Effect.either(
+      streamSix03InventoryWithRequestGate(
+        { maxPages: 4, retryDelayMs: 0, onBatch: () => Effect.void },
+        gate,
+      ),
+    ),
+  );
+  expect(result._tag).toBe("Left");
+  if (result._tag === "Left") {
+    expect(result.left).toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(result.left.message).toContain(SIX03_CONTACT);
+    expect(result.left.message).toContain("timed out");
+  }
+  expect(contactAttempts).toBe(2);
 });

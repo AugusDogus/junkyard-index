@@ -559,9 +559,64 @@ test("ProviderRefusedDeferred from upullitdavie and harrys pauses with retryAfte
     terminal: boolean;
     cursor: typeof davieCursor;
     retryAfterMs?: number;
+    errors: string[];
   };
   expect(body.status).toBe("paused");
   expect(body.terminal).toBe(false);
   expect(body.cursor).toEqual(davieCursor);
   expect(body.retryAfterMs).toBe(5 * 60_000);
+  expect(body.errors).toHaveLength(1);
+  expect(body.errors[0]).toContain("U Pull It Davie inventory page 56");
+});
+
+test("previousCursor is forwarded to the fetcher on chunk 1", async () => {
+  const seenPrevious: unknown[] = [];
+  const previousCursor = {
+    source: "six03",
+    version: 1,
+    phase: "complete",
+  };
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async (
+      cursor: Record<string, unknown>,
+      _row52?: unknown,
+      _step?: unknown,
+      _urgiis?: unknown,
+      prev?: unknown,
+    ) => {
+      seenPrevious.push(prev);
+      return {
+        cursor,
+        status: "paused",
+        pagesProcessed: 1,
+        vehiclesProcessed: 0,
+        uniqueVehicles: 0,
+        duplicateVehicles: 0,
+        rejectedVehicles: 0,
+        errors: [],
+        vehicles: [],
+        yards: [],
+        observedVins: [],
+      };
+    }) as never,
+  });
+
+  const res = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "six03",
+        day: "2026-12-18",
+        runId: "six03-seed-1",
+        previousCursor,
+      }),
+    }),
+  );
+  expect(res.status).toBe(200);
+  expect(seenPrevious).toEqual([previousCursor]);
 });

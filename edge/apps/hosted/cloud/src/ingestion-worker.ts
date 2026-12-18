@@ -28,8 +28,10 @@ import {
   parseHandoffPath,
   readHandoffSnapshot,
   readProgressCheckpoint,
+  readTerminalCursor,
   storeHandoffSnapshot,
   storeProgressCheckpoint,
+  storeTerminalCursor,
   type HandoffSnapshot,
 } from "./ingestion/handoff-store.ts";
 import { readPausedSources } from "./source-pause.ts";
@@ -66,6 +68,20 @@ const LARGE_SOURCES = new Set<IngestionSource>([
   "wrenchapart",
   "byot",
   "weberbrothers",
+]);
+
+const INCREMENTAL_CURSOR_SOURCES = new Set<IngestionSource>([
+  "six03",
+  "citymotors",
+  "scotts",
+  "denton",
+  "jimsimport",
+  "oem",
+  "central",
+  "northwest",
+  "aplus",
+  "chaz",
+  "aviation",
 ]);
 
 const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
@@ -141,6 +157,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     authorization: string,
   ) => Effect.Effect<{ readonly status: number; readonly text: string }>,
   saveHandoff: (snapshot: HandoffSnapshot) => Effect.Effect<void>,
+  loadPreviousCursor: (source: IngestionSource) => Effect.Effect<unknown>,
   progressStore: ProgressCheckpointStore,
   reportProviderStatus: (
     source: IngestionSource,
@@ -217,7 +234,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
                 callContainer(slotName, body, containerSecretHeader(secret.value)),
               );
 
-          const outcome = yield* runSourceDailyIngestion({
+          const runParams: Parameters<typeof runSourceDailyIngestion>[0] = {
             source,
             day: params.day,
             runId,
@@ -238,7 +255,13 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   error: failure.error,
                 },
               }),
-          }).pipe(
+          };
+
+          const outcome = yield* runSourceDailyIngestion(
+            INCREMENTAL_CURSOR_SOURCES.has(source)
+              ? { ...runParams, loadPreviousCursor: () => loadPreviousCursor(source) }
+              : runParams,
+          ).pipe(
             Effect.provide(database),
             Effect.catchCause((cause) => {
               const pretty = Cause.pretty(cause);
@@ -335,15 +358,46 @@ export default DailyIngestion.make(
     );
 
     const saveHandoff = (snapshot: HandoffSnapshot) =>
-      storeHandoffSnapshot(handoffBucket, snapshot).pipe(
-        Effect.asVoid,
-        Effect.tapCause(() =>
-          Effect.logWarning("Failed to write ingestion handoff snapshot to R2", {
+      Effect.gen(function* () {
+        yield* storeHandoffSnapshot(handoffBucket, snapshot).pipe(
+          Effect.asVoid,
+          Effect.tapCause(() =>
+            Effect.logWarning("Failed to write ingestion handoff snapshot to R2", {
+              source: snapshot.source,
+              day: snapshot.day,
+            }),
+          ),
+          Effect.ignore,
+        );
+
+        if (
+          INCREMENTAL_CURSOR_SOURCES.has(snapshot.source) &&
+          snapshot.terminalCursor !== undefined
+        ) {
+          yield* storeTerminalCursor(handoffBucket, {
+            version: 1,
             source: snapshot.source,
             day: snapshot.day,
-          }),
-        ),
-        Effect.ignore,
+            runId: snapshot.runId,
+            publishedAt: snapshot.publishedAt,
+            terminalCursor: snapshot.terminalCursor,
+          }).pipe(
+            Effect.asVoid,
+            Effect.tapCause(() =>
+              Effect.logWarning("Failed to write ingestion terminal cursor to R2", {
+                source: snapshot.source,
+                day: snapshot.day,
+              }),
+            ),
+            Effect.ignore,
+          );
+        }
+      });
+
+    const loadPreviousCursor = (source: IngestionSource) =>
+      readTerminalCursor(handoffBucket, source).pipe(
+        Effect.map((record) => record?.terminalCursor),
+        Effect.catchCause(() => Effect.succeed(undefined)),
       );
 
     const progressStore: ProgressCheckpointStore = {
@@ -417,6 +471,7 @@ export default DailyIngestion.make(
           database,
           callContainer,
           saveHandoff,
+          loadPreviousCursor,
           progressStore,
           reportProviderStatus,
         );
@@ -510,6 +565,7 @@ export default DailyIngestion.make(
             database,
             callContainer,
             saveHandoff,
+            loadPreviousCursor,
             progressStore,
             reportProviderStatus,
           );

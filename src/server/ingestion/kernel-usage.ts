@@ -228,21 +228,31 @@ function metered(
   const mode = KernelSessions.browserProfile(source).mode;
   const rows = new Map<string, string>();
   // A row left open counts its longest possible life, more than the browser
-  // billed, so a failed write only makes the guard stricter; it is logged
-  // and never replaces the provider's own result.
-  const close = (rowId: string, endedAt: number) =>
-    database
-      .update(kernelBrowserUsage)
-      .set({ endedAt })
-      .where(eq(kernelBrowserUsage.id, rowId))
-      .then(
-        () => undefined,
-        (cause: unknown) => {
-          console.warn(
-            `The kernel_browser_usage row ${rowId} for ${source} was not closed: ${String(cause)}. The monthly Kernel budget counts that browser as open for ${MAX_BROWSER_MS / 1_000} s, more than it billed; nothing else is affected.`,
-          );
-        },
-      );
+  // billed, so a failed write only makes the guard stricter; retry transient
+  // Turso HTTP errors before falling back to a warning so routine hiccups do
+  // not inflate daily spend by MAX_BROWSER_MS (420 s).
+  const close = async (rowId: string, endedAt: number) => {
+    const delaysMs = [200, 500];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await database
+          .update(kernelBrowserUsage)
+          .set({ endedAt })
+          .where(eq(kernelBrowserUsage.id, rowId));
+        return;
+      } catch (cause: unknown) {
+        const delayMs = delaysMs[attempt];
+        if (delayMs !== undefined) {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          continue;
+        }
+        console.warn(
+          `The kernel_browser_usage row ${rowId} for ${source} was not closed: ${String(cause)}. The monthly Kernel budget counts that browser as open for ${MAX_BROWSER_MS / 1_000} s, more than it billed; nothing else is affected.`,
+        );
+        return;
+      }
+    }
+  };
   return {
     ...sessions,
     create: async () => {

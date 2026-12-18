@@ -150,6 +150,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly maxChunks?: number;
   readonly deadlineMs?: number;
   readonly progressStore?: ProgressCheckpointStore;
+  readonly loadPreviousCursor?: () => Effect.Effect<unknown>;
   readonly onPublished?: (snapshot: HandoffSnapshot) => Effect.Effect<void>;
   readonly onProviderStatus?: (state: ProviderReportState) => Effect.Effect<void>;
   readonly onTerminalFailure?: (failure: TerminalSourceFailure) => Effect.Effect<void>;
@@ -305,6 +306,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   // Release checkpoint arrays before entering the chunk loop to keep Worker RSS low.
   resumed = null;
 
+  let initialPreviousCursor: unknown =
+    cursor === undefined && params.loadPreviousCursor !== undefined
+      ? yield* params.loadPreviousCursor()
+      : undefined;
+
   const takeCheckpoint = (): ProgressCheckpoint => {
     const yards = [...yardsByCode.values()];
     yardsByCode.clear();
@@ -362,6 +368,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     let chunkRequest: ChunkRequest = { source, day, runId };
 
     if (cursor !== undefined) chunkRequest = { ...chunkRequest, cursor };
+
+    if (cursor === undefined && initialPreviousCursor !== undefined)
+      chunkRequest = { ...chunkRequest, previousCursor: initialPreviousCursor };
 
     if (checkpointState !== undefined) chunkRequest = { ...chunkRequest, checkpointState };
 
@@ -583,6 +592,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     reportedDuplicates += chunk.duplicateVehicles;
     cursor = chunk.cursor;
     checkpointState = chunk.checkpointState;
+
+    if (cursor !== undefined) initialPreviousCursor = undefined;
 
     if (chunk.pagesProcessed > 0) consecutiveCooldowns = 0;
 

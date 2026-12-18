@@ -6,8 +6,11 @@ import {
   parseHandoffPath,
   readHandoffSnapshot,
   readProgressCheckpoint,
+  readTerminalCursor,
   storeHandoffSnapshot,
   storeProgressCheckpoint,
+  storeTerminalCursor,
+  terminalCursorKey,
   type HandoffBucket,
   type HandoffSnapshot,
   type ProgressCheckpoint,
@@ -267,5 +270,27 @@ describe("handoff-store", () => {
     if (!yard) throw new Error("Expected decoded yard");
 
     expect(Object.hasOwn(yard, "inventoryUrl")).toBe(false);
+  });
+
+  it("stores and reads back lightweight terminal cursors by source", async () => {
+    const client = fakeBucket();
+
+    const record = {
+      version: 1 as const,
+      source: "six03" as const,
+      day: "2026-12-18" as const,
+      runId: "cf-six03-2026-12-18-1",
+      publishedAt: 1797610000000,
+      terminalCursor: { source: "six03", version: 1, phase: "complete" },
+    };
+
+    const stored = await Effect.runPromise(storeTerminalCursor(client, record));
+    expect(stored).toBe(true);
+    expect(terminalCursorKey("six03")).toBe("terminal-cursor/v1/six03.json");
+
+    const loaded = await Effect.runPromise(readTerminalCursor(client, "six03"));
+    expect(loaded).toEqual(record);
+
+    expect(await Effect.runPromise(readTerminalCursor(client, "citymotors"))).toBeNull();
   });
 });

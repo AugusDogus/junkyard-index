@@ -448,4 +448,38 @@ describe("City Motors Kernel caps", () => {
       "City Motors has spent $0.15 of its $0.15 daily Kernel cap since 2026-11-25 00:00 UTC (kernel_browser_usage), so no browser was opened; a full day's crawl costs about $0.01, or about $0.04 for a cold census, so its chunks are most likely failing and retrying. Its chunks defer, opening no browser, until the cap resets at 2026-11-26 00:00 UTC; a run still deferred after three hours fails and the next scheduled run tries again, and prior inventory is preserved. Read the run's errors in /admin before raising KERNEL_DAILY_BUDGET_USD in kernel-usage.ts.",
     );
   });
+
+  test("retries transient database errors when closing a kernel_browser_usage row", async () => {
+    const database = drizzle(client);
+    const originalUpdate = database.update.bind(database);
+    let updateCalls = 0;
+    database.update = ((table: Parameters<typeof database.update>[0]) => {
+      updateCalls += 1;
+      if (updateCalls === 1) {
+        return {
+          set: () => ({
+            where: () => Promise.reject(new Error("transient Turso 503")),
+          }),
+        } as unknown as ReturnType<typeof database.update>;
+      }
+      return originalUpdate(table);
+    }) as typeof database.update;
+
+    const { sessions } = fakeSessions();
+    let clock = at("2026-12-18T16:00:00Z").getTime();
+    const metered = KernelUsage.metered(sessions, {
+      database,
+      source: "six03",
+      now: () => new Date(clock),
+    });
+    const session = await metered.create();
+    clock += 25_000;
+    await metered.stop(session.id);
+
+    expect(updateCalls).toBe(2);
+    const rows = await database
+      .select({ endedAt: kernelBrowserUsage.endedAt })
+      .from(kernelBrowserUsage);
+    expect(rows).toEqual([{ endedAt: at("2026-12-18T16:00:25Z").getTime() }]);
+  });
 });

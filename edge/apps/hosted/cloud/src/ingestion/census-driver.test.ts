@@ -1895,3 +1895,90 @@ test("repeated chunk-1 NoContainerInstanceError 503s stop deferring at the cap a
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("passes loadPreviousCursor only on chunk 1 and omits it once cursor advances", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const day = new Date().toISOString().slice(0, 10);
+      const nowMs = Date.now();
+
+      yield* seedSourceCensusBaseline({
+        source: "six03",
+        runId: "previous-six03",
+        publishedAt: nowMs - 86_400_000,
+        accepted: 500,
+        sha256: "e".repeat(64),
+        yards: [{ code: "plaistow", accepted: 500 }],
+      });
+
+      const previousTerminal = { source: "six03", version: 1, phase: "complete" };
+      const seenRequests: Array<{ cursor: unknown; previousCursor: unknown }> = [];
+      let loads = 0;
+
+      const runner: ChunkRunner = {
+        runChunk: (request) =>
+          Effect.sync(() => {
+            seenRequests.push({
+              cursor: request.cursor,
+              previousCursor: request.previousCursor,
+            });
+
+            if (seenRequests.length === 1) {
+              return {
+                source: "six03",
+                status: "paused" as const,
+                terminal: false,
+                cursor: { source: "six03", phase: "details", step: 1 },
+                pagesProcessed: 8,
+                raw: 0,
+                processed: 0,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: [],
+                yards: [],
+                observedVins: [],
+                errors: [],
+              };
+            }
+
+            return {
+              source: "six03",
+              status: "complete" as const,
+              terminal: true,
+              cursor: { source: "six03", version: 1, phase: "complete" },
+              pagesProcessed: 1,
+              raw: 0,
+              processed: 0,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [],
+              yards: [],
+              observedVins: [],
+              errors: [],
+            };
+          }),
+      };
+
+      const outcome = yield* runSourceDailyIngestion({
+        source: "six03",
+        day,
+        runId: "six03-warm-1",
+        runner,
+        loadPreviousCursor: () =>
+          Effect.sync(() => {
+            loads += 1;
+
+            return previousTerminal;
+          }),
+      });
+
+      expect(outcome.status).toBe("rejected"); // zero yards in synthetic stub, after 2 chunks
+      expect(loads).toBe(1);
+      expect(seenRequests).toEqual([
+        { cursor: undefined, previousCursor: previousTerminal },
+        { cursor: { source: "six03", phase: "details", step: 1 }, previousCursor: undefined },
+      ]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
