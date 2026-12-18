@@ -342,8 +342,11 @@ function YardView({ model: p }: { model: Page }) {
               <a href="/pricing" className={button + " bg-ink text-paper"}>
                 See alert plans
               </a>
-              <a href="/search" className={button}>
-                Search every yard
+              <a
+                href={p.name ? "/search?q=" + encodeURIComponent(p.name) : "/search"}
+                className={button}
+              >
+                {p.name ? "Search every " + p.name : "Search every yard"}
               </a>
             </div>
           </div>

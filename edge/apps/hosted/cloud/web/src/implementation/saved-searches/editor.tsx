@@ -128,6 +128,19 @@ export function SavedEditor({
     if (await client.change(command)) close();
   }
 
+  const criteriaSummary =
+    [
+      search.query,
+      ...Object.values(search.facets ?? {}).flat(),
+      search.minYear,
+      search.maxYear,
+      search.arrivalWindow,
+      search.radius && "Within " + search.radius + " miles",
+      ...(search.yardTypes ?? []),
+    ]
+      .filter(Boolean)
+      .join(", ") || "All vehicles";
+
   const content = (
     <>
       <header>
@@ -138,13 +151,31 @@ export function SavedEditor({
         )}
         <h1>{row ? "Edit saved search" : locked ? "Unlock Saved Searches" : "Save search"}</h1>
       </header>
-      {locked && (
+      {locked && row && (
         <p>
-          {row
-            ? "Upgrade to Lite to edit this search. You can still delete it."
-            : "Save this search with every filter intact on Lite."}{" "}
+          Upgrade to Lite to edit this search. You can still delete it.{" "}
           <a href="/pricing">View Lite</a>
         </p>
+      )}
+      {locked && !row && (
+        <div className="saved-locked">
+          <section className="saved-locked-preview">
+            <h2>Search criteria</h2>
+            <p>{criteriaSummary}</p>
+          </section>
+          <p>
+            Save unlimited searches with every filter intact on Lite ($3/mo), or add email and
+            Discord alerts when new matching vehicles arrive on Full ($7/mo).
+          </p>
+          <footer>
+            <button type="button" onClick={close}>
+              Close
+            </button>
+            <a href="/pricing" className="saved-btn-primary">
+              See Pricing
+            </a>
+          </footer>
+        </div>
       )}
       {(row || !locked) && (
         <form
@@ -165,19 +196,7 @@ export function SavedEditor({
             </label>
             <section>
               <h2>Search criteria</h2>
-              <p>
-                {[
-                  search.query,
-                  ...Object.values(search.facets ?? {}).flat(),
-                  search.minYear,
-                  search.maxYear,
-                  search.arrivalWindow,
-                  search.radius && "Within " + search.radius + " miles",
-                  ...(search.yardTypes ?? []),
-                ]
-                  .filter(Boolean)
-                  .join(", ") || "All vehicles"}
-              </p>
+              <p>{criteriaSummary}</p>
               <button type="button" onClick={() => setCriteriaOpen(true)}>
                 Edit criteria
               </button>
@@ -266,11 +285,6 @@ export function SavedEditor({
             )}
           </footer>
         </form>
-      )}
-      {locked && !row && (
-        <button type="button" onClick={close}>
-          Close
-        </button>
       )}
       {criteriaOpen && (
         <AdvancedSearch

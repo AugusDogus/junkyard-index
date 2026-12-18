@@ -40,6 +40,15 @@ const weeklyUrl = "/search?" + new URLSearchParams({
   "states[]": region.name,
   "yardTypes[]": "all",
 });
+
+const ctaPrimary =
+  "board-step border-signal-fill bg-signal-fill text-signal-ink inline-flex min-h-12 items-center gap-2 border px-4 font-medium";
+
+const ctaSecondary =
+  "board-step border-rule-strong inline-flex min-h-12 items-center border px-4 font-medium";
+
+const inlineLink =
+  "board-step text-ink hover:text-signal active:text-ink focus-visible:outline-focus underline decoration-1 underline-offset-[0.3em] outline-none hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid";
 ---
 <InventoryLayout {title} {description} {crumbs} {nodes}>
   <header>
@@ -86,4 +95,26 @@ const weeklyUrl = "/search?" + new URLSearchParams({
       <YardList yards={ranked} />
     </div>
   </section>
+  <aside
+    class="border-rule-strong bg-paper-3 mt-(--section-gap-s) grid gap-x-8 gap-y-6 border p-6 sm:p-8 lg:grid-cols-12 lg:p-10"
+  >
+    <h2 class="text-section leading-[1.02] font-medium lg:col-span-5">
+      Waiting on a specific car?
+    </h2>
+    <div class="lg:col-span-7">
+      <p class="text-ink-2 max-w-[60ch] text-base leading-relaxed text-pretty">
+        Save a search and get an email or Discord alert when a matching vehicle arrives at any yard
+        in {region.name} or nationwide. New vehicles usually appear here within a day or two of the
+        yard listing them.
+      </p>
+      <div class="mt-6 flex flex-wrap gap-3">
+        <a href="/pricing" class={ctaPrimary}>See alert plans</a>
+        <a href="/search" class={ctaSecondary}>Search every yard</a>
+      </div>
+      <p class="text-ink-2 mt-5 text-sm leading-relaxed text-pretty">
+        Or browse <a href="/cars" class={inlineLink}>inventory by make and model</a> and the{" "}
+        <a href="/map" class={inlineLink}>interactive salvage yard map</a>.
+      </p>
+    </div>
+  </aside>
 </InventoryLayout>

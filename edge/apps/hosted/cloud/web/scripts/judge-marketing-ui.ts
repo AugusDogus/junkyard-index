@@ -400,6 +400,20 @@ const CASES: readonly MarketingStateCase[] = [
           }
         }
 
+        const bodyText = document.body.innerText;
+
+        for (const snippet of ["Save up to 29% annually", "Save 17%", "Save 29%"]) {
+          if (!bodyText.includes(snippet)) {
+            errors.push(`/pricing missing annual savings badge "${snippet}"`);
+          }
+        }
+
+        const jsonLd = document.querySelector('script[type="application/ld+json"]')?.textContent;
+
+        if (!jsonLd?.includes("SoftwareApplication")) {
+          errors.push("/pricing missing SoftwareApplication JSON-LD");
+        }
+
         return errors;
       }),
   },
@@ -409,6 +423,12 @@ const CASES: readonly MarketingStateCase[] = [
     path: "/contact",
     theme: "dark",
     viewport: { width: 360, height: 800 },
+    check: async (page) =>
+      page.evaluate(() => {
+        const link = document.querySelector<HTMLAnchorElement>('main a[href="/search"]');
+
+        return link ? [] : ["/contact missing part-seeker deflection link to /search"];
+      }),
   },
   {
     id: "mkt-request-yard-mobile-dark",

@@ -174,6 +174,7 @@ export function GuestResults({
   const capped = !paid && page.nbHits > page.hits.length;
   const count = page.nbHits.toLocaleString("en-US");
   const visible = page.hits.length;
+  const remaining = Math.max(0, page.nbHits - visible);
   const vehicles = page.nbHits === 1 ? "vehicle" : "vehicles";
 
   return (
@@ -230,7 +231,10 @@ export function GuestResults({
       )}
       {capped && page.viewer !== "unconfirmed" && (
         <aside className="guest-upgrade">
-          <p className="guest-upgrade-eyebrow">Want the rest of the results?</p>
+          <p className="guest-upgrade-eyebrow">
+            {remaining.toLocaleString("en-US")} more {remaining === 1 ? "vehicle" : "vehicles"} not
+            shown
+          </p>
           <h3>Upgrade to Lite to see every result.</h3>
           <p>
             Free search shows the first {visible} results. Lite is $3/mo for every result, state,
@@ -238,12 +242,10 @@ export function GuestResults({
             alerts when new matches arrive.
           </p>
           <div className="guest-upgrade-actions">
-            {page.viewer === "guest" && (
-              <a className="guest-btn-primary" href={signup}>
-                Create Free Account
-              </a>
-            )}
-            <a href="/pricing">See Pricing</a>
+            <a className="guest-btn-primary" href="/pricing">
+              See Pricing
+            </a>
+            {page.viewer === "guest" && <a href={signup}>Create Free Account</a>}
           </div>
         </aside>
       )}

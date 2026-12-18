@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
 import { Schema } from "effect";
-import { planAction, plans, price, tiers, Viewer } from "./plans.ts";
+import {
+  annualSavingsPercent,
+  maxAnnualSavingsPercent,
+  planAction,
+  plans,
+  price,
+  pricingStructuredData,
+  tiers,
+  Viewer,
+} from "./plans.ts";
 
 test("each guest tier retains its annual and monthly sign-up return path", () => {
   for (const interval of ["monthly", "annual"] as const) {
@@ -150,4 +159,22 @@ test("only the Full plan advertises email and Discord alerts", () => {
 
   for (const tier of ["free", "lite"] as const)
     expect(plans[tier].features.some((feature) => feature.includes("alerts"))).toBe(false);
+});
+
+test("annual savings percentages match the difference between monthly and annual totals", () => {
+  expect(annualSavingsPercent("free")).toBe(0);
+  expect(annualSavingsPercent("lite")).toBe(17);
+  expect(annualSavingsPercent("full")).toBe(29);
+  expect(maxAnnualSavingsPercent()).toBe(29);
+});
+
+test("pricing structured data lists SoftwareApplication offers for every plan tier", () => {
+  const data = pricingStructuredData("https://junkyardindex.com");
+  expect(data["@type"]).toBe("SoftwareApplication");
+  expect(data.url).toBe("https://junkyardindex.com/pricing");
+  expect(data.offers.map((offer) => [offer.name, offer.price])).toEqual([
+    ["Junkyard Index Free", "0"],
+    ["Junkyard Index Lite", "3"],
+    ["Junkyard Index Full", "7"],
+  ]);
 });

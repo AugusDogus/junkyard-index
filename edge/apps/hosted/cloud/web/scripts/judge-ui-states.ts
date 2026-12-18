@@ -178,6 +178,13 @@ const SAVED_EMPTY = {
   searches: [],
 };
 
+const SAVED_FREE_EMPTY = {
+  owner: "candidate" as const,
+  tier: "free" as const,
+  discordReady: false,
+  searches: [],
+};
+
 const ADMIN_READY = {
   generatedAt: "2026-12-16T19:27:46.000Z",
   todayDay: "2026-12-16",
@@ -321,12 +328,12 @@ interface StateCase {
   readonly signedIn: boolean;
   readonly searchStatus?: number;
   readonly searchPayload?: {
-    readonly viewer: "guest" | "full";
+    readonly viewer: "guest" | "free" | "full";
     readonly nbHits: number;
     readonly extraFullServiceCount: number;
     readonly hits: typeof SAMPLE_CARDS;
   };
-  readonly savedPayload?: typeof SAVED_READY | typeof SAVED_EMPTY;
+  readonly savedPayload?: typeof SAVED_READY | typeof SAVED_EMPTY | typeof SAVED_FREE_EMPTY;
   readonly settingsPayload?: SettingsFixture;
   readonly adminForbidden?: boolean;
   readonly billingOverview?: string;
@@ -625,11 +632,57 @@ const CASES: readonly StateCase[] = [
         SAMPLE_CARDS.map((card, idx) => ({ ...card, objectID: `v-${round}-${idx}` })),
       ).flat(),
     },
-    expectText: "Upgrade to Lite",
+    expectText: "476 more vehicles not shown",
     forbidText: ["Searching inventory"],
     checkSearchCards: true,
     interact: async (page) => {
       await page.locator(".guest-upgrade").scrollIntoViewIfNeeded();
+      await page.locator(".guest-upgrade a.guest-btn-primary[href='/pricing']").waitFor();
+    },
+  },
+  {
+    name: "search-free-capped-desktop",
+    path: "/search",
+    viewport: DESKTOP,
+    theme: "light",
+    signedIn: true,
+    billingOverview: "none",
+    savedPayload: SAVED_FREE_EMPTY,
+    searchPayload: {
+      viewer: "free",
+      nbHits: 500,
+      extraFullServiceCount: 0,
+      hits: Array.from({ length: 8 }, (_, round) =>
+        SAMPLE_CARDS.map((card, idx) => ({ ...card, objectID: `v-${round}-${idx}` })),
+      ).flat(),
+    },
+    expectText: "Upgrade to Lite",
+    forbidText: ["Searching inventory", "Create Free Account"],
+    checkSearchCards: true,
+    interact: async (page) => {
+      await page.locator(".guest-upgrade").scrollIntoViewIfNeeded();
+      await page.locator(".guest-upgrade a.guest-btn-primary[href='/pricing']").waitFor();
+    },
+  },
+  {
+    name: "search-free-save-locked-dark",
+    path: "/search?q=civic&saveSearch=1",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: true,
+    billingOverview: "none",
+    savedPayload: SAVED_FREE_EMPTY,
+    searchPayload: {
+      viewer: "free",
+      nbHits: 3,
+      extraFullServiceCount: 0,
+      hits: SAMPLE_CARDS,
+    },
+    expectText: "Unlock Saved Searches",
+    forbidText: ["Searching inventory"],
+    interact: async (page) => {
+      await page.locator(".saved-dialog .saved-locked-preview").waitFor();
+      await page.locator(".saved-dialog a.saved-btn-primary[href='/pricing']").waitFor();
     },
   },
   {
