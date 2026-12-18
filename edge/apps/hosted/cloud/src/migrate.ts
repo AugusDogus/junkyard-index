@@ -115,8 +115,8 @@ const migrate = PgMigrator.run({
     "45_search_geo_bbox": indexSearchGeoCoords,
     "46_search_lower_make_index": indexSearchLowerMake,
     "47_search_lower_make_cover": indexSearchLowerMakeCover,
-    "48_ingestion_source_day_failed_attempts": addIngestionSourceDayFailedAttempts,
     "48_stripe_billing": createStripeBilling,
+    "49_ingestion_source_day_failed_attempts": addIngestionSourceDayFailedAttempts,
   }),
 });
 
