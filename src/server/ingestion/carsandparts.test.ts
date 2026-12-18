@@ -22,6 +22,8 @@ import {
 } from "./durable-cursor";
 import { DURABLE_SOURCE_DEFINITIONS } from "./durable-source";
 import { IngestionSourceFlags } from "./ingestion-source-flags";
+import { PausedChunkWait } from "./paused-chunk-wait";
+import { ShopifyYardProviderError } from "./shopify-yard-client";
 import { shopifyYardSnapshot } from "./shopify-yard-snapshot";
 import type { CanonicalVehicle } from "./types";
 
@@ -254,4 +256,123 @@ test("missing optional photos and publication timestamps preserve all donor iden
   );
   expect(rows.map((row) => row.vin)).toEqual(opening().map((row) => row.vin));
   expect(rows.every((row) => row.imageUrl === null)).toBe(true);
+});
+
+test("mid-chunk HTTP 429 preserves advanced CarsAndPartsHub cursor and resumes to publish across passes", async () => {
+  const emitted: CanonicalVehicle[] = [];
+  const requests: string[] = [];
+
+  // Pass 1: owner (200) -> opening (429) pauses immediately at opening with pagesProcessed=1.
+  let pass1Calls = 0;
+  const pass1 = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      PausedChunkWait.bind(
+        streamCarsandpartsInventory({
+          previousUniqueInventory: 77,
+          startCursor: CarsandpartsCursor.initial(),
+          maxPages: 4,
+          readPage: (url) => {
+            pass1Calls += 1;
+            requests.push(url);
+            if (pass1Calls === 1) return Effect.succeed(body("owner-opening"));
+            return Effect.fail(
+              new ShopifyYardProviderError(
+                "carsandparts",
+                "request/body " + url,
+                new Error("received HTTP429; resume after Retry-After 60"),
+                Date.now() + 60_000,
+                429,
+              ),
+            );
+          },
+          onBatch: (rows) =>
+            Effect.sync(() => {
+              emitted.push(...rows);
+            }),
+        }),
+      ),
+    ),
+  );
+  expect(pass1.result.status).toBe("paused");
+  expect(pass1.result.pagesProcessed).toBe(1);
+  expect(pass1.result.cursor.phase).toBe("opening");
+  expect(pass1.wait?.cooldown.delayMs).toBeGreaterThanOrEqual(60_000);
+  expect(emitted).toHaveLength(0);
+
+  // Pass 2: opening (200) -> closing (429) pauses at closing with validated donor rows saved.
+  let pass2Calls = 0;
+  const pass2 = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      PausedChunkWait.bind(
+        streamCarsandpartsInventory({
+          previousUniqueInventory: 77,
+          startCursor: pass1.result.cursor,
+          maxPages: 4,
+          readPage: (url) => {
+            pass2Calls += 1;
+            requests.push(url);
+            if (pass2Calls === 1)
+              return Effect.succeed(body("inventory-opening"));
+            return Effect.fail(
+              new ShopifyYardProviderError(
+                "carsandparts",
+                "request/body " + url,
+                new Error("received HTTP429; resume after Retry-After 60"),
+                Date.now() + 60_000,
+                429,
+              ),
+            );
+          },
+          onBatch: (rows) =>
+            Effect.sync(() => {
+              emitted.push(...rows);
+            }),
+        }),
+      ),
+    ),
+  );
+  expect(pass2.result.status).toBe("paused");
+  expect(pass2.result.pagesProcessed).toBe(1);
+  expect(pass2.result.cursor.phase).toBe("closing");
+  expect(pass2.wait?.cooldown.delayMs).toBeGreaterThanOrEqual(60_000);
+  expect(emitted).toHaveLength(0);
+
+  // Pass 3: closing (200) -> owner-closing (200) publishes all 77 donors cleanly.
+  let pass3Calls = 0;
+  const pass3 = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      PausedChunkWait.bind(
+        streamCarsandpartsInventory({
+          previousUniqueInventory: 77,
+          startCursor: pass2.result.cursor,
+          maxPages: 4,
+          readPage: (url) => {
+            pass3Calls += 1;
+            requests.push(url);
+            return Effect.succeed(
+              pass3Calls === 1
+                ? body("inventory-closing")
+                : body("owner-closing"),
+            );
+          },
+          onBatch: (rows) =>
+            Effect.sync(() => {
+              emitted.push(...rows);
+            }),
+        }),
+      ),
+    ),
+  );
+  expect(pass3.result.status).toBe("complete");
+  expect(pass3.result.pagesProcessed).toBe(2);
+  expect(pass3.wait).toBeNull();
+  expect(emitted).toHaveLength(77);
+  expect(requests).toEqual([
+    CARSANDPARTS_COLLECTION,
+    CARSANDPARTS_CATALOG,
+    CARSANDPARTS_CATALOG,
+    CARSANDPARTS_CATALOG,
+    CARSANDPARTS_CATALOG,
+    CARSANDPARTS_COLLECTION,
+  ]);
 });

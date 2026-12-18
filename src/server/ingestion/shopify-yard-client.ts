@@ -1,4 +1,4 @@
-import { Clock, Effect } from "effect";
+import { Clock, Effect, Exit } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import type { ProviderRequestGate } from "./provider-http-client";
 
@@ -71,6 +71,7 @@ export function shopifyYardReader(
             ),
           ),
         );
+        if (Exit.isFailure(result)) return yield* result;
         // Pacing must remain interruptible. Finalizers only clean up the body.
         yield* wait(deadline);
         return yield* result;
