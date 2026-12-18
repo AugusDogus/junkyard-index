@@ -33,6 +33,7 @@ import {
 import { readPausedSources } from "./source-pause.ts";
 import {
   dueSources,
+  hasActiveLargeSource,
   nextRetryAt,
   parseEnabledSources,
   partitionPassLanes,
@@ -61,6 +62,8 @@ const LARGE_SOURCES = new Set<IngestionSource>([
   "calton",
   "pullnsave",
   "wrenchapart",
+  "byot",
+  "weberbrothers",
 ]);
 
 const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
@@ -178,6 +181,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     maxSources: params.maxSources,
     largeSources: LARGE_SOURCES,
     explicitRequest: params.requestedSources !== undefined,
+    activeLargeInFlight: hasActiveLargeSource({ days, largeSources: LARGE_SOURCES, nowMs }),
   });
 
   // Partition into fixed container pool lanes (pool-0..pool-3) so warm

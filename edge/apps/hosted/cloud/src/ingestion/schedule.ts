@@ -15,6 +15,7 @@ export const RETRY_DELAY_MS = 2 * 60 * 60 * 1000;
 export const CHECKPOINT_RESUME_DELAY_MS = 15 * 1000;
 export const MAX_CHECKPOINT_COOLDOWN_MS = 60 * 60 * 1000;
 export const IN_FLIGHT_CONFLICT_WINDOW_MS = 20 * 60 * 1000;
+export const LARGE_IN_FLIGHT_WINDOW_MS = 12 * 60 * 1000;
 export const CHECKPOINT_RESUME_ERROR = "Pass soft deadline reached; checkpoint saved for resume.";
 
 /**
@@ -258,16 +259,41 @@ export function dueSources(params: {
     });
 }
 
+/**
+ * True when any isolated large/multi-megabyte-checkpoint source is currently
+ * running inside the 128 MiB Worker isolate. Overlapping 5m cron ticks yield
+ * while this holds so concurrent passes cannot push the shared isolate over
+ * Cloudflare's 128 MiB memory ceiling.
+ */
+export function hasActiveLargeSource(params: {
+  readonly days: readonly IngestionSourceDay[];
+  readonly largeSources: ReadonlySet<IngestionSource>;
+  readonly nowMs: number;
+}): boolean {
+  return params.days.some(
+    (day) =>
+      !day.published &&
+      !day.validationRejected &&
+      params.largeSources.has(day.source) &&
+      day.lastStartedAt !== null &&
+      day.lastCompletedAt === null &&
+      params.nowMs - day.lastStartedAt < LARGE_IN_FLIGHT_WINDOW_MS,
+  );
+}
+
 export function selectPassBatch(params: {
   readonly due: readonly IngestionSource[];
   readonly maxSources?: number | undefined;
   readonly largeSources: ReadonlySet<IngestionSource>;
   readonly explicitRequest?: boolean | undefined;
+  readonly activeLargeInFlight?: boolean | undefined;
 }): readonly IngestionSource[] {
   const limited =
     params.maxSources === undefined ? params.due : params.due.slice(0, params.maxSources);
 
   if (params.explicitRequest || limited.length === 0) return limited;
+
+  if (params.activeLargeInFlight) return [];
 
   const first = limited[0];
 

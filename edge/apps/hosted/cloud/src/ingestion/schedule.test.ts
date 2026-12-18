@@ -6,7 +6,9 @@ import {
   CHECKPOINT_RESUME_ERROR,
   dueSources,
   formatCheckpointCooldownError,
+  hasActiveLargeSource,
   IN_FLIGHT_CONFLICT_WINDOW_MS,
+  LARGE_IN_FLIGHT_WINDOW_MS,
   MARATHON_CHECKPOINT_ATTEMPTS,
   MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
@@ -713,4 +715,79 @@ test("multi-pass sources retain bounded failure retries after checkpoint passes 
       pausedSources: paused,
     }),
   ).toBe(true);
+});
+
+test("overlapping cron ticks yield while a large source is in flight so the shared 128 MiB Worker isolate does not OOM", () => {
+  const large = new Set(["calton", "byot", "weberbrothers"] as const);
+
+  const caltonInFlight = dayRow({
+    source: "calton",
+    attempts: 10,
+    lastStartedAt: T0,
+    lastCompletedAt: null,
+    lastError: null,
+  });
+
+  const smallInFlight = dayRow({
+    source: "aero",
+    attempts: 1,
+    lastStartedAt: T0,
+    lastCompletedAt: null,
+    lastError: null,
+  });
+
+  // Active large source blocks overlapping cron batches within LARGE_IN_FLIGHT_WINDOW_MS.
+  expect(
+    hasActiveLargeSource({
+      days: [caltonInFlight],
+      largeSources: large,
+      nowMs: T0 + 5 * 60_000,
+    }),
+  ).toBe(true);
+
+  expect(
+    selectPassBatch({
+      due: ["chesterfield", "pratt", "byot", "weberbrothers"],
+      maxSources: 12,
+      largeSources: large,
+      activeLargeInFlight: true,
+    }),
+  ).toEqual([]);
+
+  // Explicit operator requests are still allowed.
+  expect(
+    selectPassBatch({
+      due: ["chesterfield"],
+      maxSources: 12,
+      largeSources: large,
+      explicitRequest: true,
+      activeLargeInFlight: true,
+    }),
+  ).toEqual(["chesterfield"]);
+
+  // Non-large in-flight sources do not block overlapping ticks.
+  expect(
+    hasActiveLargeSource({
+      days: [smallInFlight],
+      largeSources: large,
+      nowMs: T0 + 5 * 60_000,
+    }),
+  ).toBe(false);
+
+  // Completed large sources or expired windows do not wedge the scheduler.
+  expect(
+    hasActiveLargeSource({
+      days: [{ ...caltonInFlight, lastCompletedAt: T0 + 7 * 60_000 }],
+      largeSources: large,
+      nowMs: T0 + 7 * 60_000 + 1_000,
+    }),
+  ).toBe(false);
+
+  expect(
+    hasActiveLargeSource({
+      days: [caltonInFlight],
+      largeSources: large,
+      nowMs: T0 + LARGE_IN_FLIGHT_WINDOW_MS,
+    }),
+  ).toBe(false);
 });
