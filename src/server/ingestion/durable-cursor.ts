@@ -606,6 +606,19 @@ const DURABLE_CURSOR_DEFINITIONS = {
     },
     (cursor) => cursor.catalog,
   ),
+  ipullupullca: defineScalarCursor(
+    "ipullupullca",
+    z.object({
+      source: z.literal("ipullupullca"),
+      catalog: z.union([z.literal(0), z.literal(1)]),
+    }),
+    (value): { source: "ipullupullca"; catalog: 0 | 1 } => {
+      if (value !== 0 && value !== 1)
+        throw invalidCursor("ipullupullca", String(value));
+      return { source: "ipullupullca", catalog: value };
+    },
+    (cursor) => cursor.catalog,
+  ),
   upullitwa: defineJsonCursor("upullitwa", UpullitwaCursorSchema),
   rtp: defineJsonCursor("rtp", RtpCursorSchema),
   nvpap: defineJsonCursor("nvpap", NvpapCursorSchema),

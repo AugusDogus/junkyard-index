@@ -3,6 +3,7 @@ import { soakAlsautoInventory } from "./soak-alsauto";
 import { streamBigdInventory } from "../src/server/ingestion/bigd-connector";
 import { streamHarrysInventory } from "../src/server/ingestion/harrys-connector";
 import { streamBudgetInventory } from "../src/server/ingestion/budget-connector";
+import { streamIPullUPullCaInventory } from "../src/server/ingestion/ipullupullca-connector";
 import { soakHarrysInventory } from "./soak-harrys";
 import { soakBudgetInventory } from "./soak-budget";
 import { GRANDPAJOHNS_TENANT } from "../src/server/ingestion/alln1-yard-metadata";
@@ -1367,6 +1368,8 @@ async function main(): Promise<void> {
             );
           case "ipullupull":
             return runProgram(streamIPullUPullInventory({ onBatch }));
+          case "ipullupullca":
+            return runProgram(streamIPullUPullCaInventory({ onBatch }));
           case "upullitwa":
             return runProgram(
               streamUpullitwaInventory({

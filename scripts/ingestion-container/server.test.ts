@@ -10,12 +10,12 @@ import { ProviderFailure } from "../../src/server/ingestion/provider-failure";
 import { ShopifyYardProviderError } from "../../src/server/ingestion/shopify-yard-client";
 import { createIngestionContainerHandler } from "./server";
 
-test("health endpoint advertises all 94 production ingestion sources", async () => {
+test("health endpoint advertises all 95 production ingestion sources", async () => {
   const handler = createIngestionContainerHandler({ secret: "test-secret" });
   const res = await handler(new Request("http://container/health"));
   expect(res.status).toBe(200);
-  expect(await res.json()).toEqual({ ready: true, sources: 94 });
-  expect(INGESTION_SOURCES.length).toBe(94);
+  expect(await res.json()).toEqual({ ready: true, sources: 95 });
+  expect(INGESTION_SOURCES.length).toBe(95);
 });
 
 test("chunk endpoint enforces bearer auth and dispatches cleanly with terminal verification", async () => {

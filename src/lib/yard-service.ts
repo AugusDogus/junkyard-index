@@ -102,6 +102,7 @@ const sourceDefaults: Record<IngestionSource, YardService> = {
   byot: selfService, // Evidence: yard-service-classification.md#byot
   harrys: selfService, // Evidence: yard-service-classification.md#harrys
   budget: selfService, // Evidence: yard-service-classification.md#budget
+  ipullupullca: selfService, // Evidence: ipullupullcanada.ca/edmonton/ self-service U-Pull yard
   row52: {
     kind: "unknown",
     reason:

@@ -240,6 +240,7 @@ export const TERMINAL_CURSOR_FIXTURES: {
     terminal:
       '{"source":"budget","version":1,"scope":"9ba31919","phase":"complete","checksum":"ae8b455d"}',
   },
+  ipullupullca: { kind: "wire", terminal: "1" },
 };
 
 /** Mid-crawl cursors for sources whose initial cursor is not representative. */

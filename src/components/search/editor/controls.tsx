@@ -91,6 +91,7 @@ const SOURCES = [
   ["urgiis", "Independent URG yards"],
   ["harrys", "Harry's U-Pull It"],
   ["budget", "Budget U Pull It"],
+  ["ipullupullca", "iPull-uPull Canada"],
   ["pyp", "Pick Your Part"],
   ["pullapart", "Pull-A-Part"],
   ["upullitne", "U Pull-It (NE/IA)"],
