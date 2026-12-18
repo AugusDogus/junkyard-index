@@ -60,10 +60,26 @@ function parseCheckpointCooldownMs(error: string | null): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+export function isCheckpointResumeError(error: string | null): boolean {
+  return error === CHECKPOINT_RESUME_ERROR || parseCheckpointCooldownMs(error) !== null;
+}
+
 function isCheckpointResume(day: IngestionSourceDay): boolean {
-  return (
-    day.lastError === CHECKPOINT_RESUME_ERROR || parseCheckpointCooldownMs(day.lastError) !== null
-  );
+  return isCheckpointResumeError(day.lastError);
+}
+
+function failedAttemptsOf(day: IngestionSourceDay): number {
+  if (day.failedAttempts !== undefined) return day.failedAttempts;
+
+  return isCheckpointResume(day) ? 0 : day.attempts;
+}
+
+function isExhausted(day: IngestionSourceDay): boolean {
+  if (day.attempts >= MAX_CHECKPOINT_ATTEMPTS_PER_DAY) return true;
+
+  if (isCheckpointResume(day)) return false;
+
+  return failedAttemptsOf(day) >= MAX_ATTEMPTS_PER_DAY;
 }
 
 function sharedGroupCooldownCounts(
@@ -75,7 +91,7 @@ function sharedGroupCooldownCounts(
     if (
       day.published ||
       day.validationRejected ||
-      day.attempts >= maxAttemptsFor(day) ||
+      isExhausted(day) ||
       parseCheckpointCooldownMs(day.lastError) === null
     )
       continue;
@@ -102,10 +118,6 @@ function retryAt(day: IngestionSourceDay, groupCooldownCount = 1): number {
         : RETRY_DELAY_MS;
 
   return Math.max(day.lastStartedAt ?? 0, day.lastCompletedAt ?? 0) + delay;
-}
-
-function maxAttemptsFor(day: IngestionSourceDay): number {
-  return isCheckpointResume(day) ? MAX_CHECKPOINT_ATTEMPTS_PER_DAY : MAX_ATTEMPTS_PER_DAY;
 }
 
 const waveSources: readonly IngestionSource[] = activeIngestionSources;
@@ -172,7 +184,7 @@ export function dueSources(params: {
 
     const inCooldown =
       day.lastCompletedAt !== null &&
-      day.attempts < maxAttemptsFor(day) &&
+      !isExhausted(day) &&
       parseCheckpointCooldownMs(day.lastError) !== null &&
       params.nowMs < retryAt(day, cooldownCounts.get(group) ?? 1);
 
@@ -199,8 +211,7 @@ export function dueSources(params: {
 
       if (!day) return true;
 
-      if (day.published || day.validationRejected || day.attempts >= maxAttemptsFor(day))
-        return false;
+      if (day.published || day.validationRejected || isExhausted(day)) return false;
 
       const groupCount = group !== null ? (cooldownCounts.get(group) ?? 1) : 1;
 
@@ -235,6 +246,12 @@ export function dueSources(params: {
         if (completedDiff !== 0) return completedDiff;
 
         return leftDay.attempts - rightDay.attempts;
+      }
+
+      if (leftDay && rightDay && !isCheckpointResume(leftDay) && !isCheckpointResume(rightDay)) {
+        const failedDiff = failedAttemptsOf(leftDay) - failedAttemptsOf(rightDay);
+
+        if (failedDiff !== 0) return failedDiff;
       }
 
       return (leftDay?.attempts ?? 0) - (rightDay?.attempts ?? 0);
@@ -330,7 +347,7 @@ export function nextRetryAt(params: {
       day &&
       !day.published &&
       !day.validationRejected &&
-      day.attempts < maxAttemptsFor(day) &&
+      !isExhausted(day) &&
       day.lastCompletedAt !== null
     ) {
       const group = sharedOriginGroup(source);
@@ -361,7 +378,7 @@ export function passComplete(params: {
         day !== undefined &&
         (day.published ||
           day.validationRejected ||
-          (day.lastCompletedAt !== null && day.attempts >= maxAttemptsFor(day)))
+          (day.lastCompletedAt !== null && isExhausted(day)))
       );
     })
   );

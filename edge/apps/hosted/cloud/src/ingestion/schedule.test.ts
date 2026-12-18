@@ -611,3 +611,106 @@ test("shared-origin cooldown escalates exponentially as multiple peers hit 429 a
     }),
   ).toEqual(["pickers", "littleton"]);
 });
+
+test("multi-pass sources retain bounded failure retries after checkpoint passes and stop at the failure or total cap", () => {
+  const paused = new Set<string>();
+
+  // Northwest ran 4 soft-deadline checkpoint passes, then failed once on pass 5.
+  const firstFailureAfterCheckpoints = dayRow({
+    source: "northwest",
+    attempts: 5,
+    failedAttempts: 1,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 5 * 60_000,
+    lastError: "Closing Northwest make graph changed",
+  });
+
+  // Still waits out the 2h retry delay.
+  expect(
+    dueSources({
+      days: [firstFailureAfterCheckpoints],
+      enabledSources: ["northwest"],
+      pausedSources: paused,
+      nowMs: T0 + 5 * 60_000 + RETRY_DELAY_MS - 1,
+    }),
+  ).toEqual([]);
+  expect(
+    nextRetryAt({
+      days: [firstFailureAfterCheckpoints],
+      enabledSources: ["northwest"],
+      pausedSources: paused,
+    }),
+  ).toBe(T0 + 5 * 60_000 + RETRY_DELAY_MS);
+  expect(
+    passComplete({
+      days: [firstFailureAfterCheckpoints],
+      enabledSources: ["northwest"],
+      pausedSources: paused,
+    }),
+  ).toBe(false);
+
+  // After 2h retry delay, it is due again and sorts ahead of a 2nd-failure peer.
+  const secondFailure = dayRow({
+    source: "aplus",
+    attempts: 2,
+    failedAttempts: 2,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 5 * 60_000,
+    lastError: "HTTP 500",
+  });
+
+  expect(
+    dueSources({
+      days: [secondFailure, firstFailureAfterCheckpoints],
+      enabledSources: ["aplus", "northwest"],
+      pausedSources: paused,
+      nowMs: T0 + 5 * 60_000 + RETRY_DELAY_MS,
+    }),
+  ).toEqual(["northwest", "aplus"]);
+
+  // Once failedAttempts reaches MAX_ATTEMPTS_PER_DAY (3), it is exhausted.
+  const exhaustedByFailures = {
+    ...firstFailureAfterCheckpoints,
+    attempts: 15,
+    failedAttempts: MAX_ATTEMPTS_PER_DAY,
+  };
+
+  expect(
+    dueSources({
+      days: [exhaustedByFailures],
+      enabledSources: ["northwest"],
+      pausedSources: paused,
+      nowMs: T0 + 24 * 60 * 60_000,
+    }),
+  ).toEqual([]);
+  expect(
+    passComplete({
+      days: [exhaustedByFailures],
+      enabledSources: ["northwest"],
+      pausedSources: paused,
+    }),
+  ).toBe(true);
+
+  // Reaching MAX_CHECKPOINT_ATTEMPTS_PER_DAY still caps retries even with failedAttempts < 3.
+  const exhaustedByTotalCap = {
+    ...firstFailureAfterCheckpoints,
+    attempts: MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
+    failedAttempts: 1,
+  };
+
+  expect(
+    dueSources({
+      days: [exhaustedByTotalCap],
+      enabledSources: ["northwest"],
+      pausedSources: paused,
+      nowMs: T0 + 24 * 60 * 60_000,
+    }),
+  ).toEqual([]);
+  expect(
+    passComplete({
+      days: [exhaustedByTotalCap],
+      enabledSources: ["northwest"],
+      pausedSources: paused,
+    }),
+  ).toBe(true);
+});

@@ -10,6 +10,7 @@ import {
   createDirectorySitemaps,
 } from "../migrations/directory-sitemap.ts";
 import { createIngestionSourceDay } from "../migrations/ingestion-source-day.ts";
+import { addIngestionSourceDayFailedAttempts } from "../migrations/ingestion-source-day-failed-attempts.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createReconciliations } from "../migrations/inventory-reconciliation.ts";
 import { createNativeYardDirectory } from "../migrations/native-yard-directory.ts";
@@ -98,6 +99,7 @@ const setupSchema = Effect.gen(function* () {
   yield* createSourcePause;
   yield* createVehicleObservation;
   yield* createIngestionSourceDay;
+  yield* addIngestionSourceDayFailedAttempts;
   yield* sql`INSERT INTO inventory.source_pause(singleton, captured_at, owner_paused, flag_paused, authority)
     VALUES(true, 1000, '["aviation"]'::jsonb, '[]'::jsonb, 'native')`;
   yield* seedSourceCensusBaseline({
@@ -1173,6 +1175,157 @@ test("onProviderStatus reports published on completion, retrying on failure, and
 
       expect(pubOutcome).toMatchObject({ status: "published", accepted: 1000 });
       expect(reported).toEqual(["budget:retrying", "chaz:published"]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("multi-pass checkpoint stops do not consume failed_attempts and allow bounded 2h retries after a failure", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const saved = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(saved.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            saved.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            saved.delete(`${d}:${s}`);
+          }),
+      };
+
+      const yard = makeYard("aero", "chicago", "Chicago Yard");
+
+      // Simulate 4 soft-deadline checkpoint passes -> attempts = 4, failedAttempts = 0.
+      for (let pass = 1; pass <= 4; pass += 1) {
+        let chunks = 0;
+
+        const outcome = yield* runSourceDailyIngestion({
+          source: "aero",
+          day,
+          runId: `cp-pass-${pass}`,
+          progressStore,
+          deadlineMs: Date.now() - 1,
+          runner: containerChunkRunner(() => {
+            chunks += 1;
+
+            return Effect.succeed({
+              status: 200,
+              text: JSON.stringify({
+                source: "aero",
+                status: "paused",
+                terminal: false,
+                cursor: { page: pass },
+                pagesProcessed: 1,
+                raw: 1,
+                processed: 1,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles: [makeVehicle("aero", yard.code, pass, new Date().toISOString())],
+                yards: [yard],
+                observedVins: [],
+                errors: [],
+              }),
+            });
+          }),
+        });
+
+        expect(outcome.status).toBe("held");
+        expect(chunks).toBe(1);
+
+        // Age completion past CHECKPOINT_RESUME_DELAY_MS for the next pass.
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - 60000,
+            last_completed_at = last_completed_at - 60000
+          WHERE source = 'aero' AND day = ${day}::date`;
+      }
+
+      const beforeFail = (yield* listSourceDays(day)).find((r) => r.source === "aero");
+      expect(beforeFail?.attempts).toBe(4);
+      expect(beforeFail?.failedAttempts).toBe(0);
+
+      // Pass 5 hits a transient HTTP 500 -> attempts = 5, failedAttempts = 1.
+      const failedPass = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "fail-pass-5",
+        progressStore,
+        runner: containerChunkRunner(() =>
+          Effect.succeed({
+            status: 500,
+            text: JSON.stringify({ error: "closing make graph drift" }),
+          }),
+        ),
+      });
+
+      expect(failedPass.status).toBe("held");
+      const afterFail1 = (yield* listSourceDays(day)).find((r) => r.source === "aero");
+      expect(afterFail1?.attempts).toBe(5);
+      expect(afterFail1?.failedAttempts).toBe(1);
+
+      // Age past the 2h retry delay -> pass 6 MUST claim cleanly (previously blocked by attempts >= 3).
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 7200001,
+          last_completed_at = last_completed_at - 7200001
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const retry1 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "fail-pass-6",
+        progressStore,
+        runner: containerChunkRunner(() =>
+          Effect.succeed({ status: 500, text: JSON.stringify({ error: "transient error 2" }) }),
+        ),
+      });
+
+      expect(retry1.status).toBe("held");
+      const afterFail2 = (yield* listSourceDays(day)).find((r) => r.source === "aero");
+      expect(afterFail2?.attempts).toBe(6);
+      expect(afterFail2?.failedAttempts).toBe(2);
+
+      // Fail a 3rd time -> attempts = 7, failedAttempts = 3, then further retries are blocked.
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 7200001,
+          last_completed_at = last_completed_at - 7200001
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const retry2 = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "fail-pass-7",
+        progressStore,
+        runner: containerChunkRunner(() =>
+          Effect.succeed({ status: 500, text: JSON.stringify({ error: "transient error 3" }) }),
+        ),
+      });
+
+      expect(retry2.status).toBe("held");
+      const afterFail3 = (yield* listSourceDays(day)).find((r) => r.source === "aero");
+      expect(afterFail3?.attempts).toBe(7);
+      expect(afterFail3?.failedAttempts).toBe(3);
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 7200001,
+          last_completed_at = last_completed_at - 7200001
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const blocked = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "blocked-pass-8",
+        progressStore,
+        runner: containerChunkRunner(() =>
+          Effect.succeed({ status: 500, text: JSON.stringify({ error: "should not run" }) }),
+        ),
+      });
+
+      expect(blocked.status).toBe("not_due");
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
