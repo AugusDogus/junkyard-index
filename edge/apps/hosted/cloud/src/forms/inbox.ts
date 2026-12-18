@@ -39,7 +39,7 @@ const liveFormMailConfig = Effect.gen(function* () {
   );
 
   const contactEmail = yield* Config.NonEmptyString("CONTACT_EMAIL").pipe(
-    Config.withDefault("junkyardindex@whisp.chat"),
+    Config.withDefault("augie@junkyardindex.com"),
   );
 
   return Option.some({
