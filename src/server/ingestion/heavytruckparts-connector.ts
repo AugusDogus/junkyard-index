@@ -52,6 +52,7 @@ const attempt = <A>(operation: string, run: () => A) =>
         : error;
     },
   });
+const HTP_RUN_LIFETIME_MS = 3 * 3_600_000;
 const pass: ProviderRequestGate = (request) => request;
 export function fetchHtpPage(url: string, gate: ProviderRequestGate = pass) {
   const supplier = HTP_SUPPLIERS.find((s) => htpFamilyTarget(url, s));
@@ -190,10 +191,10 @@ export function streamHeavytruckpartsInventory<E, R>(
         if (
           current.startedAt &&
           (Date.now() < current.startedAt ||
-            Date.now() - current.startedAt > 3_600_000)
+            Date.now() - current.startedAt > HTP_RUN_LIFETIME_MS)
         )
           throw new Error(
-            "One-hour census expired; restart after inspecting source",
+            "Three-hour census expired; restart after inspecting source",
           );
       });
       const url = yield* attempt("next native control", () =>
@@ -239,9 +240,9 @@ export function streamHeavytruckpartsInventory<E, R>(
       () => {
         if (
           Date.now() < ready.startedAt ||
-          Date.now() - ready.startedAt > 3_600_000
+          Date.now() - ready.startedAt > HTP_RUN_LIFETIME_MS
         )
-          throw new Error("One-hour census expired before emission");
+          throw new Error("Three-hour census expired before emission");
         return htpSnapshot(ready.completed, ready.previousAcceptedCount);
       },
     );

@@ -1029,4 +1029,60 @@ describe("HeavyTruckParts marketplace", () => {
       }),
     ).toThrow("Next pagination");
   });
+  test("store and inventory-region failures include bounded HTML diagnostics and census allows three hours", async () => {
+    expect(() =>
+      parseHtpStore(
+        "<html><head><title>Busy Notice</title></head><body><p>Please try again later</p></body></html>",
+        first,
+      ),
+    ).toThrow(
+      /HTP rydemore store identity or physical address changed \(missing=.*title="Busy Notice".*snippet="Please try again later"\)/,
+    );
+    expect(() =>
+      parseHtpPage(
+        "<html><head><title>Temp Error</title></head><body><p>No search div</p></body></html>",
+        first,
+        { kind: "listing", page: 22 },
+      ),
+    ).toThrow(
+      /inventory region at .*page=22 is missing or repeated \(regions=0, bytes=\d+, title="Temp Error", snippet="No search div"\)/,
+    );
+    // Two-hour-old cursor still advances under the three-hour census lifetime.
+    const twoHoursAgo = Date.now() - 2 * 3_600_000;
+    const base = htpAdvance(
+      HeavytruckpartsCursor.initial(),
+      read(first.code + "-store"),
+    );
+    const { checksum: _c, ...baseRest } = base;
+    void _c;
+    const aged = HeavytruckpartsCursor.checkpoint({
+      ...baseRest,
+      startedAt: twoHoursAgo,
+    });
+    const advanced = await Effect.runPromise(
+      streamHeavytruckpartsInventory({
+        startCursor: aged,
+        maxPages: 1,
+        readPage: (url) => Effect.succeed(response(url)),
+        onBatch: () => Effect.void,
+      }),
+    );
+    expect(advanced.status).toBe("paused");
+    expect(advanced.pagesProcessed).toBe(1);
+    // Four-hour-old cursor expires cleanly.
+    const expired = HeavytruckpartsCursor.checkpoint({
+      ...baseRest,
+      startedAt: Date.now() - 4 * 3_600_000,
+    });
+    await expect(
+      Effect.runPromise(
+        streamHeavytruckpartsInventory({
+          startCursor: expired,
+          maxPages: 1,
+          readPage: (url) => Effect.succeed(response(url)),
+          onBatch: () => Effect.void,
+        }),
+      ),
+    ).rejects.toThrow("Three-hour census expired");
+  });
 });

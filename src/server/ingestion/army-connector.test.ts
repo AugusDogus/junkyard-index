@@ -375,3 +375,26 @@ test("Army validates cursors and page budgets before requesting and completes id
   });
   expect(requests()).toBe(0);
 });
+
+test("Army HTTP 403 error includes Cloudflare header diagnostics when present", async () => {
+  mockInventory(
+    "<html><body>Blocked</body></html>",
+    (body) =>
+      new Response(body, {
+        status: 403,
+        headers: {
+          "content-type": "text/html",
+          server: "cloudflare",
+          "cf-mitigated": "challenge",
+          "cf-ray": "abc123-ATL",
+        },
+      }),
+  );
+  await expect(
+    Effect.runPromise(
+      streamArmyInventoryWithRequestGate({ onBatch: () => Effect.void }, gate),
+    ),
+  ).rejects.toThrow(
+    "Army inventory returned HTTP 403 (server=cloudflare, cf-mitigated=challenge, cf-ray=abc123-ATL)",
+  );
+});

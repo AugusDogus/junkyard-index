@@ -3,6 +3,7 @@ import type { ConnectorChunkAccounting } from "./connector-chunk";
 import { Effect } from "effect";
 import { HarrysCursor } from "./harrys-cursor";
 import { HarrysProviderError, readHarrysPage } from "./harrys-client";
+import type { ProviderChunkDeferral } from "./provider-chunk-clock";
 import { parseHarrysOwner, parseHarrysPage } from "./harrys-parser";
 import {
   HARRYS_OWNER,
@@ -35,7 +36,9 @@ export interface HarrysStreamResult {
 export interface HarrysOptions<E, R> {
   startCursor?: unknown;
   maxPages?: number;
-  readPage?: (url: string) => Effect.Effect<string, HarrysProviderError>;
+  readPage?: (
+    url: string,
+  ) => Effect.Effect<string, HarrysProviderError | ProviderChunkDeferral>;
   onBatch: (vehicles: HarrysCanonicalVehicle[]) => Effect.Effect<void, E, R>;
   onYards?: (yards: HarrysYard[]) => Effect.Effect<void, E, R>;
 }

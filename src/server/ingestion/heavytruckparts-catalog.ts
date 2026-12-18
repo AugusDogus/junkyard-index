@@ -2,6 +2,7 @@ import { heavyTruckPartsParser } from "./heavytruckparts-parser";
 import {
   heavyTruckPartsAnchors,
   heavyTruckPartsDocument,
+  heavyTruckPartsHtmlDiagnostics,
   heavyTruckPartsText,
 } from "./heavytruckparts-html";
 import {
@@ -29,8 +30,11 @@ export function htpStoreSource(
 export function parseHtpStore(raw: string, s: HtpSupplier): number {
   const html = heavyTruckPartsDocument(raw),
     text = heavyTruckPartsText(html);
-  if (!s.storeClaims.every((claim) => text.includes(claim)))
-    throw new Error(`HTP ${s.code} store identity or physical address changed`);
+  const missingClaims = s.storeClaims.filter((claim) => !text.includes(claim));
+  if (missingClaims.length > 0)
+    throw new Error(
+      `HTP ${s.code} store identity or physical address changed (missing=${missingClaims.join("|")}, ${heavyTruckPartsHtmlDiagnostics(html)})`,
+    );
   const links = heavyTruckPartsAnchors(html).filter(
     (a) =>
       a.href ===
