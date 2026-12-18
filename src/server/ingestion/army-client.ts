@@ -58,8 +58,17 @@ export function fetchArmyCatalog(gate: ProviderRequestGate) {
           );
       },
       read: async (response, signal) => {
-        if (response.status !== 200)
-          throw new Error("Army inventory returned HTTP " + response.status);
+        if (response.status !== 200) {
+          const details: string[] = [];
+          for (const name of ["server", "cf-mitigated", "cf-ray"]) {
+            const value = response.headers.get(name)?.trim();
+            if (value) details.push(`${name}=${value}`);
+          }
+          const suffix = details.length > 0 ? ` (${details.join(", ")})` : "";
+          throw new Error(
+            `Army inventory returned HTTP ${response.status}${suffix}`,
+          );
+        }
         if (
           response.headers
             .get("content-type")

@@ -1,5 +1,13 @@
 import { Effect } from "effect";
-import type { ProviderRequestGate } from "./provider-http-client";
+import {
+  parseRetryAfterMs,
+  type ProviderRequestGate,
+} from "./provider-http-client";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
 import { hasHttpPaginationLink } from "./provider-http-pagination";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { harrysChallengeCookie } from "./harrys-challenge";
@@ -27,6 +35,33 @@ export const harrysRequestGate: ProviderRequestGate = (request) =>
   );
 let session: { cookie: string; expires: number } | null = null;
 const HARRYS_TRANSIENT_MAX_ATTEMPTS = 3;
+const HARRYS_REFUSAL_COOLDOWN = {
+  delayMs: 10 * 60_000,
+  doubling: true,
+  limitMs: 60 * 60_000,
+} as const;
+
+export function resetHarrysSessionForTest() {
+  session = null;
+}
+
+function harrysResponseDiagnostics(response: Response): string {
+  const details: string[] = [];
+  for (const name of [
+    "server",
+    "x-sucuri-id",
+    "x-sucuri-block",
+    "cf-mitigated",
+  ]) {
+    const value = response.headers.get(name)?.trim();
+    if (value) details.push(`${name}=${value}`);
+  }
+  return details.length > 0 ? ` (${details.join(", ")})` : "";
+}
+
+function isMidCrawlHarrysUrl(url: string): boolean {
+  return url !== HARRYS_OWNER && url !== harrysPageUrl(0);
+}
 
 function isTransientHarrysError(cause: unknown): boolean {
   if (!(cause instanceof Error)) return false;
@@ -43,20 +78,23 @@ function isTransientHarrysError(cause: unknown): boolean {
   );
 }
 
-function request(
-  url: string,
-  gate: ProviderRequestGate,
-  retryDelayMs = 1_500,
-) {
+function request(url: string, gate: ProviderRequestGate, retryDelayMs = 1_500) {
   return gate(
     Effect.tryPromise({
       try: async (interruption) => {
         let lastError: unknown;
-        for (let attempt = 1; attempt <= HARRYS_TRANSIENT_MAX_ATTEMPTS; attempt++) {
+        let retriedStaleSession = false;
+        for (
+          let attempt = 1;
+          attempt <= HARRYS_TRANSIENT_MAX_ATTEMPTS;
+          attempt++
+        ) {
           const signal = AbortSignal.any([
             interruption,
             AbortSignal.timeout(25_000),
           ]);
+          const sentSessionCookie =
+            session !== null && session.expires > Date.now();
           let response: Response;
           try {
             response = await fetch(url, {
@@ -66,7 +104,7 @@ function request(
                 "User-Agent": "Mozilla/5.0",
                 Accept: "text/html",
                 "Cache-Control": "no-cache",
-                ...(session && session.expires > Date.now()
+                ...(sentSessionCookie && session
                   ? { Cookie: session.cookie }
                   : {}),
               },
@@ -85,6 +123,48 @@ function request(
               continue;
             }
             throw cause;
+          }
+          if (response.status === 403 || response.status === 429) {
+            session = null;
+            if (
+              response.status === 403 &&
+              sentSessionCookie &&
+              !retriedStaleSession
+            ) {
+              retriedStaleSession = true;
+              await response.body?.cancel();
+              if (retryDelayMs > 0)
+                await new Promise((resolve) =>
+                  setTimeout(resolve, retryDelayMs),
+                );
+              continue;
+            }
+            const parsedRetryAfter = parseRetryAfterMs(
+              response.headers.get("retry-after"),
+              Date.now(),
+            );
+            const retryAfterMs = parsedRetryAfter > 0 ? parsedRetryAfter : null;
+            const diagnostics = harrysResponseDiagnostics(response);
+            await response.body?.cancel();
+            if (response.status === 429 || isMidCrawlHarrysUrl(url)) {
+              throw new ProviderRefusedDeferred({
+                failure: new ProviderFailure({
+                  context: `Harry's ${url}${diagnostics}`,
+                  fault:
+                    response.status === 429
+                      ? { kind: "rate-limited", status: 429, retryAfterMs }
+                      : {
+                          kind: "origin-unavailable",
+                          status: response.status,
+                          retryAfterMs,
+                        },
+                }),
+                cooldown: HARRYS_REFUSAL_COOLDOWN,
+              });
+            }
+            throw new Error(
+              `Expected complete owned HTTP200 HTML or the known HTTP307 challenge at ${url}; received HTTP${response.status}${diagnostics}`,
+            );
           }
           if (
             response.status >= 500 &&
@@ -112,9 +192,10 @@ function request(
               ?.trim()
               .toLowerCase() === "text/html";
           if (!valid) {
+            const diagnostics = harrysResponseDiagnostics(response);
             await response.body?.cancel();
             throw new Error(
-              `Expected complete owned HTTP200 HTML or the known HTTP307 challenge at ${url}; received HTTP${response.status}`,
+              `Expected complete owned HTTP200 HTML or the known HTTP307 challenge at ${url}; received HTTP${response.status}${diagnostics}`,
             );
           }
           const raw = await readIPullUPullResponseText(
@@ -127,8 +208,12 @@ function request(
         }
         throw lastError;
       },
-      catch: (cause) => new HarrysProviderError("request/body " + url, cause),
-    }),
+      catch: (cause) => cause,
+    }).pipe(
+      ProviderChunkClock.wrapFailure(
+        (cause) => new HarrysProviderError("request/body " + url, cause),
+      ),
+    ),
   );
 }
 /** At most one challenge and one retry per native GET. The public cookie is

@@ -18,6 +18,14 @@ export const HTP_TEXT_DECODING: ResponseTextDecoding = "utf-8-replace";
 const serial = Effect.runSync(Effect.makeSemaphore(1));
 export const heavyTruckPartsRequestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(request);
+function responseDiagnostics(response: Response): string {
+  const parts: string[] = [];
+  for (const name of ["server", "via", "cf-mitigated", "cf-ray"]) {
+    const value = response.headers.get(name)?.trim();
+    if (value) parts.push(`${name}=${value}`);
+  }
+  return parts.length > 0 ? ` (${parts.join(", ")})` : "";
+}
 export function fetchHeavyTruckPartsPage(
   url: string,
   gate: ProviderRequestGate,
@@ -53,9 +61,10 @@ export function fetchHeavyTruckPartsPage(
                 ?.trim()
                 .toLowerCase() !== "text/html"
             ) {
+              const diagnostics = responseDiagnostics(response);
               await response.body?.cancel();
               throw new Error(
-                `Expected complete unredirected HTML HTTP 200, received ${response.status}`,
+                `Expected complete unredirected HTML HTTP 200, received ${response.status}${diagnostics}`,
               );
             }
             // A body cut off under gzip, where Content-Length cannot be compared,

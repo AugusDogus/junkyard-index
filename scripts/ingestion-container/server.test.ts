@@ -55,7 +55,11 @@ test("chunk endpoint enforces bearer auth and dispatches cleanly with terminal v
     }),
   );
   expect(ok.status).toBe(200);
-  const body = (await ok.json()) as { source: string; status: string; terminal: boolean };
+  const body = (await ok.json()) as {
+    source: string;
+    status: string;
+    terminal: boolean;
+  };
   expect(body.source).toBe("row52");
   expect(body.status).toBe("complete");
   expect(body.terminal).toBe(true);
@@ -143,7 +147,10 @@ test("checkpointState is persisted to snapshotStore and attached to cursor.state
       vehicles: [],
       yards: [],
       observedVins: [],
-      checkpointState: { session: {}, pages: { yardA: { "0": { total: 250 } } } },
+      checkpointState: {
+        session: {},
+        pages: { yardA: { "0": { total: 250 } } },
+      },
     })) as never,
   });
 
@@ -151,7 +158,11 @@ test("checkpointState is persisted to snapshotStore and attached to cursor.state
     new Request("http://container/crawl/chunk", {
       method: "POST",
       headers: { authorization: "Bearer test-secret" },
-      body: JSON.stringify({ source: "autorecycler", day: "2026-12-13", runId: "ar-1" }),
+      body: JSON.stringify({
+        source: "autorecycler",
+        day: "2026-12-13",
+        runId: "ar-1",
+      }),
     }),
   );
 
@@ -164,7 +175,10 @@ test("checkpointState is persisted to snapshotStore and attached to cursor.state
   expect(body.cursor.statePath).not.toBeNull();
   expect(body.checkpointState).toBeUndefined();
   const loaded = await store.load(body.cursor.statePath!);
-  expect(loaded.checkpointState).toEqual({ session: {}, pages: { yardA: { "0": { total: 250 } } } });
+  expect(loaded.checkpointState).toEqual({
+    session: {},
+    pages: { yardA: { "0": { total: 250 } } },
+  });
 });
 
 test("cursor.retryAt deferrals like whitebradstreet propagate retryAfterMs", async () => {
@@ -195,7 +209,11 @@ test("cursor.retryAt deferrals like whitebradstreet propagate retryAfterMs", asy
     new Request("http://container/crawl/chunk", {
       method: "POST",
       headers: { authorization: "Bearer test-secret" },
-      body: JSON.stringify({ source: "whitebradstreet", day: "2026-12-14", runId: "wb-1" }),
+      body: JSON.stringify({
+        source: "whitebradstreet",
+        day: "2026-12-14",
+        runId: "wb-1",
+      }),
     }),
   );
 
@@ -219,10 +237,15 @@ test("ProviderRefusedDeferred errors (e.g. VinPlus 429 or URG 20s timeout) retur
     fetcher: async () => {
       throw new ProviderRefusedDeferred({
         failure: new ProviderFailure({
-          context: "Pickers https://inventory-search-api-581547763015.us-central1.run.app/searchVehicleHttp",
+          context:
+            "Pickers https://inventory-search-api-581547763015.us-central1.run.app/searchVehicleHttp",
           fault: { kind: "rate-limited", status: 429, retryAfterMs: 120_000 },
         }),
-        cooldown: { delayMs: 10 * 60_000, doubling: false, limitMs: 30 * 60_000 },
+        cooldown: {
+          delayMs: 10 * 60_000,
+          doubling: false,
+          limitMs: 30 * 60_000,
+        },
       });
     },
   });
@@ -381,7 +404,10 @@ test("large chunk vehicle payloads stream in bounded batchContinuation slices", 
     batchContinuation: b2.batchContinuation,
   });
   expect(r3.status).toBe(200);
-  const b3 = (await r3.json()) as typeof b1 & { observedVins: unknown[]; raw: number };
+  const b3 = (await r3.json()) as typeof b1 & {
+    observedVins: unknown[];
+    raw: number;
+  };
   expect(b3.status).toBe("complete");
   expect(b3.terminal).toBe(true);
   expect(b3.cursor).toEqual({ source: "pullapart", locationId: 3, makeId: 25 });
@@ -479,4 +505,63 @@ test("ShopifyYardProviderError with retryAt defers as paused cooldown instead of
     }),
   );
   expect(res500.status).toBe(500);
+});
+
+test("ProviderRefusedDeferred from upullitdavie and harrys pauses with retryAfterMs and preserves cursor", async () => {
+  const davieCursor = {
+    source: "upullitdavie" as const,
+    page: 49,
+    totalPages: 119,
+    totalCount: 1427,
+    pageSize: 12,
+    recordsProcessed: 576,
+    recordsRejected: 0,
+  };
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: async () => {
+      throw new ProviderRefusedDeferred({
+        failure: new ProviderFailure({
+          context: "U Pull It Davie inventory page 56",
+          fault: {
+            kind: "origin-unavailable",
+            status: 500,
+            retryAfterMs: null,
+          },
+        }),
+        cooldown: {
+          delayMs: 5 * 60_000,
+          doubling: true,
+          limitMs: 30 * 60_000,
+        },
+      });
+    },
+  });
+
+  const res = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "upullitdavie",
+        day: "2026-12-18",
+        runId: "davie-500",
+        cursor: davieCursor,
+      }),
+    }),
+  );
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as {
+    status: string;
+    terminal: boolean;
+    cursor: typeof davieCursor;
+    retryAfterMs?: number;
+  };
+  expect(body.status).toBe("paused");
+  expect(body.terminal).toBe(false);
+  expect(body.cursor).toEqual(davieCursor);
+  expect(body.retryAfterMs).toBe(5 * 60_000);
 });

@@ -14,7 +14,7 @@ import type { UpullitDaviePage } from "./upullit-davie-client";
 import { transformUpullitDavieVehicle } from "./upullit-davie-transform";
 import type { CanonicalVehicle } from "./types";
 
-const PAGE_CONCURRENCY = 6;
+const PAGE_CONCURRENCY = 2;
 const PAGE_CHUNK_SIZE = 24;
 export { UPULLIT_DAVIE_MAX_CATALOG_PAGES };
 

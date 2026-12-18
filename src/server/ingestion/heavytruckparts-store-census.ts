@@ -4,6 +4,7 @@ import {
   heavyTruckPartsAnchors,
   heavyTruckPartsDivs,
   heavyTruckPartsDocument,
+  heavyTruckPartsHtmlDiagnostics,
   heavyTruckPartsText,
 } from "./heavytruckparts-html";
 import {
@@ -158,7 +159,7 @@ function parse<R extends HtpRow>(
   const at = url(source, target);
   if (regions.length !== 1 || region === undefined)
     throw new Error(
-      `${source.label} inventory region at ${at} is missing or repeated`,
+      `${source.label} inventory region at ${at} is missing or repeated (regions=${regions.length}, ${heavyTruckPartsHtmlDiagnostics(html)})`,
     );
   const records = source.cards(region);
   if (new Set(records.map((r) => r.id)).size !== records.length)

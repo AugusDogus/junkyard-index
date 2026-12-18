@@ -64,3 +64,15 @@ export const heavyTruckPartsAnchors = (raw: string) =>
     href: heavyTruckPartsText(inventoryHtmlAttribute(a[1] ?? "", "href") ?? ""),
     text: heavyTruckPartsText(a[2] ?? ""),
   }));
+
+/** Bounded single-line HTML diagnostic summary for store/region parse failures. */
+export function heavyTruckPartsHtmlDiagnostics(raw: string): string {
+  const bytes = Buffer.byteLength(raw);
+  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(raw);
+  const title = titleMatch?.[1]
+    ? heavyTruckPartsText(titleMatch[1]).slice(0, 120)
+    : "none";
+  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(raw);
+  const snippet = heavyTruckPartsText(bodyMatch?.[1] ?? raw).slice(0, 160);
+  return `bytes=${bytes}, title=${JSON.stringify(title)}, snippet=${JSON.stringify(snippet)}`;
+}

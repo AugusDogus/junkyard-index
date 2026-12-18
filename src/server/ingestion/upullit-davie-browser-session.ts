@@ -6,10 +6,15 @@ import {
   type BrowserSessionLifecycle,
 } from "./document-transport";
 import { BrowserSessionError } from "./errors";
-import type {
-  ProviderCapacityDeferred,
-  ProviderTurnDeferred,
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+  type ProviderCapacityDeferred,
+  type ProviderChunkDeferral,
+  type ProviderTurnDeferred,
 } from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
+import { parseRetryAfterMs } from "./provider-http-client";
 import {
   UPULLIT_DAVIE_ORIGIN,
   type UpullitDaviePage,
@@ -18,12 +23,32 @@ import {
 
 const CDP_CONNECT_TIMEOUT_MS = 45_000;
 const BROWSER_REQUEST_TIMEOUT_MS = 30_000;
+const PAGE_MAX_ATTEMPTS = 5;
+const PAGE_BASE_RETRY_DELAY_MS = 1_000;
+const PAGE_MAX_IN_PLACE_RETRY_DELAY_MS = 15_000;
+const UPULLIT_DAVIE_REFUSAL_COOLDOWN = {
+  delayMs: 5 * 60_000,
+  doubling: true,
+  limitMs: 30 * 60_000,
+} as const;
 
 export interface UpullitDavieBrowserSession {
   fetchPage(
     pageNumber: number,
-  ): Effect.Effect<UpullitDaviePage, BrowserSessionError>;
+  ): Effect.Effect<
+    UpullitDaviePage,
+    BrowserSessionError | ProviderChunkDeferral
+  >;
 }
+
+export type UpullitDavieInPageFetchResult =
+  | { readonly ok: true; readonly body: unknown }
+  | {
+      readonly ok: false;
+      readonly status: number;
+      readonly retryAfter: string | null;
+      readonly errorMessage?: string;
+    };
 
 function toError(cause: unknown): Error {
   return cause instanceof Error ? cause : new Error(String(cause));
@@ -60,9 +85,102 @@ export function acquireUpullitDavieSession(
     );
     return {
       fetchPage: (pageNumber) =>
-        doFetchPage(page, pageNumber).pipe(
-          Effect.mapError(
-            (cause) => new BrowserSessionError({ phase: "fetch", cause }),
+        fetchUpullitDaviePageFromEvaluator(pageNumber, (params) =>
+          page.evaluate(
+            async ({
+              requestedPage,
+              timeoutMs,
+              maxAttempts,
+              baseDelayMs,
+              maxInPlaceDelayMs,
+            }) => {
+              let lastStatus = 0;
+              let lastRetryAfter: string | null = null;
+              let lastErrorMessage: string | undefined;
+              for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+                const controller = new AbortController();
+                const timeoutId = setTimeout(
+                  () =>
+                    controller.abort(
+                      new Error(
+                        `U Pull It Davie inventory request timed out after ${timeoutMs}ms`,
+                      ),
+                    ),
+                  timeoutMs,
+                );
+                let retryDelayMs = Math.min(
+                  maxInPlaceDelayMs,
+                  baseDelayMs * 2 ** (attempt - 1),
+                );
+                try {
+                  const response = await fetch(
+                    `/api/inventory/search?page=${encodeURIComponent(String(requestedPage))}`,
+                    {
+                      cache: "no-store",
+                      headers: { Accept: "application/json" },
+                      signal: controller.signal,
+                    },
+                  );
+                  if (response.ok) {
+                    const body: unknown = await response.json();
+                    return { ok: true as const, body };
+                  }
+                  lastStatus = response.status;
+                  lastRetryAfter = response.headers.get("retry-after");
+                  lastErrorMessage = undefined;
+                  const retryableStatus =
+                    response.status === 429 || response.status >= 500;
+                  if (!retryableStatus || attempt >= maxAttempts) {
+                    return {
+                      ok: false as const,
+                      status: response.status,
+                      retryAfter: lastRetryAfter,
+                    };
+                  }
+                  if (lastRetryAfter !== null) {
+                    const numericSeconds = Number(lastRetryAfter.trim());
+                    if (Number.isFinite(numericSeconds) && numericSeconds > 0) {
+                      const headerMs = Math.ceil(numericSeconds * 1_000);
+                      if (headerMs > maxInPlaceDelayMs) {
+                        return {
+                          ok: false as const,
+                          status: response.status,
+                          retryAfter: lastRetryAfter,
+                        };
+                      }
+                      retryDelayMs = Math.max(retryDelayMs, headerMs);
+                    }
+                  }
+                } catch (cause) {
+                  lastStatus = 0;
+                  lastRetryAfter = null;
+                  lastErrorMessage =
+                    cause instanceof Error ? cause.message : String(cause);
+                  if (attempt >= maxAttempts) {
+                    return {
+                      ok: false as const,
+                      status: 0,
+                      retryAfter: null,
+                      errorMessage: lastErrorMessage,
+                    };
+                  }
+                } finally {
+                  clearTimeout(timeoutId);
+                }
+                await new Promise((resolve) =>
+                  setTimeout(resolve, retryDelayMs),
+                );
+              }
+              return {
+                ok: false as const,
+                status: lastStatus,
+                retryAfter: lastRetryAfter,
+                ...(lastErrorMessage !== undefined
+                  ? { errorMessage: lastErrorMessage }
+                  : {}),
+              };
+            },
+            params,
           ),
         ),
     };
@@ -99,62 +217,58 @@ function openInventory(browser: Browser): Effect.Effect<Page, Error> {
   });
 }
 
-function doFetchPage(
-  page: Page,
+export function fetchUpullitDaviePageFromEvaluator(
   pageNumber: number,
-): Effect.Effect<UpullitDaviePage, unknown> {
+  evaluate: (params: {
+    requestedPage: number;
+    timeoutMs: number;
+    maxAttempts: number;
+    baseDelayMs: number;
+    maxInPlaceDelayMs: number;
+  }) => Promise<UpullitDavieInPageFetchResult>,
+): Effect.Effect<
+  UpullitDaviePage,
+  BrowserSessionError | ProviderChunkDeferral
+> {
   return Effect.gen(function* () {
     const result = yield* Effect.tryPromise(() =>
-      page.evaluate(
-        async ({ requestedPage, timeoutMs }) => {
-          const maxAttempts = 3;
-          let lastStatus = 0;
-          for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(
-              () =>
-                controller.abort(
-                  new Error(
-                    `U Pull It Davie inventory request timed out after ${timeoutMs}ms`,
-                  ),
-                ),
-              timeoutMs,
-            );
-            try {
-              const response = await fetch(
-                `/api/inventory/search?page=${encodeURIComponent(String(requestedPage))}`,
-                {
-                  cache: "no-store",
-                  headers: { Accept: "application/json" },
-                  signal: controller.signal,
-                },
-              );
-              if (response.ok) {
-                const body: unknown = await response.json();
-                return { ok: true as const, body };
-              }
-              lastStatus = response.status;
-              if (response.status < 500 || attempt >= maxAttempts) {
-                return { ok: false as const, status: response.status };
-              }
-            } finally {
-              clearTimeout(timeoutId);
-            }
-            await new Promise((resolve) => setTimeout(resolve, 1_500 * attempt));
-          }
-          return { ok: false as const, status: lastStatus };
-        },
-        {
-          requestedPage: pageNumber,
-          timeoutMs: BROWSER_REQUEST_TIMEOUT_MS,
-        },
-      ),
+      evaluate({
+        requestedPage: pageNumber,
+        timeoutMs: BROWSER_REQUEST_TIMEOUT_MS,
+        maxAttempts: PAGE_MAX_ATTEMPTS,
+        baseDelayMs: PAGE_BASE_RETRY_DELAY_MS,
+        maxInPlaceDelayMs: PAGE_MAX_IN_PLACE_RETRY_DELAY_MS,
+      }),
     );
 
     if (!result.ok) {
+      if (result.status === 429 || result.status >= 500) {
+        const parsedRetryAfter = parseRetryAfterMs(
+          result.retryAfter,
+          Date.now(),
+        );
+        const retryAfterMs = parsedRetryAfter > 0 ? parsedRetryAfter : null;
+        return yield* Effect.fail(
+          new ProviderRefusedDeferred({
+            failure: new ProviderFailure({
+              context: `U Pull It Davie inventory page ${pageNumber}`,
+              fault:
+                result.status === 429
+                  ? { kind: "rate-limited", status: 429, retryAfterMs }
+                  : {
+                      kind: "origin-unavailable",
+                      status: result.status,
+                      retryAfterMs,
+                    },
+            }),
+            cooldown: UPULLIT_DAVIE_REFUSAL_COOLDOWN,
+          }),
+        );
+      }
       return yield* Effect.fail(
         new Error(
-          `U Pull It Davie inventory page ${pageNumber} returned HTTP ${result.status}`,
+          result.errorMessage ??
+            `U Pull It Davie inventory page ${pageNumber} returned HTTP ${result.status}`,
         ),
       );
     }
@@ -169,5 +283,9 @@ function doFetchPage(
           ),
       ),
     );
-  });
+  }).pipe(
+    ProviderChunkClock.wrapFailure(
+      (cause) => new BrowserSessionError({ phase: "fetch", cause }),
+    ),
+  );
 }
