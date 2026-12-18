@@ -68,13 +68,16 @@ const active = {
   previousCounts: z
     .array(z.number().int().nonnegative())
     .max(BYOT_YARDS.length),
-  /** When this attempt began sending and how many requests the sweep had
-   * sent by then, so a chunk can measure the attempt's pace. Absent on
-   * checkpoints saved before pace tracking, which skip the projection. */
+  /** When this attempt began sending, how many requests the sweep had sent by
+   * then, and cumulative active request time (`workMs`) spent in chunks of this
+   * attempt so pace excludes idle scheduler wait between chunks. Absent (or
+   * lacking `workMs`) on legacy checkpoints saved before active pace tracking,
+   * which skip the projection until the next chunk records `workMs`. */
   paceFrom: z
     .object({
       at: z.number().int().nonnegative(),
       sent: z.number().int().nonnegative(),
+      workMs: z.number().int().nonnegative().optional(),
     })
     .strict()
     .optional(),
@@ -177,10 +180,12 @@ function validate(input: unknown): ByotCursor {
     (cursor.phase === "arrivals" || cursor.phase === "search") &&
     cursor.paceFrom !== undefined &&
     (cursor.paceFrom.at < cursor.startedAt ||
-      cursor.paceFrom.sent > byotRequestsSent(cursor))
+      cursor.paceFrom.sent > byotRequestsSent(cursor) ||
+      ((cursor.paceFrom.workMs ?? 0) > 0 &&
+        cursor.paceFrom.sent === byotRequestsSent(cursor)))
   )
     throw new Error(
-      "Pace origin precedes the run or counts more requests than were sent",
+      "Pace origin precedes the run, counts more requests than were sent, or records work without completed requests",
     );
   const now = "startedAt" in cursor ? cursor.startedAt : cursor.completedAt;
   for (const yard of cursor.cache) {
@@ -280,7 +285,7 @@ export const ByotCursor = {
             : BYOT_YARDS.map(() => []),
         previousCounts:
           previous?.phase === "complete" ? previous.yardCounts : [],
-        paceFrom: { at: now, sent: 0 },
+        paceFrom: { at: now, sent: 0, workMs: 0 },
         feeds: [],
       });
     });
@@ -341,10 +346,10 @@ export const ByotCursor = {
       return fresh(
         "it did not begin from the latest publication, so its carried evidence and yard counts may be stale",
       );
-    // This attempt's pace is measured from now, not across the retry delay.
+    // This attempt's active pace starts fresh from this retry.
     const resumed = ByotCursor.checkpoint({
       ...failed,
-      paceFrom: { at: now, sent: byotRequestsSent(failed) },
+      paceFrom: { at: now, sent: byotRequestsSent(failed), workMs: 0 },
     });
     return resumed.ok
       ? { kind: "resume", cursor: resumed.value }

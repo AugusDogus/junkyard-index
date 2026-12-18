@@ -59,7 +59,8 @@ chunk sends the failed request first.
 
 Search evidence older than eight hours cannot publish. Once an attempt has
 sent a full chunk, each chunk first projects its remaining requests at the
-attempt's observed pace (chunk transitions included) and fails before sending
+attempt's observed active request pace (excluding idle queue wait between
+chunks) and fails before sending
 when the run would end past that limit, so slow responses stop the run early
 instead of after eight hours. The workflow step retries that failure twice
 within seconds; each retry also fails before sending a request. Retries start
