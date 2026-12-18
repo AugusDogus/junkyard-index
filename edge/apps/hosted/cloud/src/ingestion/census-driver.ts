@@ -28,7 +28,11 @@ import {
   recordAttemptStart,
   syncDayPublished,
 } from "./day-store.ts";
-import { CHECKPOINT_RESUME_ERROR, formatCheckpointCooldownError } from "./schedule.ts";
+import {
+  CHECKPOINT_RESUME_ERROR,
+  formatCheckpointCooldownError,
+  MAX_ATTEMPTS_PER_DAY,
+} from "./schedule.ts";
 import type { ProviderReportState } from "./better-stack-providers.ts";
 
 export interface ProgressCheckpointStore {
@@ -122,6 +126,14 @@ function buildCensusParts(params: {
   return [first, ...rest];
 }
 
+export interface TerminalSourceFailure {
+  readonly source: IngestionSource;
+  readonly day: typeof IngestionDay.Type;
+  readonly status: "held" | "rejected";
+  readonly failedAttempts: number;
+  readonly error: string;
+}
+
 export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly source: IngestionSource;
   readonly day: typeof IngestionDay.Type;
@@ -132,6 +144,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly progressStore?: ProgressCheckpointStore;
   readonly onPublished?: (snapshot: HandoffSnapshot) => Effect.Effect<void>;
   readonly onProviderStatus?: (state: ProviderReportState) => Effect.Effect<void>;
+  readonly onTerminalFailure?: (failure: TerminalSourceFailure) => Effect.Effect<void>;
 }) {
   const { source, day, runId, runner, deadlineMs, progressStore } = params;
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
@@ -179,10 +192,33 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     const now = yield* Clock.currentTimeMillis;
     const completedAt = options?.holdOpen ? null : now;
     const validationRejected = status === "rejected";
-    yield* recordAttemptStop({ source, day, runId, completedAt, validationRejected, error });
+
+    const recorded = yield* recordAttemptStop({
+      source,
+      day,
+      runId,
+      completedAt,
+      validationRejected,
+      error,
+    });
 
     if (params.onProviderStatus && !options?.preserveCheckpoint)
       yield* params.onProviderStatus("retrying");
+
+    const isExhausted =
+      !options?.preserveCheckpoint &&
+      (validationRejected ||
+        (recorded !== null && recorded.failedAttempts >= MAX_ATTEMPTS_PER_DAY));
+
+    if (params.onTerminalFailure && isExhausted) {
+      yield* params.onTerminalFailure({
+        source,
+        day,
+        status,
+        failedAttempts: recorded?.failedAttempts ?? 0,
+        error: error.slice(0, 500),
+      });
+    }
 
     return { source, day, runId, status, error } satisfies SourceRunOutcome;
   });

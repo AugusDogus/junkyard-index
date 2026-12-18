@@ -130,3 +130,13 @@ jobs:
           JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
           PLANETSCALE_PREVIEW_TOKEN: ${{ secrets.PLANETSCALE_PREVIEW_TOKEN }}
         run: bun run deploy:ci destroy-preview pr-${{ github.event.pull_request.number }}
+
+      - name: Notify T3 ops webhook on preview cleanup failure
+        if: failure()
+        working-directory: edge/apps/hosted/cloud
+        env:
+          JUNKYARD_OPS_WEBHOOK_URL: ${{ secrets.JUNKYARD_OPS_WEBHOOK_URL }}
+          JUNKYARD_OPS_WEBHOOK_SECRET: ${{ secrets.JUNKYARD_OPS_WEBHOOK_SECRET }}
+        run: >-
+          bun run ops:webhook preview.cleanup_failed "pr-${{ github.event.pull_request.number }}"
+          "{\"prNumber\":${{ github.event.pull_request.number }},\"stage\":\"pr-${{ github.event.pull_request.number }}\",\"runUrl\":\"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"

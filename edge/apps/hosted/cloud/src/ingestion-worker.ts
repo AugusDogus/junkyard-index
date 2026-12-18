@@ -16,7 +16,9 @@ import {
 import {
   runSourceDailyIngestion,
   type ProgressCheckpointStore,
+  type TerminalSourceFailure,
 } from "./ingestion/census-driver.ts";
+import { emitOpsWebhook } from "./telemetry/ops-webhook.ts";
 import { containerChunkRunner, httpChunkRunner } from "./ingestion/container-client.ts";
 import { containerSecretHeader, IngestionContainerRunner } from "./ingestion/container-do.ts";
 import { IngestionDay, type SourceRunOutcome } from "./ingestion/contracts.ts";
@@ -73,6 +75,8 @@ const enabledSourcesEnv = Config.option(Config.String("INGESTION_ENABLED_SOURCES
 const betterStackProvidersEnv = Config.option(Config.Redacted("BETTERSTACK_PROVIDERS"));
 const betterStackApiTokenEnv = Config.option(Config.Redacted("BETTERSTACK_API_TOKEN"));
 const betterStackStatusPageIdEnv = Config.option(Config.String("BETTERSTACK_STATUS_PAGE_ID"));
+const opsWebhookUrlEnv = Config.option(Config.Redacted("JUNKYARD_OPS_WEBHOOK_URL"));
+const opsWebhookSecretEnv = Config.option(Config.Redacted("JUNKYARD_OPS_WEBHOOK_SECRET"));
 
 function optionalNonEmptyRedacted(
   value: Option.Option<Redacted.Redacted<string>>,
@@ -222,6 +226,18 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
             progressStore,
             onPublished: saveHandoff,
             onProviderStatus: (state) => reportProviderStatus(source, state),
+            onTerminalFailure: (failure: TerminalSourceFailure) =>
+              emitOpsWebhook({
+                event: "ingestion.source_exhausted",
+                key: `${failure.source}:${failure.day}`,
+                data: {
+                  source: failure.source,
+                  day: failure.day,
+                  status: failure.status,
+                  failedAttempts: failure.failedAttempts,
+                  error: failure.error,
+                },
+              }),
           }).pipe(
             Effect.provide(database),
             Effect.catchCause((cause) => {
@@ -274,6 +290,8 @@ export default DailyIngestion.make(
     const enabled = yield* enabledSourcesEnv.pipe(Effect.orDie);
     const bsProviders = optionalNonEmptyRedacted(yield* betterStackProvidersEnv.pipe(Effect.orDie));
     const bsApiToken = optionalNonEmptyRedacted(yield* betterStackApiTokenEnv.pipe(Effect.orDie));
+    const opsUrl = optionalNonEmptyRedacted(yield* opsWebhookUrlEnv.pipe(Effect.orDie));
+    const opsSecret = optionalNonEmptyRedacted(yield* opsWebhookSecretEnv.pipe(Effect.orDie));
 
     const bsStatusPageId = parseOptionalStatusPageId(
       yield* betterStackStatusPageIdEnv.pipe(Effect.orDie),
@@ -292,6 +310,11 @@ export default DailyIngestion.make(
     if (bsApiToken !== undefined) env.BETTERSTACK_API_TOKEN = bsApiToken;
 
     if (bsStatusPageId !== undefined) env.BETTERSTACK_STATUS_PAGE_ID = String(bsStatusPageId);
+
+    if (opsUrl !== undefined && opsSecret !== undefined) {
+      env.JUNKYARD_OPS_WEBHOOK_URL = opsUrl;
+      env.JUNKYARD_OPS_WEBHOOK_SECRET = opsSecret;
+    }
 
     return {
       name: "junkyard-index-daily-ingestion",
@@ -400,9 +423,20 @@ export default DailyIngestion.make(
 
         yield* Effect.logInfo("Daily ingestion cron tick", result);
       }).pipe(
-        Effect.tapCause((cause) =>
-          Effect.logError("Daily ingestion cron tick failed", { cause: Cause.pretty(cause) }),
-        ),
+        Effect.tapCause((cause) => {
+          const pretty = Cause.pretty(cause);
+          const day = utcDay(Number(scheduledTime));
+
+          return Effect.logError("Daily ingestion cron tick failed", { cause: pretty }).pipe(
+            Effect.andThen(
+              emitOpsWebhook({
+                event: "ingestion.cron_failed",
+                key: day,
+                data: { day, error: pretty.slice(0, 500) },
+              }),
+            ),
+          );
+        }),
       ),
     );
 

@@ -36,6 +36,7 @@
     "plan": "alchemy plan --profile junkyard-index-rewrite",
     "deploy": "alchemy deploy --profile junkyard-index-rewrite",
     "deploy:ci": "bun scripts/ci-deploy.ts",
+    "ops:webhook": "bun scripts/emit-ops-webhook.ts",
     "migrate": "bun src/migrate.ts",
     "seed:inventory": "bun src/seed-inventory.ts",
     "reconcile:yard-directory": "bun src/reconcile-yard-directory.ts",

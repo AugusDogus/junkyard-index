@@ -1,6 +1,7 @@
 import { Effect, Option, Result, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { readHiddenSources } from "../search-visibility.ts";
+import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
 import { readInboxEntitlement } from "./entitlement.ts";
 import {
   liveDeliveryConfig,
@@ -250,6 +251,14 @@ export const captureInboxGroup = Effect.fnUntraced(function* (
       if (failedIds.length) yield* finishGroup(plan.token, failedIds, "retry", plan.at);
     }),
   );
+
+  if (failedIds.length > 0) {
+    yield* emitOpsWebhook({
+      event: "alerts.delivery_failed",
+      key: `${plan.at.slice(0, 10)}:${plan.channel}`,
+      data: { channel: plan.channel, failedCount: failedIds.length, at: plan.at },
+    });
+  }
 
   return {
     ...plan.counts,

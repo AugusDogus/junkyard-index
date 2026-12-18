@@ -126,12 +126,19 @@ export const recordAttemptStop = Effect.fnUntraced(function* (params: {
   const failedAttemptDelta =
     params.completedAt !== null && !isCheckpointResumeError(params.error) ? 1 : 0;
 
-  yield* sql`UPDATE inventory.ingestion_source_day
+  const rows = yield* sql`UPDATE inventory.ingestion_source_day
     SET validation_rejected = ${params.validationRejected},
       failed_attempts = failed_attempts + ${failedAttemptDelta},
       last_completed_at = ${params.completedAt},
       last_error = ${params.error.slice(0, 1000)}
-    WHERE source = ${params.source} AND day = ${params.day}::date AND last_run_id = ${params.runId} AND last_completed_at IS NULL`;
+    WHERE source = ${params.source} AND day = ${params.day}::date AND last_run_id = ${params.runId} AND last_completed_at IS NULL
+    RETURNING failed_attempts AS "failedAttempts", attempts`;
+
+  const decoded = yield* Schema.decodeUnknownEffect(
+    Schema.Array(Schema.Struct({ failedAttempts: Schema.Number, attempts: Schema.Number })),
+  )(rows);
+
+  return decoded[0] ?? null;
 });
 
 export const listKnownSourceYards = Effect.fnUntraced(function* (source: IngestionSource) {

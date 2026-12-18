@@ -1,6 +1,7 @@
 import { CloudflareClient, createTransport, Scope } from "@sentry/cloudflare";
 import { Cause, Config, Effect, Option, Schema } from "effect";
 
+import { emitOpsWebhook } from "./ops-webhook.ts";
 import { SentrySettings } from "./sentry-settings.ts";
 
 type Operation =
@@ -107,6 +108,14 @@ export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unkno
       try: () => client.flush(2000),
       catch: () => new ExportFailed(),
     });
+
+    if (config.environment === "production") {
+      yield* emitOpsWebhook({
+        event: "worker.error",
+        key: `${operation}:${kind}`,
+        data: { operation, kind, release: config.release },
+      });
+    }
 
     if (!flushed) return yield* new ExportFailed();
   }).pipe(

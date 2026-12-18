@@ -1,0 +1,122 @@
+import { createHmac } from "node:crypto";
+import { Config, Effect, Option, Redacted, Schema } from "effect";
+
+export type OpsWebhookInput =
+  | {
+      readonly event: "worker.error";
+      readonly key: string;
+      readonly data: {
+        readonly operation: string;
+        readonly kind: string;
+        readonly release: string;
+      };
+    }
+  | {
+      readonly event: "ingestion.source_exhausted";
+      readonly key: string;
+      readonly data: {
+        readonly source: string;
+        readonly day: string;
+        readonly status: "held" | "rejected";
+        readonly failedAttempts: number;
+        readonly error: string;
+      };
+    }
+  | {
+      readonly event: "ingestion.cron_failed";
+      readonly key: string;
+      readonly data: {
+        readonly day: string;
+        readonly error: string;
+      };
+    }
+  | {
+      readonly event: "alerts.delivery_failed";
+      readonly key: string;
+      readonly data: {
+        readonly channel: "email" | "discord";
+        readonly failedCount: number;
+        readonly at: string;
+      };
+    }
+  | {
+      readonly event: "form.yard_request";
+      readonly key: string;
+      readonly data: {
+        readonly requestId: string;
+        readonly yardName: string;
+        readonly website: string | null;
+      };
+    }
+  | {
+      readonly event: "form.contact";
+      readonly key: string;
+      readonly data: {
+        readonly name: string;
+      };
+    };
+
+const WebhookUrl = Schema.String.check(Schema.isPattern(/^https:\/\/[^\s/$.?#].[^\s]*$/u));
+
+export const OPS_WEBHOOK_SIGNATURE_HEADER = "x-jyi-signature";
+
+export function signOpsWebhookBody(body: string, secret: string): string {
+  return "sha256=" + createHmac("sha256", secret).update(body).digest("hex");
+}
+
+const opsWebhookConfig = Effect.gen(function* () {
+  const rawUrl = yield* Config.option(Config.Redacted("JUNKYARD_OPS_WEBHOOK_URL"));
+  const rawSecret = yield* Config.option(Config.Redacted("JUNKYARD_OPS_WEBHOOK_SECRET"));
+
+  if (Option.isNone(rawUrl) || Option.isNone(rawSecret)) return Option.none();
+
+  const url = Redacted.value(rawUrl.value).trim();
+  const secret = Redacted.value(rawSecret.value).trim();
+
+  if (!url || !secret) return Option.none();
+
+  const validated = Schema.decodeUnknownOption(WebhookUrl)(url);
+
+  if (Option.isNone(validated)) return Option.none();
+
+  return Option.some({ url: validated.value, secret });
+});
+
+export const emitOpsWebhook = (input: OpsWebhookInput, transport: typeof fetch = fetch) =>
+  Effect.gen(function* () {
+    const config = yield* opsWebhookConfig;
+
+    if (Option.isNone(config)) return;
+
+    const payload = JSON.stringify({
+      id: crypto.randomUUID(),
+      event: input.event,
+      key: input.key,
+      timestamp: new Date().toISOString(),
+      data: input.data,
+    });
+
+    const signature = signOpsWebhookBody(payload, config.value.secret);
+
+    yield* Effect.tryPromise({
+      try: async () => {
+        const response = await transport(config.value.url, {
+          method: "POST",
+          redirect: "manual",
+          signal: AbortSignal.timeout(2500),
+          headers: {
+            "content-type": "application/json",
+            [OPS_WEBHOOK_SIGNATURE_HEADER]: signature,
+          },
+          body: payload,
+        });
+
+        await response.arrayBuffer();
+      },
+      catch: (cause) => cause,
+    });
+  }).pipe(
+    Effect.catchCause(() =>
+      Effect.logWarning("Ops webhook delivery failed", { event: input.event, key: input.key }),
+    ),
+  );

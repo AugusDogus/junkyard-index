@@ -1,6 +1,6 @@
 import { PostHogSettings } from "./src/telemetry/posthog-settings.ts";
 import { Stage } from "alchemy/Stage";
-import { Config, Effect, Schema } from "effect";
+import { Config, Effect, Option, Redacted, Schema } from "effect";
 
 import { SentrySettings } from "./src/telemetry/sentry-settings.ts";
 
@@ -31,6 +31,24 @@ export const telemetryBindings = Effect.gen(function* () {
     environment,
     release: yield* release,
   });
+
+  if (environment === "production") {
+    const webhookUrl = yield* Config.option(Config.Redacted("JUNKYARD_OPS_WEBHOOK_URL"));
+    const webhookSecret = yield* Config.option(Config.Redacted("JUNKYARD_OPS_WEBHOOK_SECRET"));
+
+    if (Option.isSome(webhookUrl) && Option.isSome(webhookSecret)) {
+      const url = Redacted.value(webhookUrl.value).trim();
+      const secret = Redacted.value(webhookSecret.value).trim();
+
+      if (url.length > 0 && secret.length > 0) {
+        return {
+          JUNKYARD_WORKER_SENTRY: JSON.stringify(settings),
+          JUNKYARD_OPS_WEBHOOK_URL: url,
+          JUNKYARD_OPS_WEBHOOK_SECRET: secret,
+        };
+      }
+    }
+  }
 
   return { JUNKYARD_WORKER_SENTRY: JSON.stringify(settings) };
 }).pipe(Effect.orDie);
