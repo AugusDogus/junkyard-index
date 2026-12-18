@@ -110,7 +110,7 @@ export class ProviderCapacityDeferred extends Data.TaggedError(
  */
 export class ProviderNotReadyDeferred extends Data.TaggedError(
   "ProviderNotReadyDeferred",
-)<{ provider: string; detail: string }> {
+)<{ provider: string; detail: string; cooldown?: DeferralCooldown }> {
   override get message() {
     return `${this.provider} is not ready to be read: ${this.detail} Nothing from this chunk was accepted and the last validated checkpoint is preserved; the source retries this chunk after its deferral delay.`;
   }
@@ -359,6 +359,9 @@ export const ProviderChunkClock = {
           (error: E): boolean => advanced && isDeferral(error),
           (error) =>
             Effect.gen(function* () {
+              const cooldown = isDeferral(error)
+                ? ProviderChunkClock.cooldownOf(error)
+                : null;
               if (error instanceof ProviderRefusedDeferred) {
                 yield* PausedChunkWait.record({
                   message: error.failure.message,
@@ -366,6 +369,14 @@ export const ProviderChunkClock = {
                 });
                 yield* Effect.logWarning(
                   `${error.failure.message}. Returning this chunk's validated checkpoint; the source waits out this refusal before the next chunk resends this request.`,
+                );
+              } else if (cooldown !== null && isDeferral(error)) {
+                yield* PausedChunkWait.record({
+                  message: error.message,
+                  cooldown,
+                });
+                yield* Effect.logWarning(
+                  `${error.message} Returning this chunk's validated checkpoint; the source waits out this cooldown before the next chunk resends this request.`,
                 );
               } else
                 yield* Effect.logWarning(
@@ -387,7 +398,11 @@ export const ProviderChunkClock = {
   /** The cooldown a deferral asks for, or null for the source's default
    * pause and limit. */
   cooldownOf: (deferral: ProviderChunkDeferral): DeferralWait | null =>
-    deferral instanceof ProviderRefusedDeferred ? deferral.wait : null,
+    deferral instanceof ProviderRefusedDeferred
+      ? deferral.wait
+      : deferral instanceof ProviderNotReadyDeferred && deferral.cooldown
+        ? { ...deferral.cooldown, retryAfterMs: 0 }
+        : null,
 
   /** Whether `error` defers the chunk rather than failing it. Connectors that
    * wrap their failures keep a deferral as it is. */

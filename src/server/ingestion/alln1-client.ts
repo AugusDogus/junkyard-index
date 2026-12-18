@@ -118,6 +118,7 @@ function read(url: string, gate: ProviderRequestGate, nonce: string | null) {
       url: requestUrl,
       context: "All-N-1 " + requestUrl,
       requestGate: gate,
+      headers: { Accept: "text/html" },
       // A redirect is never followed, so its status and Location reach the
       // failure message instead of the page it leads to.
       redirect: "manual",

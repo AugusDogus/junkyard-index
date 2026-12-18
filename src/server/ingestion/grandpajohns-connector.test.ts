@@ -255,3 +255,29 @@ test("Grandpa John's canonical VIN destination follows the independently verifie
   expect([...table.matchAll(/<tr\b/gi)]).toHaveLength(2); // Header and one donor.
   expect(table).toContain(vin);
 });
+
+test("Grandpa John's sends Accept: text/html on every HTML request", async () => {
+  const accepts: (string | null)[] = [];
+  mock(3);
+  const mocked = globalThis.fetch;
+  globalThis.fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      accepts.push(new Headers(init?.headers).get("accept"));
+      return mocked(input, init);
+    },
+    { preconnect: mocked.preconnect },
+  );
+  const result = await Effect.runPromise(
+    streamGrandpajohnsInventoryWithRequestGate(
+      {
+        startCursor: GrandpajohnsCursor.schema.parse(GrandpajohnsCursor.initial),
+        maxPages: 3,
+        onBatch: () => Effect.void,
+      },
+      gate,
+    ),
+  );
+  expect(result.status).toBe("complete");
+  expect(accepts.length).toBeGreaterThan(0);
+  expect(accepts.every((header) => header === "text/html")).toBe(true);
+});

@@ -1,7 +1,8 @@
 import { ingestionValidation } from "./ingestion-validation";
-import { Effect, RateLimiter } from "effect";
+import { Effect, Option, RateLimiter } from "effect";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
 import { fetchRustyhookPage, RustyhookProviderError } from "./rustyhook-client";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
   inspectRustyhookCursor,
   RUSTYHOOK_MAX_RUN_BYTES,
@@ -113,7 +114,13 @@ export function streamRustyhookInventoryWithRequestGate<E, R>(
             operation: "native pagination",
             cause: "The next page has no literal published continuation URL",
           });
-        const html: string = yield* fetchRustyhookPage(url, gate);
+        const htmlOption = yield* fetchRustyhookPage(
+          url,
+          gate,
+          cursor.pages.length > 0,
+        ).pipe(ProviderChunkClock.unlessDeferred(pagesProcessed > 0));
+        if (Option.isNone(htmlOption)) break;
+        const html: string = htmlOption.value;
         const page: RustyhookCatalog = yield* validated("listing " + url, () =>
           parseRustyhookCatalog(html, url),
         );
@@ -134,7 +141,13 @@ export function streamRustyhookInventoryWithRequestGate<E, R>(
             operation: "donor prefix",
             cause: "The next donor has no literal published detail URL",
           });
-        const html = yield* fetchRustyhookPage(post.url, gate);
+        const htmlOption = yield* fetchRustyhookPage(
+          post.url,
+          gate,
+          true,
+        ).pipe(ProviderChunkClock.unlessDeferred(pagesProcessed > 0));
+        if (Option.isNone(htmlOption)) break;
+        const html = htmlOption.value;
         const record = yield* validated("donor " + post.url, () =>
           parseRustyhookDetail(html, post),
         );
@@ -158,7 +171,13 @@ export function streamRustyhookInventoryWithRequestGate<E, R>(
             cause:
               "The opening listing corresponding to this closing page is missing",
           });
-        const html = yield* fetchRustyhookPage(opening.url, gate);
+        const htmlOption = yield* fetchRustyhookPage(
+          opening.url,
+          gate,
+          true,
+        ).pipe(ProviderChunkClock.unlessDeferred(pagesProcessed > 0));
+        if (Option.isNone(htmlOption)) break;
+        const html = htmlOption.value;
         const page = yield* validated("closing listing " + opening.url, () =>
           parseRustyhookCatalog(html, opening.url),
         );

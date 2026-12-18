@@ -1,5 +1,6 @@
-import { Clock, Effect } from "effect";
+import { Clock, Effect, Option } from "effect";
 import { ingestionValidation } from "./ingestion-validation";
+import { PausedChunkWait } from "./paused-chunk-wait";
 import {
   ShopifyYardProviderError,
   shopifyYardReader,
@@ -25,6 +26,18 @@ for (const kind of ["auto", "truck"] as const)
   for (let page = 1; page <= 200; page++)
     destinations.set(spartanPageUrl(kind, page), "application/json");
 const readPage = shopifyYardReader("spartan", destinations);
+
+const SPARTAN_MID_CRAWL_403_COOLDOWN_MS = 10 * 60_000;
+
+function isMidCrawlDeferrableError(
+  error: ShopifyYardProviderError,
+): boolean {
+  return (
+    error.retryAt !== null ||
+    error.status === 403 ||
+    /received HTTP403\b/.test(error.message)
+  );
+}
 
 export function streamSpartanInventory<E, R>(
   options: ShopifyYardOptions<E, R>,
@@ -88,10 +101,47 @@ export function streamSpartanInventory<E, R>(
           : current.phase === "closing"
             ? current.pages[current.closed]
             : null;
-      const raw = yield* (options.readPage ?? readPage)(
+      const rawOption = yield* (options.readPage ?? readPage)(
         target ? spartanPageUrl(target.kind, target.page) : SPARTAN_OWNER,
         { deadline },
+      ).pipe(
+        Effect.map(Option.some),
+        Effect.catchIf(
+          (error): error is ShopifyYardProviderError =>
+            current.phase !== "owner" &&
+            error instanceof ShopifyYardProviderError &&
+            isMidCrawlDeferrableError(error),
+          (error) =>
+            Effect.gen(function* () {
+              const retryAt =
+                error.retryAt ?? now + SPARTAN_MID_CRAWL_403_COOLDOWN_MS;
+              const waitMs = Math.max(60_000, retryAt - now);
+              if (pagesProcessed > 0) {
+                yield* PausedChunkWait.record({
+                  message: error.message,
+                  cooldown: {
+                    delayMs: waitMs,
+                    doubling: false,
+                    limitMs: 60 * 60_000,
+                    retryAfterMs: waitMs,
+                  },
+                });
+                return Option.none<string>();
+              }
+              return yield* Effect.fail(
+                new ShopifyYardProviderError(
+                  "spartan",
+                  error.operation,
+                  error.cause ?? error,
+                  retryAt,
+                  error.status,
+                ),
+              );
+            }),
+        ),
       );
+      if (Option.isNone(rawOption)) break;
+      const raw = rawOption.value;
       pagesProcessed++;
       if (current.phase === "owner") {
         yield* checked("opening owner", () => SpartanOwner.parse(raw));

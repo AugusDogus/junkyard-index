@@ -49,6 +49,7 @@ const MAX_VEHICLES_PER_PART = 1000;
 const MAX_CHUNKS_PER_RUN = 250;
 const MAX_BATCH_CONTINUATION_SLICES = 100;
 const MID_CRAWL_HTTP_403_RE = /\b(?:HTTP\s*403|received\s+(?:HTTP\s*)?403)\b/iu;
+const MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS = 4;
 
 function closureDigest(params: {
   readonly source: IngestionSource;
@@ -236,6 +237,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   let reportedDuplicates = 0;
   let cursor: unknown = undefined;
   let checkpointState: unknown = undefined;
+  let consecutiveCooldowns = 0;
   let batchContinuation: ChunkRequest["batchContinuation"] = undefined;
   let batchSlices = 0;
   let completed = false;
@@ -289,6 +291,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     reportedDuplicates = resumed.reportedDuplicates;
     cursor = resumed.cursor;
     checkpointState = resumed.checkpointState;
+    consecutiveCooldowns = resumed.consecutiveCooldowns ?? 0;
   }
 
   // Release checkpoint arrays before entering the chunk loop to keep Worker RSS low.
@@ -317,7 +320,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       observed,
     };
 
-    return checkpointState !== undefined ? { ...baseCheckpoint, checkpointState } : baseCheckpoint;
+    const withState =
+      checkpointState !== undefined ? { ...baseCheckpoint, checkpointState } : baseCheckpoint;
+
+    return consecutiveCooldowns > 0 ? { ...withState, consecutiveCooldowns } : withState;
   };
 
   let completedChunks = 0;
@@ -416,6 +422,19 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     if (chunk.retryAfterMs !== undefined && chunk.retryAfterMs > 0) {
       if (progressStore && chunk.status === "paused" && chunk.cursor !== undefined) {
+        if (completedChunks === 0 && chunk.pagesProcessed === 0) {
+          consecutiveCooldowns += 1;
+
+          if (consecutiveCooldowns > MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS)
+            return yield* stop(
+              "held",
+              chunk.errors.join("; ") ||
+                `Source ${source} stayed in cooldown for ${consecutiveCooldowns} consecutive passes without advancing; clearing stale checkpoint.`,
+            );
+        } else {
+          consecutiveCooldowns = 0;
+        }
+
         if (chunk.restart) {
           yardsByCode.clear();
           vehiclesByVin.clear();
@@ -505,6 +524,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     reportedDuplicates += chunk.duplicateVehicles;
     cursor = chunk.cursor;
     checkpointState = chunk.checkpointState;
+
+    if (chunk.pagesProcessed > 0) consecutiveCooldowns = 0;
 
     if (chunk.batchContinuation !== undefined) {
       batchContinuation = chunk.batchContinuation;

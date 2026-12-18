@@ -114,6 +114,7 @@ export const ProgressCheckpoint = Schema.Struct({
     }),
   ),
   vehicleParts: Schema.optionalKey(natural),
+  consecutiveCooldowns: Schema.optionalKey(natural),
 });
 
 export type ProgressCheckpoint = typeof ProgressCheckpoint.Type;

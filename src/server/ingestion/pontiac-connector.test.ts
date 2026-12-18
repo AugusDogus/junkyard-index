@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
+import { PausedChunkWait } from "./paused-chunk-wait";
+import { ProviderChunkClock, ProviderNotReadyDeferred } from "./provider-chunk-clock";
 import { streamPontiacInventoryWithRequestGate } from "./pontiac-connector";
 import { PontiacCursor, PontiacCursorSchema } from "./pontiac-cursor";
 import { PontiacDetailSchema, PontiacSearchSchema } from "./pontiac-record";
@@ -499,4 +501,80 @@ test("Pontiac rejects malformed checkpoint evidence and invalid budgets before r
     "request budget is invalid",
   );
   expect(requests).toHaveLength(0);
+});
+
+test("Pontiac defers mid-crawl HTTP 403 with a 15-minute cooldown and preserves in-chunk progress without deferring cold-start 403", async () => {
+  // Cold-start HTTP 403 on the contact page fails immediately (not deferred).
+  mockInventory((url, data) =>
+    url.pathname === "/used-car-parts-pontiac"
+      ? new Response("Forbidden", { status: 403 })
+      : data,
+  );
+  const cold = await Effect.runPromise(
+    Effect.either(
+      streamPontiacInventoryWithRequestGate(
+        { startCursor: PontiacCursor.initial, maxPages: 4, onBatch: () => Effect.void },
+        gate,
+      ),
+    ),
+  );
+  expect(cold._tag).toBe("Left");
+  if (cold._tag === "Left") {
+    expect(ProviderChunkClock.isDeferral(cold.left)).toBe(false);
+  }
+
+  // Advance cleanly to the models phase first.
+  mockInventory();
+  let cursor: PontiacCursor = PontiacCursor.initial;
+  while (cursor.phase !== "models") {
+    cursor = (await run(cursor, 1)).cursor;
+  }
+
+  // Resumed chunk hitting HTTP 403 on its first model call defers with 15m cooldown.
+  mockInventory((url, data) =>
+    url.pathname === "/api/vehicles/model/2020/Nissan"
+      ? new Response("Forbidden", { status: 403 })
+      : data,
+  );
+  const firstModel403 = await Effect.runPromise(
+    Effect.either(
+      streamPontiacInventoryWithRequestGate(
+        { startCursor: cursor, maxPages: 4, onBatch: () => Effect.void },
+        gate,
+      ),
+    ),
+  );
+  expect(firstModel403._tag).toBe("Left");
+  if (firstModel403._tag === "Left") {
+    expect(firstModel403.left).toBeInstanceOf(ProviderNotReadyDeferred);
+    const cooldown = ProviderChunkClock.cooldownOf(
+      firstModel403.left as ProviderNotReadyDeferred,
+    );
+    expect(cooldown?.delayMs).toBe(15 * 60_000);
+  }
+
+  // Mid-crawl HTTP 403 after advancing 1 model call in the same chunk returns the
+  // advanced checkpoint as paused and records PausedChunkWait.
+  mockInventory((url, data) =>
+    url.pathname === "/api/vehicles/model/1990/Nissan"
+      ? new Response("Forbidden", { status: 403 })
+      : data,
+  );
+  const { result: partial, wait } = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      PausedChunkWait.bind(
+        streamPontiacInventoryWithRequestGate(
+          { startCursor: cursor, maxPages: 4, onBatch: () => Effect.void },
+          gate,
+        ),
+      ),
+    ),
+  );
+  expect(partial.status).toBe("paused");
+  expect(partial.pagesProcessed).toBe(1);
+  expect(partial.cursor.phase).toBe("models");
+  if (partial.cursor.phase === "models") {
+    expect(partial.cursor.index).toBe(1);
+  }
+  expect(wait?.cooldown.delayMs).toBe(15 * 60_000);
 });
