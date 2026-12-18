@@ -128,6 +128,10 @@ export default Api.make(
       Effect.orDie,
     );
 
+    const contactEmail = yield* Config.option(Config.NonEmptyString("CONTACT_EMAIL")).pipe(
+      Effect.orDie,
+    );
+
     const unsubscribeSecret = yield* Config.option(
       Config.Redacted("PARALLEL_UNSUBSCRIBE_SECRET"),
     ).pipe(Effect.orDie);
@@ -155,6 +159,7 @@ export default Api.make(
       ...(Option.isSome(resendFromEmail)
         ? { RESEND_FROM_EMAIL: resendFromEmail.value }
         : undefined),
+      ...(Option.isSome(contactEmail) ? { CONTACT_EMAIL: contactEmail.value } : undefined),
       ...(Option.isSome(unsubscribeSecret)
         ? { PARALLEL_UNSUBSCRIBE_SECRET: unsubscribeSecret.value }
         : undefined),
