@@ -1,6 +1,7 @@
 import { ingestionValidation } from "./ingestion-validation";
-import { Effect, RateLimiter } from "effect";
+import { Effect, Option, RateLimiter } from "effect";
 import type { Yard } from "~/lib/yard";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
   ChesterfieldProviderError,
   ChesterfieldSession,
@@ -114,6 +115,7 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
     const observedVins: string[] = [];
     const unsearchableNewest: string[] = [];
     const earlierSearchDuplicates: string[] = [];
+    const unavailablePhotos: string[] = [];
     const accounting = {
       recordsProcessed: 0,
       recordsExcluded: 0,
@@ -364,20 +366,29 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
                   "photo ownership",
                   "Different donors reuse a native photo identity",
                 );
-              const photoHash =
-                result.donor.photoUrl === null
-                  ? null
-                  : yield* preserveChesterfieldPhoto(
-                      result.donor.photoUrl,
-                      options.photoStore,
-                      countedGate,
-                      owner.code,
-                      record.stock,
-                    ).pipe(
-                      Effect.mapError((cause) =>
-                        failure("photo preservation " + key, cause),
-                      ),
-                    );
+              let photoHash: string | null = null;
+              if (result.donor.photoUrl !== null) {
+                const preserved = yield* preserveChesterfieldPhoto(
+                  result.donor.photoUrl,
+                  options.photoStore,
+                  countedGate,
+                  owner.code,
+                  record.stock,
+                ).pipe(
+                  Effect.catchTag("ChesterfieldPhotoUnavailable", (cause) =>
+                    Effect.sync(() => {
+                      unavailablePhotos.push(`${key} (${cause.detail})`);
+                      return null;
+                    }),
+                  ),
+                  ProviderChunkClock.wrapFailure((cause) =>
+                    failure("photo preservation " + key, cause),
+                  ),
+                  ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
+                );
+                if (Option.isNone(preserved)) break;
+                photoHash = preserved.value;
+              }
               if (
                 photoHash !== null &&
                 seen.some(
@@ -406,7 +417,13 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
                       blobIdentity: null,
                     };
               yield* options.onBatch([
-                transformChesterfieldDonor(result.donor, photoHash, appOrigin),
+                transformChesterfieldDonor(
+                  photoHash === null
+                    ? { ...result.donor, photoUrl: null, blobIdentity: null }
+                    : result.donor,
+                  photoHash,
+                  appOrigin,
+                ),
               ]);
               count++;
             }
@@ -466,6 +483,11 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
         ...(unsearchableNewest.length
           ? [
               `Chesterfield newest cars ${unsearchableNewest.join(", ")} have makes absent from the native search directory; they are not catalog controls and are not published.`,
+            ]
+          : []),
+        ...(unavailablePhotos.length
+          ? [
+              `Chesterfield omitted unavailable donor photos for ${unavailablePhotos.join(", ")}.`,
             ]
           : []),
       ],

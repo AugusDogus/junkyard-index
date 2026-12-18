@@ -1,5 +1,6 @@
 import { ingestionValidation } from "./ingestion-validation";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 import type {
   ConnectorChunkAccounting,
   ConnectorChunkStatus,
@@ -200,7 +201,11 @@ export function streamCoutuInventoryWithRequestGate<E, R>(
         });
       const current: CoutuProgress = cursor;
       const url = yield* attempt("next native control", () => nextUrl(current));
-      const raw = yield* fetchCoutuPage(url, gate);
+      const pageOpt = yield* fetchCoutuPage(url, gate).pipe(
+        ProviderChunkClock.unlessDeferred(summary.pagesProcessed > 0),
+      );
+      if (Option.isNone(pageOpt)) break;
+      const raw = pageOpt.value;
       const advanced: CoutuProgress = yield* attempt(
         "native control " + url,
         () => advance(current, raw),

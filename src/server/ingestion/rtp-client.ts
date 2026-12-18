@@ -13,7 +13,15 @@ import {
   type RtpYardCode,
 } from "./rtp-cursor";
 import { RTP_ORIGIN, RTP_YARDS } from "./rtp-yard-metadata";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
+
+/** When WordPress's YardSmart cache temporarily returns 0 rows on offset 0,
+ * defer politely instead of exhausting bounded daily retries during the sync window. */
+export const RTP_EMPTY_YARD_COOLDOWN_MS = 30 * 60_000;
 
 const text = z.string().trim().min(1).max(200);
 const coordinate = z
@@ -273,11 +281,11 @@ export function fetchRtpPage(
       yardCode,
       body.toString(),
     );
-    return yield* ingestionValidation({
+    const parsed = yield* ingestionValidation({
       try: () => {
         if (raw.length > 2_000_000)
           throw new Error("Inventory page exceeds the 2 MB character bound");
-        const total = z.number().int().positive().max(RTP_MAX_YARD_RECORDS);
+        const total = z.number().int().nonnegative().max(RTP_MAX_YARD_RECORDS);
         const page = z
           .object({
             draw: z.string(),
@@ -286,10 +294,19 @@ export function fetchRtpPage(
             data: z.array(RtpRecordSchema).max(RTP_PAGE_SIZE),
           })
           .parse(JSON.parse(raw));
+        if (
+          offset === 0 &&
+          page.draw === String(draw) &&
+          page.recordsTotal === 0 &&
+          page.recordsFiltered === 0 &&
+          page.data.length === 0
+        )
+          return { empty: true as const };
         const expected = Math.min(RTP_PAGE_SIZE, page.recordsTotal - offset);
         if (
           page.draw !== String(draw) ||
           page.recordsFiltered !== page.recordsTotal ||
+          page.recordsTotal <= 0 ||
           expected <= 0 ||
           page.data.length !== expected ||
           page.data.some((record) => record.yard_id !== yardCode) ||
@@ -299,9 +316,33 @@ export function fetchRtpPage(
           throw new Error(
             "Inventory page has contradictory totals, draw, length, identities or yard; no checkpoint can be accepted",
           );
-        return { total: page.recordsTotal, records: page.data };
+        return {
+          empty: false as const,
+          total: page.recordsTotal,
+          records: page.data,
+        };
       },
       catch: (cause) => new RtpProviderError({ operation, cause }),
     });
+    if (parsed.empty) {
+      return yield* Effect.fail(
+        new ProviderRefusedDeferred({
+          failure: new ProviderFailure({
+            context: `RTP ${operation} returned temporarily empty YardSmart inventory (recordsTotal=0)`,
+            fault: {
+              kind: "origin-unavailable",
+              status: 503,
+              retryAfterMs: RTP_EMPTY_YARD_COOLDOWN_MS,
+            },
+          }),
+          cooldown: {
+            delayMs: RTP_EMPTY_YARD_COOLDOWN_MS,
+            doubling: true,
+            limitMs: 4 * 60 * 60_000,
+          },
+        }),
+      );
+    }
+    return { total: parsed.total, records: parsed.records };
   });
 }

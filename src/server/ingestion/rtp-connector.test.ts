@@ -1,6 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
-import { RtpRecordSchema, type RtpRecord, type RtpYard } from "./rtp-client";
+import {
+  RTP_EMPTY_YARD_COOLDOWN_MS,
+  RtpRecordSchema,
+  type RtpRecord,
+  type RtpYard,
+} from "./rtp-client";
+import { PausedChunkWait } from "./paused-chunk-wait";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
 import { streamRtpInventoryWithRequestGate } from "./rtp-connector";
 import { RtpCursor, RtpCursorSchema, RtpYardCodeSchema } from "./rtp-cursor";
 import { RTP_YARDS } from "./rtp-yard-metadata";
@@ -386,4 +396,84 @@ test("RTP complete checkpoints do not request upstream inventory", async () => {
     "complete",
   );
   expect(requests).toHaveLength(0);
+});
+
+test("RTP defers cleanly on temporarily empty YardSmart offset-0 response without failing closed", async () => {
+  mockInventory({
+    page: (page) =>
+      Response.json({
+        draw: page.draw,
+        recordsTotal: 0,
+        recordsFiltered: 0,
+        data: [],
+      }),
+  });
+  const outcome = await Effect.runPromise(
+    Effect.either(
+      streamRtpInventoryWithRequestGate({ maxPages: 1, onBatch: noBatch }, gate),
+    ),
+  );
+  expect(outcome._tag).toBe("Left");
+  if (outcome._tag !== "Left") throw new Error("Expected deferral");
+  expect(outcome.left).toBeInstanceOf(ProviderRefusedDeferred);
+  const deferral = ProviderChunkClock.deferralOf(outcome.left);
+  expect(deferral).not.toBeNull();
+  expect(ProviderChunkClock.cooldownOf(deferral!)?.delayMs).toBe(
+    RTP_EMPTY_YARD_COOLDOWN_MS,
+  );
+});
+
+test("RTP preserves earlier yards checkpoint when a subsequent yard returns empty YardSmart inventory", async () => {
+  mockInventory({
+    total: 2,
+    page: (page, params) =>
+      params.get("params[yard_id]") === "1189"
+        ? Response.json({
+            draw: page.draw,
+            recordsTotal: 0,
+            recordsFiltered: 0,
+            data: [],
+          })
+        : Response.json(page),
+  });
+  const vehicles: RtpCanonicalVehicle[] = [];
+  const { result, wait } = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      PausedChunkWait.bind(
+        streamRtpInventoryWithRequestGate(
+          {
+            maxPages: 3,
+            onBatch: (batch) =>
+              Effect.sync(() => {
+                vehicles.push(...batch);
+              }),
+          },
+          gate,
+        ),
+      ),
+    ),
+  );
+  expect(result.status).toBe("paused");
+  expect(result.cursor).toEqual({
+    source: "rtp",
+    phase: "start",
+    yardCode: "1189",
+  });
+  expect(vehicles).toHaveLength(2);
+  expect(wait?.cooldown.delayMs).toBe(RTP_EMPTY_YARD_COOLDOWN_MS);
+});
+
+test("RTP still fails closed if offset > 0 suddenly returns recordsTotal 0", async () => {
+  mockInventory();
+  const first = await run();
+  mockInventory({
+    page: (page) =>
+      Response.json({
+        draw: page.draw,
+        recordsTotal: 0,
+        recordsFiltered: 0,
+        data: [],
+      }),
+  });
+  await expect(run(first.cursor)).rejects.toThrow("contradictory");
 });

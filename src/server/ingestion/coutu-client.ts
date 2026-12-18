@@ -1,5 +1,13 @@
 import { Data, Effect } from "effect";
-import type { ProviderRequestGate } from "./provider-http-client";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
+import {
+  parseRetryAfterMs,
+  type ProviderRequestGate,
+} from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { COUTU_HOME, COUTU_ROOT, coutuBrowsePath } from "./coutu-protocol";
 
@@ -28,6 +36,24 @@ async function readCoutuDocument(
     | { status: "success"; html: string }
     | { status: "failure"; cause: unknown };
   try {
+    if (response.status === 429) {
+      const retryAfterMs = parseRetryAfterMs(
+        response.headers.get("Retry-After"),
+        Date.now(),
+      );
+      const delayMs = Math.max(5 * 60_000, retryAfterMs);
+      throw new ProviderRefusedDeferred({
+        failure: new ProviderFailure({
+          context: "Coutu " + url,
+          fault: {
+            kind: "rate-limited",
+            status: 429,
+            retryAfterMs: retryAfterMs > 0 ? retryAfterMs : null,
+          },
+        }),
+        cooldown: { delayMs, doubling: true, limitMs: 60 * 60_000 },
+      });
+    }
     if (
       response.status !== 200 ||
       response.redirected ||
@@ -120,7 +146,7 @@ export function fetchCoutuPage(url: string, gate: ProviderRequestGate) {
       );
     }),
   ).pipe(
-    Effect.mapError(
+    ProviderChunkClock.wrapFailure(
       (cause) => new CoutuProviderError({ operation: url, cause }),
     ),
   );

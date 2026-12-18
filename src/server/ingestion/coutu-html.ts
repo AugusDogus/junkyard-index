@@ -2,6 +2,7 @@ import {
   inventoryHtmlAttribute,
   stripInventoryRawText,
 } from "./inventory-html";
+import { htmlDiagnosticSummary } from "./html-diagnostics";
 
 export function coutuText(raw: string): string {
   return raw
@@ -81,8 +82,16 @@ export function coutuDocument(raw: string): string {
     Buffer.byteLength(raw) > 2 * 1024 * 1024 ||
     !/<\/html\s*>\s*$/i.test(html)
   )
-    throw new Error("Coutu document is oversized or truncated");
-  const footer = coutuText(coutuRegion(html, "footer"));
+    throw new Error(
+      `Coutu document is oversized or truncated (${htmlDiagnosticSummary(raw)})`,
+    );
+  const footers = coutuElements(html, "footer");
+  const footerNode = footers[0];
+  if (footers.length !== 1 || !footerNode)
+    throw new Error(
+      `Expected one Coutu footer region (${htmlDiagnosticSummary(raw)})`,
+    );
+  const footer = coutuText(footerNode.body);
   const phone = [...html.matchAll(/<a\b[^>]*>/gi)].some(
     ([tag]) =>
       inventoryHtmlAttribute(tag, "href")?.replace(/[^\d]/g, "") ===
@@ -94,6 +103,8 @@ export function coutuDocument(raw: string): string {
     !footer.includes("Willimantic, CT 06226") ||
     !phone
   )
-    throw new Error("Coutu native yard identity, address or phone changed");
+    throw new Error(
+      `Coutu native yard identity, address or phone changed (${htmlDiagnosticSummary(raw)})`,
+    );
   return html;
 }
