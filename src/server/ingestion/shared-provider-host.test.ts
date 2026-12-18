@@ -26,14 +26,19 @@ import type { ProviderRequestGate } from "./provider-http-client";
 const gate: ProviderRequestGate = (request) => request;
 
 test("URG hosts share a lane only with hosts on the same origin server, while VinPlus shares its API only", () => {
-  // URG's AWS load balancer serves five census sources. They run as two
-  // lanes, about 1,400 full-read GETs a day each, so the server sees at most
-  // two of our requests at once.
+  // URG's AWS load balancer serves five census sources on the exact same six
+  // IPs; all five serialize on one `urg:aws` lane so parallel containers never
+  // trip mid-crawl HTTP 403 rate limits.
   const lane = (host: string) =>
     sharedProviderHostPolicy("https://www." + host + "/inventory/");
   const servers = [
-    ["aviationauto.com", "caltonautoparts.com", "hondapartsused.com"],
-    ["centralautoliq.com", "jimsimport.com"],
+    [
+      "aviationauto.com",
+      "caltonautoparts.com",
+      "centralautoliq.com",
+      "hondapartsused.com",
+      "jimsimport.com",
+    ],
     ["lambertsalvage.com", "prattsautosalvage.com"],
     ["chazsauto.com"],
   ];
@@ -64,10 +69,11 @@ test("URG hosts share a lane only with hosts on the same origin server, while Vi
   }
   // Distinct servers never share a lane.
   expect(new Set(lanes.map((hosts) => hosts[0]?.key)).size).toBe(lanes.length);
-  // The first AWS lane keeps the single lane's key, so runs on an older
-  // deployment still queue with it during a rolling deploy.
+  // All five URG AWS ALB sites share the single `urg:aws` lane.
   expect(lane("aviationauto.com")?.key).toBe("urg:aws");
-  expect(lane("centralautoliq.com")?.key).toBe("urg:aws-2");
+  expect(lane("centralautoliq.com")?.key).toBe("urg:aws");
+  expect(lane("jimsimport.com")?.key).toBe("urg:aws");
+  expect(lane("hondapartsused.com")?.key).toBe("urg:aws");
   // Waiters poll every two seconds to bound Redis commands per GET.
   for (const hosts of lanes) expect(hosts[0]?.pollMs).toBe(2_000);
   expect(URG_HOST_GROUP.activeLanes).toBe(6);

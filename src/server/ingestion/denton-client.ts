@@ -1,12 +1,24 @@
-import { sharedProviderHostSlot } from "./shared-provider-host";
+import {
+  sharedProviderHostSlot,
+  URG_LANE_REQUEST_RETRY,
+} from "./shared-provider-host";
 import { Effect } from "effect";
 import { z } from "zod";
+import { fetchCrawlDocument } from "./crawl-traffic";
 import { DentonError, dentonOwnedUrl } from "./denton-html";
 import { carryRejection } from "./ingestion-validation";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
-import type { ProviderRequestGate } from "./provider-http-client";
-import { DENTON_ARRIVALS, DENTON_MAKES } from "./denton-yard-metadata";
+import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  fetchProviderBody,
+  type ProviderRequestGate,
+} from "./provider-http-client";
+import {
+  DENTON_ARRIVALS,
+  DENTON_MAKES,
+  DENTON_YARD,
+} from "./denton-yard-metadata";
 
 export const DENTON_ABOUT = "https://dentonauto.com/about-us/";
 export const DENTON_CONTACT = "https://dentonauto.com/contact/";
@@ -48,16 +60,11 @@ export const dentonRequestGate: ProviderRequestGate = (paced) =>
     paced.pipe(Effect.ensuring(Effect.sleep("1600 millis"))),
   );
 
-async function request(
+async function readDentonDocument(
+  response: Response,
   url: string,
   signal: AbortSignal,
 ): Promise<DentonResponse> {
-  const response = await fetch(url, {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
-  });
   const target = response.headers.get("location");
   const redirect =
     response.status === 301 &&
@@ -105,7 +112,9 @@ async function request(
     : { kind: "document", url, body };
 }
 
-/** Exactly one physical GET and bounded body, with no retry or hidden redirect.
+/** Exactly one physical GET and bounded body, with no in-place retry or hidden
+ * redirect. HTTP 429, a 5xx and a 20 s timeout defer the chunk through the
+ * shared client (`URG_LANE_REQUEST_RETRY`), so it keeps its validated pages.
  * Callers pace it with `dentonRequestGate` outside the shared host turn, so
  * the gate does not hold the lane. */
 export function readDentonPage(url: string) {
@@ -118,52 +127,52 @@ export function readDentonPage(url: string) {
         ),
       );
     const lifetime = new AbortController();
-    const deadline = AbortSignal.timeout(DENTON_REQUEST_TIMEOUT_MS);
-    let pending: Promise<DentonResponse> | null = null;
-    return Effect.tryPromise({
-      try: (interrupted) => {
-        pending = request(
-          url,
-          AbortSignal.any([lifetime.signal, interrupted, deadline]),
-        );
-        return pending;
+    return fetchProviderBody({
+      url,
+      yard: DENTON_YARD.code,
+      context: "Denton " + url,
+      method: "GET",
+      redirect: "manual",
+      headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+      retry: {
+        ...URG_LANE_REQUEST_RETRY,
+        timeoutMs: DENTON_REQUEST_TIMEOUT_MS,
       },
-      catch: (cause) =>
-        carryRejection(
-          cause,
-          DentonError.create(
-            "request/body " + url,
-            cause instanceof Error ? cause.message : String(cause),
-          ),
+      dispatch: (target, init, yard) =>
+        fetchCrawlDocument(
+          target,
+          {
+            ...init,
+            signal: init.signal
+              ? AbortSignal.any([lifetime.signal, init.signal])
+              : lifetime.signal,
+          },
+          yard,
         ),
+      read: (response, signal) => readDentonDocument(response, url, signal),
     }).pipe(
       Effect.ensuring(
-        Effect.promise(async () => {
+        Effect.sync(() => {
           lifetime.abort();
-          if (pending)
-            await pending.then(
-              () => undefined,
-              () => undefined,
-            );
         }),
       ),
-      Effect.timeoutFail({
-        duration: "20 seconds",
-        onTimeout: () =>
-          DentonError.create(
-            "request/body " + url,
-            "Combined request and body deadline exceeded 20 seconds",
-          ),
-      }),
+      Effect.mapError((cause) =>
+        ProviderChunkClock.isDeferral(cause)
+          ? cause
+          : carryRejection(
+              cause,
+              DentonError.create(
+                "request/body " + url,
+                cause instanceof Error ? cause.message : String(cause),
+              ),
+            ),
+      ),
     );
   }).pipe(
     sharedProviderHostSlot(url),
     Effect.mapError((cause) =>
-      cause instanceof Error
-        ? DentonError.create(
-            "shared host " + url,
-            cause instanceof Error ? cause.message : String(cause),
-          )
+      cause instanceof Error && !ProviderChunkClock.isDeferral(cause)
+        ? DentonError.create("shared host " + url, cause.message)
         : cause,
     ),
   );

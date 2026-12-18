@@ -36,9 +36,9 @@ const SHARED_ORIGIN_GROUP_BY_SOURCE: Readonly<Partial<Record<IngestionSource, st
   dutchers: "heavytruckparts",
   aviation: "urg:aws",
   calton: "urg:aws",
+  central: "urg:aws",
+  jimsimport: "urg:aws",
   scotts: "urg:aws",
-  central: "urg:aws-2",
-  jimsimport: "urg:aws-2",
 };
 
 function sharedOriginGroup(source: IngestionSource): string | null {
