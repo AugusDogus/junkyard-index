@@ -91,6 +91,54 @@ export function price(tier: Tier, interval: Interval) {
   return { amount, detail };
 }
 
+export function annualSavingsPercent(tier: Tier): number {
+  const plan = plans[tier];
+  const yearly = plan.monthly * 12;
+
+  if (yearly <= 0 || plan.annual >= yearly) return 0;
+
+  return Math.round(((yearly - plan.annual) / yearly) * 100);
+}
+
+export function maxAnnualSavingsPercent(): number {
+  return Math.max(...tiers.map(annualSavingsPercent));
+}
+
+export function pricingStructuredData(origin: string) {
+  return {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    name: "Junkyard Index",
+    applicationCategory: "UtilitiesApplication",
+    operatingSystem: "Web",
+    url: origin + "/pricing",
+    offers: tiers.map((tier) => {
+      const plan = plans[tier];
+
+      const base = {
+        "@type": "Offer" as const,
+        name: "Junkyard Index " + plan.name,
+        description: plan.description,
+        price: String(plan.monthly),
+        priceCurrency: "USD" as const,
+        url: origin + "/pricing",
+      };
+
+      if (plan.monthly <= 0) return base;
+
+      return {
+        ...base,
+        priceSpecification: {
+          "@type": "UnitPriceSpecification" as const,
+          price: String(plan.monthly),
+          priceCurrency: "USD" as const,
+          unitCode: "MON" as const,
+        },
+      };
+    }),
+  };
+}
+
 type PlanAction =
   | { kind: "link"; href: string; label: string }
   | { kind: "disabled"; label: string };

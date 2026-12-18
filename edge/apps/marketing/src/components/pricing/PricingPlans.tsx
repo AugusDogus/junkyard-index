@@ -3,7 +3,9 @@ import { Check } from "lucide-react";
 import { Effect, Schema } from "effect";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  annualSavingsPercent,
   BillingOverview,
+  maxAnnualSavingsPercent,
   planAction,
   plans,
   price,
@@ -125,6 +127,7 @@ function PlanCard({
   const featured = tier === "lite";
   const plan = plans[tier];
   const amount = price(tier, interval);
+  const savings = interval === "annual" ? annualSavingsPercent(tier) : 0;
   const action = planAction(viewer, tier, interval);
   const Heading = sourcePage === "home" ? "h3" : "h2";
 
@@ -147,7 +150,10 @@ function PlanCard({
             </span>
             <span className="text-muted-foreground text-sm">/ month</span>
           </p>
-          <p className="text-muted-foreground text-xs">{amount.detail}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-muted-foreground text-xs">{amount.detail}</p>
+            {savings > 0 && <Badge variant="secondary">Save {savings}%</Badge>}
+          </div>
         </div>
         {action.kind === "link" ? (
           <a
@@ -214,19 +220,24 @@ export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage })
     if (sourcePage === "pricing" && analytics) configurePricingAnalytics(analytics);
   }, [analytics, sourcePage]);
 
+  const maxSavings = maxAnnualSavingsPercent();
+
   return (
     <div className="flex flex-col gap-6">
-      <Tabs
-        value={interval}
-        onValueChange={(value) => {
-          if (value === "monthly" || value === "annual") setInterval(value);
-        }}
-      >
-        <TabsList aria-label="Billing interval">
-          <TabsTrigger value="monthly">Monthly</TabsTrigger>
-          <TabsTrigger value="annual">Annual</TabsTrigger>
-        </TabsList>
-      </Tabs>
+      <div className="flex flex-wrap items-center gap-3">
+        <Tabs
+          value={interval}
+          onValueChange={(value) => {
+            if (value === "monthly" || value === "annual") setInterval(value);
+          }}
+        >
+          <TabsList aria-label="Billing interval">
+            <TabsTrigger value="monthly">Monthly</TabsTrigger>
+            <TabsTrigger value="annual">Annual</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        {maxSavings > 0 && <Badge variant="secondary">Save up to {maxSavings}% annually</Badge>}
+      </div>
       <div className="grid gap-4 md:grid-cols-3 lg:gap-6">
         {tiers.map((tier) => (
           <PlanCard
