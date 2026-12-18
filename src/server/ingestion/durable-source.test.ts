@@ -210,6 +210,7 @@ describe("durable ingestion cursors", () => {
     ["indianriver", 8],
     ["harrys", 8],
     ["budget", 8],
+    ["ipullupullca", 8],
     ["denton", 16],
     ["scotts", 2],
     ["oem", 8],

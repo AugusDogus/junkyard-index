@@ -93,6 +93,7 @@ export const INGESTION_SOURCES = [
   "urgiis",
   "harrys",
   "budget",
+  "ipullupullca",
 ] as const;
 
 export type IngestionSource = (typeof INGESTION_SOURCES)[number];
@@ -192,6 +193,7 @@ export const INGESTION_SOURCE_DISPLAY_NAMES = {
   urgiis: "Independent URG yards",
   harrys: "Harry's U-Pull It",
   budget: "Budget U Pull It",
+  ipullupullca: "iPull-uPull Canada",
 } as const satisfies Record<IngestionSource, string>;
 
 export function mapIngestionSources<Value>(
@@ -292,6 +294,7 @@ export function mapIngestionSources<Value>(
     urgiis: transform("urgiis"),
     harrys: transform("harrys"),
     budget: transform("budget"),
+    ipullupullca: transform("ipullupullca"),
   };
 }
 

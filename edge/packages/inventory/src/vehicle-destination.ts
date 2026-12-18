@@ -39,6 +39,7 @@ const manualSearchUrls: Partial<Record<IngestionSource, string>> = {
   uwrench: "https://uwrenchandsave.com/inventory/",
   millerstown: "http://picapartyard.com/vehicles-on-premises/",
   pickapartva: "https://pickapartva.com/inventory/ANY/ANY/?k=1&id=ANY",
+  ipullupullca: "https://ipullupullcanada.ca/inventory-pricing/",
 };
 
 function manualSearchExplanation(source: IngestionSource): string {
@@ -53,6 +54,8 @@ function manualSearchExplanation(source: IngestionSource): string {
       return "Select the vehicle make, model and yard, then match its VIN and yard row. Detail links use import row numbers that can change vehicles.";
     case "budget":
       return "Select the vehicle make, then match its VIN, stock number and yard row in the inventory table.";
+    case "ipullupullca":
+      return "Select the vehicle make on the Edmonton inventory page, then match its VIN, stock number and yard row.";
     case "indianriver":
       return "Search the inventory by VIN or serial number and match the year, make and model. This provider's Row column contains vehicle identities.";
     case "sandw":

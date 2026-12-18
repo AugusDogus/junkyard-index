@@ -126,6 +126,7 @@ export const YARD_CHECK_POLICIES: Readonly<
   urgiis: cursor,
   harrys: live,
   budget: live,
+  ipullupullca: live,
 };
 
 export const YardCheckPolicy = {

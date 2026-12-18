@@ -1,6 +1,7 @@
 import { AlsautoCursor } from "./alsauto-cursor";
 import { HarrysCursor } from "./harrys-cursor";
 import { BudgetCursor } from "./budget-cursor";
+import { IPullUPullCaCursor } from "./ipullupullca-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
 import { UrgiisCursor } from "./urgiis-cursor";
@@ -680,6 +681,11 @@ export const DURABLE_SOURCE_DEFINITIONS: DurableSourceRegistry = {
   },
   budget: {
     initialCursor: BudgetCursor.initial(),
+    maxPagesPerChunk: 8,
+    terminal: COMPLETE_PHASE,
+  },
+  ipullupullca: {
+    initialCursor: IPullUPullCaCursor.initial(),
     maxPagesPerChunk: 8,
     terminal: COMPLETE_PHASE,
   },

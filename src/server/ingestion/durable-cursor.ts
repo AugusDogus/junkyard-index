@@ -1,6 +1,7 @@
 import { AlsautoCursor } from "./alsauto-cursor";
 import { HarrysCursor } from "./harrys-cursor";
 import { BudgetCursor } from "./budget-cursor";
+import { IPullUPullCaCursor } from "./ipullupullca-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
 import { UrgiisCursor } from "./urgiis-cursor";
@@ -461,6 +462,10 @@ const DURABLE_CURSOR_DEFINITIONS = {
   },
   harrys: { parse: HarrysCursor.fromWire, serialize: HarrysCursor.serialize },
   budget: { parse: BudgetCursor.fromWire, serialize: BudgetCursor.serialize },
+  ipullupullca: {
+    parse: IPullUPullCaCursor.fromWire,
+    serialize: IPullUPullCaCursor.serialize,
+  },
   indianriver: {
     parse: (value: string) => {
       if (Buffer.byteLength(value) > 8 * 1024 * 1024)

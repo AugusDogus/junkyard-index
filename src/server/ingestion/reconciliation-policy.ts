@@ -100,6 +100,7 @@ export const RECONCILIATION_SOURCE_PRIORITY: readonly SourceName[] = [
   "urgiis",
   "harrys",
   "budget",
+  "ipullupullca",
   "autorecycler",
 ];
 

@@ -17,6 +17,7 @@ import { streamAlsautoInventoryFromProvider } from "./alsauto-connector";
 import { streamBigdInventory } from "./bigd-connector";
 import { streamHarrysInventory } from "./harrys-connector";
 import { streamBudgetInventory } from "./budget-connector";
+import { streamIPullUPullCaInventory } from "./ipullupullca-connector";
 import { streamHeavytruckpartsInventory } from "./heavytruckparts-connector";
 import { streamVinplusInventory } from "./vinplus-connector";
 import { captureUrgiisChunk, type UrgiisRun } from "./urgiis-ordinary";
@@ -642,6 +643,20 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     toFetchedChunk(
       await runIngestionEffect(
         streamBudgetInventory({
+          startCursor: cursor,
+          maxPages: context.maxPages,
+          onBatch: context.onBatch,
+          onYards: context.onYards,
+        }),
+      ),
+      (next) => next,
+      context.vehiclesByVin,
+      context.yardsByCode,
+    ),
+  ipullupullca: async (cursor, context) =>
+    toFetchedChunk(
+      await runIngestionEffect(
+        streamIPullUPullCaInventory({
           startCursor: cursor,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
