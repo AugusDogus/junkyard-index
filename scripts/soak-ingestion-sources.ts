@@ -4,8 +4,10 @@ import { streamBigdInventory } from "../src/server/ingestion/bigd-connector";
 import { streamHarrysInventory } from "../src/server/ingestion/harrys-connector";
 import { streamBudgetInventory } from "../src/server/ingestion/budget-connector";
 import { streamIPullUPullCaInventory } from "../src/server/ingestion/ipullupullca-connector";
+import { streamStandardupicInventory } from "../src/server/ingestion/standardupic-connector";
 import { soakHarrysInventory } from "./soak-harrys";
 import { soakBudgetInventory } from "./soak-budget";
+import { soakStandardupicInventory } from "./soak-standardupic";
 import { GRANDPAJOHNS_TENANT } from "../src/server/ingestion/alln1-yard-metadata";
 import { streamHawaiipartsInventory } from "../src/server/ingestion/hawaiiparts-connector";
 import { streamModernmuscleInventory } from "../src/server/ingestion/modernmuscle-connector";
@@ -942,6 +944,18 @@ async function main(): Promise<void> {
               (startCursor, maxPages) =>
                 runProgram(
                   streamBudgetInventory({ startCursor, maxPages, onBatch }),
+                ),
+              config.maxPages,
+            );
+          case "standardupic":
+            return soakStandardupicInventory(
+              (startCursor, maxPages) =>
+                runProgram(
+                  streamStandardupicInventory({
+                    startCursor,
+                    maxPages,
+                    onBatch,
+                  }),
                 ),
               config.maxPages,
             );

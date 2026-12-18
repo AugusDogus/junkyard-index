@@ -804,6 +804,12 @@ The tests compare this census with exported configured yards, including every Ho
 | --------- | ----------------------------------------------- | -------------- | ----------------------------------------------------- | ---------- |
 | `speedys` | `richmond` Speedy's Transmission (Richmond, VA) | `full_service` | PARTING OUT catalog ([runbook](speedys-ingestion.md)) | medium     |
 
+### standardupic
+
+| Source         | Yard (canonical location code)                          | Type           | Evidence                                                                                                                               | Confidence |
+| -------------- | ------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `standardupic` | `toronto` Standard Auto Wreckers - Toronto (Toronto, ON) | `self_service` | Dedicated self-service U-PIC yard at 1216 Sewells Rd, Toronto/Scarborough, ON ([yard](https://standardautowreckers.com/upic-yard-toronto/)) | high       |
+
 ### tearapart
 
 | Source      | Yard (canonical location code)                                       | Type           | Evidence                                                                                | Confidence |

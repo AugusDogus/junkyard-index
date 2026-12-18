@@ -92,6 +92,7 @@ const SOURCES = [
   ["harrys", "Harry's U-Pull It"],
   ["budget", "Budget U Pull It"],
   ["ipullupullca", "iPull-uPull Canada"],
+  ["standardupic", "Standard Auto Wreckers"],
   ["pyp", "Pick Your Part"],
   ["pullapart", "Pull-A-Part"],
   ["upullitne", "U Pull-It (NE/IA)"],

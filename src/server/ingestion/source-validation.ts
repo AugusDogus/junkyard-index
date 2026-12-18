@@ -2,6 +2,7 @@ import { BIGD_MINIMUM_INVENTORY } from "./bigd-yard-metadata";
 import { HARRYS_MINIMUM } from "./harrys-yard-metadata";
 import { BUDGET_MINIMUM } from "./budget-yard-metadata";
 import { IPULLUPULLCA_MINIMUM } from "./ipullupullca-yard-metadata";
+import { STANDARDUPIC_MINIMUM } from "./standardupic-yard-metadata";
 import { URGIIS_MINIMUM_INVENTORY } from "./urgiis-configuration";
 import { VANDERHAAGS_MINIMUM } from "./vanderhaags-yards";
 import type { IngestionSource } from "~/lib/ingestion-source";
@@ -90,6 +91,7 @@ const MINIMUM_UNIQUE_INVENTORY: Record<IngestionSource, number> = {
   harrys: HARRYS_MINIMUM,
   budget: BUDGET_MINIMUM,
   ipullupullca: IPULLUPULLCA_MINIMUM,
+  standardupic: STANDARDUPIC_MINIMUM,
   army: 77,
   bigd: BIGD_MINIMUM_INVENTORY,
   // Fresh complete inline census: 535 accepted of 568 stocks.
