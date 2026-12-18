@@ -5,7 +5,7 @@ const DEFAULT_ORG = "whisp";
 const DEFAULT_DATABASE = "junkyard-index-rewrite";
 const DEFAULT_PARENT_BRANCH = "main";
 const DEFAULT_CLUSTER_SIZE = "PS_5_AWS_ARM";
-const PREFERRED_ROLE_NAMES = ["rewrite-migrations", "preview-runtime"] as const;
+const OWNER_ROLE_NAME = "rewrite-migrations";
 const FALLBACK_ROLE_NAME = "preview-runtime";
 const PREVIEW_BRANCH_RE = /^pr-\d+$/u;
 
@@ -62,6 +62,8 @@ export interface PreviewBranchOptions {
   readonly parentBranch?: string | undefined;
   readonly clusterSize?: string | undefined;
   readonly pollIntervalMs?: number | undefined;
+  readonly rolePollIntervalMs?: number | undefined;
+  readonly rolePollMaxAttempts?: number | undefined;
   readonly maxWaitMs?: number | undefined;
   readonly fetchImpl?: ((input: string, init?: RequestInit) => Promise<Response>) | undefined;
   readonly sleepImpl?: ((ms: number) => Promise<void>) | undefined;
@@ -106,6 +108,8 @@ export async function ensurePreviewBranch(
   const parentBranch = options.parentBranch ?? DEFAULT_PARENT_BRANCH;
   const clusterSize = options.clusterSize ?? DEFAULT_CLUSTER_SIZE;
   const pollIntervalMs = options.pollIntervalMs ?? 5_000;
+  const rolePollIntervalMs = options.rolePollIntervalMs ?? 1_000;
+  const rolePollMaxAttempts = options.rolePollMaxAttempts ?? 30;
   const maxWaitMs = options.maxWaitMs ?? 12 * 60_000;
 
   const fetchImpl =
@@ -230,19 +234,36 @@ export async function ensurePreviewBranch(
     branchState = Schema.decodeUnknownSync(BranchResponse)(await demoteRes.json());
   }
 
-  const rolesRes = await request(`${branchUrl}/roles`);
+  // PlanetScale imports cloned Postgres roles asynchronously ~1s after the
+  // branch flips to ready=true; poll briefly so we reset the schema-owning
+  // rewrite-migrations role instead of creating an unprivileged role.
+  let rolesData: readonly { readonly id: string; readonly name: string }[] = [];
+  let ownerRole: { readonly id: string; readonly name: string } | undefined;
 
-  if (!rolesRes.ok) {
-    throw new Error(
-      `Failed to list roles on ${branch}: HTTP ${rolesRes.status} ${await readErrorBody(rolesRes)}`,
-    );
+  for (let attempt = 1; attempt <= rolePollMaxAttempts; attempt += 1) {
+    const rolesRes = await request(`${branchUrl}/roles`);
+
+    if (!rolesRes.ok) {
+      throw new Error(
+        `Failed to list roles on ${branch}: HTTP ${rolesRes.status} ${await readErrorBody(rolesRes)}`,
+      );
+    }
+
+    rolesData = Schema.decodeUnknownSync(RoleListResponse)(await rolesRes.json()).data;
+    ownerRole = rolesData.find((role) => role.name === OWNER_ROLE_NAME);
+
+    if (ownerRole) break;
+
+    if (attempt < rolePollMaxAttempts) {
+      if (attempt === 1) {
+        log(`Waiting for cloned ${OWNER_ROLE_NAME} role to appear on ${branch}...`);
+      }
+
+      await sleepImpl(rolePollIntervalMs);
+    }
   }
 
-  const roles = Schema.decodeUnknownSync(RoleListResponse)(await rolesRes.json());
-
-  const existingRole = PREFERRED_ROLE_NAMES.map((name) =>
-    roles.data.find((role) => role.name === name),
-  ).find((role) => role !== undefined);
+  const existingRole = ownerRole ?? rolesData.find((role) => role.name === FALLBACK_ROLE_NAME);
 
   const credsRes = existingRole
     ? await request(`${branchUrl}/roles/${encodeURIComponent(existingRole.id)}/reset`, {
