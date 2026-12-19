@@ -15,6 +15,9 @@ export const WellerRecordSchema = z
     make: z.string(),
     model: z.string(),
     vin: z.string(),
+    color: z.string().nullable().default(null),
+    engine: z.string().nullable().default(null),
+    transmission: z.string().nullable().default(null),
   })
   .strict();
 
@@ -50,16 +53,23 @@ function decodeHtmlEntities(raw: string): string {
     .trim();
 }
 
-function readSpecCell(block: string, category: string): string {
+function readOptionalSpecCell(block: string, category: string): string | null {
   const pattern = new RegExp(
-    `<tr\\s+class=['"]listing_category_${category}['"]\\s*>\\s*<td\\s+class=['"]option primary['"]\\s*>[\\s\\S]*?<\\/td>\\s*<td\\s+class=['"]spec['"]\\s*>([\\s\\S]*?)<\\/td>\\s*<\\/tr>`,
+    `<tr\\s+class=['"]listing_category_${category}['"]\\s*>\\s*<td\\s+class=['"]option\\s+(?:primary|secondary)['"]\\s*>[\\s\\S]*?<\\/td>\\s*<td\\s+class=['"]spec['"]\\s*>([\\s\\S]*?)<\\/td>\\s*<\\/tr>`,
     "i",
   );
   const match = pattern.exec(block);
-  if (!match || match[1] === undefined) {
+  if (!match || match[1] === undefined) return null;
+  const decoded = decodeHtmlEntities(match[1].replace(/<[^>]+>/g, " "));
+  return decoded.length > 0 ? decoded : null;
+}
+
+function readSpecCell(block: string, category: string): string {
+  const value = readOptionalSpecCell(block, category);
+  if (value === null) {
     throw new Error(`Missing Weller listing spec cell ${category}`);
   }
-  return decodeHtmlEntities(match[1].replace(/<[^>]+>/g, " "));
+  return value;
 }
 
 function parseListingBlock(block: string): WellerRecord {
@@ -93,6 +103,9 @@ function parseListingBlock(block: string): WellerRecord {
     make: readSpecCell(block, "make"),
     model: readSpecCell(block, "model"),
     vin: readSpecCell(block, "vin-number").toUpperCase(),
+    color: readOptionalSpecCell(block, "exterior-color"),
+    engine: readOptionalSpecCell(block, "engine"),
+    transmission: readOptionalSpecCell(block, "transmission"),
   });
 }
 

@@ -91,7 +91,7 @@ export function wellerSnapshot(records: readonly WellerRecord[]) {
       year,
       make: normalizeCanonicalMake(make),
       model,
-      color: null,
+      color: record.color && usable(record.color) ? record.color : null,
       stockNumber: null,
       imageUrl: record.imageUrl,
       availableDate: parseUsDate(record.dateAdded),
@@ -108,9 +108,12 @@ export function wellerSnapshot(records: readonly WellerRecord[]) {
       detailsUrl: record.url,
       partsUrl: null,
       pricesUrl: null,
-      engine: null,
+      engine: record.engine && usable(record.engine) ? record.engine : null,
       trim: null,
-      transmission: null,
+      transmission:
+        record.transmission && usable(record.transmission)
+          ? record.transmission
+          : null,
     });
   }
 

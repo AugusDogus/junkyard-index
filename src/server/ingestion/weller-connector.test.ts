@@ -122,6 +122,29 @@ describe("weller parser and transform", () => {
     expect(pLast.records[0]?.vin).toBe("1G1AJ08C5DY233663");
   });
 
+  test("parses cards whose VIN spills into options-secondary alongside color, engine, and transmission", () => {
+    const html = `<div class="col-lg-12"><div class="inventory clearfix" data-listing="22463"><a class="inventory" href="https://www.wellerselfserve.com/listings/2c4rdgeg5hr596704/"><img src="https://ik.imagekit.io/rm8xun1iy5t/2C4RDGEG5HR596704/301502_01.jpg" class="preview" width="200" height="150"><div class="listing-info-container"><table class='options-primary'><tr class='listing_category_date-added'><td class='option primary'>Date Added: </td><td class='spec'>12/19/2026</td></tr><tr class='listing_category_year'><td class='option primary'>Year: </td><td class='spec'>2017</td></tr><tr class='listing_category_make'><td class='option primary'>Make: </td><td class='spec'>Dodge</td></tr><tr class='listing_category_model'><td class='option primary'>Model: </td><td class='spec'>CARAVAN </td></tr><tr class='listing_category_transmission'><td class='option primary'>Transmission: </td><td class='spec'>Automatic</td></tr><tr class='listing_category_engine'><td class='option primary'>Engine: </td><td class='spec'>3.6L V-6 DOHC, VVT, regular ,</td></tr></table><table class='options-secondary'><tr class='listing_category_exterior-color'><td class='option secondary'>Exterior Color: </td><td class='spec'>White</td></tr><tr class='listing_category_vin-number'><td class='option secondary'>VIN Number: </td><td class='spec'>2C4RDGEG5HR596704</td></tr></table></div></a></div></div>`;
+    const parsed = parseWellerAjaxPage(JSON.stringify({ content: html, number: 1 }), 1);
+    expect(parsed.records[0]).toMatchObject({
+      id: "22463",
+      vin: "2C4RDGEG5HR596704",
+      dateAdded: "12/19/2026",
+      year: "2017",
+      make: "Dodge",
+      model: "CARAVAN",
+      color: "White",
+      engine: "3.6L V-6 DOHC, VVT, regular ,",
+      transmission: "Automatic",
+    });
+    const snap = wellerSnapshot(parsed.records);
+    expect(snap.vehicles[0]).toMatchObject({
+      vin: "2C4RDGEG5HR596704",
+      color: "White",
+      engine: "3.6L V-6 DOHC, VVT, regular ,",
+      transmission: "Automatic",
+    });
+  });
+
   test("rejects malformed JSON, missing envelope fields, and truncated page counts", () => {
     expect(() => parseWellerAjaxPage("<html>oops</html>", 1)).toThrow(
       /invalid JSON/i,
@@ -145,6 +168,9 @@ describe("weller parser and transform", () => {
       make: "CHEVROLET",
       model: "EQUINOX ",
       vin,
+      color: "White",
+      engine: "2.4L I-4",
+      transmission: "Automatic",
     };
 
     const deduped = wellerSnapshot([
