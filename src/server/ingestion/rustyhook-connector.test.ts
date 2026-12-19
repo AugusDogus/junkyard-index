@@ -272,12 +272,19 @@ test("Rusty Hook requests text/html and defers mid-crawl HTTP 403 while preservi
   expect(accepts).toEqual(["text/html"]);
 
   // Resumed chunk hitting HTTP 403 on page 2 defers with 10m cooldown instead of wiping page 1.
+  const blocked = new Response(
+    "<html><head><title>403 Forbidden</title></head><body><h1>Access Denied</h1><p>Secureserver firewall</p></body></html>",
+    {
+      status: 403,
+      headers: {
+        "content-type": "text/html",
+        server: "Apache",
+        "x-sucuri-id": "12345",
+      },
+    },
+  );
   globalThis.fetch = Object.assign(
-    async () =>
-      new Response("Forbidden", {
-        status: 403,
-        headers: { "content-type": "text/html" },
-      }),
+    async () => blocked,
     { preconnect: wrappedFetch.preconnect },
   );
   const deferred = await Effect.runPromise(
@@ -288,12 +295,50 @@ test("Rusty Hook requests text/html and defers mid-crawl HTTP 403 while preservi
       ),
     ),
   );
+  expect(blocked.body?.locked).toBe(false);
   expect(deferred._tag).toBe("Left");
   if (deferred._tag === "Left") {
     expect(deferred.left).toBeInstanceOf(ProviderNotReadyDeferred);
     expect(
       ProviderChunkClock.cooldownOf(deferred.left as ProviderNotReadyDeferred)?.delayMs,
     ).toBe(10 * 60_000);
+    expect(deferred.left.message).toContain("server=Apache");
+    expect(deferred.left.message).toContain("x-sucuri-id=12345");
+    expect(deferred.left.message).toContain("Access Denied");
+  }
+
+  // Cold-start HTTP 403 stays fail-closed and includes refusal headers and snippet.
+  const coldBlocked = new Response(
+    "<html><body><h1>Forbidden</h1><p>GoDaddy block</p></body></html>",
+    {
+      status: 403,
+      headers: {
+        "content-type": "text/html",
+        server: "Apache",
+        "cf-ray": "abc123-ORD",
+      },
+    },
+  );
+  globalThis.fetch = Object.assign(
+    async () => coldBlocked,
+    { preconnect: wrappedFetch.preconnect },
+  );
+  const coldStart = await Effect.runPromise(
+    Effect.either(
+      streamRustyhookInventoryWithRequestGate(
+        { startCursor: RustyhookCursor.initial, maxPages: 1, onBatch: () => Effect.void },
+        gate,
+      ),
+    ),
+  );
+  expect(coldBlocked.body?.locked).toBe(false);
+  expect(coldStart._tag).toBe("Left");
+  if (coldStart._tag === "Left") {
+    expect(coldStart.left).not.toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(coldStart.left.message).toContain("received 403");
+    expect(coldStart.left.message).toContain("server=Apache");
+    expect(coldStart.left.message).toContain("cf-ray=abc123-ORD");
+    expect(coldStart.left.message).toContain("GoDaddy block");
   }
 
   // Mid-crawl HTTP 403 after advancing 1 page in the same chunk returns paused + PausedChunkWait.

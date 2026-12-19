@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { htmlDiagnosticSummary } from "./html-diagnostics";
 import {
   inventoryHtmlAttribute,
   stripInventoryRawText,
@@ -140,23 +141,40 @@ export function rustyhookText(raw: string): string {
 function document(html: string): string {
   const clean = stripInventoryRawText(html);
   const text = rustyhookText(clean);
-  if (
-    Buffer.byteLength(html) > RUSTYHOOK_MAX_RESPONSE_BYTES ||
-    !/<\/html>\s*$/i.test(clean)
-  )
-    throw new Error("Rusty Hook document is oversized or truncated");
-  if (
+  const oversized = Buffer.byteLength(html) > RUSTYHOOK_MAX_RESPONSE_BYTES;
+  const truncated = !/<\/html>\s*$/i.test(clean);
+  if (oversized || truncated) {
+    const reasons = [
+      ...(oversized ? [`oversized (>${RUSTYHOOK_MAX_RESPONSE_BYTES} bytes)`] : []),
+      ...(truncated ? ["missing closing </html>"] : []),
+    ];
+    throw new Error(
+      `Rusty Hook document is oversized or truncated [${reasons.join("; ")}] (${htmlDiagnosticSummary(html)})`,
+    );
+  }
+  const missingHeader =
     !/Rusty Hook Auto Salvage in Pittsburgh 3015 Mt\. Troy Rd\. Pittsburgh, PA 15212/.test(
       text,
-    ) ||
-    !text.includes("Pittsburgh Yard Loose Parts") ||
-    /727 Perry Hwy|access denied|request rejected|bot verification|checking your browser/i.test(
-      text,
-    )
-  )
-    throw new Error(
-      "Rusty Hook Pittsburgh physical header, donor catalog scope or access content changed",
     );
+  const missingScope = !text.includes("Pittsburgh Yard Loose Parts");
+  const blockedMatch =
+    /727 Perry Hwy|access denied|request rejected|bot verification|checking your browser/i.exec(
+      text,
+    );
+  if (missingHeader || missingScope || blockedMatch !== null) {
+    const reasons = [
+      ...(missingHeader ? ["missing physical header"] : []),
+      ...(missingScope
+        ? ['missing donor catalog scope ("Pittsburgh Yard Loose Parts")']
+        : []),
+      ...(blockedMatch !== null
+        ? [`matched blocked/foreign content (${JSON.stringify(blockedMatch[0])})`]
+        : []),
+    ];
+    throw new Error(
+      `Rusty Hook Pittsburgh physical header, donor catalog scope or access content changed [${reasons.join("; ")}] (${htmlDiagnosticSummary(html)})`,
+    );
+  }
   return clean;
 }
 function anchors(html: string, base: string) {

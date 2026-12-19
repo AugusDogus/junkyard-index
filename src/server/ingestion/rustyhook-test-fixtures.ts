@@ -1,7 +1,8 @@
-export const rustyhookTestHeader = `<title>Rusty Hook Auto Salvage</title><body>
-<div class="Title">Rusty Hook Auto Salvage<p>in Pittsburgh</p>
-<p>3015 Mt. Troy Rd.<br>Pittsburgh, PA 15212</p><p>(412) 657 - 9522 ext. 2</p></div>
-<a href="index.php">Pittsburgh Yard</a><a href="index.php?E=LooseParts">Loose Parts</a>`;
+export const rustyhookTestHeader = `<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd">
+<head><title>Rusty Hook Auto Salvage</title></head><body>
+<div class="Title">Rusty Hook Auto Salvage<br><p class="Title">in Pittsburgh</p>
+<p class="Number">3015 Mt. Troy Rd.<br>Pittsburgh, PA 15212</p><p class="Number">(412) 657 - 9522 ext. 2</p></div>
+<div class="TabBar"><div class="TabButtonSelected"><a href="index.php" class="Selected">Pittsburgh Yard</a></div><div class="TabButton"><a href="index.php?E=LooseParts" class="TabButton">Loose Parts</a></div><div class="TabButton"><a href="http://www.rustyhooktowing.com/SteveTires/" class="TabButton">Used Tires</a></div><div class="TabButton"><a href="index.php?E=Contact" class="TabButton">Contact &amp; Hours</a></div><div class="TabButton"><a href="https://www.google.com/maps/dir//3015+Mt+Troy+Rd,+Pittsburgh,+PA+15212" class="TabButton">Directions</a></div><div class="TabButton"><a href="http://www.rustyhookautosalvage.com/" class="TabButton">Harmony Yard</a></div></div>`;
 
 export const rustyhookTestPosts = Array.from({ length: 26 }, (_, index) => ({
   url: `http://salvage.rustyhooktowing.com/index.php?E=Detail&ID=${25 - index}`,
