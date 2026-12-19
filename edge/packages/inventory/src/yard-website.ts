@@ -164,6 +164,7 @@ const providerWebsites = new Map<string, string>([
   ["budget", "https://budgetupullit.com/"],
   ["ipullupullca", "https://ipullupullcanada.ca/"],
   ["standardupic", "https://standardautowreckers.com/"],
+  ["weller", "https://www.wellerselfserve.com/"],
   ["indianriver", "https://indianriverautosalvage.com/"],
   ["scotts", "https://hondapartsused.com/"],
   ["oem", "https://oemautorecyclers.com/"],

@@ -246,6 +246,10 @@ export const TERMINAL_CURSOR_FIXTURES: {
     terminal:
       '{"source":"standardupic","version":1,"scope":"de67d234","phase":"complete","checksum":"37a2e04a"}',
   },
+  weller: {
+    kind: "wire",
+    terminal: '{"source":"weller","version":1,"phase":"complete"}',
+  },
 };
 
 /** Mid-crawl cursors for sources whose initial cursor is not representative. */

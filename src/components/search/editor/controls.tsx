@@ -93,6 +93,7 @@ const SOURCES = [
   ["budget", "Budget U Pull It"],
   ["ipullupullca", "iPull-uPull Canada"],
   ["standardupic", "Standard Auto Wreckers"],
+  ["weller", "Weller Self Serve"],
   ["pyp", "Pick Your Part"],
   ["pullapart", "Pull-A-Part"],
   ["upullitne", "U Pull-It (NE/IA)"],

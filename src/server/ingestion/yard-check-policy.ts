@@ -128,6 +128,7 @@ export const YARD_CHECK_POLICIES: Readonly<
   budget: live,
   ipullupullca: live,
   standardupic: live,
+  weller: live,
 };
 
 export const YardCheckPolicy = {

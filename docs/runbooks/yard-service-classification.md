@@ -911,6 +911,12 @@ The tests compare this census with exported configured yards, including every Ho
 | --------------- | --------------------------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------- | ---------- |
 | `weberbrothers` | `annville` Weber Brothers Auto (Annville, PA) | `full_service` | modern dismantling facility, warehouse, and several offices ([yard](https://www.weberbrothersauto.com/about-us/)) | high       |
 
+### weller
+
+| Source   | Yard (canonical location code)          | Type           | Evidence                                                                                                              | Confidence |
+| -------- | --------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `weller` | `wyoming` Weller Self Serve (Wyoming, MI) | `self_service` | Dedicated self-service U-Pull yard at 2525 Chicago Dr SW, Wyoming, MI ([yard](https://www.wellerselfserve.com/)) | high       |
+
 ### whitebradstreet
 
 | Source            | Yard (canonical location code)             | Type           | Evidence                                                     | Confidence |
