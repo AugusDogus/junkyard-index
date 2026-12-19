@@ -4,7 +4,11 @@ import type {
   ConnectorChunkAccounting,
   ConnectorChunkStatus,
 } from "./connector-chunk";
-import { ScottsProviderError, fetchScottsPage } from "./scotts-client";
+import {
+  ScottsProviderError,
+  fetchScottsPage,
+  scottsRequestGate,
+} from "./scotts-client";
 import {
   ScottsCursor,
   ScottsCursorSchema,
@@ -228,7 +232,9 @@ export function streamScottsInventoryWithRequestGate<E, R>(
       const url = yield* attempt("next control", () => nextUrl(current));
       // The gate runs after the turn releases the shared lane.
       const page = yield* gate(
-        fetchScottsPage(url).pipe(sharedProviderHostTurn(url)),
+        fetchScottsPage(url, { deferHttp403: current.phase !== "root" }).pipe(
+          sharedProviderHostTurn(url),
+        ),
       ).pipe(ProviderChunkClock.unlessDeferred(summary.pagesProcessed > 0));
       if (Option.isNone(page)) break;
       const raw = page.value;
@@ -284,7 +290,5 @@ export function streamScottsInventoryWithRequestGate<E, R>(
   );
 }
 export function streamScottsInventory<E, R>(options: ScottsOptions<E, R>) {
-  const gate: ProviderRequestGate = (request) =>
-    request.pipe(Effect.ensuring(Effect.sleep("5 seconds")));
-  return streamScottsInventoryWithRequestGate(options, gate);
+  return streamScottsInventoryWithRequestGate(options, scottsRequestGate);
 }

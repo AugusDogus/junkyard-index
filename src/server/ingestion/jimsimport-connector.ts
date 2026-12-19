@@ -59,6 +59,7 @@ export interface JimsimportOptions<E, R> {
   maxPages?: number;
   readPage: (
     url: string,
+    options?: { deferHttp403?: boolean },
   ) => Effect.Effect<string, JimsimportProviderError | ProviderChunkDeferral>;
   /** Pacing around each page's shared host turn, after its lease is released.
    * Saved fixtures need none. */
@@ -213,7 +214,9 @@ export function streamJimsimportInventory<E, R>(
       // The terminal owner re-read is its own turn: the cursor holds
       // owner-closing, so a chunk resumed there completes with one turn.
       // The gate runs after the turn releases the shared lane.
-      const turn = options.readPage(url).pipe(sharedProviderHostTurn(url));
+      const turn = options
+        .readPage(url, { deferHttp403: current.phase !== "owner" })
+        .pipe(sharedProviderHostTurn(url));
       const page = yield* (options.gate ? options.gate(turn) : turn).pipe(
         ProviderChunkClock.unlessDeferred(summary.pagesProcessed > 0),
       );

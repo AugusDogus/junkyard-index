@@ -7,7 +7,11 @@ import type {
   ConnectorChunkAccounting,
   ConnectorChunkStatus,
 } from "./connector-chunk";
-import { CentralProviderError, fetchCentralPage } from "./central-client";
+import {
+  CentralProviderError,
+  centralRequestGate,
+  fetchCentralPage,
+} from "./central-client";
 import {
   CentralCursor,
   CentralCursorSchema,
@@ -281,7 +285,9 @@ export function streamCentralInventoryWithRequestGate<E, R>(
       const url = yield* attempt("next control", () => nextUrl(current));
       // The gate runs after the turn releases the shared lane.
       const page = yield* gate(
-        fetchCentralPage(url).pipe(sharedProviderHostTurn(url)),
+        fetchCentralPage(url, { deferHttp403: current.phase !== "root" }).pipe(
+          sharedProviderHostTurn(url),
+        ),
       ).pipe(ProviderChunkClock.unlessDeferred(summary.pagesProcessed > 0));
       if (Option.isNone(page)) break;
       const raw = page.value;
@@ -337,7 +343,5 @@ export function streamCentralInventoryWithRequestGate<E, R>(
   );
 }
 export function streamCentralInventory<E, R>(options: CentralOptions<E, R>) {
-  const gate: ProviderRequestGate = (request) =>
-    request.pipe(Effect.ensuring(Effect.sleep("1600 millis")));
-  return streamCentralInventoryWithRequestGate(options, gate);
+  return streamCentralInventoryWithRequestGate(options, centralRequestGate);
 }

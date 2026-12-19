@@ -1,5 +1,6 @@
 import { ingestionValidation } from "./ingestion-validation";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
   BeaversCursor,
   BeaversCursorSchema,
@@ -170,10 +171,13 @@ export function streamBeaversInventoryWithRequestGate<E, R>(
       const url: string = yield* attempt("next literal native control", () =>
         beaversNextUrl(current),
       );
-      const response = yield* fetchBeaversPage(url, gate);
+      const response = yield* fetchBeaversPage(url, gate, {
+        deferTransient: true,
+      }).pipe(ProviderChunkClock.unlessDeferred(pagesProcessed > 0));
+      if (Option.isNone(response)) break;
       const next: BeaversProgress = yield* attempt(
         "native transition " + url,
-        () => advanceBeavers(current, response),
+        () => advanceBeavers(current, response.value),
       );
       pagesProcessed++;
       if (next.phase === "closing" && next.closing === next.pages.length) {
@@ -219,7 +223,7 @@ export function streamBeaversInventoryWithRequestGate<E, R>(
       warnings: [],
     };
   }).pipe(
-    Effect.timeoutFail({
+    ProviderChunkClock.deadline({
       duration: "3 minutes",
       onTimeout: () =>
         new BeaversProviderError({
