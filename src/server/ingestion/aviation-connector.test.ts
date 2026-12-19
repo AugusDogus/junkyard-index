@@ -36,6 +36,14 @@ import {
 } from "./durable-source";
 import type { AviationRecord } from "./aviation-parser";
 import { MODEL_CENSUS_DAY_MS } from "./model-census";
+import {
+  AVIATION_MID_CRAWL_403_COOLDOWN,
+  AviationProviderError,
+} from "./aviation-client";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+} from "./provider-chunk-clock";
 import { PausedChunkWait } from "./paused-chunk-wait";
 import { SHARED_LANE_DEFERRAL_COOLDOWN } from "./shared-provider-host";
 import {
@@ -506,9 +514,9 @@ test("Aviation completes a full crawl when every request waits two minutes for a
   expect(native.urls).toHaveLength(9);
 }, 120_000);
 
-test("Aviation's own 1.6 s gate runs after its shared host lease", async () => {
-  // Five sources share URG's AWS lane. A gate inside the lease idled the lane
-  // for 1.6 s after every request on top of its 3.5 s host gap.
+test("Aviation's own 3.5 s gate runs after its shared host lease", async () => {
+  // Five sources share URG's AWS lane. Keeping the 3.5 s client gate outside
+  // the lease matches URG's gap in containers without holding the shared lease.
   transport();
   const chunk = await runWithQueuedHost(
     streamAviationInventory({
@@ -523,8 +531,8 @@ test("Aviation's own 1.6 s gate runs after its shared host lease", async () => {
   const pacing = queuedHostPacing(chunk);
   // The request (instant here) and the 3.5 s gap, in whole test seconds.
   expect(pacing.longestLeaseMs).toBeLessThanOrEqual(4_000);
-  // The gap and the gate still both pass before the source's next request.
-  expect(pacing.shortestGapMs).toBeGreaterThanOrEqual(5_000);
+  // Both the 3.5 s host gap and the 3.5 s client gate pass before the next request.
+  expect(pacing.shortestGapMs).toBeGreaterThanOrEqual(6_500);
 }, 60_000);
 
 test("Aviation confirms a model read with fewer cards than its badge at closing", async () => {
@@ -697,4 +705,130 @@ test("Aviation refused after its chunk advanced returns the checkpoint with the 
     ...SHARED_LANE_DEFERRAL_COOLDOWN,
     retryAfterMs: 600_000,
   });
+});
+
+test("Aviation cold-start HTTP 403 fails closed while mid-crawl /used-parts/ HTTP 403 defers and preserves checkpoints", async () => {
+  const native = transport();
+  const modelUrl = AVIATION_ORIGIN + aviationFixtureModel.path;
+  const blockedHeaders = {
+    "content-type": "text/html",
+    server: "nginx/1.28.3 (Ubuntu)",
+    "wpo-cache-status": "not cached",
+    "x-urg-storage": "LOCAL-GP3",
+  };
+
+  // 1. Cold-start chunk-1 HTTP 403 on contact page fails closed with AviationProviderError.
+  let coldCalls = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      coldCalls += 1;
+      return new Response("<h1>403 Forbidden</h1>", {
+        status: 403,
+        headers: blockedHeaders,
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const coldStart = await Effect.runPromise(
+    Effect.either(
+      streamAviationInventoryWithRequestGate(
+        { maxPages: 4, onBatch: () => Effect.die("unexpected staging") },
+        gate,
+      ),
+    ),
+  );
+  expect(coldCalls).toBe(1);
+  expect(Either.isLeft(coldStart)).toBe(true);
+  if (Either.isLeft(coldStart)) {
+    expect(coldStart.left).toBeInstanceOf(AviationProviderError);
+    expect(coldStart.left).not.toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(coldStart.left.message).toContain("received 403");
+    expect(coldStart.left.message).toContain("x-urg-storage=LOCAL-GP3");
+  }
+
+  // 2. Mid-crawl HTTP 403 on /used-parts/ACURA/ILX pauses and records PausedChunkWait.
+  let midChunkCalls = 0;
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const target =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      midChunkCalls += 1;
+      if (target === modelUrl)
+        return new Response("<h1>403 Forbidden</h1>", {
+          status: 403,
+          headers: blockedHeaders,
+        });
+      const body = native.bodies.get(target);
+      if (body === undefined)
+        throw new Error("Unexpected native request " + target);
+      return new Response(body, {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const { result: partial, wait } = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      PausedChunkWait.bind(
+        streamAviationInventoryWithRequestGate(
+          { maxPages: 8, onBatch: () => Effect.die("unexpected staging") },
+          gate,
+        ),
+      ),
+    ),
+  );
+  // contact, root, parts, makes, make menu succeed (5 pages); model page returns 403.
+  expect(midChunkCalls).toBe(6);
+  expect(partial.status).toBe("paused");
+  expect(partial.pagesProcessed).toBe(5);
+  expect(partial.cursor.phase).toBe("models");
+  expect(wait).not.toBeNull();
+  expect(wait?.cooldown).toEqual({
+    ...AVIATION_MID_CRAWL_403_COOLDOWN,
+    retryAfterMs: 0,
+  });
+  expect(wait?.message).toContain(modelUrl);
+  expect(wait?.message).toContain("x-urg-storage=LOCAL-GP3");
+
+  // 3. Resumed chunk page-1 HTTP 403 on /used-parts/ACURA/ILX propagates ProviderNotReadyDeferred.
+  let resumedCalls = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      resumedCalls += 1;
+      return new Response("<h1>403 Forbidden</h1>", {
+        status: 403,
+        headers: blockedHeaders,
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const resumedDeferred = await Effect.runPromise(
+    Effect.either(
+      streamAviationInventoryWithRequestGate(
+        {
+          startCursor: partial.cursor,
+          maxPages: 8,
+          onBatch: () => Effect.die("unexpected staging"),
+        },
+        gate,
+      ),
+    ),
+  );
+  expect(resumedCalls).toBe(1);
+  expect(Either.isLeft(resumedDeferred)).toBe(true);
+  if (Either.isLeft(resumedDeferred)) {
+    expect(resumedDeferred.left).toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(
+      ProviderChunkClock.cooldownOf(
+        resumedDeferred.left as ProviderNotReadyDeferred,
+      ),
+    ).toEqual({ ...AVIATION_MID_CRAWL_403_COOLDOWN, retryAfterMs: 0 });
+    expect(resumedDeferred.left.message).toContain(modelUrl);
+    expect(resumedDeferred.left.message).toContain("403 Forbidden");
+  }
 });

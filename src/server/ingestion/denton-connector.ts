@@ -44,6 +44,7 @@ export interface DentonOptions<E, R> {
   maxPages?: number;
   readPage: (
     url: string,
+    options?: { deferHttp403?: boolean },
   ) => Effect.Effect<DentonResponse, DentonError | ProviderChunkDeferral>;
   /** Pacing around each GET's shared host turn, after its lease is released.
    * Saved fixtures need none. */
@@ -182,7 +183,9 @@ export function streamDentonInventory<E, R>(options: DentonOptions<E, R>) {
         // A native slash 301 takes its own turn: the cursor holds it as a
         // pending redirect, so either GET advances the chunk.
         // The gate runs after the turn releases the shared lane.
-        const turn = options.readPage(url).pipe(sharedProviderHostTurn(url));
+        const turn = options
+          .readPage(url, { deferHttp403: cursor.requests > 0 })
+          .pipe(sharedProviderHostTurn(url));
         const response = yield* (options.gate ? options.gate(turn) : turn).pipe(
           ProviderChunkClock.unlessDeferred(summary.pagesProcessed > 0),
         );

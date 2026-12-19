@@ -25,7 +25,17 @@ import {
   dentonTestGraph,
   dentonTestVin,
 } from "./denton-test-fixtures";
-import { DENTON_MAX_BODY_BYTES, dentonRequestGate } from "./denton-client";
+import {
+  DENTON_MAX_BODY_BYTES,
+  DENTON_MID_CRAWL_403_COOLDOWN,
+  dentonRequestGate,
+  readDentonPage,
+} from "./denton-client";
+import { PausedChunkWait } from "./paused-chunk-wait";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+} from "./provider-chunk-clock";
 
 async function collect(
   graph: ReturnType<typeof dentonTestGraph>,
@@ -505,7 +515,7 @@ test("Denton keeps advancing when every GET waits two minutes for a shared host 
     // Every chunk returns its checkpoint and releases each lease in time.
     expect(chunk.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
     expect(chunk.turns.every((turn) => turn.releasedAt !== null)).toBe(true);
-    // Denton's own 1.6 s gate runs after the lease, so the lease holds only
+    // Denton's own 3.5 s gate runs after the lease, so the lease holds only
     // the request (instant here) and the 3.5 s host gap, and frees its URG
     // group place sooner.
     expect(queuedHostPacing(chunk).longestLeaseMs).toBeLessThanOrEqual(4_000);
@@ -522,3 +532,138 @@ test("Denton keeps advancing when every GET waits two minutes for a shared host 
   expect(graph.calls).toHaveLength(13);
   expect(batches).toBe(1);
 }, 120_000);
+
+test("Denton cold-start chunk-1 HTTP 403 fails closed while mid-crawl /used-parts/ HTTP 403 defers and preserves checkpoints", async () => {
+  const graph = dentonTestGraph();
+  const blockedModel = "https://dentonauto.com/used-parts/ACURA/MDX0/";
+  const blockedHeaders = {
+    "content-type": "text/html",
+    server: "cloudflare",
+    "cf-ray": "denton-403-ray",
+    "cf-mitigated": "challenge",
+    "cache-provider": "CLOUDWAYS-CACHE-DE",
+  };
+
+  // 1. Cold-start chunk-1 HTTP 403 on opening about-us/ fails closed with DentonError.
+  let coldCalls = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      coldCalls += 1;
+      return new Response("<h1>403 Forbidden</h1>", {
+        status: 403,
+        headers: blockedHeaders,
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const coldStart = await Effect.runPromise(
+    Effect.either(
+      streamDentonInventory({
+        previousAcceptedCount: null,
+        readPage: readDentonPage,
+        maxPages: 4,
+        onBatch: () => Effect.die("unexpected staging"),
+      }),
+    ),
+  );
+  expect(coldCalls).toBe(1);
+  expect(Either.isLeft(coldStart)).toBe(true);
+  if (Either.isLeft(coldStart)) {
+    expect(coldStart.left).not.toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(coldStart.left.message).toContain("received HTTP 403");
+    expect(coldStart.left.message).toContain("server=cloudflare");
+    expect(coldStart.left.message).toContain("cf-ray=denton-403-ray");
+    expect(coldStart.left.message).toContain("cf-mitigated=challenge");
+  }
+
+  // 2. Mid-crawl HTTP 403 on /used-parts/ACURA/MDX0/ after advancing within a
+  // chunk preserves in-chunk progress as paused with PausedChunkWait cooldown.
+  let midChunkCalls = 0;
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const target =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      midChunkCalls += 1;
+      if (target === blockedModel)
+        return new Response("<h1>403 Forbidden</h1>", {
+          status: 403,
+          headers: blockedHeaders,
+        });
+      const body = graph.pages.get(target);
+      if (body === undefined)
+        throw new Error("Unexpected fixture request " + target);
+      return new Response(body, { headers: { "content-type": "text/html" } });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const { result: partial, wait } = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      PausedChunkWait.bind(
+        streamDentonInventory({
+          previousAcceptedCount: null,
+          readPage: readDentonPage,
+          maxPages: 8,
+          onBatch: () => Effect.die("unexpected staging"),
+        }),
+      ),
+    ),
+  );
+  // about, contact, makes, menu, arrivals succeed (5 pages); MDX0 returns 403.
+  expect(midChunkCalls).toBe(6);
+  expect(partial.status).toBe("paused");
+  expect(partial.pagesProcessed).toBe(5);
+  expect(dentonNextUrl(partial.cursor)).toEqual({
+    ok: true,
+    value: blockedModel,
+  });
+  expect(wait).not.toBeNull();
+  expect(wait?.cooldown).toEqual({
+    ...DENTON_MID_CRAWL_403_COOLDOWN,
+    retryAfterMs: 0,
+  });
+  expect(wait?.message).toContain(blockedModel);
+  expect(wait?.message).toContain("server=cloudflare");
+  expect(wait?.message).toContain("cache-provider=CLOUDWAYS-CACHE-DE");
+
+  // 3. Resumed chunk page-1 HTTP 403 on /used-parts/ACURA/MDX0/ propagates
+  // ProviderNotReadyDeferred with the 10-minute cooldown (no in-place retry).
+  let resumedCalls = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      resumedCalls += 1;
+      return new Response("<h1>403 Forbidden</h1>", {
+        status: 403,
+        headers: blockedHeaders,
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const resumedDeferred = await Effect.runPromise(
+    Effect.either(
+      streamDentonInventory({
+        previousAcceptedCount: null,
+        startCursor: partial.cursor,
+        readPage: readDentonPage,
+        maxPages: 8,
+        onBatch: () => Effect.die("unexpected staging"),
+      }),
+    ),
+  );
+  expect(resumedCalls).toBe(1);
+  expect(Either.isLeft(resumedDeferred)).toBe(true);
+  if (Either.isLeft(resumedDeferred)) {
+    expect(resumedDeferred.left).toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(
+      ProviderChunkClock.cooldownOf(
+        resumedDeferred.left as ProviderNotReadyDeferred,
+      ),
+    ).toEqual({ ...DENTON_MID_CRAWL_403_COOLDOWN, retryAfterMs: 0 });
+    expect(resumedDeferred.left.message).toContain(blockedModel);
+    expect(resumedDeferred.left.message).toContain("cf-ray=denton-403-ray");
+    expect(resumedDeferred.left.message).toContain("403 Forbidden");
+  }
+});

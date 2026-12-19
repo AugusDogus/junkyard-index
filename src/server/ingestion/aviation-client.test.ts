@@ -1,9 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
-import { Effect, Fiber, TestClock, TestContext } from "effect";
-import { fetchAviationPage } from "./aviation-client";
+import { Effect, Either, Fiber, TestClock, TestContext } from "effect";
+import {
+  AVIATION_MID_CRAWL_403_COOLDOWN,
+  fetchAviationPage,
+} from "./aviation-client";
 import { ProviderFailure } from "./provider-failure";
 import {
   ProviderChunkClock,
+  ProviderNotReadyDeferred,
   ProviderRefusedDeferred,
 } from "./provider-chunk-clock";
 import { AVIATION_ROOT } from "./aviation-yard-metadata";
@@ -162,3 +166,69 @@ test("an Aviation page whose body stalls past 20 s defers through the shared tim
     retryAfterMs: 0,
   });
 }, 30_000);
+
+test("Aviation HTTP 403 fails closed by default with refusal diagnostics and defers mid-crawl with 10-minute cooldown", async () => {
+  const modelUrl = "https://aviationauto.com/used-parts/ACURA/ILX";
+  const blockedHeaders = {
+    "content-type": "text/html",
+    server: "nginx/1.28.3 (Ubuntu)",
+    "wpo-cache-status": "not cached",
+    "x-urg-storage": "LOCAL-GP3",
+  };
+
+  let calls = 0;
+  const coldResponse = new Response("<h1>403 Forbidden</h1>", {
+    status: 403,
+    headers: blockedHeaders,
+  });
+  globalThis.fetch = Object.assign(
+    async () => {
+      calls++;
+      return coldResponse;
+    },
+    { preconnect: original.preconnect },
+  );
+  const cold = await Effect.runPromise(
+    Effect.either(fetchAviationPage(AVIATION_ROOT)),
+  );
+  expect(calls).toBe(1);
+  expect(coldResponse.body?.locked).toBe(false);
+  expect(Either.isLeft(cold)).toBe(true);
+  if (Either.isLeft(cold)) {
+    expect(cold.left).not.toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(cold.left.message).toContain("received 403");
+    expect(cold.left.message).toContain("server=nginx/1.28.3 (Ubuntu)");
+    expect(cold.left.message).toContain("x-urg-storage=LOCAL-GP3");
+    expect(cold.left.message).toContain("403 Forbidden");
+  }
+
+  calls = 0;
+  const midResponse = new Response("<h1>403 Forbidden</h1>", {
+    status: 403,
+    headers: blockedHeaders,
+  });
+  globalThis.fetch = Object.assign(
+    async () => {
+      calls++;
+      return midResponse;
+    },
+    { preconnect: original.preconnect },
+  );
+  const mid = await Effect.runPromise(
+    Effect.either(fetchAviationPage(modelUrl, { deferHttp403: true })),
+  );
+  expect(calls).toBe(1);
+  expect(midResponse.body?.locked).toBe(false);
+  expect(Either.isLeft(mid)).toBe(true);
+  if (Either.isLeft(mid)) {
+    expect(mid.left).toBeInstanceOf(ProviderNotReadyDeferred);
+    if (!(mid.left instanceof ProviderNotReadyDeferred)) return;
+    expect(ProviderChunkClock.cooldownOf(mid.left)).toEqual({
+      ...AVIATION_MID_CRAWL_403_COOLDOWN,
+      retryAfterMs: 0,
+    });
+    expect(mid.left.message).toContain(modelUrl);
+    expect(mid.left.message).toContain("wpo-cache-status=not cached");
+    expect(mid.left.message).toContain("x-urg-storage=LOCAL-GP3");
+  }
+});
