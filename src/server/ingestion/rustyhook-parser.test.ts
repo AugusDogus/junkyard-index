@@ -65,3 +65,41 @@ test.each([
     expect(() => parseRustyhookCatalog(html, RUSTYHOOK_CATALOG)).toThrow();
   },
 );
+
+test("Rusty Hook reports exact failing document predicates and HTML diagnostics", () => {
+  expect(() =>
+    parseRustyhookCatalog(
+      rustyhookTestCatalog().replace("</html>", ""),
+      RUSTYHOOK_CATALOG,
+    ),
+  ).toThrow(
+    /oversized or truncated \[missing closing <\/html>\] \(bytes=\d+, title="Rusty Hook Auto Salvage", snippet=/,
+  );
+
+  expect(() =>
+    parseRustyhookCatalog(
+      "<html><head><title>Access Denied</title></head><body><h1>Access Denied</h1><p>GoDaddy Website Firewall</p></body></html>",
+      RUSTYHOOK_CATALOG,
+    ),
+  ).toThrow(
+    /physical header, donor catalog scope or access content changed \[missing physical header; missing donor catalog scope \("Pittsburgh Yard Loose Parts"\); matched blocked\/foreign content \("Access Denied"\)\] \(bytes=\d+, title="Access Denied", snippet="Access Denied GoDaddy Website Firewall"\)/,
+  );
+
+  expect(() =>
+    parseRustyhookCatalog(
+      rustyhookTestCatalog().replace("Loose Parts", "Other Parts"),
+      RUSTYHOOK_CATALOG,
+    ),
+  ).toThrow(
+    /\[missing donor catalog scope \("Pittsburgh Yard Loose Parts"\)\] \(bytes=\d+, title="Rusty Hook Auto Salvage"/,
+  );
+
+  expect(() =>
+    parseRustyhookCatalog(
+      rustyhookTestCatalog().replace("3015 Mt. Troy Rd.", "727 Perry Hwy"),
+      RUSTYHOOK_CATALOG,
+    ),
+  ).toThrow(
+    /\[missing physical header; matched blocked\/foreign content \("727 Perry Hwy"\)\]/,
+  );
+});
