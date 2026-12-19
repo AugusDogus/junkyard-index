@@ -107,6 +107,31 @@ test("Cars4Parts adapter rejects redirects, partial bodies, foreign final URLs a
     expect(response.body?.locked).toBe(false);
   }
 });
+test("Cars4Parts adapter includes compact redirect and refusal headers on non-200 responses", async () => {
+  const response = new Response("Found", {
+    status: 302,
+    headers: {
+      location: "https://cars4parts.carzrus1.com/challenge/",
+      server: "LiteSpeed",
+      "cf-ray": "ray-123",
+      "cf-mitigated": "challenge",
+      "x-sucuri-id": "sucuri-9",
+      "x-varnish": "42",
+      "content-type": "text/html; charset=UTF-8",
+    },
+  });
+  stub(async () => response);
+  const result = await Effect.runPromise(
+    Effect.either(readCars4PartsPage(url, direct)),
+  );
+  expect(result._tag).toBe("Left");
+  if (result._tag === "Left") {
+    expect(result.left.message).toContain(
+      "received HTTP302 (location=https://cars4parts.carzrus1.com/challenge/, server=LiteSpeed, cf-ray=ray-123, cf-mitigated=challenge, x-sucuri-id=sucuri-9, x-varnish=42, content-type=text/html; charset=UTF-8)",
+    );
+  }
+  expect(response.body?.locked).toBe(false);
+});
 test("Cars4Parts adapter enforces exact body completion and its 2 MiB streaming cap", async () => {
   for (const response of [
     new Response("short", {

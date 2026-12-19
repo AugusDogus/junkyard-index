@@ -80,7 +80,9 @@ export function cars4partsOne(
   const blocks = cars4partsElements(raw, name, selected);
   const block = blocks[0];
   if (!block || blocks.length !== 1)
-    throw new Error(`Expected one complete native ${name} region`);
+    throw new Error(
+      `Expected one complete native ${name} region (matches=${blocks.length})`,
+    );
   return block;
 }
 export function cars4partsFragment(raw: string) {
