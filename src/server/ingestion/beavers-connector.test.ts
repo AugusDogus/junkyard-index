@@ -1,7 +1,17 @@
 import { afterEach, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Either, Fiber, TestClock, TestContext } from "effect";
+import {
+  BEAVERS_REQUEST_ATTEMPTS,
+  BEAVERS_TRANSIENT_COOLDOWN,
+  BeaversProviderError,
+} from "./beavers-client";
 import { streamBeaversInventoryWithRequestGate } from "./beavers-connector";
 import { BeaversCursor } from "./beavers-cursor";
+import { PausedChunkWait } from "./paused-chunk-wait";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+} from "./provider-chunk-clock";
 import { beaversTestCatalog, beaversTestDetail } from "./beavers-test-fixtures";
 import type { BeaversVehicle } from "./beavers-transform";
 import {
@@ -180,4 +190,126 @@ test("invalid durable chunk sizes and corrupt checkpoints fail before any reques
     ),
   ).rejects.toThrow("checksum");
   expect(requests).toHaveLength(0);
+});
+
+function runOnTestClock<A, E>(effect: Effect.Effect<A, E>) {
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(Effect.either(effect));
+      while (fiber.unsafePoll() === null) {
+        yield* Effect.promise(
+          () => new Promise<void>((resolve) => setImmediate(resolve)),
+        );
+        yield* TestClock.adjust("1 second");
+      }
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+}
+
+test("Beaver's retries transient ECONNRESET mid-crawl, preserves checkpoint on exhausted retries, and keeps 403 fail-closed", async () => {
+  // 1. Mid-chunk exhausted ECONNRESET after page 1 preserves the page-1 checkpoint
+  // as paused and records PausedChunkWait with BEAVERS_TRANSIENT_COOLDOWN.
+  let page2Attempts = 0;
+  globalThis.fetch = Object.assign(
+    async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const page = beaversPage(url);
+      if (page === 1)
+        return new Response(beaversTestCatalog(1), {
+          headers: { "content-type": "text/html" },
+        });
+      if (page === 2) {
+        page2Attempts++;
+        throw new Error(
+          "ECONNRESET: The socket connection was closed unexpectedly.",
+        );
+      }
+      throw new Error("Unexpected request " + url);
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const { result: partialEither, wait } = await PausedChunkWait.around(() =>
+    runOnTestClock(
+      PausedChunkWait.bind(
+        streamBeaversInventoryWithRequestGate(
+          { maxPages: 4, onBatch: () => Effect.die("must not emit") },
+          direct,
+        ),
+      ),
+    ),
+  );
+  expect(page2Attempts).toBe(BEAVERS_REQUEST_ATTEMPTS);
+  expect(Either.isRight(partialEither)).toBe(true);
+  if (Either.isLeft(partialEither)) throw partialEither.left;
+  const partial = partialEither.right;
+  expect(partial.status).toBe("paused");
+  expect(partial.pagesProcessed).toBe(1);
+  expect(partial.cursor.phase).toBe("catalog");
+  expect(wait).not.toBeNull();
+  expect(wait?.cooldown).toEqual({
+    ...BEAVERS_TRANSIENT_COOLDOWN,
+    retryAfterMs: 0,
+  });
+  expect(wait?.message).toContain("ECONNRESET");
+
+  // 2. Exhausted transient timeout on page 1 of a resumed chunk propagates
+  // ProviderNotReadyDeferred with BEAVERS_TRANSIENT_COOLDOWN.
+  let resumedAttempts = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      resumedAttempts++;
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const resumedDeferred = await runOnTestClock(
+    streamBeaversInventoryWithRequestGate(
+      {
+        startCursor: partial.cursor,
+        maxPages: 4,
+        onBatch: () => Effect.die("must not emit"),
+      },
+      direct,
+    ),
+  );
+  expect(resumedAttempts).toBe(BEAVERS_REQUEST_ATTEMPTS);
+  expect(Either.isLeft(resumedDeferred)).toBe(true);
+  if (Either.isLeft(resumedDeferred)) {
+    expect(resumedDeferred.left).toBeInstanceOf(ProviderNotReadyDeferred);
+    if (resumedDeferred.left instanceof ProviderNotReadyDeferred) {
+      expect(ProviderChunkClock.cooldownOf(resumedDeferred.left)).toEqual({
+        ...BEAVERS_TRANSIENT_COOLDOWN,
+        retryAfterMs: 0,
+      });
+    }
+  }
+
+  // 3. Non-transient HTTP 403 mid-crawl stays fail-closed (BeaversProviderError, 1 attempt).
+  let forbiddenAttempts = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      forbiddenAttempts++;
+      return new Response("Access Denied", {
+        status: 403,
+        headers: { "content-type": "text/html" },
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const forbidden = await runOnTestClock(
+    streamBeaversInventoryWithRequestGate(
+      {
+        startCursor: partial.cursor,
+        maxPages: 4,
+        onBatch: () => Effect.die("must not emit"),
+      },
+      direct,
+    ),
+  );
+  expect(forbiddenAttempts).toBe(1);
+  expect(Either.isLeft(forbidden)).toBe(true);
+  if (Either.isLeft(forbidden)) {
+    expect(forbidden.left).toBeInstanceOf(BeaversProviderError);
+  }
 });

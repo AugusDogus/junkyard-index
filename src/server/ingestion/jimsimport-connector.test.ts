@@ -6,9 +6,15 @@ import {
   serializeDurableSourceCursor,
 } from "./durable-source";
 import {
+  JIMSIMPORT_MID_CRAWL_403_COOLDOWN,
   JimsimportProviderError,
   readJimsimportPage,
 } from "./jimsimport-client";
+import { PausedChunkWait } from "./paused-chunk-wait";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+} from "./provider-chunk-clock";
 import {
   streamJimsimportInventory,
   streamJimsimportInventoryFromProvider,
@@ -673,7 +679,7 @@ test("Jim's Import opening tail and closing re-reads complete when every GET wai
       // Every chunk returns its checkpoint and releases each lease in time.
       expect(chunk.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
       expect(chunk.turns.every((turn) => turn.releasedAt !== null)).toBe(true);
-      // Jim's shares URG's AWS lane: its own 2.5 s gate runs after the lease,
+      // Jim's shares URG's AWS lane: its own 3.5 s gate runs after the lease,
       // which holds only the request (instant here) and the 3.5 s host gap.
       expect(queuedHostPacing(chunk).longestLeaseMs).toBeLessThanOrEqual(4_000);
       cursor = JSON.parse(JSON.stringify(result.cursor));
@@ -699,3 +705,132 @@ test("Jim's Import opening tail and closing re-reads complete when every GET wai
   ]);
   expect(emitted).toHaveLength(1);
 }, 120_000);
+
+test("Jim's Import defers mid-crawl HTTP 403 with bounded cooldown and preserves in-chunk checkpoints while keeping cold-start 403 fail-closed", async () => {
+  const blockedHeaders = {
+    server: "nginx/1.28.3 (Ubuntu)",
+    "wpo-cache-status": "not cached",
+    "x-urg-storage": "LOCAL-GP3",
+  };
+  const original = globalThis.fetch;
+  try {
+    // 1. Cold-start HTTP 403 on owner page fails closed with diagnostics.
+    let coldCalls = 0;
+    globalThis.fetch = Object.assign(
+      async () => {
+        coldCalls++;
+        return new Response("<h1>403 Forbidden</h1>", {
+          status: 403,
+          headers: blockedHeaders,
+        });
+      },
+      { preconnect: original.preconnect },
+    );
+    const coldStart = await Effect.runPromise(
+      Effect.either(
+        streamJimsimportInventory({
+          previousUniqueInventory: null,
+          readPage: readJimsimportPage,
+          maxPages: 4,
+          onBatch: () => Effect.die("must not emit"),
+        }),
+      ),
+    );
+    expect(coldCalls).toBe(1);
+    expect(Either.isLeft(coldStart)).toBe(true);
+    if (Either.isLeft(coldStart)) {
+      expect(coldStart.left).not.toBeInstanceOf(ProviderNotReadyDeferred);
+      expect(coldStart.left.message).toContain("received HTTP403");
+      expect(coldStart.left.message).toContain("x-urg-storage=LOCAL-GP3");
+    }
+
+    // 2. Mid-crawl HTTP 403 after advancing within a chunk preserves in-chunk
+    // progress as paused and records PausedChunkWait.
+    let midChunkCalls = 0;
+    globalThis.fetch = Object.assign(
+      async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        midChunkCalls++;
+        if (url === JIMSIMPORT_OWNER)
+          return new Response(jimsimportFixture("owner").body, {
+            headers: { "content-type": "text/html" },
+          });
+        if (url === JIMSIMPORT_CATALOG)
+          return new Response("<h1>403 Forbidden</h1>", {
+            status: 403,
+            headers: blockedHeaders,
+          });
+        throw new Error("Unexpected fixture request " + url);
+      },
+      { preconnect: original.preconnect },
+    );
+    const { result: partial, wait } = await PausedChunkWait.around(() =>
+      Effect.runPromise(
+        PausedChunkWait.bind(
+          streamJimsimportInventory({
+            previousUniqueInventory: null,
+            readPage: readJimsimportPage,
+            maxPages: 4,
+            onBatch: () => Effect.die("must not emit"),
+          }),
+        ),
+      ),
+    );
+    expect(midChunkCalls).toBe(2);
+    expect(partial.status).toBe("paused");
+    expect(partial.pagesProcessed).toBe(1);
+    expect(partial.cursor.phase).toBe("makes");
+    expect(wait).not.toBeNull();
+    expect(wait?.cooldown).toEqual({
+      ...JIMSIMPORT_MID_CRAWL_403_COOLDOWN,
+      retryAfterMs: 0,
+    });
+    expect(wait?.message).toContain("server=nginx/1.28.3 (Ubuntu)");
+    expect(wait?.message).toContain("x-urg-storage=LOCAL-GP3");
+
+    // 3. Mid-crawl HTTP 403 on page 1 of a resumed chunk propagates
+    // ProviderNotReadyDeferred with the 10-minute cooldown.
+    let resumedCalls = 0;
+    globalThis.fetch = Object.assign(
+      async () => {
+        resumedCalls++;
+        return new Response("<h1>403 Forbidden</h1>", {
+          status: 403,
+          headers: blockedHeaders,
+        });
+      },
+      { preconnect: original.preconnect },
+    );
+    const resumed = await Effect.runPromise(
+      Effect.either(
+        streamJimsimportInventory({
+          previousUniqueInventory: null,
+          startCursor: partial.cursor,
+          readPage: readJimsimportPage,
+          maxPages: 4,
+          onBatch: () => Effect.die("must not emit"),
+        }),
+      ),
+    );
+    expect(resumedCalls).toBe(1);
+    expect(Either.isLeft(resumed)).toBe(true);
+    if (Either.isLeft(resumed)) {
+      expect(resumed.left).toBeInstanceOf(ProviderNotReadyDeferred);
+      if (resumed.left instanceof ProviderNotReadyDeferred) {
+        expect(ProviderChunkClock.cooldownOf(resumed.left)).toEqual({
+          ...JIMSIMPORT_MID_CRAWL_403_COOLDOWN,
+          retryAfterMs: 0,
+        });
+      }
+      expect(resumed.left.message).toContain("x-urg-storage=LOCAL-GP3");
+      expect(resumed.left.message).toContain("403 Forbidden");
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});

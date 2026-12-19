@@ -1,6 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect, Either } from "effect";
-import { ProviderTurnDeferred } from "./provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+  ProviderTurnDeferred,
+} from "./provider-chunk-clock";
+import { PausedChunkWait } from "./paused-chunk-wait";
+import { CENTRAL_MID_CRAWL_403_COOLDOWN } from "./central-client";
 import {
   queuedHostPacing,
   runWithQueuedHost,
@@ -221,7 +227,7 @@ const queuedChunk = (startCursor: Cursor, turnWaitMs: number) =>
     { turnWaitMs },
   );
 
-test("Central's own 1.6 s gate runs after its shared host lease", async () => {
+test("Central's own 3.5 s gate runs after its shared host lease", async () => {
   // Several sources share a URG lane. A gate inside the lease idled the lane
   // after every request on top of its 3.5 s host gap.
   fixture();
@@ -239,7 +245,7 @@ test("Central's own 1.6 s gate runs after its shared host lease", async () => {
   // The request (instant here) and the 3.5 s gap, in whole test seconds.
   expect(pacing.longestLeaseMs).toBeLessThanOrEqual(4_000);
   // The gap and the gate still both pass before the source's next request.
-  expect(pacing.shortestGapMs).toBeGreaterThanOrEqual(5_000);
+  expect(pacing.shortestGapMs).toBeGreaterThanOrEqual(7_000);
 }, 60_000);
 
 test("Central keeps advancing when every request waits minutes for a shared host turn", async () => {
@@ -290,3 +296,125 @@ test("a Central chunk without a turn in time is deferred without advancing", asy
   expect(chunk.cancelled).toBe(1);
   expect(requested).toEqual([]);
 }, 60_000);
+
+test("Central defers mid-crawl HTTP 403 with bounded cooldown and preserves in-chunk checkpoints while keeping cold-start 403 fail-closed", async () => {
+  const blockedHeaders = {
+    server: "nginx/1.28.3 (Ubuntu)",
+    "wpo-cache-status": "not cached",
+    "x-urg-storage": "LOCAL-GP3",
+  };
+
+  // 1. Cold-start HTTP 403 on root fails closed with diagnostics.
+  let coldCalls = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      coldCalls++;
+      return new Response("<h1>403 Forbidden</h1>", {
+        status: 403,
+        headers: blockedHeaders,
+      });
+    },
+    { preconnect: original.preconnect },
+  );
+  const coldStart = await Effect.runPromise(
+    Effect.either(
+      streamCentralInventoryWithRequestGate(
+        { maxPages: 4, onBatch: () => Effect.die("must not emit") },
+        gate,
+      ),
+    ),
+  );
+  expect(coldCalls).toBe(1);
+  expect(Either.isLeft(coldStart)).toBe(true);
+  if (Either.isLeft(coldStart)) {
+    expect(coldStart.left).not.toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(coldStart.left.message).toContain("received 403");
+    expect(coldStart.left.message).toContain("x-urg-storage=LOCAL-GP3");
+  }
+
+  // 2. Mid-crawl HTTP 403 after advancing within a chunk preserves progress
+  // as paused and records PausedChunkWait.
+  let midChunkCalls = 0;
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      midChunkCalls++;
+      if (url === CENTRAL_ROOT)
+        return new Response(centralFixtureRoot, {
+          headers: { "content-type": "text/html" },
+        });
+      if (url === CENTRAL_MAKES)
+        return new Response("<h1>403 Forbidden</h1>", {
+          status: 403,
+          headers: blockedHeaders,
+        });
+      throw new Error("Unexpected fixture request " + url);
+    },
+    { preconnect: original.preconnect },
+  );
+  const { result: partial, wait } = await PausedChunkWait.around(() =>
+    Effect.runPromise(
+      PausedChunkWait.bind(
+        streamCentralInventoryWithRequestGate(
+          { maxPages: 4, onBatch: () => Effect.die("must not emit") },
+          gate,
+        ),
+      ),
+    ),
+  );
+  expect(midChunkCalls).toBe(2);
+  expect(partial.status).toBe("paused");
+  expect(partial.pagesProcessed).toBe(1);
+  expect(partial.cursor.phase).toBe("directory");
+  expect(wait).not.toBeNull();
+  expect(wait?.cooldown).toEqual({
+    ...CENTRAL_MID_CRAWL_403_COOLDOWN,
+    retryAfterMs: 0,
+  });
+  expect(wait?.message).toContain("server=nginx/1.28.3 (Ubuntu)");
+  expect(wait?.message).toContain("x-urg-storage=LOCAL-GP3");
+
+  // 3. Mid-crawl HTTP 403 on page 1 of a resumed chunk propagates
+  // ProviderNotReadyDeferred with the 10-minute cooldown.
+  let resumedCalls = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      resumedCalls++;
+      return new Response("<h1>403 Forbidden</h1>", {
+        status: 403,
+        headers: blockedHeaders,
+      });
+    },
+    { preconnect: original.preconnect },
+  );
+  const resumed = await Effect.runPromise(
+    Effect.either(
+      streamCentralInventoryWithRequestGate(
+        {
+          startCursor: partial.cursor,
+          maxPages: 4,
+          onBatch: () => Effect.die("must not emit"),
+        },
+        gate,
+      ),
+    ),
+  );
+  expect(resumedCalls).toBe(1);
+  expect(Either.isLeft(resumed)).toBe(true);
+  if (Either.isLeft(resumed)) {
+    expect(resumed.left).toBeInstanceOf(ProviderNotReadyDeferred);
+    if (resumed.left instanceof ProviderNotReadyDeferred) {
+      expect(ProviderChunkClock.cooldownOf(resumed.left)).toEqual({
+        ...CENTRAL_MID_CRAWL_403_COOLDOWN,
+        retryAfterMs: 0,
+      });
+    }
+    expect(resumed.left.message).toContain("x-urg-storage=LOCAL-GP3");
+    expect(resumed.left.message).toContain("403 Forbidden");
+  }
+});

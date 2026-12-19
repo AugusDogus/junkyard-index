@@ -15,6 +15,7 @@ import {
   fetchProviderBody,
   type ProviderRequestGate,
 } from "./provider-http-client";
+import { readProviderRefusalDiagnostics } from "./provider-refusal-diagnostics";
 import { CALTON_MAKES, CALTON_ROOT, CaltonError } from "./calton-contract";
 import { caltonOwnedUrl } from "./calton-html";
 import { CALTON_YARD } from "./calton-configuration";
@@ -31,105 +32,11 @@ export const CALTON_MID_CRAWL_403_COOLDOWN = {
   doubling: true,
   limitMs: 60 * 60_000,
 } as const satisfies DeferralCooldown;
-const NON_200_DIAGNOSTIC_HEADERS = [
-  "server",
-  "cf-ray",
-  "cf-mitigated",
-  "wpo-cache-status",
-  "x-urg-storage",
-] as const;
-const NON_200_SNIPPET_MAX_BYTES = 1_024;
-const NON_200_SNIPPET_MAX_CHARS = 180;
-const NON_200_SNIPPET_TIMEOUT_MS = 2_000;
 const serial = Effect.runSync(Effect.makeSemaphore(1));
 export const caltonRequestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(
     request.pipe(Effect.ensuring(Effect.sleep(CALTON_REQUEST_GAP_MS))),
   );
-
-function sanitizeDiagnosticSnippet(raw: string): string {
-  return raw
-    .replace(
-      /<!--[\s\S]*?-->|<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
-      " ",
-    )
-    .replace(/<[^>]*>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, NON_200_SNIPPET_MAX_CHARS);
-}
-
-/** Collect compact header and body-prefix diagnostics for a refused response,
- * then cancel and unlock its stream so the connection is always released. */
-async function readCaltonRefusalDiagnostics(
-  response: Response,
-  signal: AbortSignal,
-): Promise<{ diagnostics: string; cancelError: unknown }> {
-  const parts: string[] = [];
-  for (const name of NON_200_DIAGNOSTIC_HEADERS) {
-    const value = response.headers.get(name)?.trim();
-    if (value) parts.push(`${name}=${value}`);
-  }
-  const body = response.body;
-  let cancelError: unknown = null;
-  if (body) {
-    const reader = body.getReader();
-    let done = false;
-    let aborted = signal.aborted;
-    const onAbort = () => {
-      aborted = true;
-      void reader.cancel().catch(() => undefined);
-    };
-    const timer = setTimeout(onAbort, NON_200_SNIPPET_TIMEOUT_MS);
-    signal.addEventListener("abort", onAbort, { once: true });
-    try {
-      if (!aborted) {
-        const chunks: Uint8Array[] = [];
-        let length = 0;
-        while (!aborted && length < NON_200_SNIPPET_MAX_BYTES) {
-          const next = await reader.read();
-          if (next.done) {
-            done = true;
-            break;
-          }
-          chunks.push(next.value);
-          length += next.value.byteLength;
-        }
-        if (length > 0) {
-          const bytes = new Uint8Array(length);
-          let offset = 0;
-          for (const chunk of chunks) {
-            bytes.set(chunk, offset);
-            offset += chunk.byteLength;
-          }
-          const snippet = sanitizeDiagnosticSnippet(
-            new TextDecoder().decode(
-              bytes.subarray(0, NON_200_SNIPPET_MAX_BYTES),
-            ),
-          );
-          if (snippet.length > 0)
-            parts.push(`snippet=${JSON.stringify(snippet)}`);
-        }
-      }
-    } catch {
-      // Never mask the original HTTP refusal when reading a diagnostic prefix fails.
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
-      try {
-        if (!done) await reader.cancel();
-      } catch (cause) {
-        cancelError = cause;
-      } finally {
-        reader.releaseLock();
-      }
-    }
-  }
-  return {
-    diagnostics: parts.length > 0 ? ` (${parts.join(", ")})` : "",
-    cancelError,
-  };
-}
 
 /** Owned complete HTML only: a refused envelope captures diagnostics and cancels its unread body. */
 async function document(
@@ -139,7 +46,7 @@ async function document(
   deferHttp403 = false,
 ): Promise<string> {
   if (response.status === 403 && deferHttp403) {
-    const { diagnostics } = await readCaltonRefusalDiagnostics(
+    const { diagnostics } = await readProviderRefusalDiagnostics(
       response,
       signal,
     );
@@ -160,7 +67,7 @@ async function document(
       ?.trim()
       .toLowerCase() !== "text/html"
   ) {
-    const { diagnostics, cancelError } = await readCaltonRefusalDiagnostics(
+    const { diagnostics, cancelError } = await readProviderRefusalDiagnostics(
       response,
       signal,
     );

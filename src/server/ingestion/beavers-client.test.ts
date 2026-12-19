@@ -1,12 +1,39 @@
 import { afterEach, expect, test } from "bun:test";
-import { Clock, Effect, Fiber, TestClock, TestContext } from "effect";
+import { Clock, Effect, Either, Fiber, TestClock, TestContext } from "effect";
 import {
   BEAVERS_MAX_RESPONSE_BYTES,
+  BEAVERS_REQUEST_ATTEMPTS,
+  BEAVERS_TRANSIENT_COOLDOWN,
+  BeaversProviderError,
   beaversRequestGate,
   fetchBeaversPage,
 } from "./beavers-client";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+  ProviderTurnDeferred,
+} from "./provider-chunk-clock";
 import { BEAVERS_CATALOG, beaversDetailUrl } from "./beavers-yard-metadata";
 import { beaversTestRecord } from "./beavers-test-fixtures";
+
+function onTestClock<A, E>(
+  effect: Effect.Effect<A, E>,
+  tick: (ms: number) => void = () => undefined,
+) {
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(Effect.either(effect));
+      while (fiber.unsafePoll() === null) {
+        yield* Effect.promise(
+          () => new Promise<void>((resolve) => setImmediate(resolve)),
+        );
+        tick((yield* Clock.currentTimeMillis) + 1000);
+        yield* TestClock.adjust("1 second");
+      }
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+}
 
 const originalFetch = globalThis.fetch;
 const direct = <A, E, R>(request: Effect.Effect<A, E, R>) => request;
@@ -137,29 +164,145 @@ test("wrong resolved origins and unknown network failures stop without retry", a
     expect(calls).toBe(1);
   }
 });
-test("combined request/body deadline cancels a stalled reader and releases its lock", async () => {
-  let canceled = false;
-  const response = new Response(
-    new ReadableStream<Uint8Array>({
-      cancel() {
-        canceled = true;
-      },
-    }),
-    { headers: { "content-type": "text/html" } },
-  );
-  stub(async () => response);
-  const result = await Effect.runPromise(
-    Effect.gen(function* () {
-      const fiber = yield* Effect.fork(
-        fetchBeaversPage(BEAVERS_CATALOG, direct),
-      );
-      yield* TestClock.adjust("25 seconds");
-      return yield* Effect.either(Fiber.join(fiber));
-    }).pipe(Effect.provide(TestContext.TestContext)),
-  );
+test("combined request/body deadline cancels each stalled reader across bounded retries and releases its lock", async () => {
+  let canceled = 0;
+  const responses: Response[] = [];
+  stub(async () => {
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        cancel() {
+          canceled++;
+        },
+      }),
+      { headers: { "content-type": "text/html" } },
+    );
+    responses.push(response);
+    return response;
+  });
+  const result = await onTestClock(fetchBeaversPage(BEAVERS_CATALOG, direct));
   expect(result._tag).toBe("Left");
-  expect(canceled).toBe(true);
-  expect(response.body?.locked).toBe(false);
+  expect(responses).toHaveLength(BEAVERS_REQUEST_ATTEMPTS);
+  expect(canceled).toBe(BEAVERS_REQUEST_ATTEMPTS);
+  expect(responses.every((response) => response.body?.locked === false)).toBe(
+    true,
+  );
+});
+test("transient socket, timeout and 502/503/504 errors retry with bounded backoff and accept recovery", async () => {
+  const transientCauses: (() => Promise<Response>)[] = [
+    async () => {
+      throw Object.assign(
+        new Error(
+          "ECONNRESET: The socket connection was closed unexpectedly.",
+        ),
+        { code: "ECONNRESET" },
+      );
+    },
+    async () => {
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    },
+    async () => {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    },
+    async () => {
+      throw Object.assign(new Error("connect ETIMEDOUT"), {
+        code: "ETIMEDOUT",
+      });
+    },
+    async () => new Response("bad gateway", { status: 502 }),
+    async () => new Response("unavailable", { status: 503 }),
+    async () => new Response("gateway timeout", { status: 504 }),
+  ];
+  for (const failOnce of transientCauses) {
+    const sent: number[] = [];
+    let now = 0;
+    stub(async () => {
+      const index = sent.length;
+      sent.push(now);
+      if (index < 2) return failOnce();
+      return new Response("<html><body>recovered</body></html>", {
+        headers: { "content-type": "text/html" },
+      });
+    });
+    const result = await onTestClock(
+      fetchBeaversPage(BEAVERS_CATALOG, direct, { deferTransient: true }),
+      (ms) => {
+        now = ms;
+      },
+    );
+    expect(result).toEqual(
+      Either.right({
+        kind: "html",
+        body: "<html><body>recovered</body></html>",
+      }),
+    );
+    expect(sent).toEqual([0, 2_000, 6_000]);
+  }
+});
+test("exhausted transient retries defer with bounded cooldown when enabled while non-transient errors stay fail-closed", async () => {
+  let calls = 0;
+  stub(async () => {
+    calls++;
+    throw new Error(
+      "ECONNRESET: The socket connection was closed unexpectedly.",
+    );
+  });
+  const deferred = await onTestClock(
+    fetchBeaversPage(BEAVERS_CATALOG, direct, { deferTransient: true }),
+  );
+  expect(calls).toBe(BEAVERS_REQUEST_ATTEMPTS);
+  expect(Either.isLeft(deferred)).toBe(true);
+  if (Either.isLeft(deferred)) {
+    expect(deferred.left).toBeInstanceOf(ProviderNotReadyDeferred);
+    if (deferred.left instanceof ProviderNotReadyDeferred) {
+      expect(ProviderChunkClock.cooldownOf(deferred.left)).toEqual({
+        ...BEAVERS_TRANSIENT_COOLDOWN,
+        retryAfterMs: 0,
+      });
+    }
+    expect(deferred.left.message).toContain("ECONNRESET");
+  }
+
+  // Non-transient HTTP 403 stays fail-closed without retry even when deferTransient is enabled.
+  let forbiddenCalls = 0;
+  stub(async () => {
+    forbiddenCalls++;
+    return new Response("forbidden", {
+      status: 403,
+      headers: { "content-type": "text/html" },
+    });
+  });
+  const forbidden = await onTestClock(
+    fetchBeaversPage(BEAVERS_CATALOG, direct, { deferTransient: true }),
+  );
+  expect(forbiddenCalls).toBe(1);
+  expect(Either.isLeft(forbidden)).toBe(true);
+  if (Either.isLeft(forbidden)) {
+    expect(forbidden.left).toBeInstanceOf(BeaversProviderError);
+  }
+});
+test("Beaver's sends no retry attempt that would outlast the chunk's work allowance", async () => {
+  let calls = 0;
+  stub(async () => {
+    calls++;
+    return new Response("<html><body>late</body></html>", {
+      headers: { "content-type": "text/html" },
+    });
+  });
+  const result = await onTestClock(
+    Effect.sleep("155 seconds").pipe(
+      Effect.andThen(
+        fetchBeaversPage(BEAVERS_CATALOG, direct, { deferTransient: true }),
+      ),
+      ProviderChunkClock.deadline({
+        duration: "3 minutes",
+        onTimeout: () => new Error("work deadline"),
+      }),
+    ),
+  );
+  expect(Either.isLeft(result) && result.left).toBeInstanceOf(
+    ProviderTurnDeferred,
+  );
+  expect(calls).toBe(0);
 });
 test("native request gate serializes callers with a 1.6 second gap", async () => {
   const starts: number[] = [];

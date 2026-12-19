@@ -1,5 +1,11 @@
-import { Data, Effect } from "effect";
+import { Data, Duration, Effect, Either } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+  type DeferralCooldown,
+  type ProviderTurnDeferred,
+} from "./provider-chunk-clock";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
   BEAVERS_ORIGIN,
@@ -19,11 +25,76 @@ export type BeaversResponse =
   | { kind: "redirect"; url: string }
   | { kind: "html"; body: string };
 export const BEAVERS_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+export const BEAVERS_REQUEST_GAP_MS = 1_600;
+export const BEAVERS_REQUEST_TIMEOUT_MS = 30_000;
+export const BEAVERS_REQUEST_ATTEMPTS = 3;
+export const BEAVERS_RETRY_BASE_DELAY_MS = 2_000;
+export const BEAVERS_TRANSIENT_COOLDOWN = {
+  delayMs: 5 * 60_000,
+  doubling: true,
+  limitMs: 30 * 60_000,
+} as const satisfies DeferralCooldown;
+const BEAVERS_ABORT_BACKSTOP_MS = 5_000;
+const BEAVERS_ATTEMPT_WORK_MS =
+  BEAVERS_REQUEST_TIMEOUT_MS + BEAVERS_REQUEST_GAP_MS + 5_000;
+const BEAVERS_TRANSIENT_STATUSES = new Set([502, 503, 504]);
+const BEAVERS_TRANSIENT_CODES = new Set([
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ECONNREFUSED",
+  "EPIPE",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "EHOSTUNREACH",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "ConnectionRefused",
+  "FailedToOpenSocket",
+]);
+const BEAVERS_TRANSIENT_MESSAGE_RE =
+  /\b(?:ECONNRESET|ETIMEDOUT|ECONNREFUSED|EPIPE|EAI_AGAIN)\b|socket connection was closed unexpectedly|the operation timed out|fetch failed|terminated/i;
+
 const serial = Effect.runSync(Effect.makeSemaphore(1));
 export const beaversRequestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(
-    request.pipe(Effect.ensuring(Effect.sleep("1600 millis"))),
+    request.pipe(Effect.ensuring(Effect.sleep(BEAVERS_REQUEST_GAP_MS))),
   );
+
+class BeaversStatusRefusal extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+class BeaversTimeoutError extends Error {}
+
+function isTransientBeaversCause(cause: unknown, depth = 0): boolean {
+  if (depth > 4 || cause === null || cause === undefined) return false;
+  if (cause instanceof BeaversTimeoutError) return true;
+  if (cause instanceof BeaversStatusRefusal)
+    return BEAVERS_TRANSIENT_STATUSES.has(cause.status);
+  if (
+    cause instanceof DOMException &&
+    (cause.name === "TimeoutError" || cause.name === "AbortError")
+  )
+    return true;
+  if (cause instanceof Error) {
+    if (cause.name === "TimeoutError" || cause.name === "AbortError")
+      return true;
+    const code = "code" in cause ? cause.code : undefined;
+    if (typeof code === "string" && BEAVERS_TRANSIENT_CODES.has(code))
+      return true;
+    if (BEAVERS_TRANSIENT_MESSAGE_RE.test(cause.message)) return true;
+    if ("cause" in cause && cause.cause !== undefined)
+      return isTransientBeaversCause(cause.cause, depth + 1);
+  }
+  return false;
+}
 
 async function document(
   url: string,
@@ -47,7 +118,8 @@ async function document(
       ?.trim()
       .toLowerCase() !== "text/html"
   ) {
-    const failure = new Error(
+    const failure = new BeaversStatusRefusal(
+      response.status,
       `Expected complete native HTTP ${route ? 302 : 200} HTML, received ${response.status}`,
     );
     try {
@@ -83,7 +155,15 @@ async function document(
     ),
   };
 }
-export function fetchBeaversPage(url: string, gate: ProviderRequestGate) {
+export function fetchBeaversPage(
+  url: string,
+  gate: ProviderRequestGate,
+  options: { deferTransient?: boolean } = {},
+): Effect.Effect<
+  BeaversResponse,
+  BeaversProviderError | ProviderNotReadyDeferred | ProviderTurnDeferred
+> {
+  const { deferTransient = false } = options;
   const route = beaversDonorId(url, "route");
   if (beaversPage(url) === null && !route && !beaversDonorId(url, "detail"))
     return Effect.fail(
@@ -92,10 +172,12 @@ export function fetchBeaversPage(url: string, gate: ProviderRequestGate) {
         cause: "Request is outside the published tenant 503 inventory",
       }),
     );
-  return gate(
+  const singleAttempt = gate(
     Effect.suspend(() => {
       const lifetime = new AbortController();
-      const deadline = AbortSignal.timeout(25_000);
+      const deadline = AbortSignal.timeout(
+        BEAVERS_REQUEST_TIMEOUT_MS + BEAVERS_ABORT_BACKSTOP_MS,
+      );
       let pending: Promise<BeaversResponse> | null = null;
       return Effect.tryPromise({
         try: (interrupted) => {
@@ -119,17 +201,44 @@ export function fetchBeaversPage(url: string, gate: ProviderRequestGate) {
           }),
         ),
         Effect.timeoutFail({
-          duration: "25 seconds",
+          duration: Duration.millis(BEAVERS_REQUEST_TIMEOUT_MS),
           onTimeout: () =>
-            new Error(
-              "Beaver's combined request/body deadline exceeded 25 seconds",
+            new BeaversTimeoutError(
+              `Beaver's combined request/body deadline exceeded ${BEAVERS_REQUEST_TIMEOUT_MS / 1_000} seconds`,
             ),
         }),
       );
     }),
-  ).pipe(
-    Effect.mapError(
-      (cause) => new BeaversProviderError({ operation: url, cause }),
-    ),
   );
+
+  return Effect.gen(function* () {
+    for (let attempt = 1; ; attempt++) {
+      const backoffMs =
+        attempt === 1 ? 0 : BEAVERS_RETRY_BASE_DELAY_MS * 2 ** (attempt - 2);
+      if (
+        !(yield* ProviderChunkClock.workFits(
+          backoffMs + BEAVERS_ATTEMPT_WORK_MS,
+        ))
+      )
+        return yield* Effect.flip(
+          ProviderChunkClock.deferred("Beaver's", "allowance"),
+        );
+      if (backoffMs > 0) yield* Effect.sleep(backoffMs);
+      const outcome = yield* Effect.either(singleAttempt);
+      if (Either.isRight(outcome)) return outcome.right;
+      const cause = outcome.left;
+      if (!isTransientBeaversCause(cause))
+        return yield* new BeaversProviderError({ operation: url, cause });
+      if (attempt < BEAVERS_REQUEST_ATTEMPTS) continue;
+      if (deferTransient) {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        return yield* new ProviderNotReadyDeferred({
+          provider: "Beaver's " + url,
+          detail: `Transient network/origin error after ${BEAVERS_REQUEST_ATTEMPTS} attempts (${detail}); backing off before resuming the last validated checkpoint.`,
+          cooldown: BEAVERS_TRANSIENT_COOLDOWN,
+        });
+      }
+      return yield* new BeaversProviderError({ operation: url, cause });
+    }
+  });
 }

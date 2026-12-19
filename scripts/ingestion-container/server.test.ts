@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { INGESTION_SOURCES } from "../../src/lib/ingestion-source";
+import { BEAVERS_TRANSIENT_COOLDOWN } from "../../src/server/ingestion/beavers-client";
 import { CALTON_MID_CRAWL_403_COOLDOWN } from "../../src/server/ingestion/calton-client";
+import { CENTRAL_MID_CRAWL_403_COOLDOWN } from "../../src/server/ingestion/central-client";
+import { JIMSIMPORT_MID_CRAWL_403_COOLDOWN } from "../../src/server/ingestion/jimsimport-client";
+import { SCOTTS_MID_CRAWL_403_COOLDOWN } from "../../src/server/ingestion/scotts-client";
 import { IngestionSnapshotStore } from "../../src/server/ingestion/ingestion-snapshot-store";
 import {
   ProviderChunkClock,
@@ -666,3 +670,112 @@ test("Calton mid-crawl HTTP 403 ProviderNotReadyDeferred pauses with 10-minute c
   expect(body.errors[0]).toContain("x-urg-storage=LOCAL-GP3");
   expect(body.errors[0]).toContain("403 Forbidden");
 });
+
+test("Beaver's transient ProviderNotReadyDeferred pauses with 5-minute cooldown instead of HTTP 500", async () => {
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: async () => {
+      throw new ProviderNotReadyDeferred({
+        provider:
+          "Beaver's https://beaversgarage.hollanderstores.com/VehicleDealerShowParts/503/72768712",
+        detail:
+          "Transient network/origin error after 3 attempts (ECONNRESET: The socket connection was closed unexpectedly.); backing off before resuming the last validated checkpoint.",
+        cooldown: BEAVERS_TRANSIENT_COOLDOWN,
+      });
+    },
+  });
+
+  const res = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "beavers",
+        day: "2026-12-19",
+        runId: "beavers-econnreset",
+      }),
+    }),
+  );
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as {
+    source: string;
+    status: string;
+    terminal: boolean;
+    retryAfterMs?: number;
+    errors: string[];
+  };
+  expect(body.source).toBe("beavers");
+  expect(body.status).toBe("paused");
+  expect(body.terminal).toBe(false);
+  expect(body.retryAfterMs).toBe(5 * 60_000);
+  expect(body.errors).toHaveLength(1);
+  expect(body.errors[0]).toContain("ECONNRESET");
+});
+
+test.each([
+  {
+    source: "jimsimport" as const,
+    provider: "Jim's Import https://jimsimport.com/used-parts/HYUNDAI/TIBURON",
+    cooldown: JIMSIMPORT_MID_CRAWL_403_COOLDOWN,
+  },
+  {
+    source: "central" as const,
+    provider: "Central https://centralautoliq.com/used-parts/NISSAN/PATHFINDER",
+    cooldown: CENTRAL_MID_CRAWL_403_COOLDOWN,
+  },
+  {
+    source: "scotts" as const,
+    provider: "Scotts https://hondapartsused.com/used-parts/CHEVROLET/MALIBU",
+    cooldown: SCOTTS_MID_CRAWL_403_COOLDOWN,
+  },
+])(
+  "$source mid-crawl HTTP 403 ProviderNotReadyDeferred pauses with 10-minute cooldown and diagnostics instead of HTTP 500",
+  async ({ source, provider, cooldown }) => {
+    const handler = createIngestionContainerHandler({
+      secret: "test-secret",
+      fetcher: async () => {
+        throw new ProviderNotReadyDeferred({
+          provider,
+          detail:
+            'HTTP 403 mid-crawl rate limit or temporary refusal (server=nginx/1.28.3 (Ubuntu), x-urg-storage=LOCAL-GP3, x-amzn-errortype=AccessDeniedException, snippet="403 Forbidden"); backing off before resuming the last validated checkpoint.',
+          cooldown,
+        });
+      },
+    });
+
+    const res = await handler(
+      new Request("http://container/crawl/chunk", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-secret",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          source,
+          day: "2026-12-19",
+          runId: `${source}-403`,
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      source: string;
+      status: string;
+      terminal: boolean;
+      retryAfterMs?: number;
+      errors: string[];
+    };
+    expect(body.source).toBe(source);
+    expect(body.status).toBe("paused");
+    expect(body.terminal).toBe(false);
+    expect(body.retryAfterMs).toBe(10 * 60_000);
+    expect(body.errors).toHaveLength(1);
+    expect(body.errors[0]).toContain("server=nginx/1.28.3 (Ubuntu)");
+    expect(body.errors[0]).toContain("x-urg-storage=LOCAL-GP3");
+    expect(body.errors[0]).toContain("x-amzn-errortype=AccessDeniedException");
+    expect(body.errors[0]).toContain("403 Forbidden");
+  },
+);
