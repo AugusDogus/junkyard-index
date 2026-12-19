@@ -5,7 +5,7 @@ import { adopt } from "alchemy/AdoptPolicy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { retain } from "alchemy/RemovalPolicy";
 import { Stage } from "alchemy/Stage";
-import { Config, Effect, Option, Schema, Stream } from "effect";
+import { Config, Effect, Option, Stream } from "effect";
 
 import RehearsalLive, { dnsRehearsalHostname, DnsRehearsal } from "./src/dns-rehearsal.ts";
 import { stackState } from "./alchemy.state.ts";
@@ -13,27 +13,27 @@ import { Api } from "./src/infrastructure/api-worker.ts";
 import { Marketing } from "./src/infrastructure/marketing-worker.ts";
 
 const site = "junkyardindex.com";
-const vercelOrigin = "172165563a0f1835.vercel-dns-017.com";
-const owner = Config.schema(Schema.Literals(["vercel", "cloudflare"]), "JUNKYARD_DNS_OWNER");
+const wwwSite = `www.${site}`;
+const workerOrigin = "100::";
 const universalSsl = Config.Boolean("JUNKYARD_UNIVERSAL_SSL");
 
-const existingApex = Effect.fnUntraced(function* (zoneId: string) {
+const existingWorkerRecord = Effect.fnUntraced(function* (zoneId: string, hostname: string) {
   const records = yield* dns.listRecords
-    .items({ zoneId, name: { exact: site } })
+    .items({ zoneId, name: { exact: hostname } })
     .pipe(Stream.runCollect, Effect.orDie);
 
   const traffic = Array.from(records).filter(
     (record) =>
-      record.name === site &&
+      record.name === hostname &&
       (record.type === "A" || record.type === "AAAA" || record.type === "CNAME"),
   );
 
   const [record] = traffic;
 
-  if (traffic.length !== 1 || record?.type !== "CNAME" || record.content !== vercelOrigin)
+  if (traffic.length !== 1 || record?.type !== "AAAA" || record.content !== workerOrigin)
     return yield* Effect.die(
       new Error(
-        `Expected one apex CNAME to ${vercelOrigin} in ${site}. Check the Cloudflare DNS record before running the ingress stack.`,
+        `Expected one proxied AAAA record to ${workerOrigin} for ${hostname}. Check the Cloudflare DNS record before running the ingress stack.`,
       ),
     );
 
@@ -47,16 +47,33 @@ const requireEdgeCertificate = Effect.fnUntraced(function* (zoneId: string, host
     (pack) =>
       pack.status === "active" &&
       (pack.hosts?.includes(hostname) ||
-        (hostname === dnsRehearsalHostname && pack.hosts?.includes(`*.${site}`))),
+        (hostname.endsWith(`.${site}`) && pack.hosts?.includes(`*.${site}`))),
   );
 
   if (!coversHost)
     return yield* Effect.die(
       new Error(
-        `No active Cloudflare edge certificate covers ${hostname}. Keep its CNAME DNS-only until Cloudflare has issued and deployed the certificate.`,
+        `No active Cloudflare edge certificate covers ${hostname}. Wait for Cloudflare to issue and deploy the certificate.`,
       ),
     );
 });
+
+const recordMetadata = (
+  record:
+    | {
+        readonly comment?: string | null | undefined;
+        readonly tags?: ReadonlyArray<string> | null | undefined;
+      }
+    | undefined,
+): Pick<Cloudflare.DNS.RecordProps, "comment" | "tags"> => {
+  const metadata: Pick<Cloudflare.DNS.RecordProps, "comment" | "tags"> = {};
+
+  if (record?.comment != null) metadata.comment = record.comment;
+
+  if (record?.tags != null) metadata.tags = [...record.tags];
+
+  return metadata;
+};
 
 const manageUniversalSsl = Effect.fnUntraced(function* (zoneId: string) {
   const enabled = yield* universalSsl;
@@ -99,12 +116,12 @@ export default Alchemy.Stack(
 
     if (stage === "certificates") return yield* manageUniversalSsl(zone.id);
 
-    const proxied = (yield* owner) === "cloudflare";
     const name = stage === "production" ? site : dnsRehearsalHostname;
 
-    if (proxied) yield* requireEdgeCertificate(zone.id, name);
+    yield* requireEdgeCertificate(zone.id, name);
 
-    const existing = stage === "production" ? yield* existingApex(zone.id) : undefined;
+    const existing =
+      stage === "production" ? yield* existingWorkerRecord(zone.id, site) : undefined;
 
     const worker =
       stage === "production"
@@ -120,7 +137,25 @@ export default Alchemy.Stack(
       script: worker.workerName,
     });
 
+    const dnsRecord = Cloudflare.DNS.Record("IngressRecord", {
+      zoneId: route.zoneId,
+      zoneName: site,
+      name,
+      type: "AAAA",
+      content: workerOrigin,
+      proxied: true,
+      ttl: "1",
+      ...recordMetadata(existing),
+    });
+
+    const record =
+      stage === "production" ? yield* dnsRecord.pipe(adopt(), retain()) : yield* dnsRecord;
+
     if (stage === "production") {
+      yield* requireEdgeCertificate(zone.id, wwwSite);
+
+      const existingWww = yield* existingWorkerRecord(zone.id, wwwSite);
+
       const apiWorker = yield* Cloudflare.Worker.ref(Api.LogicalId, {
         stack: "junkyard-index-rewrite",
         stage: "production",
@@ -131,27 +166,33 @@ export default Alchemy.Stack(
         pattern: `https://${name}/api/yard-photos/*`,
         script: apiWorker.workerName,
       });
+
+      const wwwRoute = yield* Cloudflare.Workers.WorkerRoute("WwwRoute", {
+        zoneId: zone.id,
+        pattern: `${wwwSite}/*`,
+        script: worker.workerName,
+      });
+
+      const wwwRecord = yield* Cloudflare.DNS.Record("WwwRecord", {
+        zoneId: wwwRoute.zoneId,
+        zoneName: site,
+        name: wwwSite,
+        type: "AAAA",
+        content: workerOrigin,
+        proxied: true,
+        ttl: "1",
+        ...recordMetadata(existingWww),
+      }).pipe(adopt(), retain());
+
+      return {
+        hostname: record.name,
+        recordId: record.recordId,
+        routeId: route.routeId,
+        wwwHostname: wwwRecord.name,
+        wwwRecordId: wwwRecord.recordId,
+        wwwRouteId: wwwRoute.routeId,
+      };
     }
-
-    const metadata: Pick<Cloudflare.DNS.RecordProps, "comment" | "tags"> = {};
-
-    if (existing?.comment != null) metadata.comment = existing.comment;
-
-    if (existing?.tags != null) metadata.tags = existing.tags;
-
-    const dnsRecord = Cloudflare.DNS.Record("IngressRecord", {
-      zoneId: route.zoneId,
-      zoneName: site,
-      name,
-      type: "CNAME",
-      content: vercelOrigin,
-      proxied,
-      ttl: proxied ? "1" : 60,
-      ...metadata,
-    });
-
-    const record =
-      stage === "production" ? yield* dnsRecord.pipe(adopt(), retain()) : yield* dnsRecord;
 
     return { hostname: record.name, recordId: record.recordId, routeId: route.routeId };
   }),
