@@ -51,6 +51,31 @@ export function cars4partsRequestUrl(value: string): boolean {
     Number(nonce) < 1
   );
 }
+const RESPONSE_DIAGNOSTIC_HEADERS = [
+  "location",
+  "server",
+  "via",
+  "cf-ray",
+  "cf-mitigated",
+  "x-sucuri-id",
+  "x-sucuri-block",
+  "x-varnish",
+  "content-type",
+] as const;
+const RESPONSE_DIAGNOSTIC_HEADER_MAX_CHARS = 200;
+
+function responseDiagnostics(response: Response): string {
+  const parts: string[] = [];
+  for (const name of RESPONSE_DIAGNOSTIC_HEADERS) {
+    const value = response.headers
+      .get(name)
+      ?.replace(/\s+/g, " ")
+      .trim()
+      .slice(0, RESPONSE_DIAGNOSTIC_HEADER_MAX_CHARS);
+    if (value) parts.push(`${name}=${value}`);
+  }
+  return parts.length > 0 ? ` (${parts.join(", ")})` : "";
+}
 async function document(
   url: string,
   signal: AbortSignal,
@@ -77,8 +102,9 @@ async function document(
       ?.trim()
       .toLowerCase() !== "text/html"
   ) {
+    const diagnostics = responseDiagnostics(response);
     const failure = new Error(
-      `Expected complete owned HTTP200 text/html at ${url}; received HTTP${response.status}`,
+      `Expected complete owned HTTP200 text/html at ${url}; received HTTP${response.status}${diagnostics}`,
     );
     try {
       await response.body?.cancel();

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { htmlDiagnosticSummary } from "./html-diagnostics";
 import {
   CARS4PARTS_ORIGIN,
   cars4partsAttribute,
@@ -38,8 +39,23 @@ export const Cars4PartsPageSchema = z
   .strict();
 export type Cars4PartsPage = z.infer<typeof Cars4PartsPageSchema>;
 
+function parseCars4PartsBoundary<T>(
+  operation: string,
+  raw: string,
+  run: () => T,
+) {
+  return Cars4PartsResult.boundary(operation, () => {
+    try {
+      return run();
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(`${detail} (${htmlDiagnosticSummary(raw)})`);
+    }
+  });
+}
+
 export function parseCars4PartsInventory(raw: string) {
-  return Cars4PartsResult.boundary("native inventory controls", () => {
+  return parseCars4PartsBoundary("native inventory controls", raw, () => {
     const html = cars4partsDocument(raw);
     const form = cars4partsOne(html, "form", (tag) =>
       cars4partsClass(tag, "advSearch"),
@@ -171,87 +187,91 @@ function proseFields(raw: string) {
 }
 
 export function parseCars4PartsLeaf(raw: string, destination: string) {
-  return Cars4PartsResult.boundary("native donor detail " + destination, () => {
-    if (cars4partsLeafUrl(destination) !== destination)
-      throw new Error(
-        "Detail destination is outside the exact owned inventory leaf graph",
+  return parseCars4PartsBoundary(
+    "native donor detail " + destination,
+    raw,
+    () => {
+      if (cars4partsLeafUrl(destination) !== destination)
+        throw new Error(
+          "Detail destination is outside the exact owned inventory leaf graph",
+        );
+      const html = cars4partsDocument(raw);
+      const overview = cars4partsOne(
+        html,
+        "div",
+        (tag) => cars4partsAttribute(tag, "id") === "overview",
+      ).body;
+      const headings = cars4partsElements(overview, "h1").map((item) =>
+        cars4partsText(item.body),
       );
-    const html = cars4partsDocument(raw);
-    const overview = cars4partsOne(
-      html,
-      "div",
-      (tag) => cars4partsAttribute(tag, "id") === "overview",
-    ).body;
-    const headings = cars4partsElements(overview, "h1").map((item) =>
-      cars4partsText(item.body),
-    );
-    if (!headings.length)
-      throw new Error("Native structured vehicle heading is missing");
-    const below = cars4partsOne(html, "div", (tag) =>
-      cars4partsClass(tag, "below_make"),
-    ).body;
-    const quick = cars4partsOne(html, "ul", (tag) =>
-      cars4partsClass(tag, "quick-list"),
-    ).body;
-    const fields = labelled(below, "strong"),
-      glance = labelled(quick, "p"),
-      prose = proseFields(overview);
-    const narrative = cars4partsText(overview);
-    const values = (key: string) => [
-      ...(fields.get(key) ?? []),
-      ...(glance.get(key) ?? []),
-    ];
-    const canonicalClaims = [
-      ...html.matchAll(/<(?:link|meta)\b[^>]*>/gi),
-    ].flatMap(([tag]) =>
-      cars4partsAttribute(tag, "rel") === "canonical"
-        ? [cars4partsAttribute(tag, "href") ?? ""]
-        : cars4partsAttribute(tag, "property") === "og:url"
-          ? [cars4partsAttribute(tag, "content") ?? ""]
-          : [],
-    );
-    return Cars4PartsRecordSchema.parse({
-      destination,
-      canonicalClaims,
-      titles: headings.slice(0, 1),
-      headings: headings.slice(1),
-      branches: [
-        cars4partsText(cars4partsElements(quick, "li")[0]?.body ?? ""),
-      ],
-      vins: [
-        ...values("vin"),
-        ...(prose.get("vin") ?? []),
-        ...[...narrative.matchAll(/\b[A-HJ-NPR-Z0-9]{17}\b/gi)].map(
-          (match) => match[0],
-        ),
-      ],
-      proseFields: {
-        year: prose.get("year") ?? [],
-        make: prose.get("make") ?? [],
-        model: prose.get("model") ?? [],
-        vin: prose.get("vin") ?? [],
-      },
-      narrative,
-      stock: [
-        ...values("stock #"),
-        ...values("stock"),
-        ...(prose.get("stock") ?? []),
-      ],
-      colors: [
-        ...values("exterior color"),
-        ...(prose.get("exterior color") ?? []),
-        ...(prose.get("color") ?? []),
-      ],
-      images: [...below.matchAll(/<img\b[^>]*>/gi)].flatMap(([tag]) => {
-        const src = cars4partsAttribute(tag, "src");
-        return src === null ? [] : [src];
-      }),
-    });
-  });
+      if (!headings.length)
+        throw new Error("Native structured vehicle heading is missing");
+      const below = cars4partsOne(html, "div", (tag) =>
+        cars4partsClass(tag, "below_make"),
+      ).body;
+      const quick = cars4partsOne(html, "ul", (tag) =>
+        cars4partsClass(tag, "quick-list"),
+      ).body;
+      const fields = labelled(below, "strong"),
+        glance = labelled(quick, "p"),
+        prose = proseFields(overview);
+      const narrative = cars4partsText(overview);
+      const values = (key: string) => [
+        ...(fields.get(key) ?? []),
+        ...(glance.get(key) ?? []),
+      ];
+      const canonicalClaims = [
+        ...html.matchAll(/<(?:link|meta)\b[^>]*>/gi),
+      ].flatMap(([tag]) =>
+        cars4partsAttribute(tag, "rel") === "canonical"
+          ? [cars4partsAttribute(tag, "href") ?? ""]
+          : cars4partsAttribute(tag, "property") === "og:url"
+            ? [cars4partsAttribute(tag, "content") ?? ""]
+            : [],
+      );
+      return Cars4PartsRecordSchema.parse({
+        destination,
+        canonicalClaims,
+        titles: headings.slice(0, 1),
+        headings: headings.slice(1),
+        branches: [
+          cars4partsText(cars4partsElements(quick, "li")[0]?.body ?? ""),
+        ],
+        vins: [
+          ...values("vin"),
+          ...(prose.get("vin") ?? []),
+          ...[...narrative.matchAll(/\b[A-HJ-NPR-Z0-9]{17}\b/gi)].map(
+            (match) => match[0],
+          ),
+        ],
+        proseFields: {
+          year: prose.get("year") ?? [],
+          make: prose.get("make") ?? [],
+          model: prose.get("model") ?? [],
+          vin: prose.get("vin") ?? [],
+        },
+        narrative,
+        stock: [
+          ...values("stock #"),
+          ...values("stock"),
+          ...(prose.get("stock") ?? []),
+        ],
+        colors: [
+          ...values("exterior color"),
+          ...(prose.get("exterior color") ?? []),
+          ...(prose.get("color") ?? []),
+        ],
+        images: [...below.matchAll(/<img\b[^>]*>/gi)].flatMap(([tag]) => {
+          const src = cars4partsAttribute(tag, "src");
+          return src === null ? [] : [src];
+        }),
+      });
+    },
+  );
 }
 
 export function parseCars4PartsResults(raw: string, page: number) {
-  return Cars4PartsResult.boundary("native result page " + page, () => {
+  return parseCars4PartsBoundary("native result page " + page, raw, () => {
     const html = cars4partsFragment(raw);
     cars4partsOne(html, "div", (tag) => cars4partsClass(tag, "top-single-bar"));
     const results = cars4partsOne(html, "div", (tag) =>

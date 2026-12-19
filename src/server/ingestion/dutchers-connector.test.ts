@@ -570,6 +570,44 @@ describe("Dutcher heavy division complete native census", () => {
     }
   });
 
+  test("HTTP 302 redirect reports compact refusal and redirect headers without following or retrying", async () => {
+    const response = new Response("", {
+      status: 302,
+      headers: {
+        location: "https://dutchersinc.com/bot-check/",
+        server: "nginx",
+        via: "1.1 varnish (Varnish/5.2)",
+        "cf-ray": "abc123-ORD",
+        "cf-mitigated": "challenge",
+        "x-sucuri-id": "12001",
+        "x-varnish": "159187296",
+        "content-type": "text/html; charset=UTF-8",
+      },
+    });
+    const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(response);
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.fork(
+            Effect.either(fetchDutchersPage(DUTCHERS_SCOPE, gate)),
+          );
+          yield* TestClock.adjust("4 seconds");
+          return yield* Fiber.join(fiber);
+        }).pipe(Effect.provide(TestContext.TestContext)),
+      );
+      expect(result._tag).toBe("Left");
+      if (result._tag === "Left") {
+        expect(result.left.message).toContain(
+          "Expected complete unredirected HTML HTTP 200, received 302 (location=https://dutchersinc.com/bot-check/, server=nginx, via=1.1 varnish (Varnish/5.2), cf-ray=abc123-ORD, cf-mitigated=challenge, x-sucuri-id=12001, x-varnish=159187296, content-type=text/html; charset=UTF-8)",
+        );
+      }
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(response.body?.locked).toBe(false);
+    } finally {
+      fetcher.mockRestore();
+    }
+  });
+
   // 2026-11-29 07:00 UTC: one gzip catalog body stopped before </html>. The
   // reader cannot check Content-Length under Content-Encoding, so the client
   // must fail the request (a step retry) before the parser rejects the day.

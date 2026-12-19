@@ -93,4 +93,64 @@ describe("Cars4Parts saved native parsing", () => {
       ).ok,
     ).toBe(false);
   });
+
+  test("includes match counts and compact HTML diagnostics on parser failures", () => {
+    const interstitial =
+      "<html><head><title>Verification Required</title></head><body><p>Checking browser access</p></body></html>";
+    const missingForm = parseCars4PartsInventory(interstitial);
+    expect(missingForm.ok).toBe(false);
+    if (!missingForm.ok) {
+      expect(missingForm.error.message).toContain(
+        "Expected one complete native form region (matches=0)",
+      );
+      expect(missingForm.error.message).toContain(
+        `bytes=${Buffer.byteLength(interstitial)}`,
+      );
+      expect(missingForm.error.message).toContain(
+        'title="Verification Required"',
+      );
+      expect(missingForm.error.message).toContain(
+        'snippet="Checking browser access"',
+      );
+    }
+
+    const duplicateForms =
+      '<html><head><title>Inventory</title></head><body><form class="advSearch"></form><form class="advSearch"></form></body></html>';
+    const twoForms = parseCars4PartsInventory(duplicateForms);
+    expect(twoForms.ok).toBe(false);
+    if (!twoForms.ok) {
+      expect(twoForms.error.message).toContain(
+        "Expected one complete native form region (matches=2)",
+      );
+      expect(twoForms.error.message).toContain('title="Inventory"');
+    }
+
+    const missingOverview = parseCars4PartsLeaf(
+      interstitial,
+      "https://cars4parts.carzrus1.com/inventory/mazda3/",
+    );
+    expect(missingOverview.ok).toBe(false);
+    if (!missingOverview.ok) {
+      expect(missingOverview.error.message).toContain(
+        "Expected one complete native div region (matches=0)",
+      );
+      expect(missingOverview.error.message).toContain(
+        'title="Verification Required"',
+      );
+    }
+
+    const missingResults = parseCars4PartsResults(
+      "<div>Unexpected AJAX response</div>",
+      1,
+    );
+    expect(missingResults.ok).toBe(false);
+    if (!missingResults.ok) {
+      expect(missingResults.error.message).toContain(
+        "Expected one complete native div region (matches=0)",
+      );
+      expect(missingResults.error.message).toContain(
+        'snippet="Unexpected AJAX response"',
+      );
+    }
+  });
 });

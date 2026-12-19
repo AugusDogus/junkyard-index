@@ -18,10 +18,27 @@ export const HTP_TEXT_DECODING: ResponseTextDecoding = "utf-8-replace";
 const serial = Effect.runSync(Effect.makeSemaphore(1));
 export const heavyTruckPartsRequestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(request);
+const RESPONSE_DIAGNOSTIC_HEADERS = [
+  "location",
+  "server",
+  "via",
+  "cf-ray",
+  "cf-mitigated",
+  "x-sucuri-id",
+  "x-sucuri-block",
+  "x-varnish",
+  "content-type",
+] as const;
+const RESPONSE_DIAGNOSTIC_HEADER_MAX_CHARS = 200;
+
 function responseDiagnostics(response: Response): string {
   const parts: string[] = [];
-  for (const name of ["server", "via", "cf-mitigated", "cf-ray"]) {
-    const value = response.headers.get(name)?.trim();
+  for (const name of RESPONSE_DIAGNOSTIC_HEADERS) {
+    const value = response.headers
+      .get(name)
+      ?.replace(/\s+/g, " ")
+      .trim()
+      .slice(0, RESPONSE_DIAGNOSTIC_HEADER_MAX_CHARS);
     if (value) parts.push(`${name}=${value}`);
   }
   return parts.length > 0 ? ` (${parts.join(", ")})` : "";
