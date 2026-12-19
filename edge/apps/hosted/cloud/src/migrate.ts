@@ -66,6 +66,7 @@ import { indexSearchLowerMake } from "./migrations/search-lower-make-index.ts";
 import { indexSearchLowerMakeCover } from "./migrations/search-lower-make-cover.ts";
 import { addIngestionSourceDayFailedAttempts } from "./migrations/ingestion-source-day-failed-attempts.ts";
 import { seedIPullUPullCaCensusBaseline } from "./migrations/ipullupullca-census-baseline.ts";
+import { seedWellerCensusBaseline } from "./migrations/weller-census-baseline.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -119,6 +120,7 @@ const migrate = PgMigrator.run({
     "48_stripe_billing": createStripeBilling,
     "49_ingestion_source_day_failed_attempts": addIngestionSourceDayFailedAttempts,
     "50_ipullupullca_census_baseline": seedIPullUPullCaCensusBaseline,
+    "51_weller_census_baseline": seedWellerCensusBaseline,
   }),
 });
 
