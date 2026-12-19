@@ -431,15 +431,24 @@ const URGIIS_BROWSER_TIMEOUT_MS = Math.max(
   ...URGIIS_TENANTS.map((tenant) => tenant.requestTimeoutMs),
 );
 
+/** Where a browser-transport URG tenant's chunk lands on a new origin before
+ * its first document: Cloudflare's edge answers it without reaching the site.
+ * URG's plugin answers top-level navigations under `/parts/` without a
+ * same-origin Referer with HTTP 429 (`x-urg-check: parts`, an inline script
+ * that immediately self-navigates), while same-origin in-page fetches from
+ * this landing carry the origin's Referer and return HTTP 200. */
+export const urgiisBrowserLanding = (origin: string) =>
+  origin + "/cdn-cgi/trace";
+
 /**
  * The page reader for one chunk, for the enclosing scope. Tenants whose
  * `transport` is "browser" share one session from `sessions`: its lease is
  * taken before such a read's shared host turn and the session opens inside
  * it, so a chunk that reads no such tenant holds neither, and the scope stops
- * the session, then releases the lease. The first read on a tenant's origin
- * navigates and later reads there are same-origin in-page fetches, which
- * carry the browser's own user agent and cookies. Every other tenant is read
- * natively through `document`.
+ * the session, then releases the lease. On each new origin it lands on
+ * `/cdn-cgi/trace` and reads every document by same-origin in-page fetch,
+ * carrying the browser's own user agent, cookies and same-origin Referer.
+ * Every other tenant is read natively through `document`.
  */
 export function urgiisPageReader(
   sessions: BrowserSessions,
@@ -447,7 +456,7 @@ export function urgiisPageReader(
 ) {
   return DocumentTransport.acquireBrowser(
     sessions,
-    "fetch",
+    { fetchAfter: urgiisBrowserLanding },
     URGIIS_BROWSER_TIMEOUT_MS,
   ).pipe(
     Effect.map(

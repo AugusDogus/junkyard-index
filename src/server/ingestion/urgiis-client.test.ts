@@ -704,7 +704,8 @@ test("a browser-transport tenant reads through its chunk's browser while other t
       tenant.origin + tenant.makesPath,
     ]);
     expect(browser.reads).toEqual([
-      "navigate https://browser.example.com/parts/makes/",
+      "navigate https://browser.example.com/cdn-cgi/trace",
+      "fetch https://browser.example.com/parts/makes/",
       "fetch https://browser.example.com/",
     ]);
     expect(browser.events).toEqual(["lease", "create", "stop", "release"]);

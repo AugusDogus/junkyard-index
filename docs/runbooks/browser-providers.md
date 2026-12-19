@@ -40,8 +40,8 @@ those caps.
 | U Pull It Davie      | `upullit-davie-browser-session.ts`                | Kernel                                  |
 | 603 Auto Salvage     | `DocumentTransport` (navigation, then fetch)      | Kernel, metered                         |
 | City Motors          | `DocumentTransport` (edge landing, then fetch)    | Kernel, metered                         |
-| Allied Auto Wrecking | `DocumentTransport` (navigation, then fetch)      | Kernel, metered, user agent override    |
-| URG browser tenants  | `DocumentTransport` (navigation, then fetch)      | Kernel, metered, user agent override    |
+| Allied Auto Wrecking | `DocumentTransport` (edge landing, then fetch)    | Kernel, metered, user agent override    |
+| URG browser tenants  | `DocumentTransport` (edge landing, then fetch)    | Kernel, metered, user agent override    |
 | Michigan Truck Parts | `DocumentTransport` (retired: paused and hidden)  | Hyperbrowser                            |
 | U Pull R Parts       | its Turnstile minter (`upullrparts-turnstile.ts`) | Kernel, headful, stealth proxy, metered |
 
