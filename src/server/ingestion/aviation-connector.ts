@@ -4,7 +4,11 @@ import type {
   ConnectorChunkAccounting,
   ConnectorChunkStatus,
 } from "./connector-chunk";
-import { AviationProviderError, fetchAviationPage } from "./aviation-client";
+import {
+  AVIATION_REQUEST_GAP_MS,
+  AviationProviderError,
+  fetchAviationPage,
+} from "./aviation-client";
 import {
   AviationCursor,
   AviationCursorSchema,
@@ -253,7 +257,9 @@ export function streamAviationInventoryWithRequestGate<E, R>(
       const url = yield* attempt("next native control", () => nextUrl(current));
       // The gate runs after the turn releases the shared lane.
       const page = yield* gate(
-        fetchAviationPage(url).pipe(sharedProviderHostTurn(url)),
+        fetchAviationPage(url, {
+          deferHttp403: current.phase !== "contact",
+        }).pipe(sharedProviderHostTurn(url)),
       ).pipe(ProviderChunkClock.unlessDeferred(summary.pagesProcessed > 0));
       if (Option.isNone(page)) break;
       const raw = page.value;
@@ -323,6 +329,6 @@ export function streamAviationInventory<E, R>(options: AviationOptions<E, R>) {
   // Padding the complete body on both success and failure also bounds starts
   // across serialized chunks whose local limiter would otherwise be reset.
   const gate: ProviderRequestGate = (request) =>
-    request.pipe(Effect.ensuring(Effect.sleep("1600 millis")));
+    request.pipe(Effect.ensuring(Effect.sleep(AVIATION_REQUEST_GAP_MS)));
   return streamAviationInventoryWithRequestGate(options, gate);
 }

@@ -1,12 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
-import { Clock, Effect, Fiber, TestClock, TestContext } from "effect";
+import { Clock, Effect, Either, Fiber, TestClock, TestContext } from "effect";
 import {
   DENTON_MAX_BODY_BYTES,
+  DENTON_MID_CRAWL_403_COOLDOWN,
+  DENTON_REQUEST_GAP_MS,
   dentonRequestGate,
   readDentonPage,
 } from "./denton-client";
 import {
   ProviderChunkClock,
+  ProviderNotReadyDeferred,
   ProviderRefusedDeferred,
 } from "./provider-chunk-clock";
 import { ProviderFailure } from "./provider-failure";
@@ -131,7 +134,7 @@ test("Denton combined body deadline aborts and releases a stalled stream", async
   expect(canceled).toBe(true);
   expect(response.body?.locked).toBe(false);
 });
-test("Denton shared gate serializes chunks with 1600ms padding, including failures", async () => {
+test("Denton shared gate serializes chunks with 3500ms padding, including failures", async () => {
   const starts: number[] = [];
   await Effect.runPromise(
     Effect.gen(function* () {
@@ -143,13 +146,91 @@ test("Denton shared gate serializes chunks with 1600ms padding, including failur
       ).pipe(Effect.either);
       const first = yield* Effect.fork(request),
         second = yield* Effect.fork(request);
-      yield* TestClock.adjust("3200 millis");
+      yield* TestClock.adjust(`${DENTON_REQUEST_GAP_MS * 2} millis`);
       yield* Fiber.join(first);
       yield* Fiber.join(second);
     }).pipe(Effect.provide(TestContext.TestContext)),
   );
   expect(starts).toHaveLength(2);
-  expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBe(1600);
+  expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBe(DENTON_REQUEST_GAP_MS);
+});
+
+test("Denton HTTP 403 fails closed on default calls with refusal header and snippet diagnostics", async () => {
+  let calls = 0;
+  const response = new Response(
+    "<html><head><style>body{color:red}</style></head><body><h1>403 Forbidden</h1><p>Access temporarily denied</p></body></html>",
+    {
+      status: 403,
+      headers: {
+        "content-type": "text/html",
+        server: "cloudflare",
+        "cf-ray": "a6c6ce586c6ebf81-ATL",
+        "cf-mitigated": "challenge",
+        "cache-provider": "CLOUDWAYS-CACHE-DE",
+        "x-amzn-errortype": "AccessDeniedException",
+      },
+    },
+  );
+  stub(async () => {
+    calls++;
+    return response;
+  });
+  const result = await Effect.runPromise(Effect.either(readDentonPage(url)));
+  expect(calls).toBe(1);
+  expect(response.body?.locked).toBe(false);
+  expect(Either.isLeft(result)).toBe(true);
+  if (Either.isLeft(result)) {
+    expect(result.left).not.toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(result.left.message).toContain("received HTTP 403");
+    expect(result.left.message).toContain("server=cloudflare");
+    expect(result.left.message).toContain("cf-ray=a6c6ce586c6ebf81-ATL");
+    expect(result.left.message).toContain("cf-mitigated=challenge");
+    expect(result.left.message).toContain("cache-provider=CLOUDWAYS-CACHE-DE");
+    expect(result.left.message).toContain(
+      "x-amzn-errortype=AccessDeniedException",
+    );
+    expect(result.left.message).toContain("403 Forbidden");
+    expect(result.left.message).not.toContain("color:red");
+  }
+});
+
+test("Denton mid-crawl HTTP 403 defers with ProviderNotReadyDeferred, 10-minute cooldown, and refusal diagnostics", async () => {
+  const modelUrl = "https://dentonauto.com/used-parts/MITSUBISHI/DIAMANTE/";
+  let calls = 0;
+  const response = new Response("<h1>403 Forbidden</h1><p>Rate limit hit</p>", {
+    status: 403,
+    headers: {
+      "content-type": "text/html",
+      server: "cloudflare",
+      "cf-ray": "abc123-DFW",
+      "cf-mitigated": "challenge",
+      "cache-provider": "CLOUDWAYS-CACHE-DE",
+    },
+  });
+  stub(async () => {
+    calls++;
+    return response;
+  });
+  const result = await Effect.runPromise(
+    Effect.either(readDentonPage(modelUrl, { deferHttp403: true })),
+  );
+  expect(calls).toBe(1);
+  expect(response.body?.locked).toBe(false);
+  expect(Either.isLeft(result)).toBe(true);
+  if (Either.isLeft(result)) {
+    expect(result.left).toBeInstanceOf(ProviderNotReadyDeferred);
+    if (!(result.left instanceof ProviderNotReadyDeferred)) return;
+    expect(ProviderChunkClock.cooldownOf(result.left)).toEqual({
+      ...DENTON_MID_CRAWL_403_COOLDOWN,
+      retryAfterMs: 0,
+    });
+    expect(result.left.message).toContain(modelUrl);
+    expect(result.left.message).toContain("server=cloudflare");
+    expect(result.left.message).toContain("cf-ray=abc123-DFW");
+    expect(result.left.message).toContain("cf-mitigated=challenge");
+    expect(result.left.message).toContain("cache-provider=CLOUDWAYS-CACHE-DE");
+    expect(result.left.message).toContain("403 Forbidden");
+  }
 });
 
 test.each(SHARED_REFUSALS)(

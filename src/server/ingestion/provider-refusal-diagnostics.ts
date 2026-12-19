@@ -2,6 +2,7 @@ const NON_200_DIAGNOSTIC_HEADERS = [
   "server",
   "cf-ray",
   "cf-mitigated",
+  "cache-provider",
   "wpo-cache-status",
   "x-urg-storage",
   "x-amzn-errortype",

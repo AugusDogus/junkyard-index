@@ -1982,3 +1982,233 @@ test("passes loadPreviousCursor only on chunk 1 and omits it once cursor advance
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+test("denton mid-crawl HTTP 403 cooldown deferral preserves checkpoint without burning failed_attempts while chunk-1 403 exhausts boundedly", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const nowMs = Date.now();
+
+      yield* seedSourceCensusBaseline({
+        source: "denton",
+        runId: "previous-denton",
+        publishedAt: nowMs - 86_400_000,
+        accepted: 1_000,
+        sha256: "f".repeat(64),
+        yards: [{ code: "KS12", accepted: 1_000 }],
+      });
+
+      const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const nowIso = new Date().toISOString();
+      const yard = makeYard("denton", "KS12", "Denton Auto Parts");
+
+      const batch = Array.from({ length: 1_000 }, (_, i) =>
+        makeVehicle("denton", yard.code, i, nowIso),
+      );
+
+      let chunkCalls = 0;
+
+      const runner = containerChunkRunner((body) => {
+        chunkCalls += 1;
+
+        // Chunk 1 advances and returns paused cursor.
+        if (chunkCalls === 1) {
+          return Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              source: "denton",
+              status: "paused",
+              terminal: false,
+              cursor: { source: "denton", phase: "active", requests: 8 },
+              pagesProcessed: 8,
+              raw: 0,
+              processed: 0,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [],
+              yards: [],
+              observedVins: [],
+              errors: [],
+            }),
+          });
+        }
+
+        // Chunk 2 hits mid-crawl /used-parts/MITSUBISHI/DIAMANTE/ 403 deferral (HTTP 200 paused + 10m cooldown).
+        if (chunkCalls === 2) {
+          return Effect.succeed({
+            status: 200,
+            text: JSON.stringify({
+              source: "denton",
+              status: "paused",
+              terminal: false,
+              cursor: { source: "denton", phase: "active", requests: 8 },
+              pagesProcessed: 0,
+              raw: 0,
+              processed: 0,
+              rejected: 0,
+              duplicateVehicles: 0,
+              vehicles: [],
+              yards: [],
+              observedVins: [],
+              errors: [
+                "Denton https://dentonauto.com/used-parts/MITSUBISHI/DIAMANTE/ is not ready to be read: HTTP 403 mid-crawl rate limit or temporary refusal (server=cloudflare).",
+              ],
+              retryAfterMs: 600_000,
+            }),
+          });
+        }
+
+        // Resumed chunk after cooldown completes from the preserved checkpoint.
+        expect(JSON.parse(body)).toMatchObject({
+          cursor: { source: "denton", phase: "active", requests: 8 },
+        });
+
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            source: "denton",
+            status: "complete",
+            terminal: true,
+            cursor: { source: "denton", phase: "complete" },
+            pagesProcessed: 5,
+            raw: 1_000,
+            processed: 1_000,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: batch,
+            yards: [yard],
+            observedVins: batch.map((v) => ({ vin: v.vin, locationCode: yard.code })),
+            errors: [],
+          }),
+        });
+      });
+
+      const first = yield* runSourceDailyIngestion({
+        source: "denton",
+        day,
+        runId: "denton-mid403-1",
+        runner,
+        progressStore,
+      });
+
+      expect(first.status).toBe("held");
+      expect(chunkCalls).toBe(2);
+      expect(checkpoints.get(`${day}:denton`)?.cursor).toEqual({
+        source: "denton",
+        phase: "active",
+        requests: 8,
+      });
+
+      const afterDeferral = (yield* listSourceDays(day)).find((r) => r.source === "denton");
+      expect(afterDeferral?.failedAttempts).toBe(0);
+      expect(afterDeferral?.lastError).toBe(
+        "Pass cooldown saved; checkpoint resumes after 600000 ms.",
+      );
+
+      // After the 10-minute cooldown elapses, the crawl resumes and publishes cleanly.
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - 600001,
+            last_completed_at = last_completed_at - 600001
+        WHERE source = 'denton' AND day = ${day}::date`;
+
+      const resumed = yield* runSourceDailyIngestion({
+        source: "denton",
+        day,
+        runId: "denton-mid403-2",
+        runner,
+        progressStore,
+      });
+
+      expect(resumed.status).toBe("published");
+      expect(chunkCalls).toBe(3);
+      expect(checkpoints.size).toBe(0);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+
+  // Separate clean run: denton chunk-1 HTTP 500 403 (cold start, no checkpoint)
+  // burns failed_attempts and reaches terminal exhaustion at MAX_ATTEMPTS_PER_DAY.
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const nowMs = Date.now();
+
+      yield* seedSourceCensusBaseline({
+        source: "denton",
+        runId: "previous-denton-cold",
+        publishedAt: nowMs - 86_400_000,
+        accepted: 1_000,
+        sha256: "a".repeat(64),
+        yards: [{ code: "KS12", accepted: 1_000 }],
+      });
+
+      const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const terminalFailures: Array<{ failedAttempts: number }> = [];
+
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        if (attempt > 1) {
+          yield* sql`UPDATE inventory.ingestion_source_day
+            SET last_started_at = last_started_at - 7200001,
+                last_completed_at = last_completed_at - 7200001
+            WHERE source = 'denton' AND day = ${day}::date`;
+        }
+
+        const cold = yield* runSourceDailyIngestion({
+          source: "denton",
+          day,
+          runId: `denton-cold403-${attempt}`,
+          progressStore,
+          runner: containerChunkRunner(() =>
+            Effect.succeed({
+              status: 500,
+              text: JSON.stringify({
+                error:
+                  "Denton request/body https://dentonauto.com/about-us/: Expected owned complete HTTP 200 HTML or exact native slash HTTP 301; received HTTP 403",
+              }),
+            }),
+          ),
+          onTerminalFailure: (failure) =>
+            Effect.sync(() => {
+              terminalFailures.push({ failedAttempts: failure.failedAttempts });
+            }),
+        });
+
+        expect(cold.status).toBe("held");
+      }
+
+      const dentonRow = (yield* listSourceDays(day)).find((r) => r.source === "denton");
+      expect(dentonRow?.failedAttempts).toBe(3);
+      expect(checkpoints.has(`${day}:denton`)).toBe(false);
+      expect(terminalFailures).toEqual([{ failedAttempts: 3 }]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
