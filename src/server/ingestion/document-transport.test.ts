@@ -1,5 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { Cause, Effect, Either, Exit, Option } from "effect";
+import { readAlliedPage } from "./allied-client";
+import { ALLIED_ORIGIN } from "./allied-html";
 import { acquireBigdBrowser, fetchBigdPage } from "./bigd-client";
 import { streamBigdInventory } from "./bigd-connector";
 import { createClient } from "@libsql/client";
@@ -1512,4 +1514,158 @@ test("each browser source opens sessions from the provider BROWSER_PROVIDERS nam
     DocumentTransport.providerSessions("hyperbrowser", keys, "bigd", "page")
       .provider,
   ).toBe("hyperbrowser");
+});
+
+test("navigation preserves HTTP 429/403 status and headers when CDP evicts the response body", async () => {
+  // Reproduces Allied's 2026-12-19 failure on /parts/AUDI: a top-level
+  // navigation gets HTTP 429 (x-urg-check: parts) whose inline script starts
+  // a self-navigation, causing Chromium to evict the 429 body before
+  // response.body() runs.
+  const evicted = () =>
+    Promise.reject(
+      new Error(
+        "body: Protocol error (Network.getResponseBody): No resource with given identifier found",
+      ),
+    );
+  const { transport: rateLimited } = fakePage("navigation", (url) => ({
+    ...navigation({
+      status: 429,
+      url,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "x-urg-check": "parts",
+        "retry-after": "30",
+      },
+    }),
+    body: evicted,
+  }));
+
+  const response = await rateLimited(ALLIED_ORIGIN + "/parts/AUDI", {
+    signal: AbortSignal.timeout(1000),
+    headers: { Accept: "text/html" },
+  });
+  expect(response.status).toBe(429);
+  expect(response.redirected).toBe(false);
+  expect(response.headers.get("x-urg-check")).toBe("parts");
+  expect(response.headers.get("retry-after")).toBe("30");
+  expect(response.body).toBeNull();
+
+  // Clients receive the real HTTP 429 refusal instead of an opaque CDP error.
+  const allied = await Effect.runPromise(
+    Effect.either(
+      readAlliedPage(ALLIED_ORIGIN + "/parts/AUDI", direct, {
+        lease: Effect.void,
+        open: Effect.succeed(rateLimited),
+      }),
+    ),
+  );
+  expect(allied._tag).toBe("Left");
+  if (allied._tag === "Left")
+    expect(allied.left.message).toContain("received HTTP429");
+
+  const { transport: forbidden } = fakePage("navigation", (url) => ({
+    ...navigation({
+      status: 403,
+      url,
+      headers: {
+        "content-type": "text/html",
+        "cf-mitigated": "challenge",
+      },
+    }),
+    body: evicted,
+  }));
+  await expect(
+    Effect.runPromise(
+      fetchBigdPage("/inventory/", { cookie: null }, direct, forbidden),
+    ),
+  ).rejects.toThrow("received 403");
+});
+
+test("navigation fails closed when CDP evicts an HTTP 200 response body instead of substituting HTML", async () => {
+  const { transport } = fakePage("navigation", (url) => ({
+    ...navigation({
+      status: 200,
+      url,
+      headers: { "content-type": "text/html" },
+    }),
+    body: () =>
+      Promise.reject(
+        new Error(
+          "body: Protocol error (Network.getResponseBody): No resource with given identifier found",
+        ),
+      ),
+  }));
+  await expect(
+    transport(ALLIED_ORIGIN + "/parts/AUDI", {
+      signal: AbortSignal.timeout(1000),
+      headers: { Accept: "text/html" },
+    }),
+  ).rejects.toThrow(
+    "returned HTTP 200, but Chromium evicted its response body",
+  );
+});
+
+test("navigation rethrows non-eviction response.body() errors even on non-200 responses", async () => {
+  const { transport } = fakePage("navigation", (url) => ({
+    ...navigation({
+      status: 500,
+      url,
+      headers: { "content-type": "text/html" },
+    }),
+    body: () =>
+      Promise.reject(
+        new Error("Target page, context or browser has been closed"),
+      ),
+  }));
+  await expect(
+    transport(ALLIED_ORIGIN + "/parts/AUDI", {
+      signal: AbortSignal.timeout(1000),
+      headers: { Accept: "text/html" },
+    }),
+  ).rejects.toThrow("Target page, context or browser has been closed");
+});
+
+test("fetch-after mode accepts a per-origin landing resolver and still enforces same-origin landing URLs", async () => {
+  spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async () =>
+        new Response(html, { headers: { "content-type": "text/html" } }),
+      { preconnect: originalFetch.preconnect },
+    ),
+  );
+  const { transport, log } = fakePage(
+    { fetchAfter: (origin) => origin + "/cdn-cgi/trace" },
+    (url) => navigation({ status: 200, url, headers: {} }),
+  );
+  await transport("https://alpha.example/parts/AUDI", {
+    signal: AbortSignal.timeout(1000),
+    headers: { Accept: "text/html" },
+  });
+  await transport("https://alpha.example/parts/BMW", {
+    signal: AbortSignal.timeout(1000),
+    headers: { Accept: "text/html" },
+  });
+  await transport("https://beta.example/parts/AUDI", {
+    signal: AbortSignal.timeout(1000),
+    headers: { Accept: "text/html" },
+  });
+  expect(log).toEqual([
+    "goto https://alpha.example/cdn-cgi/trace",
+    "fetch https://alpha.example/parts/AUDI",
+    "fetch https://alpha.example/parts/BMW",
+    "goto https://beta.example/cdn-cgi/trace",
+    "fetch https://beta.example/parts/AUDI",
+  ]);
+
+  const { transport: foreign, log: foreignLog } = fakePage(
+    { fetchAfter: () => "https://other.example/cdn-cgi/trace" },
+    ok,
+  );
+  await expect(
+    foreign("https://alpha.example/parts/AUDI", {
+      signal: AbortSignal.timeout(1000),
+      headers: { Accept: "text/html" },
+    }),
+  ).rejects.toThrow("is not on https://alpha.example");
+  expect(foreignLog).toEqual([]);
 });

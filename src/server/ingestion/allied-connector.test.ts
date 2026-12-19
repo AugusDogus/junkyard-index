@@ -12,6 +12,7 @@ import {
   streamAlliedInventoryThroughBrowser,
   streamAlliedInventoryWithTransport,
 } from "./allied-connector";
+import { ALLIED_BROWSER_LANDING } from "./allied-client";
 import {
   DocumentTransport,
   type BrowserDocumentPage,
@@ -326,8 +327,9 @@ test("Allied keeps advancing when every shared host turn waits minutes", async (
   }
 }, 120_000);
 
-/** A browser session page serving saved documents: the first read navigates,
- * later reads on the same origin are in-page fetches. */
+/** A browser session page serving Allied's edge landing and saved documents
+ * over in-page fetch. Direct top-level navigations under `/parts/` fail with
+ * the HTTP 429 self-navigating interstitial that evicts CDP response bodies. */
 function servingBrowser(docs: Map<string, string>) {
   const reads: string[] = [];
   const events: string[] = [];
@@ -344,18 +346,35 @@ function servingBrowser(docs: Map<string, string>) {
     url: () => current,
     goto: async (url) => {
       reads.push("navigate " + url);
-      const raw = lookup(url);
       current = url;
       const request = {
         redirectedFrom: () => null,
         response: async () => response,
       };
+      if (url === ALLIED_BROWSER_LANDING) {
+        const response = {
+          status: () => 200,
+          url: () => url,
+          headersArray: async () => [
+            { name: "content-type", value: "text/plain" },
+          ],
+          body: async () => Buffer.from("fl=1\n"),
+          request: () => request,
+        };
+        return response;
+      }
       const response = {
-        status: () => 200,
+        status: () => 429,
         url: () => url,
-        headersArray: async () =>
-          headers.map(([name, value]) => ({ name, value })),
-        body: async () => Buffer.from(raw),
+        headersArray: async () => [
+          { name: "content-type", value: "text/html; charset=utf-8" },
+          { name: "x-urg-check", value: "parts" },
+        ],
+        body: async () => {
+          throw new Error(
+            "body: Protocol error (Network.getResponseBody): No resource with given identifier found",
+          );
+        },
         request: () => request,
       };
       return response;
@@ -395,10 +414,11 @@ function servingBrowser(docs: Map<string, string>) {
   return { sessions, reads, events };
 }
 
-test("Allied reads through its browser session because Cloudflare refuses Vercel's native requests", async () => {
+test("Allied reads through its browser session via edge landing and same-origin fetch across chunks", async () => {
   // From December 8, 2026 every native request from Vercel got Cloudflare's
-  // "Sorry, you have been blocked" page with HTTP 403, while the same request
-  // from other networks got the inventory.
+  // "Sorry, you have been blocked" page with HTTP 403, and top-level
+  // navigations under /parts/ without a same-origin Referer get HTTP 429
+  // (x-urg-check: parts) whose inline script evicts CDP's response body.
   const h = harness();
   const original = globalThis.fetch;
   const native: string[] = [];
@@ -413,8 +433,8 @@ test("Allied reads through its browser session because Cloudflare refuses Vercel
     { preconnect: original.preconnect },
   );
   try {
-    const browser = servingBrowser(h.docs);
-    const chunk = await runWithQueuedHost(
+    const firstBrowser = servingBrowser(h.docs);
+    const firstChunk = await runWithQueuedHost(
       streamAlliedInventoryThroughBrowser(
         {
           contract: h.options.contract,
@@ -422,19 +442,50 @@ test("Allied reads through its browser session because Cloudflare refuses Vercel
           onBatch: h.options.onBatch,
           maxPages: 4,
         },
-        browser.sessions,
+        firstBrowser.sessions,
       ),
       { turnWaitMs: 0 },
     );
-    if (Either.isLeft(chunk.result)) throw chunk.result.left;
-    expect(chunk.result.right.pagesProcessed).toBe(4);
+    if (Either.isLeft(firstChunk.result)) throw firstChunk.result.left;
+    expect(firstChunk.result.right.pagesProcessed).toBe(4);
     expect(native).toEqual([]);
-    expect(browser.reads[0]).toStartWith("navigate ");
-    expect(browser.reads.slice(1).every((r) => r.startsWith("fetch "))).toBe(
-      true,
-    );
+    expect(firstBrowser.reads[0]).toBe("navigate " + ALLIED_BROWSER_LANDING);
+    expect(firstBrowser.reads.slice(1)).toHaveLength(4);
+    expect(
+      firstBrowser.reads.slice(1).every((r) => r.startsWith("fetch ")),
+    ).toBe(true);
     // One session per chunk, stopped before its lease is released.
-    expect(browser.events).toEqual(["lease", "create", "stop", "release"]);
+    expect(firstBrowser.events).toEqual(["lease", "create", "stop", "release"]);
+
+    // Chunk 2 starts directly on a /parts/* route in a fresh browser session;
+    // landing on /cdn-cgi/trace first keeps it on same-origin in-page fetch.
+    const secondBrowser = servingBrowser(h.docs);
+    const secondChunk = await runWithQueuedHost(
+      streamAlliedInventoryThroughBrowser(
+        {
+          contract: h.options.contract,
+          previousUniqueInventory: null,
+          startCursor: firstChunk.result.right.cursor,
+          onBatch: h.options.onBatch,
+          maxPages: 4,
+        },
+        secondBrowser.sessions,
+      ),
+      { turnWaitMs: 0 },
+    );
+    if (Either.isLeft(secondChunk.result)) throw secondChunk.result.left;
+    expect(secondChunk.result.right.pagesProcessed).toBe(4);
+    expect(secondChunk.result.right.status).toBe("complete");
+    expect(secondBrowser.reads[0]).toBe("navigate " + ALLIED_BROWSER_LANDING);
+    expect(
+      secondBrowser.reads.slice(1).every((r) => r.startsWith("fetch ")),
+    ).toBe(true);
+    expect(secondBrowser.events).toEqual([
+      "lease",
+      "create",
+      "stop",
+      "release",
+    ]);
   } finally {
     globalThis.fetch = original;
   }

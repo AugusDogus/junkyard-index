@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { Clock, Effect, Fiber, TestClock, TestContext } from "effect";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
+  ALLIED_BROWSER_LANDING,
   ALLIED_MAX_BODY_BYTES,
   ALLIED_REQUEST_TIMEOUT_MS,
   acquireAlliedBrowser,
@@ -233,8 +234,11 @@ test("Allied sends parentheses literally only on routes probed to need it", asyn
   ]);
 });
 
-test("acquireAlliedBrowser passes Allied's 45s timeout to Playwright navigation", async () => {
+test("acquireAlliedBrowser lands on Allied's edge trace with the 45s timeout, then reads documents by in-page fetch", async () => {
   const timeouts: number[] = [];
+  const navigations: string[] = [];
+  const fetches: string[] = [];
+  let current = "about:blank";
   const sessions: BrowserSessions = {
     provider: "kernel",
     lease: Effect.void,
@@ -243,39 +247,55 @@ test("acquireAlliedBrowser passes Allied's 45s timeout to Playwright navigation"
     connect: async () => ({
       close: async () => undefined,
       page: {
-        url: () => "about:blank",
-        goto: async (_target, options) => {
+        url: () => current,
+        goto: async (target, options) => {
+          navigations.push(target);
           timeouts.push(options.timeout);
+          current = target;
           const req = {
             redirectedFrom: () => null,
             response: async () => null,
           };
           return {
             status: () => 200,
-            url: () => url,
+            url: () => target,
             headersArray: async () => [
-              { name: "content-type", value: "text/html" },
+              { name: "content-type", value: "text/plain" },
             ],
-            body: async () => Buffer.from(complete),
+            body: async () => Buffer.from("fl=1\n"),
             request: () => req,
           };
         },
-        evaluate: async () => {
-          throw new Error("unexpected evaluate");
+        evaluate: async (_run, request) => {
+          fetches.push(request.url);
+          timeouts.push(request.timeoutMs);
+          return {
+            status: 200,
+            url: request.url,
+            redirected: false,
+            headers: [["content-type", "text/html; charset=UTF-8"]],
+            body: Buffer.from(complete).toString("base64"),
+          };
         },
         cancel: async () => undefined,
       },
     }),
   };
 
+  const audiUrl = ALLIED_ORIGIN + "/parts/AUDI";
   const body = await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
         const transport = yield* acquireAlliedBrowser(sessions);
-        return yield* readAlliedPage(url, direct, transport);
+        return yield* readAlliedPage(audiUrl, direct, transport);
       }),
     ),
   );
   expect(body).toBe(complete);
-  expect(timeouts).toEqual([ALLIED_REQUEST_TIMEOUT_MS]);
+  expect(navigations).toEqual([ALLIED_BROWSER_LANDING]);
+  expect(fetches).toEqual([audiUrl]);
+  expect(timeouts).toEqual([
+    ALLIED_REQUEST_TIMEOUT_MS,
+    ALLIED_REQUEST_TIMEOUT_MS,
+  ]);
 });

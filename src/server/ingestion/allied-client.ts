@@ -174,14 +174,25 @@ function readAlliedDocument(url: string, transport: DocumentTransport) {
   });
 }
 
-/** Cloudflare refuses native requests from Vercel (December 8, 2026), so a
- * browser session navigates once and reads later documents by same-origin
- * fetch. It loads nothing else from the site, so every request that reaches
- * it is a document read inside the gate and shared host slot. */
+/** Where each chunk's browser lands before its first document: Cloudflare's
+ * edge answers it without reaching the site. Allied's URG plugin answers
+ * top-level navigations under `/parts/` without a same-origin Referer with
+ * HTTP 429 (`x-urg-check: parts`, an inline script that immediately starts a
+ * self-navigation, evicting the response body before CDP can read it), while
+ * same-origin in-page fetches from this landing carry the origin's Referer
+ * and return HTTP 200. */
+export const ALLIED_BROWSER_LANDING = ALLIED_ORIGIN + "/cdn-cgi/trace";
+
+/** Cloudflare refuses native requests from Vercel (December 8, 2026) and
+ * Allied's URG plugin refuses referer-less top-level navigations under
+ * `/parts/`, so a browser session lands on `ALLIED_BROWSER_LANDING` and reads
+ * every document by same-origin fetch. It loads nothing else from the site,
+ * so every request that reaches it is a document read inside the gate and
+ * shared host slot. */
 export const acquireAlliedBrowser = (sessions: BrowserSessions) =>
   DocumentTransport.acquireBrowser(
     sessions,
-    "fetch",
+    { fetchAfter: ALLIED_BROWSER_LANDING },
     ALLIED_REQUEST_TIMEOUT_MS,
   );
 

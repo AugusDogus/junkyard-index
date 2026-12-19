@@ -78,7 +78,7 @@ export type DocumentTransport = (
 export type BrowserDocumentMode =
   | "navigation"
   | "fetch"
-  | { readonly fetchAfter: string };
+  | { readonly fetchAfter: string | ((origin: string) => string) };
 
 interface BrowserNavigationRequest {
   redirectedFrom(): BrowserNavigationRequest | null;
@@ -178,6 +178,17 @@ async function navigationHeaders(
   return headers;
 }
 
+/** CDP evicts a navigation's response body when the page starts another
+ * navigation or reloads before `response.body()` runs (for example, an inline
+ * script interstitial on HTTP 429). */
+function isEvictedNavigationBodyError(cause: unknown): boolean {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return (
+    message.includes("No resource with given identifier found") ||
+    message.includes("No data found for resource with given identifier")
+  );
+}
+
 /** Report a redirected navigation as its first hop, as a manual-redirect
  * fetch would, so the client's status check refuses it. */
 async function navigationDocument(
@@ -200,12 +211,32 @@ async function navigationDocument(
       body: null,
     };
   }
+  const status = response.status();
+  const headers = await navigationHeaders(response);
+  let body: Response["body"];
+  try {
+    body = bodyStream(await response.body());
+  } catch (cause) {
+    if (!isEvictedNavigationBodyError(cause)) throw cause;
+    if (status !== 200) {
+      // Preserve the real HTTP status and headers so clients classify
+      // refusals (403/429/5xx) truthfully instead of failing with an opaque
+      // CDP protocol error when an error page self-navigates.
+      body = null;
+    } else {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(
+        `Browser navigation to ${response.url()} returned HTTP 200, but Chromium evicted its response body before capture (${detail}); the page likely started a client-side navigation during load. No partial or browser-repaired HTML was substituted.`,
+        { cause },
+      );
+    }
+  }
   return {
-    status: response.status(),
+    status,
     url: response.url(),
     redirected: false,
-    headers: await navigationHeaders(response),
-    body: bodyStream(await response.body()),
+    headers,
+    body,
   };
 }
 
@@ -308,13 +339,17 @@ function browser(
         typeof mode === "object" &&
         URL.parse(page.url())?.origin !== target
       ) {
-        if (new URL(mode.fetchAfter).origin !== target)
+        const landing =
+          typeof mode.fetchAfter === "function"
+            ? mode.fetchAfter(target)
+            : mode.fetchAfter;
+        if (new URL(landing).origin !== target)
           throw new Error(
-            `Browser landing ${mode.fetchAfter} is not on ${target}, so ${url} could not be read by in-page fetch; nothing was requested. Use a landing URL on the documents' origin.`,
+            `Browser landing ${landing} is not on ${target}, so ${url} could not be read by in-page fetch; nothing was requested. Use a landing URL on the documents' origin.`,
           );
         // The landing's own status does not matter: the document read that
         // follows carries any refusal to the client.
-        await page.goto(mode.fetchAfter, {
+        await page.goto(landing, {
           waitUntil: "domcontentloaded",
           timeout: requestTimeoutMs,
         });
