@@ -105,6 +105,7 @@ const COMPLETED_INGESTION: DurableIngestionResult = {
     ipullupullca: 0,
     standardupic: 0,
     weller: 0,
+    picknpullsa: 0,
     scotts: 0,
     oem: 0,
     dutchers: 0,

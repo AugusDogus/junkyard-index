@@ -120,6 +120,7 @@ const sourceFloors = {
   ipullupullca: 384,
   standardupic: 169,
   weller: 453,
+  picknpullsa: 1_245,
 } satisfies Record<typeof CensusSource.Type, number>;
 
 const ageLimitDays: Partial<Record<typeof CensusSource.Type, number>> = {

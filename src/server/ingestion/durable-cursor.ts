@@ -3,6 +3,7 @@ import { HarrysCursor } from "./harrys-cursor";
 import { BudgetCursor } from "./budget-cursor";
 import { StandardupicCursor } from "./standardupic-cursor";
 import { WellerCursor } from "./weller-cursor";
+import { PicknpullsaCursor } from "./picknpullsa-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
 import { UrgiisCursor } from "./urgiis-cursor";
@@ -470,6 +471,10 @@ const DURABLE_CURSOR_DEFINITIONS = {
   weller: {
     parse: WellerCursor.parse,
     serialize: WellerCursor.serialize,
+  },
+  picknpullsa: {
+    parse: PicknpullsaCursor.parse,
+    serialize: PicknpullsaCursor.serialize,
   },
   indianriver: {
     parse: (value: string) => {

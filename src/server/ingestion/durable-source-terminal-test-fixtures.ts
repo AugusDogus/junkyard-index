@@ -250,6 +250,10 @@ export const TERMINAL_CURSOR_FIXTURES: {
     kind: "wire",
     terminal: '{"source":"weller","version":1,"phase":"complete"}',
   },
+  picknpullsa: {
+    kind: "wire",
+    terminal: '{"source":"picknpullsa","version":1,"phase":"complete"}',
+  },
 };
 
 /** Mid-crawl cursors for sources whose initial cursor is not representative. */
