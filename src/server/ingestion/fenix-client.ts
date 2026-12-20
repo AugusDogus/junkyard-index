@@ -4,7 +4,11 @@ import {
 } from "./ordinary-provider-receipts";
 import { Data, Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
-import { parseFenixInventory, type FenixOrder } from "./fenix-parser";
+import {
+  parseFenixInventory,
+  type FenixOrder,
+  type FenixSortColumn,
+} from "./fenix-parser";
 import {
   FENIX_INVENTORY_URL,
   FENIX_LOCATION_PREFERENCES,
@@ -27,6 +31,7 @@ export function fetchFenixPage(
   order: FenixOrder,
   page: number,
   gate: ProviderRequestGate,
+  sortColumn: FenixSortColumn = "date_placed",
 ) {
   return gate(
     Effect.tryPromise({
@@ -82,11 +87,15 @@ export function fetchFenixPage(
           yard,
           order,
           page,
+          sortColumn,
         );
       },
       catch: (cause) =>
         new FenixProviderError({
-          operation: `${yard} ${order} page ${page}`,
+          operation:
+            sortColumn === "date_placed"
+              ? `${yard} ${order} page ${page}`
+              : `${yard} ${sortColumn} ${order} page ${page}`,
           cause,
         }),
     }),
