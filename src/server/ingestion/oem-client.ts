@@ -11,7 +11,7 @@ import {
   parseRetryAfterMs,
   type ProviderRequestGate,
 } from "./provider-http-client";
-import { OEM_ARRIVALS, OEM_MAKES, oemOwnedUrl } from "./oem-html";
+import { OEM_ARRIVALS, OEM_MAKES, OEM_ORIGIN, oemOwnedUrl } from "./oem-html";
 import { OEM_MAX_BODY_BYTES } from "./oem-cursor";
 import { fetchCrawlDocument } from "./crawl-traffic";
 import { OEM_YARD } from "./oem-yard-metadata";
@@ -45,7 +45,11 @@ async function document(url: string, signal: AbortSignal): Promise<string> {
           method: "GET",
           redirect: "manual",
           signal,
-          headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+          headers: {
+            "User-Agent": "JunkyardIndex/1.0",
+            Accept: "text/html",
+            Referer: OEM_ORIGIN + "/",
+          },
         },
         OEM_YARD.code,
       ),

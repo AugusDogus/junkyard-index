@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { readOemPage } from "./oem-client";
-import { OEM_MAKES } from "./oem-html";
+import { OEM_MAKES, OEM_ORIGIN } from "./oem-html";
 import {
   ProviderChunkClock,
   ProviderRefusedDeferred,
@@ -55,6 +55,28 @@ test("OEM defers HTTP 429 and 503 with Retry-After instead of failing the run", 
     expect(outcome.left).toBeInstanceOf(ProviderRefusedDeferred);
     const deferral = ProviderChunkClock.deferralOf(outcome.left);
     expect(ProviderChunkClock.cooldownOf(deferral!)?.retryAfterMs).toBe(600_000);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("OEM sends a same-origin Referer header for URG /parts/ pages", async () => {
+  const original = globalThis.fetch;
+  const referers: Array<string | null> = [];
+  globalThis.fetch = Object.assign(
+    async (_input: string | URL | Request, init?: RequestInit) => {
+      referers.push(new Headers(init?.headers).get("referer"));
+      return new Response("<html><body>ok</body></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      });
+    },
+    { preconnect: original.preconnect },
+  );
+  try {
+    const body = await Effect.runPromise(readOemPage(OEM_MAKES, gate));
+    expect(body).toContain("ok");
+    expect(referers).toEqual([OEM_ORIGIN + "/"]);
   } finally {
     globalThis.fetch = original;
   }
