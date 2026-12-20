@@ -52,10 +52,8 @@ export function radiusBoundingBox(
   if (bounds.minLng !== null && bounds.maxLng !== null)
     return sql`(card #>> '{_geoloc,lat}') IS NOT NULL
       AND (card #>> '{_geoloc,lng}') IS NOT NULL
-      AND (card #>> '{_geoloc,lat}')::float8 >= ${bounds.minLat}::float8
-      AND (card #>> '{_geoloc,lat}')::float8 <= ${bounds.maxLat}::float8
-      AND (card #>> '{_geoloc,lng}')::float8 >= ${bounds.minLng}::float8
-      AND (card #>> '{_geoloc,lng}')::float8 <= ${bounds.maxLng}::float8`;
+      AND point(((card #>> '{_geoloc,lng}')::float8), ((card #>> '{_geoloc,lat}')::float8))
+        <@ box(point(${bounds.minLng}::float8, ${bounds.minLat}::float8), point(${bounds.maxLng}::float8, ${bounds.maxLat}::float8))`;
 
   return sql`(card #>> '{_geoloc,lat}') IS NOT NULL
     AND (card #>> '{_geoloc,lng}') IS NOT NULL
