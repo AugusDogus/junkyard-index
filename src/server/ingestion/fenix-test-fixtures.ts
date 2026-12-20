@@ -1,4 +1,4 @@
-import type { FenixRecord, FenixOrder } from "./fenix-parser";
+import type { FenixRecord, FenixOrder, FenixSortColumn } from "./fenix-parser";
 import {
   FENIX_NATIVE_MAP_COORDINATES,
   FENIX_YARDS,
@@ -27,10 +27,19 @@ export function fenixTestPage(
   order: FenixOrder = "DESC",
   page = 1,
   last = 1,
+  sortColumn: FenixSortColumn = "date_placed",
 ) {
   const opposite = order === "DESC" ? "ASC" : "DESC";
   const url = (n: number) =>
-    `/recent-inventory/?sort_column=date_placed&sort_direction=${order}&pg=${n}`;
+    `/recent-inventory/?sort_column=${sortColumn}&sort_direction=${order}&pg=${n}`;
+  const dateHeader =
+    sortColumn === "date_placed"
+      ? `<th onclick="window.location.href='/recent-inventory/?sort_column=date_placed&sort_direction=${opposite}&pg=${page}'">Date Placed In Yard</th>`
+      : `<th onclick="window.location.href='/recent-inventory/?sort_column=date_placed&sort_direction=ASC&pg=${page}'">Date Placed In Yard</th>`;
+  const modelHeader =
+    sortColumn === "model"
+      ? `<th onclick="window.location.href='/recent-inventory/?sort_column=model&sort_direction=${opposite}&pg=${page}'">Model</th>`
+      : `<th onclick="window.location.href='/recent-inventory/?sort_column=model&sort_direction=ASC&pg=${page}'">Model</th>`;
   const contacts = Object.values(FENIX_YARDS)
     .map((y) => {
       const native = FENIX_NATIVE_MAP_COORDINATES[y.code];
@@ -38,5 +47,5 @@ export function fenixTestPage(
     })
     .join("");
   return `<html><body class="${yard}-${FENIX_YARDS[yard].state.toLowerCase()}">View the full inventory of cars placed in our yard. Our inventory is always being updated.
-  <table id="inv-table"><thead><tr><th onclick="window.location.href='/recent-inventory/?sort_column=date_placed&sort_direction=${opposite}&pg=${page}'">Date Placed In Yard</th>${["Make", "Model", "Year", "Row", "VIN", "Stock Number", "Location", "Image", ""].map((v) => `<th>${v}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table><div class="fnx-pagination">${page} of ${last} <a href="${url(page + 1)}">&gt;</a><a href="${url(last)}">&gt;&gt;</a></div>${contacts}</body></html>`;
+  <table id="inv-table"><thead><tr>${dateHeader}<th>Make</th>${modelHeader}${["Year", "Row", "VIN", "Stock Number", "Location", "Image", ""].map((v) => `<th>${v}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table><div class="fnx-pagination">${page} of ${last} <a href="${url(page + 1)}">&gt;</a><a href="${url(last)}">&gt;&gt;</a></div>${contacts}</body></html>`;
 }

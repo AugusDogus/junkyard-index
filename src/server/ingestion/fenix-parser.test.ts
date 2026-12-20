@@ -78,6 +78,31 @@ test("Fenix does not promote unusable optional stock to an ownership failure", (
   ).toBe("0");
 });
 
+test("Fenix parses native model sort header and pagination links", () => {
+  const page = parseFenixInventory(
+    fenixTestPage(undefined, "elmira", "ASC", 1, 1, "model"),
+    "elmira",
+    "ASC",
+    1,
+    "model",
+  );
+  expect(page.records).toEqual([fenixTestRecord]);
+  expect(page.lastPage).toBe(1);
+  expect(page.oppositeUrl).toContain(
+    "sort_column=model&sort_direction=DESC&pg=1",
+  );
+  expect(page.nextUrl).toContain("sort_column=model&sort_direction=ASC&pg=2");
+  expect(() =>
+    parseFenixInventory(
+      fenixTestPage(undefined, "elmira", "ASC", 1, 1, "date_placed"),
+      "elmira",
+      "ASC",
+      1,
+      "model",
+    ),
+  ).toThrow("sort");
+});
+
 test("Fenix retains published photos and nulls placeholders without rejecting rows", () => {
   expect(
     parseFenixInventory(fenixTestPage(), "elmira", "DESC", 1).records[0]

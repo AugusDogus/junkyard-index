@@ -6,15 +6,28 @@ import {
   FenixDetailIdSchema,
   FenixRecordSchema,
   fenixHash,
+  type FenixOrder,
+  type FenixSortColumn,
 } from "./fenix-parser";
 import { FENIX_YARD_CODES, FENIX_YARDS } from "./fenix-yard-metadata";
 
 const yard = z.enum(FENIX_YARD_CODES);
 const order = z.enum(["DESC", "ASC"]);
+const sortColumn = z.enum(["date_placed", "model"]);
+export const FENIX_YARD_PASSES: ReadonlyArray<{
+  readonly sortColumn: FenixSortColumn;
+  readonly order: FenixOrder;
+}> = [
+  { sortColumn: "date_placed", order: "DESC" },
+  { sortColumn: "date_placed", order: "ASC" },
+  { sortColumn: "model", order: "ASC" },
+  { sortColumn: "model", order: "DESC" },
+];
 const entry = z.object({ yard, record: FenixRecordSchema }).strict();
 const page = z
   .object({
     yard,
+    sortColumn: sortColumn.optional(),
     order,
     page: z.number().int().min(1).max(999),
     lastPage: z.number().int().min(1).max(999),
@@ -57,6 +70,7 @@ export const FenixCursorSchema = z
           .int()
           .min(0)
           .max(FENIX_YARD_CODES.length - 1),
+        sortColumn: sortColumn.optional(),
         order,
         page: z.number().int().min(1).max(999),
       })
@@ -113,9 +127,30 @@ export const FenixCursorSchema = z
         valid = false;
         break;
       }
-      for (const direction of ["DESC", "ASC"] as const) {
+      const activePassIndex =
+        cursor.phase === "inventory" && index === cursor.yardIndex
+          ? FENIX_YARD_PASSES.findIndex(
+              (pass) =>
+                pass.sortColumn === (cursor.sortColumn ?? "date_placed") &&
+                pass.order === cursor.order,
+            )
+          : -1;
+      let previousOptionalComplete = true;
+      for (
+        let passIndex = 0;
+        passIndex < FENIX_YARD_PASSES.length;
+        passIndex++
+      ) {
+        const pass = FENIX_YARD_PASSES[passIndex];
+        if (!pass) {
+          valid = false;
+          break;
+        }
         const pages = cursor.pages.filter(
-          (value) => value.yard === code && value.order === direction,
+          (value) =>
+            value.yard === code &&
+            (value.sortColumn ?? "date_placed") === pass.sortColumn &&
+            value.order === pass.order,
         );
         const last = pages[0]?.lastPage;
         valid &&= pages.every((value, i) => {
@@ -131,15 +166,25 @@ export const FenixCursorSchema = z
           );
         });
         offset += pages.length;
+        const isOptional = passIndex >= 2;
         if (
           index < completeYards ||
           (cursor.phase === "verify" && index === cursor.yardIndex)
-        )
-          valid &&= last !== undefined && pages.length === last;
-        else if (cursor.phase === "inventory" && index === cursor.yardIndex) {
-          if (cursor.order === "ASC" && direction === "DESC")
+        ) {
+          if (!isOptional) {
             valid &&= last !== undefined && pages.length === last;
-          else if (cursor.order === direction)
+          } else if (pages.length === 0) {
+            previousOptionalComplete = false;
+          } else {
+            valid &&=
+              previousOptionalComplete &&
+              last !== undefined &&
+              pages.length === last;
+          }
+        } else if (cursor.phase === "inventory" && index === cursor.yardIndex) {
+          if (passIndex < activePassIndex)
+            valid &&= last !== undefined && pages.length === last;
+          else if (passIndex === activePassIndex)
             valid &&=
               pages.length === cursor.page - 1 &&
               (last === undefined || cursor.page <= last);
@@ -156,7 +201,10 @@ export const FenixCursorSchema = z
         const code = FENIX_YARD_CODES[Math.floor(index / 4)];
         const direction = index % 4 < 2 ? "DESC" : "ASC";
         const pages = cursor.pages.filter(
-          (page) => page.yard === code && page.order === direction,
+          (page) =>
+            page.yard === code &&
+            (page.sortColumn ?? "date_placed") === "date_placed" &&
+            page.order === direction,
         );
         const control = index % 2 === 0 ? pages[0] : pages.at(-1);
         return (

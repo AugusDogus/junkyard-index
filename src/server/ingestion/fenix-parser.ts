@@ -32,6 +32,11 @@ export const FenixRecordSchema = z
   .strict();
 export type FenixRecord = z.infer<typeof FenixRecordSchema>;
 export type FenixOrder = "ASC" | "DESC";
+export type FenixSortColumn = "date_placed" | "model";
+const FENIX_SORT_HEADER_INDEX: Readonly<Record<FenixSortColumn, number>> = {
+  date_placed: 0,
+  model: 2,
+};
 export const fenixHash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -74,11 +79,19 @@ const attr = (tag: string, name: string) => {
   return value === null ? null : decode(value);
 };
 
-export function fenixPageUrl(order: FenixOrder, page: number): string {
-  return `${FENIX_INVENTORY_URL}?sort_column=date_placed&sort_direction=${order}&pg=${page}`;
+export function fenixPageUrl(
+  order: FenixOrder,
+  page: number,
+  sortColumn: FenixSortColumn = "date_placed",
+): string {
+  return `${FENIX_INVENTORY_URL}?sort_column=${sortColumn}&sort_direction=${order}&pg=${page}`;
 }
 
-function publishedPage(raw: string, order: FenixOrder): number {
+function publishedPage(
+  raw: string,
+  order: FenixOrder,
+  sortColumn: FenixSortColumn = "date_placed",
+): number {
   const url = URL.parse(raw, FENIX_ORIGIN);
   const page = url?.searchParams.get("pg") ?? "";
   if (
@@ -89,7 +102,7 @@ function publishedPage(raw: string, order: FenixOrder): number {
     url.pathname !== "/recent-inventory/" ||
     url.hash ||
     url.searchParams.size !== 3 ||
-    url.searchParams.get("sort_column") !== "date_placed" ||
+    url.searchParams.get("sort_column") !== sortColumn ||
     url.searchParams.get("sort_direction") !== order ||
     !/^[1-9]\d{0,2}$/.test(page)
   )
@@ -102,6 +115,7 @@ export function parseFenixInventory(
   yard: FenixYardCode,
   order: FenixOrder,
   page: number,
+  sortColumn: FenixSortColumn = "date_placed",
 ) {
   if (Buffer.byteLength(raw) > 4 * 1024 * 1024 || !/<\/html\s*>\s*$/i.test(raw))
     throw new Error("Fenix document is oversized or truncated");
@@ -145,12 +159,16 @@ export function parseFenixInventory(
   )
     throw new Error("Fenix inventory columns changed");
   const opposite: FenixOrder = order === "DESC" ? "ASC" : "DESC";
-  const onclick = attr(headers[0]?.[1] ?? "", "onclick");
+  const sortHeaderIndex = FENIX_SORT_HEADER_INDEX[sortColumn];
+  const onclick = attr(headers[sortHeaderIndex]?.[1] ?? "", "onclick");
   const oppositePath = /^window\.location\.href='([^']+)'$/.exec(
     onclick ?? "",
   )?.[1];
-  if (!oppositePath || publishedPage(oppositePath, opposite) !== page)
-    throw new Error("Fenix opposite date sort is not source-published");
+  if (
+    !oppositePath ||
+    publishedPage(oppositePath, opposite, sortColumn) !== page
+  )
+    throw new Error("Fenix opposite sort is not source-published");
   const matches = [...rows.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi)];
   if (
     /<\/?(?:tr|td|th)\b/i.test(
@@ -230,7 +248,7 @@ export function parseFenixInventory(
     const href = attr(matches[0]?.[1] ?? "", "href");
     if (matches.length !== 1 || !href)
       throw new Error("Fenix published pagination is ambiguous");
-    return publishedPage(href, order);
+    return publishedPage(href, order, sortColumn);
   };
   const lastPage = linkPage(">>");
   const position = /(?:^|\s)(\d+) of (\d+)(?:\s|$)/.exec(text(pager));
@@ -249,7 +267,7 @@ export function parseFenixInventory(
     page,
     lastPage,
     oppositeUrl: new URL(oppositePath, FENIX_ORIGIN).href,
-    nextUrl: fenixPageUrl(order, page + 1),
+    nextUrl: fenixPageUrl(order, page + 1, sortColumn),
     hash: fenixHash(records),
   };
 }

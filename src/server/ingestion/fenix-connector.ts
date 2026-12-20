@@ -14,6 +14,7 @@ import { validateFenixYardEvidence } from "./fenix-evidence";
 import {
   fenixHash,
   fenixPageUrl,
+  type FenixSortColumn,
   type parseFenixInventory,
 } from "./fenix-parser";
 import {
@@ -101,19 +102,26 @@ export function streamFenixInventoryWithRequestGate<E, R>(
       const yard = FENIX_YARD_CODES[cursor.yardIndex];
       if (!yard) return yield* failure("yard", "Unknown physical yard index");
       const current = cursor;
+      const currentSort: FenixSortColumn = current.sortColumn ?? "date_placed";
       const previous = current.pages.filter(
-        (page) => page.yard === yard && page.order === current.order,
+        (page) =>
+          page.yard === yard &&
+          (page.sortColumn ?? "date_placed") === currentSort &&
+          page.order === current.order,
       );
       const controls = [...new Set([previous[0], previous.at(-1)])].filter(
         (page): page is FenixPageEvidence => page !== undefined,
       );
       for (const control of controls) {
+        const controlSort: FenixSortColumn =
+          control.sortColumn ?? "date_placed";
         const page = yield* fetchFenixPage(
-          fenixPageUrl(control.order, control.page),
+          fenixPageUrl(control.order, control.page, controlSort),
           yard,
           control.order,
           control.page,
           countedGate,
+          controlSort,
         );
         if (page.hash !== control.hash || page.lastPage !== control.lastPage)
           return yield* failure(
@@ -128,7 +136,10 @@ export function streamFenixInventoryWithRequestGate<E, R>(
       if (cursor.phase === "verify") {
         const order = cursor.controlIndex < 2 ? "DESC" : "ASC";
         const pages = cursor.pages.filter(
-          (page) => page.yard === yard && page.order === order,
+          (page) =>
+            page.yard === yard &&
+            (page.sortColumn ?? "date_placed") === "date_placed" &&
+            page.order === order,
         );
         const control = cursor.controlIndex % 2 === 0 ? pages[0] : pages.at(-1);
         if (!control)
@@ -190,20 +201,27 @@ export function streamFenixInventoryWithRequestGate<E, R>(
         }
         continue;
       }
+      const currentSort: FenixSortColumn = cursor.sortColumn ?? "date_placed";
       const page: ReturnType<typeof parseFenixInventory> =
         yield* fetchFenixPage(
-          cursor.order === "DESC" && cursor.page === 1
+          currentSort === "date_placed" &&
+            cursor.order === "DESC" &&
+            cursor.page === 1
             ? FENIX_INVENTORY_URL
-            : fenixPageUrl(cursor.order, cursor.page),
+            : fenixPageUrl(cursor.order, cursor.page, currentSort),
           yard,
           cursor.order,
           cursor.page,
           countedGate,
+          currentSort,
         );
       if (options.onYards) yield* options.onYards(Object.values(FENIX_YARDS));
       const current: Extract<FenixCursor, { phase: "inventory" }> = cursor;
       const previousPages = current.pages.filter(
-        (entry) => entry.yard === yard && entry.order === current.order,
+        (entry) =>
+          entry.yard === yard &&
+          (entry.sortColumn ?? "date_placed") === currentSort &&
+          entry.order === current.order,
       );
       if (previousPages.some((entry) => entry.lastPage !== page.lastPage))
         return yield* failure(
@@ -249,6 +267,7 @@ export function streamFenixInventoryWithRequestGate<E, R>(
       }
       current.pages.push({
         yard,
+        ...(currentSort === "date_placed" ? {} : { sortColumn: currentSort }),
         order: current.order,
         page: current.page,
         lastPage: page.lastPage,
@@ -259,21 +278,47 @@ export function streamFenixInventoryWithRequestGate<E, R>(
         yield* options.onBatch(batch);
         count += batch.length;
       }
-      cursor =
-        current.page < page.lastPage
-          ? { ...current, page: current.page + 1 }
-          : current.order === "DESC"
-            ? { ...current, order: "ASC", page: 1 }
-            : {
-                source: "fenix",
-                phase: "verify",
-                yardIndex: current.yardIndex,
-                controlIndex: 0,
-                entries: current.entries,
-                pages: current.pages,
-                verified: current.verified,
-                checks: current.checks,
-              };
+      if (current.page < page.lastPage) {
+        cursor = { ...current, page: current.page + 1 };
+      } else if (currentSort === "date_placed" && current.order === "DESC") {
+        cursor = { ...current, order: "ASC", page: 1 };
+      } else {
+        const descTotal = current.pages
+          .filter(
+            (entry) =>
+              entry.yard === yard &&
+              (entry.sortColumn ?? "date_placed") === "date_placed" &&
+              entry.order === "DESC",
+          )
+          .reduce((sum, entry) => sum + entry.ids.length, 0);
+        const yardDonorCount = current.entries.filter(
+          (entry) => entry.yard === yard,
+        ).length;
+        if (
+          currentSort === "date_placed" &&
+          current.order === "ASC" &&
+          yardDonorCount < descTotal
+        ) {
+          cursor = { ...current, sortColumn: "model", order: "ASC", page: 1 };
+        } else if (
+          currentSort === "model" &&
+          current.order === "ASC" &&
+          yardDonorCount < descTotal
+        ) {
+          cursor = { ...current, sortColumn: "model", order: "DESC", page: 1 };
+        } else {
+          cursor = {
+            source: "fenix",
+            phase: "verify",
+            yardIndex: current.yardIndex,
+            controlIndex: 0,
+            entries: current.entries,
+            pages: current.pages,
+            verified: current.verified,
+            checks: current.checks,
+          };
+        }
+      }
     }
     const checkpoint = FenixCursorSchema.safeParse(cursor);
     if (!checkpoint.success)

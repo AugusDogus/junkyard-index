@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { Effect } from "effect";
 import { streamFenixInventoryWithRequestGate } from "./fenix-connector";
 import { FenixCursor, FenixCursorSchema } from "./fenix-cursor";
-import type { FenixOrder, FenixRecord } from "./fenix-parser";
+import type { FenixOrder, FenixRecord, FenixSortColumn } from "./fenix-parser";
 import type { FenixCanonicalVehicle } from "./fenix-transform";
 import {
   FENIX_YARD_CODES,
@@ -71,6 +71,7 @@ function mockInventory(
       yard: FenixYardCode,
       order: FenixOrder,
       page: number,
+      sortColumn: FenixSortColumn,
     ) => FenixRecord[];
     lastPage?: number;
     rewrite?: (
@@ -78,6 +79,7 @@ function mockInventory(
       yard: FenixYardCode,
       order: FenixOrder,
       page: number,
+      sortColumn: FenixSortColumn,
     ) => string;
     response?: (body: string) => Response;
   } = {},
@@ -102,23 +104,37 @@ function mockInventory(
                 : null;
       if (!yard)
         throw new Error("Unexpected native public location preference");
+      const sortColumn: FenixSortColumn =
+        url.searchParams.get("sort_column") === "model"
+          ? "model"
+          : "date_placed";
       const order =
         url.searchParams.get("sort_direction") === "ASC" ? "ASC" : "DESC";
       const page = Number(url.searchParams.get("pg") ?? 1);
-      requests.push(`${yard}/${order}/${page}`);
-      const rows = options.records?.(yard, order, page) ?? [record(yard)];
+      requests.push(
+        sortColumn === "date_placed"
+          ? `${yard}/${order}/${page}`
+          : `${yard}/${sortColumn}/${order}/${page}`,
+      );
+      const rows = options.records?.(yard, order, page, sortColumn) ?? [
+        record(yard),
+      ];
       const body = fenixTestPage(
         rows.map(fenixTestRow).join(""),
         yard,
         order,
         page,
         options.lastPage ?? 1,
+        sortColumn,
       );
       return (
         options.response?.(body) ??
-        new Response(options.rewrite?.(body, yard, order, page) ?? body, {
-          headers: { "content-type": "text/html; charset=UTF-8" },
-        })
+        new Response(
+          options.rewrite?.(body, yard, order, page, sortColumn) ?? body,
+          {
+            headers: { "content-type": "text/html; charset=UTF-8" },
+          },
+        )
       );
     },
     { preconnect: originalFetch.preconnect },
@@ -375,6 +391,50 @@ test("Fenix retains the within-order duplicate limit even when the union is comp
     },
   });
   await expect(run()).rejects.toThrow("duplicate ratio exceeds 25%");
+});
+
+test("Fenix falls back to native model sort when both date orders miss tied boundary rows", async () => {
+  const requests = mockInventory({
+    lastPage: 2,
+    records: (yard, order, page, sortColumn) => {
+      if (yard !== "elmira") {
+        return page === 2
+          ? [record(yard, 51)]
+          : Array.from({ length: 50 }, (_, i) => record(yard, i + 1));
+      }
+      if (sortColumn === "date_placed") {
+        return page === 2
+          ? [record(yard, 50)]
+          : Array.from({ length: 50 }, (_, i) => record(yard, i + 1));
+      }
+      // Elmira model ASC misses record 51, model DESC recovers record 51.
+      if (order === "ASC") {
+        return page === 2
+          ? [record(yard, 49)]
+          : Array.from({ length: 50 }, (_, i) => record(yard, i + 1));
+      }
+      return page === 2
+        ? [record(yard, 51)]
+        : Array.from({ length: 50 }, (_, i) => record(yard, i + 1));
+    },
+  });
+  let cursor: FenixCursor = FenixCursor.initial;
+  const vehicles: FenixCanonicalVehicle[] = [];
+  for (let i = 0; i < 80; i++) {
+    const chunk = await run(cursor, 3, (batch) =>
+      Effect.sync(() => {
+        vehicles.push(...batch);
+      }),
+    );
+    cursor = FenixCursorSchema.parse(JSON.parse(JSON.stringify(chunk.cursor)));
+    if (chunk.status === "complete") break;
+  }
+  expect(cursor.phase).toBe("complete");
+  expect(vehicles).toHaveLength(204);
+  expect(new Set(vehicles.map((v) => v.vin)).size).toBe(204);
+  expect(requests.some((r) => r.startsWith("elmira/model/ASC/"))).toBe(true);
+  expect(requests.some((r) => r.startsWith("elmira/model/DESC/"))).toBe(true);
+  expect(requests.some((r) => r.startsWith("binghamton/model/"))).toBe(false);
 });
 
 test("Fenix rejects a changed completion bookend", async () => {
