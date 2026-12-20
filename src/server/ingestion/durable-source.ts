@@ -3,6 +3,7 @@ import { HarrysCursor } from "./harrys-cursor";
 import { BudgetCursor } from "./budget-cursor";
 import { StandardupicCursor } from "./standardupic-cursor";
 import { WellerCursor } from "./weller-cursor";
+import { PicknpullsaCursor } from "./picknpullsa-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
 import { UrgiisCursor } from "./urgiis-cursor";
@@ -698,6 +699,11 @@ export const DURABLE_SOURCE_DEFINITIONS: DurableSourceRegistry = {
   weller: {
     initialCursor: WellerCursor.initial,
     maxPagesPerChunk: 10,
+    terminal: COMPLETE_PHASE,
+  },
+  picknpullsa: {
+    initialCursor: PicknpullsaCursor.initial,
+    maxPagesPerChunk: 40,
     terminal: COMPLETE_PHASE,
   },
 };

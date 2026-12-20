@@ -105,6 +105,7 @@ const sourceDefaults: Record<IngestionSource, YardService> = {
   ipullupullca: selfService, // Evidence: ipullupullcanada.ca/edmonton/ self-service U-Pull yard
   standardupic: selfService, // Evidence: yard-service-classification.md#standardupic
   weller: selfService, // Evidence: yard-service-classification.md#weller
+  picknpullsa: selfService, // Evidence: yard-service-classification.md#picknpullsa
   row52: {
     kind: "unknown",
     reason:

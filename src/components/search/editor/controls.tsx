@@ -94,6 +94,7 @@ const SOURCES = [
   ["ipullupullca", "iPull-uPull Canada"],
   ["standardupic", "Standard Auto Wreckers"],
   ["weller", "Weller Self Serve"],
+  ["picknpullsa", "Pick-N-Pull San Antonio"],
   ["pyp", "Pick Your Part"],
   ["pullapart", "Pull-A-Part"],
   ["upullitne", "U Pull-It (NE/IA)"],

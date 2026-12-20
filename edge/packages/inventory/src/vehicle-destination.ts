@@ -41,6 +41,7 @@ const manualSearchUrls: Partial<Record<IngestionSource, string>> = {
   millerstown: "http://picapartyard.com/vehicles-on-premises/",
   pickapartva: "https://pickapartva.com/inventory/ANY/ANY/?k=1&id=ANY",
   standardupic: "https://standardautowreckers.com/upic-inventory/",
+  picknpullsa: "https://picknpullsa.com/inventory",
 };
 
 function manualSearchExplanation(source: IngestionSource): string {
@@ -59,6 +60,8 @@ function manualSearchExplanation(source: IngestionSource): string {
       return "Select make and model on iPull-uPull Canada's inventory page, then match the VIN, stock number and yard row.";
     case "standardupic":
       return "Search the Toronto U-PIC inventory table by VIN, stock number, or year/make/model, then match the yard row.";
+    case "picknpullsa":
+      return "Filter the Pick-N-Pull San Antonio inventory table by year, make, or model, then match the VIN, stock number, and yard row.";
     case "indianriver":
       return "Search the inventory by VIN or serial number and match the year, make and model. This provider's Row column contains vehicle identities.";
     case "sandw":

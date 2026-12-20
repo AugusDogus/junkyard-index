@@ -541,6 +541,12 @@ The tests compare this census with exported configured yards, including every Ho
 | ------- | --------------------------------------------- | -------------- | ----------------------------------------------------- | ---------- |
 | `pipes` | `shreveport` Pipes U-Pull-It (Shreveport, LA) | `self_service` | one self-service yard ([runbook](pipes-ingestion.md)) | high       |
 
+### picknpullsa
+
+| Source        | Yard (canonical location code)                                | Type           | Evidence                                                                                                                    | Confidence |
+| ------------- | ------------------------------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `picknpullsa` | `san-antonio` Pick-N-Pull San Antonio (San Antonio, TX)       | `self_service` | 30-acre self-service auto parts yard at 11795 Applewhite Rd, San Antonio, TX ([yard](https://picknpullsa.com/yard-info))    | high       |
+
 ### pontiac
 
 | Source    | Yard (canonical location code)              | Type           | Evidence                                                                                           | Confidence |
