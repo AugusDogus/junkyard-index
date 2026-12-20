@@ -227,12 +227,27 @@ export function dueSources(params: {
     if (inFlight || inCooldown) activeSharedGroups.add(group);
   }
 
+  const isStarvedEarlyCooldown = (day: IngestionSourceDay | undefined): boolean => {
+    if (!day || parseCheckpointCooldownMs(day.lastError) === null) return false;
+
+    if (day.attempts >= MARATHON_CHECKPOINT_ATTEMPTS) return false;
+
+    const group = sharedOriginGroup(day.source);
+    const groupCount = group !== null ? (cooldownCounts.get(group) ?? 1) : 1;
+
+    if (groupCount > 1) return false;
+
+    return params.nowMs - retryAt(day, groupCount) >= RETRY_DELAY_MS;
+  };
+
   const priorityOf = (day: IngestionSourceDay | undefined): number => {
     if (day?.lastError === CHECKPOINT_RESUME_ERROR) {
-      return day.attempts < MARATHON_CHECKPOINT_ATTEMPTS ? 0 : 3;
+      return day.attempts < MARATHON_CHECKPOINT_ATTEMPTS ? 0 : 4;
     }
 
-    if (day && parseCheckpointCooldownMs(day.lastError) !== null) return 4;
+    if (day && parseCheckpointCooldownMs(day.lastError) !== null) {
+      return isStarvedEarlyCooldown(day) ? 3 : 5;
+    }
 
     return day ? 2 : 1;
   };
@@ -256,7 +271,8 @@ export function dueSources(params: {
     .sort((left, right) => {
       const leftDay = bySource.get(left);
       const rightDay = bySource.get(right);
-      const prioDiff = priorityOf(leftDay) - priorityOf(rightDay);
+      const leftPrio = priorityOf(leftDay);
+      const prioDiff = leftPrio - priorityOf(rightDay);
 
       if (prioDiff !== 0) return prioDiff;
 
@@ -264,6 +280,14 @@ export function dueSources(params: {
         leftDay?.lastError === CHECKPOINT_RESUME_ERROR &&
         rightDay?.lastError === CHECKPOINT_RESUME_ERROR
       ) {
+        if (leftPrio === 4) {
+          const completedDiff = (leftDay.lastCompletedAt ?? 0) - (rightDay.lastCompletedAt ?? 0);
+
+          if (completedDiff !== 0) return completedDiff;
+
+          return leftDay.attempts - rightDay.attempts;
+        }
+
         const attemptDiff = rightDay.attempts - leftDay.attempts;
 
         if (attemptDiff !== 0) return attemptDiff;
