@@ -181,6 +181,31 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
         THEN '[]'::json ELSE ${page} END AS hits FROM (
         ${defaultCountRows(sql, access.hiddenSources, receiptTotals, exactCounts, spec)}
       ) totals`;
+    } else if (distance && origin && radius !== null) {
+      // Count and page radius matches in one scan, carrying only tuple IDs and
+      // precomputed distances through the sort before loading selected cards.
+      const shownCount = selfService
+        ? sql`count(*) FILTER (WHERE service IN ('self_service','both'))`
+        : sql`count(*)`;
+
+      const position = selfService
+        ? sql`CASE WHEN service IN ('self_service','both') THEN row_number() OVER (
+            PARTITION BY (service IN ('self_service','both'))
+            ORDER BY ${order}
+          ) END`
+        : sql`row_number() OVER (ORDER BY ${order})`;
+
+      result = sql`WITH matched AS MATERIALIZED (
+        SELECT tableoid, ctid, service, round(${distance})::int AS geo_distance, ${position} AS position
+        FROM search.vehicle ${where}
+      )
+      SELECT ${counts}, CASE WHEN ${shownCount} <= ${offset}::bigint THEN '[]'::json ELSE array_to_json(ARRAY(
+        SELECT (SELECT v.card || jsonb_build_object('_rankingInfo', jsonb_build_object('geoDistance', m.geo_distance))
+                FROM search.vehicle AS v WHERE v.ctid = m.ctid AND v.tableoid = m.tableoid)
+        FROM matched AS m
+        WHERE m.position > ${offset}::bigint AND m.position <= ${offset + hitsPerPage}::bigint
+        ORDER BY m.position
+      )) END AS hits FROM matched`;
     } else if (
       (sort === "newest" || yearSort) &&
       !distance &&

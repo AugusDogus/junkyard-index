@@ -826,3 +826,116 @@ test("hyphenated letter-digit model queries match Postgres signed-integer lexeme
     }),
   );
 });
+
+test("dashboard radius search counts self-service and full-service hits in a single scan with geoDistance across sort modes", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      // Fixture rows sit at (41, -93) and (41.3, -93) with ipullupull/pullnsave (self-service) and allied (full-service).
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT geo_point_index`;
+          yield* sql`CREATE INDEX IF NOT EXISTS test_search_vehicle_geo_point ON search.vehicle USING gist (
+            point(((card #>> '{_geoloc,lng}')::float8), ((card #>> '{_geoloc,lat}')::float8))
+          ) WHERE (card #>> '{_geoloc,lat}') IS NOT NULL AND (card #>> '{_geoloc,lng}') IS NOT NULL`;
+
+          const nearest = yield* searchGuest(
+            new URLSearchParams({
+              q: "Audi SQ5",
+              lat: "41.3",
+              lng: "-93",
+              radius: "50",
+              sort: "distance",
+            }),
+            checkedSecond * 1000,
+            [],
+          );
+
+          expect(nearest.nbHits).toBe(3);
+          expect(nearest.extraFullServiceCount).toBe(1);
+          expect(nearest.hits.map((h) => h.vin)).toEqual([
+            "1TEST000000000002",
+            "1TEST000000000001",
+            "1TEST000000000004",
+          ]);
+
+          const RankedGeoHit = Schema.Struct({
+            _rankingInfo: Schema.Struct({ geoDistance: Schema.Int }),
+          });
+
+          const readGeoDistance = Schema.decodeUnknownSync(RankedGeoHit);
+
+          expect(readGeoDistance(nearest.hits[0])._rankingInfo.geoDistance).toBe(0);
+          expect(readGeoDistance(nearest.hits[1])._rankingInfo.geoDistance).toBeGreaterThan(30_000);
+
+          const withFullServiceExtra = yield* searchGuest(
+            new URLSearchParams({
+              q: "Toyota Camry",
+              lat: "41",
+              lng: "-93",
+              radius: "25",
+              sort: "newest",
+            }),
+            checkedSecond * 1000,
+            [],
+          );
+
+          expect(withFullServiceExtra.nbHits).toBeGreaterThan(0);
+          expect(withFullServiceExtra.extraFullServiceCount).toBeGreaterThan(0);
+          expect(withFullServiceExtra.hits.length).toBeGreaterThan(0);
+          expect(readGeoDistance(withFullServiceExtra.hits[0])._rankingInfo.geoDistance).toBe(0);
+
+          const emptyRegion = yield* searchGuest(
+            new URLSearchParams({
+              q: "Toyota",
+              lat: "25.76",
+              lng: "-80.19",
+              radius: "25",
+            }),
+            checkedSecond * 1000,
+            [],
+          );
+
+          expect(emptyRegion.nbHits).toBe(0);
+          expect(emptyRegion.extraFullServiceCount).toBe(0);
+          expect(emptyRegion.hits).toEqual([]);
+
+          const pastEnd = yield* searchDashboard(
+            new URLSearchParams({
+              q: "Audi SQ5",
+              lat: "41.3",
+              lng: "-93",
+              radius: "50",
+              page: "2",
+            }),
+            checkedSecond * 1000,
+            { tier: "full", hiddenSources: [] },
+          );
+
+          expect(pastEnd.nbHits).toBe(3);
+          expect(pastEnd.extraFullServiceCount).toBe(1);
+          expect(pastEnd.hits).toEqual([]);
+
+          const allServices = yield* searchDashboard(
+            new URLSearchParams({
+              q: "Audi SQ5",
+              lat: "41.3",
+              lng: "-93",
+              radius: "50",
+              yardTypes: "all",
+            }),
+            checkedSecond * 1000,
+            { tier: "full", hiddenSources: [] },
+          );
+
+          expect(allServices.nbHits).toBe(4);
+          expect(allServices.extraFullServiceCount).toBe(0);
+          expect(allServices.hits).toHaveLength(4);
+
+          yield* sql`ROLLBACK TO SAVEPOINT geo_point_index`;
+        }),
+      );
+    }),
+  );
+});
