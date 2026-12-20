@@ -237,10 +237,11 @@ test("idle scheduler queue wait between chunks does not inflate observed request
   }
   if (cursor.phase !== "search") throw new Error("Expected search checkpoint");
   expect(byotRequestsSent(cursor)).toBe(192);
-  // Two hours of idle scheduler queue wait between passes.
+  // Six hours of idle scheduler queue wait between passes (e.g. sharing the
+  // large-source lane with sibling multi-pass providers).
   // At 2.5 s/req active pace, 6,503 remaining requests take ~4.52 h and finish
-  // at startedAt + ~6.65 h, well inside the 8-hour limit.
-  const afterQueueWait = wall + 2 * hour;
+  // at startedAt + ~10.65 h, well inside the 18-hour daily run window.
+  const afterQueueWait = wall + 6 * hour;
   const requests: string[] = [];
   const resumed = await timedChunk(
     { startCursor: cursor, now: afterQueueWait },
@@ -269,11 +270,11 @@ test("idle scheduler queue wait between chunks does not inflate observed request
     expect(nextRequests).toHaveLength(BYOT_CHUNK_REQUESTS);
   }
   // If idle wait is so long that even the true 2.5 s/req pace cannot finish
-  // before the 8-hour limit (4h wait + 4.52h remaining > 8h), fail truthfully
+  // before the 18-hour limit (14h wait + 4.52h remaining > 18h), fail truthfully
   // with the active pace rather than a bogus wall-clock division.
   const tooLateSent: string[] = [];
   const tooLate = await timedChunk(
-    { startCursor: cursor, now: wall + 4 * hour },
+    { startCursor: cursor, now: wall + 14 * hour },
     2_500,
     tooLateSent,
   );
@@ -281,7 +282,7 @@ test("idle scheduler queue wait between chunks does not inflate observed request
   expect(tooLateSent).toEqual([]);
   if (tooLate._tag === "Left") {
     expect(tooLate.left.message).toContain("observed 2.5 s per request");
-    expect(tooLate.left.message).toContain("8-hour limit");
+    expect(tooLate.left.message).toContain("18-hour limit");
   }
 });
 
@@ -372,9 +373,9 @@ test("a retry starts a fresh sweep when the failed attempt cannot be resumed", a
     expect(resumption.kind).toBe("fresh");
     return resumption.kind === "fresh" ? resumption.reason : "";
   };
-  // Its remaining requests would end after the eight-hour limit.
-  expect(fresh(failed.wire, published, startedAt + 6 * hour)).toContain(
-    "8-hour limit",
+  // Its remaining requests would end after the 18-hour limit.
+  expect(fresh(failed.wire, published, startedAt + 14 * hour)).toContain(
+    "18-hour limit",
   );
   // A later ingestion day sweeps again.
   const lateNight = await failedAttempt(published, Date.UTC(2026, 10, 17, 5));
