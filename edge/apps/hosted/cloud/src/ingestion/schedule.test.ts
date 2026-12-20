@@ -976,3 +976,143 @@ test("pratt and urgiis share the urg:66.42.115.19 origin group so Cloudways 66.4
     }),
   ).toEqual(["aero"]);
 });
+
+test("starved early non-storm cooldown checkpoints promote ahead of marathons while multi-peer storms and chronic cooldown loops stay behind", () => {
+  const paused = new Set<string>();
+  const large = new Set(["hollanderstores", "weberbrothers", "calton", "byot", "urgiis"] as const);
+
+  // Reproduces 2026-12-19: hollanderstores, weberbrothers, and calton each hit a single
+  // 5m cooldown at att=2 and then starved behind pontiac/urgiis marathons for 10+ hours.
+  const calton = dayRow({
+    source: "calton",
+    attempts: 2,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 60_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  const weberbrothers = dayRow({
+    source: "weberbrothers",
+    attempts: 2,
+    lastStartedAt: T0 + 25 * 60_000,
+    lastCompletedAt: T0 + 26 * 60_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  const hollanderstores = dayRow({
+    source: "hollanderstores",
+    attempts: 2,
+    lastStartedAt: T0 + 45 * 60_000,
+    lastCompletedAt: T0 + 46 * 60_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  // Chronic high-attempt single-source cooldown must NOT promote ahead of marathons.
+  const chazChronic = dayRow({
+    source: "chaz",
+    attempts: MARATHON_CHECKPOINT_ATTEMPTS + 6,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 30_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  // Multi-peer shared-origin 429 storm (vinplus + joliet) must NOT promote ahead of marathons.
+  const vinplusStorm = dayRow({
+    source: "vinplus",
+    attempts: 2,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 20_000,
+    lastError: formatCheckpointCooldownError(600_000),
+  });
+
+  const jolietStorm = dayRow({
+    source: "joliet",
+    attempts: 2,
+    lastStartedAt: T0 + 5 * 60_000,
+    lastCompletedAt: T0 + 5 * 60_000 + 20_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  const pontiacMarathon = dayRow({
+    source: "pontiac",
+    attempts: 29,
+    lastStartedAt: T0 + 4 * 60 * 60_000,
+    lastCompletedAt: T0 + 4 * 60 * 60_000 + 7 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  const nowMs = T0 + 5 * 60 * 60_000;
+
+  const due = dueSources({
+    days: [
+      calton,
+      weberbrothers,
+      hollanderstores,
+      chazChronic,
+      vinplusStorm,
+      jolietStorm,
+      pontiacMarathon,
+    ],
+    enabledSources: [
+      "pontiac",
+      "chaz",
+      "vinplus",
+      "joliet",
+      "hollanderstores",
+      "weberbrothers",
+      "calton",
+    ],
+    pausedSources: paused,
+    nowMs,
+  });
+
+  expect(due).toEqual([
+    "calton",
+    "weberbrothers",
+    "hollanderstores",
+    "pontiac",
+    "vinplus",
+    "chaz",
+    "joliet",
+  ]);
+  expect(selectPassBatch({ due, maxSources: 12, largeSources: large })).toEqual(["calton"]);
+});
+
+test("marathon soft-deadline checkpoints rotate oldest-completed first so non-large or deep marathons cannot starve sibling large marathons", () => {
+  const paused = new Set<string>();
+  const large = new Set(["byot", "urgiis"] as const);
+
+  const byot = dayRow({
+    source: "byot",
+    attempts: MARATHON_CHECKPOINT_ATTEMPTS,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 7 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  const urgiis = dayRow({
+    source: "urgiis",
+    attempts: 35,
+    lastStartedAt: T0 + 2 * 60 * 60_000,
+    lastCompletedAt: T0 + 2 * 60 * 60_000 + 7 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  const pontiac = dayRow({
+    source: "pontiac",
+    attempts: 29,
+    lastStartedAt: T0 + 2 * 60 * 60_000 + 10 * 60_000,
+    lastCompletedAt: T0 + 2 * 60 * 60_000 + 17 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  const due = dueSources({
+    days: [byot, urgiis, pontiac],
+    enabledSources: ["pontiac", "urgiis", "byot"],
+    pausedSources: paused,
+    nowMs: T0 + 2 * 60 * 60_000 + 20 * 60_000,
+  });
+
+  expect(due).toEqual(["byot", "urgiis", "pontiac"]);
+  expect(selectPassBatch({ due, maxSources: 12, largeSources: large })).toEqual(["byot"]);
+});
