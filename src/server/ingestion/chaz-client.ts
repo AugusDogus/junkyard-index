@@ -7,6 +7,7 @@ import { BodyCheck } from "./provider-body";
 import {
   CHAZ_CONTACT,
   CHAZ_MAKES,
+  CHAZ_ORIGIN,
   CHAZ_ROOT,
   chazBrowsePath,
 } from "./chaz-yard-metadata";
@@ -50,6 +51,9 @@ export function fetchChazPage(url: string) {
       context: "Chaz " + url,
       method: "GET",
       redirect: "manual",
+      headers: {
+        Referer: CHAZ_ORIGIN + "/",
+      },
       retry: {
         timeoutMs: 20_000,
         retryLimit: 0,
