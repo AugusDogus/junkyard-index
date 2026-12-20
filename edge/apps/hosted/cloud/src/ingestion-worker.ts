@@ -266,12 +266,15 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
             Effect.catchCause((cause) => {
               const pretty = Cause.pretty(cause);
 
-              return Effect.logError("Daily ingestion source failed", {
-                source,
-                day: params.day,
-                runId,
-                cause: pretty,
-              }).pipe(
+              return Effect.logError(
+                `Daily ingestion source failed (${source} ${runId}): ${pretty.slice(0, 240)}`,
+                {
+                  source,
+                  day: params.day,
+                  runId,
+                  cause: pretty,
+                },
+              ).pipe(
                 Effect.as({
                   source,
                   day: params.day,
