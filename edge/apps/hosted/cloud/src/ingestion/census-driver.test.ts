@@ -1,6 +1,6 @@
 import { PgliteClient } from "@effect/sql-pglite";
 import { expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
@@ -2209,6 +2209,49 @@ test("denton mid-crawl HTTP 403 cooldown deferral preserves checkpoint without b
       expect(dentonRow?.failedAttempts).toBe(3);
       expect(checkpoints.has(`${day}:denton`)).toBe(false);
       expect(terminalFailures).toEqual([{ failedAttempts: 3 }]);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("an unexpected defect after recordAttemptStart closes last_completed_at instead of orphaning the source", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+
+      const day = new Date().toISOString().slice(0, 10);
+
+      yield* seedSourceCensusBaseline({
+        source: "scotts",
+        runId: "previous-scotts",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 100,
+        sha256: "e".repeat(64),
+        yards: [{ code: "yard-1", accepted: 100 }],
+      });
+
+      const exit = yield* Effect.exit(
+        runSourceDailyIngestion({
+          source: "scotts",
+          day,
+          runId: "scotts-defect-1",
+          runner: containerChunkRunner(() =>
+            Effect.die(new Error("Simulated R2/DO transport crash")),
+          ),
+          progressStore: {
+            load: () => Effect.die(new Error("Simulated R2 checkpoint load defect")),
+            save: () => Effect.void,
+            clear: () => Effect.void,
+          },
+        }),
+      );
+
+      expect(Exit.isFailure(exit)).toBe(true);
+
+      const scottsRow = (yield* listSourceDays(day)).find((r) => r.source === "scotts");
+      expect(scottsRow?.attempts).toBe(1);
+      expect(scottsRow?.failedAttempts).toBe(1);
+      expect(scottsRow?.lastCompletedAt).not.toBeNull();
+      expect(scottsRow?.lastError).toContain("Simulated R2 checkpoint load defect");
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);

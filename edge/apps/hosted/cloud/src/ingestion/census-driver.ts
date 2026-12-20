@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
-import { Clock, Effect, Result } from "effect";
+import { Cause, Clock, Effect, Exit, Result } from "effect";
 import {
   censusPartDigest,
   openSourceCensus,
@@ -189,89 +189,612 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
   if (!attempt) return { source, day, runId, status: "not_due" } satisfies SourceRunOutcome;
 
-  // Transient runtime failures mark last_completed_at so the 2h retry policy
-  // retries cleanly (up to MAX_ATTEMPTS_PER_DAY). Explicit supplier cooldowns
-  // leave last_completed_at NULL so the attempt stays held until reconciled.
-  const stop = Effect.fnUntraced(function* (
-    status: "held" | "rejected",
-    error: string,
-    options?: { readonly holdOpen?: boolean; readonly preserveCheckpoint?: boolean },
-  ) {
-    if (progressStore && !options?.preserveCheckpoint) yield* progressStore.clear(day, source);
+  const executeAttempt = Effect.gen(function* () {
+    // Transient runtime failures mark last_completed_at so the 2h retry policy
+    // retries cleanly (up to MAX_ATTEMPTS_PER_DAY). Explicit supplier cooldowns
+    // leave last_completed_at NULL so the attempt stays held until reconciled.
+    const stop = Effect.fnUntraced(function* (
+      status: "held" | "rejected",
+      error: string,
+      options?: { readonly holdOpen?: boolean; readonly preserveCheckpoint?: boolean },
+    ) {
+      if (progressStore && !options?.preserveCheckpoint) yield* progressStore.clear(day, source);
 
-    const now = yield* Clock.currentTimeMillis;
-    const completedAt = options?.holdOpen ? null : now;
-    const validationRejected = status === "rejected";
+      const now = yield* Clock.currentTimeMillis;
+      const completedAt = options?.holdOpen ? null : now;
+      const validationRejected = status === "rejected";
 
-    const recorded = yield* recordAttemptStop({
-      source,
-      day,
-      runId,
-      completedAt,
-      validationRejected,
-      error,
-    });
-
-    if (params.onProviderStatus && !isCheckpointResumeError(error))
-      yield* params.onProviderStatus("retrying");
-
-    const isExhausted =
-      !isCheckpointResumeError(error) &&
-      (validationRejected ||
-        (recorded !== null &&
-          (recorded.failedAttempts >= MAX_ATTEMPTS_PER_DAY ||
-            recorded.attempts >= MAX_CHECKPOINT_ATTEMPTS_PER_DAY)));
-
-    if (params.onTerminalFailure && isExhausted) {
-      yield* params.onTerminalFailure({
+      const recorded = yield* recordAttemptStop({
         source,
         day,
-        status,
-        failedAttempts: recorded?.failedAttempts ?? 0,
-        error: error.slice(0, 500),
+        runId,
+        completedAt,
+        validationRejected,
+        error,
       });
+
+      if (params.onProviderStatus && !isCheckpointResumeError(error))
+        yield* params.onProviderStatus("retrying");
+
+      const isExhausted =
+        !isCheckpointResumeError(error) &&
+        (validationRejected ||
+          (recorded !== null &&
+            (recorded.failedAttempts >= MAX_ATTEMPTS_PER_DAY ||
+              recorded.attempts >= MAX_CHECKPOINT_ATTEMPTS_PER_DAY)));
+
+      if (params.onTerminalFailure && isExhausted) {
+        yield* params.onTerminalFailure({
+          source,
+          day,
+          status,
+          failedAttempts: recorded?.failedAttempts ?? 0,
+          error: error.slice(0, 500),
+        });
+      }
+
+      return { source, day, runId, status, error } satisfies SourceRunOutcome;
+    });
+
+    const yardsByCode = new Map<string, CensusYard>();
+    const vehiclesByVin = new Map<string, CensusVehicle>();
+    const observedByKey = new Map<string, { vin: string; locationCode: string }>();
+
+    let raw = 0;
+    let pagesProcessed = 0;
+    let processed = 0;
+    let rejected = 0;
+    let reportedDuplicates = 0;
+    let cursor: unknown = undefined;
+    let checkpointState: unknown = undefined;
+    let consecutiveCooldowns = 0;
+    let batchContinuation: ChunkRequest["batchContinuation"] = undefined;
+    let batchSlices = 0;
+    let completed = false;
+
+    let resumed = progressStore ? yield* progressStore.load(day, source) : null;
+
+    if (
+      resumed &&
+      resumed.source === source &&
+      resumed.day === day &&
+      resumed.pendingPublish &&
+      resumed.pendingPublish.source === source &&
+      resumed.pendingPublish.day === day
+    ) {
+      const pendingPublish = resumed.pendingPublish;
+      resumed = null;
+
+      const deferred = yield* publishSourceCensus(pendingPublish).pipe(Effect.result);
+
+      if (Result.isFailure(deferred)) return yield* stop("rejected", String(deferred.failure));
+
+      const completedAt = yield* Clock.currentTimeMillis;
+      yield* recordAttemptPublished({ source, day, runId, completedAt });
+
+      if (progressStore) yield* progressStore.clear(day, source);
+
+      if (params.onProviderStatus) yield* params.onProviderStatus("published");
+
+      return {
+        source,
+        day,
+        runId,
+        status: "published",
+        accepted: deferred.success.accepted,
+        observed: deferred.success.observed,
+        yards: deferred.success.yards,
+      } satisfies SourceRunOutcome;
     }
 
-    return { source, day, runId, status, error } satisfies SourceRunOutcome;
-  });
+    if (resumed && resumed.source === source && resumed.day === day) {
+      for (const yard of resumed.yards) yardsByCode.set(yard.code, yard);
 
-  const yardsByCode = new Map<string, CensusYard>();
-  const vehiclesByVin = new Map<string, CensusVehicle>();
-  const observedByKey = new Map<string, { vin: string; locationCode: string }>();
+      for (const vehicle of resumed.vehicles) vehiclesByVin.set(vehicle.vin, vehicle);
 
-  let raw = 0;
-  let pagesProcessed = 0;
-  let processed = 0;
-  let rejected = 0;
-  let reportedDuplicates = 0;
-  let cursor: unknown = undefined;
-  let checkpointState: unknown = undefined;
-  let consecutiveCooldowns = 0;
-  let batchContinuation: ChunkRequest["batchContinuation"] = undefined;
-  let batchSlices = 0;
-  let completed = false;
+      for (const obs of resumed.observed) observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
 
-  let resumed = progressStore ? yield* progressStore.load(day, source) : null;
+      raw = resumed.raw;
+      pagesProcessed = resumed.pagesProcessed;
+      processed = resumed.processed;
+      rejected = resumed.rejected;
+      reportedDuplicates = resumed.reportedDuplicates;
+      cursor = resumed.cursor;
+      checkpointState = resumed.checkpointState;
+      consecutiveCooldowns = resumed.consecutiveCooldowns ?? 0;
+    }
 
-  if (
-    resumed &&
-    resumed.source === source &&
-    resumed.day === day &&
-    resumed.pendingPublish &&
-    resumed.pendingPublish.source === source &&
-    resumed.pendingPublish.day === day
-  ) {
-    const pendingPublish = resumed.pendingPublish;
+    // Release checkpoint arrays before entering the chunk loop to keep Worker RSS low.
     resumed = null;
 
-    const deferred = yield* publishSourceCensus(pendingPublish).pipe(Effect.result);
+    let initialPreviousCursor: unknown =
+      cursor === undefined && params.loadPreviousCursor !== undefined
+        ? yield* params.loadPreviousCursor()
+        : undefined;
 
-    if (Result.isFailure(deferred)) return yield* stop("rejected", String(deferred.failure));
+    const takeCheckpoint = (): ProgressCheckpoint => {
+      const yards = [...yardsByCode.values()];
+      yardsByCode.clear();
+      const vehicles = [...vehiclesByVin.values()];
+      vehiclesByVin.clear();
+      const observed = [...observedByKey.values()];
+      observedByKey.clear();
+
+      const baseCheckpoint = {
+        version: 1 as const,
+        source,
+        day,
+        cursor,
+        pagesProcessed,
+        raw,
+        processed,
+        rejected,
+        reportedDuplicates,
+        yards,
+        vehicles,
+        observed,
+      };
+
+      const withState =
+        checkpointState !== undefined ? { ...baseCheckpoint, checkpointState } : baseCheckpoint;
+
+      return consecutiveCooldowns > 0 ? { ...withState, consecutiveCooldowns } : withState;
+    };
+
+    let completedChunks = 0;
+
+    while (completedChunks < maxChunks) {
+      if (batchContinuation === undefined && completedChunks > 0) {
+        const now = yield* Clock.currentTimeMillis;
+
+        if (new Date(now).toISOString().slice(0, 10) !== day)
+          return yield* stop("held", "The UTC day changed before the next chunk.");
+
+        if (deadlineMs !== undefined && now >= deadlineMs) {
+          if (progressStore && cursor !== undefined) {
+            yield* progressStore.save(takeCheckpoint());
+
+            return yield* stop("held", CHECKPOINT_RESUME_ERROR, {
+              preserveCheckpoint: true,
+            });
+          }
+
+          return yield* stop("held", "Pass soft deadline reached before terminal chunk.");
+        }
+
+        if ((yield* readPausedSources(now)).has(source))
+          return yield* stop("held", "The source was paused during ingestion.");
+      }
+
+      let chunkRequest: ChunkRequest = { source, day, runId };
+
+      if (cursor !== undefined) chunkRequest = { ...chunkRequest, cursor };
+
+      if (cursor === undefined && initialPreviousCursor !== undefined)
+        chunkRequest = { ...chunkRequest, previousCursor: initialPreviousCursor };
+
+      if (checkpointState !== undefined) chunkRequest = { ...chunkRequest, checkpointState };
+
+      if (batchContinuation !== undefined) chunkRequest = { ...chunkRequest, batchContinuation };
+
+      const chunkResult = yield* runner.runChunk(chunkRequest).pipe(Effect.result);
+
+      if (Result.isFailure(chunkResult)) {
+        if (
+          chunkResult.failure.transient &&
+          chunkResult.failure.message.startsWith("Container returned HTTP 503:") &&
+          progressStore &&
+          cursor !== undefined
+        ) {
+          yield* Effect.logWarning("Preserving ingestion checkpoint after container HTTP 503", {
+            source,
+            day,
+            runId,
+            error: chunkResult.failure.message,
+          });
+          yield* progressStore.save(takeCheckpoint());
+
+          return yield* stop("held", CHECKPOINT_RESUME_ERROR, {
+            preserveCheckpoint: true,
+          });
+        }
+
+        if (
+          chunkResult.failure.transient &&
+          chunkResult.failure.message.startsWith("Container returned HTTP 503:") &&
+          chunkResult.failure.message.includes("NoContainerInstanceError") &&
+          cursor === undefined &&
+          completedChunks === 0 &&
+          batchContinuation === undefined
+        ) {
+          const priorDeferrals = parseContainerUnavailableDeferrals(attempt.previousError);
+
+          if (
+            priorDeferrals < MAX_CONTAINER_UNAVAILABLE_DEFERRALS &&
+            attempt.attempts < MAX_CHECKPOINT_ATTEMPTS_PER_DAY
+          ) {
+            const nextDeferral = priorDeferrals + 1;
+
+            yield* Effect.logWarning(
+              "Deferring chunk-1 ingestion after container unavailability HTTP 503",
+              {
+                source,
+                day,
+                runId,
+                deferral: nextDeferral,
+                maxDeferrals: MAX_CONTAINER_UNAVAILABLE_DEFERRALS,
+                error: chunkResult.failure.message,
+              },
+            );
+
+            return yield* stop(
+              "held",
+              formatContainerUnavailableCooldownError(
+                nextDeferral,
+                CONTAINER_UNAVAILABLE_COOLDOWN_MS,
+              ),
+            );
+          }
+
+          yield* Effect.logWarning(
+            "Container unavailability deferral cap reached on chunk 1; recording failure",
+            {
+              source,
+              day,
+              runId,
+              deferrals: priorDeferrals,
+              maxDeferrals: MAX_CONTAINER_UNAVAILABLE_DEFERRALS,
+              attempts: attempt.attempts,
+              error: chunkResult.failure.message,
+            },
+          );
+        }
+
+        if (
+          chunkResult.failure.transient &&
+          MID_CRAWL_HTTP_403_RE.test(chunkResult.failure.message) &&
+          progressStore &&
+          cursor !== undefined
+        ) {
+          yield* Effect.logWarning(
+            "Preserving validated ingestion checkpoint after mid-crawl HTTP 403",
+            {
+              source,
+              day,
+              runId,
+              error: chunkResult.failure.message,
+            },
+          );
+          yield* progressStore.save(takeCheckpoint());
+
+          return yield* stop("held", chunkResult.failure.message, {
+            preserveCheckpoint: true,
+          });
+        }
+
+        return yield* stop(
+          chunkResult.failure.transient ? "held" : "rejected",
+          chunkResult.failure.message,
+        );
+      }
+
+      const chunk = chunkResult.success;
+
+      if (chunk.source !== source)
+        return yield* stop("rejected", "The chunk belongs to a different ingestion source.");
+
+      if (chunk.batchContinuation !== undefined && chunk.status === "complete")
+        return yield* stop(
+          "rejected",
+          `Source ${source} returned complete status with pending batch continuation.`,
+        );
+
+      if (chunk.retryAfterMs !== undefined && chunk.retryAfterMs > 0) {
+        if (progressStore && chunk.status === "paused" && chunk.cursor !== undefined) {
+          if (completedChunks === 0 && chunk.pagesProcessed === 0) {
+            consecutiveCooldowns += 1;
+
+            if (consecutiveCooldowns > MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS)
+              return yield* stop(
+                "held",
+                chunk.errors.join("; ") ||
+                  `Source ${source} stayed in cooldown for ${consecutiveCooldowns} consecutive passes without advancing; clearing stale checkpoint.`,
+              );
+          } else {
+            consecutiveCooldowns = 0;
+          }
+
+          if (chunk.restart) {
+            yardsByCode.clear();
+            vehiclesByVin.clear();
+            observedByKey.clear();
+            pagesProcessed = 0;
+            raw = 0;
+            processed = 0;
+            rejected = 0;
+            reportedDuplicates = 0;
+          }
+
+          for (const yard of chunk.yards) yardsByCode.set(yard.code, yard);
+
+          for (const vehicle of chunk.vehicles) {
+            if (!vehiclesByVin.has(vehicle.vin)) vehiclesByVin.set(vehicle.vin, vehicle);
+          }
+
+          for (const obs of chunk.observedVins) {
+            if (source !== "partsgalore") {
+              const existing = vehiclesByVin.get(obs.vin);
+
+              if (existing && existing.locationCode === obs.locationCode) continue;
+            }
+
+            observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
+          }
+
+          pagesProcessed += chunk.pagesProcessed;
+          raw += chunk.raw;
+          processed += chunk.processed;
+          rejected += chunk.rejected;
+          reportedDuplicates += chunk.duplicateVehicles;
+          cursor = chunk.cursor;
+          checkpointState = chunk.checkpointState;
+
+          yield* progressStore.save(takeCheckpoint());
+
+          return yield* stop("held", formatCheckpointCooldownError(chunk.retryAfterMs), {
+            preserveCheckpoint: true,
+          });
+        }
+
+        return yield* stop(
+          "held",
+          `Supplier requested a cooldown of ${chunk.retryAfterMs} ms. Reconcile the original attempt before resuming.`,
+          { holdOpen: true },
+        );
+      }
+
+      if (chunk.status === "failed")
+        return yield* stop(
+          chunk.failureKind === "deterministic" ? "rejected" : "held",
+          chunk.errors.join("; ") || `Source ${source} chunk failed.`,
+        );
+
+      if (chunk.restart) {
+        yardsByCode.clear();
+        vehiclesByVin.clear();
+        observedByKey.clear();
+        pagesProcessed = 0;
+        raw = 0;
+        processed = 0;
+        rejected = 0;
+        reportedDuplicates = 0;
+      }
+
+      for (const yard of chunk.yards) yardsByCode.set(yard.code, yard);
+
+      for (const vehicle of chunk.vehicles) {
+        if (!vehiclesByVin.has(vehicle.vin)) vehiclesByVin.set(vehicle.vin, vehicle);
+      }
+
+      for (const obs of chunk.observedVins) {
+        if (source !== "partsgalore") {
+          const existing = vehiclesByVin.get(obs.vin);
+
+          if (existing && existing.locationCode === obs.locationCode) continue;
+        }
+
+        observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
+      }
+
+      pagesProcessed += chunk.pagesProcessed;
+      raw += chunk.raw;
+      processed += chunk.processed;
+      rejected += chunk.rejected;
+      reportedDuplicates += chunk.duplicateVehicles;
+      cursor = chunk.cursor;
+      checkpointState = chunk.checkpointState;
+
+      if (cursor !== undefined) initialPreviousCursor = undefined;
+
+      if (chunk.pagesProcessed > 0) consecutiveCooldowns = 0;
+
+      if (chunk.batchContinuation !== undefined) {
+        batchContinuation = chunk.batchContinuation;
+        batchSlices += 1;
+
+        if (batchSlices > MAX_BATCH_CONTINUATION_SLICES)
+          return yield* stop(
+            "rejected",
+            `Source ${source} exceeded ${MAX_BATCH_CONTINUATION_SLICES} batch continuation slices.`,
+          );
+
+        continue;
+      }
+
+      batchContinuation = undefined;
+      batchSlices = 0;
+      completedChunks += 1;
+
+      if (chunk.status === "complete") {
+        if (!chunk.terminal)
+          return yield* stop(
+            "rejected",
+            `Source ${source} returned complete status without terminal proof.`,
+          );
+
+        completed = true;
+        break;
+      }
+    }
+
+    if (!completed)
+      return yield* stop(
+        "held",
+        `Source ${source} exceeded ${maxChunks} chunks without reaching terminal completion.`,
+      );
+
+    const yards = [...yardsByCode.values()].sort((a, b) => a.code.localeCompare(b.code));
+    yardsByCode.clear();
+    const vehicles = [...vehiclesByVin.values()].sort((a, b) => a.vin.localeCompare(b.vin));
+    vehiclesByVin.clear();
+    const acceptedCodes = new Set(yards.map((y) => y.code));
+
+    // Filter extra observations to accepted yards so stageSourceCensusPart accepts them cleanly.
+    const extraObserved = [...observedByKey.values()].filter((o) =>
+      acceptedCodes.has(o.locationCode),
+    );
+
+    observedByKey.clear();
+
+    if (yards.length === 0)
+      return yield* stop("rejected", `Source ${source} completed with zero accepted yards.`);
+
+    const parts = buildCensusParts({
+      yards,
+      vehicles,
+      extraObserved,
+      raw: Math.max(raw, processed, vehicles.length),
+      processed: Math.max(processed, vehicles.length + rejected),
+      rejected,
+      reportedDuplicates,
+    });
+
+    const partDigests = parts.map(censusPartDigest);
+    const [firstDigest, ...restDigests] = partDigests;
+
+    if (!firstDigest) throw new Error("Expected at least one part digest.");
+
+    const closureSha256 = closureDigest({ source, day, runId, parts: partDigests });
+
+    const publishEffect = Effect.gen(function* () {
+      const knownYards = yield* listKnownSourceYards(source);
+
+      const allCodes = [...new Set([...acceptedCodes, ...knownYards])].sort((a, b) =>
+        a.localeCompare(b),
+      );
+
+      const yardDispositions = allCodes.map((code) => ({
+        code,
+        disposition: acceptedCodes.has(code) ? ("accepted" as const) : ("preserved" as const),
+      }));
+
+      const [firstYard, ...restYards] = yardDispositions;
+
+      if (!firstYard) throw new Error("Expected at least one yard disposition.");
+
+      const planYards: CensusPlan["yards"] = [firstYard, ...restYards];
+      const priorAccepted = yield* scopedSourcePrior(source, planYards);
+      const totalProcessed = Math.max(processed, vehicles.length + rejected);
+      const totalRaw = Math.max(raw, totalProcessed);
+
+      const baseExpected: CensusPlan["expected"] = {
+        raw: totalRaw,
+        processed: totalProcessed,
+        rejected,
+        unique: vehicles.length,
+      };
+
+      const expected: CensusPlan["expected"] =
+        reportedDuplicates > 0 ? { ...baseExpected, reportedDuplicates } : baseExpected;
+
+      const basePlan: CensusPlan = {
+        source,
+        day,
+        runId,
+        closureSha256,
+        startedAt,
+        priorAccepted,
+        parts: [firstDigest, ...restDigests],
+        yards: planYards,
+        expected,
+      };
+
+      const plan =
+        source === "partsgalore"
+          ? {
+              ...basePlan,
+              explicitlyObservedVins: [...new Set(extraObserved.map(({ vin }) => vin))].sort(),
+            }
+          : basePlan;
+
+      const identity: CensusIdentity = { source, day, runId, closureSha256 };
+
+      yield* openSourceCensus(plan);
+
+      for (const part of parts) yield* stageSourceCensusPart(identity, part);
+
+      // Drop staged part copies before publishing and snapshotting to keep Worker heap low.
+      parts.length = 0;
+
+      const beforePublishMs = yield* Clock.currentTimeMillis;
+
+      // Large censuses (>= 20k vehicles) always hand off publishSourceCensus to a
+      // fresh Worker invocation via pendingPublish so staging and publishing never
+      // compete for the same 128 MiB isolate heap or CPU slice.
+      const shouldDeferPublish =
+        progressStore !== undefined &&
+        (vehicles.length >= 20_000 || (deadlineMs !== undefined && beforePublishMs >= deadlineMs));
+
+      if (shouldDeferPublish) {
+        yield* progressStore.save({
+          version: 1 as const,
+          source,
+          day,
+          cursor: null,
+          pendingPublish: identity,
+          pagesProcessed: 0,
+          raw: 0,
+          processed: 0,
+          rejected: 0,
+          reportedDuplicates: 0,
+          yards: [],
+          vehicles: [],
+          observed: [],
+        });
+
+        return { deferred: true as const };
+      }
+
+      const receipt = yield* publishSourceCensus(identity);
+
+      return { deferred: false as const, receipt };
+    });
+
+    const published = yield* publishEffect.pipe(Effect.result);
+
+    if (Result.isFailure(published)) return yield* stop("rejected", String(published.failure));
+
+    if (published.success.deferred)
+      return yield* stop("held", CHECKPOINT_RESUME_ERROR, { preserveCheckpoint: true });
 
     const completedAt = yield* Clock.currentTimeMillis;
     yield* recordAttemptPublished({ source, day, runId, completedAt });
 
     if (progressStore) yield* progressStore.clear(day, source);
+
+    if (params.onPublished) {
+      const observedVins = [
+        ...new Set([...vehicles.map((v) => v.vin), ...extraObserved.map((o) => o.vin)]),
+      ].sort();
+
+      yield* params.onPublished({
+        version: 1,
+        source,
+        day,
+        runId,
+        publishedAt: completedAt,
+        terminalCursor: cursor,
+        pagesProcessed,
+        vehiclesProcessed: Math.max(processed, vehicles.length + rejected),
+        uniqueVehicles: vehicles.length,
+        duplicateVehicles: reportedDuplicates,
+        rejectedVehicles: rejected,
+        errors: [],
+        vehicles,
+        yards,
+        observedVins,
+      });
+    }
 
     if (params.onProviderStatus) yield* params.onProviderStatus("published");
 
@@ -280,530 +803,32 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       day,
       runId,
       status: "published",
-      accepted: deferred.success.accepted,
-      observed: deferred.success.observed,
-      yards: deferred.success.yards,
+      accepted: published.success.receipt.accepted,
+      observed: published.success.receipt.observed,
+      yards: published.success.receipt.yards,
     } satisfies SourceRunOutcome;
-  }
+  });
 
-  if (resumed && resumed.source === source && resumed.day === day) {
-    for (const yard of resumed.yards) yardsByCode.set(yard.code, yard);
+  // Guarantee an unexpected defect or unhandled failure after recordAttemptStart
+  // never leaves last_completed_at NULL and orphans the source for the rest of the day.
+  // recordAttemptStop filters on `last_completed_at IS NULL`, so a failure after
+  // recordAttemptPublished cannot overwrite a completed publish.
+  return yield* executeAttempt.pipe(
+    Effect.onExit((exit) => {
+      if (Exit.isSuccess(exit)) return Effect.void;
 
-    for (const vehicle of resumed.vehicles) vehiclesByVin.set(vehicle.vin, vehicle);
+      return Effect.gen(function* () {
+        const completedAt = yield* Clock.currentTimeMillis;
 
-    for (const obs of resumed.observed) observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
-
-    raw = resumed.raw;
-    pagesProcessed = resumed.pagesProcessed;
-    processed = resumed.processed;
-    rejected = resumed.rejected;
-    reportedDuplicates = resumed.reportedDuplicates;
-    cursor = resumed.cursor;
-    checkpointState = resumed.checkpointState;
-    consecutiveCooldowns = resumed.consecutiveCooldowns ?? 0;
-  }
-
-  // Release checkpoint arrays before entering the chunk loop to keep Worker RSS low.
-  resumed = null;
-
-  let initialPreviousCursor: unknown =
-    cursor === undefined && params.loadPreviousCursor !== undefined
-      ? yield* params.loadPreviousCursor()
-      : undefined;
-
-  const takeCheckpoint = (): ProgressCheckpoint => {
-    const yards = [...yardsByCode.values()];
-    yardsByCode.clear();
-    const vehicles = [...vehiclesByVin.values()];
-    vehiclesByVin.clear();
-    const observed = [...observedByKey.values()];
-    observedByKey.clear();
-
-    const baseCheckpoint = {
-      version: 1 as const,
-      source,
-      day,
-      cursor,
-      pagesProcessed,
-      raw,
-      processed,
-      rejected,
-      reportedDuplicates,
-      yards,
-      vehicles,
-      observed,
-    };
-
-    const withState =
-      checkpointState !== undefined ? { ...baseCheckpoint, checkpointState } : baseCheckpoint;
-
-    return consecutiveCooldowns > 0 ? { ...withState, consecutiveCooldowns } : withState;
-  };
-
-  let completedChunks = 0;
-
-  while (completedChunks < maxChunks) {
-    if (batchContinuation === undefined && completedChunks > 0) {
-      const now = yield* Clock.currentTimeMillis;
-
-      if (new Date(now).toISOString().slice(0, 10) !== day)
-        return yield* stop("held", "The UTC day changed before the next chunk.");
-
-      if (deadlineMs !== undefined && now >= deadlineMs) {
-        if (progressStore && cursor !== undefined) {
-          yield* progressStore.save(takeCheckpoint());
-
-          return yield* stop("held", CHECKPOINT_RESUME_ERROR, {
-            preserveCheckpoint: true,
-          });
-        }
-
-        return yield* stop("held", "Pass soft deadline reached before terminal chunk.");
-      }
-
-      if ((yield* readPausedSources(now)).has(source))
-        return yield* stop("held", "The source was paused during ingestion.");
-    }
-
-    let chunkRequest: ChunkRequest = { source, day, runId };
-
-    if (cursor !== undefined) chunkRequest = { ...chunkRequest, cursor };
-
-    if (cursor === undefined && initialPreviousCursor !== undefined)
-      chunkRequest = { ...chunkRequest, previousCursor: initialPreviousCursor };
-
-    if (checkpointState !== undefined) chunkRequest = { ...chunkRequest, checkpointState };
-
-    if (batchContinuation !== undefined) chunkRequest = { ...chunkRequest, batchContinuation };
-
-    const chunkResult = yield* runner.runChunk(chunkRequest).pipe(Effect.result);
-
-    if (Result.isFailure(chunkResult)) {
-      if (
-        chunkResult.failure.transient &&
-        chunkResult.failure.message.startsWith("Container returned HTTP 503:") &&
-        progressStore &&
-        cursor !== undefined
-      ) {
-        yield* Effect.logWarning("Preserving ingestion checkpoint after container HTTP 503", {
+        yield* recordAttemptStop({
           source,
           day,
           runId,
-          error: chunkResult.failure.message,
+          completedAt,
+          validationRejected: false,
+          error: Cause.pretty(exit.cause).slice(0, 500),
         });
-        yield* progressStore.save(takeCheckpoint());
-
-        return yield* stop("held", CHECKPOINT_RESUME_ERROR, {
-          preserveCheckpoint: true,
-        });
-      }
-
-      if (
-        chunkResult.failure.transient &&
-        chunkResult.failure.message.startsWith("Container returned HTTP 503:") &&
-        chunkResult.failure.message.includes("NoContainerInstanceError") &&
-        cursor === undefined &&
-        completedChunks === 0 &&
-        batchContinuation === undefined
-      ) {
-        const priorDeferrals = parseContainerUnavailableDeferrals(attempt.previousError);
-
-        if (
-          priorDeferrals < MAX_CONTAINER_UNAVAILABLE_DEFERRALS &&
-          attempt.attempts < MAX_CHECKPOINT_ATTEMPTS_PER_DAY
-        ) {
-          const nextDeferral = priorDeferrals + 1;
-
-          yield* Effect.logWarning(
-            "Deferring chunk-1 ingestion after container unavailability HTTP 503",
-            {
-              source,
-              day,
-              runId,
-              deferral: nextDeferral,
-              maxDeferrals: MAX_CONTAINER_UNAVAILABLE_DEFERRALS,
-              error: chunkResult.failure.message,
-            },
-          );
-
-          return yield* stop(
-            "held",
-            formatContainerUnavailableCooldownError(
-              nextDeferral,
-              CONTAINER_UNAVAILABLE_COOLDOWN_MS,
-            ),
-          );
-        }
-
-        yield* Effect.logWarning(
-          "Container unavailability deferral cap reached on chunk 1; recording failure",
-          {
-            source,
-            day,
-            runId,
-            deferrals: priorDeferrals,
-            maxDeferrals: MAX_CONTAINER_UNAVAILABLE_DEFERRALS,
-            attempts: attempt.attempts,
-            error: chunkResult.failure.message,
-          },
-        );
-      }
-
-      if (
-        chunkResult.failure.transient &&
-        MID_CRAWL_HTTP_403_RE.test(chunkResult.failure.message) &&
-        progressStore &&
-        cursor !== undefined
-      ) {
-        yield* Effect.logWarning(
-          "Preserving validated ingestion checkpoint after mid-crawl HTTP 403",
-          {
-            source,
-            day,
-            runId,
-            error: chunkResult.failure.message,
-          },
-        );
-        yield* progressStore.save(takeCheckpoint());
-
-        return yield* stop("held", chunkResult.failure.message, {
-          preserveCheckpoint: true,
-        });
-      }
-
-      return yield* stop(
-        chunkResult.failure.transient ? "held" : "rejected",
-        chunkResult.failure.message,
-      );
-    }
-
-    const chunk = chunkResult.success;
-
-    if (chunk.source !== source)
-      return yield* stop("rejected", "The chunk belongs to a different ingestion source.");
-
-    if (chunk.batchContinuation !== undefined && chunk.status === "complete")
-      return yield* stop(
-        "rejected",
-        `Source ${source} returned complete status with pending batch continuation.`,
-      );
-
-    if (chunk.retryAfterMs !== undefined && chunk.retryAfterMs > 0) {
-      if (progressStore && chunk.status === "paused" && chunk.cursor !== undefined) {
-        if (completedChunks === 0 && chunk.pagesProcessed === 0) {
-          consecutiveCooldowns += 1;
-
-          if (consecutiveCooldowns > MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS)
-            return yield* stop(
-              "held",
-              chunk.errors.join("; ") ||
-                `Source ${source} stayed in cooldown for ${consecutiveCooldowns} consecutive passes without advancing; clearing stale checkpoint.`,
-            );
-        } else {
-          consecutiveCooldowns = 0;
-        }
-
-        if (chunk.restart) {
-          yardsByCode.clear();
-          vehiclesByVin.clear();
-          observedByKey.clear();
-          pagesProcessed = 0;
-          raw = 0;
-          processed = 0;
-          rejected = 0;
-          reportedDuplicates = 0;
-        }
-
-        for (const yard of chunk.yards) yardsByCode.set(yard.code, yard);
-
-        for (const vehicle of chunk.vehicles) {
-          if (!vehiclesByVin.has(vehicle.vin)) vehiclesByVin.set(vehicle.vin, vehicle);
-        }
-
-        for (const obs of chunk.observedVins) {
-          if (source !== "partsgalore") {
-            const existing = vehiclesByVin.get(obs.vin);
-
-            if (existing && existing.locationCode === obs.locationCode) continue;
-          }
-
-          observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
-        }
-
-        pagesProcessed += chunk.pagesProcessed;
-        raw += chunk.raw;
-        processed += chunk.processed;
-        rejected += chunk.rejected;
-        reportedDuplicates += chunk.duplicateVehicles;
-        cursor = chunk.cursor;
-        checkpointState = chunk.checkpointState;
-
-        yield* progressStore.save(takeCheckpoint());
-
-        return yield* stop("held", formatCheckpointCooldownError(chunk.retryAfterMs), {
-          preserveCheckpoint: true,
-        });
-      }
-
-      return yield* stop(
-        "held",
-        `Supplier requested a cooldown of ${chunk.retryAfterMs} ms. Reconcile the original attempt before resuming.`,
-        { holdOpen: true },
-      );
-    }
-
-    if (chunk.status === "failed")
-      return yield* stop(
-        chunk.failureKind === "deterministic" ? "rejected" : "held",
-        chunk.errors.join("; ") || `Source ${source} chunk failed.`,
-      );
-
-    if (chunk.restart) {
-      yardsByCode.clear();
-      vehiclesByVin.clear();
-      observedByKey.clear();
-      pagesProcessed = 0;
-      raw = 0;
-      processed = 0;
-      rejected = 0;
-      reportedDuplicates = 0;
-    }
-
-    for (const yard of chunk.yards) yardsByCode.set(yard.code, yard);
-
-    for (const vehicle of chunk.vehicles) {
-      if (!vehiclesByVin.has(vehicle.vin)) vehiclesByVin.set(vehicle.vin, vehicle);
-    }
-
-    for (const obs of chunk.observedVins) {
-      if (source !== "partsgalore") {
-        const existing = vehiclesByVin.get(obs.vin);
-
-        if (existing && existing.locationCode === obs.locationCode) continue;
-      }
-
-      observedByKey.set(`${obs.locationCode}\0${obs.vin}`, obs);
-    }
-
-    pagesProcessed += chunk.pagesProcessed;
-    raw += chunk.raw;
-    processed += chunk.processed;
-    rejected += chunk.rejected;
-    reportedDuplicates += chunk.duplicateVehicles;
-    cursor = chunk.cursor;
-    checkpointState = chunk.checkpointState;
-
-    if (cursor !== undefined) initialPreviousCursor = undefined;
-
-    if (chunk.pagesProcessed > 0) consecutiveCooldowns = 0;
-
-    if (chunk.batchContinuation !== undefined) {
-      batchContinuation = chunk.batchContinuation;
-      batchSlices += 1;
-
-      if (batchSlices > MAX_BATCH_CONTINUATION_SLICES)
-        return yield* stop(
-          "rejected",
-          `Source ${source} exceeded ${MAX_BATCH_CONTINUATION_SLICES} batch continuation slices.`,
-        );
-
-      continue;
-    }
-
-    batchContinuation = undefined;
-    batchSlices = 0;
-    completedChunks += 1;
-
-    if (chunk.status === "complete") {
-      if (!chunk.terminal)
-        return yield* stop(
-          "rejected",
-          `Source ${source} returned complete status without terminal proof.`,
-        );
-
-      completed = true;
-      break;
-    }
-  }
-
-  if (!completed)
-    return yield* stop(
-      "held",
-      `Source ${source} exceeded ${maxChunks} chunks without reaching terminal completion.`,
-    );
-
-  const yards = [...yardsByCode.values()].sort((a, b) => a.code.localeCompare(b.code));
-  yardsByCode.clear();
-  const vehicles = [...vehiclesByVin.values()].sort((a, b) => a.vin.localeCompare(b.vin));
-  vehiclesByVin.clear();
-  const acceptedCodes = new Set(yards.map((y) => y.code));
-
-  // Filter extra observations to accepted yards so stageSourceCensusPart accepts them cleanly.
-  const extraObserved = [...observedByKey.values()].filter((o) =>
-    acceptedCodes.has(o.locationCode),
+      }).pipe(Effect.ignore);
+    }),
   );
-
-  observedByKey.clear();
-
-  if (yards.length === 0)
-    return yield* stop("rejected", `Source ${source} completed with zero accepted yards.`);
-
-  const parts = buildCensusParts({
-    yards,
-    vehicles,
-    extraObserved,
-    raw: Math.max(raw, processed, vehicles.length),
-    processed: Math.max(processed, vehicles.length + rejected),
-    rejected,
-    reportedDuplicates,
-  });
-
-  const partDigests = parts.map(censusPartDigest);
-  const [firstDigest, ...restDigests] = partDigests;
-
-  if (!firstDigest) throw new Error("Expected at least one part digest.");
-
-  const closureSha256 = closureDigest({ source, day, runId, parts: partDigests });
-
-  const publishEffect = Effect.gen(function* () {
-    const knownYards = yield* listKnownSourceYards(source);
-
-    const allCodes = [...new Set([...acceptedCodes, ...knownYards])].sort((a, b) =>
-      a.localeCompare(b),
-    );
-
-    const yardDispositions = allCodes.map((code) => ({
-      code,
-      disposition: acceptedCodes.has(code) ? ("accepted" as const) : ("preserved" as const),
-    }));
-
-    const [firstYard, ...restYards] = yardDispositions;
-
-    if (!firstYard) throw new Error("Expected at least one yard disposition.");
-
-    const planYards: CensusPlan["yards"] = [firstYard, ...restYards];
-    const priorAccepted = yield* scopedSourcePrior(source, planYards);
-    const totalProcessed = Math.max(processed, vehicles.length + rejected);
-    const totalRaw = Math.max(raw, totalProcessed);
-
-    const baseExpected: CensusPlan["expected"] = {
-      raw: totalRaw,
-      processed: totalProcessed,
-      rejected,
-      unique: vehicles.length,
-    };
-
-    const expected: CensusPlan["expected"] =
-      reportedDuplicates > 0 ? { ...baseExpected, reportedDuplicates } : baseExpected;
-
-    const basePlan: CensusPlan = {
-      source,
-      day,
-      runId,
-      closureSha256,
-      startedAt,
-      priorAccepted,
-      parts: [firstDigest, ...restDigests],
-      yards: planYards,
-      expected,
-    };
-
-    const plan =
-      source === "partsgalore"
-        ? {
-            ...basePlan,
-            explicitlyObservedVins: [...new Set(extraObserved.map(({ vin }) => vin))].sort(),
-          }
-        : basePlan;
-
-    const identity: CensusIdentity = { source, day, runId, closureSha256 };
-
-    yield* openSourceCensus(plan);
-
-    for (const part of parts) yield* stageSourceCensusPart(identity, part);
-
-    // Drop staged part copies before publishing and snapshotting to keep Worker heap low.
-    parts.length = 0;
-
-    const beforePublishMs = yield* Clock.currentTimeMillis;
-
-    // Large censuses (>= 20k vehicles) always hand off publishSourceCensus to a
-    // fresh Worker invocation via pendingPublish so staging and publishing never
-    // compete for the same 128 MiB isolate heap or CPU slice.
-    const shouldDeferPublish =
-      progressStore !== undefined &&
-      (vehicles.length >= 20_000 || (deadlineMs !== undefined && beforePublishMs >= deadlineMs));
-
-    if (shouldDeferPublish) {
-      yield* progressStore.save({
-        version: 1 as const,
-        source,
-        day,
-        cursor: null,
-        pendingPublish: identity,
-        pagesProcessed: 0,
-        raw: 0,
-        processed: 0,
-        rejected: 0,
-        reportedDuplicates: 0,
-        yards: [],
-        vehicles: [],
-        observed: [],
-      });
-
-      return { deferred: true as const };
-    }
-
-    const receipt = yield* publishSourceCensus(identity);
-
-    return { deferred: false as const, receipt };
-  });
-
-  const published = yield* publishEffect.pipe(Effect.result);
-
-  if (Result.isFailure(published)) return yield* stop("rejected", String(published.failure));
-
-  if (published.success.deferred)
-    return yield* stop("held", CHECKPOINT_RESUME_ERROR, { preserveCheckpoint: true });
-
-  const completedAt = yield* Clock.currentTimeMillis;
-  yield* recordAttemptPublished({ source, day, runId, completedAt });
-
-  if (progressStore) yield* progressStore.clear(day, source);
-
-  if (params.onPublished) {
-    const observedVins = [
-      ...new Set([...vehicles.map((v) => v.vin), ...extraObserved.map((o) => o.vin)]),
-    ].sort();
-
-    yield* params.onPublished({
-      version: 1,
-      source,
-      day,
-      runId,
-      publishedAt: completedAt,
-      terminalCursor: cursor,
-      pagesProcessed,
-      vehiclesProcessed: Math.max(processed, vehicles.length + rejected),
-      uniqueVehicles: vehicles.length,
-      duplicateVehicles: reportedDuplicates,
-      rejectedVehicles: rejected,
-      errors: [],
-      vehicles,
-      yards,
-      observedVins,
-    });
-  }
-
-  if (params.onProviderStatus) yield* params.onProviderStatus("published");
-
-  return {
-    source,
-    day,
-    runId,
-    status: "published",
-    accepted: published.success.receipt.accepted,
-    observed: published.success.receipt.observed,
-    yards: published.success.receipt.yards,
-  } satisfies SourceRunOutcome;
 });
