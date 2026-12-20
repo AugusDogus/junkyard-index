@@ -8,10 +8,13 @@ import { IngestionDay } from "./ingestion-day";
 export const BYOT_MAX_CURSOR_BYTES = 16 * 1024 * 1024;
 export const BYOT_RETIRED_QUERY_MAX_AGE_MS = 21 * 24 * 60 * 60 * 1000;
 /** Each daily run reads every yard's feed and searches every query at every
- * yard: 6,695 serial requests, about five hours at the qualified two-second
- * pacing. A resumed run older than this fails instead of publishing stale
- * search evidence. */
-export const BYOT_MAX_RUN_MS = 8 * 60 * 60 * 1000;
+ * yard: 6,695 serial requests, about five hours of active request time at the
+ * qualified two-second pacing. Sharing Cloudflare's single large-source lane
+ * across the 04:00-23:55 UTC daily window spreads passes over ~10-14 hours of
+ * wall-clock time; keep the freshness bound within one daily window (18h) so
+ * normal scheduler rotation finishes without aborting healthy runs while still
+ * failing closed on genuinely stalled sweeps or cross-day drift. */
+export const BYOT_MAX_RUN_MS = 18 * 60 * 60 * 1000;
 export const BYOT_RUN_REQUESTS = BYOT_YARDS.length * (1 + BYOT_QUERIES.length);
 /** Expected time per request: the measured 0.6-0.7 s response plus the
  * two-second pause. A retry resumes a failed attempt only when its remaining
