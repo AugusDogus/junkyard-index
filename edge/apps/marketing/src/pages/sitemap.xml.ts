@@ -1,4 +1,5 @@
 import type { APIRoute } from "astro";
+import { GUIDE_ARTICLES } from "../content/guides.ts";
 import { siteOrigin } from "../content/site-origin.ts";
 
 const pages = [
@@ -8,6 +9,12 @@ const pages = [
   { path: "/map", frequency: "daily", priority: 0.7 },
   { path: "/cars", frequency: "daily", priority: 0.8 },
   { path: "/chains", frequency: "daily", priority: 0.8 },
+  { path: "/guides", frequency: "weekly", priority: 0.8 },
+  ...GUIDE_ARTICLES.map((article) => ({
+    path: article.path,
+    frequency: "monthly",
+    priority: 0.8,
+  })),
   { path: "/pricing", frequency: "weekly", priority: 0.8 },
   { path: "/pro", frequency: "weekly", priority: 0.7 },
   { path: "/bounties", frequency: "daily", priority: 0.8 },

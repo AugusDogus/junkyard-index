@@ -1,0 +1,90 @@
+---
+import PublicLayout from "../../layouts/PublicLayout.astro";
+import SiteHead from "../../components/SiteHead.astro";
+import { COMPARE_ARTICLES, GUIDE_ARTICLES, HOWTO_ARTICLES } from "../../content/guides.ts";
+import { siteOrigin } from "../../content/site-origin.ts";
+
+const title = "Salvage Yard Search Guides & Tool Comparisons";
+
+const description =
+  "Compare Row52, Car-Part.com, Pick-n-Pull, LKQ Pick Your Part, and Junkyard Index, and learn how to search salvage inventory and set arrival alerts.";
+
+const structuredData = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        { "@type": "ListItem", position: 1, name: "Home", item: siteOrigin },
+        {
+          "@type": "ListItem",
+          position: 2,
+          name: "Guides",
+          item: new URL("/guides", siteOrigin).href,
+        },
+      ],
+    },
+    {
+      "@type": "ItemList",
+      name: "Salvage yard guides and comparisons",
+      numberOfItems: GUIDE_ARTICLES.length,
+      itemListElement: GUIDE_ARTICLES.map((article, index) => ({
+        "@type": "ListItem",
+        position: index + 1,
+        name: article.title,
+        url: new URL(article.path, siteOrigin).href,
+      })),
+    },
+  ],
+};
+
+const linkClass =
+  "board-step text-ink hover:text-signal active:text-ink focus-visible:outline-focus underline decoration-1 underline-offset-[0.3em] outline-none hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid";
+---
+<PublicLayout mainClass="shell flex-1 pt-8 pb-24 sm:pt-12 sm:pb-32" returnPath="/guides">
+  <SiteHead slot="head" pageTitle={title} socialTitle={title} description={description} canonicalPath="/guides" />
+  <script type="application/ld+json" set:html={JSON.stringify(structuredData).replaceAll("<", "\\u003c")} />
+  <header class="max-w-3xl">
+    <h1 class="text-display-s leading-[1.02] font-medium">Salvage yard guides &amp; comparisons</h1>
+    <p class="text-lead text-ink-2 mt-5 leading-[1.45] text-pretty">
+      Straight answers on comparing salvage yard search tools, reading yard arrival dates and VINs,
+      and getting alerts when fresh donor vehicles hit a lot near you.
+    </p>
+  </header>
+
+  <section aria-labelledby="compare-heading" class="mt-14 max-w-4xl">
+    <h2 id="compare-heading" class="text-section leading-[1.04] font-medium">
+      Tool and chain comparisons
+    </h2>
+    <ul class="border-rule-strong divide-rule mt-6 divide-y border-t border-b">
+      {COMPARE_ARTICLES.map((article) => (
+        <li class="py-5">
+          <a href={article.path} class={linkClass + " text-lg font-medium"}>
+            {article.title}
+          </a>
+          <p class="text-ink-2 mt-2 text-[0.9375rem] leading-relaxed text-pretty">
+            {article.description}
+          </p>
+        </li>
+      ))}
+    </ul>
+  </section>
+
+  <section aria-labelledby="howto-heading" class="mt-14 max-w-4xl">
+    <h2 id="howto-heading" class="text-section leading-[1.04] font-medium">
+      How-to guides
+    </h2>
+    <ul class="border-rule-strong divide-rule mt-6 divide-y border-t border-b">
+      {HOWTO_ARTICLES.map((article) => (
+        <li class="py-5">
+          <a href={article.path} class={linkClass + " text-lg font-medium"}>
+            {article.title}
+          </a>
+          <p class="text-ink-2 mt-2 text-[0.9375rem] leading-relaxed text-pretty">
+            {article.description}
+          </p>
+        </li>
+      ))}
+    </ul>
+  </section>
+</PublicLayout>
