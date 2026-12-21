@@ -5,9 +5,9 @@ import { SqlClient } from "effect/sql";
 // Stripe Connect Express middleman payout/escrow state machine.
 export const createBountyBoard = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  yield* sql`CREATE SCHEMA bounties`;
+  yield* sql`CREATE SCHEMA IF NOT EXISTS bounties`;
 
-  yield* sql`CREATE TABLE bounties.puller_profile (
+  yield* sql`CREATE TABLE IF NOT EXISTS bounties.puller_profile (
     user_id text PRIMARY KEY REFERENCES auth."user"(id) ON DELETE CASCADE,
     display_name text NOT NULL CHECK (length(display_name) BETWEEN 1 AND 80),
     home_zip text NOT NULL CHECK (home_zip ~ '^[0-9]{5}$'),
@@ -25,7 +25,7 @@ export const createBountyBoard = Effect.gen(function* () {
     updated_at timestamptz NOT NULL DEFAULT now()
   )`;
 
-  yield* sql`CREATE TABLE bounties.bounty (
+  yield* sql`CREATE TABLE IF NOT EXISTS bounties.bounty (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     buyer_user_id text NOT NULL REFERENCES auth."user"(id) ON DELETE CASCADE,
     buyer_display_name text NOT NULL CHECK (length(buyer_display_name) BETWEEN 1 AND 80),
@@ -72,13 +72,13 @@ export const createBountyBoard = Effect.gen(function* () {
     updated_at timestamptz NOT NULL DEFAULT now()
   )`;
 
-  yield* sql`CREATE INDEX bounty_status_created ON bounties.bounty (status, created_at DESC)`;
-  yield* sql`CREATE INDEX bounty_state_status ON bounties.bounty (destination_state, status, created_at DESC) WHERE destination_state IS NOT NULL`;
-  yield* sql`CREATE INDEX bounty_make_status ON bounties.bounty (lower(make), status, created_at DESC)`;
-  yield* sql`CREATE INDEX bounty_buyer ON bounties.bounty (buyer_user_id, created_at DESC)`;
-  yield* sql`CREATE INDEX bounty_puller ON bounties.bounty (claimed_by_user_id, created_at DESC) WHERE claimed_by_user_id IS NOT NULL`;
+  yield* sql`CREATE INDEX IF NOT EXISTS bounty_status_created ON bounties.bounty (status, created_at DESC)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS bounty_state_status ON bounties.bounty (destination_state, status, created_at DESC) WHERE destination_state IS NOT NULL`;
+  yield* sql`CREATE INDEX IF NOT EXISTS bounty_make_status ON bounties.bounty (lower(make), status, created_at DESC)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS bounty_buyer ON bounties.bounty (buyer_user_id, created_at DESC)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS bounty_puller ON bounties.bounty (claimed_by_user_id, created_at DESC) WHERE claimed_by_user_id IS NOT NULL`;
 
-  yield* sql`CREATE TABLE bounties.offer (
+  yield* sql`CREATE TABLE IF NOT EXISTS bounties.offer (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     bounty_id uuid NOT NULL REFERENCES bounties.bounty(id) ON DELETE CASCADE,
     puller_user_id text NOT NULL REFERENCES auth."user"(id) ON DELETE CASCADE,
@@ -94,5 +94,5 @@ export const createBountyBoard = Effect.gen(function* () {
     UNIQUE (bounty_id, puller_user_id)
   )`;
 
-  yield* sql`CREATE INDEX bounty_offer_lookup ON bounties.offer (bounty_id, status, created_at ASC)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS bounty_offer_lookup ON bounties.offer (bounty_id, status, created_at ASC)`;
 });
