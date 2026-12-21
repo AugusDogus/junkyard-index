@@ -99,6 +99,7 @@ const INGESTION_SOURCES = [
   "standardupic",
   "weller",
   "picknpullsa",
+  "yard_os",
 ] as const;
 
 export const IngestionSource = Schema.Literals(INGESTION_SOURCES);
@@ -106,7 +107,7 @@ export const IngestionSource = Schema.Literals(INGESTION_SOURCES);
 export type IngestionSource = typeof IngestionSource.Type;
 
 export const activeIngestionSources = IngestionSource.literals.filter(
-  (source) => source !== "upullitne" && source !== "brandywine",
+  (source) => source !== "upullitne" && source !== "brandywine" && source !== "yard_os",
 );
 
 export const sourceDisplayNames = {
@@ -208,4 +209,5 @@ export const sourceDisplayNames = {
   standardupic: "Standard Auto Wreckers",
   weller: "Weller Self Serve",
   picknpullsa: "Pick-N-Pull San Antonio",
+  yard_os: "Yard OS Direct",
 } as const satisfies Record<IngestionSource, string>;

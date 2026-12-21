@@ -72,6 +72,7 @@ import { seedPicknpullsaCensusBaseline } from "./migrations/picknpullsa-census-b
 import { createDemandIntake } from "./migrations/demand-intake.ts";
 import { addVehicleSpecFilters } from "./migrations/search-vehicle-specs.ts";
 import { createBountyBoard } from "./migrations/bounty-board.ts";
+import { createYardOs } from "./migrations/yard-os.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -131,6 +132,7 @@ const migrate = PgMigrator.run({
     "54_flipper_vertical_intake": createDemandIntake,
     "55_vehicle_spec_filters": addVehicleSpecFilters,
     "56_parts_puller_bounty_board": createBountyBoard,
+    "57_yard_os": createYardOs,
   }),
 });
 
