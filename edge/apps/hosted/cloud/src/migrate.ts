@@ -70,6 +70,7 @@ import { seedIPullUPullCaCensusBaseline } from "./migrations/ipullupullca-census
 import { seedWellerCensusBaseline } from "./migrations/weller-census-baseline.ts";
 import { seedPicknpullsaCensusBaseline } from "./migrations/picknpullsa-census-baseline.ts";
 import { createDemandIntake } from "./migrations/demand-intake.ts";
+import { addVehicleSpecFilters } from "./migrations/search-vehicle-specs.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -127,6 +128,7 @@ const migrate = PgMigrator.run({
     "52_search_geo_point": indexSearchGeoPoint,
     "53_picknpullsa_census_baseline": seedPicknpullsaCensusBaseline,
     "54_flipper_vertical_intake": createDemandIntake,
+    "55_vehicle_spec_filters": addVehicleSpecFilters,
   }),
 });
 

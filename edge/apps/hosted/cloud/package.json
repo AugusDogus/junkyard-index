@@ -50,6 +50,7 @@
     "source-pause:plan": "alchemy plan --config alchemy.source-pause.ts --stage parallel --profile junkyard-index-rewrite",
     "verify:source-pause": "bun --no-env-file scripts/verify-source-pause.ts",
     "build:search": "bun src/build-search.ts",
+    "enrich:vpic-specs": "bun scripts/enrich-vpic-specs.ts",
     "seed:chain-pages": "bun src/seed-chain-pages.ts",
     "seed:model-pages": "bun src/seed-model-pages.ts",
     "seed:make-pages": "bun src/seed-make-pages.ts",

@@ -40,13 +40,16 @@ export const projectSearchRows = (candidates: Statement.Fragment) =>
       const records = rows.map(({ vehicle, yard }) => indexRecord(vehicle, yard));
       yield* sql`INSERT INTO search.vehicle (
         vin, search_vin, source, location_code, service, make, make_aliases, year, color,
-        known, arrival_ts, first_seen, alert_eligible, vin_tokens, search_tokens, words, card
+        known, arrival_ts, first_seen, alert_eligible, vin_tokens, search_tokens, words, card,
+        drivetrain, transmission_kind, engine_specs, trim_lower
       ) SELECT vin, search_vin, source, location_code, service, make, make_aliases, year, color,
-        known, arrival_ts, first_seen, alert_eligible, vin_tokens, search_tokens, to_tsvector('simple', words), card
+        known, arrival_ts, first_seen, alert_eligible, vin_tokens, search_tokens, to_tsvector('simple', words), card,
+        drivetrain, transmission_kind, engine_specs, trim_lower
         FROM jsonb_to_recordset(${JSON.stringify(records)}::jsonb) AS r(
           vin text, search_vin text, source text, location_code text, service text, make text,
           make_aliases text[], year integer, color text, known smallint, arrival_ts bigint, first_seen bigint,
-          alert_eligible boolean, vin_tokens text[], search_tokens text[], words text, card jsonb
+          alert_eligible boolean, vin_tokens text[], search_tokens text[], words text, card jsonb,
+          drivetrain text, transmission_kind text, engine_specs text[], trim_lower text
         )`;
       total += rows.length;
       after = last.vehicle.vin;

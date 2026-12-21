@@ -10,6 +10,7 @@ import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createReconciliations } from "../migrations/inventory-reconciliation.ts";
 import { createSearch } from "../migrations/search.ts";
+import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
 import { readAlertHealth } from "./alerts.ts";
 
 const now = Date.parse("2026-12-15T15:00:00.000Z");
@@ -18,6 +19,7 @@ const setupAlertsSchema = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* createInventory;
   yield* createSearch;
+  yield* addVehicleSpecFilters;
   yield* createReconciliations;
   yield* createCrawlerPublication;
   yield* createAuth;

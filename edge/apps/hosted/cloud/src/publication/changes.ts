@@ -73,7 +73,8 @@ function publishedListing(
     prices_url: vehicle.pricesUrl,
     engine: identity.engine,
     trim: identity.trim,
-    transmission: vehicle.transmission,
+    transmission: identity.transmission,
+    drive_type: identity.driveType,
   };
 }
 
