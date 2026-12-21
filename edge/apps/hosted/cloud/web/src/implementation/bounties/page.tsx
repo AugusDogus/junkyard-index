@@ -389,11 +389,11 @@ function PostBountyPanel({
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-muted p-3 text-sm">
         <div>
-          <strong>Transparent middleman split (15% platform fee):</strong> Total offer{" "}
+          <strong>Fee breakdown (15% platform fee):</strong> Total{" "}
           <span className="font-mono font-semibold">{formatUsd(fees.buyerTotalCents)}</span> (Puller
           receives{" "}
-          <span className="font-mono font-semibold">{formatUsd(fees.pullerPayoutCents)}</span>{" "}
-          including shipping; Junkyard Index fee{" "}
+          <span className="font-mono font-semibold">{formatUsd(fees.pullerPayoutCents)}</span> with
+          shipping; platform fee{" "}
           <span className="font-mono">{formatUsd(fees.platformFeeCents)}</span>).
         </div>
         <button type="submit" disabled={pending} className="bounties-btn bounties-btn-primary">
@@ -1404,16 +1404,8 @@ export function BountyBoardPage({
     <main className="bounties-shell">
       <div className="bounties-hero">
         <div className="min-w-0">
-          <Badge variant="secondary" className="h-auto max-w-full whitespace-normal text-left">
-            <ShieldCheck aria-hidden="true" className="mr-1 size-3.5 shrink-0" />
-            Middleman Marketplace (15% platform fee)
-          </Badge>
           <h1 className="bounties-title">Parts-Puller Bounty Board</h1>
-          <p className="bounties-lead">
-            Post a bounty for the exact salvage part you need. Every bounty automatically surfaces
-            live matching donor vehicles across our 459-yard index so verified local pullers can
-            claim pulls, upload proof photos, and ship with tracking.
-          </p>
+          <p className="bounties-lead">Pay a local puller to pull and ship a salvage part.</p>
         </div>
 
         <div className="bounties-actions">
@@ -1429,8 +1421,8 @@ export function BountyBoardPage({
               >
                 <Wrench aria-hidden="true" className="size-4" />
                 {board.viewer.kind === "account" && board.viewer.pullerProfile
-                  ? "Puller Profile"
-                  : "Become a Puller"}
+                  ? "Puller profile"
+                  : "Become a puller"}
               </button>
               <button
                 type="button"
@@ -1441,64 +1433,28 @@ export function BountyBoardPage({
                 }}
               >
                 <Plus aria-hidden="true" className="size-4" />
-                Post a Bounty
+                Post bounty
               </button>
             </>
           ) : (
-            <a
-              href="/auth/sign-in?returnTo=%2Fbounties%3Fnew%3D1"
-              className="bounties-btn bounties-btn-primary"
-            >
-              <Plus aria-hidden="true" className="size-4" />
-              Sign in to Post a Bounty
-            </a>
+            <>
+              <a href="/search" className="bounties-btn">
+                Browse donors
+              </a>
+              <a
+                href="/auth/sign-in?returnTo=%2Fbounties%3Fnew%3D1"
+                className="bounties-btn bounties-btn-primary"
+              >
+                <Plus aria-hidden="true" className="size-4" />
+                Sign in to post
+              </a>
+            </>
           )}
         </div>
       </div>
 
-      <div className="bounties-stats">
-        <div className="bounties-stat">
-          <div className="bounties-stat-figure">{board?.counts.open ?? 0}</div>
-          <div className="bounties-stat-label">Open bounties</div>
-        </div>
-        <div className="bounties-stat">
-          <div className="bounties-stat-figure">{board?.counts.inProgress ?? 0}</div>
-          <div className="bounties-stat-label">Claimed / in fulfillment</div>
-        </div>
-        <div className="bounties-stat">
-          <div className="bounties-stat-figure">{board?.counts.completed ?? 0}</div>
-          <div className="bounties-stat-label">Completed pulls</div>
-        </div>
-        <div className="bounties-stat">
-          <div className="bounties-stat-figure">
-            {(board?.counts.totalVehiclesIndexed ?? 0).toLocaleString("en-US")}
-          </div>
-          <div className="bounties-stat-label">Live donor vehicles matched</div>
-        </div>
-      </div>
-
-      <div className="bounties-flow">
-        <div className="bounties-flow-step">
-          <strong>1. Post bounty + live donor match</strong>
-          Every bounty checks live salvage inventory and shows pullers which local yards have the
-          donor car right now.
-        </div>
-        <div className="bounties-flow-step">
-          <strong>2. Puller offer + proof-of-pull photo</strong>
-          Compare offers by price, yard, and ETA. Assigned pullers upload photo proof of the pulled
-          part and shipping tracking.
-        </div>
-        <div className="bounties-flow-step">
-          <strong>3. Middleman coordination (Stripe Connect ready)</strong>
-          15% transparent fee on the part bounty.{" "}
-          {board?.stripeConnectLive
-            ? "Funds are held in Stripe escrow until delivery."
-            : "Coordination, offers, and proof-of-pull are live today; automated Stripe Connect escrow activates soon."}
-        </div>
-      </div>
-
       {banner && (
-        <div role="status" className="bounty-alert bounty-alert-ok mb-4">
+        <div role="status" className="bounty-alert bounty-alert-ok mt-3">
           {banner}
         </div>
       )}
@@ -1644,15 +1600,17 @@ export function BountyBoardPage({
         </div>
       ) : board.bounties.length === 0 ? (
         <div className="bounties-panel text-center">
-          <div className="mx-auto mb-3 flex size-11 items-center justify-center rounded-full bg-muted">
-            <Package aria-hidden="true" className="size-5" />
+          <div className="mx-auto mb-2.5 flex size-10 items-center justify-center rounded-full bg-muted">
+            <Package aria-hidden="true" className="size-4" />
           </div>
-          <h2 className="text-lg font-semibold">No bounties match these filters yet</h2>
-          <p className="text-muted-foreground mx-auto mt-2 max-w-lg text-sm leading-relaxed">
-            Need a specific headlight, module, transmission, or trim piece pulled from a salvage
-            yard? Post a real bounty and we will immediately link live donor cars across 459 yards.
+          <h2 className="text-base font-semibold">No matching bounties yet</h2>
+          <p className="text-muted-foreground mx-auto mt-1 max-w-md text-sm">
+            Post the part you need and we link live donor cars across 459 yards.
           </p>
-          <div className="mt-5 flex flex-wrap justify-center gap-3">
+          <div className="mt-4 flex flex-wrap justify-center gap-2.5">
+            <a href="/search" className="bounties-btn">
+              Browse donors
+            </a>
             {signedIn ? (
               <button
                 type="button"
@@ -1660,19 +1618,16 @@ export function BountyBoardPage({
                 onClick={() => setShowPost(true)}
               >
                 <Plus aria-hidden="true" className="size-4" />
-                Post the First Bounty
+                Post a bounty
               </button>
             ) : (
               <a
                 href="/auth/sign-in?returnTo=%2Fbounties%3Fnew%3D1"
                 className="bounties-btn bounties-btn-primary"
               >
-                Sign in to Post a Bounty
+                Sign in to post
               </a>
             )}
-            <a href="/search" className="bounties-btn">
-              Browse Live Donor Vehicles
-            </a>
           </div>
         </div>
       ) : (
@@ -1693,6 +1648,22 @@ export function BountyBoardPage({
           ))}
         </div>
       )}
+
+      <details className="bounties-how">
+        <summary>How bounties work</summary>
+        <ul>
+          <li>
+            Post the part, donor vehicle, and offer; live matching yard cars attach automatically.
+          </li>
+          <li>
+            Accept a local puller offer, then review their proof-of-pull photo and tracking number.
+          </li>
+          <li>
+            15% fee on the part bounty (shipping passes through 100%).
+            {stripeConnectLive ? " Funds stay in Stripe escrow until delivery." : ""}
+          </li>
+        </ul>
+      </details>
     </main>
   );
 }

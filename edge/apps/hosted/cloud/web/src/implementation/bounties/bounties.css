@@ -1,22 +1,22 @@
 .bounties-shell {
   margin: 0 auto;
   max-width: 74rem;
-  padding: 2rem 1rem 4rem;
+  padding: 1.25rem 1rem 3rem;
 }
 
 @media (min-width: 640px) {
   .bounties-shell {
-    padding: 3rem 1.5rem 5rem;
+    padding: 2.25rem 1.5rem 4rem;
   }
 }
 
 .bounties-hero {
   display: flex;
   flex-direction: column;
-  gap: 1.5rem;
+  gap: 0.9rem;
   justify-content: space-between;
   border-bottom: 1px solid var(--border);
-  padding-bottom: 1.75rem;
+  padding-bottom: 1.1rem;
 }
 
 @media (min-width: 900px) {
@@ -27,96 +27,56 @@
 }
 
 .bounties-title {
-  font-size: clamp(1.75rem, 2.5vw + 0.9rem, 2.5rem);
+  font-size: clamp(1.55rem, 2.2vw + 0.85rem, 2.25rem);
   font-weight: 600;
   letter-spacing: -0.025em;
   line-height: 1.08;
-  margin-top: 0.5rem;
 }
 
 .bounties-lead {
   color: var(--muted-foreground);
-  margin-top: 0.65rem;
-  max-width: 44rem;
-  font-size: 0.98rem;
-  line-height: 1.55;
+  margin-top: 0.35rem;
+  font-size: 0.94rem;
+  line-height: 1.45;
 }
 
 .bounties-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.625rem;
-}
-
-.bounties-stats {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem;
-  margin-top: 1.5rem;
-}
-
-@media (min-width: 768px) {
-  .bounties-stats {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-.bounties-stat {
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  background: var(--card);
-  padding: 0.9rem 1rem;
-}
-
-.bounties-stat-figure {
-  font-size: 1.35rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
-}
-
-.bounties-stat-label {
-  color: var(--muted-foreground);
-  font-size: 0.8rem;
-  margin-top: 0.2rem;
-}
-
-.bounties-flow {
-  display: grid;
-  gap: 0.75rem;
-  margin-top: 1.25rem;
-}
-
-@media (min-width: 768px) {
-  .bounties-flow {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-.bounties-flow-step {
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  background: var(--muted);
-  padding: 0.85rem 1rem;
-  font-size: 0.85rem;
-  line-height: 1.45;
-}
-
-.bounties-flow-step strong {
-  display: block;
-  margin-bottom: 0.2rem;
+  gap: 0.5rem;
 }
 
 .bounties-filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.65rem;
+  gap: 0.5rem;
   align-items: center;
-  margin-top: 1.75rem;
-  padding: 0.9rem;
+  margin-top: 1rem;
+  padding: 0.7rem;
   border: 1px solid var(--border);
   border-radius: 0.75rem;
   background: var(--card);
+}
+
+.bounties-how {
+  margin-top: 1.5rem;
+  border-top: 1px solid var(--border);
+  padding-top: 0.85rem;
+  font-size: 0.85rem;
+  color: var(--muted-foreground);
+}
+
+.bounties-how summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.bounties-how ul {
+  margin: 0.5rem 0 0 1.1rem;
+  display: grid;
+  gap: 0.25rem;
+  list-style: disc;
 }
 
 .bounties-tabs {
