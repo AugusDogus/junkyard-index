@@ -1,6 +1,10 @@
 import { brandFontUrls } from "@junkyard-index/marketing/font-preloads";
 import { Experiments, type ExperimentAssignments } from "@junkyard-index/marketing/experiments";
 import {
+  PartsAffiliate,
+  type PartsAffiliateConfig,
+} from "@junkyard-index/marketing/parts-affiliate";
+import {
   decodeHeaderSlot,
   readAccountHintCookie,
   type InitialAccountSlot,
@@ -24,6 +28,7 @@ import "../../styles.css";
 interface RootLoaderData {
   readonly initialAccount: InitialAccountSlot;
   readonly initialExperiments: ExperimentAssignments;
+  readonly initialAffiliate: PartsAffiliateConfig;
 }
 
 const resolveInitialAccount = createIsomorphicFn()
@@ -40,13 +45,20 @@ const resolveInitialExperiments = createIsomorphicFn()
   )
   .client((): ExperimentAssignments => Experiments.readDocumentAssignments());
 
+const resolveInitialAffiliate = createIsomorphicFn()
+  .server((): PartsAffiliateConfig =>
+    PartsAffiliate.decodeHeader(getRequestHeader("x-jyi-affiliate")),
+  )
+  .client((): PartsAffiliateConfig => PartsAffiliate.readDocumentConfig());
+
 function Document({ children }: { readonly children: ReactNode }) {
   const router = useRouter();
   const location = useRouterState({ select: (state) => state.location });
-  const { initialAccount, initialExperiments } = Route.useLoaderData();
+  const { initialAccount, initialExperiments, initialAffiliate } = Route.useLoaderData();
   const query = new URLSearchParams(location.searchStr).toString();
   const returnPath = location.pathname + (query ? "?" + query : "");
   const experimentsJson = JSON.stringify(initialExperiments).replaceAll("<", "\\u003c");
+  const affiliateJson = JSON.stringify(initialAffiliate).replaceAll("<", "\\u003c");
 
   return (
     <html lang="en" suppressHydrationWarning>
@@ -59,10 +71,15 @@ function Document({ children }: { readonly children: ReactNode }) {
           type="application/json"
           dangerouslySetInnerHTML={{ __html: experimentsJson }}
         />
+        <script
+          id="jyi-affiliate"
+          type="application/json"
+          dangerouslySetInnerHTML={{ __html: affiliateJson }}
+        />
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
       <body className="flex min-h-dvh flex-col">
-        <ExperimentsProvider value={initialExperiments}>
+        <ExperimentsProvider value={initialExperiments} affiliate={initialAffiliate}>
           <PublicHeader
             pathname={location.pathname}
             returnPath={location.pathname.startsWith("/auth/") ? null : returnPath}
@@ -89,6 +106,7 @@ export const Route = createRootRoute({
   loader: (): RootLoaderData => ({
     initialAccount: resolveInitialAccount(),
     initialExperiments: resolveInitialExperiments(),
+    initialAffiliate: resolveInitialAffiliate(),
   }),
   head: () => ({
     links: [

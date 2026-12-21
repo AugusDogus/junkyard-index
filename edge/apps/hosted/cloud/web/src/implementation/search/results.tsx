@@ -1,11 +1,12 @@
-import { Bell, CloudOff, SearchX } from "lucide-react";
+import { Bell, CloudOff, ExternalLink, SearchX } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Experiments } from "@junkyard-index/marketing/experiments";
+import { PartsAffiliate } from "@junkyard-index/marketing/parts-affiliate";
 import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { Cause, Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { useExperiments } from "../experiments.tsx";
+import { useExperiments, usePartsAffiliate } from "../experiments.tsx";
 import { guestPageAtom, type BuyerPage } from "./guest-page.ts";
 import { PaidCards } from "./paid-cards.tsx";
 import { VehicleCard } from "./vehicle-card.tsx";
@@ -122,6 +123,59 @@ function InlineAlertBanner({
   );
 }
 
+function PartsAffiliateCard({
+  campaignId,
+  surface,
+  vehicleQuery,
+}: {
+  readonly campaignId: string | null;
+  readonly surface: "search_zero" | "search_thin";
+  readonly vehicleQuery: string | null;
+}) {
+  if (!campaignId) return null;
+
+  const link = PartsAffiliate.buildEbayMotorsLink({
+    campaignId,
+    surface,
+    vehicleQuery,
+  });
+
+  if (!link) return null;
+
+  const ctaLabel = link.vehicleLabel
+    ? "Search eBay Motors for " + link.vehicleLabel + " parts"
+    : "Search eBay Motors parts";
+
+  const description = link.vehicleLabel
+    ? "Search eBay Motors for " +
+      link.vehicleLabel +
+      " parts shipped to your door while you wait for a local donor car."
+    : "Search eBay Motors for OEM replacement parts shipped to your door while you wait for a local donor car.";
+
+  return (
+    <aside className="guest-affiliate-fallback" aria-label="Parts shipping fallback">
+      <div className="guest-affiliate-fallback-copy">
+        <h3>Need the part shipped today?</h3>
+        <p>{description}</p>
+        <p className="guest-affiliate-disclosure">
+          Affiliate link. Junkyard Index may earn a commission at no extra cost to you.
+        </p>
+      </div>
+      <a
+        href={link.href}
+        target="_blank"
+        rel="noopener noreferrer sponsored"
+        data-affiliate-partner="ebay_motors"
+        data-affiliate-surface={surface}
+        data-affiliate-has-vehicle={link.hasVehicleContext ? "true" : "false"}
+      >
+        {ctaLabel}
+        <ExternalLink aria-hidden="true" />
+      </a>
+    </aside>
+  );
+}
+
 export function GuestResults({
   queryString,
   initialPage,
@@ -153,6 +207,7 @@ export function GuestResults({
   const result = useAtomValue(atom);
   const retry = useAtomRefresh(atom);
   const experiments = useExperiments();
+  const affiliate = usePartsAffiliate();
   const variant = experiments.inline_alert_cta_v1;
   const lastLegacyTracked = useRef("");
   const lastFunnelTracked = useRef("");
@@ -388,6 +443,11 @@ export function GuestResults({
             onAction={(action) => trackAlertClick("search_zero", action)}
           />
         )}
+        <PartsAffiliateCard
+          campaignId={affiliate.ebayCampaignId}
+          surface="search_zero"
+          vehicleQuery={terms || makeHint}
+        />
       </>
     );
   }
@@ -444,6 +504,11 @@ export function GuestResults({
             onAction={(action) => trackAlertClick("search_zero", action)}
           />
         )}
+        <PartsAffiliateCard
+          campaignId={affiliate.ebayCampaignId}
+          surface="search_zero"
+          vehicleQuery={terms || makeHint}
+        />
       </>
     );
 
