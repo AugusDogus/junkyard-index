@@ -16,7 +16,10 @@ export const stackState = process.env.ALCHEMY_STATE_DATABASE_URL
       Layer.provide(
         PgClient.layerConfig({
           url: Config.Redacted("ALCHEMY_STATE_DATABASE_URL"),
-          maxConnections: Config.succeed(3),
+          applicationName: Config.succeed("jyi-alchemy-state"),
+          minConnections: Config.succeed(0),
+          maxConnections: Config.succeed(2),
+          idleTimeout: Config.succeed("10 seconds"),
         }),
       ),
       Layer.orDie,
