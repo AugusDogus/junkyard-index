@@ -4,7 +4,7 @@ import { VehicleCardDetails } from "@junkyard-index/inventory/vehicle-card-detai
 import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 import { YardService } from "@junkyard-index/inventory/yard-service";
-import { ArrowUpRight, Copy, ImageOff, MapPin } from "lucide-react";
+import { ArrowUpRight, Copy, ImageOff, MapPin, Wrench } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 function Photo({ card, title, priority }: { card: SearchCard; title: string; priority: boolean }) {
@@ -99,6 +99,24 @@ function Destination({ card, title }: { card: SearchCard; title: string }) {
           <ArrowUpRight aria-hidden="true" />
         </a>
       )}
+      <a
+        href={
+          "/bounties?" +
+          new URLSearchParams({
+            new: "1",
+            year: String(card.year),
+            make: card.make,
+            model: VehicleName.display(card.model),
+            ...(card.trim ? { trim: card.trim } : undefined),
+            ...(card.vin.trim() ? { vin: card.vin.trim() } : undefined),
+            ...(card.locationName ? { yard: card.locationName } : undefined),
+          }).toString()
+        }
+        aria-label={`Post a pull bounty for the ${title}`}
+      >
+        <Wrench aria-hidden="true" />
+        Request pull bounty
+      </a>
     </div>
   );
 }

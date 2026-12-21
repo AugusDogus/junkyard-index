@@ -10,7 +10,7 @@ const pages = [
   { path: "/chains", frequency: "daily", priority: 0.8 },
   { path: "/pricing", frequency: "weekly", priority: 0.8 },
   { path: "/pro", frequency: "weekly", priority: 0.7 },
-  { path: "/parts-puller", frequency: "weekly", priority: 0.7 },
+  { path: "/bounties", frequency: "daily", priority: 0.8 },
   { path: "/privacy", frequency: "monthly", priority: 0.3 },
   { path: "/terms", frequency: "monthly", priority: 0.3 },
   { path: "/contact", frequency: "monthly", priority: 0.3 },
