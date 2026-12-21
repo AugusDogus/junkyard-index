@@ -204,27 +204,16 @@ function AuditComparisonPanel({
 
   return (
     <div className="border-b border-slate-700 bg-slate-900 text-slate-100">
-      <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
-          <div className="max-w-3xl space-y-3">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
-              <span className="inline-flex items-center gap-1.5 border border-slate-600 bg-slate-800 px-2 py-0.5 font-medium text-slate-100">
-                Private Owner Concept Preview
-              </span>
-              <span>Unindexed (noindex, nofollow)</span>
-              <span>Syncs automatically from your {sourceFeedLabel(yard.source)}</span>
-            </div>
+      <div className="mx-auto max-w-7xl px-4 py-5 sm:px-6">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="max-w-3xl space-y-1.5">
             <h2 className="text-balance text-lg font-semibold text-white sm:text-xl">
-              {audit
-                ? audit.headlineIssue
-                : `${yard.name}: Live Cloudflare-edge inventory site preview`}
+              {audit ? audit.headlineIssue : `${yard.name}: Live edge inventory preview`}
             </h2>
-            <p className="text-pretty text-sm text-slate-300">
-              Prepared for the owners of {yard.name} in {yard.city}, {yard.state}. Every vehicle,
-              photo, VIN, and stock number below is pulled directly from your live{" "}
-              {sourceFeedLabel(yard.source)} ({yard.activeCount.toLocaleString()} vehicles,{" "}
-              {yard.photoCount.toLocaleString()} photos, {photoPct}% photo coverage) with zero extra
-              data entry.
+            <p className="text-pretty text-sm text-slate-300 tabular-nums">
+              Private unindexed preview synced from {sourceFeedLabel(yard.source)} (
+              {yard.activeCount.toLocaleString()} vehicles
+              {yard.photoCount > 0 ? `, ${photoPct}% with photos` : ""}).
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-3">
@@ -420,14 +409,13 @@ function AuditComparisonPanel({
             </div>
 
             <div className="flex flex-col justify-between gap-4 border border-slate-700 bg-slate-950/60 p-4">
-              <div className="space-y-2.5">
+              <div className="space-y-2">
                 <p className="text-xs font-semibold text-orange-400">
                   Optional Add-On: Yard OS Intake App
                 </p>
                 <p className="text-pretty text-sm text-slate-200">
-                  Keep your current DMS feed, or add our 15-second phone VIN barcode check-in app to
-                  snap donor photos and row numbers straight from the lot. Every check-in updates
-                  both your website and Junkyard Index at once.
+                  Optional 15-second phone VIN check-in updates your site and Junkyard Index
+                  together.
                 </p>
               </div>
               <ul className="space-y-1.5 border-t border-slate-800 pt-3 text-xs text-slate-300">
@@ -495,10 +483,8 @@ function ClaimSiteModal({
           </button>
         </div>
 
-        <p className="mt-3 text-pretty text-sm text-slate-600">
-          This is a private concept preview prepared by Junkyard Index. Self-serve billing is not
-          activated yet; reply to our email or book a 5-minute setup call to customize colors,
-          hours, policies, and connect your domain.
+        <p className="mt-2 text-pretty text-sm text-slate-600">
+          Private concept preview. Reply to our email to customize and connect your domain.
         </p>
 
         <div className="mt-4 space-y-2.5 border border-slate-200 bg-slate-50 p-4 text-sm">
@@ -529,24 +515,22 @@ function ClaimSiteModal({
         </div>
 
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-          <span className="text-xs text-slate-500">
-            No contracts. Cancel anytime. Keep your domain and DMS.
-          </span>
+          <span className="text-xs text-slate-500">No contracts. Keep your domain and DMS.</span>
           <div className="flex flex-wrap items-center gap-2">
-            <a
-              href="/yard-os/demo"
-              className="inline-flex min-h-10 items-center gap-1.5 border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100"
-            >
-              <Smartphone aria-hidden="true" className="size-4 text-orange-700" />
-              Try Yard OS demo
-            </a>
             <button
               type="button"
               onClick={onClose}
               className="min-h-10 border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
             >
-              Keep exploring preview
+              Keep exploring
             </button>
+            <a
+              href="/yard-os/demo"
+              className="inline-flex min-h-10 items-center gap-1.5 bg-orange-700 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-800"
+            >
+              <Smartphone aria-hidden="true" className="size-4" />
+              Try Yard OS demo
+            </a>
           </div>
         </div>
       </div>
@@ -630,15 +614,6 @@ function PreviewVehicleCard({
         </div>
 
         <div className="flex items-center gap-2 pt-1">
-          {phone && (
-            <a
-              href={formatPhoneHref(phone)}
-              className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 bg-orange-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-800"
-            >
-              <Phone aria-hidden="true" className="size-3.5" />
-              Call about parts
-            </a>
-          )}
           {vehicle.detailsUrl && /^https?:\/\//iu.test(vehicle.detailsUrl) && (
             <a
               href={vehicle.detailsUrl}
@@ -648,6 +623,15 @@ function PreviewVehicleCard({
             >
               Details
               <ExternalLink aria-hidden="true" className="size-3" />
+            </a>
+          )}
+          {phone && (
+            <a
+              href={formatPhoneHref(phone)}
+              className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 bg-orange-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-800"
+            >
+              <Phone aria-hidden="true" className="size-3.5" />
+              Call about parts
             </a>
           )}
         </div>
@@ -834,10 +818,10 @@ function YardPreviewExperience({ initialData }: { readonly initialData: YardPrev
 
       {/* Branded Yard Website Header */}
       <header className="border-b border-slate-300 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-col gap-4 px-4 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-5">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-balance text-2xl font-bold text-slate-900 sm:text-3xl">
+              <h1 className="text-balance text-xl font-bold text-slate-900 sm:text-3xl">
                 {yard.name}
               </h1>
               {yard.service && (
@@ -846,9 +830,9 @@ function YardPreviewExperience({ initialData }: { readonly initialData: YardPrev
                 </span>
               )}
             </div>
-            <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-600">
+            <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-600 sm:text-sm">
               <span className="inline-flex items-center gap-1">
-                <MapPin aria-hidden="true" className="size-4 shrink-0 text-slate-500" />
+                <MapPin aria-hidden="true" className="size-3.5 shrink-0 text-slate-500 sm:size-4" />
                 {[yard.address, `${yard.city}, ${yard.state}`, yard.postalCode]
                   .filter(Boolean)
                   .join(" ")}
@@ -856,47 +840,48 @@ function YardPreviewExperience({ initialData }: { readonly initialData: YardPrev
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2">
+            <a
+              href={yard.mapsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-10 items-center justify-center gap-1.5 border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 sm:min-h-11 sm:px-4"
+            >
+              <MapPin aria-hidden="true" className="size-4 text-slate-600" />
+              Directions
+            </a>
             {yard.phone && (
               <a
                 href={formatPhoneHref(yard.phone)}
-                className="inline-flex min-h-11 items-center gap-2 bg-orange-700 px-4 py-2 text-sm font-semibold text-white tabular-nums hover:bg-orange-800"
+                className="inline-flex min-h-10 flex-1 items-center justify-center gap-2 bg-orange-700 px-3.5 py-2 text-sm font-semibold text-white tabular-nums hover:bg-orange-800 sm:min-h-11 sm:flex-initial sm:px-4"
               >
                 <Phone aria-hidden="true" className="size-4" />
                 {yard.phone}
               </a>
             )}
-            <a
-              href={yard.mapsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex min-h-11 items-center gap-1.5 border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50"
-            >
-              <MapPin aria-hidden="true" className="size-4 text-slate-600" />
-              Directions
-            </a>
           </div>
         </div>
       </header>
 
       {/* Main Live Search & Inventory Surface */}
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8">
+      <main className="mx-auto max-w-7xl px-4 py-4 sm:px-6 sm:py-6">
         <section
           aria-label="Search live yard inventory"
-          className="border border-slate-300 bg-white p-4 sm:p-6"
+          className="border border-slate-300 bg-white p-3 sm:p-5"
         >
-          <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
-            <h2 className="text-balance text-lg font-semibold text-slate-900">
-              Search {yard.activeCount.toLocaleString()} live vehicles in {yard.city}, {yard.state}
+          <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between">
+            <h2 className="text-balance text-base font-semibold text-slate-900 sm:text-lg">
+              {yard.activeCount.toLocaleString()} live vehicles in {yard.city}, {yard.state}
             </h2>
-            <p className="text-xs text-slate-500 tabular-nums">
-              {yard.photoCount.toLocaleString()} vehicles with photos, synced from{" "}
-              {sourceFeedLabel(yard.source)}
-            </p>
+            {yard.photoCount > 0 && (
+              <p className="hidden text-xs text-slate-500 tabular-nums sm:block">
+                {yard.photoCount.toLocaleString()} with photos via {sourceFeedLabel(yard.source)}
+              </p>
+            )}
           </div>
 
-          <div className="mt-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_auto_auto]">
-            <label className="relative block">
+          <div className="mt-2.5 grid grid-cols-2 gap-2 md:mt-3 md:grid-cols-[minmax(0,1fr)_auto_auto] md:gap-3">
+            <label className="relative col-span-2 block md:col-span-1">
               <span className="sr-only">
                 Search by year, make, model, engine, stock number, or VIN
               </span>
@@ -908,23 +893,23 @@ function YardPreviewExperience({ initialData }: { readonly initialData: YardPrev
                 type="search"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Search year, make, model, VIN, or stock # (e.g. 2016 F-150 or Civic)..."
-                className="min-h-11 w-full border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-700 focus:outline-none"
+                placeholder="Year, make, model, VIN, or stock #..."
+                className="min-h-10 w-full border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-700 focus:outline-none sm:min-h-11"
               />
             </label>
 
-            <label className="flex min-h-11 cursor-pointer items-center gap-2 border border-slate-300 bg-slate-50 px-3 text-sm font-medium text-slate-800">
+            <label className="flex min-h-10 cursor-pointer items-center justify-center gap-1.5 border border-slate-300 bg-slate-50 px-2.5 text-xs font-medium text-slate-800 sm:min-h-11 sm:px-3 sm:text-sm">
               <input
                 type="checkbox"
                 checked={photosOnly}
                 onChange={(event) => setPhotosOnly(event.target.checked)}
                 className="size-4 accent-orange-700"
               />
-              <Camera aria-hidden="true" className="size-4 text-slate-600" />
+              <Camera aria-hidden="true" className="size-3.5 text-slate-600 sm:size-4" />
               <span>Photos only</span>
             </label>
 
-            <label className="flex items-center gap-2">
+            <label className="flex items-center">
               <span className="sr-only">Sort vehicles</span>
               <select
                 value={sort}
@@ -935,18 +920,18 @@ function YardPreviewExperience({ initialData }: { readonly initialData: YardPrev
                     setSort(val);
                   }
                 }}
-                className="min-h-11 border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 focus:border-orange-700 focus:outline-none"
+                className="min-h-10 w-full border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800 focus:border-orange-700 focus:outline-none sm:min-h-11 sm:px-3 sm:text-sm"
               >
-                <option value="newest">Sort: Newest arrivals</option>
-                <option value="year_desc">Sort: Vehicle year (newest)</option>
-                <option value="year_asc">Sort: Vehicle year (oldest)</option>
+                <option value="newest">Newest arrivals</option>
+                <option value="year_desc">Year: newest</option>
+                <option value="year_asc">Year: oldest</option>
               </select>
             </label>
           </div>
 
           {topMakes.length > 0 && (
             <div
-              className="mt-4 flex flex-wrap items-center gap-1.5"
+              className="mt-2.5 flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 sm:mt-3 sm:flex-wrap sm:overflow-visible sm:pb-0"
               role="group"
               aria-label="Filter by make"
             >
@@ -955,7 +940,7 @@ function YardPreviewExperience({ initialData }: { readonly initialData: YardPrev
                 onClick={() => setSelectedMake("")}
                 aria-pressed={selectedMake === ""}
                 className={
-                  "min-h-8 border px-2.5 py-1 text-xs font-medium tabular-nums " +
+                  "min-h-8 shrink-0 border px-2.5 py-1 text-xs font-medium whitespace-nowrap tabular-nums " +
                   (selectedMake === ""
                     ? "border-orange-700 bg-orange-700 text-white"
                     : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100")
@@ -973,7 +958,7 @@ function YardPreviewExperience({ initialData }: { readonly initialData: YardPrev
                     onClick={() => setSelectedMake(active ? "" : entry.make)}
                     aria-pressed={active}
                     className={
-                      "min-h-8 border px-2.5 py-1 text-xs font-medium tabular-nums " +
+                      "min-h-8 shrink-0 border px-2.5 py-1 text-xs font-medium whitespace-nowrap tabular-nums " +
                       (active
                         ? "border-orange-700 bg-orange-700 text-white"
                         : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100")
@@ -994,7 +979,7 @@ function YardPreviewExperience({ initialData }: { readonly initialData: YardPrev
         </section>
 
         {/* Result summary bar */}
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600 tabular-nums">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 tabular-nums sm:mt-5 sm:text-sm">
           <p>
             {loading ? (
               <span>Searching live yard inventory...</span>
