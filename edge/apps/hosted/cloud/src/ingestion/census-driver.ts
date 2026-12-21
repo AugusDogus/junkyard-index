@@ -399,10 +399,17 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           });
         }
 
-        if (
+        const isNoContainerInstance =
           chunkResult.failure.transient &&
           chunkResult.failure.message.startsWith("Container returned HTTP 503:") &&
-          chunkResult.failure.message.includes("NoContainerInstanceError") &&
+          chunkResult.failure.message.includes("NoContainerInstanceError");
+
+        const isRolloutUnknownSource =
+          chunkResult.failure.message.startsWith("Container returned HTTP 400:") &&
+          chunkResult.failure.message.includes("Unknown ingestion source.");
+
+        if (
+          (isNoContainerInstance || isRolloutUnknownSource) &&
           cursor === undefined &&
           completedChunks === 0 &&
           batchContinuation === undefined
@@ -416,7 +423,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             const nextDeferral = priorDeferrals + 1;
 
             yield* Effect.logWarning(
-              "Deferring chunk-1 ingestion after container unavailability HTTP 503",
+              isRolloutUnknownSource
+                ? "Deferring chunk-1 ingestion after stale pre-rollout container HTTP 400"
+                : "Deferring chunk-1 ingestion after container unavailability HTTP 503",
               {
                 source,
                 day,
@@ -437,7 +446,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           }
 
           yield* Effect.logWarning(
-            "Container unavailability deferral cap reached on chunk 1; recording failure",
+            "Container rollout deferral cap reached on chunk 1; recording failure",
             {
               source,
               day,
