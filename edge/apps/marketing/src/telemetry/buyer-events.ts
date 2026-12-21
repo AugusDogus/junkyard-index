@@ -120,6 +120,14 @@ export const BuyerEvent = Schema.Union([
     }),
   }),
   Schema.Struct({
+    event: Schema.Literal("signup_completed"),
+    properties: Schema.Struct({
+      method: Schema.Literals(["email", "discord"]),
+      has_trial_intent: Schema.Boolean,
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
     event: Schema.Literal("affiliate_fallback_clicked"),
     properties: Schema.Struct({
       surface: AlertSurface,

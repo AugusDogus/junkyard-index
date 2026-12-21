@@ -1,6 +1,8 @@
 import { plans } from "@junkyard-index/marketing/pricing-plans";
+import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { useState, type FormEvent } from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
+import { useExperiments } from "../experiments.tsx";
 import { credentialClient } from "./client.ts";
 import { DiscordIcon } from "./discord-icon.tsx";
 import { PasswordField } from "./password-field.tsx";
@@ -11,19 +13,48 @@ type Props = {
   readonly ready: boolean;
 };
 
-function NextCheckout({ destination }: { readonly destination: string }) {
+interface CheckoutIntent {
+  readonly tier: "lite" | "full";
+  readonly annual: boolean;
+}
+
+function parseCheckoutIntent(destination: string): CheckoutIntent | null {
   const url = new URL(destination, AuthPage.site);
 
   if (url.pathname !== "/subscribe") return null;
 
   const tiers = url.searchParams.getAll("tier");
   const intervals = url.searchParams.getAll("interval");
-  const plan = tiers.length === 1 && tiers[0] === "lite" ? plans.lite : plans.full;
-  const annual = intervals.length === 1 && intervals[0] === "annual";
+
+  return {
+    tier: tiers.length === 1 && tiers[0] === "lite" ? "lite" : "full",
+    annual: intervals.length === 1 && intervals[0] === "annual",
+  };
+}
+
+function NextCheckout({
+  intent,
+  trialProof,
+}: {
+  readonly intent: CheckoutIntent | null;
+  readonly trialProof: boolean;
+}) {
+  if (!intent) return null;
+
+  const plan = intent.tier === "lite" ? plans.lite : plans.full;
+  const priceLabel = `$${intent.annual ? plan.annual : plan.monthly}/${intent.annual ? "yr" : "mo"}`;
+
+  if (trialProof && intent.tier === "full") {
+    return (
+      <p className="bg-muted text-foreground rounded-lg px-3 py-2 text-sm">
+        {`Next: 7-day free trial on Full ($0 today, then ${priceLabel}, cancel anytime)`}
+      </p>
+    );
+  }
 
   return (
     <p className="bg-muted text-foreground rounded-lg px-3 py-2 text-sm">
-      {`Next: ${plan.name} plan checkout ($${annual ? plan.annual : plan.monthly}/${annual ? "yr" : "mo"})`}
+      {`Next: ${plan.name} plan checkout (${priceLabel})`}
     </p>
   );
 }
@@ -31,6 +62,10 @@ function NextCheckout({ destination }: { readonly destination: string }) {
 export function Credentials({ page, destination, ready }: Props) {
   const signup = page === "sign-up";
   const { termsVersion } = AuthPage;
+  const experiments = useExperiments();
+  const trialProof = experiments.trial_proof_geo_v1 === "geo_proof_trial";
+  const checkoutIntent = signup ? parseCheckoutIntent(destination) : null;
+  const hasTrialIntent = checkoutIntent?.tier === "full";
   const [consent, setConsent] = useState(false);
   const [pending, setPending] = useState<"email" | "discord" | null>(null);
   const [error, setError] = useState("");
@@ -61,7 +96,21 @@ export function Credentials({ page, destination, ready }: Props) {
 
       if (result.error)
         setError(result.error.message || (signup ? "Failed to sign up" : "Failed to sign in"));
-      else window.location.assign(destination.startsWith("/auth/") ? "/search" : destination);
+      else {
+        if (signup) {
+          recordBuyerEvent({
+            event: "signup_completed",
+            properties: {
+              method: "email",
+              has_trial_intent: hasTrialIntent,
+              experiment_id: "trial_proof_geo_v1",
+              variant: experiments.trial_proof_geo_v1,
+            },
+          });
+        }
+
+        window.location.assign(destination.startsWith("/auth/") ? "/search" : destination);
+      }
     } catch {
       setError("An unexpected error occurred");
     } finally {
@@ -98,7 +147,7 @@ export function Credentials({ page, destination, ready }: Props) {
 
   return (
     <form method="post" onSubmit={email} className="flex flex-col gap-4">
-      {signup && <NextCheckout destination={destination} />}
+      {signup && <NextCheckout intent={checkoutIntent} trialProof={trialProof} />}
       <fieldset disabled={!ready || pending !== null} className="flex flex-col gap-4">
         {signup && (
           <div>
@@ -150,8 +199,10 @@ export function Credentials({ page, destination, ready }: Props) {
         <button type="submit" className="auth-action" disabled={blocked}>
           {signup
             ? pending === "email"
-              ? "Creating free account..."
-              : "Create Free Account"
+              ? "Creating account..."
+              : trialProof && hasTrialIntent
+                ? "Continue to 7-day free trial"
+                : "Create Free Account"
             : pending === "email"
               ? "Signing in..."
               : "Sign in"}

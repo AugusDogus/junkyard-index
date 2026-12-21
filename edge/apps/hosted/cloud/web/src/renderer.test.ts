@@ -434,7 +434,10 @@ test("zero-result /search SSR renders contextual inline alert CTA on byte 1 for 
     lng: -97.7431,
   };
 
-  const experiments = { inline_alert_cta_v1: "contextual_trial" };
+  const experiments = {
+    inline_alert_cta_v1: "contextual_trial",
+    trial_proof_geo_v1: "control",
+  };
 
   const apiFetch: DocumentContext["apiFetch"] = async (url) => {
     if (String(url).startsWith("/api/dashboard/search-browse")) {
@@ -501,4 +504,47 @@ test("zero-result /search SSR renders contextual inline alert CTA on byte 1 for 
   expect(affiliateHtml).toContain("Search eBay Motors for 2012 Honda Civic parts");
   expect(affiliateHtml).toContain("campid=5339012345");
   expect(affiliateHtml).toContain('rel="noopener noreferrer sponsored"');
+});
+
+test("trial_proof_geo_v1 renders 7-day trial continuity on sign-up on byte 1", async () => {
+  const noApiFetch: DocumentContext["apiFetch"] = async () => {
+    throw new Error("Unexpected document API read");
+  };
+
+  const fullReturn =
+    "/auth/sign-up?returnTo=" + encodeURIComponent("/subscribe?tier=full&interval=annual");
+
+  const treatmentRes = await server.fetch(
+    new Request("https://example.test" + fullReturn, {
+      headers: {
+        "user-agent": "Mozilla/5.0",
+        "x-jyi-experiments": encodeURIComponent(
+          JSON.stringify({
+            inline_alert_cta_v1: "control",
+            trial_proof_geo_v1: "geo_proof_trial",
+          }),
+        ),
+      },
+    }),
+    { context: { apiFetch: noApiFetch } },
+  );
+
+  const treatmentHtml = await treatmentRes.text();
+  expect(treatmentRes.status).toBe(200);
+  expect(treatmentHtml).toContain(
+    "Next: 7-day free trial on Full ($0 today, then $60/yr, cancel anytime)",
+  );
+  expect(treatmentHtml).toContain("Continue to 7-day free trial");
+
+  const controlRes = await server.fetch(
+    new Request("https://example.test" + fullReturn, {
+      headers: { "user-agent": "Mozilla/5.0" },
+    }),
+    { context: { apiFetch: noApiFetch } },
+  );
+
+  const controlHtml = await controlRes.text();
+  expect(controlRes.status).toBe(200);
+  expect(controlHtml).toContain("Next: Full plan checkout ($60/yr)");
+  expect(controlHtml).toContain("Create Free Account");
 });

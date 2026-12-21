@@ -1269,6 +1269,10 @@ export default Marketing.make(
 
         const crawler = isCrawlerUserAgent(request.headers["user-agent"]);
 
+        const edgeGeo = Experiments.extractEdgeGeo(
+          Experiments.decodeEdgeGeoEnvelope(request.source),
+        );
+
         const resolvedExperiments = Experiments.resolveRequest({
           cookie: request.headers.cookie,
           dnt: request.headers.dnt,
@@ -1277,7 +1281,7 @@ export default Marketing.make(
           secure: url.protocol === "https:",
           allowOverride: stage !== "production",
           searchParams: url.searchParams,
-          geo: Experiments.extractEdgeGeo(Experiments.decodeEdgeGeoEnvelope(request.source)),
+          geo: edgeGeo,
         });
 
         const affiliateConfig = PartsAffiliate.resolveConfig({
@@ -1377,14 +1381,54 @@ export default Marketing.make(
           const rewriteContextualAlert =
             resolvedExperiments.assignments.inline_alert_cta_v1 === "contextual_trial";
 
+          const rewritePricingGeoProof =
+            requestPath === "/pricing" &&
+            resolvedExperiments.assignments.trial_proof_geo_v1 === "geo_proof_trial";
+
+          let pricingGeoProofHtml: string | null = null;
+
+          if (rewritePricingGeoProof) {
+            const proofCatalog = yield* Effect.gen(function* () {
+              const siteAssets = yield* decodeBinding(workerEnv.ASSETS);
+
+              const proofAsset = yield* fetchSiteAsset(
+                siteAssets,
+                url,
+                "/build-data/geo-proof.json",
+                "GET",
+              );
+
+              if (proofAsset.status !== 200) {
+                yield* Effect.tryPromise({
+                  try: () => proofAsset.body?.cancel() ?? Promise.resolve(),
+                  catch: () => new AssetUnavailable(),
+                }).pipe(Effect.ignore);
+
+                return null;
+              }
+
+              const text = yield* Effect.tryPromise({
+                try: () => proofAsset.text(),
+                catch: () => new AssetUnavailable(),
+              });
+
+              return Option.getOrNull(Experiments.decodeGeoProofJson(text));
+            }).pipe(Effect.orElseSucceed(() => null));
+
+            pricingGeoProofHtml = Experiments.renderPricingGeoProofHtml(proofCatalog, edgeGeo);
+          }
+
           const ebayCampaignId = affiliateConfig.ebayCampaignId;
-          const injectExperimentsScript = !crawler || rewriteContextualAlert;
+
+          const injectExperimentsScript =
+            !crawler || rewriteContextualAlert || rewritePricingGeoProof;
 
           if (
             slotHtml ||
             edgePricingViewer ||
             injectExperimentsScript ||
             rewriteContextualAlert ||
+            pricingGeoProofHtml ||
             ebayCampaignId
           ) {
             const rewriter = new HTMLRewriter();
@@ -1393,6 +1437,16 @@ export default Marketing.make(
               rewriter.on("a[data-sign-in]", {
                 element(element) {
                   element.replace(slotHtml, { html: true });
+                },
+              });
+            }
+
+            if (pricingGeoProofHtml) {
+              const renderedProof = pricingGeoProofHtml;
+
+              rewriter.on('div[data-exp-slot="trial_proof_geo_v1"]', {
+                element(element) {
+                  element.replace(renderedProof, { html: true });
                 },
               });
             }

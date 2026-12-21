@@ -122,10 +122,51 @@ describe("Experiments", () => {
   });
 
   test("round-trips encoded headers and falls back cleanly on malformed values", () => {
-    const encoded = Experiments.encodeHeader({ inline_alert_cta_v1: "contextual_trial" });
-    expect(Experiments.decodeHeader(encoded)).toEqual({ inline_alert_cta_v1: "contextual_trial" });
+    const encoded = Experiments.encodeHeader({
+      inline_alert_cta_v1: "contextual_trial",
+      trial_proof_geo_v1: "geo_proof_trial",
+    });
+
+    expect(Experiments.decodeHeader(encoded)).toEqual({
+      inline_alert_cta_v1: "contextual_trial",
+      trial_proof_geo_v1: "geo_proof_trial",
+    });
     expect(Experiments.decodeHeader("not-valid-json")).toEqual(Experiments.defaults);
     expect(Experiments.decodeHeader(undefined)).toEqual(Experiments.defaults);
+  });
+
+  test("renders localized geo proof banner for high-density states and falls back to national counts", () => {
+    const catalog = {
+      totalYards: 620,
+      totalVehicles: 512000,
+      totalWeekly: 18400,
+      regions: [
+        { code: "TX", name: "Texas", yards: 68, vehicles: 54000, weekly: 1842 },
+        { code: "WY", name: "Wyoming", yards: 1, vehicles: 120, weekly: 5 },
+      ],
+    };
+
+    const texasHtml = Experiments.renderPricingGeoProofHtml(catalog, {
+      country: "US",
+      region: "TX",
+    });
+
+    expect(texasHtml).toContain(
+      "Tracking 68 yards and 1,842 new donor arrivals this week in Texas.",
+    );
+    expect(texasHtml).toContain('data-exp-geo="TX"');
+    expect(texasHtml).toContain("7-day free trial ($0 today, cancel anytime)");
+    expect(texasHtml).not.toContain("\u2014");
+
+    const lowDensityHtml = Experiments.renderPricingGeoProofHtml(catalog, {
+      country: "US",
+      region: "WY",
+    });
+
+    expect(lowDensityHtml).toContain(
+      "Tracking 620 yards and 18,400 new donor arrivals this week across North America.",
+    );
+    expect(lowDensityHtml).toContain('data-exp-geo="national"');
   });
 
   test("renders escaped contextual alert aside markup without em dashes", () => {
