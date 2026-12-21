@@ -1,0 +1,51 @@
+---
+import { CityDirectory, type CityGroup } from "@junkyard-index/inventory/city-directory";
+import { RegionPages } from "@junkyard-index/inventory/region-directory";
+import { Schema } from "effect";
+import CityPage from "../../../../components/CityPage.astro";
+
+type Region = (typeof RegionPages.Type)["regions"][number];
+
+type RegionYard = Region["yards"][number];
+
+export function getStaticPaths() {
+  if (process.env.REGION_PAGES === undefined) return [];
+
+  const pages = Schema.decodeUnknownSync(Schema.fromJsonString(RegionPages))(
+    process.env.REGION_PAGES,
+  );
+
+  return pages.regions.flatMap((region) => {
+    const cities = CityDirectory.group(region.slug, region.yards, (yard) => yard.count);
+
+    return cities.map((city) => ({
+      params: { state: region.slug, city: city.slug },
+      props: {
+        region,
+        city,
+        otherCities: cities.flatMap((other) =>
+          other.slug === city.slug
+            ? []
+            : [
+                {
+                  name: other.name,
+                  href: other.href,
+                  yards: other.yards.length,
+                  vehicles: other.vehicles,
+                },
+              ],
+        ),
+      },
+    }));
+  });
+}
+
+interface Props {
+  region: Region;
+  city: CityGroup<RegionYard>;
+  otherCities: readonly { name: string; href: string; yards: number; vehicles: number }[];
+}
+
+const { region, city, otherCities } = Astro.props;
+---
+<CityPage {region} {city} {otherCities} />

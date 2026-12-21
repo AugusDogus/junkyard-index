@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { CityDirectory } from "./city-directory.ts";
 import { Slug } from "./slug.ts";
 import { DormantYard } from "./dormant-yard.ts";
 import { catalogVisibility } from "./source-visibility.ts";
@@ -201,6 +202,17 @@ export function projectDirectory(capture: DirectoryInput) {
       a.path.href.localeCompare(b.path.href),
   );
 
+  const byRegion = YardPath.byRegion(active);
+
+  const cityHubs = byRegion.flatMap(({ region, yards }) =>
+    CityDirectory.group(region.slug, yards, (yard) => yardTotals.get(YardPath.key(yard)) ?? 0).map(
+      (city) => ({
+        path: city.href,
+        modified: newest(city.yards.map((yard) => yard.publishedAt)),
+      }),
+    ),
+  );
+
   return {
     legacyPypPaths: Object.fromEntries(
       active
@@ -208,10 +220,11 @@ export function projectDirectory(capture: DirectoryInput) {
         .map((yard) => [yard.code, yard.path.href] as const),
     ),
     hubs: [
-      ...YardPath.byRegion(active).map(({ region, yards }) => ({
+      ...byRegion.map(({ region, yards }) => ({
         path: YardPath.regionHref(region),
         modified: newest(yards.map((yard) => yard.publishedAt)),
       })),
+      ...cityHubs,
       ...prioritizedActive.map((yard) => ({ path: yard.path.href, modified: yard.publishedAt })),
       ...dormant.map((yard) => ({
         path: yard.path.href,

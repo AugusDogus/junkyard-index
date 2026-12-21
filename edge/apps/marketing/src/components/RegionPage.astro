@@ -1,4 +1,5 @@
 ---
+import { CityDirectory } from "@junkyard-index/inventory/city-directory";
 import type { RegionPages } from "@junkyard-index/inventory/region-directory";
 import InventoryLayout from "../layouts/InventoryLayout.astro";
 import DirectoryFreshness from "./DirectoryFreshness.astro";
@@ -14,6 +15,7 @@ interface Props {
 const { region } = Astro.props;
 const { yards } = region;
 const { title, description, vehicles, ranked } = describeRegion(region);
+const cities = CityDirectory.group(region.slug, yards, (yard) => yard.count);
 
 const crumbs = [
   { name: "Home", href: "/" },
@@ -100,6 +102,38 @@ const inlineLink =
       <YardList yards={ranked} />
     </div>
   </section>
+  {cities.length > 0 && (
+    <section aria-labelledby="cities-title" class="mt-(--section-gap-s)">
+      <div class="grid gap-y-3 lg:grid-cols-12 lg:items-baseline lg:gap-x-8">
+        <h2
+          id="cities-title"
+          class="text-section leading-[1.02] font-medium lg:col-span-5"
+        >
+          Cities with multiple yards
+        </h2>
+        <p class="text-lead text-ink-2 leading-[1.45] text-pretty lg:col-span-7">
+          Compare live inventory across salvage yards in the same metro area.
+        </p>
+      </div>
+      <ul class="border-rule-strong mt-(--space-xl) columns-1 gap-x-8 border-t sm:columns-2 lg:columns-3">
+        {cities.map((city) => (
+          <li class="border-rule break-inside-avoid border-b">
+            <a
+              href={city.href}
+              class="board-step hover:bg-paper-2 flex items-baseline justify-between gap-4 px-2 py-3 text-[0.9375rem]"
+            >
+              <span class="min-w-0 font-medium text-pretty break-words">
+                Junkyards in {city.name}
+              </span>
+              <span class="text-ink-2 shrink-0 text-sm whitespace-nowrap tabular-nums">
+                {plural(city.yards.length, "yard", "yards")}, {count(city.vehicles)}
+              </span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )}
   <aside
     class="border-rule-strong bg-paper-3 mt-(--section-gap-s) grid gap-x-8 gap-y-6 border p-6 sm:p-8 lg:grid-cols-12 lg:p-10"
   >
