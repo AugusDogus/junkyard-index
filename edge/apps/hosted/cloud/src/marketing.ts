@@ -77,6 +77,8 @@ import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/orac
 import { statusPath } from "./status/path.ts";
 import { statusUnavailable } from "./status/unavailable.ts";
 import { parseYardPreviewSlug } from "./yard-preview/response.ts";
+import { checkMcpEdgeRateLimit } from "./mcp/server.ts";
+import { MCP_ERROR_CODES, jsonRpcError, mcpResponseHeaders } from "./mcp/protocol.ts";
 
 const FetchBinding = Schema.declare(
   (value): value is { readonly fetch: (request: Request) => Promise<Response> } =>
@@ -483,7 +485,14 @@ const serve = Effect.fnUntraced(function* (
         /^\/saved-searches\/[^/]+\/edit$/u.test(route) ||
         AuthPage.fromPath(route) !== null);
 
-    if (!interactiveWriteRoute && request.method !== "GET" && request.method !== "HEAD")
+    const isMcpRoute = route === "/mcp";
+
+    if (
+      !interactiveWriteRoute &&
+      !isMcpRoute &&
+      request.method !== "GET" &&
+      request.method !== "HEAD"
+    )
       return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
 
     if (stage === "verification" && !previewWrites) {
@@ -509,6 +518,88 @@ const serve = Effect.fnUntraced(function* (
         Effect.map(HttpServerResponse.setStatus(404)),
       );
     }
+  }
+
+  if (path === "/mcp" || path === "/mcp/") {
+    const mcpHeaders = mcpResponseHeaders(request.headers["mcp-protocol-version"]);
+
+    if (request.method === "OPTIONS") {
+      return HttpServerResponse.empty({ status: 204, headers: mcpHeaders });
+    }
+
+    if (request.method !== "POST") {
+      return HttpServerResponse.empty({
+        status: 405,
+        headers: { ...mcpHeaders, allow: "POST, OPTIONS" },
+      });
+    }
+
+    const edgeLimit = checkMcpEdgeRateLimit(request.headers, yield* Clock.currentTimeMillis);
+
+    if (!edgeLimit.allowed) {
+      return yield* HttpServerResponse.json(
+        jsonRpcError(
+          null,
+          MCP_ERROR_CODES.rateLimited,
+          "Rate limit exceeded for Junkyard Index MCP. Please slow down and retry shortly.",
+          { retryAfterSeconds: edgeLimit.retryAfterSeconds },
+        ),
+        {
+          status: 429,
+          headers: {
+            ...mcpHeaders,
+            "retry-after": String(edgeLimit.retryAfterSeconds),
+          },
+        },
+      );
+    }
+
+    const body = yield* request.arrayBuffer.pipe(
+      Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(32)),
+      Effect.option,
+    );
+
+    if (Option.isNone(body)) {
+      return yield* HttpServerResponse.json(
+        jsonRpcError(
+          null,
+          MCP_ERROR_CODES.invalidRequest,
+          "Request body exceeds the 32 KiB limit.",
+        ),
+        { status: 413, headers: mcpHeaders },
+      );
+    }
+
+    const forwardHeaders = new Headers();
+
+    for (const key of [
+      "content-type",
+      "accept",
+      "mcp-protocol-version",
+      "cf-connecting-ip",
+      "x-forwarded-for",
+      "user-agent",
+    ]) {
+      const value = request.headers[key];
+
+      if (value !== undefined) forwardHeaders.set(key, value);
+    }
+
+    if (affiliateConfig.ebayCampaignId) {
+      forwardHeaders.set("x-jyi-ebay-campaign-id", affiliateConfig.ebayCampaignId);
+    }
+
+    const mcpUrl = new URL("/mcp", url.origin);
+
+    return serializedResponseToHttp(
+      yield* api.readInventoryBuffered(
+        serializeRequestInit(mcpUrl, {
+          method: "POST",
+          headers: forwardHeaders,
+          body: body.value,
+        }),
+      ),
+    );
   }
 
   if (path.startsWith(photoPrefix) && !path.endsWith("/"))

@@ -52,6 +52,7 @@ test("owner and service routes stay private", () => {
   const documents = new Set(["/", "/pricing"]);
 
   for (const path of [
+    "/mcp",
     "/search",
     "/yard-os",
     "/yard-os/demo",

@@ -9,6 +9,7 @@
     "./parts-affiliate": "./src/telemetry/parts-affiliate.ts",
     "./record-buyer-event": "./src/telemetry/record-buyer-event.ts",
     "./buyer-browser": "./src/telemetry/buyer-browser.ts",
+    "./webmcp": "./src/telemetry/webmcp.ts",
     "./yard-view": "./src/components/yard/YardView.tsx",
     "./public-navigation": "./src/components/PublicNavigation.tsx",
     "./header-account": "./src/components/header-account.ts",

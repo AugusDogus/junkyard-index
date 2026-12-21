@@ -57,6 +57,7 @@ export function buyerCacheControl(
 }
 
 const publicApis = new Set([
+  "/mcp",
   "/api/dashboard/search",
   "/api/dashboard/search-filters",
   "/api/dashboard/search-browse",
