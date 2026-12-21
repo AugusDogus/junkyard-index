@@ -10,7 +10,8 @@
     "./auth-page": "./src/contracts/auth-page.ts",
     "./document": "./src/contracts/document.ts",
     "./personal-invite": "./src/contracts/personal-invite.ts",
-    "./yard-preview": "./src/contracts/yard-preview.ts"
+    "./yard-preview": "./src/contracts/yard-preview.ts",
+    "./yard-os": "./src/contracts/yard-os.ts"
   },
   "scripts": {
     "dev": "vp dev",
