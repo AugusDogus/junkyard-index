@@ -361,6 +361,7 @@ function renderContextualAlertAsideHtml(input: {
   readonly city?: string | undefined;
   readonly searchHref: string;
   readonly hasSession: boolean;
+  readonly affiliateFooterHtml?: string | null | undefined;
 }): string {
   const subject = input.subject.trim();
   const safeSearchHref = input.searchHref.startsWith("/") ? input.searchHref : "/search";
@@ -390,14 +391,15 @@ function renderContextualAlertAsideHtml(input: {
       "</p>" +
       '<div class="mt-6 flex flex-wrap gap-3">' +
       '<a href="' +
-      escapeHtml(trialHref) +
-      '" class="board-step border-signal-fill bg-signal-fill text-signal-ink inline-flex min-h-12 items-center gap-2 border px-4 font-medium" data-cro-action="start_trial" data-cro-surface="model_page" data-pricing-source="model_page" data-pricing-location="inline_alert" data-pricing-tier="full">Start 7-day free trial</a>' +
-      '<a href="' +
       escapeHtml(safeSearchHref) +
       '" class="board-step border-rule-strong inline-flex min-h-12 items-center border px-4 font-medium">' +
       escapeHtml(secondaryLabel) +
       "</a>" +
+      '<a href="' +
+      escapeHtml(trialHref) +
+      '" class="board-step border-signal-fill bg-signal-fill text-signal-ink inline-flex min-h-12 items-center gap-2 border px-4 font-medium" data-cro-action="start_trial" data-cro-surface="model_page" data-pricing-source="model_page" data-pricing-location="inline_alert" data-pricing-tier="full">Start 7-day free trial</a>' +
       "</div>" +
+      (input.affiliateFooterHtml ?? "") +
       "</div>"
     );
   }
@@ -431,13 +433,13 @@ function renderContextualAlertAsideHtml(input: {
     "</p>" +
     '<div class="mt-6 flex flex-wrap gap-3">' +
     '<a href="' +
-    escapeHtml(trialHref) +
-    '" class="board-step border-rule-strong bg-ink text-paper inline-flex min-h-11 items-center justify-center gap-2 border px-4 font-medium" data-cro-action="start_trial" data-cro-surface="yard_page" data-pricing-source="yard_page" data-pricing-location="inline_alert" data-pricing-tier="full">Start 7-day free trial</a>' +
-    '<a href="' +
     escapeHtml(safeSearchHref) +
     '" class="board-step border-rule-strong inline-flex min-h-11 items-center justify-center gap-2 border px-4 font-medium">' +
     escapeHtml(secondaryLabel) +
     "</a>" +
+    '<a href="' +
+    escapeHtml(trialHref) +
+    '" class="board-step border-rule-strong bg-ink text-paper inline-flex min-h-11 items-center justify-center gap-2 border px-4 font-medium" data-cro-action="start_trial" data-cro-surface="yard_page" data-pricing-source="yard_page" data-pricing-location="inline_alert" data-pricing-tier="full">Start 7-day free trial</a>' +
     "</div>" +
     "</div>"
   );

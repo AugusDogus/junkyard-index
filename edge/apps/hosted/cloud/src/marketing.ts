@@ -1675,13 +1675,25 @@ export default Marketing.make(
 
                   if (surface !== "model_page" && surface !== "yard_page") return;
 
+                  const subject = element.getAttribute("data-exp-subject") ?? "";
+
+                  const affiliateFooterHtml =
+                    surface === "model_page" && ebayCampaignId
+                      ? PartsAffiliate.renderModelAffiliateHtml({
+                          campaignId: ebayCampaignId,
+                          surface: "model_page",
+                          subject,
+                        })
+                      : null;
+
                   const html = Experiments.renderContextualAlertAsideHtml({
                     surface,
-                    subject: element.getAttribute("data-exp-subject") ?? "",
+                    subject,
                     place: element.getAttribute("data-exp-place") ?? undefined,
                     city: element.getAttribute("data-exp-city") ?? undefined,
                     searchHref: element.getAttribute("data-exp-search-href") ?? "/search",
                     hasSession,
+                    affiliateFooterHtml,
                   });
 
                   element.setAttribute("data-exp-variant", "contextual_trial");
