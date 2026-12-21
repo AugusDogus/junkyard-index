@@ -864,3 +864,29 @@ test("idle shutdown tracker waits for idle duration and never fires while a chun
   expect(idleTracker.checkIdle()).toBe(false);
   expect(idleCalls).toBe(1);
 });
+
+test("disallowedSources rejects container-only sources with HTTP 400", async () => {
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    disallowedSources: new Set(["hollanderstores"]),
+  });
+
+  const res = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "hollanderstores",
+        day: "2026-12-21",
+        runId: "disallowed-1",
+      }),
+    }),
+  );
+  expect(res.status).toBe(400);
+  expect(await res.json()).toEqual({
+    error: "Source hollanderstores requires IngestionContainer.",
+  });
+});

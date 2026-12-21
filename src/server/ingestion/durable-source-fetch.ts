@@ -1,20 +1,8 @@
-import {
-  observeHollanderCard,
-  type HollanderCardObservation,
-} from "./hollanderstores-observation";
+import type { HollanderCardObservation } from "./hollanderstores-observation";
 import { crawlTraffic } from "./crawl-traffic";
-import { HOLLANDERSTORES_YARDS } from "./hollanderstores-yard-metadata";
-import { retainHollanderCheckpoint } from "./hollanderstores-native-checkpoint";
-import { fetchHollanderstoresPage } from "./hollanderstores-client";
 import type { BristolStep } from "./bristol-delivery-receipt";
-import { retainRow52Checkpoint } from "./row52-checkpoint";
-import {
-  row52Capture,
-  row52CaptureConfig,
-  type Row52Run,
-} from "./row52-capture";
+import type { Row52Run } from "./row52-capture";
 import { streamAlsautoInventoryFromProvider } from "./alsauto-connector";
-import { streamBigdInventory } from "./bigd-connector";
 import { streamHarrysInventory } from "./harrys-connector";
 import { streamBudgetInventory } from "./budget-connector";
 import { streamIPullUPullCaInventory } from "./ipullupullca-connector";
@@ -23,9 +11,7 @@ import { streamWellerInventory } from "./weller-connector";
 import { streamPicknpullsaInventory } from "./picknpullsa-connector";
 import { streamHeavytruckpartsInventory } from "./heavytruckparts-connector";
 import { streamVinplusInventory } from "./vinplus-connector";
-import { captureUrgiisChunk, type UrgiisRun } from "./urgiis-ordinary";
-import { urgiisPageReader, urgiisSessions } from "./urgiis-client";
-import { streamUrgiisInventory } from "./urgiis-connector";
+import type { UrgiisRun } from "./urgiis-ordinary";
 import { streamCstruckInventory } from "./cstruck-connector";
 import { streamByotInventoryFromProvider } from "./byot-connector";
 import { ByotCursor } from "./byot-cursor";
@@ -34,24 +20,18 @@ import {
   loadByotPublishedCursor,
 } from "./byot-history";
 import { loadPublishedSourceCursor } from "./published-source-cursor";
-import { loadUrgiisPublishedCursor } from "./urgiis-history";
 import { db } from "~/lib/db";
-import { streamAlliedInventoryFromProvider } from "./allied-connector";
-import { ALLIED_CONTRACT } from "./allied-configuration";
 import type { Yard } from "~/lib/yard";
 import type { OnYards } from "./yard-metadata";
 import { Effect } from "effect";
 import { PausedChunkWait } from "./paused-chunk-wait";
 import { streamWrenchApartInventory } from "./wrenchapart-connector";
-import { streamUpullRPartsInventory } from "./upullrparts-connector";
 import { streamIPullUPullInventory } from "./ipullupull-connector";
 import { streamUpullitwaInventory } from "./upullitwa-connector";
 import { streamPartsGaloreInventory } from "./partsgalore-connector";
 import { streamRtpInventory } from "./rtp-connector";
 import { streamNvpapInventory } from "./nvpap-connector";
 import { streamPontiacInventory } from "./pontiac-connector";
-import { streamVanderHaagsInventory } from "./vanderhaags-connector";
-import { loadVanderHaagsPublishedCursor } from "./vanderhaags-history";
 import { streamAeroInventory } from "./aero-connector";
 import { streamChesterfieldInventory } from "./chesterfield-connector";
 import { streamUtpapInventory } from "./utpap-connector";
@@ -69,7 +49,6 @@ import { streamArmyInventory } from "./army-connector";
 import { streamIdipullInventory } from "./idipull-connector";
 import { streamPullsavewaInventory } from "./pullsavewa-connector";
 import { streamLittletonInventory } from "./littleton-connector";
-import { streamMichigantruckInventory } from "./michigantruck-connector";
 import { streamJolietInventory } from "./joliet-connector";
 import {
   streamAlln1Inventory,
@@ -85,15 +64,12 @@ import { streamMccauleyInventory } from "./mccauley-connector";
 import { streamRustyhookInventory } from "./rustyhook-connector";
 import { streamAviationInventory } from "./aviation-connector";
 import { streamChazInventory } from "./chaz-connector";
-import { streamCitymotorsInventory } from "./citymotors-connector";
 import { streamAwapInventory } from "./awap-connector";
 import { streamClearsalvageInventory } from "./clearsalvage-connector";
 import { streamAplusInventory } from "./aplus-connector";
 import { streamCentralInventory } from "./central-connector";
-import { streamNorthwestInventory } from "./northwest-connector";
 import { streamCoutuInventory } from "./coutu-connector";
 import { streamKodakInventory } from "./kodak-connector";
-import { streamSix03Inventory } from "./six03-connector";
 import { streamRohnerInventory } from "./rohner-connector";
 import { streamPrattInventoryFromProvider } from "./pratt-connector";
 import { PRATT_CONTRACT } from "./pratt-configuration";
@@ -128,11 +104,6 @@ import { KANDR_CONTRACT } from "./kandr-configuration";
 import { KANDR_YARD } from "./kandr-snapshot";
 import { streamJimsimportInventoryFromProvider } from "./jimsimport-connector";
 import { streamLonestarimportsInventoryFromProvider } from "./lonestarimports-connector";
-import {
-  hollanderstoresChunkPages,
-  streamHollanderstoresDurableInventory,
-} from "./hollanderstores-durable";
-import { streamHollanderstoresInventoryFromProvider } from "./hollanderstores-provider";
 import { streamAlshnedInventory } from "./alshned-connector";
 import { streamOemInventoryFromProvider } from "./oem-connector";
 import { OEM_LOCATION, OEM_YARD } from "./oem-yard-metadata";
@@ -145,30 +116,20 @@ import {
   connectorChunkMetrics,
   type ConnectorChunkResult,
 } from "./connector-chunk";
-import { streamAutorecyclerInventory } from "./autorecycler-connector";
-import { streamGopullitInventory } from "./gopullit-connector";
 import type { FetchedDurableSourceChunk } from "./durable-ingestion-types";
 import {
   getDurableSourceDefinition,
   type DurableCursorFor,
   type DurableIngestionSource,
 } from "./durable-source";
-import { streamPullNSaveInventory } from "./pullnsave-connector";
-import { loadCachedPullNSaveYards } from "./pullnsave-yard-directory";
 import { Database } from "./context";
 import { PersistenceError } from "./errors";
-import { streamPullapartInventory } from "./pullapart-connector";
-import { loadPullapartCachedEnrichments } from "./pullapart-enrichment-cache";
-import { streamPypInventory } from "./pyp-connector";
-import { streamRow52Inventory } from "./row52-connector";
-import { loadConfiguredRow52YardExclusionIds } from "./row52-yard-exclusion";
 import { runIngestionEffect } from "./runtime";
 import { TEARAPART_SITE_CONFIG } from "./tap-sites";
 import {
   streamTapInventory,
   streamTapSiteInventory,
 } from "./tap-inventory-connector";
-import { streamUpullitDavieInventory } from "./upullit-davie-connector";
 import type { CanonicalVehicle } from "./types";
 import { YardCheckPolicy } from "./yard-check-policy";
 
@@ -230,6 +191,21 @@ function toFetchedChunk<Source extends DurableIngestionSource, Cursor>(
 
 const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
   hollanderstores: async (cursor, context) => {
+    const [
+      { hollanderstoresChunkPages, streamHollanderstoresDurableInventory },
+      { streamHollanderstoresInventoryFromProvider },
+      { HOLLANDERSTORES_YARDS },
+      { observeHollanderCard },
+      { fetchHollanderstoresPage },
+      { retainHollanderCheckpoint },
+    ] = await Promise.all([
+      import("./hollanderstores-durable"),
+      import("./hollanderstores-provider"),
+      import("./hollanderstores-yard-metadata"),
+      import("./hollanderstores-observation"),
+      import("./hollanderstores-client"),
+      import("./hollanderstores-native-checkpoint"),
+    ]);
     const chunkPages = hollanderstoresChunkPages(cursor, context.maxPages);
     const selected = new Set(
       process.env.HOLLANDER_NATIVE_YARDS?.split(",").map((code) => code.trim()),
@@ -952,6 +928,17 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.yardsByCode,
     ),
   urgiis: async (cursor, context) => {
+    const [
+      { captureUrgiisChunk },
+      { urgiisPageReader, urgiisSessions },
+      { streamUrgiisInventory },
+      { loadUrgiisPublishedCursor },
+    ] = await Promise.all([
+      import("./urgiis-ordinary"),
+      import("./urgiis-client"),
+      import("./urgiis-connector"),
+      import("./urgiis-history"),
+    ]);
     const run = context.urgiisRun;
     const capture = run ? captureUrgiisChunk(run, cursor.checksum) : undefined;
     const previousCursor =
@@ -1018,8 +1005,13 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       },
     };
   },
-  allied: async (cursor, context) =>
-    toFetchedChunk(
+  allied: async (cursor, context) => {
+    const [{ streamAlliedInventoryFromProvider }, { ALLIED_CONTRACT }] =
+      await Promise.all([
+        import("./allied-connector"),
+        import("./allied-configuration"),
+      ]);
+    return toFetchedChunk(
       await runIngestionEffect(
         streamAlliedInventoryFromProvider({
           contract: ALLIED_CONTRACT,
@@ -1040,7 +1032,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   pratt: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(
@@ -1086,8 +1079,9 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.vehiclesByVin,
       context.yardsByCode,
     ),
-  six03: async (cursor, context) =>
-    toFetchedChunk(
+  six03: async (cursor, context) => {
+    const { streamSix03Inventory } = await import("./six03-connector");
+    return toFetchedChunk(
       await runIngestionEffect(
         streamSix03Inventory({
           startCursor: cursor,
@@ -1109,7 +1103,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   central: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(
@@ -1134,8 +1129,9 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.vehiclesByVin,
       context.yardsByCode,
     ),
-  northwest: async (cursor, context) =>
-    toFetchedChunk(
+  northwest: async (cursor, context) => {
+    const { streamNorthwestInventory } = await import("./northwest-connector");
+    return toFetchedChunk(
       await runIngestionEffect(
         streamNorthwestInventory({
           startCursor: cursor,
@@ -1157,7 +1153,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   coutu: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(
@@ -1224,8 +1221,11 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.vehiclesByVin,
       context.yardsByCode,
     ),
-  citymotors: async (cursor, context) =>
-    toFetchedChunk(
+  citymotors: async (cursor, context) => {
+    const { streamCitymotorsInventory } = await import(
+      "./citymotors-connector"
+    );
+    return toFetchedChunk(
       await runIngestionEffect(
         streamCitymotorsInventory({
           startCursor: cursor,
@@ -1247,7 +1247,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   chaz: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(
@@ -1452,8 +1453,11 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.vehiclesByVin,
       context.yardsByCode,
     ),
-  michigantruck: async (cursor, context) =>
-    toFetchedChunk(
+  michigantruck: async (cursor, context) => {
+    const { streamMichigantruckInventory } = await import(
+      "./michigantruck-connector"
+    );
+    return toFetchedChunk(
       await runIngestionEffect(
         streamMichigantruckInventory({
           startCursor: cursor,
@@ -1465,7 +1469,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   littleton: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(
@@ -1494,8 +1499,9 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.vehiclesByVin,
       context.yardsByCode,
     ),
-  bigd: async (cursor, context) =>
-    toFetchedChunk(
+  bigd: async (cursor, context) => {
+    const { streamBigdInventory } = await import("./bigd-connector");
+    return toFetchedChunk(
       await runIngestionEffect(
         streamBigdInventory({
           startCursor: cursor,
@@ -1507,7 +1513,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   pullsavewa: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(
@@ -1740,8 +1747,15 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.yardsByCode,
     );
   },
-  vanderhaags: async (cursor, context) =>
-    toFetchedChunk(
+  vanderhaags: async (cursor, context) => {
+    const [
+      { streamVanderHaagsInventory },
+      { loadVanderHaagsPublishedCursor },
+    ] = await Promise.all([
+      import("./vanderhaags-connector"),
+      import("./vanderhaags-history"),
+    ]);
+    return toFetchedChunk(
       await runIngestionEffect(
         streamVanderHaagsInventory({
           startCursor: cursor,
@@ -1759,7 +1773,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   aero: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(
@@ -1890,8 +1905,11 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.vehiclesByVin,
       context.yardsByCode,
     ),
-  upullrparts: async (cursor, context) =>
-    toFetchedChunk(
+  upullrparts: async (cursor, context) => {
+    const { streamUpullRPartsInventory } = await import(
+      "./upullrparts-connector"
+    );
+    return toFetchedChunk(
       await runIngestionEffect(
         streamUpullRPartsInventory({
           startCursor: cursor,
@@ -1908,9 +1926,11 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
-  pyp: async (cursor, context) =>
-    toFetchedChunk(
+    );
+  },
+  pyp: async (cursor, context) => {
+    const { streamPypInventory } = await import("./pyp-connector");
+    return toFetchedChunk(
       await runIngestionEffect(
         streamPypInventory({
           onBatch: context.onBatch,
@@ -1922,8 +1942,20 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (nextCursor) => nextCursor,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   row52: async (cursor, context) => {
+    const [
+      { row52Capture, row52CaptureConfig },
+      { loadConfiguredRow52YardExclusionIds },
+      { streamRow52Inventory },
+      { retainRow52Checkpoint },
+    ] = await Promise.all([
+      import("./row52-capture"),
+      import("./row52-yard-exclusion"),
+      import("./row52-connector"),
+      import("./row52-checkpoint"),
+    ]);
     const run = context.row52Run;
     const config = run && row52CaptureConfig();
     const capture =
@@ -1958,8 +1990,11 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
         )
       : fetched;
   },
-  autorecycler: async (cursor, context) =>
-    toFetchedChunk(
+  autorecycler: async (cursor, context) => {
+    const { streamAutorecyclerInventory } = await import(
+      "./autorecycler-connector"
+    );
+    return toFetchedChunk(
       await runIngestionEffect(
         streamAutorecyclerInventory({
           loadArioState: async (path) =>
@@ -1977,9 +2012,15 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (nextCursor) => nextCursor,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
-  pullapart: async (cursor, context) =>
-    toFetchedChunk(
+    );
+  },
+  pullapart: async (cursor, context) => {
+    const [{ streamPullapartInventory }, { loadPullapartCachedEnrichments }] =
+      await Promise.all([
+        import("./pullapart-connector"),
+        import("./pullapart-enrichment-cache"),
+      ]);
+    return toFetchedChunk(
       await runIngestionEffect(
         streamPullapartInventory({
           onBatch: context.onBatch,
@@ -1992,7 +2033,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (nextCursor) => nextCursor,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   upullitne: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(
@@ -2007,8 +2049,11 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.vehiclesByVin,
       context.yardsByCode,
     ),
-  upullitdavie: async (cursor, context) =>
-    toFetchedChunk(
+  upullitdavie: async (cursor, context) => {
+    const { streamUpullitDavieInventory } = await import(
+      "./upullit-davie-connector"
+    );
+    return toFetchedChunk(
       await runIngestionEffect(
         streamUpullitDavieInventory({
           onBatch: context.onBatch,
@@ -2020,9 +2065,11 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (nextCursor) => ({ source: "upullitdavie", ...nextCursor }),
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
-  gopullit: async (cursor, context) =>
-    toFetchedChunk(
+    );
+  },
+  gopullit: async (cursor, context) => {
+    const { streamGopullitInventory } = await import("./gopullit-connector");
+    return toFetchedChunk(
       await runIngestionEffect(
         streamGopullitInventory({
           onBatch: context.onBatch,
@@ -2034,9 +2081,15 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (nextCursor) => ({ source: "gopullit", ...nextCursor }),
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
-  pullnsave: async (cursor, context) =>
-    toFetchedChunk(
+    );
+  },
+  pullnsave: async (cursor, context) => {
+    const [{ streamPullNSaveInventory }, { loadCachedPullNSaveYards }] =
+      await Promise.all([
+        import("./pullnsave-connector"),
+        import("./pullnsave-yard-directory"),
+      ]);
+    return toFetchedChunk(
       await runIngestionEffect(
         Effect.gen(function* () {
           const database = yield* Database;
@@ -2060,7 +2113,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (page) => ({ source: "pullnsave", page }),
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   tearapart: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(

@@ -325,11 +325,13 @@ export function createIngestionContainerHandler(options?: {
   snapshotStore?: IngestionSnapshotStore;
   maxVehiclesPerResponse?: number;
   idleTracker?: Pick<IdleShutdownTracker, "onRequestStart" | "onRequestEnd">;
+  disallowedSources?: ReadonlySet<string>;
 }) {
   const secret = options?.secret ?? process.env.INGESTION_CONTAINER_SECRET;
   const fetcher = options?.fetcher;
   const snapshotStore = options?.snapshotStore;
   const idleTracker = options?.idleTracker;
+  const disallowedSources = options?.disallowedSources;
   const maxVehiclesPerResponse = Math.max(
     1,
     options?.maxVehiclesPerResponse ?? DEFAULT_MAX_VEHICLES_PER_RESPONSE,
@@ -377,6 +379,12 @@ export function createIngestionContainerHandler(options?: {
         const candidate = raw as Record<string, unknown>;
         if (typeof candidate.source !== "string" || !SOURCE_SET.has(candidate.source)) {
           return Response.json({ error: "Unknown ingestion source." }, { status: 400 });
+        }
+        if (disallowedSources?.has(candidate.source)) {
+          return Response.json(
+            { error: `Source ${candidate.source} requires IngestionContainer.` },
+            { status: 400 },
+          );
         }
         if (typeof candidate.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(candidate.day)) {
           return Response.json({ error: "Invalid day format (expected YYYY-MM-DD)." }, { status: 400 });

@@ -21,6 +21,8 @@ import {
 import { emitOpsWebhook } from "./telemetry/ops-webhook.ts";
 import { containerChunkRunner, httpChunkRunner } from "./ingestion/container-client.ts";
 import { containerSecretHeader, IngestionContainerRunner } from "./ingestion/container-do.ts";
+import { IngestionHttpRunner } from "./ingestion/http-runner-worker.ts";
+import { isWorkerHttpSource } from "./ingestion/worker-http-sources.ts";
 import { IngestionDay, type SourceRunOutcome } from "./ingestion/contracts.ts";
 import { listSourceDays } from "./ingestion/day-store.ts";
 import {
@@ -155,6 +157,10 @@ interface PassInput {
 const runDuePass = Effect.fnUntraced(function* <DbErr>(
   params: PassInput,
   database: Layer.Layer<SqlClient.SqlClient, DbErr>,
+  callHttpWorker: (
+    body: string,
+    authorization: string,
+  ) => Effect.Effect<{ readonly status: number; readonly text: string }>,
   callContainer: (
     slotName: string,
     body: string,
@@ -239,11 +245,15 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
 
           const runner = Option.isSome(baseUrl)
             ? httpChunkRunner(baseUrl.value, secret.value)
-            : containerChunkRunner((body) => {
-                usedContainer = true;
+            : isWorkerHttpSource(source)
+              ? containerChunkRunner((body) =>
+                  callHttpWorker(body, containerSecretHeader(secret.value)),
+                )
+              : containerChunkRunner((body) => {
+                  usedContainer = true;
 
-                return callContainer(slotName, body, containerSecretHeader(secret.value));
-              });
+                  return callContainer(slotName, body, containerSecretHeader(secret.value));
+                });
 
           const runParams: Parameters<typeof runSourceDailyIngestion>[0] = {
             source,
@@ -370,6 +380,7 @@ export default DailyIngestion.make(
   }),
   Effect.gen(function* () {
     const database = yield* requestDatabase;
+    const httpRunner = yield* Cloudflare.Workers.bindWorker(IngestionHttpRunner);
     const containerNamespace = yield* IngestionContainerRunner;
 
     const handoffBucket = yield* Cloudflare.R2.ReadWriteBucket(handoffSnapshots).pipe(
@@ -437,6 +448,17 @@ export default DailyIngestion.make(
       clear: (day, source) =>
         clearProgressCheckpoint(handoffBucket, day, source).pipe(Effect.ignore),
     };
+
+    const callHttpWorker = (body: string, authorization: string) =>
+      httpRunner.runChunk(body, authorization).pipe(
+        Effect.timeout(CONTAINER_CHUNK_TIMEOUT),
+        Effect.catchCause((cause) =>
+          Effect.succeed({
+            status: 503,
+            text: `Ingestion HTTP runner Worker failed: ${String(cause)}`,
+          }),
+        ),
+      );
 
     const callContainer = (slotName: string, body: string, authorization: string) =>
       containerNamespace
@@ -512,6 +534,7 @@ export default DailyIngestion.make(
         const result = yield* runDuePass(
           { day, maxSources: CRON_BATCH_LIMIT },
           database,
+          callHttpWorker,
           callContainer,
           stopContainer,
           saveHandoff,
@@ -607,6 +630,7 @@ export default DailyIngestion.make(
           const result = yield* runDuePass(
             passInput,
             database,
+            callHttpWorker,
             callContainer,
             stopContainer,
             saveHandoff,
