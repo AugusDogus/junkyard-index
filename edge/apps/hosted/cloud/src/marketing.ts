@@ -6,6 +6,7 @@ import {
   renderEdgeAccountSlotHtml,
   type InitialAccountSlot,
 } from "@junkyard-index/marketing/header-account";
+import { Experiments, type ExperimentAssignments } from "@junkyard-index/marketing/experiments";
 import { planAction, type PricingViewer } from "@junkyard-index/marketing/pricing-plans";
 import { donorPhotos } from "./photos/bucket.ts";
 import { photoPrefix } from "./photos/donor-photo.ts";
@@ -135,6 +136,7 @@ const serve = Effect.fnUntraced(function* (
   request: HttpServerRequest.HttpServerRequest,
   url: URL,
   stage: ReturnType<typeof readStage>,
+  experimentAssignments: ExperimentAssignments,
 ) {
   const path = url.pathname;
   const env = yield* Cloudflare.WorkerEnvironment;
@@ -951,6 +953,7 @@ const serve = Effect.fnUntraced(function* (
         : { state: "pending" };
 
     headers.set("x-jyi-account-hint", encodeHeaderSlot(initialSlot));
+    headers.set("x-jyi-experiments", Experiments.encodeHeader(experimentAssignments));
 
     const response = yield* dashboard.renderBuffered(
       serializeRequestInit(auth ? AuthPage.documentUrl(url) : url, {
@@ -1206,6 +1209,19 @@ export default Marketing.make(
           url.origin,
         );
 
+        const crawler = isCrawlerUserAgent(request.headers["user-agent"]);
+
+        const resolvedExperiments = Experiments.resolveRequest({
+          cookie: request.headers.cookie,
+          dnt: request.headers.dnt,
+          secGpc: request.headers["sec-gpc"],
+          crawler,
+          secure: url.protocol === "https:",
+          allowOverride: stage !== "production",
+          searchParams: url.searchParams,
+          geo: Experiments.extractEdgeGeo(Experiments.decodeEdgeGeoEnvelope(request.source)),
+        });
+
         const response = yield* serve(
           dashboard,
           account,
@@ -1215,6 +1231,7 @@ export default Marketing.make(
           request,
           url,
           stage,
+          resolvedExperiments.assignments,
         ).pipe(
           Effect.tapCause(reportFailure("marketing.fetch")),
           Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
@@ -1239,18 +1256,19 @@ export default Marketing.make(
 
         const hasSession = Boolean(getSessionCookie(new Headers(request.headers)));
 
-        if (!hasSession && hasAccountHintCookieInHeader(request.headers.cookie)) {
-          const web = HttpServerResponse.toWeb(result);
-          const nextHeaders = new Headers(web.headers);
-          nextHeaders.append("set-cookie", clearAccountHintSetCookie(url.protocol === "https:"));
+        const isHtmlResponse =
+          request.method === "GET" &&
+          result.status === 200 &&
+          (result.headers["content-type"] ?? "").startsWith("text/html");
 
-          return HttpServerResponse.fromWeb(
-            new Response(web.body, {
-              status: web.status,
-              statusText: web.statusText,
-              headers: nextHeaders,
-            }),
-          );
+        const extraCookies: string[] = [];
+
+        if (!hasSession && hasAccountHintCookieInHeader(request.headers.cookie)) {
+          extraCookies.push(clearAccountHintSetCookie(url.protocol === "https:"));
+        }
+
+        if (isHtmlResponse && resolvedExperiments.setCookie) {
+          extraCookies.push(resolvedExperiments.setCookie);
         }
 
         const isDashboardPath =
@@ -1260,21 +1278,22 @@ export default Marketing.make(
           url.pathname.startsWith("/saved-searches/") ||
           AuthPage.fromPath(url.pathname) !== null;
 
-        const isStaticHtml =
-          request.method === "GET" &&
-          result.status === 200 &&
-          !isDashboardPath &&
-          (result.headers["content-type"] ?? "").startsWith("text/html");
+        const isStaticHtml = isHtmlResponse && !isDashboardPath;
+        let finalWeb: Response | null = null;
 
-        if (hasSession && isStaticHtml && "HTMLRewriter" in globalThis) {
-          const cookieHint = parseAccountHintFromCookieHeader(request.headers.cookie);
+        if (isStaticHtml && "HTMLRewriter" in globalThis) {
+          const cookieHint = hasSession
+            ? parseAccountHintFromCookieHeader(request.headers.cookie)
+            : null;
 
-          const edgeSlot: InitialAccountSlot = cookieHint
-            ? { state: "account", account: cookieHint }
-            : { state: "pending" };
+          const edgeSlot: InitialAccountSlot | null = hasSession
+            ? cookieHint
+              ? { state: "account", account: cookieHint }
+              : { state: "pending" }
+            : null;
 
-          const slotHtml = renderEdgeAccountSlotHtml(edgeSlot);
-          const isPricingHtml = requestPath === "/pricing" || requestPath === "/";
+          const slotHtml = edgeSlot ? renderEdgeAccountSlotHtml(edgeSlot) : null;
+          const isPricingHtml = hasSession && (requestPath === "/pricing" || requestPath === "/");
           const cookie = isPricingHtml ? sessionCookie(request.headers.cookie) : null;
 
           const edgeBilling = cookie
@@ -1287,13 +1306,40 @@ export default Marketing.make(
               : { kind: "guest" }
             : null;
 
-          if (slotHtml || edgePricingViewer) {
+          const rewriteContextualAlert =
+            resolvedExperiments.assignments.inline_alert_cta_v1 === "contextual_trial";
+
+          const injectExperimentsScript = !crawler || rewriteContextualAlert;
+
+          if (slotHtml || edgePricingViewer || injectExperimentsScript || rewriteContextualAlert) {
             const rewriter = new HTMLRewriter();
 
             if (slotHtml) {
               rewriter.on("a[data-sign-in]", {
                 element(element) {
                   element.replace(slotHtml, { html: true });
+                },
+              });
+            }
+
+            if (rewriteContextualAlert) {
+              rewriter.on('aside[data-exp-cta="inline_alert_cta_v1"]', {
+                element(element) {
+                  const surface = element.getAttribute("data-exp-surface");
+
+                  if (surface !== "model_page" && surface !== "yard_page") return;
+
+                  const html = Experiments.renderContextualAlertAsideHtml({
+                    surface,
+                    subject: element.getAttribute("data-exp-subject") ?? "",
+                    place: element.getAttribute("data-exp-place") ?? undefined,
+                    city: element.getAttribute("data-exp-city") ?? undefined,
+                    searchHref: element.getAttribute("data-exp-search-href") ?? "/search",
+                    hasSession,
+                  });
+
+                  element.setAttribute("data-exp-variant", "contextual_trial");
+                  element.setInnerContent(html, { html: true });
                 },
               });
             }
@@ -1325,25 +1371,54 @@ export default Marketing.make(
                   }
                 },
               });
+            }
 
+            if (edgePricingViewer || injectExperimentsScript) {
               rewriter.on("head", {
                 element(element) {
-                  const safeJson = JSON.stringify(edgePricingViewer).replaceAll("<", "\\u003c");
-                  element.append(
-                    `<script id="jyi-pricing-viewer" type="application/json">${safeJson}</script>`,
-                    { html: true },
-                  );
+                  if (injectExperimentsScript) {
+                    const safeExp = JSON.stringify(resolvedExperiments.assignments).replaceAll(
+                      "<",
+                      "\\u003c",
+                    );
+
+                    element.append(
+                      `<script id="jyi-experiments" type="application/json">${safeExp}</script>`,
+                      { html: true },
+                    );
+                  }
+
+                  if (edgePricingViewer) {
+                    const safeJson = JSON.stringify(edgePricingViewer).replaceAll("<", "\\u003c");
+                    element.append(
+                      `<script id="jyi-pricing-viewer" type="application/json">${safeJson}</script>`,
+                      { html: true },
+                    );
+                  }
                 },
               });
             }
 
-            const rewritten = rewriter.transform(HttpServerResponse.toWeb(result));
-
-            return HttpServerResponse.fromWeb(rewritten);
+            finalWeb = rewriter.transform(HttpServerResponse.toWeb(result));
           }
         }
 
-        return result;
+        if (extraCookies.length > 0) {
+          const web = finalWeb ?? HttpServerResponse.toWeb(result);
+          const nextHeaders = new Headers(web.headers);
+
+          for (const cookieHeader of extraCookies) nextHeaders.append("set-cookie", cookieHeader);
+
+          return HttpServerResponse.fromWeb(
+            new Response(web.body, {
+              status: web.status,
+              statusText: web.statusText,
+              headers: nextHeaders,
+            }),
+          );
+        }
+
+        return finalWeb ? HttpServerResponse.fromWeb(finalWeb) : result;
       }),
     };
   }),

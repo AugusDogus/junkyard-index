@@ -24,5 +24,16 @@ const { mainClass } = Astro.props;
       <slot />
     </main>
     <PublicFooter />
+    <script>
+      import { startBuyerTelemetry } from "../telemetry/buyer-browser.ts";
+
+      const token = import.meta.env.PUBLIC_JUNKYARD_TELEMETRY_TOKEN;
+      const host = import.meta.env.PUBLIC_JUNKYARD_TELEMETRY_HOST;
+
+      if (token) {
+        const route = window.location.pathname === "/" ? "/" : "public";
+        startBuyerTelemetry(token, route, host);
+      }
+    </script>
   </body>
 </html>

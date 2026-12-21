@@ -1,9 +1,17 @@
 import { Schema } from "effect";
+import { ExperimentId, ExperimentVariant } from "./experiments.ts";
 
 const VitalMetric = Schema.Literals(["LCP", "CLS", "INP", "FCP", "TTFB"]);
 const VitalRating = Schema.Literals(["good", "needs-improvement", "poor"]);
+const ViewerKind = Schema.Literals(["guest", "free", "lite", "full", "unconfirmed"]);
+const AlertSurface = Schema.Literals(["search_zero", "search_thin", "model_page", "yard_page"]);
 
 const count = Schema.Natural;
+
+const ExperimentMeta = {
+  experiment_id: Schema.optionalKey(ExperimentId),
+  variant: Schema.optionalKey(ExperimentVariant),
+};
 
 export const BuyerEvent = Schema.Union([
   Schema.Struct({
@@ -12,6 +20,7 @@ export const BuyerEvent = Schema.Union([
       source_page: Schema.Literal("home"),
       submit_source: Schema.Literal("typed"),
       query_length: count,
+      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
@@ -19,11 +28,105 @@ export const BuyerEvent = Schema.Union([
     properties: Schema.Struct({
       query_length: count,
       result_count: count.check(Schema.isGreaterThan(0)),
+      ...ExperimentMeta,
     }),
   }),
   Schema.Struct({
     event: Schema.Literal("search_empty"),
-    properties: Schema.Struct({ query_length: count, result_count: Schema.Literal(0) }),
+    properties: Schema.Struct({
+      query_length: count,
+      result_count: Schema.Literal(0),
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("search_performed"),
+    properties: Schema.Struct({
+      query_length: count,
+      result_count: count,
+      has_filters: Schema.Boolean,
+      has_location: Schema.Boolean,
+      viewer: ViewerKind,
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("search_zero_results"),
+    properties: Schema.Struct({
+      query_length: count,
+      has_filters: Schema.Boolean,
+      has_location: Schema.Boolean,
+      extra_full_service_count: count,
+      viewer: ViewerKind,
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("alert_cta_shown"),
+    properties: Schema.Struct({
+      surface: AlertSurface,
+      result_count: Schema.optionalKey(count),
+      has_location: Schema.optionalKey(Schema.Boolean),
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("alert_cta_clicked"),
+    properties: Schema.Struct({
+      surface: AlertSurface,
+      cta_action: Schema.Literals(["start_trial", "save_search", "see_plans"]),
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("pricing_viewed"),
+    properties: Schema.Struct({
+      source_page: Schema.Literals(["pricing", "home"]),
+      viewer: Schema.Literals(["guest", "account"]),
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("trial_cta_clicked"),
+    properties: Schema.Struct({
+      source_page: Schema.Literals([
+        "pricing",
+        "home",
+        "search_zero",
+        "search_thin",
+        "model_page",
+        "yard_page",
+        "search_upgrade",
+      ]),
+      tier: Schema.Literals(["free", "lite", "full"]),
+      interval: Schema.optionalKey(Schema.Literals(["monthly", "annual"])),
+      cta_location: Schema.Literals([
+        "pricing_plan",
+        "bottom_start_free",
+        "bottom_search",
+        "inline_alert",
+        "upgrade_card",
+      ]),
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("checkout_started"),
+    properties: Schema.Struct({
+      tier: Schema.Literals(["lite", "full"]),
+      interval: Schema.Literals(["monthly", "annual"]),
+      provider: Schema.Literals(["stripe", "polar"]),
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("affiliate_fallback_clicked"),
+    properties: Schema.Struct({
+      surface: AlertSurface,
+      partner: Schema.Literals(["ebay_motors"]),
+      has_vehicle_context: Schema.Boolean,
+      ...ExperimentMeta,
+    }),
   }),
   Schema.Struct({
     event: Schema.Literal("web_vital"),

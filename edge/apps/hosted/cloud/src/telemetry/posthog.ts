@@ -1,4 +1,5 @@
 import { BuyerEvent } from "@junkyard-index/marketing/buyer-events";
+import { Experiments } from "@junkyard-index/marketing/experiments";
 import { ByteSize, Config, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { PostHogSettings } from "./posthog-settings.ts";
@@ -51,6 +52,7 @@ export const buyerTelemetryResponse = Effect.gen(function* () {
 
   if (Option.isNone(parsed)) return HttpServerResponse.empty({ status: 400 });
   const { documentId, event, properties } = parsed.value;
+  const geo = Experiments.extractEdgeGeo(Experiments.decodeEdgeGeoEnvelope(req.source));
 
   const sent = yield* Effect.tryPromise({
     try: async (signal) => {
@@ -67,6 +69,8 @@ export const buyerTelemetryResponse = Effect.gen(function* () {
               distinct_id: documentId,
               properties: {
                 ...properties,
+                ...(geo.country ? { geo_country: geo.country } : undefined),
+                ...(geo.region ? { geo_region: geo.region } : undefined),
                 environment: settings.environment,
                 release: settings.release,
                 $process_person_profile: false,

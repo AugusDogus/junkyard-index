@@ -425,3 +425,62 @@ test("admin routes SSR preloaded dashboard on byte 1 with zero loading flashes",
     if (absent) expect(renderedMarkup).not.toContain(absent);
   }
 });
+
+test("zero-result /search SSR renders contextual inline alert CTA on byte 1 for treatment variant", async () => {
+  const location = {
+    mode: "zip",
+    zipCode: "78701",
+    lat: 30.2672,
+    lng: -97.7431,
+  };
+
+  const experiments = { inline_alert_cta_v1: "contextual_trial" };
+
+  const apiFetch: DocumentContext["apiFetch"] = async (url) => {
+    if (String(url).startsWith("/api/dashboard/search-browse")) {
+      return Response.json({ regions: [], makes: [] });
+    }
+
+    if (String(url).startsWith("/api/dashboard/search")) {
+      return Response.json({
+        viewer: "guest",
+        nbHits: 0,
+        hits: [],
+      });
+    }
+
+    return new Response(null, { status: 404 });
+  };
+
+  const treatmentRes = await server.fetch(
+    new Request("https://example.test/search?q=Honda%20Civic", {
+      headers: {
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+        "x-jyi-location": encodeURIComponent(JSON.stringify(location)),
+        "x-jyi-experiments": encodeURIComponent(JSON.stringify(experiments)),
+      },
+    }),
+    { context: { apiFetch } },
+  );
+
+  const treatmentHtml = await treatmentRes.text();
+  expect(treatmentRes.status).toBe(200);
+  expect(treatmentHtml).toContain("Notify me when a Honda Civic arrives near 78701");
+  expect(treatmentHtml).toContain("Start 7-day free trial");
+  expect(treatmentHtml).toContain('id="jyi-experiments"');
+
+  const controlRes = await server.fetch(
+    new Request("https://example.test/search?q=Honda%20Civic", {
+      headers: {
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+        "x-jyi-location": encodeURIComponent(JSON.stringify(location)),
+      },
+    }),
+    { context: { apiFetch } },
+  );
+
+  const controlHtml = await controlRes.text();
+  expect(controlRes.status).toBe(200);
+  expect(controlHtml).toContain("No vehicles found");
+  expect(controlHtml).not.toContain("Notify me when a Honda Civic arrives near 78701");
+});

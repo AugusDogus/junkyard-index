@@ -1,4 +1,5 @@
 import { buttonVariants } from "@junkyard-index/marketing/ui/button";
+import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
@@ -99,6 +100,11 @@ function Subscribe() {
 
   async function startCheckout() {
     setCheckoutError(null);
+    const provider = stripe ? ("stripe" as const) : ("polar" as const);
+    recordBuyerEvent({
+      event: "checkout_started",
+      properties: { tier, interval, provider },
+    });
 
     if (
       window.location.hostname !== "junkyardindex.com" &&
@@ -118,7 +124,7 @@ function Subscribe() {
         body: JSON.stringify({
           tier,
           interval,
-          provider: stripe ? "stripe" : "polar",
+          provider,
           termsVersion: AuthPage.termsVersion,
         }),
         redirect: "error",

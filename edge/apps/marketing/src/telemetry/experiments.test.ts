@@ -1,0 +1,161 @@
+import { describe, expect, test } from "bun:test";
+import { Experiments, type ExperimentDefinition } from "./experiments.ts";
+
+describe("Experiments", () => {
+  test("assigns variants deterministically for a seed and splits roughly evenly", () => {
+    let control = 0;
+    let treatment = 0;
+
+    for (let index = 0; index < 1000; index += 1) {
+      const seed = index.toString(16).padStart(32, "0");
+
+      const first = Experiments.resolveRequest({
+        cookie: `jyi_exp=${seed}`,
+        crawler: false,
+        secure: true,
+        allowOverride: false,
+        searchParams: new URLSearchParams(),
+        geo: {},
+      });
+
+      const second = Experiments.resolveRequest({
+        cookie: `jyi_exp=${seed}`,
+        crawler: false,
+        secure: true,
+        allowOverride: false,
+        searchParams: new URLSearchParams(),
+        geo: {},
+      });
+
+      expect(first.assignments).toEqual(second.assignments);
+      expect(first.setCookie).toBeNull();
+
+      if (first.assignments.inline_alert_cta_v1 === "control") control += 1;
+      else treatment += 1;
+    }
+
+    expect(control).toBeGreaterThan(420);
+    expect(treatment).toBeGreaterThan(420);
+  });
+
+  test("issues a first-party seed cookie for eligible visitors without one", () => {
+    const result = Experiments.resolveRequest({
+      crawler: false,
+      secure: true,
+      allowOverride: false,
+      searchParams: new URLSearchParams(),
+      geo: {},
+      generateSeed: () => "0123456789abcdef0123456789abcdef",
+    });
+
+    expect(result.setCookie).toBe(
+      "jyi_exp=0123456789abcdef0123456789abcdef; Path=/; Max-Age=2592000; SameSite=Lax; Secure",
+    );
+  });
+
+  test("honors DNT, Sec-GPC, PostHog opt-out cookie, and crawlers without setting cookies", () => {
+    for (const scenario of [
+      { dnt: "1", crawler: false },
+      { secGpc: "1", crawler: false },
+      { cookie: "__ph_opt_in_out_phc_test=0", crawler: false },
+      { crawler: true },
+    ]) {
+      const result = Experiments.resolveRequest({
+        ...scenario,
+        secure: true,
+        allowOverride: false,
+        searchParams: new URLSearchParams(),
+        geo: {},
+        generateSeed: () => "ffffffffffffffffffffffffffffffff",
+      });
+
+      expect(result.assignments).toEqual(Experiments.defaults);
+      expect(result.setCookie).toBeNull();
+    }
+  });
+
+  test("supports geo targeting and geo holdout regions", () => {
+    const geoExperiment: ExperimentDefinition = {
+      id: "inline_alert_cta_v1",
+      variants: ["control", "contextual_trial"],
+      weights: [0, 10000],
+      geo: {
+        countries: ["US"],
+        geoHoldoutRegions: ["OH"],
+      },
+    };
+
+    const seed = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    expect(Experiments.assignVariant(seed, geoExperiment, { country: "US", region: "TX" })).toBe(
+      "contextual_trial",
+    );
+    expect(Experiments.assignVariant(seed, geoExperiment, { country: "US", region: "OH" })).toBe(
+      "control",
+    );
+    expect(Experiments.assignVariant(seed, geoExperiment, { country: "CA", region: "ON" })).toBe(
+      "control",
+    );
+  });
+
+  test("honors preview query override only when allowOverride is true", () => {
+    const params = new URLSearchParams("jyi_exp=inline_alert_cta_v1:contextual_trial");
+
+    const preview = Experiments.resolveRequest({
+      crawler: true,
+      secure: true,
+      allowOverride: true,
+      searchParams: params,
+      geo: {},
+    });
+
+    expect(preview.assignments.inline_alert_cta_v1).toBe("contextual_trial");
+
+    const prod = Experiments.resolveRequest({
+      crawler: true,
+      secure: true,
+      allowOverride: false,
+      searchParams: params,
+      geo: {},
+    });
+
+    expect(prod.assignments.inline_alert_cta_v1).toBe("control");
+  });
+
+  test("round-trips encoded headers and falls back cleanly on malformed values", () => {
+    const encoded = Experiments.encodeHeader({ inline_alert_cta_v1: "contextual_trial" });
+    expect(Experiments.decodeHeader(encoded)).toEqual({ inline_alert_cta_v1: "contextual_trial" });
+    expect(Experiments.decodeHeader("not-valid-json")).toEqual(Experiments.defaults);
+    expect(Experiments.decodeHeader(undefined)).toEqual(Experiments.defaults);
+  });
+
+  test("renders escaped contextual alert aside markup without em dashes", () => {
+    const modelHtml = Experiments.renderContextualAlertAsideHtml({
+      surface: "model_page",
+      subject: 'Honda <Civic> "Si"',
+      searchHref: "/search?q=Honda%20Civic",
+      hasSession: false,
+    });
+
+    expect(modelHtml).toContain(
+      "Notify me when a Honda &lt;Civic&gt; &quot;Si&quot; arrives nearby",
+    );
+    expect(modelHtml).toContain("Start 7-day free trial");
+    expect(modelHtml).toContain(
+      "/auth/sign-up?returnTo=%2Fsubscribe%3Ftier%3Dfull%26interval%3Dannual",
+    );
+    expect(modelHtml).not.toContain("\u2014");
+
+    const yardHtml = Experiments.renderContextualAlertAsideHtml({
+      surface: "yard_page",
+      subject: "Audi A4",
+      place: "LKQ Austin",
+      city: "Austin",
+      searchHref: "/search?q=Audi%20A4",
+      hasSession: true,
+    });
+
+    expect(yardHtml).toContain("Notify me when an Audi A4 arrives at LKQ Austin");
+    expect(yardHtml).toContain('href="/subscribe?tier=full&amp;interval=annual"');
+    expect(yardHtml).not.toContain("\u2014");
+  });
+});

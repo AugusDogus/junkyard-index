@@ -15,6 +15,7 @@ import {
   type Tier,
 } from "./plans.ts";
 import { configurePricingAnalytics } from "./pricing-telemetry.ts";
+import { recordBuyerEvent } from "../../telemetry/record-buyer-event.ts";
 import { Badge } from "../ui/badge.tsx";
 import { Button, buttonVariants } from "../ui/button.tsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../ui/card.tsx";
@@ -237,6 +238,21 @@ export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage })
   }, []);
 
   const analytics = viewer.kind === "guest" ? viewer.analytics : undefined;
+  const viewedRef = useRef(false);
+
+  useEffect(() => {
+    if (viewedRef.current || viewer.kind === "pending" || viewer.kind === "unavailable") return;
+
+    viewedRef.current = true;
+    recordBuyerEvent({
+      event: "pricing_viewed",
+      properties: {
+        source_page: sourcePage,
+        viewer: viewer.kind === "account" ? "account" : "guest",
+      },
+    });
+  }, [sourcePage, viewer.kind]);
+
   useEffect(() => {
     if (sourcePage === "pricing" && analytics) configurePricingAnalytics(analytics);
   }, [analytics, sourcePage]);
