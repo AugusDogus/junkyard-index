@@ -1395,10 +1395,10 @@ export function BountyBoardPage({
   return (
     <main className="bounties-shell">
       <div className="bounties-hero">
-        <div>
-          <Badge variant="secondary">
-            <ShieldCheck aria-hidden="true" className="mr-1 size-3.5" />
-            Junkyard Index Middleman Marketplace (15% platform fee)
+        <div className="min-w-0">
+          <Badge variant="secondary" className="h-auto max-w-full whitespace-normal text-left">
+            <ShieldCheck aria-hidden="true" className="mr-1 size-3.5 shrink-0" />
+            Middleman Marketplace (15% platform fee)
           </Badge>
           <h1 className="bounties-title">Parts-Puller Bounty Board</h1>
           <p className="bounties-lead">
