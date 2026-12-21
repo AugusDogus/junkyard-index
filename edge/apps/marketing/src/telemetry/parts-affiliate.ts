@@ -136,41 +136,26 @@ function renderModelAffiliateHtml(input: {
 
   if (!link) return null;
 
-  const heading = link.vehicleLabel
-    ? "Need " + link.vehicleLabel + " parts shipped today?"
-    : "Need the part shipped today?";
-
-  const copy = link.vehicleLabel
-    ? "If local yards are picked over, search eBay Motors for " +
-      link.vehicleLabel +
-      " parts shipped directly to your door."
-    : "If local yards are picked over, search eBay Motors for OEM replacement parts shipped directly.";
+  const prefix = link.vehicleLabel
+    ? "Need " + link.vehicleLabel + " parts shipped today? "
+    : "Need the part shipped today? ";
 
   const ctaLabel = link.vehicleLabel
     ? "Search eBay Motors for " + link.vehicleLabel + " parts"
     : "Search eBay Motors parts";
 
   return (
-    '<aside class="border-rule bg-paper-2 mt-6 flex flex-wrap items-center justify-between gap-x-8 gap-y-4 border p-5 sm:p-6" aria-label="Parts shipping fallback">' +
-    '<div class="max-w-[58ch]">' +
-    '<h2 class="text-base font-medium leading-snug">' +
-    escapeHtml(heading) +
-    "</h2>" +
-    '<p class="text-ink-2 mt-1.5 text-sm leading-relaxed">' +
-    escapeHtml(copy) +
-    "</p>" +
-    '<p class="text-ink-3 mt-1.5 text-xs">Affiliate link. Junkyard Index may earn a commission at no extra cost to you.</p>' +
-    "</div>" +
+    '<p class="border-rule text-ink-2 mt-6 border-t pt-4 text-sm leading-relaxed text-pretty">' +
+    escapeHtml(prefix) +
     '<a href="' +
     escapeHtml(link.href) +
-    '" target="_blank" rel="noopener noreferrer sponsored" class="board-step border-rule-strong inline-flex min-h-11 shrink-0 items-center gap-2 border px-4 text-sm font-medium" data-affiliate-partner="ebay_motors" data-affiliate-surface="' +
+    '" target="_blank" rel="noopener noreferrer sponsored" class="board-step text-ink hover:text-signal font-medium underline underline-offset-[0.3em]" data-affiliate-partner="ebay_motors" data-affiliate-surface="' +
     escapeHtml(input.surface) +
     '" data-affiliate-has-vehicle="' +
     (link.hasVehicleContext ? "true" : "false") +
     '">' +
     escapeHtml(ctaLabel) +
-    "</a>" +
-    "</aside>"
+    '</a> <span class="text-ink-3 text-xs">(affiliate link)</span>.</p>'
   );
 }
 

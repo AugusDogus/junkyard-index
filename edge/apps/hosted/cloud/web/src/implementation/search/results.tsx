@@ -106,15 +106,15 @@ function InlineAlertBanner({
           </a>
         ) : (
           <>
+            <a href={save} onClick={() => onAction("save_search")}>
+              Save this search
+            </a>
             <a
               className="guest-btn-primary"
               href={trialHref}
               onClick={() => onAction("start_trial")}
             >
               Start 7-day free trial
-            </a>
-            <a href={save} onClick={() => onAction("save_search")}>
-              Save this search
             </a>
           </>
         )}
@@ -123,7 +123,7 @@ function InlineAlertBanner({
   );
 }
 
-function PartsAffiliateCard({
+function PartsAffiliateNote({
   campaignId,
   surface,
   vehicleQuery,
@@ -146,22 +146,11 @@ function PartsAffiliateCard({
     ? "Search eBay Motors for " + link.vehicleLabel + " parts"
     : "Search eBay Motors parts";
 
-  const description = link.vehicleLabel
-    ? "Search eBay Motors for " +
-      link.vehicleLabel +
-      " parts shipped to your door while you wait for a local donor car."
-    : "Search eBay Motors for OEM replacement parts shipped to your door while you wait for a local donor car.";
-
   return (
-    <aside className="guest-affiliate-fallback" aria-label="Parts shipping fallback">
-      <div className="guest-affiliate-fallback-copy">
-        <h3>Need the part shipped today?</h3>
-        <p>{description}</p>
-        <p className="guest-affiliate-disclosure">
-          Affiliate link. Junkyard Index may earn a commission at no extra cost to you.
-        </p>
-      </div>
+    <p className="guest-affiliate-note">
+      Need the part shipped today?{" "}
       <a
+        className="guest-link guest-affiliate-link"
         href={link.href}
         target="_blank"
         rel="noopener noreferrer sponsored"
@@ -171,8 +160,9 @@ function PartsAffiliateCard({
       >
         {ctaLabel}
         <ExternalLink aria-hidden="true" />
-      </a>
-    </aside>
+      </a>{" "}
+      <span className="guest-affiliate-disclosure">(affiliate link)</span>
+    </p>
   );
 }
 
@@ -432,19 +422,7 @@ export function GuestResults({
     return (
       <>
         {fallback}
-        {variant === "contextual_trial" && (
-          <InlineAlertBanner
-            surface="search_zero"
-            vehiclePhrase={vehiclePhrase}
-            zipCode={zipCode}
-            resultCount={0}
-            signedIn={signedIn}
-            isFull={isFull}
-            save={save}
-            onAction={(action) => trackAlertClick("search_zero", action)}
-          />
-        )}
-        <PartsAffiliateCard
+        <PartsAffiliateNote
           campaignId={affiliate.ebayCampaignId}
           surface="search_zero"
           vehicleQuery={terms || makeHint}
@@ -453,7 +431,73 @@ export function GuestResults({
     );
   }
 
-  if (!page.nbHits)
+  if (!page.nbHits) {
+    const locationSuffix = zipCode ? " near " + zipCode : " nearby";
+    const trialHref = Experiments.trialSignupHref(signedIn);
+
+    if (variant === "contextual_trial") {
+      return (
+        <>
+          <section className="guest-results-empty guest-results-empty-alert">
+            <span className="guest-empty-icon" aria-hidden="true">
+              <Bell />
+            </span>
+            <p className="guest-inline-alert-eyebrow">
+              {isFull ? "No matches right now" : "No matches right now · 7-day free trial on Full"}
+            </p>
+            <h2>{"Notify me when " + vehiclePhrase + " arrives" + locationSuffix}</h2>
+            <p>
+              {isFull
+                ? "Save this search to get email or Discord alerts the day a new match hits a yard."
+                : "Get email or Discord alerts the day a new match hits a yard. Cancel anytime during your 7-day free trial."}
+            </p>
+            <div className="guest-empty-actions">
+              {isFull ? (
+                <a
+                  className="guest-btn-primary"
+                  href={save}
+                  onClick={() => trackAlertClick("search_zero", "save_search")}
+                >
+                  Save search for alerts
+                </a>
+              ) : (
+                <>
+                  <a href={save} onClick={() => trackAlertClick("search_zero", "save_search")}>
+                    Save this search
+                  </a>
+                  <a
+                    className="guest-btn-primary"
+                    href={trialHref}
+                    onClick={() => trackAlertClick("search_zero", "start_trial")}
+                  >
+                    Start 7-day free trial
+                  </a>
+                </>
+              )}
+            </div>
+            <p className="guest-empty-links">
+              <button type="button" className="guest-empty-inline-btn" onClick={clear}>
+                Clear filters
+              </button>
+              {!allYards && (
+                <button type="button" className="guest-empty-inline-btn" onClick={includeAll}>
+                  Include all yards
+                </button>
+              )}
+              <span>
+                Missing a yard? <a href="/request-yard">Request it</a>
+              </span>
+            </p>
+          </section>
+          <PartsAffiliateNote
+            campaignId={affiliate.ebayCampaignId}
+            surface="search_zero"
+            vehicleQuery={terms || makeHint}
+          />
+        </>
+      );
+    }
+
     return (
       <>
         <section className="guest-results-empty">
@@ -472,46 +516,26 @@ export function GuestResults({
               </button>
             )}
           </div>
-          {variant !== "contextual_trial" && (
-            <p className="guest-empty-links">
-              <a href={save} onClick={() => trackAlertClick("search_zero", "save_search")}>
-                Save this search
-              </a>
-              <a href="/pricing" onClick={() => trackAlertClick("search_zero", "see_plans")}>
-                Get alerts
-              </a>
-              <span>
-                Missing a salvage yard? <a href="/request-yard">Request it</a>
-              </span>
-            </p>
-          )}
-          {variant === "contextual_trial" && (
-            <p className="guest-empty-links">
-              <span>
-                Missing a salvage yard? <a href="/request-yard">Request it</a>
-              </span>
-            </p>
-          )}
+          <p className="guest-empty-links">
+            <a href={save} onClick={() => trackAlertClick("search_zero", "save_search")}>
+              Save this search
+            </a>
+            <a href="/pricing" onClick={() => trackAlertClick("search_zero", "see_plans")}>
+              Get alerts
+            </a>
+            <span>
+              Missing a salvage yard? <a href="/request-yard">Request it</a>
+            </span>
+          </p>
         </section>
-        {variant === "contextual_trial" && (
-          <InlineAlertBanner
-            surface="search_zero"
-            vehiclePhrase={vehiclePhrase}
-            zipCode={zipCode}
-            resultCount={0}
-            signedIn={signedIn}
-            isFull={isFull}
-            save={save}
-            onAction={(action) => trackAlertClick("search_zero", action)}
-          />
-        )}
-        <PartsAffiliateCard
+        <PartsAffiliateNote
           campaignId={affiliate.ebayCampaignId}
           surface="search_zero"
           vehicleQuery={terms || makeHint}
         />
       </>
     );
+  }
 
   const paid = page.viewer === "lite" || page.viewer === "full" ? page.viewer : null;
   const capped = !paid && page.nbHits > page.hits.length;
@@ -616,6 +640,14 @@ export function GuestResults({
               </p>
               <div className="guest-upgrade-actions">
                 <a
+                  href="/pricing"
+                  data-pricing-source="search_upgrade"
+                  data-pricing-location="upgrade_card"
+                  data-pricing-tier="lite"
+                >
+                  Compare plans
+                </a>
+                <a
                   className="guest-btn-primary"
                   href={Experiments.trialSignupHref(signedIn)}
                   data-pricing-source="search_upgrade"
@@ -623,14 +655,6 @@ export function GuestResults({
                   data-pricing-tier="full"
                 >
                   Start 7-day free trial
-                </a>
-                <a
-                  href="/pricing"
-                  data-pricing-source="search_upgrade"
-                  data-pricing-location="upgrade_card"
-                  data-pricing-tier="lite"
-                >
-                  Compare plans
                 </a>
               </div>
             </>
