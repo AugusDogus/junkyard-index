@@ -434,7 +434,7 @@ describe("Hollander Stores saved complete census", () => {
   });
 });
 
-test("a census keeps advancing at 2.5 hours and expires past three hours", async () => {
+test("a census keeps advancing at 7.5 hours and expires past eight hours", async () => {
   const minimal = HOLLANDERSTORES_YARDS.map((yard) => ({
     yard: yard.code,
     total: 1,
@@ -477,8 +477,8 @@ test("a census keeps advancing at 2.5 hours and expires past three hours", async
     ).then((exit) => ({ exit, decodes }));
   };
 
-  expect(HOLLANDERSTORES_CENSUS_LIFETIME_MS).toBe(3 * 60 * 60 * 1000);
-  const late = await run(2.5 * 60 * 60 * 1000);
+  expect(HOLLANDERSTORES_CENSUS_LIFETIME_MS).toBe(8 * 60 * 60 * 1000);
+  const late = await run(7.5 * 60 * 60 * 1000);
   expect(late.exit._tag).toBe("Success");
   expect(late.decodes).toBe(1);
 
@@ -486,7 +486,7 @@ test("a census keeps advancing at 2.5 hours and expires past three hours", async
   expect(expired.exit._tag).toBe("Failure");
   if (Exit.isFailure(expired.exit))
     expect(Cause.pretty(expired.exit.cause)).toContain(
-      "Three-hour census lifetime expired",
+      "Eight-hour census lifetime expired",
     );
   expect(expired.decodes).toBe(0);
 });
