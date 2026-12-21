@@ -609,7 +609,12 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
                   Scan-to-Web Demo
                 </span>
               </div>
-              <div className="truncate text-sm font-bold text-white">{yardName}</div>
+              <div className="truncate text-sm font-bold text-white">
+                {yardName}{" "}
+                <span className="font-normal text-zinc-400">
+                  · {yardCity}, {yardState}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -711,18 +716,14 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
       </header>
 
       {/* Main workspace */}
-      <main className="mx-auto w-full max-w-4xl flex-1 px-3 pt-4 pb-28 sm:px-5 sm:pb-12">
-        {/* Sandbox banner + custom yard editor */}
-        <div className="mb-4 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <strong className="font-semibold text-zinc-950 dark:text-white">
-                Interactive Sandbox:
-              </strong>{" "}
-              {yardCity}, {yardState} ({preset.currentGap}). Live VIN decode is active; published
-              cars stay in this browser preview.
-            </div>
-            {sandbox.presetId === "custom-yard" && (
+      <main className="mx-auto w-full max-w-4xl flex-1 px-3 pt-3 pb-28 sm:px-5 sm:pb-12">
+        {/* Custom yard editor only when Custom Yard preset is selected */}
+        {sandbox.presetId === "custom-yard" && (
+          <div className="mb-3 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-zinc-950 dark:text-white">
+                {yardName} · {yardCity}, {yardState}
+              </span>
               <button
                 type="button"
                 onClick={() => setEditingYardName((prev) => !prev)}
@@ -730,57 +731,57 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
               >
                 {editingYardName ? "Done" : "Edit yard details"}
               </button>
+            </div>
+
+            {editingYardName && (
+              <div className="mt-2.5 grid gap-2 border-t border-zinc-200 pt-2.5 sm:grid-cols-4 dark:border-zinc-800">
+                <label className="sm:col-span-2">
+                  <span className="block text-[11px] font-semibold text-zinc-500 uppercase">
+                    Yard Name
+                  </span>
+                  <input
+                    type="text"
+                    value={sandbox.customYardName}
+                    onChange={(event) =>
+                      setSandbox((prev) => ({ ...prev, customYardName: event.target.value }))
+                    }
+                    className="mt-1 min-h-10 w-full rounded-lg border border-zinc-300 bg-zinc-50 px-2.5 text-sm font-medium text-zinc-950 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                  />
+                </label>
+                <label>
+                  <span className="block text-[11px] font-semibold text-zinc-500 uppercase">
+                    City
+                  </span>
+                  <input
+                    type="text"
+                    value={sandbox.customYardCity}
+                    onChange={(event) =>
+                      setSandbox((prev) => ({ ...prev, customYardCity: event.target.value }))
+                    }
+                    className="mt-1 min-h-10 w-full rounded-lg border border-zinc-300 bg-zinc-50 px-2.5 text-sm font-medium text-zinc-950 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                  />
+                </label>
+                <label>
+                  <span className="block text-[11px] font-semibold text-zinc-500 uppercase">
+                    State
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={2}
+                    value={sandbox.customYardState}
+                    onChange={(event) =>
+                      setSandbox((prev) => ({
+                        ...prev,
+                        customYardState: event.target.value.toUpperCase(),
+                      }))
+                    }
+                    className="mt-1 min-h-10 w-full rounded-lg border border-zinc-300 bg-zinc-50 px-2.5 font-mono text-sm font-bold text-zinc-950 uppercase dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                  />
+                </label>
+              </div>
             )}
           </div>
-
-          {sandbox.presetId === "custom-yard" && editingYardName && (
-            <div className="mt-2.5 grid gap-2 border-t border-zinc-200 pt-2.5 sm:grid-cols-4 dark:border-zinc-800">
-              <label className="sm:col-span-2">
-                <span className="block text-[11px] font-semibold text-zinc-500 uppercase">
-                  Yard Name
-                </span>
-                <input
-                  type="text"
-                  value={sandbox.customYardName}
-                  onChange={(event) =>
-                    setSandbox((prev) => ({ ...prev, customYardName: event.target.value }))
-                  }
-                  className="mt-1 min-h-10 w-full rounded-lg border border-zinc-300 bg-zinc-50 px-2.5 text-sm font-medium text-zinc-950 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
-                />
-              </label>
-              <label>
-                <span className="block text-[11px] font-semibold text-zinc-500 uppercase">
-                  City
-                </span>
-                <input
-                  type="text"
-                  value={sandbox.customYardCity}
-                  onChange={(event) =>
-                    setSandbox((prev) => ({ ...prev, customYardCity: event.target.value }))
-                  }
-                  className="mt-1 min-h-10 w-full rounded-lg border border-zinc-300 bg-zinc-50 px-2.5 text-sm font-medium text-zinc-950 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
-                />
-              </label>
-              <label>
-                <span className="block text-[11px] font-semibold text-zinc-500 uppercase">
-                  State
-                </span>
-                <input
-                  type="text"
-                  maxLength={2}
-                  value={sandbox.customYardState}
-                  onChange={(event) =>
-                    setSandbox((prev) => ({
-                      ...prev,
-                      customYardState: event.target.value.toUpperCase(),
-                    }))
-                  }
-                  className="mt-1 min-h-10 w-full rounded-lg border border-zinc-300 bg-zinc-50 px-2.5 font-mono text-sm font-bold text-zinc-950 uppercase dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
-                />
-              </label>
-            </div>
-          )}
-        </div>
+        )}
 
         {/* Offline queue alert bar when queued items exist on Check-In tab */}
         {counts.queued > 0 && tab === "checkin" && (
@@ -844,6 +845,13 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button
                     type="button"
+                    onClick={() => setTab("preview")}
+                    className="yard-press min-h-11 rounded-lg border-2 border-zinc-900 bg-white px-4 text-sm font-bold text-zinc-950 dark:border-emerald-400 dark:bg-zinc-900 dark:text-white"
+                  >
+                    View Live Storefront
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       setReceipt(null);
                       setRow((prev) => stepRowNumber(prev, 1));
@@ -851,13 +859,6 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
                     className="yard-press min-h-11 rounded-lg bg-zinc-950 px-4 text-sm font-bold text-white dark:bg-emerald-500 dark:text-zinc-950"
                   >
                     Scan Next Car (Row {stepRowNumber(row, 1)})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTab("preview")}
-                    className="yard-press min-h-11 rounded-lg border-2 border-zinc-900 bg-white px-4 text-sm font-bold text-zinc-950 dark:border-emerald-400 dark:bg-zinc-900 dark:text-white"
-                  >
-                    View Live Storefront
                   </button>
                 </div>
               </section>
@@ -1148,8 +1149,8 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
                     Snap 1 to 4 Photos
                   </h2>
                 </div>
-                <span className="font-mono text-xs text-zinc-500 tabular-nums dark:text-zinc-400">
-                  {photos.length}/4 · Auto JPEG + SHA-256
+                <span className="shrink-0 font-mono text-xs text-zinc-500 tabular-nums dark:text-zinc-400">
+                  {photos.length}/4 · JPEG
                 </span>
               </div>
 

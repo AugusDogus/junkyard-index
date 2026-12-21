@@ -114,45 +114,44 @@ export function LotManager({
 
   return (
     <div className="space-y-4">
-      {/* Status filter pills */}
-      <div className="grid grid-cols-3 gap-2">
+      {/* Compact status filter tabs (omit 0-count vanity cards) */}
+      <div className="flex flex-wrap gap-2">
         <button
           type="button"
           onClick={() => setFilter("active")}
-          className={`yard-press min-h-12 rounded-xl border-2 px-3 py-2 text-left ${
+          className={`yard-press min-h-11 rounded-xl border-2 px-4 text-sm font-bold tabular-nums ${
             filter === "active"
               ? "border-zinc-950 bg-zinc-950 text-white dark:border-amber-400 dark:bg-amber-500 dark:text-zinc-950"
               : "border-zinc-200 bg-white text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
           }`}
         >
-          <div className="font-mono text-lg font-bold tabular-nums">{counts.active}</div>
-          <div className="text-xs font-medium opacity-85">On Lot</div>
+          On Lot{counts.active > 0 ? ` (${counts.active})` : ""}
         </button>
 
-        <button
-          type="button"
-          onClick={() => setFilter("queued")}
-          className={`yard-press min-h-12 rounded-xl border-2 px-3 py-2 text-left ${
-            filter === "queued"
-              ? "border-amber-600 bg-amber-500 text-zinc-950"
-              : "border-zinc-200 bg-white text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
-          }`}
-        >
-          <div className="font-mono text-lg font-bold tabular-nums">{counts.queued}</div>
-          <div className="text-xs font-medium opacity-85">Offline Queue</div>
-        </button>
+        {(counts.queued > 0 || filter === "queued") && (
+          <button
+            type="button"
+            onClick={() => setFilter("queued")}
+            className={`yard-press min-h-11 rounded-xl border-2 px-4 text-sm font-bold tabular-nums ${
+              filter === "queued"
+                ? "border-amber-600 bg-amber-500 text-zinc-950"
+                : "border-zinc-200 bg-white text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+            }`}
+          >
+            Offline Queue{counts.queued > 0 ? ` (${counts.queued})` : ""}
+          </button>
+        )}
 
         <button
           type="button"
           onClick={() => setFilter("crushed")}
-          className={`yard-press min-h-12 rounded-xl border-2 px-3 py-2 text-left ${
+          className={`yard-press min-h-11 rounded-xl border-2 px-4 text-sm font-bold tabular-nums ${
             filter === "crushed"
               ? "border-zinc-950 bg-zinc-950 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
               : "border-zinc-200 bg-white text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
           }`}
         >
-          <div className="font-mono text-lg font-bold tabular-nums">{counts.crushed}</div>
-          <div className="text-xs font-medium opacity-85">Crushed</div>
+          Crushed{counts.crushed > 0 ? ` (${counts.crushed})` : ""}
         </button>
       </div>
 
@@ -290,17 +289,17 @@ export function LotManager({
                     </label>
                     <button
                       type="button"
-                      onClick={() => saveMove(vehicle.id)}
-                      className="yard-press min-h-11 rounded-lg bg-amber-500 px-3.5 text-sm font-bold text-zinc-950"
-                    >
-                      Save
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => setMovingId(null)}
                       className="yard-press min-h-11 rounded-lg border border-zinc-300 px-3 text-sm font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
                     >
                       Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => saveMove(vehicle.id)}
+                      className="yard-press min-h-11 rounded-lg bg-amber-500 px-3.5 text-sm font-bold text-zinc-950"
+                    >
+                      Save
                     </button>
                   </div>
                 ) : (

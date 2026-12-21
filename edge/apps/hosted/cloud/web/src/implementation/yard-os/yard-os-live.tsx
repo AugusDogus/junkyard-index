@@ -991,29 +991,22 @@ export function YardOsLive() {
         {/* Guest Sign-In Gate */}
         {!loading && workspace && !workspace.authenticated && (
           <section className="mx-auto max-w-lg rounded-2xl border-2 border-zinc-900 bg-white p-6 dark:border-zinc-700 dark:bg-zinc-900">
-            <span className="inline-block rounded bg-amber-500 px-2 py-0.5 font-mono text-xs font-bold text-zinc-950 uppercase">
-              Salvage Yard Operator Access
-            </span>
-            <h1 className="mt-3 text-2xl font-extrabold text-balance">
-              Sign in to Yard OS Scan-to-Web
-            </h1>
-            <p className="mt-2 text-sm leading-relaxed text-pretty text-zinc-600 dark:text-zinc-300">
-              Sign in with your Junkyard Index operator account to scan VIN barcodes, upload donor
-              photos, and publish live inventory from your phone. No yard account yet? Try the
-              interactive sandbox demo right now.
+            <h1 className="text-2xl font-extrabold text-balance">Yard OS Scan-to-Web</h1>
+            <p className="mt-2 text-sm text-pretty text-zinc-600 dark:text-zinc-300">
+              Scan VIN barcodes, snap photos, and publish live lot inventory.
             </p>
             <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
-              <a
-                href="/auth/sign-in?returnTo=%2Fyard-os"
-                className="yard-press flex min-h-13 flex-1 items-center justify-center rounded-xl bg-zinc-950 px-4 text-sm font-extrabold text-amber-400 dark:bg-amber-500 dark:text-zinc-950"
-              >
-                Sign In to Live Workspace
-              </a>
               <a
                 href="/yard-os/demo"
                 className="yard-press flex min-h-13 flex-1 items-center justify-center rounded-xl border-2 border-zinc-300 px-4 text-sm font-bold text-zinc-900 dark:border-zinc-700 dark:text-zinc-100"
               >
                 Try Interactive Demo
+              </a>
+              <a
+                href="/auth/sign-in?returnTo=%2Fyard-os"
+                className="yard-press flex min-h-13 flex-1 items-center justify-center rounded-xl bg-zinc-950 px-4 text-sm font-extrabold text-amber-400 dark:bg-amber-500 dark:text-zinc-950"
+              >
+                Sign In to Live Workspace
               </a>
             </div>
           </section>
@@ -1160,14 +1153,6 @@ export function YardOsLive() {
                 </p>
               )}
               <div className="mt-4 flex gap-2">
-                <button
-                  type="button"
-                  disabled={creatingYard}
-                  onClick={() => void handleCreateYard()}
-                  className="yard-press min-h-11 rounded-xl bg-zinc-950 px-4 text-sm font-bold text-amber-400 dark:bg-amber-500 dark:text-zinc-950"
-                >
-                  {creatingYard ? "Creating..." : "Create Yard Profile"}
-                </button>
                 {selectedYard && (
                   <button
                     type="button"
@@ -1177,6 +1162,14 @@ export function YardOsLive() {
                     Cancel
                   </button>
                 )}
+                <button
+                  type="button"
+                  disabled={creatingYard}
+                  onClick={() => void handleCreateYard()}
+                  className="yard-press min-h-11 rounded-xl bg-zinc-950 px-4 text-sm font-bold text-amber-400 dark:bg-amber-500 dark:text-zinc-950"
+                >
+                  {creatingYard ? "Creating..." : "Create Yard Profile"}
+                </button>
               </div>
             </section>
           )}
@@ -1185,16 +1178,15 @@ export function YardOsLive() {
         {!loading && workspace?.authenticated && !workspace.isAdmin && !selectedYard && (
           <section className="mx-auto max-w-lg rounded-2xl border-2 border-zinc-900 bg-white p-6 dark:border-zinc-700 dark:bg-zinc-900">
             <h1 className="text-xl font-extrabold text-balance">No yard assigned yet</h1>
-            <p className="mt-2 text-sm leading-relaxed text-pretty text-zinc-600 dark:text-zinc-300">
-              Signed in as <strong>{workspace.user?.email}</strong>. Ask your salvage yard owner for
-              a Yard OS QR invite link to join their lot, or test the interactive demo right now.
+            <p className="mt-2 text-sm text-pretty text-zinc-600 dark:text-zinc-300">
+              Signed in as <strong>{workspace.user?.email}</strong>. Scan a yard QR invite to join.
             </p>
             <div className="mt-5 flex flex-wrap gap-2">
               <a
                 href="/yard-os/demo"
                 className="yard-press inline-flex min-h-12 items-center rounded-xl bg-amber-500 px-4 text-sm font-extrabold text-zinc-950"
               >
-                Open Interactive Sandbox Demo
+                Open Interactive Demo
               </a>
             </div>
           </section>
@@ -1573,32 +1565,31 @@ export function YardOsLive() {
             {/* TAB 2: LIVE ACTIVE LOT */}
             {tab === "lot" && (
               <div className="space-y-4">
-                <div className="grid grid-cols-2 gap-2">
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() => setLotFilter("on_lot")}
-                    className={`yard-press min-h-12 rounded-xl border-2 px-3 py-2 text-left ${
+                    className={`yard-press min-h-11 rounded-xl border-2 px-4 text-sm font-bold tabular-nums ${
                       lotFilter === "on_lot"
                         ? "border-zinc-950 bg-zinc-950 text-white dark:border-amber-400 dark:bg-amber-500 dark:text-zinc-950"
                         : "border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900"
                     }`}
                   >
-                    <div className="font-mono text-lg font-bold tabular-nums">{activeLotCount}</div>
-                    <div className="text-xs font-medium opacity-85">On Lot</div>
+                    On Lot{activeLotCount > 0 ? ` (${activeLotCount})` : ""}
                   </button>
                   <button
                     type="button"
                     onClick={() => setLotFilter("crushed")}
-                    className={`yard-press min-h-12 rounded-xl border-2 px-3 py-2 text-left ${
+                    className={`yard-press min-h-11 rounded-xl border-2 px-4 text-sm font-bold tabular-nums ${
                       lotFilter === "crushed"
                         ? "border-zinc-950 bg-zinc-950 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
                         : "border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900"
                     }`}
                   >
-                    <div className="font-mono text-lg font-bold tabular-nums">
-                      {selectedYard.vehicles.length - activeLotCount}
-                    </div>
-                    <div className="text-xs font-medium opacity-85">Crushed / Removed</div>
+                    Crushed
+                    {selectedYard.vehicles.length - activeLotCount > 0
+                      ? ` (${selectedYard.vehicles.length - activeLotCount})`
+                      : ""}
                   </button>
                 </div>
 
@@ -1682,17 +1673,17 @@ export function YardOsLive() {
                             />
                             <button
                               type="button"
-                              onClick={() => void handleMoveRow(vehicle.id)}
-                              className="yard-press min-h-11 rounded-lg bg-amber-500 px-3.5 text-sm font-bold text-zinc-950"
-                            >
-                              Save
-                            </button>
-                            <button
-                              type="button"
                               onClick={() => setMovingId(null)}
                               className="min-h-11 rounded-lg border border-zinc-300 px-3 text-sm dark:border-zinc-700"
                             >
                               Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleMoveRow(vehicle.id)}
+                              className="yard-press min-h-11 rounded-lg bg-amber-500 px-3.5 text-sm font-bold text-zinc-950"
+                            >
+                              Save
                             </button>
                           </div>
                         ) : (
@@ -1756,40 +1747,57 @@ export function YardOsLive() {
                     </span>
                   </div>
 
-                  <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
-                      <div className="font-mono text-2xl font-extrabold tabular-nums">
-                        {selectedYard.demand.buyersWithin50Mi}
-                      </div>
-                      <div className="text-xs text-zinc-600 dark:text-zinc-400">
-                        Buyers within 50 mi
-                      </div>
+                  {selectedYard.demand.buyersWithin50Mi > 0 ||
+                  selectedYard.demand.buyersWithin100Mi > 0 ||
+                  selectedYard.demand.activeAlertsWithin50Mi > 0 ||
+                  selectedYard.demand.activeAlertsWithin100Mi > 0 ? (
+                    <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      {selectedYard.demand.buyersWithin50Mi > 0 && (
+                        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
+                          <div className="font-mono text-2xl font-extrabold tabular-nums">
+                            {selectedYard.demand.buyersWithin50Mi}
+                          </div>
+                          <div className="text-xs text-zinc-600 dark:text-zinc-400">
+                            Buyers within 50 mi
+                          </div>
+                        </div>
+                      )}
+                      {selectedYard.demand.buyersWithin100Mi > 0 && (
+                        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
+                          <div className="font-mono text-2xl font-extrabold tabular-nums">
+                            {selectedYard.demand.buyersWithin100Mi}
+                          </div>
+                          <div className="text-xs text-zinc-600 dark:text-zinc-400">
+                            Buyers within 100 mi
+                          </div>
+                        </div>
+                      )}
+                      {selectedYard.demand.activeAlertsWithin50Mi > 0 && (
+                        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
+                          <div className="font-mono text-2xl font-extrabold text-amber-600 tabular-nums dark:text-amber-400">
+                            {selectedYard.demand.activeAlertsWithin50Mi}
+                          </div>
+                          <div className="text-xs text-zinc-600 dark:text-zinc-400">
+                            Alerts within 50 mi
+                          </div>
+                        </div>
+                      )}
+                      {selectedYard.demand.activeAlertsWithin100Mi > 0 && (
+                        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
+                          <div className="font-mono text-2xl font-extrabold text-amber-600 tabular-nums dark:text-amber-400">
+                            {selectedYard.demand.activeAlertsWithin100Mi}
+                          </div>
+                          <div className="text-xs text-zinc-600 dark:text-zinc-400">
+                            Alerts within 100 mi
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
-                      <div className="font-mono text-2xl font-extrabold tabular-nums">
-                        {selectedYard.demand.buyersWithin100Mi}
-                      </div>
-                      <div className="text-xs text-zinc-600 dark:text-zinc-400">
-                        Buyers within 100 mi
-                      </div>
-                    </div>
-                    <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
-                      <div className="font-mono text-2xl font-extrabold text-amber-600 tabular-nums dark:text-amber-400">
-                        {selectedYard.demand.activeAlertsWithin50Mi}
-                      </div>
-                      <div className="text-xs text-zinc-600 dark:text-zinc-400">
-                        Alerts within 50 mi
-                      </div>
-                    </div>
-                    <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
-                      <div className="font-mono text-2xl font-extrabold text-amber-600 tabular-nums dark:text-amber-400">
-                        {selectedYard.demand.activeAlertsWithin100Mi}
-                      </div>
-                      <div className="text-xs text-zinc-600 dark:text-zinc-400">
-                        Alerts within 100 mi
-                      </div>
-                    </div>
-                  </div>
+                  ) : (
+                    <p className="mt-3 text-xs text-zinc-600 dark:text-zinc-400">
+                      Local buyer demand appears once yard coordinates have nearby buyer activity.
+                    </p>
+                  )}
 
                   {selectedYard.demand.topMakes.length > 0 && (
                     <div className="mt-4">
