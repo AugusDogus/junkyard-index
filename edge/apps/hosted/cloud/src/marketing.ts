@@ -7,6 +7,10 @@ import {
   type InitialAccountSlot,
 } from "@junkyard-index/marketing/header-account";
 import { Experiments, type ExperimentAssignments } from "@junkyard-index/marketing/experiments";
+import {
+  PartsAffiliate,
+  type PartsAffiliateConfig,
+} from "@junkyard-index/marketing/parts-affiliate";
 import { planAction, type PricingViewer } from "@junkyard-index/marketing/pricing-plans";
 import { donorPhotos } from "./photos/bucket.ts";
 import { photoPrefix } from "./photos/donor-photo.ts";
@@ -36,7 +40,7 @@ import { buyerTelemetryResponse } from "./telemetry/posthog.ts";
 import { buyerTelemetry, telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
 import * as Cloudflare from "alchemy/Cloudflare";
-import { ByteSize, Clock, Effect, Option, Predicate, Schema } from "effect";
+import { ByteSize, Clock, Config, Effect, Option, Predicate, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { getSessionCookie } from "better-auth/cookies";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
@@ -135,6 +139,7 @@ const serve = Effect.fnUntraced(function* (
   url: URL,
   stage: ReturnType<typeof readStage>,
   experimentAssignments: ExperimentAssignments,
+  affiliateConfig: PartsAffiliateConfig,
 ) {
   const path = url.pathname;
   const env = yield* Cloudflare.WorkerEnvironment;
@@ -942,6 +947,7 @@ const serve = Effect.fnUntraced(function* (
 
     headers.set("x-jyi-account-hint", encodeHeaderSlot(initialSlot));
     headers.set("x-jyi-experiments", Experiments.encodeHeader(experimentAssignments));
+    headers.set("x-jyi-affiliate", PartsAffiliate.encodeHeader(affiliateConfig));
 
     const response = yield* dashboard.renderBuffered(
       serializeRequestInit(auth ? AuthPage.documentUrl(url) : url, {
@@ -1134,9 +1140,18 @@ export default Marketing.make(
     const site = yield* dashboardSite;
     const posthog = yield* buyerTelemetry;
 
+    const rawAffiliateCampaign = yield* Config.option(
+      Config.NonEmptyString("JUNKYARD_EBAY_CAMPAIGN_ID"),
+    );
+
+    const ebayCampaignId = Option.isSome(rawAffiliateCampaign)
+      ? PartsAffiliate.parseCampaignId(rawAffiliateCampaign.value)
+      : null;
+
     const env = {
       ...(yield* ingressBindings),
       ...(yield* telemetryBindings),
+      ...(ebayCampaignId ? { JUNKYARD_EBAY_CAMPAIGN_ID: ebayCampaignId } : undefined),
       [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
     };
 
@@ -1190,7 +1205,8 @@ export default Marketing.make(
         const request = yield* HttpServerRequest.HttpServerRequest;
         const url = new URL(request.originalUrl);
         const requestPath = url.pathname;
-        const setting = (yield* Cloudflare.WorkerEnvironment).JUNKYARD_READ_INGRESS;
+        const workerEnv = yield* Cloudflare.WorkerEnvironment;
+        const setting = workerEnv.JUNKYARD_READ_INGRESS;
 
         const stage = readStage(
           Schema.is(Schema.String)(setting) ? setting : undefined,
@@ -1210,6 +1226,14 @@ export default Marketing.make(
           geo: Experiments.extractEdgeGeo(Experiments.decodeEdgeGeoEnvelope(request.source)),
         });
 
+        const affiliateConfig = PartsAffiliate.resolveConfig({
+          envCampaignId: Schema.is(Schema.String)(workerEnv.JUNKYARD_EBAY_CAMPAIGN_ID)
+            ? workerEnv.JUNKYARD_EBAY_CAMPAIGN_ID
+            : undefined,
+          allowPreviewOverride: stage !== "production",
+          searchParams: url.searchParams,
+        });
+
         const response = yield* serve(
           dashboard,
           account,
@@ -1220,6 +1244,7 @@ export default Marketing.make(
           url,
           stage,
           resolvedExperiments.assignments,
+          affiliateConfig,
         ).pipe(
           Effect.tapCause(reportFailure("marketing.fetch")),
           Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
@@ -1297,15 +1322,46 @@ export default Marketing.make(
           const rewriteContextualAlert =
             resolvedExperiments.assignments.inline_alert_cta_v1 === "contextual_trial";
 
+          const ebayCampaignId = affiliateConfig.ebayCampaignId;
           const injectExperimentsScript = !crawler || rewriteContextualAlert;
 
-          if (slotHtml || edgePricingViewer || injectExperimentsScript || rewriteContextualAlert) {
+          if (
+            slotHtml ||
+            edgePricingViewer ||
+            injectExperimentsScript ||
+            rewriteContextualAlert ||
+            ebayCampaignId
+          ) {
             const rewriter = new HTMLRewriter();
 
             if (slotHtml) {
               rewriter.on("a[data-sign-in]", {
                 element(element) {
                   element.replace(slotHtml, { html: true });
+                },
+              });
+            }
+
+            if (ebayCampaignId) {
+              rewriter.on('div[data-affiliate-slot="ebay_motors"]', {
+                element(element) {
+                  const surface = element.getAttribute("data-affiliate-surface");
+
+                  if (
+                    surface !== "model_page" &&
+                    surface !== "yard_page" &&
+                    surface !== "search_zero" &&
+                    surface !== "search_thin"
+                  )
+                    return;
+
+                  const html = PartsAffiliate.renderModelAffiliateHtml({
+                    campaignId: ebayCampaignId,
+                    surface,
+                    subject: element.getAttribute("data-affiliate-subject") ?? "",
+                  });
+
+                  if (html) element.replace(html, { html: true });
                 },
               });
             }

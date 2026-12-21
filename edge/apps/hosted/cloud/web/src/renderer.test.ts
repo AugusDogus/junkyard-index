@@ -483,4 +483,22 @@ test("zero-result /search SSR renders contextual inline alert CTA on byte 1 for 
   expect(controlRes.status).toBe(200);
   expect(controlHtml).toContain("No vehicles found");
   expect(controlHtml).not.toContain("Notify me when a Honda Civic arrives near 78701");
+  expect(controlHtml).not.toContain("Need the part shipped today?");
+
+  const affiliateRes = await server.fetch(
+    new Request("https://example.test/search?q=2012%20Honda%20Civic", {
+      headers: {
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+        "x-jyi-affiliate": encodeURIComponent(JSON.stringify({ ebayCampaignId: "5339012345" })),
+      },
+    }),
+    { context: { apiFetch } },
+  );
+
+  const affiliateHtml = await affiliateRes.text();
+  expect(affiliateRes.status).toBe(200);
+  expect(affiliateHtml).toContain("Need the part shipped today?");
+  expect(affiliateHtml).toContain("Search eBay Motors for 2012 Honda Civic parts");
+  expect(affiliateHtml).toContain("campid=5339012345");
+  expect(affiliateHtml).toContain('rel="noopener noreferrer sponsored"');
 });

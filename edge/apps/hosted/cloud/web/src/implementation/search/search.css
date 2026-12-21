@@ -18,6 +18,7 @@
     .guest-card-actions,
     .guest-upgrade,
     .guest-inline-alert,
+    .guest-affiliate-fallback,
     .guest-empty-actions
   )
   a,
@@ -57,6 +58,7 @@
     .guest-card-actions,
     .guest-upgrade,
     .guest-inline-alert,
+    .guest-affiliate-fallback,
     .guest-empty-actions
   )
   a,
@@ -91,6 +93,7 @@
     .guest-card-actions a,
     .guest-upgrade a,
     .guest-inline-alert a,
+    .guest-affiliate-fallback a,
     .guest-empty-actions a
   ):hover:not(:disabled),
 .guest-location-dialog :is(button, a:not(.guest-link)):hover:not(:disabled) {
@@ -745,6 +748,43 @@
   align-items: center;
   gap: 0.5rem;
   flex-shrink: 0;
+}
+.guest-affiliate-fallback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.875rem 1.5rem;
+  max-width: 48rem;
+  margin: 0.875rem auto 0;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: color-mix(in oklch, var(--muted) 35%, var(--background));
+  color: var(--foreground);
+}
+.guest-affiliate-fallback-copy {
+  display: grid;
+  gap: 0.25rem;
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+.guest-affiliate-fallback h3 {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.guest-affiliate-fallback p {
+  margin: 0;
+  max-width: 54ch;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+.guest-affiliate-fallback .guest-affiliate-disclosure {
+  font-size: 0.75rem;
+  opacity: 0.85;
 }
 
 /* --- Dialogs --------------------------------------------------------------------------- */
