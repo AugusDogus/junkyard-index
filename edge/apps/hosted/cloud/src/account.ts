@@ -2,8 +2,14 @@ import { mutateAdminDashboard, readAdminDashboard } from "./account/admin-servic
 import {
   authorizeBountyProofUpload,
   readBountyBoard,
+  receiveBountyStripeWebhook,
+  releaseBountyPayout,
+  startBountyEscrowCheckout,
+  startPullerConnectOnboarding,
+  syncPullerConnectStatus,
   writeBountyBoard,
 } from "./bounties/service.ts";
+import { bountyStripeConnectKey, bountyStripeConnectSecret } from "./bounties/stripe-connect.ts";
 import { readPersonalInviteProfile } from "./account/personal-invite.ts";
 import { readMapPreference } from "./account/map-preference.ts";
 import { readSavedSearches, writeSavedSearch } from "./account/saved-searches/service.ts";
@@ -59,6 +65,7 @@ export default Account.make(
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
 
     const stripe = yield* stripeSecret.pipe(Effect.orDie);
+    const bountyConnect = yield* bountyStripeConnectSecret.pipe(Effect.orDie);
     const billingConfig = yield* sandboxBilling.pipe(Effect.orDie);
 
     const prodWrites = yield* Config.option(
@@ -106,6 +113,9 @@ export default Account.make(
       [unsubscribeKey]: yield* emailSigner.pipe(Effect.orDie),
       [keyName]: yield* signer.pipe(Effect.orDie),
       ...(Option.isSome(stripe) ? { [stripeKey]: stripe.value } : undefined),
+      ...(Option.isSome(bountyConnect)
+        ? { [bountyStripeConnectKey]: bountyConnect.value }
+        : undefined),
       ...(Option.isSome(billingConfig) ? { [sandboxBillingKey]: billingConfig.value } : undefined),
       ...(Option.isSome(prodWrites) ? { JUNKYARD_PRODUCTION_WRITES: prodWrites.value } : undefined),
       ...(Option.isSome(previewWrites)
@@ -453,6 +463,40 @@ export default Account.make(
           Effect.provide(database),
           Effect.tapCause(reportFailure("account.viewer")),
           Effect.mapError(() => unavailable("resolveOperator")),
+        ),
+      startPullerConnectOnboarding: (cookie, origin) =>
+        signer.pipe(
+          Effect.flatMap((secret) => startPullerConnectOnboarding(cookie, origin, secret)),
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.startPullerConnectOnboarding")),
+          Effect.mapError(() => unavailable("startPullerConnectOnboarding")),
+        ),
+      syncPullerConnectStatus: (cookie) =>
+        signer.pipe(
+          Effect.flatMap((secret) => syncPullerConnectStatus(cookie, secret)),
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.syncPullerConnectStatus")),
+          Effect.mapError(() => unavailable("syncPullerConnectStatus")),
+        ),
+      startBountyEscrowCheckout: (cookie, bountyId, origin) =>
+        signer.pipe(
+          Effect.flatMap((secret) => startBountyEscrowCheckout(cookie, bountyId, origin, secret)),
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.startBountyEscrowCheckout")),
+          Effect.mapError(() => unavailable("startBountyEscrowCheckout")),
+        ),
+      releaseBountyPayout: (cookie, bountyId) =>
+        signer.pipe(
+          Effect.flatMap((secret) => releaseBountyPayout(cookie, bountyId, secret)),
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.releaseBountyPayout")),
+          Effect.mapError(() => unavailable("releaseBountyPayout")),
+        ),
+      bountyStripeWebhook: (body, signature) =>
+        receiveBountyStripeWebhook(body, signature).pipe(
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.bountyStripeWebhook")),
+          Effect.mapError(() => unavailable("bountyStripeWebhook")),
         ),
     });
   }),

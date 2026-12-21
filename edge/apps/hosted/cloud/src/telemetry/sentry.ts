@@ -19,7 +19,12 @@ type Operation =
   | "account.readPersonalInvite"
   | "account.readBountyBoard"
   | "account.writeBountyBoard"
-  | "account.canUploadBountyProof";
+  | "account.canUploadBountyProof"
+  | "account.startPullerConnectOnboarding"
+  | "account.syncPullerConnectStatus"
+  | "account.startBountyEscrowCheckout"
+  | "account.releaseBountyPayout"
+  | "account.bountyStripeWebhook";
 
 const knownFailure = Schema.decodeUnknownOption(
   Schema.Struct({

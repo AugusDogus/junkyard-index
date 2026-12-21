@@ -62,7 +62,14 @@ function detectImageType(bytes: Uint8Array): "image/jpeg" | "image/png" | null {
 
 export type BountyAccount = Pick<
   ViewerService,
-  "readBountyBoard" | "writeBountyBoard" | "canUploadBountyProof"
+  | "readBountyBoard"
+  | "writeBountyBoard"
+  | "canUploadBountyProof"
+  | "startPullerConnectOnboarding"
+  | "syncPullerConnectStatus"
+  | "startBountyEscrowCheckout"
+  | "releaseBountyPayout"
+  | "bountyStripeWebhook"
 >;
 
 export const bountyApiResponse = Effect.fnUntraced(function* (
@@ -191,4 +198,158 @@ export const bountyProofUploadResponse = Effect.fnUntraced(function* (
     );
 
   return yield* HttpServerResponse.json({ url: photoPrefix + hash }, { headers });
+});
+
+const BountyIdBody = Schema.Struct({
+  bountyId: Uuid,
+});
+
+export const bountyConnectOnboardResponse = Effect.fnUntraced(function* (
+  account: BountyAccount,
+  interactiveWrites: boolean,
+) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const url = new URL(request.originalUrl);
+
+  if (request.method !== "POST")
+    return HttpServerResponse.empty({ status: 405, headers: { ...headers, allow: "POST" } });
+
+  if (!interactiveWrites) return HttpServerResponse.empty({ status: 503, headers });
+
+  if (request.headers.origin && request.headers.origin !== url.origin)
+    return HttpServerResponse.empty({ status: 403, headers });
+
+  const cookie = sessionCookie(request.headers.cookie) ?? "";
+  const result = yield* account.startPullerConnectOnboarding(cookie, url.origin);
+
+  return result.ok
+    ? yield* HttpServerResponse.json({ url: result.url }, { headers })
+    : yield* HttpServerResponse.json({ error: result.message }, { status: result.status, headers });
+});
+
+export const bountyConnectSyncResponse = Effect.fnUntraced(function* (
+  account: BountyAccount,
+  interactiveWrites: boolean,
+) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const url = new URL(request.originalUrl);
+
+  if (request.method !== "POST")
+    return HttpServerResponse.empty({ status: 405, headers: { ...headers, allow: "POST" } });
+
+  if (!interactiveWrites) return HttpServerResponse.empty({ status: 503, headers });
+
+  if (request.headers.origin && request.headers.origin !== url.origin)
+    return HttpServerResponse.empty({ status: 403, headers });
+
+  const cookie = sessionCookie(request.headers.cookie) ?? "";
+  const result = yield* account.syncPullerConnectStatus(cookie);
+
+  return result.ok
+    ? yield* HttpServerResponse.json({ payoutStatus: result.payoutStatus }, { headers })
+    : yield* HttpServerResponse.json({ error: result.message }, { status: result.status, headers });
+});
+
+export const bountyEscrowCheckoutResponse = Effect.fnUntraced(function* (
+  account: BountyAccount,
+  interactiveWrites: boolean,
+) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const url = new URL(request.originalUrl);
+
+  if (request.method !== "POST")
+    return HttpServerResponse.empty({ status: 405, headers: { ...headers, allow: "POST" } });
+
+  if (!interactiveWrites) return HttpServerResponse.empty({ status: 503, headers });
+
+  if (request.headers.origin && request.headers.origin !== url.origin)
+    return HttpServerResponse.empty({ status: 403, headers });
+
+  const body = yield* request.json.pipe(
+    Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(8)),
+    Effect.option,
+  );
+
+  const parsed = Option.flatMap(body, Schema.decodeUnknownOption(BountyIdBody));
+
+  if (Option.isNone(parsed))
+    return yield* HttpServerResponse.json(
+      { error: "Valid bountyId is required." },
+      { status: 400, headers },
+    );
+
+  const cookie = sessionCookie(request.headers.cookie) ?? "";
+
+  const result = yield* account.startBountyEscrowCheckout(
+    cookie,
+    parsed.value.bountyId,
+    url.origin,
+  );
+
+  return result.ok
+    ? yield* HttpServerResponse.json({ url: result.url }, { headers })
+    : yield* HttpServerResponse.json({ error: result.message }, { status: result.status, headers });
+});
+
+export const bountyEscrowReleaseResponse = Effect.fnUntraced(function* (
+  account: BountyAccount,
+  interactiveWrites: boolean,
+) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const url = new URL(request.originalUrl);
+
+  if (request.method !== "POST")
+    return HttpServerResponse.empty({ status: 405, headers: { ...headers, allow: "POST" } });
+
+  if (!interactiveWrites) return HttpServerResponse.empty({ status: 503, headers });
+
+  if (request.headers.origin && request.headers.origin !== url.origin)
+    return HttpServerResponse.empty({ status: 403, headers });
+
+  const body = yield* request.json.pipe(
+    Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(8)),
+    Effect.option,
+  );
+
+  const parsed = Option.flatMap(body, Schema.decodeUnknownOption(BountyIdBody));
+
+  if (Option.isNone(parsed))
+    return yield* HttpServerResponse.json(
+      { error: "Valid bountyId is required." },
+      { status: 400, headers },
+    );
+
+  const cookie = sessionCookie(request.headers.cookie) ?? "";
+  const result = yield* account.releaseBountyPayout(cookie, parsed.value.bountyId);
+
+  return result.ok
+    ? yield* HttpServerResponse.json({ transferId: result.transferId }, { headers })
+    : yield* HttpServerResponse.json({ error: result.message }, { status: result.status, headers });
+});
+
+export const bountyStripeWebhookResponse = Effect.fnUntraced(function* (
+  account: BountyAccount,
+  interactiveWrites: boolean,
+) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+
+  if (request.method !== "POST")
+    return HttpServerResponse.empty({ status: 405, headers: { ...headers, allow: "POST" } });
+
+  if (!interactiveWrites) return HttpServerResponse.empty({ status: 503, headers });
+
+  const signature = request.headers["stripe-signature"];
+
+  if (!signature) return HttpServerResponse.empty({ status: 400, headers });
+
+  const body = yield* request.arrayBuffer.pipe(
+    Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.mebibytes(1)),
+    Effect.option,
+  );
+
+  if (Option.isNone(body)) return HttpServerResponse.empty({ status: 400, headers });
+
+  const status = yield* account.bountyStripeWebhook(body.value, signature);
+
+  return HttpServerResponse.empty({ status, headers });
 });

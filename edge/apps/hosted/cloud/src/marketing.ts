@@ -36,7 +36,15 @@ import { savedSearchResponse } from "./account/saved-searches/route.ts";
 import type { BillingOverview } from "./subscriptions/billing-overview.ts";
 import { unsubscribeResponse } from "./subscriptions/unsubscribe-route.ts";
 import { formResponse } from "./forms/route.ts";
-import { bountyApiResponse, bountyProofUploadResponse } from "./bounties/route.ts";
+import {
+  bountyApiResponse,
+  bountyConnectOnboardResponse,
+  bountyConnectSyncResponse,
+  bountyEscrowCheckoutResponse,
+  bountyEscrowReleaseResponse,
+  bountyProofUploadResponse,
+  bountyStripeWebhookResponse,
+} from "./bounties/route.ts";
 import { buyerTelemetryResponse } from "./telemetry/posthog.ts";
 import { buyerTelemetry, telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
@@ -267,6 +275,10 @@ const serve = Effect.fnUntraced(function* (
     });
   }
 
+  if (interactiveWrites && path === "/api/webhooks/stripe-connect") {
+    return yield* bountyStripeWebhookResponse(account, interactiveWrites);
+  }
+
   if (productionWrites && path === "/api/dashboard/billing-return") {
     if (request.method !== "GET")
       return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
@@ -477,6 +489,10 @@ const serve = Effect.fnUntraced(function* (
         route === "/api/puller-signup" ||
         route === "/api/bounties" ||
         route === "/api/bounties/proof-photo" ||
+        route === "/api/bounties/connect/onboard" ||
+        route === "/api/bounties/connect/sync" ||
+        route === "/api/bounties/escrow/checkout" ||
+        route === "/api/bounties/escrow/release" ||
         route === "/api/forms/email" ||
         route === "/unsubscribe" ||
         route === "/api/unsubscribe" ||
@@ -659,6 +675,18 @@ const serve = Effect.fnUntraced(function* (
 
   if (path === "/api/bounties/proof-photo")
     return yield* bountyProofUploadResponse(account, api, interactiveWrites);
+
+  if (path === "/api/bounties/connect/onboard")
+    return yield* bountyConnectOnboardResponse(account, interactiveWrites);
+
+  if (path === "/api/bounties/connect/sync")
+    return yield* bountyConnectSyncResponse(account, interactiveWrites);
+
+  if (path === "/api/bounties/escrow/checkout")
+    return yield* bountyEscrowCheckoutResponse(account, interactiveWrites);
+
+  if (path === "/api/bounties/escrow/release")
+    return yield* bountyEscrowReleaseResponse(account, interactiveWrites);
 
   if (interactiveWrites && path.startsWith("/api/yard-os/") && path !== "/api/yard-os/vin-decode") {
     if (request.method !== "GET" && request.method !== "POST")
