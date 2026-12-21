@@ -61,9 +61,7 @@ function Document({ children }: { readonly children: ReactNode }) {
   const affiliateJson = JSON.stringify(initialAffiliate).replaceAll("<", "\\u003c");
 
   const isStandaloneShell =
-    location.pathname.startsWith("/yard-preview/") ||
-    location.pathname === "/yard-os" ||
-    location.pathname.startsWith("/yard-os/");
+    location.pathname === "/yard-os" || location.pathname.startsWith("/yard-os/");
 
   return (
     <html lang="en" suppressHydrationWarning>
