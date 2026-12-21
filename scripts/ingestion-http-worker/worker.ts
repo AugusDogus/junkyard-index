@@ -1,31 +1,17 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { createIngestionContainerHandler } from "../ingestion-container/server";
-import { CONTAINER_ONLY_SOURCES } from "./container-only-sources";
 import { installWorkerFetchShim } from "./fetch-shim";
+import {
+  createWorkerHandlerCache,
+  type WorkerEnvBindings,
+} from "./handler-cache";
 
 installWorkerFetchShim();
 
-type WorkerEnvBindings = Record<string, string | undefined>;
-
-function syncProcessEnv(env: WorkerEnvBindings): void {
-  for (const [key, value] of Object.entries(env)) {
-    if (typeof value === "string") {
-      process.env[key] = value;
-    }
-  }
-}
-
-function buildHandler(env: WorkerEnvBindings) {
-  syncProcessEnv(env);
-  return createIngestionContainerHandler({
-    secret: env.INGESTION_CONTAINER_SECRET ?? process.env.INGESTION_CONTAINER_SECRET,
-    disallowedSources: CONTAINER_ONLY_SOURCES,
-  });
-}
+const getWorkerHandler = createWorkerHandlerCache();
 
 export default class IngestionHttpRunnerEntrypoint extends WorkerEntrypoint<WorkerEnvBindings> {
   override async fetch(request: Request): Promise<Response> {
-    const handler = buildHandler(this.env);
+    const handler = getWorkerHandler(this.env);
     return handler(request);
   }
 
@@ -33,7 +19,7 @@ export default class IngestionHttpRunnerEntrypoint extends WorkerEntrypoint<Work
     body: string,
     authorization: string,
   ): Promise<{ readonly status: number; readonly text: string }> {
-    const handler = buildHandler(this.env);
+    const handler = getWorkerHandler(this.env);
     const response = await handler(
       new Request("http://ingestion-http-runner/crawl/chunk", {
         method: "POST",
