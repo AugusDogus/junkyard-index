@@ -461,6 +461,7 @@ const serve = Effect.fnUntraced(function* (
       interactiveWrites &&
       (route === "/api/dashboard/saved-searches" ||
         route === "/api/dashboard/billing-overview" ||
+        route.startsWith("/api/yard-os/") ||
         route === "/api/contact" ||
         route === "/api/request-yard" ||
         route === "/api/pro-waitlist" ||
@@ -611,6 +612,41 @@ const serve = Effect.fnUntraced(function* (
 
   if (path === "/api/bounties/proof-photo")
     return yield* bountyProofUploadResponse(account, api, interactiveWrites);
+
+  if (interactiveWrites && path.startsWith("/api/yard-os/") && path !== "/api/yard-os/vin-decode") {
+    if (request.method !== "GET" && request.method !== "POST")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, POST" } });
+
+    if (request.method === "POST" && request.headers.origin !== url.origin)
+      return HttpServerResponse.empty({ status: 403 });
+
+    const headers = new Headers();
+    const cookie = sessionCookie(request.headers.cookie);
+
+    if (cookie) headers.set("cookie", cookie);
+
+    const contentType = request.headers["content-type"];
+
+    if (contentType) headers.set("content-type", contentType);
+
+    const body =
+      request.method === "POST"
+        ? yield* request.arrayBuffer.pipe(
+            Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(4_000_000)),
+            Effect.mapError(() => new AssetUnavailable()),
+          )
+        : undefined;
+
+    return serializedResponseToHttp(
+      yield* api.readInventoryBuffered(
+        serializeRequestInit(url, {
+          method: request.method,
+          headers,
+          body: body ?? null,
+        }),
+      ),
+    );
+  }
 
   if (
     path === "/api/contact" ||
@@ -1034,7 +1070,8 @@ const serve = Effect.fnUntraced(function* (
         : JSON.stringify({ kind: "not-found" });
   }
 
-  const isYardOsRoute = path === "/yard-os" || path === "/yard-os/demo";
+  const isYardOsRoute =
+    path === "/yard-os" || path === "/yard-os/demo" || path.startsWith("/yard-os/invite/");
 
   let preloadedBountiesBody: string | undefined;
 
@@ -1536,6 +1573,7 @@ export default Marketing.make(
           url.pathname === "/search" ||
           url.pathname === "/yard-os" ||
           url.pathname === "/yard-os/demo" ||
+          url.pathname.startsWith("/yard-os/invite/") ||
           url.pathname === "/bounties" ||
           url.pathname === "/subscribe" ||
           url.pathname.startsWith("/settings") ||

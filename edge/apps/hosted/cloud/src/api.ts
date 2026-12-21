@@ -51,6 +51,7 @@ import { statusUnavailable } from "./status/unavailable.ts";
 import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
 import { donorPhotos } from "./photos/bucket.ts";
 import { storeDonorPhoto, storeDonorPhotoPath } from "./photos/donor-photo-write.ts";
+import { handleYardOsApiRequest } from "./yard-os/route.ts";
 import { yardOsVinDecodeResponse } from "./yard-os/vin-decode.ts";
 import { handleMcpHttpRequest } from "./mcp/server.ts";
 import { MCP_ERROR_CODES, jsonRpcError, mcpResponseHeaders } from "./mcp/protocol.ts";
@@ -252,6 +253,12 @@ export default Api.make(
         const read = req.method === "GET" || req.method === "HEAD";
         const yardPhoto = read && path.startsWith("/api/yard-photos/");
         const yardOsVinDecode = req.method === "GET" && path === "/api/yard-os/vin-decode";
+
+        const yardOsApi =
+          (req.method === "GET" || req.method === "POST") &&
+          path.startsWith("/api/yard-os/") &&
+          !yardOsVinDecode;
+
         const mcpEndpoint = path === "/mcp";
         const status = read ? statusPath(path) : undefined;
         const catalog = read ? sitemapKind(path) : null;
@@ -272,6 +279,7 @@ export default Api.make(
           !yardPreviewSlug &&
           !yardPhoto &&
           !yardOsVinDecode &&
+          !yardOsApi &&
           !mcpEndpoint &&
           !ready &&
           !searching &&
@@ -296,6 +304,7 @@ export default Api.make(
             yardPreviewSlug ||
             yardPhoto ||
             yardOsVinDecode ||
+            yardOsApi ||
             mcpEndpoint ||
             catalog ||
             slug ||
@@ -313,6 +322,23 @@ export default Api.make(
 
         if (yardOsVinDecode)
           return yield* yardOsVinDecodeResponse(url.searchParams.get("vin")).pipe(
+            Effect.provide(database),
+            Effect.tapCause(reportFailure("api.read")),
+            Effect.catch(() =>
+              Effect.succeed(
+                HttpServerResponse.empty({
+                  status: 503,
+                  headers: {
+                    "cache-control": "private, no-store",
+                    "x-robots-tag": "noindex, nofollow",
+                  },
+                }),
+              ),
+            ),
+          );
+
+        if (yardOsApi)
+          return yield* handleYardOsApiRequest(url, account, donorPhotoBucket).pipe(
             Effect.provide(database),
             Effect.tapCause(reportFailure("api.read")),
             Effect.catch(() =>
