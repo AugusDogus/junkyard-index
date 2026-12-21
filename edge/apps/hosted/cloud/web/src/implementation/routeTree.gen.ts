@@ -21,6 +21,7 @@ import { Route as SettingsAccountRouteImport } from './routes/settings.account'
 import { Route as SettingsBillingRouteImport } from './routes/settings.billing'
 import { Route as SettingsNotificationsRouteImport } from './routes/settings.notifications'
 import { Route as SettingsSearchesRouteImport } from './routes/settings.searches'
+import { Route as YardPreviewSlugRouteImport } from './routes/yard-preview.$slug'
 import { Route as SavedSearchesIdEditRouteImport } from './routes/saved-searches.$id.edit'
 
 const SearchRoute = SearchRouteImport.update({
@@ -83,6 +84,11 @@ const SettingsSearchesRoute = SettingsSearchesRouteImport.update({
   path: '/settings/searches',
   getParentRoute: () => rootRouteImport,
 } as any)
+const YardPreviewSlugRoute = YardPreviewSlugRouteImport.update({
+  id: '/yard-preview/$slug',
+  path: '/yard-preview/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SavedSearchesIdEditRoute = SavedSearchesIdEditRouteImport.update({
   id: '/saved-searches/$id/edit',
   path: '/saved-searches/$id/edit',
@@ -101,6 +107,7 @@ export interface FileRoutesByFullPath {
   '/settings/billing': typeof SettingsBillingRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/searches': typeof SettingsSearchesRoute
+  '/yard-preview/$slug': typeof YardPreviewSlugRoute
   '/admin/': typeof AdminIndexRoute
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
@@ -116,6 +123,7 @@ export interface FileRoutesByTo {
   '/settings/billing': typeof SettingsBillingRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/searches': typeof SettingsSearchesRoute
+  '/yard-preview/$slug': typeof YardPreviewSlugRoute
   '/admin': typeof AdminIndexRoute
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
@@ -132,6 +140,7 @@ export interface FileRoutesById {
   '/settings/billing': typeof SettingsBillingRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/searches': typeof SettingsSearchesRoute
+  '/yard-preview/$slug': typeof YardPreviewSlugRoute
   '/admin/': typeof AdminIndexRoute
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
@@ -149,6 +158,7 @@ export interface FileRouteTypes {
     | '/settings/billing'
     | '/settings/notifications'
     | '/settings/searches'
+    | '/yard-preview/$slug'
     | '/admin/'
     | '/saved-searches/$id/edit'
   fileRoutesByTo: FileRoutesByTo
@@ -164,6 +174,7 @@ export interface FileRouteTypes {
     | '/settings/billing'
     | '/settings/notifications'
     | '/settings/searches'
+    | '/yard-preview/$slug'
     | '/admin'
     | '/saved-searches/$id/edit'
   id:
@@ -179,6 +190,7 @@ export interface FileRouteTypes {
     | '/settings/billing'
     | '/settings/notifications'
     | '/settings/searches'
+    | '/yard-preview/$slug'
     | '/admin/'
     | '/saved-searches/$id/edit'
   fileRoutesById: FileRoutesById
@@ -195,6 +207,7 @@ export interface RootRouteChildren {
   SettingsBillingRoute: typeof SettingsBillingRoute
   SettingsNotificationsRoute: typeof SettingsNotificationsRoute
   SettingsSearchesRoute: typeof SettingsSearchesRoute
+  YardPreviewSlugRoute: typeof YardPreviewSlugRoute
   AdminIndexRoute: typeof AdminIndexRoute
   SavedSearchesIdEditRoute: typeof SavedSearchesIdEditRoute
 }
@@ -285,6 +298,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsSearchesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/yard-preview/$slug': {
+      id: '/yard-preview/$slug'
+      path: '/yard-preview/$slug'
+      fullPath: '/yard-preview/$slug'
+      preLoaderRoute: typeof YardPreviewSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/saved-searches/$id/edit': {
       id: '/saved-searches/$id/edit'
       path: '/saved-searches/$id/edit'
@@ -307,6 +327,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsBillingRoute: SettingsBillingRoute,
   SettingsNotificationsRoute: SettingsNotificationsRoute,
   SettingsSearchesRoute: SettingsSearchesRoute,
+  YardPreviewSlugRoute: YardPreviewSlugRoute,
   AdminIndexRoute: AdminIndexRoute,
   SavedSearchesIdEditRoute: SavedSearchesIdEditRoute,
 }

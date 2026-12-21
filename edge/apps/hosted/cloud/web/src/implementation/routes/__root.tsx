@@ -59,6 +59,7 @@ function Document({ children }: { readonly children: ReactNode }) {
   const returnPath = location.pathname + (query ? "?" + query : "");
   const experimentsJson = JSON.stringify(initialExperiments).replaceAll("<", "\\u003c");
   const affiliateJson = JSON.stringify(initialAffiliate).replaceAll("<", "\\u003c");
+  const isStandalonePreview = location.pathname.startsWith("/yard-preview/");
 
   return (
     <html lang="en" suppressHydrationWarning>
@@ -80,21 +81,23 @@ function Document({ children }: { readonly children: ReactNode }) {
       </head>
       <body className="flex min-h-dvh flex-col">
         <ExperimentsProvider value={initialExperiments} affiliate={initialAffiliate}>
-          <PublicHeader
-            pathname={location.pathname}
-            returnPath={location.pathname.startsWith("/auth/") ? null : returnPath}
-            initialAccount={initialAccount}
-            onInternalIntent={(href) => {
-              void router.preloadRoute({ to: href });
-            }}
-            onInternalNavigate={(href) => {
-              void router.navigate({ href });
-            }}
-          />
-          <div id="main-content" tabIndex={-1} className="min-h-screen flex-1">
+          {!isStandalonePreview && (
+            <PublicHeader
+              pathname={location.pathname}
+              returnPath={location.pathname.startsWith("/auth/") ? null : returnPath}
+              initialAccount={initialAccount}
+              onInternalIntent={(href) => {
+                void router.preloadRoute({ to: href });
+              }}
+              onInternalNavigate={(href) => {
+                void router.navigate({ href });
+              }}
+            />
+          )}
+          <div id="main-content" tabIndex={-1} className="min-h-dvh flex-1">
             {children}
           </div>
-          <PublicFooter />
+          {!isStandalonePreview && <PublicFooter />}
         </ExperimentsProvider>
         <Scripts />
       </body>
