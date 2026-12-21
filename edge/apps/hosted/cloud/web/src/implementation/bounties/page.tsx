@@ -1318,6 +1318,14 @@ export function BountyBoardPage({
     board?.viewer.kind === "account" ? (board.viewer.pullerProfile?.payoutStatus ?? null) : null;
 
   useEffect(() => {
+    if (!initialState) {
+      void (async () => {
+        const updated = await loadBountyBoard("?status=open");
+
+        if (updated) setBoard(updated);
+      })();
+    }
+
     const params = new URLSearchParams(window.location.search);
     const connectParam = params.get("connect");
     const escrowParam = params.get("escrow");
@@ -1347,7 +1355,7 @@ export function BountyBoardPage({
     } else if (escrowParam === "cancelled") {
       setBanner("Escrow checkout was cancelled. You can retry funding anytime from your bounty.");
     }
-  }, [signedIn]);
+  }, [initialState, signedIn]);
 
   const reload = async (overrides?: {
     readonly status?: "open" | "in_progress" | "completed" | "all";
