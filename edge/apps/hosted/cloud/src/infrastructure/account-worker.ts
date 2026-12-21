@@ -16,6 +16,7 @@ import type { RpcCallError } from "alchemy/Rpc";
 import type { Effect } from "effect";
 
 import type { Contact, YardRequest } from "../forms/input.ts";
+import type { PartPullRequest, ProWaitlist, PullerApplication } from "../forms/demand-input.ts";
 import type { SerializedRequest, SerializedResponse } from "./rpc-http.ts";
 
 export type ViewerService = {
@@ -35,6 +36,21 @@ export type ViewerService = {
   readonly receiveContact: (input: typeof Contact.Type) => Effect.Effect<void, RpcCallError>;
   readonly receiveYard: (
     input: typeof YardRequest.Type,
+    cookie: string,
+    ip: string,
+  ) => Effect.Effect<string | null, RpcCallError>;
+  readonly receiveProWaitlist: (
+    input: typeof ProWaitlist.Type,
+    cookie: string,
+    ip: string,
+  ) => Effect.Effect<string | null, RpcCallError>;
+  readonly receivePartPullRequest: (
+    input: typeof PartPullRequest.Type,
+    cookie: string,
+    ip: string,
+  ) => Effect.Effect<string | null, RpcCallError>;
+  readonly receivePullerApplication: (
+    input: typeof PullerApplication.Type,
     cookie: string,
     ip: string,
   ) => Effect.Effect<string | null, RpcCallError>;
