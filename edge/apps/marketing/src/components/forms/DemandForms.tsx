@@ -8,6 +8,8 @@ const labelClass = "flex items-center gap-2 text-sm leading-none font-medium sel
 const controlClass =
   "placeholder:text-muted-foreground border-rule-strong focus-visible:outline-focus w-full min-w-0 rounded-md border bg-background px-3 text-base outline-none pointer-fine:md:text-sm disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-1";
 
+const selectClass = controlClass + " h-9 py-1 pr-8";
+
 const buttonClass =
   "board-step inline-flex h-10 items-center justify-center gap-2 rounded-md border px-4 py-2 text-sm font-medium outline-none focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-focus disabled:pointer-events-none disabled:opacity-50";
 
@@ -140,13 +142,8 @@ export function ProWaitlistForm({
             <label htmlFor="pro-role" className={labelClass}>
               How do you pull parts?
             </label>
-            <select
-              id="pro-role"
-              name="role"
-              defaultValue="parts_flipper"
-              className={controlClass + " h-9 py-1"}
-            >
-              <option value="parts_flipper">Parts flipper / eBay reseller</option>
+            <select id="pro-role" name="role" defaultValue="parts_flipper" className={selectClass}>
+              <option value="parts_flipper">Parts flipper / reseller</option>
               <option value="mobile_puller">Mobile puller / runner</option>
               <option value="auto_shop">Independent auto shop</option>
               <option value="enthusiast">Enthusiast / builder</option>
@@ -158,12 +155,7 @@ export function ProWaitlistForm({
             <label htmlFor="pro-price" className={labelClass}>
               Fair monthly price for Pro?
             </label>
-            <select
-              id="pro-price"
-              name="targetPrice"
-              defaultValue="39_mo"
-              className={controlClass + " h-9 py-1"}
-            >
+            <select id="pro-price" name="targetPrice" defaultValue="39_mo" className={selectClass}>
               <option value="29_mo">$29 / month</option>
               <option value="39_mo">$39 / month</option>
               <option value="49_mo">$49 / month</option>
@@ -180,19 +172,15 @@ export function ProWaitlistForm({
             id="pro-feature"
             name="topFeature"
             defaultValue="vin_filters"
-            className={controlClass + " h-9 py-1"}
+            className={selectClass}
           >
-            <option value="vin_filters">
-              VIN-decoded trim, drivetrain (AWD/4WD), engine & transmission filters
-            </option>
-            <option value="instant_alerts">
-              Instant arrival alerts (webhook, Discord, email as soon as yards publish)
-            </option>
-            <option value="bulk_watchlists">Bulk watchlists (50+ donor models at once)</option>
+            <option value="vin_filters">VIN spec filters (trim, AWD/4WD, engine, trans)</option>
+            <option value="instant_alerts">Instant arrival alerts (webhook, Discord, email)</option>
+            <option value="bulk_watchlists">Bulk watchlists (50+ donor models)</option>
             <option value="high_value_feed">
               Fresh high-value arrivals feed (2015+, Euro, 4WD)
             </option>
-            <option value="csv_export">CSV / JSON pull-list export with VIN and row</option>
+            <option value="csv_export">CSV / JSON pull-list export (VIN &amp; row)</option>
           </select>
         </div>
 

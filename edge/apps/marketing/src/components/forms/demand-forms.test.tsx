@@ -7,7 +7,7 @@ test("Pro waitlist form renders pricing and capability preferences", () => {
   expect(html).toContain('action="/api/pro-waitlist"');
   expect(html).toContain("$29 / month");
   expect(html).toContain("$39 / month");
-  expect(html).toContain("VIN-decoded trim, drivetrain (AWD/4WD)");
+  expect(html).toContain("VIN spec filters (trim, AWD/4WD, engine, trans)");
   expect(html).toContain("Request Pro Early Access");
 });
 
