@@ -135,6 +135,7 @@
 /* Buttons mirror the base-nova outline and default variants. */
 .saved-page button,
 .saved-dialog button,
+:is(.saved-page, .saved-dialog) a.saved-btn-secondary,
 .saved-dropdown > summary {
   display: inline-flex;
   align-items: center;
@@ -150,17 +151,26 @@
   font-size: 0.875rem;
   font-weight: 500;
   white-space: nowrap;
+  text-decoration: none;
   cursor: pointer;
   box-shadow: 0 1px 2px 0 oklch(0 0 0 / 0.04);
   transition:
     background-color 120ms ease,
     border-color 120ms ease;
 }
-:where(.dark) :is(.saved-page button, .saved-dialog button, .saved-dropdown > summary) {
+:where(.dark)
+  :is(
+    .saved-page button,
+    .saved-dialog button,
+    .saved-page a.saved-btn-secondary,
+    .saved-dialog a.saved-btn-secondary,
+    .saved-dropdown > summary
+  ) {
   border-color: var(--input);
   background: color-mix(in oklch, var(--input) 30%, var(--background));
 }
 :is(.saved-page, .saved-dialog) button:hover:not(:disabled),
+:is(.saved-page, .saved-dialog) a.saved-btn-secondary:hover,
 .saved-dropdown > summary:hover {
   background-color: var(--muted);
 }
@@ -284,6 +294,34 @@
   margin: 0;
   color: var(--muted-foreground);
   font-size: 0.875rem;
+}
+.saved-empty-card {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--card);
+  color: var(--card-foreground);
+  box-shadow: 0 1px 2px 0 oklch(0 0 0 / 0.04);
+}
+.saved-empty-card h3 {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+.saved-empty-card p {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+.saved-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
 }
 .saved-rows article {
   display: grid;
@@ -438,7 +476,8 @@
   :is(.saved-page, .saved-dialog) :is(input, select, textarea) {
     font-size: 16px;
   }
-  :is(.saved-page, .saved-dialog) :is(button, a.saved-btn-primary, input:not([type="checkbox"])),
+  :is(.saved-page, .saved-dialog)
+    :is(button, a.saved-btn-primary, a.saved-btn-secondary, input:not([type="checkbox"])),
   .saved-dropdown > summary {
     min-height: 44px;
   }

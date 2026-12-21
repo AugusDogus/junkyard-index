@@ -455,12 +455,31 @@ export function GuestSearch({
       {subscriptionNotice && (
         <div
           role="status"
-          className="bg-card text-card-foreground mb-4 flex items-center justify-between gap-4 rounded-xl border px-4 py-3 text-sm"
+          className="guest-subscription-notice bg-card text-card-foreground mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm"
         >
-          <span>Subscription active — full results and filters are unlocked.</span>
-          <button type="button" onClick={() => setSubscriptionNotice(false)} className="guest-link">
-            Dismiss
-          </button>
+          <div className="flex flex-col gap-0.5">
+            <p className="font-medium">
+              Subscription active. Full results, filters, and saved searches are unlocked.
+            </p>
+            <p className="text-muted-foreground text-xs">
+              Save your first search to track arrivals
+              {viewer === "full" ? " and turn on email or Discord alerts." : "."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSubscriptionNotice(false)}
+              className="guest-link"
+            >
+              Dismiss
+            </button>
+            {accountSave && (
+              <a href={accountSave} className="guest-btn-primary">
+                Save first search
+              </a>
+            )}
+          </div>
         </div>
       )}
       {model && params.get("saveSearch") === "1" && (

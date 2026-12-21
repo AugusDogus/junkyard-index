@@ -18,7 +18,8 @@
     .guest-card-actions,
     .guest-upgrade,
     .guest-inline-alert,
-    .guest-empty-actions
+    .guest-empty-actions,
+    .guest-subscription-notice
   )
   a,
 .guest-location-dialog
@@ -57,7 +58,8 @@
     .guest-card-actions,
     .guest-upgrade,
     .guest-inline-alert,
-    .guest-empty-actions
+    .guest-empty-actions,
+    .guest-subscription-notice
   )
   a,
 :where(.dark)

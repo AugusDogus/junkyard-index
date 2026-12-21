@@ -771,9 +771,26 @@ export function BillingSettingsPage({ initialLoad }: { readonly initialLoad?: Se
           </p>
           <div className="mt-5 flex flex-wrap gap-3">
             {load.state.billing === "none" && (
-              <a href="/pricing" className={primaryBtnClass}>
-                Compare plans
-              </a>
+              <>
+                <a
+                  href="/pricing"
+                  className={secondaryBtnClass}
+                  data-pricing-source="search_upgrade"
+                  data-pricing-location="upgrade_card"
+                  data-pricing-tier="lite"
+                >
+                  Compare plans
+                </a>
+                <a
+                  href="/subscribe?tier=full&interval=annual"
+                  className={primaryBtnClass}
+                  data-pricing-source="search_upgrade"
+                  data-pricing-location="upgrade_card"
+                  data-pricing-tier="full"
+                >
+                  Start 7-day free trial
+                </a>
+              </>
             )}
             {load.state.billing === "unavailable" && (
               <button type="button" onClick={() => void refresh()} className={secondaryBtnClass}>

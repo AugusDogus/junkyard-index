@@ -130,7 +130,7 @@ export async function verifyStripeWorker(port: string, cookie: string) {
   };
 
   const before = await review();
-  assert.ok(before.includes("Continue to Stripe checkout"));
+  assert.ok(before.includes("Start 7-day free trial"));
   assert.ok(!before.includes("Continue to Polar checkout"));
   assert.match(before, /type="checkbox"[^>]+required/u);
   const checkout = root + "/api/dashboard/billing-checkout";
@@ -168,7 +168,7 @@ export async function verifyStripeWorker(port: string, cookie: string) {
   assert.equal(await overview(), "active-full");
   const after = await review();
   assert.ok(after.includes("Manage Subscription"));
-  assert.ok(!after.includes("Continue to Stripe checkout"));
+  assert.ok(!after.includes("Start 7-day free trial"));
   assert.equal((await fetch(checkout, post)).status, 503);
   await verifyBillingSettings(root, headers, "active-full", "https://billing.stripe.com/fixture");
 
