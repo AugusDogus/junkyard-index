@@ -260,7 +260,7 @@ function startDeferredPostHogSession(token: string, host: string | undefined, se
             maskTextSelector: "[data-ph-mask]",
           },
           disable_surveys: true,
-          advanced_disable_flags: true,
+          advanced_disable_feature_flags: true,
           respect_dnt: true,
         });
 
