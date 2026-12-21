@@ -1,3 +1,4 @@
+import { buttonVariants } from "@junkyard-index/marketing/ui/button";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import {
   LocationSettingsCard,
@@ -84,12 +85,34 @@ export function AccountSavedSearches({
     );
   }
 
+  const checkoutSuccess = params.get("checkout") === "success";
+
   return (
     <SettingsShell
       active="/settings/searches"
       title="Searches"
       description="Keep track of the vehicles you’re looking for, including those that haven’t arrived yet."
     >
+      {checkoutSuccess && (
+        <div
+          role="status"
+          className="bg-card text-card-foreground flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm shadow-xs"
+        >
+          <div className="flex flex-col gap-0.5">
+            <p className="font-medium">
+              Subscription active. Full results, filters, and saved searches are unlocked.
+            </p>
+            <p className="text-muted-foreground text-xs">
+              {model.tier === "full"
+                ? "Create your first saved search below to turn on daily email or Discord arrival alerts."
+                : "Create your first saved search below to keep your filters between visits."}
+            </p>
+          </div>
+          <a href="/search?advanced=1" className={buttonVariants({ size: "sm" })}>
+            Create first search
+          </a>
+        </div>
+      )}
       <div className="saved-page !m-0 !max-w-none !p-0">
         <SavedRows model={model} client={client} />
       </div>

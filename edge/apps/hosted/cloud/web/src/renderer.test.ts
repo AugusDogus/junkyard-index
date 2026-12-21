@@ -654,4 +654,28 @@ test("free-tier /settings/searches empty state surfaces trial CTA instead of loc
   expect(html).toContain('href="/subscribe?tier=full&amp;interval=annual"');
   expect(html).toContain('href="/pricing"');
   expect(html).not.toContain('href="/search?advanced=1"');
+
+  const fullSavedHeader = encodeURIComponent(
+    JSON.stringify({
+      owner: "candidate",
+      tier: "full",
+      discordReady: false,
+      searches: [],
+    }),
+  );
+
+  const checkoutRes = await server.fetch(
+    new Request("https://example.test/settings/searches?checkout=success", {
+      headers: {
+        "user-agent": "Mozilla/5.0",
+        "x-jyi-saved-searches": fullSavedHeader,
+      },
+    }),
+    { context: { apiFetch: noApiFetch } },
+  );
+
+  const checkoutHtml = await checkoutRes.text();
+  expect(checkoutRes.status).toBe(200);
+  expect(checkoutHtml).toContain("Subscription active.");
+  expect(checkoutHtml).toContain("Create first search");
 });
