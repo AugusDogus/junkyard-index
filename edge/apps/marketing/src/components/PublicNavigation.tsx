@@ -35,6 +35,8 @@ const groups = [
     label: "Service",
     links: [
       ["/pricing", "Pricing"],
+      ["/pro", "Pro for Flippers"],
+      ["/parts-puller", "Parts Puller"],
       ["/request-yard", "Request a Yard"],
       ["/contact", "Contact"],
       ["https://github.com/AugusDogus/junkyard-index", "GitHub"],
