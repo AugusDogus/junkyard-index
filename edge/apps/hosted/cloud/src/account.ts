@@ -16,6 +16,11 @@ import { handleLiveAuthRequest, liveAuthConfig } from "./account/auth-handler.ts
 import { unsubscribe } from "./subscriptions/unsubscribe.ts";
 import { createHmac } from "node:crypto";
 import { receiveContact, receiveYard } from "./forms/inbox.ts";
+import {
+  receivePartPullRequest,
+  receiveProWaitlist,
+  receivePullerApplication,
+} from "./forms/demand-inbox.ts";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
 import { RpcCallError } from "alchemy/Rpc";
@@ -201,6 +206,51 @@ export default Account.make(
         }).pipe(
           Effect.provide(database),
           Effect.mapError(() => unavailable("receiveYard")),
+        ),
+      receiveProWaitlist: (input, cookie, ip) =>
+        Effect.gen(function* () {
+          const secret = yield* signer;
+          const userId = cookie ? yield* accountSession(cookie, secret) : null;
+
+          const rateKey = createHmac("sha256", Redacted.value(secret))
+            .update("pro-waitlist:")
+            .update(ip)
+            .digest("hex");
+
+          return yield* receiveProWaitlist(input, userId, rateKey);
+        }).pipe(
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("receiveProWaitlist")),
+        ),
+      receivePartPullRequest: (input, cookie, ip) =>
+        Effect.gen(function* () {
+          const secret = yield* signer;
+          const userId = cookie ? yield* accountSession(cookie, secret) : null;
+
+          const rateKey = createHmac("sha256", Redacted.value(secret))
+            .update("part-pull-request:")
+            .update(ip)
+            .digest("hex");
+
+          return yield* receivePartPullRequest(input, userId, rateKey);
+        }).pipe(
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("receivePartPullRequest")),
+        ),
+      receivePullerApplication: (input, cookie, ip) =>
+        Effect.gen(function* () {
+          const secret = yield* signer;
+          const userId = cookie ? yield* accountSession(cookie, secret) : null;
+
+          const rateKey = createHmac("sha256", Redacted.value(secret))
+            .update("puller-signup:")
+            .update(ip)
+            .digest("hex");
+
+          return yield* receivePullerApplication(input, userId, rateKey);
+        }).pipe(
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("receivePullerApplication")),
         ),
       viewer: (cookie) =>
         signer.pipe(

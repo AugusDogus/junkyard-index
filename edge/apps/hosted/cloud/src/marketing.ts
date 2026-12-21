@@ -81,6 +81,8 @@ class AssetUnavailable extends Schema.TaggedError<AssetUnavailable>()("AssetUnav
 const documents = new Set([
   "/home",
   "/pricing",
+  "/pro",
+  "/parts-puller",
   "/map",
   "/privacy",
   "/terms",
@@ -444,6 +446,9 @@ const serve = Effect.fnUntraced(function* (
         route === "/api/dashboard/billing-overview" ||
         route === "/api/contact" ||
         route === "/api/request-yard" ||
+        route === "/api/pro-waitlist" ||
+        route === "/api/part-pull-request" ||
+        route === "/api/puller-signup" ||
         route === "/api/forms/email" ||
         route === "/unsubscribe" ||
         route === "/api/unsubscribe" ||
@@ -494,7 +499,14 @@ const serve = Effect.fnUntraced(function* (
 
   if (path === "/api/dashboard/saved-searches") return yield* savedSearchResponse(account);
 
-  if (path === "/api/contact" || path === "/api/request-yard" || path === "/api/forms/email")
+  if (
+    path === "/api/contact" ||
+    path === "/api/request-yard" ||
+    path === "/api/pro-waitlist" ||
+    path === "/api/part-pull-request" ||
+    path === "/api/puller-signup" ||
+    path === "/api/forms/email"
+  )
     return yield* formResponse(path, account, productionWrites);
 
   if (path === "/unsubscribe" || path === "/api/unsubscribe" || path === "/api/unsubscribe-all") {

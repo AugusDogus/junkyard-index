@@ -56,6 +56,36 @@ export type OpsWebhookInput =
       };
     }
   | {
+      readonly event: "form.pro_waitlist";
+      readonly key: string;
+      readonly data: {
+        readonly requestId: string;
+        readonly role: string;
+        readonly targetPrice: string;
+        readonly topFeature: string;
+      };
+    }
+  | {
+      readonly event: "form.part_pull_request";
+      readonly key: string;
+      readonly data: {
+        readonly requestId: string;
+        readonly vehicleSummary: string;
+        readonly destinationZip: string;
+        readonly budgetRange: string;
+      };
+    }
+  | {
+      readonly event: "form.puller_signup";
+      readonly key: string;
+      readonly data: {
+        readonly requestId: string;
+        readonly metroArea: string;
+        readonly homeZip: string;
+        readonly canShip: boolean;
+      };
+    }
+  | {
       readonly event: "mail.inbound";
       readonly key: string;
       readonly data: {

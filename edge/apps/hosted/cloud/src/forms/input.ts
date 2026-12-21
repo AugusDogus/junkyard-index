@@ -4,7 +4,7 @@ import { Schema, SchemaIssue } from "effect";
 const emailPattern =
   /^(?!\.)(?!.*\.\.)([A-Za-z0-9_'+\-.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/u;
 
-const email = Schema.isPattern(emailPattern, { message: "Invalid email address" });
+export const email = Schema.isPattern(emailPattern, { message: "Invalid email address" });
 
 export const Contact = Schema.Struct({
   name: Schema.String.check(
