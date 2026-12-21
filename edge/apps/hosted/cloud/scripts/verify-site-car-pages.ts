@@ -46,8 +46,8 @@ const verify = Effect.gen(function* () {
   const civic = catalog.pages.find((p) => p.make.slug === "honda");
   assert.equal(civic?.model.count, 20);
   assert.equal(civic?.yards[0]?.publishedAt, 202);
-  assert.equal(civic?.yards[0]?.checkUnknown, true);
-  assert.equal(civic?.yards[0]?.checkedAt, null);
+  assert.equal(civic?.yards[0]?.checkUnknown, false);
+  assert.equal(civic?.yards[0]?.checkedAt, 202);
   assert.equal(catalog.routes.retired["/cars/ford/retired"], "/cars/ford/focus");
   yield* clock.adjust(36 * 3_600_000);
   assert.equal((yield* read).modelCatalog, native.modelCatalog);
@@ -59,11 +59,21 @@ const verify = Effect.gen(function* () {
     202 + 36 * 3_600_000 + 1,
   );
 
+  // Stale legacy yard_page_context checks do not downgrade a fresher crawl_publication,
+  // while a newer context check timestamp is still preserved.
   yield* sql`UPDATE inventory.yard_page_context SET context=jsonb_set(context,'{yard,check}','{"at":98}')`;
+
+  const fresh = yield* Schema.decodeUnknownEffect(modelInput)((yield* read).modelCatalog);
+
+  assert.ok(fresh.pages.every((p) => p.yards[0]?.checkedAt === 202 && !p.yards[0]?.checkUnknown));
+
+  yield* sql`UPDATE inventory.yard_page_context SET context=jsonb_set(context,'{yard,check}','{"at":250}')`;
 
   const retained = yield* Schema.decodeUnknownEffect(modelInput)((yield* read).modelCatalog);
 
-  assert.ok(retained.pages.every((p) => p.yards[0]?.checkedAt === 98 && !p.yards[0]?.checkUnknown));
+  assert.ok(
+    retained.pages.every((p) => p.yards[0]?.checkedAt === 250 && !p.yards[0]?.checkUnknown),
+  );
 
   yield* sql`UPDATE inventory.yard SET operator='Test Group' WHERE source='aero' AND code='yard'`;
   yield* sql`INSERT INTO inventory.yard(source,code,name,city,state,operator,updated_at)

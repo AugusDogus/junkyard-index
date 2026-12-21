@@ -18,19 +18,37 @@ export const readSiteYards = Effect.fnUntraced(function* (hidden: readonly strin
         SELECT v.source,v.location_code,count(*)::int AS count
         FROM inventory.vehicle v WHERE v.missing_since_at IS NULL AND ${allowed}
         GROUP BY v.source,v.location_code
+      ),
+      yard_pub AS (
+        SELECT source,yard,max(committed_at)::bigint AS checked_at
+        FROM inventory.crawl_publication
+        WHERE committed_at IS NOT NULL
+        GROUP BY source,yard
+      ),
+      source_pub AS (
+        SELECT DISTINCT source FROM yard_pub
       )
       SELECT live.source,live.location_code AS code,sample.location_name AS name,
         sample.location_city AS city,sample.state_abbr AS state,sample.lat,sample.lng,
-        coalesce(nullif(c.context #> '{yard,check}', 'null'::jsonb),
-          CASE WHEN p.source IS NOT NULL THEN '{"at":null}'::jsonb END) AS check,
+        CASE
+          WHEN yp.checked_at IS NOT NULL OR nullif(c.context #> '{yard,check}', 'null'::jsonb) IS NOT NULL THEN
+            jsonb_build_object(
+              'at',
+              GREATEST(
+                yp.checked_at,
+                NULLIF(c.context #>> '{yard,check,at}', '')::bigint
+              )
+            )
+          WHEN sp.source IS NOT NULL THEN '{"at":null}'::jsonb
+        END AS check,
         live.count,sample.details_url AS "inventoryUrl",y.email,
         CASE WHEN y.code IS NOT NULL THEN jsonb_build_object('name',y.name,'city',y.city,'state',y.state,'operator',y.operator,
           'address',y.address,'postalCode',y.postal_code,'lat',y.lat,'lng',y.lng,
           'websiteUrl',y.website_url,'phone',y.phone) END AS metadata
       FROM live LEFT JOIN inventory.yard y ON (y.source,y.code)=(live.source,live.location_code)
-      LEFT JOIN inventory.yard_page_context c ON (c.source,c.code)=(live.source,live.location_code)
-      LEFT JOIN (SELECT DISTINCT source FROM inventory.crawl_publication WHERE committed_at IS NOT NULL) p
-        ON p.source=live.source
+      LEFT JOIN inventory.current_yard_context c ON (c.source,c.code)=(live.source,live.location_code)
+      LEFT JOIN yard_pub yp ON (yp.source,yp.yard)=(live.source,live.location_code)
+      LEFT JOIN source_pub sp ON sp.source=live.source
       CROSS JOIN LATERAL (
         SELECT v.location_name,v.location_city,v.state_abbr,v.lat,v.lng,v.details_url
         FROM inventory.vehicle v WHERE (v.source,v.location_code)=(live.source,live.location_code)
