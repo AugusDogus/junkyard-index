@@ -1,6 +1,9 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { createIngestionContainerHandler } from "../ingestion-container/server";
 import { CONTAINER_ONLY_SOURCES } from "./container-only-sources";
+import { installWorkerFetchShim } from "./fetch-shim";
+
+installWorkerFetchShim();
 
 type WorkerEnvBindings = Record<string, string | undefined>;
 
