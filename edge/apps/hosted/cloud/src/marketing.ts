@@ -36,6 +36,7 @@ import { savedSearchResponse } from "./account/saved-searches/route.ts";
 import type { BillingOverview } from "./subscriptions/billing-overview.ts";
 import { unsubscribeResponse } from "./subscriptions/unsubscribe-route.ts";
 import { formResponse } from "./forms/route.ts";
+import { bountyApiResponse, bountyProofUploadResponse } from "./bounties/route.ts";
 import { buyerTelemetryResponse } from "./telemetry/posthog.ts";
 import { buyerTelemetry, telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
@@ -457,6 +458,8 @@ const serve = Effect.fnUntraced(function* (
         route === "/api/pro-waitlist" ||
         route === "/api/part-pull-request" ||
         route === "/api/puller-signup" ||
+        route === "/api/bounties" ||
+        route === "/api/bounties/proof-photo" ||
         route === "/api/forms/email" ||
         route === "/unsubscribe" ||
         route === "/api/unsubscribe" ||
@@ -507,6 +510,11 @@ const serve = Effect.fnUntraced(function* (
 
   if (path === "/api/dashboard/saved-searches") return yield* savedSearchResponse(account);
 
+  if (path === "/api/bounties") return yield* bountyApiResponse(account, interactiveWrites);
+
+  if (path === "/api/bounties/proof-photo")
+    return yield* bountyProofUploadResponse(account, api, interactiveWrites);
+
   if (
     path === "/api/contact" ||
     path === "/api/request-yard" ||
@@ -538,6 +546,8 @@ const serve = Effect.fnUntraced(function* (
   const route = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
 
   if (path !== route && !path.startsWith("//")) return redirect(route + url.search);
+
+  if (route === "/parts-puller") return redirect("/bounties" + url.search);
 
   if (statusPath(path))
     return yield* api
@@ -929,9 +939,38 @@ const serve = Effect.fnUntraced(function* (
 
   const isYardOsRoute = path === "/yard-os" || path === "/yard-os/demo";
 
+  let preloadedBountiesBody: string | undefined;
+
+  if (path === "/bounties" && request.method === "GET") {
+    const cookie = sessionCookie(request.headers.cookie) ?? "";
+    const statusParam = url.searchParams.get("status");
+
+    const status =
+      statusParam === "open" ||
+      statusParam === "in_progress" ||
+      statusParam === "completed" ||
+      statusParam === "all"
+        ? statusParam
+        : "open";
+
+    const loaded = yield* account
+      .readBountyBoard(cookie, {
+        status,
+        state: url.searchParams.get("state")?.trim() || undefined,
+        make: url.searchParams.get("make")?.trim() || undefined,
+        q: url.searchParams.get("q")?.trim() || undefined,
+        mine: url.searchParams.get("mine") === "1",
+      })
+      .pipe(Effect.option);
+
+    if (Option.isSome(loaded) && loaded.value.ok)
+      preloadedBountiesBody = JSON.stringify(loaded.value.state);
+  }
+
   if (
     path === "/search" ||
     isYardOsRoute ||
+    path === "/bounties" ||
     subscribe ||
     auth ||
     savedPage ||
@@ -1050,6 +1089,7 @@ const serve = Effect.fnUntraced(function* (
         adminJson: preloadedAdminBody,
         personalInviteJson: preloadedPersonalInviteBody,
         yardPreviewJson: preloadedYardPreviewBody,
+        bountiesJson: preloadedBountiesBody,
       },
     );
 
@@ -1383,6 +1423,7 @@ export default Marketing.make(
           url.pathname === "/search" ||
           url.pathname === "/yard-os" ||
           url.pathname === "/yard-os/demo" ||
+          url.pathname === "/bounties" ||
           url.pathname === "/subscribe" ||
           url.pathname.startsWith("/settings") ||
           url.pathname.startsWith("/saved-searches/") ||

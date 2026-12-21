@@ -1,4 +1,9 @@
 import { mutateAdminDashboard, readAdminDashboard } from "./account/admin-service.ts";
+import {
+  authorizeBountyProofUpload,
+  readBountyBoard,
+  writeBountyBoard,
+} from "./bounties/service.ts";
 import { readPersonalInviteProfile } from "./account/personal-invite.ts";
 import { readMapPreference } from "./account/map-preference.ts";
 import { readSavedSearches, writeSavedSearch } from "./account/saved-searches/service.ts";
@@ -385,6 +390,27 @@ export default Account.make(
           Effect.provide(database),
           Effect.tapCause(reportFailure("account.readPersonalInvite")),
           Effect.mapError(() => unavailable("readPersonalInvite")),
+        ),
+      readBountyBoard: (cookie, filter) =>
+        signer.pipe(
+          Effect.flatMap((secret) => readBountyBoard(cookie, filter, secret)),
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.readBountyBoard")),
+          Effect.mapError(() => unavailable("readBountyBoard")),
+        ),
+      writeBountyBoard: (cookie, command) =>
+        signer.pipe(
+          Effect.flatMap((secret) => writeBountyBoard(cookie, command, secret)),
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.writeBountyBoard")),
+          Effect.mapError(() => unavailable("writeBountyBoard")),
+        ),
+      canUploadBountyProof: (cookie, bountyId) =>
+        signer.pipe(
+          Effect.flatMap((secret) => authorizeBountyProofUpload(cookie, bountyId, secret)),
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.canUploadBountyProof")),
+          Effect.mapError(() => unavailable("canUploadBountyProof")),
         ),
     });
   }),

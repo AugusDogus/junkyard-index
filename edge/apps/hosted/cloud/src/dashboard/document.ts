@@ -15,6 +15,7 @@ export type DocumentPreloads = {
   readonly adminJson?: string | undefined;
   readonly personalInviteJson?: string | undefined;
   readonly yardPreviewJson?: string | undefined;
+  readonly bountiesJson?: string | undefined;
 };
 
 type HeldRead = DocumentRead & { dup?: () => HeldRead; [Symbol.dispose]?: () => void };
@@ -24,9 +25,10 @@ const searchPagePath = "/api/dashboard/search";
 const adminPath = "/api/dashboard/admin";
 const personalInvitePath = "/api/dashboard/personal-invite";
 const yardPreviewPath = "/api/dashboard/yard-preview";
+const bountiesPath = "/api/bounties";
 
 // SSR can request the parameter-free browse snapshot and, for eligible visits,
-// the edge-preloaded initial search, admin, personal invite, or yard preview payload.
+// the edge-preloaded initial search, admin, personal invite, yard preview, or bounties payload.
 export function readDocumentApi(
   origin: string,
   read: () => Promise<Response>,
@@ -34,6 +36,7 @@ export function readDocumentApi(
   readAdmin?: () => Promise<Response>,
   readPersonalInvite?: () => Promise<Response>,
   readYardPreview?: () => Promise<Response>,
+  readBounties?: () => Promise<Response>,
 ): DocumentRead {
   return (input, { method }) => {
     const target = URL.parse(input, origin);
@@ -59,6 +62,8 @@ export function readDocumentApi(
 
     if (target.pathname === yardPreviewPath && !target.search && readYardPreview)
       return readYardPreview();
+
+    if (target.pathname === bountiesPath && readBounties) return readBounties();
 
     return Promise.resolve(new Response(null, { status: 404 }));
   };
@@ -178,6 +183,15 @@ export async function renderBufferedDocument(
       ? () =>
           Promise.resolve(
             new Response(preloads.yardPreviewJson, {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          )
+      : undefined,
+    preloads.bountiesJson !== undefined
+      ? () =>
+          Promise.resolve(
+            new Response(preloads.bountiesJson, {
               status: 200,
               headers: { "content-type": "application/json" },
             }),

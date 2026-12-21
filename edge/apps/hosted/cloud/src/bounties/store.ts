@@ -1,0 +1,916 @@
+import {
+  calculateBountyFees,
+  canTransitionBounty,
+  DEFAULT_PLATFORM_FEE_BPS,
+  type BountyBoardState,
+  type BountyCommand,
+  type BountyDonorMatch,
+  type BountyOfferSummary,
+  type BountyStatus,
+  type BountySummary,
+  type DeliveryPreference,
+  type EscrowStatus,
+  type OfferStatus,
+  type PayoutStatus,
+  type PullerProfileSummary,
+} from "@junkyard-index/hosted-cloud-web/bounties";
+import { milesBetween } from "@junkyard-index/inventory/distance";
+import { Effect, Option, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+
+export class BountyProblem extends Schema.TaggedError<BountyProblem>()("BountyProblem", {
+  status: Schema.Literals([400, 401, 403, 404, 409, 503]),
+  message: Schema.String,
+}) {}
+
+export interface BountyListFilter {
+  readonly status?: "open" | "in_progress" | "completed" | "all" | undefined;
+  readonly state?: string | undefined;
+  readonly make?: string | undefined;
+  readonly q?: string | undefined;
+  readonly lat?: number | undefined;
+  readonly lng?: number | undefined;
+  readonly radiusMiles?: number | undefined;
+  readonly mine?: boolean | undefined;
+}
+
+interface ZipGeo {
+  readonly city: string | null;
+  readonly stateAbbr: string | null;
+  readonly lat: number;
+  readonly lng: number;
+}
+
+const ZipLookupResponse = Schema.Struct({
+  places: Schema.NonEmptyArray(
+    Schema.Struct({
+      latitude: Schema.NumberFromString.check(Schema.isBetween({ minimum: -90, maximum: 90 })),
+      longitude: Schema.NumberFromString.check(Schema.isBetween({ minimum: -180, maximum: 180 })),
+      "place name": Schema.optionalKey(Schema.String),
+      "state abbreviation": Schema.optionalKey(Schema.String),
+    }),
+  ),
+});
+
+export type ZipGeoLookup = (zip: string) => Effect.Effect<ZipGeo | null>;
+
+const lookupZipGeo: ZipGeoLookup = (zip) =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      const response = await fetch("https://api.zippopotam.us/us/" + zip, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+        redirect: "manual",
+        headers: { accept: "application/json" },
+      });
+
+      if (!response.ok) return null;
+
+      return response.json();
+    },
+    catch: () => null,
+  }).pipe(
+    Effect.map((body) => {
+      const parsed = Schema.decodeUnknownOption(ZipLookupResponse)(body);
+
+      if (Option.isNone(parsed)) return null;
+      const [place] = parsed.value.places;
+
+      return {
+        city: place["place name"]?.trim() || null,
+        stateAbbr: place["state abbreviation"]?.trim().toUpperCase() || null,
+        lat: place.latitude,
+        lng: place.longitude,
+      };
+    }),
+    Effect.orElseSucceed(() => null),
+  );
+
+const BountyRow = Schema.Struct({
+  id: Schema.String,
+  buyer_user_id: Schema.String,
+  buyer_display_name: Schema.String,
+  status: Schema.Literals(["open", "claimed", "pulled", "shipped", "completed", "cancelled"]),
+  part_name: Schema.String,
+  part_number: Schema.NullOr(Schema.String),
+  year_min: Schema.Int,
+  year_max: Schema.Int,
+  make: Schema.String,
+  model: Schema.String,
+  trim: Schema.NullOr(Schema.String),
+  color: Schema.NullOr(Schema.String),
+  reference_vin: Schema.NullOr(Schema.String),
+  preferred_yard: Schema.NullOr(Schema.String),
+  notes: Schema.NullOr(Schema.String),
+  destination_zip: Schema.String,
+  destination_city: Schema.NullOr(Schema.String),
+  destination_state: Schema.NullOr(Schema.String),
+  destination_lat: Schema.NullOr(Schema.Number),
+  destination_lng: Schema.NullOr(Schema.Number),
+  delivery_preference: Schema.Literals(["ship_to_me", "local_pickup", "either"]),
+  bounty_cents: Schema.Int,
+  shipping_cents: Schema.Int,
+  platform_fee_bps: Schema.Int,
+  platform_fee_cents: Schema.Int,
+  escrow_status: Schema.Literals([
+    "unfunded",
+    "checkout_pending",
+    "funded_held",
+    "ready_for_payout",
+    "payout_released",
+    "refunded",
+  ]),
+  claimed_by_user_id: Schema.NullOr(Schema.String),
+  claimed_by_name: Schema.NullOr(Schema.String),
+  proof_photo_url: Schema.NullOr(Schema.String),
+  proof_notes: Schema.NullOr(Schema.String),
+  shipping_carrier: Schema.NullOr(Schema.String),
+  tracking_number: Schema.NullOr(Schema.String),
+  created_at: Schema.String,
+  claimed_at: Schema.NullOr(Schema.String),
+  pulled_at: Schema.NullOr(Schema.String),
+  shipped_at: Schema.NullOr(Schema.String),
+  completed_at: Schema.NullOr(Schema.String),
+});
+
+const OfferRow = Schema.Struct({
+  id: Schema.String,
+  bounty_id: Schema.String,
+  puller_user_id: Schema.String,
+  puller_display_name: Schema.String,
+  offer_cents: Schema.Int,
+  shipping_cents: Schema.Int,
+  yard_name: Schema.String,
+  eta_days: Schema.Int,
+  message: Schema.NullOr(Schema.String),
+  status: Schema.Literals(["pending", "accepted", "declined", "withdrawn"]),
+  created_at: Schema.String,
+});
+
+const PullerProfileRow = Schema.Struct({
+  display_name: Schema.String,
+  home_zip: Schema.String,
+  metro_area: Schema.String,
+  state_abbr: Schema.NullOr(Schema.String),
+  frequent_yards: Schema.String,
+  can_ship: Schema.Boolean,
+  specialties: Schema.NullOr(Schema.String),
+  payout_status: Schema.Literals(["not_started", "pending", "enabled", "restricted"]),
+});
+
+const DonorRow = Schema.Struct({
+  vin: Schema.String,
+  year: Schema.Int,
+  make: Schema.String,
+  model: Schema.String,
+  trim: Schema.NullOr(Schema.String),
+  location_name: Schema.String,
+  location_city: Schema.String,
+  state_abbr: Schema.String,
+  row: Schema.NullOr(Schema.String),
+  section: Schema.NullOr(Schema.String),
+  lat: Schema.NullOr(Schema.Number),
+  lng: Schema.NullOr(Schema.Number),
+  arrival_date: Schema.NullOr(Schema.String),
+  image_url: Schema.NullOr(Schema.String),
+});
+
+const CountRow = Schema.Struct({
+  open: Schema.Int,
+  in_progress: Schema.Int,
+  completed: Schema.Int,
+  total_vehicles: Schema.Int,
+});
+
+const optionalText = (value: string | undefined): string | null => {
+  const trimmed = value?.trim();
+
+  return trimmed ? trimmed : null;
+};
+
+const normalizeVin = (value: string | undefined): string | null => {
+  const trimmed = value?.trim().toUpperCase();
+
+  return trimmed ? trimmed : null;
+};
+
+const findMatchingDonors = Effect.fnUntraced(function* (
+  bounty: typeof BountyRow.Type,
+  origin: { readonly lat: number; readonly lng: number } | null,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const makeLower = bounty.make.trim().toLocaleLowerCase("en-US");
+  const modelToken = bounty.model.trim().toLocaleLowerCase("en-US").split(/\s+/u)[0] ?? "";
+  const modelPattern = modelToken ? `%${modelToken}%` : "%";
+
+  const [countRow] = yield* Schema.decodeUnknownEffect(
+    Schema.Array(Schema.Struct({ cnt: Schema.Int })),
+  )(
+    yield* sql`SELECT count(*)::int AS cnt
+      FROM search.vehicle
+      WHERE year BETWEEN ${bounty.year_min} AND ${bounty.year_max}
+        AND make_aliases @> ARRAY[${makeLower}]::text[]
+        AND lower(card->>'model') LIKE ${modelPattern}
+        AND (card->>'isMissing')::boolean IS NOT TRUE`,
+  );
+
+  const count = countRow?.cnt ?? 0;
+
+  const emptyDonors: readonly BountyDonorMatch[] = [];
+
+  if (count === 0) return { count: 0, donors: emptyDonors };
+
+  const ref =
+    origin ??
+    (bounty.destination_lat !== null && bounty.destination_lng !== null
+      ? { lat: bounty.destination_lat, lng: bounty.destination_lng }
+      : null);
+
+  const order = ref
+    ? sql`((card #>> '{_geoloc,lat}')::float8 - ${ref.lat}) * ((card #>> '{_geoloc,lat}')::float8 - ${ref.lat})
+        + ((card #>> '{_geoloc,lng}')::float8 - ${ref.lng}) * ((card #>> '{_geoloc,lng}')::float8 - ${ref.lng}) ASC,
+        arrival_ts DESC`
+    : sql`known DESC, arrival_ts DESC, vin`;
+
+  const rows = yield* Schema.decodeUnknownEffect(Schema.Array(DonorRow))(
+    yield* sql`SELECT
+        vin,
+        year,
+        make,
+        coalesce(card->>'model', '') AS model,
+        card->>'trim' AS trim,
+        coalesce(card->>'locationName', '') AS location_name,
+        coalesce(card->>'locationCity', '') AS location_city,
+        coalesce(card->>'stateAbbr', '') AS state_abbr,
+        card->>'row' AS row,
+        card->>'section' AS section,
+        (card #>> '{_geoloc,lat}')::float8 AS lat,
+        (card #>> '{_geoloc,lng}')::float8 AS lng,
+        card #>> '{arrivalDate,date}' AS arrival_date,
+        card->>'imageUrl' AS image_url
+      FROM search.vehicle
+      WHERE year BETWEEN ${bounty.year_min} AND ${bounty.year_max}
+        AND make_aliases @> ARRAY[${makeLower}]::text[]
+        AND lower(card->>'model') LIKE ${modelPattern}
+        AND (card->>'isMissing')::boolean IS NOT TRUE
+      ORDER BY ${order}
+      LIMIT 3`,
+  );
+
+  const donors: BountyDonorMatch[] = rows.map((row) => ({
+    vin: row.vin,
+    year: row.year,
+    make: row.make,
+    model: row.model,
+    trim: row.trim,
+    locationName: row.location_name,
+    locationCity: row.location_city,
+    stateAbbr: row.state_abbr,
+    row: row.row,
+    section: row.section,
+    distanceMiles:
+      ref && row.lat !== null && row.lng !== null
+        ? Math.round(milesBetween(ref, { lat: row.lat, lng: row.lng }))
+        : null,
+    arrivalDate: row.arrival_date,
+    imageUrl: row.image_url,
+  }));
+
+  return { count, donors };
+});
+
+const readPullerProfile = Effect.fnUntraced(function* (userId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(PullerProfileRow))(
+    yield* sql`SELECT display_name, home_zip, metro_area, state_abbr, frequent_yards,
+        can_ship, specialties, payout_status
+      FROM bounties.puller_profile
+      WHERE user_id = ${userId}`,
+  );
+
+  if (!row) return null;
+
+  const profile: PullerProfileSummary = {
+    displayName: row.display_name,
+    homeZip: row.home_zip,
+    metroArea: row.metro_area,
+    stateAbbr: row.state_abbr,
+    frequentYards: row.frequent_yards,
+    canShip: row.can_ship,
+    specialties: row.specialties,
+    payoutStatus: row.payout_status satisfies PayoutStatus,
+  };
+
+  return profile;
+});
+
+export const listBountyBoard = Effect.fnUntraced(function* (
+  filter: BountyListFilter,
+  viewer: { readonly id: string; readonly displayName: string } | null,
+  stripeConnectLive = false,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const clauses = [];
+
+  if (filter.status === "open" || filter.status === undefined) {
+    clauses.push(sql`status = 'open'`);
+  } else if (filter.status === "in_progress") {
+    clauses.push(sql`status IN ('claimed', 'pulled', 'shipped')`);
+  } else if (filter.status === "completed") {
+    clauses.push(sql`status = 'completed'`);
+  }
+
+  const state = filter.state?.trim().toUpperCase();
+
+  if (state && /^[A-Z]{2}$/u.test(state)) clauses.push(sql`destination_state = ${state}`);
+
+  const make = filter.make?.trim().toLocaleLowerCase("en-US");
+
+  if (make) clauses.push(sql`lower(make) = ${make}`);
+
+  const q = filter.q?.trim().toLocaleLowerCase("en-US");
+
+  if (q) {
+    const like = `%${q}%`;
+    clauses.push(
+      sql`(lower(part_name) LIKE ${like} OR lower(make) LIKE ${like} OR lower(model) LIKE ${like} OR lower(coalesce(part_number, '')) LIKE ${like})`,
+    );
+  }
+
+  if (filter.mine && viewer) {
+    clauses.push(
+      sql`(buyer_user_id = ${viewer.id} OR claimed_by_user_id = ${viewer.id}
+        OR EXISTS (SELECT 1 FROM bounties.offer o WHERE o.bounty_id = bounties.bounty.id AND o.puller_user_id = ${viewer.id}))`,
+    );
+  }
+
+  const where = clauses.length ? sql`WHERE ${sql.and(clauses)}` : sql``;
+
+  const [countsRow] = yield* Schema.decodeUnknownEffect(Schema.Array(CountRow))(
+    yield* sql`SELECT
+        (SELECT count(*)::int FROM bounties.bounty WHERE status = 'open') AS open,
+        (SELECT count(*)::int FROM bounties.bounty WHERE status IN ('claimed', 'pulled', 'shipped')) AS in_progress,
+        (SELECT count(*)::int FROM bounties.bounty WHERE status = 'completed') AS completed,
+        coalesce((SELECT sum(vehicles)::int FROM search.facet_count), 0) AS total_vehicles`,
+  );
+
+  const rawRows = yield* Schema.decodeUnknownEffect(Schema.Array(BountyRow))(
+    yield* sql`SELECT
+        id::text AS id,
+        buyer_user_id,
+        buyer_display_name,
+        status,
+        part_name,
+        part_number,
+        year_min,
+        year_max,
+        make,
+        model,
+        trim,
+        color,
+        reference_vin,
+        preferred_yard,
+        notes,
+        destination_zip,
+        destination_city,
+        destination_state,
+        destination_lat,
+        destination_lng,
+        delivery_preference,
+        bounty_cents,
+        shipping_cents,
+        platform_fee_bps,
+        platform_fee_cents,
+        escrow_status,
+        claimed_by_user_id,
+        claimed_by_name,
+        proof_photo_url,
+        proof_notes,
+        shipping_carrier,
+        tracking_number,
+        created_at::text AS created_at,
+        claimed_at::text AS claimed_at,
+        pulled_at::text AS pulled_at,
+        shipped_at::text AS shipped_at,
+        completed_at::text AS completed_at
+      FROM bounties.bounty
+      ${where}
+      ORDER BY created_at DESC
+      LIMIT 40`,
+  );
+
+  const origin =
+    filter.lat !== undefined && filter.lng !== undefined
+      ? { lat: filter.lat, lng: filter.lng }
+      : null;
+
+  const filteredRows = rawRows.filter((row) => {
+    if (!origin || filter.radiusMiles === undefined) return true;
+
+    if (row.destination_lat === null || row.destination_lng === null) return false;
+
+    return (
+      milesBetween(origin, { lat: row.destination_lat, lng: row.destination_lng }) <=
+      filter.radiusMiles
+    );
+  });
+
+  const ids = filteredRows.map((row) => row.id);
+
+  const offerRows = ids.length
+    ? yield* Schema.decodeUnknownEffect(Schema.Array(OfferRow))(
+        yield* sql`SELECT
+            id::text AS id,
+            bounty_id::text AS bounty_id,
+            puller_user_id,
+            puller_display_name,
+            offer_cents,
+            shipping_cents,
+            yard_name,
+            eta_days,
+            message,
+            status,
+            created_at::text AS created_at
+          FROM bounties.offer
+          WHERE bounty_id::text IN ${sql.in(ids)}
+            AND status IN ('pending', 'accepted')
+          ORDER BY created_at ASC`,
+      )
+    : [];
+
+  const offersByBounty = new Map<string, BountyOfferSummary[]>();
+
+  for (const offer of offerRows) {
+    const list = offersByBounty.get(offer.bounty_id) ?? [];
+    list.push({
+      id: offer.id,
+      pullerDisplayName: offer.puller_display_name,
+      isMine: viewer?.id === offer.puller_user_id,
+      offerCents: offer.offer_cents,
+      shippingCents: offer.shipping_cents,
+      yardName: offer.yard_name,
+      etaDays: offer.eta_days,
+      message: offer.message,
+      status: offer.status satisfies OfferStatus,
+      createdAt: offer.created_at,
+    });
+    offersByBounty.set(offer.bounty_id, list);
+  }
+
+  const bounties: BountySummary[] = [];
+
+  for (const row of filteredRows) {
+    const match = yield* findMatchingDonors(row, origin);
+    const fees = calculateBountyFees(row.bounty_cents, row.shipping_cents, row.platform_fee_bps);
+
+    const miles =
+      origin && row.destination_lat !== null && row.destination_lng !== null
+        ? Math.round(milesBetween(origin, { lat: row.destination_lat, lng: row.destination_lng }))
+        : null;
+
+    bounties.push({
+      id: row.id,
+      status: row.status satisfies BountyStatus,
+      escrowStatus: row.escrow_status satisfies EscrowStatus,
+      isBuyer: viewer?.id === row.buyer_user_id,
+      isClaimedPuller: viewer?.id === row.claimed_by_user_id,
+      buyerDisplayName: row.buyer_display_name,
+      partName: row.part_name,
+      partNumber: row.part_number,
+      yearMin: row.year_min,
+      yearMax: row.year_max,
+      make: row.make,
+      model: row.model,
+      trim: row.trim,
+      color: row.color,
+      referenceVin: row.reference_vin,
+      preferredYard: row.preferred_yard,
+      notes: row.notes,
+      destinationZip: row.destination_zip,
+      destinationCity: row.destination_city,
+      destinationState: row.destination_state,
+      distanceMiles: miles,
+      deliveryPreference: row.delivery_preference satisfies DeliveryPreference,
+      bountyCents: row.bounty_cents,
+      shippingCents: row.shipping_cents,
+      platformFeeBps: row.platform_fee_bps,
+      platformFeeCents: row.platform_fee_cents,
+      pullerPayoutCents: fees.pullerPayoutCents,
+      claimedByName: row.claimed_by_name,
+      proofPhotoUrl: row.proof_photo_url,
+      proofNotes: row.proof_notes,
+      shippingCarrier: row.shipping_carrier,
+      trackingNumber: row.tracking_number,
+      createdAt: row.created_at,
+      claimedAt: row.claimed_at,
+      pulledAt: row.pulled_at,
+      shippedAt: row.shipped_at,
+      completedAt: row.completed_at,
+      matchingDonorCount: match.count,
+      matchingDonors: match.donors,
+      offers: offersByBounty.get(row.id) ?? [],
+    });
+  }
+
+  const pullerProfile = viewer ? yield* readPullerProfile(viewer.id) : null;
+
+  const statePayload: BountyBoardState = {
+    viewer: viewer
+      ? { kind: "account", displayName: viewer.displayName, pullerProfile }
+      : { kind: "guest" },
+    stripeConnectLive,
+    counts: {
+      open: countsRow?.open ?? 0,
+      inProgress: countsRow?.in_progress ?? 0,
+      completed: countsRow?.completed ?? 0,
+      totalVehiclesIndexed: countsRow?.total_vehicles ?? 0,
+    },
+    bounties,
+  };
+
+  return statePayload;
+});
+
+const LockedBounty = Schema.Struct({
+  id: Schema.String,
+  buyer_user_id: Schema.String,
+  claimed_by_user_id: Schema.NullOr(Schema.String),
+  status: Schema.Literals(["open", "claimed", "pulled", "shipped", "completed", "cancelled"]),
+  part_name: Schema.String,
+  make: Schema.String,
+  model: Schema.String,
+  platform_fee_bps: Schema.Int,
+});
+
+export const canUploadProofPhoto = Effect.fnUntraced(function* (userId: string, bountyId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const [row] = yield* Schema.decodeUnknownEffect(
+    Schema.Array(Schema.Struct({ allowed: Schema.Boolean })),
+  )(
+    yield* sql`SELECT (claimed_by_user_id = ${userId} AND status IN ('claimed', 'pulled')) AS allowed
+      FROM bounties.bounty
+      WHERE id = ${bountyId}::uuid`,
+  );
+
+  return row?.allowed === true;
+});
+
+export const mutateBounty = Effect.fnUntraced(function* (
+  userId: string,
+  displayName: string,
+  command: BountyCommand,
+  resolveZip: ZipGeoLookup = lookupZipGeo,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  if (command.action === "save_puller_profile") {
+    const geo = yield* resolveZip(command.homeZip);
+
+    yield* sql`INSERT INTO bounties.puller_profile
+      (user_id, display_name, home_zip, metro_area, state_abbr, lat, lng, frequent_yards, can_ship, specialties)
+      VALUES (
+        ${userId}, ${command.displayName}, ${command.homeZip}, ${command.metroArea},
+        ${geo?.stateAbbr ?? null}, ${geo?.lat ?? null}, ${geo?.lng ?? null},
+        ${command.frequentYards}, ${command.canShip}, ${optionalText(command.specialties)}
+      )
+      ON CONFLICT (user_id) DO UPDATE SET
+        display_name = excluded.display_name,
+        home_zip = excluded.home_zip,
+        metro_area = excluded.metro_area,
+        state_abbr = excluded.state_abbr,
+        lat = excluded.lat,
+        lng = excluded.lng,
+        frequent_yards = excluded.frequent_yards,
+        can_ship = excluded.can_ship,
+        specialties = excluded.specialties,
+        updated_at = now()`.pipe(
+      Effect.mapError(
+        () => new BountyProblem({ status: 503, message: "Could not save puller profile." }),
+      ),
+    );
+
+    return {
+      id: userId,
+      action: command.action,
+      status: "profile_saved",
+      notifyUserId: null,
+      notifySubject: null,
+      notifyText: null,
+    };
+  }
+
+  if (command.action === "create_bounty") {
+    const geo = yield* resolveZip(command.destinationZip);
+
+    const fees = calculateBountyFees(
+      command.bountyCents,
+      command.shippingCents,
+      DEFAULT_PLATFORM_FEE_BPS,
+    );
+
+    const [created] = yield* Schema.decodeUnknownEffect(
+      Schema.Array(Schema.Struct({ id: Schema.String })),
+    )(
+      yield* sql`INSERT INTO bounties.bounty (
+        buyer_user_id, buyer_display_name, part_name, part_number,
+        year_min, year_max, make, model, trim, color, reference_vin, preferred_yard, notes,
+        destination_zip, destination_city, destination_state, destination_lat, destination_lng,
+        delivery_preference, bounty_cents, shipping_cents, platform_fee_bps, platform_fee_cents
+      ) VALUES (
+        ${userId}, ${displayName}, ${command.partName}, ${optionalText(command.partNumber)},
+        ${command.yearMin}, ${command.yearMax}, ${command.make}, ${command.model},
+        ${optionalText(command.trim)}, ${optionalText(command.color)},
+        ${normalizeVin(command.referenceVin)}, ${optionalText(command.preferredYard)},
+        ${optionalText(command.notes)},
+        ${command.destinationZip}, ${geo?.city ?? null}, ${geo?.stateAbbr ?? null},
+        ${geo?.lat ?? null}, ${geo?.lng ?? null},
+        ${command.deliveryPreference}, ${fees.bountyCents}, ${fees.shippingCents},
+        ${fees.platformFeeBps}, ${fees.platformFeeCents}
+      ) RETURNING id::text AS id`.pipe(
+        Effect.mapError(
+          () => new BountyProblem({ status: 503, message: "Could not save bounty right now." }),
+        ),
+      ),
+    ).pipe(
+      Effect.mapError(
+        () => new BountyProblem({ status: 503, message: "Could not save bounty right now." }),
+      ),
+    );
+
+    if (!created)
+      return yield* new BountyProblem({ status: 503, message: "Could not save bounty right now." });
+
+    return {
+      id: created.id,
+      action: command.action,
+      status: "open",
+      notifyUserId: null,
+      notifySubject: null,
+      notifyText: null,
+    };
+  }
+
+  return yield* sql
+    .withTransaction(
+      Effect.gen(function* () {
+        const [bounty] = yield* Schema.decodeUnknownEffect(Schema.Array(LockedBounty))(
+          yield* sql`SELECT id::text AS id, buyer_user_id, claimed_by_user_id, status,
+            part_name, make, model, platform_fee_bps
+          FROM bounties.bounty
+          WHERE id = ${command.bountyId}::uuid
+          FOR UPDATE`,
+        ).pipe(
+          Effect.mapError(
+            () => new BountyProblem({ status: 503, message: "Could not load bounty." }),
+          ),
+        );
+
+        if (!bounty) return yield* new BountyProblem({ status: 404, message: "Bounty not found." });
+
+        if (command.action === "submit_offer") {
+          if (bounty.status !== "open")
+            return yield* new BountyProblem({
+              status: 409,
+              message: "This bounty is no longer accepting offers.",
+            });
+
+          if (bounty.buyer_user_id === userId)
+            return yield* new BountyProblem({
+              status: 403,
+              message: "You cannot submit a puller offer on your own bounty.",
+            });
+
+          yield* sql`INSERT INTO bounties.offer (
+            bounty_id, puller_user_id, puller_display_name,
+            offer_cents, shipping_cents, yard_name, eta_days, message, status
+          ) VALUES (
+            ${bounty.id}::uuid, ${userId}, ${displayName},
+            ${command.offerCents}, ${command.shippingCents}, ${command.yardName},
+            ${command.etaDays}, ${optionalText(command.message)}, 'pending'
+          )
+          ON CONFLICT (bounty_id, puller_user_id) DO UPDATE SET
+            puller_display_name = excluded.puller_display_name,
+            offer_cents = excluded.offer_cents,
+            shipping_cents = excluded.shipping_cents,
+            yard_name = excluded.yard_name,
+            eta_days = excluded.eta_days,
+            message = excluded.message,
+            status = 'pending',
+            created_at = now()`;
+
+          return {
+            id: bounty.id,
+            action: command.action,
+            status: "open",
+            notifyUserId: bounty.buyer_user_id,
+            notifySubject: `New puller offer on your ${bounty.make} ${bounty.model} bounty`,
+            notifyText: `${displayName} offered to pull ${bounty.part_name} from ${command.yardName} in ${command.etaDays} day(s). Open https://junkyardindex.com/bounties to review and accept.`,
+          };
+        }
+
+        if (command.action === "withdraw_offer") {
+          yield* sql`UPDATE bounties.offer
+          SET status = 'withdrawn'
+          WHERE bounty_id = ${bounty.id}::uuid AND puller_user_id = ${userId} AND status = 'pending'`;
+
+          return {
+            id: bounty.id,
+            action: command.action,
+            status: bounty.status,
+            notifyUserId: null,
+            notifySubject: null,
+            notifyText: null,
+          };
+        }
+
+        if (command.action === "accept_offer") {
+          if (bounty.buyer_user_id !== userId)
+            return yield* new BountyProblem({
+              status: 403,
+              message: "Only the buyer who posted this bounty can accept an offer.",
+            });
+
+          if (!canTransitionBounty(bounty.status, "claimed"))
+            return yield* new BountyProblem({
+              status: 409,
+              message: "This bounty has already been claimed or closed.",
+            });
+
+          const [offer] = yield* Schema.decodeUnknownEffect(Schema.Array(OfferRow))(
+            yield* sql`SELECT id::text AS id, bounty_id::text AS bounty_id, puller_user_id,
+              puller_display_name, offer_cents, shipping_cents, yard_name, eta_days,
+              message, status, created_at::text AS created_at
+            FROM bounties.offer
+            WHERE id = ${command.offerId}::uuid AND bounty_id = ${bounty.id}::uuid AND status = 'pending'
+            FOR UPDATE`,
+          ).pipe(
+            Effect.mapError(
+              () => new BountyProblem({ status: 503, message: "Could not load puller offer." }),
+            ),
+          );
+
+          if (!offer)
+            return yield* new BountyProblem({
+              status: 404,
+              message: "Puller offer is no longer available.",
+            });
+
+          const fees = calculateBountyFees(
+            offer.offer_cents,
+            offer.shipping_cents,
+            bounty.platform_fee_bps,
+          );
+
+          yield* sql`UPDATE bounties.offer SET status = 'accepted' WHERE id = ${offer.id}::uuid`;
+          yield* sql`UPDATE bounties.offer SET status = 'declined'
+          WHERE bounty_id = ${bounty.id}::uuid AND id <> ${offer.id}::uuid AND status = 'pending'`;
+
+          yield* sql`UPDATE bounties.bounty
+          SET status = 'claimed',
+              bounty_cents = ${fees.bountyCents},
+              shipping_cents = ${fees.shippingCents},
+              platform_fee_cents = ${fees.platformFeeCents},
+              claimed_by_user_id = ${offer.puller_user_id},
+              claimed_by_name = ${offer.puller_display_name},
+              accepted_offer_id = ${offer.id}::uuid,
+              claimed_at = now(),
+              updated_at = now()
+          WHERE id = ${bounty.id}::uuid`;
+
+          return {
+            id: bounty.id,
+            action: command.action,
+            status: "claimed",
+            notifyUserId: offer.puller_user_id,
+            notifySubject: `Your pull offer was accepted: ${bounty.part_name}`,
+            notifyText: `Your offer for ${bounty.make} ${bounty.model} (${bounty.part_name}) was accepted. Upload your proof-of-pull photo at https://junkyardindex.com/bounties once pulled.`,
+          };
+        }
+
+        if (command.action === "submit_proof") {
+          if (bounty.claimed_by_user_id !== userId)
+            return yield* new BountyProblem({
+              status: 403,
+              message: "Only the assigned puller can submit proof of pull.",
+            });
+
+          if (bounty.status !== "claimed" && bounty.status !== "pulled")
+            return yield* new BountyProblem({
+              status: 409,
+              message: "Proof of pull can only be submitted on a claimed bounty.",
+            });
+
+          yield* sql`UPDATE bounties.bounty
+          SET status = 'pulled',
+              proof_photo_url = ${command.proofPhotoUrl},
+              proof_notes = ${optionalText(command.proofNotes)},
+              pulled_at = coalesce(pulled_at, now()),
+              updated_at = now()
+          WHERE id = ${bounty.id}::uuid`;
+
+          return {
+            id: bounty.id,
+            action: command.action,
+            status: "pulled",
+            notifyUserId: bounty.buyer_user_id,
+            notifySubject: `Proof of pull uploaded: ${bounty.part_name}`,
+            notifyText: `${displayName} uploaded a proof-of-pull photo for your ${bounty.make} ${bounty.model} part. View it at https://junkyardindex.com/bounties.`,
+          };
+        }
+
+        if (command.action === "submit_tracking") {
+          if (bounty.claimed_by_user_id !== userId)
+            return yield* new BountyProblem({
+              status: 403,
+              message: "Only the assigned puller can submit tracking.",
+            });
+
+          if (!canTransitionBounty(bounty.status, "shipped"))
+            return yield* new BountyProblem({
+              status: 409,
+              message: "Upload proof of pull before submitting shipping tracking.",
+            });
+
+          yield* sql`UPDATE bounties.bounty
+          SET status = 'shipped',
+              shipping_carrier = ${command.shippingCarrier},
+              tracking_number = ${command.trackingNumber},
+              shipped_at = now(),
+              updated_at = now()
+          WHERE id = ${bounty.id}::uuid`;
+
+          return {
+            id: bounty.id,
+            action: command.action,
+            status: "shipped",
+            notifyUserId: bounty.buyer_user_id,
+            notifySubject: `Your pulled part has shipped: ${bounty.part_name}`,
+            notifyText: `${displayName} shipped your ${bounty.part_name} via ${command.shippingCarrier} (tracking: ${command.trackingNumber}). Confirm delivery at https://junkyardindex.com/bounties once it arrives.`,
+          };
+        }
+
+        if (command.action === "confirm_delivery") {
+          if (bounty.buyer_user_id !== userId)
+            return yield* new BountyProblem({
+              status: 403,
+              message: "Only the buyer can confirm delivery.",
+            });
+
+          if (!canTransitionBounty(bounty.status, "completed"))
+            return yield* new BountyProblem({
+              status: 409,
+              message: "Only a pulled or shipped bounty can be marked completed.",
+            });
+
+          yield* sql`UPDATE bounties.bounty
+          SET status = 'completed',
+              escrow_status = CASE WHEN escrow_status = 'funded_held' THEN 'ready_for_payout' ELSE escrow_status END,
+              completed_at = now(),
+              updated_at = now()
+          WHERE id = ${bounty.id}::uuid`;
+
+          return {
+            id: bounty.id,
+            action: command.action,
+            status: "completed",
+            notifyUserId: bounty.claimed_by_user_id,
+            notifySubject: `Delivery confirmed: ${bounty.part_name}`,
+            notifyText: `The buyer confirmed delivery of ${bounty.part_name}. Your bounty is marked completed on https://junkyardindex.com/bounties.`,
+          };
+        }
+
+        if (bounty.buyer_user_id !== userId)
+          return yield* new BountyProblem({
+            status: 403,
+            message: "Only the buyer can cancel this bounty.",
+          });
+
+        if (!canTransitionBounty(bounty.status, "cancelled"))
+          return yield* new BountyProblem({
+            status: 409,
+            message: "A pulled, shipped, or completed bounty cannot be cancelled.",
+          });
+
+        yield* sql`UPDATE bounties.bounty
+        SET status = 'cancelled', updated_at = now()
+        WHERE id = ${bounty.id}::uuid`;
+
+        return {
+          id: bounty.id,
+          action: command.action,
+          status: "cancelled",
+          notifyUserId: bounty.claimed_by_user_id,
+          notifySubject: bounty.claimed_by_user_id ? `Bounty cancelled: ${bounty.part_name}` : null,
+          notifyText: bounty.claimed_by_user_id
+            ? `The buyer cancelled the bounty for ${bounty.part_name}.`
+            : null,
+        };
+      }),
+    )
+    .pipe(
+      Effect.catchTag("SqlError", () =>
+        Effect.fail(new BountyProblem({ status: 503, message: "Database error updating bounty." })),
+      ),
+    );
+});
