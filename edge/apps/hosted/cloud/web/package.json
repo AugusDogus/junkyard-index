@@ -8,6 +8,7 @@
       "default": "./dist/server/server.js"
     },
     "./auth-page": "./src/contracts/auth-page.ts",
+    "./bounties": "./src/contracts/bounties.ts",
     "./document": "./src/contracts/document.ts",
     "./personal-invite": "./src/contracts/personal-invite.ts",
     "./yard-preview": "./src/contracts/yard-preview.ts",
