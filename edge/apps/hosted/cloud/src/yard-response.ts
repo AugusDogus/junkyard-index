@@ -22,6 +22,7 @@ const Lookup = Schema.Tuple([
     taxonomy: Schema.Array(YardTaxon),
     rows: Schema.Array(listingValues),
     publication: Schema.NullOr(AcceptedKilleenPublication),
+    lastPublishedAt: Schema.NullOr(Schema.Finite),
   }),
 ]);
 
@@ -45,18 +46,37 @@ export const readYardPage = Effect.fnUntraced(function* (
 
   const columns = sql.csv(listingFields.map((field) => sql`${sql(field)}`));
 
-  const [{ context, taxonomy, rows: values, publication }] = yield* Schema.decodeUnknownEffect(
-    Lookup,
-  )(
-    yield* sql`SELECT ${taxonomySql} AS taxonomy,c.context,${publicationSql} AS publication,
-      coalesce((SELECT json_agg(json_build_array(${columns})) FROM inventory.vehicle v
-        WHERE v.source=c.source AND v.location_code=c.code AND v.missing_since_at IS NULL),'[]'::json) AS rows
-      FROM inventory.current_yard_taxonomy p LEFT JOIN inventory.current_yard_context c ON c.path=${route.yard}`,
-  );
+  const [{ context, taxonomy, rows: values, publication, lastPublishedAt }] =
+    yield* Schema.decodeUnknownEffect(Lookup)(
+      yield* sql`SELECT ${taxonomySql} AS taxonomy,c.context,${publicationSql} AS publication,
+        (SELECT max(cp.committed_at)::float8 FROM inventory.crawl_publication cp
+          WHERE cp.source=c.source AND cp.yard=c.code AND cp.committed_at IS NOT NULL) AS "lastPublishedAt",
+        coalesce((SELECT json_agg(json_build_array(${columns})) FROM inventory.vehicle v
+          WHERE v.source=c.source AND v.location_code=c.code AND v.missing_since_at IS NULL),'[]'::json) AS rows
+        FROM inventory.current_yard_taxonomy p LEFT JOIN inventory.current_yard_context c ON c.path=${route.yard}`,
+    );
 
   if (!context) return HttpServerResponse.empty({ status: 404 });
 
-  if (!context.yard.dormant && values.length !== context.yard.count)
+  const effectiveContext =
+    mode !== "proof" &&
+    lastPublishedAt !== null &&
+    (context.checkUnknown || context.checkedAt === null || lastPublishedAt > context.checkedAt)
+      ? {
+          ...context,
+          checkedAt: Math.max(context.checkedAt ?? 0, lastPublishedAt),
+          checkUnknown: false,
+          yard: {
+            ...context.yard,
+            check: {
+              at: Math.max(context.yard.check?.at ?? 0, lastPublishedAt),
+              lastArrivalAt: context.yard.check?.lastArrivalAt ?? null,
+            },
+          },
+        }
+      : context;
+
+  if (!effectiveContext.yard.dormant && values.length !== effectiveContext.yard.count)
     return HttpServerResponse.empty({ status: 503 });
   const resolved = YardDetailRoute.resolve(route, taxonomy);
 
@@ -74,7 +94,15 @@ export const readYardPage = Effect.fnUntraced(function* (
   );
 
   const now = yield* Clock.currentTimeMillis;
-  const model = YardPage.document(context, route, taxonomy, rows, now, "https://junkyardindex.com");
+
+  const model = YardPage.document(
+    effectiveContext,
+    route,
+    taxonomy,
+    rows,
+    now,
+    "https://junkyardindex.com",
+  );
 
   if (redirecting) {
     // A known alias still redirects when its canonical page has no inventory.

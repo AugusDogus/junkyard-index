@@ -61,7 +61,9 @@ export const refreshDirectoryInputs = Effect.fnUntraced(function* (
     const prior = inputs.get(key);
     const count = counts.get(key) ?? 0;
     const published = accepted.has(key);
-    const at = (published ? change.ordinaryCheckedAt : undefined) ?? prior?.check?.at ?? null;
+
+    const at =
+      (published ? (change.ordinaryCheckedAt ?? now) : undefined) ?? prior?.check?.at ?? null;
 
     if (
       published &&
