@@ -1772,6 +1772,144 @@ test("chunk-1 NoContainerInstanceError 503 defers 60s without burning failed_att
   );
 }, 30_000);
 
+test("chunk-1 stale-container Unknown ingestion source 400 defers during rollout without rejecting, then fails closed past cap", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const day = new Date().toISOString().slice(0, 10);
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+
+      const batch = Array.from({ length: 1000 }, (_, i) =>
+        makeVehicle("aero", yard.code, i, nowIso),
+      );
+
+      let calls = 0;
+      const terminalFailures: TerminalSourceFailure[] = [];
+
+      const recoveringRunner = containerChunkRunner(() => {
+        calls += 1;
+
+        if (calls === 1) {
+          return Effect.succeed({
+            status: 400,
+            text: JSON.stringify({ error: "Unknown ingestion source." }),
+          });
+        }
+
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            source: "aero",
+            status: "complete",
+            terminal: true,
+            cursor: { page: 1 },
+            pagesProcessed: 1,
+            raw: batch.length,
+            processed: batch.length,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: batch,
+            yards: [yard],
+            observedVins: batch.map((v) => ({ vin: v.vin, locationCode: yard.code })),
+            errors: [],
+          }),
+        });
+      });
+
+      const first = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "rollout-400-1",
+        runner: recoveringRunner,
+        onTerminalFailure: (failure) =>
+          Effect.sync(() => {
+            terminalFailures.push(failure);
+          }),
+      });
+
+      expect(first.status).toBe("held");
+      expect(calls).toBe(1);
+      expect(terminalFailures).toEqual([]);
+
+      const [deferred] = yield* listSourceDays(day);
+      expect(deferred?.attempts).toBe(1);
+      expect(deferred?.failedAttempts).toBe(0);
+      expect(deferred?.validationRejected).toBe(false);
+      expect(deferred?.lastError).toBe(formatContainerUnavailableCooldownError(1));
+
+      yield* sql`UPDATE inventory.ingestion_source_day
+        SET last_started_at = last_started_at - ${CONTAINER_UNAVAILABLE_COOLDOWN_MS + 1000},
+            last_completed_at = last_completed_at - ${CONTAINER_UNAVAILABLE_COOLDOWN_MS + 1000}
+        WHERE source = 'aero' AND day = ${day}::date`;
+
+      const recovered = yield* runSourceDailyIngestion({
+        source: "aero",
+        day,
+        runId: "rollout-400-2",
+        runner: recoveringRunner,
+        onTerminalFailure: (failure) =>
+          Effect.sync(() => {
+            terminalFailures.push(failure);
+          }),
+      });
+
+      expect(recovered.status).toBe("published");
+      expect(calls).toBe(2);
+      expect(terminalFailures).toEqual([]);
+
+      // When a misconfigured source hits the deferral cap, it still fails closed as validation_rejected.
+      yield* seedSourceCensusBaseline({
+        source: "army",
+        runId: "previous-army",
+        publishedAt: nowMs - 86_400_000,
+        accepted: 500,
+        sha256: "b".repeat(64),
+        yards: [{ code: "chicago", accepted: 500 }],
+      });
+      yield* sql`INSERT INTO inventory.ingestion_source_day(
+          source, day, attempts, failed_attempts, published, validation_rejected,
+          last_started_at, last_completed_at, last_run_id, last_error
+        )
+        VALUES(
+          'army', ${day}::date, 6, 0, false, false,
+          ${nowMs - CONTAINER_UNAVAILABLE_COOLDOWN_MS - 10_000},
+          ${nowMs - CONTAINER_UNAVAILABLE_COOLDOWN_MS - 5_000},
+          'rollout-400-cap',
+          ${formatContainerUnavailableCooldownError(MAX_CONTAINER_UNAVAILABLE_DEFERRALS)}
+        )`;
+
+      const alwaysUnknownRunner = containerChunkRunner(() =>
+        Effect.succeed({
+          status: 400,
+          text: JSON.stringify({ error: "Unknown ingestion source." }),
+        }),
+      );
+
+      const rejected = yield* runSourceDailyIngestion({
+        source: "army",
+        day,
+        runId: "rollout-400-7",
+        runner: alwaysUnknownRunner,
+        onTerminalFailure: (failure) =>
+          Effect.sync(() => {
+            terminalFailures.push(failure);
+          }),
+      });
+
+      expect(rejected.status).toBe("rejected");
+      expect(terminalFailures).toHaveLength(1);
+      expect(terminalFailures[0]?.status).toBe("rejected");
+
+      const armyRow = (yield* listSourceDays(day)).find((entry) => entry.source === "army");
+      expect(armyRow?.validationRejected).toBe(true);
+      expect(armyRow?.lastError).toContain("Unknown ingestion source.");
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
 test("repeated chunk-1 NoContainerInstanceError 503s stop deferring at the cap and emit exhaustion when failed_attempts or daily attempts exhaust", async () => {
   await Effect.runPromise(
     Effect.gen(function* () {
