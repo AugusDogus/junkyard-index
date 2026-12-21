@@ -59,7 +59,10 @@ export const IngestionHttpRunnerLive = IngestionHttpRunner.make(
       main: bundleEntry,
       bundle: false,
       workersDev: false,
-      compatibility: { date: "2026-09-08", flags: ["nodejs_compat" as const] },
+      compatibility: {
+        date: "2026-09-08",
+        flags: ["nodejs_compat" as const, "global_fetch_strictly_public" as const],
+      },
       limits: { cpuMs: 300_000 },
       env: {
         SKIP_ENV_VALIDATION: "1",
@@ -75,10 +78,10 @@ export const IngestionHttpRunnerLive = IngestionHttpRunner.make(
         ...(Option.isSome(donorMirrorToken)
           ? {
               DONOR_PHOTO_MIRROR_TOKEN: donorMirrorToken.value,
-              DONOR_PHOTO_MIRROR_URL: Option.getOrElse(
-                donorMirrorUrl,
-                () =>
-                  "https://junkyard-index-rewrite-api-production-ogf6mfjcwijwgivh.augusdogus.workers.dev",
+              // Workers cannot fetch same-account *.workers.dev URLs (Error 1042);
+              // route through the public custom domain with global_fetch_strictly_public.
+              DONOR_PHOTO_MIRROR_URL: Option.getOrElse(donorMirrorUrl, () =>
+                Option.getOrElse(appUrl, () => "https://junkyardindex.com"),
               ),
             }
           : undefined),

@@ -14,6 +14,7 @@ import {
 import { planAction, type PricingViewer } from "@junkyard-index/marketing/pricing-plans";
 import { donorPhotos } from "./photos/bucket.ts";
 import { photoPrefix } from "./photos/donor-photo.ts";
+import { storeDonorPhotoPath } from "./photos/donor-photo-write.ts";
 import { preservedPhotoResponse } from "./photos/photo-response.ts";
 import {
   permitsKilleenRead,
@@ -443,6 +444,27 @@ const serve = Effect.fnUntraced(function* (
     return result.ok
       ? yield* HttpServerResponse.json({ state: result.state })
       : yield* HttpServerResponse.json({ error: result.error }, { status: result.status });
+  }
+
+  if (request.method === "PUT" && path.startsWith(storeDonorPhotoPath)) {
+    if (!(yield* hasOracleAccess(request.headers.authorization)))
+      return HttpServerResponse.empty({ status: 404 });
+
+    const body = yield* request.arrayBuffer.pipe(
+      Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(4_000_000)),
+      Effect.option,
+    );
+
+    if (Option.isNone(body)) return HttpServerResponse.empty({ status: 400 });
+
+    const stored = yield* api.readInventoryBuffered(
+      serializeRequestInit(new URL(path, url.origin), {
+        method: "PUT",
+        body: new Uint8Array(body.value),
+      }),
+    );
+
+    return serializedResponseToHttp(stored);
   }
 
   const proofPath = killeenDocumentPath(path);

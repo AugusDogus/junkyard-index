@@ -303,6 +303,7 @@ export default Api.make(
             yard ||
             publicYardFeedSlug ||
             yardPhoto ||
+            donorPhotoWrite ||
             yardOsVinDecode ||
             yardOsApi ||
             mcpEndpoint ||
