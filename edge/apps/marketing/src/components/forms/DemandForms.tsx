@@ -143,10 +143,10 @@ export function ProWaitlistForm({
               How do you pull parts?
             </label>
             <select id="pro-role" name="role" defaultValue="parts_flipper" className={selectClass}>
-              <option value="parts_flipper">Parts flipper / reseller</option>
-              <option value="mobile_puller">Mobile puller / runner</option>
-              <option value="auto_shop">Independent auto shop</option>
-              <option value="enthusiast">Enthusiast / builder</option>
+              <option value="parts_flipper">Parts flipper</option>
+              <option value="mobile_puller">Mobile puller</option>
+              <option value="auto_shop">Auto shop</option>
+              <option value="enthusiast">Enthusiast</option>
               <option value="other">Other</option>
             </select>
           </div>
