@@ -107,6 +107,15 @@ export type ViewerService = {
     cookie: string,
     bountyId: string,
   ) => Effect.Effect<boolean, RpcCallError>;
+  readonly resolveOperator: (cookie: string) => Effect.Effect<
+    {
+      readonly userId: string;
+      readonly email: string;
+      readonly name: string;
+      readonly isAdmin: boolean;
+    } | null,
+    RpcCallError
+  >;
 };
 
 export class Account extends Cloudflare.Worker<Account, ViewerService>()("Account") {}

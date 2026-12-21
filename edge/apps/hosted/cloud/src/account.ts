@@ -30,6 +30,7 @@ import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
 import { RpcCallError } from "alchemy/Rpc";
 import { Config, Effect, Option, Redacted, Schema } from "effect";
+import { SqlClient } from "effect/sql";
 import { accountSession, sessionIdentity } from "./account/session.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 import { Account } from "./infrastructure/account-worker.ts";
@@ -411,6 +412,47 @@ export default Account.make(
           Effect.provide(database),
           Effect.tapCause(reportFailure("account.canUploadBountyProof")),
           Effect.mapError(() => unavailable("canUploadBountyProof")),
+        ),
+      resolveOperator: (cookie) =>
+        Effect.gen(function* () {
+          const secret = yield* signer;
+          const identity = yield* sessionIdentity(cookie, secret);
+
+          if (!identity) return null;
+
+          const sql = yield* SqlClient.SqlClient;
+
+          const rows = yield* sql`SELECT name FROM auth."user" WHERE id = ${identity.id} LIMIT 1`;
+
+          const name =
+            Option.getOrElse(
+              Schema.decodeUnknownOption(Schema.Array(Schema.Struct({ name: Schema.String })))(
+                rows,
+              ),
+              () => [],
+            )[0]?.name ?? identity.email;
+
+          const rawAdmins = yield* Config.option(Config.NonEmptyString("ADMIN_USER_IDS"));
+
+          const adminIds = Option.isSome(rawAdmins)
+            ? new Set(
+                rawAdmins.value
+                  .split(",")
+                  .map((item) => item.trim())
+                  .filter((item) => item.length > 0),
+              )
+            : new Set<string>();
+
+          return {
+            userId: identity.id,
+            email: identity.email,
+            name,
+            isAdmin: adminIds.has(identity.id),
+          };
+        }).pipe(
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.viewer")),
+          Effect.mapError(() => unavailable("resolveOperator")),
         ),
     });
   }),
