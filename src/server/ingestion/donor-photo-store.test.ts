@@ -183,3 +183,48 @@ test("withMirror replicates saved donor photos to the R2 mirror endpoint", async
     },
   ]);
 });
+
+test("withMirror retries transient 503 responses and succeeds on retry", async () => {
+  const statuses = [503, 502, 204];
+  const delays: number[] = [];
+  let attempts = 0;
+
+  const store = DonorPhotoStore.withMirror(DonorPhotoStore.memory(), {
+    url: "https://api.example",
+    token: "secret-token",
+    delayFn: async (ms) => {
+      delays.push(ms);
+    },
+    fetchFn: (async () => {
+      const status = statuses[attempts] ?? 204;
+      attempts += 1;
+      return new Response(null, { status });
+    }) as unknown as typeof fetch,
+  });
+
+  const hash = await store.save(jpeg);
+  expect(hash).toHaveLength(64);
+  expect(attempts).toBe(3);
+  expect(delays).toEqual([250, 750]);
+});
+
+test("withMirror fails immediately on non-transient 404 without retrying", async () => {
+  let attempts = 0;
+  const delays: number[] = [];
+
+  const store = DonorPhotoStore.withMirror(DonorPhotoStore.memory(), {
+    url: "https://api.example",
+    token: "secret-token",
+    delayFn: async (ms) => {
+      delays.push(ms);
+    },
+    fetchFn: (async () => {
+      attempts += 1;
+      return new Response(null, { status: 404 });
+    }) as unknown as typeof fetch,
+  });
+
+  await expect(store.save(jpeg)).rejects.toThrow("HTTP 404");
+  expect(attempts).toBe(1);
+  expect(delays).toEqual([]);
+});

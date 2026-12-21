@@ -95,10 +95,26 @@ export const DonorPhotoStore = {
   },
   withMirror(
     primary: DonorPhotoStore,
-    mirror: { url: string; token: string; fetchFn?: typeof fetch },
+    mirror: {
+      url: string;
+      token: string;
+      fetchFn?: typeof fetch;
+      delayFn?: (ms: number) => Promise<void>;
+    },
   ): DonorPhotoStore {
     const baseUrl = mirror.url.replace(/\/+$/u, "");
     const send = mirror.fetchFn ?? fetch;
+    const delay =
+      mirror.delayFn ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+    const isTransientStatus = (status: number) =>
+      status === 429 ||
+      status === 500 ||
+      status === 502 ||
+      status === 503 ||
+      status === 504;
+    const MAX_ATTEMPTS = 3;
+    const BACKOFF_MS = [250, 750] as const;
+
     return {
       findByUrl: (url) => primary.findByUrl(url),
       rememberUrl: (url, hash) => primary.rememberUrl(url, hash),
@@ -106,21 +122,40 @@ export const DonorPhotoStore = {
       async save(bytes) {
         const photo = await DonorPhoto.parse(bytes);
         const hash = await primary.save(photo.bytes);
-        const response = await send(
-          `${baseUrl}/internal/donor-photos/${hash}`,
-          {
-            method: "PUT",
-            headers: {
-              authorization: `Bearer ${mirror.token}`,
-              "content-type": photo.mime,
-            },
-            body: new Uint8Array(photo.bytes),
-          },
-        );
-        if (!response.ok)
+        const target = `${baseUrl}/internal/donor-photos/${hash}`;
+
+        for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+          let response: Response;
+          try {
+            response = await send(target, {
+              method: "PUT",
+              headers: {
+                authorization: `Bearer ${mirror.token}`,
+                "content-type": photo.mime,
+              },
+              body: new Uint8Array(photo.bytes),
+            });
+          } catch (cause) {
+            if (attempt < MAX_ATTEMPTS) {
+              await delay(BACKOFF_MS[attempt - 1] ?? 750);
+              continue;
+            }
+            throw cause;
+          }
+
+          if (response.ok) return hash;
+
+          await response.body?.cancel().catch(() => {});
+          if (attempt < MAX_ATTEMPTS && isTransientStatus(response.status)) {
+            await delay(BACKOFF_MS[attempt - 1] ?? 750);
+            continue;
+          }
+
           throw new Error(
             `Donor photo R2 mirror failed for ${hash} with HTTP ${response.status}`,
           );
+        }
+
         return hash;
       },
     };
