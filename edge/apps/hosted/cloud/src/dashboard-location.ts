@@ -45,14 +45,21 @@ type ZipRead = (url: URL, init: RequestInit) => Promise<Response>;
 
 class ZipUnavailable extends Schema.TaggedError<ZipUnavailable>()("ZipUnavailable", {}) {}
 
-export function lookupZip(zip: string | null, read: ZipRead = fetch) {
-  const invalid = () =>
-    HttpServerResponse.json(
-      { message: "Enter a valid 5-digit US ZIP code." },
-      { status: 400, headers: privateHeaders },
-    );
+export type ZipCoordinatesResult =
+  | {
+      readonly kind: "ok";
+      readonly lat: number;
+      readonly lng: number;
+      readonly label: string;
+    }
+  | { readonly kind: "invalid" }
+  | { readonly kind: "unavailable" };
 
-  if (!zip || !/^\d{5}$/u.test(zip)) return invalid();
+export function resolveZipCoordinates(
+  zip: string | null,
+  read: ZipRead = fetch,
+): Effect.Effect<ZipCoordinatesResult> {
+  if (!zip || !/^\d{5}$/u.test(zip)) return Effect.succeed({ kind: "invalid" });
 
   return Effect.gen(function* () {
     const result = yield* Effect.tryPromise({
@@ -73,26 +80,42 @@ export function lookupZip(zip: string | null, read: ZipRead = fetch) {
       catch: () => new ZipUnavailable(),
     }).pipe(Effect.timeout("5 seconds"));
 
-    if (result.missing) return yield* invalid();
+    if (result.missing) return { kind: "invalid" as const };
 
     const {
       places: [place],
     } = yield* Schema.decodeUnknownEffect(ZipResponse)(result.data);
 
-    return yield* HttpServerResponse.json(
-      {
-        lat: place.latitude,
-        lng: place.longitude,
-        label: [place["place name"], place["state abbreviation"]].filter(Boolean).join(", "),
-      },
-      { headers: privateHeaders },
-    );
-  }).pipe(
-    Effect.catch(() =>
-      HttpServerResponse.json(
-        { message: "Could not verify that ZIP code right now." },
-        { status: 503, headers: privateHeaders },
-      ),
-    ),
+    return {
+      kind: "ok" as const,
+      lat: place.latitude,
+      lng: place.longitude,
+      label: [place["place name"], place["state abbreviation"]].filter(Boolean).join(", "),
+    };
+  }).pipe(Effect.catch(() => Effect.succeed({ kind: "unavailable" as const })));
+}
+
+export function lookupZip(zip: string | null, read: ZipRead = fetch) {
+  return resolveZipCoordinates(zip, read).pipe(
+    Effect.flatMap((result) => {
+      if (result.kind === "invalid") {
+        return HttpServerResponse.json(
+          { message: "Enter a valid 5-digit US ZIP code." },
+          { status: 400, headers: privateHeaders },
+        );
+      }
+
+      if (result.kind === "unavailable") {
+        return HttpServerResponse.json(
+          { message: "Could not verify that ZIP code right now." },
+          { status: 503, headers: privateHeaders },
+        );
+      }
+
+      return HttpServerResponse.json(
+        { lat: result.lat, lng: result.lng, label: result.label },
+        { headers: privateHeaders },
+      );
+    }),
   );
 }

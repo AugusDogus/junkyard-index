@@ -52,6 +52,8 @@ import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
 import { donorPhotos } from "./photos/bucket.ts";
 import { storeDonorPhoto, storeDonorPhotoPath } from "./photos/donor-photo-write.ts";
 import { yardOsVinDecodeResponse } from "./yard-os/vin-decode.ts";
+import { handleMcpHttpRequest } from "./mcp/server.ts";
+import { MCP_ERROR_CODES, jsonRpcError, mcpResponseHeaders } from "./mcp/protocol.ts";
 
 const queryReady = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -250,6 +252,7 @@ export default Api.make(
         const read = req.method === "GET" || req.method === "HEAD";
         const yardPhoto = read && path.startsWith("/api/yard-photos/");
         const yardOsVinDecode = req.method === "GET" && path === "/api/yard-os/vin-decode";
+        const mcpEndpoint = path === "/mcp";
         const status = read ? statusPath(path) : undefined;
         const catalog = read ? sitemapKind(path) : null;
         const slug = read ? legacyInventorySlug(path) : undefined;
@@ -269,6 +272,7 @@ export default Api.make(
           !yardPreviewSlug &&
           !yardPhoto &&
           !yardOsVinDecode &&
+          !mcpEndpoint &&
           !ready &&
           !searching &&
           !matching &&
@@ -292,6 +296,7 @@ export default Api.make(
             yardPreviewSlug ||
             yardPhoto ||
             yardOsVinDecode ||
+            mcpEndpoint ||
             catalog ||
             slug ||
             status ||
@@ -322,6 +327,38 @@ export default Api.make(
               ),
             ),
           );
+
+        if (mcpEndpoint) {
+          const ebayCampaignId =
+            caller === "marketing" ? (req.headers["x-jyi-ebay-campaign-id"] ?? null) : null;
+
+          return yield* handleMcpHttpRequest({
+            toolDeps: { ebayCampaignId },
+          }).pipe(
+            Effect.provide(database),
+            Effect.tapCause(reportFailure("api.read")),
+            Effect.catch(() =>
+              HttpServerResponse.json(
+                jsonRpcError(
+                  null,
+                  MCP_ERROR_CODES.internalError,
+                  "Junkyard Index inventory is temporarily unavailable. Please try again shortly.",
+                ),
+                {
+                  status: 503,
+                  headers: mcpResponseHeaders(req.headers["mcp-protocol-version"]),
+                },
+              ).pipe(
+                Effect.orElseSucceed(() =>
+                  HttpServerResponse.empty({
+                    status: 503,
+                    headers: mcpResponseHeaders(req.headers["mcp-protocol-version"]),
+                  }),
+                ),
+              ),
+            ),
+          );
+        }
 
         if (donorPhotoWrite) return yield* storeDonorPhoto(path, donorPhotoBucket);
 

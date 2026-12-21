@@ -26,6 +26,9 @@ const { mainClass } = Astro.props;
     <PublicFooter />
     <script>
       import { startBuyerTelemetry } from "../telemetry/buyer-browser.ts";
+      import { registerJunkyardWebMcp } from "../telemetry/webmcp.ts";
+
+      registerJunkyardWebMcp();
 
       const token = import.meta.env.PUBLIC_JUNKYARD_TELEMETRY_TOKEN;
       const host = import.meta.env.PUBLIC_JUNKYARD_TELEMETRY_HOST;
