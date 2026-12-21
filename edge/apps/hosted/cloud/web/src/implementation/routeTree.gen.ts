@@ -9,6 +9,7 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as BountiesRouteImport } from './routes/bounties'
 import { Route as SearchRouteImport } from './routes/search'
 import { Route as SubscribeRouteImport } from './routes/subscribe'
 import { Route as AdminIndexRouteImport } from './routes/admin.index'
@@ -26,6 +27,11 @@ import { Route as YardOsDemoRouteImport } from './routes/yard-os.demo'
 import { Route as YardPreviewSlugRouteImport } from './routes/yard-preview.$slug'
 import { Route as SavedSearchesIdEditRouteImport } from './routes/saved-searches.$id.edit'
 
+const BountiesRoute = BountiesRouteImport.update({
+  id: '/bounties',
+  path: '/bounties',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SearchRoute = SearchRouteImport.update({
   id: '/search',
   path: '/search',
@@ -108,6 +114,7 @@ const SavedSearchesIdEditRoute = SavedSearchesIdEditRouteImport.update({
 } as any)
 
 export interface FileRoutesByFullPath {
+  '/bounties': typeof BountiesRoute
   '/search': typeof SearchRoute
   '/subscribe': typeof SubscribeRoute
   '/admin/alerts': typeof AdminAlertsRoute
@@ -126,6 +133,7 @@ export interface FileRoutesByFullPath {
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
 export interface FileRoutesByTo {
+  '/bounties': typeof BountiesRoute
   '/search': typeof SearchRoute
   '/subscribe': typeof SubscribeRoute
   '/admin/alerts': typeof AdminAlertsRoute
@@ -145,6 +153,7 @@ export interface FileRoutesByTo {
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
+  '/bounties': typeof BountiesRoute
   '/search': typeof SearchRoute
   '/subscribe': typeof SubscribeRoute
   '/admin/alerts': typeof AdminAlertsRoute
@@ -165,6 +174,7 @@ export interface FileRoutesById {
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
+    | '/bounties'
     | '/search'
     | '/subscribe'
     | '/admin/alerts'
@@ -183,6 +193,7 @@ export interface FileRouteTypes {
     | '/saved-searches/$id/edit'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/bounties'
     | '/search'
     | '/subscribe'
     | '/admin/alerts'
@@ -201,6 +212,7 @@ export interface FileRouteTypes {
     | '/saved-searches/$id/edit'
   id:
     | '__root__'
+    | '/bounties'
     | '/search'
     | '/subscribe'
     | '/admin/alerts'
@@ -220,6 +232,7 @@ export interface FileRouteTypes {
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
+  BountiesRoute: typeof BountiesRoute
   SearchRoute: typeof SearchRoute
   SubscribeRoute: typeof SubscribeRoute
   AdminAlertsRoute: typeof AdminAlertsRoute
@@ -240,6 +253,13 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/bounties': {
+      id: '/bounties'
+      path: '/bounties'
+      fullPath: '/bounties'
+      preLoaderRoute: typeof BountiesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/search': {
       id: '/search'
       path: '/search'
@@ -356,6 +376,7 @@ declare module '@tanstack/react-router' {
 }
 
 const rootRouteChildren: RootRouteChildren = {
+  BountiesRoute: BountiesRoute,
   SearchRoute: SearchRoute,
   SubscribeRoute: SubscribeRoute,
   AdminAlertsRoute: AdminAlertsRoute,

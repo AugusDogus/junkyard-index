@@ -36,7 +36,7 @@ const groups = [
     links: [
       ["/pricing", "Pricing"],
       ["/pro", "Pro for Flippers"],
-      ["/parts-puller", "Parts Puller"],
+      ["/bounties", "Parts Bounties"],
       ["/request-yard", "Request a Yard"],
       ["/contact", "Contact"],
       ["https://github.com/AugusDogus/junkyard-index", "GitHub"],

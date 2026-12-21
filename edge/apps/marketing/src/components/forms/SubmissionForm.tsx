@@ -91,10 +91,10 @@ export function SubmissionForm({ kind }: { kind: FormKind }) {
             </a>{" "}
             to contact the yard directly, or{" "}
             <a
-              href="/parts-puller"
+              href="/bounties"
               className="text-foreground font-medium underline underline-offset-4 hover:opacity-80"
             >
-              request a local parts puller
+              post a parts bounty for a local puller
             </a>
             .
           </p>
