@@ -1,5 +1,5 @@
 import { observeCrawlPage } from "./crawl-browser-observer";
-import { chromium, type Browser, type Page } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
 import { Effect, Schema, Scope } from "effect";
 import {
   DocumentTransport,
@@ -69,10 +69,12 @@ export function acquireUpullitDavieSession(
     const session = yield* DocumentTransport.acquireSession(sessions);
     const browser = yield* Effect.acquireRelease(
       Effect.tryPromise({
-        try: () =>
-          chromium.connectOverCDP(session.wsEndpoint, {
+        try: async () => {
+          const { chromium } = await import("playwright-core");
+          return chromium.connectOverCDP(session.wsEndpoint, {
             timeout: CDP_CONNECT_TIMEOUT_MS,
-          }),
+          });
+        },
         catch: (cause) => new BrowserSessionError({ phase: "open", cause }),
       }),
       (connected) =>

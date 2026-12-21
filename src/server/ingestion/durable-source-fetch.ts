@@ -28,6 +28,7 @@ import { urgiisPageReader, urgiisSessions } from "./urgiis-client";
 import { streamUrgiisInventory } from "./urgiis-connector";
 import { streamCstruckInventory } from "./cstruck-connector";
 import { streamByotInventoryFromProvider } from "./byot-connector";
+import { ByotCursor } from "./byot-cursor";
 import {
   loadByotFailedAttemptCursor,
   loadByotPublishedCursor,
@@ -900,19 +901,25 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.vehiclesByVin,
       context.yardsByCode,
     ),
-  byot: async (cursor, context) =>
-    toFetchedChunk(
+  byot: async (cursor, context) => {
+    let previousCursor: ByotCursor | null = null;
+    let failedAttemptCursor: string | null = null;
+    if (cursor.phase === "initial") {
+      if (context.previousCursor !== undefined) {
+        const parsed = ByotCursor.parse(context.previousCursor);
+        previousCursor =
+          parsed.ok && parsed.value.phase === "complete" ? parsed.value : null;
+      } else {
+        previousCursor = await loadByotPublishedCursor(db);
+        failedAttemptCursor = await loadByotFailedAttemptCursor(db, Date.now());
+      }
+    }
+    return toFetchedChunk(
       await runIngestionEffect(
         streamByotInventoryFromProvider({
           startCursor: cursor,
-          previousCursor:
-            cursor.phase === "initial"
-              ? await loadByotPublishedCursor(db)
-              : null,
-          failedAttemptCursor:
-            cursor.phase === "initial"
-              ? await loadByotFailedAttemptCursor(db, Date.now())
-              : null,
+          previousCursor,
+          failedAttemptCursor,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
           onYards: context.onYards,
@@ -921,7 +928,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   vinplus: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(
@@ -947,7 +955,11 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     const run = context.urgiisRun;
     const capture = run ? captureUrgiisChunk(run, cursor.checksum) : undefined;
     const previousCursor =
-      cursor.startedAt === null ? await loadUrgiisPublishedCursor(db) : null;
+      cursor.startedAt === null
+        ? context.previousCursor !== undefined
+          ? context.previousCursor
+          : await loadUrgiisPublishedCursor(db)
+        : null;
     // Tenants whose `transport` is "browser" share one metered browser
     // session for the chunk; every other tenant is read natively.
     const result = await runIngestionEffect(
@@ -1735,7 +1747,9 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           startCursor: cursor,
           previousCursor:
             cursor.phase === "start"
-              ? await loadVanderHaagsPublishedCursor(db)
+              ? context.previousCursor !== undefined
+                ? context.previousCursor
+                : await loadVanderHaagsPublishedCursor(db)
               : null,
           maxPages: context.maxPages,
           onBatch: context.onBatch,
