@@ -86,12 +86,34 @@ function isSensitiveRoute(pathname: string): boolean {
   );
 }
 
+function experimentForEvent(event: BuyerEvent): "inline_alert_cta_v1" | "trial_proof_geo_v1" {
+  if (
+    event.event === "pricing_viewed" ||
+    event.event === "checkout_started" ||
+    event.event === "signup_completed"
+  ) {
+    return "trial_proof_geo_v1";
+  }
+
+  if (
+    event.event === "trial_cta_clicked" &&
+    (event.properties.source_page === "pricing" ||
+      event.properties.source_page === "home" ||
+      event.properties.source_page === "search_upgrade")
+  ) {
+    return "trial_proof_geo_v1";
+  }
+
+  return "inline_alert_cta_v1";
+}
+
 function enrichWithExperiment(event: BuyerEvent): BuyerEvent {
   if (event.event === "web_vital") return event;
 
   if (event.properties.experiment_id && event.properties.variant) return event;
 
-  const primary = Experiments.primaryExperiment(Experiments.readDocumentAssignments());
+  const assignments = Experiments.readDocumentAssignments();
+  const primary = Experiments.primaryExperiment(assignments, experimentForEvent(event));
 
   const merged = decode({
     event: event.event,
@@ -215,7 +237,7 @@ function startDeferredPostHogSession(token: string, host: string | undefined, se
     if (loaded || !permitsAnalytics(token)) return;
 
     loaded = true;
-    const primary = Experiments.primaryExperiment(Experiments.readDocumentAssignments());
+    const assignments = Experiments.readDocumentAssignments();
 
     void import("posthog-js")
       .then(({ default: posthog }) => {
@@ -243,8 +265,10 @@ function startDeferredPostHogSession(token: string, host: string | undefined, se
         });
 
         posthog.register({
-          experiment_id: primary.experiment_id,
-          variant: primary.variant,
+          experiment_id: "inline_alert_cta_v1",
+          variant: assignments.inline_alert_cta_v1,
+          exp_inline_alert_cta_v1: assignments.inline_alert_cta_v1,
+          exp_trial_proof_geo_v1: assignments.trial_proof_geo_v1,
         });
       })
       .catch(() => undefined);

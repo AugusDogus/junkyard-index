@@ -209,6 +209,7 @@ export function GuestResults({
   const experiments = useExperiments();
   const affiliate = usePartsAffiliate();
   const variant = experiments.inline_alert_cta_v1;
+  const trialProofVariant = experiments.trial_proof_geo_v1;
   const lastLegacyTracked = useRef("");
   const lastFunnelTracked = useRef("");
   const lastCtaShown = useRef("");
@@ -605,33 +606,65 @@ export function GuestResults({
             {remaining.toLocaleString("en-US")} more {remaining === 1 ? "vehicle" : "vehicles"} not
             shown
           </p>
-          <h3>Upgrade to Lite to see every result.</h3>
-          <p>
-            Free search shows the first {visible} results. Lite is $3/mo for every result, state,
-            yard and power filters and saved searches. Full is $7/mo and adds email and Discord
-            alerts when new matches arrive.
-          </p>
-          <div className="guest-upgrade-actions">
-            <a
-              className="guest-btn-primary"
-              href="/pricing"
-              data-pricing-source="search_upgrade"
-              data-pricing-location="upgrade_card"
-              data-pricing-tier="full"
-            >
-              See Pricing
-            </a>
-            {page.viewer === "guest" && (
-              <a
-                href={signup}
-                data-pricing-source="search_upgrade"
-                data-pricing-location="upgrade_card"
-                data-pricing-tier="free"
-              >
-                Create Free Account
-              </a>
-            )}
-          </div>
+          {trialProofVariant === "geo_proof_trial" ? (
+            <>
+              <h3>See every result and get daily arrival alerts.</h3>
+              <p>
+                Start a 7-day free trial on Full ($0 today, cancel anytime) to unlock all {count}{" "}
+                matches plus email and Discord arrival alerts, or choose Lite at $3/mo for every
+                result and power filters.
+              </p>
+              <div className="guest-upgrade-actions">
+                <a
+                  className="guest-btn-primary"
+                  href={Experiments.trialSignupHref(signedIn)}
+                  data-pricing-source="search_upgrade"
+                  data-pricing-location="upgrade_card"
+                  data-pricing-tier="full"
+                >
+                  Start 7-day free trial
+                </a>
+                <a
+                  href="/pricing"
+                  data-pricing-source="search_upgrade"
+                  data-pricing-location="upgrade_card"
+                  data-pricing-tier="lite"
+                >
+                  Compare plans
+                </a>
+              </div>
+            </>
+          ) : (
+            <>
+              <h3>Upgrade to Lite to see every result.</h3>
+              <p>
+                Free search shows the first {visible} results. Lite is $3/mo for every result,
+                state, yard and power filters and saved searches. Full is $7/mo and adds email and
+                Discord alerts when new matches arrive.
+              </p>
+              <div className="guest-upgrade-actions">
+                <a
+                  className="guest-btn-primary"
+                  href="/pricing"
+                  data-pricing-source="search_upgrade"
+                  data-pricing-location="upgrade_card"
+                  data-pricing-tier="full"
+                >
+                  See Pricing
+                </a>
+                {page.viewer === "guest" && (
+                  <a
+                    href={signup}
+                    data-pricing-source="search_upgrade"
+                    data-pricing-location="upgrade_card"
+                    data-pricing-tier="free"
+                  >
+                    Create Free Account
+                  </a>
+                )}
+              </div>
+            </>
+          )}
         </aside>
       )}
     </section>

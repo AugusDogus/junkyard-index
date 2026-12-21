@@ -1,15 +1,28 @@
 import { Option, Schema } from "effect";
 
-export const ExperimentId = Schema.Literals(["inline_alert_cta_v1"]);
+export const ExperimentId = Schema.Literals(["inline_alert_cta_v1", "trial_proof_geo_v1"]);
 
 export type ExperimentId = typeof ExperimentId.Type;
 
-export const ExperimentVariant = Schema.Literals(["control", "contextual_trial"]);
+export const InlineAlertVariant = Schema.Literals(["control", "contextual_trial"]);
+
+export type InlineAlertVariant = typeof InlineAlertVariant.Type;
+
+export const TrialProofVariant = Schema.Literals(["control", "geo_proof_trial"]);
+
+export type TrialProofVariant = typeof TrialProofVariant.Type;
+
+export const ExperimentVariant = Schema.Literals([
+  "control",
+  "contextual_trial",
+  "geo_proof_trial",
+]);
 
 export type ExperimentVariant = typeof ExperimentVariant.Type;
 
 export const ExperimentAssignments = Schema.Struct({
-  inline_alert_cta_v1: ExperimentVariant,
+  inline_alert_cta_v1: InlineAlertVariant,
+  trial_proof_geo_v1: TrialProofVariant,
 });
 
 export type ExperimentAssignments = typeof ExperimentAssignments.Type;
@@ -24,6 +37,23 @@ const EdgeGeoEnvelope = Schema.Struct({
   }),
 });
 
+export const GeoProofRegion = Schema.Struct({
+  code: GeoRegion,
+  name: Schema.NonEmptyString,
+  yards: Schema.Natural,
+  vehicles: Schema.Natural,
+  weekly: Schema.Natural,
+});
+
+export const GeoProofCatalog = Schema.Struct({
+  totalYards: Schema.Natural,
+  totalVehicles: Schema.Natural,
+  totalWeekly: Schema.Natural,
+  regions: Schema.Array(GeoProofRegion),
+});
+
+export type GeoProofCatalog = typeof GeoProofCatalog.Type;
+
 export interface EdgeGeo {
   readonly country?: string;
   readonly region?: string;
@@ -35,9 +65,9 @@ export interface ExperimentGeoRule {
   readonly geoHoldoutRegions?: readonly string[];
 }
 
-export interface ExperimentDefinition {
+export interface ExperimentDefinition<V extends ExperimentVariant = ExperimentVariant> {
   readonly id: ExperimentId;
-  readonly variants: readonly ExperimentVariant[];
+  readonly variants: readonly V[];
   readonly weights: readonly number[];
   readonly geo?: ExperimentGeoRule;
 }
@@ -53,29 +83,40 @@ export interface PrimaryExperiment {
 }
 
 interface PreviewOverrides {
-  readonly inline_alert_cta_v1?: ExperimentVariant;
+  readonly inline_alert_cta_v1?: InlineAlertVariant;
+  readonly trial_proof_geo_v1?: TrialProofVariant;
 }
 
 const COOKIE_NAME = "jyi_exp";
 const COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
 const SEED_PATTERN = /^[a-f0-9]{32}$/u;
 const DENIED_CONSENT = new Set(["0", "false", "no", '"0"', '"false"', '"no"']);
+const HIGH_DENSITY_MIN_YARDS = 3;
 
 const DEFAULT_ASSIGNMENTS: ExperimentAssignments = {
   inline_alert_cta_v1: "control",
+  trial_proof_geo_v1: "control",
 };
 
-const definitions: readonly ExperimentDefinition[] = [
-  {
-    id: "inline_alert_cta_v1",
-    variants: ["control", "contextual_trial"],
-    weights: [5000, 5000],
-  },
-];
+const inlineAlertDefinition: ExperimentDefinition<InlineAlertVariant> = {
+  id: "inline_alert_cta_v1",
+  variants: ["control", "contextual_trial"],
+  weights: [5000, 5000],
+};
+
+const trialProofDefinition: ExperimentDefinition<TrialProofVariant> = {
+  id: "trial_proof_geo_v1",
+  variants: ["control", "geo_proof_trial"],
+  weights: [5000, 5000],
+};
+
+const definitions: readonly ExperimentDefinition[] = [inlineAlertDefinition, trialProofDefinition];
 
 const decodeAssignmentsJson = Schema.decodeUnknownOption(
   Schema.fromJsonString(ExperimentAssignments),
 );
+
+const decodeGeoProofJson = Schema.decodeUnknownOption(Schema.fromJsonString(GeoProofCatalog));
 
 const decodeEdgeGeoEnvelope = Schema.decodeUnknownOption(EdgeGeoEnvelope);
 
@@ -94,11 +135,11 @@ function bucketFor(seed: string, experimentId: ExperimentId): number {
   return fnv1a(seed + ":" + experimentId) % 10000;
 }
 
-function assignVariant(
+function assignVariant<V extends ExperimentVariant>(
   seed: string,
-  definition: ExperimentDefinition,
+  definition: ExperimentDefinition<V>,
   geo: EdgeGeo,
-): ExperimentVariant {
+): V | "control" {
   if (definition.geo) {
     const { countries, regions, geoHoldoutRegions } = definition.geo;
 
@@ -186,17 +227,25 @@ function parsePreviewOverride(searchParams: URLSearchParams): PreviewOverrides {
 
   if (!raw) return {};
 
-  let inlineAlert: ExperimentVariant | undefined;
+  let inlineAlert: InlineAlertVariant | undefined;
+  let trialProof: TrialProofVariant | undefined;
 
   for (const entry of raw.split(",")) {
     const [id, variant] = entry.split(":");
 
-    if (id === "inline_alert_cta_v1" && Schema.is(ExperimentVariant)(variant)) {
+    if (id === "inline_alert_cta_v1" && Schema.is(InlineAlertVariant)(variant)) {
       inlineAlert = variant;
+    }
+
+    if (id === "trial_proof_geo_v1" && Schema.is(TrialProofVariant)(variant)) {
+      trialProof = variant;
     }
   }
 
-  return inlineAlert ? { inline_alert_cta_v1: inlineAlert } : {};
+  return {
+    ...(inlineAlert ? { inline_alert_cta_v1: inlineAlert } : undefined),
+    ...(trialProof ? { trial_proof_geo_v1: trialProof } : undefined),
+  };
 }
 
 function extractEdgeGeo(envelope: Option.Option<typeof EdgeGeoEnvelope.Type>): EdgeGeo {
@@ -226,6 +275,7 @@ function resolveRequest(input: {
       assignments: {
         inline_alert_cta_v1:
           overrides.inline_alert_cta_v1 ?? DEFAULT_ASSIGNMENTS.inline_alert_cta_v1,
+        trial_proof_geo_v1: overrides.trial_proof_geo_v1 ?? DEFAULT_ASSIGNMENTS.trial_proof_geo_v1,
       },
       setCookie: null,
     };
@@ -237,15 +287,13 @@ function resolveRequest(input: {
     existingSeed ??
     (input.generateSeed ? input.generateSeed() : crypto.randomUUID().replaceAll("-", ""));
 
-  const definition = definitions[0];
-
-  const assigned = definition
-    ? assignVariant(seed, definition, input.geo)
-    : DEFAULT_ASSIGNMENTS.inline_alert_cta_v1;
+  const inlineAssigned = assignVariant(seed, inlineAlertDefinition, input.geo);
+  const trialAssigned = assignVariant(seed, trialProofDefinition, input.geo);
 
   return {
     assignments: {
-      inline_alert_cta_v1: overrides.inline_alert_cta_v1 ?? assigned,
+      inline_alert_cta_v1: overrides.inline_alert_cta_v1 ?? inlineAssigned,
+      trial_proof_geo_v1: overrides.trial_proof_geo_v1 ?? trialAssigned,
     },
     setCookie: existingSeed ? null : buildSeedCookie(seed, input.secure),
   };
@@ -279,11 +327,13 @@ function readDocumentAssignments(): ExperimentAssignments {
   return Option.isSome(decoded) ? decoded.value : DEFAULT_ASSIGNMENTS;
 }
 
-function primaryExperiment(assignments: ExperimentAssignments): PrimaryExperiment {
-  return {
-    experiment_id: "inline_alert_cta_v1",
-    variant: assignments.inline_alert_cta_v1,
-  };
+function primaryExperiment(
+  assignments: ExperimentAssignments,
+  id: ExperimentId = "inline_alert_cta_v1",
+): PrimaryExperiment {
+  return id === "trial_proof_geo_v1"
+    ? { experiment_id: "trial_proof_geo_v1", variant: assignments.trial_proof_geo_v1 }
+    : { experiment_id: "inline_alert_cta_v1", variant: assignments.inline_alert_cta_v1 };
 }
 
 function escapeHtml(text: string): string {
@@ -393,6 +443,36 @@ function renderContextualAlertAsideHtml(input: {
   );
 }
 
+function renderPricingGeoProofHtml(catalog: GeoProofCatalog | null, geo: EdgeGeo): string {
+  const local =
+    catalog && geo.region
+      ? catalog.regions.find(
+          (entry) => entry.code === geo.region && entry.yards >= HIGH_DENSITY_MIN_YARDS,
+        )
+      : undefined;
+
+  const headline = local
+    ? local.weekly > 0
+      ? `Tracking ${local.yards.toLocaleString("en-US")} yards and ${local.weekly.toLocaleString("en-US")} new donor arrivals this week in ${local.name}.`
+      : `Tracking ${local.yards.toLocaleString("en-US")} yards and ${local.vehicles.toLocaleString("en-US")} live vehicles in ${local.name}.`
+    : catalog && catalog.totalYards > 0
+      ? catalog.totalWeekly > 0
+        ? `Tracking ${catalog.totalYards.toLocaleString("en-US")} yards and ${catalog.totalWeekly.toLocaleString("en-US")} new donor arrivals this week across North America.`
+        : `Tracking ${catalog.totalYards.toLocaleString("en-US")} yards and ${catalog.totalVehicles.toLocaleString("en-US")} live donor vehicles, rechecked daily.`
+      : "Live donor inventory across self-service and regional salvage yards, rechecked daily.";
+
+  return (
+    '<div class="bg-paper-2 border-rule-strong mt-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-xl border px-4 py-3 text-sm" data-exp-rendered="trial_proof_geo_v1" data-exp-geo="' +
+    escapeHtml(local ? local.code : "national") +
+    '">' +
+    '<p class="text-ink font-medium text-pretty">' +
+    escapeHtml(headline) +
+    "</p>" +
+    '<p class="text-ink-2 text-xs sm:text-sm">Full includes a 7-day free trial ($0 today, cancel anytime).</p>' +
+    "</div>"
+  );
+}
+
 export const Experiments = {
   cookieName: COOKIE_NAME,
   defaults: DEFAULT_ASSIGNMENTS,
@@ -401,6 +481,7 @@ export const Experiments = {
   assignVariant,
   hasPrivacyOptOut,
   decodeEdgeGeoEnvelope,
+  decodeGeoProofJson,
   extractEdgeGeo,
   resolveRequest,
   encodeHeader,
@@ -410,4 +491,5 @@ export const Experiments = {
   indefiniteArticle,
   trialSignupHref,
   renderContextualAlertAsideHtml,
+  renderPricingGeoProofHtml,
 } as const;
