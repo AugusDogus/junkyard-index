@@ -1,12 +1,8 @@
-import {
-  observeOrdinaryBrowserPage,
-  type BrowserDocumentTrace,
-} from "./ordinary-browser-observation";
+import type { BrowserDocumentTrace } from "./ordinary-browser-observation";
 import {
   observeProviderBrowserDocument,
   ordinaryBrowserReceiptsEnabled,
 } from "./ordinary-provider-receipts";
-import { observeCrawlPage } from "./crawl-browser-observer";
 import type { Hyperbrowser } from "@hyperbrowser/sdk";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import {
@@ -640,10 +636,14 @@ async function connectPage(
       await (
         await context.newCDPSession(page)
       ).send("Network.setUserAgentOverride", { userAgent });
+    const { observeCrawlPage } = await import("./crawl-browser-observer");
     await observeCrawlPage(page);
     const prepared = await preparePage(page, subresources);
     if (ordinaryBrowserReceiptsEnabled()) {
       try {
+        const { observeOrdinaryBrowserPage } = await import(
+          "./ordinary-browser-observation"
+        );
         prepared.ordinaryReceipt = await observeOrdinaryBrowserPage(page);
       } catch {
         console.error(

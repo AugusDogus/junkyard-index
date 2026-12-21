@@ -51,11 +51,16 @@ jobs:
             edge/apps/hosted/cloud/src/source-pause.ts \
             edge/apps/hosted/cloud/src/publication/ \
             scripts/ingestion-container/ \
+            scripts/ingestion-http-worker/ \
             src/server/ingestion/ | grep -q .; then
             echo "ingestion=true" >> "$GITHUB_OUTPUT"
           else
             echo "ingestion=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Build ingestion HTTP runner worker
+        if: steps.changes.outputs.ingestion == 'true'
+        run: bun install --frozen-lockfile && bun run scripts/ingestion-http-worker/build.ts
 
       - name: Deploy production stack via Alchemy
         working-directory: edge/apps/hosted/cloud

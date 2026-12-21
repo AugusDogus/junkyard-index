@@ -1,6 +1,21 @@
 import { createHash } from "node:crypto";
 import { Data } from "effect";
-import sharp from "sharp";
+import { parseDonorPhotoHeaderPureTs } from "./donor-photo-validate";
+
+type SharpFn = typeof import("sharp");
+let sharpLoader: Promise<SharpFn | null> | undefined;
+
+function loadSharp(): Promise<SharpFn | null> {
+  if (!sharpLoader) {
+    sharpLoader = import("sharp")
+      .then((mod): SharpFn | null => {
+        const candidate: unknown = "default" in mod ? mod.default : mod;
+        return typeof candidate === "function" ? (candidate as SharpFn) : null;
+      })
+      .catch(() => null);
+  }
+  return sharpLoader;
+}
 
 export type DonorPhoto = {
   hash: string;
@@ -32,33 +47,52 @@ export const DonorPhoto = {
       });
     if (bytes.length === 0) throw new Error("Donor photo is empty");
     const copy = Buffer.from(bytes);
-    // Header-only read; the decoder below enforces the pixel limit itself.
-    const metadata = await sharp(copy, { failOn: "warning" }).metadata();
-    if (
-      (metadata.format !== "jpeg" && metadata.format !== "png") ||
-      (metadata.pages ?? 1) !== 1 ||
-      !metadata.width ||
-      !metadata.height
-    )
-      throw new Error("Donor photo must be a single JPEG or PNG");
-    if (metadata.width * metadata.height > maximumPixels)
+    const sharp = await loadSharp();
+    if (sharp) {
+      // Header-only read; the decoder below enforces the pixel limit itself.
+      const metadata = await sharp(copy, { failOn: "warning" }).metadata();
+      if (
+        (metadata.format !== "jpeg" && metadata.format !== "png") ||
+        (metadata.pages ?? 1) !== 1 ||
+        !metadata.width ||
+        !metadata.height
+      )
+        throw new Error("Donor photo must be a single JPEG or PNG");
+      if (metadata.width * metadata.height > maximumPixels)
+        throw new DonorPhotoOversized({
+          detail:
+            "pixel bound (" +
+            metadata.width +
+            "x" +
+            metadata.height +
+            " above 16 million pixels)",
+        });
+      // Decode all pixels before accepting the original, unmodified source bytes.
+      await sharp(copy, {
+        failOn: "warning",
+        limitInputPixels: maximumPixels,
+      }).stats();
+      return {
+        hash: createHash("sha256").update(copy).digest("hex"),
+        bytes: copy,
+        mime: metadata.format === "jpeg" ? "image/jpeg" : "image/png",
+      };
+    }
+    const header = parseDonorPhotoHeaderPureTs(copy);
+    if (!header) throw new Error("Donor photo must be a single JPEG or PNG");
+    if (header.width * header.height > maximumPixels)
       throw new DonorPhotoOversized({
         detail:
           "pixel bound (" +
-          metadata.width +
+          header.width +
           "x" +
-          metadata.height +
+          header.height +
           " above 16 million pixels)",
       });
-    // Decode all pixels before accepting the original, unmodified source bytes.
-    await sharp(copy, {
-      failOn: "warning",
-      limitInputPixels: maximumPixels,
-    }).stats();
     return {
       hash: createHash("sha256").update(copy).digest("hex"),
       bytes: copy,
-      mime: metadata.format === "jpeg" ? "image/jpeg" : "image/png",
+      mime: header.mime,
     };
   },
   async read(response: Response): Promise<DonorPhoto> {
