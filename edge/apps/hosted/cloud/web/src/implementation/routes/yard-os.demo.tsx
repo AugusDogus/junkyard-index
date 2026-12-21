@@ -9,12 +9,10 @@ const DemoSearch = Schema.Struct({
 
 const decodeDemoSearch = Schema.decodeUnknownOption(DemoSearch);
 
-export const Route = createFileRoute("/yard-os/demo")({
-  validateSearch: (raw) => {
-    const parsed = decodeDemoSearch(raw);
+type DemoSearchParams = typeof DemoSearch.Type;
 
-    return Option.isSome(parsed) ? { yard: parsed.value.yard } : { yard: undefined };
-  },
+export const Route = createFileRoute("/yard-os/demo")({
+  validateSearch: (raw): DemoSearchParams => Option.getOrElse(decodeDemoSearch(raw), () => ({})),
   head: () => ({
     meta: [
       { title: "Yard OS Scan-to-Web Intake Demo | Junkyard Index" },
