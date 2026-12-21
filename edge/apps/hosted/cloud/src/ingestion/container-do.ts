@@ -7,7 +7,7 @@ import {
   createContainerSlotLifecycle,
 } from "./container-slot-lifecycle.ts";
 
-const INSTANCE_TYPE = "basic" as const;
+const INSTANCE_TYPE = "lite" as const;
 const MAX_INSTANCES = 3;
 const IDLE_SHUTDOWN_MS = 60_000;
 

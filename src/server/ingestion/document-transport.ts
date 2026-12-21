@@ -7,9 +7,8 @@ import {
   ordinaryBrowserReceiptsEnabled,
 } from "./ordinary-provider-receipts";
 import { observeCrawlPage } from "./crawl-browser-observer";
-import { Hyperbrowser } from "@hyperbrowser/sdk";
+import type { Hyperbrowser } from "@hyperbrowser/sdk";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
-import { chromium } from "playwright-core";
 import {
   Effect,
   ExecutionStrategy,
@@ -563,19 +562,27 @@ function hyperbrowserLifecycle(
   source: HyperbrowserSource,
 ): BrowserSessionLifecycle {
   let built: Hyperbrowser | undefined;
-  const client = () => (built ??= new Hyperbrowser({ apiKey }));
+  const client = async () => {
+    if (!built) {
+      const { Hyperbrowser: HyperbrowserClient } = await import(
+        "@hyperbrowser/sdk"
+      );
+      built = new HyperbrowserClient({ apiKey });
+    }
+    return built;
+  };
   return {
     provider: "hyperbrowser",
     lease: HyperbrowserSessions.lease(source),
     create: async () =>
-      HyperbrowserSessions.create(client(), {
+      HyperbrowserSessions.create(await client(), {
         useStealth: true,
         useProxy: false,
         solveCaptchas: false,
         acceptCookies: true,
         region: "us-west",
       }),
-    stop: async (id) => client().sessions.stop(id),
+    stop: async (id) => (await client()).sessions.stop(id),
   };
 }
 
@@ -622,6 +629,7 @@ async function connectPage(
   subresources: BrowserSubresources,
   userAgent: string | null,
 ): Promise<BrowserConnection> {
+  const { chromium } = await import("playwright-core");
   const connected = await chromium.connectOverCDP(wsEndpoint, {
     timeout: CDP_CONNECT_TIMEOUT_MS,
   });

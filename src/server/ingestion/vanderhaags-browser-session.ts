@@ -1,5 +1,4 @@
 import { observeCrawlPage } from "./crawl-browser-observer";
-import { chromium } from "playwright-core";
 import { Data, Effect } from "effect";
 import {
   DocumentTransport,
@@ -70,9 +69,10 @@ export function acquireVanderHaagsSession(sessions: BrowserSessionLifecycle) {
   return Effect.gen(function* () {
     const session = yield* DocumentTransport.acquireSession(sessions);
     const browser = yield* Effect.acquireRelease(
-      step("connect to the remote browser", () =>
-        chromium.connectOverCDP(session.wsEndpoint, { timeout: 45_000 }),
-      ),
+      step("connect to the remote browser", async () => {
+        const { chromium } = await import("playwright-core");
+        return chromium.connectOverCDP(session.wsEndpoint, { timeout: 45_000 });
+      }),
       (b) => Effect.tryPromise(() => b.close()).pipe(Effect.orDie),
     );
     const context =

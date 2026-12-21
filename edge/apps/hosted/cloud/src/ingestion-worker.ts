@@ -83,6 +83,9 @@ const INCREMENTAL_CURSOR_SOURCES = new Set<IngestionSource>([
   "aplus",
   "chaz",
   "aviation",
+  "urgiis",
+  "byot",
+  "vanderhaags",
 ]);
 
 const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
