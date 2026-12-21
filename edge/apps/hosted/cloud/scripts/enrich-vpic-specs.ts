@@ -100,140 +100,169 @@ const enrichVpicCache = Effect.gen(function* () {
   return updated;
 });
 
+const VerifiedRow = Schema.Array(Schema.Struct({ verified: Schema.Boolean }));
+
+const verifyDefaultCount = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  const rows = yield* Schema.decodeUnknownEffect(VerifiedRow)(
+    yield* sql`SELECT search.verify_default_count() AS verified`,
+  );
+
+  return rows[0]?.verified ?? false;
+});
+
 const backfillVehicleAndSearchSpecs = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   let after: string | undefined;
   let total = 0;
+  let searchTouched = false;
+  let defaultCountVerified = false;
 
-  while (true) {
-    const page = yield* Schema.decodeUnknownEffect(Schema.Array(VehicleSpecRow))(
-      yield* sql`SELECT
-          v.vin,
-          v.trim,
-          v.engine,
-          v.transmission,
-          v.drive_type,
-          c.data->>'driveType' AS cache_drive_type,
-          c.data->>'displacementL' AS cache_displacement_l,
-          (c.data->>'engineCylinders')::int AS cache_cylinders,
-          c.data->>'engineConfiguration' AS cache_engine_config,
-          c.data->>'fuelType' AS cache_fuel_type,
-          c.data->>'electrificationLevel' AS cache_elec,
-          (c.data->>'turbo')::boolean AS cache_turbo,
-          c.data->>'transmissionStyle' AS cache_trans_style,
-          (c.data->>'transmissionSpeeds')::int AS cache_trans_speeds
-        FROM inventory.vehicle v
-        LEFT JOIN inventory.vin_decode_cache c
-          ON c.pattern = 'v2:' || substr(upper(btrim(v.vin)), 1, 8) || substr(upper(btrim(v.vin)), 10, 2)
-             || CASE WHEN substr(upper(btrim(v.vin)), 3, 1) = '9' THEN substr(upper(btrim(v.vin)), 12, 3) ELSE '' END
-             || ':' || v.year::text
-        ${after === undefined ? sql`` : sql`WHERE v.vin > ${after}`}
-        ORDER BY v.vin
-        LIMIT 1000`,
-    );
+  return yield* Effect.gen(function* () {
+    while (true) {
+      const page = yield* Schema.decodeUnknownEffect(Schema.Array(VehicleSpecRow))(
+        yield* sql`SELECT
+            v.vin,
+            v.trim,
+            v.engine,
+            v.transmission,
+            v.drive_type,
+            c.data->>'driveType' AS cache_drive_type,
+            c.data->>'displacementL' AS cache_displacement_l,
+            (c.data->>'engineCylinders')::int AS cache_cylinders,
+            c.data->>'engineConfiguration' AS cache_engine_config,
+            c.data->>'fuelType' AS cache_fuel_type,
+            c.data->>'electrificationLevel' AS cache_elec,
+            (c.data->>'turbo')::boolean AS cache_turbo,
+            c.data->>'transmissionStyle' AS cache_trans_style,
+            (c.data->>'transmissionSpeeds')::int AS cache_trans_speeds
+          FROM inventory.vehicle v
+          LEFT JOIN inventory.vin_decode_cache c
+            ON c.pattern = 'v2:' || substr(upper(btrim(v.vin)), 1, 8) || substr(upper(btrim(v.vin)), 10, 2)
+               || CASE WHEN substr(upper(btrim(v.vin)), 3, 1) = '9' THEN substr(upper(btrim(v.vin)), 12, 3) ELSE '' END
+               || ':' || v.year::text
+          ${after === undefined ? sql`` : sql`WHERE v.vin > ${after}`}
+          ORDER BY v.vin
+          LIMIT 1000`,
+      );
 
-    const last = page.at(-1);
+      const last = page.at(-1);
 
-    if (!last) break;
+      if (!last) break;
 
-    const updates = page.map((row) => {
-      const drivetrain =
-        VehicleSpecs.normalizeDrivetrain(row.drive_type) ??
-        VehicleSpecs.normalizeDrivetrain(row.cache_drive_type);
+      const updates = page.map((row) => {
+        const drivetrain =
+          VehicleSpecs.normalizeDrivetrain(row.drive_type) ??
+          VehicleSpecs.normalizeDrivetrain(row.cache_drive_type);
 
-      const engine =
-        row.engine?.trim() ||
-        VehicleSpecs.formatDecodedEngine({
-          displacementL: row.cache_displacement_l,
-          engineCylinders: row.cache_cylinders,
-          engineConfiguration: row.cache_engine_config,
-          turbo: row.cache_turbo,
+        const engine =
+          row.engine?.trim() ||
+          VehicleSpecs.formatDecodedEngine({
+            displacementL: row.cache_displacement_l,
+            engineCylinders: row.cache_cylinders,
+            engineConfiguration: row.cache_engine_config,
+            turbo: row.cache_turbo,
+            fuelType: row.cache_fuel_type,
+          });
+
+        const transmission =
+          row.transmission?.trim() ||
+          VehicleSpecs.formatDecodedTransmission({
+            transmissionStyle: row.cache_trans_style,
+            transmissionSpeeds: row.cache_trans_speeds,
+          });
+
+        const transmissionKind = VehicleSpecs.normalizeTransmissionKind(transmission);
+
+        const engineSpecs = VehicleSpecs.normalizeEngineSpecs({
+          engine,
           fuelType: row.cache_fuel_type,
+          electrificationLevel: row.cache_elec,
+          cylinders: row.cache_cylinders,
+          turbo: row.cache_turbo,
         });
 
-      const transmission =
-        row.transmission?.trim() ||
-        VehicleSpecs.formatDecodedTransmission({
-          transmissionStyle: row.cache_trans_style,
-          transmissionSpeeds: row.cache_trans_speeds,
-        });
+        const trimLower = VehicleSpecs.normalizeTrim(row.trim);
 
-      const transmissionKind = VehicleSpecs.normalizeTransmissionKind(transmission);
-
-      const engineSpecs = VehicleSpecs.normalizeEngineSpecs({
-        engine,
-        fuelType: row.cache_fuel_type,
-        electrificationLevel: row.cache_elec,
-        cylinders: row.cache_cylinders,
-        turbo: row.cache_turbo,
+        return {
+          vin: row.vin,
+          drive_type: drivetrain,
+          engine,
+          transmission,
+          drivetrain,
+          transmission_kind: transmissionKind,
+          engine_specs: [...engineSpecs],
+          trim_lower: trimLower,
+        };
       });
 
-      const trimLower = VehicleSpecs.normalizeTrim(row.trim);
+      const payload = JSON.stringify(updates);
 
-      return {
-        vin: row.vin,
-        drive_type: drivetrain,
-        engine,
-        transmission,
-        drivetrain,
-        transmission_kind: transmissionKind,
-        engine_specs: [...engineSpecs],
-        trim_lower: trimLower,
-      };
-    });
-
-    const payload = JSON.stringify(updates);
-
-    yield* sql`WITH batch AS (
-        SELECT * FROM jsonb_to_recordset(${payload}::jsonb) AS r(
-          vin text, drive_type text, engine text, transmission text,
-          drivetrain text, transmission_kind text, engine_specs text[], trim_lower text
+      yield* sql`WITH batch AS (
+          SELECT * FROM jsonb_to_recordset(${payload}::jsonb) AS r(
+            vin text, drive_type text, engine text, transmission text,
+            drivetrain text, transmission_kind text, engine_specs text[], trim_lower text
+          )
         )
-      )
-      UPDATE inventory.vehicle v
-      SET drive_type = coalesce(b.drive_type, v.drive_type),
-          engine = coalesce(nullif(btrim(v.engine), ''), b.engine),
-          transmission = coalesce(nullif(btrim(v.transmission), ''), b.transmission)
-      FROM batch b
-      WHERE v.vin = b.vin
-        AND (
-          v.drive_type IS DISTINCT FROM coalesce(b.drive_type, v.drive_type)
-          OR v.engine IS DISTINCT FROM coalesce(nullif(btrim(v.engine), ''), b.engine)
-          OR v.transmission IS DISTINCT FROM coalesce(nullif(btrim(v.transmission), ''), b.transmission)
-        )`;
+        UPDATE inventory.vehicle v
+        SET drive_type = coalesce(b.drive_type, v.drive_type),
+            engine = coalesce(nullif(btrim(v.engine), ''), b.engine),
+            transmission = coalesce(nullif(btrim(v.transmission), ''), b.transmission)
+        FROM batch b
+        WHERE v.vin = b.vin
+          AND (
+            v.drive_type IS DISTINCT FROM coalesce(b.drive_type, v.drive_type)
+            OR v.engine IS DISTINCT FROM coalesce(nullif(btrim(v.engine), ''), b.engine)
+            OR v.transmission IS DISTINCT FROM coalesce(nullif(btrim(v.transmission), ''), b.transmission)
+          )`;
 
-    yield* sql`WITH batch AS (
-        SELECT * FROM jsonb_to_recordset(${payload}::jsonb) AS r(
-          vin text, drive_type text, engine text, transmission text,
-          drivetrain text, transmission_kind text, engine_specs text[], trim_lower text
+      // Statement-level trigger search.invalidate_default_count() fires even if 0 rows match.
+      searchTouched = true;
+
+      yield* sql`WITH batch AS (
+          SELECT * FROM jsonb_to_recordset(${payload}::jsonb) AS r(
+            vin text, drive_type text, engine text, transmission text,
+            drivetrain text, transmission_kind text, engine_specs text[], trim_lower text
+          )
         )
-      )
-      UPDATE search.vehicle s
-      SET drivetrain = b.drivetrain,
-          transmission_kind = b.transmission_kind,
-          engine_specs = b.engine_specs,
-          trim_lower = b.trim_lower,
-          card = s.card
-            || CASE WHEN b.engine IS NOT NULL AND (s.card->>'engine') IS NULL
-                    THEN jsonb_build_object('engine', b.engine) ELSE '{}'::jsonb END
-            || CASE WHEN b.transmission IS NOT NULL AND (s.card->>'transmission') IS NULL
-                    THEN jsonb_build_object('transmission', b.transmission) ELSE '{}'::jsonb END
-      FROM batch b
-      WHERE s.vin = b.vin
-        AND (
-          s.drivetrain IS DISTINCT FROM b.drivetrain
-          OR s.transmission_kind IS DISTINCT FROM b.transmission_kind
-          OR s.engine_specs IS DISTINCT FROM b.engine_specs
-          OR s.trim_lower IS DISTINCT FROM b.trim_lower
-        )`;
+        UPDATE search.vehicle s
+        SET drivetrain = b.drivetrain,
+            transmission_kind = b.transmission_kind,
+            engine_specs = b.engine_specs,
+            trim_lower = b.trim_lower,
+            card = s.card
+              || CASE WHEN b.engine IS NOT NULL AND (s.card->>'engine') IS NULL
+                      THEN jsonb_build_object('engine', b.engine) ELSE '{}'::jsonb END
+              || CASE WHEN b.transmission IS NOT NULL AND (s.card->>'transmission') IS NULL
+                      THEN jsonb_build_object('transmission', b.transmission) ELSE '{}'::jsonb END
+        FROM batch b
+        WHERE s.vin = b.vin
+          AND (
+            s.drivetrain IS DISTINCT FROM b.drivetrain
+            OR s.transmission_kind IS DISTINCT FROM b.transmission_kind
+            OR s.engine_specs IS DISTINCT FROM b.engine_specs
+            OR s.trim_lower IS DISTINCT FROM b.trim_lower
+          )`;
 
-    total += page.length;
-    after = last.vin;
+      total += page.length;
+      after = last.vin;
 
-    if (total % 25_000 === 0) yield* Effect.logInfo("Backfilled vehicle specs", { total });
-  }
+      if (total % 25_000 === 0) yield* Effect.logInfo("Backfilled vehicle specs", { total });
+    }
 
-  return total;
+    defaultCountVerified = searchTouched ? yield* verifyDefaultCount : true;
+
+    return { vehiclesBackfilled: total, defaultCountVerified };
+  }).pipe(
+    Effect.ensuring(
+      Effect.suspend(() =>
+        searchTouched && !defaultCountVerified
+          ? verifyDefaultCount.pipe(Effect.ignore)
+          : Effect.void,
+      ),
+    ),
+  );
 });
 
 NodeRuntime.runMain(
@@ -242,11 +271,11 @@ NodeRuntime.runMain(
 
     const result = yield* Effect.gen(function* () {
       const patternsEnriched = yield* enrichVpicCache;
-      const vehiclesBackfilled = yield* backfillVehicleAndSearchSpecs;
+      const { vehiclesBackfilled, defaultCountVerified } = yield* backfillVehicleAndSearchSpecs;
 
-      return { patternsEnriched, vehiclesBackfilled };
+      return { patternsEnriched, vehiclesBackfilled, defaultCountVerified };
     }).pipe(
-      Effect.provide(PgClient.layer({ url, maxConnections: 2, prepare: false })),
+      Effect.provide(PgClient.layer({ url, maxConnections: 1, prepare: false })),
       Effect.provide(NodeServices.layer),
     );
 
