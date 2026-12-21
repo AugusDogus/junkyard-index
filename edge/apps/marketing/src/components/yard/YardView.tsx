@@ -204,6 +204,13 @@ function YardView({ model: p }: { model: Page }) {
               </>
             )}
           </p>
+          {p.name && !dormant && (
+            <p className="mt-3 text-sm">
+              <a href={y.path.href} className={link}>
+                Browse all {YardPage.count(y.count)} vehicles at {y.headline}
+              </a>
+            </p>
+          )}
         </div>
         <Contact model={p} />
       </header>
@@ -298,7 +305,11 @@ function YardView({ model: p }: { model: Page }) {
                       {n}
                     </span>
                   ) : (
-                    <a href={p.base + (n === 1 ? "" : "/page/" + n)} className={button}>
+                    <a
+                      href={p.base + (n === 1 ? "" : "/page/" + n)}
+                      rel={n === 1 ? undefined : "nofollow"}
+                      className={button}
+                    >
                       <span className="sr-only">Page </span>
                       {n}
                     </a>

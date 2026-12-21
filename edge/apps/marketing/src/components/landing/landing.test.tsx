@@ -43,13 +43,29 @@ test("empty arrivals and every state and chain remain navigable before hydration
     <HomeStateIndex
       regions={[{ name: "Alberta", href: "/junkyards/alberta", yards: 1 }]}
       chains={[{ name: "Example", href: "/chains/example", yards: 3 }]}
+      topYards={[
+        {
+          name: "LKQ Pick Your Part - Austin",
+          place: "Austin, TX",
+          href: "/junkyards/texas/pick-your-part-austin",
+          vehicles: 1420,
+        },
+      ]}
     />,
   );
 
-  for (const href of ["/junkyards", "/chains", "/cars", "/junkyards/alberta", "/chains/example"])
+  for (const href of [
+    "/junkyards",
+    "/chains",
+    "/cars",
+    "/junkyards/alberta",
+    "/chains/example",
+    "/junkyards/texas/pick-your-part-austin",
+  ])
     expect(states).toContain(`href="${href}"`);
   expect(states).toContain("Example inventory");
   expect(states).toContain("1 yard");
+  expect(states).toContain("1,420 vehicles");
 });
 
 test("landing metadata, mobile text entry, nearby search and native FAQ disclosures keep their production contracts", () => {

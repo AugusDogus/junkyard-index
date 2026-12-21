@@ -187,6 +187,19 @@ export function projectDirectory(capture: DirectoryInput) {
 
   const { active, dormant } = routedYards(capture, hidden);
   const publications = new Map(capture.publications.map((row) => [row.source, row.publishedAt]));
+  const yardTotals = new Map<string, number>();
+
+  for (const row of capture.counts) {
+    if (hidden.has(row.source)) continue;
+    const key = YardPath.key(row);
+    yardTotals.set(key, (yardTotals.get(key) ?? 0) + row.count);
+  }
+
+  const prioritizedActive = active.toSorted(
+    (a, b) =>
+      (yardTotals.get(YardPath.key(b)) ?? 0) - (yardTotals.get(YardPath.key(a)) ?? 0) ||
+      a.path.href.localeCompare(b.path.href),
+  );
 
   return {
     legacyPypPaths: Object.fromEntries(
@@ -199,7 +212,7 @@ export function projectDirectory(capture: DirectoryInput) {
         path: YardPath.regionHref(region),
         modified: newest(yards.map((yard) => yard.publishedAt)),
       })),
-      ...active.map((yard) => ({ path: yard.path.href, modified: yard.publishedAt })),
+      ...prioritizedActive.map((yard) => ({ path: yard.path.href, modified: yard.publishedAt })),
       ...dormant.map((yard) => ({
         path: yard.path.href,
         modified: Date.parse(yard.dormant.since),

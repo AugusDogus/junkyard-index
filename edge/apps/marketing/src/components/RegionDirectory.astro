@@ -17,6 +17,11 @@ interface Props {
 const { pages, chains } = Astro.props;
 const { title, description, regionRows, totalYards, vehicles } = describeRegionDirectory(pages);
 
+const largestYards = pages.regions
+  .flatMap((region) => region.yards)
+  .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+  .slice(0, 24);
+
 const crumbs = [
   { name: "Home", href: "/" },
   { name: "Junkyards", href: "/junkyards" },
@@ -120,6 +125,24 @@ const REGION_TRACKS = "grid-cols-[minmax(0,1fr)_3.5rem_6rem] gap-x-3";
       ))}
     </ul>
   </section>
+  {largestYards.length > 0 && (
+    <section aria-labelledby="largest-yards-title" class="mt-(--section-gap-s)">
+      <div class="grid gap-y-3 lg:grid-cols-12 lg:items-baseline lg:gap-x-8">
+        <h2
+          id="largest-yards-title"
+          class="text-section leading-[1.02] font-medium lg:col-span-5"
+        >
+          Largest salvage yards
+        </h2>
+        <p class="text-lead text-ink-2 leading-[1.45] lg:col-span-7">
+          Yards with the most live donor vehicles in stock right now.
+        </p>
+      </div>
+      <div class="mt-(--space-xl)">
+        <YardList yards={largestYards} />
+      </div>
+    </section>
+  )}
   <section
     aria-labelledby="chains-title"
     class="bg-board text-board-ink border-rule-strong mt-(--section-gap-s) border px-4 py-8 sm:p-8 lg:p-10"
