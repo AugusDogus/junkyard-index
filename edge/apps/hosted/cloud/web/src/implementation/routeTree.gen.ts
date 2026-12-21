@@ -26,6 +26,7 @@ import { Route as YardOsIndexRouteImport } from './routes/yard-os.index'
 import { Route as YardOsDemoRouteImport } from './routes/yard-os.demo'
 import { Route as YardPreviewSlugRouteImport } from './routes/yard-preview.$slug'
 import { Route as SavedSearchesIdEditRouteImport } from './routes/saved-searches.$id.edit'
+import { Route as YardOsInviteTokenRouteImport } from './routes/yard-os.invite.$token'
 
 const BountiesRoute = BountiesRouteImport.update({
   id: '/bounties',
@@ -112,6 +113,11 @@ const SavedSearchesIdEditRoute = SavedSearchesIdEditRouteImport.update({
   path: '/saved-searches/$id/edit',
   getParentRoute: () => rootRouteImport,
 } as any)
+const YardOsInviteTokenRoute = YardOsInviteTokenRouteImport.update({
+  id: '/yard-os/invite/$token',
+  path: '/yard-os/invite/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/bounties': typeof BountiesRoute
@@ -131,6 +137,7 @@ export interface FileRoutesByFullPath {
   '/admin/': typeof AdminIndexRoute
   '/yard-os/': typeof YardOsIndexRoute
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
+  '/yard-os/invite/$token': typeof YardOsInviteTokenRoute
 }
 export interface FileRoutesByTo {
   '/bounties': typeof BountiesRoute
@@ -150,6 +157,7 @@ export interface FileRoutesByTo {
   '/admin': typeof AdminIndexRoute
   '/yard-os': typeof YardOsIndexRoute
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
+  '/yard-os/invite/$token': typeof YardOsInviteTokenRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -170,6 +178,7 @@ export interface FileRoutesById {
   '/admin/': typeof AdminIndexRoute
   '/yard-os/': typeof YardOsIndexRoute
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
+  '/yard-os/invite/$token': typeof YardOsInviteTokenRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -191,6 +200,7 @@ export interface FileRouteTypes {
     | '/admin/'
     | '/yard-os/'
     | '/saved-searches/$id/edit'
+    | '/yard-os/invite/$token'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/bounties'
@@ -210,6 +220,7 @@ export interface FileRouteTypes {
     | '/admin'
     | '/yard-os'
     | '/saved-searches/$id/edit'
+    | '/yard-os/invite/$token'
   id:
     | '__root__'
     | '/bounties'
@@ -229,6 +240,7 @@ export interface FileRouteTypes {
     | '/admin/'
     | '/yard-os/'
     | '/saved-searches/$id/edit'
+    | '/yard-os/invite/$token'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -249,6 +261,7 @@ export interface RootRouteChildren {
   AdminIndexRoute: typeof AdminIndexRoute
   YardOsIndexRoute: typeof YardOsIndexRoute
   SavedSearchesIdEditRoute: typeof SavedSearchesIdEditRoute
+  YardOsInviteTokenRoute: typeof YardOsInviteTokenRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -372,6 +385,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SavedSearchesIdEditRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/yard-os/invite/$token': {
+      id: '/yard-os/invite/$token'
+      path: '/yard-os/invite/$token'
+      fullPath: '/yard-os/invite/$token'
+      preLoaderRoute: typeof YardOsInviteTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -393,6 +413,7 @@ const rootRouteChildren: RootRouteChildren = {
   AdminIndexRoute: AdminIndexRoute,
   YardOsIndexRoute: YardOsIndexRoute,
   SavedSearchesIdEditRoute: SavedSearchesIdEditRoute,
+  YardOsInviteTokenRoute: YardOsInviteTokenRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
