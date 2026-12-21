@@ -165,16 +165,16 @@ export async function handleChunkRequest(
   const runFetch = fetcher ?? (await loadDefaultFetcher());
   let chunk: FetchedDurableSourceChunk<typeof source>;
   try {
-    chunk =
-      payload.previousCursor !== undefined
-        ? await runFetch(
-            cursor as never,
-            undefined,
-            undefined,
-            undefined,
-            payload.previousCursor,
-          )
-        : await runFetch(cursor as never);
+    // Always pass an explicit previousCursor (null when absent) so Cloudflare
+    // runners (Container and IngestionHttpRunner Worker) rely strictly on R2
+    // cursors and never fall back to querying legacy Turso.
+    chunk = await runFetch(
+      cursor as never,
+      undefined,
+      undefined,
+      undefined,
+      payload.previousCursor ?? null,
+    );
   } catch (cause) {
     const deferral = ProviderChunkClock.deferralOf(cause);
     const shopifyRetry = deferral ? null : shopifyRetryAfterMs(cause);
