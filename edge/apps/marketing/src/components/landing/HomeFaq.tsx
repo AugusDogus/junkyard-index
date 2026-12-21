@@ -1,12 +1,13 @@
 import "./home-faq.css";
 import { ArrowUpRight } from "lucide-react";
+import { HOME_FAQ_ENTRIES } from "./home-metadata.ts";
 
 const inlineLinkClassName =
   "text-foreground font-medium whitespace-nowrap underline underline-offset-4 hover:opacity-80";
 
 const FAQ_ITEMS = [
   {
-    question: "What is Junkyard Index?",
+    question: HOME_FAQ_ENTRIES[0].question,
     answer: (
       <p>
         Junkyard Index brings vehicle listings from multiple salvage yards into one search. Look up
@@ -16,7 +17,7 @@ const FAQ_ITEMS = [
     ),
   },
   {
-    question: "Can I search for a specific part?",
+    question: HOME_FAQ_ENTRIES[1].question,
     answer: (
       <p>
         We index vehicles, not individual parts. Search for a vehicle that may have the part you
@@ -26,7 +27,7 @@ const FAQ_ITEMS = [
     ),
   },
   {
-    question: "Which junkyards are included?",
+    question: HOME_FAQ_ENTRIES[2].question,
     answer: (
       <p>
         We index inventory from sources including LKQ, Row52, and Pull-A-Part. Browse the{" "}
@@ -46,7 +47,7 @@ const FAQ_ITEMS = [
     ),
   },
   {
-    question: "How often is the inventory updated?",
+    question: HOME_FAQ_ENTRIES[3].question,
     answer: (
       <p>
         We refresh inventory daily. How soon a vehicle appears depends on when its yard publishes
@@ -56,7 +57,7 @@ const FAQ_ITEMS = [
     ),
   },
   {
-    question: "Is Junkyard Index free to use?",
+    question: HOME_FAQ_ENTRIES[4].question,
     answer: (
       <p>
         Yes. Searches are free and unlimited, and each shows its first 24 results. Lite adds every
@@ -69,7 +70,7 @@ const FAQ_ITEMS = [
     ),
   },
   {
-    question: "Can I get an alert when a vehicle arrives?",
+    question: HOME_FAQ_ENTRIES[5].question,
     answer: (
       <p>
         Yes. With the Full plan, save a search and enable email or Discord alerts. We notify you

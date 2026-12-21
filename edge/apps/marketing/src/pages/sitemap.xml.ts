@@ -3,6 +3,7 @@ import { siteOrigin } from "../content/site-origin.ts";
 
 const pages = [
   { path: "", frequency: "weekly", priority: 1 },
+  { path: "/search", frequency: "daily", priority: 0.9 },
   { path: "/junkyards", frequency: "daily", priority: 0.9 },
   { path: "/map", frequency: "daily", priority: 0.7 },
   { path: "/cars", frequency: "daily", priority: 0.8 },

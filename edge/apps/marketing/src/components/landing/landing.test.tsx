@@ -46,7 +46,7 @@ test("empty arrivals and every state and chain remain navigable before hydration
     />,
   );
 
-  for (const href of ["/junkyards", "/chains", "/junkyards/alberta", "/chains/example"])
+  for (const href of ["/junkyards", "/chains", "/cars", "/junkyards/alberta", "/chains/example"])
     expect(states).toContain(`href="${href}"`);
   expect(states).toContain("Example inventory");
   expect(states).toContain("1 yard");
@@ -54,9 +54,14 @@ test("empty arrivals and every state and chain remain navigable before hydration
 
 test("landing metadata, mobile text entry, nearby search and native FAQ disclosures keep their production contracts", () => {
   expect(homeMetadata(399).pageTitle).toBe("Search Junkyard Inventory at 399 Salvage Yards");
+  expect(homeMetadata(399, 214500).pageTitle).toBe(
+    "Junkyard Search: 214,500 Vehicles at 399 Yards",
+  );
+  expect(homeMetadata(399, 214500).description).toContain("214,500 live donor vehicles");
   expect(homeStructuredData["@graph"].map((node) => node["@type"])).toEqual([
     "Organization",
     "WebSite",
+    "FAQPage",
   ]);
   const form = renderToStaticMarkup(<HomeSearchHero />);
   expect(form).toContain('href="/search?arrivalWindow%5B%5D=7d&amp;radius=50"');

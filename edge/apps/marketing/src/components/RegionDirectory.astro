@@ -3,7 +3,9 @@ import type { RegionPages } from "@junkyard-index/inventory/region-directory";
 import InventoryLayout from "../layouts/InventoryLayout.astro";
 import DirectoryFreshness from "./DirectoryFreshness.astro";
 import YardList from "./YardList.astro";
+import { describeRegionDirectory } from "../content/directory-metadata.ts";
 import { count, plural } from "../content/inventory-format.ts";
+import { siteOrigin } from "../content/site-origin.ts";
 import type { ChainPages } from "@junkyard-index/inventory/chain-directory";
 import KeepHyphenated from "./KeepHyphenated.astro";
 
@@ -13,24 +15,28 @@ interface Props {
 }
 
 const { pages, chains } = Astro.props;
-const title = "Junkyards with Live Inventory by State";
-const description = "Self-service and full-service salvage yards, by state, with a live vehicle count and a full inventory page for each yard. Listings are checked daily.";
+const { title, description, regionRows, totalYards, vehicles } = describeRegionDirectory(pages);
 
 const crumbs = [
   { name: "Home", href: "/" },
   { name: "Junkyards", href: "/junkyards" },
 ];
 
+const nodes = [{
+  "@type": "ItemList" as const,
+  name: "Junkyards by state and province",
+  numberOfItems: regionRows.length,
+  itemListElement: regionRows.map(({ region }, index) => ({
+    "@type": "ListItem" as const,
+    position: index + 1,
+    name: "Junkyards in " + region.name,
+    url: new URL("/junkyards/" + region.slug, siteOrigin).href,
+  })),
+}];
+
 const REGION_TRACKS = "grid-cols-[minmax(0,1fr)_3.5rem_6rem] gap-x-3";
-
-const regionRows = pages.regions.map((region) => ({
-  region, vehicles: region.yards.reduce((total, yard) => total + yard.count, 0),
-})).sort((a, b) => b.vehicles - a.vehicles);
-
-const totalYards = pages.regions.reduce((total, region) => total + region.yards.length, 0);
-const vehicles = regionRows.reduce((total, row) => total + row.vehicles, 0);
 ---
-<InventoryLayout {title} {description} {crumbs}>
+<InventoryLayout {title} {description} {crumbs} {nodes}>
   <header>
     <h1 class="text-display-s leading-[1.02] font-medium">
       Junkyards with live inventory

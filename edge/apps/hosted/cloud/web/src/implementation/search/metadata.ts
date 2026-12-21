@@ -1,7 +1,7 @@
-const title = "Search Salvage Yard Inventory | Junkyard Index";
+const title = "Search Junkyard Inventory by Make, Model & VIN | Junkyard Index";
 
 const description =
-  "Search donor vehicles across salvage yard networks, compare results by yard and distance, and create saved searches for ongoing inventory tracking.";
+  "Search live salvage yard inventory across LKQ Pick Your Part, Pick-n-Pull, Pull-A-Part, and regional yards. Filter by year, make, model, VIN, distance, and arrival date.";
 
 const canonical = "https://junkyardindex.com/search";
 const image = "https://junkyardindex.com/opengraph-image";
