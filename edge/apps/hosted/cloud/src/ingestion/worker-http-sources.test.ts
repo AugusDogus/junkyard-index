@@ -15,6 +15,7 @@ describe("worker-http-sources", () => {
       "denton",
       "aviation",
       "picknpullsa",
+      "route34",
       "wrenchapart",
       "vinplus",
       "fenix",

@@ -76,6 +76,7 @@ const SOURCE_LABELS: Record<DataSource, string> = {
   standardupic: "Standard Auto Wreckers",
   weller: "Weller Self Serve",
   picknpullsa: "Pick-N-Pull San Antonio",
+  route34: "Route 34 U-PULL-M",
   byot: "BYOT Auto Parts",
   vinplus: "VinPlus app yards",
   army: "Army's Auto Wrecking",

@@ -9,6 +9,7 @@ import { streamIPullUPullCaInventory } from "./ipullupullca-connector";
 import { streamStandardupicInventory } from "./standardupic-connector";
 import { streamWellerInventory } from "./weller-connector";
 import { streamPicknpullsaInventory } from "./picknpullsa-connector";
+import { streamRoute34Inventory } from "./route34-connector";
 import { streamHeavytruckpartsInventory } from "./heavytruckparts-connector";
 import { streamVinplusInventory } from "./vinplus-connector";
 import type { UrgiisRun } from "./urgiis-ordinary";
@@ -675,6 +676,20 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     toFetchedChunk(
       await runIngestionEffect(
         streamPicknpullsaInventory({
+          startCursor: cursor,
+          maxPages: context.maxPages,
+          onBatch: context.onBatch,
+          onYards: context.onYards,
+        }),
+      ),
+      (next) => next,
+      context.vehiclesByVin,
+      context.yardsByCode,
+    ),
+  route34: async (cursor, context) =>
+    toFetchedChunk(
+      await runIngestionEffect(
+        streamRoute34Inventory({
           startCursor: cursor,
           maxPages: context.maxPages,
           onBatch: context.onBatch,

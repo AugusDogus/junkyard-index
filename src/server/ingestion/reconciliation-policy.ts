@@ -104,6 +104,7 @@ export const RECONCILIATION_SOURCE_PRIORITY: readonly SourceName[] = [
   "standardupic",
   "weller",
   "picknpullsa",
+  "route34",
   "autorecycler",
 ];
 

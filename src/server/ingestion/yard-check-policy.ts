@@ -130,6 +130,7 @@ export const YARD_CHECK_POLICIES: Readonly<
   standardupic: live,
   weller: live,
   picknpullsa: live,
+  route34: live,
 };
 
 export const YardCheckPolicy = {
