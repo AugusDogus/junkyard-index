@@ -313,7 +313,7 @@ const syncVehicleToSearchIndex = Effect.fnUntraced(function* (
     INSERT INTO inventory.vehicle (
       vin, source, year, make, model, color, stock_number, image_url, available_date,
       location_code, location_name, state, state_abbr, lat, lng, section, "row", space,
-      details_url, parts_url, prices_url, engine, trim, transmission,
+      details_url, parts_url, prices_url, engine, trim, transmission, drive_type,
       first_seen_at, last_seen_at, missing_since_at, missing_run_count,
       location_city, observed_arrival_at, source_make, source_model, first_sighting
     ) VALUES (
@@ -322,6 +322,7 @@ const syncVehicleToSearchIndex = Effect.fnUntraced(function* (
       ${yard.location_code}, ${yard.name}, ${stateName}, ${stateAbbr}, ${yard.lat}, ${yard.lng},
       ${vehicle.section}, ${vehicle.row}, ${vehicle.space},
       ${yard.website_url}, NULL, NULL, ${vehicle.engine}, ${vehicle.trim}, ${vehicle.transmission},
+      ${vehicle.driveType},
       ${firstSeenAt}, ${nowMs}, NULL, 0,
       ${yard.city}, ${nowMs}, ${vehicle.make}, ${vehicle.model}, 'arrival'
     )
@@ -347,6 +348,7 @@ const syncVehicleToSearchIndex = Effect.fnUntraced(function* (
       engine = excluded.engine,
       trim = excluded.trim,
       transmission = excluded.transmission,
+      drive_type = excluded.drive_type,
       last_seen_at = excluded.last_seen_at,
       missing_since_at = NULL,
       missing_run_count = 0,

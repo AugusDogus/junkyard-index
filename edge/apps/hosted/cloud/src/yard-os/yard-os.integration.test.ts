@@ -7,6 +7,7 @@ import { createAuth } from "../migrations/auth.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
 import { createDefaultCountReceipt } from "../migrations/default-count-receipt.ts";
 import { createInventory } from "../migrations/inventory.ts";
+import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
 import { createSearch } from "../migrations/search.ts";
 import { createYardOs } from "../migrations/yard-os.ts";
 import { readLocalBuyerDemand } from "./demand.ts";
@@ -62,6 +63,7 @@ beforeAll(
       Effect.gen(function* () {
         yield* createInventory;
         yield* createSearch;
+        yield* addVehicleSpecFilters;
         yield* createCrawlerPublication;
         yield* createDefaultCountReceipt;
         yield* createAuth;
@@ -312,8 +314,11 @@ describe("Yard OS live lifecycle (PGlite integration)", () => {
           alert_eligible: boolean;
           row_val: string | null;
           image_url: string | null;
+          drivetrain: string | null;
+          transmission_kind: string | null;
         }>`
-          SELECT source, alert_eligible, card->>'row' AS row_val, card->>'imageUrl' AS image_url
+          SELECT source, alert_eligible, card->>'row' AS row_val, card->>'imageUrl' AS image_url,
+            drivetrain, transmission_kind
           FROM search.vehicle
           WHERE vin = '1HGCM82633A004352'
         `;
@@ -325,6 +330,8 @@ describe("Yard OS live lifecycle (PGlite integration)", () => {
     expect(searchRows[0]?.alert_eligible).toBe(true);
     expect(searchRows[0]?.row_val).toBe("14");
     expect(searchRows[0]?.image_url).toBe(`/api/inventory-photos/${uploadedSha}`);
+    expect(searchRows[0]?.drivetrain).toBe("FWD");
+    expect(searchRows[0]?.transmission_kind).toBe("Automatic");
   });
 
   test("refuses to overwrite a scraped vehicle owned by a different yard (409 Conflict)", async () => {
