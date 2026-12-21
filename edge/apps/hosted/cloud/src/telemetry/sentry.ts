@@ -16,7 +16,10 @@ type Operation =
   | "account.checkoutReturn"
   | "account.createCheckout"
   | "account.createPortal"
-  | "account.readPersonalInvite";
+  | "account.readPersonalInvite"
+  | "account.readBountyBoard"
+  | "account.writeBountyBoard"
+  | "account.canUploadBountyProof";
 
 const knownFailure = Schema.decodeUnknownOption(
   Schema.Struct({

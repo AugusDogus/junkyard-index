@@ -86,6 +86,15 @@ export type OpsWebhookInput =
       };
     }
   | {
+      readonly event: "bounty.event";
+      readonly key: string;
+      readonly data: {
+        readonly action: string;
+        readonly bountyId: string;
+        readonly status: string;
+      };
+    }
+  | {
       readonly event: "mail.inbound";
       readonly key: string;
       readonly data: {
