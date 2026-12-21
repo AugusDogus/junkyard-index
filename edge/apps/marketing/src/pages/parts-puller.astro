@@ -1,0 +1,78 @@
+---
+import PublicLayout from "../layouts/PublicLayout.astro";
+import SiteHead from "../components/SiteHead.astro";
+import { PartsPullerIntake } from "../components/forms/DemandForms.tsx";
+import { Badge } from "../components/ui/badge.tsx";
+
+const description =
+  "Need a specific salvage part pulled and shipped, or already pulling parts at local self-service yards? Request a part pull or join the Junkyard Index local puller pilot.";
+
+const steps = [
+  {
+    step: "1",
+    title: "Tell us the vehicle, part, and ZIP",
+    body: "Share the year, make, model, exact part needed, and target budget. Add a VIN from Junkyard Index if you already spotted a donor.",
+  },
+  {
+    step: "2",
+    title: "We check live donor inventory",
+    body: "We match your request against 497,000+ live salvage vehicles across 459 yards and check whether a registered local puller covers that yard.",
+  },
+  {
+    step: "3",
+    title: "Direct intro in covered metros",
+    body: "During this pilot, we connect buyers and local pullers directly by email in metros with active puller coverage. No upfront fee to submit a request.",
+  },
+];
+---
+<PublicLayout mainClass="shell flex-1 py-14 sm:py-20" returnPath="/parts-puller">
+  <SiteHead
+    slot="head"
+    pageTitle="Parts Puller Pilot"
+    canonicalPath="/parts-puller"
+    description={description}
+  />
+
+  <div class="grid gap-12 lg:grid-cols-12 lg:items-start">
+    <div class="space-y-8 lg:col-span-5">
+      <div class="space-y-4">
+        <Badge variant="secondary">Regional Pilot</Badge>
+        <h1 class="text-display-s leading-[1.04] font-medium text-balance">
+          Get a salvage part pulled, or earn bounties pulling locally.
+        </h1>
+        <p class="text-ink-2 text-lead text-pretty">
+          Can't drive to a self-service yard with the donor car you found? Submit a part pull
+          request and we will check local puller coverage. Already hit U-Pull yards every week? Join
+          as a local puller.
+        </p>
+      </div>
+
+      <ol class="space-y-4">
+        {steps.map((item) => (
+          <li class="flex gap-3.5 rounded-xl border border-rule bg-paper-3 p-4">
+            <span class="flex size-7 shrink-0 items-center justify-center rounded-full bg-paper-2 font-mono text-xs font-semibold">
+              {item.step}
+            </span>
+            <div>
+              <h2 class="text-sm font-medium">{item.title}</h2>
+              <p class="text-muted-foreground mt-1 text-sm leading-relaxed">{item.body}</p>
+            </div>
+          </li>
+        ))}
+      </ol>
+
+      <p class="text-muted-foreground text-xs leading-relaxed">
+        Pilot note: Junkyard Index is testing local puller matching metro by metro. Submitting a
+        request is free and does not guarantee puller availability in every city yet. You can always{" "}
+        <a href="/search" class="text-foreground underline underline-offset-4">
+          search live inventory
+        </a>{" "}
+        and contact yards directly.
+      </p>
+    </div>
+
+    <div class="lg:col-span-7">
+      <PartsPullerIntake initialTab="request" client:load />
+    </div>
+  </div>
+</PublicLayout>

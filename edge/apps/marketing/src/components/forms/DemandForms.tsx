@@ -1,0 +1,656 @@
+import { CircleAlert, CircleCheck, Send, Wrench, Zap } from "lucide-react";
+import { useEffect, useState, type SubmitEvent } from "react";
+import { loadAccountEmail } from "./submit.ts";
+import { submitDemand, type DemandKind } from "./demand-submit.ts";
+
+const labelClass = "flex items-center gap-2 text-sm leading-none font-medium select-none";
+
+const controlClass =
+  "placeholder:text-muted-foreground border-rule-strong focus-visible:outline-focus w-full min-w-0 rounded-md border bg-background px-3 text-base outline-none pointer-fine:md:text-sm disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-1";
+
+const buttonClass =
+  "board-step inline-flex h-10 items-center justify-center gap-2 rounded-md border px-4 py-2 text-sm font-medium outline-none focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-focus disabled:pointer-events-none disabled:opacity-50";
+
+type SubmissionState = { kind: "idle" | "pending" } | Awaited<ReturnType<typeof submitDemand>>;
+
+function useAccountEmail() {
+  const [accountEmail, setAccountEmail] = useState("");
+  const [editedEmail, setEditedEmail] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadAccountEmail(controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted && value) setAccountEmail(value);
+      })
+      .catch(() => {
+        /* Visitors can always enter an email manually. */
+      });
+
+    return () => controller.abort();
+  }, []);
+
+  return {
+    email: editedEmail ?? accountEmail,
+    setEmail: setEditedEmail,
+    resetEmail: () => setEditedEmail(null),
+  };
+}
+
+export function ProWaitlistForm({
+  sourcePage = "pro",
+}: {
+  readonly sourcePage?: "pro" | "pricing" | "search";
+}) {
+  const [state, setState] = useState<SubmissionState>({ kind: "idle" });
+  const { email, setEmail, resetEmail } = useAccountEmail();
+
+  const onSubmit = async (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+
+    if (state.kind === "pending") return;
+    const fields = new FormData(event.currentTarget);
+    setState({ kind: "pending" });
+    const next = await submitDemand("pro-waitlist", fields);
+
+    if (next.kind === "success") resetEmail();
+    setState(next);
+  };
+
+  if (state.kind === "success") {
+    return (
+      <div
+        className="rounded-xl border border-rule bg-paper-3 p-6 text-center sm:p-8"
+        role="status"
+      >
+        <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full bg-green-500/10">
+          <CircleCheck aria-hidden="true" className="size-6 text-green-500" />
+        </div>
+        <h3 className="mb-2 text-xl font-medium">You are on the Pro early-access list</h3>
+        <p className="text-muted-foreground mb-6 text-sm leading-relaxed">
+          We recorded your workflow and pricing preference. We will reach out first when Pro /
+          Flipper opens with founding member pricing.
+        </p>
+        <div className="flex flex-col justify-center gap-3 sm:flex-row">
+          <a href="/search" className={buttonClass + " border-rule-strong hover:bg-paper-2"}>
+            Search Live Inventory
+          </a>
+          <button
+            type="button"
+            className={buttonClass + " border-rule-strong hover:bg-paper-2"}
+            onClick={() => setState({ kind: "idle" })}
+          >
+            Submit Another Response
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form
+      method="post"
+      action="/api/pro-waitlist"
+      onSubmit={onSubmit}
+      className="rounded-xl border border-rule bg-paper-3 p-6 sm:p-8"
+    >
+      <input type="hidden" name="sourcePage" value={sourcePage} />
+      <div className="mb-6 flex items-center gap-3">
+        <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-signal-fill/10">
+          <Zap aria-hidden="true" className="size-5 text-signal" />
+        </div>
+        <div>
+          <h2 className="text-lg font-medium">Join Pro / Flipper Early Access</h2>
+          <p className="text-muted-foreground text-sm">
+            No card required. Help shape the first release and lock in founding pricing.
+          </p>
+        </div>
+      </div>
+
+      <fieldset disabled={state.kind === "pending"} className="space-y-4">
+        {state.kind === "error" && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-lg border border-error/50 bg-error/10 p-3 text-sm text-error"
+          >
+            <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
+            {state.message}
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <label htmlFor="pro-email" className={labelClass}>
+            Work or personal email
+          </label>
+          <input
+            id="pro-email"
+            name="email"
+            type="email"
+            required
+            maxLength={320}
+            placeholder="you@example.com"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            className={controlClass + " h-9 py-1"}
+          />
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <label htmlFor="pro-role" className={labelClass}>
+              How do you pull parts?
+            </label>
+            <select
+              id="pro-role"
+              name="role"
+              defaultValue="parts_flipper"
+              className={controlClass + " h-9 py-1"}
+            >
+              <option value="parts_flipper">Parts flipper / eBay reseller</option>
+              <option value="mobile_puller">Mobile puller / runner</option>
+              <option value="auto_shop">Independent auto shop</option>
+              <option value="enthusiast">Enthusiast / builder</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="pro-price" className={labelClass}>
+              Fair monthly price for Pro?
+            </label>
+            <select
+              id="pro-price"
+              name="targetPrice"
+              defaultValue="39_mo"
+              className={controlClass + " h-9 py-1"}
+            >
+              <option value="29_mo">$29 / month</option>
+              <option value="39_mo">$39 / month</option>
+              <option value="49_mo">$49 / month</option>
+              <option value="unsure">Not sure yet</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="pro-feature" className={labelClass}>
+            Which Pro capability would pay for itself first?
+          </label>
+          <select
+            id="pro-feature"
+            name="topFeature"
+            defaultValue="vin_filters"
+            className={controlClass + " h-9 py-1"}
+          >
+            <option value="vin_filters">
+              VIN-decoded trim, drivetrain (AWD/4WD), engine & transmission filters
+            </option>
+            <option value="instant_alerts">
+              Instant arrival alerts (webhook, Discord, email as soon as yards publish)
+            </option>
+            <option value="bulk_watchlists">Bulk watchlists (50+ donor models at once)</option>
+            <option value="high_value_feed">
+              Fresh high-value arrivals feed (2015+, Euro, 4WD)
+            </option>
+            <option value="csv_export">CSV / JSON pull-list export with VIN and row</option>
+          </select>
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="pro-focus" className={labelClass}>
+            What donor vehicles or parts do you hunt most? (optional)
+          </label>
+          <input
+            id="pro-focus"
+            name="donorFocus"
+            type="text"
+            maxLength={300}
+            placeholder="e.g. 2015+ BMW LED headlights, 4WD Tacoma drivetrains, manual swaps"
+            className={controlClass + " h-9 py-1"}
+          />
+        </div>
+
+        <button
+          type="submit"
+          className={
+            buttonClass +
+            " w-full border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover"
+          }
+        >
+          {state.kind === "pending" ? (
+            "Saving..."
+          ) : (
+            <>
+              <Send aria-hidden="true" className="size-4" />
+              Request Pro Early Access
+            </>
+          )}
+        </button>
+      </fieldset>
+    </form>
+  );
+}
+
+type PullerTab = "request" | "puller";
+
+export function PartsPullerIntake({ initialTab = "request" }: { readonly initialTab?: PullerTab }) {
+  const [tab, setTab] = useState<PullerTab>(initialTab);
+  const [state, setState] = useState<SubmissionState>({ kind: "idle" });
+  const { email, setEmail, resetEmail } = useAccountEmail();
+
+  const switchTab = (next: PullerTab) => {
+    setTab(next);
+    setState({ kind: "idle" });
+  };
+
+  const onSubmit = async (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+
+    if (state.kind === "pending") return;
+    const fields = new FormData(event.currentTarget);
+    const kind: DemandKind = tab === "request" ? "part-pull-request" : "puller-signup";
+    setState({ kind: "pending" });
+    const next = await submitDemand(kind, fields);
+
+    if (next.kind === "success") resetEmail();
+    setState(next);
+  };
+
+  return (
+    <div className="rounded-xl border border-rule bg-paper-3 p-6 sm:p-8">
+      <div
+        role="tablist"
+        aria-label="Parts Puller pilot options"
+        className="mb-6 grid grid-cols-2 gap-1 rounded-lg bg-paper-2 p-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "request"}
+          onClick={() => switchTab("request")}
+          className={
+            "rounded-md px-3 py-2 text-sm font-medium transition-colors " +
+            (tab === "request"
+              ? "bg-background text-foreground shadow-xs"
+              : "text-muted-foreground hover:text-foreground")
+          }
+        >
+          Request a Part Pull
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "puller"}
+          onClick={() => switchTab("puller")}
+          className={
+            "rounded-md px-3 py-2 text-sm font-medium transition-colors " +
+            (tab === "puller"
+              ? "bg-background text-foreground shadow-xs"
+              : "text-muted-foreground hover:text-foreground")
+          }
+        >
+          Join as a Local Puller
+        </button>
+      </div>
+
+      {state.kind === "success" ? (
+        <div className="py-6 text-center" role="status">
+          <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full bg-green-500/10">
+            <CircleCheck aria-hidden="true" className="size-6 text-green-500" />
+          </div>
+          <h3 className="mb-2 text-xl font-medium">
+            {tab === "request" ? "Part Pull Request Received" : "Puller Profile Saved"}
+          </h3>
+          <p className="text-muted-foreground mx-auto mb-6 max-w-md text-sm leading-relaxed">
+            {tab === "request"
+              ? "We will check matching live donor vehicles and email you if a verified local puller covers a yard with your vehicle."
+              : "Thanks for signing up. We will notify you as buyer pull requests arrive for yards in your metro area."}
+          </p>
+          <button
+            type="button"
+            className={buttonClass + " border-rule-strong hover:bg-paper-2"}
+            onClick={() => setState({ kind: "idle" })}
+          >
+            {tab === "request" ? "Submit Another Part Request" : "Update or Add Another Metro"}
+          </button>
+        </div>
+      ) : tab === "request" ? (
+        <form method="post" action="/api/part-pull-request" onSubmit={onSubmit}>
+          <fieldset disabled={state.kind === "pending"} className="space-y-4">
+            <div className="mb-2">
+              <h2 className="text-lg font-medium">Request a local parts pull</h2>
+              <p className="text-muted-foreground text-sm">
+                Tell us what part you need. We check our live yard index and match requests with
+                local pullers in covered metros.
+              </p>
+            </div>
+
+            {state.kind === "error" && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-lg border border-error/50 bg-error/10 p-3 text-sm text-error"
+              >
+                <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
+                {state.message}
+              </div>
+            )}
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label htmlFor="pull-name" className={labelClass}>
+                  Your name
+                </label>
+                <input
+                  id="pull-name"
+                  name="requesterName"
+                  type="text"
+                  required
+                  maxLength={100}
+                  placeholder="Your name"
+                  className={controlClass + " h-9 py-1"}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="pull-email" className={labelClass}>
+                  Email
+                </label>
+                <input
+                  id="pull-email"
+                  name="requesterEmail"
+                  type="email"
+                  required
+                  maxLength={320}
+                  placeholder="you@example.com"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  className={controlClass + " h-9 py-1"}
+                />
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div className="space-y-1.5 sm:col-span-2">
+                <label htmlFor="pull-vehicle" className={labelClass}>
+                  Year, make, and model
+                </label>
+                <input
+                  id="pull-vehicle"
+                  name="vehicleSummary"
+                  type="text"
+                  required
+                  minLength={3}
+                  maxLength={200}
+                  placeholder="e.g. 2016 Honda Civic EX or 2018 BMW 330i"
+                  className={controlClass + " h-9 py-1"}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="pull-zip" className={labelClass}>
+                  Your ZIP code
+                </label>
+                <input
+                  id="pull-zip"
+                  name="destinationZip"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]{5}"
+                  required
+                  maxLength={5}
+                  placeholder="78701"
+                  className={controlClass + " h-9 py-1"}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="pull-part" className={labelClass}>
+                Specific part needed
+              </label>
+              <input
+                id="pull-part"
+                name="partNeeded"
+                type="text"
+                required
+                minLength={3}
+                maxLength={500}
+                placeholder="e.g. Driver side adaptive LED headlight, rear differential, or ECU"
+                className={controlClass + " h-9 py-1"}
+              />
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label htmlFor="pull-budget" className={labelClass}>
+                  Target budget (part + pull fee)
+                </label>
+                <select
+                  id="pull-budget"
+                  name="budgetRange"
+                  defaultValue="150_350"
+                  className={controlClass + " h-9 py-1"}
+                >
+                  <option value="under_150">Under $150</option>
+                  <option value="150_350">$150 to $350</option>
+                  <option value="350_750">$350 to $750</option>
+                  <option value="750_plus">$750+</option>
+                  <option value="unsure">Not sure yet</option>
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="pull-delivery" className={labelClass}>
+                  Delivery preference
+                </label>
+                <select
+                  id="pull-delivery"
+                  name="deliveryPreference"
+                  defaultValue="ship_to_me"
+                  className={controlClass + " h-9 py-1"}
+                >
+                  <option value="ship_to_me">Ship to my address</option>
+                  <option value="local_pickup">Local pickup near the yard</option>
+                  <option value="either">Either shipping or local pickup</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="pull-vin" className={labelClass}>
+                Donor VIN from Junkyard Index (optional)
+              </label>
+              <input
+                id="pull-vin"
+                name="referenceVin"
+                type="text"
+                maxLength={17}
+                placeholder="Optional 17-character VIN if you already spotted a donor"
+                className={controlClass + " h-9 py-1 font-mono uppercase"}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="pull-notes" className={labelClass}>
+                Trim, color, or condition notes (optional)
+              </label>
+              <textarea
+                id="pull-notes"
+                name="notes"
+                rows={3}
+                maxLength={1500}
+                placeholder="Paint code, connector style, or deadline"
+                className={controlClass + " py-2"}
+              />
+            </div>
+
+            <button
+              type="submit"
+              className={
+                buttonClass +
+                " w-full border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover"
+              }
+            >
+              {state.kind === "pending" ? (
+                "Submitting..."
+              ) : (
+                <>
+                  <Send aria-hidden="true" className="size-4" />
+                  Submit Part Pull Request
+                </>
+              )}
+            </button>
+          </fieldset>
+        </form>
+      ) : (
+        <form method="post" action="/api/puller-signup" onSubmit={onSubmit}>
+          <fieldset disabled={state.kind === "pending"} className="space-y-4">
+            <div className="mb-2 flex items-start gap-3">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-signal-fill/10">
+                <Wrench aria-hidden="true" className="size-4 text-signal" />
+              </div>
+              <div>
+                <h2 className="text-lg font-medium">Join the Local Puller Network</h2>
+                <p className="text-muted-foreground text-sm">
+                  Already pulling parts at local self-service yards? Get matched with buyers willing
+                  to pay pull bounties.
+                </p>
+              </div>
+            </div>
+
+            {state.kind === "error" && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-lg border border-error/50 bg-error/10 p-3 text-sm text-error"
+              >
+                <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
+                {state.message}
+              </div>
+            )}
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label htmlFor="puller-name" className={labelClass}>
+                  Your name
+                </label>
+                <input
+                  id="puller-name"
+                  name="name"
+                  type="text"
+                  required
+                  maxLength={100}
+                  placeholder="Your name"
+                  className={controlClass + " h-9 py-1"}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="puller-email" className={labelClass}>
+                  Email
+                </label>
+                <input
+                  id="puller-email"
+                  name="email"
+                  type="email"
+                  required
+                  maxLength={320}
+                  placeholder="you@example.com"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  className={controlClass + " h-9 py-1"}
+                />
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <label htmlFor="puller-zip" className={labelClass}>
+                  Home ZIP
+                </label>
+                <input
+                  id="puller-zip"
+                  name="homeZip"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]{5}"
+                  required
+                  maxLength={5}
+                  placeholder="43215"
+                  className={controlClass + " h-9 py-1"}
+                />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <label htmlFor="puller-metro" className={labelClass}>
+                  Metro area
+                </label>
+                <input
+                  id="puller-metro"
+                  name="metroArea"
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={120}
+                  placeholder="e.g. Dallas-Fort Worth, TX or Columbus, OH"
+                  className={controlClass + " h-9 py-1"}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="puller-yards" className={labelClass}>
+                Salvage yards you visit regularly
+              </label>
+              <textarea
+                id="puller-yards"
+                name="frequentYards"
+                rows={3}
+                required
+                minLength={2}
+                maxLength={500}
+                placeholder="e.g. Pick-n-Pull Dallas, LKQ Pick Your Part Fort Worth, Pull-A-Part"
+                className={controlClass + " py-2"}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="puller-specialties" className={labelClass}>
+                Brands or part specialties (optional)
+              </label>
+              <input
+                id="puller-specialties"
+                name="specialties"
+                type="text"
+                maxLength={500}
+                placeholder="e.g. German electronics, trucks/4WD drivetrains, interior trim"
+                className={controlClass + " h-9 py-1"}
+              />
+            </div>
+
+            <label className="flex items-center gap-2.5 text-sm">
+              <input
+                type="checkbox"
+                name="canShip"
+                defaultChecked
+                className="size-4 rounded border-rule-strong"
+              />
+              <span>I can pack and ship pulled parts via USPS, UPS, or FedEx</span>
+            </label>
+
+            <button
+              type="submit"
+              className={
+                buttonClass +
+                " w-full border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover"
+              }
+            >
+              {state.kind === "pending" ? (
+                "Saving..."
+              ) : (
+                <>
+                  <Send aria-hidden="true" className="size-4" />
+                  Apply as a Local Puller
+                </>
+              )}
+            </button>
+          </fieldset>
+        </form>
+      )}
+    </div>
+  );
+}

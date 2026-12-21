@@ -82,14 +82,21 @@ export function SubmissionForm({ kind }: { kind: FormKind }) {
         {kind === "contact" && (
           <p className="text-muted-foreground mt-4 rounded-lg border border-rule bg-paper-3 px-4 py-3 text-left text-sm leading-relaxed">
             Looking for a specific car part? Junkyard Index lists whole donor vehicles at salvage
-            yards and does not sell or pull parts directly.{" "}
+            yards and does not sell parts directly.{" "}
             <a
               href="/search"
               className="text-foreground font-medium underline underline-offset-4 hover:opacity-80"
             >
               Search live inventory
             </a>{" "}
-            to contact the yard with the vehicle.
+            to contact the yard directly, or{" "}
+            <a
+              href="/parts-puller"
+              className="text-foreground font-medium underline underline-offset-4 hover:opacity-80"
+            >
+              request a local parts puller
+            </a>
+            .
           </p>
         )}
       </div>

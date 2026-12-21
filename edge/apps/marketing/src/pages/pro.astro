@@ -1,0 +1,106 @@
+---
+import PublicLayout from "../layouts/PublicLayout.astro";
+import SiteHead from "../components/SiteHead.astro";
+import { ProWaitlistForm } from "../components/forms/DemandForms.tsx";
+import { Badge } from "../components/ui/badge.tsx";
+import { buttonVariants } from "../components/ui/button.tsx";
+import { cn } from "cn";
+
+const description =
+  "Built for parts flippers, eBay resellers, mobile pullers, and independent shops. VIN-decoded spec filters, instant arrival webhooks, 50+ bulk watchlists, and CSV export across 497,000+ salvage vehicles.";
+
+const stats = [
+  { figure: "497k+", label: "Indexed salvage vehicles across 459 yards" },
+  { figure: "4,700+", label: "Fresh vehicles discovered every day" },
+  { figure: "123k+", label: "AWD / 4WD / 4x4 donors decoded by VIN" },
+  { figure: "82k+", label: "2015+ late-model electronics & lighting donors" },
+];
+
+const capabilities = [
+  {
+    title: "VIN-decoded spec filters",
+    body: "Filter by decoded trim, drivetrain (AWD, 4WD, RWD, FWD), engine displacement, turbo/diesel/hybrid powertrains, transmission (manual vs automatic), and body style even when yards omit them.",
+  },
+  {
+    title: "Instant yard-publish alerts & webhooks",
+    body: "Beat local competition to the row. Receive Discord, email, or signed JSON webhook alerts as soon as a yard publishes a new drop instead of waiting for daily digests.",
+  },
+  {
+    title: "Bulk watchlists (50+ models)",
+    body: "Track dozens of high-margin donor models at once with reusable niche packs for German luxury modules, 4WD truck drivetrains, late-model LED headlights, and manual swaps.",
+  },
+  {
+    title: "Fresh high-value arrivals feed & CSV export",
+    body: "Scan 24h and 48h high-margin drops within your pull radius, then export filtered pull lists (VIN, stock number, row, section, and yard info) to CSV or JSON.",
+  },
+];
+---
+<PublicLayout mainClass="shell flex-1 py-14 sm:py-20" returnPath="/pro">
+  <SiteHead
+    slot="head"
+    pageTitle="Pro for Flippers & Shops"
+    canonicalPath="/pro"
+    description={description}
+  />
+
+  <div class="grid gap-12 lg:grid-cols-12 lg:items-start">
+    <div class="space-y-8 lg:col-span-7">
+      <div class="space-y-4">
+        <Badge variant="secondary">Early Access Pilot ($29 to $39/mo target)</Badge>
+        <h1 class="text-display-s leading-[1.04] font-medium text-balance">
+          Built for parts flippers, pullers, and shops.
+        </h1>
+        <p class="text-ink-2 text-lead max-w-2xl text-pretty">
+          One clean headlight, transfer case, or German module pull pays for a year of software.
+          Junkyard Index Pro turns our live 459-yard index into a fast sourcing workflow with
+          VIN-decoded spec filters, instant arrival webhooks, and bulk watchlists.
+        </p>
+      </div>
+
+      <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {stats.map((stat) => (
+          <div class="rounded-lg border border-rule bg-paper-2 p-3.5">
+            <div class="font-mono text-xl font-semibold tracking-tight">{stat.figure}</div>
+            <p class="text-muted-foreground mt-1 text-xs leading-snug">{stat.label}</p>
+          </div>
+        ))}
+      </div>
+
+      <div class="grid gap-4 sm:grid-cols-2">
+        {capabilities.map((item) => (
+          <div class="rounded-xl border border-rule bg-paper-3 p-5">
+            <h2 class="text-base font-medium">{item.title}</h2>
+            <p class="text-muted-foreground mt-2 text-sm leading-relaxed">{item.body}</p>
+          </div>
+        ))}
+      </div>
+
+      <div class="rounded-xl border border-rule bg-paper-2 p-5 text-sm leading-relaxed text-muted-foreground">
+        <p>
+          Need daily alerts right now? Our existing{" "}
+          <a href="/pricing" class="text-foreground font-medium underline underline-offset-4">
+            Lite ($3/mo) and Full ($7/mo) plans
+          </a>{" "}
+          are live today. Looking for a local puller to grab a specific part for you?{" "}
+          <a href="/parts-puller" class="text-foreground font-medium underline underline-offset-4">
+            Try our Parts Puller pilot
+          </a>
+          .
+        </p>
+      </div>
+    </div>
+
+    <div class="lg:col-span-5">
+      <ProWaitlistForm sourcePage="pro" client:load />
+    </div>
+  </div>
+
+  <div class="mt-16 flex flex-wrap items-center justify-between gap-4 border-t border-rule pt-8">
+    <p class="text-muted-foreground text-sm">
+      Want to inspect live yard coverage in your area before joining?
+    </p>
+    <a href="/search" class={cn(buttonVariants({ variant: "outline" }))}>
+      Search Live Inventory
+    </a>
+  </div>
+</PublicLayout>
