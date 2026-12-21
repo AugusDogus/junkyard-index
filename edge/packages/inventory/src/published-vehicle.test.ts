@@ -45,9 +45,38 @@ test("schema 12 publishes decoded names and prefers the yard trim while keeping 
     sourceModel: "TFORD150",
     trim: "King Ranch",
     engine: "5.0L",
+    transmission: null,
+    driveType: null,
     locationName: "LKQ Pick Your Part - West Yard",
   });
   expect(PublishedVehicle.resolve({ ...row, trim: " " }, context).trim).toBe("XLT");
+
+  const rich = new Map([
+    [
+      key,
+      {
+        ...ford,
+        driveType: "4WD/4-Wheel Drive/4x4",
+        displacementL: "5.4",
+        engineCylinders: 8,
+        engineConfiguration: "V-Shaped",
+        fuelType: "Gasoline",
+        transmissionStyle: "Manual/Standard",
+        transmissionSpeeds: 5,
+      },
+    ],
+  ]);
+
+  expect(
+    PublishedVehicle.resolve(
+      { ...row, engine: null, transmission: null },
+      { indexVersion: 12, storedSourceMake: null, decodes: rich },
+    ),
+  ).toMatchObject({
+    engine: "5.4L V8",
+    transmission: "5-Speed Manual",
+    driveType: "4WD",
+  });
 });
 
 test("older schema versions apply decoded identities only to previously backfilled rows", () => {
