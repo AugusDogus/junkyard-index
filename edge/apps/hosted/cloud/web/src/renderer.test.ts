@@ -578,3 +578,80 @@ test("yard-os live, invite, and demo routes SSR cleanly", async () => {
   expect(route14Html).toContain("Route 14 Auto Parts");
   expect(route14Html).toContain("Woodstock");
 });
+
+test("/subscribe renders plan-accurate heading, interval switcher, features, and trial CTA", async () => {
+  const noApiFetch: DocumentContext["apiFetch"] = async () => {
+    throw new Error("Unexpected document API read");
+  };
+
+  const fullRes = await server.fetch(
+    new Request("https://example.test/subscribe?tier=full&interval=annual", {
+      headers: {
+        "user-agent": "Mozilla/5.0",
+        "x-jyi-billing-overview": "stripe-checkout",
+      },
+    }),
+    { context: { apiFetch: noApiFetch } },
+  );
+
+  const fullHtml = await fullRes.text();
+  expect(fullRes.status).toBe(200);
+  expect(fullHtml).toContain("Subscribe to alerts");
+  expect(fullHtml).toContain("Start 7-day free trial");
+  expect(fullHtml).toContain("$0 due today");
+  expect(fullHtml).toContain("Save 29%");
+  expect(fullHtml).toContain("New vehicle alerts by email");
+  expect(fullHtml).toContain('href="/subscribe?tier=full&amp;interval=monthly"');
+  expect(fullHtml).toContain('href="/pricing"');
+
+  const liteRes = await server.fetch(
+    new Request("https://example.test/subscribe?tier=lite&interval=annual", {
+      headers: {
+        "user-agent": "Mozilla/5.0",
+        "x-jyi-billing-overview": "stripe-checkout",
+      },
+    }),
+    { context: { apiFetch: noApiFetch } },
+  );
+
+  const liteHtml = await liteRes.text();
+  expect(liteRes.status).toBe(200);
+  expect(liteHtml).toContain("Subscribe to Lite");
+  expect(liteHtml).not.toContain("Subscribe to alerts");
+  expect(liteHtml).toContain("Save 17%");
+  expect(liteHtml).toContain("Continue to Stripe checkout");
+  expect(liteHtml).toContain("Unlimited saved searches");
+});
+
+test("free-tier /settings/searches empty state surfaces trial CTA instead of locked advanced search", async () => {
+  const noApiFetch: DocumentContext["apiFetch"] = async () => {
+    throw new Error("Unexpected document API read");
+  };
+
+  const savedHeader = encodeURIComponent(
+    JSON.stringify({
+      owner: "candidate",
+      tier: "free",
+      discordReady: false,
+      searches: [],
+    }),
+  );
+
+  const res = await server.fetch(
+    new Request("https://example.test/settings/searches", {
+      headers: {
+        "user-agent": "Mozilla/5.0",
+        "x-jyi-saved-searches": savedHeader,
+      },
+    }),
+    { context: { apiFetch: noApiFetch } },
+  );
+
+  const html = await res.text();
+  expect(res.status).toBe(200);
+  expect(html).toContain("No saved searches yet");
+  expect(html).toContain("Start 7-day free trial");
+  expect(html).toContain('href="/subscribe?tier=full&amp;interval=annual"');
+  expect(html).toContain('href="/pricing"');
+  expect(html).not.toContain('href="/search?advanced=1"');
+});

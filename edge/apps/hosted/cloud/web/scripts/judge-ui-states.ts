@@ -682,7 +682,10 @@ const CASES: readonly StateCase[] = [
     forbidText: ["Searching inventory"],
     interact: async (page) => {
       await page.locator(".saved-dialog .saved-locked-preview").waitFor();
-      await page.locator(".saved-dialog a.saved-btn-primary[href='/pricing']").waitFor();
+      await page.locator(".saved-dialog a.saved-btn-secondary[href='/pricing']").waitFor();
+      await page
+        .locator(".saved-dialog a.saved-btn-primary[href='/subscribe?tier=full&interval=annual']")
+        .waitFor();
     },
   },
   {
@@ -775,6 +778,26 @@ const CASES: readonly StateCase[] = [
     savedPayload: SAVED_EMPTY,
     expectText: "No saved searches yet",
     forbidText: ["Loading saved searches"],
+  },
+  {
+    name: "settings-searches-free-light",
+    path: "/settings/searches",
+    viewport: DESKTOP,
+    theme: "light",
+    signedIn: true,
+    billingOverview: "none",
+    savedPayload: SAVED_FREE_EMPTY,
+    settingsPayload: { ...SETTINGS_READY, billing: "none" },
+    expectText: "Start 7-day free trial",
+    forbidText: ["Loading saved searches", "Create a search"],
+    interact: async (page) => {
+      await page.locator(".saved-empty-card a.saved-btn-secondary[href='/pricing']").waitFor();
+      await page
+        .locator(
+          ".saved-empty-card a.saved-btn-primary[href='/subscribe?tier=full&interval=annual']",
+        )
+        .waitFor();
+    },
   },
   {
     name: "settings-searches-mobile",
@@ -939,6 +962,28 @@ const CASES: readonly StateCase[] = [
     signedIn: true,
     billingOverview: "none",
     expectText: "Subscribe to alerts",
+  },
+  {
+    name: "subscribe-stripe-trial-dark",
+    path: "/subscribe?tier=full&interval=annual",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: true,
+    billingOverview: "stripe-checkout",
+    expectText: "Start 7-day free trial",
+    interact: async (page) => {
+      await page.locator("nav[aria-label='Billing interval'] a[aria-current='page']").waitFor();
+    },
+  },
+  {
+    name: "subscribe-lite-mobile-light",
+    path: "/subscribe?tier=lite&interval=annual",
+    viewport: MOBILE,
+    theme: "light",
+    signedIn: true,
+    billingOverview: "stripe-checkout",
+    expectText: "Subscribe to Lite",
+    forbidText: ["Subscribe to alerts"],
   },
   {
     name: "subscribe-active-light",

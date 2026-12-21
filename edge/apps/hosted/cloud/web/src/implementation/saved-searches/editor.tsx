@@ -164,15 +164,31 @@ export function SavedEditor({
             <p>{criteriaSummary}</p>
           </section>
           <p>
-            Save unlimited searches with every filter intact on Lite ($3/mo), or add email and
-            Discord alerts when new matching vehicles arrive on Full ($7/mo).
+            Start a 7-day free trial on Full ($0 today, cancel anytime) to save unlimited searches
+            and get email or Discord alerts when matching vehicles arrive, or pick Lite ($3/mo) for
+            saved searches and every result.
           </p>
           <footer>
             <button type="button" onClick={close}>
               Close
             </button>
-            <a href="/pricing" className="saved-btn-primary">
-              See Pricing
+            <a
+              href="/pricing"
+              className="saved-btn-secondary"
+              data-pricing-source="search_upgrade"
+              data-pricing-location="upgrade_card"
+              data-pricing-tier="lite"
+            >
+              Compare plans
+            </a>
+            <a
+              href="/subscribe?tier=full&interval=annual"
+              className="saved-btn-primary"
+              data-pricing-source="search_upgrade"
+              data-pricing-location="upgrade_card"
+              data-pricing-tier="full"
+            >
+              Start 7-day free trial
             </a>
           </footer>
         </div>

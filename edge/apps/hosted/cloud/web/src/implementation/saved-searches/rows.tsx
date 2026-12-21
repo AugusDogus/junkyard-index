@@ -53,19 +53,58 @@ export function SavedRows({
             Manage
           </Link>
         ) : (
-          <a href="/search?advanced=1">New search</a>
+          paid(model) && <a href="/search?advanced=1">New search</a>
         )}
       </div>
-      {!model.searches.length && (
-        <>
-          <h3>No saved searches yet</h3>
-          <p>Save a search when you want to revisit the same vehicle and filters later.</p>
-          <a href="/search?advanced=1">Create a search</a>
-        </>
-      )}
+      {!model.searches.length &&
+        (paid(model) ? (
+          <div className="saved-empty-card">
+            <h3>No saved searches yet</h3>
+            <p>
+              {model.tier === "full"
+                ? "Save a search to revisit your filters and turn on email or Discord alerts when matching vehicles arrive."
+                : "Save a search when you want to revisit the same vehicle and filters later."}
+            </p>
+            <div className="saved-empty-actions">
+              <a href="/search?advanced=1" className="saved-btn-primary">
+                Create a search
+              </a>
+            </div>
+          </div>
+        ) : (
+          <div className="saved-empty-card">
+            <h3>No saved searches yet</h3>
+            <p>
+              Start a 7-day free trial on Full ($0 today, cancel anytime) to save unlimited searches
+              and get email or Discord alerts when new matches hit a yard, or choose Lite ($3/mo)
+              for saved searches and every result.
+            </p>
+            <div className="saved-empty-actions">
+              <a
+                href="/pricing"
+                className="saved-btn-secondary"
+                data-pricing-source="search_upgrade"
+                data-pricing-location="upgrade_card"
+                data-pricing-tier="lite"
+              >
+                Compare plans
+              </a>
+              <a
+                href="/subscribe?tier=full&interval=annual"
+                className="saved-btn-primary"
+                data-pricing-source="search_upgrade"
+                data-pricing-location="upgrade_card"
+                data-pricing-tier="full"
+              >
+                Start 7-day free trial
+              </a>
+            </div>
+          </div>
+        ))}
       {!paid(model) && model.searches.length > 0 && (
         <p>
-          Upgrade to Lite to reopen your saved searches. <a href="/pricing">View Lite</a>
+          Upgrade to Lite to reopen your saved searches, or start a 7-day free trial on Full for
+          alerts. <a href="/pricing">Compare plans</a>
         </p>
       )}
       {model.searches.map((row) => {

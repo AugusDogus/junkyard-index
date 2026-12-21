@@ -1,12 +1,19 @@
+import { Badge } from "@junkyard-index/marketing/ui/badge";
 import { buttonVariants } from "@junkyard-index/marketing/ui/button";
 import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { Link, createFileRoute, redirect } from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { Result, Schema } from "effect";
+import { Check } from "lucide-react";
 import { useState } from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
-import { BillingOverview as Overview, plans, price } from "@junkyard-index/marketing/pricing-plans";
+import {
+  BillingOverview as Overview,
+  annualSavingsPercent,
+  plans,
+  price,
+} from "@junkyard-index/marketing/pricing-plans";
 
 const checkoutFailure =
   "Could not start checkout. Refresh to check your plan. If you opened another plan, finish that checkout or wait up to an hour for it to expire.";
@@ -84,9 +91,9 @@ function Subscribe() {
   }
 
   const plan = plans[tier];
-  const panel = "bg-card text-card-foreground rounded-xl border p-6 shadow-xs";
+  const panel = "bg-card text-card-foreground rounded-xl border p-5 sm:p-6 shadow-xs";
 
-  const button = buttonVariants({ size: "lg", className: "mt-5 w-full" });
+  const button = buttonVariants({ size: "lg", className: "mt-4 w-full" });
 
   const stripe = overview === "stripe-checkout";
 
@@ -155,13 +162,18 @@ function Subscribe() {
     }
   }
 
+  const savings = annualSavingsPercent(tier);
+  const fullTrial = tier === "full" && stripe;
+
   return (
-    <main className="mx-auto max-w-xl px-4 py-12 sm:px-6 lg:px-8">
-      <h1 className="mb-2 text-2xl font-semibold tracking-tight text-balance sm:text-3xl">
-        Subscribe to alerts
+    <main className="mx-auto max-w-xl px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
+      <h1 className="mb-1.5 text-2xl font-semibold tracking-tight text-balance sm:text-3xl">
+        {tier === "lite" ? "Subscribe to Lite" : "Subscribe to alerts"}
       </h1>
-      <p className="text-ink-2 mb-8 text-sm">
-        Review the renewal terms before continuing to secure checkout.
+      <p className="text-ink-2 mb-5 text-sm">
+        {fullTrial
+          ? "Start your 7-day free trial ($0 today) and review renewal terms before checkout."
+          : "Review your plan and renewal terms before continuing to secure checkout."}
       </p>
       {checkoutError && (
         <p className="border-destructive/30 bg-destructive/10 text-destructive mb-4 rounded-lg border p-3 text-sm">
@@ -205,25 +217,85 @@ function Subscribe() {
       )}
       {(overview === "none" || stripe) && (
         <section className={panel}>
-          <h2 className="text-lg font-semibold">{plan.name} Plan</h2>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-semibold">{plan.name} Plan</h2>
+              {fullTrial && <Badge>7-day free trial</Badge>}
+            </div>
+            <a
+              href="/pricing"
+              className="text-ink-2 hover:text-foreground shrink-0 text-xs font-medium underline underline-offset-4"
+            >
+              Change plan
+            </a>
+          </div>
           <p className="text-ink-2 mt-1 text-sm">
             {tier === "lite"
-              ? "Advanced filters and saved searches."
-              : "Advanced filters, saved searches, and alerts."}
+              ? "Every result, power filters, and unlimited saved searches."
+              : "Every result, power filters, saved searches, and daily arrival alerts."}
           </p>
-          <p className="mt-5 text-3xl font-semibold tracking-tight tabular-nums">
-            ${plan[interval]}
-            <span className="text-ink-2 text-base font-normal">
-              /{interval === "annual" ? "year" : "month"}
-            </span>
-          </p>
-          {tier === "full" && stripe && (
-            <p className="text-foreground mt-2 text-sm font-medium">
-              Includes a 7-day free trial for first-time subscribers.
+          <nav
+            aria-label="Billing interval"
+            className="bg-muted mt-4 grid grid-cols-2 gap-1 rounded-lg p-1 text-xs sm:text-sm"
+          >
+            <Link
+              to="/subscribe"
+              search={{ tier, interval: "monthly" }}
+              replace
+              aria-current={interval === "monthly" ? "page" : undefined}
+              className={
+                "flex items-center justify-center rounded-md px-2.5 py-1.5 text-center font-medium transition-colors " +
+                (interval === "monthly"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground")
+              }
+            >
+              {`Monthly (${price(tier, "monthly").amount}/mo)`}
+            </Link>
+            <Link
+              to="/subscribe"
+              search={{ tier, interval: "annual" }}
+              replace
+              aria-current={interval === "annual" ? "page" : undefined}
+              className={
+                "flex flex-wrap items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-center font-medium transition-colors " +
+                (interval === "annual"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground")
+              }
+            >
+              <span>{`Annual (${price(tier, "annual").amount}/mo)`}</span>
+              {savings > 0 && <Badge variant="secondary">{`Save ${savings}%`}</Badge>}
+            </Link>
+          </nav>
+          <div className="mt-4 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <p className="text-3xl font-semibold tracking-tight tabular-nums">
+              ${plan[interval]}
+              <span className="text-ink-2 text-base font-normal">
+                /{interval === "annual" ? "year" : "month"}
+              </span>
+            </p>
+            {interval === "annual" && (
+              <span className="text-ink-2 text-xs tabular-nums">
+                ({price(tier, interval).amount}/mo billed annually)
+              </span>
+            )}
+          </div>
+          {fullTrial && (
+            <p className="text-foreground mt-1.5 text-sm font-medium">
+              $0 due today. Includes a 7-day free trial for first-time subscribers.
             </p>
           )}
-          <p className="text-ink-2 mt-3 text-sm leading-relaxed">
-            {tier === "full" && stripe
+          <ul className="mt-3.5 grid gap-x-4 gap-y-1.5 border-y py-3 text-xs sm:grid-cols-2 sm:text-sm">
+            {plan.features.map((feature) => (
+              <li key={feature} className="flex items-start gap-2">
+                <Check className="text-foreground mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                <span className="text-ink-2">{feature}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-ink-2 mt-3.5 text-xs leading-relaxed sm:text-sm">
+            {fullTrial
               ? "First-time subscribers will not be charged until the 7-day trial ends. Your subscription then renews automatically "
               : "Your subscription renews automatically "}
             {interval === "annual" ? "each year" : "each month"} until you cancel.
@@ -235,7 +307,7 @@ function Subscribe() {
               ? "You buy directly from whisp labs LLC. Stripe processes payment. Applicable taxes appear at checkout."
               : "Polar handles payment, taxes, billing, and payment-related refunds."}
           </p>
-          <label className="bg-muted/50 mt-6 flex cursor-pointer items-start gap-3 rounded-lg border p-4 text-sm">
+          <label className="bg-muted/50 mt-4 flex cursor-pointer items-start gap-3 rounded-lg border p-3.5 text-xs sm:text-sm">
             <input
               type="checkbox"
               required
@@ -263,12 +335,19 @@ function Subscribe() {
           >
             {pending
               ? "Starting checkout..."
-              : stripe
-                ? "Continue to Stripe checkout"
-                : "Continue to Polar checkout"}
+              : fullTrial
+                ? "Start 7-day free trial"
+                : stripe
+                  ? "Continue to Stripe checkout"
+                  : "Continue to Polar checkout"}
           </button>
+          {!accepted && !pending && (
+            <p className="text-ink-3 mt-2 text-center text-xs">
+              Check the box above to agree to renewal terms and continue.
+            </p>
+          )}
           {!stripe && (
-            <p className="text-ink-3 mt-4 text-center text-xs">
+            <p className="text-ink-3 mt-3 text-center text-xs">
               Your purchase is also subject to the{" "}
               <a
                 href="https://polar.sh/legal/checkout-buyer-terms"
