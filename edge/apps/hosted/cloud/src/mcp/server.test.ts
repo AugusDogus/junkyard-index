@@ -499,7 +499,7 @@ test("MCP tools/call executes all 4 database-backed tools with UTMs, zero-hit eB
       expect(searchData.vehicles[0].yardUrl).toContain("utm_medium=mcp_plugin");
       expect(searchData.vehicles[0].yardUrl).toContain("utm_campaign=search_salvage_vehicles");
       expect(searchData.links.arrivalAlertUrl).toContain("https://junkyardindex.com/pricing");
-      expect(searchData.links.partBountyUrl).toContain("https://junkyardindex.com/parts-puller");
+      expect(searchData.links.partBountyUrl).toContain("https://junkyardindex.com/bounties");
 
       // 2. Zero-hit search returns eBay Motors affiliate fallback
       const zeroRes = yield* callMcp(

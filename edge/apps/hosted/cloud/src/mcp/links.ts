@@ -88,7 +88,7 @@ export function buildArrivalAlertLink(campaign: McpToolName): string {
 }
 
 export function buildPartBountyLink(campaign: McpToolName): string {
-  const url = new URL("/parts-puller", MCP_SITE_ORIGIN);
+  const url = new URL("/bounties", MCP_SITE_ORIGIN);
 
   return appendUtm(url, campaign, "part_bounty");
 }
