@@ -1,6 +1,6 @@
 /**
  * Minimal ISO/IEC 18004 QR Code encoder (Byte mode, Error Correction Level L,
- * Versions 1 through 6 — up to 134 UTF-8 bytes) for Yard OS operator invite URLs.
+ * Versions 1 through 6, up to 134 UTF-8 bytes) for Yard OS operator invite URLs.
  */
 
 interface VersionSpec {

@@ -3,7 +3,6 @@ import {
   Car,
   CheckCircle2,
   Clock,
-  Globe,
   MapPin,
   Phone,
   Search,
@@ -110,24 +109,7 @@ export function StorefrontPreview({
     .replace(/^-|-$/gu, "");
 
   return (
-    <div className="space-y-6">
-      {/* Dual-destination status strip */}
-      <section className="rounded-xl border-2 border-zinc-900 bg-zinc-950 p-4 text-zinc-50 dark:border-zinc-700">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Globe className="size-4 text-amber-400" aria-hidden="true" />
-            <h2 className="text-sm font-semibold uppercase">Dual Live Publish Preview</h2>
-          </div>
-          <span className="rounded bg-amber-500/20 px-2 py-0.5 font-mono text-xs font-medium text-amber-300">
-            Sandbox Preview · Not Live Prod
-          </span>
-        </div>
-        <p className="mt-2 text-sm leading-relaxed text-pretty text-zinc-300">
-          Every car you publish from the Check-In screen updates both your hosted yard website and
-          Junkyard Index search + buyer alerts simultaneously.
-        </p>
-      </section>
-
+    <div className="space-y-5">
       {/* Local buyer demand snapshot (sandbox illustration) */}
       <section className="rounded-xl border-2 border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
         <div className="flex flex-wrap items-center justify-between gap-2">

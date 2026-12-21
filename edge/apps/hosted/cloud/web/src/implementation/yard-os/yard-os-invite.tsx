@@ -133,16 +133,16 @@ export function YardOsInvitePage({ token }: YardOsInvitePageProps) {
               </p>
               <div className="mt-5 flex flex-wrap gap-2">
                 <a
-                  href="/yard-os"
-                  className="yard-press inline-flex min-h-12 items-center rounded-xl bg-zinc-950 px-4 text-sm font-bold text-amber-400 dark:bg-amber-500 dark:text-zinc-950"
-                >
-                  Open Yard OS
-                </a>
-                <a
                   href="/yard-os/demo"
                   className="yard-press inline-flex min-h-12 items-center rounded-xl border-2 border-zinc-300 px-4 text-sm font-semibold dark:border-zinc-700"
                 >
                   Try Interactive Demo
+                </a>
+                <a
+                  href="/yard-os"
+                  className="yard-press inline-flex min-h-12 items-center rounded-xl bg-zinc-950 px-4 text-sm font-bold text-amber-400 dark:bg-amber-500 dark:text-zinc-950"
+                >
+                  Open Yard OS
                 </a>
               </div>
             </div>
@@ -162,8 +162,7 @@ export function YardOsInvitePage({ token }: YardOsInvitePageProps) {
 
               <h1 className="mt-3 text-2xl font-extrabold text-balance">Join {preview.yardName}</h1>
               <p className="mt-1.5 text-sm text-zinc-600 dark:text-zinc-300">
-                {preview.city}, {preview.state} · Scan VIN barcodes, attach photos, and publish
-                donor vehicles straight from your phone.
+                {preview.city}, {preview.state} · Scan VINs and publish lot inventory.
               </p>
 
               {preview.emailRestricted && (
