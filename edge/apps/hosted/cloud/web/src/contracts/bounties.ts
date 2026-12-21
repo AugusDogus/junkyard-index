@@ -1,0 +1,296 @@
+import { Schema } from "effect";
+
+export const DEFAULT_PLATFORM_FEE_BPS = 1500;
+
+export const BountyStatus = Schema.Literals([
+  "open",
+  "claimed",
+  "pulled",
+  "shipped",
+  "completed",
+  "cancelled",
+]);
+
+export type BountyStatus = typeof BountyStatus.Type;
+
+export const EscrowStatus = Schema.Literals([
+  "unfunded",
+  "checkout_pending",
+  "funded_held",
+  "ready_for_payout",
+  "payout_released",
+  "refunded",
+]);
+
+export type EscrowStatus = typeof EscrowStatus.Type;
+
+export const DeliveryPreference = Schema.Literals(["ship_to_me", "local_pickup", "either"]);
+
+export type DeliveryPreference = typeof DeliveryPreference.Type;
+
+export const OfferStatus = Schema.Literals(["pending", "accepted", "declined", "withdrawn"]);
+
+export type OfferStatus = typeof OfferStatus.Type;
+
+export const PayoutStatus = Schema.Literals(["not_started", "pending", "enabled", "restricted"]);
+
+export type PayoutStatus = typeof PayoutStatus.Type;
+
+const zip = Schema.Trim.check(
+  Schema.isPattern(/^[0-9]{5}$/u, { message: "ZIP code must be 5 digits" }),
+);
+
+const uuid = Schema.String.check(Schema.isUUID(4));
+
+export const ProofPhotoUrl = Schema.String.check(
+  Schema.isPattern(/^\/donor-photos\/[a-f0-9]{64}$/u, {
+    message: "Upload a proof-of-pull photo first",
+  }),
+);
+
+const optionalShort = (max: number) => Schema.optional(Schema.Trim.check(Schema.isMaxLength(max)));
+
+export const BountyCommand = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("create_bounty"),
+    partName: Schema.Trim.check(
+      Schema.isMinLength(3, { message: "Part name must be at least 3 characters" }),
+      Schema.isMaxLength(200),
+    ),
+    partNumber: optionalShort(80),
+    yearMin: Schema.Int.check(Schema.isBetween({ minimum: 1950, maximum: 2030 })),
+    yearMax: Schema.Int.check(Schema.isBetween({ minimum: 1950, maximum: 2030 })),
+    make: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+    model: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+    trim: optionalShort(80),
+    color: optionalShort(60),
+    referenceVin: Schema.optional(
+      Schema.Trim.check(
+        Schema.isPattern(/^[A-HJ-NPR-Z0-9]{11,17}$/iu, {
+          message: "Reference VIN must be 11 to 17 letters and numbers",
+        }),
+      ),
+    ),
+    preferredYard: optionalShort(160),
+    notes: optionalShort(1500),
+    destinationZip: zip,
+    deliveryPreference: DeliveryPreference,
+    bountyCents: Schema.Int.check(Schema.isBetween({ minimum: 2500, maximum: 500_000 })),
+    shippingCents: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 200_000 })),
+  }).check(
+    Schema.makeFilter((input) => input.yearMax >= input.yearMin, {
+      message: "End year must be on or after start year",
+    }),
+  ),
+  Schema.Struct({
+    action: Schema.Literal("submit_offer"),
+    bountyId: uuid,
+    offerCents: Schema.Int.check(Schema.isBetween({ minimum: 2500, maximum: 500_000 })),
+    shippingCents: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 200_000 })),
+    yardName: Schema.Trim.check(Schema.isMinLength(2), Schema.isMaxLength(160)),
+    etaDays: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 30 })),
+    message: optionalShort(1000),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("accept_offer"),
+    bountyId: uuid,
+    offerId: uuid,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("withdraw_offer"),
+    bountyId: uuid,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("submit_proof"),
+    bountyId: uuid,
+    proofPhotoUrl: ProofPhotoUrl,
+    proofNotes: optionalShort(1000),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("submit_tracking"),
+    bountyId: uuid,
+    shippingCarrier: Schema.Trim.check(Schema.isMinLength(2), Schema.isMaxLength(60)),
+    trackingNumber: Schema.Trim.check(Schema.isMinLength(4), Schema.isMaxLength(120)),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("confirm_delivery"),
+    bountyId: uuid,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("cancel_bounty"),
+    bountyId: uuid,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("save_puller_profile"),
+    displayName: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+    homeZip: zip,
+    metroArea: Schema.Trim.check(Schema.isMinLength(2), Schema.isMaxLength(120)),
+    frequentYards: Schema.Trim.check(Schema.isMinLength(2), Schema.isMaxLength(500)),
+    canShip: Schema.Boolean,
+    specialties: optionalShort(500),
+  }),
+]);
+
+export type BountyCommand = typeof BountyCommand.Type;
+
+export const BountyDonorMatch = Schema.Struct({
+  vin: Schema.String,
+  year: Schema.Int,
+  make: Schema.String,
+  model: Schema.String,
+  trim: Schema.NullOr(Schema.String),
+  locationName: Schema.String,
+  locationCity: Schema.String,
+  stateAbbr: Schema.String,
+  row: Schema.NullOr(Schema.String),
+  section: Schema.NullOr(Schema.String),
+  distanceMiles: Schema.NullOr(Schema.Int),
+  arrivalDate: Schema.NullOr(Schema.String),
+  imageUrl: Schema.NullOr(Schema.String),
+});
+
+export type BountyDonorMatch = typeof BountyDonorMatch.Type;
+
+export const BountyOfferSummary = Schema.Struct({
+  id: Schema.String,
+  pullerDisplayName: Schema.String,
+  isMine: Schema.Boolean,
+  offerCents: Schema.Int,
+  shippingCents: Schema.Int,
+  yardName: Schema.String,
+  etaDays: Schema.Int,
+  message: Schema.NullOr(Schema.String),
+  status: OfferStatus,
+  createdAt: Schema.String,
+});
+
+export type BountyOfferSummary = typeof BountyOfferSummary.Type;
+
+export const BountySummary = Schema.Struct({
+  id: Schema.String,
+  status: BountyStatus,
+  escrowStatus: EscrowStatus,
+  isBuyer: Schema.Boolean,
+  isClaimedPuller: Schema.Boolean,
+  buyerDisplayName: Schema.String,
+  partName: Schema.String,
+  partNumber: Schema.NullOr(Schema.String),
+  yearMin: Schema.Int,
+  yearMax: Schema.Int,
+  make: Schema.String,
+  model: Schema.String,
+  trim: Schema.NullOr(Schema.String),
+  color: Schema.NullOr(Schema.String),
+  referenceVin: Schema.NullOr(Schema.String),
+  preferredYard: Schema.NullOr(Schema.String),
+  notes: Schema.NullOr(Schema.String),
+  destinationZip: Schema.String,
+  destinationCity: Schema.NullOr(Schema.String),
+  destinationState: Schema.NullOr(Schema.String),
+  distanceMiles: Schema.NullOr(Schema.Int),
+  deliveryPreference: DeliveryPreference,
+  bountyCents: Schema.Int,
+  shippingCents: Schema.Int,
+  platformFeeBps: Schema.Int,
+  platformFeeCents: Schema.Int,
+  pullerPayoutCents: Schema.Int,
+  claimedByName: Schema.NullOr(Schema.String),
+  proofPhotoUrl: Schema.NullOr(Schema.String),
+  proofNotes: Schema.NullOr(Schema.String),
+  shippingCarrier: Schema.NullOr(Schema.String),
+  trackingNumber: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  claimedAt: Schema.NullOr(Schema.String),
+  pulledAt: Schema.NullOr(Schema.String),
+  shippedAt: Schema.NullOr(Schema.String),
+  completedAt: Schema.NullOr(Schema.String),
+  matchingDonorCount: Schema.Int,
+  matchingDonors: Schema.Array(BountyDonorMatch),
+  offers: Schema.Array(BountyOfferSummary),
+});
+
+export type BountySummary = typeof BountySummary.Type;
+
+export const PullerProfileSummary = Schema.Struct({
+  displayName: Schema.String,
+  homeZip: Schema.String,
+  metroArea: Schema.String,
+  stateAbbr: Schema.NullOr(Schema.String),
+  frequentYards: Schema.String,
+  canShip: Schema.Boolean,
+  specialties: Schema.NullOr(Schema.String),
+  payoutStatus: PayoutStatus,
+});
+
+export type PullerProfileSummary = typeof PullerProfileSummary.Type;
+
+export const BountyBoardState = Schema.Struct({
+  viewer: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("guest") }),
+    Schema.Struct({
+      kind: Schema.Literal("account"),
+      displayName: Schema.String,
+      pullerProfile: Schema.NullOr(PullerProfileSummary),
+    }),
+  ]),
+  stripeConnectLive: Schema.Boolean,
+  counts: Schema.Struct({
+    open: Schema.Int,
+    inProgress: Schema.Int,
+    completed: Schema.Int,
+    totalVehiclesIndexed: Schema.Int,
+  }),
+  bounties: Schema.Array(BountySummary),
+});
+
+export type BountyBoardState = typeof BountyBoardState.Type;
+
+export interface BountyFeeBreakdown {
+  readonly bountyCents: number;
+  readonly shippingCents: number;
+  readonly platformFeeBps: number;
+  readonly platformFeeCents: number;
+  readonly buyerTotalCents: number;
+  readonly pullerPayoutCents: number;
+}
+
+export function calculateBountyFees(
+  bountyCents: number,
+  shippingCents: number,
+  platformFeeBps = DEFAULT_PLATFORM_FEE_BPS,
+): BountyFeeBreakdown {
+  const safeBounty = Math.max(0, Math.round(bountyCents));
+  const safeShipping = Math.max(0, Math.round(shippingCents));
+  const safeBps = Math.max(0, Math.min(3000, Math.round(platformFeeBps)));
+  const platformFeeCents = Math.round((safeBounty * safeBps) / 10_000);
+  const buyerTotalCents = safeBounty + safeShipping;
+  const pullerPayoutCents = safeBounty - platformFeeCents + safeShipping;
+
+  return {
+    bountyCents: safeBounty,
+    shippingCents: safeShipping,
+    platformFeeBps: safeBps,
+    platformFeeCents,
+    buyerTotalCents,
+    pullerPayoutCents,
+  };
+}
+
+const allowedTransitions: Readonly<Record<BountyStatus, readonly BountyStatus[]>> = {
+  open: ["claimed", "cancelled"],
+  claimed: ["pulled", "open", "cancelled"],
+  pulled: ["shipped", "completed"],
+  shipped: ["completed"],
+  completed: [],
+  cancelled: [],
+};
+
+export function canTransitionBounty(from: BountyStatus, to: BountyStatus): boolean {
+  return allowedTransitions[from].includes(to);
+}
+
+export function formatUsd(cents: number): string {
+  const dollars = cents / 100;
+
+  return Number.isInteger(dollars) ? `$${dollars}` : `$${dollars.toFixed(2)}`;
+}
