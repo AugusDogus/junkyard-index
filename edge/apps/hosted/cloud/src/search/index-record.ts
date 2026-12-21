@@ -7,6 +7,10 @@ export function indexRecord(vehicle: typeof Vehicle.Type, yard: typeof Yard.Type
     vinPrefixes: _prefixes,
     searchTokens,
     makeAliases,
+    drivetrain,
+    transmissionKind,
+    engineSpecs,
+    trimLower,
     ...card
   } = projectVehicle(vehicle, yard);
 
@@ -36,5 +40,9 @@ export function indexRecord(vehicle: typeof Vehicle.Type, yard: typeof Yard.Type
     search_tokens: searchTokens,
     words,
     card,
+    drivetrain,
+    transmission_kind: transmissionKind,
+    engine_specs: [...engineSpecs],
+    trim_lower: trimLower,
   };
 }

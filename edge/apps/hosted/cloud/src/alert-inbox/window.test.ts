@@ -11,6 +11,7 @@ import { createInventory } from "../migrations/inventory.ts";
 import { createReconciliations } from "../migrations/inventory-reconciliation.ts";
 import { addPublicationClock } from "../migrations/publication-clock.ts";
 import { createSearch } from "../migrations/search.ts";
+import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
 import { createSearchVisibility } from "../migrations/search-visibility.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
 import { projectSearchRows } from "../search/publish.ts";
@@ -27,6 +28,7 @@ test("pins a published window and advances only the channels whose observed matc
       const sql = yield* SqlClient.SqlClient;
       yield* createInventory;
       yield* createSearch;
+      yield* addVehicleSpecFilters;
       yield* createReconciliations;
       yield* createCrawlerPublication;
       yield* addPublicationClock;

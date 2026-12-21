@@ -17,6 +17,7 @@ import { createNativeYardDirectory } from "../migrations/native-yard-directory.t
 import { addPublicationClock } from "../migrations/publication-clock.ts";
 import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
 import { createSearch } from "../migrations/search.ts";
+import { addVehicleSpecFilters } from "../migrations/search-vehicle-specs.ts";
 import { createSearchVisibility } from "../migrations/search-visibility.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
 import { createSourcePause } from "../migrations/source-pause.ts";
@@ -90,6 +91,7 @@ const setupSchema = Effect.gen(function* () {
   yield* sql`INSERT INTO effect_sql_migrations SELECT generate_series(1, 37)`;
   yield* createInventory;
   yield* createSearch;
+  yield* addVehicleSpecFilters;
   yield* addPackedSearchCards;
   yield* createDefaultCountReceipt;
   yield* createDirectorySitemaps;
