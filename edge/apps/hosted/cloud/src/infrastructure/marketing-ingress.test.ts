@@ -53,6 +53,10 @@ test("owner and service routes stay private", () => {
 
   for (const path of [
     "/search",
+    "/yard-os",
+    "/yard-os/demo",
+    "/yard-os/manifest.webmanifest",
+    "/api/yard-os/vin-decode",
     "/api/dashboard/search",
     "/api/dashboard/search-browse",
     "/api/yard-photos/ca22/images/26919/car.jpg",

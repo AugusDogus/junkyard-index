@@ -771,6 +771,40 @@ const serve = Effect.fnUntraced(function* (
     return yield* lookupZip(url.searchParams.get("zip"));
   }
 
+  if (path === "/api/yard-os/vin-decode") {
+    if (request.method !== "GET")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
+
+    return serializedResponseToHttp(
+      yield* api.readInventoryBuffered(serializeRequestInit(url, { method: "GET" })),
+    );
+  }
+
+  if (path === "/yard-os/manifest.webmanifest") {
+    const manifest = JSON.stringify({
+      name: "Yard OS: Scan-to-Web Intake",
+      short_name: "Yard OS",
+      description: "15-second mobile VIN barcode scan-to-web inventory intake for salvage yards.",
+      start_url: "/yard-os/demo",
+      scope: "/yard-os",
+      display: "standalone",
+      background_color: "#09090b",
+      theme_color: "#09090b",
+      icons: [
+        { src: "/icon.png", sizes: "48x48", type: "image/png" },
+        { src: "/apple-icon.png", sizes: "180x180", type: "image/png" },
+      ],
+    });
+
+    return HttpServerResponse.text(request.method === "HEAD" ? "" : manifest, {
+      status: 200,
+      headers: {
+        "content-type": "application/manifest+json; charset=utf-8",
+        "x-robots-tag": "noindex, nofollow",
+      },
+    });
+  }
+
   if (path === "/api/auth/ok")
     return request.method === "HEAD"
       ? HttpServerResponse.empty({ status: 200, headers: { "content-type": "application/json" } })
@@ -893,8 +927,11 @@ const serve = Effect.fnUntraced(function* (
         : JSON.stringify({ kind: "not-found" });
   }
 
+  const isYardOsRoute = path === "/yard-os" || path === "/yard-os/demo";
+
   if (
     path === "/search" ||
+    isYardOsRoute ||
     subscribe ||
     auth ||
     savedPage ||
@@ -1018,7 +1055,7 @@ const serve = Effect.fnUntraced(function* (
 
     const document = serializedResponseToHttp(response);
 
-    if (personalInviteToken !== null || yardPreviewSlug !== null) {
+    if (personalInviteToken !== null || yardPreviewSlug !== null || isYardOsRoute) {
       return document.pipe(
         HttpServerResponse.setHeader("cache-control", "private, no-store"),
         HttpServerResponse.setHeader("referrer-policy", "no-referrer"),
@@ -1344,6 +1381,8 @@ export default Marketing.make(
 
         const isDashboardPath =
           url.pathname === "/search" ||
+          url.pathname === "/yard-os" ||
+          url.pathname === "/yard-os/demo" ||
           url.pathname === "/subscribe" ||
           url.pathname.startsWith("/settings") ||
           url.pathname.startsWith("/saved-searches/") ||

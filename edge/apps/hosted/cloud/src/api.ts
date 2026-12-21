@@ -51,6 +51,7 @@ import { statusUnavailable } from "./status/unavailable.ts";
 import { serveYardPhoto } from "./infrastructure/yard-photo-route.ts";
 import { donorPhotos } from "./photos/bucket.ts";
 import { storeDonorPhoto, storeDonorPhotoPath } from "./photos/donor-photo-write.ts";
+import { yardOsVinDecodeResponse } from "./yard-os/vin-decode.ts";
 
 const queryReady = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -248,6 +249,7 @@ export default Api.make(
 
         const read = req.method === "GET" || req.method === "HEAD";
         const yardPhoto = read && path.startsWith("/api/yard-photos/");
+        const yardOsVinDecode = req.method === "GET" && path === "/api/yard-os/vin-decode";
         const status = read ? statusPath(path) : undefined;
         const catalog = read ? sitemapKind(path) : null;
         const slug = read ? legacyInventorySlug(path) : undefined;
@@ -266,6 +268,7 @@ export default Api.make(
           !yard &&
           !yardPreviewSlug &&
           !yardPhoto &&
+          !yardOsVinDecode &&
           !ready &&
           !searching &&
           !matching &&
@@ -288,6 +291,7 @@ export default Api.make(
             yard ||
             yardPreviewSlug ||
             yardPhoto ||
+            yardOsVinDecode ||
             catalog ||
             slug ||
             status ||
@@ -301,6 +305,23 @@ export default Api.make(
           return HttpServerResponse.empty({ status: 401 });
 
         if (yardPhoto) return yield* serveYardPhoto(path, req.method === "HEAD" ? "HEAD" : "GET");
+
+        if (yardOsVinDecode)
+          return yield* yardOsVinDecodeResponse(url.searchParams.get("vin")).pipe(
+            Effect.provide(database),
+            Effect.tapCause(reportFailure("api.read")),
+            Effect.catch(() =>
+              Effect.succeed(
+                HttpServerResponse.empty({
+                  status: 503,
+                  headers: {
+                    "cache-control": "private, no-store",
+                    "x-robots-tag": "noindex, nofollow",
+                  },
+                }),
+              ),
+            ),
+          );
 
         if (donorPhotoWrite) return yield* storeDonorPhoto(path, donorPhotoBucket);
 

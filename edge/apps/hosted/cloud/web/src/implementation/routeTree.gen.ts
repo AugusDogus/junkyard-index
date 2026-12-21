@@ -21,6 +21,8 @@ import { Route as SettingsAccountRouteImport } from './routes/settings.account'
 import { Route as SettingsBillingRouteImport } from './routes/settings.billing'
 import { Route as SettingsNotificationsRouteImport } from './routes/settings.notifications'
 import { Route as SettingsSearchesRouteImport } from './routes/settings.searches'
+import { Route as YardOsIndexRouteImport } from './routes/yard-os.index'
+import { Route as YardOsDemoRouteImport } from './routes/yard-os.demo'
 import { Route as YardPreviewSlugRouteImport } from './routes/yard-preview.$slug'
 import { Route as SavedSearchesIdEditRouteImport } from './routes/saved-searches.$id.edit'
 
@@ -84,6 +86,16 @@ const SettingsSearchesRoute = SettingsSearchesRouteImport.update({
   path: '/settings/searches',
   getParentRoute: () => rootRouteImport,
 } as any)
+const YardOsIndexRoute = YardOsIndexRouteImport.update({
+  id: '/yard-os/',
+  path: '/yard-os/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const YardOsDemoRoute = YardOsDemoRouteImport.update({
+  id: '/yard-os/demo',
+  path: '/yard-os/demo',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const YardPreviewSlugRoute = YardPreviewSlugRouteImport.update({
   id: '/yard-preview/$slug',
   path: '/yard-preview/$slug',
@@ -107,8 +119,10 @@ export interface FileRoutesByFullPath {
   '/settings/billing': typeof SettingsBillingRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/searches': typeof SettingsSearchesRoute
+  '/yard-os/demo': typeof YardOsDemoRoute
   '/yard-preview/$slug': typeof YardPreviewSlugRoute
   '/admin/': typeof AdminIndexRoute
+  '/yard-os/': typeof YardOsIndexRoute
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
 export interface FileRoutesByTo {
@@ -123,8 +137,10 @@ export interface FileRoutesByTo {
   '/settings/billing': typeof SettingsBillingRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/searches': typeof SettingsSearchesRoute
+  '/yard-os/demo': typeof YardOsDemoRoute
   '/yard-preview/$slug': typeof YardPreviewSlugRoute
   '/admin': typeof AdminIndexRoute
+  '/yard-os': typeof YardOsIndexRoute
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
 export interface FileRoutesById {
@@ -140,8 +156,10 @@ export interface FileRoutesById {
   '/settings/billing': typeof SettingsBillingRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/searches': typeof SettingsSearchesRoute
+  '/yard-os/demo': typeof YardOsDemoRoute
   '/yard-preview/$slug': typeof YardPreviewSlugRoute
   '/admin/': typeof AdminIndexRoute
+  '/yard-os/': typeof YardOsIndexRoute
   '/saved-searches/$id/edit': typeof SavedSearchesIdEditRoute
 }
 export interface FileRouteTypes {
@@ -158,8 +176,10 @@ export interface FileRouteTypes {
     | '/settings/billing'
     | '/settings/notifications'
     | '/settings/searches'
+    | '/yard-os/demo'
     | '/yard-preview/$slug'
     | '/admin/'
+    | '/yard-os/'
     | '/saved-searches/$id/edit'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -174,8 +194,10 @@ export interface FileRouteTypes {
     | '/settings/billing'
     | '/settings/notifications'
     | '/settings/searches'
+    | '/yard-os/demo'
     | '/yard-preview/$slug'
     | '/admin'
+    | '/yard-os'
     | '/saved-searches/$id/edit'
   id:
     | '__root__'
@@ -190,8 +212,10 @@ export interface FileRouteTypes {
     | '/settings/billing'
     | '/settings/notifications'
     | '/settings/searches'
+    | '/yard-os/demo'
     | '/yard-preview/$slug'
     | '/admin/'
+    | '/yard-os/'
     | '/saved-searches/$id/edit'
   fileRoutesById: FileRoutesById
 }
@@ -207,8 +231,10 @@ export interface RootRouteChildren {
   SettingsBillingRoute: typeof SettingsBillingRoute
   SettingsNotificationsRoute: typeof SettingsNotificationsRoute
   SettingsSearchesRoute: typeof SettingsSearchesRoute
+  YardOsDemoRoute: typeof YardOsDemoRoute
   YardPreviewSlugRoute: typeof YardPreviewSlugRoute
   AdminIndexRoute: typeof AdminIndexRoute
+  YardOsIndexRoute: typeof YardOsIndexRoute
   SavedSearchesIdEditRoute: typeof SavedSearchesIdEditRoute
 }
 
@@ -298,6 +324,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsSearchesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/yard-os/': {
+      id: '/yard-os/'
+      path: '/yard-os'
+      fullPath: '/yard-os/'
+      preLoaderRoute: typeof YardOsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/yard-os/demo': {
+      id: '/yard-os/demo'
+      path: '/yard-os/demo'
+      fullPath: '/yard-os/demo'
+      preLoaderRoute: typeof YardOsDemoRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/yard-preview/$slug': {
       id: '/yard-preview/$slug'
       path: '/yard-preview/$slug'
@@ -327,8 +367,10 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsBillingRoute: SettingsBillingRoute,
   SettingsNotificationsRoute: SettingsNotificationsRoute,
   SettingsSearchesRoute: SettingsSearchesRoute,
+  YardOsDemoRoute: YardOsDemoRoute,
   YardPreviewSlugRoute: YardPreviewSlugRoute,
   AdminIndexRoute: AdminIndexRoute,
+  YardOsIndexRoute: YardOsIndexRoute,
   SavedSearchesIdEditRoute: SavedSearchesIdEditRoute,
 }
 export const routeTree = rootRouteImport

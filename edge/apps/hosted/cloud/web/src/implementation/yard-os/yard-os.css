@@ -1,0 +1,27 @@
+/* Yard OS industrial high-contrast mobile intake shell */
+
+.yard-press {
+  transition: transform 150ms ease-out;
+}
+
+.yard-press:active {
+  transform: scale(0.97);
+}
+
+.yard-safe-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.yard-dialog::backdrop {
+  background-color: oklch(0 0 0 / 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yard-press {
+    transition: none;
+  }
+
+  .yard-press:active {
+    transform: none;
+  }
+}
