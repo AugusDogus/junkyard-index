@@ -75,6 +75,7 @@ import { marketingBuild, marketingCompatibility } from "./infrastructure/worker-
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
 import { statusPath } from "./status/path.ts";
 import { statusUnavailable } from "./status/unavailable.ts";
+import { parseYardPreviewSlug } from "./yard-preview/response.ts";
 
 const FetchBinding = Schema.declare(
   (value): value is { readonly fetch: (request: Request) => Promise<Response> } =>
@@ -853,13 +854,53 @@ const serve = Effect.fnUntraced(function* (
     preloadedPersonalInviteBody = JSON.stringify(payload);
   }
 
+  const yardPreviewApiSlug = parseYardPreviewSlug(path, "/api/yard-preview/");
+
+  if (path.startsWith("/api/yard-preview/")) {
+    if (request.method !== "GET" && request.method !== "HEAD")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
+
+    if (!yardPreviewApiSlug) return HttpServerResponse.empty({ status: 404 });
+
+    const apiTarget = new URL("/internal/yard-preview/" + yardPreviewApiSlug, url.origin);
+    apiTarget.search = url.search;
+
+    const apiResponse = yield* api.readInventoryBuffered(
+      serializeRequestInit(apiTarget, { method: request.method }),
+    );
+
+    return serializedResponseToHttp(apiResponse).pipe(
+      HttpServerResponse.setHeader("cache-control", "private, no-store"),
+      HttpServerResponse.setHeader("referrer-policy", "no-referrer"),
+      HttpServerResponse.setHeader("x-robots-tag", "noindex, nofollow"),
+    );
+  }
+
+  const yardPreviewSlug = parseYardPreviewSlug(path, "/yard-preview/");
+  let preloadedYardPreviewBody: string | undefined;
+
+  if (yardPreviewSlug !== null) {
+    const apiTarget = new URL("/internal/yard-preview/" + yardPreviewSlug, url.origin);
+    apiTarget.search = url.search;
+
+    const previewRes = yield* api
+      .readInventoryBuffered(serializeRequestInit(apiTarget, {}))
+      .pipe(Effect.option);
+
+    preloadedYardPreviewBody =
+      Option.isSome(previewRes) && previewRes.value.status === 200
+        ? serializedResponseText(previewRes.value)
+        : JSON.stringify({ kind: "not-found" });
+  }
+
   if (
     path === "/search" ||
     subscribe ||
     auth ||
     savedPage ||
     isAdminRoute ||
-    personalInviteToken !== null
+    personalInviteToken !== null ||
+    yardPreviewSlug !== null
   ) {
     const headers = new Headers();
 
@@ -971,12 +1012,13 @@ const serve = Effect.fnUntraced(function* (
         searchJson: preloadedSearchBody,
         adminJson: preloadedAdminBody,
         personalInviteJson: preloadedPersonalInviteBody,
+        yardPreviewJson: preloadedYardPreviewBody,
       },
     );
 
     const document = serializedResponseToHttp(response);
 
-    if (personalInviteToken !== null) {
+    if (personalInviteToken !== null || yardPreviewSlug !== null) {
       return document.pipe(
         HttpServerResponse.setHeader("cache-control", "private, no-store"),
         HttpServerResponse.setHeader("referrer-policy", "no-referrer"),
@@ -1301,6 +1343,7 @@ export default Marketing.make(
           url.pathname === "/subscribe" ||
           url.pathname.startsWith("/settings") ||
           url.pathname.startsWith("/saved-searches/") ||
+          url.pathname.startsWith("/yard-preview/") ||
           AuthPage.fromPath(url.pathname) !== null;
 
         const isStaticHtml = isHtmlResponse && !isDashboardPath;
