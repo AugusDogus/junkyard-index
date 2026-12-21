@@ -1,0 +1,447 @@
+import {
+  calculateBountyFees,
+  type EscrowStatus,
+  type PayoutStatus,
+} from "@junkyard-index/hosted-cloud-web/bounties";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import { BountyProblem } from "./store.ts";
+
+const PullerAccountRow = Schema.Struct({
+  display_name: Schema.String,
+  stripe_account_id: Schema.NullOr(Schema.String),
+  payout_status: Schema.Literals(["not_started", "pending", "enabled", "restricted"]),
+});
+
+const CheckoutBountyRow = Schema.Struct({
+  id: Schema.String,
+  buyer_user_id: Schema.String,
+  status: Schema.Literals(["open", "claimed", "pulled", "shipped", "completed", "cancelled"]),
+  escrow_status: Schema.Literals([
+    "unfunded",
+    "checkout_pending",
+    "funded_held",
+    "ready_for_payout",
+    "payout_released",
+    "refunded",
+  ]),
+  accepted_offer_id: Schema.NullOr(Schema.String),
+  part_name: Schema.String,
+  year_min: Schema.Int,
+  year_max: Schema.Int,
+  make: Schema.String,
+  model: Schema.String,
+  bounty_cents: Schema.Int,
+  shipping_cents: Schema.Int,
+  platform_fee_bps: Schema.Int,
+  platform_fee_cents: Schema.Int,
+});
+
+const FundedRow = Schema.Struct({
+  id: Schema.String,
+  escrow_status: Schema.Literals([
+    "unfunded",
+    "checkout_pending",
+    "funded_held",
+    "ready_for_payout",
+    "payout_released",
+    "refunded",
+  ]),
+  claimed_by_user_id: Schema.NullOr(Schema.String),
+  part_name: Schema.String,
+  make: Schema.String,
+  model: Schema.String,
+  bounty_cents: Schema.Int,
+  shipping_cents: Schema.Int,
+  platform_fee_bps: Schema.Int,
+});
+
+const PayoutRow = Schema.Struct({
+  id: Schema.String,
+  buyer_user_id: Schema.String,
+  claimed_by_user_id: Schema.NullOr(Schema.String),
+  status: Schema.Literals(["open", "claimed", "pulled", "shipped", "completed", "cancelled"]),
+  escrow_status: Schema.Literals([
+    "unfunded",
+    "checkout_pending",
+    "funded_held",
+    "ready_for_payout",
+    "payout_released",
+    "refunded",
+  ]),
+  part_name: Schema.String,
+  bounty_cents: Schema.Int,
+  shipping_cents: Schema.Int,
+  platform_fee_bps: Schema.Int,
+  stripe_payment_intent_id: Schema.NullOr(Schema.String),
+  stripe_transfer_id: Schema.NullOr(Schema.String),
+  puller_stripe_account_id: Schema.NullOr(Schema.String),
+  puller_payout_status: Schema.NullOr(
+    Schema.Literals(["not_started", "pending", "enabled", "restricted"]),
+  ),
+});
+
+const RefundRow = Schema.Struct({
+  id: Schema.String,
+  escrow_status: Schema.Literals([
+    "unfunded",
+    "checkout_pending",
+    "funded_held",
+    "ready_for_payout",
+    "payout_released",
+    "refunded",
+  ]),
+  stripe_payment_intent_id: Schema.NullOr(Schema.String),
+});
+
+export const readPullerStripeAccount = Effect.fnUntraced(function* (userId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(PullerAccountRow))(
+    yield* sql`SELECT display_name, stripe_account_id, payout_status
+      FROM bounties.puller_profile
+      WHERE user_id = ${userId}`,
+  ).pipe(
+    Effect.mapError(() => new BountyProblem({ status: 503, message: "Could not load profile." })),
+  );
+
+  if (!row)
+    return yield* new BountyProblem({
+      status: 400,
+      message: "Save your Local Puller Profile first before connecting Stripe Express payouts.",
+    });
+
+  return {
+    displayName: row.display_name,
+    stripeAccountId: row.stripe_account_id,
+    payoutStatus: row.payout_status satisfies PayoutStatus,
+  };
+});
+
+export const savePullerStripeAccount = Effect.fnUntraced(function* (
+  userId: string,
+  accountId: string,
+  payoutStatus: PayoutStatus,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`UPDATE bounties.puller_profile
+    SET stripe_account_id = ${accountId},
+        payout_status = ${payoutStatus},
+        updated_at = now()
+    WHERE user_id = ${userId}`.pipe(
+    Effect.mapError(
+      () => new BountyProblem({ status: 503, message: "Could not save Stripe Connect account." }),
+    ),
+  );
+});
+
+export const updatePullerPayoutStatusByAccount = Effect.fnUntraced(function* (
+  accountId: string,
+  payoutStatus: PayoutStatus,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`UPDATE bounties.puller_profile
+    SET payout_status = ${payoutStatus},
+        updated_at = now()
+    WHERE stripe_account_id = ${accountId}`;
+});
+
+export const prepareEscrowCheckout = Effect.fnUntraced(function* (
+  userId: string,
+  bountyId: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  return yield* sql
+    .withTransaction(
+      Effect.gen(function* () {
+        const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(CheckoutBountyRow))(
+          yield* sql`SELECT id::text AS id, buyer_user_id, status, escrow_status,
+              accepted_offer_id::text AS accepted_offer_id,
+              part_name, year_min, year_max, make, model,
+              bounty_cents, shipping_cents, platform_fee_bps, platform_fee_cents
+            FROM bounties.bounty
+            WHERE id = ${bountyId}::uuid
+            FOR UPDATE`,
+        ).pipe(
+          Effect.mapError(
+            () => new BountyProblem({ status: 503, message: "Could not load bounty." }),
+          ),
+        );
+
+        if (!row) return yield* new BountyProblem({ status: 404, message: "Bounty not found." });
+
+        if (row.buyer_user_id !== userId)
+          return yield* new BountyProblem({
+            status: 403,
+            message: "Only the buyer who posted this bounty can fund escrow.",
+          });
+
+        if (row.status !== "claimed")
+          return yield* new BountyProblem({
+            status: 409,
+            message: "Accept a puller offer before funding Stripe escrow.",
+          });
+
+        if (row.escrow_status !== "unfunded" && row.escrow_status !== "checkout_pending")
+          return yield* new BountyProblem({
+            status: 409,
+            message: "Escrow has already been funded or closed for this bounty.",
+          });
+
+        yield* sql`UPDATE bounties.bounty
+          SET escrow_status = 'checkout_pending',
+              updated_at = now()
+          WHERE id = ${bountyId}::uuid`;
+
+        const fees = calculateBountyFees(
+          row.bounty_cents,
+          row.shipping_cents,
+          row.platform_fee_bps,
+        );
+
+        const years =
+          row.year_min === row.year_max ? String(row.year_min) : `${row.year_min}-${row.year_max}`;
+
+        return {
+          bountyId: row.id,
+          offerId: row.accepted_offer_id,
+          partName: row.part_name,
+          vehicleLabel: `${years} ${row.make} ${row.model}`,
+          bountyCents: fees.bountyCents,
+          shippingCents: fees.shippingCents,
+          platformFeeCents: fees.platformFeeCents,
+          pullerPayoutCents: fees.pullerPayoutCents,
+        };
+      }),
+    )
+    .pipe(
+      Effect.catchTag("SqlError", () =>
+        Effect.fail(
+          new BountyProblem({ status: 503, message: "Could not start escrow checkout." }),
+        ),
+      ),
+    );
+});
+
+export const markEscrowFunded = Effect.fnUntraced(function* (
+  bountyId: string,
+  paymentIntentId: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(FundedRow))(
+        yield* sql`SELECT id::text AS id, escrow_status, claimed_by_user_id,
+            part_name, make, model, bounty_cents, shipping_cents, platform_fee_bps
+          FROM bounties.bounty
+          WHERE id = ${bountyId}::uuid
+          FOR UPDATE`,
+      );
+
+      if (!row) return null;
+
+      if (row.escrow_status !== "unfunded" && row.escrow_status !== "checkout_pending") {
+        return {
+          newlyFunded: false,
+          claimedByUserId: row.claimed_by_user_id,
+          partName: row.part_name,
+          make: row.make,
+          model: row.model,
+          pullerPayoutCents: calculateBountyFees(
+            row.bounty_cents,
+            row.shipping_cents,
+            row.platform_fee_bps,
+          ).pullerPayoutCents,
+        };
+      }
+
+      yield* sql`UPDATE bounties.bounty
+        SET escrow_status = 'funded_held',
+            stripe_payment_intent_id = ${paymentIntentId},
+            updated_at = now()
+        WHERE id = ${bountyId}::uuid`;
+
+      return {
+        newlyFunded: true,
+        claimedByUserId: row.claimed_by_user_id,
+        partName: row.part_name,
+        make: row.make,
+        model: row.model,
+        pullerPayoutCents: calculateBountyFees(
+          row.bounty_cents,
+          row.shipping_cents,
+          row.platform_fee_bps,
+        ).pullerPayoutCents,
+      };
+    }),
+  );
+});
+
+export const revertExpiredCheckout = Effect.fnUntraced(function* (bountyId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`UPDATE bounties.bounty
+    SET escrow_status = 'unfunded',
+        updated_at = now()
+    WHERE id = ${bountyId}::uuid
+      AND escrow_status = 'checkout_pending'`;
+});
+
+export const markEscrowRefundedByPaymentIntent = Effect.fnUntraced(function* (
+  paymentIntentId: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`UPDATE bounties.bounty
+    SET escrow_status = 'refunded',
+        updated_at = now()
+    WHERE stripe_payment_intent_id = ${paymentIntentId}
+      AND escrow_status IN ('funded_held', 'ready_for_payout')`;
+});
+
+export const markEscrowRefundedByBounty = Effect.fnUntraced(function* (bountyId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`UPDATE bounties.bounty
+    SET escrow_status = 'refunded',
+        updated_at = now()
+    WHERE id = ${bountyId}::uuid
+      AND escrow_status IN ('funded_held', 'ready_for_payout')`;
+});
+
+export const readRefundCandidate = Effect.fnUntraced(function* (bountyId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(RefundRow))(
+    yield* sql`SELECT id::text AS id, escrow_status, stripe_payment_intent_id
+      FROM bounties.bounty
+      WHERE id = ${bountyId}::uuid`,
+  );
+
+  if (!row || row.escrow_status !== "funded_held" || !row.stripe_payment_intent_id) return null;
+
+  return {
+    bountyId: row.id,
+    paymentIntentId: row.stripe_payment_intent_id,
+  };
+});
+
+type PayoutReleaseCandidate =
+  | {
+      readonly kind: "not_eligible";
+      readonly status: 400 | 403 | 404 | 409;
+      readonly message: string;
+    }
+  | { readonly kind: "already_released"; readonly transferId: string }
+  | { readonly kind: "puller_not_onboarded"; readonly pullerUserId: string }
+  | {
+      readonly kind: "ready";
+      readonly bountyId: string;
+      readonly destinationAccountId: string;
+      readonly amountCents: number;
+      readonly paymentIntentId: string;
+      readonly pullerUserId: string;
+      readonly partName: string;
+    };
+
+export const readPayoutReleaseCandidate = Effect.fnUntraced(function* (
+  bountyId: string,
+  requesterUserId: string | null,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(PayoutRow))(
+    yield* sql`SELECT
+        b.id::text AS id,
+        b.buyer_user_id,
+        b.claimed_by_user_id,
+        b.status,
+        b.escrow_status,
+        b.part_name,
+        b.bounty_cents,
+        b.shipping_cents,
+        b.platform_fee_bps,
+        b.stripe_payment_intent_id,
+        b.stripe_transfer_id,
+        p.stripe_account_id AS puller_stripe_account_id,
+        p.payout_status AS puller_payout_status
+      FROM bounties.bounty b
+      LEFT JOIN bounties.puller_profile p ON p.user_id = b.claimed_by_user_id
+      WHERE b.id = ${bountyId}::uuid`,
+  );
+
+  if (!row)
+    return {
+      kind: "not_eligible",
+      status: 404,
+      message: "Bounty not found.",
+    } satisfies PayoutReleaseCandidate;
+
+  if (
+    requesterUserId !== null &&
+    requesterUserId !== row.claimed_by_user_id &&
+    requesterUserId !== row.buyer_user_id
+  )
+    return {
+      kind: "not_eligible",
+      status: 403,
+      message: "Only the assigned puller or buyer can trigger payout release.",
+    } satisfies PayoutReleaseCandidate;
+
+  if (row.stripe_transfer_id && (row.escrow_status satisfies EscrowStatus) === "payout_released")
+    return {
+      kind: "already_released",
+      transferId: row.stripe_transfer_id,
+    } satisfies PayoutReleaseCandidate;
+
+  if (row.status !== "completed" || row.escrow_status !== "ready_for_payout")
+    return {
+      kind: "not_eligible",
+      status: 409,
+      message: "Payout can only be released after the buyer confirms delivery on a funded bounty.",
+    } satisfies PayoutReleaseCandidate;
+
+  if (!row.claimed_by_user_id || !row.stripe_payment_intent_id)
+    return {
+      kind: "not_eligible",
+      status: 409,
+      message: "This bounty does not have a funded Stripe payment intent to release.",
+    } satisfies PayoutReleaseCandidate;
+
+  if (!row.puller_stripe_account_id || row.puller_payout_status !== "enabled")
+    return {
+      kind: "puller_not_onboarded",
+      pullerUserId: row.claimed_by_user_id,
+    } satisfies PayoutReleaseCandidate;
+
+  const fees = calculateBountyFees(row.bounty_cents, row.shipping_cents, row.platform_fee_bps);
+
+  return {
+    kind: "ready",
+    bountyId: row.id,
+    destinationAccountId: row.puller_stripe_account_id,
+    amountCents: fees.pullerPayoutCents,
+    paymentIntentId: row.stripe_payment_intent_id,
+    pullerUserId: row.claimed_by_user_id,
+    partName: row.part_name,
+  } satisfies PayoutReleaseCandidate;
+});
+
+export const recordPayoutReleased = Effect.fnUntraced(function* (
+  bountyId: string,
+  transferId: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`UPDATE bounties.bounty
+    SET escrow_status = 'payout_released',
+        stripe_transfer_id = ${transferId},
+        updated_at = now()
+    WHERE id = ${bountyId}::uuid
+      AND escrow_status = 'ready_for_payout'
+      AND stripe_transfer_id IS NULL`;
+});
