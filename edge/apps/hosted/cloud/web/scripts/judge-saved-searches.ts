@@ -130,7 +130,19 @@ async function judge(
     if (url.pathname === "/api/dashboard/search-browse") return route.fulfill({ json: browse });
 
     if (url.pathname === "/api/dashboard/search-filters")
-      return route.fulfill({ json: { makes: [], colors: [], states: [], yards: [], sources: [] } });
+      return route.fulfill({
+        json: {
+          makes: [],
+          colors: [],
+          states: [],
+          yards: [],
+          sources: [],
+          drivetrains: [],
+          transmissions: [],
+          engines: [],
+          trims: [],
+        },
+      });
 
     if (url.pathname === "/api/dashboard/search")
       return route.fulfill({
