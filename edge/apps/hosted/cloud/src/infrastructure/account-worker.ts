@@ -16,7 +16,13 @@ import type { RpcCallError } from "alchemy/Rpc";
 import type { Effect } from "effect";
 
 import type { BountyCommand } from "@junkyard-index/hosted-cloud-web/bounties";
-import type { BountyMutateResult, BountyReadResult } from "../bounties/service.ts";
+import type {
+  BountyConnectStatusResult,
+  BountyMutateResult,
+  BountyPayoutReleaseResult,
+  BountyReadResult,
+  BountyUrlResult,
+} from "../bounties/service.ts";
 import type { BountyListFilter } from "../bounties/store.ts";
 import type { Contact, YardRequest } from "../forms/input.ts";
 import type { PartPullRequest, ProWaitlist, PullerApplication } from "../forms/demand-input.ts";
@@ -116,6 +122,26 @@ export type ViewerService = {
     } | null,
     RpcCallError
   >;
+  readonly startPullerConnectOnboarding: (
+    cookie: string,
+    origin: string,
+  ) => Effect.Effect<BountyUrlResult, RpcCallError>;
+  readonly syncPullerConnectStatus: (
+    cookie: string,
+  ) => Effect.Effect<BountyConnectStatusResult, RpcCallError>;
+  readonly startBountyEscrowCheckout: (
+    cookie: string,
+    bountyId: string,
+    origin: string,
+  ) => Effect.Effect<BountyUrlResult, RpcCallError>;
+  readonly releaseBountyPayout: (
+    cookie: string,
+    bountyId: string,
+  ) => Effect.Effect<BountyPayoutReleaseResult, RpcCallError>;
+  readonly bountyStripeWebhook: (
+    body: ArrayBuffer,
+    signature: string,
+  ) => Effect.Effect<number, RpcCallError>;
 };
 
 export class Account extends Cloudflare.Worker<Account, ViewerService>()("Account") {}

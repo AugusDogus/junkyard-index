@@ -19,11 +19,15 @@ import {
   Truck,
   Wrench,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   loadBountyBoard,
+  releaseEscrowPayout,
   resolvePullerZip,
   sendBountyCommand,
+  startConnectOnboarding,
+  startEscrowCheckout,
+  syncConnectStatus,
   uploadProofPhoto,
 } from "./client.ts";
 import "./bounties.css";
@@ -403,11 +407,13 @@ function PostBountyPanel({
 function PullerProfilePanel({
   initial,
   defaultName,
+  stripeConnectLive,
   onClose,
   onSaved,
 }: {
   readonly initial: Extract<BountyBoardState["viewer"], { kind: "account" }>["pullerProfile"];
   readonly defaultName: string;
+  readonly stripeConnectLive: boolean;
   readonly onClose: () => void;
   readonly onSaved: () => Promise<void>;
 }) {
@@ -418,7 +424,40 @@ function PullerProfilePanel({
   const [specialties, setSpecialties] = useState(initial?.specialties ?? "");
   const [canShip, setCanShip] = useState(initial?.canShip ?? true);
   const [pending, setPending] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+
+  const connectPayouts = async () => {
+    setConnecting(true);
+    setError(null);
+    const res = await startConnectOnboarding();
+    setConnecting(false);
+
+    if (!res.ok) {
+      setError(res.error);
+
+      return;
+    }
+
+    window.location.assign(res.url);
+  };
+
+  const refreshPayoutStatus = async () => {
+    setConnecting(true);
+    setError(null);
+    const res = await syncConnectStatus();
+    setConnecting(false);
+
+    if (!res.ok) {
+      setError(res.error);
+
+      return;
+    }
+
+    setStatusNote(`Stripe Express payout status: ${res.payoutStatus.replace("_", " ")}`);
+    await onSaved();
+  };
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -536,6 +575,48 @@ function PullerProfilePanel({
           {pending ? "Saving..." : "Save Puller Profile"}
         </button>
       </div>
+
+      {statusNote && <div className="bounty-alert bounty-alert-ok mt-4">{statusNote}</div>}
+
+      {stripeConnectLive && initial && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3 text-sm">
+          <div>
+            <strong>Stripe Connect Express Payouts:</strong>{" "}
+            <span className="font-mono">{initial.payoutStatus.replace("_", " ")}</span>
+            <p className="text-muted-foreground mt-0.5 text-xs">
+              {initial.payoutStatus === "enabled"
+                ? "Verified for direct transfers when buyers confirm delivery."
+                : "Complete Stripe Express identity and bank onboarding to receive automatic payouts."}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {initial.payoutStatus !== "not_started" && (
+              <button
+                type="button"
+                disabled={connecting}
+                className="bounties-btn"
+                onClick={() => void refreshPayoutStatus()}
+              >
+                Refresh Status
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={connecting}
+              className="bounties-btn bounties-btn-primary"
+              onClick={() => void connectPayouts()}
+            >
+              {connecting
+                ? "Opening Stripe..."
+                : initial.payoutStatus === "enabled"
+                  ? "Manage Payout Account"
+                  : initial.payoutStatus === "not_started"
+                    ? "Connect Stripe Express"
+                    : "Continue Stripe Setup"}
+            </button>
+          </div>
+        </div>
+      )}
     </form>
   );
 }
@@ -543,10 +624,16 @@ function PullerProfilePanel({
 function BountyCard({
   bounty,
   signedIn,
+  stripeConnectLive,
+  pullerPayoutStatus,
+  onOpenPullerProfile,
   onRefresh,
 }: {
   readonly bounty: BountySummary;
   readonly signedIn: boolean;
+  readonly stripeConnectLive: boolean;
+  readonly pullerPayoutStatus: string | null;
+  readonly onOpenPullerProfile: () => void;
   readonly onRefresh: () => Promise<void>;
 }) {
   const [showOfferForm, setShowOfferForm] = useState(false);
@@ -613,6 +700,49 @@ function BountyCard({
     });
   };
 
+  const handleFundEscrow = async () => {
+    setBusy(true);
+    setFeedback(null);
+    const res = await startEscrowCheckout(bounty.id);
+    setBusy(false);
+
+    if (!res.ok) {
+      setFeedback({ kind: "error", text: res.error });
+
+      return;
+    }
+
+    window.location.assign(res.url);
+  };
+
+  const handleReleasePayout = async () => {
+    setBusy(true);
+    setFeedback(null);
+    const res = await releaseEscrowPayout(bounty.id);
+    setBusy(false);
+
+    if (!res.ok) {
+      setFeedback({ kind: "error", text: res.error });
+
+      return;
+    }
+
+    setFeedback({
+      kind: "ok",
+      text: `Payout released to your Stripe Express account (${res.transferId}).`,
+    });
+    await onRefresh();
+  };
+
+  const escrowLabels: Readonly<Record<BountySummary["escrowStatus"], string>> = {
+    unfunded: "Escrow unfunded",
+    checkout_pending: "Escrow checkout pending",
+    funded_held: "Escrow funded (held)",
+    ready_for_payout: "Ready for payout",
+    payout_released: "Payout released",
+    refunded: "Escrow refunded",
+  };
+
   const yearLabel =
     bounty.yearMin === bounty.yearMax
       ? String(bounty.yearMin)
@@ -630,6 +760,9 @@ function BountyCard({
             <span className={`bounty-pill bounty-pill-${bounty.status}`}>
               {bounty.status.replace("_", " ")}
             </span>
+            {bounty.escrowStatus !== "unfunded" && (
+              <Badge variant="secondary">{escrowLabels[bounty.escrowStatus]}</Badge>
+            )}
             <Badge variant="outline">
               {bounty.deliveryPreference === "local_pickup" ? "Local pickup" : "Ship or pickup"}
             </Badge>
@@ -945,8 +1078,61 @@ function BountyCard({
           </div>
         )}
 
+        {bounty.status === "claimed" &&
+          bounty.isBuyer &&
+          stripeConnectLive &&
+          (bounty.escrowStatus === "unfunded" || bounty.escrowStatus === "checkout_pending") && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3">
+              <div className="text-sm">
+                <strong>Fund Stripe Escrow to Lock Puller Commitment</strong>
+                <p className="text-muted-foreground mt-0.5 text-xs">
+                  Total held in Junkyard Index escrow:{" "}
+                  <span className="font-mono font-semibold">
+                    {formatUsd(bounty.bountyCents + bounty.shippingCents)}
+                  </span>{" "}
+                  (released to {bounty.claimedByName ?? "puller"} only after proof of pull and
+                  delivery confirmation).
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="bounties-btn"
+                  onClick={() =>
+                    run({ action: "cancel_bounty", bountyId: bounty.id }, "Bounty cancelled.")
+                  }
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="bounties-btn bounties-btn-primary"
+                  onClick={() => void handleFundEscrow()}
+                >
+                  <ShieldCheck aria-hidden="true" className="size-4" />
+                  {busy
+                    ? "Opening Checkout..."
+                    : `Fund Escrow (${formatUsd(bounty.bountyCents + bounty.shippingCents)})`}
+                </button>
+              </div>
+            </div>
+          )}
+
         {(bounty.status === "claimed" || bounty.status === "pulled") && bounty.isClaimedPuller && (
           <div className="space-y-3 rounded-lg border border-border bg-muted p-4">
+            {stripeConnectLive && bounty.status === "claimed" && (
+              <div
+                className={
+                  "bounty-alert " + (bounty.escrowStatus === "funded_held" ? "bounty-alert-ok" : "")
+                }
+              >
+                {bounty.escrowStatus === "funded_held"
+                  ? `Escrow funded (${formatUsd(bounty.pullerPayoutCents)} net payout held). Safe to pull this part and upload proof.`
+                  : "Waiting for the buyer to fund Stripe escrow before pulling. You will be notified as soon as funds clear."}
+              </div>
+            )}
             <strong className="flex items-center gap-1.5 text-sm">
               <Camera aria-hidden="true" className="size-4" />
               Puller Fulfillment: Upload Proof of Pull &amp; Tracking
@@ -1054,7 +1240,9 @@ function BountyCard({
               onClick={() =>
                 run(
                   { action: "confirm_delivery", bountyId: bounty.id },
-                  "Delivery confirmed. Bounty completed.",
+                  bounty.escrowStatus === "funded_held"
+                    ? "Delivery confirmed. Puller payout release triggered."
+                    : "Delivery confirmed. Bounty completed.",
                 )
               }
             >
@@ -1063,6 +1251,41 @@ function BountyCard({
             </button>
           </div>
         )}
+
+        {bounty.escrowStatus === "ready_for_payout" &&
+          bounty.isClaimedPuller &&
+          stripeConnectLive && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3 text-sm">
+              <div>
+                <strong>Payout ready: {formatUsd(bounty.pullerPayoutCents)}</strong>
+                <p className="text-muted-foreground mt-0.5 text-xs">
+                  {pullerPayoutStatus === "enabled"
+                    ? "Transfer your net payout directly to your connected Stripe Express account."
+                    : "Connect your Stripe Express payout account to receive your transfer."}
+                </p>
+              </div>
+              {pullerPayoutStatus === "enabled" ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="bounties-btn bounties-btn-primary"
+                  onClick={() => void handleReleasePayout()}
+                >
+                  {busy
+                    ? "Releasing..."
+                    : `Release Payout (${formatUsd(bounty.pullerPayoutCents)})`}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="bounties-btn bounties-btn-primary"
+                  onClick={onOpenPullerProfile}
+                >
+                  Connect Stripe Express to Claim Payout
+                </button>
+              )}
+            </div>
+          )}
       </div>
     </article>
   );
@@ -1086,8 +1309,45 @@ export function BountyBoardPage({
   const [showPost, setShowPost] = useState(prefill.openNew);
   const [showProfile, setShowProfile] = useState(false);
   const [zipLabel, setZipLabel] = useState<string | null>(null);
+  const [banner, setBanner] = useState<string | null>(null);
 
   const signedIn = board?.viewer.kind === "account";
+  const stripeConnectLive = board?.stripeConnectLive ?? false;
+
+  const pullerPayoutStatus =
+    board?.viewer.kind === "account" ? (board.viewer.pullerProfile?.payoutStatus ?? null) : null;
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const connectParam = params.get("connect");
+    const escrowParam = params.get("escrow");
+
+    if (connectParam === "return" && signedIn) {
+      void (async () => {
+        const res = await syncConnectStatus();
+
+        if (res.ok) {
+          setBanner(
+            res.payoutStatus === "enabled"
+              ? "Stripe Connect Express payouts are now enabled on your puller profile."
+              : `Stripe Connect onboarding updated (${res.payoutStatus.replace("_", " ")}).`,
+          );
+          const updated = await loadBountyBoard("?status=open");
+
+          if (updated) setBoard(updated);
+        }
+      })();
+    } else if (connectParam === "refresh") {
+      setShowProfile(true);
+      setBanner("Stripe onboarding link expired. Click Continue Stripe Setup to resume.");
+    } else if (escrowParam === "funded") {
+      setBanner(
+        "Escrow checkout completed. Your bounty updates to Escrow Funded as soon as Stripe confirms payment.",
+      );
+    } else if (escrowParam === "cancelled") {
+      setBanner("Escrow checkout was cancelled. You can retry funding anytime from your bounty.");
+    }
+  }, [signedIn]);
 
   const reload = async (overrides?: {
     readonly status?: "open" | "in_progress" | "completed" | "all";
@@ -1229,6 +1489,12 @@ export function BountyBoardPage({
         </div>
       </div>
 
+      {banner && (
+        <div role="status" className="bounty-alert bounty-alert-ok mb-4">
+          {banner}
+        </div>
+      )}
+
       {showPost && signedIn && (
         <PostBountyPanel
           prefill={prefill}
@@ -1245,6 +1511,7 @@ export function BountyBoardPage({
         <PullerProfilePanel
           initial={board.viewer.pullerProfile}
           defaultName={board.viewer.displayName}
+          stripeConnectLive={stripeConnectLive}
           onClose={() => setShowProfile(false)}
           onSaved={async () => {
             setShowProfile(false);
@@ -1407,6 +1674,12 @@ export function BountyBoardPage({
               key={bounty.id}
               bounty={bounty}
               signedIn={signedIn}
+              stripeConnectLive={stripeConnectLive}
+              pullerPayoutStatus={pullerPayoutStatus}
+              onOpenPullerProfile={() => {
+                setShowProfile(true);
+                setShowPost(false);
+              }}
               onRefresh={() => reload()}
             />
           ))}

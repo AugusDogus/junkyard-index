@@ -1,10 +1,39 @@
-import type { BountyBoardState, BountyCommand } from "@junkyard-index/hosted-cloud-web/bounties";
+import {
+  formatUsd,
+  type BountyBoardState,
+  type BountyCommand,
+  type PayoutStatus,
+} from "@junkyard-index/hosted-cloud-web/bounties";
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { sessionIdentity } from "../account/session.ts";
 import { liveFormMailConfig } from "../forms/inbox.ts";
 import { sendNightmailEmail } from "../infrastructure/nightmail.ts";
 import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
+import {
+  markEscrowFunded,
+  markEscrowRefundedByBounty,
+  markEscrowRefundedByPaymentIntent,
+  prepareEscrowCheckout,
+  readPayoutReleaseCandidate,
+  readPullerStripeAccount,
+  readRefundCandidate,
+  recordPayoutReleased,
+  revertExpiredCheckout,
+  savePullerStripeAccount,
+  updatePullerPayoutStatusByAccount,
+} from "./escrow-store.ts";
+import {
+  bountyStripeConnectSettings,
+  createEscrowCheckoutSession,
+  createExpressAccount,
+  createOnboardingLink,
+  fetchExpressAccountStatus,
+  refundEscrowPayment,
+  releasePullerTransfer,
+  verifyBountyConnectWebhook,
+  type BountyStripeConnect,
+} from "./stripe-connect.ts";
 import {
   type BountyListFilter,
   BountyProblem,
@@ -19,6 +48,30 @@ export type BountyReadResult =
 
 export type BountyMutateResult =
   | { readonly ok: true; readonly id: string; readonly status: string }
+  | {
+      readonly ok: false;
+      readonly status: 400 | 401 | 403 | 404 | 409 | 503;
+      readonly message: string;
+    };
+
+export type BountyUrlResult =
+  | { readonly ok: true; readonly url: string }
+  | {
+      readonly ok: false;
+      readonly status: 400 | 401 | 403 | 404 | 409 | 503;
+      readonly message: string;
+    };
+
+export type BountyConnectStatusResult =
+  | { readonly ok: true; readonly payoutStatus: PayoutStatus }
+  | {
+      readonly ok: false;
+      readonly status: 400 | 401 | 403 | 404 | 409 | 503;
+      readonly message: string;
+    };
+
+export type BountyPayoutReleaseResult =
+  | { readonly ok: true; readonly transferId: string }
   | {
       readonly ok: false;
       readonly status: 400 | 401 | 403 | 404 | 409 | 503;
@@ -122,6 +175,80 @@ const readDisplayName = Effect.fnUntraced(function* (userId: string, email: stri
   return displayNameFor(row?.name ?? "", email);
 });
 
+const resolveConnectConfig = bountyStripeConnectSettings.pipe(Effect.orElseSucceed(() => null));
+
+const executePayoutTransfer = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  bountyId: string,
+  requesterUserId: string | null,
+) {
+  let candidate = yield* readPayoutReleaseCandidate(bountyId, requesterUserId);
+
+  if (candidate.kind === "puller_not_onboarded") {
+    const puller = yield* readPullerStripeAccount(candidate.pullerUserId).pipe(Effect.option);
+
+    if (Option.isSome(puller) && puller.value.stripeAccountId) {
+      const refreshed = yield* fetchExpressAccountStatus(
+        connect,
+        puller.value.stripeAccountId,
+      ).pipe(Effect.option);
+
+      if (Option.isSome(refreshed)) {
+        yield* updatePullerPayoutStatusByAccount(puller.value.stripeAccountId, refreshed.value);
+        candidate = yield* readPayoutReleaseCandidate(bountyId, requesterUserId);
+      }
+    }
+  }
+
+  if (candidate.kind === "not_eligible") {
+    return {
+      ok: false as const,
+      status: candidate.status,
+      message: candidate.message,
+    };
+  }
+
+  if (candidate.kind === "already_released") {
+    return { ok: true as const, transferId: candidate.transferId };
+  }
+
+  if (candidate.kind === "puller_not_onboarded") {
+    return {
+      ok: false as const,
+      status: 409 as const,
+      message:
+        "Puller must complete Stripe Express payout onboarding before funds can be transferred.",
+    };
+  }
+
+  const transferId = yield* releasePullerTransfer(connect, {
+    bountyId: candidate.bountyId,
+    destinationAccountId: candidate.destinationAccountId,
+    amountCents: candidate.amountCents,
+    paymentIntentId: candidate.paymentIntentId,
+  });
+
+  yield* recordPayoutReleased(candidate.bountyId, transferId);
+
+  yield* emitOpsWebhook({
+    event: "bounty.event",
+    key: `payout_released:${candidate.bountyId}`,
+    data: {
+      action: "payout_released",
+      bountyId: candidate.bountyId,
+      status: "payout_released",
+    },
+  }).pipe(Effect.ignore);
+
+  yield* sendCounterpartyNotification(
+    candidate.pullerUserId,
+    `Payout released: ${formatUsd(candidate.amountCents)} for ${candidate.partName}`,
+    `Junkyard Index transferred ${formatUsd(candidate.amountCents)} to your connected Stripe Express account for ${candidate.partName}.`,
+  );
+
+  return { ok: true as const, transferId };
+});
+
 export const readBountyBoard = Effect.fnUntraced(function* (
   cookie: string,
   filter: BountyListFilter,
@@ -134,11 +261,8 @@ export const readBountyBoard = Effect.fnUntraced(function* (
       ? { id: identity.id, displayName: yield* readDisplayName(identity.id, identity.email) }
       : null;
 
-    const stripeConnectLive = yield* Config.Boolean("JUNKYARD_BOUNTY_STRIPE_CONNECT").pipe(
-      Config.withDefault(false),
-    );
-
-    const state = yield* listBountyBoard(filter, viewer, stripeConnectLive);
+    const connect = yield* resolveConnectConfig;
+    const state = yield* listBountyBoard(filter, viewer, connect !== null);
 
     return { ok: true as const, state };
   }).pipe(
@@ -169,6 +293,32 @@ export const writeBountyBoard = Effect.fnUntraced(function* (
 
     const name = yield* readDisplayName(identity.id, identity.email);
     const outcome = yield* mutateBounty(identity.id, name, command);
+
+    if (command.action === "confirm_delivery") {
+      const connect = yield* resolveConnectConfig;
+
+      if (connect) {
+        yield* executePayoutTransfer(connect, outcome.id, null).pipe(Effect.ignore);
+      }
+    }
+
+    if (command.action === "cancel_bounty") {
+      const connect = yield* resolveConnectConfig;
+
+      if (connect) {
+        const refund = yield* readRefundCandidate(outcome.id).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+
+        if (refund) {
+          const refundId = yield* refundEscrowPayment(connect, refund).pipe(Effect.option);
+
+          if (Option.isSome(refundId)) {
+            yield* markEscrowRefundedByBounty(outcome.id).pipe(Effect.ignore);
+          }
+        }
+      }
+    }
 
     yield* emitOpsWebhook({
       event: "bounty.event",
@@ -219,4 +369,249 @@ export const authorizeBountyProofUpload = Effect.fnUntraced(function* (
 
     return yield* canUploadProofPhoto(identity.id, bountyId);
   }).pipe(Effect.orElseSucceed(() => false));
+});
+
+export const startPullerConnectOnboarding = Effect.fnUntraced(function* (
+  cookie: string,
+  origin: string,
+  secret: Redacted.Redacted<string>,
+) {
+  return yield* Effect.gen(function* () {
+    const identity = cookie ? yield* sessionIdentity(cookie, secret) : null;
+
+    if (!identity)
+      return {
+        ok: false as const,
+        status: 401 as const,
+        message: "Sign in to connect Stripe Express payouts.",
+      };
+
+    const connect = yield* resolveConnectConfig;
+
+    if (!connect)
+      return {
+        ok: false as const,
+        status: 503 as const,
+        message: "Stripe Connect Express payouts are not enabled on this environment yet.",
+      };
+
+    const profile = yield* readPullerStripeAccount(identity.id);
+    let accountId = profile.stripeAccountId;
+
+    if (!accountId) {
+      const created = yield* createExpressAccount(connect, {
+        userId: identity.id,
+        email: identity.email,
+        displayName: profile.displayName,
+      });
+
+      accountId = created.accountId;
+      yield* savePullerStripeAccount(identity.id, accountId, created.payoutStatus);
+    }
+
+    const url = yield* createOnboardingLink(connect, { accountId, origin });
+
+    return { ok: true as const, url };
+  }).pipe(
+    Effect.catchTag("BountyProblem", (problem: BountyProblem) =>
+      Effect.succeed({
+        ok: false as const,
+        status: problem.status,
+        message: problem.message,
+      }),
+    ),
+    Effect.catch(() =>
+      Effect.succeed({
+        ok: false as const,
+        status: 503 as const,
+        message: "Could not start Stripe Connect Express onboarding right now.",
+      }),
+    ),
+  );
+});
+
+export const syncPullerConnectStatus = Effect.fnUntraced(function* (
+  cookie: string,
+  secret: Redacted.Redacted<string>,
+) {
+  return yield* Effect.gen(function* () {
+    const identity = cookie ? yield* sessionIdentity(cookie, secret) : null;
+
+    if (!identity)
+      return {
+        ok: false as const,
+        status: 401 as const,
+        message: "Sign in to check Stripe Connect payout status.",
+      };
+
+    const connect = yield* resolveConnectConfig;
+
+    if (!connect)
+      return {
+        ok: false as const,
+        status: 503 as const,
+        message: "Stripe Connect Express payouts are not enabled on this environment yet.",
+      };
+
+    const profile = yield* readPullerStripeAccount(identity.id);
+
+    if (!profile.stripeAccountId)
+      return { ok: true as const, payoutStatus: "not_started" as const };
+
+    const payoutStatus = yield* fetchExpressAccountStatus(connect, profile.stripeAccountId);
+    yield* updatePullerPayoutStatusByAccount(profile.stripeAccountId, payoutStatus);
+
+    return { ok: true as const, payoutStatus };
+  }).pipe(
+    Effect.catchTag("BountyProblem", (problem: BountyProblem) =>
+      Effect.succeed({
+        ok: false as const,
+        status: problem.status,
+        message: problem.message,
+      }),
+    ),
+    Effect.catch(() =>
+      Effect.succeed({
+        ok: false as const,
+        status: 503 as const,
+        message: "Could not refresh Stripe Connect status right now.",
+      }),
+    ),
+  );
+});
+
+export const startBountyEscrowCheckout = Effect.fnUntraced(function* (
+  cookie: string,
+  bountyId: string,
+  origin: string,
+  secret: Redacted.Redacted<string>,
+) {
+  return yield* Effect.gen(function* () {
+    const identity = cookie ? yield* sessionIdentity(cookie, secret) : null;
+
+    if (!identity)
+      return {
+        ok: false as const,
+        status: 401 as const,
+        message: "Sign in to fund bounty escrow.",
+      };
+
+    const connect = yield* resolveConnectConfig;
+
+    if (!connect)
+      return {
+        ok: false as const,
+        status: 503 as const,
+        message: "Stripe escrow checkout is not enabled on this environment yet.",
+      };
+
+    const checkout = yield* prepareEscrowCheckout(identity.id, bountyId);
+
+    const session = yield* createEscrowCheckoutSession(connect, {
+      ...checkout,
+      buyerEmail: identity.email,
+      origin,
+    });
+
+    return { ok: true as const, url: session.url };
+  }).pipe(
+    Effect.catchTag("BountyProblem", (problem: BountyProblem) =>
+      Effect.succeed({
+        ok: false as const,
+        status: problem.status,
+        message: problem.message,
+      }),
+    ),
+    Effect.catch(() =>
+      Effect.succeed({
+        ok: false as const,
+        status: 503 as const,
+        message: "Could not create Stripe escrow checkout right now.",
+      }),
+    ),
+  );
+});
+
+export const releaseBountyPayout = Effect.fnUntraced(function* (
+  cookie: string,
+  bountyId: string,
+  secret: Redacted.Redacted<string>,
+) {
+  return yield* Effect.gen(function* () {
+    const identity = cookie ? yield* sessionIdentity(cookie, secret) : null;
+
+    if (!identity)
+      return {
+        ok: false as const,
+        status: 401 as const,
+        message: "Sign in to release bounty payout.",
+      };
+
+    const connect = yield* resolveConnectConfig;
+
+    if (!connect)
+      return {
+        ok: false as const,
+        status: 503 as const,
+        message: "Stripe Connect payouts are not enabled on this environment yet.",
+      };
+
+    return yield* executePayoutTransfer(connect, bountyId, identity.id);
+  }).pipe(
+    Effect.catch(() =>
+      Effect.succeed({
+        ok: false as const,
+        status: 503 as const,
+        message: "Could not release bounty payout right now.",
+      }),
+    ),
+  );
+});
+
+export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
+  body: ArrayBuffer,
+  signature: string,
+) {
+  return yield* Effect.gen(function* () {
+    const connect = yield* resolveConnectConfig;
+
+    if (!connect) return 503;
+
+    const event = yield* verifyBountyConnectWebhook(connect, new Uint8Array(body), signature);
+
+    if (event.kind === "checkout_funded") {
+      const funded = yield* markEscrowFunded(event.bountyId, event.paymentIntentId);
+
+      if (funded?.newlyFunded) {
+        yield* emitOpsWebhook({
+          event: "bounty.event",
+          key: `escrow_funded:${event.bountyId}`,
+          data: {
+            action: "escrow_funded",
+            bountyId: event.bountyId,
+            status: "funded_held",
+          },
+        }).pipe(Effect.ignore);
+
+        if (funded.claimedByUserId) {
+          yield* sendCounterpartyNotification(
+            funded.claimedByUserId,
+            `Escrow funded (${formatUsd(funded.pullerPayoutCents)} net): ${funded.partName}`,
+            `The buyer funded Stripe escrow for ${funded.make} ${funded.model} (${funded.partName}). You are cleared to pull the part and upload proof at https://junkyardindex.com/bounties.`,
+          );
+        }
+      }
+    } else if (event.kind === "checkout_expired") {
+      yield* revertExpiredCheckout(event.bountyId);
+    } else if (event.kind === "account_updated") {
+      yield* updatePullerPayoutStatusByAccount(event.accountId, event.payoutStatus);
+    } else if (event.kind === "charge_refunded") {
+      yield* markEscrowRefundedByPaymentIntent(event.paymentIntentId);
+    }
+
+    return 200;
+  }).pipe(
+    Effect.catchTag("BountyStripeError", () => Effect.succeed(400)),
+    Effect.catch(() => Effect.succeed(500)),
+  );
 });
