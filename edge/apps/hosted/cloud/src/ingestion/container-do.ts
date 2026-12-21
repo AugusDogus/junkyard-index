@@ -8,7 +8,13 @@ import {
 } from "./container-slot-lifecycle.ts";
 
 const INSTANCE_TYPE = "lite" as const;
-const MAX_INSTANCES = 3;
+
+// Keep headroom above the 5 registered Durable Object container slots
+// (pool-0..pool-3 plus pool-large) so Cloudflare Containers never rejects
+// slot allocation with NoContainerInstanceError. Inactive slots bill $0, and
+// CONTAINER_CONCURRENCY + stop() keep active concurrency at <= 2.
+const MAX_INSTANCES = 6;
+
 const IDLE_SHUTDOWN_MS = 60_000;
 
 export class IngestionContainer extends Cloudflare.Container<IngestionContainer>()(
