@@ -1,0 +1,18 @@
+---
+import GuideArticleView from "../../components/GuideArticle.astro";
+import { HOWTO_ARTICLES, type GuideArticle } from "../../content/guides.ts";
+
+export function getStaticPaths() {
+  return HOWTO_ARTICLES.map((article) => ({
+    params: { slug: article.slug },
+    props: { article },
+  }));
+}
+
+interface Props {
+  article: GuideArticle;
+}
+
+const { article } = Astro.props;
+---
+<GuideArticleView {article} />

@@ -29,6 +29,7 @@ const groups = [
       ["/junkyards", "Junkyards"],
       ["/chains", "Chains"],
       ["/cars", "Cars by make"],
+      ["/guides", "Guides & comparisons"],
     ],
   },
   {
