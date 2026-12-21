@@ -1,0 +1,514 @@
+import type { PayoutStatus } from "@junkyard-index/hosted-cloud-web/bounties";
+import { Clock, Config, Effect, Option, Redacted, Schema } from "effect";
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+export const bountyStripeConnectKey = "JUNKYARD_BOUNTY_STRIPE_CONNECT";
+export const bountyStripeConnectSecret = Config.option(Config.Redacted(bountyStripeConnectKey));
+
+const ConnectSettings = Schema.Struct({
+  secretKey: Schema.String.check(Schema.isPattern(/^(?:[sr]k_(?:test|live)|rkcs_test)_.+$/u)),
+  webhookSecret: Schema.String.check(Schema.isPattern(/^whsec_.+$/u)),
+  enabled: Schema.Boolean,
+});
+
+class BountyStripeError extends Schema.TaggedError<BountyStripeError>()("BountyStripeError", {
+  operation: Schema.String,
+  detail: Schema.optionalKey(Schema.String),
+}) {}
+
+export interface BountyStripeConnect {
+  readonly token: Redacted.Redacted<string>;
+  readonly webhookSecret: Redacted.Redacted<string>;
+  readonly live: boolean;
+  readonly enabled: boolean;
+  readonly transport: (url: URL, init: RequestInit) => Promise<Response>;
+}
+
+export const bountyStripeConnectSettings = Effect.gen(function* () {
+  const secret = yield* bountyStripeConnectSecret;
+
+  if (Option.isNone(secret)) return null;
+
+  const settings = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ConnectSettings))(
+    Redacted.value(secret.value),
+  ).pipe(Effect.mapError(() => new BountyStripeError({ operation: "decode configuration" })));
+
+  if (!settings.enabled) return null;
+
+  const live = /^[sr]k_live_/u.test(settings.secretKey);
+
+  const production = yield* Config.Boolean("JUNKYARD_PRODUCTION_WRITES").pipe(
+    Config.withDefault(false),
+  );
+
+  // Never allow live Stripe keys outside production writes.
+  if (live && !production)
+    return yield* new BountyStripeError({
+      operation: "match Stripe Connect key mode with Worker environment",
+    });
+
+  const config: BountyStripeConnect = {
+    token: Redacted.make(settings.secretKey),
+    webhookSecret: Redacted.make(settings.webhookSecret),
+    live,
+    enabled: settings.enabled,
+    transport: (url: URL, init: RequestInit) => fetch(url, init),
+  };
+
+  return config;
+});
+
+const StripeErrorBody = Schema.Struct({
+  error: Schema.Struct({
+    message: Schema.optionalKey(Schema.String),
+  }),
+});
+
+const connectStripeRequest = (
+  connect: BountyStripeConnect,
+  path: string,
+  fields?: URLSearchParams,
+  idempotencyKey?: string,
+) =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      const response = await connect.transport(new URL("https://api.stripe.com/v1/" + path), {
+        method: fields ? "POST" : "GET",
+        headers: {
+          authorization: "Bearer " + Redacted.value(connect.token),
+          "stripe-version": "2026-11-18.endive",
+          ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : undefined),
+        },
+        body: fields ?? null,
+        redirect: "manual",
+        signal,
+      });
+
+      const text = await response.text();
+
+      if (!response.ok) {
+        const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(StripeErrorBody))(text);
+        const detail = Option.isSome(parsed) ? parsed.value.error.message : undefined;
+        throw new Error(detail ? `HTTP ${response.status}: ${detail}` : `HTTP ${response.status}`);
+      }
+
+      return JSON.parse(text);
+    },
+    catch: (cause) =>
+      new BountyStripeError({
+        operation: path.split("?")[0] ?? "request",
+        ...(cause instanceof Error ? { detail: cause.message } : undefined),
+      }),
+  }).pipe(Effect.timeout("8 seconds"));
+
+const ExpressAccountResponse = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(/^acct_[a-zA-Z0-9]+$/u)),
+  details_submitted: Schema.optionalKey(Schema.Boolean),
+  payouts_enabled: Schema.optionalKey(Schema.Boolean),
+  capabilities: Schema.optionalKey(
+    Schema.Struct({
+      transfers: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  requirements: Schema.optionalKey(
+    Schema.Struct({
+      disabled_reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    }),
+  ),
+});
+
+export function derivePayoutStatus(account: typeof ExpressAccountResponse.Type): PayoutStatus {
+  if (account.requirements?.disabled_reason) return "restricted";
+
+  if (
+    account.details_submitted === true &&
+    account.payouts_enabled === true &&
+    account.capabilities?.transfers === "active"
+  )
+    return "enabled";
+
+  return "pending";
+}
+
+export const createExpressAccount = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  input: {
+    readonly userId: string;
+    readonly email: string;
+    readonly displayName: string;
+  },
+) {
+  const fields = new URLSearchParams({
+    type: "express",
+    country: "US",
+    email: input.email,
+    business_type: "individual",
+    "capabilities[transfers][requested]": "true",
+    "business_profile[product_description]": "Salvage yard automotive parts pulling services",
+    "metadata[jyi_user_id]": input.userId,
+    "metadata[jyi_display_name]": input.displayName.slice(0, 80),
+  });
+
+  const wire = yield* connectStripeRequest(
+    connect,
+    "accounts",
+    fields,
+    `jyi-bounty-acct:${input.userId}`,
+  );
+
+  const account = yield* Schema.decodeUnknownEffect(ExpressAccountResponse)(wire).pipe(
+    Effect.mapError(() => new BountyStripeError({ operation: "decode express account" })),
+  );
+
+  return {
+    accountId: account.id,
+    payoutStatus: derivePayoutStatus(account),
+  };
+});
+
+const AccountLinkResponse = Schema.Struct({
+  url: Schema.String.check(Schema.isPattern(/^https:\/\/connect\.stripe\.com\//u)),
+});
+
+export const createOnboardingLink = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  input: {
+    readonly accountId: string;
+    readonly origin: string;
+  },
+) {
+  const fields = new URLSearchParams({
+    account: input.accountId,
+    type: "account_onboarding",
+    return_url: `${input.origin}/bounties?connect=return`,
+    refresh_url: `${input.origin}/bounties?connect=refresh`,
+  });
+
+  const wire = yield* connectStripeRequest(connect, "account_links", fields);
+
+  const link = yield* Schema.decodeUnknownEffect(AccountLinkResponse)(wire).pipe(
+    Effect.mapError(() => new BountyStripeError({ operation: "decode onboarding link" })),
+  );
+
+  return link.url;
+});
+
+export const fetchExpressAccountStatus = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  accountId: string,
+) {
+  const wire = yield* connectStripeRequest(connect, `accounts/${encodeURIComponent(accountId)}`);
+
+  const account = yield* Schema.decodeUnknownEffect(ExpressAccountResponse)(wire).pipe(
+    Effect.mapError(() => new BountyStripeError({ operation: "decode express account status" })),
+  );
+
+  return derivePayoutStatus(account);
+});
+
+const CheckoutSessionResponse = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(/^cs_[a-zA-Z0-9_]+$/u)),
+  url: Schema.String.check(Schema.isPattern(/^https:\/\/checkout\.stripe\.com\//u)),
+});
+
+export const createEscrowCheckoutSession = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  input: {
+    readonly bountyId: string;
+    readonly offerId: string | null;
+    readonly partName: string;
+    readonly vehicleLabel: string;
+    readonly buyerEmail: string;
+    readonly bountyCents: number;
+    readonly shippingCents: number;
+    readonly platformFeeCents: number;
+    readonly pullerPayoutCents: number;
+    readonly origin: string;
+  },
+) {
+  const transferGroup = `bounty_${input.bountyId}`;
+
+  const fields = new URLSearchParams({
+    mode: "payment",
+    customer_email: input.buyerEmail,
+    success_url: `${input.origin}/bounties?escrow=funded&bounty=${encodeURIComponent(input.bountyId)}`,
+    cancel_url: `${input.origin}/bounties?escrow=cancelled&bounty=${encodeURIComponent(input.bountyId)}`,
+    "line_items[0][quantity]": "1",
+    "line_items[0][price_data][currency]": "usd",
+    "line_items[0][price_data][unit_amount]": String(input.bountyCents),
+    "line_items[0][price_data][product_data][name]": `Parts-Puller Bounty: ${input.partName.slice(0, 120)}`,
+    "line_items[0][price_data][product_data][description]": `${input.vehicleLabel} (held in Junkyard Index escrow; includes 15% middleman fee)`,
+    "payment_intent_data[transfer_group]": transferGroup,
+    "payment_intent_data[metadata][jyi_bounty_id]": input.bountyId,
+    "payment_intent_data[metadata][jyi_platform_fee_cents]": String(input.platformFeeCents),
+    "payment_intent_data[metadata][jyi_puller_payout_cents]": String(input.pullerPayoutCents),
+    "metadata[jyi_bounty_id]": input.bountyId,
+    "metadata[jyi_flow]": "bounty_escrow",
+  });
+
+  if (input.shippingCents > 0) {
+    fields.set("line_items[1][quantity]", "1");
+    fields.set("line_items[1][price_data][currency]", "usd");
+    fields.set("line_items[1][price_data][unit_amount]", String(input.shippingCents));
+    fields.set("line_items[1][price_data][product_data][name]", "Part Packing & Shipping Budget");
+    fields.set(
+      "line_items[1][price_data][product_data][description]",
+      "100% passed through to puller upon delivery",
+    );
+  }
+
+  const key = `jyi-bounty-checkout:${input.bountyId}:${input.offerId ?? "direct"}:${input.bountyCents}:${input.shippingCents}`;
+  const wire = yield* connectStripeRequest(connect, "checkout/sessions", fields, key);
+
+  const session = yield* Schema.decodeUnknownEffect(CheckoutSessionResponse)(wire).pipe(
+    Effect.mapError(() => new BountyStripeError({ operation: "decode checkout session" })),
+  );
+
+  return {
+    sessionId: session.id,
+    url: session.url,
+  };
+});
+
+const PaymentIntentCharge = Schema.Struct({
+  latest_charge: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+const TransferResponse = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(/^tr_[a-zA-Z0-9_]+$/u)),
+});
+
+export const releasePullerTransfer = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  input: {
+    readonly bountyId: string;
+    readonly destinationAccountId: string;
+    readonly amountCents: number;
+    readonly paymentIntentId: string;
+  },
+) {
+  let sourceCharge: string | null = null;
+
+  const piWire = yield* connectStripeRequest(
+    connect,
+    `payment_intents/${encodeURIComponent(input.paymentIntentId)}`,
+  ).pipe(Effect.option);
+
+  if (Option.isSome(piWire)) {
+    const parsedPi = Schema.decodeUnknownOption(PaymentIntentCharge)(piWire.value);
+
+    if (
+      Option.isSome(parsedPi) &&
+      parsedPi.value.latest_charge &&
+      /^ch_[a-zA-Z0-9_]+$/u.test(parsedPi.value.latest_charge)
+    ) {
+      sourceCharge = parsedPi.value.latest_charge;
+    }
+  }
+
+  const fields = new URLSearchParams({
+    amount: String(input.amountCents),
+    currency: "usd",
+    destination: input.destinationAccountId,
+    transfer_group: `bounty_${input.bountyId}`,
+    description: `Junkyard Index bounty payout (${input.bountyId})`,
+    "metadata[jyi_bounty_id]": input.bountyId,
+  });
+
+  if (sourceCharge) fields.set("source_transaction", sourceCharge);
+
+  const wire = yield* connectStripeRequest(
+    connect,
+    "transfers",
+    fields,
+    `jyi-bounty-transfer:${input.bountyId}`,
+  );
+
+  const transfer = yield* Schema.decodeUnknownEffect(TransferResponse)(wire).pipe(
+    Effect.mapError(() => new BountyStripeError({ operation: "decode transfer" })),
+  );
+
+  return transfer.id;
+});
+
+const RefundResponse = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(/^re_[a-zA-Z0-9_]+$/u)),
+});
+
+export const refundEscrowPayment = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  input: {
+    readonly bountyId: string;
+    readonly paymentIntentId: string;
+  },
+) {
+  const fields = new URLSearchParams({
+    payment_intent: input.paymentIntentId,
+    reason: "requested_by_customer",
+    "metadata[jyi_bounty_id]": input.bountyId,
+  });
+
+  const wire = yield* connectStripeRequest(
+    connect,
+    "refunds",
+    fields,
+    `jyi-bounty-refund:${input.bountyId}`,
+  );
+
+  const refund = yield* Schema.decodeUnknownEffect(RefundResponse)(wire).pipe(
+    Effect.mapError(() => new BountyStripeError({ operation: "decode refund" })),
+  );
+
+  return refund.id;
+});
+
+const WebhookEnvelope = Schema.Struct({
+  type: Schema.NonEmptyString,
+  livemode: Schema.Boolean,
+  data: Schema.Struct({ object: Schema.Unknown }),
+});
+
+const CheckoutCompletedObject = Schema.Struct({
+  payment_status: Schema.optionalKey(Schema.String),
+  payment_intent: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  metadata: Schema.optionalKey(
+    Schema.Struct({
+      jyi_bounty_id: Schema.optionalKey(Schema.String),
+      jyi_flow: Schema.optionalKey(Schema.String),
+    }),
+  ),
+});
+
+const ChargeRefundedObject = Schema.Struct({
+  payment_intent: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+type BountyStripeWebhookEvent =
+  | {
+      readonly kind: "checkout_funded";
+      readonly bountyId: string;
+      readonly paymentIntentId: string;
+    }
+  | {
+      readonly kind: "checkout_expired";
+      readonly bountyId: string;
+    }
+  | {
+      readonly kind: "account_updated";
+      readonly accountId: string;
+      readonly payoutStatus: PayoutStatus;
+    }
+  | {
+      readonly kind: "charge_refunded";
+      readonly paymentIntentId: string;
+    }
+  | { readonly kind: "ignored" };
+
+const Uuid = Schema.String.check(Schema.isUUID(4));
+
+export const verifyBountyConnectWebhook = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  body: Uint8Array,
+  signature: string,
+) {
+  const fields = signature.split(",").map((field) => field.trim());
+  const timestamp = fields.find((field) => /^t=\d+$/u.test(field))?.slice(2);
+  const now = yield* Clock.currentTimeMillis;
+
+  if (!timestamp || Math.abs(now / 1000 - Number(timestamp)) > 300)
+    return yield* new BountyStripeError({ operation: "verify webhook timestamp" });
+
+  const expected = createHmac("sha256", Redacted.value(connect.webhookSecret))
+    .update(timestamp + ".")
+    .update(body)
+    .digest();
+
+  if (
+    !fields.some(
+      (field) =>
+        /^v1=[a-f0-9]{64}$/u.test(field) &&
+        timingSafeEqual(expected, Buffer.from(field.slice(3), "hex")),
+    )
+  )
+    return yield* new BountyStripeError({ operation: "verify webhook signature" });
+
+  const envelope = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(WebhookEnvelope))(
+    new TextDecoder().decode(body),
+  ).pipe(Effect.mapError(() => new BountyStripeError({ operation: "decode webhook envelope" })));
+
+  if (envelope.livemode !== connect.live)
+    return yield* new BountyStripeError({ operation: "verify webhook livemode" });
+
+  if (envelope.type === "checkout.session.completed") {
+    const parsed = Schema.decodeUnknownOption(CheckoutCompletedObject)(envelope.data.object);
+
+    if (
+      Option.isSome(parsed) &&
+      parsed.value.metadata?.jyi_flow === "bounty_escrow" &&
+      parsed.value.payment_status === "paid" &&
+      parsed.value.metadata.jyi_bounty_id &&
+      Schema.is(Uuid)(parsed.value.metadata.jyi_bounty_id) &&
+      parsed.value.payment_intent &&
+      /^pi_[a-zA-Z0-9_]+$/u.test(parsed.value.payment_intent)
+    ) {
+      return {
+        kind: "checkout_funded",
+        bountyId: parsed.value.metadata.jyi_bounty_id,
+        paymentIntentId: parsed.value.payment_intent,
+      } satisfies BountyStripeWebhookEvent;
+    }
+
+    return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
+  }
+
+  if (envelope.type === "checkout.session.expired") {
+    const parsed = Schema.decodeUnknownOption(CheckoutCompletedObject)(envelope.data.object);
+
+    if (
+      Option.isSome(parsed) &&
+      parsed.value.metadata?.jyi_flow === "bounty_escrow" &&
+      parsed.value.metadata.jyi_bounty_id &&
+      Schema.is(Uuid)(parsed.value.metadata.jyi_bounty_id)
+    ) {
+      return {
+        kind: "checkout_expired",
+        bountyId: parsed.value.metadata.jyi_bounty_id,
+      } satisfies BountyStripeWebhookEvent;
+    }
+
+    return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
+  }
+
+  if (envelope.type === "account.updated") {
+    const parsed = Schema.decodeUnknownOption(ExpressAccountResponse)(envelope.data.object);
+
+    if (Option.isSome(parsed)) {
+      return {
+        kind: "account_updated",
+        accountId: parsed.value.id,
+        payoutStatus: derivePayoutStatus(parsed.value),
+      } satisfies BountyStripeWebhookEvent;
+    }
+
+    return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
+  }
+
+  if (envelope.type === "charge.refunded") {
+    const parsed = Schema.decodeUnknownOption(ChargeRefundedObject)(envelope.data.object);
+
+    if (
+      Option.isSome(parsed) &&
+      parsed.value.payment_intent &&
+      /^pi_[a-zA-Z0-9_]+$/u.test(parsed.value.payment_intent)
+    ) {
+      return {
+        kind: "charge_refunded",
+        paymentIntentId: parsed.value.payment_intent,
+      } satisfies BountyStripeWebhookEvent;
+    }
+
+    return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
+  }
+
+  return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
+});
