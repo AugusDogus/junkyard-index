@@ -631,6 +631,52 @@ test("previousCursor is forwarded to the fetcher on chunk 1", async () => {
   expect(seenPrevious).toEqual([previousCursor]);
 });
 
+test("omitted previousCursor forwards null so Cloudflare runners never query legacy Turso", async () => {
+  const seenPrevious: unknown[] = [];
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async (
+      cursor: Record<string, unknown>,
+      _row52?: unknown,
+      _step?: unknown,
+      _urgiis?: unknown,
+      prev?: unknown,
+    ) => {
+      seenPrevious.push(prev);
+      return {
+        cursor,
+        status: "paused",
+        pagesProcessed: 1,
+        vehiclesProcessed: 0,
+        uniqueVehicles: 0,
+        duplicateVehicles: 0,
+        rejectedVehicles: 0,
+        errors: [],
+        vehicles: [],
+        yards: [],
+        observedVins: [],
+      };
+    }) as never,
+  });
+
+  const res = await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "byot",
+        day: "2026-12-21",
+        runId: "byot-cold-1",
+      }),
+    }),
+  );
+  expect(res.status).toBe(200);
+  expect(seenPrevious).toEqual([null]);
+});
+
 test("Calton mid-crawl HTTP 403 ProviderNotReadyDeferred pauses with 10-minute cooldown and diagnostic message instead of HTTP 500", async () => {
   const handler = createIngestionContainerHandler({
     secret: "test-secret",

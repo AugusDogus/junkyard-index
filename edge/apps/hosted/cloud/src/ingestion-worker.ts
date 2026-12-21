@@ -78,6 +78,7 @@ const INCREMENTAL_CURSOR_SOURCES = new Set<IngestionSource>([
   "citymotors",
   "scotts",
   "denton",
+  "calton",
   "jimsimport",
   "oem",
   "central",
