@@ -11,6 +11,10 @@ import { paidFilterOptions } from "./paid-filter-options.ts";
 
 const labels = {
   makes: "Make",
+  drivetrains: "Drivetrain",
+  transmissions: "Transmission",
+  engines: "Engine",
+  trims: "Trim",
   states: "State",
   yards: "Salvage yard",
   colors: "Color",
@@ -25,12 +29,26 @@ const sourceLabels = {
   row52: "Row52 / Pick-n-Pull",
 };
 
-const sections = ["makes", "states", "yards", "colors", "sources"] as const;
+const sections = [
+  "makes",
+  "drivetrains",
+  "transmissions",
+  "engines",
+  "trims",
+  "states",
+  "yards",
+  "colors",
+  "sources",
+] as const;
 
 type Facet = (typeof sections)[number];
 
 const placeholders = {
   makes: "Search makes",
+  drivetrains: "Search drivetrains",
+  transmissions: "Search transmissions",
+  engines: "Search engines",
+  trims: "Search or type any trim",
   colors: "Search colors",
   states: "Search states",
   yards: "Search yards",
@@ -281,7 +299,7 @@ export function PaidFilters({
       )}
       {AsyncResult.isSuccess(options) && (
         <FacetChoices
-          allowCustom={allowCustom}
+          allowCustom={allowCustom || open === "trims"}
           autoFocus={layout === "panel"}
           key={open}
           facet={open}

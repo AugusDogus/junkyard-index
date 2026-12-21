@@ -10,6 +10,10 @@ test("wire options preserve yard names containing commas and identify each suppo
     states: ["CA"],
     yards: ["Pick-n-Pull, Stockton"],
     sources: ["row52", "pyp"],
+    drivetrains: ["AWD", "4WD"],
+    transmissions: ["Manual", "Automatic"],
+    engines: ["Turbo", "V8+"],
+    trims: ["GTI", "XLT"],
   };
 
   expect(Schema.decodeUnknownSync(SearchFilterOptions)(options)).toEqual(options);

@@ -33,6 +33,10 @@ export function expressionFilter(sql: SqlClient.SqlClient, condition: Condition)
     state: sql`lower(card->>'state') = ${normalized}`,
     source: sql`source = ${value}`,
     yardType: sql`service IN (${value},'both')`,
+    drivetrain: sql`lower(drivetrain) = ${normalized}`,
+    transmission: sql`lower(transmission_kind) = ${normalized}`,
+    engine: sql`EXISTS (SELECT FROM unnest(engine_specs) s WHERE lower(s) = ${normalized})`,
+    trim: sql`trim_lower = ${normalized}`,
   }[field];
 
   return comparison === "not" ? sql`(${clause}) IS NOT TRUE` : clause;

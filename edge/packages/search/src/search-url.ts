@@ -37,7 +37,17 @@ function expressionOwnsYards(expression: string | null) {
   return parsed.success && ownsYardType(parsed.value);
 }
 
-const FACET_KEYS = ["makes", "colors", "states", "yards", "sources"] as const;
+const FACET_KEYS = [
+  "makes",
+  "colors",
+  "states",
+  "yards",
+  "sources",
+  "drivetrains",
+  "transmissions",
+  "engines",
+  "trims",
+] as const;
 
 type SearchUrlFacet = (typeof FACET_KEYS)[number];
 
@@ -84,6 +94,14 @@ const parsers = {
   yards: values,
   legacySources: values,
   sources: values,
+  legacyDrivetrains: values,
+  drivetrains: values,
+  legacyTransmissions: values,
+  transmissions: values,
+  legacyEngines: values,
+  engines: values,
+  legacyTrims: values,
+  trims: values,
   minYear: parseAsInteger,
   maxYear: parseAsInteger,
   legacyYardTypes: values,
@@ -104,6 +122,14 @@ const urlKeys = {
   yards: "yards[]",
   legacySources: "sources",
   sources: "sources[]",
+  legacyDrivetrains: "drivetrains",
+  drivetrains: "drivetrains[]",
+  legacyTransmissions: "transmissions",
+  transmissions: "transmissions[]",
+  legacyEngines: "engines",
+  engines: "engines[]",
+  legacyTrims: "trims",
+  trims: "trims[]",
   legacyYardTypes: "yardTypes",
   yardTypes: "yardTypes[]",
 } as const;
@@ -114,6 +140,10 @@ const LEGACY_KEYS = {
   states: "legacyStates",
   yards: "legacyYards",
   sources: "legacySources",
+  drivetrains: "legacyDrivetrains",
+  transmissions: "legacyTransmissions",
+  engines: "legacyEngines",
+  trims: "legacyTrims",
 } as const satisfies Record<SearchUrlFacet, keyof typeof parsers>;
 
 const serialize = createSerializer(parsers, { urlKeys });

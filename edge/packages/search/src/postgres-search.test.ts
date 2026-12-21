@@ -3,7 +3,7 @@ import { PgliteClient } from "@effect/sql-pglite";
 import { Arbitrary, Effect, ManagedRuntime, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { checkedSecond, fixture, records, seedInventory } from "../test/search-inventory.ts";
-import { matchAlert } from "./alert-match.ts";
+import { matchAlert, matchAlertInSnapshot } from "./alert-match.ts";
 import { searchDashboard, searchGuest } from "./dashboard-search.ts";
 import { search, searchForBuyer, type SearchSpec } from "./search.ts";
 
@@ -934,6 +934,117 @@ test("dashboard radius search counts self-service and full-service hits in a sin
           expect(allServices.hits).toHaveLength(4);
 
           yield* sql`ROLLBACK TO SAVEPOINT geo_point_index`;
+        }),
+      );
+    }),
+  );
+});
+
+test("drivetrain, transmission, engine, and trim filters work in dashboard search, expressions, and alerts", async () => {
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      const extra = [
+        fixture(951, {
+          make: "Subaru",
+          model: "WRX",
+          year: 2018,
+          trim: "Limited",
+          engine: "2.0L H4 Turbo",
+          transmission: "6-Speed Manual",
+          drive_type: "AWD",
+        }),
+        fixture(952, {
+          make: "Ford",
+          model: "F-250 Super Duty",
+          year: 2019,
+          trim: "King Ranch",
+          engine: "6.7L V8 Turbo Diesel",
+          transmission: "6-Speed Automatic",
+          drive_type: "4WD",
+        }),
+        fixture(953, {
+          make: "Honda",
+          model: "Civic",
+          year: 2017,
+          trim: "EX",
+          engine: "2.0L I4",
+          transmission: "0-Speed CVT",
+          drive_type: "FWD",
+        }),
+      ];
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SAVEPOINT spec_filters`;
+          yield* sql`INSERT INTO search.vehicle (
+            vin, search_vin, source, make, color, year, service, known, arrival_ts,
+            first_seen, alert_eligible, make_aliases, vin_tokens, search_tokens, words, card,
+            drivetrain, transmission_kind, engine_specs, trim_lower
+          ) SELECT card->>'vin', upper(card->>'vin'), card->>'source', card->>'make',
+              card->>'color', (card->>'year')::int, card->>'yardServiceType',
+              (card->>'arrivalDateKnown')::int, (card->>'availableDateTs')::bigint,
+              (card->>'firstSeenAt')::bigint, card->>'firstSighting' = 'arrival',
+              ARRAY(SELECT lower(a) FROM jsonb_array_elements_text(card->'makeAliases') a),
+              ARRAY(SELECT jsonb_array_elements_text(card->'vinPositionTokens')),
+              ARRAY(SELECT jsonb_array_elements_text(card->'searchTokens')),
+              to_tsvector('simple', concat_ws(' ',card->>'make',card->>'model',card->>'sourceModel',
+                card->>'sourceMake',card->>'year',card->>'color')), card,
+              card->>'drivetrain', card->>'transmissionKind',
+              ARRAY(SELECT jsonb_array_elements_text(card->'engineSpecs')),
+              card->>'trimLower'
+            FROM jsonb_array_elements(${JSON.stringify(extra)}::jsonb) AS card`;
+
+          const manualAwdTurbo = yield* searchDashboard(
+            new URLSearchParams(
+              "drivetrains[]=AWD&transmissions[]=Manual&engines[]=Turbo&trims[]=Limited",
+            ),
+            checkedSecond * 1000,
+            { tier: "lite", hiddenSources: [] },
+          );
+
+          expect(manualAwdTurbo.nbHits).toBe(1);
+          expect(manualAwdTurbo.hits.map((h) => h.vin)).toEqual(["1TEST000000000951"]);
+
+          const dieselTruck = yield* searchDashboard(
+            new URLSearchParams("drivetrains[]=4WD&engines[]=Diesel&engines[]=V8%2B"),
+            checkedSecond * 1000,
+            { tier: "full", hiddenSources: [] },
+          );
+
+          expect(dieselTruck.nbHits).toBe(1);
+          expect(dieselTruck.hits.map((h) => h.vin)).toEqual(["1TEST000000000952"]);
+
+          const expressionMatch = yield* searchDashboard(
+            new URLSearchParams({
+              syntax: "expression",
+              q: 'drivetrain:4WD transmission:Automatic engine:Diesel trim:"King Ranch"',
+            }),
+            checkedSecond * 1000,
+            { tier: "full", hiddenSources: [] },
+          );
+
+          expect(expressionMatch.nbHits).toBe(1);
+          expect(expressionMatch.hits.map((h) => h.vin)).toEqual(["1TEST000000000952"]);
+
+          const alertMatch = yield* matchAlertInSnapshot({
+            query: "",
+            filters: {
+              drivetrains: ["AWD"],
+              transmissions: ["Manual"],
+              engines: ["Turbo"],
+              trims: ["Limited"],
+            },
+            hiddenSources: [],
+            lastCheckedAtMs: null,
+            checkedThroughMs: checkedSecond * 1000,
+          });
+
+          expect(alertMatch.matchedCount).toBe(1);
+          expect(alertMatch.vehicles.map((v) => v.vin)).toEqual(["1TEST000000000951"]);
+
+          yield* sql`ROLLBACK TO SAVEPOINT spec_filters`;
         }),
       );
     }),

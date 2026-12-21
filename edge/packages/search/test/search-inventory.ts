@@ -94,8 +94,13 @@ export const seedInventory = Effect.gen(function* () {
       ARRAY(SELECT jsonb_array_elements_text(card->'vinPositionTokens')) AS vin_tokens,
       ARRAY(SELECT jsonb_array_elements_text(card->'searchTokens')) AS search_tokens,
       to_tsvector('simple', concat_ws(' ',card->>'make',card->>'model',card->>'sourceModel',
-        card->>'sourceMake',card->>'year',card->>'color')) AS words, card
+        card->>'sourceMake',card->>'year',card->>'color')) AS words, card,
+      card->>'drivetrain' AS drivetrain,
+      card->>'transmissionKind' AS transmission_kind,
+      ARRAY(SELECT jsonb_array_elements_text(card->'engineSpecs')) AS engine_specs,
+      card->>'trimLower' AS trim_lower
     FROM jsonb_array_elements(${JSON.stringify(records)}::jsonb) AS card`;
+  yield* sql`ALTER TABLE search.vehicle ALTER COLUMN engine_specs SET DEFAULT '{}'`;
   yield* addPackedSearchCards;
   yield* indexGuestPhraseFields;
   yield* sql`CREATE TABLE search.facet_count AS SELECT source,service,make,count(*)::int AS vehicles FROM search.vehicle GROUP BY source,service,make`;

@@ -68,6 +68,10 @@ export const SavedSearchFilters = Schema.Struct({
   states: names,
   salvageYards: names,
   sources: optional(Schema.Array(IngestionSource)),
+  drivetrains: names,
+  transmissions: names,
+  engines: names,
+  trims: names,
   yardTypes: optional(Schema.Array(YardType)),
   expression: optional(Schema.String.check(Schema.makeFilter((text) => compiled(text) !== null))),
   vinPattern: optional(
@@ -170,7 +174,16 @@ export function savedSearchUrl(query: string, filters: SavedSearchFilters): Sear
 
   const facets: NonNullable<SearchUrl["facets"]> = {};
 
-  for (const key of ["makes", "colors", "states", "sources"] as const)
+  for (const key of [
+    "makes",
+    "colors",
+    "states",
+    "sources",
+    "drivetrains",
+    "transmissions",
+    "engines",
+    "trims",
+  ] as const)
     if (filters[key]?.length) facets[key] = filters[key];
 
   if (filters.salvageYards?.length) facets.yards = filters.salvageYards;
@@ -204,6 +217,10 @@ export function savedSearchCriteria(url: SearchUrl) {
     ...(facets?.states?.length && { states: facets.states }),
     ...(facets?.yards?.length && { salvageYards: facets.yards }),
     ...(facets?.sources?.length && { sources: facets.sources.filter(Schema.is(IngestionSource)) }),
+    ...(facets?.drivetrains?.length && { drivetrains: facets.drivetrains }),
+    ...(facets?.transmissions?.length && { transmissions: facets.transmissions }),
+    ...(facets?.engines?.length && { engines: facets.engines }),
+    ...(facets?.trims?.length && { trims: facets.trims }),
     ...(yardTypes.length && { yardTypes }),
     ...(years && { minYear: url.minYear ?? 1900, maxYear: url.maxYear ?? latestYear() }),
     ...(area && radius && { near: { ...area, radiusMiles: radius } }),
@@ -242,6 +259,10 @@ export function savedSearchCriteriaKey(
     states: canonical(filters.states),
     salvageYards: canonical(filters.salvageYards),
     sources: canonical(filters.sources),
+    drivetrains: canonical(filters.drivetrains),
+    transmissions: canonical(filters.transmissions),
+    engines: canonical(filters.engines),
+    trims: canonical(filters.trims),
     yardTypes: canonical(filters.yardTypes),
     minYear: fullRange ? undefined : inverted ? filters.maxYear : filters.minYear,
     maxYear: fullRange ? undefined : inverted ? filters.minYear : filters.maxYear,

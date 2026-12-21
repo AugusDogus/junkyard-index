@@ -29,6 +29,10 @@ const LABELS: Record<Field, string> = {
   yard: "Salvage yard",
   source: "Inventory source",
   yardType: "Yard type",
+  drivetrain: "Drivetrain",
+  transmission: "Transmission",
+  engine: "Engine",
+  trim: "Trim",
 };
 
 const COMPARISONS: Record<Comparison, string> = {
@@ -84,6 +88,10 @@ function ConditionForm({
     state: "states",
     yard: "yards",
     source: "sources",
+    drivetrain: "drivetrains",
+    transmission: "transmissions",
+    engine: "engines",
+    trim: "trims",
   } as const;
 
   const suggestions =
