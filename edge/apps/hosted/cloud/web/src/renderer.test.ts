@@ -548,3 +548,25 @@ test("trial_proof_geo_v1 renders 7-day trial continuity on sign-up on byte 1", a
   expect(controlHtml).toContain("Next: Full plan checkout ($60/yr)");
   expect(controlHtml).toContain("Create Free Account");
 });
+
+test("yard-os demo routes SSR cleanly with and without yard query param", async () => {
+  const noApiFetch: DocumentContext["apiFetch"] = async () => new Response(null, { status: 404 });
+
+  const redirectRes = await render("/yard-os", noApiFetch);
+  expect(redirectRes.status).toBe(307);
+  expect(redirectRes.headers.get("location")).toBe("/yard-os/demo");
+
+  const defaultRes = await render("/yard-os/demo", noApiFetch);
+  const defaultHtml = await defaultRes.text();
+  expect(defaultRes.status).toBe(200);
+  expect(defaultHtml).toContain("Scan or Enter VIN");
+  expect(defaultHtml).toContain("Circus Auto Parts");
+  expect(defaultHtml).toContain("/yard-os/manifest.webmanifest");
+  expect(defaultHtml).toContain('name="robots" content="noindex, nofollow"');
+
+  const route14Res = await render("/yard-os/demo?yard=route-14-auto-parts", noApiFetch);
+  const route14Html = await route14Res.text();
+  expect(route14Res.status).toBe(200);
+  expect(route14Html).toContain("Route 14 Auto Parts");
+  expect(route14Html).toContain("Woodstock");
+});
