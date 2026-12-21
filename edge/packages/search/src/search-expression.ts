@@ -11,6 +11,10 @@ export const FIELDS = [
   "yard",
   "source",
   "yardType",
+  "drivetrain",
+  "transmission",
+  "engine",
+  "trim",
 ] as const;
 
 export type Field = (typeof FIELDS)[number];
@@ -110,7 +114,7 @@ export function parseExpression(input: string): Parsed {
 
       if (!isField(name) || name === "text")
         return fail(
-          `Unknown field “${name}”. Use make, year, color, state, yard, source, or yardType.`,
+          `Unknown field “${name}”. Use make, year, color, state, yard, source, yardType, drivetrain, transmission, engine, or trim.`,
         );
       field = name;
       value = value.slice(fieldMatch[0].length);

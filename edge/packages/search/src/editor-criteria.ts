@@ -9,6 +9,10 @@ const facets = {
   states: "state",
   yards: "yard",
   sources: "source",
+  drivetrains: "drivetrain",
+  transmissions: "transmission",
+  engines: "engine",
+  trims: "trim",
 } as const;
 
 function alternatives(field: Condition["field"], values: readonly string[]): Expression {

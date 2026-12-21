@@ -13,6 +13,10 @@ const savedFilters = Schema.Struct({
   states: names,
   salvageYards: names,
   sources: Schema.optionalKey(Schema.Array(IngestionSource)),
+  drivetrains: names,
+  transmissions: names,
+  engines: names,
+  trims: names,
   yardTypes: Schema.optionalKey(Schema.Array(Schema.Literals(["self_service", "full_service"]))),
   minYear: Schema.optionalKey(Schema.Int),
   maxYear: Schema.optionalKey(Schema.Int),
@@ -107,6 +111,26 @@ export function matchAlertInSnapshot(request: typeof AlertRequest.Type) {
     if (states.length) clauses.push(sql`lower(card->>'state') IN ${sql.in(states)}`);
 
     if (f.sources?.length) clauses.push(sql`source IN ${sql.in(f.sources)}`);
+
+    const drivetrains = normalized(f.drivetrains);
+
+    if (drivetrains.length) clauses.push(sql`lower(drivetrain) IN ${sql.in(drivetrains)}`);
+
+    const transmissions = normalized(f.transmissions);
+
+    if (transmissions.length)
+      clauses.push(sql`lower(transmission_kind) IN ${sql.in(transmissions)}`);
+
+    const engines = normalized(f.engines);
+
+    if (engines.length)
+      clauses.push(
+        sql`EXISTS (SELECT FROM unnest(engine_specs) s WHERE lower(s) IN ${sql.in(engines)})`,
+      );
+
+    const trims = normalized(f.trims);
+
+    if (trims.length) clauses.push(sql`trim_lower IN ${sql.in(trims)}`);
 
     if (f.yardTypes?.length)
       clauses.push(sql`(service = 'both' OR service IN ${sql.in(f.yardTypes)})`);

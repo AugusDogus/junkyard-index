@@ -94,6 +94,19 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
 
     if (query.sources.length) clauses.push(sql`source IN ${sql.in(query.sources)}`);
 
+    if (query.drivetrains.length)
+      clauses.push(sql`lower(drivetrain) IN ${sql.in(query.drivetrains)}`);
+
+    if (query.transmissions.length)
+      clauses.push(sql`lower(transmission_kind) IN ${sql.in(query.transmissions)}`);
+
+    if (query.engines.length)
+      clauses.push(
+        sql`EXISTS (SELECT FROM unnest(engine_specs) s WHERE lower(s) IN ${sql.in(query.engines)})`,
+      );
+
+    if (query.trims.length) clauses.push(sql`trim_lower IN ${sql.in(query.trims)}`);
+
     for (const group of query.vinGroups ?? [])
       clauses.push(
         sql`vin_tokens && ARRAY[${sql.join(",", false)(group.map((token) => sql`${token}`))}]::text[]`,

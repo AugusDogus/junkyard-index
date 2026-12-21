@@ -1,4 +1,5 @@
 import { IngestionSource } from "@junkyard-index/inventory/source";
+import { VehicleSpecs } from "@junkyard-index/inventory/vehicle-specs";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
@@ -26,5 +27,9 @@ export const dashboardFilterOptions = Effect.fnUntraced(function* (
   return {
     ...options,
     sources: IngestionSource.literals.filter((source) => !unlisted.includes(source)),
+    drivetrains: [...VehicleSpecs.drivetrains],
+    transmissions: [...VehicleSpecs.transmissions],
+    engines: [...VehicleSpecs.engineSpecs],
+    trims: [...VehicleSpecs.popularTrims],
   };
 });

@@ -10,6 +10,10 @@ export const SearchFilterOptions = Schema.Struct({
   states: values,
   yards: values,
   sources: Schema.Array(IngestionSource),
+  drivetrains: values,
+  transmissions: values,
+  engines: values,
+  trims: values,
 });
 
 export type SearchFilterOptions = typeof SearchFilterOptions.Type;

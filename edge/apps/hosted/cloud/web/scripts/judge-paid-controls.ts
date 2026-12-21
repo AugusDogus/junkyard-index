@@ -20,6 +20,10 @@ const suggestions: SearchFilterOptions = {
   states: ["CA", "NY"],
   yards: ["Pick-n-Pull, Stockton", "East Yard"],
   sources: ["row52", "pyp"],
+  drivetrains: ["AWD", "4WD"],
+  transmissions: ["Manual", "Automatic"],
+  engines: ["Turbo", "V8+"],
+  trims: ["GTI", "XLT"],
 };
 
 async function openFacet(page: Page, mobile: boolean, name: string) {

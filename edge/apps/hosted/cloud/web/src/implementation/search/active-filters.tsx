@@ -84,7 +84,17 @@ export function ActiveFilters({
 
   if ((paid || window) && search.facets) {
     for (const key of paid
-      ? (["makes", "colors", "states", "yards", "sources"] as const)
+      ? ([
+          "makes",
+          "drivetrains",
+          "transmissions",
+          "engines",
+          "trims",
+          "colors",
+          "states",
+          "yards",
+          "sources",
+        ] as const)
       : (["states", "yards", "sources"] as const)) {
       const values = search.facets[key];
 

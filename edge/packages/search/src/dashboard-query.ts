@@ -107,8 +107,23 @@ export function dashboardQuery(
 
     const makes = paid ? (scoped?.makes ?? []).map((v) => v.toLowerCase()) : [];
     const colors = paid ? (scoped?.colors ?? []).map((v) => v.toLowerCase()) : [];
+    const drivetrains = paid ? (scoped?.drivetrains ?? []).map((v) => v.toLowerCase()) : [];
+    const transmissions = paid ? (scoped?.transmissions ?? []).map((v) => v.toLowerCase()) : [];
+    const engines = paid ? (scoped?.engines ?? []).map((v) => v.toLowerCase()) : [];
 
-    if ([states, sources, makes, colors].some((values) => values.length > 100))
+    const trims = paid
+      ? (scoped?.trims ?? []).flatMap((v) => {
+          const normalized = v.trim().toLowerCase();
+
+          return normalized ? [normalized] : [];
+        })
+      : [];
+
+    if (
+      [states, sources, makes, colors, drivetrains, transmissions, engines, trims].some(
+        (values) => values.length > 100,
+      )
+    )
       return yield* fail("Use at most 100 values in each search filter.");
 
     return {
@@ -119,6 +134,10 @@ export function dashboardQuery(
       colors,
       states,
       sources,
+      drivetrains,
+      transmissions,
+      engines,
+      trims,
       includeBothServices: types.length === 2,
       upperArrival: url.arrivalWindow ? second : null,
       keywords,
