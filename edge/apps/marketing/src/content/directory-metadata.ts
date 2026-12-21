@@ -1,4 +1,5 @@
 import type { ChainPages } from "@junkyard-index/inventory/chain-directory";
+import type { CityGroup } from "@junkyard-index/inventory/city-directory";
 import type { MakeBoard } from "@junkyard-index/inventory/car-catalog";
 import type { RegionPages } from "@junkyard-index/inventory/region-directory";
 import { count, date, plural } from "./inventory-format.ts";
@@ -46,6 +47,20 @@ export function describeRegion(region: (typeof RegionPages.Type)["regions"][numb
   const description = `Search ${count(vehicles)} live vehicles at ${plural(yards.length, "salvage yard", "salvage yards")} in ${region.name}${weekly}${cities}. Browse VINs, arrival dates, and yard rows daily.`;
 
   return { title, description, vehicles, ranked };
+}
+
+type RegionYard = (typeof RegionPages.Type)["regions"][number]["yards"][number];
+
+export function describeCity(city: CityGroup<RegionYard>) {
+  const ranked = city.yards.toSorted((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  const place = city.state ? `${city.name}, ${city.state}` : city.name;
+  const featured = formatPreviewList(ranked.slice(0, 3).map((yard) => yard.name));
+
+  const title = `Junkyards in ${place}: ${plural(ranked.length, "Yard", "Yards")}, ${count(city.vehicles)} Live Vehicles`;
+
+  const description = `Search ${count(city.vehicles)} live vehicles across ${plural(ranked.length, "salvage yard", "salvage yards")} in ${place}${featured}. Browse VINs, arrival dates, and yard rows daily.`;
+
+  return { title, description, place, ranked };
 }
 
 export function describeRegionDirectory(pages: typeof RegionPages.Type) {

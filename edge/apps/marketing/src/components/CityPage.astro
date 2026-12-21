@@ -1,0 +1,151 @@
+---
+import type { CityGroup } from "@junkyard-index/inventory/city-directory";
+import type { RegionPages } from "@junkyard-index/inventory/region-directory";
+import InventoryLayout from "../layouts/InventoryLayout.astro";
+import YardList from "./YardList.astro";
+import { describeCity } from "../content/directory-metadata.ts";
+import { count, plural } from "../content/inventory-format.ts";
+import { siteOrigin } from "../content/site-origin.ts";
+
+type Region = (typeof RegionPages.Type)["regions"][number];
+
+type RegionYard = Region["yards"][number];
+
+interface Props {
+  region: Region;
+  city: CityGroup<RegionYard>;
+  otherCities: readonly { name: string; href: string; yards: number; vehicles: number }[];
+}
+
+const { region, city, otherCities } = Astro.props;
+const { title, description, place, ranked } = describeCity(city);
+const regionHref = "/junkyards/" + region.slug;
+
+const crumbs = [
+  { name: "Home", href: "/" },
+  { name: "Junkyards", href: "/junkyards" },
+  { name: region.name, href: regionHref },
+  { name: city.name, href: city.href },
+];
+
+const nodes = [
+  {
+    "@type": "ItemList" as const,
+    name: "Junkyards in " + place,
+    numberOfItems: ranked.length,
+    itemListElement: ranked.map((yard, index) => ({
+      "@type": "ListItem" as const,
+      position: index + 1,
+      name: yard.name,
+      url: new URL(yard.href, siteOrigin).href,
+    })),
+  },
+];
+
+const searchRegionUrl =
+  "/search?" +
+  new URLSearchParams({
+    "states[]": region.name,
+    "yardTypes[]": "all",
+  });
+
+const ctaPrimary =
+  "board-step border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover focus-visible:outline-focus inline-flex min-h-12 items-center gap-2 border px-4 font-medium outline-none active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid";
+
+const ctaSecondary =
+  "board-step border-rule-strong inline-flex min-h-12 items-center border px-4 font-medium";
+
+const inlineLink =
+  "board-step text-ink hover:text-signal active:text-ink focus-visible:outline-focus underline decoration-1 underline-offset-[0.3em] outline-none hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid";
+---
+<InventoryLayout {title} {description} {crumbs} {nodes}>
+  <header>
+    <h1 class="text-display-s leading-[1.02] font-medium">
+      Junkyards in {place}
+    </h1>
+    <p class="text-lead text-ink-2 mt-5 max-w-[56ch] leading-[1.45]">
+      <span class="text-ink font-medium tabular-nums">
+        {plural(ranked.length, "yard", "yards")}
+      </span>{" "}
+      listing{" "}
+      <span class="text-ink font-medium tabular-nums">
+        {count(city.vehicles)}
+      </span>{" "}
+      vehicles.
+    </p>
+    <div class="mt-8 flex flex-wrap items-center gap-x-6 gap-y-4">
+      <a href={searchRegionUrl} class={ctaPrimary}>
+        <svg aria-hidden="true" class="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span class="truncate">Search {region.name} yards</span>
+      </a>
+      <a href={regionHref} class={inlineLink}>
+        All {region.name} junkyards
+      </a>
+    </div>
+  </header>
+  <section aria-labelledby="city-yards-title" class="mt-(--space-2xl)">
+    <div class="grid gap-y-3 lg:grid-cols-12 lg:items-baseline lg:gap-x-8">
+      <h2
+        id="city-yards-title"
+        class="text-section leading-[1.02] font-medium lg:col-span-5"
+      >
+        Yards in {city.name}
+      </h2>
+      <p class="text-lead text-ink-2 leading-[1.45] text-pretty lg:col-span-7">
+        Pick a yard to browse its full live inventory, newest arrivals first, with VINs and yard rows.
+      </p>
+    </div>
+    <div class="mt-(--space-xl)">
+      <YardList yards={ranked} />
+    </div>
+  </section>
+  {otherCities.length > 0 && (
+    <section aria-labelledby="other-cities-title" class="mt-(--section-gap-s)">
+      <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
+        <h2 id="other-cities-title" class="text-section leading-[1.02] font-medium">
+          Other cities in {region.name}
+        </h2>
+        <a href={regionHref} class={inlineLink}>
+          Every {region.name} yard
+        </a>
+      </div>
+      <ul class="border-rule-strong mt-(--space-xl) columns-2 gap-x-8 border-t sm:columns-3">
+        {otherCities.map((other) => (
+          <li class="border-rule break-inside-avoid border-b">
+            <a
+              href={other.href}
+              class="board-step hover:bg-paper-2 flex items-baseline justify-between gap-3 px-2 py-3 text-[0.9375rem]"
+            >
+              <span class="min-w-0 font-medium text-pretty break-words">{other.name}</span>
+              <span class="text-ink-2 shrink-0 text-sm tabular-nums">
+                {plural(other.yards, "yard", "yards")}
+              </span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )}
+  <aside
+    class="border-rule-strong bg-paper-3 mt-(--section-gap-s) grid gap-x-8 gap-y-6 border p-6 sm:p-8 lg:grid-cols-12 lg:p-10"
+  >
+    <h2 class="text-section leading-[1.02] font-medium lg:col-span-5">
+      Waiting on a specific car?
+    </h2>
+    <div class="lg:col-span-7">
+      <p class="text-ink-2 max-w-[60ch] text-base leading-relaxed text-pretty">
+        Save a search and get an email or Discord alert when a matching vehicle arrives at any yard
+        in {place} or across {region.name}. New vehicles usually appear here within a day or two of
+        the yard listing them.
+      </p>
+      <div class="mt-6 flex flex-wrap gap-3">
+        <a href="/pricing" class={ctaPrimary}>See alert plans</a>
+        <a href="/search" class={ctaSecondary}>Search every yard</a>
+      </div>
+      <p class="text-ink-2 mt-5 text-sm leading-relaxed text-pretty">
+        Or browse <a href="/cars" class={inlineLink}>inventory by make and model</a> and the{" "}
+        <a href="/map" class={inlineLink}>interactive salvage yard map</a>.
+      </p>
+    </div>
+  </aside>
+</InventoryLayout>

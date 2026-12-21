@@ -3,6 +3,7 @@ import {
   describeCarBoard,
   describeChain,
   describeChainDirectory,
+  describeCity,
   describeRegion,
   describeRegionDirectory,
 } from "./directory-metadata.ts";
@@ -44,6 +45,31 @@ describe("directory and catalog SEO metadata", () => {
     expect(meta.description).toContain("2,050 live vehicles");
     expect(meta.description).toContain("(145 new this week)");
     expect(meta.description).toContain("including Baltimore and Edgewood");
+  });
+
+  test("describeCity formats multi-yard city titles and descriptions with live counts and featured yards", () => {
+    const baltimoreSouth = {
+      ...secondYard,
+      name: "Crazy Rays Baltimore",
+      city: "Baltimore",
+    };
+
+    const meta = describeCity({
+      name: "Baltimore",
+      slug: "baltimore",
+      state: "MD",
+      href: "/junkyards/maryland/city/baltimore",
+      vehicles: 2050,
+      yards: [baltimoreSouth, sampleYard],
+    });
+
+    expect(meta.title).toBe("Junkyards in Baltimore, MD: 2 Yards, 2,050 Live Vehicles");
+    expect(meta.description).toContain(
+      "2,050 live vehicles across 2 salvage yards in Baltimore, MD",
+    );
+    expect(meta.description).toContain(
+      "including LKQ Pick Your Part - Baltimore and Crazy Rays Baltimore",
+    );
   });
 
   test("describeChain includes vehicle count, yard count, and top cities", () => {

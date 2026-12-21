@@ -38,10 +38,11 @@ const capture: DirectoryCapture = {
 
 test("preserves collision URLs and dormant pages without indexing dormant or thin yard makes", () => {
   const result = projectDirectory(capture);
-  expect(result.hubs.length).toBe(4);
+  expect(result.hubs.length).toBe(5);
   expect(result.hubs[0]).toEqual({ path: "/junkyards/georgia", modified: day });
+  expect(result.hubs[1]).toEqual({ path: "/junkyards/georgia/city/atlanta", modified: day });
   const urls = new Set(result.hubs.map((row) => row.path));
-  expect(urls.size).toBe(4);
+  expect(urls.size).toBe(5);
   expect(urls.has("/junkyards/georgia/lkq-pick-your-part-empty-atlanta")).toBe(true);
   expect(result.chains).toEqual([{ path: "/chains/lkq-pick-your-part", modified: 99 * day }]);
   expect(result.makes).toHaveLength(1);
@@ -86,6 +87,7 @@ test("orders active yard hubs by largest live inventory before dormant pages", (
 
   expect(hubs.map((entry) => entry.path)).toEqual([
     "/junkyards/georgia",
+    "/junkyards/georgia/city/atlanta",
     "/junkyards/georgia/lkq-pick-your-part-zeta-atlanta",
     "/junkyards/georgia/lkq-pick-your-part-alpha-atlanta",
     "/junkyards/georgia/lkq-pick-your-part-dormant-atlanta",

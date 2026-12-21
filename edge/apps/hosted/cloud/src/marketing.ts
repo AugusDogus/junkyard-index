@@ -1193,6 +1193,22 @@ const serve = Effect.fnUntraced(function* (
     if (page) return page;
   }
 
+  const cityDirectory = /^\/junkyards\/([^/]+)\/city\/([^/]+)$/u.exec(path);
+  const cityStateSlug = cityDirectory?.[1] && Slug.decodeUnreserved(cityDirectory[1]);
+  const citySlug = cityDirectory?.[2] && Slug.decodeUnreserved(cityDirectory[2]);
+
+  if (
+    cityStateSlug &&
+    citySlug &&
+    /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(cityStateSlug) &&
+    /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(citySlug)
+  ) {
+    url.pathname = `/junkyards/${cityStateSlug}/city/${citySlug}/index.html`;
+    const page = yield* fetchBinding(assets, url, request.method);
+
+    if (page.status !== 404) return page;
+  }
+
   const directory = /^(\/(?:chains|junkyards)\/)([^/]+)$/u.exec(path);
   const directorySlug = directory?.[2] && Slug.decodeUnreserved(directory[2]);
 
