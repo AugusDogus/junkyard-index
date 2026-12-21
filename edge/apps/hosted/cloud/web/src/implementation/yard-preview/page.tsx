@@ -76,7 +76,12 @@ function formatArrivalDate(timestampSecondsOrMs: number): string {
 
   if (Number.isNaN(date.getTime())) return "Recently listed";
 
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  });
 }
 
 function formatDurationMs(ms: number): string {
@@ -235,96 +240,183 @@ function AuditComparisonPanel({
 
         {audit && (
           <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-            <div className="overflow-x-auto border border-slate-700 bg-slate-950/60">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-700 text-xs text-slate-400">
-                  <tr>
-                    <th className="px-3.5 py-2.5 font-medium">Audited Check ({audit.auditedAt})</th>
-                    <th className="px-3.5 py-2.5 font-medium">
-                      Current Site (
-                      {audit.currentSiteUrl.replace(/^https?:\/\//u, "").replace(/\/$/u, "")})
-                    </th>
-                    <th className="px-3.5 py-2.5 font-medium">This Edge Preview</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800 tabular-nums">
-                  <tr>
-                    <td className="px-3.5 py-2.5 text-slate-300">HTTPS &amp; TLS Security</td>
-                    <td className="px-3.5 py-2.5">
-                      {audit.httpsWorks ? (
-                        <span className="text-emerald-400">HTTPS enabled</span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 font-medium text-red-400">
-                          <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
-                          Broken HTTPS (plain HTTP only)
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3.5 py-2.5 font-medium text-emerald-400">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Check aria-hidden="true" className="size-3.5 shrink-0" />
-                        Auto-renewed HTTPS + HSTS
-                      </span>
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="px-3.5 py-2.5 text-slate-300">Mobile Viewport &amp; UX</td>
-                    <td className="px-3.5 py-2.5">
-                      {audit.hasMobileViewport ? (
-                        <span className="text-amber-300">{audit.stack}</span>
-                      ) : (
-                        <span className="font-medium text-red-400">
-                          Missing responsive viewport ({audit.stack})
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3.5 py-2.5 font-medium text-emerald-400">
-                      Mobile-first responsive layout
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="px-3.5 py-2.5 text-slate-300">Mobile Load &amp; Payload</td>
-                    <td className="px-3.5 py-2.5 text-slate-200">
-                      {formatDurationMs(audit.mobileLoadMs)} load,{" "}
-                      {formatTransferKB(audit.transferKB)} ({audit.requestCount} requests
+            <div className="border border-slate-700 bg-slate-950/60">
+              {/* Mobile stacked audit comparison (zero horizontal clipping on 390px screens) */}
+              <dl className="divide-y divide-slate-800 p-4 text-sm tabular-nums sm:hidden">
+                <div className="pb-3">
+                  <dt className="text-xs font-medium text-slate-400">
+                    HTTPS &amp; TLS ({audit.auditedAt})
+                  </dt>
+                  <dd className="mt-1 space-y-1">
+                    <div
+                      className={audit.httpsWorks ? "text-emerald-400" : "font-medium text-red-400"}
+                    >
+                      Current:{" "}
+                      {audit.httpsWorks ? "HTTPS enabled" : "Broken HTTPS (plain HTTP only)"}
+                    </div>
+                    <div className="font-medium text-emerald-400">
+                      Preview: Auto-renewed HTTPS + HSTS
+                    </div>
+                  </dd>
+                </div>
+                <div className="py-3">
+                  <dt className="text-xs font-medium text-slate-400">Mobile Viewport &amp; UX</dt>
+                  <dd className="mt-1 space-y-1">
+                    <div
+                      className={
+                        audit.hasMobileViewport ? "text-amber-300" : "font-medium text-red-400"
+                      }
+                    >
+                      Current:{" "}
+                      {audit.hasMobileViewport ? audit.stack : `Missing viewport (${audit.stack})`}
+                    </div>
+                    <div className="font-medium text-emerald-400">
+                      Preview: Mobile-first responsive layout
+                    </div>
+                  </dd>
+                </div>
+                <div className="py-3">
+                  <dt className="text-xs font-medium text-slate-400">Mobile Load &amp; Payload</dt>
+                  <dd className="mt-1 space-y-1">
+                    <div className="text-slate-200">
+                      Current: {formatDurationMs(audit.mobileLoadMs)},{" "}
+                      {formatTransferKB(audit.transferKB)} ({audit.requestCount} reqs
                       {audit.failedRequests > 0 ? `, ${audit.failedRequests} failed` : ""})
-                    </td>
-                    <td className="px-3.5 py-2.5 font-medium text-emerald-400">
-                      Cloudflare edge SSR ({serverQueryMs}ms DB query) + WebP photos
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="px-3.5 py-2.5 text-slate-300">On-Site Vehicle Search</td>
-                    <td className="px-3.5 py-2.5">
-                      {audit.hasOnSiteInventorySearch ? (
-                        <span className="text-amber-300">Legacy form (no live photo cards)</span>
-                      ) : (
-                        <span className="font-medium text-red-400">
-                          Off-site DMS portal redirect
+                    </div>
+                    <div className="font-medium text-emerald-400">
+                      Preview: Edge SSR ({serverQueryMs}ms query) + WebP photos
+                    </div>
+                  </dd>
+                </div>
+                <div className="py-3">
+                  <dt className="text-xs font-medium text-slate-400">On-Site Vehicle Search</dt>
+                  <dd className="mt-1 space-y-1">
+                    <div
+                      className={
+                        audit.hasOnSiteInventorySearch
+                          ? "text-amber-300"
+                          : "font-medium text-red-400"
+                      }
+                    >
+                      Current:{" "}
+                      {audit.hasOnSiteInventorySearch
+                        ? "Legacy form (no live photo cards)"
+                        : "Off-site DMS portal redirect"}
+                    </div>
+                    <div className="font-medium text-emerald-400">
+                      Preview: Instant search across {yard.activeCount.toLocaleString()} vehicles
+                    </div>
+                  </dd>
+                </div>
+                <div className="pt-3">
+                  <dt className="text-xs font-medium text-slate-400">Local SEO Schema (JSON-LD)</dt>
+                  <dd className="mt-1 space-y-1">
+                    <div
+                      className={audit.hasJsonLd ? "text-emerald-400" : "font-medium text-red-400"}
+                    >
+                      Current: {audit.hasJsonLd ? "Present" : "Missing AutoPartsStore schema"}
+                    </div>
+                    <div className="font-medium text-emerald-400">
+                      Preview: Built-in AutoPartsStore JSON-LD
+                    </div>
+                  </dd>
+                </div>
+              </dl>
+
+              {/* Desktop side-by-side audit table */}
+              <div className="hidden overflow-x-auto sm:block">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-700 text-xs text-slate-400">
+                    <tr>
+                      <th className="px-3.5 py-2.5 font-medium">
+                        Audited Check ({audit.auditedAt})
+                      </th>
+                      <th className="px-3.5 py-2.5 font-medium">
+                        Current Site (
+                        {audit.currentSiteUrl.replace(/^https?:\/\//u, "").replace(/\/$/u, "")})
+                      </th>
+                      <th className="px-3.5 py-2.5 font-medium">This Edge Preview</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 tabular-nums">
+                    <tr>
+                      <td className="px-3.5 py-2.5 text-slate-300">HTTPS &amp; TLS Security</td>
+                      <td className="px-3.5 py-2.5">
+                        {audit.httpsWorks ? (
+                          <span className="text-emerald-400">HTTPS enabled</span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 font-medium text-red-400">
+                            <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
+                            Broken HTTPS (plain HTTP only)
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3.5 py-2.5 font-medium text-emerald-400">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Check aria-hidden="true" className="size-3.5 shrink-0" />
+                          Auto-renewed HTTPS + HSTS
                         </span>
-                      )}
-                    </td>
-                    <td className="px-3.5 py-2.5 font-medium text-emerald-400">
-                      Instant on-site search across {yard.activeCount.toLocaleString()} vehicles
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="px-3.5 py-2.5 text-slate-300">Local SEO Schema (JSON-LD)</td>
-                    <td className="px-3.5 py-2.5">
-                      {audit.hasJsonLd ? (
-                        <span className="text-emerald-400">Present</span>
-                      ) : (
-                        <span className="font-medium text-red-400">
-                          Missing AutoPartsStore schema
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3.5 py-2.5 font-medium text-emerald-400">
-                      Built-in AutoPartsStore JSON-LD
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-3.5 py-2.5 text-slate-300">Mobile Viewport &amp; UX</td>
+                      <td className="px-3.5 py-2.5">
+                        {audit.hasMobileViewport ? (
+                          <span className="text-amber-300">{audit.stack}</span>
+                        ) : (
+                          <span className="font-medium text-red-400">
+                            Missing responsive viewport ({audit.stack})
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3.5 py-2.5 font-medium text-emerald-400">
+                        Mobile-first responsive layout
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-3.5 py-2.5 text-slate-300">Mobile Load &amp; Payload</td>
+                      <td className="px-3.5 py-2.5 text-slate-200">
+                        {formatDurationMs(audit.mobileLoadMs)} load,{" "}
+                        {formatTransferKB(audit.transferKB)} ({audit.requestCount} requests
+                        {audit.failedRequests > 0 ? `, ${audit.failedRequests} failed` : ""})
+                      </td>
+                      <td className="px-3.5 py-2.5 font-medium text-emerald-400">
+                        Cloudflare edge SSR ({serverQueryMs}ms DB query) + WebP photos
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-3.5 py-2.5 text-slate-300">On-Site Vehicle Search</td>
+                      <td className="px-3.5 py-2.5">
+                        {audit.hasOnSiteInventorySearch ? (
+                          <span className="text-amber-300">Legacy form (no live photo cards)</span>
+                        ) : (
+                          <span className="font-medium text-red-400">
+                            Off-site DMS portal redirect
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3.5 py-2.5 font-medium text-emerald-400">
+                        Instant on-site search across {yard.activeCount.toLocaleString()} vehicles
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-3.5 py-2.5 text-slate-300">Local SEO Schema (JSON-LD)</td>
+                      <td className="px-3.5 py-2.5">
+                        {audit.hasJsonLd ? (
+                          <span className="text-emerald-400">Present</span>
+                        ) : (
+                          <span className="font-medium text-red-400">
+                            Missing AutoPartsStore schema
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3.5 py-2.5 font-medium text-emerald-400">
+                        Built-in AutoPartsStore JSON-LD
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             <div className="flex flex-col justify-between gap-4 border border-slate-700 bg-slate-950/60 p-4">
@@ -574,7 +666,7 @@ export function YardPreviewPage({ initialData }: { readonly initialData: YardPre
 
 function YardPreviewExperience({ initialData }: { readonly initialData: YardPreviewReady }) {
   const [data, setData] = useState<YardPreviewReady>(initialData);
-  const [auditOpen, setAuditOpen] = useState<boolean>(initialData.audit !== null);
+  const [auditOpen, setAuditOpen] = useState<boolean>(false);
   const [claimOpen, setClaimOpen] = useState<boolean>(false);
 
   const [query, setQuery] = useState("");
@@ -587,7 +679,7 @@ function YardPreviewExperience({ initialData }: { readonly initialData: YardPrev
 
   useEffect(() => {
     setData(initialData);
-    setAuditOpen(initialData.audit !== null);
+    setAuditOpen(false);
     setQuery("");
     setSelectedMake("");
     setPhotosOnly(false);
