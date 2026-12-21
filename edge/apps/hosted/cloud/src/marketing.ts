@@ -84,7 +84,11 @@ import { marketingBuild, marketingCompatibility } from "./infrastructure/worker-
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
 import { statusPath } from "./status/path.ts";
 import { statusUnavailable } from "./status/unavailable.ts";
-import { parseYardPreviewSlug } from "./yard-preview/response.ts";
+import { checkPublicFeedRateLimit } from "./public-yard-feed/rate-limit.ts";
+import {
+  PUBLIC_YARD_FEED_CORS_HEADERS,
+  parsePublicYardFeedSlug,
+} from "./public-yard-feed/response.ts";
 import { checkMcpEdgeRateLimit } from "./mcp/server.ts";
 import { MCP_ERROR_CODES, jsonRpcError, mcpResponseHeaders } from "./mcp/protocol.ts";
 import {
@@ -666,6 +670,61 @@ const serve = Effect.fnUntraced(function* (
     return apiRes;
   }
 
+  if (path.startsWith("/api/public/yards/")) {
+    if (request.method === "OPTIONS") {
+      return HttpServerResponse.empty({ status: 204, headers: PUBLIC_YARD_FEED_CORS_HEADERS });
+    }
+
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return HttpServerResponse.empty({
+        status: 405,
+        headers: {
+          ...PUBLIC_YARD_FEED_CORS_HEADERS,
+          allow: "GET, HEAD, OPTIONS",
+          "cache-control": "no-store",
+        },
+      });
+    }
+
+    const feedSlug = parsePublicYardFeedSlug(path);
+
+    if (!feedSlug) {
+      return yield* HttpServerResponse.json(
+        { error: "Invalid yard feed path." },
+        {
+          status: 404,
+          headers: { ...PUBLIC_YARD_FEED_CORS_HEADERS, "cache-control": "public, max-age=60" },
+        },
+      );
+    }
+
+    const feedLimit = checkPublicFeedRateLimit(request.headers, yield* Clock.currentTimeMillis);
+
+    if (!feedLimit.allowed) {
+      return yield* HttpServerResponse.json(
+        {
+          error: "Rate limit exceeded for public yard inventory feed. Retry shortly.",
+          retryAfterSeconds: feedLimit.retryAfterSeconds,
+        },
+        {
+          status: 429,
+          headers: {
+            ...PUBLIC_YARD_FEED_CORS_HEADERS,
+            "cache-control": "no-store",
+            "retry-after": String(feedLimit.retryAfterSeconds),
+          },
+        },
+      );
+    }
+
+    const apiTarget = new URL("/internal/public-yard-feed/" + feedSlug, url.origin);
+    apiTarget.search = url.search;
+
+    return serializedResponseToHttp(
+      yield* api.readInventoryBuffered(serializeRequestInit(apiTarget, { method: request.method })),
+    );
+  }
+
   if (path.startsWith(photoPrefix) && !path.endsWith("/"))
     return yield* preservedPhotoResponse(path, photos);
 
@@ -1106,45 +1165,6 @@ const serve = Effect.fnUntraced(function* (
     preloadedPersonalInviteBody = JSON.stringify(payload);
   }
 
-  const yardPreviewApiSlug = parseYardPreviewSlug(path, "/api/yard-preview/");
-
-  if (path.startsWith("/api/yard-preview/")) {
-    if (request.method !== "GET" && request.method !== "HEAD")
-      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
-
-    if (!yardPreviewApiSlug) return HttpServerResponse.empty({ status: 404 });
-
-    const apiTarget = new URL("/internal/yard-preview/" + yardPreviewApiSlug, url.origin);
-    apiTarget.search = url.search;
-
-    const apiResponse = yield* api.readInventoryBuffered(
-      serializeRequestInit(apiTarget, { method: request.method }),
-    );
-
-    return serializedResponseToHttp(apiResponse).pipe(
-      HttpServerResponse.setHeader("cache-control", "private, no-store"),
-      HttpServerResponse.setHeader("referrer-policy", "no-referrer"),
-      HttpServerResponse.setHeader("x-robots-tag", "noindex, nofollow"),
-    );
-  }
-
-  const yardPreviewSlug = parseYardPreviewSlug(path, "/yard-preview/");
-  let preloadedYardPreviewBody: string | undefined;
-
-  if (yardPreviewSlug !== null) {
-    const apiTarget = new URL("/internal/yard-preview/" + yardPreviewSlug, url.origin);
-    apiTarget.search = url.search;
-
-    const previewRes = yield* api
-      .readInventoryBuffered(serializeRequestInit(apiTarget, {}))
-      .pipe(Effect.option);
-
-    preloadedYardPreviewBody =
-      Option.isSome(previewRes) && previewRes.value.status === 200
-        ? serializedResponseText(previewRes.value)
-        : JSON.stringify({ kind: "not-found" });
-  }
-
   const isYardOsRoute =
     path === "/yard-os" || path === "/yard-os/demo" || path.startsWith("/yard-os/invite/");
 
@@ -1184,8 +1204,7 @@ const serve = Effect.fnUntraced(function* (
     auth ||
     savedPage ||
     isAdminRoute ||
-    personalInviteToken !== null ||
-    yardPreviewSlug !== null
+    personalInviteToken !== null
   ) {
     const headers = new Headers();
 
@@ -1297,14 +1316,13 @@ const serve = Effect.fnUntraced(function* (
         searchJson: preloadedSearchBody,
         adminJson: preloadedAdminBody,
         personalInviteJson: preloadedPersonalInviteBody,
-        yardPreviewJson: preloadedYardPreviewBody,
         bountiesJson: preloadedBountiesBody,
       },
     );
 
     const document = serializedResponseToHttp(response);
 
-    if (personalInviteToken !== null || yardPreviewSlug !== null || isYardOsRoute) {
+    if (personalInviteToken !== null || isYardOsRoute) {
       return document.pipe(
         HttpServerResponse.setHeader("cache-control", "private, no-store"),
         HttpServerResponse.setHeader("referrer-policy", "no-referrer"),
@@ -1631,8 +1649,8 @@ export default Marketing.make(
         }
 
         if (
-          stage === "production" &&
-          isPhotoRead(url.pathname) &&
+          ((stage === "production" && isPhotoRead(url.pathname)) ||
+            url.pathname.startsWith("/api/public/yards/")) &&
           response.headers["cache-control"]
         )
           return response;
@@ -1673,7 +1691,6 @@ export default Marketing.make(
           url.pathname === "/subscribe" ||
           url.pathname.startsWith("/settings") ||
           url.pathname.startsWith("/saved-searches/") ||
-          url.pathname.startsWith("/yard-preview/") ||
           AuthPage.fromPath(url.pathname) !== null;
 
         const isStaticHtml = isHtmlResponse && !isDashboardPath;
