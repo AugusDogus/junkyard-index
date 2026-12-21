@@ -64,6 +64,8 @@ const publicApis = new Set([
   "/api/dashboard/zip",
   "/api/visitor-location",
   "/api/map/location-preference",
+  "/api/yard-os/vin-decode",
+  "/yard-os/manifest.webmanifest",
 ]);
 
 export const isPhotoRead = (path: string) =>
@@ -75,6 +77,8 @@ export const isBuyerRead = (path: string, documents: ReadonlySet<string>) =>
   statusPath(path) !== undefined ||
   isPhotoRead(path) ||
   path === "/search" ||
+  path === "/yard-os" ||
+  path === "/yard-os/demo" ||
   /^\/(?:cars|chains|junkyards|inventory|assets|_astro|for|api\/for|yard-preview|api\/yard-preview)\//u.test(
     path,
   );
