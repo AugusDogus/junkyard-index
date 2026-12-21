@@ -256,7 +256,8 @@ export const TERMINAL_CURSOR_FIXTURES: {
   },
   route34: {
     kind: "wire",
-    terminal: '{"source":"route34","version":1,"phase":"complete"}',
+    terminal:
+      '{"source":"route34","version":1,"scope":"fa3c8a65","phase":"complete","checksum":"0d5ba592"}',
   },
 };
 
