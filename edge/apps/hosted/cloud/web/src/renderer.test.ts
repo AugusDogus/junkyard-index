@@ -549,12 +549,20 @@ test("trial_proof_geo_v1 renders 7-day trial continuity on sign-up on byte 1", a
   expect(controlHtml).toContain("Create Free Account");
 });
 
-test("yard-os demo routes SSR cleanly with and without yard query param", async () => {
+test("yard-os live, invite, and demo routes SSR cleanly", async () => {
   const noApiFetch: DocumentContext["apiFetch"] = async () => new Response(null, { status: 404 });
 
-  const redirectRes = await render("/yard-os", noApiFetch);
-  expect(redirectRes.status).toBe(307);
-  expect(redirectRes.headers.get("location")).toBe("/yard-os/demo");
+  const liveRes = await render("/yard-os", noApiFetch);
+  const liveHtml = await liveRes.text();
+  expect(liveRes.status).toBe(200);
+  expect(liveHtml).toContain("Yard OS");
+  expect(liveHtml).toContain('name="robots" content="noindex, nofollow"');
+
+  const inviteRes = await render("/yard-os/invite/sample-operator-token", noApiFetch);
+  const inviteHtml = await inviteRes.text();
+  expect(inviteRes.status).toBe(200);
+  expect(inviteHtml).toContain("Yard OS Invite");
+  expect(inviteHtml).toContain('name="robots" content="noindex, nofollow"');
 
   const defaultRes = await render("/yard-os/demo", noApiFetch);
   const defaultHtml = await defaultRes.text();

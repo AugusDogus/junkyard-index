@@ -64,7 +64,12 @@ export function formatKilobytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-export async function compressDonorPhoto(file: File): Promise<YardPhoto> {
+export interface CompressedPhotoUpload {
+  readonly blob: Blob;
+  readonly preview: YardPhoto;
+}
+
+export async function compressDonorPhotoForUpload(file: File): Promise<CompressedPhotoUpload> {
   const objectUrl = URL.createObjectURL(file);
 
   try {
@@ -100,15 +105,24 @@ export async function compressDonorPhoto(file: File): Promise<YardPhoto> {
     const sha256 = await sha256Hex(buffer);
 
     return {
-      id: `photo-${sha256.slice(0, 12)}-${Date.now()}`,
-      dataUrl,
-      sha256,
-      originalBytes: Math.max(1, file.size),
-      compressedBytes: Math.max(1, blob.size),
-      width,
-      height,
+      blob,
+      preview: {
+        id: `photo-${sha256.slice(0, 12)}-${Date.now()}`,
+        dataUrl,
+        sha256,
+        originalBytes: Math.max(1, file.size),
+        compressedBytes: Math.max(1, blob.size),
+        width,
+        height,
+      },
     };
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
+}
+
+export async function compressDonorPhoto(file: File): Promise<YardPhoto> {
+  const { preview } = await compressDonorPhotoForUpload(file);
+
+  return preview;
 }
