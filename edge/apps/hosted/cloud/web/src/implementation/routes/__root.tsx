@@ -59,6 +59,7 @@ function Document({ children }: { readonly children: ReactNode }) {
   const returnPath = location.pathname + (query ? "?" + query : "");
   const experimentsJson = JSON.stringify(initialExperiments).replaceAll("<", "\\u003c");
   const affiliateJson = JSON.stringify(initialAffiliate).replaceAll("<", "\\u003c");
+
   const isStandaloneShell =
     location.pathname.startsWith("/yard-preview/") ||
     location.pathname === "/yard-os" ||
