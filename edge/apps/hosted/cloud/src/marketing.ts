@@ -79,6 +79,12 @@ import { statusUnavailable } from "./status/unavailable.ts";
 import { parseYardPreviewSlug } from "./yard-preview/response.ts";
 import { checkMcpEdgeRateLimit } from "./mcp/server.ts";
 import { MCP_ERROR_CODES, jsonRpcError, mcpResponseHeaders } from "./mcp/protocol.ts";
+import {
+  detectAiCrawler,
+  extractMcpTelemetryProbe,
+  recordAiCrawlerHit,
+  recordMcpRequestTelemetry,
+} from "./telemetry/ai-telemetry.ts";
 
 const FetchBinding = Schema.declare(
   (value): value is { readonly fetch: (request: Request) => Promise<Response> } =>
@@ -115,6 +121,8 @@ const routes = new Set([
   "/status",
   "/opengraph-image",
   "/robots.txt",
+  "/llms.txt",
+  "/.well-known/openai-apps-challenge",
   "/sitemap.xml",
   "/favicon.svg",
   "/icon.png",
@@ -520,6 +528,26 @@ const serve = Effect.fnUntraced(function* (
     }
   }
 
+  if (path === "/.well-known/openai-apps-challenge") {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
+    }
+
+    const token = Schema.is(Schema.String)(env.JUNKYARD_OPENAI_APPS_CHALLENGE)
+      ? env.JUNKYARD_OPENAI_APPS_CHALLENGE.trim()
+      : "";
+
+    if (!token) return HttpServerResponse.empty({ status: 404 });
+
+    return HttpServerResponse.text(request.method === "HEAD" ? "" : token, {
+      status: 200,
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "x-robots-tag": "noindex, nofollow",
+      },
+    });
+  }
+
   if (path === "/mcp" || path === "/mcp/") {
     const mcpHeaders = mcpResponseHeaders(request.headers["mcp-protocol-version"]);
 
@@ -537,6 +565,14 @@ const serve = Effect.fnUntraced(function* (
     const edgeLimit = checkMcpEdgeRateLimit(request.headers, yield* Clock.currentTimeMillis);
 
     if (!edgeLimit.allowed) {
+      yield* recordMcpRequestTelemetry({
+        method: "rate_limited",
+        toolName: null,
+        status: 429,
+        rateLimited: true,
+        userAgent: request.headers["user-agent"],
+      }).pipe(Effect.ignore);
+
       return yield* HttpServerResponse.json(
         jsonRpcError(
           null,
@@ -570,6 +606,7 @@ const serve = Effect.fnUntraced(function* (
       );
     }
 
+    const probe = extractMcpTelemetryProbe(new TextDecoder().decode(body.value));
     const forwardHeaders = new Headers();
 
     for (const key of [
@@ -591,7 +628,7 @@ const serve = Effect.fnUntraced(function* (
 
     const mcpUrl = new URL("/mcp", url.origin);
 
-    return serializedResponseToHttp(
+    const apiRes = serializedResponseToHttp(
       yield* api.readInventoryBuffered(
         serializeRequestInit(mcpUrl, {
           method: "POST",
@@ -600,6 +637,16 @@ const serve = Effect.fnUntraced(function* (
         }),
       ),
     );
+
+    yield* recordMcpRequestTelemetry({
+      method: probe.method,
+      toolName: probe.toolName,
+      status: apiRes.status,
+      rateLimited: apiRes.status === 429,
+      userAgent: request.headers["user-agent"],
+    }).pipe(Effect.ignore);
+
+    return apiRes;
   }
 
   if (path.startsWith(photoPrefix) && !path.endsWith("/"))
@@ -1388,6 +1435,10 @@ export default Marketing.make(
       Config.NonEmptyString("JUNKYARD_EBAY_CAMPAIGN_ID"),
     );
 
+    const rawOpenAiChallenge = yield* Config.option(
+      Config.NonEmptyString("JUNKYARD_OPENAI_APPS_CHALLENGE"),
+    );
+
     const ebayCampaignId = Option.isSome(rawAffiliateCampaign)
       ? PartsAffiliate.parseCampaignId(rawAffiliateCampaign.value)
       : null;
@@ -1396,6 +1447,9 @@ export default Marketing.make(
       ...(yield* ingressBindings),
       ...(yield* telemetryBindings),
       ...(ebayCampaignId ? { JUNKYARD_EBAY_CAMPAIGN_ID: ebayCampaignId } : undefined),
+      ...(Option.isSome(rawOpenAiChallenge)
+        ? { JUNKYARD_OPENAI_APPS_CHALLENGE: rawOpenAiChallenge.value }
+        : undefined),
       [oracleKeyName]: yield* oracleKey.pipe(Effect.orDie),
     };
 
@@ -1497,6 +1551,19 @@ export default Marketing.make(
           Effect.tapCause(reportFailure("marketing.fetch")),
           Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
         );
+
+        const aiBot =
+          request.method === "GET" || request.method === "HEAD"
+            ? detectAiCrawler(request.headers["user-agent"])
+            : null;
+
+        if (aiBot) {
+          yield* recordAiCrawlerHit({
+            bot: aiBot,
+            pathname: requestPath,
+            status: response.status,
+          }).pipe(Effect.ignore);
+        }
 
         if (
           stage === "production" &&
