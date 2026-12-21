@@ -2,6 +2,14 @@ import { resolve } from "node:path";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Config, Effect, Option, Redacted } from "effect";
 import { HttpClientRequest } from "effect/http";
+import {
+  CONTAINER_INACTIVITY_TIMEOUT_MS,
+  createContainerSlotLifecycle,
+} from "./container-slot-lifecycle.ts";
+
+const INSTANCE_TYPE = "basic" as const;
+const MAX_INSTANCES = 3;
+const IDLE_SHUTDOWN_MS = 60_000;
 
 export class IngestionContainer extends Cloudflare.Container<IngestionContainer>()(
   "IngestionContainer",
@@ -30,13 +38,14 @@ export class IngestionContainer extends Cloudflare.Container<IngestionContainer>
     return {
       context: repoRoot,
       dockerfile: resolve(repoRoot, "scripts/ingestion-container/Dockerfile"),
-      instanceType: "standard-1" as const,
-      maxInstances: 6,
+      instanceType: INSTANCE_TYPE,
+      maxInstances: MAX_INSTANCES,
       ports: [{ name: "http", port: 8080 }],
       publish: { repository: "junkyard-index-ingestion" },
       env: {
         PORT: "8080",
         SKIP_ENV_VALIDATION: "1",
+        CONTAINER_IDLE_SHUTDOWN_MS: String(IDLE_SHUTDOWN_MS),
         NEXT_PUBLIC_APP_URL: Option.getOrElse(appUrl, () => "https://junkyardindex.com"),
         INGESTION_CONTAINER_SECRET: secret,
         ...(Option.isSome(tursoUrl) ? { TURSO_DATABASE_URL: tursoUrl.value } : undefined),
@@ -79,30 +88,44 @@ export class IngestionContainerRunner extends Cloudflare.DurableObject<Ingestion
   Effect.gen(function* () {
     const container = yield* IngestionContainer;
 
+    const lifecycle = createContainerSlotLifecycle(
+      {
+        running: container.running,
+        destroy: () => container.destroy(),
+        setInactivityTimeout: (durationMs) => container.setInactivityTimeout(durationMs),
+      },
+      CONTAINER_INACTIVITY_TIMEOUT_MS,
+    );
+
     return Effect.succeed({
       runChunk: (body: string, authorization: string) =>
-        Effect.gen(function* () {
-          const { fetch: containerFetch } = yield* container.getTcpPort(8080);
+        lifecycle
+          .trackChunk(
+            Effect.gen(function* () {
+              const { fetch: containerFetch } = yield* container.getTcpPort(8080);
 
-          const response = yield* containerFetch(
-            HttpClientRequest.post("http://container/crawl/chunk").pipe(
-              HttpClientRequest.setHeader("content-type", "application/json"),
-              HttpClientRequest.setHeader("authorization", authorization),
-              HttpClientRequest.bodyText(body),
-            ),
-          );
+              const response = yield* containerFetch(
+                HttpClientRequest.post("http://container/crawl/chunk").pipe(
+                  HttpClientRequest.setHeader("content-type", "application/json"),
+                  HttpClientRequest.setHeader("authorization", authorization),
+                  HttpClientRequest.bodyText(body),
+                ),
+              );
 
-          const text = yield* response.text;
+              const text = yield* response.text;
 
-          return { status: response.status, text };
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.succeed({
-              status: 503,
-              text: `Ingestion container request failed: ${String(cause)}`,
+              return { status: response.status, text };
             }),
+          )
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.succeed({
+                status: 503,
+                text: `Ingestion container request failed: ${String(cause)}`,
+              }),
+            ),
           ),
-        ),
+      stop: () => lifecycle.stop(),
     });
   }).pipe(
     Effect.provide(Cloudflare.Containers.layer(IngestionContainer, { enableInternet: true })),

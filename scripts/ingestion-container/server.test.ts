@@ -13,7 +13,12 @@ import {
 } from "../../src/server/ingestion/provider-chunk-clock";
 import { ProviderFailure } from "../../src/server/ingestion/provider-failure";
 import { ShopifyYardProviderError } from "../../src/server/ingestion/shopify-yard-client";
-import { createIngestionContainerHandler } from "./server";
+import {
+  createIdleShutdownTracker,
+  createIngestionContainerHandler,
+  DEFAULT_IDLE_SHUTDOWN_MS,
+  parseIdleShutdownMs,
+} from "./server";
 
 test("health endpoint advertises all 98 production ingestion sources", async () => {
   const handler = createIngestionContainerHandler({ secret: "test-secret" });
@@ -779,3 +784,83 @@ test.each([
     expect(body.errors[0]).toContain("403 Forbidden");
   },
 );
+
+test("parseIdleShutdownMs defaults to 60s and disables on zero, negative, or invalid values", () => {
+  expect(parseIdleShutdownMs(undefined)).toBe(DEFAULT_IDLE_SHUTDOWN_MS);
+  expect(parseIdleShutdownMs("")).toBe(DEFAULT_IDLE_SHUTDOWN_MS);
+  expect(parseIdleShutdownMs("45000")).toBe(45_000);
+  expect(parseIdleShutdownMs("0")).toBe(0);
+  expect(parseIdleShutdownMs("-100")).toBe(0);
+  expect(parseIdleShutdownMs("nope")).toBe(0);
+});
+
+test("idle shutdown tracker waits for idle duration and never fires while a chunk request is in flight", async () => {
+  let clock = 1_000;
+  let idleCalls = 0;
+  const idleTracker = createIdleShutdownTracker({
+    idleMs: 60_000,
+    now: () => clock,
+    onIdle: () => {
+      idleCalls += 1;
+    },
+  });
+
+  let releaseFetch!: () => void;
+  const fetchGate = new Promise<void>((resolve) => {
+    releaseFetch = resolve;
+  });
+
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    idleTracker,
+    fetcher: (async (cursor: Record<string, unknown>) => {
+      await fetchGate;
+      return {
+        cursor: { ...cursor, done: true },
+        status: "complete",
+        pagesProcessed: 1,
+        vehiclesProcessed: 0,
+        uniqueVehicles: 0,
+        duplicateVehicles: 0,
+        rejectedVehicles: 0,
+        errors: [],
+        vehicles: [],
+        yards: [],
+        observedVins: [],
+      };
+    }) as never,
+  });
+
+  const inFlight = handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ source: "row52", day: "2026-12-21", runId: "idle-1" }),
+    }),
+  );
+
+  // Even after 5 minutes, an in-flight chunk request must suppress idle shutdown.
+  clock += 300_000;
+  expect(idleTracker.checkIdle()).toBe(false);
+  expect(idleCalls).toBe(0);
+
+  releaseFetch();
+  const response = await inFlight;
+  expect(response.status).toBe(200);
+
+  // Just below the 60s window after completion: still active.
+  clock += 59_999;
+  expect(idleTracker.checkIdle()).toBe(false);
+  expect(idleCalls).toBe(0);
+
+  // At 60s idle with zero in-flight requests: triggers once and does not repeat.
+  clock += 1;
+  expect(idleTracker.checkIdle()).toBe(true);
+  expect(idleCalls).toBe(1);
+  clock += 120_000;
+  expect(idleTracker.checkIdle()).toBe(false);
+  expect(idleCalls).toBe(1);
+});

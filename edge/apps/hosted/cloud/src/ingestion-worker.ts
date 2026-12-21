@@ -52,9 +52,10 @@ const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {});
 
 const passCron = "*/5 4-23 * * *";
 const CRON_BATCH_LIMIT = 12;
-const CONTAINER_CONCURRENCY = 4;
+const CONTAINER_CONCURRENCY = 2;
 const SOFT_PASS_DEADLINE_MS = 7 * 60 * 1000;
 const CONTAINER_CHUNK_TIMEOUT = "4 minutes" as const;
+const CONTAINER_STOP_TIMEOUT = "15 seconds" as const;
 
 const LARGE_SOURCES = new Set<IngestionSource>([
   "hollanderstores",
@@ -156,6 +157,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     body: string,
     authorization: string,
   ) => Effect.Effect<{ readonly status: number; readonly text: string }>,
+  stopContainer: (slotName: string) => Effect.Effect<void>,
   saveHandoff: (snapshot: HandoffSnapshot) => Effect.Effect<void>,
   loadPreviousCursor: (source: IngestionSource) => Effect.Effect<unknown>,
   progressStore: ProgressCheckpointStore,
@@ -205,20 +207,24 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     activeLargeInFlight: hasActiveLargeSource({ days, largeSources: LARGE_SOURCES, nowMs }),
   });
 
-  // Partition into fixed container pool lanes (pool-0..pool-3) so warm
-  // containers are reused and sources sharing an upstream backend (e.g.
-  // VinPlus Cloud Run or URG AWS) run serially inside one lane. Solo large
-  // sources run on a dedicated pool-large lane (5th of maxInstances: 6) so
-  // overlapping 5m non-large ticks never contend with a large census container.
+  // Partition into fixed container pool lanes (pool-0..pool-1) so warm
+  // containers are reused within a pass and sources sharing an upstream
+  // backend (e.g. VinPlus Cloud Run or URG AWS) run serially inside one lane.
+  // Solo large sources run on a dedicated pool-large lane (3rd of
+  // maxInstances: 3) so overlapping 5m non-large ticks never contend with a
+  // large census container. Each slot is stopped immediately when its lane
+  // finishes so containers never bill memory or disk while idle.
   const isSoloLarge = batch.length === 1 && batch[0] !== undefined && LARGE_SOURCES.has(batch[0]);
 
   const lanes = partitionPassLanes(batch, CONTAINER_CONCURRENCY);
 
   const laneResults = yield* Effect.forEach(
     lanes,
-    (laneSources, laneIndex) =>
-      Effect.gen(function* () {
-        const slotName = isSoloLarge ? "pool-large" : `pool-${laneIndex}`;
+    (laneSources, laneIndex) => {
+      const slotName = isSoloLarge ? "pool-large" : `pool-${laneIndex}`;
+      let usedContainer = false;
+
+      return Effect.gen(function* () {
         const laneOutcomes: SourceRunOutcome[] = [];
 
         for (const source of laneSources) {
@@ -230,9 +236,11 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
 
           const runner = Option.isSome(baseUrl)
             ? httpChunkRunner(baseUrl.value, secret.value)
-            : containerChunkRunner((body) =>
-                callContainer(slotName, body, containerSecretHeader(secret.value)),
-              );
+            : containerChunkRunner((body) => {
+                usedContainer = true;
+
+                return callContainer(slotName, body, containerSecretHeader(secret.value));
+              });
 
           const runParams: Parameters<typeof runSourceDailyIngestion>[0] = {
             source,
@@ -290,7 +298,12 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
         }
 
         return laneOutcomes;
-      }),
+      }).pipe(
+        Effect.ensuring(
+          Effect.suspend(() => (usedContainer ? stopContainer(slotName) : Effect.void)),
+        ),
+      );
+    },
     { concurrency: CONTAINER_CONCURRENCY },
   );
 
@@ -437,6 +450,30 @@ export default DailyIngestion.make(
           ),
         );
 
+    const stopContainer = (slotName: string) =>
+      containerNamespace
+        .getByName(slotName)
+        .stop()
+        .pipe(
+          Effect.provide(RuntimeContext.phantom),
+          Effect.timeout(CONTAINER_STOP_TIMEOUT),
+          Effect.tap((result) =>
+            Effect.logInfo("Stopped ingestion container slot", {
+              slotName,
+              stopped: result.stopped,
+              reason: result.reason,
+            }),
+          ),
+          Effect.asVoid,
+          Effect.tapCause((cause) =>
+            Effect.logWarning("Failed to stop ingestion container slot after pass", {
+              slotName,
+              cause: Cause.pretty(cause),
+            }),
+          ),
+          Effect.ignore,
+        );
+
     const reportProviderStatus = (source: IngestionSource, state: ProviderReportState) =>
       Effect.gen(function* () {
         const rawProviders = optionalNonEmptyRedacted(yield* betterStackProvidersEnv);
@@ -473,6 +510,7 @@ export default DailyIngestion.make(
           { day, maxSources: CRON_BATCH_LIMIT },
           database,
           callContainer,
+          stopContainer,
           saveHandoff,
           loadPreviousCursor,
           progressStore,
@@ -567,6 +605,7 @@ export default DailyIngestion.make(
             passInput,
             database,
             callContainer,
+            stopContainer,
             saveHandoff,
             loadPreviousCursor,
             progressStore,
