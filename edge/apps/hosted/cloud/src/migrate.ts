@@ -69,6 +69,7 @@ import { addIngestionSourceDayFailedAttempts } from "./migrations/ingestion-sour
 import { seedIPullUPullCaCensusBaseline } from "./migrations/ipullupullca-census-baseline.ts";
 import { seedWellerCensusBaseline } from "./migrations/weller-census-baseline.ts";
 import { seedPicknpullsaCensusBaseline } from "./migrations/picknpullsa-census-baseline.ts";
+import { createDemandIntake } from "./migrations/demand-intake.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -125,6 +126,7 @@ const migrate = PgMigrator.run({
     "51_weller_census_baseline": seedWellerCensusBaseline,
     "52_search_geo_point": indexSearchGeoPoint,
     "53_picknpullsa_census_baseline": seedPicknpullsaCensusBaseline,
+    "54_flipper_vertical_intake": createDemandIntake,
   }),
 });
 
