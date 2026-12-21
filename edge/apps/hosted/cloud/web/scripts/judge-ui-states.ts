@@ -1110,6 +1110,10 @@ async function runCase(
           states: ["CA", "TX"],
           yards: ["Pick Your Part - Victorville", "Wrench-A-Part - Belton"],
           sources: ["pyp", "wrenchapart"],
+          drivetrains: ["AWD", "4WD", "FWD", "RWD"],
+          transmissions: ["Manual", "Automatic"],
+          engines: ["Turbo", "V6", "V8+", "Diesel"],
+          trims: ["EX", "XLT", "GTI"],
         },
       });
     }

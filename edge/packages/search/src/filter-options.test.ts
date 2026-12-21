@@ -17,6 +17,25 @@ test("wire options preserve yard names containing commas and identify each suppo
   };
 
   expect(Schema.decodeUnknownSync(SearchFilterOptions)(options)).toEqual(options);
+  expect(
+    Schema.decodeUnknownSync(SearchFilterOptions)({
+      makes: ["HONDA"],
+      colors: ["Blue"],
+      states: ["CA"],
+      yards: ["Pick-n-Pull, Stockton"],
+      sources: ["row52", "pyp"],
+    }),
+  ).toEqual({
+    makes: ["HONDA"],
+    colors: ["Blue"],
+    states: ["CA"],
+    yards: ["Pick-n-Pull, Stockton"],
+    sources: ["row52", "pyp"],
+    drivetrains: [],
+    transmissions: [],
+    engines: [],
+    trims: [],
+  });
   expect(Schema.is(SearchFilterOptions)({ ...options, sources: ["new-unlisted-id"] })).toBe(false);
   expect(Object.keys(sourceDisplayNames).sort()).toEqual([...IngestionSource.literals].sort());
   expect(sourceDisplayNames.pyp).toBe("LKQ Pick Your Part");
