@@ -4,9 +4,12 @@ import { ConsumerBrand } from "./consumer-brand.ts";
 import { ConsumerModel } from "./consumer-model.ts";
 import { VehicleEngine } from "./vehicle-engine.ts";
 import { VehicleName } from "./vehicle-name.ts";
+import { VehicleSpecs } from "./vehicle-specs.ts";
 import { YardName } from "./yard-name.ts";
 
 const optionalText = Schema.optionalKey(Schema.NullOr(Schema.String));
+const optionalInt = Schema.optionalKey(Schema.NullOr(Schema.Int));
+const optionalBool = Schema.optionalKey(Schema.NullOr(Schema.Boolean));
 
 export const VinDecode = Schema.Struct({
   make: Schema.String,
@@ -17,6 +20,14 @@ export const VinDecode = Schema.Struct({
   series2: optionalText,
   driveType: optionalText,
   electrificationLevel: optionalText,
+  bodyClass: optionalText,
+  displacementL: optionalText,
+  engineCylinders: optionalInt,
+  engineConfiguration: optionalText,
+  fuelType: optionalText,
+  turbo: optionalBool,
+  transmissionStyle: optionalText,
+  transmissionSpeeds: optionalInt,
 });
 
 type SourceVehicle = {
@@ -32,6 +43,7 @@ type SourceVehicle = {
   detailsUrl: string | null;
   trim: string | null;
   engine: string | null;
+  transmission?: string | null;
 };
 
 type PublicationContext = {
@@ -70,6 +82,8 @@ function resolve(
   const sourceModel = row.sourceModel ?? row.model;
   const make = normalizeCanonicalMake(canonical ? sourceMake : row.make);
 
+  const driveType: string | null = null;
+
   const normalized = {
     make,
     model: VehicleName.modelName(make, canonical ? sourceModel : row.model),
@@ -77,6 +91,8 @@ function resolve(
     sourceModel: canonical ? sourceModel : (row.sourceModel ?? null),
     trim: row.trim,
     engine: VehicleEngine.normalize(row.engine),
+    transmission: row.transmission?.trim() || null,
+    driveType,
     locationName: YardName.resolve({
       source: row.source,
       name: row.locationName,
@@ -101,6 +117,9 @@ function resolve(
       sourceModel: sourceModel ? VehicleName.modelName(sourceMake, sourceModel) : sourceModel,
     }),
     trim: row.trim?.trim() || decode.trim,
+    engine: normalized.engine ?? VehicleSpecs.formatDecodedEngine(decode),
+    transmission: normalized.transmission ?? VehicleSpecs.formatDecodedTransmission(decode),
+    driveType: VehicleSpecs.normalizeDrivetrain(decode.driveType),
   };
 }
 

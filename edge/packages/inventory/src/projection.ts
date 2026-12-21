@@ -5,6 +5,7 @@ import { buildAdvancedSearchTokens } from "./search-tokens.ts";
 import { IngestionSource } from "./source.ts";
 import { VehicleEngine } from "./vehicle-engine.ts";
 import { VehicleName } from "./vehicle-name.ts";
+import { VehicleSpecs } from "./vehicle-specs.ts";
 import { VinTokens } from "./vin-tokens.ts";
 import { YardName } from "./yard-name.ts";
 import { YardService } from "./yard-service.ts";
@@ -40,6 +41,7 @@ export const Vehicle = Schema.Struct({
   engine: text,
   trim: text,
   transmission: text,
+  drive_type: Schema.optionalKey(text),
   first_seen_at: Schema.Int,
   first_sighting: Schema.Literals(["arrival", "yard_backfill"]),
   missing_since_at: time,
@@ -77,11 +79,21 @@ export function projectVehicle(row: typeof Vehicle.Type, yard: typeof Yard.Type 
   const arrival = arrivalOf(row);
   const service = YardService.resolve(row.source, row.location_code);
 
+  const engine = VehicleEngine.normalize(row.engine);
+  const drivetrain = VehicleSpecs.normalizeDrivetrain(row.drive_type);
+  const transmissionKind = VehicleSpecs.normalizeTransmissionKind(row.transmission);
+  const engineSpecs = VehicleSpecs.normalizeEngineSpecs({ engine });
+  const trimLower = VehicleSpecs.normalizeTrim(row.trim);
+
   return {
     objectID: row.vin,
     vin: row.vin,
     vinPrefixes: VinTokens.toSearchPrefixes(row.vin),
     vinPositionTokens: VinTokens.toIndexTokens(row.vin),
+    drivetrain,
+    transmissionKind,
+    engineSpecs,
+    trimLower,
     searchTokens: [
       ...buildAdvancedSearchTokens([
         make,
@@ -126,7 +138,7 @@ export function projectVehicle(row: typeof Vehicle.Type, yard: typeof Yard.Type 
     detailsUrl: row.details_url,
     partsUrl: row.parts_url,
     pricesUrl: row.prices_url,
-    engine: VehicleEngine.normalize(row.engine),
+    engine,
     trim: row.trim,
     transmission: row.transmission,
     firstSeenAt: Math.floor(row.first_seen_at / 1000),
