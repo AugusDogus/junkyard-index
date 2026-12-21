@@ -14,6 +14,7 @@ export type DocumentPreloads = {
   readonly searchJson?: string | undefined;
   readonly adminJson?: string | undefined;
   readonly personalInviteJson?: string | undefined;
+  readonly yardPreviewJson?: string | undefined;
 };
 
 type HeldRead = DocumentRead & { dup?: () => HeldRead; [Symbol.dispose]?: () => void };
@@ -22,15 +23,17 @@ const searchBrowsePath = "/api/dashboard/search-browse";
 const searchPagePath = "/api/dashboard/search";
 const adminPath = "/api/dashboard/admin";
 const personalInvitePath = "/api/dashboard/personal-invite";
+const yardPreviewPath = "/api/dashboard/yard-preview";
 
 // SSR can request the parameter-free browse snapshot and, for eligible visits,
-// the edge-preloaded initial search, admin, or personal invite payload for the current request.
+// the edge-preloaded initial search, admin, personal invite, or yard preview payload.
 export function readDocumentApi(
   origin: string,
   read: () => Promise<Response>,
   readSearch?: (search: string) => Promise<Response>,
   readAdmin?: () => Promise<Response>,
   readPersonalInvite?: () => Promise<Response>,
+  readYardPreview?: () => Promise<Response>,
 ): DocumentRead {
   return (input, { method }) => {
     const target = URL.parse(input, origin);
@@ -53,6 +56,9 @@ export function readDocumentApi(
 
     if (target.pathname === personalInvitePath && !target.search && readPersonalInvite)
       return readPersonalInvite();
+
+    if (target.pathname === yardPreviewPath && !target.search && readYardPreview)
+      return readYardPreview();
 
     return Promise.resolve(new Response(null, { status: 404 }));
   };
@@ -163,6 +169,15 @@ export async function renderBufferedDocument(
       ? () =>
           Promise.resolve(
             new Response(preloads.personalInviteJson, {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          )
+      : undefined,
+    preloads.yardPreviewJson !== undefined
+      ? () =>
+          Promise.resolve(
+            new Response(preloads.yardPreviewJson, {
               status: 200,
               headers: { "content-type": "application/json" },
             }),

@@ -25,6 +25,7 @@ import { Account } from "./infrastructure/account-worker.ts";
 import { resolveSearchViewer } from "./dashboard-viewer.ts";
 import { dashboardSearchResponse } from "./dashboard-search.ts";
 import { readYardPage } from "./yard-response.ts";
+import { parseYardPreviewSlug, readYardPreview } from "./yard-preview/response.ts";
 import { ByteSize, Config, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -257,11 +258,13 @@ export default Api.make(
           return HttpServerResponse.empty({ status: 404 });
 
         const yard = read ? YardDetailRoute.parse(proofPath ?? path) : null;
+        const yardPreviewSlug = read ? parseYardPreviewSlug(path, "/internal/yard-preview/") : null;
 
         if (
           !browse &&
           !dashboardSearch &&
           !yard &&
+          !yardPreviewSlug &&
           !yardPhoto &&
           !ready &&
           !searching &&
@@ -283,6 +286,7 @@ export default Api.make(
             dashboardSearch ||
             browse ||
             yard ||
+            yardPreviewSlug ||
             yardPhoto ||
             catalog ||
             slug ||
@@ -368,24 +372,26 @@ export default Api.make(
             Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
           );
 
-        const directory = yard
-          ? readYardPage(
-              proofPath ?? path,
-              yard,
-              proofPath
-                ? "proof"
-                : caller === "marketing" &&
-                    req.headers.accept === "application/vnd.junkyard.yard-head+json"
-                  ? "redirect-metadata"
-                  : "canonical",
-            )
-          : slug
-            ? readLegacyInventory(slug)
-            : catalog === "cars"
-              ? readCarSitemap
-              : catalog
-                ? readDirectorySitemap(catalog)
-                : queryReady;
+        const directory = yardPreviewSlug
+          ? readYardPreview(yardPreviewSlug, url.searchParams)
+          : yard
+            ? readYardPage(
+                proofPath ?? path,
+                yard,
+                proofPath
+                  ? "proof"
+                  : caller === "marketing" &&
+                      req.headers.accept === "application/vnd.junkyard.yard-head+json"
+                    ? "redirect-metadata"
+                    : "canonical",
+              )
+            : slug
+              ? readLegacyInventory(slug)
+              : catalog === "cars"
+                ? readCarSitemap
+                : catalog
+                  ? readDirectorySitemap(catalog)
+                  : queryReady;
 
         const action = browse
           ? readSearchBrowse
