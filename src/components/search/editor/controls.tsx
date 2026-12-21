@@ -95,6 +95,7 @@ const SOURCES = [
   ["standardupic", "Standard Auto Wreckers"],
   ["weller", "Weller Self Serve"],
   ["picknpullsa", "Pick-N-Pull San Antonio"],
+  ["route34", "Route 34 U-PULL-M"],
   ["pyp", "Pick Your Part"],
   ["pullapart", "Pull-A-Part"],
   ["upullitne", "U Pull-It (NE/IA)"],

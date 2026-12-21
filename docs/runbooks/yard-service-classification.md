@@ -547,6 +547,12 @@ The tests compare this census with exported configured yards, including every Ho
 | ------------- | ------------------------------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------- | ---------- |
 | `picknpullsa` | `san-antonio` Pick-N-Pull San Antonio (San Antonio, TX)       | `self_service` | 30-acre self-service auto parts yard at 11795 Applewhite Rd, San Antonio, TX ([yard](https://picknpullsa.com/yard-info))    | high       |
 
+### route34
+
+| Source    | Yard (canonical location code)                      | Type           | Evidence                                                                                                                    | Confidence |
+| --------- | --------------------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `route34` | `auburn` Route 34 U-PULL-M (Auburn, NY)             | `self_service` | Self-service U-Pull auto parts & recycling center at 6983 North Street Road, Auburn, NY ([yard](https://route34upullm.com/)) | high       |
+
 ### pontiac
 
 | Source    | Yard (canonical location code)              | Type           | Evidence                                                                                           | Confidence |

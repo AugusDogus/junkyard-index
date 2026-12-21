@@ -30,6 +30,7 @@ const manualSearchUrls: Partial<Record<IngestionSource, string>> = {
   pickapartva: "https://pickapartva.com/inventory/ANY/ANY/?k=1&id=ANY",
   standardupic: "https://standardautowreckers.com/upic-inventory/",
   picknpullsa: "https://picknpullsa.com/inventory",
+  route34: "https://route34upullm.com/inventory/",
 };
 
 export function listingLink(vehicle: { source: IngestionSource; detailsUrl: string | null }) {

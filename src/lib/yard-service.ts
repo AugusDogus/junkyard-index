@@ -106,6 +106,7 @@ const sourceDefaults: Record<IngestionSource, YardService> = {
   standardupic: selfService, // Evidence: yard-service-classification.md#standardupic
   weller: selfService, // Evidence: yard-service-classification.md#weller
   picknpullsa: selfService, // Evidence: yard-service-classification.md#picknpullsa
+  route34: selfService, // Evidence: yard-service-classification.md#route34
   row52: {
     kind: "unknown",
     reason:

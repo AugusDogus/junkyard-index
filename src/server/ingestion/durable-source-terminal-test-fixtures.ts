@@ -254,6 +254,11 @@ export const TERMINAL_CURSOR_FIXTURES: {
     kind: "wire",
     terminal: '{"source":"picknpullsa","version":1,"phase":"complete"}',
   },
+  route34: {
+    kind: "wire",
+    terminal:
+      '{"source":"route34","version":1,"scope":"fa3c8a65","phase":"complete","checksum":"0d5ba592"}',
+  },
 };
 
 /** Mid-crawl cursors for sources whose initial cursor is not representative. */
