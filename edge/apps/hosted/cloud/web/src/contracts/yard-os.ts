@@ -162,3 +162,297 @@ export const YardOsVinDecodeError = Schema.Struct({
 });
 
 export type YardOsVinDecodeError = typeof YardOsVinDecodeError.Type;
+
+// --- Live Yard OS Contracts (PR #2) ---
+
+export const YardOsRole = Schema.Literals(["owner", "manager", "intake"]);
+
+export type YardOsRole = typeof YardOsRole.Type;
+
+export const YardOsServiceType = Schema.Literals(["self_service", "full_service", "both"]);
+
+export type YardOsServiceType = typeof YardOsServiceType.Type;
+
+export const YardOsYardStatus = Schema.Literals(["draft", "preview", "active", "paused"]);
+
+export type YardOsYardStatus = typeof YardOsYardStatus.Type;
+
+export const YardOsIntakeStatus = Schema.Literals(["on_lot", "crushed", "removed"]);
+
+export type YardOsIntakeStatus = typeof YardOsIntakeStatus.Type;
+
+export const YardOsPersistedDecodeSource = Schema.Literals([
+  "vin_decode_cache",
+  "vpic_live",
+  "manual",
+]);
+
+export type YardOsPersistedDecodeSource = typeof YardOsPersistedDecodeSource.Type;
+
+export const YardOsPhotoContentType = Schema.Literals(["image/jpeg", "image/png", "image/webp"]);
+
+export const YardOsPhotoRef = Schema.Struct({
+  id: Schema.String,
+  sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+  url: Schema.String,
+  contentType: YardOsPhotoContentType,
+  bytes: Schema.Int,
+  width: Schema.NullOr(Schema.Int),
+  height: Schema.NullOr(Schema.Int),
+  sortOrder: Schema.Int,
+});
+
+export type YardOsPhotoRef = typeof YardOsPhotoRef.Type;
+
+export const YardOsPhotoInput = Schema.Struct({
+  sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+  contentType: YardOsPhotoContentType,
+  bytes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4_000_000 })),
+  width: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
+  height: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
+});
+
+export type YardOsPhotoInput = typeof YardOsPhotoInput.Type;
+
+export const YardOsLiveVehicle = Schema.Struct({
+  id: Schema.String,
+  yardId: Schema.String,
+  vin: Schema.String,
+  status: YardOsIntakeStatus,
+  year: Schema.Int,
+  make: Schema.String,
+  model: Schema.String,
+  trim: Schema.NullOr(Schema.String),
+  engine: Schema.NullOr(Schema.String),
+  transmission: Schema.NullOr(Schema.String),
+  driveType: Schema.NullOr(Schema.String),
+  bodyClass: Schema.NullOr(Schema.String),
+  color: Schema.NullOr(Schema.String),
+  stockNumber: Schema.NullOr(Schema.String),
+  section: Schema.NullOr(Schema.String),
+  row: Schema.NullOr(Schema.String),
+  space: Schema.NullOr(Schema.String),
+  conditionNotes: Schema.NullOr(Schema.String),
+  decodeSource: YardOsPersistedDecodeSource,
+  publishedAt: Schema.String,
+  crushedAt: Schema.NullOr(Schema.String),
+  updatedAt: Schema.String,
+  photos: Schema.Array(YardOsPhotoRef),
+});
+
+export type YardOsLiveVehicle = typeof YardOsLiveVehicle.Type;
+
+export const YardOsDemandMake = Schema.Struct({
+  make: Schema.String,
+  count: Schema.Int,
+});
+
+export const YardOsDemandSnapshot = Schema.Struct({
+  buyersWithin50Mi: Schema.Int,
+  buyersWithin100Mi: Schema.Int,
+  activeAlertsWithin50Mi: Schema.Int,
+  activeAlertsWithin100Mi: Schema.Int,
+  topMakes: Schema.Array(YardOsDemandMake),
+  computedAt: Schema.String,
+});
+
+export type YardOsDemandSnapshot = typeof YardOsDemandSnapshot.Type;
+
+export const YardOsMemberSummary = Schema.Struct({
+  id: Schema.String,
+  userId: Schema.String,
+  name: Schema.String,
+  email: Schema.String,
+  role: YardOsRole,
+  status: Schema.Literals(["active", "revoked"]),
+  createdAt: Schema.String,
+});
+
+export type YardOsMemberSummary = typeof YardOsMemberSummary.Type;
+
+export const YardOsInviteSummary = Schema.Struct({
+  id: Schema.String,
+  role: YardOsRole,
+  email: Schema.NullOr(Schema.String),
+  expiresAt: Schema.String,
+  acceptedAt: Schema.NullOr(Schema.String),
+  revokedAt: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+});
+
+export type YardOsInviteSummary = typeof YardOsInviteSummary.Type;
+
+export const YardOsYardProfileSummary = Schema.Struct({
+  id: Schema.String,
+  slug: Schema.String,
+  name: Schema.String,
+  serviceType: YardOsServiceType,
+  address: Schema.NullOr(Schema.String),
+  city: Schema.String,
+  state: Schema.String,
+  postalCode: Schema.NullOr(Schema.String),
+  lat: Schema.NullOr(Schema.Number),
+  lng: Schema.NullOr(Schema.Number),
+  phone: Schema.NullOr(Schema.String),
+  websiteUrl: Schema.NullOr(Schema.String),
+  status: YardOsYardStatus,
+  livePublishingEnabled: Schema.Boolean,
+  sections: Schema.Array(Schema.String),
+  role: YardOsRole,
+});
+
+export type YardOsYardProfileSummary = typeof YardOsYardProfileSummary.Type;
+
+export const YardOsSelectedYard = Schema.Struct({
+  profile: YardOsYardProfileSummary,
+  vehicles: Schema.Array(YardOsLiveVehicle),
+  demand: YardOsDemandSnapshot,
+  members: Schema.Array(YardOsMemberSummary),
+  invites: Schema.Array(YardOsInviteSummary),
+});
+
+export type YardOsSelectedYard = typeof YardOsSelectedYard.Type;
+
+export const YardOsWorkspaceResponse = Schema.Struct({
+  authenticated: Schema.Boolean,
+  isAdmin: Schema.Boolean,
+  user: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      email: Schema.String,
+    }),
+  ),
+  yards: Schema.Array(YardOsYardProfileSummary),
+  selectedYard: Schema.NullOr(YardOsSelectedYard),
+});
+
+export type YardOsWorkspaceResponse = typeof YardOsWorkspaceResponse.Type;
+
+export const YardOsInvitePreviewResponse = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("valid"),
+    yardId: Schema.String,
+    yardName: Schema.String,
+    city: Schema.String,
+    state: Schema.String,
+    role: YardOsRole,
+    expiresAt: Schema.String,
+    authenticated: Schema.Boolean,
+    alreadyMember: Schema.Boolean,
+    emailRestricted: Schema.Boolean,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("invalid"),
+    reason: Schema.String,
+  }),
+]);
+
+export type YardOsInvitePreviewResponse = typeof YardOsInvitePreviewResponse.Type;
+
+export const CreateYardProfileInput = Schema.Struct({
+  slug: Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u)),
+  name: Schema.NonEmptyString,
+  serviceType: YardOsServiceType,
+  address: Schema.NullOr(Schema.String),
+  city: Schema.NonEmptyString,
+  state: Schema.String.check(Schema.isPattern(/^[A-Za-z]{2}$/u)),
+  postalCode: Schema.NullOr(Schema.String),
+  lat: Schema.NullOr(Schema.Finite.check(Schema.isBetween({ minimum: -90, maximum: 90 }))),
+  lng: Schema.NullOr(Schema.Finite.check(Schema.isBetween({ minimum: -180, maximum: 180 }))),
+  phone: Schema.NullOr(Schema.String),
+  websiteUrl: Schema.NullOr(Schema.String),
+  status: YardOsYardStatus,
+  sections: Schema.Array(Schema.NonEmptyString),
+});
+
+export type CreateYardProfileInput = typeof CreateYardProfileInput.Type;
+
+export const CreateYardInviteInput = Schema.Struct({
+  yardId: Schema.NonEmptyString,
+  role: YardOsRole,
+  email: Schema.NullOr(Schema.String),
+  expiresInHours: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 168 })),
+});
+
+export type CreateYardInviteInput = typeof CreateYardInviteInput.Type;
+
+export const CreateYardInviteResponse = Schema.Struct({
+  invite: YardOsInviteSummary,
+  token: Schema.String,
+  invitePath: Schema.String,
+});
+
+export type CreateYardInviteResponse = typeof CreateYardInviteResponse.Type;
+
+export const RevokeYardMemberInput = Schema.Struct({
+  yardId: Schema.NonEmptyString,
+  memberId: Schema.NonEmptyString,
+});
+
+export type RevokeYardMemberInput = typeof RevokeYardMemberInput.Type;
+
+export const RevokeYardInviteInput = Schema.Struct({
+  yardId: Schema.NonEmptyString,
+  inviteId: Schema.NonEmptyString,
+});
+
+export type RevokeYardInviteInput = typeof RevokeYardInviteInput.Type;
+
+export const PublishVehicleInput = Schema.Struct({
+  yardId: Schema.NonEmptyString,
+  vin: Schema.NonEmptyString,
+  year: Schema.Int.check(Schema.isBetween({ minimum: 1886, maximum: 2100 })),
+  make: Schema.NonEmptyString,
+  model: Schema.NonEmptyString,
+  trim: Schema.NullOr(Schema.String),
+  engine: Schema.NullOr(Schema.String),
+  transmission: Schema.NullOr(Schema.String),
+  driveType: Schema.NullOr(Schema.String),
+  bodyClass: Schema.NullOr(Schema.String),
+  color: Schema.NullOr(Schema.String),
+  stockNumber: Schema.NullOr(Schema.String),
+  section: Schema.NullOr(Schema.String),
+  row: Schema.NonEmptyString,
+  space: Schema.NullOr(Schema.String),
+  conditionNotes: Schema.NullOr(Schema.String),
+  decodeSource: YardOsPersistedDecodeSource,
+  clientIdempotencyKey: Schema.NonEmptyString,
+  photos: Schema.Array(YardOsPhotoInput).check(Schema.isMaxLength(4)),
+});
+
+export type PublishVehicleInput = typeof PublishVehicleInput.Type;
+
+export const MoveVehicleRowInput = Schema.Struct({
+  yardId: Schema.NonEmptyString,
+  vehicleId: Schema.NonEmptyString,
+  section: Schema.NullOr(Schema.String),
+  row: Schema.NonEmptyString,
+  space: Schema.NullOr(Schema.String),
+});
+
+export type MoveVehicleRowInput = typeof MoveVehicleRowInput.Type;
+
+export const CrushVehicleInput = Schema.Struct({
+  yardId: Schema.NonEmptyString,
+  vehicleId: Schema.NonEmptyString,
+  reason: Schema.Literals(["crushed", "removed"]),
+});
+
+export type CrushVehicleInput = typeof CrushVehicleInput.Type;
+
+export const RestoreVehicleInput = Schema.Struct({
+  yardId: Schema.NonEmptyString,
+  vehicleId: Schema.NonEmptyString,
+});
+
+export type RestoreVehicleInput = typeof RestoreVehicleInput.Type;
+
+export const UploadedPhotoResponse = Schema.Struct({
+  sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+  contentType: YardOsPhotoContentType,
+  bytes: Schema.Int,
+  url: Schema.String,
+});
+
+export type UploadedPhotoResponse = typeof UploadedPhotoResponse.Type;
