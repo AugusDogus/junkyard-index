@@ -58,6 +58,10 @@ import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { killeenDocumentPath, serveKilleenDocument } from "./infrastructure/killeen-document.ts";
 import { serveYardRedirect } from "./infrastructure/yard-redirect.ts";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
+import {
+  readCachedYardDocument,
+  writeCachedYardDocument,
+} from "./infrastructure/yard-document-cache.ts";
 import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-location.ts";
 import { dashboardAssets, dashboardSite } from "../alchemy.dashboard-assets.ts";
 import { recoverDashboardAsset } from "./infrastructure/read-dashboard-asset.ts";
@@ -1398,27 +1402,68 @@ const serve = Effect.fnUntraced(function* (
   const yard = YardDetailRoute.parse(path);
 
   if (proofPath || yard) {
-    const lookupUrl = new URL(url);
+    const canUseYardCache =
+      stage === "production" &&
+      yard !== null &&
+      !proofPath &&
+      (request.method === "GET" || request.method === "HEAD");
 
-    if (yard) lookupUrl.pathname = yard.path;
+    let cachedModel: typeof YardDocument.Type | null = null;
 
-    const lookup = yield* api.readInventoryBuffered(
-      serializeRequestInit(lookupUrl, {
-        headers: { accept: "application/vnd.junkyard.yard-head+json" },
-      }),
-    );
+    if (canUseYardCache) {
+      const cachedJson = yield* readCachedYardDocument(yard.path);
 
-    if (yard && !proofPath && lookup.status === 308)
-      return yield* serveYardRedirect(serializedResponseToWeb(lookup), assets, url, request.method);
+      if (cachedJson !== null) {
+        const parsed = yield* Effect.try({
+          try: () => JSON.parse(cachedJson),
+          catch: () => new AssetUnavailable(),
+        }).pipe(
+          Effect.flatMap((wire) => Schema.decodeUnknownEffect(YardDocument)(wire)),
+          Effect.option,
+        );
 
-    if (lookup.status === 200) {
-      const wire = yield* Effect.try({
-        try: () => JSON.parse(serializedResponseText(lookup)),
-        catch: () => new AssetUnavailable(),
-      });
+        if (Option.isSome(parsed)) cachedModel = parsed.value;
+      }
+    }
 
-      const model = yield* Schema.decodeUnknownEffect(YardDocument)(wire);
+    let model: typeof YardDocument.Type | null = cachedModel;
 
+    if (model === null) {
+      const lookupUrl = new URL(url);
+
+      if (yard) lookupUrl.pathname = yard.path;
+
+      const lookup = yield* api.readInventoryBuffered(
+        serializeRequestInit(lookupUrl, {
+          headers: { accept: "application/vnd.junkyard.yard-head+json" },
+        }),
+      );
+
+      if (yard && !proofPath && lookup.status === 308)
+        return yield* serveYardRedirect(
+          serializedResponseToWeb(lookup),
+          assets,
+          url,
+          request.method,
+        );
+
+      if (lookup.status === 200) {
+        const lookupText = serializedResponseText(lookup);
+
+        const wire = yield* Effect.try({
+          try: () => JSON.parse(lookupText),
+          catch: () => new AssetUnavailable(),
+        });
+
+        model = yield* Schema.decodeUnknownEffect(YardDocument)(wire);
+
+        if (canUseYardCache) yield* writeCachedYardDocument(yard.path, lookupText);
+      } else if (proofPath || lookup.status !== 404) {
+        return serializedResponseToHttp(lookup);
+      }
+    }
+
+    if (model !== null) {
       const shell = yield* Effect.tryPromise({
         try: async () => {
           const response = await assets.fetch(
@@ -1440,8 +1485,6 @@ const serve = Effect.fnUntraced(function* (
         ? yield* serveKilleenDocument(request.method, proofPath, shell, page, model)
         : HttpServerResponse.html(request.method === "HEAD" ? "" : page);
     }
-
-    if (proofPath || lookup.status !== 404) return serializedResponseToHttp(lookup);
   }
 
   const model = /^\/cars\/([^/]+)\/([^/]+)$/u.exec(path);
