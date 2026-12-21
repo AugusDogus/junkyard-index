@@ -326,7 +326,16 @@ function YardView({ model: p }: { model: Page }) {
         </div>
       </section>
       {v.page === 1 && (
-        <aside className="border-rule-strong bg-paper-3 mt-(--section-gap-s) grid gap-x-8 gap-y-6 border p-6 sm:p-8 lg:grid-cols-12 lg:p-10">
+        <aside
+          className="border-rule-strong bg-paper-3 mt-(--section-gap-s) grid gap-x-8 gap-y-6 border p-6 sm:p-8 lg:grid-cols-12 lg:p-10"
+          data-exp-cta="inline_alert_cta_v1"
+          data-exp-surface="yard_page"
+          data-exp-variant="control"
+          data-exp-subject={p.name ?? ""}
+          data-exp-place={y.headline}
+          data-exp-city={y.city}
+          data-exp-search-href={p.name ? "/search?q=" + encodeURIComponent(p.name) : "/search"}
+        >
           <h2 className="text-section leading-[1.02] font-medium lg:col-span-5">
             Waiting on a specific car?
           </h2>
@@ -339,7 +348,12 @@ function YardView({ model: p }: { model: Page }) {
               . New vehicles usually appear here within a day or two of the yard listing them.
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
-              <a href="/pricing" className={button + " bg-ink text-paper"}>
+              <a
+                href="/pricing"
+                className={button + " bg-ink text-paper"}
+                data-cro-action="see_plans"
+                data-cro-surface="yard_page"
+              >
                 See alert plans
               </a>
               <a

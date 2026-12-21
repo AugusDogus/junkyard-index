@@ -547,6 +547,9 @@ export function GuestSearch({
           queryString={queryString}
           initialPage={matchingInitialPage}
           origin={origin}
+          zipCode={place?.mode === "zip" ? place.zipCode : null}
+          activeFilterCount={activeFilterCount}
+          makeHint={search.facets?.makes?.length === 1 ? (search.facets.makes[0] ?? null) : null}
           signup={signup}
           save={accountSave ?? "/auth/sign-up?returnTo=" + callback}
           allYards={yardTypes.length === 0}

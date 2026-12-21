@@ -197,6 +197,11 @@ const button =
   <div class="mt-(--space-2xl) lg:mt-(--section-gap-s)">
     <aside
       class="border-rule-strong bg-paper-3 grid gap-x-8 gap-y-6 border p-6 sm:p-8 lg:grid-cols-12 lg:p-10"
+      data-exp-cta="inline_alert_cta_v1"
+      data-exp-surface="model_page"
+      data-exp-variant="control"
+      data-exp-subject={name}
+      data-exp-search-href={searchHref}
     >
       <h2 class="text-section leading-[1.02] font-medium lg:col-span-5">
         Waiting on a specific car?
@@ -210,6 +215,8 @@ const button =
           <a
             href="/pricing"
             class={button}
+            data-cro-action="see_plans"
+            data-cro-surface="model_page"
             >See alert plans</a
           ><a
             href={searchHref}

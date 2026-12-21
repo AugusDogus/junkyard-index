@@ -93,9 +93,31 @@ test("buyer telemetry accepts only reviewed, same-origin fields and honors brows
     expect(posts[0]).toContain('"result_count":4');
     expect(posts[0]).toContain('"$process_person_profile":false');
     expect(posts[0]).not.toContain("private-marker");
+
+    expect(
+      (
+        await run(
+          JSON.stringify({
+            documentId,
+            event: "alert_cta_clicked",
+            properties: {
+              surface: "search_zero",
+              cta_action: "start_trial",
+              experiment_id: "inline_alert_cta_v1",
+              variant: "contextual_trial",
+            },
+          }),
+        )
+      ).status,
+    ).toBe(204);
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toContain('"event":"alert_cta_clicked"');
+    expect(posts[1]).toContain('"experiment_id":"inline_alert_cta_v1"');
+    expect(posts[1]).toContain('"variant":"contextual_trial"');
+
     redirectCollector = true;
     expect((await run(data)).status).toBe(502);
-    expect(posts).toHaveLength(2);
+    expect(posts).toHaveLength(3);
 
     // workerd supports manual and follow. Only manual keeps exports on the configured collector.
     expect(outbound.mock.calls.every(([, init]) => init?.redirect === "manual")).toBe(true);

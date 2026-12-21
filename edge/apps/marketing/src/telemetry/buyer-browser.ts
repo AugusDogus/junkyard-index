@@ -2,10 +2,39 @@ import { Option, Schema } from "effect";
 import { holdLandingSubmission, takeLandingSubmission } from "./landing-submission.ts";
 import { BuyerEvent } from "./buyer-events.ts";
 import { permitsAnalytics } from "./analytics-consent.ts";
+import { Experiments } from "./experiments.ts";
 
 const decode = Schema.decodeUnknownOption(BuyerEvent, { onExcessProperty: "error" });
+const UuidV4 = Schema.String.check(Schema.isUUID(4));
+const SESSION_KEY = "junkyard-index:session-id";
+const POSTHOG_HOSTS = new Set(["https://us.i.posthog.com", "https://eu.i.posthog.com"]);
 
-type Route = "/" | "/search";
+const AlertSurface = Schema.Literals(["search_zero", "search_thin", "model_page", "yard_page"]);
+const AlertAction = Schema.Literals(["start_trial", "save_search", "see_plans"]);
+
+const PricingSource = Schema.Literals([
+  "pricing",
+  "home",
+  "search_zero",
+  "search_thin",
+  "model_page",
+  "yard_page",
+  "search_upgrade",
+]);
+
+const PricingLocation = Schema.Literals([
+  "pricing_plan",
+  "bottom_start_free",
+  "bottom_search",
+  "inline_alert",
+  "upgrade_card",
+]);
+
+const PricingTier = Schema.Literals(["free", "lite", "full"]);
+
+type TelemetryRoute = "/" | "/search" | "public" | "app";
+
+let started = false;
 
 function browserFamily(ua: string) {
   if (/\bEdg(?:e|A|iOS)?\//u.test(ua)) return "edge";
@@ -31,20 +60,233 @@ function deviceClass(ua: string, touch: number) {
   return "desktop";
 }
 
-// A fresh anonymous document ID connects readings on this page without an account or a cross-page visitor identifier.
-export function startBuyerTelemetry(token: string, route: Route) {
-  if (!token) return;
+function resolveSessionId(): string {
+  try {
+    const existing = sessionStorage.getItem(SESSION_KEY);
+
+    if (existing && Schema.is(UuidV4)(existing)) return existing;
+
+    const fresh = crypto.randomUUID();
+    sessionStorage.setItem(SESSION_KEY, fresh);
+
+    return fresh;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
+
+function isSensitiveRoute(pathname: string): boolean {
+  return (
+    pathname.startsWith("/auth") ||
+    pathname.startsWith("/settings") ||
+    pathname.startsWith("/admin") ||
+    pathname.startsWith("/subscribe") ||
+    pathname.startsWith("/saved-searches") ||
+    pathname.startsWith("/unsubscribe")
+  );
+}
+
+function enrichWithExperiment(event: BuyerEvent): BuyerEvent {
+  if (event.event === "web_vital") return event;
+
+  if (event.properties.experiment_id && event.properties.variant) return event;
+
+  const primary = Experiments.primaryExperiment(Experiments.readDocumentAssignments());
+
+  const merged = decode({
+    event: event.event,
+    properties: {
+      ...event.properties,
+      experiment_id: event.properties.experiment_id ?? primary.experiment_id,
+      variant: event.properties.variant ?? primary.variant,
+    },
+  });
+
+  return Option.isSome(merged) ? merged.value : event;
+}
+
+function attachDomFunnelObservers(send: (event: BuyerEvent) => void) {
+  const seen = new WeakSet<Element>();
+
+  const observeCta = (element: Element) => {
+    if (seen.has(element)) return;
+
+    const surface = element.getAttribute("data-exp-surface");
+
+    if (!Schema.is(AlertSurface)(surface)) return;
+
+    seen.add(element);
+    send({
+      event: "alert_cta_shown",
+      properties: { surface },
+    });
+  };
+
+  const ctas = Array.from(document.querySelectorAll("[data-exp-cta][data-exp-surface]"));
+
+  if (ctas.length > 0) {
+    if ("IntersectionObserver" in window) {
+      const observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+
+            observeCta(entry.target);
+            observer.unobserve(entry.target);
+          }
+        },
+        { threshold: 0.25 },
+      );
+
+      for (const cta of ctas) observer.observe(cta);
+    } else {
+      for (const cta of ctas) observeCta(cta);
+    }
+  }
+
+  document.addEventListener("click", (event) => {
+    if (!(event.target instanceof Element)) return;
+
+    const actionLink = event.target.closest<HTMLElement>("[data-cro-action][data-cro-surface]");
+
+    if (actionLink) {
+      const action = actionLink.dataset.croAction;
+      const surface = actionLink.dataset.croSurface;
+
+      if (Schema.is(AlertAction)(action) && Schema.is(AlertSurface)(surface)) {
+        send({
+          event: "alert_cta_clicked",
+          properties: { surface, cta_action: action },
+        });
+      }
+    }
+
+    const pricingLink = event.target.closest<HTMLElement>(
+      "[data-pricing-source][data-pricing-location]",
+    );
+
+    if (pricingLink) {
+      const source = pricingLink.dataset.pricingSource;
+      const location = pricingLink.dataset.pricingLocation;
+      const tier = pricingLink.dataset.pricingTier;
+
+      if (Schema.is(PricingSource)(source) && Schema.is(PricingLocation)(location)) {
+        const resolvedTier = Schema.is(PricingTier)(tier) ? tier : "free";
+
+        send({
+          event: "trial_cta_clicked",
+          properties: {
+            source_page: source,
+            tier: resolvedTier,
+            cta_location: location,
+          },
+        });
+      }
+    }
+
+    const affiliateLink = event.target.closest<HTMLElement>(
+      "[data-affiliate-partner][data-affiliate-surface]",
+    );
+
+    if (affiliateLink) {
+      const partner = affiliateLink.dataset.affiliatePartner;
+      const surface = affiliateLink.dataset.affiliateSurface;
+
+      if (partner === "ebay_motors" && Schema.is(AlertSurface)(surface)) {
+        send({
+          event: "affiliate_fallback_clicked",
+          properties: {
+            surface,
+            partner: "ebay_motors",
+            has_vehicle_context: affiliateLink.dataset.affiliateHasVehicle === "true",
+          },
+        });
+      }
+    }
+  });
+}
+
+function startDeferredPostHogSession(token: string, host: string | undefined, sessionId: string) {
+  if (!host || !POSTHOG_HOSTS.has(host) || isSensitiveRoute(window.location.pathname)) return;
+
+  let loaded = false;
+
+  const boot = () => {
+    if (loaded || !permitsAnalytics(token)) return;
+
+    loaded = true;
+    const primary = Experiments.primaryExperiment(Experiments.readDocumentAssignments());
+
+    void import("posthog-js")
+      .then(({ default: posthog }) => {
+        if (!permitsAnalytics(token)) return;
+
+        posthog.init(token, {
+          api_host: host,
+          defaults: "2026-01-30",
+          person_profiles: "identified_only",
+          persistence: "memory",
+          bootstrap: { distinctID: sessionId },
+          autocapture: true,
+          capture_pageview: true,
+          capture_pageleave: true,
+          capture_dead_clicks: true,
+          enable_heatmaps: true,
+          disable_session_recording: false,
+          session_recording: {
+            maskAllInputs: true,
+            maskTextSelector: "[data-ph-mask]",
+          },
+          disable_surveys: true,
+          advanced_disable_flags: true,
+          respect_dnt: true,
+        });
+
+        posthog.register({
+          experiment_id: primary.experiment_id,
+          variant: primary.variant,
+        });
+      })
+      .catch(() => undefined);
+  };
+
+  const triggers = ["pointerdown", "keydown", "touchstart", "scroll"];
+
+  const startOnce = () => {
+    for (const trigger of triggers) window.removeEventListener(trigger, startOnce);
+
+    boot();
+  };
+
+  for (const trigger of triggers)
+    window.addEventListener(trigger, startOnce, { once: true, passive: true });
+
+  const afterLoad = () => window.setTimeout(startOnce, 5000);
+
+  if (document.readyState === "complete") afterLoad();
+  else window.addEventListener("load", afterLoad, { once: true });
+}
+
+// A tab-scoped anonymous session UUID stitches funnel events across pages without cookies or PII.
+export function startBuyerTelemetry(token: string, route: TelemetryRoute, host?: string) {
+  if (!token || started) return;
+
+  started = true;
   const landing = route === "/search" ? takeLandingSubmission(token, Date.now()) : undefined;
 
   if (!permitsAnalytics(token)) return;
-  const documentId = crypto.randomUUID();
 
-  const send = (event: BuyerEvent, id: string = documentId) => {
+  const sessionId = resolveSessionId();
+
+  const send = (event: BuyerEvent, id: string = sessionId) => {
     if (!permitsAnalytics(token)) return;
+
+    const payload = enrichWithExperiment(event);
+
     void fetch("/api/buyer-telemetry", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ documentId: id, ...event }),
+      body: JSON.stringify({ documentId: id, ...payload }),
       keepalive: true,
       credentials: "omit",
       redirect: "error",
@@ -53,8 +295,10 @@ export function startBuyerTelemetry(token: string, route: Route) {
   };
 
   if (landing) send({ event: landing.event, properties: landing.properties }, landing.documentId);
+
   window.addEventListener("analytics:capture", (e) => {
     if (!(e instanceof CustomEvent)) return;
+
     const value = decode(e.detail);
 
     if (Option.isNone(value) || !permitsAnalytics(token)) return;
@@ -62,13 +306,17 @@ export function startBuyerTelemetry(token: string, route: Route) {
     if (
       route === "/" &&
       value.value.event === "landing_search_submitted" &&
-      holdLandingSubmission(token, { ...value.value, documentId, at: Date.now() })
+      holdLandingSubmission(token, { ...value.value, documentId: sessionId, at: Date.now() })
     )
       return;
+
     send(value.value);
   });
 
-  if (Math.random() >= 0.5) return;
+  attachDomFunnelObservers(send);
+  startDeferredPostHogSession(token, host, sessionId);
+
+  if ((route !== "/" && route !== "/search") || Math.random() >= 0.5) return;
 
   const browser = browserFamily(navigator.userAgent),
     device = deviceClass(navigator.userAgent, navigator.maxTouchPoints);

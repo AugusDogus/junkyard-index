@@ -1,4 +1,5 @@
 import { brandFontUrls } from "@junkyard-index/marketing/font-preloads";
+import { Experiments, type ExperimentAssignments } from "@junkyard-index/marketing/experiments";
 import {
   decodeHeaderSlot,
   readAccountHintCookie,
@@ -17,7 +18,13 @@ import {
 import { createIsomorphicFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import type { ReactNode } from "react";
+import { ExperimentsProvider } from "../experiments.tsx";
 import "../../styles.css";
+
+interface RootLoaderData {
+  readonly initialAccount: InitialAccountSlot;
+  readonly initialExperiments: ExperimentAssignments;
+}
 
 const resolveInitialAccount = createIsomorphicFn()
   .server((): InitialAccountSlot => decodeHeaderSlot(getRequestHeader("x-jyi-account-hint")))
@@ -27,12 +34,19 @@ const resolveInitialAccount = createIsomorphicFn()
     return hinted ? { state: "account", account: hinted } : { state: "guest" };
   });
 
+const resolveInitialExperiments = createIsomorphicFn()
+  .server((): ExperimentAssignments =>
+    Experiments.decodeHeader(getRequestHeader("x-jyi-experiments")),
+  )
+  .client((): ExperimentAssignments => Experiments.readDocumentAssignments());
+
 function Document({ children }: { readonly children: ReactNode }) {
   const router = useRouter();
   const location = useRouterState({ select: (state) => state.location });
-  const initialAccount = Route.useLoaderData();
+  const { initialAccount, initialExperiments } = Route.useLoaderData();
   const query = new URLSearchParams(location.searchStr).toString();
   const returnPath = location.pathname + (query ? "?" + query : "");
+  const experimentsJson = JSON.stringify(initialExperiments).replaceAll("<", "\\u003c");
 
   return (
     <html lang="en" suppressHydrationWarning>
@@ -40,24 +54,31 @@ function Document({ children }: { readonly children: ReactNode }) {
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <HeadContent />
+        <script
+          id="jyi-experiments"
+          type="application/json"
+          dangerouslySetInnerHTML={{ __html: experimentsJson }}
+        />
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
       <body className="flex min-h-dvh flex-col">
-        <PublicHeader
-          pathname={location.pathname}
-          returnPath={location.pathname.startsWith("/auth/") ? null : returnPath}
-          initialAccount={initialAccount}
-          onInternalIntent={(href) => {
-            void router.preloadRoute({ to: href });
-          }}
-          onInternalNavigate={(href) => {
-            void router.navigate({ href });
-          }}
-        />
-        <div id="main-content" tabIndex={-1} className="min-h-screen flex-1">
-          {children}
-        </div>
-        <PublicFooter />
+        <ExperimentsProvider value={initialExperiments}>
+          <PublicHeader
+            pathname={location.pathname}
+            returnPath={location.pathname.startsWith("/auth/") ? null : returnPath}
+            initialAccount={initialAccount}
+            onInternalIntent={(href) => {
+              void router.preloadRoute({ to: href });
+            }}
+            onInternalNavigate={(href) => {
+              void router.navigate({ href });
+            }}
+          />
+          <div id="main-content" tabIndex={-1} className="min-h-screen flex-1">
+            {children}
+          </div>
+          <PublicFooter />
+        </ExperimentsProvider>
         <Scripts />
       </body>
     </html>
@@ -65,7 +86,10 @@ function Document({ children }: { readonly children: ReactNode }) {
 }
 
 export const Route = createRootRoute({
-  loader: () => resolveInitialAccount(),
+  loader: (): RootLoaderData => ({
+    initialAccount: resolveInitialAccount(),
+    initialExperiments: resolveInitialExperiments(),
+  }),
   head: () => ({
     links: [
       ...brandFontUrls.map((href) => ({

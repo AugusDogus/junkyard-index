@@ -35,13 +35,6 @@ const totalVehicles = inventory.yards.reduce((sum, yard) => sum + yard.vehicleCo
         <span class="text-foreground font-medium tabular-nums">{totalVehicles.toLocaleString("en-US")}</span> donor vehicles across <span class="text-foreground font-medium tabular-nums">{inventory.yards.length.toLocaleString("en-US")}</span> yards, from LKQ and Pick-n-Pull to the local regionals. Rechecked daily.
       </p>
     </div>
-    <script>
-      import { startBuyerTelemetry } from "../telemetry/buyer-browser.ts";
-
-      const token = import.meta.env.PUBLIC_JUNKYARD_TELEMETRY_TOKEN;
-
-      if (token) startBuyerTelemetry(token, "/");
-    </script>
     <div class="mx-auto mt-7 max-w-xl">
       <HomeSearchHero client:load />
     </div>

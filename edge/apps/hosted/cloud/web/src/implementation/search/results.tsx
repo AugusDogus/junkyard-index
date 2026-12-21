@@ -1,12 +1,17 @@
-import { CloudOff, SearchX } from "lucide-react";
+import { Bell, CloudOff, SearchX } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { Experiments } from "@junkyard-index/marketing/experiments";
 import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { Cause, Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
+import { useExperiments } from "../experiments.tsx";
 import { guestPageAtom, type BuyerPage } from "./guest-page.ts";
 import { PaidCards } from "./paid-cards.tsx";
 import { VehicleCard } from "./vehicle-card.tsx";
+
+const THIN_RESULT_MAX = 5;
+const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{11,17}$/iu;
 
 function ResultsSkeleton() {
   return (
@@ -31,11 +36,100 @@ function ResultsSkeleton() {
   );
 }
 
+function vehicleSubjectPhrase(terms: string, makeHint: string | null): string {
+  const cleaned = terms.trim();
+
+  if (cleaned) {
+    if (VIN_PATTERN.test(cleaned)) return "a matching VIN";
+
+    if (cleaned.length <= 40) return Experiments.indefiniteArticle(cleaned) + " " + cleaned;
+  }
+
+  const make = makeHint?.trim();
+
+  if (make && make.length <= 40) return Experiments.indefiniteArticle(make) + " " + make;
+
+  return "a matching vehicle";
+}
+
+function InlineAlertBanner({
+  surface,
+  vehiclePhrase,
+  zipCode,
+  resultCount,
+  signedIn,
+  isFull,
+  save,
+  onAction,
+}: {
+  readonly surface: "search_zero" | "search_thin";
+  readonly vehiclePhrase: string;
+  readonly zipCode: string | null;
+  readonly resultCount: number;
+  readonly signedIn: boolean;
+  readonly isFull: boolean;
+  readonly save: string;
+  readonly onAction: (action: "start_trial" | "save_search") => void;
+}) {
+  const locationSuffix = zipCode ? " near " + zipCode : " nearby";
+
+  const heading =
+    surface === "search_zero"
+      ? "Notify me when " + vehiclePhrase + " arrives" + locationSuffix
+      : "Only " +
+        resultCount +
+        (resultCount === 1 ? " match" : " matches") +
+        " right now. Notify me when another arrives" +
+        locationSuffix;
+
+  const trialHref = Experiments.trialSignupHref(signedIn);
+
+  return (
+    <aside className="guest-inline-alert" aria-label="Vehicle arrival alerts">
+      <div className="guest-inline-alert-copy">
+        <p className="guest-inline-alert-eyebrow">
+          <Bell aria-hidden="true" />
+          {isFull ? "Daily arrival alerts" : "7-day free trial on Full"}
+        </p>
+        <h3>{heading}</h3>
+        <p>
+          {isFull
+            ? "Save this search to get email or Discord alerts the day a new match hits a yard."
+            : "Get email or Discord alerts the day a new match hits a yard. Cancel anytime during your 7-day free trial."}
+        </p>
+      </div>
+      <div className="guest-inline-alert-actions">
+        {isFull ? (
+          <a className="guest-btn-primary" href={save} onClick={() => onAction("save_search")}>
+            Save search for alerts
+          </a>
+        ) : (
+          <>
+            <a
+              className="guest-btn-primary"
+              href={trialHref}
+              onClick={() => onAction("start_trial")}
+            >
+              Start 7-day free trial
+            </a>
+            <a href={save} onClick={() => onAction("save_search")}>
+              Save this search
+            </a>
+          </>
+        )}
+      </div>
+    </aside>
+  );
+}
+
 export function GuestResults({
   queryString,
   initialPage,
   allYards,
   origin,
+  zipCode = null,
+  activeFilterCount = 0,
+  makeHint = null,
   includeAll,
   includeFullService,
   clear,
@@ -46,6 +140,9 @@ export function GuestResults({
   initialPage?: BuyerPage | null;
   allYards: boolean;
   origin: { lat: number; lng: number } | null;
+  zipCode?: string | null;
+  activeFilterCount?: number;
+  makeHint?: string | null;
   includeAll(): void;
   includeFullService(): void;
   clear(): void;
@@ -55,7 +152,11 @@ export function GuestResults({
   const atom = guestPageAtom(queryString);
   const result = useAtomValue(atom);
   const retry = useAtomRefresh(atom);
-  const lastTracked = useRef("");
+  const experiments = useExperiments();
+  const variant = experiments.inline_alert_cta_v1;
+  const lastLegacyTracked = useRef("");
+  const lastFunnelTracked = useRef("");
+  const lastCtaShown = useRef("");
   const lastPageRef = useRef<BuyerPage | null>(initialPage ?? null);
   const terms = new URLSearchParams(queryString).get("q")?.trim() ?? "";
 
@@ -71,21 +172,121 @@ export function GuestResults({
 
   const updating = AsyncResult.isInitial(result) && !initialPage && lastPageRef.current !== null;
 
-  const reportedCount =
-    AsyncResult.isSuccess(result) && !result.waiting ? result.value.nbHits : undefined;
+  const settledPage =
+    AsyncResult.isSuccess(result) && !result.waiting ? result.value : (initialPage ?? null);
+
+  const reportedCount = settledPage?.nbHits;
+  const reportedViewer = settledPage?.viewer;
+  const reportedExtraFull = settledPage?.extraFullServiceCount ?? 0;
+  const hasLocation = Boolean(origin || zipCode);
+  const hasFilters = activeFilterCount > 0;
 
   useEffect(() => {
-    if (!terms || reportedCount === undefined || lastTracked.current === terms) return;
-    lastTracked.current = terms;
+    if (!terms || reportedCount === undefined || lastLegacyTracked.current === terms) return;
+
+    lastLegacyTracked.current = terms;
     recordBuyerEvent(
       reportedCount === 0
-        ? { event: "search_empty", properties: { query_length: terms.length, result_count: 0 } }
+        ? {
+            event: "search_empty",
+            properties: {
+              query_length: terms.length,
+              result_count: 0,
+              experiment_id: "inline_alert_cta_v1",
+              variant,
+            },
+          }
         : {
             event: "search_completed",
-            properties: { query_length: terms.length, result_count: reportedCount },
+            properties: {
+              query_length: terms.length,
+              result_count: reportedCount,
+              experiment_id: "inline_alert_cta_v1",
+              variant,
+            },
           },
     );
-  }, [terms, reportedCount]);
+  }, [terms, reportedCount, variant]);
+
+  useEffect(() => {
+    if (reportedCount === undefined || !reportedViewer) return;
+
+    const funnelKey = `${queryString}:${reportedCount}:${reportedViewer}`;
+
+    if (lastFunnelTracked.current === funnelKey) return;
+
+    lastFunnelTracked.current = funnelKey;
+
+    recordBuyerEvent({
+      event: "search_performed",
+      properties: {
+        query_length: terms.length,
+        result_count: reportedCount,
+        has_filters: hasFilters,
+        has_location: hasLocation,
+        viewer: reportedViewer,
+        experiment_id: "inline_alert_cta_v1",
+        variant,
+      },
+    });
+
+    if (reportedCount === 0) {
+      recordBuyerEvent({
+        event: "search_zero_results",
+        properties: {
+          query_length: terms.length,
+          has_filters: hasFilters,
+          has_location: hasLocation,
+          extra_full_service_count: reportedExtraFull,
+          viewer: reportedViewer,
+          experiment_id: "inline_alert_cta_v1",
+          variant,
+        },
+      });
+    }
+  }, [
+    queryString,
+    terms.length,
+    reportedCount,
+    reportedViewer,
+    reportedExtraFull,
+    hasFilters,
+    hasLocation,
+    variant,
+  ]);
+
+  const showZeroAlertCta = reportedCount === 0;
+
+  const showThinAlertCta =
+    variant === "contextual_trial" &&
+    reportedCount !== undefined &&
+    reportedCount > 0 &&
+    reportedCount <= THIN_RESULT_MAX &&
+    reportedViewer !== "full";
+
+  useEffect(() => {
+    if (reportedCount === undefined) return;
+
+    const surface = showZeroAlertCta ? "search_zero" : showThinAlertCta ? "search_thin" : null;
+
+    if (!surface) return;
+
+    const ctaKey = `${queryString}:${surface}:${variant}`;
+
+    if (lastCtaShown.current === ctaKey) return;
+
+    lastCtaShown.current = ctaKey;
+    recordBuyerEvent({
+      event: "alert_cta_shown",
+      properties: {
+        surface,
+        result_count: reportedCount,
+        has_location: hasLocation,
+        experiment_id: "inline_alert_cta_v1",
+        variant,
+      },
+    });
+  }, [queryString, reportedCount, showZeroAlertCta, showThinAlertCta, hasLocation, variant]);
 
   if (AsyncResult.isFailure(result)) {
     const problem = Option.getOrUndefined(Cause.findErrorOption(result.cause));
@@ -121,8 +322,39 @@ export function GuestResults({
   if (!resolvedPage) return <ResultsSkeleton />;
 
   const page = resolvedPage;
-
+  const signedIn = page.viewer !== "guest";
+  const isFull = page.viewer === "full";
+  const vehiclePhrase = vehicleSubjectPhrase(terms, makeHint);
   const extra = page.extraFullServiceCount ?? 0;
+
+  function trackAlertClick(
+    surface: "search_zero" | "search_thin",
+    action: "start_trial" | "save_search" | "see_plans",
+  ) {
+    recordBuyerEvent({
+      event: "alert_cta_clicked",
+      properties: {
+        surface,
+        cta_action: action,
+        experiment_id: "inline_alert_cta_v1",
+        variant,
+      },
+    });
+
+    if (action === "start_trial") {
+      recordBuyerEvent({
+        event: "trial_cta_clicked",
+        properties: {
+          source_page: surface,
+          tier: "full",
+          interval: "annual",
+          cta_location: "inline_alert",
+          experiment_id: "inline_alert_cta_v1",
+          variant,
+        },
+      });
+    }
+  }
 
   const fallback =
     extra > 0 && page.nbHits < 3 ? (
@@ -140,34 +372,79 @@ export function GuestResults({
       </section>
     ) : null;
 
-  if (!page.nbHits && fallback) return fallback;
+  if (!page.nbHits && fallback) {
+    return (
+      <>
+        {fallback}
+        {variant === "contextual_trial" && (
+          <InlineAlertBanner
+            surface="search_zero"
+            vehiclePhrase={vehiclePhrase}
+            zipCode={zipCode}
+            resultCount={0}
+            signedIn={signedIn}
+            isFull={isFull}
+            save={save}
+            onAction={(action) => trackAlertClick("search_zero", action)}
+          />
+        )}
+      </>
+    );
+  }
 
   if (!page.nbHits)
     return (
-      <section className="guest-results-empty">
-        <span className="guest-empty-icon" aria-hidden="true">
-          <SearchX />
-        </span>
-        <h2>No vehicles found</h2>
-        <p>No vehicles match this search. Try nearby years or remove a search term.</p>
-        <div className="guest-empty-actions">
-          <button type="button" onClick={clear}>
-            Clear filters
-          </button>
-          {!allYards && (
-            <button type="button" onClick={includeAll}>
-              Include all yards
-            </button>
-          )}
-        </div>
-        <p className="guest-empty-links">
-          <a href={save}>Save this search</a>
-          <a href="/pricing">Get alerts</a>
-          <span>
-            Missing a salvage yard? <a href="/request-yard">Request it</a>
+      <>
+        <section className="guest-results-empty">
+          <span className="guest-empty-icon" aria-hidden="true">
+            <SearchX />
           </span>
-        </p>
-      </section>
+          <h2>No vehicles found</h2>
+          <p>No vehicles match this search. Try nearby years or remove a search term.</p>
+          <div className="guest-empty-actions">
+            <button type="button" onClick={clear}>
+              Clear filters
+            </button>
+            {!allYards && (
+              <button type="button" onClick={includeAll}>
+                Include all yards
+              </button>
+            )}
+          </div>
+          {variant !== "contextual_trial" && (
+            <p className="guest-empty-links">
+              <a href={save} onClick={() => trackAlertClick("search_zero", "save_search")}>
+                Save this search
+              </a>
+              <a href="/pricing" onClick={() => trackAlertClick("search_zero", "see_plans")}>
+                Get alerts
+              </a>
+              <span>
+                Missing a salvage yard? <a href="/request-yard">Request it</a>
+              </span>
+            </p>
+          )}
+          {variant === "contextual_trial" && (
+            <p className="guest-empty-links">
+              <span>
+                Missing a salvage yard? <a href="/request-yard">Request it</a>
+              </span>
+            </p>
+          )}
+        </section>
+        {variant === "contextual_trial" && (
+          <InlineAlertBanner
+            surface="search_zero"
+            vehiclePhrase={vehiclePhrase}
+            zipCode={zipCode}
+            resultCount={0}
+            signedIn={signedIn}
+            isFull={isFull}
+            save={save}
+            onAction={(action) => trackAlertClick("search_zero", action)}
+          />
+        )}
+      </>
     );
 
   const paid = page.viewer === "lite" || page.viewer === "full" ? page.viewer : null;
@@ -214,12 +491,40 @@ export function GuestResults({
               <VehicleCard key={card.objectID} card={card} priority={index < 3} origin={origin} />
             ))}
           </div>
+          {variant === "contextual_trial" && page.nbHits > 0 && page.nbHits <= THIN_RESULT_MAX && (
+            <InlineAlertBanner
+              surface="search_thin"
+              vehiclePhrase={vehiclePhrase}
+              zipCode={zipCode}
+              resultCount={page.nbHits}
+              signedIn={signedIn}
+              isFull={isFull}
+              save={save}
+              onAction={(action) => trackAlertClick("search_thin", action)}
+            />
+          )}
           <p className="guest-summary">
             {capped && "Showing " + visible + " of "}
             {count} vehicles
           </p>
         </>
       )}
+      {paid &&
+        variant === "contextual_trial" &&
+        !isFull &&
+        page.nbHits > 0 &&
+        page.nbHits <= THIN_RESULT_MAX && (
+          <InlineAlertBanner
+            surface="search_thin"
+            vehiclePhrase={vehiclePhrase}
+            zipCode={zipCode}
+            resultCount={page.nbHits}
+            signedIn={signedIn}
+            isFull={isFull}
+            save={save}
+            onAction={(action) => trackAlertClick("search_thin", action)}
+          />
+        )}
       {capped && page.viewer === "unconfirmed" && (
         <aside className="guest-upgrade">
           <h3>Your plan could not be confirmed.</h3>
@@ -242,10 +547,25 @@ export function GuestResults({
             alerts when new matches arrive.
           </p>
           <div className="guest-upgrade-actions">
-            <a className="guest-btn-primary" href="/pricing">
+            <a
+              className="guest-btn-primary"
+              href="/pricing"
+              data-pricing-source="search_upgrade"
+              data-pricing-location="upgrade_card"
+              data-pricing-tier="full"
+            >
               See Pricing
             </a>
-            {page.viewer === "guest" && <a href={signup}>Create Free Account</a>}
+            {page.viewer === "guest" && (
+              <a
+                href={signup}
+                data-pricing-source="search_upgrade"
+                data-pricing-location="upgrade_card"
+                data-pricing-tier="free"
+              >
+                Create Free Account
+              </a>
+            )}
           </div>
         </aside>
       )}

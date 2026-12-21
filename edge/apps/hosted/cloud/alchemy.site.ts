@@ -27,7 +27,9 @@ const siteEnvironment = Effect.gen(function* () {
 
   return {
     PUBLIC_JUNKYARD_TELEMETRY_TOKEN: telemetry?.token ?? "",
+    PUBLIC_JUNKYARD_TELEMETRY_HOST: telemetry?.host ?? "",
     VITE_JUNKYARD_TELEMETRY_TOKEN: telemetry?.token ?? "",
+    VITE_JUNKYARD_TELEMETRY_HOST: telemetry?.host ?? "",
     LANDING_CATALOG_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.landing)),
     CAR_SITEMAP_SHA256: yield* storeMakeBuildInput(JSON.stringify(catalog.carSitemap)),
     MODEL_CATALOG_SHA256: yield* storeMakeBuildInput(catalog.modelCatalog),
