@@ -1,14 +1,55 @@
 import { siteOrigin } from "../../content/site-origin.ts";
 
-export function homeMetadata(yardCount: number) {
-  const count = yardCount.toLocaleString("en-US");
-  const pageTitle = `Search Junkyard Inventory at ${count} Salvage Yards`;
+export const HOME_FAQ_ENTRIES = [
+  {
+    question: "What is Junkyard Index?",
+    answerText:
+      "Junkyard Index brings vehicle listings from multiple salvage yards into one search. Look up a year, make, model, or VIN to find potential donor vehicles, then check the yard listing for details before you visit.",
+  },
+  {
+    question: "Can I search for a specific part?",
+    answerText:
+      "We index vehicles, not individual parts. Search for a vehicle that may have the part you need, then confirm compatibility and availability with the yard. A listed vehicle does not guarantee that a particular part is still on it.",
+  },
+  {
+    question: "Which junkyards are included?",
+    answerText:
+      "We index inventory from sources including LKQ, Row52, and Pull-A-Part. Browse the map and yard directory above, or see every yard by state with its full inventory. If a yard is missing, you can request it.",
+  },
+  {
+    question: "How often is the inventory updated?",
+    answerText:
+      "We refresh inventory daily. How soon a vehicle appears depends on when its yard publishes the listing. Vehicles and parts can be removed between updates, so confirm availability with the yard before making a trip.",
+  },
+  {
+    question: "Is Junkyard Index free to use?",
+    answerText:
+      "Yes. Searches are free and unlimited, and each shows its first 24 results. Lite adds every result, advanced filters and saved searches. Full adds email and Discord alerts. See the plan comparison for details.",
+  },
+  {
+    question: "Can I get an alert when a vehicle arrives?",
+    answerText:
+      "Yes. With the Full plan, save a search and enable email or Discord alerts. We notify you when newly indexed vehicles match it. You can choose which saved searches send alerts and how you receive them.",
+  },
+] as const;
+
+export function homeMetadata(yardCount: number, vehicleCount?: number) {
+  const yards = yardCount.toLocaleString("en-US");
+  const vehicles = vehicleCount && vehicleCount > 0 ? vehicleCount.toLocaleString("en-US") : null;
+
+  const pageTitle = vehicles
+    ? `Junkyard Search: ${vehicles} Vehicles at ${yards} Yards`
+    : `Search Junkyard Inventory at ${yards} Salvage Yards`;
+
+  const description = vehicles
+    ? `Search ${vehicles} live donor vehicles across ${yards} salvage yards, including LKQ Pick Your Part, Pick-n-Pull, and Pull-A-Part. Updated daily with VINs, photos, and arrival alerts.`
+    : `Search live inventory at ${yards} salvage yards, including LKQ Pick Your Part, Pick-n-Pull, and Pull-A-Part. Updated daily, with alerts when a match arrives.`;
 
   return {
     pageTitle,
     socialTitle: pageTitle,
     canonicalPath: "/",
-    description: `Search live inventory at ${count} salvage yards, including LKQ Pick Your Part, Pick-n-Pull, and Pull-A-Part. Updated daily, with alerts when a match arrives.`,
+    description,
   };
 }
 
@@ -37,6 +78,18 @@ export const homeStructuredData = {
         },
         "query-input": "required name=search_term_string",
       },
+    },
+    {
+      "@type": "FAQPage",
+      "@id": siteOrigin + "/#faq",
+      mainEntity: HOME_FAQ_ENTRIES.map((item) => ({
+        "@type": "Question",
+        name: item.question,
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: item.answerText,
+        },
+      })),
     },
   ],
 };

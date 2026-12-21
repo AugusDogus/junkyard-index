@@ -35,6 +35,9 @@ export type ModelYard = ModelPage["yards"][number];
 export const years = (range: { minYear: number; maxYear: number }) =>
   range.minYear === range.maxYear ? String(range.minYear) : range.minYear + " to " + range.maxYear;
 
+const compactYears = (range: { minYear: number; maxYear: number }) =>
+  range.minYear === range.maxYear ? String(range.minYear) : range.minYear + "-" + range.maxYear;
+
 const stale = (at: number | null, now: number) => at !== null && now - at > 36 * 3_600_000;
 
 const oldLabel = (at: number | null, now: number) =>
@@ -56,15 +59,14 @@ export function describeModel(page: ModelPage, now: number) {
 
   const current = yards.filter((y) => y.publishedAt !== null && !stale(y.publishedAt, now)).length;
   const name = model.title;
-  const title = name + " at Junkyards: " + count(model.count) + " in Stock";
+  const yearRange = compactYears(model);
+  const title = `${name} Junkyard Inventory: ${count(model.count)} in Stock (${yearRange})`;
 
   const description =
-    plural(model.count, name + " vehicle", name + " vehicles") +
-    " at " +
+    plural(model.count, `${name} donor vehicle`, `${name} donor vehicles`) +
+    ` (${yearRange}) at ` +
     plural(yards.length, "salvage yard", "salvage yards") +
-    ", model years " +
-    years(model) +
-    ", with the newest arrivals and where each sits in the yard." +
+    ". See newest arrivals, photos, VINs, and yard row numbers." +
     (latest === null ? "" : " Updated " + date(latest) + ".");
 
   return { title, description, latest, current, stale: oldLabel(latest, now) };

@@ -1,6 +1,8 @@
 ---
 import { MakeBoard } from "@junkyard-index/inventory/car-catalog";
 import { Schema } from "effect";
+import { describeCarBoard } from "../../content/directory-metadata.ts";
+import { siteOrigin } from "../../content/site-origin.ts";
 import InventoryLayout from "../../layouts/InventoryLayout.astro";
 
 export function getStaticPaths() {
@@ -19,12 +21,23 @@ interface Props {
 const common = Astro.props.board.filter((row) => row.common);
 const rare = Astro.props.board.filter((row) => !row.common);
 const columnHeads = ["flex", "hidden sm:flex", "hidden lg:flex"];
-const title = "Junkyard Inventory by Make";
-const description = "Every make in the salvage yards we track, with live counts by model and a page listing the yards that have each one.";
+const { title, description } = describeCarBoard(Astro.props.board);
 const crumbs = [{ name: "Home", href: "/" }, { name: "Cars", href: "/cars" }];
 
+const nodes = common.length > 0 ? [{
+  "@type": "ItemList" as const,
+  name: "Vehicle makes at junkyards",
+  numberOfItems: common.length,
+  itemListElement: common.map((make, index) => ({
+    "@type": "ListItem" as const,
+    position: index + 1,
+    name: make.name + " junkyard inventory",
+    url: new URL(make.href, siteOrigin).href,
+  })),
+}] : [];
+
 ---
-<InventoryLayout {title} {description} {crumbs}>
+<InventoryLayout {title} {description} {crumbs} {nodes}>
   <header>
     <h1 class="text-display-s leading-[1.02] font-medium">
       Junkyard inventory by make

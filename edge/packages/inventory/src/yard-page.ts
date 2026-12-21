@@ -48,8 +48,35 @@ function document(
   if (!page) return null;
   const { total } = page;
   const place = yard.city + ", " + yard.state;
+  const days = context.checkedAt === null ? null : Math.floor((now - context.checkedAt) / 86400000);
+
+  const stale = context.checkUnknown
+    ? "Last check unknown"
+    : days !== null && context.checkedAt !== null && now - context.checkedAt > 36 * 3600000
+      ? `Last checked ${days} ${days === 1 ? "day" : "days"} ago`
+      : null;
+
+  const { makes, weekly } = YardListing.display(yard.dormant ? [] : listed, scope, now, catalog);
+  const badgesUntil = stale === null && weekly !== null ? now : null;
+  const headerCount = badgesUntil !== null && weekly !== null && weekly > 0 ? weekly : null;
+
+  const cityTrimmed = yard.city.trim();
+
+  const includesCity =
+    cityTrimmed.length > 0 && yard.headline.toLowerCase().includes(cityTrimmed.toLowerCase());
+
+  const locationSuffix = includesCity ? "" : " | " + place;
   const subject = name ? name + " at " + yard.headline : yard.headline + " Inventory";
-  const title = subject + (route.page === 1 ? "" : ", Page " + route.page) + " | " + place;
+
+  const countBadge =
+    !yard.dormant && route.page === 1 && total > 0
+      ? name
+        ? ` (${count(total)} in Stock)`
+        : ` (${count(total)} ${total === 1 ? "Vehicle" : "Vehicles"})`
+      : "";
+
+  const title =
+    subject + countBadge + (route.page === 1 ? "" : ", Page " + route.page) + locationSuffix;
 
   const range =
     route.page === 1
@@ -61,6 +88,9 @@ function document(
 
   const totalLabel =
     count(total) + " " + (name ? name + " " : "") + (total === 1 ? "vehicle" : "vehicles");
+
+  const weeklyNote =
+    headerCount !== null && route.page === 1 ? ` (${count(headerCount)} new this week)` : "";
 
   const dormantText =
     yard.dormant &&
@@ -75,9 +105,10 @@ function document(
       yard.headline +
       " in " +
       place +
+      weeklyNote +
       (name
-        ? ", with where each one sits in the yard."
-        : ", with the year, make, model, and VIN of each.") +
+        ? ", with model years, VIN, date added, and yard row."
+        : ", with year, make, model, VIN, arrival date, and yard row.") +
       range +
       updatedLabel;
 
@@ -137,14 +168,6 @@ function document(
     ],
   };
 
-  const days = context.checkedAt === null ? null : Math.floor((now - context.checkedAt) / 86400000);
-
-  const stale = context.checkUnknown
-    ? "Last check unknown"
-    : days !== null && context.checkedAt !== null && now - context.checkedAt > 36 * 3600000
-      ? `Last checked ${days} ${days === 1 ? "day" : "days"} ago`
-      : null;
-
   const lastArrival = yard.check?.lastArrivalAt;
 
   const noArrivals =
@@ -152,9 +175,6 @@ function document(
       ? "No new vehicles on the yard's list since " + date(lastArrival)
       : null;
 
-  const { makes, weekly } = YardListing.display(yard.dormant ? [] : listed, scope, now, catalog);
-  const badgesUntil = stale === null && weekly !== null ? now : null;
-  const headerCount = badgesUntil !== null && weekly !== null && weekly > 0 ? weekly : null;
   const searchParams = new URLSearchParams({ "arrivalWindow[]": "7d" });
 
   if (name) searchParams.set("q", name);

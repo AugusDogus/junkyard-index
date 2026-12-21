@@ -21,7 +21,7 @@ const { inventory } = Astro.props;
 const totalVehicles = inventory.yards.reduce((sum, yard) => sum + yard.vehicleCount, 0);
 ---
 <PublicLayout mainClass="flex-1" returnPath="/">
-  <SiteHead slot="head" {...homeMetadata(inventory.yards.length)} />
+  <SiteHead slot="head" {...homeMetadata(inventory.yards.length, totalVehicles)} />
   <script type="application/ld+json" set:html={JSON.stringify(homeStructuredData).replaceAll("<", "\\u003c")} />
   <section class="shell pt-10 pb-10 sm:pt-16 sm:pb-14" aria-labelledby="home-title">
     <div class="mx-auto flex max-w-2xl flex-col items-center gap-4 text-center">

@@ -32,10 +32,14 @@ export function HomeStateIndex({
             Every yard we track, with its full inventory. See{" "}
             <a href="/junkyards" className={inlineLinkClassName}>
               all junkyards
-            </a>{" "}
-            or{" "}
+            </a>
+            ,{" "}
             <a href="/chains" className={inlineLinkClassName}>
               yards by chain
+            </a>
+            , or{" "}
+            <a href="/cars" className={inlineLinkClassName}>
+              cars by make and model
             </a>
             .
           </p>
