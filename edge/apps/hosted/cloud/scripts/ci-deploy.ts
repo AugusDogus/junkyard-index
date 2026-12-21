@@ -93,7 +93,7 @@ function loadDeployEnv(): EnvMap {
   return Schema.decodeUnknownSync(DeployEnv)(env);
 }
 
-function runAlchemy(args: readonly string[], env: NodeJS.ProcessEnv, maxAttempts = 5) {
+function runAlchemy(args: readonly string[], env: NodeJS.ProcessEnv, maxAttempts = 6) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const result = spawnSync("bunx", ["alchemy", ...args], {
       cwd: process.cwd(),
@@ -104,7 +104,7 @@ function runAlchemy(args: readonly string[], env: NodeJS.ProcessEnv, maxAttempts
     if (result.status === 0) return;
 
     if (attempt < maxAttempts) {
-      const waitSeconds = attempt * 15;
+      const waitSeconds = Math.min(attempt * 15, 45);
       process.stderr.write(
         `alchemy ${args.join(" ")} failed on attempt ${attempt}/${maxAttempts} (status ${result.status ?? 1}); retrying in ${waitSeconds}s...\n`,
       );
@@ -133,7 +133,7 @@ function writeGithubOutput(key: string, value: string) {
 }
 
 async function readStackMarketingUrl(databaseUrl: string, stage: string): Promise<string | null> {
-  const sql = new SQL(databaseUrl);
+  const sql = new SQL({ url: databaseUrl, max: 1 });
 
   try {
     const rows = Schema.decodeUnknownSync(StackUrlRow)(
