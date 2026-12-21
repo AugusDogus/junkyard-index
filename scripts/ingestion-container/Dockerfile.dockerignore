@@ -9,3 +9,5 @@ playwright-report
 *.log
 .env
 .env.*
+**/*.test.ts
+**/*-test-fixtures*
