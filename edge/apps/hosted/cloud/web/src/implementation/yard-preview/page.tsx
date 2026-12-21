@@ -443,6 +443,13 @@ function AuditComparisonPanel({
                   <span>Runs on your own custom domain with automatic SSL</span>
                 </li>
               </ul>
+              <a
+                href="/yard-os/demo"
+                className="inline-flex min-h-9 items-center justify-center gap-1.5 border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-700"
+              >
+                <Smartphone aria-hidden="true" className="size-3.5 text-orange-400" />
+                Try 15-second VIN check-in demo
+              </a>
             </div>
           </div>
         )}
@@ -525,7 +532,14 @@ function ClaimSiteModal({
           <span className="text-xs text-slate-500">
             No contracts. Cancel anytime. Keep your domain and DMS.
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href="/yard-os/demo"
+              className="inline-flex min-h-10 items-center gap-1.5 border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100"
+            >
+              <Smartphone aria-hidden="true" className="size-4 text-orange-700" />
+              Try Yard OS demo
+            </a>
             <button
               type="button"
               onClick={onClose}
@@ -1088,6 +1102,14 @@ function YardPreviewExperience({ initialData }: { readonly initialData: YardPrev
               add 15-second phone VIN barcode check-in to publish fresh arrivals and lot rows
               instantly.
             </p>
+            <div className="mt-3 text-xs font-semibold">
+              <a
+                href="/yard-os/demo"
+                className="text-orange-700 underline underline-offset-2 hover:text-orange-800"
+              >
+                Try live phone check-in demo
+              </a>
+            </div>
           </div>
         </section>
       </main>
