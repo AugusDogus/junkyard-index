@@ -23,6 +23,7 @@ const { yards, now, board = false } = Astro.props;
       <li class:list={["break-inside-avoid border-b", board ? "border-board-rule" : "border-rule"]}>
         <a
           href={yard.href}
+          rel="nofollow"
           class:list={[
             "board-step flex items-center justify-between gap-4 px-2 py-3",
             board ? "hover:bg-board-2" : "hover:bg-paper-2",

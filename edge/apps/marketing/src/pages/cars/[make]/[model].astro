@@ -186,7 +186,11 @@ const button =
               stale={yard ? yardLabel(yard, now) : null}
               badgesUntil={yard && !yardLabel(yard, now) ? yard.publishedAt : null}
               yard={
-                yard && { name: yard.name, href: yard.href, place: yard.city + ", " + yard.state }
+                yard && {
+                  name: yard.name,
+                  href: yard.href.replace(/\/make\/.*$/u, ""),
+                  place: yard.city + ", " + yard.state,
+                }
               }
             />
           ))}

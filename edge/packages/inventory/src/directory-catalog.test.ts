@@ -70,3 +70,24 @@ test("resolves legacy inventory codes only to active PYP yards after assigning s
   expect(hubs.some((entry) => entry.path === legacyPypPaths["12"])).toBe(true);
   expect(projectDirectory({ ...fixture, ownerHidden: ["pyp"] }).legacyPypPaths).toEqual({});
 });
+
+test("orders active yard hubs by largest live inventory before dormant pages", () => {
+  const fixture: DirectoryCapture = {
+    ...capture,
+    yards: [yard("small", "Alpha"), yard("large", "Zeta"), yard("empty", "Dormant", 40 * day)],
+    counts: [
+      { source: "pyp", code: "small", make: "Ford", count: 15 },
+      { source: "pyp", code: "large", make: "Ford", count: 400 },
+      { source: "pyp", code: "large", make: "Honda", count: 250 },
+    ],
+  };
+
+  const { hubs } = projectDirectory(fixture);
+
+  expect(hubs.map((entry) => entry.path)).toEqual([
+    "/junkyards/georgia",
+    "/junkyards/georgia/lkq-pick-your-part-zeta-atlanta",
+    "/junkyards/georgia/lkq-pick-your-part-alpha-atlanta",
+    "/junkyards/georgia/lkq-pick-your-part-dormant-atlanta",
+  ]);
+});

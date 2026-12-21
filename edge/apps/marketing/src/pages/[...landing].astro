@@ -19,6 +19,22 @@ export async function getStaticPaths() {
 
 const { inventory } = Astro.props;
 const totalVehicles = inventory.yards.reduce((sum, yard) => sum + yard.vehicleCount, 0);
+
+const topYards = inventory.yards
+  .flatMap((yard) =>
+    yard.path && yard.vehicleCount > 0
+      ? [
+          {
+            name: yard.name,
+            place: `${yard.city}, ${yard.state}`,
+            href: yard.path.href,
+            vehicles: yard.vehicleCount,
+          },
+        ]
+      : [],
+  )
+  .sort((a, b) => b.vehicles - a.vehicles || a.name.localeCompare(b.name))
+  .slice(0, 24);
 ---
 <PublicLayout mainClass="flex-1" returnPath="/">
   <SiteHead slot="head" {...homeMetadata(inventory.yards.length, totalVehicles)} />
@@ -45,6 +61,6 @@ const totalVehicles = inventory.yards.reduce((sum, yard) => sum + yard.vehicleCo
   </section>
   <HomePricing />
   <HomeFaq />
-  <HomeStateIndex regions={inventory.regions} chains={inventory.chains} />
+  <HomeStateIndex regions={inventory.regions} chains={inventory.chains} {topYards} />
   <HomeClosingCta />
 </PublicLayout>

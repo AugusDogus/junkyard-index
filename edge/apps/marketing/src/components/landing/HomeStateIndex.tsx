@@ -13,10 +13,13 @@ const inlineLinkClassName =
 export function HomeStateIndex({
   regions,
   chains,
+  topYards = [],
 }: {
   regions: readonly { name: string; href: string; yards: number }[];
   /** Brands with more than one yard, largest first. */
   chains: readonly { name: string; href: string; yards: number }[];
+  /** Largest active yards by live inventory, for direct homepage crawl paths. */
+  topYards?: readonly { name: string; place: string; href: string; vehicles: number }[];
 }) {
   return (
     <section
@@ -82,6 +85,38 @@ export function HomeStateIndex({
                     <span className="truncate text-sm font-medium">{chain.name} inventory</span>
                     <span className="text-muted-foreground shrink-0 text-xs whitespace-nowrap tabular-nums">
                       {count(chain.yards)} yards
+                    </span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        </div>
+      )}
+      {topYards.length > 0 && (
+        <div className="flex flex-col gap-4">
+          <h3 id="home-top-yards-title" className="text-lg font-semibold tracking-tight sm:text-xl">
+            Largest salvage yards
+          </h3>
+          <Card className="gap-0 p-2">
+            <ul
+              aria-labelledby="home-top-yards-title"
+              className="grid grid-cols-1 gap-0.5 sm:grid-cols-2 lg:grid-cols-3"
+            >
+              {topYards.map((yard) => (
+                <li key={yard.href}>
+                  <a
+                    href={yard.href}
+                    className="hover:bg-muted flex items-center justify-between gap-3 rounded-lg px-3 py-2 transition-colors"
+                  >
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-medium">{yard.name}</span>
+                      <span className="text-muted-foreground block truncate text-xs">
+                        {yard.place}
+                      </span>
+                    </span>
+                    <span className="text-muted-foreground shrink-0 text-xs whitespace-nowrap tabular-nums">
+                      {count(yard.vehicles)} {yard.vehicles === 1 ? "vehicle" : "vehicles"}
                     </span>
                   </a>
                 </li>
