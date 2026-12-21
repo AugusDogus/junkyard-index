@@ -76,6 +76,7 @@ jobs:
           NIGHTMAIL_FROM_EMAIL: ${{ secrets.NIGHTMAIL_FROM_EMAIL }}
           NIGHTMAIL_WEBHOOK_SECRET: ${{ secrets.NIGHTMAIL_WEBHOOK_SECRET }}
           JUNKYARD_EBAY_CAMPAIGN_ID: ${{ secrets.JUNKYARD_EBAY_CAMPAIGN_ID }}
+          JUNKYARD_OPENAI_APPS_CHALLENGE: ${{ secrets.JUNKYARD_OPENAI_APPS_CHALLENGE }}
           DEPLOY_INGESTION: ${{ steps.changes.outputs.ingestion }}
         run: bun run deploy:ci deploy-production
 
