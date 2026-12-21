@@ -70,6 +70,7 @@ jobs:
           NIGHTMAIL_API_KEY: ${{ secrets.NIGHTMAIL_API_KEY }}
           NIGHTMAIL_FROM_EMAIL: ${{ secrets.NIGHTMAIL_FROM_EMAIL }}
           NIGHTMAIL_WEBHOOK_SECRET: ${{ secrets.NIGHTMAIL_WEBHOOK_SECRET }}
+          JUNKYARD_EBAY_CAMPAIGN_ID: ${{ secrets.JUNKYARD_EBAY_CAMPAIGN_ID }}
           DEPLOY_INGESTION: ${{ steps.changes.outputs.ingestion }}
         run: bun run deploy:ci deploy-production
 
