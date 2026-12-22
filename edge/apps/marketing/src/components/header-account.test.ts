@@ -65,6 +65,8 @@ test("edge HTML slot escapes attributes and renders avatar or neutral pending ri
   const pending = renderEdgeAccountSlotHtml({ state: "pending" });
   expect(pending).toContain('data-account-ssr="pending"');
   expect(pending).toContain('aria-busy="true"');
+  expect(pending).toContain('class="relative flex shrink-0 items-center"');
+  expect(pending).not.toContain("inline-flex");
 
   const withAvatar = renderEdgeAccountSlotHtml({
     state: "account",
@@ -76,6 +78,8 @@ test("edge HTML slot escapes attributes and renders avatar or neutral pending ri
   });
 
   expect(withAvatar).toContain('data-account-ssr="hint"');
+  expect(withAvatar).toContain('class="relative flex shrink-0 items-center"');
+  expect(withAvatar).not.toContain("inline-flex");
   expect(withAvatar).toContain('src="https://cdn.discordapp.com/avatars/123/abc.png"');
   expect(withAvatar).toContain("&quot;Boss&quot; &lt;script&gt;");
   expect(withAvatar).not.toContain("<script>");

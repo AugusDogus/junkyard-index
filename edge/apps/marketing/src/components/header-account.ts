@@ -168,10 +168,10 @@ export function renderEdgeAccountSlotHtml(slot: InitialAccountSlot): string | nu
   if (slot.state === "guest") return null;
 
   const buttonClass =
-    "border-rule-strong bg-paper text-ink hover:border-ink focus-visible:outline-focus relative inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid";
+    "border-rule-strong bg-paper text-ink hover:border-ink focus-visible:outline-focus relative flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid";
 
   if (slot.state === "pending") {
-    return `<div class="relative shrink-0" data-account-menu="" data-account-ssr="pending"><button type="button" aria-label="Account menu" aria-haspopup="menu" aria-expanded="false" aria-busy="true" class="${buttonClass}"><span class="bg-paper-2 size-full rounded-full"></span></button></div>`;
+    return `<div class="relative flex shrink-0 items-center" data-account-menu="" data-account-ssr="pending"><button type="button" aria-label="Account menu" aria-haspopup="menu" aria-expanded="false" aria-busy="true" class="${buttonClass}"><span class="bg-paper-2 size-full rounded-full"></span></button></div>`;
   }
 
   const { account } = slot;
@@ -182,7 +182,7 @@ export function renderEdgeAccountSlotHtml(slot: InitialAccountSlot): string | nu
     ? `<img src="${escapeHtmlAttr(account.image)}" alt="${alt}" referrerpolicy="no-referrer" class="size-full rounded-full object-cover" />`
     : `<span>${initials}</span>`;
 
-  return `<div class="relative shrink-0" data-account-menu="" data-account-ssr="hint"><button type="button" aria-label="Account menu" aria-haspopup="menu" aria-expanded="false" class="${buttonClass}">${inner}</button></div>`;
+  return `<div class="relative flex shrink-0 items-center" data-account-menu="" data-account-ssr="hint"><button type="button" aria-label="Account menu" aria-haspopup="menu" aria-expanded="false" class="${buttonClass}">${inner}</button></div>`;
 }
 
 export function readAccountHintCookie(): SessionAccount | null {

@@ -159,14 +159,14 @@ function HeaderAccountSlot({
 
   if (slot.state === "pending") {
     return (
-      <div className="relative shrink-0" data-account-menu="">
+      <div className="relative flex shrink-0 items-center" data-account-menu="">
         <button
           type="button"
           aria-label="Account menu"
           aria-haspopup="menu"
           aria-expanded={false}
           aria-busy="true"
-          className="bg-muted text-foreground relative inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium"
+          className="bg-muted text-foreground relative flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium"
         >
           <span className="bg-muted size-full rounded-full" />
         </button>
@@ -189,14 +189,14 @@ function HeaderAccountSlot({
   const { account } = slot;
 
   return (
-    <div ref={containerRef} className="relative shrink-0" data-account-menu="">
+    <div ref={containerRef} className="relative flex shrink-0 items-center" data-account-menu="">
       <button
         type="button"
         aria-label="Account menu"
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((current) => !current)}
-        className="bg-muted text-foreground hover:ring-foreground/15 focus-visible:ring-ring/50 relative inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium outline-none transition-shadow hover:ring-3 focus-visible:ring-3"
+        className="bg-muted text-foreground hover:ring-foreground/15 focus-visible:ring-ring/50 relative flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium outline-none transition-shadow hover:ring-3 focus-visible:ring-3"
       >
         {account.image && !imageFailed ? (
           <img
@@ -230,7 +230,7 @@ function HeaderAccountSlot({
       {open && (
         <div
           role="menu"
-          className="bg-popover text-popover-foreground absolute right-0 z-50 mt-2 w-60 rounded-lg border p-1 shadow-md"
+          className="bg-popover text-popover-foreground absolute top-full right-0 z-50 mt-2 w-60 rounded-lg border p-1 shadow-md"
         >
           <div className="mb-1 border-b px-2 pt-1.5 pb-2">
             {account.name && (

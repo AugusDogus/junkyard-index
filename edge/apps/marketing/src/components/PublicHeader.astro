@@ -82,7 +82,7 @@ const { returnPath = pathname, activeSection } = Astro.props;
     );
 
     const wrapper = document.createElement("div");
-    wrapper.className = "relative shrink-0";
+    wrapper.className = "relative flex shrink-0 items-center";
     wrapper.dataset.accountMenu = "";
 
     const trigger = document.createElement("button");
@@ -91,7 +91,7 @@ const { returnPath = pathname, activeSection } = Astro.props;
     trigger.setAttribute("aria-haspopup", "menu");
     trigger.setAttribute("aria-expanded", "false");
     trigger.className =
-      "bg-muted text-foreground hover:ring-foreground/15 focus-visible:ring-ring/50 relative inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium outline-none transition-shadow hover:ring-3 focus-visible:ring-3";
+      "bg-muted text-foreground hover:ring-foreground/15 focus-visible:ring-ring/50 relative flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border text-xs font-medium outline-none transition-shadow hover:ring-3 focus-visible:ring-3";
 
     const makeInitials = () => {
       const span = document.createElement("span");
@@ -136,7 +136,7 @@ const { returnPath = pathname, activeSection } = Astro.props;
     menu.setAttribute("role", "menu");
     menu.hidden = true;
     menu.className =
-      "bg-popover text-popover-foreground absolute right-0 z-50 mt-2 w-60 rounded-lg border p-1 shadow-md";
+      "bg-popover text-popover-foreground absolute top-full right-0 z-50 mt-2 w-60 rounded-lg border p-1 shadow-md";
 
     const identity = document.createElement("div");
     identity.className = "mb-1 border-b px-2 pt-1.5 pb-2";
