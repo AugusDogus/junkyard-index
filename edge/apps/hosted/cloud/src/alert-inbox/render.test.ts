@@ -76,14 +76,21 @@ test("only inbox controls receive unsubscribe URLs and hidden yard links are sup
   expect(email.message.text).not.toContain("Headed to the yard?");
 });
 
-test("email digest renders a quiet 1-line nearby bounty footer only when >= 1 open bounty matches", () => {
+test("email digest renders a quiet 1-line nearby bounty footer using net puller payout", () => {
   const alert = make("2026-11-30");
 
   const [zero] = renderInbox("email", [{ id: "1", payload: alert }], [], "group", {
     origin: "https://junkyardindex.com",
     unsubscribeKey: "k".repeat(32),
     accountId: "user-1",
-    nearbyBounties: { count: 0, maxBountyCents: 0, topBounty: null, zip: "60448", radiusMiles: 60 },
+    nearbyBounties: {
+      count: 0,
+      maxBountyCents: 0,
+      maxPullerPayoutCents: 0,
+      topBounty: null,
+      zip: "60448",
+      radiusMiles: 60,
+    },
   });
 
   if (!zero || zero.channel !== "email") throw Error("Expected email.");
@@ -91,6 +98,65 @@ test("email digest renders a quiet 1-line nearby bounty footer only when >= 1 op
   expect(zero.message.text).not.toContain("Headed to the yard?");
 
   const [single] = renderInbox("email", [{ id: "1", payload: alert }], [], "group", {
+    origin: "https://junkyardindex.com",
+    unsubscribeKey: "k".repeat(32),
+    accountId: "user-1",
+    nearbyBounties: {
+      count: 1,
+      maxBountyCents: 10000,
+      maxPullerPayoutCents: 8500,
+      topBounty: {
+        id: "a527b213-5fd6-4e98-85c5-ccc5e72081ca",
+        yearMin: 2006,
+        yearMax: 2006,
+        make: "Subaru",
+        model: "B9 Tribeca",
+        bountyCents: 10000,
+        pullerPayoutCents: 8500,
+      },
+      zip: "18202",
+      radiusMiles: 60,
+    },
+  });
+
+  if (!single || single.channel !== "email") throw Error("Expected email.");
+  expect(single.message.text).toContain(
+    "Headed to the yard? $85 puller payout near you (2006 Subaru B9 Tribeca) · View bounty https://junkyardindex.com/bounties?bounty=a527b213-5fd6-4e98-85c5-ccc5e72081ca&zip=18202&radius=60",
+  );
+  expect(single.message.text).not.toContain("$100");
+  expect(single.message.html.indexOf("Headed to the yard?")).toBeLessThan(
+    single.message.html.indexOf("<hr/>"),
+  );
+
+  const [multiple] = renderInbox("email", [{ id: "1", payload: alert }], [], "group", {
+    origin: "https://junkyardindex.com",
+    unsubscribeKey: "k".repeat(32),
+    accountId: "user-1",
+    nearbyBounties: {
+      count: 2,
+      maxBountyCents: 10000,
+      maxPullerPayoutCents: 8500,
+      topBounty: {
+        id: "64a3c260-812a-4307-894c-eb4a8cf0c429",
+        yearMin: 2000,
+        yearMax: 2005,
+        make: "Ford",
+        model: "Mustang",
+        bountyCents: 10000,
+        pullerPayoutCents: 8500,
+      },
+      zip: "60448",
+      radiusMiles: 60,
+    },
+  });
+
+  if (!multiple || multiple.channel !== "email") throw Error("Expected email.");
+  expect(multiple.message.text).toContain(
+    "Headed to the yard? 2 open pulls near you (up to $85 puller payout) · View bounties https://junkyardindex.com/bounties?zip=60448&radius=60",
+  );
+  expect(multiple.message.text).not.toContain("$100");
+
+  const [legacyFallback] = renderInbox("email", [{ id: "1", payload: alert }], [], "group", {
     origin: "https://junkyardindex.com",
     unsubscribeKey: "k".repeat(32),
     accountId: "user-1",
@@ -110,36 +176,8 @@ test("email digest renders a quiet 1-line nearby bounty footer only when >= 1 op
     },
   });
 
-  if (!single || single.channel !== "email") throw Error("Expected email.");
-  expect(single.message.text).toContain(
-    "Headed to the yard? $100 open pull near you (2006 Subaru B9 Tribeca) · View bounty https://junkyardindex.com/bounties?bounty=a527b213-5fd6-4e98-85c5-ccc5e72081ca&zip=18202&radius=60",
-  );
-  expect(single.message.html.indexOf("Headed to the yard?")).toBeLessThan(
-    single.message.html.indexOf("<hr/>"),
-  );
-
-  const [multiple] = renderInbox("email", [{ id: "1", payload: alert }], [], "group", {
-    origin: "https://junkyardindex.com",
-    unsubscribeKey: "k".repeat(32),
-    accountId: "user-1",
-    nearbyBounties: {
-      count: 2,
-      maxBountyCents: 10000,
-      topBounty: {
-        id: "64a3c260-812a-4307-894c-eb4a8cf0c429",
-        yearMin: 2000,
-        yearMax: 2005,
-        make: "Ford",
-        model: "Mustang",
-        bountyCents: 10000,
-      },
-      zip: "60448",
-      radiusMiles: 60,
-    },
-  });
-
-  if (!multiple || multiple.channel !== "email") throw Error("Expected email.");
-  expect(multiple.message.text).toContain(
-    "Headed to the yard? 2 open pulls near you (up to $100) · View bounties https://junkyardindex.com/bounties?zip=60448&radius=60",
+  if (!legacyFallback || legacyFallback.channel !== "email") throw Error("Expected email.");
+  expect(legacyFallback.message.text).toContain(
+    "Headed to the yard? $100 puller payout near you (2006 Subaru B9 Tribeca) · View bounty",
   );
 });

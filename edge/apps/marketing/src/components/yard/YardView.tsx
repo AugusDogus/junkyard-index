@@ -13,6 +13,8 @@ export interface LocalYardBounty {
   readonly make: string;
   readonly model: string;
   readonly bountyCents: number;
+  readonly platformFeeCents?: number;
+  readonly pullerPayoutCents?: number;
   readonly shippingCents: number;
   readonly matchKind: "on_lot" | "nearby";
   readonly matchingVehiclesCount: number;
@@ -30,13 +32,6 @@ function formatBountyUsd(cents: number): string {
 function LocalBountiesStrip({ bounties }: { readonly bounties: readonly LocalYardBounty[] }) {
   if (bounties.length === 0) return null;
 
-  const topBountyCents = Math.max(...bounties.map((item) => item.bountyCents));
-
-  const heading =
-    bounties.length === 1
-      ? `Earn ${formatBountyUsd(topBountyCents)} pulling a part here`
-      : `Earn up to ${formatBountyUsd(topBountyCents)} pulling parts here`;
-
   return (
     <aside
       aria-labelledby="yard-bounties-title"
@@ -45,9 +40,9 @@ function LocalBountiesStrip({ bounties }: { readonly bounties: readonly LocalYar
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h2
           id="yard-bounties-title"
-          className="text-ink text-base font-medium leading-snug tabular-nums sm:text-lg"
+          className="text-ink text-base font-medium leading-snug sm:text-lg"
         >
-          {heading}
+          Parts requests near this yard
         </h2>
         <a href="/bounties?action=become-puller" className={link + " text-sm"}>
           Become a puller
@@ -59,6 +54,8 @@ function LocalBountiesStrip({ bounties }: { readonly bounties: readonly LocalYar
             bounty.yearMin === bounty.yearMax
               ? String(bounty.yearMin)
               : `${bounty.yearMin}-${bounty.yearMax}`;
+
+          const pullerPayout = bounty.pullerPayoutCents ?? bounty.bountyCents;
 
           const matchNote =
             bounty.matchKind === "on_lot"
@@ -78,10 +75,10 @@ function LocalBountiesStrip({ bounties }: { readonly bounties: readonly LocalYar
                 </p>
                 <p className="text-ink-2 mt-0.5 text-xs tabular-nums sm:text-sm">
                   <span className="text-ink font-medium">
-                    {formatBountyUsd(bounty.bountyCents)}
+                    Puller gets {formatBountyUsd(pullerPayout)}
                   </span>
                   {bounty.shippingCents > 0
-                    ? ` + ${formatBountyUsd(bounty.shippingCents)} shipping`
+                    ? ` · +${formatBountyUsd(bounty.shippingCents)} shipping`
                     : ""}
                   {" · "}
                   {matchNote}
