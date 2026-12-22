@@ -134,9 +134,15 @@ export function pypYardWebsite(
   )
     return null;
   const inventory = /^\/inventory\/([a-z0-9-]+-(\d+))\//.exec(url.pathname);
+  const yardInventory =
+    /^\/yard-inventory\/(?!prices(?:\/|$)|find-parts(?:\/|$)|contact(?:\/|$))([a-zA-Z0-9%-]+)(?:\/|$)/.exec(
+      url.pathname,
+    );
   if (inventory?.[2] === code) url.pathname = `/inventory/${inventory[1]}/`;
-  else if (
-    !/^\/locations\/[a-z]{2}\/[a-z0-9-]+\/[a-z0-9-]+\/$/.test(url.pathname)
+  else if (yardInventory?.[1]) {
+    url.pathname = `/yard-inventory/${yardInventory[1]}`;
+  } else if (
+    !/^\/locations\/[a-z]{2}\/[a-z0-9-]+\/[a-zA-Z0-9%-]+\/?$/.test(url.pathname)
   )
     return null;
   url.hash = "";

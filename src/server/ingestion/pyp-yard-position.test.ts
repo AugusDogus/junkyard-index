@@ -1,10 +1,11 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
-import { decodePypFilterResponse, decodePypLocations } from "./pyp-api";
+import { decodePypLocations, parsePypInventoryPageHtml } from "./pyp-api";
 import { transformPypVehicle } from "./pyp-transform";
 import { toAlgoliaRecord } from "./types";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import { planChangedVehicleUpserts } from "./reconciliation-policy";
-import filterFixture from "./pyp-test-fixtures/riverside-filter.json";
 import locationFixture from "./pyp-test-fixtures/riverside-location.json";
 
 const locations = new Map(
@@ -13,9 +14,17 @@ const locations = new Map(
     location,
   ]),
 );
-const vehicles = decodePypFilterResponse(filterFixture).ResponseData.Vehicles;
+const pageFixture = readFileSync(
+  join(import.meta.dir, "pyp-test-fixtures/riverside-page.html"),
+  "utf8",
+);
+const vehicles = parsePypInventoryPageHtml(pageFixture, {
+  storeCode: "1290",
+  slug: "3760-pyrite-street",
+  pageNumber: 1,
+}).vehicles;
 const positionedVehicle = vehicles.find(
-  (vehicle) => vehicle.Vin === "JHMES96644S020762",
+  (vehicle) => vehicle.vin === "JHMES96644S020762",
 );
 if (!positionedVehicle)
   throw new Error("Riverside fixture omitted the sample VIN");
@@ -73,12 +82,12 @@ test("updates a previously unpositioned vehicle from the bulk fixture through se
 
 test("keeps vehicles whose bulk record has no yard position", () => {
   const vehicle = vehicles.find(
-    (vehicle) => vehicle.Vin === "19UUA56823A028973",
+    (vehicle) => vehicle.vin === "19UUA56823A028973",
   );
   if (!vehicle)
     throw new Error("Riverside fixture omitted the unpositioned VIN");
   expect(transformPypVehicle(vehicle, locations)).toMatchObject({
-    vin: vehicle.Vin,
+    vin: vehicle.vin,
     section: null,
     row: null,
     space: null,
@@ -116,11 +125,11 @@ test.each([
 ])("rejects unusable yard position %j without losing the vehicle", (value) => {
   expect(
     transformPypVehicle(
-      { ...positionedVehicle, Section: value, Row: value, SpaceNumber: value },
+      { ...positionedVehicle, section: value, row: value, space: value },
       locations,
     ),
   ).toMatchObject({
-    vin: positionedVehicle.Vin,
+    vin: positionedVehicle.vin,
     section: null,
     row: null,
     space: null,
@@ -141,9 +150,9 @@ test.each([
     transformPypVehicle(
       {
         ...positionedVehicle,
-        Section: ` ${value} `,
-        Row: ` ${value} `,
-        SpaceNumber: ` ${value} `,
+        section: ` ${value} `,
+        row: ` ${value} `,
+        space: ` ${value} `,
       },
       locations,
     ),

@@ -7,13 +7,13 @@ import { join } from "node:path";
 import * as Sentry from "@sentry/nextjs";
 import { Effect, Scope } from "effect";
 import { API_ENDPOINTS } from "~/lib/constants";
-import type { Location } from "~/lib/types";
 import { crawlTraffic, type CrawlTraffic } from "./crawl-traffic";
 import { PypSessionError } from "./errors";
 import {
-  decodePypFilterResponse,
   decodePypLocations,
-  type PypFilterResponse,
+  parsePypInventoryPageHtml,
+  type PypInventoryPage,
+  type PypLocation,
 } from "./pyp-api";
 import {
   observingPypCalls,
@@ -23,13 +23,20 @@ import {
 } from "./pyp-field-step";
 import { recordPypNativeResponse } from "./pyp-native-observer";
 
+export type PypPageFetchResult =
+  | { readonly kind: "page"; readonly page: PypInventoryPage }
+  | {
+      readonly kind: "not_found";
+      readonly storeCode: string;
+      readonly pageNumber: number;
+    };
+
 export interface PypSession {
-  readonly locations: Location[];
-  fetchFilterPage(
+  readonly locations: readonly PypLocation[];
+  fetchInventoryPage(
     storeCode: string,
     pageNumber: number,
-    pageSize: number,
-  ): Effect.Effect<PypFilterResponse, PypSessionError>;
+  ): Effect.Effect<PypPageFetchResult, PypSessionError>;
 }
 
 const USER_AGENT =
@@ -38,27 +45,77 @@ const STATUS_MARKER = "\n__PYP_HTTP_STATUS__";
 const RETRYABLE_CURL_CODES = new Set([6, 7, 18, 28, 35, 52, 55, 56, 92]);
 const RETRY_DELAYS_MS = [1_000, 2_000] as const;
 
-class RetryablePypRequestError extends Error {}
+export class PypHttpStatusError extends Error {
+  readonly status: number;
+  readonly challenge: boolean;
+  readonly retryAfterMs: number | null;
+
+  constructor(
+    status: number,
+    options: {
+      readonly challenge?: boolean;
+      readonly retryAfterMs?: number | null;
+    } = {},
+  ) {
+    super(
+      `PYP direct HTTP request returned status ${status}${options.challenge ? " (Cloudflare challenge)" : ""}`,
+    );
+    this.name = "PypHttpStatusError";
+    this.status = status;
+    this.challenge = options.challenge === true;
+    this.retryAfterMs = options.retryAfterMs ?? null;
+  }
+}
+
+class RetryablePypRequestError extends Error {
+  readonly httpError: PypHttpStatusError | null;
+
+  constructor(message: string, httpError: PypHttpStatusError | null = null) {
+    super(message);
+    this.name = "RetryablePypRequestError";
+    this.httpError = httpError;
+  }
+}
 
 interface CurlContext {
-  baseUrl: string;
-  cookieFile: string;
+  readonly baseUrl: string;
+  readonly cookieFile: string;
 }
 
-interface CurlResponse {
-  attemptId: string;
-  receivedAt: number;
-  body: Buffer;
-}
+type CurlResponse =
+  | {
+      readonly kind: "ok";
+      readonly attemptId: string;
+      readonly receivedAt: number;
+      readonly body: Buffer;
+    }
+  | {
+      readonly kind: "not_found";
+      readonly attemptId: string;
+      readonly receivedAt: number;
+    };
 
 interface DirectState extends CurlContext {
-  directory: string;
-  csrfToken: string;
-  locations: Location[];
+  readonly directory: string;
+  readonly locations: readonly PypLocation[];
+  readonly locationByCode: ReadonlyMap<string, PypLocation>;
 }
 
 function toError(cause: unknown): Error {
   return cause instanceof Error ? cause : new Error(String(cause));
+}
+
+function parseRetryAfterHeader(raw: string | undefined): number | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds > 0 ? seconds * 1_000 : null;
+  }
+  const timestamp = Date.parse(trimmed);
+  if (!Number.isFinite(timestamp)) return null;
+  const delta = timestamp - Date.now();
+  return delta > 0 ? delta : null;
 }
 
 function curlFailure({ code }: ExecFileException, stderr: string): Error {
@@ -77,6 +134,7 @@ function recordCurlAttempt(
   metadata: string,
   receivedBody: boolean,
   error: ExecFileException | null,
+  passive: boolean,
 ) {
   const target = new URL(url);
   const [code, size, mitigation, retryAfter] = metadata.split("\t");
@@ -96,7 +154,7 @@ function recordCurlAttempt(
     requestBytes,
     status,
     challenge,
-    ...(retryAfter === undefined
+    ...(!passive || retryAfter === undefined
       ? {}
       : {
           retryAfter: /^[\x20-\x7e]{1,96}$/.test(retryAfter)
@@ -116,11 +174,17 @@ function recordCurlAttempt(
   if (status !== null) settle({ kind: "response", status, challenge });
 }
 
+interface RequestOptions {
+  readonly headers: readonly string[];
+  readonly yard?: string;
+  readonly writeCookies?: boolean;
+  readonly allowNotFound?: boolean;
+}
+
 async function requestOnce(
   context: CurlContext,
   path: string,
-  headers: string[],
-  yard?: string,
+  options: RequestOptions,
 ): Promise<CurlResponse> {
   const url = `${context.baseUrl}${path}`;
   const traffic = crawlTraffic.getStore();
@@ -138,13 +202,12 @@ async function requestOnce(
     "--show-error",
     "--cookie",
     context.cookieFile,
-    "--cookie-jar",
-    context.cookieFile,
+    ...(options.writeCookies ? ["--cookie-jar", context.cookieFile] : []),
     "--user-agent",
     USER_AGENT,
-    ...headers.flatMap((header) => ["--header", header]),
+    ...options.headers.flatMap((header) => ["--header", header]),
     "--write-out",
-    `%{stderr}${STATUS_MARKER}%{http_code}${observe ? "\t%{size_request}\t%header{cf-mitigated}" : ""}${passive ? "\t%header{retry-after}" : ""}`,
+    `%{stderr}${STATUS_MARKER}%{http_code}\t%{size_request}\t%header{cf-mitigated}\t%header{retry-after}`,
     url,
   ];
   const { error, body, stderr } = await new Promise<{
@@ -170,36 +233,49 @@ async function requestOnce(
       traffic,
       { attemptId, startedAt, finishedAt: receivedAt },
       url,
-      yard,
+      options.yard,
       metadata,
       body.length > 0,
       error,
+      passive,
     );
   if (error) throw curlFailure(error, diagnostic);
-  const [status] = metadata.split("\t", 1);
-  if (!status || !/^\d{3}$/.test(status))
+  const [statusRaw, , mitigation, retryAfterRaw] = metadata.split("\t");
+  if (!statusRaw || !/^\d{3}$/.test(statusRaw))
     throw new Error("PYP curl response omitted HTTP status");
-  if (status !== "200") {
-    const message = `PYP direct HTTP request returned status ${status}`;
-    throw status === "429" || /^5\d\d$/.test(status)
-      ? new RetryablePypRequestError(message)
-      : new Error(message);
+  const status = Number(statusRaw);
+  const challenge = mitigation?.trim().toLowerCase() === "challenge";
+  const retryAfterMs = parseRetryAfterHeader(retryAfterRaw);
+  if (status === 404 && options.allowNotFound) {
+    return { kind: "not_found", attemptId, receivedAt };
   }
-  return { attemptId, receivedAt, body };
+  if (status !== 200) {
+    const httpError = new PypHttpStatusError(status, {
+      challenge,
+      retryAfterMs,
+    });
+    if (status === 429 || (status >= 500 && status <= 599)) {
+      throw new RetryablePypRequestError(httpError.message, httpError);
+    }
+    throw httpError;
+  }
+  return { kind: "ok", attemptId, receivedAt, body };
 }
 
 async function request(
   context: CurlContext,
   path: string,
-  headers: string[],
-  yard?: string,
+  options: RequestOptions,
 ): Promise<CurlResponse> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await requestOnce(context, path, headers, yard);
+      return await requestOnce(context, path, options);
     } catch (cause) {
       const delay = RETRY_DELAYS_MS[attempt];
       if (!(cause instanceof RetryablePypRequestError) || delay === undefined) {
+        if (cause instanceof RetryablePypRequestError && cause.httpError) {
+          throw cause.httpError;
+        }
         throw cause;
       }
       try {
@@ -218,76 +294,51 @@ async function request(
   }
 }
 
-function readJsonArray(html: string, start: number): string {
-  if (html[start] !== "[") throw new Error("PYP location list is not an array");
-  let depth = 0;
-  let quoted = false;
-  let escaped = false;
-  for (let index = start; index < html.length; index++) {
-    const char = html[index];
-    if (quoted) {
-      if (escaped) escaped = false;
-      else if (char === "\\") escaped = true;
-      else if (char === '"') quoted = false;
-      continue;
-    }
-    if (char === '"') quoted = true;
-    else if (char === "[") depth++;
-    else if (char === "]") {
-      depth--;
-      if (depth === 0) return html.slice(start, index + 1);
-    }
-  }
-  throw new Error("PYP location list did not close");
-}
-
-export function parsePypDirectoryHtml(html: string) {
-  const tokenInput = (html.match(/<input\b[^>]*>/gi) ?? []).find((tag) =>
-    /\bname\s*=\s*["']__RequestVerificationToken["']/i.test(tag),
-  );
-  const csrfToken = tokenInput?.match(/\bvalue\s*=\s*["']([^"']+)["']/i)?.[1];
-  if (!csrfToken) throw new Error("PYP inventory page omitted CSRF token");
-
-  const assignment = /\bvar\s+_locationList\s*=\s*/.exec(html);
-  if (!assignment) throw new Error("PYP inventory page omitted location list");
-  const locationJson = readJsonArray(
-    html,
-    assignment.index + assignment[0].length,
-  );
-  const locations = decodePypLocations(JSON.parse(locationJson));
-  if (locations.length < 20) {
+export function parsePypLocationsJson(jsonText: string): PypLocation[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (cause) {
     throw new Error(
-      `PYP direct inventory page returned ${locations.length} valid locations; expected at least 20`,
+      `PYP locations API returned invalid JSON: ${cause instanceof Error ? cause.message : String(cause)}`,
     );
   }
-  return { csrfToken, locations, locationJson };
+  const locations = decodePypLocations(parsed);
+  if (locations.length < 20) {
+    throw new Error(
+      `PYP locations API returned ${locations.length} valid locations; expected at least 20`,
+    );
+  }
+  return locations;
 }
 
-async function loadDirectory(context: CurlContext): Promise<{
-  csrfToken: string;
-  locations: Location[];
-}> {
+async function loadDirectory(
+  context: CurlContext,
+): Promise<readonly PypLocation[]> {
   await rm(context.cookieFile, { force: true });
-  const response = await request(context, API_ENDPOINTS.LOCATION_PAGE, [
-    "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-    "Accept-Language: en-US,en;q=0.9",
-    `Referer: ${context.baseUrl}/`,
-  ]);
-  const { csrfToken, locations, locationJson } = parsePypDirectoryHtml(
-    response.body.toString("utf8"),
-  );
+  const response = await request(context, API_ENDPOINTS.PYP_LOCATIONS_API, {
+    headers: [
+      "Accept: application/json",
+      "Accept-Language: en-US,en;q=0.9",
+      `Referer: ${context.baseUrl}/locations`,
+    ],
+    writeCookies: true,
+  });
+  if (response.kind !== "ok") {
+    throw new Error("PYP locations API returned HTTP 404");
+  }
+  const jsonText = response.body.toString("utf8");
+  const locations = parsePypLocationsJson(jsonText);
   await recordPypNativeResponse(() => {
-    // Only a lossless decode reproduces the native array bytes. The new
-    // allocation deliberately keeps the HTML and session token inaccessible.
     if (!isUtf8(response.body)) throw new Error("PYP directory is not UTF-8");
     return {
       kind: "directory",
       attemptId: response.attemptId,
       receivedAt: response.receivedAt,
-      body: new TextEncoder().encode(locationJson),
+      body: new Uint8Array(response.body),
     };
   });
-  return { csrfToken, locations };
+  return locations;
 }
 
 async function openDirectState(options: {
@@ -295,13 +346,16 @@ async function openDirectState(options: {
   temporaryRoot: string;
 }): Promise<DirectState> {
   const directory = await mkdtemp(join(options.temporaryRoot, "pyp-direct-"));
-  const context = {
+  const context: CurlContext = {
     baseUrl: options.baseUrl,
     cookieFile: join(directory, "cookies.txt"),
   };
   try {
-    const directoryData = await loadDirectory(context);
-    return { directory, ...context, ...directoryData };
+    const locations = await loadDirectory(context);
+    const locationByCode = new Map(
+      locations.map((location) => [location.locationCode, location] as const),
+    );
+    return { directory, ...context, locations, locationByCode };
   } catch (cause) {
     await rm(directory, { recursive: true, force: true });
     throw cause;
@@ -309,44 +363,46 @@ async function openDirectState(options: {
 }
 
 function directSession(state: DirectState): PypSession {
-  const fetchFilterPage = (
-    storeCode: string,
-    pageNumber: number,
-    pageSize: number,
-  ) =>
+  const fetchInventoryPage = (storeCode: string, pageNumber: number) =>
     Effect.tryPromise({
-      try: async (): Promise<PypFilterResponse> => {
-        const query = new URLSearchParams({
-          store: storeCode,
-          filter: "",
-          page: String(pageNumber),
-          pageSize: String(pageSize),
-        });
-        const response = await request(
-          state,
-          `${API_ENDPOINTS.PYP_FILTER_INVENTORY}?${query}`,
-          [
-            "Accept: application/json",
+      try: async (): Promise<PypPageFetchResult> => {
+        const location = state.locationByCode.get(storeCode);
+        if (!location) {
+          throw new Error(
+            `PYP store ${storeCode} is not in the loaded directory`,
+          );
+        }
+        const oneBasedPage = pageNumber + 1;
+        const path = `${API_ENDPOINTS.PYP_YARD_INVENTORY}/${location.encodedSlug}?page=${oneBasedPage}`;
+        const response = await request(state, path, {
+          headers: [
+            "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
             "Accept-Language: en-US,en;q=0.9",
-            `Referer: ${state.baseUrl}${API_ENDPOINTS.LOCATION_PAGE}`,
-            "X-Requested-With: XMLHttpRequest",
-            `RequestVerificationToken: ${state.csrfToken}`,
+            `Referer: ${state.baseUrl}${API_ENDPOINTS.PYP_YARD_INVENTORY}/${location.encodedSlug}`,
           ],
-          /^[a-zA-Z0-9_-]{1,128}$/.test(storeCode) ? storeCode : undefined,
-        );
-        const parsed = decodePypFilterResponse(
-          JSON.parse(response.body.toString("utf8")),
-        );
-        if (parsed.Success)
-          await recordPypNativeResponse(() => ({
-            attemptId: response.attemptId,
-            receivedAt: response.receivedAt,
-            body: new Uint8Array(response.body),
-            kind: "page",
-            yard: storeCode,
-            page: pageNumber,
-          }));
-        return parsed;
+          yard: /^[a-zA-Z0-9_-]{1,128}$/.test(storeCode)
+            ? storeCode
+            : undefined,
+          // Speculative lookahead pages after page 1 may land past the final page (HTTP 404).
+          allowNotFound: pageNumber > 0,
+        });
+        if (response.kind === "not_found") {
+          return { kind: "not_found", storeCode, pageNumber };
+        }
+        const page = parsePypInventoryPageHtml(response.body.toString("utf8"), {
+          storeCode,
+          slug: location.slug,
+          pageNumber: oneBasedPage,
+        });
+        await recordPypNativeResponse(() => ({
+          attemptId: response.attemptId,
+          receivedAt: response.receivedAt,
+          body: new Uint8Array(response.body),
+          kind: "page",
+          yard: storeCode,
+          page: pageNumber,
+        }));
+        return { kind: "page", page };
       },
       catch: (cause) => new PypSessionError({ phase: "fetch", cause }),
     });
@@ -355,7 +411,7 @@ function directSession(state: DirectState): PypSession {
     get locations() {
       return state.locations;
     },
-    fetchFilterPage,
+    fetchInventoryPage,
   };
 }
 

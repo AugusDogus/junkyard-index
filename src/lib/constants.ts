@@ -40,9 +40,8 @@ export const SEARCH_CONFIG = {
 // API endpoints
 export const API_ENDPOINTS = {
   PYP_BASE: "https://www.pyp.com",
-  VEHICLE_INVENTORY:
-    "/DesktopModules/pyp_vehicleInventory/getVehicleInventory.aspx",
-  LOCATION_PAGE: "/inventory/",
+  PYP_LOCATIONS_API: "/api/locations",
+  PYP_YARD_INVENTORY: "/yard-inventory",
   PULLAPART_WEB: "https://www.pullapart.com",
   UPULLANDPAY_WEB: "https://www.upullandpay.com",
   PULLAPART_INVENTORY_BASE: "https://inventoryservice.pullapart.com",
@@ -51,7 +50,6 @@ export const API_ENDPOINTS = {
     "https://externalinterchangeservice.pullapart.com",
   ROW52_BASE: "https://api.row52.com",
   ROW52_WEB: "https://row52.com",
-  PYP_FILTER_INVENTORY: "/DesktopModules/pyp_api/api/Inventory/Filter",
   ROW52_VEHICLES: "/odata/Vehicles",
   ROW52_MAKES: "/odata/Makes",
   ROW52_MODELS: "/odata/Models",

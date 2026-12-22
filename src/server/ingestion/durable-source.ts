@@ -194,7 +194,7 @@ export const DURABLE_SOURCE_DEFINITIONS: DurableSourceRegistry = {
       storeIndex: 0,
       page: 0,
     },
-    maxPagesPerChunk: 30,
+    maxPagesPerChunk: 100,
     terminal: {
       kind: "cursor",
       isTerminal: (cursor) =>

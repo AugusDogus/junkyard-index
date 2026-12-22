@@ -34,7 +34,8 @@ function website(raw: string | null): string | null {
 
   if (
     sharedHosts.has(host) &&
-    (url.pathname === "/" || /^\/(locations|inventory|search-inventory)\/?$/.test(url.pathname))
+    (url.pathname === "/" ||
+      /^\/(locations|inventory|yard-inventory|search-inventory)\/?$/.test(url.pathname))
   )
     return null;
   url.hash = "";
@@ -244,8 +245,15 @@ export function pypYardWebsite(raw: string | null | undefined, code: string): st
     return null;
   const inventory = /^\/inventory\/([a-z0-9-]+-(\d+))\//.exec(url.pathname);
 
+  const yardInventory =
+    /^\/yard-inventory\/(?!prices(?:\/|$)|find-parts(?:\/|$)|contact(?:\/|$))([a-zA-Z0-9%-]+)(?:\/|$)/.exec(
+      url.pathname,
+    );
+
   if (inventory?.[2] === code) url.pathname = `/inventory/${inventory[1]}/`;
-  else if (!/^\/locations\/[a-z]{2}\/[a-z0-9-]+\/[a-z0-9-]+\/$/.test(url.pathname)) return null;
+  else if (yardInventory?.[1]) url.pathname = `/yard-inventory/${yardInventory[1]}`;
+  else if (!/^\/locations\/[a-z]{2}\/[a-z0-9-]+\/[a-zA-Z0-9%-]+\/?$/.test(url.pathname))
+    return null;
   url.hash = "";
   url.search = "";
 

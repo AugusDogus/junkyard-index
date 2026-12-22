@@ -11,6 +11,27 @@ test("accepts published relative PYP store pages and derives matching yard inven
     "https://www.pyp.com/locations/fl/west-palm-beach/451-benoist-farms-road/",
   );
   expect(
+    pypYardWebsite("/locations/ca/anaheim/1235-s-beach-boulevard", "1265"),
+  ).toBe("https://www.pyp.com/locations/ca/anaheim/1235-s-beach-boulevard");
+  expect(
+    pypYardWebsite("/locations/tn/chattanooga/400%20Workman%20Road", "1217"),
+  ).toBe("https://www.pyp.com/locations/tn/chattanooga/400%20Workman%20Road");
+  expect(
+    pypYardWebsite(
+      "https://www.pyp.com/yard-inventory/1235-s-beach-boulevard/2013-hyundai-elantra/5NPDH4AE3DH394372",
+      "1265",
+    ),
+  ).toBe("https://www.pyp.com/yard-inventory/1235-s-beach-boulevard");
+  expect(
+    pypYardWebsite("https://www.pyp.com/yard-inventory", "1265"),
+  ).toBeNull();
+  expect(
+    pypYardWebsite(
+      "https://www.pyp.com/yard-inventory/prices/1235-s-beach-boulevard",
+      "1265",
+    ),
+  ).toBeNull();
+  expect(
     pypYardWebsite(
       "https://www.pyp.com/inventory/west-palm-beach-1196/2014-ford-focus/",
       "1196",

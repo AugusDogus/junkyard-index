@@ -1,4 +1,3 @@
-import { observePypStep, type PypCurlCall } from "./pyp-field-step";
 import { expect, spyOn, test } from "bun:test";
 import * as Sentry from "@sentry/nextjs";
 import { once } from "node:events";
@@ -8,110 +7,125 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { CrawlTraffic, crawlTraffic } from "./crawl-traffic";
+import { parsePypInventoryPageHtml } from "./pyp-api";
 import {
   acquireDirectPypSession,
-  parsePypDirectoryHtml,
+  parsePypLocationsJson,
+  PypHttpStatusError,
 } from "./pyp-direct-session";
+import { observePypStep, type PypCurlCall } from "./pyp-field-step";
 import {
   observePypNativeChunk,
   type PypNativeResponse,
 } from "./pyp-native-observer";
 
-const location = {
-  LocationCode: "1265",
-  LocationPageURL: "/inventory/test-1265/",
-  Name: "PYP Test",
-  DisplayName: "Test",
-  Address: "1 Main St",
-  City: "Test",
-  State: "California",
-  StateAbbr: "CA",
-  Zip: "90000",
-  Phone: "555-0100",
-  Lat: 34,
-  Lng: -118,
-  Distance: 0,
-  LegacyCode: "265",
-  Primo: "",
-  Urls: {
-    Store: "",
-    Interchange: "",
-    Inventory: "",
-    Prices: "",
-    Directions: "",
-    SellACar: "",
-    Contact: "",
-    CustomerServiceChat: null,
-    CarbuyChat: null,
-    Deals: "",
-    Parts: "",
-  },
+const apiLocation = {
+  gyant_iid: "1265",
+  gyant_id: 519,
+  public_name: "Anaheim",
+  slug: "1235-s-beach-boulevard",
+  address: "1235 S Beach Boulevard",
+  city: "Anaheim",
+  state: "CA",
+  postal_code: "92804-4804",
+  latitude: 33.816039,
+  longitude: -117.994843,
+  phone: "(800) 962-2277",
+  dba: "1265 PICK YOUR PART - ANAHEIM",
 };
 
-test("reads the CSRF token and complete location array from PYP HTML", () => {
+function renderPageHtml(
+  slug: string,
+  pageNumber: number,
+  options: { readonly hasNextPage?: boolean; readonly vin?: string } = {},
+) {
+  const encodedSlug = encodeURIComponent(slug);
+  const vin = options.vin ?? "2HGFC2F84LH554430";
+  const card = JSON.stringify({
+    title: "2020 HONDA CIVIC",
+    images: [
+      "https://cdn.pypapps.com/carbuy/CAR-FRONT-LEFT_1_front_left_corner.jpg?w=500&h=500",
+    ],
+    color: "Blue",
+    stockNumber: "1265-1",
+    section: "Yard",
+    row: "1",
+    space: "2",
+    vin,
+    availableDate: "12/21/2026",
+    url: `https://www.pyp.com/yard-inventory/${encodedSlug}/2020-honda-civic/${vin}`,
+  })
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;");
+  const nextLink = options.hasNextPage
+    ? `<a href="/yard-inventory/${encodedSlug}?page=${pageNumber + 1}" rel="next" data-next-page>More vehicles</a>`
+    : "";
+  return `<!DOCTYPE html><html><body><div id="yard-vehicle-results"><div data-vehicle-grid><article class="vehicle-card" data-vehicle="${card}"><a href="/yard-inventory/find-parts/${encodedSlug}?year=2020&amp;make=HONDA&amp;model=CIVIC">Find Parts</a></article></div>${nextLink}</div></body></html>`;
+}
+
+test("decodes the /api/locations JSON array and rejects too-small directories", () => {
   const locations = Array.from({ length: 20 }, (_, index) => ({
-    ...location,
-    LocationCode: String(1265 + index),
-    Name: index === 0 ? "Test ] yard" : location.Name,
+    ...apiLocation,
+    gyant_iid: String(1265 + index),
+    public_name: index === 0 ? "Anaheim" : `Yard ${index}`,
+    slug: index === 0 ? "400 Workman Road" : `yard-${index}`,
   }));
-  const html = `
-    <script>var _locationList=${JSON.stringify(locations)};</script>
-    <input name="__RequestVerificationToken" type="hidden" value="test-token" />
-  `;
-  const result = parsePypDirectoryHtml(html);
-  expect(result.csrfToken).toBe("test-token");
-  expect(result.locations).toHaveLength(20);
-  expect(result.locations[0]?.locationCode).toBe("1265");
-  expect(result.locations[0]?.name).toBe("Test ] yard");
+  const result = parsePypLocationsJson(JSON.stringify(locations));
+  expect(result).toHaveLength(20);
+  expect(result[0]?.locationCode).toBe("1265");
+  expect(result[0]?.encodedSlug).toBe("400%20Workman%20Road");
+  expect(result[0]?.name).toBe("Pick Your Part - Anaheim");
+
+  expect(() => parsePypLocationsJson("[]")).toThrow("expected at least 20");
 });
 
 test("rejects a Cloudflare challenge instead of treating it as inventory", () => {
   expect(() =>
-    parsePypDirectoryHtml("<title>Just a moment...</title>"),
-  ).toThrow("omitted CSRF token");
+    parsePypInventoryPageHtml("<title>Just a moment...</title>", {
+      storeCode: "1265",
+      slug: "1235-s-beach-boulevard",
+      pageNumber: 1,
+    }),
+  ).toThrow("omitted #yard-vehicle-results");
 });
 
-test("observes only the native directory array and successful page bytes without sending another request on archive failure", async () => {
+test("observes only the native directory JSON and successful page bytes without sending another request on archive failure", async () => {
   const directory = JSON.stringify(
     Array.from({ length: 20 }, (_, index) => ({
-      ...location,
-      Name: "Café ]",
-      LocationCode: String(1265 + index),
+      ...apiLocation,
+      public_name: "Café",
+      gyant_iid: String(1265 + index),
+      slug: `yard-${index}`,
     })),
     null,
     1,
   );
-  // A replacement-decoded message still passes the legacy schema. Archiving
-  // the parsed JSON or a UTF-8 re-encoding would change the source bytes.
-  const page = Buffer.concat([
-    Buffer.from('{"Success":true,"Errors":[],"Messages":["'),
-    Buffer.from([0xff]),
-    Buffer.from(
-      '"],"ResponseData":{"Request":{"YardCode":["1265"],"Filter":"","PageSize":500,"PageNumber":1,"FilterDeals":false},"Vehicles":[]}}\n',
-    ),
-  ]);
+  const pageBytes = Buffer.from(renderPageHtml("yard-0", 1), "utf8");
   let sends = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
       sends++;
-      if (new URL(request.url).pathname === "/inventory/")
-        return new Response(
-          `<script>/* 雪 */ var _locationList = ${directory};</script><input name="__RequestVerificationToken" value="sensitive-bootstrap-token">`,
-          {
-            headers: {
-              "Set-Cookie": "sensitive-cookie=123",
-              "Retry-After": "9".repeat(97),
-            },
+      if (new URL(request.url).pathname === "/api/locations")
+        return new Response(directory, {
+          headers: {
+            "Content-Type": "application/json",
+            "Set-Cookie": "sensitive-cookie=123",
+            "Retry-After": "9".repeat(97),
           },
-        );
-      return new Response(page, { headers: { "Retry-After": "7" } });
+        });
+      return new Response(pageBytes, {
+        headers: {
+          "Content-Type": "text/html; charset=UTF-8",
+          "Retry-After": "7",
+        },
+      });
     },
   });
   const fetchPage = () =>
     acquireDirectPypSession({ baseUrl: server.url.origin }).pipe(
-      Effect.flatMap((session) => session.fetchFilterPage("1265", 0, 500)),
+      Effect.flatMap((session) => session.fetchInventoryPage("1265", 0)),
       Effect.scoped,
       Effect.runPromise,
     );
@@ -136,10 +150,10 @@ test("observes only the native directory array and successful page bytes without
       calls.map((call) => [call.physical, call.status, call.yard, call.page]),
     ).toEqual([
       ["sent", 200, null, null],
-      ["sent", 200, "1265", 0],
+      ["sent", 200, "1265", 1],
     ]);
     expect(observed.complete).toBe(true);
-    expect(observed.value.Messages).toEqual(["�"]);
+    expect(observed.value.kind).toBe("page");
     expect(bodies.map((response) => response.kind)).toEqual([
       "directory",
       "page",
@@ -148,7 +162,7 @@ test("observes only the native directory array and successful page bytes without
     if (!bootstrap || result?.kind !== "page")
       throw new Error("Expected both native responses");
     expect(new TextDecoder().decode(bootstrap.body.buffer)).toBe(directory);
-    expect(Buffer.from(result.body)).toEqual(page);
+    expect(Buffer.from(result.body)).toEqual(pageBytes);
     expect([result.yard, result.page]).toEqual(["1265", 0]);
     expect(result.attemptId).not.toBe(bootstrap.attemptId);
     for (const response of bodies) {
@@ -185,15 +199,15 @@ test("observes only the native directory array and successful page bytes without
   }
 });
 
-test("curl carries session headers, retries transient failures, and rejects permanent errors", async () => {
+test("curl carries session cookies, handles 404 lookahead, retries transient failures, and rejects permanent errors", async () => {
   const locations = Array.from({ length: 20 }, (_, index) => ({
-    ...location,
-    LocationCode: String(1265 + index),
+    ...apiLocation,
+    gyant_iid: String(1265 + index),
+    slug: index === 0 ? "1235-s-beach-boulevard" : `yard-${index}`,
   }));
   const requests: Array<{
     page: string | null;
     cookie: string | null;
-    token: string | null;
     referer: string | null;
   }> = [];
   let transientAttempts = 0;
@@ -205,31 +219,33 @@ test("curl carries session headers, retries transient failures, and rejects perm
     port: 0,
     fetch(request) {
       const url = new URL(request.url);
-      if (url.pathname === "/inventory/") {
-        return new Response(
-          `<script>var _locationList=${JSON.stringify(locations)};</script><input name="__RequestVerificationToken" value="test-csrf" />`,
-          { headers: { "Set-Cookie": "test-session=ready; Path=/" } },
-        );
+      if (url.pathname === "/api/locations") {
+        return new Response(JSON.stringify(locations), {
+          headers: {
+            "Content-Type": "application/json",
+            "Set-Cookie": "test-session=ready; Path=/",
+          },
+        });
       }
-      if (url.pathname !== "/DesktopModules/pyp_api/api/Inventory/Filter") {
+      if (url.pathname !== "/yard-inventory/1235-s-beach-boulevard") {
         return new Response("unexpected path", { status: 404 });
       }
+      const pageParam = url.searchParams.get("page");
       requests.push({
-        page: url.searchParams.get("page"),
+        page: pageParam,
         cookie: request.headers.get("cookie"),
-        token: request.headers.get("requestverificationtoken"),
         referer: request.headers.get("referer"),
       });
-      if (url.searchParams.get("page") === "1") {
+      if (pageParam === "2") {
         return new Response("blocked", {
           status: 403,
           headers: { "CF-Mitigated": "Challenge" },
         });
       }
-      if (url.searchParams.get("page") === "2" && transientAttempts++ === 0) {
+      if (pageParam === "3" && transientAttempts++ === 0) {
         return new Response("temporarily unavailable", { status: 503 });
       }
-      if (url.searchParams.get("page") === "3" && disconnectAttempts++ === 0) {
+      if (pageParam === "4" && disconnectAttempts++ === 0) {
         return new Response(
           new ReadableStream({
             start(controller) {
@@ -240,46 +256,20 @@ test("curl carries session headers, retries transient failures, and rejects perm
           { headers: { "Content-Length": "1000" } },
         );
       }
-      if (url.searchParams.get("page") === "4") {
+      if (pageParam === "5") {
         exhaustedAttempts++;
         return new Response("temporarily unavailable", { status: 503 });
       }
-      if (
-        url.searchParams.get("page") === "5" &&
-        nonstandardServerErrorAttempts++ === 0
-      ) {
+      if (pageParam === "6" && nonstandardServerErrorAttempts++ === 0) {
         return new Response("temporarily unavailable", { status: 529 });
       }
-      return Response.json({
-        Success: true,
-        Errors: [],
-        ResponseData: {
-          Request: {
-            YardCode: ["1265"],
-            Filter: "",
-            PageSize: 500,
-            PageNumber: 1,
-            FilterDeals: false,
-          },
-          Vehicles: [
-            {
-              YardCode: "1265",
-              Section: "Yard",
-              Row: "1",
-              SpaceNumber: "2",
-              Color: "Blue",
-              Year: "2020",
-              Make: "HONDA",
-              Model: "CIVIC",
-              InYardDate: "2026-02-05T14:07:19Z",
-              StockNumber: "1265-1",
-              Vin: "2HGFC2F84LH554430",
-              Photos: [],
-            },
-          ],
-        },
-        Messages: [],
-      });
+      if (pageParam === "7") {
+        return new Response("not found", { status: 404 });
+      }
+      return new Response(
+        renderPageHtml("1235-s-beach-boulevard", Number(pageParam ?? "1")),
+        { headers: { "Content-Type": "text/html; charset=UTF-8" } },
+      );
     },
   });
   const temporaryRoot = await mkdtemp(join(tmpdir(), "pyp-session-test-"));
@@ -293,24 +283,23 @@ test("curl carries session headers, retries transient failures, and rejects perm
             baseUrl: server.url.origin,
             temporaryRoot,
           });
-          const page = yield* session.fetchFilterPage("1265", 0, 500);
+          const page = yield* session.fetchInventoryPage("1265", 0);
           const blocked = yield* session
-            .fetchFilterPage("1265", 1, 500)
+            .fetchInventoryPage("1265", 1)
             .pipe(Effect.either);
-          const recovered = yield* session.fetchFilterPage("1265", 2, 500);
-          const recoveredDisconnect = yield* session.fetchFilterPage(
+          const recovered = yield* session.fetchInventoryPage("1265", 2);
+          const recoveredDisconnect = yield* session.fetchInventoryPage(
             "1265",
             3,
-            500,
           );
           const exhausted = yield* session
-            .fetchFilterPage("1265", 4, 500)
+            .fetchInventoryPage("1265", 4)
             .pipe(Effect.either);
-          const recoveredServerError = yield* session.fetchFilterPage(
+          const recoveredServerError = yield* session.fetchInventoryPage(
             "1265",
             5,
-            500,
           );
+          const lookaheadMissing = yield* session.fetchInventoryPage("1265", 6);
           return {
             locations: session.locations,
             page,
@@ -319,6 +308,7 @@ test("curl carries session headers, retries transient failures, and rejects perm
             recoveredDisconnect,
             exhausted,
             recoveredServerError,
+            lookaheadMissing,
           };
         }),
       ).pipe(Effect.runPromise),
@@ -330,6 +320,7 @@ test("curl carries session headers, retries transient failures, and rejects perm
         { yard: "1265", status: 403, challenge: true, count: 1 },
         { yard: "1265", status: 503, challenge: false, count: 4 },
         { yard: "1265", status: 529, challenge: false, count: 1 },
+        { yard: "1265", status: 404, challenge: false, count: 1 },
       ].map(({ yard, status, challenge, count }) => ({
         utcDay: expect.any(Number),
         host: "127.0.0.1",
@@ -341,19 +332,21 @@ test("curl carries session headers, retries transient failures, and rejects perm
     );
 
     expect(result.locations).toHaveLength(20);
-    expect(result.page.ResponseData.Vehicles[0]?.Vin).toBe("2HGFC2F84LH554430");
+    expect(result.page.kind).toBe("page");
+    if (result.page.kind !== "page") throw new Error("Expected page 1");
+    expect(result.page.page.vehicles[0]?.vin).toBe("2HGFC2F84LH554430");
     expect(result.blocked._tag).toBe("Left");
     if (result.blocked._tag !== "Left") {
       throw new Error("Expected HTTP 403 failure");
     }
     expect(result.blocked.left.message).toContain("status 403");
-    expect(result.recovered.ResponseData.Vehicles[0]?.Vin).toBe(
-      "2HGFC2F84LH554430",
-    );
+    expect(result.blocked.left.cause).toBeInstanceOf(PypHttpStatusError);
+    if (result.blocked.left.cause instanceof PypHttpStatusError) {
+      expect(result.blocked.left.cause.challenge).toBe(true);
+    }
+    expect(result.recovered.kind).toBe("page");
     expect(transientAttempts).toBe(2);
-    expect(result.recoveredDisconnect.ResponseData.Vehicles[0]?.Vin).toBe(
-      "2HGFC2F84LH554430",
-    );
+    expect(result.recoveredDisconnect.kind).toBe("page");
     expect(disconnectAttempts).toBe(2);
     expect(result.exhausted._tag).toBe("Left");
     if (result.exhausted._tag !== "Left") {
@@ -361,20 +354,26 @@ test("curl carries session headers, retries transient failures, and rejects perm
     }
     expect(result.exhausted.left.message).toContain("status 503");
     expect(exhaustedAttempts).toBe(3);
-    expect(result.recoveredServerError.ResponseData.Vehicles).toHaveLength(1);
+    expect(result.recoveredServerError.kind).toBe("page");
     expect(nonstandardServerErrorAttempts).toBe(2);
+    expect(result.lookaheadMissing).toEqual({
+      kind: "not_found",
+      storeCode: "1265",
+      pageNumber: 6,
+    });
     expect(
       retryLogs.mock.calls.filter(
         ([message]) => message === "PYP direct HTTP request retry",
       ),
     ).toHaveLength(5);
     expect(requests).toEqual(
-      ["0", "1", "2", "2", "3", "3", "4", "4", "4", "5", "5"].map((page) => ({
-        page,
-        cookie: "test-session=ready",
-        token: "test-csrf",
-        referer: `${server.url.origin}/inventory/`,
-      })),
+      ["1", "2", "3", "3", "4", "4", "5", "5", "5", "6", "6", "7"].map(
+        (page) => ({
+          page,
+          cookie: "test-session=ready",
+          referer: `${server.url.origin}/yard-inventory/1235-s-beach-boulevard`,
+        }),
+      ),
     );
     expect(await readdir(temporaryRoot)).toEqual([]);
   } finally {

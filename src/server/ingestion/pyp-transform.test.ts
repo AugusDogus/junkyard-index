@@ -1,174 +1,193 @@
-import { pypYard } from "./yard-metadata";
 import { describe, expect, test } from "bun:test";
 import type { Location } from "~/lib/types";
-import { transformPypVehicle, type PypVehicleJson } from "./pyp-transform";
+import { parsePypVehicleTitle, type PypVehicleCard } from "./pyp-api";
+import { transformPypVehicle } from "./pyp-transform";
+import { pypYard } from "./yard-metadata";
 
 const mockLocation: Location = {
-  locationCode: "1229",
-  locationPageURL: "https://www.pyp.com/inventory/sun-valley-1229/",
-  name: "Pick Your Part - Sun Valley",
-  displayName: "Sun Valley",
-  address: "11201 Pendleton St.",
-  city: "Sun Valley",
+  locationCode: "1265",
+  locationPageURL: "/locations/ca/anaheim/1235-s-beach-boulevard",
+  name: "Pick Your Part - Anaheim",
+  displayName: "Anaheim",
+  address: "1235 S Beach Boulevard",
+  city: "Anaheim",
   state: "California",
   stateAbbr: "CA",
-  zip: "91352",
+  zip: "92804-4804",
   phone: "(800) 962-2277",
-  lat: 34.2284,
-  lng: -118.3929,
+  lat: 33.816039,
+  lng: -117.994843,
   distance: 0,
-  legacyCode: "229",
+  legacyCode: "519",
   primo: "",
   source: "pyp",
   urls: {
-    store: "https://www.pyp.com/inventory/sun-valley-1229/",
-    interchange: "/parts/sun-valley-1229/",
-    inventory: "/inventory/sun-valley-1229/",
-    prices: "/prices/sun-valley-1229/",
+    store: "/locations/ca/anaheim/1235-s-beach-boulevard",
+    interchange: "/yard-inventory/find-parts/1235-s-beach-boulevard",
+    inventory: "/yard-inventory/1235-s-beach-boulevard",
+    prices: "/yard-inventory/prices/1235-s-beach-boulevard",
     directions: "",
     sellACar: "",
     contact: "",
     customerServiceChat: null,
     carbuyChat: null,
     deals: "",
-    parts: "/parts/sun-valley-1229/",
+    parts: "/yard-inventory/find-parts/1235-s-beach-boulevard",
   },
 };
 
-const locationMap = new Map<string, Location>([["1229", mockLocation]]);
+const locationMap = new Map<string, Location>([["1265", mockLocation]]);
 
 describe("transformPypVehicle", () => {
-  test("transforms a complete vehicle correctly", () => {
-    const input: PypVehicleJson = {
-      YardCode: "1229",
-      Section: "Prime",
-      Row: "p1",
-      SpaceNumber: "2",
-      Color: "Blue",
-      Year: "2020",
-      Make: "HONDA",
-      Model: "CIVIC",
-      InYardDate: "2026-02-05T14:07:19Z",
-      StockNumber: "1229-36026",
-      Vin: "2HGFC2F84LH554430",
-      Photos: [
-        {
-          PhotoPath:
-            "https://cdn.lkqcorp.com/carbuy/CAR-FRONT-LEFT_24371885.jpg?w=500&h=500",
-          IsPrimary: true,
-          IsInternal: false,
-          InventoryPhoto: false,
-        },
+  test("transforms a complete vehicle card correctly", () => {
+    const input: PypVehicleCard = {
+      yardCode: "1265",
+      title: "2013 HYUNDAI ELANTRA",
+      year: "2013",
+      make: "HYUNDAI",
+      model: "ELANTRA",
+      color: "Red",
+      stockNumber: "1265-170942",
+      section: "CARS",
+      row: "6",
+      space: "11",
+      vin: "5NPDH4AE3DH394372",
+      availableDate: "12/21/2026",
+      images: [
+        "https://cdn.pypapps.com/carbuy/CAR-FRONT-LEFT_27013067_front_left_corner.jpg?w=500&h=500",
+        "https://cdn.pypapps.com/carbuy/CAR-BACK-LEFT_27013067_rear_left_corner.jpg?w=500&h=500",
       ],
+      url: "https://www.pyp.com/yard-inventory/1235-s-beach-boulevard/2013-hyundai-elantra/5NPDH4AE3DH394372",
+      partsHref:
+        "/yard-inventory/find-parts/1235-s-beach-boulevard?year=2013&make=HYUNDAI&model=ELANTRA",
     };
 
     const result = transformPypVehicle(input, locationMap);
 
     expect(result).not.toBeNull();
-    expect(result?.vin).toBe("2HGFC2F84LH554430");
+    expect(result?.vin).toBe("5NPDH4AE3DH394372");
     expect(result?.source).toBe("pyp");
-    expect(result?.year).toBe(2020);
-    expect(result?.make).toBe("Honda");
-    expect(result?.model).toBe("CIVIC");
-    expect(result?.color).toBe("Blue");
-    expect(result?.stockNumber).toBe("1229-36026");
+    expect(result?.year).toBe(2013);
+    expect(result?.make).toBe("Hyundai");
+    expect(result?.model).toBe("ELANTRA");
+    expect(result?.color).toBe("Red");
+    expect(result?.stockNumber).toBe("1265-170942");
     expect(result?.imageUrl).toBe(
-      "https://cdn.lkqcorp.com/carbuy/CAR-FRONT-LEFT_24371885.jpg?w=500&h=500",
+      "https://cdn.pypapps.com/carbuy/CAR-FRONT-LEFT_27013067_front_left_corner.jpg?w=500&h=500",
     );
-    expect(result?.availableDate).toBe("2026-02-05T14:07:19.000Z");
-    expect(result?.locationName).toBe("Pick Your Part - Sun Valley");
-    expect(result?.locationCity).toBe("Sun Valley");
+    expect(result?.availableDate).toBe("2026-12-21T00:00:00.000Z");
+    expect(result?.locationName).toBe("Pick Your Part - Anaheim");
+    expect(result?.locationCity).toBe("Anaheim");
     expect(result?.state).toBe("California");
     expect(result?.stateAbbr).toBe("CA");
-    expect(result?.lat).toBe(34.2284);
-    expect(result?.lng).toBe(-118.3929);
-    expect(result?.section).toBe("Prime");
-    expect(result?.row).toBe("p1");
-    expect(result?.space).toBe("2");
+    expect(result?.lat).toBe(33.816039);
+    expect(result?.lng).toBe(-117.994843);
+    expect(result?.section).toBe("CARS");
+    expect(result?.row).toBe("6");
+    expect(result?.space).toBe("11");
     expect(result?.detailsUrl).toBe(
-      "https://www.pyp.com/inventory/sun-valley-1229/2020-honda-civic/",
+      "https://www.pyp.com/yard-inventory/1235-s-beach-boulevard/2013-hyundai-elantra/5NPDH4AE3DH394372",
     );
     expect(result?.partsUrl).toBe(
-      "https://www.pyp.com/parts/sun-valley-1229/?year=2020&make=Honda&model=CIVIC",
+      "https://www.pyp.com/yard-inventory/find-parts/1235-s-beach-boulevard?year=2013&make=HYUNDAI&model=ELANTRA",
     );
     expect(result?.pricesUrl).toBe(
-      "https://www.pyp.com/prices/sun-valley-1229/",
+      "https://www.pyp.com/yard-inventory/prices/1235-s-beach-boulevard",
     );
   });
 
   test("returns null for vehicle without VIN", () => {
-    const input: PypVehicleJson = {
-      YardCode: "1229",
-      Section: "Yard",
-      Row: "5",
-      SpaceNumber: "12",
-      Color: "White",
-      Year: "2004",
-      Make: "TOYOTA",
-      Model: "SIENNA",
-      InYardDate: "2026-02-20T14:56:16Z",
-      StockNumber: "1229-41225",
-      Vin: "",
-      Photos: [],
+    const input: PypVehicleCard = {
+      yardCode: "1265",
+      title: "2004 TOYOTA SIENNA",
+      year: "2004",
+      make: "TOYOTA",
+      model: "SIENNA",
+      color: "White",
+      stockNumber: "1265-41225",
+      section: "Yard",
+      row: "5",
+      space: "12",
+      vin: "",
+      availableDate: "12/20/2026",
+      images: [],
+      url: "",
+      partsHref: null,
     };
 
     expect(transformPypVehicle(input, locationMap)).toBeNull();
   });
 
-  test("handles missing photos", () => {
-    const input: PypVehicleJson = {
-      YardCode: "1229",
-      Section: "Yard",
-      Row: "3",
-      SpaceNumber: "7",
-      Color: "Red",
-      Year: "2015",
-      Make: "FORD",
-      Model: "FOCUS",
-      InYardDate: "2026-01-15T10:00:00Z",
-      StockNumber: "1229-12345",
-      Vin: "1FADP3F29FL123456",
-      Photos: [],
+  test("handles missing photos and falls back to generated canonical URLs", () => {
+    const input: PypVehicleCard = {
+      yardCode: "1265",
+      title: "2015 FORD FOCUS",
+      year: "2015",
+      make: "FORD",
+      model: "FOCUS",
+      color: "Red",
+      stockNumber: "1265-12345",
+      section: "Yard",
+      row: "3",
+      space: "7",
+      vin: "1FADP3F29FL123456",
+      availableDate: "2026-01-15T10:00:00Z",
+      images: [],
+      url: "",
+      partsHref: null,
     };
 
     const result = transformPypVehicle(input, locationMap);
     expect(result).not.toBeNull();
     expect(result?.imageUrl).toBeNull();
+    expect(result?.availableDate).toBe("2026-01-15T10:00:00.000Z");
+    expect(result?.detailsUrl).toBe(
+      "https://www.pyp.com/yard-inventory/1235-s-beach-boulevard/2015-ford-focus/1FADP3F29FL123456",
+    );
+    expect(result?.partsUrl).toBe(
+      "https://www.pyp.com/yard-inventory/find-parts/1235-s-beach-boulevard?year=2015&make=Ford&model=FOCUS",
+    );
   });
 
   test("handles unknown location code gracefully", () => {
-    const input: PypVehicleJson = {
-      YardCode: "9999",
-      Section: "Yard",
-      Row: "1",
-      SpaceNumber: "1",
-      Color: "Black",
-      Year: "2018",
-      Make: "CHEVROLET",
-      Model: "MALIBU",
-      InYardDate: "2026-02-10T08:00:00Z",
-      StockNumber: "9999-00001",
-      Vin: "1G1ZD5ST8JF100001",
-      Photos: [],
+    const input: PypVehicleCard = {
+      yardCode: "9999",
+      title: "2018 CHEVROLET MALIBU",
+      year: "2018",
+      make: "CHEVROLET",
+      model: "MALIBU",
+      color: "Black",
+      stockNumber: "9999-00001",
+      section: "Yard",
+      row: "1",
+      space: "1",
+      vin: "1G1ZD5ST8JF100001",
+      availableDate: "12/10/2026",
+      images: [],
+      url: "",
+      partsHref: null,
     };
 
     expect(transformPypVehicle(input, locationMap)).toBeNull();
   });
 
   test("normalizes empty optional fields to null", () => {
-    const input: PypVehicleJson = {
-      YardCode: "1229",
-      Section: "",
-      Row: "",
-      SpaceNumber: "",
-      Color: "",
-      Year: "2010",
-      Make: "NISSAN",
-      Model: "ALTIMA",
-      InYardDate: "",
-      StockNumber: "",
-      Vin: "1N4AL2AP6AN400001",
-      Photos: [],
+    const input: PypVehicleCard = {
+      yardCode: "1265",
+      title: "2010 NISSAN ALTIMA",
+      year: "2010",
+      make: "NISSAN",
+      model: "ALTIMA",
+      color: "",
+      stockNumber: "",
+      section: "",
+      row: "",
+      space: "",
+      vin: "1N4AL2AP6AN400001",
+      availableDate: "",
+      images: [],
+      url: "https://www.pyp.com/yard-inventory/1235-s-beach-boulevard/2010-nissan-altima/1N4AL2AP6AN400001",
+      partsHref: null,
     };
 
     const result = transformPypVehicle(input, locationMap);
@@ -182,41 +201,74 @@ describe("transformPypVehicle", () => {
   });
 
   test("normalizes make and color casing", () => {
-    const input: PypVehicleJson = {
-      YardCode: "1229",
-      Section: "A",
-      Row: "2",
-      SpaceNumber: "3",
-      Color: "[BLACK]",
-      Year: "2011",
-      Make: "BMW",
-      Model: "328I",
-      InYardDate: "2026-01-15T10:00:00Z",
-      StockNumber: "1229-99999",
-      Vin: "WBAKE5C58BE123456",
-      Photos: [],
+    const input: PypVehicleCard = {
+      yardCode: "1265",
+      title: "2011 BMW 328I",
+      year: "2011",
+      make: "BMW",
+      model: "328I",
+      color: "[BLACK]",
+      stockNumber: "1265-99999",
+      section: "A",
+      row: "2",
+      space: "3",
+      vin: "WBAKE5C58BE123456",
+      availableDate: "01/15/2026",
+      images: [],
+      url: "https://www.pyp.com/yard-inventory/1235-s-beach-boulevard/2011-bmw-328i/WBAKE5C58BE123456",
+      partsHref: null,
     };
 
     const result = transformPypVehicle(input, locationMap);
     expect(result?.make).toBe("BMW");
     expect(result?.color).toBe("Black");
+    expect(result?.availableDate).toBe("2026-01-15T00:00:00.000Z");
+  });
+});
+
+describe("parsePypVehicleTitle", () => {
+  test.each([
+    [
+      "2010 MERCEDES-BENZ E350",
+      { year: "2010", make: "Mercedes-Benz", model: "E350" },
+    ],
+    [
+      "2014 LAND ROVER RANGE ROVER EVOQUE",
+      { year: "2014", make: "Land Rover", model: "RANGE ROVER EVOQUE" },
+    ],
+    [
+      "2019 ALFA ROMEO GIULIA",
+      { year: "2019", make: "Alfa Romeo", model: "GIULIA" },
+    ],
+    [
+      "2009 CHEVROLET EXPRESS 2500",
+      { year: "2009", make: "Chevrolet", model: "EXPRESS 2500" },
+    ],
+    [
+      "2014 CHRYSLER TOWN & COUNTRY",
+      { year: "2014", make: "Chrysler", model: "TOWN & COUNTRY" },
+    ],
+  ])("parses %s cleanly", (title, expected) => {
+    expect(parsePypVehicleTitle(title)).toEqual(expected);
   });
 });
 
 test("PYP yard metadata stores the matching location page and contact info", () => {
   expect(pypYard(mockLocation)).toMatchObject({
     source: "pyp",
-    code: "1229",
-    name: "Pick Your Part - Sun Valley",
+    code: "1265",
+    name: "Pick Your Part - Anaheim",
     operator: "LKQ Pick Your Part",
-    address: "11201 Pendleton St.",
+    address: "1235 S Beach Boulevard",
     phone: "(800) 962-2277",
-    postalCode: "91352",
-    websiteUrl: "https://www.pyp.com/inventory/sun-valley-1229/",
+    postalCode: "92804-4804",
+    websiteUrl:
+      "https://www.pyp.com/locations/ca/anaheim/1235-s-beach-boulevard",
   });
   for (const locationPageURL of [
     "https://www.pyp.com/",
     "https://www.pyp.com/inventory/other-yard-9999/",
+    "https://www.pyp.com/yard-inventory",
     "javascript:alert(1)",
   ]) {
     expect(
@@ -229,11 +281,18 @@ test("PYP yard metadata stores the matching location page and contact info", () 
   }
 });
 
-test("PYP yard metadata accepts the current relative store-page contract", () => {
+test("PYP yard metadata accepts encoded location slugs and yard-inventory URLs", () => {
   expect(
     pypYard({
       ...mockLocation,
-      locationPageURL: "/locations/ca/sun-valley/11201-pendleton-st/",
+      locationCode: "1217",
+      locationPageURL: "/locations/tn/chattanooga/400%20Workman%20Road",
     }).websiteUrl,
-  ).toBe("https://www.pyp.com/locations/ca/sun-valley/11201-pendleton-st/");
+  ).toBe("https://www.pyp.com/locations/tn/chattanooga/400%20Workman%20Road");
+  expect(
+    pypYard({
+      ...mockLocation,
+      locationPageURL: "/yard-inventory/1235-s-beach-boulevard",
+    }).websiteUrl,
+  ).toBe("https://www.pyp.com/yard-inventory/1235-s-beach-boulevard");
 });
