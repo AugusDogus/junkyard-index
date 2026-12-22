@@ -7,72 +7,45 @@ interface Props {
   tone?: "paper" | "board";
 }
 
-const TONES = {
-  paper: {
-    rule: "border-rule-strong",
-    head: "text-ink-3",
-    row: "border-rule",
-    link: "hover:bg-paper-2 active:bg-paper-2 focus-visible:outline-focus",
-    name: "text-ink group-hover/row:text-signal",
-    meta: "text-ink-3",
-    stale: "border-warning text-warning",
-    figure: "text-ink",
-  },
-  board: {
-    rule: "border-board-rule",
-    head: "text-board-muted",
-    row: "border-board-rule",
-    link: "hover:bg-board-2 active:bg-board-2 focus-visible:outline-figure",
-    name: "text-board-ink",
-    meta: "text-board-muted",
-    stale: "border-board-warning text-board-warning",
-    figure: "text-figure",
-  },
-} as const;
-
 const { yards, tone = "paper" } = Astro.props;
-const colours = TONES[tone];
+const standalone = tone === "paper";
 ---
-<div>
+
+<div class:list={[standalone && "border-border bg-card rounded-xl border p-2 sm:p-3"]}>
   <div
     aria-hidden="true"
-    class:list={["yard-list-tracks hidden gap-x-6 border-b px-2 pb-2 text-sm font-medium sm:grid", colours.rule, colours.head]}
+    class="yard-list-tracks border-border text-muted-foreground hidden gap-x-6 border-b px-3 pb-2.5 text-xs font-medium sm:grid"
   >
     <span>Yard</span>
     <span>City</span>
     <span class="text-right">Vehicles</span>
   </div>
-  <ul class:list={["border-t sm:border-t-0", colours.rule]}>
+  <ul class="divide-border divide-y">
     {yards.map((yard) => {
       const lastChecked = yard.checkedLabel;
       return (
-        <li class:list={["border-b", colours.row]}>
+        <li>
           <a
             href={yard.href}
-            
-            class:list={["group/row yard-list-link", colours.link]}
+            class="group/row yard-list-link hover:bg-muted active:bg-muted focus-visible:outline-ring"
           >
-            <span class:list={["yard-list-name", colours.name]}>
+            <span class="yard-list-name text-foreground">
               {yard.name}
               {yard.service !== null && (
-                <span class:list={["yard-list-service", colours.meta]}>
-                  {yard.service}
-                </span>
+                <span class="yard-list-service text-muted-foreground">{yard.service}</span>
               )}
               {lastChecked && (
-                <span
-                  class:list={["mt-1 inline-block border px-1.5 py-0.5 text-xs font-medium", colours.stale]}
-                >
+                <span class="mt-1 inline-flex items-center rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400">
                   {lastChecked}
                 </span>
               )}
             </span>
-            <span class:list={["yard-list-place", colours.meta]}>
+            <span class="yard-list-place text-muted-foreground">
               {yard.city}, {yard.state}
             </span>
-            <span class:list={["yard-list-figure", colours.figure]}>
+            <span class="yard-list-figure text-foreground">
               {count(yard.count)}
-              <span class:list={["yard-list-unit", colours.meta]}>
+              <span class="yard-list-unit text-muted-foreground">
                 {" "}
                 {yard.count === 1 ? "vehicle" : "vehicles"}
               </span>

@@ -6,6 +6,23 @@ import { siteOrigin } from "../../content/site-origin.ts";
 
 type Row = NonNullable<ReturnType<typeof YardPage.document>>["page"]["vehicles"][number];
 
+function ExternalArrow() {
+  return (
+    <svg
+      aria-hidden="true"
+      className="pointer-events-none size-3.5 shrink-0"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M7 7h10v10M7 17 17 7" />
+    </svg>
+  );
+}
+
 function photo(src: string) {
   const target = YardPhotoRelay.wsrvSource(src, siteOrigin);
 
@@ -16,11 +33,11 @@ function photo(src: string) {
         new URLSearchParams({ url: target, w: "256", q: "75", output: "webp" });
 
   return (
-    <div className="border-rule-strong bg-paper-2 relative aspect-[4/3] w-24 shrink-0 self-start overflow-hidden border sm:w-[8.25rem]">
+    <div className="border-border bg-muted relative aspect-[4/3] w-24 shrink-0 self-start overflow-hidden rounded-lg border sm:w-32">
       <span
         aria-hidden="true"
         data-photo-loading
-        className="bg-rule/60 absolute inset-0 animate-pulse"
+        className="bg-muted-foreground/15 absolute inset-0 animate-pulse"
       />
       <img
         data-yard-photo
@@ -64,7 +81,7 @@ export function VehicleRow({
     v.engine,
     v.sourceModel && v.sourceModel !== v.model ? "Yard model: " + v.sourceModel : null,
     added,
-  ].filter(Boolean);
+  ].filter((item): item is string => Boolean(item));
 
   const location = [
     v.row && !/^0+$/u.test(v.row) ? "Row " + v.row : null,
@@ -74,16 +91,22 @@ export function VehicleRow({
     .filter(Boolean)
     .join(", ");
 
+  const isFresh =
+    badgesUntil !== null &&
+    v.addedBy !== "first-seen" &&
+    v.addedAt >= badgesUntil - 7 * 86400000 &&
+    v.addedAt <= badgesUntil;
+
   const url = listingLink({ source, detailsUrl: v.detailsUrl });
   const thumb = v.imageUrl?.trim() ? photo(v.imageUrl) : null;
 
   return (
     <li
       className={
-        "flex gap-4 py-5 [content-visibility:auto] sm:gap-6 " +
+        "flex gap-3.5 py-4 [content-visibility:auto] sm:gap-5 " +
         (columns
-          ? "[contain-intrinsic-size:auto_10rem] lg:[contain-intrinsic-size:auto_6.25rem]"
-          : "[contain-intrinsic-size:auto_14rem] lg:[contain-intrinsic-size:auto_10rem]")
+          ? "[contain-intrinsic-size:auto_7.5rem] sm:[contain-intrinsic-size:auto_5.25rem]"
+          : "[contain-intrinsic-size:auto_9rem] sm:[contain-intrinsic-size:auto_6.5rem]")
       }
     >
       {thumb && url ? (
@@ -93,7 +116,7 @@ export function VehicleRow({
           rel="noopener noreferrer nofollow"
           aria-hidden="true"
           tabIndex={-1}
-          className="shrink-0 self-start"
+          className="shrink-0 self-start rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
         >
           {thumb}
         </a>
@@ -102,21 +125,21 @@ export function VehicleRow({
       )}
       <div
         className={
-          "grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-y-2 " +
+          "flex min-w-0 flex-1 flex-col gap-2 " +
           (columns
-            ? "lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1.1fr)_minmax(0,0.9fr)] lg:gap-x-6"
-            : "")
+            ? "sm:flex-row sm:items-start sm:justify-between sm:gap-6"
+            : "md:flex-row md:items-start md:justify-between md:gap-6")
         }
       >
-        <div className="min-w-0">
-          <div className="flex items-start gap-3">
-            <h3 className="min-w-0 flex-1 text-[1.0625rem] leading-snug font-medium tracking-[-0.01em]">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h3 className="text-foreground text-[0.975rem] leading-snug font-semibold tracking-tight sm:text-base">
               {url ? (
                 <a
                   href={url}
                   target="_blank"
                   rel="noopener noreferrer nofollow"
-                  className="board-step hover:text-signal underline-offset-4 hover:underline"
+                  className="underline-offset-4 transition-colors hover:underline"
                 >
                   {title}
                 </a>
@@ -124,68 +147,70 @@ export function VehicleRow({
                 title
               )}
             </h3>
-            {badgesUntil !== null &&
-              v.addedBy !== "first-seen" &&
-              v.addedAt >= badgesUntil - 7 * 86400000 &&
-              v.addedAt <= badgesUntil && (
-                <span className="border-signal text-signal shrink-0 border px-1.5 text-xs leading-5 font-medium">
-                  New
-                </span>
-              )}
+            {isFresh && (
+              <span className="inline-flex shrink-0 items-center rounded-full border border-emerald-500/25 bg-emerald-500/12 px-2 py-0.5 text-xs leading-tight font-medium text-emerald-700 dark:text-emerald-400">
+                New
+              </span>
+            )}
+            {location && (
+              <span className="border-border bg-muted text-foreground inline-flex shrink-0 items-center rounded-md border px-2 py-0.5 text-xs leading-tight font-medium tabular-nums">
+                {location}
+              </span>
+            )}
           </div>
           {yard && (
-            <p className="text-ink-3 mt-1 text-sm">
+            <p className="text-muted-foreground mt-1 flex flex-wrap items-baseline gap-x-1.5 text-sm">
               <a
-                className="board-step text-ink hover:text-signal underline underline-offset-4"
+                className="text-foreground decoration-border hover:decoration-foreground font-medium underline underline-offset-4 transition-colors"
                 href={yard.href}
               >
                 {yard.name}
               </a>
-              <span className="block">{yard.place}</span>
+              <span aria-hidden="true">·</span>
+              <span>{yard.place}</span>
+            </p>
+          )}
+          {details.length > 0 && (
+            <p className="text-muted-foreground mt-1 text-sm leading-relaxed tabular-nums">
+              {details.map((detail, index) => (
+                <span key={detail}>
+                  {index > 0 && (
+                    <span aria-hidden="true" className="text-muted-foreground/60 mx-1.5">
+                      ·
+                    </span>
+                  )}
+                  {detail}
+                </span>
+              ))}
             </p>
           )}
           {stale && (
-            <p className="border-warning text-warning mt-2 inline-block border px-1.5 py-0.5 text-xs font-medium">
+            <p className="mt-1.5 inline-flex items-center rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400">
               {stale}
             </p>
           )}
-          {location && (
-            <div className="mt-2">
-              <p className="bg-ink text-paper inline-block px-2 py-0.5 text-sm font-medium tabular-nums">
-                {location}
-              </p>
-            </div>
-          )}
         </div>
-        <ul
-          className={
-            "text-ink-2 flex flex-wrap gap-x-5 gap-y-0.5 text-sm tabular-nums " +
-            (columns ? "lg:flex-col" : "")
-          }
-        >
-          {details.map((detail) => (
-            <li key={detail}>{detail}</li>
-          ))}
-        </ul>
         <div
           className={
-            "text-ink-3 flex flex-wrap items-center gap-x-5 gap-y-0.5 text-[0.8125rem] " +
-            (columns ? "lg:flex-col lg:items-start" : "")
+            "text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 text-xs " +
+            (columns
+              ? "sm:shrink-0 sm:flex-col sm:items-end sm:gap-1 sm:text-right"
+              : "md:shrink-0 md:flex-col md:items-end md:gap-1 md:text-right")
           }
         >
-          <span className="min-w-0 [overflow-wrap:anywhere]">
-            VIN <span className="text-ink-2 select-all">{v.vin}</span>
+          <span className="min-w-0 font-mono [overflow-wrap:anywhere]">
+            VIN <span className="text-foreground/85 select-all">{v.vin}</span>
           </span>
-          {v.stockNumber && <span>Stock #{v.stockNumber}</span>}
+          {v.stockNumber && <span className="font-mono tabular-nums">Stock #{v.stockNumber}</span>}
           {url && (
             <a
               href={url}
               target="_blank"
               rel="noopener noreferrer nofollow"
-              className="board-step text-ink hover:text-signal inline-flex min-h-11 items-center gap-1 font-medium underline"
+              className="text-foreground decoration-border hover:decoration-foreground inline-flex min-h-8 items-center gap-1 font-medium underline underline-offset-4 transition-colors"
             >
               Yard listing
-              <span aria-hidden="true" className="icon-arrow-up-right size-3.5" />
+              <ExternalArrow />
               <span className="sr-only"> for the {title} (opens in a new tab)</span>
             </a>
           )}

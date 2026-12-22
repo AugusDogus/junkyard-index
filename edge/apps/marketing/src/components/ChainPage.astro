@@ -1,6 +1,8 @@
 ---
 import type { ChainPages } from "@junkyard-index/inventory/chain-directory";
+import { cn } from "cn";
 import InventoryLayout from "../layouts/InventoryLayout.astro";
+import { buttonVariants } from "./ui/button-variants.ts";
 import { describeChain } from "../content/directory-metadata.ts";
 import { count, plural } from "../content/inventory-format.ts";
 import { siteOrigin } from "../content/site-origin.ts";
@@ -19,9 +21,7 @@ const grouped = Map.groupBy(chain.yards, (yard) => yard.region.name);
 const groups = [...grouped].sort(([a], [b]) => a.localeCompare(b));
 
 const states = new Set(
-  chain.yards
-    .filter((yard) => yard.region.country === "US")
-    .map((yard) => yard.region.name),
+  chain.yards.filter((yard) => yard.region.country === "US").map((yard) => yard.region.name),
 ).size;
 
 const provinces = groups.length - states;
@@ -44,11 +44,8 @@ const regionLinks = groups.flatMap(([name, yards]) => {
 
 const searchHref = "/search?q=" + encodeURIComponent(chain.name);
 
-const ctaPrimary =
-  "board-step border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover focus-visible:outline-focus inline-flex min-h-12 items-center gap-2 border px-4 font-medium outline-none active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid";
-
-const ctaSecondary =
-  "board-step border-rule-strong inline-flex min-h-12 items-center border px-4 font-medium";
+const inlineLink =
+  "text-foreground decoration-border hover:decoration-foreground font-medium underline underline-offset-4 transition-colors";
 
 const crumbs = [
   { name: "Home", href: "/" },
@@ -70,24 +67,33 @@ const nodes = [
   },
 ];
 ---
+
 <InventoryLayout {title} {description} {crumbs} {nodes}>
   <header>
-    <h1 class="text-display-s leading-[1.02] font-medium">
+    <h1 class="text-display-s leading-[1.06] font-semibold tracking-tight text-balance">
       <KeepHyphenated text={chain.name} /> inventory
     </h1>
-    <p class="text-lead text-ink-2 mt-5 max-w-[56ch] leading-[1.45]">
-      <span class="text-ink font-medium tabular-nums">
+    <p class="text-lead text-muted-foreground mt-4 max-w-[56ch] leading-relaxed text-pretty">
+      <span class="text-foreground font-semibold tabular-nums">
         {plural(chain.yards.length, "yard", "yards")}
       </span>{" "}
       in {regions}, listing{" "}
-      <span class="text-ink font-medium tabular-nums">
-        {count(vehicles)}
-      </span>{" "}
-      vehicles.
+      <span class="text-foreground font-semibold tabular-nums">{count(vehicles)}</span> vehicles.
     </p>
-    <div class="mt-8 flex flex-wrap items-center gap-x-6 gap-y-4">
-      <a href={searchHref} class={ctaPrimary}>
-        <svg aria-hidden="true" class="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+    <div class="mt-6 flex flex-wrap items-center gap-4">
+      <a href={searchHref} class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
+        <svg
+          aria-hidden="true"
+          class="size-4 shrink-0"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+        >
+          <circle cx="11" cy="11" r="8" />
+          <path d="m21 21-4.3-4.3" />
+        </svg>
         <span class="truncate">Search {chain.name} inventory</span>
       </a>
       <DirectoryFreshness group={chain} total={chain.yards.length} />
@@ -95,56 +101,67 @@ const nodes = [
   </header>
   <section
     aria-labelledby="largest-title"
-    class="bg-board text-board-ink border-rule-strong mt-(--space-2xl) border px-4 py-8 sm:p-8 lg:p-10"
+    class="border-border bg-card mt-10 rounded-xl border p-4 sm:mt-12 sm:p-6 lg:p-8"
   >
-    <div class="grid gap-y-3 lg:grid-cols-12 lg:items-baseline lg:gap-x-8">
-      <h2
-        id="largest-title"
-        class="text-section leading-[1.02] font-medium lg:col-span-7"
-      >
+    <div class="flex flex-col gap-1.5">
+      <h2 id="largest-title" class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl">
         Largest <KeepHyphenated text={chain.name} /> yards
       </h2>
-      <p class="text-board-muted text-lead leading-[1.45] text-pretty lg:col-span-5">
+      <p class="text-muted-foreground text-sm leading-relaxed text-pretty sm:text-base">
         Pick a yard to see everything it has, newest first.
       </p>
     </div>
-    <div class="mt-(--space-xl)">
+    <div class="mt-5">
       <YardList yards={largest} tone="board" />
     </div>
   </section>
   {chain.yards.length > topYards && (
     <section
       aria-labelledby="states-title"
-      class="mt-(--section-gap) grid gap-y-(--space-xl) lg:grid-cols-12 lg:gap-x-8"
+      class="mt-12 grid gap-y-6 sm:mt-16 lg:grid-cols-12 lg:gap-x-8"
     >
       <h2
         id="states-title"
-        class="text-section leading-[1.02] font-medium lg:sticky lg:top-28 lg:col-span-4 lg:self-start"
+        class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl lg:sticky lg:top-24 lg:col-span-4 lg:self-start"
       >
         Every <KeepHyphenated text={chain.name} /> yard, by state
       </h2>
-      <div class="border-rule-strong border-t lg:col-span-8">
+      <div class="border-border bg-card divide-border divide-y rounded-xl border p-2 sm:p-3 lg:col-span-8">
         {groups.map(([region, yards]) => (
-          <details class="group border-rule border-b">
-            <summary class="board-step hover:bg-paper-2 active:bg-paper-2 focus-visible:outline-focus flex list-none items-center justify-between gap-4 px-2 py-3 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid [&::-webkit-details-marker]:hidden">
-              <span class="text-[0.9375rem] font-medium">
-                {region}
-              </span>
-              <span class="flex items-center gap-4">
-                <span class="text-ink-2 text-sm tabular-nums">
+          <details class="group">
+            <summary class="hover:bg-muted active:bg-muted focus-visible:outline-ring flex cursor-pointer list-none items-center justify-between gap-4 rounded-lg px-3 py-3 transition-colors outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid [&::-webkit-details-marker]:hidden">
+              <span class="text-foreground text-sm font-medium">{region}</span>
+              <span class="flex items-center gap-3">
+                <span class="text-muted-foreground text-xs tabular-nums">
                   {plural(yards.length, "yard", "yards")}
                 </span>
                 <span
-                  class="border-rule-strong group-open:border-ink grid size-8 shrink-0 place-items-center border"
+                  class="border-border bg-muted/60 text-muted-foreground group-open:text-foreground grid size-7 shrink-0 place-items-center rounded-md border"
                   aria-hidden="true"
                 >
-                  <svg class="size-4 group-open:hidden" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14 M5 12h14" /></svg>
-                  <svg class="hidden size-4 group-open:block" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14" /></svg>
+                  <svg
+                    class="size-3.5 group-open:hidden"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                  >
+                    <path d="M12 5v14 M5 12h14" />
+                  </svg>
+                  <svg
+                    class="hidden size-3.5 group-open:block"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                  >
+                    <path d="M5 12h14" />
+                  </svg>
                 </span>
               </span>
             </summary>
-            <div class="pt-2 pb-8">
-              <YardList yards={yards} />
+            <div class="pt-1 pb-4">
+              <YardList yards={yards} tone="board" />
             </div>
           </details>
         ))}
@@ -152,54 +169,59 @@ const nodes = [
     </section>
   )}
   {regionLinks.length > 0 && (
-    <section aria-labelledby="chain-regions-title" class="mt-(--section-gap-s)">
-      <h2 id="chain-regions-title" class="text-section leading-[1.02] font-medium">
+    <section aria-labelledby="chain-regions-title" class="mt-12 sm:mt-16">
+      <h2
+        id="chain-regions-title"
+        class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl"
+      >
         Browse all yards by state
       </h2>
-      <ul class="border-rule-strong mt-(--space-xl) columns-2 gap-x-8 border-t sm:columns-3 lg:columns-4">
-        {regionLinks.map((region) => (
-          <li class="border-rule break-inside-avoid border-b">
-            <a
-              href={region.href}
-              class="board-step hover:bg-paper-2 flex items-baseline justify-between gap-3 px-2 py-3 text-[0.9375rem]"
-            >
-              <span class="min-w-0 font-medium text-pretty break-words">{region.name}</span>
-              <span class="text-ink-2 shrink-0 text-sm tabular-nums">{plural(region.count, "yard", "yards")}</span>
-            </a>
-          </li>
-        ))}
-      </ul>
+      <div class="border-border bg-card mt-5 rounded-xl border p-2 sm:p-3">
+        <ul class="grid grid-cols-2 gap-0.5 sm:grid-cols-3 lg:grid-cols-4">
+          {regionLinks.map((region) => (
+            <li>
+              <a
+                href={region.href}
+                class="hover:bg-muted flex items-baseline justify-between gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors"
+              >
+                <span class="text-foreground min-w-0 font-medium text-pretty break-words">
+                  {region.name}
+                </span>
+                <span class="text-muted-foreground shrink-0 text-xs tabular-nums">
+                  {plural(region.count, "yard", "yards")}
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </div>
     </section>
   )}
-  <aside
-    class="border-rule-strong bg-paper-3 mt-(--section-gap-s) grid gap-x-8 gap-y-6 border p-6 sm:p-8 lg:grid-cols-12 lg:p-10"
-  >
-    <h2 class="text-section leading-[1.02] font-medium lg:col-span-5">
+  <aside class="border-border bg-card mt-12 grid gap-x-8 gap-y-6 rounded-xl border p-6 sm:mt-16 sm:p-8 lg:grid-cols-12 lg:items-center">
+    <h2 class="text-section leading-tight font-semibold lg:col-span-5">
       Waiting on a specific car?
     </h2>
     <div class="lg:col-span-7">
-      <p class="text-ink-2 max-w-[60ch] text-base leading-relaxed text-pretty">
+      <p class="text-muted-foreground max-w-[60ch] text-sm leading-relaxed text-pretty sm:text-base">
         Save a search and get an email or Discord alert when a matching vehicle arrives at any{" "}
         <KeepHyphenated text={chain.name} /> location or nearby yard. New vehicles usually appear
         here within a day or two of the yard listing them.
       </p>
-      <div class="mt-6 flex flex-wrap gap-3">
-        <a href="/pricing" class={ctaPrimary}>See alert plans</a>
-        <a href={searchHref} class={ctaSecondary}>Search {chain.name}</a>
+      <div class="mt-5 flex flex-wrap gap-2.5">
+        <a href="/pricing" class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
+          See alert plans
+        </a>
+        <a href={searchHref} class={cn(buttonVariants({ variant: "outline", size: "lg" }))}>
+          Search {chain.name}
+        </a>
       </div>
-      <p class="text-ink-2 mt-5 text-sm leading-relaxed text-pretty">
+      <p class="text-muted-foreground mt-4 text-sm leading-relaxed text-pretty">
         Looking for another chain or an independent yard? See{" "}
-        <a
-          href="/junkyards"
-          class="board-step text-ink hover:text-signal active:text-ink focus-visible:outline-focus underline decoration-1 underline-offset-[0.3em] outline-none hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
-        >
+        <a href="/junkyards" class={inlineLink}>
           every yard by state
         </a>{" "}
         or{" "}
-        <a
-          href="/cars"
-          class="board-step text-ink hover:text-signal active:text-ink focus-visible:outline-focus underline decoration-1 underline-offset-[0.3em] outline-none hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
-        >
+        <a href="/cars" class={inlineLink}>
           browse by make and model
         </a>
         .

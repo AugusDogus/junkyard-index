@@ -37,52 +37,71 @@ const structuredData = {
     },
   ],
 };
-
-const linkClass =
-  "board-step text-ink hover:text-signal active:text-ink focus-visible:outline-focus underline decoration-1 underline-offset-[0.3em] outline-none hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid";
 ---
-<PublicLayout mainClass="shell flex-1 pt-8 pb-24 sm:pt-12 sm:pb-32" returnPath="/guides">
-  <SiteHead slot="head" pageTitle={title} socialTitle={title} description={description} canonicalPath="/guides" />
-  <script type="application/ld+json" set:html={JSON.stringify(structuredData).replaceAll("<", "\\u003c")} />
+
+<PublicLayout mainClass="shell flex-1 pt-8 pb-20 sm:pt-12 sm:pb-28" returnPath="/guides">
+  <SiteHead
+    slot="head"
+    pageTitle={title}
+    socialTitle={title}
+    description={description}
+    canonicalPath="/guides"
+  />
+  <script
+    type="application/ld+json"
+    set:html={JSON.stringify(structuredData).replaceAll("<", "\\u003c")}
+  />
   <header class="max-w-3xl">
-    <h1 class="text-display-s leading-[1.02] font-medium">Salvage yard guides &amp; comparisons</h1>
-    <p class="text-lead text-ink-2 mt-5 leading-[1.45] text-pretty">
+    <h1 class="text-display-s leading-[1.06] font-semibold tracking-tight text-balance">
+      Salvage yard guides &amp; comparisons
+    </h1>
+    <p class="text-lead text-muted-foreground mt-4 leading-relaxed text-pretty">
       Straight answers on comparing salvage yard search tools, reading yard arrival dates and VINs,
       and getting alerts when fresh donor vehicles hit a lot near you.
     </p>
   </header>
 
-  <section aria-labelledby="compare-heading" class="mt-14 max-w-4xl">
-    <h2 id="compare-heading" class="text-section leading-[1.04] font-medium">
+  <section aria-labelledby="compare-heading" class="mt-10 max-w-4xl sm:mt-12">
+    <h2 id="compare-heading" class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl">
       Tool and chain comparisons
     </h2>
-    <ul class="border-rule-strong divide-rule mt-6 divide-y border-t border-b">
+    <ul class="border-border bg-card divide-border mt-5 divide-y rounded-xl border p-2 sm:p-3">
       {COMPARE_ARTICLES.map((article) => (
-        <li class="py-5">
-          <a href={article.path} class={linkClass + " text-lg font-medium"}>
-            {article.title}
+        <li>
+          <a
+            href={article.path}
+            class="hover:bg-muted block rounded-lg px-3 py-4 transition-colors"
+          >
+            <span class="text-foreground block text-base font-semibold sm:text-lg">
+              {article.title}
+            </span>
+            <p class="text-muted-foreground mt-1.5 text-sm leading-relaxed text-pretty sm:text-[0.9375rem]">
+              {article.description}
+            </p>
           </a>
-          <p class="text-ink-2 mt-2 text-[0.9375rem] leading-relaxed text-pretty">
-            {article.description}
-          </p>
         </li>
       ))}
     </ul>
   </section>
 
-  <section aria-labelledby="howto-heading" class="mt-14 max-w-4xl">
-    <h2 id="howto-heading" class="text-section leading-[1.04] font-medium">
+  <section aria-labelledby="howto-heading" class="mt-10 max-w-4xl sm:mt-12">
+    <h2 id="howto-heading" class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl">
       How-to guides
     </h2>
-    <ul class="border-rule-strong divide-rule mt-6 divide-y border-t border-b">
+    <ul class="border-border bg-card divide-border mt-5 divide-y rounded-xl border p-2 sm:p-3">
       {HOWTO_ARTICLES.map((article) => (
-        <li class="py-5">
-          <a href={article.path} class={linkClass + " text-lg font-medium"}>
-            {article.title}
+        <li>
+          <a
+            href={article.path}
+            class="hover:bg-muted block rounded-lg px-3 py-4 transition-colors"
+          >
+            <span class="text-foreground block text-base font-semibold sm:text-lg">
+              {article.title}
+            </span>
+            <p class="text-muted-foreground mt-1.5 text-sm leading-relaxed text-pretty sm:text-[0.9375rem]">
+              {article.description}
+            </p>
           </a>
-          <p class="text-ink-2 mt-2 text-[0.9375rem] leading-relaxed text-pretty">
-            {article.description}
-          </p>
         </li>
       ))}
     </ul>

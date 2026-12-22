@@ -13,62 +13,37 @@ const { yards, now, board = false } = Astro.props;
 
 <ul
   class:list={[
-    "border-t",
-    board ? "border-board-rule" : "border-rule-strong",
-    board && yards.length >= 4 ? "gap-x-10 sm:columns-2" : "max-w-2xl",
+    "gap-x-8",
+    board && yards.length >= 4 ? "grid gap-y-1 sm:grid-cols-2" : "divide-border divide-y max-w-2xl",
   ]}
 >
-  {
-    yards.map((yard) => (
-      <li class:list={["break-inside-avoid border-b", board ? "border-board-rule" : "border-rule"]}>
-        <a
-          href={yard.href}
-          rel="nofollow"
-          class:list={[
-            "board-step flex items-center justify-between gap-4 px-2 py-3",
-            board ? "hover:bg-board-2" : "hover:bg-paper-2",
-          ]}
-        >
-          <span class="min-w-0">
-            <span
-              class:list={[
-                "block text-[0.9375rem] leading-snug font-medium text-pretty",
-                board ? "text-board-ink" : "text-ink",
-              ]}
-            >
-              {yard.name}
-            </span>
-            <span
-              class:list={["block truncate text-sm", board ? "text-board-muted" : "text-ink-3"]}
-            >
-              {board ? yard.city + ", " + yard.state : yard.city}
-            </span>
-            {yardLabel(yard, now) && (
-              <span
-                class:list={[
-                  "mt-1 inline-block border px-1.5 py-0.5 text-xs font-medium",
-                  board ? "border-board-warning text-board-warning" : "border-warning text-warning",
-                ]}
-              >
-                {yardLabel(yard, now)}
-              </span>
-            )}
+  {yards.map((yard) => (
+    <li class="break-inside-avoid">
+      <a
+        href={yard.href}
+        rel="nofollow"
+        class="hover:bg-muted flex items-center justify-between gap-4 rounded-lg px-3 py-2.5 transition-colors"
+      >
+        <span class="min-w-0">
+          <span class="text-foreground block text-sm leading-snug font-medium text-pretty">
+            {yard.name}
           </span>
-          <span class="shrink-0 text-right tabular-nums">
-            <span
-              class:list={[
-                "block leading-tight font-medium",
-                board ? "text-figure text-title" : "text-ink text-lg",
-              ]}
-            >
-              {count(yard.count)}
-            </span>
-            <span class:list={["mt-1 block text-xs", board ? "text-board-muted" : "text-ink-3"]}>
-              {years(yard)}
-            </span>
+          <span class="text-muted-foreground block truncate text-xs sm:text-sm">
+            {board ? yard.city + ", " + yard.state : yard.city}
           </span>
-        </a>
-      </li>
-    ))
-  }
+          {yardLabel(yard, now) && (
+            <span class="mt-1 inline-flex items-center rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400">
+              {yardLabel(yard, now)}
+            </span>
+          )}
+        </span>
+        <span class="shrink-0 text-right tabular-nums">
+          <span class="text-foreground block font-mono text-base leading-tight font-medium">
+            {count(yard.count)}
+          </span>
+          <span class="text-muted-foreground mt-0.5 block text-xs">{years(yard)}</span>
+        </span>
+      </a>
+    </li>
+  ))}
 </ul>

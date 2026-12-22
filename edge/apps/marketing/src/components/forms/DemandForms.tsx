@@ -1,5 +1,7 @@
 import { CircleAlert, CircleCheck, Loader2, Send, Wrench, Zap } from "lucide-react";
 import { useEffect, useState, type SubmitEvent } from "react";
+import { cn } from "cn";
+import { buttonVariants } from "../ui/button-variants.ts";
 import { Checkbox } from "../ui/checkbox.tsx";
 import {
   Select,
@@ -15,13 +17,10 @@ import { submitDemand, type DemandKind } from "./demand-submit.ts";
 const labelClass = "flex items-center gap-2 text-sm leading-none font-medium select-none";
 
 const controlClass =
-  "placeholder:text-muted-foreground border-rule-strong focus-visible:outline-focus w-full min-w-0 rounded-md border bg-background px-3 text-base outline-none pointer-fine:md:text-sm disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-1";
+  "placeholder:text-muted-foreground border-input bg-background focus-visible:border-ring focus-visible:ring-ring/50 dark:bg-input/30 w-full min-w-0 rounded-lg border px-3 text-base transition-colors outline-none focus-visible:ring-3 pointer-fine:md:text-sm disabled:pointer-events-none disabled:opacity-50";
 
 const selectTriggerClass =
-  "border-rule-strong bg-background h-9 w-full min-w-0 overflow-hidden rounded-md px-3 text-sm font-normal [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate";
-
-const buttonClass =
-  "board-step inline-flex h-10 items-center justify-center gap-2 rounded-md border px-4 py-2 text-sm font-medium outline-none focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-focus disabled:pointer-events-none disabled:opacity-50";
+  "border-input bg-background dark:bg-input/30 h-9 w-full min-w-0 overflow-hidden rounded-lg px-3 text-sm font-normal [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate";
 
 const proRoleItems = [
   { value: "parts_flipper", label: "Parts flipper" },
@@ -111,25 +110,25 @@ export function ProWaitlistForm({
 
   if (state.kind === "success") {
     return (
-      <div
-        className="rounded-xl border border-rule bg-paper-3 p-6 text-center sm:p-8"
-        role="status"
-      >
-        <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full bg-green-500/10">
-          <CircleCheck aria-hidden="true" className="size-6 text-green-500" />
+      <div className="border-border bg-card rounded-xl border p-6 text-center sm:p-8" role="status">
+        <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full bg-emerald-500/12">
+          <CircleCheck
+            aria-hidden="true"
+            className="size-6 text-emerald-600 dark:text-emerald-400"
+          />
         </div>
-        <h3 className="mb-2 text-xl font-medium">You are on the Pro early-access list</h3>
+        <h3 className="mb-2 text-xl font-semibold">You are on the Pro early-access list</h3>
         <p className="text-muted-foreground mb-6 text-sm leading-relaxed">
           We recorded your workflow and pricing preference. We will reach out first when Pro /
           Flipper opens with founding member pricing.
         </p>
         <div className="flex flex-col justify-center gap-3 sm:flex-row">
-          <a href="/search" className={buttonClass + " border-rule-strong hover:bg-paper-2"}>
+          <a href="/search" className={cn(buttonVariants({ variant: "outline", size: "lg" }))}>
             Search Live Inventory
           </a>
           <button
             type="button"
-            className={buttonClass + " border-rule-strong hover:bg-paper-2"}
+            className={cn(buttonVariants({ variant: "outline", size: "lg" }))}
             onClick={() => setState({ kind: "idle" })}
           >
             Submit Another Response
@@ -144,18 +143,18 @@ export function ProWaitlistForm({
       method="post"
       action="/api/pro-waitlist"
       onSubmit={onSubmit}
-      className="rounded-xl border border-rule bg-paper-3 p-6 sm:p-8"
+      className="border-border bg-card rounded-xl border p-6 sm:p-8"
     >
       <input type="hidden" name="sourcePage" value={sourcePage} />
       <input type="hidden" name="role" value={role} />
       <input type="hidden" name="targetPrice" value={targetPrice} />
       <input type="hidden" name="topFeature" value={topFeature} />
       <div className="mb-6 flex items-center gap-3">
-        <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-signal-fill/10">
-          <Zap aria-hidden="true" className="size-5 text-signal" />
+        <div className="bg-muted border-border flex size-10 shrink-0 items-center justify-center rounded-lg border">
+          <Zap aria-hidden="true" className="text-foreground size-5" />
         </div>
         <div>
-          <h2 className="text-lg font-medium">Join Pro / Flipper Early Access</h2>
+          <h2 className="text-lg font-semibold">Join Pro / Flipper Early Access</h2>
           <p className="text-muted-foreground text-sm">
             No card required. Help shape the first release and lock in founding pricing.
           </p>
@@ -166,7 +165,7 @@ export function ProWaitlistForm({
         {state.kind === "error" && (
           <div
             role="alert"
-            className="flex items-center gap-2 rounded-lg border border-error/50 bg-error/10 p-3 text-sm text-error"
+            className="border-destructive/40 bg-destructive/10 text-destructive flex items-center gap-2 rounded-lg border p-3 text-sm"
           >
             <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
             {state.message}
@@ -286,10 +285,7 @@ export function ProWaitlistForm({
 
         <button
           type="submit"
-          className={
-            buttonClass +
-            " w-full border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover"
-          }
+          className={cn(buttonVariants({ variant: "default", size: "lg" }), "w-full")}
         >
           {state.kind === "pending" ? (
             <>
@@ -337,23 +333,23 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
   };
 
   return (
-    <div className="rounded-xl border border-rule bg-paper-3 p-6 sm:p-8">
+    <div className="border-border bg-card rounded-xl border p-6 sm:p-8">
       <div
         role="tablist"
         aria-label="Parts Puller pilot options"
-        className="mb-6 grid grid-cols-2 gap-1 rounded-lg bg-paper-2 p-1"
+        className="bg-muted mb-6 grid grid-cols-2 gap-1 rounded-lg p-1"
       >
         <button
           type="button"
           role="tab"
           aria-selected={tab === "request"}
           onClick={() => switchTab("request")}
-          className={
-            "rounded-md px-3 py-2 text-sm font-medium transition-colors " +
-            (tab === "request"
+          className={cn(
+            "rounded-md px-3 py-2 text-sm font-medium transition-colors",
+            tab === "request"
               ? "bg-background text-foreground shadow-xs"
-              : "text-muted-foreground hover:text-foreground")
-          }
+              : "text-muted-foreground hover:text-foreground",
+          )}
         >
           Request a Part Pull
         </button>
@@ -362,12 +358,12 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
           role="tab"
           aria-selected={tab === "puller"}
           onClick={() => switchTab("puller")}
-          className={
-            "rounded-md px-3 py-2 text-sm font-medium transition-colors " +
-            (tab === "puller"
+          className={cn(
+            "rounded-md px-3 py-2 text-sm font-medium transition-colors",
+            tab === "puller"
               ? "bg-background text-foreground shadow-xs"
-              : "text-muted-foreground hover:text-foreground")
-          }
+              : "text-muted-foreground hover:text-foreground",
+          )}
         >
           Join as a Local Puller
         </button>
@@ -375,10 +371,13 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
 
       {state.kind === "success" ? (
         <div className="py-6 text-center" role="status">
-          <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full bg-green-500/10">
-            <CircleCheck aria-hidden="true" className="size-6 text-green-500" />
+          <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full bg-emerald-500/12">
+            <CircleCheck
+              aria-hidden="true"
+              className="size-6 text-emerald-600 dark:text-emerald-400"
+            />
           </div>
-          <h3 className="mb-2 text-xl font-medium">
+          <h3 className="mb-2 text-xl font-semibold">
             {tab === "request" ? "Part Pull Request Received" : "Puller Profile Saved"}
           </h3>
           <p className="text-muted-foreground mx-auto mb-6 max-w-md text-sm leading-relaxed">
@@ -388,7 +387,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
           </p>
           <button
             type="button"
-            className={buttonClass + " border-rule-strong hover:bg-paper-2"}
+            className={cn(buttonVariants({ variant: "outline", size: "lg" }))}
             onClick={() => setState({ kind: "idle" })}
           >
             {tab === "request" ? "Submit Another Part Request" : "Update or Add Another Metro"}
@@ -400,7 +399,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
           <input type="hidden" name="deliveryPreference" value={deliveryPreference} />
           <fieldset disabled={state.kind === "pending"} className="flex min-w-0 flex-col gap-4">
             <div className="mb-2">
-              <h2 className="text-lg font-medium">Request a local parts pull</h2>
+              <h2 className="text-lg font-semibold">Request a local parts pull</h2>
               <p className="text-muted-foreground text-sm">
                 Tell us what part you need. We check our live yard index and match requests with
                 local pullers in covered metros.
@@ -410,7 +409,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
             {state.kind === "error" && (
               <div
                 role="alert"
-                className="flex items-center gap-2 rounded-lg border border-error/50 bg-error/10 p-3 text-sm text-error"
+                className="border-destructive/40 bg-destructive/10 text-destructive flex items-center gap-2 rounded-lg border p-3 text-sm"
               >
                 <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
                 {state.message}
@@ -583,10 +582,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
 
             <button
               type="submit"
-              className={
-                buttonClass +
-                " w-full border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover"
-              }
+              className={cn(buttonVariants({ variant: "default", size: "lg" }), "w-full")}
             >
               {state.kind === "pending" ? (
                 <>
@@ -607,11 +603,11 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
           {canShip && <input type="hidden" name="canShip" value="on" />}
           <fieldset disabled={state.kind === "pending"} className="flex min-w-0 flex-col gap-4">
             <div className="mb-2 flex items-start gap-3">
-              <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-signal-fill/10">
-                <Wrench aria-hidden="true" className="size-4 text-signal" />
+              <div className="bg-muted border-border flex size-9 shrink-0 items-center justify-center rounded-lg border">
+                <Wrench aria-hidden="true" className="text-foreground size-4" />
               </div>
               <div>
-                <h2 className="text-lg font-medium">Join the Local Puller Network</h2>
+                <h2 className="text-lg font-semibold">Join the Local Puller Network</h2>
                 <p className="text-muted-foreground text-sm">
                   Already pulling parts at local self-service yards? Get matched with buyers willing
                   to pay pull bounties.
@@ -622,7 +618,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
             {state.kind === "error" && (
               <div
                 role="alert"
-                className="flex items-center gap-2 rounded-lg border border-error/50 bg-error/10 p-3 text-sm text-error"
+                className="border-destructive/40 bg-destructive/10 text-destructive flex items-center gap-2 rounded-lg border p-3 text-sm"
               >
                 <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
                 {state.message}
@@ -740,10 +736,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
 
             <button
               type="submit"
-              className={
-                buttonClass +
-                " w-full border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover"
-              }
+              className={cn(buttonVariants({ variant: "default", size: "lg" }), "w-full")}
             >
               {state.kind === "pending" ? (
                 <>

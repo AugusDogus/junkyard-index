@@ -382,22 +382,22 @@ function renderContextualAlertAsideHtml(input: {
     const secondaryLabel = subject ? "Search every " + subject : "Search inventory";
 
     return (
-      '<h2 class="text-section leading-[1.02] font-medium lg:col-span-5">' +
+      '<h2 class="text-section leading-tight font-semibold lg:col-span-5">' +
       escapeHtml(heading) +
       "</h2>" +
       '<div class="lg:col-span-7">' +
-      '<p class="text-ink-2 max-w-[60ch] text-base leading-relaxed text-pretty">' +
+      '<p class="text-muted-foreground max-w-[60ch] text-sm leading-relaxed text-pretty sm:text-base">' +
       escapeHtml(copy) +
       "</p>" +
-      '<div class="mt-6 flex flex-wrap gap-3">' +
+      '<div class="mt-5 flex flex-wrap gap-2.5">' +
       '<a href="' +
       escapeHtml(safeSearchHref) +
-      '" class="board-step border-rule-strong inline-flex min-h-12 items-center border px-4 font-medium">' +
+      '" class="inline-flex h-10 shrink-0 items-center justify-center rounded-lg border border-border bg-background px-4 text-sm font-medium whitespace-nowrap transition-colors hover:bg-muted hover:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50">' +
       escapeHtml(secondaryLabel) +
       "</a>" +
       '<a href="' +
       escapeHtml(trialHref) +
-      '" class="board-step border-signal-fill bg-signal-fill text-signal-ink inline-flex min-h-12 items-center gap-2 border px-4 font-medium" data-cro-action="start_trial" data-cro-surface="model_page" data-pricing-source="model_page" data-pricing-location="inline_alert" data-pricing-tier="full">Start 7-day free trial</a>' +
+      '" class="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-transparent bg-primary px-4 text-sm font-medium text-primary-foreground whitespace-nowrap transition-colors hover:bg-primary/85" data-cro-action="start_trial" data-cro-surface="model_page" data-pricing-source="model_page" data-pricing-location="inline_alert" data-pricing-tier="full">Start 7-day free trial</a>' +
       "</div>" +
       (input.affiliateFooterHtml ?? "") +
       "</div>"
@@ -424,22 +424,22 @@ function renderContextualAlertAsideHtml(input: {
   const secondaryLabel = subject ? "Search every " + subject : "Search every yard";
 
   return (
-    '<h2 class="text-section leading-[1.02] font-medium lg:col-span-5">' +
+    '<h2 class="text-section leading-tight font-semibold lg:col-span-5">' +
     escapeHtml(heading) +
     "</h2>" +
     '<div class="lg:col-span-7">' +
-    '<p class="text-ink-2 max-w-[60ch] text-base leading-relaxed">' +
+    '<p class="text-muted-foreground max-w-[60ch] text-sm leading-relaxed text-pretty sm:text-base">' +
     escapeHtml(copy) +
     "</p>" +
-    '<div class="mt-6 flex flex-wrap gap-3">' +
+    '<div class="mt-5 flex flex-wrap gap-2.5">' +
     '<a href="' +
     escapeHtml(safeSearchHref) +
-    '" class="board-step border-rule-strong inline-flex min-h-11 items-center justify-center gap-2 border px-4 font-medium">' +
+    '" class="inline-flex h-10 shrink-0 items-center justify-center rounded-lg border border-border bg-background px-4 text-sm font-medium whitespace-nowrap transition-colors hover:bg-muted hover:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50">' +
     escapeHtml(secondaryLabel) +
     "</a>" +
     '<a href="' +
     escapeHtml(trialHref) +
-    '" class="board-step border-rule-strong bg-ink text-paper inline-flex min-h-11 items-center justify-center gap-2 border px-4 font-medium" data-cro-action="start_trial" data-cro-surface="yard_page" data-pricing-source="yard_page" data-pricing-location="inline_alert" data-pricing-tier="full">Start 7-day free trial</a>' +
+    '" class="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-transparent bg-primary px-4 text-sm font-medium text-primary-foreground whitespace-nowrap transition-colors hover:bg-primary/85" data-cro-action="start_trial" data-cro-surface="yard_page" data-pricing-source="yard_page" data-pricing-location="inline_alert" data-pricing-tier="full">Start 7-day free trial</a>' +
     "</div>" +
     "</div>"
   );
@@ -486,13 +486,13 @@ function renderPricingGeoProofHtml(catalog: GeoProofCatalog | null, geo: EdgeGeo
       : "Live donor inventory across self-service and regional salvage yards, rechecked daily.";
 
   return (
-    '<div class="bg-paper-2 border-rule-strong mt-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-xl border px-4 py-3 text-sm" data-exp-rendered="trial_proof_geo_v1" data-exp-geo="' +
+    '<div class="bg-card border-border mt-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-xl border px-4 py-3 text-sm" data-exp-rendered="trial_proof_geo_v1" data-exp-geo="' +
     escapeHtml(local ? local.code : "national") +
     '">' +
-    '<p class="text-ink font-medium text-pretty">' +
+    '<p class="text-foreground font-medium text-pretty">' +
     escapeHtml(headline) +
     "</p>" +
-    '<p class="text-ink-2 text-xs sm:text-sm">Full includes a 7-day free trial ($0 today, cancel anytime).</p>' +
+    '<p class="text-muted-foreground text-xs sm:text-sm">Full includes a 7-day free trial ($0 today, cancel anytime).</p>' +
     "</div>"
   );
 }

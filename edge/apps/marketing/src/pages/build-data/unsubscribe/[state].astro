@@ -1,5 +1,7 @@
 ---
+import { cn } from "cn";
 import SiteHead from "../../../components/SiteHead.astro";
+import { buttonVariants } from "../../../components/ui/button-variants.ts";
 import { themeScript } from "../../../styles/theme.ts";
 import "../../../styles/public.css";
 
@@ -7,19 +9,27 @@ export function getStaticPaths() {
   const pages = {
     invalid: ["Invalid Link", "This unsubscribe link is invalid or has expired."],
     missing: ["Not Found", "This saved search no longer exists."],
-    confirm: ["Unsubscribe", 'Are you sure you want to unsubscribe from alerts for "JUNKYARD_ALERT_SEARCH_NAME"?'],
-    already: ["✓ Already Unsubscribed", 'You have already unsubscribed from alerts for "JUNKYARD_ALERT_SEARCH_NAME".'],
+    confirm: [
+      "Unsubscribe",
+      'Are you sure you want to unsubscribe from alerts for "JUNKYARD_ALERT_SEARCH_NAME"?',
+    ],
+    already: [
+      "✓ Already Unsubscribed",
+      'You have already unsubscribed from alerts for "JUNKYARD_ALERT_SEARCH_NAME".',
+    ],
     done: ["✓ Unsubscribed", "You have been unsubscribed from this alert."],
   };
 
   return Object.entries(pages).map(([state, [title, description]]) => ({
-    params: { state }, props: { title, description },
+    params: { state },
+    props: { title, description },
   }));
 }
 
 const { title, description } = Astro.props;
 const { state } = Astro.params;
 ---
+
 <!doctype html>
 <html lang="en">
   <head>
@@ -29,18 +39,33 @@ const { state } = Astro.params;
   </head>
   <body>
     <main class="mx-auto max-w-md px-4 py-24 text-center">
-      <h1 class:list={["mb-4 text-2xl font-medium", { "text-green-600": state === "done" }]}>{title}</h1>
-      <p class="text-muted-foreground mb-8">{description}</p>
-      {state === "confirm" ? (
-        <>
-          <form method="post" class="inline">
-            <button type="submit" class="bg-primary text-primary-foreground mr-2 rounded px-6 py-3">Unsubscribe</button>
-          </form>
-          <a href="/" class="bg-muted text-muted-foreground rounded px-6 py-3">Cancel</a>
-        </>
-      ) : (
-        <a href="/" class="bg-primary text-primary-foreground rounded px-6 py-3">Back to Home</a>
-      )}
+      <div class="border-border bg-card rounded-xl border p-6 sm:p-8">
+        <h1
+          class:list={[
+            "mb-3 text-2xl font-semibold tracking-tight",
+            { "text-emerald-600 dark:text-emerald-400": state === "done" },
+          ]}
+        >
+          {title}
+        </h1>
+        <p class="text-muted-foreground mb-6 text-sm leading-relaxed text-pretty">{description}</p>
+        {state === "confirm" ? (
+          <div class="flex flex-wrap justify-center gap-2.5">
+            <form method="post" class="inline">
+              <button type="submit" class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
+                Unsubscribe
+              </button>
+            </form>
+            <a href="/" class={cn(buttonVariants({ variant: "outline", size: "lg" }))}>
+              Cancel
+            </a>
+          </div>
+        ) : (
+          <a href="/" class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
+            Back to Home
+          </a>
+        )}
+      </div>
     </main>
   </body>
 </html>

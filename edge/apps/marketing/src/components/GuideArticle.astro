@@ -1,6 +1,8 @@
 ---
+import { cn } from "cn";
 import PublicLayout from "../layouts/PublicLayout.astro";
 import SiteHead from "./SiteHead.astro";
+import { buttonVariants } from "./ui/button-variants.ts";
 import { guideStructuredData, type GuideArticle } from "../content/guides.ts";
 
 interface Props {
@@ -11,15 +13,10 @@ const { article } = Astro.props;
 const structuredData = guideStructuredData(article);
 
 const linkClass =
-  "board-step text-ink hover:text-signal active:text-ink focus-visible:outline-focus underline decoration-1 underline-offset-[0.3em] outline-none hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid";
-
-const ctaPrimary =
-  "board-step border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover focus-visible:outline-focus inline-flex min-h-12 items-center gap-2 border px-4 font-medium outline-none active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid";
-
-const ctaSecondary =
-  "board-step border-rule-strong inline-flex min-h-12 items-center border px-4 font-medium";
+  "text-foreground decoration-border hover:decoration-foreground underline underline-offset-4 transition-colors";
 ---
-<PublicLayout mainClass="shell flex-1 pt-8 pb-24 sm:pt-12 sm:pb-32" returnPath={article.path}>
+
+<PublicLayout mainClass="shell flex-1 pt-8 pb-20 sm:pt-12 sm:pb-28" returnPath={article.path}>
   <SiteHead
     slot="head"
     pageTitle={article.metaTitle}
@@ -27,82 +24,133 @@ const ctaSecondary =
     description={article.description}
     canonicalPath={article.path}
   />
-  <script type="application/ld+json" set:html={JSON.stringify(structuredData).replaceAll("<", "\\u003c")} />
-  <nav aria-label="Breadcrumb" class="mb-6 sm:mb-8">
-    <ol class="text-ink-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm">
+  <script
+    type="application/ld+json"
+    set:html={JSON.stringify(structuredData).replaceAll("<", "\\u003c")}
+  />
+  <nav aria-label="Breadcrumb" class="mb-5 sm:mb-7">
+    <ol class="text-muted-foreground flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm">
       <li class="flex min-w-0 items-center gap-1.5">
-        <a href="/" class={linkClass}>Home</a>
+        <a href="/" class="hover:text-foreground transition-colors">
+          Home
+        </a>
       </li>
       <li class="flex min-w-0 items-center gap-1.5">
-        <svg class="text-ink-3 size-3.5 shrink-0" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6" /></svg>
-        <a href="/guides" class={linkClass}>Guides</a>
+        <svg
+          class="text-muted-foreground/60 size-3.5 shrink-0"
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m9 18 6-6-6-6" />
+        </svg>
+        <a href="/guides" class="hover:text-foreground transition-colors">
+          Guides
+        </a>
       </li>
       <li class="flex min-w-0 items-center gap-1.5">
-        <svg class="text-ink-3 size-3.5 shrink-0" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6" /></svg>
-        <span aria-current="page" class="text-ink font-medium">{article.title}</span>
+        <svg
+          class="text-muted-foreground/60 size-3.5 shrink-0"
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m9 18 6-6-6-6" />
+        </svg>
+        <span aria-current="page" class="text-foreground font-medium">
+          {article.title}
+        </span>
       </li>
     </ol>
   </nav>
 
   <article class="max-w-4xl">
     <header>
-      <div class="text-ink-3 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs uppercase tracking-wider">
-        <span>{article.eyebrow}</span>
-        <span aria-hidden="true">/</span>
-        <span>Updated <time datetime={article.updatedAt}>{article.updatedLabel}</time></span>
+      <div class="text-muted-foreground flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium">
+        <span class="border-border/60 bg-secondary text-secondary-foreground inline-flex items-center rounded-full border px-2.5 py-0.5">
+          {article.eyebrow}
+        </span>
+        <span>
+          Updated <time datetime={article.updatedAt}>{article.updatedLabel}</time>
+        </span>
       </div>
-      <h1 class="text-display-s mt-3 leading-[1.04] font-medium text-pretty">
+      <h1 class="text-display-s mt-3 leading-[1.06] font-semibold tracking-tight text-balance">
         {article.title}
       </h1>
-      <div class="border-rule-strong bg-paper-3 mt-6 border p-5 sm:p-6">
-        <p class="text-ink-3 font-mono text-xs uppercase tracking-wider">Quick summary</p>
-        <p class="text-ink mt-2 text-base leading-relaxed text-pretty sm:text-[1.0625rem]">
+      <div class="border-border bg-card mt-6 rounded-xl border p-5 sm:p-6">
+        <p class="text-muted-foreground font-mono text-xs uppercase tracking-wider">
+          Quick summary
+        </p>
+        <p class="text-foreground mt-2 text-base leading-relaxed text-pretty sm:text-[1.0625rem]">
           {article.tldr}
         </p>
       </div>
     </header>
 
     {article.comparison && (
-      <section aria-labelledby="comparison-table-title" class="mt-12 sm:mt-16">
-        <h2 id="comparison-table-title" class="text-section leading-[1.08] font-medium">
+      <section aria-labelledby="comparison-table-title" class="mt-12 sm:mt-14">
+        <h2
+          id="comparison-table-title"
+          class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl"
+        >
           {article.comparison.heading}
         </h2>
-        <div class="border-rule-strong divide-rule mt-6 divide-y border-t border-b sm:hidden">
+        <div class="border-border bg-card divide-border mt-5 divide-y rounded-xl border px-4 sm:hidden">
           {article.comparison.rows.map((row) => (
-            <div class="space-y-3 py-4">
-              <h3 class="text-ink text-sm font-semibold">{row.criterion}</h3>
-              <dl class="space-y-2.5 text-sm">
+            <div class="flex flex-col gap-3 py-4">
+              <h3 class="text-foreground text-sm font-semibold">{row.criterion}</h3>
+              <dl class="flex flex-col gap-2.5 text-sm">
                 <div>
-                  <dt class="text-ink-3 font-mono text-xs uppercase tracking-wider">
+                  <dt class="text-muted-foreground font-mono text-xs uppercase tracking-wider">
                     {article.comparison?.leftLabel}
                   </dt>
-                  <dd class="text-ink-2 mt-0.5 leading-relaxed">{row.left}</dd>
+                  <dd class="text-muted-foreground mt-0.5 leading-relaxed">{row.left}</dd>
                 </div>
                 <div>
-                  <dt class="text-ink-3 font-mono text-xs uppercase tracking-wider">
+                  <dt class="text-muted-foreground font-mono text-xs uppercase tracking-wider">
                     {article.comparison?.rightLabel}
                   </dt>
-                  <dd class="text-ink-2 mt-0.5 leading-relaxed">{row.right}</dd>
+                  <dd class="text-muted-foreground mt-0.5 leading-relaxed">{row.right}</dd>
                 </div>
               </dl>
             </div>
           ))}
         </div>
-        <div class="border-rule-strong mt-6 hidden overflow-x-auto border sm:block">
+        <div class="border-border bg-card mt-5 hidden overflow-x-auto rounded-xl border sm:block">
           <table class="w-full border-collapse text-left text-sm sm:text-[0.9375rem]">
             <thead>
-              <tr class="border-rule-strong bg-paper-2 border-b">
-                <th scope="col" class="text-ink-3 w-[24%] px-4 py-3 font-medium">Category</th>
-                <th scope="col" class="text-ink w-[38%] px-4 py-3 font-semibold">{article.comparison.leftLabel}</th>
-                <th scope="col" class="text-ink w-[38%] px-4 py-3 font-semibold">{article.comparison.rightLabel}</th>
+              <tr class="border-border bg-muted/50 border-b">
+                <th scope="col" class="text-muted-foreground w-[24%] px-4 py-3 font-medium">
+                  Category
+                </th>
+                <th scope="col" class="text-foreground w-[38%] px-4 py-3 font-semibold">
+                  {article.comparison.leftLabel}
+                </th>
+                <th scope="col" class="text-foreground w-[38%] px-4 py-3 font-semibold">
+                  {article.comparison.rightLabel}
+                </th>
               </tr>
             </thead>
-            <tbody class="divide-rule divide-y">
+            <tbody class="divide-border divide-y">
               {article.comparison.rows.map((row) => (
                 <tr>
-                  <th scope="row" class="text-ink px-4 py-3.5 align-top font-medium">{row.criterion}</th>
-                  <td class="text-ink-2 px-4 py-3.5 align-top leading-relaxed">{row.left}</td>
-                  <td class="text-ink-2 px-4 py-3.5 align-top leading-relaxed">{row.right}</td>
+                  <th scope="row" class="text-foreground px-4 py-3.5 align-top font-medium">
+                    {row.criterion}
+                  </th>
+                  <td class="text-muted-foreground px-4 py-3.5 align-top leading-relaxed">
+                    {row.left}
+                  </td>
+                  <td class="text-muted-foreground px-4 py-3.5 align-top leading-relaxed">
+                    {row.right}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -112,19 +160,19 @@ const ctaSecondary =
     )}
 
     {article.steps && article.steps.length > 0 && (
-      <section aria-labelledby="steps-title" class="mt-12 sm:mt-16">
-        <h2 id="steps-title" class="text-section leading-[1.08] font-medium">
+      <section aria-labelledby="steps-title" class="mt-12 sm:mt-14">
+        <h2 id="steps-title" class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl">
           Step-by-step checklist
         </h2>
-        <ol class="border-rule-strong divide-rule mt-6 divide-y border-t border-b">
+        <ol class="border-border bg-card divide-border mt-5 divide-y rounded-xl border px-5">
           {article.steps.map((step, index) => (
-            <li class="flex gap-4 py-5 sm:gap-6">
-              <span class="text-signal shrink-0 font-mono text-sm font-medium tabular-nums">
+            <li class="flex gap-4 py-4 sm:gap-5 sm:py-5">
+              <span class="bg-muted text-foreground flex size-7 shrink-0 items-center justify-center rounded-full font-mono text-xs font-semibold tabular-nums">
                 {String(index + 1).padStart(2, "0")}
               </span>
               <div class="min-w-0">
-                <h3 class="text-ink text-base font-medium sm:text-lg">{step.name}</h3>
-                <p class="text-ink-2 mt-1.5 text-[0.9375rem] leading-relaxed text-pretty">
+                <h3 class="text-foreground text-base font-semibold">{step.name}</h3>
+                <p class="text-muted-foreground mt-1 text-sm leading-relaxed text-pretty sm:text-[0.9375rem]">
                   {step.detail}
                 </p>
               </div>
@@ -135,14 +183,14 @@ const ctaSecondary =
     )}
 
     {article.sections.map((section) => (
-      <section class="mt-12 sm:mt-14">
-        <h2 class="text-title leading-tight font-medium text-pretty">{section.heading}</h2>
-        <div class="text-ink-2 mt-4 space-y-4 text-base leading-relaxed text-pretty">
+      <section class="mt-10 sm:mt-12">
+        <h2 class="text-title leading-tight font-semibold text-pretty">{section.heading}</h2>
+        <div class="text-muted-foreground mt-3 flex flex-col gap-3.5 text-base leading-relaxed text-pretty">
           {section.paragraphs.map((paragraph) => (
             <p>{paragraph}</p>
           ))}
           {section.bullets && section.bullets.length > 0 && (
-            <ul class="list-disc space-y-2 pl-5">
+            <ul class="flex list-disc flex-col gap-2 pl-5">
               {section.bullets.map((bullet) => (
                 <li>{bullet}</li>
               ))}
@@ -152,17 +200,17 @@ const ctaSecondary =
       </section>
     ))}
 
-    <section aria-labelledby="faq-title" class="mt-14 sm:mt-16">
-      <h2 id="faq-title" class="text-section leading-[1.08] font-medium">
+    <section aria-labelledby="faq-title" class="mt-12 sm:mt-14">
+      <h2 id="faq-title" class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl">
         Frequently asked questions
       </h2>
-      <div class="border-rule-strong mt-6 border-t">
+      <div class="border-border bg-card divide-border mt-5 divide-y rounded-xl border px-5">
         {article.faqs.map((faq) => (
-          <details class="border-rule group border-b" open>
-            <summary class="text-ink flex cursor-pointer list-none items-center justify-between gap-4 py-4 text-base font-medium outline-none [&::-webkit-details-marker]:hidden">
+          <details class="group" open>
+            <summary class="text-foreground flex cursor-pointer list-none items-center justify-between gap-4 py-4 text-base font-medium outline-none [&::-webkit-details-marker]:hidden">
               <span>{faq.question}</span>
             </summary>
-            <p class="text-ink-2 pb-5 text-[0.9375rem] leading-relaxed text-pretty">
+            <p class="text-muted-foreground pb-4 text-sm leading-relaxed text-pretty sm:text-[0.9375rem]">
               {faq.answer}
             </p>
           </details>
@@ -170,31 +218,41 @@ const ctaSecondary =
       </div>
     </section>
 
-    <section aria-labelledby="related-title" class="mt-14 sm:mt-16">
-      <h2 id="related-title" class="text-title leading-tight font-medium">
+    <section aria-labelledby="related-title" class="mt-12 sm:mt-14">
+      <h2 id="related-title" class="text-title leading-tight font-semibold">
         Related tools and directories
       </h2>
-      <ul class="border-rule-strong divide-rule mt-5 divide-y border-t border-b">
+      <ul class="border-border bg-card divide-border mt-4 divide-y rounded-xl border px-5">
         {article.relatedLinks.map((item) => (
           <li class="py-3.5">
             <a href={item.href} class={linkClass + " text-base font-medium"}>
               {item.label}
             </a>
-            <p class="text-ink-2 mt-1 text-sm">{item.note}</p>
+            <p class="text-muted-foreground mt-1 text-sm">{item.note}</p>
           </li>
         ))}
       </ul>
     </section>
 
-    <aside class="border-rule-strong bg-paper-3 mt-14 grid gap-x-8 gap-y-6 border p-6 sm:p-8 lg:grid-cols-12">
-      <h2 class="text-section leading-[1.06] font-medium lg:col-span-5">
-        {article.ctaHeading}
-      </h2>
+    <aside class="border-border bg-card mt-12 grid gap-x-8 gap-y-6 rounded-xl border p-6 sm:p-8 lg:grid-cols-12 lg:items-center">
+      <h2 class="text-section leading-tight font-semibold lg:col-span-5">{article.ctaHeading}</h2>
       <div class="lg:col-span-7">
-        <p class="text-ink-2 text-base leading-relaxed text-pretty">{article.ctaBody}</p>
-        <div class="mt-6 flex flex-wrap gap-3">
-          <a href={article.ctaPrimary.href} class={ctaPrimary}>{article.ctaPrimary.label}</a>
-          <a href={article.ctaSecondary.href} class={ctaSecondary}>{article.ctaSecondary.label}</a>
+        <p class="text-muted-foreground text-sm leading-relaxed text-pretty sm:text-base">
+          {article.ctaBody}
+        </p>
+        <div class="mt-5 flex flex-wrap gap-2.5">
+          <a
+            href={article.ctaPrimary.href}
+            class={cn(buttonVariants({ variant: "default", size: "lg" }))}
+          >
+            {article.ctaPrimary.label}
+          </a>
+          <a
+            href={article.ctaSecondary.href}
+            class={cn(buttonVariants({ variant: "outline", size: "lg" }))}
+          >
+            {article.ctaSecondary.label}
+          </a>
         </div>
       </div>
     </aside>
