@@ -182,10 +182,17 @@
 
 .bounty-card-head {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   justify-content: space-between;
-  gap: 1rem;
-  align-items: flex-start;
+  gap: 0.9rem;
+  align-items: stretch;
+}
+
+@media (min-width: 640px) {
+  .bounty-card-head {
+    flex-direction: row;
+    align-items: flex-start;
+  }
 }
 
 .bounty-badges {
@@ -226,8 +233,16 @@
   border-radius: 0.75rem;
   background: var(--muted);
   padding: 0.7rem 0.9rem;
-  min-width: 12.5rem;
-  text-align: right;
+  width: 100%;
+  text-align: left;
+}
+
+@media (min-width: 640px) {
+  .bounty-price-box {
+    width: auto;
+    min-width: 12.5rem;
+    text-align: right;
+  }
 }
 
 .bounty-price-main {
