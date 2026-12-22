@@ -11,14 +11,15 @@ import { liveFormMailConfig } from "../forms/inbox.ts";
 import { sendNightmailEmail } from "../infrastructure/nightmail.ts";
 import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
 import {
+  claimPayoutRelease,
   markEscrowFunded,
   markEscrowRefundedByBounty,
   markEscrowRefundedByPaymentIntent,
   prepareEscrowCheckout,
-  readPayoutReleaseCandidate,
   readPullerStripeAccount,
   readRefundCandidate,
   recordPayoutReleased,
+  releasePayoutClaim,
   revertExpiredCheckout,
   savePullerStripeAccount,
   updatePullerPayoutStatusByAccount,
@@ -177,12 +178,13 @@ const readDisplayName = Effect.fnUntraced(function* (userId: string, email: stri
 
 const resolveConnectConfig = bountyStripeConnectSettings.pipe(Effect.orElseSucceed(() => null));
 
-const executePayoutTransfer = Effect.fnUntraced(function* (
+export const executePayoutTransfer = Effect.fnUntraced(function* (
   connect: BountyStripeConnect,
   bountyId: string,
   requesterUserId: string | null,
 ) {
-  let candidate = yield* readPayoutReleaseCandidate(bountyId, requesterUserId);
+  const claimToken = crypto.randomUUID();
+  let candidate = yield* claimPayoutRelease(bountyId, requesterUserId, claimToken);
 
   if (candidate.kind === "puller_not_onboarded") {
     const puller = yield* readPullerStripeAccount(candidate.pullerUserId).pipe(Effect.option);
@@ -195,7 +197,7 @@ const executePayoutTransfer = Effect.fnUntraced(function* (
 
       if (Option.isSome(refreshed)) {
         yield* updatePullerPayoutStatusByAccount(puller.value.stripeAccountId, refreshed.value);
-        candidate = yield* readPayoutReleaseCandidate(bountyId, requesterUserId);
+        candidate = yield* claimPayoutRelease(bountyId, requesterUserId, claimToken);
       }
     }
   }
@@ -212,6 +214,14 @@ const executePayoutTransfer = Effect.fnUntraced(function* (
     return { ok: true as const, transferId: candidate.transferId };
   }
 
+  if (candidate.kind === "in_progress") {
+    return {
+      ok: false as const,
+      status: 409 as const,
+      message: "Payout release is already in progress for this bounty.",
+    };
+  }
+
   if (candidate.kind === "puller_not_onboarded") {
     return {
       ok: false as const,
@@ -226,9 +236,11 @@ const executePayoutTransfer = Effect.fnUntraced(function* (
     destinationAccountId: candidate.destinationAccountId,
     amountCents: candidate.amountCents,
     paymentIntentId: candidate.paymentIntentId,
-  });
+  }).pipe(
+    Effect.tapError(() => releasePayoutClaim(candidate.bountyId, claimToken).pipe(Effect.ignore)),
+  );
 
-  yield* recordPayoutReleased(candidate.bountyId, transferId);
+  yield* recordPayoutReleased(candidate.bountyId, transferId, claimToken);
 
   yield* emitOpsWebhook({
     event: "bounty.event",
@@ -276,23 +288,14 @@ export const readBountyBoard = Effect.fnUntraced(function* (
   );
 });
 
-export const writeBountyBoard = Effect.fnUntraced(function* (
-  cookie: string,
+export const executeBountyCommand = Effect.fnUntraced(function* (
+  identity: { readonly id: string; readonly email: string },
   command: BountyCommand,
-  secret: Redacted.Redacted<string>,
+  resolveZip?: Parameters<typeof mutateBounty>[3],
 ) {
   return yield* Effect.gen(function* () {
-    const identity = cookie ? yield* sessionIdentity(cookie, secret) : null;
-
-    if (!identity)
-      return {
-        ok: false as const,
-        status: 401 as const,
-        message: "Sign in to post bounties or submit puller offers.",
-      };
-
     const name = yield* readDisplayName(identity.id, identity.email);
-    const outcome = yield* mutateBounty(identity.id, name, command);
+    const outcome = yield* mutateBounty(identity.id, name, command, resolveZip);
 
     if (command.action === "confirm_delivery") {
       const connect = yield* resolveConnectConfig;
@@ -347,6 +350,33 @@ export const writeBountyBoard = Effect.fnUntraced(function* (
         message: problem.message,
       }),
     ),
+    Effect.catch(() =>
+      Effect.succeed({
+        ok: false as const,
+        status: 503 as const,
+        message: "Could not complete bounty action right now.",
+      }),
+    ),
+  );
+});
+
+export const writeBountyBoard = Effect.fnUntraced(function* (
+  cookie: string,
+  command: BountyCommand,
+  secret: Redacted.Redacted<string>,
+) {
+  return yield* Effect.gen(function* () {
+    const identity = cookie ? yield* sessionIdentity(cookie, secret) : null;
+
+    if (!identity)
+      return {
+        ok: false as const,
+        status: 401 as const,
+        message: "Sign in to post bounties or submit puller offers.",
+      };
+
+    return yield* executeBountyCommand(identity, command);
+  }).pipe(
     Effect.catch(() =>
       Effect.succeed({
         ok: false as const,
@@ -582,7 +612,16 @@ export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
     if (event.kind === "checkout_funded") {
       const funded = yield* markEscrowFunded(event.bountyId, event.paymentIntentId);
 
-      if (funded?.newlyFunded) {
+      if (funded?.cancelledNeedsRefund) {
+        const refundId = yield* refundEscrowPayment(connect, {
+          bountyId: event.bountyId,
+          paymentIntentId: event.paymentIntentId,
+        }).pipe(Effect.option);
+
+        if (Option.isSome(refundId)) {
+          yield* markEscrowRefundedByBounty(event.bountyId).pipe(Effect.ignore);
+        }
+      } else if (funded?.newlyFunded) {
         yield* emitOpsWebhook({
           event: "bounty.event",
           key: `escrow_funded:${event.bountyId}`,

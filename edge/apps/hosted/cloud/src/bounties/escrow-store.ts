@@ -39,6 +39,7 @@ const CheckoutBountyRow = Schema.Struct({
 
 const FundedRow = Schema.Struct({
   id: Schema.String,
+  status: Schema.Literals(["open", "claimed", "pulled", "shipped", "completed", "cancelled"]),
   escrow_status: Schema.Literals([
     "unfunded",
     "checkout_pending",
@@ -235,7 +236,7 @@ export const markEscrowFunded = Effect.fnUntraced(function* (
   return yield* sql.withTransaction(
     Effect.gen(function* () {
       const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(FundedRow))(
-        yield* sql`SELECT id::text AS id, escrow_status, claimed_by_user_id,
+        yield* sql`SELECT id::text AS id, status, escrow_status, claimed_by_user_id,
             part_name, make, model, bounty_cents, shipping_cents, platform_fee_bps
           FROM bounties.bounty
           WHERE id = ${bountyId}::uuid
@@ -244,38 +245,57 @@ export const markEscrowFunded = Effect.fnUntraced(function* (
 
       if (!row) return null;
 
+      const pullerPayoutCents = calculateBountyFees(
+        row.bounty_cents,
+        row.shipping_cents,
+        row.platform_fee_bps,
+      ).pullerPayoutCents;
+
       if (row.escrow_status !== "unfunded" && row.escrow_status !== "checkout_pending") {
         return {
           newlyFunded: false,
+          cancelledNeedsRefund: false,
           claimedByUserId: row.claimed_by_user_id,
           partName: row.part_name,
           make: row.make,
           model: row.model,
-          pullerPayoutCents: calculateBountyFees(
-            row.bounty_cents,
-            row.shipping_cents,
-            row.platform_fee_bps,
-          ).pullerPayoutCents,
+          pullerPayoutCents,
         };
       }
 
+      if (row.status === "cancelled") {
+        yield* sql`UPDATE bounties.bounty
+          SET stripe_payment_intent_id = coalesce(stripe_payment_intent_id, ${paymentIntentId}),
+              updated_at = now()
+          WHERE id = ${bountyId}::uuid`;
+
+        return {
+          newlyFunded: false,
+          cancelledNeedsRefund: true,
+          claimedByUserId: row.claimed_by_user_id,
+          partName: row.part_name,
+          make: row.make,
+          model: row.model,
+          pullerPayoutCents,
+        };
+      }
+
+      const nextEscrowStatus = row.status === "completed" ? "ready_for_payout" : "funded_held";
+
       yield* sql`UPDATE bounties.bounty
-        SET escrow_status = 'funded_held',
+        SET escrow_status = ${nextEscrowStatus},
             stripe_payment_intent_id = ${paymentIntentId},
             updated_at = now()
         WHERE id = ${bountyId}::uuid`;
 
       return {
         newlyFunded: true,
+        cancelledNeedsRefund: false,
         claimedByUserId: row.claimed_by_user_id,
         partName: row.part_name,
         make: row.make,
         model: row.model,
-        pullerPayoutCents: calculateBountyFees(
-          row.bounty_cents,
-          row.shipping_cents,
-          row.platform_fee_bps,
-        ).pullerPayoutCents,
+        pullerPayoutCents,
       };
     }),
   );
@@ -300,6 +320,7 @@ export const markEscrowRefundedByPaymentIntent = Effect.fnUntraced(function* (
     SET escrow_status = 'refunded',
         updated_at = now()
     WHERE stripe_payment_intent_id = ${paymentIntentId}
+      AND stripe_transfer_id IS NULL
       AND escrow_status IN ('funded_held', 'ready_for_payout')`;
 });
 
@@ -310,7 +331,11 @@ export const markEscrowRefundedByBounty = Effect.fnUntraced(function* (bountyId:
     SET escrow_status = 'refunded',
         updated_at = now()
     WHERE id = ${bountyId}::uuid
-      AND escrow_status IN ('funded_held', 'ready_for_payout')`;
+      AND stripe_transfer_id IS NULL
+      AND (
+        escrow_status IN ('funded_held', 'ready_for_payout')
+        OR (status = 'cancelled' AND escrow_status = 'checkout_pending')
+      )`;
 });
 
 export const readRefundCandidate = Effect.fnUntraced(function* (bountyId: string) {
@@ -319,7 +344,8 @@ export const readRefundCandidate = Effect.fnUntraced(function* (bountyId: string
   const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(RefundRow))(
     yield* sql`SELECT id::text AS id, escrow_status, stripe_payment_intent_id
       FROM bounties.bounty
-      WHERE id = ${bountyId}::uuid`,
+      WHERE id = ${bountyId}::uuid
+        AND stripe_transfer_id IS NULL`,
   );
 
   if (!row || row.escrow_status !== "funded_held" || !row.stripe_payment_intent_id) return null;
@@ -337,6 +363,7 @@ type PayoutReleaseCandidate =
       readonly message: string;
     }
   | { readonly kind: "already_released"; readonly transferId: string }
+  | { readonly kind: "in_progress" }
   | { readonly kind: "puller_not_onboarded"; readonly pullerUserId: string }
   | {
       readonly kind: "ready";
@@ -347,6 +374,72 @@ type PayoutReleaseCandidate =
       readonly pullerUserId: string;
       readonly partName: string;
     };
+
+function classifyPayoutRow(
+  row: typeof PayoutRow.Type | undefined,
+  requesterUserId: string | null,
+): PayoutReleaseCandidate {
+  if (!row)
+    return {
+      kind: "not_eligible",
+      status: 404,
+      message: "Bounty not found.",
+    };
+
+  if (
+    requesterUserId !== null &&
+    requesterUserId !== row.claimed_by_user_id &&
+    requesterUserId !== row.buyer_user_id
+  )
+    return {
+      kind: "not_eligible",
+      status: 403,
+      message: "Only the assigned puller or buyer can trigger payout release.",
+    };
+
+  if (row.stripe_transfer_id && (row.escrow_status satisfies EscrowStatus) === "payout_released")
+    return {
+      kind: "already_released",
+      transferId: row.stripe_transfer_id,
+    };
+
+  if (row.stripe_transfer_id?.startsWith("pending:"))
+    return {
+      kind: "in_progress",
+    };
+
+  if (row.status !== "completed" || row.escrow_status !== "ready_for_payout")
+    return {
+      kind: "not_eligible",
+      status: 409,
+      message: "Payout can only be released after the buyer confirms delivery on a funded bounty.",
+    };
+
+  if (!row.claimed_by_user_id || !row.stripe_payment_intent_id)
+    return {
+      kind: "not_eligible",
+      status: 409,
+      message: "This bounty does not have a funded Stripe payment intent to release.",
+    };
+
+  if (!row.puller_stripe_account_id || row.puller_payout_status !== "enabled")
+    return {
+      kind: "puller_not_onboarded",
+      pullerUserId: row.claimed_by_user_id,
+    };
+
+  const fees = calculateBountyFees(row.bounty_cents, row.shipping_cents, row.platform_fee_bps);
+
+  return {
+    kind: "ready",
+    bountyId: row.id,
+    destinationAccountId: row.puller_stripe_account_id,
+    amountCents: fees.pullerPayoutCents,
+    paymentIntentId: row.stripe_payment_intent_id,
+    pullerUserId: row.claimed_by_user_id,
+    partName: row.part_name,
+  };
+}
 
 export const readPayoutReleaseCandidate = Effect.fnUntraced(function* (
   bountyId: string,
@@ -374,68 +467,95 @@ export const readPayoutReleaseCandidate = Effect.fnUntraced(function* (
       WHERE b.id = ${bountyId}::uuid`,
   );
 
-  if (!row)
-    return {
-      kind: "not_eligible",
-      status: 404,
-      message: "Bounty not found.",
-    } satisfies PayoutReleaseCandidate;
+  return classifyPayoutRow(row, requesterUserId);
+});
 
-  if (
-    requesterUserId !== null &&
-    requesterUserId !== row.claimed_by_user_id &&
-    requesterUserId !== row.buyer_user_id
-  )
-    return {
-      kind: "not_eligible",
-      status: 403,
-      message: "Only the assigned puller or buyer can trigger payout release.",
-    } satisfies PayoutReleaseCandidate;
+export const claimPayoutRelease = Effect.fnUntraced(function* (
+  bountyId: string,
+  requesterUserId: string | null,
+  claimToken: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const sentinel = `pending:${claimToken}`;
 
-  if (row.stripe_transfer_id && (row.escrow_status satisfies EscrowStatus) === "payout_released")
-    return {
-      kind: "already_released",
-      transferId: row.stripe_transfer_id,
-    } satisfies PayoutReleaseCandidate;
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(PayoutRow))(
+        yield* sql`SELECT
+            b.id::text AS id,
+            b.buyer_user_id,
+            b.claimed_by_user_id,
+            b.status,
+            b.escrow_status,
+            b.part_name,
+            b.bounty_cents,
+            b.shipping_cents,
+            b.platform_fee_bps,
+            b.stripe_payment_intent_id,
+            b.stripe_transfer_id,
+            p.stripe_account_id AS puller_stripe_account_id,
+            p.payout_status AS puller_payout_status
+          FROM bounties.bounty b
+          LEFT JOIN bounties.puller_profile p ON p.user_id = b.claimed_by_user_id
+          WHERE b.id = ${bountyId}::uuid
+          FOR UPDATE OF b`,
+      );
 
-  if (row.status !== "completed" || row.escrow_status !== "ready_for_payout")
-    return {
-      kind: "not_eligible",
-      status: 409,
-      message: "Payout can only be released after the buyer confirms delivery on a funded bounty.",
-    } satisfies PayoutReleaseCandidate;
+      const candidate = classifyPayoutRow(row, requesterUserId);
 
-  if (!row.claimed_by_user_id || !row.stripe_payment_intent_id)
-    return {
-      kind: "not_eligible",
-      status: 409,
-      message: "This bounty does not have a funded Stripe payment intent to release.",
-    } satisfies PayoutReleaseCandidate;
+      if (candidate.kind !== "ready") return candidate;
 
-  if (!row.puller_stripe_account_id || row.puller_payout_status !== "enabled")
-    return {
-      kind: "puller_not_onboarded",
-      pullerUserId: row.claimed_by_user_id,
-    } satisfies PayoutReleaseCandidate;
+      const updated = yield* sql`UPDATE bounties.bounty
+        SET stripe_transfer_id = ${sentinel},
+            updated_at = now()
+        WHERE id = ${bountyId}::uuid
+          AND status = 'completed'
+          AND escrow_status = 'ready_for_payout'
+          AND stripe_transfer_id IS NULL
+        RETURNING id`;
 
-  const fees = calculateBountyFees(row.bounty_cents, row.shipping_cents, row.platform_fee_bps);
+      if (updated.length === 0) return { kind: "in_progress" } satisfies PayoutReleaseCandidate;
 
-  return {
-    kind: "ready",
-    bountyId: row.id,
-    destinationAccountId: row.puller_stripe_account_id,
-    amountCents: fees.pullerPayoutCents,
-    paymentIntentId: row.stripe_payment_intent_id,
-    pullerUserId: row.claimed_by_user_id,
-    partName: row.part_name,
-  } satisfies PayoutReleaseCandidate;
+      return candidate;
+    }),
+  );
+});
+
+export const releasePayoutClaim = Effect.fnUntraced(function* (
+  bountyId: string,
+  claimToken: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const sentinel = `pending:${claimToken}`;
+
+  yield* sql`UPDATE bounties.bounty
+    SET stripe_transfer_id = NULL,
+        updated_at = now()
+    WHERE id = ${bountyId}::uuid
+      AND escrow_status = 'ready_for_payout'
+      AND stripe_transfer_id = ${sentinel}`;
 });
 
 export const recordPayoutReleased = Effect.fnUntraced(function* (
   bountyId: string,
   transferId: string,
+  claimToken?: string,
 ) {
   const sql = yield* SqlClient.SqlClient;
+
+  if (claimToken !== undefined) {
+    const sentinel = `pending:${claimToken}`;
+
+    yield* sql`UPDATE bounties.bounty
+      SET escrow_status = 'payout_released',
+          stripe_transfer_id = ${transferId},
+          updated_at = now()
+      WHERE id = ${bountyId}::uuid
+        AND escrow_status = 'ready_for_payout'
+        AND stripe_transfer_id = ${sentinel}`;
+
+    return;
+  }
 
   yield* sql`UPDATE bounties.bounty
     SET escrow_status = 'payout_released',
