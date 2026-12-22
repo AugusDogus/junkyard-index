@@ -14,6 +14,8 @@ export interface OpenBountyCandidate {
   readonly destinationLat: number | null;
   readonly destinationLng: number | null;
   readonly bountyCents: number;
+  readonly platformFeeCents: number;
+  readonly pullerPayoutCents: number;
   readonly shippingCents: number;
 }
 
@@ -100,6 +102,8 @@ export function matchOpenBountiesForYard(
       make: bounty.make,
       model: bounty.model,
       bountyCents: bounty.bountyCents,
+      platformFeeCents: bounty.platformFeeCents,
+      pullerPayoutCents: bounty.pullerPayoutCents,
       shippingCents: bounty.shippingCents,
       matchKind: isOnLot ? "on_lot" : "nearby",
       matchingVehiclesCount,
@@ -110,8 +114,11 @@ export function matchOpenBountiesForYard(
   matched.sort((a, b) => {
     if (a.matchKind !== b.matchKind) return a.matchKind === "on_lot" ? -1 : 1;
 
+    const aPayout = a.pullerPayoutCents ?? a.bountyCents;
+    const bPayout = b.pullerPayoutCents ?? b.bountyCents;
+
     if (a.matchKind === "on_lot") {
-      if (b.bountyCents !== a.bountyCents) return b.bountyCents - a.bountyCents;
+      if (bPayout !== aPayout) return bPayout - aPayout;
 
       return b.matchingVehiclesCount - a.matchingVehiclesCount;
     }
@@ -121,7 +128,7 @@ export function matchOpenBountiesForYard(
 
     if (aDist !== bDist) return aDist - bDist;
 
-    return b.bountyCents - a.bountyCents;
+    return bPayout - aPayout;
   });
 
   return matched.slice(0, maxResults);
@@ -137,6 +144,7 @@ const OpenBountyRow = Schema.Struct({
   destination_lat: Schema.NullOr(Schema.Number),
   destination_lng: Schema.NullOr(Schema.Number),
   bounty_cents: Schema.Int,
+  platform_fee_cents: Schema.Int,
   shipping_cents: Schema.Int,
 });
 
@@ -154,6 +162,7 @@ export const readOpenBountyCandidates = Effect.gen(function* () {
       destination_lat,
       destination_lng,
       bounty_cents,
+      platform_fee_cents,
       shipping_cents
     FROM bounties.bounty
     WHERE status = 'open'
@@ -171,6 +180,8 @@ export const readOpenBountyCandidates = Effect.gen(function* () {
     destinationLat: row.destination_lat,
     destinationLng: row.destination_lng,
     bountyCents: row.bounty_cents,
+    platformFeeCents: row.platform_fee_cents,
+    pullerPayoutCents: Math.max(0, row.bounty_cents - row.platform_fee_cents),
     shippingCents: row.shipping_cents,
   }));
 }).pipe(Effect.orElseSucceed((): readonly OpenBountyCandidate[] => []));

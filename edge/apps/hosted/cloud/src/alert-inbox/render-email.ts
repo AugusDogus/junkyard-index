@@ -6,6 +6,7 @@ import { destination, type RenderAlert, type RenderVehicle } from "./render-aler
 interface NearbyBountyEmailHint {
   readonly count: number;
   readonly maxBountyCents: number;
+  readonly maxPullerPayoutCents?: number;
   readonly topBounty: {
     readonly id: string;
     readonly yearMin: number;
@@ -13,6 +14,7 @@ interface NearbyBountyEmailHint {
     readonly make: string;
     readonly model: string;
     readonly bountyCents: number;
+    readonly pullerPayoutCents?: number;
   } | null;
   readonly zip: string | null;
   readonly radiusMiles: number;
@@ -56,7 +58,8 @@ function nearbyBountyLine(
 
     const vehicleLabel = `${yearLabel} ${hint.topBounty.make} ${hint.topBounty.model}`;
     const href = `${origin}/bounties?${query.toString()}`;
-    const prefix = `Headed to the yard? ${formatWholeUsd(hint.topBounty.bountyCents)} open pull near you (${vehicleLabel}) · `;
+    const payoutCents = hint.topBounty.pullerPayoutCents ?? hint.topBounty.bountyCents;
+    const prefix = `Headed to the yard? ${formatWholeUsd(payoutCents)} puller payout near you (${vehicleLabel}) · `;
     const anchor = link("View bounty", href);
 
     return {
@@ -72,7 +75,8 @@ function nearbyBountyLine(
 
   const qs = query.toString();
   const href = `${origin}/bounties${qs ? `?${qs}` : ""}`;
-  const prefix = `Headed to the yard? ${hint.count} open pulls near you (up to ${formatWholeUsd(hint.maxBountyCents)}) · `;
+  const maxPayoutCents = hint.maxPullerPayoutCents ?? hint.maxBountyCents;
+  const prefix = `Headed to the yard? ${hint.count} open pulls near you (up to ${formatWholeUsd(maxPayoutCents)} puller payout) · `;
   const anchor = link("View bounties", href);
 
   return {

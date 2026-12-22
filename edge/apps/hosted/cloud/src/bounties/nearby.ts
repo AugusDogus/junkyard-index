@@ -12,6 +12,8 @@ export interface NearbyBountyMatch {
   readonly make: string;
   readonly model: string;
   readonly bountyCents: number;
+  readonly platformFeeCents: number;
+  readonly pullerPayoutCents: number;
   readonly shippingCents: number;
   readonly distanceMiles: number;
 }
@@ -19,6 +21,7 @@ export interface NearbyBountyMatch {
 export interface NearbyBountiesSummary {
   readonly count: number;
   readonly maxBountyCents: number;
+  readonly maxPullerPayoutCents: number;
   readonly topBounty: NearbyBountyMatch | null;
   readonly zip: string | null;
   readonly radiusMiles: number;
@@ -87,6 +90,7 @@ export function summarizeNearbyBounties(
     return {
       count: 0,
       maxBountyCents: 0,
+      maxPullerPayoutCents: 0,
       topBounty: null,
       zip,
       radiusMiles,
@@ -94,16 +98,19 @@ export function summarizeNearbyBounties(
   }
 
   const sorted = [...matches].sort((a, b) => {
-    if (b.bountyCents !== a.bountyCents) return b.bountyCents - a.bountyCents;
+    if (b.pullerPayoutCents !== a.pullerPayoutCents)
+      return b.pullerPayoutCents - a.pullerPayoutCents;
 
     return a.distanceMiles - b.distanceMiles;
   });
 
   const top = sorted[0] ?? null;
+  const maxBountyCents = sorted.reduce((max, item) => Math.max(max, item.bountyCents), 0);
 
   return {
     count: sorted.length,
-    maxBountyCents: top?.bountyCents ?? 0,
+    maxBountyCents,
+    maxPullerPayoutCents: top?.pullerPayoutCents ?? 0,
     topBounty: top,
     zip,
     radiusMiles,
@@ -145,6 +152,8 @@ export const readNearbyOpenBounties = Effect.fnUntraced(function* (
         make: bounty.make,
         model: bounty.model,
         bountyCents: bounty.bountyCents,
+        platformFeeCents: bounty.platformFeeCents,
+        pullerPayoutCents: bounty.pullerPayoutCents,
         shippingCents: bounty.shippingCents,
         distanceMiles: matchedDistance,
       });

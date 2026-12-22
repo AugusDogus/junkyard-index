@@ -6,10 +6,12 @@ import { useEffect, useState } from "react";
 const NearbyBountyResponse = Schema.Struct({
   count: Schema.Natural,
   maxBountyCents: Schema.Natural,
+  maxPullerPayoutCents: Schema.optionalKey(Schema.Natural),
   topBounty: Schema.NullOr(
     Schema.Struct({
       id: Schema.String,
       bountyCents: Schema.Natural,
+      pullerPayoutCents: Schema.optionalKey(Schema.Natural),
     }),
   ),
 });
@@ -38,15 +40,18 @@ export function buildNearbyBountyPill(
 
   if (data.count === 1 && data.topBounty) {
     params.set("bounty", data.topBounty.id);
+    const payoutCents = data.topBounty.pullerPayoutCents ?? data.topBounty.bountyCents;
 
     return {
-      label: `${formatWholeDollars(data.topBounty.bountyCents)} pull near ${zipCode}`,
+      label: `${formatWholeDollars(payoutCents)} pull near ${zipCode}`,
       href: `/bounties?${params.toString()}`,
     };
   }
 
+  const maxPayoutCents = data.maxPullerPayoutCents ?? data.maxBountyCents;
+
   return {
-    label: `${data.count} pulls near ${zipCode} · up to ${formatWholeDollars(data.maxBountyCents)}`,
+    label: `${data.count} pulls near ${zipCode} · up to ${formatWholeDollars(maxPayoutCents)}`,
     href: `/bounties?${params.toString()}`,
   };
 }

@@ -1,7 +1,13 @@
+import { PgliteClient } from "@effect/sql-pglite";
 import { describe, expect, test } from "bun:test";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+import { createAuth } from "../migrations/auth.ts";
+import { createBountyBoard } from "../migrations/bounty-board.ts";
 import {
   matchOpenBountiesForYard,
   parseYardBountiesSlug,
+  readOpenBountyCandidates,
   type OpenBountyCandidate,
 } from "./yard-match.ts";
 
@@ -16,6 +22,8 @@ const sampleBounties: readonly OpenBountyCandidate[] = [
     destinationLat: 40.6318,
     destinationLng: -74.5105,
     bountyCents: 10000,
+    platformFeeCents: 1500,
+    pullerPayoutCents: 8500,
     shippingCents: 3500,
   },
   {
@@ -28,6 +36,8 @@ const sampleBounties: readonly OpenBountyCandidate[] = [
     destinationLat: 41.5342,
     destinationLng: -87.8911,
     bountyCents: 10000,
+    platformFeeCents: 1500,
+    pullerPayoutCents: 8500,
     shippingCents: 3500,
   },
 ];
@@ -49,6 +59,55 @@ describe("matchOpenBountiesForYard", () => {
     expect(matches[0]?.id).toBe("a527b213-5fd6-4e98-85c5-ccc5e72081ca");
     expect(matches[0]?.matchKind).toBe("on_lot");
     expect(matches[0]?.matchingVehiclesCount).toBe(2);
+    expect(matches[0]?.bountyCents).toBe(10000);
+    expect(matches[0]?.platformFeeCents).toBe(1500);
+    expect(matches[0]?.pullerPayoutCents).toBe(8500);
+    expect(matches[0]?.shippingCents).toBe(3500);
+  });
+
+  test("sorts matched bounties by pullerPayoutCents descending instead of gross bountyCents", () => {
+    const matches = matchOpenBountiesForYard(
+      { lat: 40.9564, lng: -76.0113 },
+      [
+        { year: 2006, make: "Subaru", model: "B9 Tribeca" },
+        { year: 2003, make: "Ford", model: "Mustang" },
+      ],
+      [
+        {
+          id: "higher-gross-lower-net",
+          partName: "Wheel / Rim",
+          yearMin: 2000,
+          yearMax: 2005,
+          make: "Ford",
+          model: "Mustang",
+          destinationLat: 40.9564,
+          destinationLng: -76.0113,
+          bountyCents: 11000,
+          platformFeeCents: 3000,
+          pullerPayoutCents: 8000,
+          shippingCents: 3500,
+        },
+        {
+          id: "lower-gross-higher-net",
+          partName: "Oil pump plate and gears",
+          yearMin: 2006,
+          yearMax: 2006,
+          make: "Subaru",
+          model: "B9 Tribeca",
+          destinationLat: 40.9564,
+          destinationLng: -76.0113,
+          bountyCents: 10000,
+          platformFeeCents: 1500,
+          pullerPayoutCents: 8500,
+          shippingCents: 3500,
+        },
+      ],
+    );
+
+    expect(matches.map((item) => item.id)).toEqual([
+      "lower-gross-higher-net",
+      "higher-gross-lower-net",
+    ]);
   });
 
   test("matches nearby bounties within 50 miles even without an on-lot vehicle", () => {
@@ -64,6 +123,7 @@ describe("matchOpenBountiesForYard", () => {
     expect(matches[0]?.matchKind).toBe("nearby");
     expect(matches[0]?.matchingVehiclesCount).toBe(0);
     expect(matches[0]?.distanceMiles).toBeLessThanOrEqual(50);
+    expect(matches[0]?.pullerPayoutCents).toBe(8500);
   });
 
   test("returns empty array when neither on-lot vehicles nor 50-mile radius match", () => {
@@ -83,5 +143,37 @@ describe("matchOpenBountiesForYard", () => {
     );
     expect(parseYardBountiesSlug("/api/bounties/for-yard/bad/path")).toBeNull();
     expect(parseYardBountiesSlug("/api/bounties/for-yard/UPPERCASE")).toBeNull();
+  });
+
+  test("readOpenBountyCandidates selects platform_fee_cents and derives net pullerPayoutCents", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* createAuth;
+        yield* createBountyBoard;
+
+        yield* sql`INSERT INTO auth."user"(id, name, email, email_verified, created_at, updated_at)
+          VALUES ('buyer-1', 'Rob Buyer', 'rob@example.invalid', true, now(), now())`;
+
+        yield* sql`INSERT INTO bounties.bounty(
+          id, buyer_user_id, buyer_display_name, status, part_name, year_min, year_max, make, model,
+          destination_zip, destination_city, destination_state, destination_lat, destination_lng,
+          delivery_preference, bounty_cents, shipping_cents, platform_fee_bps, platform_fee_cents
+        ) VALUES (
+          'a527b213-5fd6-4e98-85c5-ccc5e72081ca', 'buyer-1', 'Rob Buyer', 'open', 'Oil pump plate and gears',
+          2006, 2006, 'Subaru', 'B9 Tribeca',
+          '78201', 'San Antonio', 'TX', 29.4241, -98.4936,
+          'ship_to_me', 10000, 3500, 1500, 1500
+        )`;
+
+        const candidates = yield* readOpenBountyCandidates;
+
+        expect(candidates).toHaveLength(1);
+        expect(candidates[0]?.bountyCents).toBe(10000);
+        expect(candidates[0]?.platformFeeCents).toBe(1500);
+        expect(candidates[0]?.pullerPayoutCents).toBe(8500);
+        expect(candidates[0]?.shippingCents).toBe(3500);
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
   });
 });
