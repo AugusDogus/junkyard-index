@@ -253,6 +253,11 @@ export const loadAdminState = Effect.fnUntraced(function* () {
           count(*) FILTER (WHERE discord_alerts_enabled)::text AS discord_enabled,
           count(*) FILTER (WHERE alert_quarantined_at IS NOT NULL)::text AS quarantined
         FROM alerts.saved_search
+        WHERE NOT EXISTS (
+          SELECT 1 FROM auth."user" u
+          WHERE u.id = alerts.saved_search.user_id
+            AND lower(coalesce(u.email, '')) LIKE 'qa-%@junkyardindex.com'
+        )
       `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(SavedSearchSummaryRow)))),
       sql`
         SELECT channel, count(*)::text AS count
@@ -280,6 +285,7 @@ export const loadAdminState = Effect.fnUntraced(function* () {
           count(*) FILTER (WHERE created_at >= now() - interval '7 days')::text AS signups_7d,
           count(*) FILTER (WHERE created_at >= now() - interval '30 days')::text AS signups_30d
         FROM auth."user"
+        WHERE lower(coalesce(email, '')) NOT LIKE 'qa-%@junkyardindex.com'
       `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(UserSummaryRow)))),
       sql`
         SELECT
@@ -292,12 +298,24 @@ export const loadAdminState = Effect.fnUntraced(function* () {
           END AS tier,
           count(*)::text AS count
         FROM billing.stripe_customer
+        WHERE customer_id NOT LIKE 'cus_qa_internal_%'
+          AND coalesce(subscription->>'qa', 'false') <> 'true'
+          AND NOT EXISTS (
+            SELECT 1 FROM auth."user" u
+            WHERE u.id = billing.stripe_customer.user_id
+              AND lower(coalesce(u.email, '')) LIKE 'qa-%@junkyardindex.com'
+          )
         GROUP BY 1
         ORDER BY count(*) DESC, 1 ASC
       `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(PaidTierRow)))),
       sql`
         SELECT coalesce(tier, 'none') AS tier, count(*)::text AS count
         FROM billing.polar_customer
+        WHERE NOT EXISTS (
+          SELECT 1 FROM auth."user" u
+          WHERE u.id = billing.polar_customer.user_id
+            AND lower(coalesce(u.email, '')) LIKE 'qa-%@junkyardindex.com'
+        )
         GROUP BY 1
         ORDER BY count(*) DESC, 1 ASC
       `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(PaidTierRow)))),
@@ -329,7 +347,14 @@ export const loadAdminState = Effect.fnUntraced(function* () {
             'YYYY-MM-DD"T"HH24:MI:SS"Z"'
           ) AS received_at
         FROM billing.stripe_customer
-        WHERE synced_at IS NOT NULL OR checkout_expires_at IS NOT NULL
+        WHERE (synced_at IS NOT NULL OR checkout_expires_at IS NOT NULL)
+          AND customer_id NOT LIKE 'cus_qa_internal_%'
+          AND coalesce(subscription->>'qa', 'false') <> 'true'
+          AND NOT EXISTS (
+            SELECT 1 FROM auth."user" u
+            WHERE u.id = billing.stripe_customer.user_id
+              AND lower(coalesce(u.email, '')) LIKE 'qa-%@junkyardindex.com'
+          )
         ORDER BY coalesce(synced_at, checkout_expires_at - interval '1 hour') DESC
         LIMIT 15
       `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(BillingEventDbRow)))),

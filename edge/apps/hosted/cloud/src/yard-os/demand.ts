@@ -60,6 +60,7 @@ export const readLocalBuyerDemand = Effect.fnUntraced(function* (
         FROM auth."user"
         WHERE location_lat BETWEEN ${lat - LAT_BOUND_DEG} AND ${lat + LAT_BOUND_DEG}
           AND location_lng BETWEEN ${lng - lngDelta} AND ${lng + lngDelta}
+          AND lower(coalesce(email, '')) NOT LIKE 'qa-%@junkyardindex.com'
       `.pipe(Effect.option),
       sql`
         SELECT s.filters,
@@ -69,6 +70,7 @@ export const readLocalBuyerDemand = Effect.fnUntraced(function* (
         JOIN auth."user" u ON u.id = s.user_id
         WHERE (s.email_alerts_enabled OR s.discord_alerts_enabled)
           AND s.alert_quarantined_at IS NULL
+          AND lower(coalesce(u.email, '')) NOT LIKE 'qa-%@junkyardindex.com'
         LIMIT 5000
       `.pipe(Effect.option),
     ],

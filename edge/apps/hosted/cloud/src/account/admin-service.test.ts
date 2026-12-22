@@ -244,4 +244,83 @@ describe("admin analytics projection", () => {
       pullersPayoutReady: 1,
     });
   });
+
+  test("excludes internal QA accounts from user, saved-search, paid-tier, and billing-event KPIs", async () => {
+    const state = await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+
+        yield* createInventory;
+        yield* createSourcePause;
+        yield* createIngestionSourceDay;
+        yield* createCrawlerPublication;
+        yield* addPublicationClock;
+        yield* createAuth;
+        yield* createAlertPreferences;
+        yield* createAlertHandoff;
+        yield* createBillingHandoff;
+        yield* createStripeBilling;
+        yield* createBountyBoard;
+
+        yield* sql`
+          INSERT INTO auth."user"(id, name, email, email_verified, created_at, updated_at)
+          VALUES
+            ('u-real-full', 'Real Customer', 'customer@example.invalid', true, now(), now()),
+            ('u-qa-full', 'QA Full', 'qa-full@junkyardindex.com', true, now(), now()),
+            ('u-qa-flagged', 'QA Flagged', 'qa-alt@example.invalid', true, now(), now())
+        `;
+
+        yield* sql`
+          INSERT INTO billing.stripe_customer(
+            user_id, customer_id, live, overview, subscription, paid_until, digest, synced_at,
+            checkout_key, checkout_price, checkout_expires_at
+          ) VALUES
+            (
+              'u-real-full', 'cus_real1', true, 'active-full',
+              '{"id":"sub_real","status":"active","cancel_at_period_end":false}'::jsonb,
+              now() + interval '30 days', ${SAMPLE_DIGEST_1}, '2026-12-22T12:00:00Z'::timestamptz,
+              NULL, NULL, NULL
+            ),
+            (
+              'u-qa-full', 'cus_qa_internal_full', true, 'active-full',
+              '{"status":"active","qa":true}'::jsonb,
+              '2099-01-01T00:00:00Z'::timestamptz, ${SAMPLE_DIGEST_2}, '2026-12-22T16:00:00Z'::timestamptz,
+              NULL, NULL, NULL
+            ),
+            (
+              'u-qa-flagged', 'cus_qa_internal_alt', true, 'active-lite',
+              '{"status":"active","qa":true}'::jsonb,
+              '2099-01-01T00:00:00Z'::timestamptz, ${SAMPLE_DIGEST_3}, '2026-12-22T16:05:00Z'::timestamptz,
+              NULL, NULL, NULL
+            )
+        `;
+
+        yield* sql`
+          INSERT INTO billing.polar_customer(user_id, customer_id, tier)
+          VALUES ('u-qa-full', 'pol_qa', 'full')
+        `;
+
+        yield* sql`
+          INSERT INTO alerts.saved_search(id, user_id, name, query, filters, email_alerts_enabled)
+          VALUES
+            ('ss-real', 'u-real-full', 'Real Civic', 'Civic', '{}', true),
+            ('ss-qa', 'u-qa-full', 'QA Civic', 'Civic', '{}', true)
+        `;
+
+        return yield* loadAdminState();
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+
+    // u-qa-full is excluded by email; u-qa-flagged has non-QA email so counts as user,
+    // but its cus_qa_internal_* / qa:true subscription is excluded from paidByTier and deliveries.
+    expect(state.analytics.usersTotal).toBe(2);
+    expect(state.analytics.usersVerified).toBe(2);
+    expect(state.analytics.signups7d).toBe(2);
+    expect(state.analytics.signups30d).toBe(2);
+    expect(state.alerts.savedSearchesTotal).toBe(1);
+    expect(state.alerts.emailEnabled).toBe(1);
+    expect(state.analytics.paidByTier).toEqual([{ provider: "stripe", tier: "full", count: 1 }]);
+    expect(state.analytics.recentDeliveries).toHaveLength(1);
+    expect(state.analytics.recentDeliveries[0]?.deliveryId).toContain("cus_real1");
+  });
 });
