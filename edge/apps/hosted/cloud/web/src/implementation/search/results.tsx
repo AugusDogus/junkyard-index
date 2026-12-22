@@ -167,6 +167,36 @@ function PartsAffiliateNote({
   );
 }
 
+export interface ResolvedSearchPage {
+  readonly queryString: string;
+  readonly page: BuyerPage;
+}
+
+export function resolveDisplayedSearchPage(
+  queryString: string,
+  result: AsyncResult.AsyncResult<BuyerPage, unknown>,
+  initialPage: BuyerPage | null | undefined,
+  previous: ResolvedSearchPage | null,
+) {
+  const nextPrevious = AsyncResult.isSuccess(result)
+    ? { queryString, page: result.value }
+    : initialPage
+      ? { queryString, page: initialPage }
+      : previous;
+
+  const resolved = AsyncResult.isSuccess(result)
+    ? { queryString, page: result.value }
+    : initialPage
+      ? { queryString, page: initialPage }
+      : AsyncResult.isInitial(result)
+        ? nextPrevious
+        : null;
+
+  const updating = AsyncResult.isInitial(result) && !initialPage && nextPrevious !== null;
+
+  return { nextPrevious, resolved, updating };
+}
+
 export function GuestResults({
   queryString,
   initialPage,
@@ -204,20 +234,22 @@ export function GuestResults({
   const lastLegacyTracked = useRef("");
   const lastFunnelTracked = useRef("");
   const lastCtaShown = useRef("");
-  const lastPageRef = useRef<BuyerPage | null>(initialPage ?? null);
+
+  const lastPageRef = useRef<ResolvedSearchPage | null>(
+    initialPage ? { queryString, page: initialPage } : null,
+  );
+
   const terms = new URLSearchParams(queryString).get("q")?.trim() ?? "";
 
-  if (AsyncResult.isSuccess(result)) {
-    lastPageRef.current = result.value;
-  } else if (initialPage) {
-    lastPageRef.current = initialPage;
-  }
+  const {
+    nextPrevious,
+    resolved: resolvedEntry,
+    updating,
+  } = resolveDisplayedSearchPage(queryString, result, initialPage, lastPageRef.current);
 
-  const resolvedPage = AsyncResult.isSuccess(result)
-    ? result.value
-    : (initialPage ?? (AsyncResult.isInitial(result) ? lastPageRef.current : null));
-
-  const updating = AsyncResult.isInitial(result) && !initialPage && lastPageRef.current !== null;
+  lastPageRef.current = nextPrevious;
+  const resolvedPage = resolvedEntry?.page ?? null;
+  const resolvedQueryString = resolvedEntry?.queryString ?? queryString;
 
   const settledPage =
     AsyncResult.isSuccess(result) && !result.waiting ? result.value : (initialPage ?? null);
@@ -572,11 +604,12 @@ export function GuestResults({
       )}
       {paid ? (
         <PaidCards
-          key={page.viewer + queryString}
+          key={page.viewer + resolvedQueryString}
           first={page}
           viewer={paid}
-          query={queryString}
+          query={resolvedQueryString}
           origin={origin}
+          updating={updating}
         />
       ) : (
         <>
