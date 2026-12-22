@@ -70,6 +70,9 @@ async function verify(
     if (url.pathname === "/api/dashboard/saved-searches")
       return route.fulfill({ json: { owner: "vercel" } });
 
+    if (url.pathname === "/api/bounties/nearby")
+      return route.fulfill({ json: { count: 0, maxBountyCents: 0, topBounty: null } });
+
     if (url.pathname === "/api/dashboard/search-browse") return route.fulfill({ json: browse });
 
     if (url.pathname === "/api/dashboard/search-filters") {

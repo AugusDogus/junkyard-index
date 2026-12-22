@@ -127,6 +127,9 @@ async function judge(
     equal(req.method(), "GET");
     const browse = { regions: [], makes: [] };
 
+    if (url.pathname === "/api/bounties/nearby")
+      return route.fulfill({ json: { count: 0, maxBountyCents: 0, topBounty: null } });
+
     if (url.pathname === "/api/dashboard/search-browse") return route.fulfill({ json: browse });
 
     if (url.pathname === "/api/dashboard/search-filters")
