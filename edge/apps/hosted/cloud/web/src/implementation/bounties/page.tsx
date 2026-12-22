@@ -6,7 +6,6 @@ import {
   type BountySummary,
   type DeliveryPreference,
 } from "@junkyard-index/hosted-cloud-web/bounties";
-import { Badge } from "@junkyard-index/marketing/ui/badge";
 import { Button } from "@junkyard-index/marketing/ui/button";
 import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
 import {
@@ -29,16 +28,19 @@ import {
   ArrowUpRight,
   Camera,
   CheckCircle2,
+  ChevronDown,
   Loader2,
   MapPin,
   Package,
   Plus,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Truck,
   Wrench,
+  X,
 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   loadBountyBoard,
   releaseEscrowPayout,
@@ -144,6 +146,42 @@ function parseDollarsToCents(raw: string): number {
   if (!Number.isFinite(num) || num < 0) return 0;
 
   return Math.round(num * 100);
+}
+
+function formatDeliveryPreference(preference: DeliveryPreference): string {
+  if (preference === "ship_to_me") return "Ship to buyer";
+
+  if (preference === "local_pickup") return "Local pickup";
+
+  return "Ship or pickup";
+}
+
+function formatBountyStatus(status: BountySummary["status"]): string {
+  if (status === "open") return "Open";
+
+  if (status === "claimed") return "Claimed";
+
+  if (status === "pulled") return "Pulled";
+
+  if (status === "shipped") return "Shipped";
+
+  if (status === "completed") return "Completed";
+
+  return "Cancelled";
+}
+
+function formatPullerPayout(
+  bountyCents: number,
+  platformFeeCents: number,
+  shippingCents: number,
+): string {
+  const pullerPartCents = Math.max(0, bountyCents - platformFeeCents);
+
+  if (shippingCents > 0) {
+    return `Puller gets ${formatUsd(pullerPartCents)} + ${formatUsd(shippingCents)} shipping`;
+  }
+
+  return `Puller gets ${formatUsd(pullerPartCents)}`;
 }
 
 function searchHrefFor(bounty: BountySummary): string {
@@ -462,11 +500,11 @@ function PostBountyDialog({
               <span className="font-mono font-semibold tabular-nums">
                 {formatUsd(fees.buyerTotalCents)}
               </span>{" "}
-              (Puller receives{" "}
-              <span className="font-mono font-semibold tabular-nums">
-                {formatUsd(fees.pullerPayoutCents)}
+              ·{" "}
+              <span className="font-medium tabular-nums">
+                {formatPullerPayout(fees.bountyCents, fees.platformFeeCents, fees.shippingCents)}
               </span>{" "}
-              with shipping; platform fee{" "}
+              (platform fee{" "}
               <span className="font-mono tabular-nums">{formatUsd(fees.platformFeeCents)}</span>).
             </div>
 
@@ -883,96 +921,153 @@ function BountyCard({
     .filter(Boolean)
     .join(", ");
 
+  const payoutSummary = formatPullerPayout(
+    bounty.bountyCents,
+    bounty.platformFeeCents,
+    bounty.shippingCents,
+  );
+
+  const offerFees = calculateBountyFees(
+    parseDollarsToCents(offerDollars),
+    parseDollarsToCents(shipDollars),
+    DEFAULT_PLATFORM_FEE_BPS,
+  );
+
+  const metaParts = [
+    locationLabel || bounty.destinationZip,
+    formatDeliveryPreference(bounty.deliveryPreference),
+    bounty.buyerDisplayName,
+  ];
+
+  if (bounty.distanceMiles !== null) {
+    metaParts.push(`${bounty.distanceMiles} mi away`);
+  }
+
+  if (bounty.escrowStatus !== "unfunded") {
+    metaParts.push(escrowLabels[bounty.escrowStatus]);
+  }
+
+  const closestDonor = bounty.matchingDonors[0] ?? null;
+
+  const donorCountLabel = `${bounty.matchingDonorCount} matching car${bounty.matchingDonorCount === 1 ? "" : "s"} in yards`;
+
+  const closestSummary = closestDonor
+    ? closestDonor.distanceMiles !== null
+      ? `closest ${closestDonor.distanceMiles} mi (${closestDonor.locationName})`
+      : closestDonor.locationName
+    : null;
+
   return (
     <article
       id={`bounty-${bounty.id}`}
       className={highlighted ? "bounty-card bounty-card-highlighted" : "bounty-card"}
     >
-      <div className="bounty-card-head">
-        <div className="min-w-0 flex-1">
-          <div className="bounty-badges">
-            <span className={`bounty-pill bounty-pill-${bounty.status}`}>
-              {bounty.status.replace("_", " ")}
+      <div className="bounty-card-top">
+        <div className="bounty-meta-line">
+          <span className="bounty-status">
+            <span
+              aria-hidden="true"
+              className={`bounty-status-dot bounty-status-dot-${bounty.status}`}
+            />
+            {formatBountyStatus(bounty.status)}
+          </span>
+          {metaParts.map((part, index) => (
+            <span key={`${index}-${part}`} className="bounty-meta-item">
+              <span aria-hidden="true" className="bounty-meta-sep">
+                ·
+              </span>
+              {part}
             </span>
-            {bounty.escrowStatus !== "unfunded" && (
-              <Badge variant="secondary">{escrowLabels[bounty.escrowStatus]}</Badge>
-            )}
-            <Badge variant="outline">
-              {bounty.deliveryPreference === "local_pickup" ? "Local pickup" : "Ship or pickup"}
-            </Badge>
-            {bounty.distanceMiles !== null && (
-              <Badge variant="secondary">{bounty.distanceMiles} mi from ZIP</Badge>
-            )}
-          </div>
-          <h3 className="text-lg font-semibold leading-snug">{bounty.partName}</h3>
-          <p className="text-muted-foreground mt-1 text-sm">
-            <strong>
-              {yearLabel} {bounty.make} {bounty.model}
-              {bounty.trim ? ` ${bounty.trim}` : ""}
-            </strong>
-            {bounty.partNumber ? ` · Part # ${bounty.partNumber}` : ""}
-            {" · "}
-            Dest: {locationLabel || bounty.destinationZip} ({bounty.destinationZip}){" · "}Posted by{" "}
-            {bounty.buyerDisplayName}
-          </p>
-          {bounty.notes && (
-            <p className="text-muted-foreground mt-2 text-sm leading-relaxed">{bounty.notes}</p>
-          )}
-          {bounty.referenceVin && (
-            <p className="mt-1 font-mono text-xs text-muted-foreground">
-              Ref VIN: {bounty.referenceVin}
-            </p>
-          )}
+          ))}
         </div>
 
-        <div className="bounty-price-box">
-          <div className="bounty-price-main tabular-nums">{formatUsd(bounty.bountyCents)}</div>
-          <div className="bounty-price-sub tabular-nums">
-            {bounty.shippingCents > 0
-              ? `+ ${formatUsd(bounty.shippingCents)} shipping`
-              : "Shipping TBD / local"}
+        <div className="bounty-card-head">
+          <div className="min-w-0 flex-1">
+            <h3 className="bounty-part-title">{bounty.partName}</h3>
+            <p className="bounty-vehicle-line">
+              {yearLabel} {bounty.make} {bounty.model}
+              {bounty.trim ? ` ${bounty.trim}` : ""}
+              {bounty.partNumber ? ` · Part # ${bounty.partNumber}` : ""}
+            </p>
           </div>
-          <div className="bounty-price-sub tabular-nums">
-            Puller net: <strong>{formatUsd(bounty.pullerPayoutCents)}</strong> (15% JYI fee)
+
+          <div className="bounty-price">
+            <div className="bounty-price-main tabular-nums">{formatUsd(bounty.bountyCents)}</div>
+            <div className="bounty-price-sub tabular-nums">
+              {bounty.shippingCents > 0
+                ? `+ ${formatUsd(bounty.shippingCents)} shipping`
+                : "Local / shipping TBD"}
+            </div>
           </div>
         </div>
+
+        {(bounty.notes || bounty.referenceVin) && (
+          <div className="bounty-card-details">
+            {bounty.notes && (
+              <p className="text-muted-foreground text-sm leading-relaxed">{bounty.notes}</p>
+            )}
+            {bounty.referenceVin && (
+              <p className="text-muted-foreground font-mono text-xs">
+                Ref VIN: {bounty.referenceVin}
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="bounty-donors">
-        <div className="bounty-donors-head">
-          <span className="flex items-center gap-1.5">
-            <MapPin aria-hidden="true" className="size-4" />
-            {bounty.matchingDonorCount > 0
-              ? `${bounty.matchingDonorCount} live matching donor${bounty.matchingDonorCount === 1 ? "" : "s"} currently in salvage yards`
-              : "No exact live donor vehicles indexed right now"}
+        <div className="bounty-donors-summary">
+          <span className="bounty-donors-text">
+            <MapPin aria-hidden="true" className="text-muted-foreground size-3.5 shrink-0" />
+            <span>
+              {bounty.matchingDonorCount > 0 ? (
+                <>
+                  <span className="text-foreground font-medium tabular-nums">
+                    {donorCountLabel}
+                  </span>
+                  {closestSummary ? ` · ${closestSummary}` : ""}
+                </>
+              ) : (
+                "No exact matching cars in yards right now"
+              )}
+            </span>
           </span>
-          <a
-            href={searchHrefFor(bounty)}
-            className="inline-flex items-center gap-1 text-xs font-medium underline underline-offset-4"
-          >
-            Open in Search
+          <a href={searchHrefFor(bounty)} className="bounty-donors-link">
+            View cars
             <ArrowUpRight aria-hidden="true" className="size-3.5" />
           </a>
         </div>
+
         {bounty.matchingDonors.length > 0 && (
-          <div className="bounty-donor-list">
-            {bounty.matchingDonors.map((donor) => (
-              <div key={donor.vin} className="bounty-donor-item">
-                <div className="font-medium">
-                  {donor.year} {donor.make} {donor.model}
-                  {donor.trim ? ` ${donor.trim}` : ""}
-                </div>
-                <div className="text-muted-foreground">
-                  {donor.locationName} ({donor.locationCity}, {donor.stateAbbr})
-                </div>
-                <div className="mt-0.5 flex flex-wrap gap-2 font-mono text-xs text-muted-foreground tabular-nums">
-                  {donor.distanceMiles !== null && <span>{donor.distanceMiles} mi</span>}
-                  {donor.row && <span>Row {donor.row}</span>}
-                  {donor.section && <span>Sec {donor.section}</span>}
-                </div>
-              </div>
-            ))}
-          </div>
+          <details className="bounty-donors-disclosure">
+            <summary className="bounty-donors-toggle">
+              <ChevronDown aria-hidden="true" className="bounty-donors-chevron size-3.5" />
+              <span>
+                Show {bounty.matchingDonors.length} closest yard
+                {bounty.matchingDonors.length === 1 ? "" : "s"}
+              </span>
+            </summary>
+            <ul className="bounty-donor-rows">
+              {bounty.matchingDonors.map((donor) => (
+                <li key={donor.vin} className="bounty-donor-row">
+                  <div className="min-w-0">
+                    <div className="text-foreground truncate text-sm font-medium">
+                      {donor.year} {donor.make} {donor.model}
+                      {donor.trim ? ` ${donor.trim}` : ""}
+                    </div>
+                    <div className="text-muted-foreground truncate text-xs">
+                      {donor.locationName} · {donor.locationCity}, {donor.stateAbbr}
+                    </div>
+                  </div>
+                  <div className="text-muted-foreground flex shrink-0 items-center gap-2 font-mono text-xs tabular-nums">
+                    {donor.distanceMiles !== null && <span>{donor.distanceMiles} mi</span>}
+                    {donor.row && <span>Row {donor.row}</span>}
+                    {donor.section && <span>Sec {donor.section}</span>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
       </div>
 
@@ -1017,14 +1112,14 @@ function BountyCard({
       <div className="bounty-offers">
         {bounty.status === "open" && !signedIn && (
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <span className="text-muted-foreground text-sm">
-              {bounty.offers.length} puller offer{bounty.offers.length === 1 ? "" : "s"} submitted
+            <span className="text-muted-foreground text-xs leading-relaxed tabular-nums">
+              {bounty.offers.length} offer{bounty.offers.length === 1 ? "" : "s"} · {payoutSummary}
             </span>
             <a
               href={`/auth/sign-in?returnTo=${encodeURIComponent(`/bounties?bounty=${bounty.id}`)}`}
               className="bounties-btn bounties-btn-primary"
             >
-              Sign in to Claim or Make Offer
+              Sign in to claim
             </a>
           </div>
         )}
@@ -1032,10 +1127,10 @@ function BountyCard({
         {bounty.status === "open" && signedIn && !bounty.isBuyer && (
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="text-muted-foreground text-sm">
+              <span className="text-muted-foreground text-xs leading-relaxed tabular-nums">
                 {myOffer
                   ? `Your offer: ${formatUsd(myOffer.offerCents)} + ${formatUsd(myOffer.shippingCents)} shipping from ${myOffer.yardName} (${myOffer.etaDays}d)`
-                  : `${bounty.offers.length} puller offer${bounty.offers.length === 1 ? "" : "s"} so far`}
+                  : `${bounty.offers.length} offer${bounty.offers.length === 1 ? "" : "s"} · ${payoutSummary}`}
               </span>
               <div className="flex flex-wrap gap-2">
                 {myOffer && (
@@ -1140,22 +1235,32 @@ function BountyCard({
                     onChange={(e) => setMessage(e.target.value)}
                   />
                 </div>
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    className="bounties-btn"
-                    onClick={() => setShowOfferForm(false)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="bounties-btn bounties-btn-primary"
-                  >
-                    {busy && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
-                    {busy ? "Sending" : "Submit Offer"}
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-muted-foreground text-xs tabular-nums">
+                    {formatPullerPayout(
+                      offerFees.bountyCents,
+                      offerFees.platformFeeCents,
+                      offerFees.shippingCents,
+                    )}{" "}
+                    (after 15% JYI fee).
+                  </p>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      className="bounties-btn"
+                      onClick={() => setShowOfferForm(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="bounties-btn bounties-btn-primary"
+                    >
+                      {busy && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
+                      {busy ? "Sending" : "Submit Offer"}
+                    </button>
+                  </div>
                 </div>
               </form>
             )}
@@ -1270,7 +1375,7 @@ function BountyCard({
                 }
               >
                 {bounty.escrowStatus === "funded_held"
-                  ? `Escrow funded (${formatUsd(bounty.pullerPayoutCents)} net payout held). Safe to pull this part and upload proof.`
+                  ? `Escrow funded (${payoutSummary}). Safe to pull this part and upload proof.`
                   : "Waiting for the buyer to fund Stripe escrow before pulling. You will be notified as soon as funds clear."}
               </div>
             )}
@@ -1455,17 +1560,108 @@ export function BountyBoardPage({
   const [q, setQ] = useState(prefill.initialQuery);
   const [zip, setZip] = useState(validInitialZip);
   const [radius, setRadius] = useState(validInitialRadius);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [showPost, setShowPost] = useState(prefill.openNew);
   const [showProfile, setShowProfile] = useState(prefill.openPuller);
   const [zipLabel, setZipLabel] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
 
+  const filtersRef = useRef({
+    status,
+    mine,
+    stateFilter,
+    q,
+    zip,
+    radius,
+  });
+
+  filtersRef.current = { status, mine, stateFilter, q, zip, radius };
+
+  const lastFetchedRef = useRef({
+    q: prefill.initialQuery.trim(),
+    zip: validInitialZip,
+  });
+
+  const requestIdRef = useRef(0);
+
   const signedIn = board?.viewer.kind === "account";
   const stripeConnectLive = board?.stripeConnectLive ?? false;
 
   const pullerPayoutStatus =
     board?.viewer.kind === "account" ? (board.viewer.pullerProfile?.payoutStatus ?? null) : null;
+
+  const activeSecondaryCount =
+    (stateFilter ? 1 : 0) + (/^\d{5}$/u.test(zip.trim()) ? 1 : 0) + (mine ? 1 : 0);
+
+  const reload = useCallback(
+    async (overrides?: {
+      readonly status?: "open" | "in_progress" | "completed" | "all";
+      readonly mine?: boolean;
+      readonly state?: string;
+      readonly q?: string;
+      readonly zip?: string;
+      readonly radius?: string;
+    }) => {
+      const current = filtersRef.current;
+      const nextStatus = overrides?.status ?? current.status;
+      const nextMine = overrides?.mine ?? current.mine;
+      const nextState = overrides?.state ?? current.stateFilter;
+      const nextQ = (overrides?.q ?? current.q).trim();
+      const nextZip = (overrides?.zip ?? current.zip).trim();
+      const nextRadius = overrides?.radius ?? current.radius;
+      const requestId = ++requestIdRef.current;
+
+      lastFetchedRef.current = {
+        q: nextQ,
+        zip: /^\d{5}$/u.test(nextZip) ? nextZip : "",
+      };
+
+      setLoading(true);
+      const params = new URLSearchParams({ status: nextStatus });
+
+      if (nextMine) params.set("mine", "1");
+
+      if (nextState) params.set("state", nextState);
+
+      if (nextQ) params.set("q", nextQ);
+
+      if (/^\d{5}$/u.test(nextZip)) {
+        const place = await resolvePullerZip(nextZip);
+
+        if (requestId !== requestIdRef.current) return;
+
+        if (place) {
+          params.set("lat", String(place.lat));
+          params.set("lng", String(place.lng));
+          params.set("radius", nextRadius);
+          setZipLabel(place.label);
+        }
+      } else {
+        setZipLabel(null);
+      }
+
+      const updated = await loadBountyBoard("?" + params.toString());
+
+      if (requestId !== requestIdRef.current) return;
+
+      if (updated) setBoard(updated);
+      setLoading(false);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const trimmed = q.trim();
+
+    if (trimmed === lastFetchedRef.current.q) return;
+
+    const timer = window.setTimeout(() => {
+      void reload({ q: trimmed });
+    }, 300);
+
+    return () => window.clearTimeout(timer);
+  }, [q, reload]);
 
   useEffect(() => {
     if (!initialState || prefill.initialQuery || validInitialZip) {
@@ -1521,49 +1717,6 @@ export function BountyBoardPage({
       setBanner("Escrow checkout was cancelled. You can retry funding anytime from your bounty.");
     }
   }, [initialState, prefill.initialQuery, signedIn, validInitialRadius, validInitialZip]);
-
-  const reload = async (overrides?: {
-    readonly status?: "open" | "in_progress" | "completed" | "all";
-    readonly mine?: boolean;
-    readonly state?: string;
-    readonly q?: string;
-    readonly zip?: string;
-    readonly radius?: string;
-  }) => {
-    const nextStatus = overrides?.status ?? status;
-    const nextMine = overrides?.mine ?? mine;
-    const nextState = overrides?.state ?? stateFilter;
-    const nextQ = overrides?.q ?? q;
-    const nextZip = overrides?.zip ?? zip;
-    const nextRadius = overrides?.radius ?? radius;
-
-    setLoading(true);
-    const params = new URLSearchParams({ status: nextStatus });
-
-    if (nextMine) params.set("mine", "1");
-
-    if (nextState) params.set("state", nextState);
-
-    if (nextQ.trim()) params.set("q", nextQ.trim());
-
-    if (/^\d{5}$/u.test(nextZip.trim())) {
-      const place = await resolvePullerZip(nextZip.trim());
-
-      if (place) {
-        params.set("lat", String(place.lat));
-        params.set("lng", String(place.lng));
-        params.set("radius", nextRadius);
-        setZipLabel(place.label);
-      }
-    } else {
-      setZipLabel(null);
-    }
-
-    const updated = await loadBountyBoard("?" + params.toString());
-
-    if (updated) setBoard(updated);
-    setLoading(false);
-  };
 
   const orderedBounties = board
     ? prefill.highlightBountyId
@@ -1641,12 +1794,59 @@ export function BountyBoardPage({
       />
 
       <form
-        className="bounties-filters"
+        className="bounties-toolbar"
         onSubmit={(e) => {
           e.preventDefault();
           void reload();
         }}
       >
+        <div className="bounties-toolbar-search-row">
+          <div className="bounties-search-wrap">
+            <Search aria-hidden="true" className="bounties-search-icon size-4" />
+            <input
+              type="search"
+              aria-label="Search bounties by part, make, or model"
+              className="bounties-input bounties-search-input"
+              placeholder="Search part, make, or model"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
+            {loading ? (
+              <Loader2
+                aria-label="Updating bounties"
+                className="bounties-search-end size-4 animate-spin"
+              />
+            ) : q.length > 0 ? (
+              <button
+                type="button"
+                aria-label="Clear search"
+                className="bounties-search-clear"
+                onClick={() => {
+                  setQ("");
+                  void reload({ q: "" });
+                }}
+              >
+                <X aria-hidden="true" className="size-3.5" />
+              </button>
+            ) : null}
+          </div>
+
+          <button
+            type="button"
+            aria-expanded={filtersOpen}
+            aria-controls="bounties-secondary-filters"
+            data-active={filtersOpen || activeSecondaryCount > 0}
+            className="bounties-btn bounties-filter-toggle"
+            onClick={() => setFiltersOpen((open) => !open)}
+          >
+            <SlidersHorizontal aria-hidden="true" className="size-4" />
+            <span>Filters</span>
+            {activeSecondaryCount > 0 && (
+              <span className="bounties-filter-count tabular-nums">{activeSecondaryCount}</span>
+            )}
+          </button>
+        </div>
+
         <div className="bounties-tabs" role="tablist" aria-label="Bounty status">
           {(
             [
@@ -1673,102 +1873,131 @@ export function BountyBoardPage({
           ))}
         </div>
 
-        <input
-          type="search"
-          className="bounties-input flex-1"
-          placeholder="Search part, make, or model (e.g. BMW headlight)"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-        />
-
-        <Select
-          items={STATE_FILTER_ITEMS}
-          value={stateFilter}
-          onValueChange={(value) => {
-            const next = value ?? "";
-            setStateFilter(next);
-            void reload({ state: next });
-          }}
+        <div
+          id="bounties-secondary-filters"
+          data-open={filtersOpen}
+          className="bounties-secondary-filters"
         >
-          <SelectTrigger aria-label="Filter by state" className="h-9 bg-background">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent align="start">
-            <SelectGroup>
-              {STATE_FILTER_ITEMS.map((item) => (
-                <SelectItem key={item.value || "all"} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
-
-        <input
-          type="text"
-          inputMode="numeric"
-          maxLength={5}
-          placeholder="Your ZIP"
-          aria-label="Puller ZIP for distance filter"
-          className="bounties-input w-24"
-          value={zip}
-          onChange={(e) => setZip(e.target.value)}
-        />
-
-        <Select
-          items={RADIUS_ITEMS}
-          value={radius}
-          onValueChange={(value) => {
-            if (value !== null) setRadius(value);
-          }}
-        >
-          <SelectTrigger aria-label="Distance radius" className="h-9 bg-background">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent align="start">
-            <SelectGroup>
-              {RADIUS_ITEMS.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
-
-        {signedIn && (
-          <label
-            htmlFor="bounties-mine-filter"
-            className="flex cursor-pointer items-center gap-2 px-1 text-sm select-none"
+          <Select
+            items={STATE_FILTER_ITEMS}
+            value={stateFilter}
+            onValueChange={(value) => {
+              const next = value ?? "";
+              setStateFilter(next);
+              void reload({ state: next });
+            }}
           >
-            <Checkbox
-              id="bounties-mine-filter"
-              checked={mine}
-              onCheckedChange={(checked) => {
-                const next = checked === true;
-                setMine(next);
-                void reload({ mine: next });
-              }}
-            />
-            <span>Mine</span>
-          </label>
-        )}
+            <SelectTrigger aria-label="Filter by state" className="h-9 bg-background">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="start">
+              <SelectGroup>
+                {STATE_FILTER_ITEMS.map((item) => (
+                  <SelectItem key={item.value || "all"} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
 
-        <button type="submit" disabled={loading} className="bounties-btn">
-          {loading ? (
-            <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-          ) : (
-            <Search aria-hidden="true" className="size-4" />
+          <input
+            type="text"
+            inputMode="numeric"
+            maxLength={5}
+            placeholder="Your ZIP"
+            aria-label="Puller ZIP for distance filter"
+            className="bounties-input bounties-zip-input"
+            value={zip}
+            onChange={(e) => {
+              const next = e.target.value.replace(/\D/gu, "").slice(0, 5);
+              setZip(next);
+
+              if (next.length === 5) {
+                void reload({ zip: next });
+              } else if (next.length === 0 && lastFetchedRef.current.zip !== "") {
+                void reload({ zip: "" });
+              }
+            }}
+          />
+
+          <Select
+            items={RADIUS_ITEMS}
+            value={radius}
+            onValueChange={(value) => {
+              if (value === null) return;
+              setRadius(value);
+
+              if (/^\d{5}$/u.test(filtersRef.current.zip.trim())) {
+                void reload({ radius: value });
+              }
+            }}
+          >
+            <SelectTrigger aria-label="Distance radius" className="h-9 bg-background">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="start">
+              <SelectGroup>
+                {RADIUS_ITEMS.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+
+          {signedIn && (
+            <label
+              htmlFor="bounties-mine-filter"
+              className="flex cursor-pointer items-center gap-2 px-1 text-sm select-none"
+            >
+              <Checkbox
+                id="bounties-mine-filter"
+                checked={mine}
+                onCheckedChange={(checked) => {
+                  const next = checked === true;
+                  setMine(next);
+                  void reload({ mine: next });
+                }}
+              />
+              <span>Mine</span>
+            </label>
           )}
-          {loading ? "Filtering" : "Filter"}
-        </button>
+
+          {activeSecondaryCount > 0 && (
+            <button
+              type="button"
+              className="text-muted-foreground hover:text-foreground px-1 text-xs font-medium underline underline-offset-4"
+              onClick={() => {
+                setStateFilter("");
+                setZip("");
+                setMine(false);
+                void reload({ state: "", zip: "", mine: false });
+              }}
+            >
+              Clear
+            </button>
+          )}
+        </div>
       </form>
 
       {zipLabel && (
-        <p className="text-muted-foreground mt-2 text-xs">
-          Showing bounties within {radius} miles of {zipLabel} and sorting live donor yards by
-          distance.
-        </p>
+        <div className="text-muted-foreground mt-2.5 flex flex-wrap items-center gap-2 text-xs">
+          <span>
+            Showing bounties within {radius} miles of {zipLabel}.
+          </span>
+          <button
+            type="button"
+            className="text-foreground font-medium underline underline-offset-4"
+            onClick={() => {
+              setZip("");
+              void reload({ zip: "" });
+            }}
+          >
+            Clear ZIP
+          </button>
+        </div>
       )}
 
       {!board ? (
