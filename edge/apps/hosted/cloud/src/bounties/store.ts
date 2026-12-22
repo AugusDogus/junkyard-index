@@ -404,18 +404,7 @@ export const listBountyBoard = Effect.fnUntraced(function* (
       ? { lat: filter.lat, lng: filter.lng }
       : null;
 
-  const filteredRows = rawRows.filter((row) => {
-    if (!origin || filter.radiusMiles === undefined) return true;
-
-    if (row.destination_lat === null || row.destination_lng === null) return false;
-
-    return (
-      milesBetween(origin, { lat: row.destination_lat, lng: row.destination_lng }) <=
-      filter.radiusMiles
-    );
-  });
-
-  const ids = filteredRows.map((row) => row.id);
+  const ids = rawRows.map((row) => row.id);
 
   const offerRows = ids.length
     ? yield* Schema.decodeUnknownEffect(Schema.Array(OfferRow))(
@@ -459,14 +448,28 @@ export const listBountyBoard = Effect.fnUntraced(function* (
 
   const bounties: BountySummary[] = [];
 
-  for (const row of filteredRows) {
+  for (const row of rawRows) {
     const match = yield* findMatchingDonors(row, origin);
     const fees = calculateBountyFees(row.bounty_cents, row.shipping_cents, row.platform_fee_bps);
 
-    const miles =
+    const destMiles =
       origin && row.destination_lat !== null && row.destination_lng !== null
         ? Math.round(milesBetween(origin, { lat: row.destination_lat, lng: row.destination_lng }))
         : null;
+
+    const closestDonorMiles = match.donors[0]?.distanceMiles ?? null;
+
+    if (origin && filter.radiusMiles !== undefined) {
+      const destInRange = destMiles !== null && destMiles <= filter.radiusMiles;
+      const donorInRange = closestDonorMiles !== null && closestDonorMiles <= filter.radiusMiles;
+
+      if (!destInRange && !donorInRange) continue;
+    }
+
+    const miles =
+      destMiles !== null && closestDonorMiles !== null
+        ? Math.min(destMiles, closestDonorMiles)
+        : (closestDonorMiles ?? destMiles);
 
     bounties.push({
       id: row.id,

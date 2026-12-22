@@ -3,10 +3,82 @@ import { arrivalLabel } from "@junkyard-index/inventory/search-card";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { destination, type RenderAlert, type RenderVehicle } from "./render-alert.ts";
 
+interface NearbyBountyEmailHint {
+  readonly count: number;
+  readonly maxBountyCents: number;
+  readonly topBounty: {
+    readonly id: string;
+    readonly yearMin: number;
+    readonly yearMax: number;
+    readonly make: string;
+    readonly model: string;
+    readonly bountyCents: number;
+  } | null;
+  readonly zip: string | null;
+  readonly radiusMiles: number;
+}
+
 export interface EmailDeliveryContext {
   readonly origin: string;
   readonly unsubscribeKey: string;
   readonly accountId: string;
+  readonly nearbyBounties?: NearbyBountyEmailHint | null;
+}
+
+function formatWholeUsd(cents: number): string {
+  const dollars = cents / 100;
+
+  return Number.isInteger(dollars)
+    ? `$${dollars.toLocaleString("en-US")}`
+    : `$${dollars.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function nearbyBountyLine(
+  hint: NearbyBountyEmailHint | null | undefined,
+  origin: string,
+): Segment | null {
+  if (!hint || hint.count < 1) return null;
+
+  const query = new URLSearchParams();
+
+  if (hint.count === 1 && hint.topBounty) {
+    query.set("bounty", hint.topBounty.id);
+
+    if (hint.zip) {
+      query.set("zip", hint.zip);
+      query.set("radius", String(hint.radiusMiles));
+    }
+
+    const yearLabel =
+      hint.topBounty.yearMin === hint.topBounty.yearMax
+        ? String(hint.topBounty.yearMin)
+        : `${hint.topBounty.yearMin}-${hint.topBounty.yearMax}`;
+
+    const vehicleLabel = `${yearLabel} ${hint.topBounty.make} ${hint.topBounty.model}`;
+    const href = `${origin}/bounties?${query.toString()}`;
+    const prefix = `Headed to the yard? ${formatWholeUsd(hint.topBounty.bountyCents)} open pull near you (${vehicleLabel}) · `;
+    const anchor = link("View bounty", href);
+
+    return {
+      html: `<p style="margin:12px 0 8px;font-size:13px;color:#4b5563">${esc(prefix)}${anchor.html}</p>`,
+      text: `${prefix}${anchor.text}`,
+    };
+  }
+
+  if (hint.zip) {
+    query.set("zip", hint.zip);
+    query.set("radius", String(hint.radiusMiles));
+  }
+
+  const qs = query.toString();
+  const href = `${origin}/bounties${qs ? `?${qs}` : ""}`;
+  const prefix = `Headed to the yard? ${hint.count} open pulls near you (up to ${formatWholeUsd(hint.maxBountyCents)}) · `;
+  const anchor = link("View bounties", href);
+
+  return {
+    html: `<p style="margin:12px 0 8px;font-size:13px;color:#4b5563">${esc(prefix)}${anchor.html}</p>`,
+    text: `${prefix}${anchor.text}`,
+  };
 }
 
 const defaultEmailContext: EmailDeliveryContext = {
@@ -181,6 +253,10 @@ export function emailMessage(
       ),
     );
   }
+
+  const nearbyLine = nearbyBountyLine(context.nearbyBounties, context.origin);
+
+  if (nearbyLine) body.push(nearbyLine);
 
   body.push(
     { html: "<hr/>", text: "-".repeat(40) },
