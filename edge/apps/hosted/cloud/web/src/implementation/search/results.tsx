@@ -8,6 +8,7 @@ import { Cause, Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { useExperiments, usePartsAffiliate } from "../experiments.tsx";
 import { guestPageAtom, type BuyerPage } from "./guest-page.ts";
+import { NearbyBountyPill } from "./nearby-bounty-pill.tsx";
 import { PaidCards } from "./paid-cards.tsx";
 import { VehicleCard } from "./vehicle-card.tsx";
 
@@ -556,14 +557,17 @@ export function GuestResults({
             {capped && visible + " of "}
             {count} {vehicles}
           </h2>
-          {extra > 0 && (
-            <p className="guest-results-extra">
-              Also {extra.toLocaleString("en-US")} at full-service yards.{" "}
-              <button type="button" onClick={includeFullService}>
-                Show them
-              </button>
-            </p>
-          )}
+          <div className="guest-results-header-meta">
+            {extra > 0 && (
+              <p className="guest-results-extra">
+                Also {extra.toLocaleString("en-US")} at full-service yards.{" "}
+                <button type="button" onClick={includeFullService}>
+                  Show them
+                </button>
+              </p>
+            )}
+            <NearbyBountyPill origin={origin} zipCode={zipCode} />
+          </div>
         </div>
       )}
       {paid ? (

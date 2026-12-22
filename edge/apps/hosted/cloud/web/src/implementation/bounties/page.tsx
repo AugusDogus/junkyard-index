@@ -56,6 +56,8 @@ interface Prefill {
   readonly openPuller: boolean;
   readonly highlightBountyId: string;
   readonly initialQuery: string;
+  readonly initialZip: string;
+  readonly initialRadius: string;
   readonly year: string;
   readonly make: string;
   readonly model: string;
@@ -125,6 +127,7 @@ const STATE_FILTER_ITEMS = [
 const RADIUS_ITEMS = [
   { value: "25", label: "25 mi" },
   { value: "50", label: "50 mi" },
+  { value: "60", label: "60 mi" },
   { value: "100", label: "100 mi" },
   { value: "250", label: "250 mi" },
 ] as const;
@@ -1440,9 +1443,18 @@ export function BountyBoardPage({
   const [status, setStatus] = useState<"open" | "in_progress" | "completed" | "all">("open");
   const [mine, setMine] = useState(false);
   const [stateFilter, setStateFilter] = useState("");
+
+  const validInitialZip = /^\d{5}$/u.test(prefill.initialZip.trim())
+    ? prefill.initialZip.trim()
+    : "";
+
+  const validInitialRadius = RADIUS_ITEMS.some((item) => item.value === prefill.initialRadius)
+    ? prefill.initialRadius
+    : "100";
+
   const [q, setQ] = useState(prefill.initialQuery);
-  const [zip, setZip] = useState("");
-  const [radius, setRadius] = useState("100");
+  const [zip, setZip] = useState(validInitialZip);
+  const [radius, setRadius] = useState(validInitialRadius);
   const [loading, setLoading] = useState(false);
   const [showPost, setShowPost] = useState(prefill.openNew);
   const [showProfile, setShowProfile] = useState(prefill.openPuller);
@@ -1456,11 +1468,23 @@ export function BountyBoardPage({
     board?.viewer.kind === "account" ? (board.viewer.pullerProfile?.payoutStatus ?? null) : null;
 
   useEffect(() => {
-    if (!initialState || prefill.initialQuery) {
+    if (!initialState || prefill.initialQuery || validInitialZip) {
       void (async () => {
         const query = new URLSearchParams({ status: "open" });
 
         if (prefill.initialQuery.trim()) query.set("q", prefill.initialQuery.trim());
+
+        if (validInitialZip) {
+          const place = await resolvePullerZip(validInitialZip);
+
+          if (place) {
+            query.set("lat", String(place.lat));
+            query.set("lng", String(place.lng));
+            query.set("radius", validInitialRadius);
+            setZipLabel(place.label);
+          }
+        }
+
         const updated = await loadBountyBoard("?" + query.toString());
 
         if (updated) setBoard(updated);
@@ -1496,7 +1520,7 @@ export function BountyBoardPage({
     } else if (escrowParam === "cancelled") {
       setBanner("Escrow checkout was cancelled. You can retry funding anytime from your bounty.");
     }
-  }, [initialState, prefill.initialQuery, signedIn]);
+  }, [initialState, prefill.initialQuery, signedIn, validInitialRadius, validInitialZip]);
 
   const reload = async (overrides?: {
     readonly status?: "open" | "in_progress" | "completed" | "all";

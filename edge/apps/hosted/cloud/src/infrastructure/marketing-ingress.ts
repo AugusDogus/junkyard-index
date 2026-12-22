@@ -51,7 +51,10 @@ export function buyerCacheControl(
   path: string,
   status: number,
 ) {
-  if (status === 200 && path.startsWith("/api/bounties/for-yard/")) {
+  if (
+    status === 200 &&
+    (path.startsWith("/api/bounties/for-yard/") || path === "/api/bounties/nearby")
+  ) {
     return "public, max-age=60, s-maxage=60";
   }
 
@@ -72,6 +75,7 @@ const publicApis = new Set([
   "/api/yard-os/vin-decode",
   "/yard-os/manifest.webmanifest",
   "/api/bounties",
+  "/api/bounties/nearby",
 ]);
 
 export const isPhotoRead = (path: string) =>

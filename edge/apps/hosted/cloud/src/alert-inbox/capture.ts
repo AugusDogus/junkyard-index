@@ -1,5 +1,6 @@
 import { Effect, Option, Result, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { readNearbyOpenBounties, readRecipientAlertLocation } from "../bounties/nearby.ts";
 import { readHiddenSources } from "../search-visibility.ts";
 import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
 import { readInboxEntitlement } from "./entitlement.ts";
@@ -143,9 +144,35 @@ const claimAndPrepare = Effect.fnUntraced(function* (
 
   const hidden = yield* readHiddenSources(nowMs);
 
-  const emailContext = Option.isSome(live)
+  const nearbyBounties =
+    channel === "email"
+      ? yield* Effect.gen(function* () {
+          const loc = yield* readRecipientAlertLocation(
+            first.user_id,
+            valid.map((row) => row.payload.searchId),
+          );
+
+          if (!loc) return null;
+          const summary = yield* readNearbyOpenBounties(loc, loc.zip, 60);
+
+          return summary.count > 0 ? summary : null;
+        }).pipe(Effect.orElseSucceed(() => null))
+      : null;
+
+  const baseEmailContext = Option.isSome(live)
     ? liveEmailContext(first.user_id, live.value)
     : undefined;
+
+  const emailContext = baseEmailContext
+    ? { ...baseEmailContext, ...(nearbyBounties ? { nearbyBounties } : undefined) }
+    : nearbyBounties
+      ? {
+          origin: "https://test-inbox.invalid",
+          unsubscribeKey: "junkyard-test-inbox-fixture",
+          accountId: first.user_id,
+          nearbyBounties,
+        }
+      : undefined;
 
   const messages = renderInbox(channel, valid, hidden, first.group_id, emailContext);
 

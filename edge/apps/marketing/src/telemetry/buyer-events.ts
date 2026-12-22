@@ -137,6 +137,15 @@ export const BuyerEvent = Schema.Union([
     }),
   }),
   Schema.Struct({
+    event: Schema.Literal("nearby_bounty_pill_clicked"),
+    properties: Schema.Struct({
+      bounty_count: count,
+      max_bounty_cents: count,
+      radius_miles: count,
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
     event: Schema.Literal("web_vital"),
     properties: Schema.Struct({
       metric: VitalMetric,
