@@ -72,6 +72,7 @@ const DECLARED: readonly (readonly [string, BodyExpectation])[] = [
   ["meeks-test-fixtures/", "document"],
   ["midway-test-fixtures/", "document"],
   ["pratt-test-fixtures/", "document"],
+  ["pyp-test-fixtures/", "document"],
   ["rightway-test-fixtures/", "document"],
   ["rmmdtp-test-fixtures/", "document"],
   ["route34-test-fixtures/", "document"],
