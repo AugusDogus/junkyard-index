@@ -10,9 +10,28 @@ interface Props {
 const { group, total } = Astro.props;
 const partial = group.current < total;
 ---
-{group.latest === null ? <p class="text-ink-2 text-sm">Update time unknown</p>
- : group.stale ? <p class="border-warning text-warning inline-block border px-2.5 py-1 text-sm font-medium text-pretty">{group.stale}, so some listings may be gone.</p>
- : <p class="text-ink-2 flex items-center gap-x-2.5 text-sm">
-     <span class:list={["size-2.5 shrink-0",partial?"border-signal border":"bg-signal"]} aria-hidden="true" />
-     <span>Updated{" "}<time datetime={new Date(group.latest).toISOString()} class="text-ink">{date(group.latest)}</time>{partial && ` (${count(group.current)} of ${count(total)} yards current)`}</span>
-   </p>}
+
+{group.latest === null ? (
+  <p class="text-muted-foreground text-sm">Update time unknown</p>
+) : group.stale ? (
+  <p class="inline-flex items-center rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-700 text-pretty dark:text-amber-400">
+    {group.stale}, so some listings may be gone.
+  </p>
+) : (
+  <p class="text-muted-foreground flex items-center gap-x-2 text-sm">
+    <span
+      class:list={[
+        "size-2 shrink-0 rounded-full",
+        partial ? "border border-emerald-500" : "bg-emerald-500",
+      ]}
+      aria-hidden="true"
+    />
+    <span>
+      Updated{" "}
+      <time datetime={new Date(group.latest).toISOString()} class="text-foreground font-medium">
+        {date(group.latest)}
+      </time>
+      {partial && ` (${count(group.current)} of ${count(total)} yards current)`}
+    </span>
+  </p>
+)}

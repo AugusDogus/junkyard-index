@@ -22,54 +22,61 @@ const common = Astro.props.board.filter((row) => row.common);
 const rare = Astro.props.board.filter((row) => !row.common);
 const columnHeads = ["flex", "hidden sm:flex", "hidden lg:flex"];
 const { title, description } = describeCarBoard(Astro.props.board);
-const crumbs = [{ name: "Home", href: "/" }, { name: "Cars", href: "/cars" }];
 
-const nodes = common.length > 0 ? [{
-  "@type": "ItemList" as const,
-  name: "Vehicle makes at junkyards",
-  numberOfItems: common.length,
-  itemListElement: common.map((make, index) => ({
-    "@type": "ListItem" as const,
-    position: index + 1,
-    name: make.name + " junkyard inventory",
-    url: new URL(make.href, siteOrigin).href,
-  })),
-}] : [];
+const crumbs = [
+  { name: "Home", href: "/" },
+  { name: "Cars", href: "/cars" },
+];
 
+const nodes =
+  common.length > 0
+    ? [
+        {
+          "@type": "ItemList" as const,
+          name: "Vehicle makes at junkyards",
+          numberOfItems: common.length,
+          itemListElement: common.map((make, index) => ({
+            "@type": "ListItem" as const,
+            position: index + 1,
+            name: make.name + " junkyard inventory",
+            url: new URL(make.href, siteOrigin).href,
+          })),
+        },
+      ]
+    : [];
 ---
+
 <InventoryLayout {title} {description} {crumbs} {nodes}>
   <header>
-    <h1 class="text-display-s leading-[1.02] font-medium">
+    <h1 class="text-display-s leading-[1.06] font-semibold tracking-tight text-balance">
       Junkyard inventory by make
     </h1>
-    <p class="text-lead text-ink-2 mt-5 max-w-[60ch] leading-[1.45]">
-      Pick a make to see its models and the yards that have them, with every
-      vehicle&apos;s VIN and date added.
+    <p class="text-lead text-muted-foreground mt-4 max-w-[60ch] leading-relaxed text-pretty">
+      Pick a make to see its models and the yards that have them, with every vehicle&apos;s VIN and
+      date added.
     </p>
   </header>
-  <div class="bg-board text-board-ink border-rule-strong mt-(--space-2xl) border px-3 pb-4 sm:px-6 sm:pb-6 lg:mt-(--space-3xl) lg:px-8">
+  <div class="border-border bg-card mt-8 rounded-xl border p-3 sm:p-5 lg:p-6">
     <div
       aria-hidden="true"
-      class="border-board-rule text-board-muted grid gap-x-10 border-b pt-5 pb-3 text-sm font-medium sm:grid-cols-2 lg:grid-cols-3"
+      class="border-border text-muted-foreground grid gap-x-8 border-b pb-2.5 text-xs font-medium sm:grid-cols-2 lg:grid-cols-3"
     >
       {columnHeads.map((visibility) => (
-        <p class:list={["justify-between gap-4 px-2", visibility]}>
+        <p class:list={["justify-between gap-4 px-3", visibility]}>
           <span>Make</span>
           <span>Vehicles</span>
         </p>
       ))}
     </div>
-    <ul class="gap-x-10 sm:columns-2 lg:columns-3">
+    <ul class="mt-1 gap-x-8 sm:columns-2 lg:columns-3">
       {common.map((make) => (
-        <li class="border-board-rule break-inside-avoid border-b">
+        <li class="break-inside-avoid">
           <a
             href={make.href}
-            class="board-step hover:bg-board-2 active:bg-board-2 focus-visible:outline-figure flex items-baseline justify-between gap-4 px-2 py-3 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
+            class="hover:bg-muted active:bg-muted focus-visible:outline-ring flex items-baseline justify-between gap-4 rounded-lg px-3 py-2.5 transition-colors outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
           >
-            <span class="min-w-0 text-[0.9375rem] font-medium">
-              {make.name}
-            </span>
-            <span class="text-figure text-title shrink-0 leading-none font-medium tabular-nums">
+            <span class="text-foreground min-w-0 text-sm font-medium">{make.name}</span>
+            <span class="text-foreground shrink-0 font-mono text-sm leading-none font-medium tabular-nums">
               {make.count.toLocaleString("en-US")}
               <span class="sr-only">{" vehicles"}</span>
             </span>
@@ -79,30 +86,27 @@ const nodes = common.length > 0 ? [{
     </ul>
   </div>
   {rare.length > 0 && (
-    <section aria-labelledby="rare-title" class="mt-(--section-gap)">
-      <h2
-        id="rare-title"
-        class="text-section leading-[1.02] font-medium"
-      >
+    <section aria-labelledby="rare-title" class="mt-12 sm:mt-16">
+      <h2 id="rare-title" class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl">
         Rarely in the yards
       </h2>
-      <ul class="border-rule-strong mt-(--space-xl) columns-2 gap-x-8 border-t sm:columns-3 lg:columns-5">
-        {rare.map((make) => (
-          <li class="border-rule break-inside-avoid border-b">
-            <a
-              href={make.href}
-              class="board-step hover:bg-paper-2 active:bg-paper-2 focus-visible:outline-focus flex items-baseline justify-between gap-3 px-2 py-3 text-[0.9375rem] outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
-            >
-              <span class="min-w-0 font-medium break-words">
-                {make.name}
-              </span>
-              <span class="shrink-0 font-medium tabular-nums">
-                {make.count}
-              </span>
-            </a>
-          </li>
-        ))}
-      </ul>
+      <div class="border-border bg-card mt-5 rounded-xl border p-2 sm:p-4">
+        <ul class="columns-2 gap-x-6 sm:columns-3 lg:columns-5">
+          {rare.map((make) => (
+            <li class="break-inside-avoid">
+              <a
+                href={make.href}
+                class="hover:bg-muted active:bg-muted focus-visible:outline-ring flex items-baseline justify-between gap-3 rounded-lg px-3 py-2 text-sm transition-colors outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
+              >
+                <span class="text-foreground min-w-0 font-medium break-words">{make.name}</span>
+                <span class="text-muted-foreground shrink-0 font-mono text-xs font-medium tabular-nums">
+                  {make.count}
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </div>
     </section>
   )}
 </InventoryLayout>

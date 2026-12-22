@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 import { YardContext } from "@junkyard-index/inventory/yard-context";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import type { YardListingRow } from "@junkyard-index/inventory/yard-listing";
@@ -7,9 +8,40 @@ import { renderYardView, type LocalYardBounty } from "./YardView.tsx";
 
 const now = Date.UTC(2026, 11, 20, 12, 0, 0);
 const yesterday = now - 86_400_000;
+const fourDaysAgo = now - 4 * 86_400_000;
 const lastMonth = now - 30 * 86_400_000;
 
-function makeYardDocument() {
+function makeYardDocument(options?: {
+  readonly publishedAt?: number;
+  readonly makes?: readonly string[];
+  readonly routeSuffix?: string;
+}) {
+  const publishedAt = options?.publishedAt ?? yesterday;
+  const makeNames = options?.makes ?? ["Subaru"];
+
+  const rows: (typeof YardListingRow.Type)[] = makeNames.flatMap((make, index) => [
+    {
+      vin: `4S4WX85C3644${String(index + 1).padStart(5, "0")}`,
+      year: 2014,
+      make,
+      model: "Model" + String(index + 1),
+      source_model: "Model" + String(index + 1),
+      trim: "SE",
+      engine: "2.0L I4",
+      color: "Silver",
+      stock_number: String(100 + index),
+      section: null,
+      row: String(700 + index),
+      space: null,
+      image_url: index === 0 ? "https://cdn.example.test/donor-1.jpg" : null,
+      details_url: "https://yard.example.test/vehicle/" + String(index + 1),
+      available_date: "2026-12-19",
+      observed_arrival_at: null,
+      first_seen_at: lastMonth,
+      missing_since_at: null,
+    },
+  ]);
+
   const contexts = YardContext.contexts(
     [
       {
@@ -20,17 +52,17 @@ function makeYardDocument() {
         state: "TX",
         lat: 29.31,
         lng: -98.58,
-        count: 1,
+        count: rows.length,
         metadata: null,
         inventoryUrl: null,
-        publishedAt: yesterday,
+        publishedAt,
         departedAt: null,
-        check: { at: yesterday, lastArrivalAt: yesterday },
+        check: { at: publishedAt, lastArrivalAt: publishedAt },
       },
     ],
     {
       capturedAt: now,
-      publications: [{ source: "picknpullsa", publishedAt: yesterday }],
+      publications: [{ source: "picknpullsa", publishedAt }],
       ownerHidden: [],
     },
   );
@@ -39,41 +71,24 @@ function makeYardDocument() {
 
   if (!context) throw new Error("Expected a yard context");
 
-  const route = YardDetailRoute.parse(context.yard.path.href);
+  const route = YardDetailRoute.parse(context.yard.path.href + (options?.routeSuffix ?? ""));
 
   if (!route) throw new Error("Expected a yard route");
 
-  const rows: readonly (typeof YardListingRow.Type)[] = [
-    {
-      vin: "4S4WX85C364400001",
-      year: 2006,
-      make: "Subaru",
-      model: "B9 Tribeca",
-      source_model: "B9 Tribeca",
-      trim: null,
-      engine: null,
-      color: "Silver",
-      stock_number: "123",
-      section: "Imports",
-      row: "12",
-      space: "4",
-      image_url: null,
-      details_url: null,
-      available_date: "2026-12-19",
-      observed_arrival_at: null,
-      first_seen_at: lastMonth,
-      missing_since_at: null,
-    },
-  ];
+  const taxonomy = makeNames.map((name) => {
+    const key = VehicleName.makeKey(name);
 
-  const doc = YardPage.document(
-    context,
-    route,
-    [{ key: "Subaru", name: "Subaru", slug: "subaru", models: [] }],
-    rows,
-    now,
-    "https://junkyardindex.com",
-  );
+    if (key === null) throw new Error("Expected make key for " + name);
+
+    return {
+      key,
+      name,
+      slug: name.toLowerCase().replaceAll(" ", "-"),
+      models: [],
+    };
+  });
+
+  const doc = YardPage.document(context, route, taxonomy, rows, now, "https://junkyardindex.com");
 
   if (!doc) throw new Error("Expected a yard document");
 
@@ -139,5 +154,91 @@ describe("YardView local bounties strip", () => {
     expect(html).toContain("Puller gets $100");
     expect(html).toContain("18 mi from buyer");
     expect(html).not.toContain("shipping");
+  });
+});
+
+describe("YardView base-nova layout", () => {
+  test("shows stale freshness badge once in header and not repeated per vehicle row", () => {
+    const doc = makeYardDocument({
+      publishedAt: fourDaysAgo,
+      makes: ["Ford", "Honda", "Toyota"],
+    });
+
+    const html = renderYardView(doc, []);
+    const matches = html.match(/Last checked 4 days ago/gu) ?? [];
+
+    expect(matches).toHaveLength(1);
+    expect(html).toContain("Last checked 4 days ago, so some listings may be gone.");
+  });
+
+  test("shows top 12 makes directly and tucks remaining makes into a details disclosure with all SEO links", () => {
+    const makes = [
+      "Ford",
+      "Chevrolet",
+      "Toyota",
+      "Honda",
+      "Nissan",
+      "Dodge",
+      "Jeep",
+      "GMC",
+      "Hyundai",
+      "Kia",
+      "Subaru",
+      "Mazda",
+      "BMW",
+      "Audi",
+      "Volvo",
+      "Lexus",
+    ];
+
+    const doc = makeYardDocument({ makes });
+    const html = renderYardView(doc, []);
+
+    expect(html).toContain("More makes (+4)");
+    expect(html).toContain("<details");
+
+    for (const make of makes) {
+      expect(html).toContain(`/make/${make.toLowerCase()}`);
+    }
+
+    expect(html).not.toContain("-mt-px -ml-px");
+    expect(html).not.toContain("bg-ink text-paper");
+  });
+
+  test("keeps active make visible in main pill bar even when outside top 12", () => {
+    const makes = [
+      "Ford",
+      "Chevrolet",
+      "Toyota",
+      "Honda",
+      "Nissan",
+      "Dodge",
+      "Jeep",
+      "GMC",
+      "Hyundai",
+      "Kia",
+      "Subaru",
+      "Mazda",
+      "BMW",
+      "Audi",
+      "Volvo",
+    ];
+
+    const doc = makeYardDocument({ makes, routeSuffix: "/make/volvo" });
+    const html = renderYardView(doc, []);
+    const beforeDetails = html.split("<details")[0] ?? "";
+
+    expect(beforeDetails).toContain("/make/volvo");
+    expect(html).toContain("More makes (+2)");
+  });
+
+  test("preserves photo data attributes and calm Row pill styling", () => {
+    const doc = makeYardDocument({ makes: ["Ford", "Honda"] });
+    const html = renderYardView(doc, []);
+
+    expect(html).toContain("data-yard-photo");
+    expect(html).toContain('data-original="https://cdn.example.test/donor-1.jpg"');
+    expect(html).toContain("Row 700");
+    expect(html).not.toContain("bg-ink text-paper");
   });
 });

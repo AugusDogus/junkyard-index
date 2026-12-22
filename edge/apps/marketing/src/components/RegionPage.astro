@@ -1,9 +1,11 @@
 ---
 import { CityDirectory } from "@junkyard-index/inventory/city-directory";
 import type { RegionPages } from "@junkyard-index/inventory/region-directory";
+import { cn } from "cn";
 import InventoryLayout from "../layouts/InventoryLayout.astro";
 import DirectoryFreshness from "./DirectoryFreshness.astro";
 import YardList from "./YardList.astro";
+import { buttonVariants } from "./ui/button-variants.ts";
 import { describeRegion } from "../content/directory-metadata.ts";
 import { count, plural } from "../content/inventory-format.ts";
 import { siteOrigin } from "../content/site-origin.ts";
@@ -23,60 +25,69 @@ const crumbs = [
   { name: region.name, href: "/junkyards/" + region.slug },
 ];
 
-const nodes = [{
-  "@type": "ItemList" as const,
-  name: "Junkyards in " + region.name,
-  numberOfItems: yards.length,
-  itemListElement: ranked.map((yard, index) => ({
-    "@type": "ListItem" as const,
-    position: index + 1,
-    name: yard.name,
-    url: new URL(yard.href, siteOrigin).href,
-  })),
-}];
+const nodes = [
+  {
+    "@type": "ItemList" as const,
+    name: "Junkyards in " + region.name,
+    numberOfItems: yards.length,
+    itemListElement: ranked.map((yard, index) => ({
+      "@type": "ListItem" as const,
+      position: index + 1,
+      name: yard.name,
+      url: new URL(yard.href, siteOrigin).href,
+    })),
+  },
+];
 
-const searchRegionUrl = "/search?" + new URLSearchParams({
-  "states[]": region.name,
-  "yardTypes[]": "all",
-});
+const searchRegionUrl =
+  "/search?" +
+  new URLSearchParams({
+    "states[]": region.name,
+    "yardTypes[]": "all",
+  });
 
-const weeklyUrl = "/search?" + new URLSearchParams({
-  "arrivalWindow[]": "7d",
-  "states[]": region.name,
-  "yardTypes[]": "all",
-});
-
-const ctaPrimary =
-  "board-step border-signal-fill bg-signal-fill text-signal-ink inline-flex min-h-12 items-center gap-2 border px-4 font-medium";
-
-const ctaSecondary =
-  "board-step border-rule-strong inline-flex min-h-12 items-center border px-4 font-medium";
+const weeklyUrl =
+  "/search?" +
+  new URLSearchParams({
+    "arrivalWindow[]": "7d",
+    "states[]": region.name,
+    "yardTypes[]": "all",
+  });
 
 const inlineLink =
-  "board-step text-ink hover:text-signal active:text-ink focus-visible:outline-focus underline decoration-1 underline-offset-[0.3em] outline-none hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid";
+  "text-foreground decoration-border hover:decoration-foreground font-medium underline underline-offset-4 transition-colors";
 ---
+
 <InventoryLayout {title} {description} {crumbs} {nodes}>
   <header>
-    <h1 class="text-display-s leading-[1.02] font-medium">
+    <h1 class="text-display-s leading-[1.06] font-semibold tracking-tight text-balance">
       Junkyards in {region.name}
     </h1>
-    <p class="text-lead text-ink-2 mt-5 max-w-[56ch] leading-[1.45]">
-      <span class="text-ink font-medium tabular-nums">
+    <p class="text-lead text-muted-foreground mt-4 max-w-[56ch] leading-relaxed text-pretty">
+      <span class="text-foreground font-semibold tabular-nums">
         {plural(yards.length, "yard", "yards")}
       </span>{" "}
-      listing{" "}
-      <span class="text-ink font-medium tabular-nums">
-        {count(vehicles)}
-      </span>{" "}
+      listing <span class="text-foreground font-semibold tabular-nums">{count(vehicles)}</span>{" "}
       vehicles.
     </p>
-    <div class="mt-8 flex flex-wrap items-center gap-x-6 gap-y-4">
-      <a href={searchRegionUrl} class={ctaPrimary}>
-        <svg aria-hidden="true" class="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+    <div class="mt-6 flex flex-wrap items-center gap-3">
+      <a href={searchRegionUrl} class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
+        <svg
+          aria-hidden="true"
+          class="size-4 shrink-0"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+        >
+          <circle cx="11" cy="11" r="8" />
+          <path d="m21 21-4.3-4.3" />
+        </svg>
         <span class="truncate">Search {region.name} yards</span>
       </a>
       <a
-        class="text-signal inline-flex min-h-11 items-center font-medium tabular-nums underline underline-offset-4"
+        class={cn(buttonVariants({ variant: "outline", size: "lg" }), "tabular-nums")}
         rel="nofollow"
         href={weeklyUrl}
       >
@@ -85,74 +96,82 @@ const inlineLink =
       <DirectoryFreshness group={region} total={yards.length} />
     </div>
   </header>
-  <section aria-labelledby="yards-title" class="mt-(--space-2xl)">
-    <div class="grid gap-y-3 lg:grid-cols-12 lg:items-baseline lg:gap-x-8">
-      <h2
-        id="yards-title"
-        class="text-section leading-[1.02] font-medium lg:col-span-5"
-      >
+  <section aria-labelledby="yards-title" class="mt-10 sm:mt-12">
+    <div class="flex flex-col gap-1.5">
+      <h2 id="yards-title" class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl">
         Yards by size
       </h2>
-      <p class="text-lead text-ink-2 leading-[1.45] text-pretty lg:col-span-7">
-        Each yard&apos;s page lists every vehicle, newest first, with where
-        it sits in the yard when the yard says.
+      <p class="text-muted-foreground text-sm leading-relaxed text-pretty sm:text-base">
+        Each yard&apos;s page lists every vehicle, newest first, with where it sits in the yard when
+        the yard says.
       </p>
     </div>
-    <div class="mt-(--space-xl)">
+    <div class="mt-5">
       <YardList yards={ranked} />
     </div>
   </section>
   {cities.length > 0 && (
-    <section aria-labelledby="cities-title" class="mt-(--section-gap-s)">
-      <div class="grid gap-y-3 lg:grid-cols-12 lg:items-baseline lg:gap-x-8">
+    <section aria-labelledby="cities-title" class="mt-12 sm:mt-16">
+      <div class="flex flex-col gap-1.5">
         <h2
           id="cities-title"
-          class="text-section leading-[1.02] font-medium lg:col-span-5"
+          class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl"
         >
           Cities with multiple yards
         </h2>
-        <p class="text-lead text-ink-2 leading-[1.45] text-pretty lg:col-span-7">
+        <p class="text-muted-foreground text-sm leading-relaxed text-pretty sm:text-base">
           Compare live inventory across salvage yards in the same metro area.
         </p>
       </div>
-      <ul class="border-rule-strong mt-(--space-xl) columns-1 gap-x-8 border-t sm:columns-2 lg:columns-3">
-        {cities.map((city) => (
-          <li class="border-rule break-inside-avoid border-b">
-            <a
-              href={city.href}
-              class="board-step hover:bg-paper-2 flex items-baseline justify-between gap-4 px-2 py-3 text-[0.9375rem]"
-            >
-              <span class="min-w-0 font-medium text-pretty break-words">
-                Junkyards in {city.name}
-              </span>
-              <span class="text-ink-2 shrink-0 text-sm whitespace-nowrap tabular-nums">
-                {plural(city.yards.length, "yard", "yards")}, {count(city.vehicles)}
-              </span>
-            </a>
-          </li>
-        ))}
-      </ul>
+      <div class="border-border bg-card mt-5 rounded-xl border p-2 sm:p-3">
+        <ul class="grid gap-0.5 sm:grid-cols-2 lg:grid-cols-3">
+          {cities.map((city) => (
+            <li>
+              <a
+                href={city.href}
+                class="hover:bg-muted flex items-baseline justify-between gap-4 rounded-lg px-3 py-2.5 text-sm transition-colors"
+              >
+                <span class="text-foreground min-w-0 font-medium text-pretty break-words">
+                  Junkyards in {city.name}
+                </span>
+                <span class="text-muted-foreground shrink-0 text-xs whitespace-nowrap tabular-nums">
+                  {plural(city.yards.length, "yard", "yards")}, {count(city.vehicles)}
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </div>
     </section>
   )}
-  <aside
-    class="border-rule-strong bg-paper-3 mt-(--section-gap-s) grid gap-x-8 gap-y-6 border p-6 sm:p-8 lg:grid-cols-12 lg:p-10"
-  >
-    <h2 class="text-section leading-[1.02] font-medium lg:col-span-5">
+  <aside class="border-border bg-card mt-12 grid gap-x-8 gap-y-6 rounded-xl border p-6 sm:mt-16 sm:p-8 lg:grid-cols-12 lg:items-center">
+    <h2 class="text-section leading-tight font-semibold lg:col-span-5">
       Waiting on a specific car?
     </h2>
     <div class="lg:col-span-7">
-      <p class="text-ink-2 max-w-[60ch] text-base leading-relaxed text-pretty">
+      <p class="text-muted-foreground max-w-[60ch] text-sm leading-relaxed text-pretty sm:text-base">
         Save a search and get an email or Discord alert when a matching vehicle arrives at any yard
         in {region.name} or nationwide. New vehicles usually appear here within a day or two of the
         yard listing them.
       </p>
-      <div class="mt-6 flex flex-wrap gap-3">
-        <a href="/pricing" class={ctaPrimary}>See alert plans</a>
-        <a href="/search" class={ctaSecondary}>Search every yard</a>
+      <div class="mt-5 flex flex-wrap gap-2.5">
+        <a href="/pricing" class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
+          See alert plans
+        </a>
+        <a href="/search" class={cn(buttonVariants({ variant: "outline", size: "lg" }))}>
+          Search every yard
+        </a>
       </div>
-      <p class="text-ink-2 mt-5 text-sm leading-relaxed text-pretty">
-        Or browse <a href="/cars" class={inlineLink}>inventory by make and model</a> and the{" "}
-        <a href="/map" class={inlineLink}>interactive salvage yard map</a>.
+      <p class="text-muted-foreground mt-4 text-sm leading-relaxed text-pretty">
+        Or browse{" "}
+        <a href="/cars" class={inlineLink}>
+          inventory by make and model
+        </a>{" "}
+        and the{" "}
+        <a href="/map" class={inlineLink}>
+          interactive salvage yard map
+        </a>
+        .
       </p>
     </div>
   </aside>

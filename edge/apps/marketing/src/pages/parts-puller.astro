@@ -25,6 +25,7 @@ const steps = [
   },
 ];
 ---
+
 <PublicLayout mainClass="shell flex-1 py-14 sm:py-20" returnPath="/parts-puller">
   <SiteHead
     slot="head"
@@ -47,10 +48,10 @@ const steps = [
         </p>
       </div>
 
-      <ol class="space-y-4">
+      <ol class="flex flex-col gap-3.5">
         {steps.map((item) => (
-          <li class="flex gap-3.5 rounded-xl border border-rule bg-paper-3 p-4">
-            <span class="flex size-7 shrink-0 items-center justify-center rounded-full bg-paper-2 font-mono text-xs font-semibold">
+          <li class="border-border bg-card flex gap-3.5 rounded-xl border p-4">
+            <span class="bg-muted flex size-7 shrink-0 items-center justify-center rounded-full font-mono text-xs font-semibold">
               {item.step}
             </span>
             <div>

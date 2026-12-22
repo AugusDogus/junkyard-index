@@ -1,5 +1,7 @@
-import { CircleAlert, CircleCheck, Mail, Send, Warehouse } from "lucide-react";
+import { CircleAlert, CircleCheck, Loader2, Mail, Send, Warehouse } from "lucide-react";
 import { useEffect, useState, type SubmitEvent } from "react";
+import { cn } from "cn";
+import { buttonVariants } from "../ui/button-variants.ts";
 import { ContactFields, YardFields } from "./Fields.tsx";
 import { type FormKind, loadAccountEmail, submit } from "./submit.ts";
 
@@ -10,7 +12,7 @@ const copy = {
     accepted: "Message Sent!",
     thanks: "Thanks for reaching out. We'll get back to you as soon as possible.",
     again: "Send Another Message",
-    pending: "Sending...",
+    pending: "Sending",
     action: "Send Message",
     icon: Mail,
     fields: ContactFields,
@@ -22,15 +24,12 @@ const copy = {
     accepted: "Request Received!",
     thanks: "Thanks for the suggestion. We'll review it and reach out if we add the yard.",
     again: "Request Another Yard",
-    pending: "Submitting...",
+    pending: "Submitting",
     action: "Submit Request",
     icon: Warehouse,
     fields: YardFields,
   },
 };
-
-const button =
-  "board-step inline-flex h-9 items-center justify-center gap-2 rounded-md border px-4 py-2 text-sm font-medium outline-none focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-focus disabled:pointer-events-none disabled:opacity-50";
 
 type FormState = { kind: "idle" | "pending" } | Awaited<ReturnType<typeof submit>>;
 
@@ -68,19 +67,13 @@ export function SubmissionForm({ kind }: { kind: FormKind }) {
   return (
     <>
       <div className="mb-8 text-center">
-        <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full bg-signal-fill/10">
-          <page.icon aria-hidden="true" className="size-6 text-signal" />
+        <div className="bg-muted border-border mx-auto mb-4 flex size-12 items-center justify-center rounded-full border">
+          <page.icon aria-hidden="true" className="text-foreground size-5" />
         </div>
-        <h1 className="mb-2 text-3xl font-medium tracking-tight">{page.title}</h1>
-        <p
-          className={
-            kind === "request-yard" ? "text-muted-foreground text-balance" : "text-muted-foreground"
-          }
-        >
-          {page.introduction}
-        </p>
+        <h1 className="mb-2 text-3xl font-semibold tracking-tight text-balance">{page.title}</h1>
+        <p className="text-muted-foreground text-pretty">{page.introduction}</p>
         {kind === "contact" && (
-          <p className="text-muted-foreground mt-4 rounded-lg border border-rule bg-paper-3 px-4 py-3 text-left text-sm leading-relaxed">
+          <p className="border-border bg-card text-muted-foreground mt-4 rounded-xl border px-4 py-3 text-left text-sm leading-relaxed">
             Looking for a specific car part? Junkyard Index lists whole donor vehicles at salvage
             yards and does not sell parts directly.{" "}
             <a
@@ -101,27 +94,35 @@ export function SubmissionForm({ kind }: { kind: FormKind }) {
         )}
       </div>
       {state.kind === "success" ? (
-        <div className="rounded-lg border border-rule bg-paper-3 p-8 text-center" role="status">
-          <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full bg-green-500/10">
-            <CircleCheck aria-hidden="true" className="size-6 text-green-500" />
+        <div className="border-border bg-card rounded-xl border p-8 text-center" role="status">
+          <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full bg-emerald-500/12">
+            <CircleCheck
+              aria-hidden="true"
+              className="size-6 text-emerald-600 dark:text-emerald-400"
+            />
           </div>
-          <h2 className="mb-2 text-xl font-medium">{page.accepted}</h2>
-          <p className="text-muted-foreground mb-6">{page.thanks}</p>
+          <h2 className="mb-2 text-xl font-semibold">{page.accepted}</h2>
+          <p className="text-muted-foreground mb-6 text-sm">{page.thanks}</p>
           <button
             type="button"
-            className={button + " border-rule-strong hover:bg-paper-2"}
+            className={cn(buttonVariants({ variant: "outline", size: "lg" }))}
             onClick={() => setState({ kind: "idle" })}
           >
             {page.again}
           </button>
         </div>
       ) : (
-        <form method="post" action={"/api/" + kind} onSubmit={send}>
-          <fieldset disabled={state.kind === "pending"} className="space-y-6">
+        <form
+          method="post"
+          action={"/api/" + kind}
+          onSubmit={send}
+          className="border-border bg-card rounded-xl border p-6 sm:p-8"
+        >
+          <fieldset disabled={state.kind === "pending"} className="flex min-w-0 flex-col gap-5">
             {state.kind === "error" && (
               <div
                 role="alert"
-                className="flex items-center gap-2 rounded-lg border border-error/50 bg-error/10 p-4 text-sm text-error"
+                className="border-destructive/40 bg-destructive/10 text-destructive flex items-center gap-2 rounded-lg border p-3.5 text-sm"
               >
                 <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
                 {state.message}
@@ -130,16 +131,16 @@ export function SubmissionForm({ kind }: { kind: FormKind }) {
             <page.fields email={email ?? accountEmail} edit={setEmail} />
             <button
               type="submit"
-              className={
-                button +
-                " w-full border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover"
-              }
+              className={cn(buttonVariants({ variant: "default", size: "lg" }), "w-full")}
             >
               {state.kind === "pending" ? (
-                page.pending
+                <>
+                  <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                  {page.pending}
+                </>
               ) : (
                 <>
-                  <Send aria-hidden="true" className="mr-2 size-4" />
+                  <Send aria-hidden="true" className="size-4" />
                   {page.action}
                 </>
               )}

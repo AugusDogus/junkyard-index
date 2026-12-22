@@ -27,154 +27,138 @@ const crumbs = [
   { name: "Junkyards", href: "/junkyards" },
 ];
 
-const nodes = [{
-  "@type": "ItemList" as const,
-  name: "Junkyards by state and province",
-  numberOfItems: regionRows.length,
-  itemListElement: regionRows.map(({ region }, index) => ({
-    "@type": "ListItem" as const,
-    position: index + 1,
-    name: "Junkyards in " + region.name,
-    url: new URL("/junkyards/" + region.slug, siteOrigin).href,
-  })),
-}];
+const nodes = [
+  {
+    "@type": "ItemList" as const,
+    name: "Junkyards by state and province",
+    numberOfItems: regionRows.length,
+    itemListElement: regionRows.map(({ region }, index) => ({
+      "@type": "ListItem" as const,
+      position: index + 1,
+      name: "Junkyards in " + region.name,
+      url: new URL("/junkyards/" + region.slug, siteOrigin).href,
+    })),
+  },
+];
 
-const REGION_TRACKS = "grid-cols-[minmax(0,1fr)_3.5rem_6rem] gap-x-3";
+const REGION_TRACKS = "grid-cols-[minmax(0,1fr)_3.5rem_5.5rem] gap-x-3";
 ---
+
 <InventoryLayout {title} {description} {crumbs} {nodes}>
   <header>
-    <h1 class="text-display-s leading-[1.02] font-medium">
+    <h1 class="text-display-s leading-[1.06] font-semibold tracking-tight text-balance">
       Junkyards with live inventory
     </h1>
-    <p class="text-lead text-ink-2 mt-5 max-w-[56ch] leading-[1.45]">
-      <span class="text-ink font-medium tabular-nums">
-        {count(totalYards)}
-      </span>{" "}
-      salvage yards in{" "}
-      <span class="text-ink font-medium tabular-nums">
-        {count(pages.regions.length)}
-      </span>{" "}
+    <p class="text-lead text-muted-foreground mt-4 max-w-[56ch] leading-relaxed text-pretty">
+      <span class="text-foreground font-semibold tabular-nums">{count(totalYards)}</span> salvage
+      yards in{" "}
+      <span class="text-foreground font-semibold tabular-nums">{count(pages.regions.length)}</span>{" "}
       states and provinces, listing{" "}
-      <span class="text-ink font-medium tabular-nums">
-        {count(vehicles)}
-      </span>{" "}
-      vehicles.
+      <span class="text-foreground font-semibold tabular-nums">{count(vehicles)}</span> vehicles.
     </p>
   </header>
-  <div class="mt-5">
+  <div class="mt-4">
     <DirectoryFreshness group={pages} total={totalYards} />
   </div>
-  <section aria-labelledby="states-title" class="mt-(--space-2xl)">
-    <div class="grid gap-y-3 lg:grid-cols-12 lg:items-baseline lg:gap-x-8">
-      <h2
-        id="states-title"
-        class="text-section leading-[1.02] font-medium lg:col-span-5"
-      >
+  <section aria-labelledby="states-title" class="mt-10 sm:mt-12">
+    <div class="flex flex-col gap-1.5">
+      <h2 id="states-title" class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl">
         By state
       </h2>
-      <p class="text-lead text-ink-2 leading-[1.45] lg:col-span-7">
+      <p class="text-muted-foreground text-sm leading-relaxed sm:text-base">
         Pick your state, then a yard, to see everything it has.
       </p>
     </div>
-    <div
-      aria-hidden="true"
-      class="border-rule-strong text-ink-3 mt-(--space-xl) grid grid-cols-1 gap-x-10 border-b pb-2 text-sm font-medium sm:grid-cols-2 lg:grid-cols-3"
-    >
-      {[0, 1, 2].map((column) => (
-        <span
-          class:list={[
-            REGION_TRACKS,
-            "grid px-2",
-            column === 1 && "hidden sm:grid",
-            column === 2 && "hidden lg:grid",
-          ]}
-        >
-          <span>State</span>
-          <span class="text-right">Yards</span>
-          <span class="text-right">Vehicles</span>
-        </span>
-      ))}
-    </div>
-    <ul class="gap-x-10 sm:columns-2 lg:columns-3">
-      {regionRows.map(({ region, vehicles: regionVehicles }) => (
-        <li
-          class="border-rule break-inside-avoid border-b"
-        >
-          <a
-            href={"/junkyards/" + region.slug}
+    <div class="border-border bg-card mt-5 rounded-xl border p-2 sm:p-4">
+      <div
+        aria-hidden="true"
+        class="border-border text-muted-foreground grid grid-cols-1 gap-x-8 border-b pb-2.5 text-xs font-medium sm:grid-cols-2 lg:grid-cols-3"
+      >
+        {[0, 1, 2].map((column) => (
+          <span
             class:list={[
               REGION_TRACKS,
-              "group board-step hover:bg-paper-2 active:bg-paper-2 focus-visible:outline-focus grid items-baseline px-2 py-3 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid",
+              "grid px-3",
+              column === 1 && "hidden sm:grid",
+              column === 2 && "hidden lg:grid",
             ]}
           >
-            <span class="board-step group-hover:text-signal text-[0.9375rem] leading-snug font-medium">
-              {region.name}
-            </span>
-            <span class="text-ink-2 text-right text-sm tabular-nums">
-              {count(region.yards.length)}
-              <span class="sr-only">
-                {region.yards.length === 1 ? " yard" : " yards"},
+            <span>State</span>
+            <span class="text-right">Yards</span>
+            <span class="text-right">Vehicles</span>
+          </span>
+        ))}
+      </div>
+      <ul class="mt-1 gap-x-8 sm:columns-2 lg:columns-3">
+        {regionRows.map(({ region, vehicles: regionVehicles }) => (
+          <li class="break-inside-avoid">
+            <a
+              href={"/junkyards/" + region.slug}
+              class:list={[
+                REGION_TRACKS,
+                "group hover:bg-muted active:bg-muted focus-visible:outline-ring grid items-baseline rounded-lg px-3 py-2.5 transition-colors outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid",
+              ]}
+            >
+              <span class="text-foreground text-sm leading-snug font-medium">{region.name}</span>
+              <span class="text-muted-foreground text-right text-xs tabular-nums">
+                {count(region.yards.length)}
+                <span class="sr-only">{region.yards.length === 1 ? " yard" : " yards"},</span>
               </span>
-            </span>
-            <span class="text-right font-medium tabular-nums">
-              {count(regionVehicles)}
-              <span class="sr-only"> vehicles</span>
-            </span>
-          </a>
-        </li>
-      ))}
-    </ul>
+              <span class="text-foreground text-right font-mono text-sm font-medium tabular-nums">
+                {count(regionVehicles)}
+                <span class="sr-only"> vehicles</span>
+              </span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
   </section>
   {largestYards.length > 0 && (
-    <section aria-labelledby="largest-yards-title" class="mt-(--section-gap-s)">
-      <div class="grid gap-y-3 lg:grid-cols-12 lg:items-baseline lg:gap-x-8">
+    <section aria-labelledby="largest-yards-title" class="mt-12 sm:mt-16">
+      <div class="flex flex-col gap-1.5">
         <h2
           id="largest-yards-title"
-          class="text-section leading-[1.02] font-medium lg:col-span-5"
+          class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl"
         >
           Largest salvage yards
         </h2>
-        <p class="text-lead text-ink-2 leading-[1.45] lg:col-span-7">
+        <p class="text-muted-foreground text-sm leading-relaxed sm:text-base">
           Yards with the most live donor vehicles in stock right now.
         </p>
       </div>
-      <div class="mt-(--space-xl)">
+      <div class="mt-5">
         <YardList yards={largestYards} />
       </div>
     </section>
   )}
   <section
     aria-labelledby="chains-title"
-    class="bg-board text-board-ink border-rule-strong mt-(--section-gap-s) border px-4 py-8 sm:p-8 lg:p-10"
+    class="border-border bg-card mt-12 rounded-xl border p-5 sm:mt-16 sm:p-6 lg:p-8"
   >
-    <div class="flex flex-wrap items-baseline justify-between gap-x-8 gap-y-3">
-      <h2
-        id="chains-title"
-        class="text-section leading-[1.02] font-medium"
-      >
+    <div class="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
+      <h2 id="chains-title" class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl">
         By chain
       </h2>
       <a
         href="/chains"
-        class="text-board-ink hover:text-figure focus-visible:outline-figure text-[1.0625rem] font-medium underline decoration-1 underline-offset-[0.3em] hover:decoration-2 focus-visible:outline-2 focus-visible:outline-solid"
+        class="text-foreground decoration-border hover:decoration-foreground text-sm font-medium underline underline-offset-4 transition-colors"
       >
         All chains
       </a>
     </div>
-    <ul class="border-board-rule mt-(--space-xl) gap-x-10 border-t sm:columns-2 lg:columns-3">
+    <ul class="mt-4 grid gap-1 sm:grid-cols-2 lg:grid-cols-3">
       {chains.map((chain) => (
-        <li
-          class="border-board-rule break-inside-avoid border-b"
-        >
+        <li>
           <a
             href={"/chains/" + chain.slug}
-            class="board-step hover:bg-board-2 active:bg-board-2 focus-visible:outline-figure flex items-baseline justify-between gap-6 px-2 py-4 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
+            class="hover:bg-muted active:bg-muted focus-visible:outline-ring flex items-baseline justify-between gap-4 rounded-lg px-3 py-2.5 transition-colors outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid"
           >
-            <span class="min-w-0 text-[1.0625rem] leading-snug font-medium">
+            <span class="text-foreground min-w-0 text-sm leading-snug font-medium">
               <KeepHyphenated text={chain.name} />
             </span>
-            <span class="text-board-muted shrink-0 text-sm whitespace-nowrap">
-              <span class="text-figure text-title font-medium tabular-nums">
+            <span class="text-muted-foreground shrink-0 text-xs whitespace-nowrap tabular-nums">
+              <span class="text-foreground font-mono text-sm font-medium">
                 {count(chain.yards.length)}
               </span>{" "}
               {chain.yards.length === 1 ? "yard" : "yards"}
@@ -185,49 +169,56 @@ const REGION_TRACKS = "grid-cols-[minmax(0,1fr)_3.5rem_6rem] gap-x-3";
     </ul>
   </section>
 
-  <section aria-labelledby="all-title" class="mt-(--section-gap)">
-    <div class="grid gap-y-3 lg:grid-cols-12 lg:items-baseline lg:gap-x-8">
-      <h2
-        id="all-title"
-        class="text-section leading-[1.02] font-medium lg:col-span-5"
-      >
+  <section aria-labelledby="all-title" class="mt-12 sm:mt-16">
+    <div class="flex flex-col gap-1.5">
+      <h2 id="all-title" class="text-xl leading-tight font-semibold tracking-tight sm:text-2xl">
         Every yard
       </h2>
-      <p class="text-lead text-ink-2 leading-[1.45] lg:col-span-7">
+      <p class="text-muted-foreground text-sm leading-relaxed sm:text-base">
         Open a state to list its yards with their city and vehicle count.
       </p>
     </div>
-    <div class="border-rule-strong mt-(--space-xl) gap-x-10 border-t lg:columns-2">
-      {pages.regions.map((region) => (
-        <details
-          class="group border-rule break-inside-avoid border-b"
-        >
-          <summary class="board-step hover:bg-paper-2 active:bg-paper-2 focus-visible:outline-focus flex list-none items-center justify-between gap-4 px-2 py-3 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid [&::-webkit-details-marker]:hidden">
-            <span class="text-[0.9375rem] font-medium">
-              {region.name}
-            </span>
-            <span class="flex items-center gap-4">
-              <span class="text-ink-2 text-sm tabular-nums">
-                {plural(
-                  region.yards.length,
-                  "yard",
-                  "yards",
-                )}
+    <div class="border-border bg-card mt-5 rounded-xl border p-2 sm:p-4">
+      <div class="gap-x-8 lg:columns-2">
+        {pages.regions.map((region) => (
+          <details class="group border-border break-inside-avoid border-b last:border-b-0">
+            <summary class="hover:bg-muted active:bg-muted focus-visible:outline-ring flex cursor-pointer list-none items-center justify-between gap-4 rounded-lg px-3 py-3 transition-colors outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid [&::-webkit-details-marker]:hidden">
+              <span class="text-foreground text-sm font-medium">{region.name}</span>
+              <span class="flex items-center gap-3">
+                <span class="text-muted-foreground text-xs tabular-nums">
+                  {plural(region.yards.length, "yard", "yards")}
+                </span>
+                <span
+                  class="border-border bg-muted/60 text-muted-foreground group-open:text-foreground grid size-7 shrink-0 place-items-center rounded-md border"
+                  aria-hidden="true"
+                >
+                  <svg
+                    class="size-3.5 group-open:hidden"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                  >
+                    <path d="M12 5v14 M5 12h14" />
+                  </svg>
+                  <svg
+                    class="hidden size-3.5 group-open:block"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                  >
+                    <path d="M5 12h14" />
+                  </svg>
+                </span>
               </span>
-              <span
-                class="border-rule-strong group-open:border-ink grid size-8 shrink-0 place-items-center border"
-                aria-hidden="true"
-              >
-                <svg class="size-4 group-open:hidden" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14 M5 12h14" /></svg>
-                <svg class="hidden size-4 group-open:block" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14" /></svg>
-              </span>
-            </span>
-          </summary>
-          <div class="pt-2 pb-8">
-            <YardList yards={region.yards} />
-          </div>
-        </details>
-      ))}
+            </summary>
+            <div class="pt-1 pb-4">
+              <YardList yards={region.yards} tone="board" />
+            </div>
+          </details>
+        ))}
+      </div>
     </div>
   </section>
 </InventoryLayout>

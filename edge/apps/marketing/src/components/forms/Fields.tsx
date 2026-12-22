@@ -3,7 +3,7 @@ import { useState, type InputHTMLAttributes } from "react";
 const label = "flex items-center gap-2 text-sm leading-none font-medium select-none";
 
 const control =
-  "placeholder:text-muted-foreground border-rule-strong focus-visible:outline-focus w-full min-w-0 rounded-md border bg-transparent px-3 text-base outline-none pointer-fine:md:text-sm disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-1";
+  "placeholder:text-muted-foreground border-input bg-background focus-visible:border-ring focus-visible:ring-ring/50 dark:bg-input/30 w-full min-w-0 rounded-lg border px-3 text-base transition-colors outline-none focus-visible:ring-3 pointer-fine:md:text-sm disabled:pointer-events-none disabled:opacity-50";
 
 function InputField({
   id,
@@ -12,7 +12,7 @@ function InputField({
   ...props
 }: InputHTMLAttributes<HTMLInputElement> & { id: string; title: string; hint?: string }) {
   return (
-    <div className="space-y-2">
+    <div className="flex flex-col gap-1.5">
       <label htmlFor={id} className={label}>
         {title}
       </label>
@@ -54,7 +54,7 @@ export function ContactFields({ email, edit }: { email: string; edit: (value: st
         value={email}
         onChange={(event) => edit(event.target.value)}
       />
-      <div className="space-y-2">
+      <div className="flex flex-col gap-1.5">
         <label htmlFor="message" className={label}>
           Message
         </label>
@@ -68,9 +68,9 @@ export function ContactFields({ email, edit }: { email: string; edit: (value: st
           rows={6}
           aria-describedby="message-count"
           onChange={(event) => setLength(event.target.value.length)}
-          className={control + " min-h-[120px] py-2 shadow-xs"}
+          className={control + " min-h-[120px] py-2"}
         />
-        <p id="message-count" className="text-muted-foreground text-xs">
+        <p id="message-count" className="text-muted-foreground text-xs tabular-nums">
           {length}/5000 characters
         </p>
       </div>

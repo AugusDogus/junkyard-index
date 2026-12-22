@@ -5,6 +5,8 @@ import { yardPhoneHref } from "./phone.ts";
 
 type Page = NonNullable<ReturnType<typeof YardPage.document>>;
 
+const MAX_VISIBLE_MAKES = 12;
+
 export interface LocalYardBounty {
   readonly id: string;
   readonly partName: string;
@@ -21,6 +23,24 @@ export interface LocalYardBounty {
   readonly distanceMiles: number | null;
 }
 
+const inlineLink =
+  "text-foreground decoration-border hover:decoration-foreground underline underline-offset-4 transition-colors";
+
+const btnBase =
+  "inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border bg-clip-padding text-sm font-medium whitespace-nowrap transition-all outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:translate-y-px";
+
+const btnPrimary =
+  btnBase + " border-transparent bg-primary text-primary-foreground hover:bg-primary/85";
+
+const btnOutline =
+  btnBase +
+  " border-border bg-background text-foreground hover:bg-muted dark:border-input dark:bg-input/30 dark:hover:bg-input/50";
+
+const serviceLabels = new Map([
+  ["Self-service", "Self-service, bring tools"],
+  ["Full-service", "Full-service, call first"],
+]);
+
 function formatBountyUsd(cents: number): string {
   const dollars = cents / 100;
 
@@ -29,26 +49,98 @@ function formatBountyUsd(cents: number): string {
     : `$${dollars.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+function MapPinIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      className="text-muted-foreground mt-0.5 size-4 shrink-0"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0" />
+      <circle cx="12" cy="10" r="3" />
+    </svg>
+  );
+}
+
+function PhoneIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      className="text-muted-foreground size-4 shrink-0"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+    </svg>
+  );
+}
+
+function ExternalArrow() {
+  return (
+    <svg
+      aria-hidden="true"
+      className="pointer-events-none size-3.5 shrink-0"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M7 7h10v10M7 17 17 7" />
+    </svg>
+  );
+}
+
+function ChevronDownIcon({ className }: { readonly className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      className={className ? "size-3.5 shrink-0 " + className : "size-3.5 shrink-0"}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
 function LocalBountiesStrip({ bounties }: { readonly bounties: readonly LocalYardBounty[] }) {
   if (bounties.length === 0) return null;
 
   return (
     <aside
       aria-labelledby="yard-bounties-title"
-      className="border-rule-strong bg-paper-3 mt-6 border p-4 sm:p-5"
+      className="border-border bg-card mt-6 rounded-xl border p-4 sm:p-5"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h2
           id="yard-bounties-title"
-          className="text-ink text-base font-medium leading-snug sm:text-lg"
+          className="text-foreground text-base leading-snug font-semibold sm:text-lg"
         >
           Parts requests near this yard
         </h2>
-        <a href="/bounties?action=become-puller" className={link + " text-sm"}>
+        <a
+          href="/bounties?action=become-puller"
+          className="text-muted-foreground hover:text-foreground text-sm font-medium underline underline-offset-4 transition-colors"
+        >
           Become a puller
         </a>
       </div>
-      <ul className="divide-rule mt-3 divide-y border-t border-rule">
+      <ul className="divide-border border-border mt-3 divide-y border-t">
         {bounties.map((bounty) => {
           const yearLabel =
             bounty.yearMin === bounty.yearMax
@@ -70,11 +162,11 @@ function LocalBountiesStrip({ bounties }: { readonly bounties: readonly LocalYar
               className="flex flex-col gap-3 py-3 first:pt-3 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
             >
               <div className="min-w-0">
-                <p className="text-ink text-sm font-medium leading-snug">
+                <p className="text-foreground text-sm leading-snug font-medium">
                   {yearLabel} {bounty.make} {bounty.model} · {bounty.partName}
                 </p>
-                <p className="text-ink-2 mt-0.5 text-xs tabular-nums sm:text-sm">
-                  <span className="text-ink font-medium">
+                <p className="text-muted-foreground mt-0.5 text-xs tabular-nums sm:text-sm">
+                  <span className="text-foreground font-medium">
                     Puller gets {formatBountyUsd(pullerPayout)}
                   </span>
                   {bounty.shippingCents > 0
@@ -86,10 +178,7 @@ function LocalBountiesStrip({ bounties }: { readonly bounties: readonly LocalYar
               </div>
               <a
                 href={`/bounties?bounty=${encodeURIComponent(bounty.id)}`}
-                className={
-                  contactButton +
-                  " h-10 self-start border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover sm:self-auto"
-                }
+                className={btnPrimary + " h-9 self-start px-3.5 sm:self-auto"}
               >
                 Claim this pull
               </a>
@@ -101,89 +190,31 @@ function LocalBountiesStrip({ bounties }: { readonly bounties: readonly LocalYar
   );
 }
 
-const link = "board-step text-ink hover:text-signal underline underline-offset-4";
-
-const button =
-  "board-step border-rule-strong inline-flex min-h-11 items-center justify-center gap-2 border px-4 font-medium";
-
-const contactButton =
-  "board-step inline-flex h-12 shrink-0 items-center justify-center gap-2 border px-4 text-sm font-medium whitespace-nowrap outline-none active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid focus-visible:outline-focus";
-
-const contactOutline =
-  contactButton + " border-rule-strong text-ink hover:border-ink active:bg-paper-2";
-
-const makeChip =
-  "board-step border-rule-strong -mt-px -ml-px flex h-11 items-center gap-2 border px-3 text-sm whitespace-nowrap tabular-nums outline-none focus-visible:relative focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-focus sm:h-10";
-
-const serviceLabels = new Map([
-  ["Self-service", "Self-service, bring tools"],
-  ["Full-service", "Full-service, call first"],
-]);
-
-function MapPin() {
-  return (
-    <svg
-      aria-hidden="true"
-      className="mt-0.5 size-4 shrink-0"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0" />
-      <circle cx="12" cy="10" r="3" />
-    </svg>
-  );
-}
-
-function ExternalArrow() {
-  return (
-    <svg
-      aria-hidden="true"
-      className="pointer-events-none size-4 shrink-0"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M7 7h10v10M7 17 17 7" />
-    </svg>
-  );
-}
-
 function Contact({ model: p }: { model: Page }) {
-  const y = p.yard,
-    phone = yardPhoneHref(y.phone);
+  const y = p.yard;
+  const phone = yardPhoneHref(y.phone);
 
   return (
-    <div className="sm:border-rule-strong sm:bg-paper-3 sm:border sm:p-6 lg:col-span-5 xl:col-span-4">
-      <address className="text-ink flex items-start gap-2.5 text-[0.9375rem] leading-snug not-italic">
-        <MapPin />
-        {[y.address, y.city + ", " + y.state, y.postalCode].filter(Boolean).join(", ")}
+    <div className="border-border bg-card rounded-xl border p-4 sm:p-5 lg:col-span-5">
+      <address className="text-foreground flex items-start gap-2.5 text-sm leading-snug not-italic sm:text-[0.9375rem]">
+        <MapPinIcon />
+        <span>{[y.address, y.city + ", " + y.state, y.postalCode].filter(Boolean).join(", ")}</span>
       </address>
       {phone && (
         <a
           href={phone}
-          className={
-            link + " mt-3 inline-flex min-h-6 items-center gap-2.5 text-[0.9375rem] tabular-nums"
-          }
+          className="text-foreground hover:underline mt-2.5 inline-flex min-h-7 items-center gap-2.5 text-sm font-medium underline-offset-4 tabular-nums sm:text-[0.9375rem]"
         >
-          {y.phone}
+          <PhoneIcon />
+          <span>{y.phone}</span>
         </a>
       )}
-      <div className="mt-3 flex flex-wrap gap-3 sm:mt-5">
+      <div className="mt-4 flex flex-wrap gap-2">
         <a
           href={y.mapsUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className={
-            contactButton +
-            " border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover"
-          }
+          className={btnPrimary + " h-9 px-3.5"}
         >
           Directions
           <ExternalArrow />
@@ -192,7 +223,7 @@ function Contact({ model: p }: { model: Page }) {
           href={y.appleMapsUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className={contactOutline}
+          className={btnOutline + " h-9 px-3"}
         >
           Apple Maps
           <ExternalArrow />
@@ -202,7 +233,7 @@ function Contact({ model: p }: { model: Page }) {
             href={y.website.href}
             target="_blank"
             rel="noopener noreferrer"
-            className={contactOutline}
+            className={btnOutline + " h-9 px-3"}
           >
             {y.website.kind === "provider" ? "Chain website" : "Yard website"}
             <ExternalArrow />
@@ -210,13 +241,50 @@ function Contact({ model: p }: { model: Page }) {
         )}
       </div>
       {p.context.chain && (
-        <p className="border-rule text-ink-2 mt-3 border-t pt-3 text-sm">
-          <a href={p.context.chain.href} className={link}>
+        <p className="border-border text-muted-foreground mt-4 border-t pt-3 text-sm">
+          <a href={p.context.chain.href} className={inlineLink}>
             {p.context.chain.name}, {YardPage.count(p.context.chain.yards)} yards we track
           </a>
         </p>
       )}
     </div>
+  );
+}
+
+function MakePill({
+  href,
+  name,
+  count,
+  active,
+}: {
+  readonly href: string;
+  readonly name: string;
+  readonly count: number | null;
+  readonly active: boolean;
+}) {
+  return (
+    <a
+      href={href}
+      aria-current={active ? "page" : undefined}
+      className={
+        "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium whitespace-nowrap tabular-nums transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 sm:text-sm " +
+        (active
+          ? "border-primary bg-primary text-primary-foreground"
+          : "border-border bg-card text-foreground hover:bg-muted")
+      }
+    >
+      <span>{name}</span>
+      {count !== null && (
+        <span
+          className={
+            "text-xs tabular-nums " +
+            (active ? "text-primary-foreground/75" : "text-muted-foreground")
+          }
+        >
+          {count}
+        </span>
+      )}
+    </a>
   );
 }
 
@@ -227,8 +295,8 @@ function YardView({
   model: Page;
   localBounties: readonly LocalYardBounty[];
 }) {
-  const y = p.yard,
-    v = p.page;
+  const y = p.yard;
+  const v = p.page;
 
   const heading = p.name ? p.name + " at " + y.headline : y.headline;
 
@@ -244,20 +312,31 @@ function YardView({
   const makeSlug = p.base.split("/")[5];
   const updated = y.check?.at ?? (p.stale === null ? p.context.checkedAt : null);
 
+  const topMakes = p.makes.slice(0, MAX_VISIBLE_MAKES);
+
+  const activeOutsideTop =
+    activeMake !== null && !topMakes.some((m) => m.key === activeMake)
+      ? p.makes.find((m) => m.key === activeMake)
+      : undefined;
+
+  const visibleMakes = activeOutsideTop ? [...topMakes, activeOutsideTop] : topMakes;
+  const visibleMakeKeys = new Set(visibleMakes.map((m) => m.key));
+  const overflowMakes = p.makes.filter((m) => !visibleMakeKeys.has(m.key));
+
   return (
     <>
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(p.graph).replaceAll("<", "\\u003c") }}
       />
-      <nav aria-label="Breadcrumb" className="mb-6 sm:mb-8">
-        <ol className="text-ink-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm">
+      <nav aria-label="Breadcrumb" className="mb-5 sm:mb-7">
+        <ol className="text-muted-foreground flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm">
           {p.crumbs.map((c, i) => (
             <li key={c.href} className="flex min-w-0 items-center gap-1.5">
               {i > 0 && (
                 <svg
                   aria-hidden="true"
-                  className="text-ink-3 size-3.5 shrink-0"
+                  className="text-muted-foreground/60 size-3.5 shrink-0"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
@@ -267,11 +346,11 @@ function YardView({
                 </svg>
               )}
               {i === p.crumbs.length - 1 ? (
-                <span aria-current="page" className="font-medium">
+                <span aria-current="page" className="text-foreground font-medium">
                   {c.name}
                 </span>
               ) : (
-                <a className={link} href={c.href}>
+                <a className="hover:text-foreground transition-colors" href={c.href}>
                   {c.name}
                 </a>
               )}
@@ -279,24 +358,28 @@ function YardView({
           ))}
         </ol>
       </nav>
-      <header className="grid gap-x-8 gap-y-8 lg:grid-cols-12 lg:items-start">
-        <div className="lg:col-span-7 xl:col-span-8">
-          <h1 className="text-display-s leading-[1.02] font-medium text-pretty">{heading}</h1>
-          <p className="border-rule-strong bg-paper-2 text-ink mt-3 inline-block border px-2.5 py-1 text-sm font-medium">
-            {serviceLabels.get(y.service ?? "") ?? y.service ?? "Yard type unknown"}
-          </p>
-          <p className="text-lead text-ink-2 mt-5 max-w-[48ch] leading-[1.45]">
+      <header className="grid gap-6 lg:grid-cols-12 lg:items-start lg:gap-8">
+        <div className="min-w-0 lg:col-span-7">
+          <h1 className="text-display-s leading-[1.06] font-semibold tracking-tight text-balance">
+            {heading}
+          </h1>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="border-border/60 bg-secondary text-secondary-foreground inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium">
+              {serviceLabels.get(y.service ?? "") ?? y.service ?? "Yard type unknown"}
+            </span>
+          </div>
+          <p className="text-lead text-muted-foreground mt-4 max-w-[48ch] leading-relaxed text-pretty">
             {dormant || (
               <>
-                <span className="text-ink font-medium tabular-nums">{p.totalLabel}</span> in the
-                yard in {y.city}, {y.state}
+                <span className="text-foreground font-semibold tabular-nums">{p.totalLabel}</span>{" "}
+                in the yard in {y.city}, {y.state}
                 {p.headerCount !== null && (
                   <>
                     ,{" "}
                     <a
                       href={p.weeklyUrl}
                       rel="nofollow"
-                      className="text-signal font-medium tabular-nums underline underline-offset-4"
+                      className="text-foreground decoration-border hover:decoration-foreground font-medium tabular-nums underline underline-offset-4 transition-colors"
                     >
                       {YardPage.count(p.headerCount)} new this week
                     </a>
@@ -308,7 +391,7 @@ function YardView({
           </p>
           {p.name && !dormant && (
             <p className="mt-3 text-sm">
-              <a href={y.path.href} className={link}>
+              <a href={y.path.href} className={inlineLink}>
                 Browse all {YardPage.count(y.count)} vehicles at {y.headline}
               </a>
             </p>
@@ -320,33 +403,42 @@ function YardView({
         <Contact model={p} />
       </header>
       {v.page === 1 && !dormant && <LocalBountiesStrip bounties={localBounties} />}
-      <section aria-labelledby="vehicles-title" className="mt-(--space-2xl) lg:mt-(--space-3xl)">
-        <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-3">
-          <h2 id="vehicles-title" className="text-section leading-[1.02] font-medium">
+      <section aria-labelledby="vehicles-title" className="mt-10 sm:mt-12">
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5">
+          <h2
+            id="vehicles-title"
+            className="text-xl leading-tight font-semibold tracking-tight sm:text-2xl"
+          >
             {v.page === 1 ? "Newest first" : `Page ${v.page}, newest first`}
           </h2>
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
             {!dormant &&
               (updated == null ? (
-                <p className="text-ink-2 text-sm">Update time unknown</p>
+                <p className="text-muted-foreground">Update time unknown</p>
               ) : p.stale ? (
-                <p className="border-warning text-warning inline-block border px-2.5 py-1 text-sm font-medium text-pretty">
+                <p className="inline-flex items-center rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-700 text-pretty dark:text-amber-400">
                   {p.stale}, so some listings may be gone.
                 </p>
               ) : (
-                <p className="text-ink-2 flex items-center gap-x-2.5 text-sm">
-                  <span className="size-2.5 shrink-0 bg-signal" aria-hidden="true" />
+                <p className="text-muted-foreground flex items-center gap-x-2">
+                  <span
+                    className="size-2 shrink-0 rounded-full bg-emerald-500"
+                    aria-hidden="true"
+                  />
                   <span>
                     Updated{" "}
-                    <time className="text-ink" dateTime={new Date(updated).toISOString()}>
+                    <time
+                      className="text-foreground font-medium"
+                      dateTime={new Date(updated).toISOString()}
+                    >
                       {YardPage.date(updated)}
                     </time>
                   </span>
                 </p>
               ))}
-            {p.noArrivals && <p className="text-ink-2 text-sm">{p.noArrivals}</p>}
+            {p.noArrivals && <p className="text-muted-foreground">{p.noArrivals}</p>}
             {v.total > 0 && (
-              <p className="text-ink text-sm font-medium tabular-nums">
+              <p className="text-foreground font-medium tabular-nums">
                 {YardPage.count(v.firstIndex + 1)} to{" "}
                 {YardPage.count(v.firstIndex + v.vehicles.length)} of {YardPage.count(v.total)}
               </p>
@@ -354,67 +446,87 @@ function YardView({
           </div>
         </div>
         {v.page === 1 && p.makes.length > 1 && (
-          <nav aria-label="Narrow by make" className="mt-5">
-            <ul className="-mx-4 flex overflow-x-auto px-4 pt-1.5 pb-1 pl-[calc(1rem+1px)] [scrollbar-width:thin] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:py-0 sm:pt-px sm:pr-0 sm:pl-px">
-              {[{ slug: null, key: null, name: "All makes", count: null }, ...p.makes].map((m) => (
-                <li className="shrink-0" key={m.slug ?? "all"}>
-                  <a
-                    href={y.path.href + (m.slug ? "/make/" + m.slug : "")}
-                    aria-current={m.key === activeMake ? "page" : undefined}
-                    className={
-                      makeChip +
-                      (m.key === activeMake
-                        ? " bg-ink text-paper font-medium"
-                        : " text-ink hover:bg-paper-2 active:bg-paper-2")
-                    }
-                  >
-                    {m.name}
-                    {m.count !== null && (
-                      <span className={m.key === activeMake ? "font-medium" : "text-ink-3"}>
-                        {m.count}
-                      </span>
-                    )}
-                  </a>
+          <nav aria-label="Narrow by make" className="mt-4">
+            <ul className="flex flex-wrap items-center gap-1.5">
+              <li>
+                <MakePill
+                  href={y.path.href}
+                  name="All makes"
+                  count={null}
+                  active={activeMake === null}
+                />
+              </li>
+              {visibleMakes.map((m) => (
+                <li key={m.slug}>
+                  <MakePill
+                    href={y.path.href + "/make/" + m.slug}
+                    name={m.name}
+                    count={m.count}
+                    active={m.key === activeMake}
+                  />
                 </li>
               ))}
             </ul>
+            {overflowMakes.length > 0 && (
+              <details className="group mt-2">
+                <summary className="border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground inline-flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
+                  <span>More makes (+{overflowMakes.length})</span>
+                  <ChevronDownIcon className="transition-transform duration-150 group-open:rotate-180" />
+                </summary>
+                <ul className="border-border bg-muted/30 mt-2 flex flex-wrap gap-1.5 rounded-xl border p-3">
+                  {overflowMakes.map((m) => (
+                    <li key={m.slug}>
+                      <MakePill
+                        href={y.path.href + "/make/" + m.slug}
+                        name={m.name}
+                        count={m.count}
+                        active={m.key === activeMake}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
           </nav>
         )}
         {v.total === 0 ? (
-          <p className="border-rule-strong text-ink-2 mt-6 border-t pt-6 text-base">
+          <div className="border-border bg-card text-muted-foreground mt-5 rounded-xl border p-6 text-sm leading-relaxed">
             {dormant
               ? dormant + " Check with the yard before you go."
               : updated == null
                 ? "We couldn't confirm this yard's current inventory, so none is shown. Check the yard's website."
                 : "The yard lists no vehicles right now."}
-          </p>
+          </div>
         ) : (
-          <ul className="border-t-rule-strong border-b-rule divide-rule mt-6 divide-y border-t border-b">
+          <ul className="border-border bg-card divide-border mt-5 divide-y rounded-xl border px-4 sm:px-6">
             {v.vehicles.map((row) => (
               <VehicleRow
                 key={row.vin}
                 source={y.source}
                 vehicle={row}
-                stale={p.stale}
+                stale={null}
                 badgesUntil={p.badgesUntil}
               />
             ))}
           </ul>
         )}
         {v.pageCount > 1 && (
-          <nav aria-label="Inventory pages" className="mt-8">
-            <ul className="flex flex-wrap pt-px pl-px">
+          <nav aria-label="Inventory pages" className="mt-6">
+            <ul className="flex flex-wrap items-center gap-1.5">
               {Array.from({ length: v.pageCount }, (_, i) => i + 1).map((n) => (
                 <li key={n}>
                   {v.page === n ? (
-                    <span aria-current="page" className={button + " bg-ink text-paper"}>
+                    <span
+                      aria-current="page"
+                      className={btnPrimary + " pointer-events-none h-9 min-w-9 px-3 tabular-nums"}
+                    >
                       {n}
                     </span>
                   ) : (
                     <a
                       href={p.base + (n === 1 ? "" : "/page/" + n)}
                       rel={n === 1 ? undefined : "nofollow"}
-                      className={button}
+                      className={btnOutline + " h-9 min-w-9 px-3 tabular-nums"}
                     >
                       <span className="sr-only">Page </span>
                       {n}
@@ -425,17 +537,17 @@ function YardView({
             </ul>
           </nav>
         )}
-        <div className="mt-8 grid gap-y-4 lg:grid-cols-12 lg:gap-x-8">
-          <p className="text-ink-2 max-w-[65ch] text-sm leading-relaxed lg:col-span-7">
+        <div className="mt-6 grid gap-y-3 lg:grid-cols-12 lg:gap-x-8">
+          <p className="text-muted-foreground max-w-[65ch] text-sm leading-relaxed lg:col-span-7">
             Listings come from the yard. Vehicles can be crushed or picked over between updates, so
             confirm with the yard before you go. We list whole vehicles, not individual parts.
           </p>
           {p.name && makeSlug && (
-            <p className="flex flex-col items-start gap-y-2 lg:col-span-5 lg:items-end">
-              <a href={y.path.href} className={link}>
+            <p className="flex flex-col items-start gap-y-2 text-sm lg:col-span-5 lg:items-end">
+              <a href={y.path.href} className={inlineLink}>
                 All {YardPage.count(y.count)} vehicles at this yard
               </a>
-              <a href={"/cars/" + makeSlug} className={link}>
+              <a href={"/cars/" + makeSlug} className={inlineLink}>
                 {p.makeName} at every yard
               </a>
             </p>
@@ -444,7 +556,7 @@ function YardView({
       </section>
       {v.page === 1 && (
         <aside
-          className="border-rule-strong bg-paper-3 mt-(--section-gap-s) grid gap-x-8 gap-y-6 border p-6 sm:p-8 lg:grid-cols-12 lg:p-10"
+          className="border-border bg-card mt-12 grid gap-x-8 gap-y-6 rounded-xl border p-6 sm:p-8 lg:grid-cols-12 lg:items-center"
           data-exp-cta="inline_alert_cta_v1"
           data-exp-surface="yard_page"
           data-exp-variant="control"
@@ -453,21 +565,21 @@ function YardView({
           data-exp-city={y.city}
           data-exp-search-href={p.name ? "/search?q=" + encodeURIComponent(p.name) : "/search"}
         >
-          <h2 className="text-section leading-[1.02] font-medium lg:col-span-5">
+          <h2 className="text-section leading-tight font-semibold lg:col-span-5">
             Waiting on a specific car?
           </h2>
           <div className="lg:col-span-7">
-            <p className="text-ink-2 max-w-[60ch] text-base leading-relaxed">
+            <p className="text-muted-foreground max-w-[60ch] text-sm leading-relaxed text-pretty sm:text-base">
               Save a search and get an email or Discord alert when{" "}
               {p.name
                 ? "a " + p.name + " you're after shows up here or at any other yard we track"
                 : "a matching vehicle shows up at " + y.headline + " or any other yard we track"}
               . New vehicles usually appear here within a day or two of the yard listing them.
             </p>
-            <div className="mt-6 flex flex-wrap gap-3">
+            <div className="mt-5 flex flex-wrap gap-2.5">
               <a
                 href="/pricing"
-                className={button + " bg-ink text-paper"}
+                className={btnPrimary + " h-10 px-4"}
                 data-cro-action="see_plans"
                 data-cro-surface="yard_page"
               >
@@ -475,7 +587,7 @@ function YardView({
               </a>
               <a
                 href={p.name ? "/search?q=" + encodeURIComponent(p.name) : "/search"}
-                className={button}
+                className={btnOutline + " h-10 px-4"}
               >
                 {p.name ? "Search every " + p.name : "Search every yard"}
               </a>
@@ -486,32 +598,34 @@ function YardView({
       {p.context.nearby.length > 0 && (
         <section
           aria-labelledby="nearby-title"
-          className="bg-board text-board-ink border-rule-strong mt-(--section-gap-s) border px-4 py-8 sm:p-8 lg:p-10"
+          className="border-border bg-card mt-10 rounded-xl border p-5 sm:p-6 lg:p-8"
         >
-          <h2 id="nearby-title" className="text-section leading-[1.02] font-medium">
+          <h2
+            id="nearby-title"
+            className="text-xl leading-tight font-semibold tracking-tight sm:text-2xl"
+          >
             Other yards near {y.city}
           </h2>
-          <ul className="border-board-rule mt-(--space-xl) gap-x-10 border-t md:columns-2">
+          <ul className="mt-4 grid gap-1 sm:grid-cols-2">
             {p.context.nearby.map((n) => (
-              <li key={n.href} className="border-board-rule break-inside-avoid border-b">
+              <li key={n.href}>
                 <a
                   href={n.href}
-                  className="board-step hover:bg-board-2 flex items-center justify-between gap-6 px-2 py-4"
+                  className="hover:bg-muted flex items-center justify-between gap-4 rounded-lg px-3 py-3 transition-colors"
                 >
                   <span className="min-w-0">
-                    <span className="block text-[0.9375rem] font-medium">{n.name}</span>
-                    <span className="text-board-muted mt-0.5 block text-sm">
+                    <span className="text-foreground block truncate text-sm font-medium sm:text-[0.9375rem]">
+                      {n.name}
+                    </span>
+                    <span className="text-muted-foreground mt-0.5 block truncate text-xs sm:text-sm">
                       {n.city}, {n.state}
                     </span>
                   </span>
-                  <span className="text-board-muted shrink-0 text-right text-sm tabular-nums">
-                    <span className="whitespace-nowrap">
-                      <span className="text-figure text-title leading-none font-medium">
-                        {YardPage.count(Math.round(n.miles))}
-                      </span>{" "}
-                      mi
+                  <span className="text-muted-foreground shrink-0 text-right text-xs tabular-nums sm:text-sm">
+                    <span className="text-foreground font-mono font-medium whitespace-nowrap">
+                      {YardPage.count(Math.round(n.miles))} mi
                     </span>
-                    <span className="mt-1 block">
+                    <span className="mt-0.5 block">
                       {YardPage.count(n.count)} {n.count === 1 ? "vehicle" : "vehicles"}
                     </span>
                   </span>
