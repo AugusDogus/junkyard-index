@@ -35,16 +35,16 @@ export function HomeClosingCta() {
             Yards rotate their rows constantly, and the good donors get picked over fast. Know which
             yard has yours before you load the toolbox.
           </p>
-          <div className="flex flex-wrap gap-3">
-            <a href="/search" className={cn(buttonVariants({ size: "lg" }), "h-11 gap-1.5 px-5")}>
-              Search inventory
-              <ArrowRight aria-hidden="true" />
-            </a>
+          <div className="flex flex-col gap-3 sm:flex-row sm:justify-end">
             <a
               href="/auth/sign-up"
               className={cn(buttonVariants({ variant: "outline", size: "lg" }), "h-11 px-5")}
             >
               Create a free account
+            </a>
+            <a href="/search" className={cn(buttonVariants({ size: "lg" }), "h-11 gap-1.5 px-5")}>
+              Search inventory
+              <ArrowRight aria-hidden="true" />
             </a>
           </div>
         </div>

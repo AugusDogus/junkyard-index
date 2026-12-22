@@ -93,19 +93,24 @@ const inlineLink =
   {nodes}
   noIndexFollow={!model.indexable}
 >
-  <header>
-    <h1 class="text-display-s leading-[1.06] font-semibold tracking-tight text-balance">
-      {name} at junkyards
-    </h1>
-    <p class="text-lead text-muted-foreground mt-4 max-w-[60ch] leading-relaxed text-pretty">
-      <span class="text-foreground font-semibold tabular-nums">{count(model.count)}</span> in stock
-      at{" "}
-      <span class="text-foreground font-semibold tabular-nums">
-        {plural(yards.length, "yard", "yards")}
-      </span>{" "}
-      in {regionLabel}, model years {years(model)}.
-    </p>
-    <div class="mt-6 flex flex-wrap items-center gap-4">
+  <header class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div class="min-w-0">
+      <h1 class="text-display-s leading-[1.06] font-semibold tracking-tight text-balance">
+        {name} at junkyards
+      </h1>
+      <p class="text-lead text-muted-foreground mt-4 max-w-[60ch] leading-relaxed text-pretty">
+        <span class="text-foreground font-semibold tabular-nums">{count(model.count)}</span> in stock
+        at{" "}
+        <span class="text-foreground font-semibold tabular-nums">
+          {plural(yards.length, "yard", "yards")}
+        </span>{" "}
+        in {regionLabel}, model years {years(model)}.
+      </p>
+      <div class="mt-3">
+        <DirectoryFreshness group={meta} total={yards.length} />
+      </div>
+    </div>
+    <div class="flex flex-col gap-2.5 sm:shrink-0 sm:flex-row sm:justify-end">
       <a href={searchHref} class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
         <svg
           aria-hidden="true"
@@ -121,7 +126,6 @@ const inlineLink =
         </svg>
         <span class="truncate">Search every {name}</span>
       </a>
-      <DirectoryFreshness group={meta} total={yards.length} />
     </div>
   </header>
   <section
@@ -196,7 +200,10 @@ const inlineLink =
           yard we track. New vehicles usually appear here within a day or two of the yard listing
           them.
         </p>
-        <div class="mt-5 flex flex-wrap gap-2.5">
+        <div class="mt-5 flex flex-col gap-2.5 sm:flex-row sm:justify-end">
+          <a href={searchHref} class={cn(buttonVariants({ variant: "outline", size: "lg" }))}>
+            Search every {name}
+          </a>
           <a
             href="/pricing"
             class={cn(buttonVariants({ variant: "default", size: "lg" }))}
@@ -204,9 +211,6 @@ const inlineLink =
             data-cro-surface="model_page"
           >
             See alert plans
-          </a>
-          <a href={searchHref} class={cn(buttonVariants({ variant: "outline", size: "lg" }))}>
-            Search every {name}
           </a>
         </div>
         <div

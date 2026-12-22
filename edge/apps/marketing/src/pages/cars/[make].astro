@@ -54,19 +54,24 @@ const columns =
 ---
 
 <InventoryLayout {title} {description} {crumbs} {nodes} noIndexFollow={!page.indexable}>
-  <header>
-    <h1 class="text-display-s leading-[1.06] font-semibold tracking-tight text-balance">
-      {page.name} at junkyards
-    </h1>
-    <p class="text-lead text-muted-foreground mt-4 max-w-[60ch] leading-relaxed text-pretty">
-      <span class="text-foreground font-semibold tabular-nums">{count(page.count)}</span> in stock
-      across {plural(page.models.length, "model", "models")}, at{" "}
-      <span class="text-foreground font-semibold tabular-nums">
-        {plural(page.totalYards, "yard", "yards")}
-      </span>{" "}
-      we track.
-    </p>
-    <div class="mt-6 flex flex-wrap items-center gap-4">
+  <header class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div class="min-w-0">
+      <h1 class="text-display-s leading-[1.06] font-semibold tracking-tight text-balance">
+        {page.name} at junkyards
+      </h1>
+      <p class="text-lead text-muted-foreground mt-4 max-w-[60ch] leading-relaxed text-pretty">
+        <span class="text-foreground font-semibold tabular-nums">{count(page.count)}</span> in stock
+        across {plural(page.models.length, "model", "models")}, at{" "}
+        <span class="text-foreground font-semibold tabular-nums">
+          {plural(page.totalYards, "yard", "yards")}
+        </span>{" "}
+        we track.
+      </p>
+      <div class="mt-3">
+        <DirectoryFreshness group={page} total={page.totalYards} />
+      </div>
+    </div>
+    <div class="flex flex-col gap-2.5 sm:shrink-0 sm:flex-row sm:justify-end">
       <a
         href={"/search?q=" + encodeURIComponent(page.name)}
         class={cn(buttonVariants({ variant: "default", size: "lg" }))}
@@ -85,7 +90,6 @@ const columns =
         </svg>
         <span class="truncate">Search every {page.name}</span>
       </a>
-      <DirectoryFreshness group={page} total={page.totalYards} />
     </div>
   </header>
   <section aria-labelledby="models-title" class="mt-10 sm:mt-12">

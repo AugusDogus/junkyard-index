@@ -16,12 +16,12 @@ import PublicLayout from "../layouts/PublicLayout.astro";
       The link may be old, or a yard may have stopped listing its inventory. Every yard we track is
       listed by state, and search covers all of them at once.
     </p>
-    <div class="mt-6 flex flex-wrap justify-center gap-2.5">
-      <a href="/junkyards" class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
-        Browse yards by state
-      </a>
+    <div class="mt-6 flex flex-col justify-center gap-2.5 sm:flex-row">
       <a href="/search" class={cn(buttonVariants({ variant: "outline", size: "lg" }))}>
         Search inventory
+      </a>
+      <a href="/junkyards" class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
+        Browse yards by state
       </a>
     </div>
   </div>

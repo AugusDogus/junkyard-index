@@ -389,7 +389,7 @@ function renderContextualAlertAsideHtml(input: {
       '<p class="text-muted-foreground max-w-[60ch] text-sm leading-relaxed text-pretty sm:text-base">' +
       escapeHtml(copy) +
       "</p>" +
-      '<div class="mt-5 flex flex-wrap gap-2.5">' +
+      '<div class="mt-5 flex flex-col gap-2.5 sm:flex-row sm:justify-end">' +
       '<a href="' +
       escapeHtml(safeSearchHref) +
       '" class="inline-flex h-10 shrink-0 items-center justify-center rounded-lg border border-border bg-background px-4 text-sm font-medium whitespace-nowrap transition-colors hover:bg-muted hover:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50">' +
@@ -431,7 +431,7 @@ function renderContextualAlertAsideHtml(input: {
     '<p class="text-muted-foreground max-w-[60ch] text-sm leading-relaxed text-pretty sm:text-base">' +
     escapeHtml(copy) +
     "</p>" +
-    '<div class="mt-5 flex flex-wrap gap-2.5">' +
+    '<div class="mt-5 flex flex-col gap-2.5 sm:flex-row sm:justify-end">' +
     '<a href="' +
     escapeHtml(safeSearchHref) +
     '" class="inline-flex h-10 shrink-0 items-center justify-center rounded-lg border border-border bg-background px-4 text-sm font-medium whitespace-nowrap transition-colors hover:bg-muted hover:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50">' +

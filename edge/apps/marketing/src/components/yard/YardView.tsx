@@ -5,7 +5,7 @@ import { yardPhoneHref } from "./phone.ts";
 
 type Page = NonNullable<ReturnType<typeof YardPage.document>>;
 
-const MAX_VISIBLE_MAKES = 12;
+const PRIMARY_MAKE_COUNT = 8;
 
 export interface LocalYardBounty {
   readonly id: string;
@@ -178,7 +178,7 @@ function LocalBountiesStrip({ bounties }: { readonly bounties: readonly LocalYar
               </div>
               <a
                 href={`/bounties?bounty=${encodeURIComponent(bounty.id)}`}
-                className={btnPrimary + " h-9 self-start px-3.5 sm:self-auto"}
+                className={btnPrimary + " h-9 w-full px-3.5 sm:w-auto sm:self-center"}
               >
                 Claim this pull
               </a>
@@ -209,25 +209,7 @@ function Contact({ model: p }: { model: Page }) {
           <span>{y.phone}</span>
         </a>
       )}
-      <div className="mt-4 flex flex-wrap gap-2">
-        <a
-          href={y.mapsUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={btnPrimary + " h-9 px-3.5"}
-        >
-          Directions
-          <ExternalArrow />
-        </a>
-        <a
-          href={y.appleMapsUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={btnOutline + " h-9 px-3"}
-        >
-          Apple Maps
-          <ExternalArrow />
-        </a>
+      <div className="mt-4 flex flex-wrap justify-end gap-2">
         {y.website && (
           <a
             href={y.website.href}
@@ -239,6 +221,24 @@ function Contact({ model: p }: { model: Page }) {
             <ExternalArrow />
           </a>
         )}
+        <a
+          href={y.appleMapsUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={btnOutline + " h-9 px-3"}
+        >
+          Apple Maps
+          <ExternalArrow />
+        </a>
+        <a
+          href={y.mapsUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={btnPrimary + " h-9 px-3.5"}
+        >
+          Directions
+          <ExternalArrow />
+        </a>
       </div>
       {p.context.chain && (
         <p className="border-border text-muted-foreground mt-4 border-t pt-3 text-sm">
@@ -312,7 +312,7 @@ function YardView({
   const makeSlug = p.base.split("/")[5];
   const updated = y.check?.at ?? (p.stale === null ? p.context.checkedAt : null);
 
-  const topMakes = p.makes.slice(0, MAX_VISIBLE_MAKES);
+  const topMakes = p.makes.slice(0, PRIMARY_MAKE_COUNT);
 
   const activeOutsideTop =
     activeMake !== null && !topMakes.some((m) => m.key === activeMake)
@@ -447,46 +447,43 @@ function YardView({
         </div>
         {v.page === 1 && p.makes.length > 1 && (
           <nav aria-label="Narrow by make" className="mt-4">
-            <ul className="flex flex-wrap items-center gap-1.5">
-              <li>
-                <MakePill
-                  href={y.path.href}
-                  name="All makes"
-                  count={null}
-                  active={activeMake === null}
-                />
-              </li>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <MakePill
+                href={y.path.href}
+                name="All makes"
+                count={null}
+                active={activeMake === null}
+              />
               {visibleMakes.map((m) => (
-                <li key={m.slug}>
-                  <MakePill
-                    href={y.path.href + "/make/" + m.slug}
-                    name={m.name}
-                    count={m.count}
-                    active={m.key === activeMake}
-                  />
-                </li>
+                <MakePill
+                  key={m.slug}
+                  href={y.path.href + "/make/" + m.slug}
+                  name={m.name}
+                  count={m.count}
+                  active={m.key === activeMake}
+                />
               ))}
-            </ul>
-            {overflowMakes.length > 0 && (
-              <details className="group mt-2">
-                <summary className="border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground inline-flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
-                  <span>More makes (+{overflowMakes.length})</span>
-                  <ChevronDownIcon className="transition-transform duration-150 group-open:rotate-180" />
-                </summary>
-                <ul className="border-border bg-muted/30 mt-2 flex flex-wrap gap-1.5 rounded-xl border p-3">
-                  {overflowMakes.map((m) => (
-                    <li key={m.slug}>
-                      <MakePill
-                        href={y.path.href + "/make/" + m.slug}
-                        name={m.name}
-                        count={m.count}
-                        active={m.key === activeMake}
-                      />
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
+              {overflowMakes.length > 0 && (
+                <details className="group contents [&:not([open])::details-content]:hidden [&[open]::details-content]:w-full [&[open]::details-content]:basis-full">
+                  <summary className="border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground inline-flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium whitespace-nowrap transition-colors select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 sm:text-sm [&::-webkit-details-marker]:hidden">
+                    <span>More makes (+{overflowMakes.length})</span>
+                    <ChevronDownIcon className="transition-transform duration-150 group-open:rotate-180" />
+                  </summary>
+                  <ul className="border-border bg-card mt-1.5 flex w-full basis-full flex-wrap gap-1.5 rounded-xl border p-3">
+                    {overflowMakes.map((m) => (
+                      <li key={m.slug}>
+                        <MakePill
+                          href={y.path.href + "/make/" + m.slug}
+                          name={m.name}
+                          count={m.count}
+                          active={m.key === activeMake}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </div>
           </nav>
         )}
         {v.total === 0 ? (
@@ -576,7 +573,13 @@ function YardView({
                 : "a matching vehicle shows up at " + y.headline + " or any other yard we track"}
               . New vehicles usually appear here within a day or two of the yard listing them.
             </p>
-            <div className="mt-5 flex flex-wrap gap-2.5">
+            <div className="mt-5 flex flex-col gap-2.5 sm:flex-row sm:justify-end">
+              <a
+                href={p.name ? "/search?q=" + encodeURIComponent(p.name) : "/search"}
+                className={btnOutline + " h-10 px-4"}
+              >
+                {p.name ? "Search every " + p.name : "Search every yard"}
+              </a>
               <a
                 href="/pricing"
                 className={btnPrimary + " h-10 px-4"}
@@ -584,12 +587,6 @@ function YardView({
                 data-cro-surface="yard_page"
               >
                 See alert plans
-              </a>
-              <a
-                href={p.name ? "/search?q=" + encodeURIComponent(p.name) : "/search"}
-                className={btnOutline + " h-10 px-4"}
-              >
-                {p.name ? "Search every " + p.name : "Search every yard"}
               </a>
             </div>
           </div>

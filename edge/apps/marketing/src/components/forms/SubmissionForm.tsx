@@ -129,22 +129,27 @@ export function SubmissionForm({ kind }: { kind: FormKind }) {
               </div>
             )}
             <page.fields email={email ?? accountEmail} edit={setEmail} />
-            <button
-              type="submit"
-              className={cn(buttonVariants({ variant: "default", size: "lg" }), "w-full")}
-            >
-              {state.kind === "pending" ? (
-                <>
-                  <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-                  {page.pending}
-                </>
-              ) : (
-                <>
-                  <Send aria-hidden="true" className="size-4" />
-                  {page.action}
-                </>
-              )}
-            </button>
+            <div className="flex flex-col sm:flex-row sm:justify-end">
+              <button
+                type="submit"
+                className={cn(
+                  buttonVariants({ variant: "default", size: "lg" }),
+                  "w-full sm:w-auto",
+                )}
+              >
+                {state.kind === "pending" ? (
+                  <>
+                    <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                    {page.pending}
+                  </>
+                ) : (
+                  <>
+                    <Send aria-hidden="true" className="size-4" />
+                    {page.action}
+                  </>
+                )}
+              </button>
+            </div>
           </fieldset>
         </form>
       )}

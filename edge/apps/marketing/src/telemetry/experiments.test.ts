@@ -181,6 +181,10 @@ describe("Experiments", () => {
       "Notify me when a Honda &lt;Civic&gt; &quot;Si&quot; arrives nearby",
     );
     expect(modelHtml).toContain("Start 7-day free trial");
+    expect(modelHtml).toContain("sm:justify-end");
+    expect(modelHtml.indexOf("Search every")).toBeLessThan(
+      modelHtml.indexOf("Start 7-day free trial"),
+    );
     expect(modelHtml).toContain(
       "/auth/sign-up?returnTo=%2Fsubscribe%3Ftier%3Dfull%26interval%3Dannual",
     );
@@ -197,6 +201,10 @@ describe("Experiments", () => {
 
     expect(yardHtml).toContain("Notify me when an Audi A4 arrives at LKQ Austin");
     expect(yardHtml).toContain('href="/subscribe?tier=full&amp;interval=annual"');
+    expect(yardHtml).toContain("sm:justify-end");
+    expect(yardHtml.indexOf("Search every Audi A4")).toBeLessThan(
+      yardHtml.indexOf("Start 7-day free trial"),
+    );
     expect(yardHtml).not.toContain("\u2014");
   });
 

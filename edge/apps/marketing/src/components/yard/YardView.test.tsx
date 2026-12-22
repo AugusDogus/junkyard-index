@@ -171,7 +171,7 @@ describe("YardView base-nova layout", () => {
     expect(html).toContain("Last checked 4 days ago, so some listings may be gone.");
   });
 
-  test("shows top 12 makes directly and tucks remaining makes into a details disclosure with all SEO links", () => {
+  test("shows top 8 makes directly and tucks remaining makes into an inline details disclosure with all SEO links", () => {
     const makes = [
       "Ford",
       "Chevrolet",
@@ -194,7 +194,7 @@ describe("YardView base-nova layout", () => {
     const doc = makeYardDocument({ makes });
     const html = renderYardView(doc, []);
 
-    expect(html).toContain("More makes (+4)");
+    expect(html).toContain("More makes (+8)");
     expect(html).toContain("<details");
 
     for (const make of makes) {
@@ -205,7 +205,7 @@ describe("YardView base-nova layout", () => {
     expect(html).not.toContain("bg-ink text-paper");
   });
 
-  test("keeps active make visible in main pill bar even when outside top 12", () => {
+  test("keeps active make visible in main pill bar even when outside top 8", () => {
     const makes = [
       "Ford",
       "Chevrolet",
@@ -229,7 +229,23 @@ describe("YardView base-nova layout", () => {
     const beforeDetails = html.split("<details")[0] ?? "";
 
     expect(beforeDetails).toContain("/make/volvo");
-    expect(html).toContain("More makes (+2)");
+    expect(html).toContain("More makes (+6)");
+  });
+
+  test("right-aligns contact and alert CTA groups with secondary actions left and primary action right", () => {
+    const doc = makeYardDocument({ makes: ["Ford", "Honda"] });
+    const html = renderYardView(doc, []);
+
+    const appleIndex = html.indexOf("Apple Maps");
+    const directionsIndex = html.indexOf("Directions");
+    expect(appleIndex).toBeGreaterThan(-1);
+    expect(directionsIndex).toBeGreaterThan(appleIndex);
+
+    const searchIndex = html.indexOf("Search every yard");
+    const plansIndex = html.indexOf("See alert plans");
+    expect(searchIndex).toBeGreaterThan(-1);
+    expect(plansIndex).toBeGreaterThan(searchIndex);
+    expect(html).toContain("sm:justify-end");
   });
 
   test("preserves photo data attributes and calm Row pill styling", () => {

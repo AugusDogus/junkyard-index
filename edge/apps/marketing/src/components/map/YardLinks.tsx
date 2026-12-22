@@ -35,18 +35,7 @@ export function YardLinks({
   if (variant === "full") {
     return (
       <div className="flex flex-col gap-2.5 text-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          {yard.path && (
-            <a
-              tabIndex={tabIndex}
-              href={yard.path.href}
-              aria-label={`Inventory at ${yard.name}`}
-              className={cn(inventoryClassName, "h-8 px-3 text-sm")}
-            >
-              View inventory
-              <ArrowRight className="size-3.5" aria-hidden="true" />
-            </a>
-          )}
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <a
             tabIndex={tabIndex}
             href={googleDirectionsUrl(yard)}
@@ -58,6 +47,17 @@ export function YardLinks({
             <Navigation className="size-3.5" aria-hidden="true" />
             Directions
           </a>
+          {yard.path && (
+            <a
+              tabIndex={tabIndex}
+              href={yard.path.href}
+              aria-label={`Inventory at ${yard.name}`}
+              className={cn(inventoryClassName, "h-8 px-3 text-sm")}
+            >
+              View inventory
+              <ArrowRight className="size-3.5" aria-hidden="true" />
+            </a>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <a
