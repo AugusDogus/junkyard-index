@@ -309,6 +309,7 @@ const resolveInviteToken = Effect.fnUntraced(function* (
       SELECT id
       FROM auth."user"
       WHERE lower(trim(COALESCE(name, ''))) LIKE ${slug.namePrefix + "%"}
+        AND lower(COALESCE(email, '')) NOT LIKE 'qa-%@junkyardindex.com'
     `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(CandidateIdRow))));
 
     const matched = findMatchingUserId(narrowed, slug.segment, slug.sig7, secret);
@@ -316,9 +317,11 @@ const resolveInviteToken = Effect.fnUntraced(function* (
     if (matched) return { segment: slug.segment, userId: matched };
   }
 
-  const allUsers = yield* sql`SELECT id FROM auth."user"`.pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(CandidateIdRow))),
-  );
+  const allUsers = yield* sql`
+    SELECT id
+    FROM auth."user"
+    WHERE lower(COALESCE(email, '')) NOT LIKE 'qa-%@junkyardindex.com'
+  `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(CandidateIdRow))));
 
   const matched = findMatchingUserId(allUsers, slug.segment, slug.sig7, secret);
 
@@ -356,11 +359,14 @@ export const readPersonalInviteProfile = Effect.fnUntraced(function* (
             OR EXISTS (
               SELECT 1 FROM billing.stripe_customer sc
               WHERE sc.user_id = u.id
+                AND sc.customer_id NOT LIKE 'cus_qa_internal_%'
+                AND coalesce(sc.subscription->>'qa', 'false') <> 'true'
                 AND (sc.overview LIKE 'active-%' OR sc.overview LIKE 'trialing-%')
             )
           ) AS is_paid
         FROM auth."user" u
         WHERE u.id = ${verified.userId}
+          AND lower(COALESCE(u.email, '')) NOT LIKE 'qa-%@junkyardindex.com'
         LIMIT 1
       `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(UserRow)))),
       sql`
