@@ -77,12 +77,49 @@ const PaidTierRow = Schema.Struct({
   count: Schema.NumberFromString,
 });
 
-const PolarDeliveryDbRow = Schema.Struct({
+const BillingEventDbRow = Schema.Struct({
   delivery_id: Schema.String,
   event_type: Schema.String,
   outcome: Schema.String,
   received_at: Schema.String,
 });
+
+const BountySummaryDbRow = Schema.Struct({
+  open_count: Schema.NumberFromString,
+  open_gross_cents: Schema.NumberFromString,
+  in_progress_count: Schema.NumberFromString,
+  funded_escrow_count: Schema.NumberFromString,
+  funded_escrow_cents: Schema.NumberFromString,
+  completed_count: Schema.NumberFromString,
+  completed_gross_cents: Schema.NumberFromString,
+  completed_platform_fee_cents: Schema.NumberFromString,
+});
+
+const PullerSummaryDbRow = Schema.Struct({
+  total: Schema.NumberFromString,
+  payout_ready: Schema.NumberFromString,
+});
+
+function tierSortRank(tier: string): number {
+  switch (tier) {
+    case "full":
+      return 0;
+    case "full (trial)":
+      return 1;
+    case "lite":
+      return 2;
+    case "lite (trial)":
+      return 3;
+    case "needs_attention":
+      return 4;
+    case "free":
+      return 5;
+    case "none":
+      return 6;
+    default:
+      return 99;
+  }
+}
 
 const StringList = Schema.Array(Schema.String);
 const decodeStringList = Schema.decodeUnknownOption(StringList);
@@ -143,7 +180,7 @@ const requireAdminUser = Effect.fnUntraced(function* (
   return userId;
 });
 
-const loadAdminState = Effect.fnUntraced(function* () {
+export const loadAdminState = Effect.fnUntraced(function* () {
   const sql = yield* SqlClient.SqlClient;
   const now = new Date();
   const todayDay = now.toISOString().slice(0, 10);
@@ -159,8 +196,13 @@ const loadAdminState = Effect.fnUntraced(function* () {
     deliveryRows,
     alertCheckRows,
     userSummaryRows,
-    paidTierRows,
+    stripeTierRows,
+    polarTierRows,
+    stripeEventRows,
     polarDeliveryRows,
+    bountySummaryRows,
+    pendingOfferCountRows,
+    pullerSummaryRows,
   ] = yield* Effect.all(
     [
       sql`SELECT count(*)::text AS count FROM inventory.vehicle`.pipe(
@@ -240,11 +282,57 @@ const loadAdminState = Effect.fnUntraced(function* () {
         FROM auth."user"
       `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(UserSummaryRow)))),
       sql`
+        SELECT
+          CASE
+            WHEN overview = 'active-full' AND subscription->>'status' = 'trialing' THEN 'full (trial)'
+            WHEN overview = 'active-full' THEN 'full'
+            WHEN overview = 'active-lite' AND subscription->>'status' = 'trialing' THEN 'lite (trial)'
+            WHEN overview = 'active-lite' THEN 'lite'
+            ELSE overview
+          END AS tier,
+          count(*)::text AS count
+        FROM billing.stripe_customer
+        GROUP BY 1
+        ORDER BY count(*) DESC, 1 ASC
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(PaidTierRow)))),
+      sql`
         SELECT coalesce(tier, 'none') AS tier, count(*)::text AS count
         FROM billing.polar_customer
         GROUP BY 1
         ORDER BY count(*) DESC, 1 ASC
       `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(PaidTierRow)))),
+      sql`
+        SELECT
+          'stripe:' || customer_id || ':' || coalesce(digest, checkout_key::text, 'init') AS delivery_id,
+          CASE
+            WHEN overview IN ('active-full', 'active-lite') AND subscription->>'status' = 'trialing'
+              THEN 'subscription.trialing (' || replace(overview, 'active-', '') || ')'
+            WHEN overview IN ('active-full', 'active-lite') AND coalesce(subscription->>'cancel_at_period_end', 'false') = 'true'
+              THEN 'subscription.cancel_scheduled (' || replace(overview, 'active-', '') || ')'
+            WHEN overview IN ('active-full', 'active-lite')
+              THEN 'subscription.active (' || replace(overview, 'active-', '') || ')'
+            WHEN overview = 'needs_attention'
+              THEN 'subscription.' || coalesce(subscription->>'status', 'needs_attention')
+            WHEN checkout_expires_at IS NOT NULL
+              THEN 'checkout.started'
+            ELSE 'customer.synced'
+          END AS event_type,
+          CASE
+            WHEN overview IN ('active-full', 'active-lite') THEN 'synced'
+            WHEN overview = 'needs_attention' THEN 'needs_attention'
+            WHEN checkout_expires_at IS NOT NULL AND checkout_expires_at > now() THEN 'checkout_open'
+            WHEN checkout_expires_at IS NOT NULL THEN 'checkout_expired'
+            ELSE 'none'
+          END AS outcome,
+          to_char(
+            coalesce(synced_at, checkout_expires_at - interval '1 hour') AT TIME ZONE 'UTC',
+            'YYYY-MM-DD"T"HH24:MI:SS"Z"'
+          ) AS received_at
+        FROM billing.stripe_customer
+        WHERE synced_at IS NOT NULL OR checkout_expires_at IS NOT NULL
+        ORDER BY coalesce(synced_at, checkout_expires_at - interval '1 hour') DESC
+        LIMIT 15
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(BillingEventDbRow)))),
       sql`
         SELECT
           delivery_id,
@@ -253,8 +341,30 @@ const loadAdminState = Effect.fnUntraced(function* () {
           to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS received_at
         FROM billing.polar_delivery
         ORDER BY received_at DESC
-        LIMIT 10
-      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(PolarDeliveryDbRow)))),
+        LIMIT 15
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(BillingEventDbRow)))),
+      sql`
+        SELECT
+          count(*) FILTER (WHERE status = 'open')::text AS open_count,
+          coalesce(sum(bounty_cents + shipping_cents) FILTER (WHERE status = 'open'), 0)::text AS open_gross_cents,
+          count(*) FILTER (WHERE status IN ('claimed', 'pulled', 'shipped'))::text AS in_progress_count,
+          count(*) FILTER (WHERE escrow_status IN ('funded_held', 'ready_for_payout'))::text AS funded_escrow_count,
+          coalesce(sum(bounty_cents + shipping_cents) FILTER (WHERE escrow_status IN ('funded_held', 'ready_for_payout')), 0)::text AS funded_escrow_cents,
+          count(*) FILTER (WHERE status = 'completed')::text AS completed_count,
+          coalesce(sum(bounty_cents + shipping_cents) FILTER (WHERE status = 'completed'), 0)::text AS completed_gross_cents,
+          coalesce(sum(platform_fee_cents) FILTER (WHERE status = 'completed'), 0)::text AS completed_platform_fee_cents
+        FROM bounties.bounty
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(BountySummaryDbRow)))),
+      sql`
+        SELECT count(*) FILTER (WHERE status = 'pending')::text AS count
+        FROM bounties.offer
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(CountRow)))),
+      sql`
+        SELECT
+          count(*)::text AS total,
+          count(*) FILTER (WHERE payout_status = 'enabled')::text AS payout_ready
+        FROM bounties.puller_profile
+      `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(PullerSummaryDbRow)))),
     ],
     { concurrency: "unbounded" },
   );
@@ -317,7 +427,47 @@ const loadAdminState = Effect.fnUntraced(function* () {
 
   const savedSummary = savedSummaryRows[0];
   const userSummary = userSummaryRows[0];
+  const bountySummary = bountySummaryRows[0];
+  const pullerSummary = pullerSummaryRows[0];
   const deliveriesByChannel = new Map(deliveryRows.map((row) => [row.channel, row.count]));
+
+  const paidByTier = [
+    ...stripeTierRows.map((row) => ({
+      provider: "stripe" as const,
+      tier: row.tier,
+      count: row.count,
+    })),
+    ...polarTierRows.map((row) => ({
+      provider: "polar" as const,
+      tier: row.tier,
+      count: row.count,
+    })),
+  ].sort(
+    (a, b) =>
+      (a.provider === b.provider ? 0 : a.provider === "stripe" ? -1 : 1) ||
+      tierSortRank(a.tier) - tierSortRank(b.tier) ||
+      b.count - a.count ||
+      a.tier.localeCompare(b.tier),
+  );
+
+  const recentDeliveries = [
+    ...stripeEventRows.map((row) => ({
+      provider: "stripe" as const,
+      deliveryId: row.delivery_id,
+      eventType: row.event_type,
+      outcome: row.outcome,
+      receivedAt: row.received_at,
+    })),
+    ...polarDeliveryRows.map((row) => ({
+      provider: "polar" as const,
+      deliveryId: row.delivery_id,
+      eventType: row.event_type,
+      outcome: row.outcome,
+      receivedAt: row.received_at,
+    })),
+  ]
+    .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))
+    .slice(0, 15);
 
   const state: AdminDashboardState = {
     generatedAt: now.toISOString(),
@@ -359,13 +509,21 @@ const loadAdminState = Effect.fnUntraced(function* () {
       discordInstalled: userSummary?.discord_installed ?? 0,
       signups7d: userSummary?.signups_7d ?? 0,
       signups30d: userSummary?.signups_30d ?? 0,
-      paidByTier: paidTierRows.map((row) => ({ tier: row.tier, count: row.count })),
-      recentDeliveries: polarDeliveryRows.map((row) => ({
-        deliveryId: row.delivery_id,
-        eventType: row.event_type,
-        outcome: row.outcome,
-        receivedAt: row.received_at,
-      })),
+      paidByTier,
+      recentDeliveries,
+      bounties: {
+        openCount: bountySummary?.open_count ?? 0,
+        openGrossCents: bountySummary?.open_gross_cents ?? 0,
+        inProgressCount: bountySummary?.in_progress_count ?? 0,
+        fundedEscrowCount: bountySummary?.funded_escrow_count ?? 0,
+        fundedEscrowCents: bountySummary?.funded_escrow_cents ?? 0,
+        completedCount: bountySummary?.completed_count ?? 0,
+        completedGrossCents: bountySummary?.completed_gross_cents ?? 0,
+        completedPlatformFeeCents: bountySummary?.completed_platform_fee_cents ?? 0,
+        pendingOffersCount: pendingOfferCountRows[0]?.count ?? 0,
+        pullersTotal: pullerSummary?.total ?? 0,
+        pullersPayoutReady: pullerSummary?.payout_ready ?? 0,
+      },
     },
   };
 
