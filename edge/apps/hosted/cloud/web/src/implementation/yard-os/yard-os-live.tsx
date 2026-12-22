@@ -12,6 +12,14 @@ import {
   type YardOsServiceType,
   type YardOsYardStatus,
 } from "@junkyard-index/hosted-cloud-web/yard-os";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@junkyard-index/marketing/ui/select";
 import { Option, Schema } from "effect";
 import {
   AlertCircle,
@@ -1101,13 +1109,16 @@ export function YardOsLive() {
                     className="mt-1 min-h-11 w-full rounded-lg border-2 border-zinc-300 bg-zinc-50 px-3 font-mono text-sm dark:border-zinc-700 dark:bg-zinc-950"
                   />
                 </label>
-                <label>
+                <div>
                   <span className="block text-xs font-semibold">Service Type</span>
-                  <select
+                  <Select
+                    items={[
+                      { value: "self_service", label: "Self-service (U-Pull-It)" },
+                      { value: "full_service", label: "Full-service" },
+                      { value: "both", label: "Both" },
+                    ]}
                     value={newYardService}
-                    onChange={(e) => {
-                      const value = e.target.value;
-
+                    onValueChange={(value) => {
                       if (
                         value === "self_service" ||
                         value === "full_service" ||
@@ -1116,20 +1127,32 @@ export function YardOsLive() {
                         setNewYardService(value);
                       }
                     }}
-                    className="mt-1 min-h-11 w-full rounded-lg border-2 border-zinc-300 bg-zinc-50 px-3 text-sm dark:border-zinc-700 dark:bg-zinc-950"
                   >
-                    <option value="self_service">Self-service (U-Pull-It)</option>
-                    <option value="full_service">Full-service</option>
-                    <option value="both">Both</option>
-                  </select>
-                </label>
-                <label>
+                    <SelectTrigger
+                      aria-label="Service Type"
+                      className="mt-1 h-11 w-full rounded-lg border-2 border-zinc-300 bg-zinc-50 px-3 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="start">
+                      <SelectGroup>
+                        <SelectItem value="self_service">Self-service (U-Pull-It)</SelectItem>
+                        <SelectItem value="full_service">Full-service</SelectItem>
+                        <SelectItem value="both">Both</SelectItem>
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
                   <span className="block text-xs font-semibold">Initial Status</span>
-                  <select
+                  <Select
+                    items={[
+                      { value: "draft", label: "Draft (isolated, no search publish)" },
+                      { value: "preview", label: "Preview" },
+                      { value: "active", label: "Active (publishes to live search)" },
+                    ]}
                     value={newYardStatus}
-                    onChange={(e) => {
-                      const value = e.target.value;
-
+                    onValueChange={(value) => {
                       if (
                         value === "draft" ||
                         value === "preview" ||
@@ -1139,13 +1162,22 @@ export function YardOsLive() {
                         setNewYardStatus(value);
                       }
                     }}
-                    className="mt-1 min-h-11 w-full rounded-lg border-2 border-zinc-300 bg-zinc-50 px-3 text-sm dark:border-zinc-700 dark:bg-zinc-950"
                   >
-                    <option value="draft">Draft (isolated, no search publish)</option>
-                    <option value="preview">Preview</option>
-                    <option value="active">Active (publishes to live search)</option>
-                  </select>
-                </label>
+                    <SelectTrigger
+                      aria-label="Initial Status"
+                      className="mt-1 h-11 w-full rounded-lg border-2 border-zinc-300 bg-zinc-50 px-3 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="start">
+                      <SelectGroup>
+                        <SelectItem value="draft">Draft (isolated, no search publish)</SelectItem>
+                        <SelectItem value="preview">Preview</SelectItem>
+                        <SelectItem value="active">Active (publishes to live search)</SelectItem>
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
               {newYardError && (
                 <p className="mt-3 text-xs font-semibold text-red-600 dark:text-red-400">
@@ -1654,17 +1686,32 @@ export function YardOsLive() {
 
                         {isMoving ? (
                           <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
-                            <select
+                            <Select
+                              items={selectedYard.profile.sections.map((s) => ({
+                                value: s,
+                                label: s,
+                              }))}
                               value={moveSection}
-                              onChange={(e) => setMoveSection(e.target.value)}
-                              className="min-h-11 flex-1 rounded-lg border-2 border-zinc-300 bg-white px-2.5 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+                              onValueChange={(value) => {
+                                if (value !== null) setMoveSection(value);
+                              }}
                             >
-                              {selectedYard.profile.sections.map((s) => (
-                                <option key={s} value={s}>
-                                  {s}
-                                </option>
-                              ))}
-                            </select>
+                              <SelectTrigger
+                                aria-label="Section"
+                                className="h-11 flex-1 rounded-lg border-2 border-zinc-300 bg-white px-2.5 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+                              >
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent align="start">
+                                <SelectGroup>
+                                  {selectedYard.profile.sections.map((s) => (
+                                    <SelectItem key={s} value={s}>
+                                      {s}
+                                    </SelectItem>
+                                  ))}
+                                </SelectGroup>
+                              </SelectContent>
+                            </Select>
                             <input
                               type="text"
                               value={moveRow}
@@ -1836,22 +1883,33 @@ export function YardOsLive() {
                     </p>
 
                     <div className="mt-4 flex flex-col gap-2.5 sm:flex-row">
-                      <select
+                      <Select
+                        items={[
+                          { value: "intake", label: "Intake Worker (Scan & Crush)" },
+                          { value: "manager", label: "Manager (Intake + Invite Staff)" },
+                          { value: "owner", label: "Owner (Full Control)" },
+                        ]}
                         value={inviteRole}
-                        onChange={(e) => {
-                          const value = e.target.value;
-
+                        onValueChange={(value) => {
                           if (value === "owner" || value === "manager" || value === "intake") {
                             setInviteRole(value);
                           }
                         }}
-                        aria-label="Invite role"
-                        className="min-h-11 rounded-xl border-2 border-zinc-300 bg-zinc-50 px-3 text-sm font-semibold dark:border-zinc-700 dark:bg-zinc-950"
                       >
-                        <option value="intake">Intake Worker (Scan &amp; Crush)</option>
-                        <option value="manager">Manager (Intake + Invite Staff)</option>
-                        <option value="owner">Owner (Full Control)</option>
-                      </select>
+                        <SelectTrigger
+                          aria-label="Invite role"
+                          className="h-11 w-full rounded-xl border-2 border-zinc-300 bg-zinc-50 px-3 text-sm font-semibold sm:w-auto dark:border-zinc-700 dark:bg-zinc-950"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent align="start">
+                          <SelectGroup>
+                            <SelectItem value="intake">Intake Worker (Scan &amp; Crush)</SelectItem>
+                            <SelectItem value="manager">Manager (Intake + Invite Staff)</SelectItem>
+                            <SelectItem value="owner">Owner (Full Control)</SelectItem>
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
 
                       <input
                         type="email"

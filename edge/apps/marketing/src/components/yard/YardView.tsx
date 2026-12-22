@@ -5,6 +5,105 @@ import { yardPhoneHref } from "./phone.ts";
 
 type Page = NonNullable<ReturnType<typeof YardPage.document>>;
 
+export interface LocalYardBounty {
+  readonly id: string;
+  readonly partName: string;
+  readonly yearMin: number;
+  readonly yearMax: number;
+  readonly make: string;
+  readonly model: string;
+  readonly bountyCents: number;
+  readonly shippingCents: number;
+  readonly matchKind: "on_lot" | "nearby";
+  readonly matchingVehiclesCount: number;
+  readonly distanceMiles: number | null;
+}
+
+function formatBountyUsd(cents: number): string {
+  const dollars = cents / 100;
+
+  return Number.isInteger(dollars)
+    ? `$${dollars.toLocaleString("en-US")}`
+    : `$${dollars.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function LocalBountiesStrip({ bounties }: { readonly bounties: readonly LocalYardBounty[] }) {
+  if (bounties.length === 0) return null;
+
+  const topBountyCents = Math.max(...bounties.map((item) => item.bountyCents));
+
+  const heading =
+    bounties.length === 1
+      ? `Earn ${formatBountyUsd(topBountyCents)} pulling a part here`
+      : `Earn up to ${formatBountyUsd(topBountyCents)} pulling parts here`;
+
+  return (
+    <aside
+      aria-labelledby="yard-bounties-title"
+      className="border-rule-strong bg-paper-3 mt-6 border p-4 sm:p-5"
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <h2
+          id="yard-bounties-title"
+          className="text-ink text-base font-medium leading-snug tabular-nums sm:text-lg"
+        >
+          {heading}
+        </h2>
+        <a href="/bounties?action=become-puller" className={link + " text-sm"}>
+          Become a puller
+        </a>
+      </div>
+      <ul className="divide-rule mt-3 divide-y border-t border-rule">
+        {bounties.map((bounty) => {
+          const yearLabel =
+            bounty.yearMin === bounty.yearMax
+              ? String(bounty.yearMin)
+              : `${bounty.yearMin}-${bounty.yearMax}`;
+
+          const matchNote =
+            bounty.matchKind === "on_lot"
+              ? `${bounty.matchingVehiclesCount} matching ${bounty.matchingVehiclesCount === 1 ? "car" : "cars"} on this lot`
+              : bounty.distanceMiles !== null
+                ? `${bounty.distanceMiles} mi from buyer`
+                : "Local buyer request";
+
+          return (
+            <li
+              key={bounty.id}
+              className="flex flex-col gap-3 py-3 first:pt-3 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="min-w-0">
+                <p className="text-ink text-sm font-medium leading-snug">
+                  {yearLabel} {bounty.make} {bounty.model} · {bounty.partName}
+                </p>
+                <p className="text-ink-2 mt-0.5 text-xs tabular-nums sm:text-sm">
+                  <span className="text-ink font-medium">
+                    {formatBountyUsd(bounty.bountyCents)}
+                  </span>
+                  {bounty.shippingCents > 0
+                    ? ` + ${formatBountyUsd(bounty.shippingCents)} shipping`
+                    : ""}
+                  {" · "}
+                  {matchNote}
+                </p>
+              </div>
+              <a
+                href={`/bounties?bounty=${encodeURIComponent(bounty.id)}`}
+                className={
+                  contactButton +
+                  " h-10 self-start border-signal-fill bg-signal-fill text-signal-ink hover:border-signal-fill-hover hover:bg-signal-fill-hover sm:self-auto"
+                }
+              >
+                Claim this pull
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+    </aside>
+  );
+}
+
 const link = "board-step text-ink hover:text-signal underline underline-offset-4";
 
 const button =
@@ -124,7 +223,13 @@ function Contact({ model: p }: { model: Page }) {
   );
 }
 
-function YardView({ model: p }: { model: Page }) {
+function YardView({
+  model: p,
+  localBounties,
+}: {
+  model: Page;
+  localBounties: readonly LocalYardBounty[];
+}) {
   const y = p.yard,
     v = p.page;
 
@@ -214,6 +319,7 @@ function YardView({ model: p }: { model: Page }) {
         </div>
         <Contact model={p} />
       </header>
+      {v.page === 1 && !dormant && <LocalBountiesStrip bounties={localBounties} />}
       <section aria-labelledby="vehicles-title" className="mt-(--space-2xl) lg:mt-(--space-3xl)">
         <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-3">
           <h2 id="vehicles-title" className="text-section leading-[1.02] font-medium">
@@ -419,6 +525,6 @@ function YardView({ model: p }: { model: Page }) {
   );
 }
 
-export function renderYardView(model: Page) {
-  return renderToStaticMarkup(<YardView model={model} />);
+export function renderYardView(model: Page, localBounties: readonly LocalYardBounty[] = []) {
+  return renderToStaticMarkup(<YardView model={model} localBounties={localBounties} />);
 }

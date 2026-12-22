@@ -18,6 +18,8 @@
     "./pricing-plans": "./src/components/pricing/plans.ts",
     "./ui/button": "./src/components/ui/button.tsx",
     "./ui/card": "./src/components/ui/card.tsx",
+    "./ui/checkbox": "./src/components/ui/checkbox.tsx",
+    "./ui/dialog": "./src/components/ui/dialog.tsx",
     "./ui/badge": "./src/components/ui/badge.tsx",
     "./ui/input": "./src/components/ui/input.tsx",
     "./ui/select": "./src/components/ui/select.tsx",

@@ -6,6 +6,7 @@ import { Clock, Effect, Schema, Struct } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { AcceptedKilleenPublication } from "./infrastructure/killeen-document.ts";
+import { matchOpenBountiesForYard, readOpenBountyCandidates } from "./bounties/yard-match.ts";
 import { acceptedKilleenPublication, killeenPublicationProof } from "./yard/killeen-publication.ts";
 import { StoredYardContext, YardTaxon } from "./yard/stored-context.ts";
 
@@ -127,7 +128,16 @@ export const readYardPage = Effect.fnUntraced(function* (
 
   if (mode === "proof" && proof === null) return HttpServerResponse.empty({ status: 503 });
 
-  const html = yield* Effect.try(() => renderYardView(model));
+  const localBounties =
+    mode === "proof" || effectiveContext.yard.dormant
+      ? []
+      : matchOpenBountiesForYard(
+          { lat: effectiveContext.yard.lat, lng: effectiveContext.yard.lng },
+          rows,
+          yield* readOpenBountyCandidates,
+        );
+
+  const html = yield* Effect.try(() => renderYardView(model, localBounties));
 
   const document = {
     title: model.title,

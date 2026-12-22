@@ -46,6 +46,7 @@ import {
   bountyProofUploadResponse,
   bountyStripeWebhookResponse,
 } from "./bounties/route.ts";
+import { parseYardBountiesSlug } from "./bounties/yard-match.ts";
 import { buyerTelemetryResponse } from "./telemetry/posthog.ts";
 import { buyerTelemetry, telemetryBindings } from "../alchemy.telemetry.ts";
 import { reportFailure } from "./telemetry/sentry.ts";
@@ -757,6 +758,15 @@ const serve = Effect.fnUntraced(function* (
   if (path === "/api/dashboard/saved-searches") return yield* savedSearchResponse(account);
 
   if (path === "/api/bounties") return yield* bountyApiResponse(account, interactiveWrites);
+
+  if (parseYardBountiesSlug(path)) {
+    if (request.method !== "GET" && request.method !== "HEAD")
+      return HttpServerResponse.empty({ status: 405, headers: { allow: "GET, HEAD" } });
+
+    return serializedResponseToHttp(
+      yield* api.readInventoryBuffered(serializeRequestInit(url, { method: request.method })),
+    );
+  }
 
   if (path === "/api/bounties/proof-photo")
     return yield* bountyProofUploadResponse(account, api, interactiveWrites);

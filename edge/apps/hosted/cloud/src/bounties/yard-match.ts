@@ -1,0 +1,255 @@
+import { milesBetween } from "@junkyard-index/inventory/distance";
+import type { LocalYardBounty } from "@junkyard-index/marketing/yard-view";
+import { Effect, Schema } from "effect";
+import { HttpServerResponse } from "effect/http";
+import { SqlClient } from "effect/sql";
+
+export interface OpenBountyCandidate {
+  readonly id: string;
+  readonly partName: string;
+  readonly yearMin: number;
+  readonly yearMax: number;
+  readonly make: string;
+  readonly model: string;
+  readonly destinationLat: number | null;
+  readonly destinationLng: number | null;
+  readonly bountyCents: number;
+  readonly shippingCents: number;
+}
+
+export interface YardVehicleCandidate {
+  readonly year: number;
+  readonly make: string;
+  readonly model: string;
+}
+
+const MAKE_CANONICAL = new Map([
+  ["chevy", "chevrolet"],
+  ["vw", "volkswagen"],
+  ["mercedes", "mercedes-benz"],
+  ["mercedes benz", "mercedes-benz"],
+  ["mb", "mercedes-benz"],
+  ["landrover", "land rover"],
+]);
+
+function normalizeMake(raw: string): string {
+  const cleaned = raw.trim().toLocaleLowerCase("en-US").replace(/\s+/gu, " ");
+
+  return MAKE_CANONICAL.get(cleaned) ?? cleaned;
+}
+
+function normalizeModel(raw: string): string {
+  return raw
+    .trim()
+    .toLocaleLowerCase("en-US")
+    .replace(/[^a-z0-9]+/gu, " ")
+    .trim();
+}
+
+function modelsMatch(bountyModel: string, vehicleModel: string): boolean {
+  const target = normalizeModel(bountyModel);
+  const candidate = normalizeModel(vehicleModel);
+
+  if (!target || !candidate) return false;
+
+  if (candidate === target || candidate.includes(target) || target.includes(candidate)) return true;
+
+  const targetTokens = target.split(" ").filter((token) => token.length >= 2);
+  const candidateTokens = new Set(candidate.split(" ").filter((token) => token.length >= 2));
+
+  if (targetTokens.length === 0 || candidateTokens.size === 0) return false;
+
+  return targetTokens.every((token) => candidateTokens.has(token));
+}
+
+export function matchOpenBountiesForYard(
+  yard: { readonly lat: number; readonly lng: number },
+  vehicles: readonly YardVehicleCandidate[],
+  openBounties: readonly OpenBountyCandidate[],
+  maxResults = 3,
+): readonly LocalYardBounty[] {
+  const matched: LocalYardBounty[] = [];
+
+  for (const bounty of openBounties) {
+    const bountyMake = normalizeMake(bounty.make);
+    let matchingVehiclesCount = 0;
+
+    for (const vehicle of vehicles) {
+      if (vehicle.year < bounty.yearMin || vehicle.year > bounty.yearMax) continue;
+
+      if (normalizeMake(vehicle.make) !== bountyMake) continue;
+
+      if (modelsMatch(bounty.model, vehicle.model)) matchingVehiclesCount += 1;
+    }
+
+    const distanceMiles =
+      bounty.destinationLat !== null && bounty.destinationLng !== null
+        ? Math.round(milesBetween(yard, { lat: bounty.destinationLat, lng: bounty.destinationLng }))
+        : null;
+
+    const isOnLot = matchingVehiclesCount > 0;
+    const isNearby = distanceMiles !== null && distanceMiles <= 50;
+
+    if (!isOnLot && !isNearby) continue;
+
+    matched.push({
+      id: bounty.id,
+      partName: bounty.partName,
+      yearMin: bounty.yearMin,
+      yearMax: bounty.yearMax,
+      make: bounty.make,
+      model: bounty.model,
+      bountyCents: bounty.bountyCents,
+      shippingCents: bounty.shippingCents,
+      matchKind: isOnLot ? "on_lot" : "nearby",
+      matchingVehiclesCount,
+      distanceMiles,
+    });
+  }
+
+  matched.sort((a, b) => {
+    if (a.matchKind !== b.matchKind) return a.matchKind === "on_lot" ? -1 : 1;
+
+    if (a.matchKind === "on_lot") {
+      if (b.bountyCents !== a.bountyCents) return b.bountyCents - a.bountyCents;
+
+      return b.matchingVehiclesCount - a.matchingVehiclesCount;
+    }
+
+    const aDist = a.distanceMiles ?? 9999;
+    const bDist = b.distanceMiles ?? 9999;
+
+    if (aDist !== bDist) return aDist - bDist;
+
+    return b.bountyCents - a.bountyCents;
+  });
+
+  return matched.slice(0, maxResults);
+}
+
+const OpenBountyRow = Schema.Struct({
+  id: Schema.String,
+  part_name: Schema.String,
+  year_min: Schema.Int,
+  year_max: Schema.Int,
+  make: Schema.String,
+  model: Schema.String,
+  destination_lat: Schema.NullOr(Schema.Number),
+  destination_lng: Schema.NullOr(Schema.Number),
+  bounty_cents: Schema.Int,
+  shipping_cents: Schema.Int,
+});
+
+export const readOpenBountyCandidates = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  const rows = yield* Schema.decodeUnknownEffect(Schema.Array(OpenBountyRow))(
+    yield* sql`SELECT
+      id::text AS id,
+      part_name,
+      year_min,
+      year_max,
+      make,
+      model,
+      destination_lat,
+      destination_lng,
+      bounty_cents,
+      shipping_cents
+    FROM bounties.bounty
+    WHERE status = 'open'
+    ORDER BY created_at DESC
+    LIMIT 50`,
+  );
+
+  return rows.map((row): OpenBountyCandidate => ({
+    id: row.id,
+    partName: row.part_name,
+    yearMin: row.year_min,
+    yearMax: row.year_max,
+    make: row.make,
+    model: row.model,
+    destinationLat: row.destination_lat,
+    destinationLng: row.destination_lng,
+    bountyCents: row.bounty_cents,
+    shippingCents: row.shipping_cents,
+  }));
+}).pipe(Effect.orElseSucceed((): readonly OpenBountyCandidate[] => []));
+
+export function parseYardBountiesSlug(path: string): string | null {
+  const match = /^\/api\/bounties\/for-yard\/([a-z0-9]+(?:-[a-z0-9]+)*)$/u.exec(path);
+
+  return match?.[1] ?? null;
+}
+
+const YardLookupRow = Schema.Struct({
+  source: Schema.String,
+  code: Schema.String,
+  path: Schema.String,
+  headline: Schema.String,
+  lat: Schema.Number,
+  lng: Schema.Number,
+});
+
+const YardVehicleRow = Schema.Struct({
+  year: Schema.Int,
+  make: Schema.String,
+  model: Schema.String,
+});
+
+export const readYardLocalBountiesResponse = Effect.fnUntraced(function* (slug: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const [yard] = yield* Schema.decodeUnknownEffect(Schema.Array(YardLookupRow))(
+    yield* sql`SELECT
+      source,
+      code,
+      path,
+      coalesce(context->'yard'->>'headline', '') AS headline,
+      (context->'yard'->>'lat')::float8 AS lat,
+      (context->'yard'->>'lng')::float8 AS lng
+    FROM inventory.current_yard_context
+    WHERE context->'yard'->'path'->>'slug' = ${slug}
+    LIMIT 1`,
+  );
+
+  if (!yard) {
+    return yield* HttpServerResponse.json(
+      { error: "Yard not found." },
+      { status: 404, headers: { "cache-control": "public, max-age=60, s-maxage=60" } },
+    );
+  }
+
+  const openBounties = yield* readOpenBountyCandidates;
+
+  const vehicles =
+    openBounties.length > 0
+      ? yield* Schema.decodeUnknownEffect(Schema.Array(YardVehicleRow))(
+          yield* sql`SELECT year, make, model
+            FROM inventory.vehicle
+            WHERE source = ${yard.source}
+              AND location_code = ${yard.code}
+              AND missing_since_at IS NULL`,
+        )
+      : [];
+
+  const bounties = matchOpenBountiesForYard(
+    { lat: yard.lat, lng: yard.lng },
+    vehicles,
+    openBounties,
+    5,
+  );
+
+  return yield* HttpServerResponse.json(
+    {
+      yardSlug: slug,
+      yardPath: yard.path,
+      yardName: yard.headline,
+      bounties,
+    },
+    {
+      headers: {
+        "cache-control": "public, max-age=60, s-maxage=60",
+      },
+    },
+  );
+});

@@ -5,10 +5,12 @@ import { PartsPullerIntake, ProWaitlistForm } from "./DemandForms.tsx";
 test("Pro waitlist form renders pricing and capability preferences", () => {
   const html = renderToStaticMarkup(<ProWaitlistForm sourcePage="pro" />);
   expect(html).toContain('action="/api/pro-waitlist"');
-  expect(html).toContain("$29 / month");
+  expect(html).toContain("Parts flipper");
   expect(html).toContain("$39 / month");
   expect(html).toContain("VIN spec filters (trim, AWD/4WD, engine, trans)");
+  expect(html).toContain('name="targetPrice"');
   expect(html).toContain("Request Pro Early Access");
+  expect(html).not.toContain("<select");
 });
 
 test("Parts Puller intake renders both buyer request and local puller tabs", () => {

@@ -1,3 +1,11 @@
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@junkyard-index/marketing/ui/select";
 import { ArrowRightLeft, Car, CloudOff, RotateCcw, Search, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatRelativeAge, type YardVehicle } from "./sandbox-state.ts";
@@ -260,22 +268,34 @@ export function LotManager({
 
                 {isMoving ? (
                   <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
-                    <label className="flex-1">
+                    <div className="flex-1">
                       <span className="block text-xs font-semibold text-zinc-600 dark:text-zinc-400">
                         Section
                       </span>
-                      <select
+                      <Select
+                        items={sections.map((section) => ({ value: section, label: section }))}
                         value={moveSection}
-                        onChange={(event) => setMoveSection(event.target.value)}
-                        className="mt-1 min-h-11 w-full rounded-lg border-2 border-zinc-300 bg-white px-2.5 text-sm font-medium text-zinc-950 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-50"
+                        onValueChange={(value) => {
+                          if (value !== null) setMoveSection(value);
+                        }}
                       >
-                        {sections.map((section) => (
-                          <option key={section} value={section}>
-                            {section}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                        <SelectTrigger
+                          aria-label="Section"
+                          className="mt-1 h-11 w-full rounded-lg border-2 border-zinc-300 bg-white px-2.5 text-sm font-medium text-zinc-950 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-50"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent align="start">
+                          <SelectGroup>
+                            {sections.map((section) => (
+                              <SelectItem key={section} value={section}>
+                                {section}
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                    </div>
                     <label className="w-24">
                       <span className="block text-xs font-semibold text-zinc-600 dark:text-zinc-400">
                         Row #
