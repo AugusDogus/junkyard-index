@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "runner": "bun",
+  "outDir": "tests/tear-regressions",
+  "pins": [
+    {
+      "id": "bounty-double-stripe-transfer",
+      "kind": "property",
+      "file": "apps/hosted/cloud/src/bounties/escrow.tear.ts",
+      "token": "tpbt1_VFBCVAEBTklalx0BZzMHAAABAAAAAQACAAABBAAAAAEAAgAAAAUAAAACAQIABAUAAAEEAAAAAQACAAAEBgAAAAEAAgAAAAYAAAACAQIAAgYAAAMIAAAAAgECAAUIAA31_hE"
+    },
+    {
+      "id": "bounty-late-checkout-after-cancel",
+      "kind": "property",
+      "file": "apps/hosted/cloud/src/bounties/escrow.tear.ts",
+      "token": "tpbt1_VFBCVAEBTklalx0BZzMGAAABAAAAAQACAAABBAAAAAEAAgAAAAUAAAACAQIABAUAAAEEAAAAAQACAAADBgAAAAEAAgAAAAMAAAACAQIAAQMAXzAHAA"
+    },
+    {
+      "id": "guest-search-sort-preserves-pending-query",
+      "kind": "property",
+      "file": "apps/hosted/cloud/web/src/implementation/search/guest-search.system.ts",
+      "token": "tpbt1_VFBCVAEBuZ_BvOBXct0EAAAIAAAAAAAABwAAAAAABQkAAAAAAAABAAAAAHL3TX4"
+    },
+    {
+      "id": "saved-search-stale-read-clobber",
+      "kind": "property",
+      "file": "apps/hosted/cloud/web/src/implementation/saved-searches/client.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMCAAAEAAAAAQACAAACBQAAAAIBAgAEBQD81Jxm"
+    }
+  ]
+}

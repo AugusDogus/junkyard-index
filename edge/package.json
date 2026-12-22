@@ -17,12 +17,17 @@
     "check": "bun run boundaries && bun run lint && bun run format:check && knip && bun run typecheck && bun run test && bun run build:marketing && bun run assemble:site && bun run --cwd apps/hosted/cloud check:marketing-build",
     "typecheck": "tsc --noEmit",
     "test": "bun test ./packages ./apps ./tools/boundaries",
+    "test:tear:models": "tear test apps/hosted/cloud/web/src/implementation/saved-searches/client.tear.ts --replay tpbt1_VFBCVAEBsxiADk5zZUMCAAAEAAAAAQACAAACBQAAAAIBAgAEBQD81Jxm && tear test apps/hosted/cloud/src/bounties/escrow.tear.ts --replay tpbt1_VFBCVAEBTklalx0BZzMHAAABAAAAAQACAAABBAAAAAEAAgAAAAUAAAACAQIABAUAAAEEAAAAAQACAAAEBgAAAAEAAgAAAAYAAAACAQIAAgYAAAMIAAAAAgECAAUIAA31_hE && tear test apps/hosted/cloud/src/bounties/escrow.tear.ts --replay tpbt1_VFBCVAEBTklalx0BZzMGAAABAAAAAQACAAABBAAAAAEAAgAAAAUAAAACAQIABAUAAAEEAAAAAQACAAADBgAAAAEAAgAAAAMAAAACAQIAAQMAXzAHAA && tear test apps/hosted/cloud/src/ingestion/schedule.tear.ts --runs 100 && tear test apps/hosted/cloud/web/src/implementation/saved-searches/client.tear.ts --runs 200 && tear test apps/hosted/cloud/src/account/saved-searches/entitlement.tear.ts --runs 60 && tear test apps/hosted/cloud/src/bounties/escrow.tear.ts --schedule pct --runs 100 && tear test apps/hosted/cloud/src/bounties/escrow.tear.ts --schedule random --runs 100",
+    "test:tear:browser": "tear test apps/hosted/cloud/web/src/implementation/search/guest-search.system.ts --replay tpbt1_VFBCVAEBuZ_BvOBXct0EAAAIAAAAAAAABwAAAAAABQkAAAAAAAABAAAAAHL3TX4 && tear test apps/hosted/cloud/web/src/implementation/search/guest-search.system.ts --runs 25",
+    "test:tear": "bun run test:tear:models && bun run test:tear:browser",
     "test:mutation": "stryker run stryker.search.json",
     "build:dashboard": "bun run --cwd apps/hosted/cloud/web build",
     "build:site": "bun run build:marketing && bun run build:dashboard && bun run assemble:site",
     "assemble:site": "bun apps/hosted/cloud/scripts/build-site.ts"
   },
   "devDependencies": {
+    "@anomaly/tear": "0.4.0",
+    "@anomaly/tear-browser": "0.4.0",
     "@oxlint/plugins": "1.83.0",
     "@stryker-mutator/core": "10.1.1",
     "@types/bun": "1.4.1",

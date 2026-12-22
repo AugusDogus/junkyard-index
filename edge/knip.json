@@ -18,11 +18,17 @@
         "alchemy.pratt.ts",
         "alchemy.northwest.ts",
         "alchemy.single-catalog.ts",
-        "alchemy.partsgalore.ts"
+        "alchemy.partsgalore.ts",
+        "src/**/*.tear.ts"
       ]
     },
     "apps/hosted/cloud/web": {
-      "entry": ["src/implementation/router.tsx"],
+      "entry": [
+        "src/implementation/router.tsx",
+        "src/**/*.tear.ts",
+        "src/**/*.system.ts",
+        "src/implementation/search/guest-search-harness.tsx"
+      ],
       "ignoreIssues": {
         "src/implementation/routeTree.gen.ts": ["types"]
       }

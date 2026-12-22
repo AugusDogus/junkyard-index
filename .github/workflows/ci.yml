@@ -65,6 +65,7 @@ jobs:
           bun run --cwd apps/hosted/cloud check:account-worker
           bun run --cwd apps/hosted/cloud check:saved-search-worker
           bun run --cwd apps/hosted/cloud check:model-catalog
+          bun run test:tear:models
       - run: bun run lint
       - run: bun run typecheck
       - run: bun test scripts/verify-test-shards.test.ts
@@ -202,6 +203,14 @@ jobs:
           bun run build:dashboard
           bun run --cwd apps/hosted/cloud/web judge:ui-states -- --sheets "$PWD/test-results/ui-sheets"
           bun run --cwd apps/hosted/cloud/web judge:marketing-ui -- --sheets "$PWD/test-results/ui-sheets"
+      - name: Run edge Tear browser state-machine test
+        if: matrix.shard == 2
+        working-directory: edge
+        run: |
+          bun install --frozen-lockfile
+          cli=$(bun -e 'import { createRequire } from "node:module"; const r = createRequire(import.meta.resolve("@anomaly/tear-browser")); console.log(r.resolve("playwright-core/cli.js"));')
+          bun "$cli" install --only-shell chromium
+          bun run test:tear:browser
       - uses: actions/upload-artifact@v4.6.2
         if: always() && matrix.shard == 1
         with:
