@@ -553,21 +553,21 @@ export function GuestResults({
     >
       {fallback ?? (
         <div className="guest-results-header">
-          <h2>
-            {capped && visible + " of "}
-            {count} {vehicles}
-          </h2>
-          <div className="guest-results-header-meta">
-            {extra > 0 && (
-              <p className="guest-results-extra">
-                Also {extra.toLocaleString("en-US")} at full-service yards.{" "}
-                <button type="button" onClick={includeFullService}>
-                  Show them
-                </button>
-              </p>
-            )}
+          <div className="guest-results-header-main">
+            <h2>
+              {capped && visible + " of "}
+              {count} {vehicles}
+            </h2>
             <NearbyBountyPill origin={origin} zipCode={zipCode} />
           </div>
+          {extra > 0 && (
+            <p className="guest-results-extra">
+              Also {extra.toLocaleString("en-US")} at full-service yards.{" "}
+              <button type="button" onClick={includeFullService}>
+                Show them
+              </button>
+            </p>
+          )}
         </div>
       )}
       {paid ? (

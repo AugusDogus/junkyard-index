@@ -1143,6 +1143,10 @@ async function runCase(
       return route.fulfill({ json: testCase.billingOverview ?? "active-full" });
     }
 
+    if (url.pathname === "/api/bounties/nearby") {
+      return route.fulfill({ json: { count: 0, maxBountyCents: 0, topBounty: null } });
+    }
+
     if (url.pathname === "/api/dashboard/search-browse") {
       return route.fulfill({ json: { regions: [], makes: [] } });
     }
