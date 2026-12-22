@@ -316,6 +316,9 @@ function YardView({
               </a>
             </p>
           )}
+          {!dormant && (
+            <span data-exp-yard-header="inline_alert_cta_v1" data-exp-subject={p.name ?? ""} />
+          )}
         </div>
         <Contact model={p} />
       </header>

@@ -9,7 +9,14 @@ const UuidV4 = Schema.String.check(Schema.isUUID(4));
 const SESSION_KEY = "junkyard-index:session-id";
 const POSTHOG_HOSTS = new Set(["https://us.i.posthog.com", "https://eu.i.posthog.com"]);
 
-const AlertSurface = Schema.Literals(["search_zero", "search_thin", "model_page", "yard_page"]);
+const AlertSurface = Schema.Literals([
+  "search_zero",
+  "search_thin",
+  "model_page",
+  "yard_page",
+  "yard_header",
+]);
+
 const AlertAction = Schema.Literals(["start_trial", "save_search", "see_plans"]);
 
 const PricingSource = Schema.Literals([
@@ -19,7 +26,9 @@ const PricingSource = Schema.Literals([
   "search_thin",
   "model_page",
   "yard_page",
+  "yard_header",
   "search_upgrade",
+  "search_filters",
 ]);
 
 const PricingLocation = Schema.Literals([
@@ -28,6 +37,7 @@ const PricingLocation = Schema.Literals([
   "bottom_search",
   "inline_alert",
   "upgrade_card",
+  "locked_filter",
 ]);
 
 const PricingTier = Schema.Literals(["free", "lite", "full"]);

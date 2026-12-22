@@ -1160,6 +1160,9 @@ section.guest-filters .guest-segmented {
   list-style: none;
 }
 .guest-filters-locked li {
+  display: flex;
+}
+.guest-search a.guest-filters-locked-chip {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
@@ -1170,9 +1173,19 @@ section.guest-filters .guest-segmented {
   color: color-mix(in oklch, var(--muted-foreground) 80%, transparent);
   font-size: 0.8125rem;
   font-weight: 500;
-  user-select: none;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
-.guest-search .guest-filters-locked li > svg {
+.guest-search a.guest-filters-locked-chip:hover {
+  border-color: color-mix(in oklch, var(--primary) 35%, transparent);
+  background: color-mix(in oklch, var(--primary) 6%, transparent);
+  color: var(--foreground);
+}
+.guest-search a.guest-filters-locked-chip > svg {
   width: 0.75rem;
   height: 0.75rem;
   opacity: 0.8;

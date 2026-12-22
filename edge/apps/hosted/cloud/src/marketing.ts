@@ -1925,6 +1925,17 @@ export default Marketing.make(
                   element.setInnerContent(html, { html: true });
                 },
               });
+
+              rewriter.on('span[data-exp-yard-header="inline_alert_cta_v1"]', {
+                element(element) {
+                  const html = Experiments.renderYardHeaderAlertHtml({
+                    subject: element.getAttribute("data-exp-subject") ?? "",
+                    hasSession,
+                  });
+
+                  element.replace(html, { html: true });
+                },
+              });
             }
 
             if (edgePricingViewer) {

@@ -199,4 +199,29 @@ describe("Experiments", () => {
     expect(yardHtml).toContain('href="/subscribe?tier=full&amp;interval=annual"');
     expect(yardHtml).not.toContain("\u2014");
   });
+
+  test("renders escaped above-the-fold yard header alert link without em dashes", () => {
+    const genericHtml = Experiments.renderYardHeaderAlertHtml({
+      subject: "",
+      hasSession: false,
+    });
+
+    expect(genericHtml).toContain("Get arrival alerts for this yard (7-day free trial)");
+    expect(genericHtml).toContain('data-exp-surface="yard_header"');
+    expect(genericHtml).toContain(
+      "/auth/sign-up?returnTo=%2Fsubscribe%3Ftier%3Dfull%26interval%3Dannual",
+    );
+    expect(genericHtml).not.toContain("\u2014");
+
+    const makeHtml = Experiments.renderYardHeaderAlertHtml({
+      subject: 'Honda <"Si">',
+      hasSession: true,
+    });
+
+    expect(makeHtml).toContain(
+      "Get Honda &lt;&quot;Si&quot;&gt; arrival alerts for this yard (7-day free trial)",
+    );
+    expect(makeHtml).toContain('href="/subscribe?tier=full&amp;interval=annual"');
+    expect(makeHtml).not.toContain("\u2014");
+  });
 });
