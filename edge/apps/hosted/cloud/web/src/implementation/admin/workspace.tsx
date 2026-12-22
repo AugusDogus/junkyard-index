@@ -31,11 +31,28 @@ const AdminAlertCheckRow = Schema.Struct({
   completedAt: Schema.NullOr(Schema.String),
 });
 
+const AdminBillingProvider = Schema.Literals(["stripe", "polar"]);
+
 const AdminBillingDeliveryRow = Schema.Struct({
+  provider: Schema.optionalKey(AdminBillingProvider),
   deliveryId: Schema.String,
   eventType: Schema.String,
   outcome: Schema.String,
   receivedAt: Schema.String,
+});
+
+const AdminBountiesSummary = Schema.Struct({
+  openCount: Schema.Number,
+  openGrossCents: Schema.Number,
+  inProgressCount: Schema.Number,
+  fundedEscrowCount: Schema.Number,
+  fundedEscrowCents: Schema.Number,
+  completedCount: Schema.Number,
+  completedGrossCents: Schema.Number,
+  completedPlatformFeeCents: Schema.Number,
+  pendingOffersCount: Schema.Number,
+  pullersTotal: Schema.Number,
+  pullersPayoutReady: Schema.Number,
 });
 
 const AdminState = Schema.Struct({
@@ -70,11 +87,13 @@ const AdminState = Schema.Struct({
     signups30d: Schema.Number,
     paidByTier: Schema.Array(
       Schema.Struct({
+        provider: Schema.optionalKey(AdminBillingProvider),
         tier: Schema.String,
         count: Schema.Number,
       }),
     ),
     recentDeliveries: Schema.Array(AdminBillingDeliveryRow),
+    bounties: Schema.optionalKey(AdminBountiesSummary),
   }),
 });
 
@@ -258,7 +277,7 @@ const navItems = [
   { to: "/admin", label: "Overview", description: "What needs attention" },
   { to: "/admin/sources", label: "Sources", description: "Yard feeds & pause controls" },
   { to: "/admin/alerts", label: "Alerts & search", description: "Saved searches & alert runs" },
-  { to: "/admin/analytics", label: "Analytics", description: "Users, paid tiers & Polar" },
+  { to: "/admin/analytics", label: "Analytics", description: "Users, Stripe billing & bounties" },
 ] as const;
 
 const cardClass = "bg-card text-card-foreground rounded-xl border p-5 shadow-xs";
@@ -270,6 +289,26 @@ const badgeClass =
 
 function formatNumber(value: number): string {
   return value.toLocaleString("en-US");
+}
+
+function formatUsdFromCents(cents: number): string {
+  const dollars = cents / 100;
+
+  return Number.isInteger(dollars)
+    ? `$${dollars.toLocaleString("en-US")}`
+    : `$${dollars.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function isActivePaidTier(tier: string): boolean {
+  return tier !== "none" && tier !== "free" && tier !== "needs_attention";
+}
+
+function billingProviderBadge(provider: "stripe" | "polar" | undefined) {
+  if (provider === "stripe") {
+    return { label: "Stripe", tone: "bg-success/15 text-success" };
+  }
+
+  return { label: "Polar", tone: "border border-border text-muted-foreground" };
 }
 
 function formatIsoShort(value: string | null): string {
@@ -492,7 +531,7 @@ export function AdminOverviewPage({ initialLoad }: { readonly initialLoad?: Admi
           );
 
           const paidTotal = state.analytics.paidByTier
-            .filter((t) => t.tier !== "none" && t.tier !== "free")
+            .filter((t) => isActivePaidTier(t.tier))
             .reduce((sum, item) => sum + item.count, 0);
 
           return (
@@ -779,7 +818,7 @@ export function AdminAnalyticsPage({ initialLoad }: { readonly initialLoad?: Adm
     <AdminShell
       active="/admin/analytics"
       title="Analytics"
-      description="User growth, Discord linking, paid subscription tiers, and recent Polar webhooks."
+      description="User growth, Stripe & legacy Polar subscriptions, billing events, and parts bounties."
       load={load}
       refreshing={refreshing}
       onRefresh={() => void refresh()}
@@ -787,70 +826,175 @@ export function AdminAnalyticsPage({ initialLoad }: { readonly initialLoad?: Adm
       <AdminGate
         load={load}
         onRefresh={() => void refresh()}
-        render={(state) => (
-          <>
-            <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <StatCard
-                label="Total users"
-                value={formatNumber(state.analytics.usersTotal)}
-                hint={`${formatNumber(state.analytics.usersVerified)} verified`}
-              />
-              <StatCard
-                label="Signups (7d / 30d)"
-                value={`${formatNumber(state.analytics.signups7d)} / ${formatNumber(state.analytics.signups30d)}`}
-              />
-              <StatCard
-                label="Discord linked"
-                value={formatNumber(state.analytics.discordLinked)}
-                hint={`${formatNumber(state.analytics.discordInstalled)} app verified`}
-              />
-            </dl>
+        render={(state) => {
+          const stripePaid = state.analytics.paidByTier
+            .filter((row) => row.provider === "stripe" && isActivePaidTier(row.tier))
+            .reduce((sum, row) => sum + row.count, 0);
 
-            <section className={cardClass}>
-              <h2 className="text-base font-semibold">Polar customers by tier</h2>
-              {state.analytics.paidByTier.length === 0 ? (
-                <p className="text-ink-2 mt-3 text-sm">No Polar customer records yet.</p>
-              ) : (
-                <dl className="divide-rule mt-4 divide-y text-sm">
-                  {state.analytics.paidByTier.map((row) => (
-                    <div key={row.tier} className="flex items-center justify-between py-2">
-                      <dt className="font-medium">{row.tier}</dt>
-                      <dd className="tabular-nums">{formatNumber(row.count)}</dd>
-                    </div>
-                  ))}
-                </dl>
-              )}
-            </section>
+          const polarPaid = state.analytics.paidByTier
+            .filter((row) => (row.provider ?? "polar") === "polar" && isActivePaidTier(row.tier))
+            .reduce((sum, row) => sum + row.count, 0);
 
-            <section className={cardClass}>
-              <h2 className="text-base font-semibold">Recent Polar deliveries</h2>
-              {state.analytics.recentDeliveries.length === 0 ? (
-                <p className="text-ink-2 mt-3 text-sm">No webhook deliveries recorded yet.</p>
-              ) : (
-                <div className="mt-4 overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="text-muted-foreground border-b">
-                      <tr>
-                        <th className="py-2 pr-3 font-medium">Event</th>
-                        <th className="py-2 pr-3 font-medium">Outcome</th>
-                        <th className="py-2 font-medium">Received</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-rule divide-y tabular-nums">
-                      {state.analytics.recentDeliveries.map((row) => (
-                        <tr key={row.deliveryId}>
-                          <td className="py-2 pr-3 font-medium">{row.eventType}</td>
-                          <td className="py-2 pr-3">{row.outcome}</td>
-                          <td className="text-ink-2 py-2">{formatIsoShort(row.receivedAt)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+          const bounties = state.analytics.bounties ?? {
+            openCount: 0,
+            openGrossCents: 0,
+            inProgressCount: 0,
+            fundedEscrowCount: 0,
+            fundedEscrowCents: 0,
+            completedCount: 0,
+            completedGrossCents: 0,
+            completedPlatformFeeCents: 0,
+            pendingOffersCount: 0,
+            pullersTotal: 0,
+            pullersPayoutReady: 0,
+          };
+
+          return (
+            <>
+              <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <StatCard
+                  label="Total users"
+                  value={formatNumber(state.analytics.usersTotal)}
+                  hint={`${formatNumber(state.analytics.usersVerified)} verified`}
+                />
+                <StatCard
+                  label="Paid subscribers"
+                  value={formatNumber(stripePaid + polarPaid)}
+                  hint={`${formatNumber(stripePaid)} Stripe · ${formatNumber(polarPaid)} legacy Polar`}
+                />
+                <StatCard
+                  label="Signups (7d / 30d)"
+                  value={`${formatNumber(state.analytics.signups7d)} / ${formatNumber(state.analytics.signups30d)}`}
+                />
+                <StatCard
+                  label="Discord linked"
+                  value={formatNumber(state.analytics.discordLinked)}
+                  hint={`${formatNumber(state.analytics.discordInstalled)} app verified`}
+                />
+              </dl>
+
+              <section className={cardClass}>
+                <h2 className="text-base font-semibold">Paid customers by tier &amp; provider</h2>
+                {state.analytics.paidByTier.length === 0 ? (
+                  <p className="text-ink-2 mt-3 text-sm">No billing customer records yet.</p>
+                ) : (
+                  <dl className="divide-rule mt-4 divide-y text-sm">
+                    {state.analytics.paidByTier.map((row) => {
+                      const provider = row.provider ?? "polar";
+                      const badge = billingProviderBadge(provider);
+
+                      return (
+                        <div
+                          key={`${provider}:${row.tier}`}
+                          className="flex items-center justify-between gap-3 py-2"
+                        >
+                          <dt className="flex items-center gap-2 font-medium">
+                            <span className={badgeClass + badge.tone}>{badge.label}</span>
+                            <span>{row.tier}</span>
+                          </dt>
+                          <dd className="tabular-nums">{formatNumber(row.count)}</dd>
+                        </div>
+                      );
+                    })}
+                  </dl>
+                )}
+              </section>
+
+              <section className={cardClass}>
+                <div className="flex items-center justify-between gap-4">
+                  <h2 className="text-base font-semibold">Parts Bounties</h2>
+                  <a
+                    href="/bounties"
+                    className="text-muted-foreground hover:text-foreground text-sm font-medium transition-colors"
+                  >
+                    Open board →
+                  </a>
                 </div>
-              )}
-            </section>
-          </>
-        )}
+                <dl className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="border-border border-t pt-3">
+                    <dt className="text-muted-foreground text-xs font-medium">Open bounties</dt>
+                    <dd className="mt-1 text-xl font-semibold tabular-nums">
+                      {formatNumber(bounties.openCount)}
+                    </dd>
+                    <p className="text-muted-foreground mt-0.5 text-xs tabular-nums">
+                      {formatUsdFromCents(bounties.openGrossCents)} gross ·{" "}
+                      {formatNumber(bounties.pendingOffersCount)} pending offers
+                    </p>
+                  </div>
+                  <div className="border-border border-t pt-3">
+                    <dt className="text-muted-foreground text-xs font-medium">
+                      In progress / escrow
+                    </dt>
+                    <dd className="mt-1 text-xl font-semibold tabular-nums">
+                      {formatNumber(bounties.inProgressCount)}
+                    </dd>
+                    <p className="text-muted-foreground mt-0.5 text-xs tabular-nums">
+                      {formatNumber(bounties.fundedEscrowCount)} funded (
+                      {formatUsdFromCents(bounties.fundedEscrowCents)})
+                    </p>
+                  </div>
+                  <div className="border-border border-t pt-3">
+                    <dt className="text-muted-foreground text-xs font-medium">Completed pulls</dt>
+                    <dd className="mt-1 text-xl font-semibold tabular-nums">
+                      {formatNumber(bounties.completedCount)}
+                    </dd>
+                    <p className="text-muted-foreground mt-0.5 text-xs tabular-nums">
+                      {formatUsdFromCents(bounties.completedGrossCents)} gross ·{" "}
+                      {formatUsdFromCents(bounties.completedPlatformFeeCents)} fees
+                    </p>
+                  </div>
+                  <div className="border-border border-t pt-3">
+                    <dt className="text-muted-foreground text-xs font-medium">Local pullers</dt>
+                    <dd className="mt-1 text-xl font-semibold tabular-nums">
+                      {formatNumber(bounties.pullersTotal)}
+                    </dd>
+                    <p className="text-muted-foreground mt-0.5 text-xs tabular-nums">
+                      {formatNumber(bounties.pullersPayoutReady)} Stripe payout-ready
+                    </p>
+                  </div>
+                </dl>
+              </section>
+
+              <section className={cardClass}>
+                <h2 className="text-base font-semibold">Recent billing events</h2>
+                {state.analytics.recentDeliveries.length === 0 ? (
+                  <p className="text-ink-2 mt-3 text-sm">No billing events recorded yet.</p>
+                ) : (
+                  <div className="mt-4 overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="text-muted-foreground border-b">
+                        <tr>
+                          <th className="py-2 pr-3 font-medium">Provider</th>
+                          <th className="py-2 pr-3 font-medium">Event</th>
+                          <th className="py-2 pr-3 font-medium">Outcome</th>
+                          <th className="py-2 font-medium">Timestamp</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-rule divide-y tabular-nums">
+                        {state.analytics.recentDeliveries.map((row) => {
+                          const badge = billingProviderBadge(row.provider ?? "polar");
+
+                          return (
+                            <tr key={row.deliveryId}>
+                              <td className="py-2 pr-3 whitespace-nowrap">
+                                <span className={badgeClass + badge.tone}>{badge.label}</span>
+                              </td>
+                              <td className="py-2 pr-3 font-medium">{row.eventType}</td>
+                              <td className="py-2 pr-3">{row.outcome}</td>
+                              <td className="text-ink-2 py-2 whitespace-nowrap">
+                                {formatIsoShort(row.receivedAt)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </>
+          );
+        }}
       />
     </AdminShell>
   );

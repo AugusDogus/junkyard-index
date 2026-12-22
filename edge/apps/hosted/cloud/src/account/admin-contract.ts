@@ -39,11 +39,34 @@ const AdminAlertCheckRowSchema = Schema.Struct({
   completedAt: Schema.NullOr(Schema.String),
 });
 
+const AdminBillingProviderSchema = Schema.Literals(["stripe", "polar"]);
+
+const AdminPaidTierRowSchema = Schema.Struct({
+  provider: AdminBillingProviderSchema,
+  tier: Schema.String,
+  count: Schema.Number,
+});
+
 const AdminBillingDeliveryRowSchema = Schema.Struct({
+  provider: AdminBillingProviderSchema,
   deliveryId: Schema.String,
   eventType: Schema.String,
   outcome: Schema.String,
   receivedAt: Schema.String,
+});
+
+const AdminBountiesSummarySchema = Schema.Struct({
+  openCount: Schema.Number,
+  openGrossCents: Schema.Number,
+  inProgressCount: Schema.Number,
+  fundedEscrowCount: Schema.Number,
+  fundedEscrowCents: Schema.Number,
+  completedCount: Schema.Number,
+  completedGrossCents: Schema.Number,
+  completedPlatformFeeCents: Schema.Number,
+  pendingOffersCount: Schema.Number,
+  pullersTotal: Schema.Number,
+  pullersPayoutReady: Schema.Number,
 });
 
 const AdminDashboardStateSchema = Schema.Struct({
@@ -76,13 +99,9 @@ const AdminDashboardStateSchema = Schema.Struct({
     discordInstalled: Schema.Number,
     signups7d: Schema.Number,
     signups30d: Schema.Number,
-    paidByTier: Schema.Array(
-      Schema.Struct({
-        tier: Schema.String,
-        count: Schema.Number,
-      }),
-    ),
+    paidByTier: Schema.Array(AdminPaidTierRowSchema),
     recentDeliveries: Schema.Array(AdminBillingDeliveryRowSchema),
+    bounties: AdminBountiesSummarySchema,
   }),
 });
 

@@ -279,17 +279,40 @@ const ADMIN_READY = {
     signups7d: 14,
     signups30d: 45,
     paidByTier: [
-      { tier: "free", count: 228 },
-      { tier: "full", count: 3 },
+      { provider: "stripe", tier: "full", count: 4 },
+      { provider: "stripe", tier: "full (trial)", count: 2 },
+      { provider: "polar", tier: "full", count: 3 },
+      { provider: "polar", tier: "free", count: 222 },
     ],
     recentDeliveries: [
       {
+        provider: "stripe",
+        deliveryId: "stripe:cus_123:abc",
+        eventType: "subscription.active (full)",
+        outcome: "synced",
+        receivedAt: "2026-12-16T18:00:00Z",
+      },
+      {
+        provider: "polar",
         deliveryId: "del-1",
         eventType: "subscription.updated",
         outcome: "applied",
         receivedAt: "2026-12-16T17:00:00Z",
       },
     ],
+    bounties: {
+      openCount: 2,
+      openGrossCents: 27000,
+      inProgressCount: 1,
+      fundedEscrowCount: 1,
+      fundedEscrowCents: 13500,
+      completedCount: 1,
+      completedGrossCents: 13500,
+      completedPlatformFeeCents: 1500,
+      pendingOffersCount: 3,
+      pullersTotal: 4,
+      pullersPayoutReady: 2,
+    },
   },
 };
 
