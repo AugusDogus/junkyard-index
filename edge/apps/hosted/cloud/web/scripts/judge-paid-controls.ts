@@ -1,5 +1,6 @@
 import { deepStrictEqual, equal, ok } from "node:assert/strict";
 import dashboard from "@junkyard-index/hosted-cloud-web/server";
+import type { SearchCard } from "@junkyard-index/inventory/search-card";
 import type { SearchFilterOptions } from "@junkyard-index/search/filter-options";
 import {
   chromium,
@@ -225,6 +226,230 @@ async function verify(
   }
 }
 
+function makeCard(overrides: Partial<SearchCard> & { readonly objectID: string }): SearchCard {
+  return {
+    source: "pyp",
+    vin: "1FTFW1ET5EFA12345",
+    year: 2014,
+    make: "FORD",
+    model: "F-150",
+    sourceModel: "F-150",
+    color: "White",
+    trim: "XLT",
+    transmission: "Automatic",
+    engine: "3.5L V6",
+    imageUrl: null,
+    stockNumber: "1001",
+    detailsUrl: null,
+    locationCode: "victorville",
+    locationName: "Pick Your Part - Victorville",
+    locationCity: "Victorville",
+    stateAbbr: "CA",
+    section: "A",
+    row: "12",
+    space: null,
+    missingSinceAt: null,
+    isMissing: false,
+    arrivalDate: { kind: "yard", date: "2026-12-20T00:00:00.000Z" },
+    _geoloc: { lat: 34.5362, lng: -117.2912 },
+    ...overrides,
+  };
+}
+
+async function verifyPaidTransitions(browser: Browser, options: BrowserContextOptions) {
+  const page = await browser.newPage({ ...options, serviceWorkers: "block" });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (
+      message.type() === "error" &&
+      /hydrat|Minified React error #(?:418|423|425)/iu.test(message.text())
+    )
+      errors.push(message.text());
+  });
+
+  const victorvilleHit = makeCard({
+    objectID: "ca-victorville-1",
+    year: 2014,
+    make: "FORD",
+    model: "F-150",
+    locationCode: "victorville",
+    locationName: "Pick Your Part - Victorville",
+    locationCity: "Victorville",
+    stateAbbr: "CA",
+  });
+
+  const ncNearbyHit = makeCard({
+    objectID: "nc-greensboro-1",
+    vin: "5TFCZ5AN5GX012345",
+    year: 2016,
+    make: "TOYOTA",
+    model: "TACOMA",
+    locationCode: "greensboro",
+    locationName: "LKQ Greensboro",
+    locationCity: "Greensboro",
+    stateAbbr: "NC",
+    _geoloc: { lat: 36.0726, lng: -79.792 },
+  });
+
+  const hondaHit = makeCard({
+    objectID: "nc-honda-1",
+    vin: "19XFB2F50FE012345",
+    year: 2015,
+    make: "HONDA",
+    model: "CIVIC",
+    locationCode: "raleigh",
+    locationName: "Raleigh Pull-A-Part",
+    locationCity: "Raleigh",
+    stateAbbr: "NC",
+    _geoloc: { lat: 35.7796, lng: -78.6382 },
+  });
+
+  const subaruHit = makeCard({
+    objectID: "nc-subaru-1",
+    vin: "4S4BSANC0J3012345",
+    year: 2018,
+    make: "SUBARU",
+    model: "OUTBACK",
+    locationCode: "charlotte",
+    locationName: "Charlotte U-Pull",
+    locationCity: "Charlotte",
+    stateAbbr: "NC",
+    _geoloc: { lat: 35.2271, lng: -80.8431 },
+  });
+
+  await page.route("**/*", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+
+    if (url.origin !== origin) return route.abort();
+
+    if (url.pathname === "/api/dashboard/saved-searches")
+      return route.fulfill({ json: { owner: "vercel" } });
+
+    if (url.pathname === "/api/bounties/nearby")
+      return route.fulfill({ json: { count: 0, maxBountyCents: 0, topBounty: null } });
+
+    if (url.pathname === "/api/dashboard/search-browse") return route.fulfill({ json: browse });
+
+    if (url.pathname === "/api/dashboard/settings") {
+      return route.fulfill({
+        json: {
+          location: {
+            mode: "zip",
+            zipCode: "27248",
+            lat: 35.67,
+            lng: -79.81,
+          },
+        },
+      });
+    }
+
+    if (url.pathname === "/api/dashboard/search") {
+      // Delay response so guestPageAtom transitions through AsyncResult.Initial
+      // while lastPageRef holds the previous query's BuyerPage.
+      await new Promise((resolve) => setTimeout(resolve, 60));
+
+      const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+      const sort = url.searchParams.get("sort");
+      const radius = url.searchParams.get("radius");
+
+      if (q === "subaru") {
+        return route.fulfill({
+          json: { viewer: "full", hits: [subaruHit], nbHits: 1, extraFullServiceCount: 0 },
+        });
+      }
+
+      if (q === "honda") {
+        return route.fulfill({
+          json: { viewer: "full", hits: [hondaHit], nbHits: 1, extraFullServiceCount: 0 },
+        });
+      }
+
+      if (sort === "distance" || radius === "100") {
+        return route.fulfill({
+          json: { viewer: "full", hits: [ncNearbyHit], nbHits: 1, extraFullServiceCount: 0 },
+        });
+      }
+
+      return route.fulfill({
+        json: { viewer: "full", hits: [victorvilleHit], nbHits: 1, extraFullServiceCount: 0 },
+      });
+    }
+
+    if (url.pathname === "/search" && request.resourceType() === "document") {
+      const response = await dashboard.fetch(
+        new Request(url, { headers: { "user-agent": options.userAgent ?? "Mozilla/5.0" } }),
+        { context: { apiFetch: () => Promise.resolve(Response.json(browse)) } },
+      );
+
+      equal(response.status, 200);
+
+      return route.fulfill({ contentType: "text/html", body: await response.text() });
+    }
+
+    if (/^\/assets\/[\w.-]+$/u.test(url.pathname)) {
+      const file = Bun.file(new URL(url.pathname.slice(1), client));
+
+      if (await file.exists())
+        return route.fulfill({
+          contentType: file.type,
+          body: Buffer.from(await file.arrayBuffer()),
+        });
+    }
+
+    return route.abort();
+  });
+
+  try {
+    const settingsLoaded = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/api/dashboard/settings",
+    );
+
+    await page.goto(origin + "/search");
+    await page.getByText("Pick Your Part - Victorville").waitFor();
+    await settingsLoaded;
+
+    // Wait for account ZIP preference (27248) to load, then switch sort to Distance (Nearest).
+    await page.getByRole("combobox", { name: /^Sort vehicles:/u }).click();
+    await page.getByRole("option", { name: "Distance (Nearest)" }).click();
+    await page.waitForURL((url) => url.searchParams.get("sort") === "distance");
+    await page.getByText("LKQ Greensboro").waitFor();
+    equal(await page.getByText("Pick Your Part - Victorville").count(), 0);
+
+    // Apply Within 100 mi filter and verify PaidCards stays synced.
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByRole("combobox", { name: "Distance radius" }).click();
+    await page.getByRole("option", { name: "Within 100 mi" }).click();
+    await page.waitForURL((url) => url.searchParams.get("radius") === "100");
+
+    if (options.isMobile) await page.getByRole("button", { name: "Show results" }).click();
+    await page.getByText("LKQ Greensboro").waitFor();
+    equal(await page.getByText("Pick Your Part - Victorville").count(), 0);
+
+    // Type Honda and submit -> PaidCards must update to Honda Civic.
+    const searchInput = page.locator("#guest-search-input");
+    await searchInput.fill("Honda");
+    await searchInput.press("Enter");
+    await page.waitForURL((url) => url.searchParams.get("q") === "Honda");
+    await page.getByText("Raleigh Pull-A-Part").waitFor();
+    equal(await page.getByText("LKQ Greensboro").count(), 0);
+
+    // Replace with Subaru without clearing first -> PaidCards must update to Subaru Outback.
+    await searchInput.fill("Subaru");
+    await searchInput.press("Enter");
+    await page.waitForURL((url) => url.searchParams.get("q") === "Subaru");
+    await page.getByText("Charlotte U-Pull").waitFor();
+    equal(await page.getByText("Raleigh Pull-A-Part").count(), 0);
+
+    deepStrictEqual(errors, []);
+
+    return { paidTransitions: "ok", hydrationErrors: errors.length };
+  } finally {
+    await page.close();
+  }
+}
+
 for (const [engine, options] of [
   [chromium, { viewport: { width: 1280, height: 900 } }],
   [webkit, devices["iPhone 13"]],
@@ -237,6 +462,13 @@ for (const [engine, options] of [
         JSON.stringify({ engine: engine.name(), ...(await verify(browser, options, viewer)) }),
       );
     }
+
+    console.log(
+      JSON.stringify({
+        engine: engine.name(),
+        ...(await verifyPaidTransitions(browser, options)),
+      }),
+    );
   } finally {
     await browser.close();
   }

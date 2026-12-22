@@ -43,19 +43,49 @@ function NextPage({
   );
 }
 
+export interface PaidCardsState {
+  readonly first: BuyerPage;
+  readonly hits: readonly SearchCard[];
+  readonly total: number;
+  readonly next: number;
+}
+
+export function syncPaidCardsState(current: PaidCardsState, first: BuyerPage): PaidCardsState {
+  if (current.first === first) return current;
+
+  return { first, hits: first.hits, total: first.nbHits, next: 1 };
+}
+
 export function PaidCards({
   first,
   viewer,
   query,
   origin,
+  updating = false,
 }: {
   first: BuyerPage;
   viewer: "lite" | "full";
   query: string;
   origin: Origin;
+  updating?: boolean;
 }) {
-  const [loaded, setLoaded] = useState({ hits: first.hits, total: first.nbHits, next: 1 });
+  const [loaded, setLoaded] = useState<PaidCardsState>(() => ({
+    first,
+    hits: first.hits,
+    total: first.nbHits,
+    next: 1,
+  }));
+
   const [loading, setLoading] = useState(false);
+
+  const synced = syncPaidCardsState(loaded, first);
+
+  if (synced !== loaded) {
+    setLoaded(synced);
+
+    if (loading) setLoading(false);
+  }
+
   const tail = useRef<HTMLDivElement>(null);
   const [grid, setGrid] = useState({ columns: 1, margin: 0, width: 0 });
   useLayoutEffect(() => {
@@ -108,7 +138,7 @@ export function PaidCards({
   }, [grid.columns, grid.width, virtual]);
   const rows = virtual.getVirtualItems();
   const last = rows.at(-1)?.index ?? -1;
-  const more = loaded.next * 24 < loaded.total;
+  const more = !updating && loaded.next * 24 < loaded.total;
   useEffect(() => {
     if (more && rowCount && last >= rowCount - 2) setLoading(true);
   }, [more, rowCount, last]);
@@ -118,6 +148,7 @@ export function PaidCards({
       const ids = new Set(previous.hits.map((hit) => hit.objectID));
 
       return {
+        first: previous.first,
         hits: [...previous.hits, ...page.hits.filter((hit) => !ids.has(hit.objectID))],
         total: page.nbHits,
         next: previous.next + 1,
