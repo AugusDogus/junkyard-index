@@ -18,7 +18,7 @@ const controlClass =
   "placeholder:text-muted-foreground border-rule-strong focus-visible:outline-focus w-full min-w-0 rounded-md border bg-background px-3 text-base outline-none pointer-fine:md:text-sm disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-1";
 
 const selectTriggerClass =
-  "border-rule-strong bg-background h-9 w-full rounded-md px-3 text-sm font-normal";
+  "border-rule-strong bg-background h-9 w-full min-w-0 overflow-hidden rounded-md px-3 text-sm font-normal [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate";
 
 const buttonClass =
   "board-step inline-flex h-10 items-center justify-center gap-2 rounded-md border px-4 py-2 text-sm font-medium outline-none focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-focus disabled:pointer-events-none disabled:opacity-50";

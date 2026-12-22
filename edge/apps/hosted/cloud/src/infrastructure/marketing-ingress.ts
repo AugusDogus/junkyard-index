@@ -51,6 +51,10 @@ export function buyerCacheControl(
   path: string,
   status: number,
 ) {
+  if (status === 200 && path.startsWith("/api/bounties/for-yard/")) {
+    return "public, max-age=60, s-maxage=60";
+  }
+
   return stage === "production" && status === 200 && isSiteAssetPath(path)
     ? "public, max-age=31536000, immutable"
     : "private, no-store";
