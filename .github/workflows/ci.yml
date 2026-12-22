@@ -208,8 +208,8 @@ jobs:
         working-directory: edge
         run: |
           bun install --frozen-lockfile
-          cli=$(bun -e 'import { createRequire } from "node:module"; const r = createRequire(import.meta.resolve("@anomaly/tear-browser")); console.log(r.resolve("playwright-core/cli.js"));')
-          bun "$cli" install --only-shell chromium
+          cli=$(bun -e 'import { createRequire } from "node:module"; import { dirname, join } from "node:path"; const r = createRequire(import.meta.resolve("@anomaly/tear-browser")); console.log(join(dirname(r.resolve("playwright-core/package.json")), "cli.js"));')
+          bun "$cli" install chromium-headless-shell
           bun run test:tear:browser
       - uses: actions/upload-artifact@v4.6.2
         if: always() && matrix.shard == 1
