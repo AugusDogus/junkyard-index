@@ -4,7 +4,14 @@ import { ExperimentId, ExperimentVariant } from "./experiments.ts";
 const VitalMetric = Schema.Literals(["LCP", "CLS", "INP", "FCP", "TTFB"]);
 const VitalRating = Schema.Literals(["good", "needs-improvement", "poor"]);
 const ViewerKind = Schema.Literals(["guest", "free", "lite", "full", "unconfirmed"]);
-const AlertSurface = Schema.Literals(["search_zero", "search_thin", "model_page", "yard_page"]);
+
+const AlertSurface = Schema.Literals([
+  "search_zero",
+  "search_thin",
+  "model_page",
+  "yard_page",
+  "yard_header",
+]);
 
 const count = Schema.Natural;
 
@@ -96,7 +103,9 @@ export const BuyerEvent = Schema.Union([
         "search_thin",
         "model_page",
         "yard_page",
+        "yard_header",
         "search_upgrade",
+        "search_filters",
       ]),
       tier: Schema.Literals(["free", "lite", "full"]),
       interval: Schema.optionalKey(Schema.Literals(["monthly", "annual"])),
@@ -106,6 +115,7 @@ export const BuyerEvent = Schema.Union([
         "bottom_search",
         "inline_alert",
         "upgrade_card",
+        "locked_filter",
       ]),
       ...ExperimentMeta,
     }),

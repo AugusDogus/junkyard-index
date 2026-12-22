@@ -445,6 +445,28 @@ function renderContextualAlertAsideHtml(input: {
   );
 }
 
+function renderYardHeaderAlertHtml(input: {
+  readonly subject: string;
+  readonly hasSession: boolean;
+}): string {
+  const subject = input.subject.trim();
+  const trialHref = trialSignupHref(input.hasSession);
+
+  const label = subject
+    ? `Get ${subject} arrival alerts for this yard (7-day free trial)`
+    : "Get arrival alerts for this yard (7-day free trial)";
+
+  return (
+    '<p class="mt-2 text-sm">' +
+    '<a href="' +
+    escapeHtml(trialHref) +
+    '" class="board-step text-ink hover:text-signal inline-flex min-h-11 items-center font-medium underline underline-offset-4" data-exp-cta="inline_alert_cta_v1" data-exp-surface="yard_header" data-cro-action="start_trial" data-cro-surface="yard_header" data-pricing-source="yard_header" data-pricing-location="inline_alert" data-pricing-tier="full">' +
+    escapeHtml(label) +
+    "</a>" +
+    "</p>"
+  );
+}
+
 function renderPricingGeoProofHtml(catalog: GeoProofCatalog | null, geo: EdgeGeo): string {
   const local =
     catalog && geo.region
@@ -493,5 +515,6 @@ export const Experiments = {
   indefiniteArticle,
   trialSignupHref,
   renderContextualAlertAsideHtml,
+  renderYardHeaderAlertHtml,
   renderPricingGeoProofHtml,
 } as const;

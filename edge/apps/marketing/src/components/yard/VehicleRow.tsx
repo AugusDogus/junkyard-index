@@ -111,7 +111,18 @@ export function VehicleRow({
         <div className="min-w-0">
           <div className="flex items-start gap-3">
             <h3 className="min-w-0 flex-1 text-[1.0625rem] leading-snug font-medium tracking-[-0.01em]">
-              {title}
+              {url ? (
+                <a
+                  href={url}
+                  target="_blank"
+                  rel="noopener noreferrer nofollow"
+                  className="board-step hover:text-signal underline-offset-4 hover:underline"
+                >
+                  {title}
+                </a>
+              ) : (
+                title
+              )}
             </h3>
             {badgesUntil !== null &&
               v.addedBy !== "first-seen" &&

@@ -175,12 +175,27 @@ export function SearchFilters({
       <ul aria-label="Filters included with Lite">
         {lockedFacets.map((facet) => (
           <li key={facet}>
-            <Lock aria-hidden="true" />
-            {facet}
+            <a
+              href="/pricing"
+              className="guest-filters-locked-chip"
+              aria-label={`Unlock ${facet} filter with Lite`}
+              data-pricing-source="search_filters"
+              data-pricing-location="locked_filter"
+              data-pricing-tier="lite"
+            >
+              <Lock aria-hidden="true" />
+              {facet}
+            </a>
           </li>
         ))}
       </ul>
-      <a href="/pricing" className="guest-filters-unlock">
+      <a
+        href="/pricing"
+        className="guest-filters-unlock"
+        data-pricing-source="search_filters"
+        data-pricing-location="locked_filter"
+        data-pricing-tier="lite"
+      >
         Unlock with Lite
         <ArrowRight aria-hidden="true" />
       </a>
