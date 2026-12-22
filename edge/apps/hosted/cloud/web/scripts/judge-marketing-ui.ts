@@ -496,6 +496,79 @@ const CASES: readonly MarketingStateCase[] = [
     theme: "dark",
     viewport: { width: 360, height: 800 },
   },
+  {
+    id: "mkt-pro-mobile-dark",
+    label: "/pro · Mobile 360px Dark",
+    path: "/pro",
+    theme: "dark",
+    viewport: { width: 360, height: 800 },
+    prepare: async (page) => {
+      await page.locator("form").first().scrollIntoViewIfNeeded();
+      await page.waitForTimeout(150);
+    },
+    check: async (page) => {
+      const formErrors = await page.evaluate(() => {
+        const errors: string[] = [];
+        const form = document.querySelector<HTMLElement>("main form");
+
+        if (!form) return ["/pro missing Pro waitlist form"];
+
+        const formRect = form.getBoundingClientRect();
+
+        if (formRect.right > window.innerWidth + 1) {
+          errors.push(
+            `/pro form overflows viewport: right=${Math.round(formRect.right)} > ${window.innerWidth}`,
+          );
+        }
+
+        for (const el of form.querySelectorAll<HTMLElement>(
+          'input:not([type="hidden"]), button, [role="combobox"]',
+        )) {
+          const rect = el.getBoundingClientRect();
+
+          if (rect.width < 1 || rect.height < 1) continue;
+
+          if (rect.right > formRect.right + 1 || rect.right > window.innerWidth + 1) {
+            errors.push(
+              `/pro control overflows form (${el.id || el.tagName}): right=${Math.round(rect.right)} > formRight=${Math.round(formRect.right)}`,
+            );
+          }
+        }
+
+        return errors;
+      });
+
+      const featureTrigger = page.locator("#pro-feature");
+      await featureTrigger.click();
+      await page.waitForTimeout(200);
+
+      const popupErrors = await page.evaluate(() => {
+        const popup = document.querySelector<HTMLElement>('[data-slot="select-content"]');
+
+        if (!popup) return ["/pro #pro-feature select popup did not open"];
+
+        const rect = popup.getBoundingClientRect();
+        const errors: string[] = [];
+
+        if (rect.left < -1 || rect.right > window.innerWidth + 1) {
+          errors.push(
+            `/pro select popup overflows viewport: left=${Math.round(rect.left)} right=${Math.round(rect.right)} vw=${window.innerWidth}`,
+          );
+        }
+
+        if (window.innerWidth > 360) {
+          errors.push(`/pro select popup expanded layout viewport to ${window.innerWidth}px`);
+        }
+
+        return errors;
+      });
+
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(150);
+
+      return [...formErrors, ...popupErrors];
+    },
+  },
 ];
 
 function resolveStaticFile(pathname: string): string | null {
