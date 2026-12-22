@@ -193,16 +193,19 @@ export function GuestSearch({
     };
   }, [router]);
 
+  const latestRoute = useRef({ search, params, location });
+  latestRoute.current = { search, params, location };
+
   if (knownQuery.current !== query) {
     knownQuery.current = query;
     setInput(query);
   }
 
-  function hrefFor(next: SearchUrl) {
+  function hrefFor(next: SearchUrl, base = latestRoute.current) {
     const newParams = SearchUrl.update(
-      params,
+      base.params,
       next,
-      SearchUrl.facets.filter((key) => next.facets?.[key] === search.facets?.[key]),
+      SearchUrl.facets.filter((key) => next.facets?.[key] === base.search.facets?.[key]),
     );
 
     const searchString = newParams.toString();
@@ -210,19 +213,36 @@ export function GuestSearch({
     return (
       "/search" +
       (searchString ? "?" + searchString : "") +
-      (location.hash ? "#" + location.hash : "")
+      (base.location.hash ? "#" + base.location.hash : "")
     );
   }
 
+  function applyPendingInput(next: SearchUrl, hadPendingTyping: boolean): SearchUrl {
+    if (!hadPendingTyping || next.query !== search.query || next.expression) return next;
+    const merged = { ...next };
+
+    if (input) merged.query = input;
+    else {
+      delete merged.query;
+      delete merged.expression;
+    }
+
+    return merged;
+  }
+
   function change(next: SearchUrl) {
+    const hadPendingTyping = timer.current !== null;
     stopTyping();
     draft.current = null;
-    void router.navigate({ href: hrefFor(next), resetScroll: false });
+    const merged = applyPendingInput(next, hadPendingTyping);
+    knownQuery.current = merged.query ?? "";
+    void router.navigate({ href: hrefFor(merged), resetScroll: false });
   }
 
   function commit(text: string, submit: boolean) {
     stopTyping();
-    const next = { ...search };
+    const base = latestRoute.current;
+    const next = { ...base.search };
 
     if (text) next.query = text;
     else {
@@ -230,15 +250,16 @@ export function GuestSearch({
       delete next.expression;
     }
 
-    const href = hrefFor(next);
+    const href = hrefFor(next, base);
 
-    if (submit && draft.current && draft.current !== location.href && draft.current !== href) {
+    if (submit && draft.current && draft.current !== base.location.href && draft.current !== href) {
       // TanStack batches consecutive writes. Commit the restored entry before pushing the submitted search.
       router.history.replace(draft.current);
       router.history.flush();
     }
 
     if (submit) draft.current = null;
+    knownQuery.current = next.query ?? "";
     void router.navigate({ href, replace: !submit, resetScroll: false });
   }
 
@@ -313,7 +334,8 @@ export function GuestSearch({
   const looksLikeBoolean = /\b(?:AND|OR|NOT)\b/u.test(trimmedInput);
 
   function clearFilters() {
-    const next = { ...search };
+    const hadPendingTyping = timer.current !== null;
+    const next = applyPendingInput({ ...search }, hadPendingTyping);
     delete next.yardTypes;
     delete next.arrivalWindow;
     delete next.radius;
@@ -323,6 +345,7 @@ export function GuestSearch({
     delete next.facets;
     stopTyping();
     draft.current = null;
+    knownQuery.current = next.query ?? "";
     const clearParams = SearchUrl.update(params, next);
     void router.navigate({
       href: "/search" + (clearParams.size ? "?" + clearParams : ""),
@@ -577,9 +600,14 @@ export function GuestSearch({
           }
           includeAll={() => change({ ...search, yardTypes: [] })}
           clear={() => {
+            const hadPendingTyping = timer.current !== null;
+            stopTyping();
+            draft.current = null;
+            const activeQuery = hadPendingTyping ? input : query;
             const next: SearchUrl = { yardTypes };
 
-            if (query) next.query = query;
+            if (activeQuery) next.query = activeQuery;
+            knownQuery.current = activeQuery;
             void router.navigate({ href: SearchUrl.format("/search", next), resetScroll: false });
           }}
         />

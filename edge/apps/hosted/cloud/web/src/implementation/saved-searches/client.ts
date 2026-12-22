@@ -18,13 +18,22 @@ export type SavedSearchLoad =
 
 let cachedSaved: { readonly value: SavedSearchState; readonly at: number } | null = null;
 let inflightSaved: Promise<SavedSearchLoad> | null = null;
+let cacheGeneration = 0;
 
-function setCachedSaved(value: SavedSearchState) {
+function setCachedSaved(value: SavedSearchState, generation = cacheGeneration) {
   if (!("document" in globalThis)) return;
+
+  if (generation !== cacheGeneration) return;
   cachedSaved = { value, at: Date.now() };
 }
 
-function readCachedSaved(): SavedSearchLoad | null {
+export function invalidateSavedSearchesCache() {
+  cacheGeneration += 1;
+  cachedSaved = null;
+  inflightSaved = null;
+}
+
+export function readCachedSaved(): SavedSearchLoad | null {
   if (!("document" in globalThis)) return null;
 
   if (!cachedSaved || Date.now() - cachedSaved.at > CACHE_TTL_MS) return null;
@@ -84,16 +93,21 @@ function request(init: RequestInit) {
   });
 }
 
-async function fetchSavedSearchesClient(force = false): Promise<SavedSearchLoad> {
+export async function fetchSavedSearchesClient(force = false): Promise<SavedSearchLoad> {
   if (!force) {
     const warm = readCachedSaved();
 
     if (warm) return warm;
 
     if (inflightSaved) return inflightSaved;
+  } else {
+    cacheGeneration += 1;
   }
 
-  const run = (async (): Promise<SavedSearchLoad> => {
+  const generation = cacheGeneration;
+  let run: Promise<SavedSearchLoad> | null = null;
+
+  run = (async (): Promise<SavedSearchLoad> => {
     const read = request({}).pipe(
       Effect.flatMap((body) =>
         Schema.decodeUnknownEffect(SavedSearchState)(body).pipe(
@@ -109,16 +123,18 @@ async function fetchSavedSearchesClient(force = false): Promise<SavedSearchLoad>
       const result = await Effect.runPromise(Effect.result(read));
 
       if (Result.isSuccess(result)) {
-        setCachedSaved(result.success);
+        setCachedSaved(result.success, generation);
 
         return { kind: "ready", value: result.success };
       }
 
-      if (result.failure.status === 401) cachedSaved = null;
+      if (result.failure.status === 401 && generation === cacheGeneration) {
+        invalidateSavedSearchesCache();
+      }
 
       return { kind: "failure", failure: result.failure };
     } finally {
-      inflightSaved = null;
+      if (inflightSaved === run) inflightSaved = null;
     }
   })();
 
@@ -170,6 +186,7 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
     }
 
     const controller = new AbortController();
+    const generation = cacheGeneration;
 
     const read = request({ signal: controller.signal }).pipe(
       Effect.flatMap((body) =>
@@ -186,9 +203,13 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
       if (controller.signal.aborted) return;
 
       if (Result.isSuccess(result)) {
-        setCachedSaved(result.success);
+        setCachedSaved(result.success, generation);
         setLoad({ kind: "ready", value: result.success });
       } else {
+        if (result.failure.status === 401 && generation === cacheGeneration) {
+          invalidateSavedSearchesCache();
+        }
+
         setLoad({ kind: "failure", failure: result.failure });
       }
     });
@@ -197,7 +218,7 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
   }, [enabled, version, initialLoad]);
 
   function refresh() {
-    cachedSaved = null;
+    invalidateSavedSearchesCache();
     setLoad((current) => (current.kind === "ready" ? current : { kind: "loading" }));
     setVersion((v) => v + 1);
   }
