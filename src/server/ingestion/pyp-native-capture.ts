@@ -96,7 +96,7 @@ export function collectPypNative(
       }
       directory = ref;
     } else {
-      if (!directory || pages.length >= 30) {
+      if (!directory || pages.length >= 100) {
         incomplete = true;
         return;
       }

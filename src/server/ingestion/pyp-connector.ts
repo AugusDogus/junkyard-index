@@ -1,58 +1,50 @@
-import { ingestionValidation } from "./ingestion-validation";
-import { pypYard, type OnYards } from "./yard-metadata";
 import { Effect, Scope } from "effect";
-import type { Location } from "~/lib/types";
-import type { PypFilterResponse } from "./pyp-api";
-import { transformPypVehicle } from "./pyp-transform";
-import type { CanonicalVehicle } from "./types";
-import { PypSessionError } from "./errors";
 import type { ConnectorChunkResult } from "./connector-chunk";
 import type { PypActiveCursor, PypStoreCursor } from "./durable-cursor";
-import { acquireDirectPypSession } from "./pyp-direct-session";
+import { PypSessionError } from "./errors";
+import { ingestionValidation } from "./ingestion-validation";
+import { PausedChunkWait } from "./paused-chunk-wait";
+import {
+  ProviderNotReadyDeferred,
+  type DeferralCooldown,
+} from "./provider-chunk-clock";
+import type { PypInventoryPage, PypLocation } from "./pyp-api";
+import {
+  acquireDirectPypSession,
+  PypHttpStatusError,
+} from "./pyp-direct-session";
+import { transformPypVehicle } from "./pyp-transform";
+import type { CanonicalVehicle } from "./types";
+import { pypYard, type OnYards } from "./yard-metadata";
 
-const PAGE_SIZE = 500;
+const DEFAULT_PAGE_CONCURRENCY = 4;
+const PYP_DEFERRAL_COOLDOWN: DeferralCooldown = {
+  delayMs: 5 * 60_000,
+  doubling: true,
+  limitMs: 60 * 60_000,
+};
 
 export type PypStreamResult = ConnectorChunkResult<"pyp", PypStoreCursor>;
 
 function processPage(
-  data: PypFilterResponse,
-  pageNumber: number,
-  locationMap: Map<string, Location>,
+  page: PypInventoryPage,
+  locationMap: ReadonlyMap<string, PypLocation>,
 ): {
-  vehicleCount: number;
-  canonical: CanonicalVehicle[];
-  isLastPage: boolean;
-  apiError: string | null;
+  readonly vehicleCount: number;
+  readonly canonical: CanonicalVehicle[];
 } {
-  if (!data.Success) {
-    return {
-      vehicleCount: 0,
-      canonical: [],
-      isLastPage: true,
-      apiError: `PYP Filter API error on page ${pageNumber}: ${data.Errors.join(", ")}`,
-    };
-  }
-
-  const pageVehicles = data.ResponseData?.Vehicles ?? [];
-  if (pageVehicles.length === 0) {
-    return { vehicleCount: 0, canonical: [], isLastPage: true, apiError: null };
-  }
-
   const canonical: CanonicalVehicle[] = [];
-  for (const v of pageVehicles) {
-    const c = transformPypVehicle(v, locationMap);
-    if (c) canonical.push(c);
+  for (const card of page.vehicles) {
+    const transformed = transformPypVehicle(card, locationMap);
+    if (transformed) canonical.push(transformed);
   }
-
   return {
-    vehicleCount: pageVehicles.length,
+    vehicleCount: page.vehicles.length,
     canonical,
-    isLastPage: pageVehicles.length < PAGE_SIZE,
-    apiError: null,
   };
 }
 
-function assertMinLocations(locations: Location[]) {
+function assertMinLocations(locations: readonly PypLocation[]) {
   if (locations.length < 20) {
     throw new Error(
       `PYP returned only ${locations.length} locations (expected 20+). ` +
@@ -61,7 +53,7 @@ function assertMinLocations(locations: Location[]) {
   }
 }
 
-function orderedStoreCodes(locations: Location[]): string[] {
+function orderedStoreCodes(locations: readonly PypLocation[]): string[] {
   const codes = locations.map((location) => location.locationCode).sort();
   if (new Set(codes).size !== codes.length) {
     throw new Error("PYP location list contains duplicate store codes");
@@ -81,6 +73,19 @@ function assertSameStores(expected: string[] | null, actual: string[]) {
   }
 }
 
+function deferrableHttpError(
+  error: PypSessionError,
+): PypHttpStatusError | null {
+  if (!(error.cause instanceof PypHttpStatusError)) return null;
+  if (
+    error.cause.status === 429 ||
+    (error.cause.status === 403 && error.cause.challenge)
+  ) {
+    return error.cause;
+  }
+  return null;
+}
+
 // Freeze the store list in the cursor so a changing directory cannot silently
 // skip a yard while a run moves between durable workflow chunks.
 export function streamPypInventory<E, R>(options: {
@@ -88,9 +93,33 @@ export function streamPypInventory<E, R>(options: {
   onYards?: OnYards;
   cursor: PypStoreCursor;
   maxPages?: number;
-}): Effect.Effect<PypStreamResult, PypSessionError | E, Scope.Scope | R> {
+  concurrency?: number;
+}): Effect.Effect<
+  PypStreamResult,
+  PypSessionError | ProviderNotReadyDeferred | E,
+  Scope.Scope | R
+> {
   return Effect.gen(function* () {
-    const session = yield* acquireDirectPypSession();
+    const session = yield* acquireDirectPypSession().pipe(
+      Effect.mapError((error): PypSessionError | ProviderNotReadyDeferred => {
+        const httpError = deferrableHttpError(error);
+        if (httpError) {
+          return new ProviderNotReadyDeferred({
+            provider: "PYP",
+            detail: httpError.message,
+            cooldown: {
+              ...PYP_DEFERRAL_COOLDOWN,
+              delayMs: Math.max(
+                PYP_DEFERRAL_COOLDOWN.delayMs,
+                httpError.retryAfterMs ?? 0,
+              ),
+            },
+          });
+        }
+        return error;
+      }),
+    );
+
     const storeCodes = yield* ingestionValidation({
       try: () => {
         assertMinLocations(session.locations);
@@ -115,9 +144,14 @@ export function streamPypInventory<E, R>(options: {
     let pagesProcessed = 0;
     const errors: string[] = [];
     const maxPages = Math.max(1, options.maxPages ?? Number.MAX_SAFE_INTEGER);
+    const concurrency = Math.max(
+      1,
+      Math.floor(options.concurrency ?? DEFAULT_PAGE_CONCURRENCY),
+    );
+    let deferredEarly = false;
 
     yield* Effect.logInfo(
-      `[PYP] Streaming inventory from ${storeCodes.length} stores via zero-based per-store JSON pages`,
+      `[PYP] Streaming inventory from ${storeCodes.length} stores via /yard-inventory HTML pages (concurrency=${concurrency})`,
     );
 
     while (cursor.storeIndex < storeCodes.length && pagesProcessed < maxPages) {
@@ -131,69 +165,120 @@ export function streamPypInventory<E, R>(options: {
         );
       }
 
-      const pageNumber: number = cursor.page;
-      const fetchResult = yield* session
-        .fetchFilterPage(storeCode, pageNumber, PAGE_SIZE)
-        .pipe(
-          Effect.map((data) => ({ ok: true as const, data })),
-          Effect.catchAll((error) =>
-            Effect.succeed({ ok: false as const, error }),
-          ),
-        );
-      if (!fetchResult.ok) {
-        const message = `PYP store ${storeCode} page ${pageNumber}: ${fetchResult.error.message}. No checkpoint advanced; inspect PYP access from this runtime.`;
-        yield* Effect.logError(message);
-        errors.push(message);
-        break;
-      }
-
-      const data = fetchResult.data;
-      if (!data.Success) {
-        errors.push(
-          `PYP store ${storeCode} page ${pageNumber}: ${data.Errors.join(", ")}`,
-        );
-        break;
-      }
-      const request = data.ResponseData.Request;
-      const mismatchedVehicle = data.ResponseData.Vehicles.find(
-        (vehicle) => vehicle.YardCode !== storeCode,
-      );
-      if (
-        request.PageNumber !== pageNumber + 1 ||
-        request.PageSize !== PAGE_SIZE ||
-        request.YardCode.length !== 1 ||
-        request.YardCode[0] !== storeCode ||
-        mismatchedVehicle !== undefined
-      ) {
-        errors.push(
-          `PYP store ${storeCode} page ${pageNumber}: response does not match the request. Expected yard ${storeCode}, echoed page ${pageNumber + 1}, size ${PAGE_SIZE}; got yards ${request.YardCode.join(",")}, page ${request.PageNumber}, size ${request.PageSize}, first unexpected vehicle yard ${mismatchedVehicle?.YardCode ?? "none"}. No checkpoint advanced; inspect the PYP API contract.`,
-        );
-        break;
-      }
-
-      const result = processPage(data, pageNumber, locationMap);
-      if (result.apiError) {
-        errors.push(`PYP store ${storeCode}: ${result.apiError}`);
-        break;
-      }
-      if (result.canonical.length > 0) {
-        yield* options.onBatch(result.canonical);
-      }
-      count += result.canonical.length;
-      pagesProcessed++;
-      yield* Effect.logInfo(
-        `[PYP] Store ${storeCode} page ${pageNumber}: ${result.vehicleCount} vehicles fetched, ${result.canonical.length} transformed (${count} this chunk)`,
+      const remainingPages = maxPages - pagesProcessed;
+      // Always probe page 0 alone so empty or single-page yards never issue
+      // speculative follow-up requests.
+      const windowSize =
+        cursor.page === 0 ? 1 : Math.min(concurrency, remainingPages);
+      const startPage = cursor.page;
+      const requestedPages = Array.from(
+        { length: windowSize },
+        (_, offset) => startPage + offset,
       );
 
-      cursor = result.isLastPage
-        ? { ...cursor, storeIndex: cursor.storeIndex + 1, page: 0 }
-        : { ...cursor, page: pageNumber + 1 };
+      const results = yield* Effect.forEach(
+        requestedPages,
+        (pageNumber) =>
+          session.fetchInventoryPage(storeCode, pageNumber).pipe(Effect.either),
+        { concurrency: windowSize },
+      );
+
+      let stopChunk = false;
+      for (let index = 0; index < results.length; index++) {
+        const expectedPage = startPage + index;
+        const outcome = results[index];
+        if (!outcome) break;
+
+        if (outcome._tag === "Left") {
+          const httpError = deferrableHttpError(outcome.left);
+          if (httpError) {
+            const detail = `PYP store ${storeCode} page ${expectedPage}: ${httpError.message}.`;
+            const retryAfterMs = httpError.retryAfterMs ?? 0;
+            if (pagesProcessed > 0) {
+              yield* PausedChunkWait.record({
+                message: detail,
+                cooldown: {
+                  ...PYP_DEFERRAL_COOLDOWN,
+                  retryAfterMs,
+                },
+              });
+              deferredEarly = true;
+              stopChunk = true;
+              break;
+            }
+            return yield* Effect.fail(
+              new ProviderNotReadyDeferred({
+                provider: "PYP",
+                detail,
+                cooldown: {
+                  ...PYP_DEFERRAL_COOLDOWN,
+                  delayMs: Math.max(
+                    PYP_DEFERRAL_COOLDOWN.delayMs,
+                    retryAfterMs,
+                  ),
+                },
+              }),
+            );
+          }
+
+          const message = `PYP store ${storeCode} page ${expectedPage}: ${outcome.left.message}. No checkpoint advanced; inspect PYP access from this runtime.`;
+          yield* Effect.logError(message);
+          errors.push(message);
+          stopChunk = true;
+          break;
+        }
+
+        const fetched = outcome.right;
+        if (fetched.kind === "not_found") {
+          const message = `PYP store ${storeCode} page ${expectedPage}: response returned HTTP 404 after previous page indicated more vehicles. No checkpoint advanced; inspect the PYP pagination contract.`;
+          yield* Effect.logError(message);
+          errors.push(message);
+          stopChunk = true;
+          break;
+        }
+
+        const page = fetched.page;
+        if (
+          page.storeCode !== storeCode ||
+          page.pageNumber !== expectedPage + 1
+        ) {
+          const message = `PYP store ${storeCode} page ${expectedPage}: response does not match the request. Expected store ${storeCode}, page ${expectedPage + 1}; got store ${page.storeCode}, page ${page.pageNumber}. No checkpoint advanced; inspect the PYP page contract.`;
+          yield* Effect.logError(message);
+          errors.push(message);
+          stopChunk = true;
+          break;
+        }
+
+        const result = processPage(page, locationMap);
+        if (result.canonical.length > 0) {
+          yield* options.onBatch(result.canonical);
+        }
+        count += result.canonical.length;
+        pagesProcessed++;
+        yield* Effect.logInfo(
+          `[PYP] Store ${storeCode} page ${expectedPage}: ${result.vehicleCount} vehicles fetched, ${result.canonical.length} transformed (${count} this chunk)`,
+        );
+
+        if (!page.hasNextPage) {
+          cursor = {
+            ...cursor,
+            storeIndex: cursor.storeIndex + 1,
+            page: 0,
+          };
+          // Discard any speculative trailing pages fetched past the store's final page.
+          break;
+        }
+
+        cursor = { ...cursor, page: expectedPage + 1 };
+      }
+
+      if (stopChunk) break;
     }
 
     const status =
       errors.length > 0
         ? "failed"
-        : cursor.storeIndex === storeCodes.length
+        : !deferredEarly && cursor.storeIndex === storeCodes.length
           ? "complete"
           : "paused";
     yield* Effect.logInfo(
