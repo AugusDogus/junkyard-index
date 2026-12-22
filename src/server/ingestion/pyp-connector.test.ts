@@ -222,6 +222,73 @@ test("fails closed when a promised next page returns HTTP 404", async () => {
   expect(result.errors[0]).toContain("HTTP 404");
 });
 
+test("completes a store cleanly when an exact multiple-of-10 final page links to an HTTP 404 next page", async () => {
+  const fullPageCards = (storeCode: string, page: number) =>
+    Array.from({ length: 10 }, (_, idx) =>
+      makeCard(storeCode, page * 10 + idx),
+    );
+  const fetchPage = mock((storeCode: string, page: number) => {
+    if (storeCode === "1265") {
+      if (page === 0 || page === 1) {
+        return Effect.succeed(
+          pageResult(storeCode, page, fullPageCards(storeCode, page), true),
+        );
+      }
+      return Effect.succeed<PypPageFetchResult>({
+        kind: "not_found",
+        storeCode,
+        pageNumber: page,
+      });
+    }
+    return Effect.succeed(pageResult(storeCode, page, [], false));
+  });
+  useSession(fetchPage);
+  const batches: number[] = [];
+  const result = await Effect.runPromise(
+    streamPypInventory({
+      cursor: initialCursor,
+      maxPages: 30,
+      concurrency: 4,
+      onBatch: (vehicles) =>
+        Effect.sync(() => {
+          batches.push(vehicles.length);
+        }),
+    }).pipe(Effect.scoped),
+  );
+
+  expect(result.status).toBe("complete");
+  expect(result.errors).toEqual([]);
+  expect(result.count).toBe(20);
+  expect(result.cursor).toMatchObject({ storeIndex: 20, page: 0 });
+  expect(batches).toEqual([10, 10]);
+});
+
+test("completes a store cleanly when resuming a chunk at an exact multiple-of-10 trailing HTTP 404", async () => {
+  const fetchPage = mock((storeCode: string, page: number) => {
+    if (storeCode === "1265" && page >= 104) {
+      return Effect.succeed<PypPageFetchResult>({
+        kind: "not_found",
+        storeCode,
+        pageNumber: page,
+      });
+    }
+    return Effect.succeed(pageResult(storeCode, page, [], false));
+  });
+  useSession(fetchPage);
+  const result = await Effect.runPromise(
+    streamPypInventory({
+      cursor: { source: "pyp", storeCodes, storeIndex: 0, page: 104 },
+      maxPages: 30,
+      concurrency: 4,
+      onBatch: () => Effect.void,
+    }).pipe(Effect.scoped),
+  );
+
+  expect(result.status).toBe("complete");
+  expect(result.errors).toEqual([]);
+  expect(result.cursor).toMatchObject({ storeIndex: 20, page: 0 });
+});
+
 test("keeps the cursor on a non-deferrable direct HTTP failure", async () => {
   const fetchPage = mock((_storeCode: string, _page: number) =>
     Effect.fail(

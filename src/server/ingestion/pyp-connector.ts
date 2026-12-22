@@ -18,6 +18,7 @@ import type { CanonicalVehicle } from "./types";
 import { pypYard, type OnYards } from "./yard-metadata";
 
 const DEFAULT_PAGE_CONCURRENCY = 4;
+const PYP_PAGE_SIZE = 10;
 const PYP_DEFERRAL_COOLDOWN: DeferralCooldown = {
   delayMs: 5 * 60_000,
   doubling: true,
@@ -149,6 +150,8 @@ export function streamPypInventory<E, R>(options: {
       Math.floor(options.concurrency ?? DEFAULT_PAGE_CONCURRENCY),
     );
     let deferredEarly = false;
+    let lastStoreCode: string | null = null;
+    let lastPageVehicleCount: number | null = null;
 
     yield* Effect.logInfo(
       `[PYP] Streaming inventory from ${storeCodes.length} stores via /yard-inventory HTML pages (concurrency=${concurrency})`,
@@ -163,6 +166,10 @@ export function streamPypInventory<E, R>(options: {
             cause: new Error(`PYP store index ${cursor.storeIndex} is missing`),
           }),
         );
+      }
+      if (storeCode !== lastStoreCode) {
+        lastStoreCode = storeCode;
+        lastPageVehicleCount = null;
       }
 
       const remainingPages = maxPages - pagesProcessed;
@@ -230,6 +237,28 @@ export function streamPypInventory<E, R>(options: {
 
         const fetched = outcome.right;
         if (fetched.kind === "not_found") {
+          // PYP's Laravel pagination emits data-next-page on full 10-card final pages
+          // when a yard's total inventory is an exact multiple of 10 (e.g. store 1215
+          // Memphis with 1,040 vehicles: page 104 has 10 cards + data-next-page, and
+          // page 105 returns HTTP 404). Complete the store cleanly after a full-page
+          // boundary (or when resuming a chunk at expectedPage > 0), while failing
+          // closed on page 0 or after a partial (<10 card) page.
+          if (
+            expectedPage > 0 &&
+            (lastPageVehicleCount === null ||
+              lastPageVehicleCount >= PYP_PAGE_SIZE)
+          ) {
+            yield* Effect.logInfo(
+              `[PYP] Store ${storeCode} page ${expectedPage} returned HTTP 404 after full page boundary; completing store`,
+            );
+            cursor = {
+              ...cursor,
+              storeIndex: cursor.storeIndex + 1,
+              page: 0,
+            };
+            lastPageVehicleCount = null;
+            break;
+          }
           const message = `PYP store ${storeCode} page ${expectedPage}: response returned HTTP 404 after previous page indicated more vehicles. No checkpoint advanced; inspect the PYP pagination contract.`;
           yield* Effect.logError(message);
           errors.push(message);
@@ -255,6 +284,7 @@ export function streamPypInventory<E, R>(options: {
         }
         count += result.canonical.length;
         pagesProcessed++;
+        lastPageVehicleCount = result.vehicleCount;
         yield* Effect.logInfo(
           `[PYP] Store ${storeCode} page ${expectedPage}: ${result.vehicleCount} vehicles fetched, ${result.canonical.length} transformed (${count} this chunk)`,
         );
@@ -265,6 +295,7 @@ export function streamPypInventory<E, R>(options: {
             storeIndex: cursor.storeIndex + 1,
             page: 0,
           };
+          lastPageVehicleCount = null;
           // Discard any speculative trailing pages fetched past the store's final page.
           break;
         }
