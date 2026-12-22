@@ -7,10 +7,29 @@ import {
   type DeliveryPreference,
 } from "@junkyard-index/hosted-cloud-web/bounties";
 import { Badge } from "@junkyard-index/marketing/ui/badge";
+import { Button } from "@junkyard-index/marketing/ui/button";
+import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@junkyard-index/marketing/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@junkyard-index/marketing/ui/select";
 import {
   ArrowUpRight,
   Camera,
   CheckCircle2,
+  Loader2,
   MapPin,
   Package,
   Plus,
@@ -34,6 +53,9 @@ import "./bounties.css";
 
 interface Prefill {
   readonly openNew: boolean;
+  readonly openPuller: boolean;
+  readonly highlightBountyId: string;
+  readonly initialQuery: string;
   readonly year: string;
   readonly make: string;
   readonly model: string;
@@ -95,6 +117,24 @@ const US_STATES = [
   "WY",
 ] as const;
 
+const STATE_FILTER_ITEMS = [
+  { value: "", label: "All states" },
+  ...US_STATES.map((abbr) => ({ value: abbr, label: abbr })),
+];
+
+const RADIUS_ITEMS = [
+  { value: "25", label: "25 mi" },
+  { value: "50", label: "50 mi" },
+  { value: "100", label: "100 mi" },
+  { value: "250", label: "250 mi" },
+] as const;
+
+const DELIVERY_ITEMS = [
+  { value: "ship_to_me", label: "Ship to me" },
+  { value: "local_pickup", label: "Local pickup" },
+  { value: "either", label: "Shipping or local pickup" },
+] as const;
+
 function parseDollarsToCents(raw: string): number {
   const num = Number(raw);
 
@@ -113,13 +153,17 @@ function searchHrefFor(bounty: BountySummary): string {
   return "/search?" + params.toString();
 }
 
-function PostBountyPanel({
+function PostBountyDialog({
+  open,
+  onOpenChange,
+  signedIn,
   prefill,
-  onCancel,
   onCreated,
 }: {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly signedIn: boolean;
   readonly prefill: Prefill;
-  readonly onCancel: () => void;
   readonly onCreated: () => Promise<void>;
 }) {
   const [partName, setPartName] = useState("");
@@ -180,241 +224,285 @@ function PostBountyPanel({
   };
 
   return (
-    <form className="bounties-panel" onSubmit={submit}>
-      <div className="bounty-card-head">
-        <div>
-          <h2 className="text-lg font-semibold">Post a Parts-Puller Bounty</h2>
-          <p className="text-muted-foreground text-sm">
-            We automatically attach live matching donor vehicles from our 459-yard index so local
-            pullers can see exact yards and rows near them.
-          </p>
-        </div>
-        <button type="button" className="bounties-btn" onClick={onCancel}>
-          Close
-        </button>
-      </div>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Post a part bounty</DialogTitle>
+          <DialogDescription>
+            We automatically link matching donor cars across 459 yards so local pullers can see
+            exact yards and rows near them.
+          </DialogDescription>
+        </DialogHeader>
 
-      {error && <div className="bounty-alert bounty-alert-error mt-4">{error}</div>}
+        {!signedIn ? (
+          <div className="flex flex-col gap-4">
+            <p className="text-muted-foreground text-sm">
+              Sign in with your Junkyard Index account to publish a bounty and review offers from
+              local pullers.
+            </p>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+              <a
+                href="/auth/sign-in?returnTo=%2Fbounties%3Faction%3Dpost"
+                className="bounties-btn bounties-btn-primary"
+              >
+                Sign in to continue
+              </a>
+            </DialogFooter>
+          </div>
+        ) : (
+          <form onSubmit={submit} className="flex flex-col gap-4">
+            {error && <div className="bounty-alert bounty-alert-error">{error}</div>}
 
-      <div className="bounty-form-grid bounty-form-grid-2 mt-4">
-        <div className="bounty-field">
-          <label htmlFor="b-part">Specific part needed</label>
-          <input
-            id="b-part"
-            className="bounties-input"
-            required
-            minLength={3}
-            maxLength={200}
-            placeholder="e.g. Driver side adaptive LED headlight assembly"
-            value={partName}
-            onChange={(e) => setPartName(e.target.value)}
-          />
-        </div>
-        <div className="bounty-field">
-          <label htmlFor="b-partnum">OEM part number (optional)</label>
-          <input
-            id="b-partnum"
-            className="bounties-input"
-            maxLength={80}
-            placeholder="e.g. 63117419633"
-            value={partNumber}
-            onChange={(e) => setPartNumber(e.target.value)}
-          />
-        </div>
-      </div>
+            <div className="bounty-form-grid bounty-form-grid-2">
+              <div className="bounty-field">
+                <label htmlFor="b-part">Specific part needed</label>
+                <input
+                  id="b-part"
+                  className="bounties-input"
+                  required
+                  minLength={3}
+                  maxLength={200}
+                  placeholder="e.g. Driver side adaptive LED headlight assembly"
+                  value={partName}
+                  onChange={(e) => setPartName(e.target.value)}
+                />
+              </div>
+              <div className="bounty-field">
+                <label htmlFor="b-partnum">OEM part number (optional)</label>
+                <input
+                  id="b-partnum"
+                  className="bounties-input"
+                  maxLength={80}
+                  placeholder="e.g. 63117419633"
+                  value={partNumber}
+                  onChange={(e) => setPartNumber(e.target.value)}
+                />
+              </div>
+            </div>
 
-      <div className="bounty-form-grid bounty-form-grid-3 mt-4">
-        <div className="bounty-field">
-          <label htmlFor="b-make">Make</label>
-          <input
-            id="b-make"
-            className="bounties-input"
-            required
-            placeholder="e.g. BMW"
-            value={make}
-            onChange={(e) => setMake(e.target.value)}
-          />
-        </div>
-        <div className="bounty-field">
-          <label htmlFor="b-model">Model</label>
-          <input
-            id="b-model"
-            className="bounties-input"
-            required
-            placeholder="e.g. 330i"
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-          />
-        </div>
-        <div className="bounty-field">
-          <label htmlFor="b-trim">Trim (optional)</label>
-          <input
-            id="b-trim"
-            className="bounties-input"
-            placeholder="e.g. M Sport, King Ranch"
-            value={trim}
-            onChange={(e) => setTrim(e.target.value)}
-          />
-        </div>
-      </div>
+            <div className="bounty-form-grid bounty-form-grid-3">
+              <div className="bounty-field">
+                <label htmlFor="b-make">Make</label>
+                <input
+                  id="b-make"
+                  className="bounties-input"
+                  required
+                  placeholder="e.g. BMW"
+                  value={make}
+                  onChange={(e) => setMake(e.target.value)}
+                />
+              </div>
+              <div className="bounty-field">
+                <label htmlFor="b-model">Model</label>
+                <input
+                  id="b-model"
+                  className="bounties-input"
+                  required
+                  placeholder="e.g. 330i"
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                />
+              </div>
+              <div className="bounty-field">
+                <label htmlFor="b-trim">Trim (optional)</label>
+                <input
+                  id="b-trim"
+                  className="bounties-input"
+                  placeholder="e.g. M Sport, King Ranch"
+                  value={trim}
+                  onChange={(e) => setTrim(e.target.value)}
+                />
+              </div>
+            </div>
 
-      <div className="bounty-form-grid bounty-form-grid-3 mt-4">
-        <div className="bounty-field">
-          <label htmlFor="b-ymin">Start year</label>
-          <input
-            id="b-ymin"
-            type="number"
-            min={1950}
-            max={2030}
-            required
-            className="bounties-input"
-            value={yearMin}
-            onChange={(e) => setYearMin(e.target.value)}
-          />
-        </div>
-        <div className="bounty-field">
-          <label htmlFor="b-ymax">End year</label>
-          <input
-            id="b-ymax"
-            type="number"
-            min={1950}
-            max={2030}
-            required
-            className="bounties-input"
-            value={yearMax}
-            onChange={(e) => setYearMax(e.target.value)}
-          />
-        </div>
-        <div className="bounty-field">
-          <label htmlFor="b-zip">Destination ZIP</label>
-          <input
-            id="b-zip"
-            className="bounties-input"
-            required
-            pattern="[0-9]{5}"
-            maxLength={5}
-            placeholder="78701"
-            value={destinationZip}
-            onChange={(e) => setDestinationZip(e.target.value)}
-          />
-        </div>
-      </div>
+            <div className="bounty-form-grid bounty-form-grid-3">
+              <div className="bounty-field">
+                <label htmlFor="b-ymin">Start year</label>
+                <input
+                  id="b-ymin"
+                  type="number"
+                  min={1950}
+                  max={2030}
+                  required
+                  className="bounties-input"
+                  value={yearMin}
+                  onChange={(e) => setYearMin(e.target.value)}
+                />
+              </div>
+              <div className="bounty-field">
+                <label htmlFor="b-ymax">End year</label>
+                <input
+                  id="b-ymax"
+                  type="number"
+                  min={1950}
+                  max={2030}
+                  required
+                  className="bounties-input"
+                  value={yearMax}
+                  onChange={(e) => setYearMax(e.target.value)}
+                />
+              </div>
+              <div className="bounty-field">
+                <label htmlFor="b-zip">Destination ZIP</label>
+                <input
+                  id="b-zip"
+                  className="bounties-input"
+                  required
+                  pattern="[0-9]{5}"
+                  maxLength={5}
+                  placeholder="78701"
+                  value={destinationZip}
+                  onChange={(e) => setDestinationZip(e.target.value)}
+                />
+              </div>
+            </div>
 
-      <div className="bounty-form-grid bounty-form-grid-3 mt-4">
-        <div className="bounty-field">
-          <label htmlFor="b-offer">Part + pull bounty ($ USD)</label>
-          <input
-            id="b-offer"
-            type="number"
-            min={25}
-            max={5000}
-            step={5}
-            required
-            className="bounties-input"
-            value={bountyDollars}
-            onChange={(e) => setBountyDollars(e.target.value)}
-          />
-        </div>
-        <div className="bounty-field">
-          <label htmlFor="b-ship">Shipping budget ($ USD)</label>
-          <input
-            id="b-ship"
-            type="number"
-            min={0}
-            max={2000}
-            step={5}
-            required
-            className="bounties-input"
-            value={shippingDollars}
-            onChange={(e) => setShippingDollars(e.target.value)}
-          />
-        </div>
-        <div className="bounty-field">
-          <label htmlFor="b-deliv">Delivery</label>
-          <select
-            id="b-deliv"
-            className="bounties-select"
-            value={deliveryPreference}
-            onChange={(e) => {
-              const v = e.target.value;
+            <div className="bounty-form-grid bounty-form-grid-3">
+              <div className="bounty-field">
+                <label htmlFor="b-offer">Part + pull bounty ($ USD)</label>
+                <input
+                  id="b-offer"
+                  type="number"
+                  min={25}
+                  max={5000}
+                  step={5}
+                  required
+                  className="bounties-input"
+                  value={bountyDollars}
+                  onChange={(e) => setBountyDollars(e.target.value)}
+                />
+              </div>
+              <div className="bounty-field">
+                <label htmlFor="b-ship">Shipping budget ($ USD)</label>
+                <input
+                  id="b-ship"
+                  type="number"
+                  min={0}
+                  max={2000}
+                  step={5}
+                  required
+                  className="bounties-input"
+                  value={shippingDollars}
+                  onChange={(e) => setShippingDollars(e.target.value)}
+                />
+              </div>
+              <div className="bounty-field">
+                <label htmlFor="b-deliv">Delivery</label>
+                <Select
+                  items={DELIVERY_ITEMS}
+                  value={deliveryPreference}
+                  onValueChange={(value) => {
+                    if (value === "ship_to_me" || value === "local_pickup" || value === "either") {
+                      setDeliveryPreference(value);
+                    }
+                  }}
+                >
+                  <SelectTrigger id="b-deliv" className="h-9 w-full bg-background">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="start">
+                    <SelectGroup>
+                      {DELIVERY_ITEMS.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
 
-              if (v === "ship_to_me" || v === "local_pickup" || v === "either")
-                setDeliveryPreference(v);
-            }}
-          >
-            <option value="ship_to_me">Ship to me</option>
-            <option value="local_pickup">Local pickup</option>
-            <option value="either">Shipping or local pickup</option>
-          </select>
-        </div>
-      </div>
+            <div className="bounty-form-grid bounty-form-grid-2">
+              <div className="bounty-field">
+                <label htmlFor="b-vin">Reference donor VIN (optional)</label>
+                <input
+                  id="b-vin"
+                  className="bounties-input font-mono uppercase"
+                  maxLength={17}
+                  placeholder="17-character VIN if spotted in search"
+                  value={referenceVin}
+                  onChange={(e) => setReferenceVin(e.target.value)}
+                />
+              </div>
+              <div className="bounty-field">
+                <label htmlFor="b-yard">Preferred yard (optional)</label>
+                <input
+                  id="b-yard"
+                  className="bounties-input"
+                  maxLength={160}
+                  placeholder="e.g. Pick-n-Pull Austin"
+                  value={preferredYard}
+                  onChange={(e) => setPreferredYard(e.target.value)}
+                />
+              </div>
+            </div>
 
-      <div className="bounty-form-grid bounty-form-grid-2 mt-4">
-        <div className="bounty-field">
-          <label htmlFor="b-vin">Reference donor VIN (optional)</label>
-          <input
-            id="b-vin"
-            className="bounties-input font-mono uppercase"
-            maxLength={17}
-            placeholder="17-character VIN if spotted in search"
-            value={referenceVin}
-            onChange={(e) => setReferenceVin(e.target.value)}
-          />
-        </div>
-        <div className="bounty-field">
-          <label htmlFor="b-yard">Preferred yard (optional)</label>
-          <input
-            id="b-yard"
-            className="bounties-input"
-            maxLength={160}
-            placeholder="e.g. Pick-n-Pull Austin"
-            value={preferredYard}
-            onChange={(e) => setPreferredYard(e.target.value)}
-          />
-        </div>
-      </div>
+            <div className="bounty-field">
+              <label htmlFor="b-notes">Condition, connector, or color notes (optional)</label>
+              <textarea
+                id="b-notes"
+                rows={3}
+                maxLength={1500}
+                className="bounties-textarea"
+                placeholder="No broken mounting tabs, include ballast/harness pigtail if intact"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+              />
+            </div>
 
-      <div className="bounty-field mt-4">
-        <label htmlFor="b-notes">Condition, connector, or color notes (optional)</label>
-        <textarea
-          id="b-notes"
-          rows={3}
-          maxLength={1500}
-          className="bounties-textarea"
-          placeholder="No broken mounting tabs, include ballast/harness pigtail if intact"
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-        />
-      </div>
+            <div className="rounded-lg border border-border bg-muted p-3 text-xs leading-relaxed">
+              <strong>Fee breakdown (15% platform fee):</strong> Total{" "}
+              <span className="font-mono font-semibold tabular-nums">
+                {formatUsd(fees.buyerTotalCents)}
+              </span>{" "}
+              (Puller receives{" "}
+              <span className="font-mono font-semibold tabular-nums">
+                {formatUsd(fees.pullerPayoutCents)}
+              </span>{" "}
+              with shipping; platform fee{" "}
+              <span className="font-mono tabular-nums">{formatUsd(fees.platformFeeCents)}</span>).
+            </div>
 
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-muted p-3 text-sm">
-        <div>
-          <strong>Fee breakdown (15% platform fee):</strong> Total{" "}
-          <span className="font-mono font-semibold">{formatUsd(fees.buyerTotalCents)}</span> (Puller
-          receives{" "}
-          <span className="font-mono font-semibold">{formatUsd(fees.pullerPayoutCents)}</span> with
-          shipping; platform fee{" "}
-          <span className="font-mono">{formatUsd(fees.platformFeeCents)}</span>).
-        </div>
-        <button type="submit" disabled={pending} className="bounties-btn bounties-btn-primary">
-          {pending ? "Posting..." : "Publish Bounty"}
-        </button>
-      </div>
-    </form>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pending}
+                onClick={() => onOpenChange(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={pending}>
+                {pending && <Loader2 aria-hidden="true" className="animate-spin" />}
+                {pending ? "Publishing" : "Publish bounty"}
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
-function PullerProfilePanel({
+function PullerProfileDialog({
+  open,
+  onOpenChange,
+  signedIn,
   initial,
   defaultName,
   stripeConnectLive,
-  onClose,
   onSaved,
 }: {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly signedIn: boolean;
   readonly initial: Extract<BountyBoardState["viewer"], { kind: "account" }>["pullerProfile"];
   readonly defaultName: string;
   readonly stripeConnectLive: boolean;
-  readonly onClose: () => void;
   readonly onSaved: () => Promise<void>;
 }) {
   const [displayName, setDisplayName] = useState(initial?.displayName ?? defaultName);
@@ -455,7 +543,7 @@ function PullerProfilePanel({
       return;
     }
 
-    setStatusNote(`Stripe Express payout status: ${res.payoutStatus.replace("_", " ")}`);
+    setStatusNote(`Bank payout status: ${res.payoutStatus.replace("_", " ")}`);
     await onSaved();
   };
 
@@ -486,143 +574,182 @@ function PullerProfilePanel({
   };
 
   return (
-    <form className="bounties-panel" onSubmit={save}>
-      <div className="bounty-card-head">
-        <div>
-          <h2 className="text-lg font-semibold">Local Puller Profile</h2>
-          <p className="text-muted-foreground text-sm">
-            Register your home metro and yards so buyers trust your offers. Stripe Connect Express
-            payouts will connect directly to this profile once enabled.
-          </p>
-        </div>
-        <button type="button" className="bounties-btn" onClick={onClose}>
-          Close
-        </button>
-      </div>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle>{initial ? "Local puller profile" : "Become a local puller"}</DialogTitle>
+          <DialogDescription>
+            Tell buyers which yards you visit so you can claim local pulls and get paid straight to
+            your bank via Stripe.
+          </DialogDescription>
+        </DialogHeader>
 
-      {error && <div className="bounty-alert bounty-alert-error mt-4">{error}</div>}
-
-      <div className="bounty-form-grid bounty-form-grid-3 mt-4">
-        <div className="bounty-field">
-          <label htmlFor="pp-name">Display name</label>
-          <input
-            id="pp-name"
-            className="bounties-input"
-            required
-            maxLength={80}
-            value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
-          />
-        </div>
-        <div className="bounty-field">
-          <label htmlFor="pp-zip">Home ZIP</label>
-          <input
-            id="pp-zip"
-            className="bounties-input"
-            required
-            pattern="[0-9]{5}"
-            maxLength={5}
-            placeholder="78701"
-            value={homeZip}
-            onChange={(e) => setHomeZip(e.target.value)}
-          />
-        </div>
-        <div className="bounty-field">
-          <label htmlFor="pp-metro">Metro area</label>
-          <input
-            id="pp-metro"
-            className="bounties-input"
-            required
-            placeholder="e.g. Austin, TX"
-            value={metroArea}
-            onChange={(e) => setMetroArea(e.target.value)}
-          />
-        </div>
-      </div>
-
-      <div className="bounty-field mt-4">
-        <label htmlFor="pp-yards">Salvage yards you visit regularly</label>
-        <textarea
-          id="pp-yards"
-          rows={2}
-          required
-          maxLength={500}
-          className="bounties-textarea"
-          placeholder="e.g. Wrench-A-Part Austin, LKQ Pick Your Part San Antonio"
-          value={frequentYards}
-          onChange={(e) => setFrequentYards(e.target.value)}
-        />
-      </div>
-
-      <div className="bounty-field mt-4">
-        <label htmlFor="pp-spec">Vehicle or part specialties (optional)</label>
-        <input
-          id="pp-spec"
-          className="bounties-input"
-          maxLength={500}
-          placeholder="e.g. German LED headlights, 4WD drivetrains, ECUs"
-          value={specialties}
-          onChange={(e) => setSpecialties(e.target.value)}
-        />
-      </div>
-
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={canShip} onChange={(e) => setCanShip(e.target.checked)} />
-          <span>I can pack and ship pulled parts with tracking</span>
-        </label>
-        <button type="submit" disabled={pending} className="bounties-btn bounties-btn-primary">
-          {pending ? "Saving..." : "Save Puller Profile"}
-        </button>
-      </div>
-
-      {statusNote && <div className="bounty-alert bounty-alert-ok mt-4">{statusNote}</div>}
-
-      {stripeConnectLive && initial && (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3 text-sm">
-          <div>
-            <strong>Stripe Connect Express Payouts:</strong>{" "}
-            <span className="font-mono">{initial.payoutStatus.replace("_", " ")}</span>
-            <p className="text-muted-foreground mt-0.5 text-xs">
-              {initial.payoutStatus === "enabled"
-                ? "Verified for direct transfers when buyers confirm delivery."
-                : "Complete Stripe Express identity and bank onboarding to receive automatic payouts."}
+        {!signedIn ? (
+          <div className="flex flex-col gap-4">
+            <p className="text-muted-foreground text-sm">
+              Sign in with your Junkyard Index account to save the yards you visit, submit offers on
+              open bounties, and connect bank payouts.
             </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {initial.payoutStatus !== "not_started" && (
-              <button
-                type="button"
-                disabled={connecting}
-                className="bounties-btn"
-                onClick={() => void refreshPayoutStatus()}
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+              <a
+                href="/auth/sign-in?returnTo=%2Fbounties%3Faction%3Dbecome-puller"
+                className="bounties-btn bounties-btn-primary"
               >
-                Refresh Status
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={connecting}
-              className="bounties-btn bounties-btn-primary"
-              onClick={() => void connectPayouts()}
-            >
-              {connecting
-                ? "Opening Stripe..."
-                : initial.payoutStatus === "enabled"
-                  ? "Manage Payout Account"
-                  : initial.payoutStatus === "not_started"
-                    ? "Connect Stripe Express"
-                    : "Continue Stripe Setup"}
-            </button>
+                Sign in to continue
+              </a>
+            </DialogFooter>
           </div>
-        </div>
-      )}
-    </form>
+        ) : (
+          <form onSubmit={save} className="flex flex-col gap-4">
+            {error && <div className="bounty-alert bounty-alert-error">{error}</div>}
+
+            <div className="bounty-form-grid bounty-form-grid-3">
+              <div className="bounty-field">
+                <label htmlFor="pp-name">Display name</label>
+                <input
+                  id="pp-name"
+                  className="bounties-input"
+                  required
+                  maxLength={80}
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                />
+              </div>
+              <div className="bounty-field">
+                <label htmlFor="pp-zip">Home ZIP</label>
+                <input
+                  id="pp-zip"
+                  className="bounties-input"
+                  required
+                  pattern="[0-9]{5}"
+                  maxLength={5}
+                  placeholder="78701"
+                  value={homeZip}
+                  onChange={(e) => setHomeZip(e.target.value)}
+                />
+              </div>
+              <div className="bounty-field">
+                <label htmlFor="pp-metro">Metro area</label>
+                <input
+                  id="pp-metro"
+                  className="bounties-input"
+                  required
+                  placeholder="e.g. Austin, TX"
+                  value={metroArea}
+                  onChange={(e) => setMetroArea(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="bounty-field">
+              <label htmlFor="pp-yards">Salvage yards you visit regularly</label>
+              <textarea
+                id="pp-yards"
+                rows={2}
+                required
+                maxLength={500}
+                className="bounties-textarea"
+                placeholder="e.g. Wrench-A-Part Austin, LKQ Pick Your Part San Antonio"
+                value={frequentYards}
+                onChange={(e) => setFrequentYards(e.target.value)}
+              />
+            </div>
+
+            <div className="bounty-field">
+              <label htmlFor="pp-spec">Vehicle or part specialties (optional)</label>
+              <input
+                id="pp-spec"
+                className="bounties-input"
+                maxLength={500}
+                placeholder="e.g. German LED headlights, 4WD drivetrains, ECUs"
+                value={specialties}
+                onChange={(e) => setSpecialties(e.target.value)}
+              />
+            </div>
+
+            <label
+              htmlFor="pp-can-ship"
+              className="flex cursor-pointer items-center gap-2.5 text-sm select-none"
+            >
+              <Checkbox
+                id="pp-can-ship"
+                checked={canShip}
+                onCheckedChange={(checked) => setCanShip(checked === true)}
+              />
+              <span>I can pack and ship pulled parts with tracking</span>
+            </label>
+
+            {statusNote && <div className="bounty-alert bounty-alert-ok">{statusNote}</div>}
+
+            {stripeConnectLive && initial && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted p-3 text-sm">
+                <div>
+                  <strong>Bank payouts via Stripe:</strong>{" "}
+                  <span className="font-mono">{initial.payoutStatus.replace("_", " ")}</span>
+                  <p className="text-muted-foreground mt-0.5 text-xs">
+                    {initial.payoutStatus === "enabled"
+                      ? "Ready for direct transfers when buyers confirm delivery."
+                      : "Finish Stripe bank verification to receive automatic payouts."}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {initial.payoutStatus !== "not_started" && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={connecting}
+                      onClick={() => void refreshPayoutStatus()}
+                    >
+                      Refresh status
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={connecting}
+                    onClick={() => void connectPayouts()}
+                  >
+                    {connecting && <Loader2 aria-hidden="true" className="animate-spin" />}
+                    {connecting
+                      ? "Connecting"
+                      : initial.payoutStatus === "enabled"
+                        ? "Manage payouts"
+                        : initial.payoutStatus === "not_started"
+                          ? "Connect bank payouts"
+                          : "Continue Stripe setup"}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pending}
+                onClick={() => onOpenChange(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={pending}>
+                {pending && <Loader2 aria-hidden="true" className="animate-spin" />}
+                {pending ? "Saving" : "Save puller profile"}
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
 function BountyCard({
   bounty,
+  highlighted,
   signedIn,
   stripeConnectLive,
   pullerPayoutStatus,
@@ -630,6 +757,7 @@ function BountyCard({
   onRefresh,
 }: {
   readonly bounty: BountySummary;
+  readonly highlighted: boolean;
   readonly signedIn: boolean;
   readonly stripeConnectLive: boolean;
   readonly pullerPayoutStatus: string | null;
@@ -729,7 +857,7 @@ function BountyCard({
 
     setFeedback({
       kind: "ok",
-      text: `Payout released to your Stripe Express account (${res.transferId}).`,
+      text: `Payout released to your bank account via Stripe (${res.transferId}).`,
     });
     await onRefresh();
   };
@@ -753,7 +881,10 @@ function BountyCard({
     .join(", ");
 
   return (
-    <article className="bounty-card">
+    <article
+      id={`bounty-${bounty.id}`}
+      className={highlighted ? "bounty-card bounty-card-highlighted" : "bounty-card"}
+    >
       <div className="bounty-card-head">
         <div className="min-w-0 flex-1">
           <div className="bounty-badges">
@@ -792,13 +923,13 @@ function BountyCard({
         </div>
 
         <div className="bounty-price-box">
-          <div className="bounty-price-main">{formatUsd(bounty.bountyCents)}</div>
-          <div className="bounty-price-sub">
+          <div className="bounty-price-main tabular-nums">{formatUsd(bounty.bountyCents)}</div>
+          <div className="bounty-price-sub tabular-nums">
             {bounty.shippingCents > 0
               ? `+ ${formatUsd(bounty.shippingCents)} shipping`
               : "Shipping TBD / local"}
           </div>
-          <div className="bounty-price-sub">
+          <div className="bounty-price-sub tabular-nums">
             Puller net: <strong>{formatUsd(bounty.pullerPayoutCents)}</strong> (15% JYI fee)
           </div>
         </div>
@@ -831,7 +962,7 @@ function BountyCard({
                 <div className="text-muted-foreground">
                   {donor.locationName} ({donor.locationCity}, {donor.stateAbbr})
                 </div>
-                <div className="mt-0.5 flex flex-wrap gap-2 font-mono text-xs text-muted-foreground">
+                <div className="mt-0.5 flex flex-wrap gap-2 font-mono text-xs text-muted-foreground tabular-nums">
                   {donor.distanceMiles !== null && <span>{donor.distanceMiles} mi</span>}
                   {donor.row && <span>Row {donor.row}</span>}
                   {donor.section && <span>Sec {donor.section}</span>}
@@ -887,7 +1018,7 @@ function BountyCard({
               {bounty.offers.length} puller offer{bounty.offers.length === 1 ? "" : "s"} submitted
             </span>
             <a
-              href="/auth/sign-in?returnTo=%2Fbounties"
+              href={`/auth/sign-in?returnTo=${encodeURIComponent(`/bounties?bounty=${bounty.id}`)}`}
               className="bounties-btn bounties-btn-primary"
             >
               Sign in to Claim or Make Offer
@@ -896,7 +1027,7 @@ function BountyCard({
         )}
 
         {bounty.status === "open" && signedIn && !bounty.isBuyer && (
-          <div className="space-y-3">
+          <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <span className="text-muted-foreground text-sm">
                 {myOffer
@@ -929,7 +1060,7 @@ function BountyCard({
 
             {showOfferForm && (
               <form
-                className="rounded-lg border border-border bg-muted p-4 space-y-3"
+                className="flex flex-col gap-3 rounded-lg border border-border bg-muted p-4"
                 onSubmit={(e) => {
                   e.preventDefault();
                   void run(
@@ -1019,7 +1150,8 @@ function BountyCard({
                     disabled={busy}
                     className="bounties-btn bounties-btn-primary"
                   >
-                    {busy ? "Sending..." : "Submit Offer"}
+                    {busy && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
+                    {busy ? "Sending" : "Submit Offer"}
                   </button>
                 </div>
               </form>
@@ -1028,7 +1160,7 @@ function BountyCard({
         )}
 
         {bounty.status === "open" && bounty.isBuyer && (
-          <div className="space-y-2.5">
+          <div className="flex flex-col gap-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <strong className="text-sm">Incoming Puller Offers ({bounty.offers.length})</strong>
               <button
@@ -1051,7 +1183,9 @@ function BountyCard({
                 <div key={offer.id} className="bounty-offer-row">
                   <div>
                     <strong>{offer.pullerDisplayName}</strong> ·{" "}
-                    <span className="font-mono font-semibold">{formatUsd(offer.offerCents)}</span>
+                    <span className="font-mono font-semibold tabular-nums">
+                      {formatUsd(offer.offerCents)}
+                    </span>
                     {offer.shippingCents > 0 ? ` + ${formatUsd(offer.shippingCents)} shipping` : ""}
                     {" · "}
                     {offer.yardName} ({offer.etaDays}d ETA)
@@ -1087,7 +1221,7 @@ function BountyCard({
                 <strong>Fund Stripe Escrow to Lock Puller Commitment</strong>
                 <p className="text-muted-foreground mt-0.5 text-xs">
                   Total held in Junkyard Index escrow:{" "}
-                  <span className="font-mono font-semibold">
+                  <span className="font-mono font-semibold tabular-nums">
                     {formatUsd(bounty.bountyCents + bounty.shippingCents)}
                   </span>{" "}
                   (released to {bounty.claimedByName ?? "puller"} only after proof of pull and
@@ -1111,9 +1245,13 @@ function BountyCard({
                   className="bounties-btn bounties-btn-primary"
                   onClick={() => void handleFundEscrow()}
                 >
-                  <ShieldCheck aria-hidden="true" className="size-4" />
+                  {busy ? (
+                    <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                  ) : (
+                    <ShieldCheck aria-hidden="true" className="size-4" />
+                  )}
                   {busy
-                    ? "Opening Checkout..."
+                    ? "Opening checkout"
                     : `Fund Escrow (${formatUsd(bounty.bountyCents + bounty.shippingCents)})`}
                 </button>
               </div>
@@ -1121,7 +1259,7 @@ function BountyCard({
           )}
 
         {(bounty.status === "claimed" || bounty.status === "pulled") && bounty.isClaimedPuller && (
-          <div className="space-y-3 rounded-lg border border-border bg-muted p-4">
+          <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted p-4">
             {stripeConnectLive && bounty.status === "claimed" && (
               <div
                 className={
@@ -1178,7 +1316,8 @@ function BountyCard({
                   )
                 }
               >
-                {uploadingPhoto ? "Uploading photo..." : "Submit Proof of Pull"}
+                {uploadingPhoto && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
+                {uploadingPhoto ? "Uploading photo" : "Submit Proof of Pull"}
               </button>
             </div>
 
@@ -1260,8 +1399,8 @@ function BountyCard({
                 <strong>Payout ready: {formatUsd(bounty.pullerPayoutCents)}</strong>
                 <p className="text-muted-foreground mt-0.5 text-xs">
                   {pullerPayoutStatus === "enabled"
-                    ? "Transfer your net payout directly to your connected Stripe Express account."
-                    : "Connect your Stripe Express payout account to receive your transfer."}
+                    ? "Transfer your net payout directly to your bank account via Stripe."
+                    : "Connect your bank account via Stripe to receive your payout."}
                 </p>
               </div>
               {pullerPayoutStatus === "enabled" ? (
@@ -1271,9 +1410,8 @@ function BountyCard({
                   className="bounties-btn bounties-btn-primary"
                   onClick={() => void handleReleasePayout()}
                 >
-                  {busy
-                    ? "Releasing..."
-                    : `Release Payout (${formatUsd(bounty.pullerPayoutCents)})`}
+                  {busy && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
+                  {busy ? "Releasing" : `Release Payout (${formatUsd(bounty.pullerPayoutCents)})`}
                 </button>
               ) : (
                 <button
@@ -1281,7 +1419,7 @@ function BountyCard({
                   className="bounties-btn bounties-btn-primary"
                   onClick={onOpenPullerProfile}
                 >
-                  Connect Stripe Express to Claim Payout
+                  Connect bank payouts
                 </button>
               )}
             </div>
@@ -1302,12 +1440,12 @@ export function BountyBoardPage({
   const [status, setStatus] = useState<"open" | "in_progress" | "completed" | "all">("open");
   const [mine, setMine] = useState(false);
   const [stateFilter, setStateFilter] = useState("");
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(prefill.initialQuery);
   const [zip, setZip] = useState("");
   const [radius, setRadius] = useState("100");
   const [loading, setLoading] = useState(false);
   const [showPost, setShowPost] = useState(prefill.openNew);
-  const [showProfile, setShowProfile] = useState(false);
+  const [showProfile, setShowProfile] = useState(prefill.openPuller);
   const [zipLabel, setZipLabel] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
 
@@ -1318,9 +1456,12 @@ export function BountyBoardPage({
     board?.viewer.kind === "account" ? (board.viewer.pullerProfile?.payoutStatus ?? null) : null;
 
   useEffect(() => {
-    if (!initialState) {
+    if (!initialState || prefill.initialQuery) {
       void (async () => {
-        const updated = await loadBountyBoard("?status=open");
+        const query = new URLSearchParams({ status: "open" });
+
+        if (prefill.initialQuery.trim()) query.set("q", prefill.initialQuery.trim());
+        const updated = await loadBountyBoard("?" + query.toString());
 
         if (updated) setBoard(updated);
       })();
@@ -1337,8 +1478,8 @@ export function BountyBoardPage({
         if (res.ok) {
           setBanner(
             res.payoutStatus === "enabled"
-              ? "Stripe Connect Express payouts are now enabled on your puller profile."
-              : `Stripe Connect onboarding updated (${res.payoutStatus.replace("_", " ")}).`,
+              ? "Bank payouts via Stripe are now enabled on your puller profile."
+              : `Stripe payout onboarding updated (${res.payoutStatus.replace("_", " ")}).`,
           );
           const updated = await loadBountyBoard("?status=open");
 
@@ -1347,7 +1488,7 @@ export function BountyBoardPage({
       })();
     } else if (connectParam === "refresh") {
       setShowProfile(true);
-      setBanner("Stripe onboarding link expired. Click Continue Stripe Setup to resume.");
+      setBanner("Stripe onboarding link expired. Click Continue Stripe setup to resume.");
     } else if (escrowParam === "funded") {
       setBanner(
         "Escrow checkout completed. Your bounty updates to Escrow Funded as soon as Stripe confirms payment.",
@@ -1355,7 +1496,7 @@ export function BountyBoardPage({
     } else if (escrowParam === "cancelled") {
       setBanner("Escrow checkout was cancelled. You can retry funding anytime from your bounty.");
     }
-  }, [initialState, signedIn]);
+  }, [initialState, prefill.initialQuery, signedIn]);
 
   const reload = async (overrides?: {
     readonly status?: "open" | "in_progress" | "completed" | "all";
@@ -1400,6 +1541,14 @@ export function BountyBoardPage({
     setLoading(false);
   };
 
+  const orderedBounties = board
+    ? prefill.highlightBountyId
+      ? [...board.bounties].sort((a, b) =>
+          a.id === prefill.highlightBountyId ? -1 : b.id === prefill.highlightBountyId ? 1 : 0,
+        )
+      : board.bounties
+    : [];
+
   return (
     <main className="bounties-shell">
       <div className="bounties-hero">
@@ -1409,47 +1558,30 @@ export function BountyBoardPage({
         </div>
 
         <div className="bounties-actions">
-          {signedIn ? (
-            <>
-              <button
-                type="button"
-                className="bounties-btn"
-                onClick={() => {
-                  setShowProfile((open) => !open);
-                  setShowPost(false);
-                }}
-              >
-                <Wrench aria-hidden="true" className="size-4" />
-                {board.viewer.kind === "account" && board.viewer.pullerProfile
-                  ? "Puller profile"
-                  : "Become a puller"}
-              </button>
-              <button
-                type="button"
-                className="bounties-btn bounties-btn-primary"
-                onClick={() => {
-                  setShowPost((open) => !open);
-                  setShowProfile(false);
-                }}
-              >
-                <Plus aria-hidden="true" className="size-4" />
-                Post bounty
-              </button>
-            </>
-          ) : (
-            <>
-              <a href="/search" className="bounties-btn">
-                Browse donors
-              </a>
-              <a
-                href="/auth/sign-in?returnTo=%2Fbounties%3Fnew%3D1"
-                className="bounties-btn bounties-btn-primary"
-              >
-                <Plus aria-hidden="true" className="size-4" />
-                Sign in to post
-              </a>
-            </>
-          )}
+          <button
+            type="button"
+            className="bounties-btn"
+            onClick={() => {
+              setShowProfile(true);
+              setShowPost(false);
+            }}
+          >
+            <Wrench aria-hidden="true" className="size-4" />
+            {board?.viewer.kind === "account" && board.viewer.pullerProfile
+              ? "Puller profile"
+              : "Become a puller"}
+          </button>
+          <button
+            type="button"
+            className="bounties-btn bounties-btn-primary"
+            onClick={() => {
+              setShowPost(true);
+              setShowProfile(false);
+            }}
+          >
+            <Plus aria-hidden="true" className="size-4" />
+            {signedIn ? "Post bounty" : "Sign in to post"}
+          </button>
         </div>
       </div>
 
@@ -1459,30 +1591,30 @@ export function BountyBoardPage({
         </div>
       )}
 
-      {showPost && signedIn && (
-        <PostBountyPanel
-          prefill={prefill}
-          onCancel={() => setShowPost(false)}
-          onCreated={async () => {
-            setShowPost(false);
-            setStatus("open");
-            await reload({ status: "open" });
-          }}
-        />
-      )}
+      <PostBountyDialog
+        open={showPost}
+        onOpenChange={setShowPost}
+        signedIn={signedIn}
+        prefill={prefill}
+        onCreated={async () => {
+          setShowPost(false);
+          setStatus("open");
+          await reload({ status: "open" });
+        }}
+      />
 
-      {showProfile && board?.viewer.kind === "account" && (
-        <PullerProfilePanel
-          initial={board.viewer.pullerProfile}
-          defaultName={board.viewer.displayName}
-          stripeConnectLive={stripeConnectLive}
-          onClose={() => setShowProfile(false)}
-          onSaved={async () => {
-            setShowProfile(false);
-            await reload();
-          }}
-        />
-      )}
+      <PullerProfileDialog
+        open={showProfile}
+        onOpenChange={setShowProfile}
+        signedIn={signedIn}
+        initial={board?.viewer.kind === "account" ? board.viewer.pullerProfile : null}
+        defaultName={board?.viewer.kind === "account" ? board.viewer.displayName : ""}
+        stripeConnectLive={stripeConnectLive}
+        onSaved={async () => {
+          setShowProfile(false);
+          await reload();
+        }}
+      />
 
       <form
         className="bounties-filters"
@@ -1525,22 +1657,28 @@ export function BountyBoardPage({
           onChange={(e) => setQ(e.target.value)}
         />
 
-        <select
-          aria-label="Filter by state"
-          className="bounties-select"
+        <Select
+          items={STATE_FILTER_ITEMS}
           value={stateFilter}
-          onChange={(e) => {
-            setStateFilter(e.target.value);
-            void reload({ state: e.target.value });
+          onValueChange={(value) => {
+            const next = value ?? "";
+            setStateFilter(next);
+            void reload({ state: next });
           }}
         >
-          <option value="">All states</option>
-          {US_STATES.map((abbr) => (
-            <option key={abbr} value={abbr}>
-              {abbr}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger aria-label="Filter by state" className="h-9 bg-background">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="start">
+            <SelectGroup>
+              {STATE_FILTER_ITEMS.map((item) => (
+                <SelectItem key={item.value || "all"} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
 
         <input
           type="text"
@@ -1553,26 +1691,39 @@ export function BountyBoardPage({
           onChange={(e) => setZip(e.target.value)}
         />
 
-        <select
-          aria-label="Distance radius"
-          className="bounties-select"
+        <Select
+          items={RADIUS_ITEMS}
           value={radius}
-          onChange={(e) => setRadius(e.target.value)}
+          onValueChange={(value) => {
+            if (value !== null) setRadius(value);
+          }}
         >
-          <option value="25">25 mi</option>
-          <option value="50">50 mi</option>
-          <option value="100">100 mi</option>
-          <option value="250">250 mi</option>
-        </select>
+          <SelectTrigger aria-label="Distance radius" className="h-9 bg-background">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="start">
+            <SelectGroup>
+              {RADIUS_ITEMS.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
 
         {signedIn && (
-          <label className="flex items-center gap-1.5 text-sm">
-            <input
-              type="checkbox"
+          <label
+            htmlFor="bounties-mine-filter"
+            className="flex cursor-pointer items-center gap-2 px-1 text-sm select-none"
+          >
+            <Checkbox
+              id="bounties-mine-filter"
               checked={mine}
-              onChange={(e) => {
-                setMine(e.target.checked);
-                void reload({ mine: e.target.checked });
+              onCheckedChange={(checked) => {
+                const next = checked === true;
+                setMine(next);
+                void reload({ mine: next });
               }}
             />
             <span>Mine</span>
@@ -1580,8 +1731,12 @@ export function BountyBoardPage({
         )}
 
         <button type="submit" disabled={loading} className="bounties-btn">
-          <Search aria-hidden="true" className="size-4" />
-          {loading ? "Filtering..." : "Filter"}
+          {loading ? (
+            <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+          ) : (
+            <Search aria-hidden="true" className="size-4" />
+          )}
+          {loading ? "Filtering" : "Filter"}
         </button>
       </form>
 
@@ -1598,7 +1753,7 @@ export function BountyBoardPage({
             The bounty board is temporarily unavailable. Please reload in a moment.
           </p>
         </div>
-      ) : board.bounties.length === 0 ? (
+      ) : orderedBounties.length === 0 ? (
         <div className="bounties-panel text-center">
           <div className="mx-auto mb-2.5 flex size-10 items-center justify-center rounded-full bg-muted">
             <Package aria-hidden="true" className="size-4" />
@@ -1611,31 +1766,23 @@ export function BountyBoardPage({
             <a href="/search" className="bounties-btn">
               Browse donors
             </a>
-            {signedIn ? (
-              <button
-                type="button"
-                className="bounties-btn bounties-btn-primary"
-                onClick={() => setShowPost(true)}
-              >
-                <Plus aria-hidden="true" className="size-4" />
-                Post a bounty
-              </button>
-            ) : (
-              <a
-                href="/auth/sign-in?returnTo=%2Fbounties%3Fnew%3D1"
-                className="bounties-btn bounties-btn-primary"
-              >
-                Sign in to post
-              </a>
-            )}
+            <button
+              type="button"
+              className="bounties-btn bounties-btn-primary"
+              onClick={() => setShowPost(true)}
+            >
+              <Plus aria-hidden="true" className="size-4" />
+              {signedIn ? "Post a bounty" : "Sign in to post"}
+            </button>
           </div>
         </div>
       ) : (
         <div className="bounties-grid">
-          {board.bounties.map((bounty) => (
+          {orderedBounties.map((bounty) => (
             <BountyCard
               key={bounty.id}
               bounty={bounty}
+              highlighted={bounty.id === prefill.highlightBountyId}
               signedIn={signedIn}
               stripeConnectLive={stripeConnectLive}
               pullerPayoutStatus={pullerPayoutStatus}

@@ -4,7 +4,10 @@ import { loadBountyBoard } from "../bounties/client.ts";
 import { BountyBoardPage } from "../bounties/page.tsx";
 
 const BountySearch = Schema.Struct({
+  action: Schema.optionalKey(Schema.String),
   new: Schema.optionalKey(Schema.String),
+  bounty: Schema.optionalKey(Schema.String),
+  q: Schema.optionalKey(Schema.String),
   year: Schema.optionalKey(Schema.String),
   make: Schema.optionalKey(Schema.String),
   model: Schema.optionalKey(Schema.String),
@@ -43,7 +46,10 @@ function BountiesRoute() {
     <BountyBoardPage
       initialState={initialState}
       prefill={{
-        openNew: search.new === "1",
+        openNew: search.new === "1" || search.action === "post",
+        openPuller: search.action === "become-puller",
+        highlightBountyId: search.bounty ?? "",
+        initialQuery: search.q ?? "",
         year: search.year ?? "",
         make: search.make ?? "",
         model: search.model ?? "",

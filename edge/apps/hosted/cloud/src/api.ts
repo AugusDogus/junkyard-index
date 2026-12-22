@@ -25,6 +25,7 @@ import { Account } from "./infrastructure/account-worker.ts";
 import { resolveSearchViewer } from "./dashboard-viewer.ts";
 import { dashboardSearchResponse } from "./dashboard-search.ts";
 import { readYardPage } from "./yard-response.ts";
+import { parseYardBountiesSlug, readYardLocalBountiesResponse } from "./bounties/yard-match.ts";
 import { parseInternalYardFeedSlug, readPublicYardFeed } from "./public-yard-feed/response.ts";
 import { ByteSize, Config, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -271,12 +272,14 @@ export default Api.make(
 
         const yard = read ? YardDetailRoute.parse(proofPath ?? path) : null;
         const publicYardFeedSlug = read ? parseInternalYardFeedSlug(path) : null;
+        const yardBountiesSlug = read ? parseYardBountiesSlug(path) : null;
 
         if (
           !browse &&
           !dashboardSearch &&
           !yard &&
           !publicYardFeedSlug &&
+          !yardBountiesSlug &&
           !yardPhoto &&
           !yardOsVinDecode &&
           !yardOsApi &&
@@ -302,6 +305,7 @@ export default Api.make(
             browse ||
             yard ||
             publicYardFeedSlug ||
+            yardBountiesSlug ||
             yardPhoto ||
             donorPhotoWrite ||
             yardOsVinDecode ||
@@ -318,6 +322,20 @@ export default Api.make(
 
         if (caller === "http" && !yardPhoto && !(yield* hasOracleAccess(req.headers.authorization)))
           return HttpServerResponse.empty({ status: 401 });
+
+        if (yardBountiesSlug)
+          return yield* readYardLocalBountiesResponse(yardBountiesSlug).pipe(
+            Effect.provide(database),
+            Effect.tapCause(reportFailure("api.read")),
+            Effect.catch(() =>
+              Effect.succeed(
+                HttpServerResponse.empty({
+                  status: 503,
+                  headers: { "cache-control": "private, no-store" },
+                }),
+              ),
+            ),
+          );
 
         if (yardPhoto) return yield* serveYardPhoto(path, req.method === "HEAD" ? "HEAD" : "GET");
 

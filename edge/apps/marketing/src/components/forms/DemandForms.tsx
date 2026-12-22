@@ -1,5 +1,14 @@
-import { CircleAlert, CircleCheck, Send, Wrench, Zap } from "lucide-react";
+import { CircleAlert, CircleCheck, Loader2, Send, Wrench, Zap } from "lucide-react";
 import { useEffect, useState, type SubmitEvent } from "react";
+import { Checkbox } from "../ui/checkbox.tsx";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select.tsx";
 import { loadAccountEmail } from "./submit.ts";
 import { submitDemand, type DemandKind } from "./demand-submit.ts";
 
@@ -8,10 +17,48 @@ const labelClass = "flex items-center gap-2 text-sm leading-none font-medium sel
 const controlClass =
   "placeholder:text-muted-foreground border-rule-strong focus-visible:outline-focus w-full min-w-0 rounded-md border bg-background px-3 text-base outline-none pointer-fine:md:text-sm disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-1";
 
-const selectClass = controlClass + " h-9 py-1 pr-8";
+const selectTriggerClass =
+  "border-rule-strong bg-background h-9 w-full rounded-md px-3 text-sm font-normal";
 
 const buttonClass =
   "board-step inline-flex h-10 items-center justify-center gap-2 rounded-md border px-4 py-2 text-sm font-medium outline-none focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-focus disabled:pointer-events-none disabled:opacity-50";
+
+const proRoleItems = [
+  { value: "parts_flipper", label: "Parts flipper" },
+  { value: "mobile_puller", label: "Mobile puller" },
+  { value: "auto_shop", label: "Auto shop" },
+  { value: "enthusiast", label: "Enthusiast" },
+  { value: "other", label: "Other" },
+] as const;
+
+const proPriceItems = [
+  { value: "29_mo", label: "$29 / month" },
+  { value: "39_mo", label: "$39 / month" },
+  { value: "49_mo", label: "$49 / month" },
+  { value: "unsure", label: "Not sure yet" },
+] as const;
+
+const proFeatureItems = [
+  { value: "vin_filters", label: "VIN spec filters (trim, AWD/4WD, engine, trans)" },
+  { value: "instant_alerts", label: "Instant arrival alerts (webhook, Discord, email)" },
+  { value: "bulk_watchlists", label: "Bulk watchlists (50+ donor models)" },
+  { value: "high_value_feed", label: "Fresh high-value arrivals feed (2015+, Euro, 4WD)" },
+  { value: "csv_export", label: "CSV / JSON pull-list export (VIN & row)" },
+] as const;
+
+const pullBudgetItems = [
+  { value: "under_150", label: "Under $150" },
+  { value: "150_350", label: "$150 to $350" },
+  { value: "350_750", label: "$350 to $750" },
+  { value: "750_plus", label: "$750+" },
+  { value: "unsure", label: "Not sure yet" },
+] as const;
+
+const pullDeliveryItems = [
+  { value: "ship_to_me", label: "Ship to my address" },
+  { value: "local_pickup", label: "Local pickup near the yard" },
+  { value: "either", label: "Either shipping or local pickup" },
+] as const;
 
 type SubmissionState = { kind: "idle" | "pending" } | Awaited<ReturnType<typeof submitDemand>>;
 
@@ -45,6 +92,9 @@ export function ProWaitlistForm({
   readonly sourcePage?: "pro" | "pricing" | "search";
 }) {
   const [state, setState] = useState<SubmissionState>({ kind: "idle" });
+  const [role, setRole] = useState("parts_flipper");
+  const [targetPrice, setTargetPrice] = useState("39_mo");
+  const [topFeature, setTopFeature] = useState("vin_filters");
   const { email, setEmail, resetEmail } = useAccountEmail();
 
   const onSubmit = async (event: SubmitEvent<HTMLFormElement>) => {
@@ -97,6 +147,9 @@ export function ProWaitlistForm({
       className="rounded-xl border border-rule bg-paper-3 p-6 sm:p-8"
     >
       <input type="hidden" name="sourcePage" value={sourcePage} />
+      <input type="hidden" name="role" value={role} />
+      <input type="hidden" name="targetPrice" value={targetPrice} />
+      <input type="hidden" name="topFeature" value={topFeature} />
       <div className="mb-6 flex items-center gap-3">
         <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-signal-fill/10">
           <Zap aria-hidden="true" className="size-5 text-signal" />
@@ -109,7 +162,7 @@ export function ProWaitlistForm({
         </div>
       </div>
 
-      <fieldset disabled={state.kind === "pending"} className="space-y-4">
+      <fieldset disabled={state.kind === "pending"} className="flex flex-col gap-4">
         {state.kind === "error" && (
           <div
             role="alert"
@@ -120,7 +173,7 @@ export function ProWaitlistForm({
           </div>
         )}
 
-        <div className="space-y-1.5">
+        <div className="flex flex-col gap-1.5">
           <label htmlFor="pro-email" className={labelClass}>
             Work or personal email
           </label>
@@ -138,53 +191,86 @@ export function ProWaitlistForm({
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-1.5">
+          <div className="flex flex-col gap-1.5">
             <label htmlFor="pro-role" className={labelClass}>
               How do you pull parts?
             </label>
-            <select id="pro-role" name="role" defaultValue="parts_flipper" className={selectClass}>
-              <option value="parts_flipper">Parts flipper</option>
-              <option value="mobile_puller">Mobile puller</option>
-              <option value="auto_shop">Auto shop</option>
-              <option value="enthusiast">Enthusiast</option>
-              <option value="other">Other</option>
-            </select>
+            <Select
+              items={proRoleItems}
+              value={role}
+              onValueChange={(value) => {
+                if (value !== null) setRole(value);
+              }}
+            >
+              <SelectTrigger id="pro-role" className={selectTriggerClass}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="start">
+                <SelectGroup>
+                  {proRoleItems.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
           </div>
 
-          <div className="space-y-1.5">
+          <div className="flex flex-col gap-1.5">
             <label htmlFor="pro-price" className={labelClass}>
               Fair monthly price for Pro?
             </label>
-            <select id="pro-price" name="targetPrice" defaultValue="39_mo" className={selectClass}>
-              <option value="29_mo">$29 / month</option>
-              <option value="39_mo">$39 / month</option>
-              <option value="49_mo">$49 / month</option>
-              <option value="unsure">Not sure yet</option>
-            </select>
+            <Select
+              items={proPriceItems}
+              value={targetPrice}
+              onValueChange={(value) => {
+                if (value !== null) setTargetPrice(value);
+              }}
+            >
+              <SelectTrigger id="pro-price" className={selectTriggerClass}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="start">
+                <SelectGroup>
+                  {proPriceItems.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
           </div>
         </div>
 
-        <div className="space-y-1.5">
+        <div className="flex flex-col gap-1.5">
           <label htmlFor="pro-feature" className={labelClass}>
             Which Pro capability would pay for itself first?
           </label>
-          <select
-            id="pro-feature"
-            name="topFeature"
-            defaultValue="vin_filters"
-            className={selectClass}
+          <Select
+            items={proFeatureItems}
+            value={topFeature}
+            onValueChange={(value) => {
+              if (value !== null) setTopFeature(value);
+            }}
           >
-            <option value="vin_filters">VIN spec filters (trim, AWD/4WD, engine, trans)</option>
-            <option value="instant_alerts">Instant arrival alerts (webhook, Discord, email)</option>
-            <option value="bulk_watchlists">Bulk watchlists (50+ donor models)</option>
-            <option value="high_value_feed">
-              Fresh high-value arrivals feed (2015+, Euro, 4WD)
-            </option>
-            <option value="csv_export">CSV / JSON pull-list export (VIN &amp; row)</option>
-          </select>
+            <SelectTrigger id="pro-feature" className={selectTriggerClass}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="start">
+              <SelectGroup>
+                {proFeatureItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
         </div>
 
-        <div className="space-y-1.5">
+        <div className="flex flex-col gap-1.5">
           <label htmlFor="pro-focus" className={labelClass}>
             What donor vehicles or parts do you hunt most? (optional)
           </label>
@@ -206,7 +292,10 @@ export function ProWaitlistForm({
           }
         >
           {state.kind === "pending" ? (
-            "Saving..."
+            <>
+              <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+              Saving
+            </>
           ) : (
             <>
               <Send aria-hidden="true" className="size-4" />
@@ -224,6 +313,9 @@ type PullerTab = "request" | "puller";
 export function PartsPullerIntake({ initialTab = "request" }: { readonly initialTab?: PullerTab }) {
   const [tab, setTab] = useState<PullerTab>(initialTab);
   const [state, setState] = useState<SubmissionState>({ kind: "idle" });
+  const [budgetRange, setBudgetRange] = useState("150_350");
+  const [deliveryPreference, setDeliveryPreference] = useState("ship_to_me");
+  const [canShip, setCanShip] = useState(true);
   const { email, setEmail, resetEmail } = useAccountEmail();
 
   const switchTab = (next: PullerTab) => {
@@ -304,7 +396,9 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
         </div>
       ) : tab === "request" ? (
         <form method="post" action="/api/part-pull-request" onSubmit={onSubmit}>
-          <fieldset disabled={state.kind === "pending"} className="space-y-4">
+          <input type="hidden" name="budgetRange" value={budgetRange} />
+          <input type="hidden" name="deliveryPreference" value={deliveryPreference} />
+          <fieldset disabled={state.kind === "pending"} className="flex flex-col gap-4">
             <div className="mb-2">
               <h2 className="text-lg font-medium">Request a local parts pull</h2>
               <p className="text-muted-foreground text-sm">
@@ -324,7 +418,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
             )}
 
             <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
+              <div className="flex flex-col gap-1.5">
                 <label htmlFor="pull-name" className={labelClass}>
                   Your name
                 </label>
@@ -338,7 +432,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
                   className={controlClass + " h-9 py-1"}
                 />
               </div>
-              <div className="space-y-1.5">
+              <div className="flex flex-col gap-1.5">
                 <label htmlFor="pull-email" className={labelClass}>
                   Email
                 </label>
@@ -357,7 +451,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
             </div>
 
             <div className="grid gap-4 sm:grid-cols-3">
-              <div className="space-y-1.5 sm:col-span-2">
+              <div className="flex flex-col gap-1.5 sm:col-span-2">
                 <label htmlFor="pull-vehicle" className={labelClass}>
                   Year, make, and model
                 </label>
@@ -372,7 +466,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
                   className={controlClass + " h-9 py-1"}
                 />
               </div>
-              <div className="space-y-1.5">
+              <div className="flex flex-col gap-1.5">
                 <label htmlFor="pull-zip" className={labelClass}>
                   Your ZIP code
                 </label>
@@ -390,7 +484,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
               </div>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="flex flex-col gap-1.5">
               <label htmlFor="pull-part" className={labelClass}>
                 Specific part needed
               </label>
@@ -407,41 +501,59 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
+              <div className="flex flex-col gap-1.5">
                 <label htmlFor="pull-budget" className={labelClass}>
                   Target budget (part + pull fee)
                 </label>
-                <select
-                  id="pull-budget"
-                  name="budgetRange"
-                  defaultValue="150_350"
-                  className={controlClass + " h-9 py-1"}
+                <Select
+                  items={pullBudgetItems}
+                  value={budgetRange}
+                  onValueChange={(value) => {
+                    if (value !== null) setBudgetRange(value);
+                  }}
                 >
-                  <option value="under_150">Under $150</option>
-                  <option value="150_350">$150 to $350</option>
-                  <option value="350_750">$350 to $750</option>
-                  <option value="750_plus">$750+</option>
-                  <option value="unsure">Not sure yet</option>
-                </select>
+                  <SelectTrigger id="pull-budget" className={selectTriggerClass}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="start">
+                    <SelectGroup>
+                      {pullBudgetItems.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
               </div>
-              <div className="space-y-1.5">
+              <div className="flex flex-col gap-1.5">
                 <label htmlFor="pull-delivery" className={labelClass}>
                   Delivery preference
                 </label>
-                <select
-                  id="pull-delivery"
-                  name="deliveryPreference"
-                  defaultValue="ship_to_me"
-                  className={controlClass + " h-9 py-1"}
+                <Select
+                  items={pullDeliveryItems}
+                  value={deliveryPreference}
+                  onValueChange={(value) => {
+                    if (value !== null) setDeliveryPreference(value);
+                  }}
                 >
-                  <option value="ship_to_me">Ship to my address</option>
-                  <option value="local_pickup">Local pickup near the yard</option>
-                  <option value="either">Either shipping or local pickup</option>
-                </select>
+                  <SelectTrigger id="pull-delivery" className={selectTriggerClass}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="start">
+                    <SelectGroup>
+                      {pullDeliveryItems.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
               </div>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="flex flex-col gap-1.5">
               <label htmlFor="pull-vin" className={labelClass}>
                 Donor VIN from Junkyard Index (optional)
               </label>
@@ -455,7 +567,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
               />
             </div>
 
-            <div className="space-y-1.5">
+            <div className="flex flex-col gap-1.5">
               <label htmlFor="pull-notes" className={labelClass}>
                 Trim, color, or condition notes (optional)
               </label>
@@ -477,7 +589,10 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
               }
             >
               {state.kind === "pending" ? (
-                "Submitting..."
+                <>
+                  <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                  Submitting
+                </>
               ) : (
                 <>
                   <Send aria-hidden="true" className="size-4" />
@@ -489,7 +604,8 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
         </form>
       ) : (
         <form method="post" action="/api/puller-signup" onSubmit={onSubmit}>
-          <fieldset disabled={state.kind === "pending"} className="space-y-4">
+          {canShip && <input type="hidden" name="canShip" value="on" />}
+          <fieldset disabled={state.kind === "pending"} className="flex flex-col gap-4">
             <div className="mb-2 flex items-start gap-3">
               <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-signal-fill/10">
                 <Wrench aria-hidden="true" className="size-4 text-signal" />
@@ -514,7 +630,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
             )}
 
             <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
+              <div className="flex flex-col gap-1.5">
                 <label htmlFor="puller-name" className={labelClass}>
                   Your name
                 </label>
@@ -528,7 +644,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
                   className={controlClass + " h-9 py-1"}
                 />
               </div>
-              <div className="space-y-1.5">
+              <div className="flex flex-col gap-1.5">
                 <label htmlFor="puller-email" className={labelClass}>
                   Email
                 </label>
@@ -547,7 +663,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
             </div>
 
             <div className="grid gap-4 sm:grid-cols-3">
-              <div className="space-y-1.5">
+              <div className="flex flex-col gap-1.5">
                 <label htmlFor="puller-zip" className={labelClass}>
                   Home ZIP
                 </label>
@@ -563,7 +679,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
                   className={controlClass + " h-9 py-1"}
                 />
               </div>
-              <div className="space-y-1.5 sm:col-span-2">
+              <div className="flex flex-col gap-1.5 sm:col-span-2">
                 <label htmlFor="puller-metro" className={labelClass}>
                   Metro area
                 </label>
@@ -580,7 +696,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
               </div>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="flex flex-col gap-1.5">
               <label htmlFor="puller-yards" className={labelClass}>
                 Salvage yards you visit regularly
               </label>
@@ -596,7 +712,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
               />
             </div>
 
-            <div className="space-y-1.5">
+            <div className="flex flex-col gap-1.5">
               <label htmlFor="puller-specialties" className={labelClass}>
                 Brands or part specialties (optional)
               </label>
@@ -610,12 +726,14 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
               />
             </div>
 
-            <label className="flex items-center gap-2.5 text-sm">
-              <input
-                type="checkbox"
-                name="canShip"
-                defaultChecked
-                className="size-4 rounded border-rule-strong"
+            <label
+              htmlFor="puller-can-ship"
+              className="flex cursor-pointer items-center gap-2.5 text-sm select-none"
+            >
+              <Checkbox
+                id="puller-can-ship"
+                checked={canShip}
+                onCheckedChange={(checked) => setCanShip(checked === true)}
               />
               <span>I can pack and ship pulled parts via USPS, UPS, or FedEx</span>
             </label>
@@ -628,7 +746,10 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
               }
             >
               {state.kind === "pending" ? (
-                "Saving..."
+                <>
+                  <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                  Saving
+                </>
               ) : (
                 <>
                   <Send aria-hidden="true" className="size-4" />

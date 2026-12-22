@@ -83,6 +83,7 @@ export const isBuyerRead = (path: string, documents: ReadonlySet<string>) =>
   path === "/yard-os/demo" ||
   path.startsWith("/yard-os/invite/") ||
   path === "/bounties" ||
+  path.startsWith("/api/bounties/for-yard/") ||
   /^\/(?:cars|chains|junkyards|inventory|assets|_astro|for|api\/for|api\/public\/yards)\//u.test(
     path,
   );
