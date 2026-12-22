@@ -96,6 +96,7 @@ const SOURCES = [
   ["weller", "Weller Self Serve"],
   ["picknpullsa", "Pick-N-Pull San Antonio"],
   ["route34", "Route 34 U-PULL-M"],
+  ["cfpickandpay", "Central Florida Pick & Pay"],
   ["pyp", "Pick Your Part"],
   ["pullapart", "Pull-A-Part"],
   ["upullitne", "U Pull-It (NE/IA)"],

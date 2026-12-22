@@ -107,6 +107,7 @@ const sourceDefaults: Record<IngestionSource, YardService> = {
   weller: selfService, // Evidence: yard-service-classification.md#weller
   picknpullsa: selfService, // Evidence: yard-service-classification.md#picknpullsa
   route34: selfService, // Evidence: yard-service-classification.md#route34
+  cfpickandpay: selfService, // Evidence: yard-service-classification.md#cfpickandpay
   yard_os: selfService, // First-party Yard OS self-serve intake feed
   row52: {
     kind: "unknown",

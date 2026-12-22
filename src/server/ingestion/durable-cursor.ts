@@ -5,6 +5,7 @@ import { StandardupicCursor } from "./standardupic-cursor";
 import { WellerCursor } from "./weller-cursor";
 import { PicknpullsaCursor } from "./picknpullsa-cursor";
 import { Route34Cursor } from "./route34-cursor";
+import { CfpickandpayCursor } from "./cfpickandpay-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
 import { UrgiisCursor } from "./urgiis-cursor";
@@ -480,6 +481,10 @@ const DURABLE_CURSOR_DEFINITIONS = {
   route34: {
     parse: Route34Cursor.fromWire,
     serialize: Route34Cursor.serialize,
+  },
+  cfpickandpay: {
+    parse: CfpickandpayCursor.fromWire,
+    serialize: CfpickandpayCursor.serialize,
   },
   indianriver: {
     parse: (value: string) => {

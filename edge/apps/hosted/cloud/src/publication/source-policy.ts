@@ -122,6 +122,7 @@ const sourceFloors = {
   weller: 453,
   picknpullsa: 1_245,
   route34: 110,
+  cfpickandpay: 428,
   yard_os: 1,
 } satisfies Record<typeof CensusSource.Type, number>;
 

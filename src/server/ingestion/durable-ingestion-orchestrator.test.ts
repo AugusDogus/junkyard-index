@@ -107,6 +107,7 @@ const COMPLETED_INGESTION: DurableIngestionResult = {
     weller: 0,
     picknpullsa: 0,
     route34: 0,
+    cfpickandpay: 0,
     scotts: 0,
     oem: 0,
     dutchers: 0,
