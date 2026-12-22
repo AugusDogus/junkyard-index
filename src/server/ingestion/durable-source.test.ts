@@ -401,8 +401,8 @@ describe("durable ingestion cursors", () => {
     expect(DURABLE_SOURCE_DEFINITIONS.row52.maxPagesPerChunk).toBe(1);
   });
 
-  test("bounds PYP chunks to thirty pages", () => {
-    expect(DURABLE_SOURCE_DEFINITIONS.pyp.maxPagesPerChunk).toBe(30);
+  test("bounds PYP chunks to one hundred pages", () => {
+    expect(DURABLE_SOURCE_DEFINITIONS.pyp.maxPagesPerChunk).toBe(100);
   });
 
   test("starts PYP at the first store and preserves store and page checkpoints", () => {
