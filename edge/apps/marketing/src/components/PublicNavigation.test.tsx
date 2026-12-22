@@ -41,3 +41,25 @@ test("derives clean initials for signed-in account menu avatars", () => {
   expect(accountInitials({ name: "  ", email: "driver@example.com", image: null })).toBe("D");
   expect(accountInitials({ name: null, email: "driver@example.com", image: null })).toBe("D");
 });
+
+test("centers the header account avatar wrapper without baseline inline-flex descender space", () => {
+  for (const initialAccount of [
+    { state: "pending" } as const,
+    {
+      state: "account",
+      account: { name: "Augie Luebbers", email: "augie@example.com", image: null },
+    } as const,
+  ]) {
+    const html = renderToStaticMarkup(
+      <PublicHeader pathname="/search" returnPath={null} initialAccount={initialAccount} />,
+    );
+
+    const wrapper = html.match(/<div[^>]*data-account-menu=""[^>]*>/u)?.[0] ?? "";
+    const button = html.match(/<button[^>]*aria-label="Account menu"[^>]*>/u)?.[0] ?? "";
+
+    expect(wrapper).toContain("flex");
+    expect(wrapper).toContain("items-center");
+    expect(button).toContain(" flex ");
+    expect(button).not.toContain("inline-flex");
+  }
+});
