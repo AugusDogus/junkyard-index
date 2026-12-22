@@ -70,6 +70,7 @@ import { seedIPullUPullCaCensusBaseline } from "./migrations/ipullupullca-census
 import { seedWellerCensusBaseline } from "./migrations/weller-census-baseline.ts";
 import { seedPicknpullsaCensusBaseline } from "./migrations/picknpullsa-census-baseline.ts";
 import { seedRoute34CensusBaseline } from "./migrations/route34-census-baseline.ts";
+import { seedCfpickandpayCensusBaseline } from "./migrations/cfpickandpay-census-baseline.ts";
 import { createDemandIntake } from "./migrations/demand-intake.ts";
 import { addVehicleSpecFilters } from "./migrations/search-vehicle-specs.ts";
 import { createBountyBoard } from "./migrations/bounty-board.ts";
@@ -137,6 +138,7 @@ const migrate = PgMigrator.run({
     "57_yard_os": createYardOs,
     "58_facet_count_source_location_vehicles_index": indexFacetCountYardVehicles,
     "59_route34_census_baseline": seedRoute34CensusBaseline,
+    "60_cfpickandpay_census_baseline": seedCfpickandpayCensusBaseline,
   }),
 });
 

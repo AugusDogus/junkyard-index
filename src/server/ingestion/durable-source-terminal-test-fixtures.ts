@@ -259,6 +259,11 @@ export const TERMINAL_CURSOR_FIXTURES: {
     terminal:
       '{"source":"route34","version":1,"scope":"fa3c8a65","phase":"complete","checksum":"0d5ba592"}',
   },
+  cfpickandpay: {
+    kind: "wire",
+    terminal:
+      '{"source":"cfpickandpay","version":1,"scope":"37c85648","phase":"complete","checksum":"e29a7c86"}',
+  },
 };
 
 /** Mid-crawl cursors for sources whose initial cursor is not representative. */

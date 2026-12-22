@@ -5,6 +5,7 @@ import { StandardupicCursor } from "./standardupic-cursor";
 import { WellerCursor } from "./weller-cursor";
 import { PicknpullsaCursor } from "./picknpullsa-cursor";
 import { Route34Cursor } from "./route34-cursor";
+import { CfpickandpayCursor } from "./cfpickandpay-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
 import { UrgiisCursor } from "./urgiis-cursor";
@@ -709,6 +710,11 @@ export const DURABLE_SOURCE_DEFINITIONS: DurableSourceRegistry = {
   },
   route34: {
     initialCursor: Route34Cursor.initial(),
+    maxPagesPerChunk: 1,
+    terminal: COMPLETE_PHASE,
+  },
+  cfpickandpay: {
+    initialCursor: CfpickandpayCursor.initial(),
     maxPagesPerChunk: 1,
     terminal: COMPLETE_PHASE,
   },

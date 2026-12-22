@@ -8,12 +8,14 @@ import { streamStandardupicInventory } from "../src/server/ingestion/standardupi
 import { streamWellerInventory } from "../src/server/ingestion/weller-connector";
 import { streamPicknpullsaInventory } from "../src/server/ingestion/picknpullsa-connector";
 import { streamRoute34Inventory } from "../src/server/ingestion/route34-connector";
+import { streamCfpickandpayInventory } from "../src/server/ingestion/cfpickandpay-connector";
 import { soakHarrysInventory } from "./soak-harrys";
 import { soakBudgetInventory } from "./soak-budget";
 import { soakStandardupicInventory } from "./soak-standardupic";
 import { soakWellerInventory } from "./soak-weller";
 import { soakPicknpullsaInventory } from "./soak-picknpullsa";
 import { soakRoute34Inventory } from "./soak-route34";
+import { soakCfpickandpayInventory } from "./soak-cfpickandpay";
 import { GRANDPAJOHNS_TENANT } from "../src/server/ingestion/alln1-yard-metadata";
 import { streamHawaiipartsInventory } from "../src/server/ingestion/hawaiiparts-connector";
 import { streamModernmuscleInventory } from "../src/server/ingestion/modernmuscle-connector";
@@ -994,6 +996,18 @@ async function main(): Promise<void> {
               (startCursor, maxPages) =>
                 runProgram(
                   streamRoute34Inventory({
+                    startCursor,
+                    maxPages,
+                    onBatch,
+                  }),
+                ),
+              config.maxPages,
+            );
+          case "cfpickandpay":
+            return soakCfpickandpayInventory(
+              (startCursor, maxPages) =>
+                runProgram(
+                  streamCfpickandpayInventory({
                     startCursor,
                     maxPages,
                     onBatch,

@@ -47,6 +47,7 @@ const DECLARED: readonly (readonly [string, BodyExpectation])[] = [
   ["cars4parts-test-fixtures/", "document"],
   // admin-ajax result markup (`cars4parts-html.ts` reads it as a fragment).
   ["cars4parts-test-fixtures/results-page1.html", "fragment"],
+  ["cfpickandpay-test-fixtures/", "document"],
   ["chasencars-test-fixtures/", "document"],
   ["fenix-test-fixtures/", "document"],
   ["fixtures/", "document"],

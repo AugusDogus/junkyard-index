@@ -131,6 +131,7 @@ export const YARD_CHECK_POLICIES: Readonly<
   weller: live,
   picknpullsa: live,
   route34: live,
+  cfpickandpay: live,
 };
 
 export const YardCheckPolicy = {
