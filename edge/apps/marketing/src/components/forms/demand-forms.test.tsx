@@ -11,6 +11,7 @@ test("Pro waitlist form renders pricing and capability preferences", () => {
   expect(html).toContain('name="targetPrice"');
   expect(html).toContain("Request Pro Early Access");
   expect(html).not.toContain("<select");
+  expect(html).toMatch(/<fieldset[^>]*class="[^"]*\bmin-w-0\b/u);
 });
 
 test("Parts Puller intake renders both buyer request and local puller tabs", () => {
@@ -19,9 +20,11 @@ test("Parts Puller intake renders both buyer request and local puller tabs", () 
   expect(requestHtml).toContain("Request a Part Pull");
   expect(requestHtml).toContain("Join as a Local Puller");
   expect(requestHtml).toContain("Submit Part Pull Request");
+  expect(requestHtml).toMatch(/<fieldset[^>]*class="[^"]*\bmin-w-0\b/u);
 
   const pullerHtml = renderToStaticMarkup(<PartsPullerIntake initialTab="puller" />);
   expect(pullerHtml).toContain('action="/api/puller-signup"');
   expect(pullerHtml).toContain("Apply as a Local Puller");
   expect(pullerHtml).toContain("Salvage yards you visit regularly");
+  expect(pullerHtml).toMatch(/<fieldset[^>]*class="[^"]*\bmin-w-0\b/u);
 });

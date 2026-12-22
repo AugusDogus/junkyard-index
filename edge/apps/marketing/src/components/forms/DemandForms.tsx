@@ -162,7 +162,7 @@ export function ProWaitlistForm({
         </div>
       </div>
 
-      <fieldset disabled={state.kind === "pending"} className="flex flex-col gap-4">
+      <fieldset disabled={state.kind === "pending"} className="flex min-w-0 flex-col gap-4">
         {state.kind === "error" && (
           <div
             role="alert"
@@ -191,7 +191,7 @@ export function ProWaitlistForm({
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
+          <div className="flex min-w-0 flex-col gap-1.5">
             <label htmlFor="pro-role" className={labelClass}>
               How do you pull parts?
             </label>
@@ -217,7 +217,7 @@ export function ProWaitlistForm({
             </Select>
           </div>
 
-          <div className="flex flex-col gap-1.5">
+          <div className="flex min-w-0 flex-col gap-1.5">
             <label htmlFor="pro-price" className={labelClass}>
               Fair monthly price for Pro?
             </label>
@@ -244,7 +244,7 @@ export function ProWaitlistForm({
           </div>
         </div>
 
-        <div className="flex flex-col gap-1.5">
+        <div className="flex min-w-0 flex-col gap-1.5">
           <label htmlFor="pro-feature" className={labelClass}>
             Which Pro capability would pay for itself first?
           </label>
@@ -398,7 +398,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
         <form method="post" action="/api/part-pull-request" onSubmit={onSubmit}>
           <input type="hidden" name="budgetRange" value={budgetRange} />
           <input type="hidden" name="deliveryPreference" value={deliveryPreference} />
-          <fieldset disabled={state.kind === "pending"} className="flex flex-col gap-4">
+          <fieldset disabled={state.kind === "pending"} className="flex min-w-0 flex-col gap-4">
             <div className="mb-2">
               <h2 className="text-lg font-medium">Request a local parts pull</h2>
               <p className="text-muted-foreground text-sm">
@@ -501,7 +501,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2">
-              <div className="flex flex-col gap-1.5">
+              <div className="flex min-w-0 flex-col gap-1.5">
                 <label htmlFor="pull-budget" className={labelClass}>
                   Target budget (part + pull fee)
                 </label>
@@ -526,7 +526,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
                   </SelectContent>
                 </Select>
               </div>
-              <div className="flex flex-col gap-1.5">
+              <div className="flex min-w-0 flex-col gap-1.5">
                 <label htmlFor="pull-delivery" className={labelClass}>
                   Delivery preference
                 </label>
@@ -605,7 +605,7 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
       ) : (
         <form method="post" action="/api/puller-signup" onSubmit={onSubmit}>
           {canShip && <input type="hidden" name="canShip" value="on" />}
-          <fieldset disabled={state.kind === "pending"} className="flex flex-col gap-4">
+          <fieldset disabled={state.kind === "pending"} className="flex min-w-0 flex-col gap-4">
             <div className="mb-2 flex items-start gap-3">
               <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-signal-fill/10">
                 <Wrench aria-hidden="true" className="size-4 text-signal" />
