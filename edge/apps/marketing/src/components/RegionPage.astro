@@ -59,18 +59,30 @@ const inlineLink =
 ---
 
 <InventoryLayout {title} {description} {crumbs} {nodes}>
-  <header>
-    <h1 class="text-display-s leading-[1.06] font-semibold tracking-tight text-balance">
-      Junkyards in {region.name}
-    </h1>
-    <p class="text-lead text-muted-foreground mt-4 max-w-[56ch] leading-relaxed text-pretty">
-      <span class="text-foreground font-semibold tabular-nums">
-        {plural(yards.length, "yard", "yards")}
-      </span>{" "}
-      listing <span class="text-foreground font-semibold tabular-nums">{count(vehicles)}</span>{" "}
-      vehicles.
-    </p>
-    <div class="mt-6 flex flex-wrap items-center gap-3">
+  <header class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+    <div class="min-w-0">
+      <h1 class="text-display-s leading-[1.06] font-semibold tracking-tight text-balance">
+        Junkyards in {region.name}
+      </h1>
+      <p class="text-lead text-muted-foreground mt-4 max-w-[56ch] leading-relaxed text-pretty">
+        <span class="text-foreground font-semibold tabular-nums">
+          {plural(yards.length, "yard", "yards")}
+        </span>{" "}
+        listing <span class="text-foreground font-semibold tabular-nums">{count(vehicles)}</span>{" "}
+        vehicles.
+      </p>
+      <div class="mt-3">
+        <DirectoryFreshness group={region} total={yards.length} />
+      </div>
+    </div>
+    <div class="flex flex-col gap-2.5 sm:flex-row sm:justify-end md:shrink-0">
+      <a
+        class={cn(buttonVariants({ variant: "outline", size: "lg" }), "tabular-nums")}
+        rel="nofollow"
+        href={weeklyUrl}
+      >
+        {count(region.weekly)} new this week
+      </a>
       <a href={searchRegionUrl} class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
         <svg
           aria-hidden="true"
@@ -86,14 +98,6 @@ const inlineLink =
         </svg>
         <span class="truncate">Search {region.name} yards</span>
       </a>
-      <a
-        class={cn(buttonVariants({ variant: "outline", size: "lg" }), "tabular-nums")}
-        rel="nofollow"
-        href={weeklyUrl}
-      >
-        {count(region.weekly)} new this week
-      </a>
-      <DirectoryFreshness group={region} total={yards.length} />
     </div>
   </header>
   <section aria-labelledby="yards-title" class="mt-10 sm:mt-12">
@@ -154,15 +158,7 @@ const inlineLink =
         in {region.name} or nationwide. New vehicles usually appear here within a day or two of the
         yard listing them.
       </p>
-      <div class="mt-5 flex flex-wrap gap-2.5">
-        <a href="/pricing" class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
-          See alert plans
-        </a>
-        <a href="/search" class={cn(buttonVariants({ variant: "outline", size: "lg" }))}>
-          Search every yard
-        </a>
-      </div>
-      <p class="text-muted-foreground mt-4 text-sm leading-relaxed text-pretty">
+      <p class="text-muted-foreground mt-3 text-sm leading-relaxed text-pretty">
         Or browse{" "}
         <a href="/cars" class={inlineLink}>
           inventory by make and model
@@ -173,6 +169,14 @@ const inlineLink =
         </a>
         .
       </p>
+      <div class="mt-5 flex flex-col gap-2.5 sm:flex-row sm:justify-end">
+        <a href="/search" class={cn(buttonVariants({ variant: "outline", size: "lg" }))}>
+          Search every yard
+        </a>
+        <a href="/pricing" class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
+          See alert plans
+        </a>
+      </div>
     </div>
   </aside>
 </InventoryLayout>

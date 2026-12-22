@@ -240,18 +240,18 @@ const linkClass =
         <p class="text-muted-foreground text-sm leading-relaxed text-pretty sm:text-base">
           {article.ctaBody}
         </p>
-        <div class="mt-5 flex flex-wrap gap-2.5">
-          <a
-            href={article.ctaPrimary.href}
-            class={cn(buttonVariants({ variant: "default", size: "lg" }))}
-          >
-            {article.ctaPrimary.label}
-          </a>
+        <div class="mt-5 flex flex-col gap-2.5 sm:flex-row sm:justify-end">
           <a
             href={article.ctaSecondary.href}
             class={cn(buttonVariants({ variant: "outline", size: "lg" }))}
           >
             {article.ctaSecondary.label}
+          </a>
+          <a
+            href={article.ctaPrimary.href}
+            class={cn(buttonVariants({ variant: "default", size: "lg" }))}
+          >
+            {article.ctaPrimary.label}
           </a>
         </div>
       </div>

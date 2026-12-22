@@ -122,10 +122,7 @@ export function ProWaitlistForm({
           We recorded your workflow and pricing preference. We will reach out first when Pro /
           Flipper opens with founding member pricing.
         </p>
-        <div className="flex flex-col justify-center gap-3 sm:flex-row">
-          <a href="/search" className={cn(buttonVariants({ variant: "outline", size: "lg" }))}>
-            Search Live Inventory
-          </a>
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-end">
           <button
             type="button"
             className={cn(buttonVariants({ variant: "outline", size: "lg" }))}
@@ -133,6 +130,9 @@ export function ProWaitlistForm({
           >
             Submit Another Response
           </button>
+          <a href="/search" className={cn(buttonVariants({ variant: "default", size: "lg" }))}>
+            Search Live Inventory
+          </a>
         </div>
       </div>
     );
@@ -283,22 +283,24 @@ export function ProWaitlistForm({
           />
         </div>
 
-        <button
-          type="submit"
-          className={cn(buttonVariants({ variant: "default", size: "lg" }), "w-full")}
-        >
-          {state.kind === "pending" ? (
-            <>
-              <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-              Saving
-            </>
-          ) : (
-            <>
-              <Send aria-hidden="true" className="size-4" />
-              Request Pro Early Access
-            </>
-          )}
-        </button>
+        <div className="flex flex-col sm:flex-row sm:justify-end">
+          <button
+            type="submit"
+            className={cn(buttonVariants({ variant: "default", size: "lg" }), "w-full sm:w-auto")}
+          >
+            {state.kind === "pending" ? (
+              <>
+                <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                Saving
+              </>
+            ) : (
+              <>
+                <Send aria-hidden="true" className="size-4" />
+                Request Pro Early Access
+              </>
+            )}
+          </button>
+        </div>
       </fieldset>
     </form>
   );
@@ -580,22 +582,27 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
               />
             </div>
 
-            <button
-              type="submit"
-              className={cn(buttonVariants({ variant: "default", size: "lg" }), "w-full")}
-            >
-              {state.kind === "pending" ? (
-                <>
-                  <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-                  Submitting
-                </>
-              ) : (
-                <>
-                  <Send aria-hidden="true" className="size-4" />
-                  Submit Part Pull Request
-                </>
-              )}
-            </button>
+            <div className="flex flex-col sm:flex-row sm:justify-end">
+              <button
+                type="submit"
+                className={cn(
+                  buttonVariants({ variant: "default", size: "lg" }),
+                  "w-full sm:w-auto",
+                )}
+              >
+                {state.kind === "pending" ? (
+                  <>
+                    <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                    Submitting
+                  </>
+                ) : (
+                  <>
+                    <Send aria-hidden="true" className="size-4" />
+                    Submit Part Pull Request
+                  </>
+                )}
+              </button>
+            </div>
           </fieldset>
         </form>
       ) : (
@@ -734,22 +741,27 @@ export function PartsPullerIntake({ initialTab = "request" }: { readonly initial
               <span>I can pack and ship pulled parts via USPS, UPS, or FedEx</span>
             </label>
 
-            <button
-              type="submit"
-              className={cn(buttonVariants({ variant: "default", size: "lg" }), "w-full")}
-            >
-              {state.kind === "pending" ? (
-                <>
-                  <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-                  Saving
-                </>
-              ) : (
-                <>
-                  <Send aria-hidden="true" className="size-4" />
-                  Apply as a Local Puller
-                </>
-              )}
-            </button>
+            <div className="flex flex-col sm:flex-row sm:justify-end">
+              <button
+                type="submit"
+                className={cn(
+                  buttonVariants({ variant: "default", size: "lg" }),
+                  "w-full sm:w-auto",
+                )}
+              >
+                {state.kind === "pending" ? (
+                  <>
+                    <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                    Saving
+                  </>
+                ) : (
+                  <>
+                    <Send aria-hidden="true" className="size-4" />
+                    Apply as a Local Puller
+                  </>
+                )}
+              </button>
+            </div>
           </fieldset>
         </form>
       )}
