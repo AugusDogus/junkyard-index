@@ -18,6 +18,7 @@
     .guest-card-actions,
     .guest-upgrade,
     .guest-inline-alert,
+    .guest-locked-notice,
     .guest-empty-actions,
     .guest-subscription-notice
   )
@@ -58,6 +59,7 @@
     .guest-card-actions,
     .guest-upgrade,
     .guest-inline-alert,
+    .guest-locked-notice,
     .guest-empty-actions,
     .guest-subscription-notice
   )
@@ -93,6 +95,7 @@
     .guest-card-actions a,
     .guest-upgrade a,
     .guest-inline-alert a,
+    .guest-locked-notice a,
     .guest-empty-actions a
   ):hover:not(:disabled),
 .guest-location-dialog :is(button, a:not(.guest-link)):hover:not(:disabled) {
@@ -125,12 +128,14 @@
 .guest-location-dialog button[type="submit"],
 .guest-upgrade a.guest-btn-primary,
 .guest-inline-alert a.guest-btn-primary,
+.guest-locked-notice a.guest-btn-primary,
 :where(.dark) .guest-search button[aria-pressed="true"],
 :where(.dark) .guest-search :is(button, a).guest-btn-primary,
 :where(.dark) .guest-location-dialog :is(button, a).guest-btn-primary,
 :where(.dark) .guest-location-dialog button[type="submit"],
 :where(.dark) .guest-search .guest-upgrade a.guest-btn-primary,
-:where(.dark) .guest-search .guest-inline-alert a.guest-btn-primary {
+:where(.dark) .guest-search .guest-inline-alert a.guest-btn-primary,
+:where(.dark) .guest-search .guest-locked-notice a.guest-btn-primary {
   background: var(--primary);
   border-color: var(--primary);
   color: var(--primary-foreground);
@@ -141,6 +146,7 @@
 .guest-location-dialog button[type="submit"]:hover:not(:disabled),
 .guest-search .guest-upgrade a.guest-btn-primary:hover,
 .guest-search .guest-inline-alert a.guest-btn-primary:hover,
+.guest-search .guest-locked-notice a.guest-btn-primary:hover,
 .guest-search .guest-empty-actions a.guest-btn-primary:hover {
   background: color-mix(in oklch, var(--primary) 85%, var(--background));
 }
@@ -980,6 +986,73 @@
   align-items: center;
   gap: 0.5rem;
   flex-shrink: 0;
+}
+.guest-locked-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.875rem 1.25rem;
+  margin: 0 0 1.25rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--card);
+  color: var(--card-foreground);
+  box-shadow: 0 1px 2px 0 oklch(0 0 0 / 0.04);
+}
+.guest-locked-notice-copy {
+  display: grid;
+  gap: 0.25rem;
+  flex: 1 1 20rem;
+  min-width: 0;
+}
+.guest-locked-notice-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.guest-locked-notice-eyebrow svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+.guest-locked-notice-title {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.35;
+  text-wrap: balance;
+}
+.guest-locked-notice-body {
+  margin: 0;
+  max-width: 58ch;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.guest-locked-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+@media (max-width: 639px) {
+  .guest-locked-notice {
+    padding: 0.875rem 1rem;
+  }
+  .guest-locked-notice-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
 }
 .guest-affiliate-note {
   max-width: 38rem;

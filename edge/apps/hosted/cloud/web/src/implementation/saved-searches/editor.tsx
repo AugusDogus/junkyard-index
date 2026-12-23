@@ -305,6 +305,7 @@ export function SavedEditor({
       {criteriaOpen && (
         <AdvancedSearch
           paid={!locked}
+          signedIn
           search={search}
           update={(value) => {
             setSearch(value);

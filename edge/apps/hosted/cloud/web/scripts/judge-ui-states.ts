@@ -828,6 +828,49 @@ const CASES: readonly StateCase[] = [
     },
   },
   {
+    name: "search-guest-locked-state-desktop-dark",
+    path: "/search?states%5B%5D=Texas&yardTypes%5B%5D=all",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: false,
+    searchPayload: {
+      viewer: "guest",
+      nbHits: 3,
+      extraFullServiceCount: 0,
+      hits: SAMPLE_CARDS,
+    },
+    expectText: "All-dates filtering by Texas requires a paid plan",
+    forbidText: ["Searching inventory"],
+    checkSearchCards: true,
+    interact: async (page) => {
+      await page.locator(".guest-locked-notice").waitFor();
+      await page.locator(".guest-locked-notice button", { hasText: "Show last 7 days" }).waitFor();
+      await page
+        .locator(".guest-locked-notice a.guest-btn-primary[href^='/auth/sign-up?returnTo=']")
+        .waitFor();
+    },
+  },
+  {
+    name: "search-guest-locked-source-mobile-light",
+    path: "/search?sources%5B%5D=pyp&yardTypes%5B%5D=all",
+    viewport: MOBILE,
+    theme: "light",
+    signedIn: false,
+    searchPayload: {
+      viewer: "guest",
+      nbHits: 3,
+      extraFullServiceCount: 0,
+      hits: SAMPLE_CARDS,
+    },
+    expectText: "All-dates filtering by LKQ Pick Your Part requires a paid plan",
+    forbidText: ["Searching inventory"],
+    checkSearchCards: true,
+    interact: async (page) => {
+      await page.locator(".guest-locked-notice").waitFor();
+      await page.locator(".guest-locked-notice button", { hasText: "Show last 7 days" }).waitFor();
+    },
+  },
+  {
     name: "search-guest-mobile",
     path: "/search",
     viewport: MOBILE,

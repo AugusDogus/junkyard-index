@@ -74,7 +74,11 @@ const inlineLink =
       <a href={regionHref} class={cn(buttonVariants({ variant: "outline", size: "lg" }))}>
         All {region.name} junkyards
       </a>
-      <a href={searchRegionUrl} class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
+      <a
+        href={searchRegionUrl}
+        rel="nofollow"
+        class={cn(buttonVariants({ variant: "default", size: "lg" }))}
+      >
         <svg
           aria-hidden="true"
           class="size-4 shrink-0"
@@ -167,7 +171,13 @@ const inlineLink =
         <a href="/search" class={cn(buttonVariants({ variant: "outline", size: "lg" }))}>
           Search every yard
         </a>
-        <a href="/pricing" class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
+        <a
+          href="/pricing"
+          class={cn(buttonVariants({ variant: "default", size: "lg" }))}
+          data-pricing-source="city_page"
+          data-pricing-location="inline_alert"
+          data-pricing-tier="full"
+        >
           See alert plans
         </a>
       </div>
