@@ -35,6 +35,7 @@ export type ViewerService = {
     command: SavedSearchCommand,
   ) => Effect.Effect<SavedWriteResult, RpcCallError>;
   readonly billingOverview: (cookie: string) => Effect.Effect<BillingOverview | null, RpcCallError>;
+  readonly fullTrialEligible: (cookie: string) => Effect.Effect<boolean | null, RpcCallError>;
   readonly unsubscribe: (
     input: typeof Unsubscribe.Type,
   ) => Effect.Effect<UnsubscribeState, RpcCallError>;

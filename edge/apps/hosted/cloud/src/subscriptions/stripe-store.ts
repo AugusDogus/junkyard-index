@@ -140,7 +140,7 @@ export const stopStripeForDeletion = Effect.fnUntraced(function* (userId: string
 
 const FULL_TRIAL_DAYS = 7;
 
-const hasPriorStripeSubscription = Effect.fnUntraced(function* (
+export const hasPriorStripeSubscription = Effect.fnUntraced(function* (
   billing: StripeBilling,
   customer: string,
 ) {

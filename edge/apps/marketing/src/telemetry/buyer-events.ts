@@ -94,6 +94,21 @@ export const BuyerEvent = Schema.Union([
     }),
   }),
   Schema.Struct({
+    event: Schema.Literal("upgrade_modal_opened"),
+    properties: Schema.Struct({
+      trigger_feature: Schema.Literals([
+        "locked_filter",
+        "filters_unlock",
+        "advanced_search",
+        "result_cap",
+        "save_search",
+        "alert_cta",
+      ]),
+      viewer: ViewerKind,
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
     event: Schema.Literal("trial_cta_clicked"),
     properties: Schema.Struct({
       source_page: Schema.Literals([
@@ -106,6 +121,7 @@ export const BuyerEvent = Schema.Union([
         "yard_header",
         "search_upgrade",
         "search_filters",
+        "search_modal",
       ]),
       tier: Schema.Literals(["free", "lite", "full"]),
       interval: Schema.optionalKey(Schema.Literals(["monthly", "annual"])),
@@ -116,6 +132,11 @@ export const BuyerEvent = Schema.Union([
         "inline_alert",
         "upgrade_card",
         "locked_filter",
+        "filters_unlock",
+        "advanced_search",
+        "result_cap",
+        "save_search",
+        "alert_cta",
       ]),
       ...ExperimentMeta,
     }),
@@ -126,6 +147,7 @@ export const BuyerEvent = Schema.Union([
       tier: Schema.Literals(["lite", "full"]),
       interval: Schema.Literals(["monthly", "annual"]),
       provider: Schema.Literals(["stripe", "polar"]),
+      source: Schema.optionalKey(Schema.Literals(["subscribe_page", "inline_modal"])),
       ...ExperimentMeta,
     }),
   }),
@@ -142,6 +164,7 @@ export const BuyerEvent = Schema.Union([
     properties: Schema.Struct({
       method: Schema.Literals(["email", "discord"]),
       has_trial_intent: Schema.Boolean,
+      source: Schema.optionalKey(Schema.Literals(["auth_page", "inline_modal"])),
       ...ExperimentMeta,
     }),
   }),

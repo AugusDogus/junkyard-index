@@ -30,6 +30,7 @@ import {
   type Preference,
 } from "./location.tsx";
 import { GuestResults } from "./results.tsx";
+import { UpgradeModal, type UpgradeTrigger } from "./upgrade-modal.tsx";
 import "./search.css";
 
 const sortItems = sorts.map(([value, label]) => ({ value, label }));
@@ -83,6 +84,7 @@ export function GuestSearch({
   const [input, setInput] = useState(query);
   const [filters, setFilters] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [upgradeTrigger, setUpgradeTrigger] = useState<UpgradeTrigger | null>(null);
   const [locationOpen, setLocationOpen] = useState<"filter" | "sort" | null>(null);
   const [place, setPlace] = useState<Preference | null>(() => initialLocation);
 
@@ -282,6 +284,12 @@ export function GuestSearch({
     requestAnimationFrame(() => results.current?.scrollIntoView({ block: "start" }));
   }
 
+  function openUpgrade(trigger: UpgradeTrigger) {
+    setFilters(false);
+    setAdvancedOpen(false);
+    setUpgradeTrigger(trigger);
+  }
+
   const signedIn = Boolean(viewer && viewer !== "guest");
   const saved = useSavedSearches(signedIn, initialSaved);
 
@@ -332,6 +340,35 @@ export function GuestSearch({
   const trimmedInput = input.trim();
   const looksLikeVin = /^[A-HJ-NPR-Z0-9]{11,17}$/iu.test(trimmedInput);
   const looksLikeBoolean = /\b(?:AND|OR|NOT)\b/u.test(trimmedInput);
+
+  const criteriaSummary =
+    [
+      search.query?.trim() || null,
+      search.minYear || search.maxYear
+        ? `${search.minYear ?? "Any"}-${search.maxYear ?? "Any"}`
+        : null,
+      search.radius ? `Within ${search.radius} mi` : null,
+    ]
+      .filter(Boolean)
+      .join(", ") || "All vehicles";
+
+  const saveSearchLocked = Boolean(model && !paid && params.get("saveSearch") === "1");
+
+  const activeUpgrade: UpgradeTrigger | null =
+    upgradeTrigger ??
+    (advancedOpen && !paid
+      ? { kind: "advanced_search" }
+      : saveSearchLocked
+        ? { kind: "save_search", criteriaSummary }
+        : null);
+
+  function closeUpgrade() {
+    setUpgradeTrigger(null);
+
+    if (advancedOpen && !paid) setAdvancedOpen(false);
+
+    if (saveSearchLocked) closeSave();
+  }
 
   function clearFilters() {
     const hadPendingTyping = timer.current !== null;
@@ -455,10 +492,24 @@ export function GuestSearch({
             </SelectContent>
           </Select>
           <div className="guest-actions-right">
-            <a href={accountSave ?? "/auth/sign-in?returnTo=" + callback} aria-label="Save search">
-              <BookmarkPlus aria-hidden="true" />
-              Save<span className="guest-actions-label"> search</span>
-            </a>
+            {paid ? (
+              <a
+                href={accountSave ?? "/auth/sign-in?returnTo=" + callback}
+                aria-label="Save search"
+              >
+                <BookmarkPlus aria-hidden="true" />
+                Save<span className="guest-actions-label"> search</span>
+              </a>
+            ) : (
+              <button
+                type="button"
+                aria-label="Save search"
+                onClick={() => openUpgrade({ kind: "save_search", criteriaSummary })}
+              >
+                <BookmarkPlus aria-hidden="true" />
+                Save<span className="guest-actions-label"> search</span>
+              </button>
+            )}
             {signedIn &&
               (model ? (
                 <SavedDropdown model={model} />
@@ -471,7 +522,7 @@ export function GuestSearch({
           <p className="guest-query-hint" role="status">
             {looksLikeVin
               ? "Searching by VIN."
-              : "Using Boolean search operators — open Filters → Advanced search to build complex queries."}
+              : "Using Boolean search operators. Open Filters, then Advanced search to build complex queries."}
           </p>
         )}
       </div>
@@ -505,7 +556,7 @@ export function GuestSearch({
           </div>
         </div>
       )}
-      {model && params.get("saveSearch") === "1" && (
+      {model && paid && params.get("saveSearch") === "1" && (
         <SavedEditor
           mode={{
             kind: "create",
@@ -535,17 +586,24 @@ export function GuestSearch({
           }
           chooseLocation={() => setLocationOpen("filter")}
           chooseAdvanced={() => {
+            if (!paid) {
+              openUpgrade({ kind: "advanced_search" });
+
+              return;
+            }
+
             setAdvancedOpen(true);
 
             if (window.matchMedia("(max-width: 767px)").matches) setFilters(false);
           }}
+          onUpgrade={openUpgrade}
           activeCount={activeFilterCount}
           update={change}
           close={closeFilters}
           clear={clearFilters}
         />
       )}
-      {advancedOpen && (
+      {advancedOpen && paid && (
         <AdvancedSearch
           paid={paid}
           search={search}
@@ -553,6 +611,7 @@ export function GuestSearch({
           close={() => setAdvancedOpen(false)}
         />
       )}
+      <UpgradeModal trigger={activeUpgrade} viewer={viewer} onClose={closeUpgrade} />
       {locationOpen && (
         <DistanceLocation
           saved={place}
@@ -594,6 +653,7 @@ export function GuestSearch({
           makeHint={search.facets?.makes?.length === 1 ? (search.facets.makes[0] ?? null) : null}
           signup={signup}
           save={accountSave ?? "/auth/sign-up?returnTo=" + callback}
+          onUpgrade={openUpgrade}
           allYards={yardTypes.length === 0}
           includeFullService={() =>
             change({ ...search, yardTypes: ["self_service", "full_service"] })

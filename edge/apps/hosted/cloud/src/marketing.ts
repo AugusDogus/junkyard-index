@@ -875,6 +875,7 @@ const serve = Effect.fnUntraced(function* (
   const subscribe = path === "/subscribe";
   const billingRequest = path === "/api/dashboard/billing-overview";
   let overview: BillingOverview | null = null;
+  let trialEligible: boolean | null = null;
 
   if (subscribe || billingRequest) {
     // The rehearsal's checkout handoff must never point buyers back to the same origin.
@@ -888,12 +889,29 @@ const serve = Effect.fnUntraced(function* (
       return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
     const cookie = sessionCookie(request.headers.cookie);
 
-    if (cookie) overview = yield* account.billingOverview(cookie);
+    if (cookie) {
+      overview = yield* account.billingOverview(cookie);
 
-    if (billingRequest)
-      return overview === null
-        ? HttpServerResponse.empty({ status: 401 })
-        : yield* HttpServerResponse.json(overview);
+      if (overview === "stripe-checkout") {
+        trialEligible = yield* account
+          .fullTrialEligible(cookie)
+          .pipe(Effect.orElseSucceed(() => null));
+      }
+    }
+
+    if (billingRequest) {
+      if (overview === null) return HttpServerResponse.empty({ status: 401 });
+
+      const jsonResponse = yield* HttpServerResponse.json(overview);
+
+      return trialEligible === null
+        ? jsonResponse
+        : HttpServerResponse.setHeader(
+            jsonResponse,
+            "x-jyi-trial-eligible",
+            trialEligible ? "true" : "false",
+          );
+    }
   }
 
   let savedPage = false;
@@ -1321,6 +1339,9 @@ const serve = Effect.fnUntraced(function* (
     }
 
     if (overview) headers.set("x-jyi-billing-overview", overview);
+
+    if (trialEligible !== null)
+      headers.set("x-jyi-trial-eligible", trialEligible ? "true" : "false");
 
     if (preloadedSettingsJson) headers.set("x-jyi-settings-state", preloadedSettingsJson);
 

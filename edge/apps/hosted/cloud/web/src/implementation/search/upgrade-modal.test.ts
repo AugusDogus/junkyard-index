@@ -1,0 +1,107 @@
+import { describe, expect, test } from "bun:test";
+import { upgradeModalCopy, upgradeModalHeading } from "./upgrade-modal.tsx";
+
+describe("UpgradeModal helpers", () => {
+  test("produces contextual headings without em dashes for every search paywall trigger", () => {
+    const headings = [
+      upgradeModalHeading({ kind: "locked_filter", facet: "Salvage yard" }),
+      upgradeModalHeading({ kind: "filters_unlock" }),
+      upgradeModalHeading({ kind: "advanced_search" }),
+      upgradeModalHeading({ kind: "result_cap", remaining: 476 }),
+      upgradeModalHeading({ kind: "save_search" }),
+      upgradeModalHeading({ kind: "alert_cta", surface: "search_zero" }),
+    ];
+
+    expect(headings).toEqual([
+      "Unlock Salvage yard & all filters",
+      "Unlock power filters & all results",
+      "Unlock Advanced search & all filters",
+      "See all 476 remaining results",
+      "Unlock Saved Searches",
+      "Get daily vehicle arrival alerts",
+    ]);
+
+    for (const heading of headings) expect(heading).not.toContain("\u2014");
+  });
+
+  test("eligible first-time subscriber sees $0 due today and Start 7-day free trial", () => {
+    const copy = upgradeModalCopy({
+      tier: "full",
+      interval: "annual",
+      signedIn: true,
+      overview: "stripe-checkout",
+      trialEligible: true,
+      sessionCreated: false,
+    });
+
+    expect(copy.confirmedTrial).toBe(true);
+    expect(copy.ineligibleReturning).toBe(false);
+    expect(copy.subline).toContain("$0 due today");
+    expect(copy.subline).toContain("$60/yr");
+    expect(copy.ctaLabel).toBe("Start 7-day free trial");
+    expect(copy.subline).not.toContain("\u2014");
+  });
+
+  test("returning Stripe or former Polar subscriber never sees $0 due today or a trial promise", () => {
+    const copy = upgradeModalCopy({
+      tier: "full",
+      interval: "monthly",
+      signedIn: true,
+      overview: "stripe-checkout",
+      trialEligible: false,
+      sessionCreated: false,
+    });
+
+    expect(copy.confirmedTrial).toBe(false);
+    expect(copy.ineligibleReturning).toBe(true);
+    expect(copy.subline).toContain("$7/mo");
+    expect(copy.subline).not.toContain("$0");
+    expect(copy.subline.toLowerCase()).not.toContain("trial");
+    expect(copy.ctaLabel).toBe("Continue to Full checkout");
+  });
+
+  test("signed-out guest or unknown eligibility qualifies the trial and uses Continue to Full checkout", () => {
+    for (const scenario of [
+      { signedIn: false, overview: null, trialEligible: null },
+      { signedIn: true, overview: "stripe-checkout" as const, trialEligible: null },
+    ]) {
+      const copy = upgradeModalCopy({
+        tier: "full",
+        interval: "annual",
+        ...scenario,
+        sessionCreated: false,
+      });
+
+      expect(copy.confirmedTrial).toBe(false);
+      expect(copy.subline).toContain("7-day free trial for first-time subscribers");
+      expect(copy.subline).not.toContain("$0");
+      expect(copy.ctaLabel).toBe("Continue to Full checkout");
+    }
+  });
+
+  test("Lite plan uses accurate plans.ts pricing and post-signup retry label works", () => {
+    const liteCopy = upgradeModalCopy({
+      tier: "lite",
+      interval: "annual",
+      signedIn: true,
+      overview: "stripe-checkout",
+      trialEligible: true,
+      sessionCreated: false,
+    });
+
+    expect(liteCopy.subline).toContain("$30/yr ($2.50/mo)");
+    expect(liteCopy.ctaLabel).toBe("Continue to Stripe checkout");
+    expect(liteCopy.features.some((item) => item.toLowerCase().includes("alerts"))).toBe(false);
+
+    const retryCopy = upgradeModalCopy({
+      tier: "full",
+      interval: "annual",
+      signedIn: true,
+      overview: null,
+      trialEligible: null,
+      sessionCreated: true,
+    });
+
+    expect(retryCopy.ctaLabel).toBe("Retry Stripe checkout");
+  });
+});

@@ -21,7 +21,20 @@ const checkoutFailure =
 
 const decode = Schema.decodeUnknownResult(Overview);
 
-async function refresh(): Promise<typeof Overview.Type | "guest"> {
+interface SubscribeBillingState {
+  readonly overview: typeof Overview.Type;
+  readonly trialEligible: boolean | null;
+}
+
+function parseTrialEligibleHeader(raw: string | null | undefined): boolean | null {
+  if (raw === "true") return true;
+
+  if (raw === "false") return false;
+
+  return null;
+}
+
+async function refresh(): Promise<SubscribeBillingState | "guest"> {
   try {
     const response = await fetch("/api/dashboard/billing-overview", {
       cache: "no-store",
@@ -30,20 +43,26 @@ async function refresh(): Promise<typeof Overview.Type | "guest"> {
 
     if (response.status === 401) return "guest";
 
-    if (!response.ok) return "unavailable" as const;
+    if (!response.ok) return { overview: "unavailable", trialEligible: null };
     const result = decode(await response.json());
 
-    return Result.isSuccess(result) ? result.success : "unavailable";
+    return {
+      overview: Result.isSuccess(result) ? result.success : "unavailable",
+      trialEligible: parseTrialEligibleHeader(response.headers.get("x-jyi-trial-eligible")),
+    };
   } catch {
-    return "unavailable" as const;
+    return { overview: "unavailable", trialEligible: null };
   }
 }
 
 const billing = createIsomorphicFn()
-  .server(async (): Promise<typeof Overview.Type | "guest"> => {
+  .server(async (): Promise<SubscribeBillingState | "guest"> => {
     const result = decode(getRequestHeader("x-jyi-billing-overview"));
 
-    return Result.isSuccess(result) ? result.success : ("unavailable" as const);
+    return {
+      overview: Result.isSuccess(result) ? result.success : "unavailable",
+      trialEligible: parseTrialEligibleHeader(getRequestHeader("x-jyi-trial-eligible")),
+    };
   })
   .client(refresh);
 
@@ -59,7 +78,7 @@ export const Route = createFileRoute("/subscribe")({
     interval: input.interval === "annual" ? ("annual" as const) : ("monthly" as const),
   }),
   loaderDeps: ({ search }) => search,
-  loader: async ({ deps }): Promise<typeof Overview.Type> => {
+  loader: async ({ deps }): Promise<SubscribeBillingState> => {
     const state = await billing();
 
     if (state === "guest") throw redirect({ href: signIn(deps), statusCode: 307 });
@@ -78,7 +97,9 @@ export const Route = createFileRoute("/subscribe")({
 
 function Subscribe() {
   const { tier, interval } = Route.useSearch();
-  const [overview, setOverview] = useState<typeof Overview.Type>(Route.useLoaderData());
+  const initialBilling = Route.useLoaderData();
+  const [overview, setOverview] = useState<typeof Overview.Type>(initialBilling.overview);
+  const [trialEligible, setTrialEligible] = useState<boolean | null>(initialBilling.trialEligible);
   const [accepted, setAccepted] = useState(false);
   const [consentError, setConsentError] = useState(false);
   const [pending, setPending] = useState(false);
@@ -103,7 +124,11 @@ function Subscribe() {
     const result = await refresh();
 
     if (result === "guest") window.location.assign(signIn({ tier, interval }));
-    else setOverview(result);
+    else {
+      setOverview(result.overview);
+      setTrialEligible(result.trialEligible);
+    }
+
     setPending(false);
   }
 
@@ -134,7 +159,7 @@ function Subscribe() {
     const provider = stripe ? ("stripe" as const) : ("polar" as const);
     recordBuyerEvent({
       event: "checkout_started",
-      properties: { tier, interval, provider },
+      properties: { tier, interval, provider, source: "subscribe_page" },
     });
 
     if (
@@ -187,12 +212,19 @@ function Subscribe() {
   }
 
   const savings = annualSavingsPercent(tier);
-  const fullTrial = tier === "full" && stripe;
+  const fullTrial = tier === "full" && stripe && trialEligible === true;
+
+  const displayedFeatures =
+    tier === "full" && !fullTrial
+      ? plan.features.filter((feature) => !feature.toLowerCase().includes("free trial"))
+      : plan.features;
 
   const ctaLabel = fullTrial
     ? "Start 7-day free trial"
     : stripe
-      ? "Continue to Stripe checkout"
+      ? tier === "full"
+        ? "Continue to Full checkout"
+        : "Continue to Stripe checkout"
       : "Continue to Polar checkout";
 
   return (
@@ -202,7 +234,7 @@ function Subscribe() {
       </h1>
       <p className="text-ink-2 mb-5 text-sm">
         {fullTrial
-          ? "$0 today for 7 days. Confirm renewal terms below to continue to Stripe."
+          ? "$0 due today for 7 days. Confirm renewal terms below to continue to Stripe."
           : "Confirm your plan and renewal terms to continue to secure checkout."}
       </p>
       {checkoutError && (
@@ -318,7 +350,7 @@ function Subscribe() {
             </div>
           )}
           <ul className="mt-3.5 grid gap-x-4 gap-y-1.5 border-y py-3 text-xs sm:grid-cols-2 sm:text-sm">
-            {plan.features.map((feature) => (
+            {displayedFeatures.map((feature) => (
               <li key={feature} className="flex items-start gap-2">
                 <Check className="text-foreground mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
                 <span className="text-ink-2">{feature}</span>
@@ -327,9 +359,9 @@ function Subscribe() {
           </ul>
           <p className="text-ink-2 mt-3.5 text-xs leading-relaxed">
             {fullTrial
-              ? "First-time subscribers are not charged until day 8. Renews automatically "
-              : "Renews automatically "}
-            {interval === "annual" ? "each year" : "each month"} until canceled in Manage
+              ? "First-time subscribers will not be charged until the 7-day trial ends. Your subscription then renews automatically "
+              : "Your subscription renews automatically "}
+            {interval === "annual" ? "each year" : "each month"} until you cancel in Manage
             Subscription.{" "}
             {stripe
               ? "Billed by whisp labs LLC via Stripe; applicable taxes appear at checkout."

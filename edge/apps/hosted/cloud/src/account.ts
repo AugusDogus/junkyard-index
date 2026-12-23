@@ -19,6 +19,7 @@ import {
   billingOverview,
   checkout,
   checkoutReturn,
+  fullTrialEligible,
   portal,
   receiveStripeWebhook,
 } from "./subscriptions/billing-service.ts";
@@ -179,6 +180,15 @@ export default Account.make(
           ),
           Effect.provide(database),
           Effect.mapError(() => unavailable("billingOverview")),
+        ),
+      fullTrialEligible: (cookie) =>
+        signer.pipe(
+          Effect.flatMap((secret) => accountSession(cookie, secret)),
+          Effect.flatMap((userId) =>
+            userId === null ? Effect.succeed(null) : fullTrialEligible(userId),
+          ),
+          Effect.provide(database),
+          Effect.orElseSucceed(() => null),
         ),
       unsubscribe: (input) =>
         emailSigner.pipe(
