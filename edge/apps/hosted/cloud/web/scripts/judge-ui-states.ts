@@ -585,9 +585,18 @@ const CASES: readonly StateCase[] = [
       await dialog.getByRole("button", { name: /Switch to Full/u }).click();
       await dialog.getByText("Continue to Full checkout").waitFor({ state: "visible" });
 
-      // Submitting Discord without checkbox highlights & focuses shadcn Checkbox
-      await dialog.getByRole("button", { name: "Continue with Discord" }).click();
-      await dialog.locator('[role="alert"]').waitFor({ state: "visible" });
+      // Submitting the email form without checking terms shows inline consent alert & focuses checkbox
+      // instead of being blocked by native validation on a visually hidden checkbox input.
+      await dialog.locator("#upgrade-name").fill("Alex Driver");
+      await dialog.locator("#upgrade-email").fill("alex@example.com");
+      await dialog.locator("#upgrade-password").fill("TestPassword123!");
+      await dialog.getByRole("button", { name: "Continue to Full checkout" }).click();
+
+      const alertText = await dialog.locator('[role="alert"]').textContent();
+
+      if (!alertText?.includes("Confirm the Terms of Service")) {
+        throw new Error(`Expected inline consent alert on form submit, got: ${alertText}`);
+      }
 
       const focusedCheckbox = await page.evaluate(
         () => document.activeElement?.getAttribute("data-slot") === "checkbox",
@@ -596,6 +605,81 @@ const CASES: readonly StateCase[] = [
       if (!focusedCheckbox) {
         throw new Error("Expected consent validation to focus the shadcn checkbox");
       }
+    },
+  },
+  {
+    name: "search-upgrade-modal-guest-mobile-360",
+    path: "/search",
+    viewport: { width: 360, height: 800 },
+    theme: "light",
+    signedIn: false,
+    searchPayload: {
+      viewer: "guest",
+      nbHits: 3,
+      extraFullServiceCount: 0,
+      hits: SAMPLE_CARDS,
+    },
+    expectText: "Unlock Make & all filters",
+    forbidText: ["Searching inventory", "Create Free Account", "$0 due today"],
+    interact: async (page) => {
+      await page.getByRole("button", { name: /^Filters/u }).click();
+      await page.getByRole("button", { name: "Unlock Make filter" }).click();
+
+      const dialog = page.locator('[data-slot="dialog-content"]');
+      await dialog.waitFor({ state: "visible" });
+      await settlePopover(page);
+
+      const assertTabsFit = async (label: string) => {
+        const tabError = await page.evaluate((tierLabel) => {
+          const list = document.querySelector('[data-slot="dialog-content"] [role="tablist"]');
+
+          const tabs = [
+            ...document.querySelectorAll<HTMLElement>('[data-slot="dialog-content"] [role="tab"]'),
+          ];
+
+          if (!list || tabs.length < 2) return `${tierLabel}: missing billing interval tabs`;
+
+          const listBox = list.getBoundingClientRect();
+
+          for (const tab of tabs) {
+            if (tab.scrollWidth > tab.clientWidth + 1) {
+              return `${tierLabel}: tab "${tab.textContent?.trim()}" overflows horizontally (${tab.scrollWidth} > ${tab.clientWidth})`;
+            }
+
+            const box = tab.getBoundingClientRect();
+
+            if (box.left < listBox.left - 1 || box.right > listBox.right + 1) {
+              return `${tierLabel}: tab "${tab.textContent?.trim()}" escapes tablist bounds`;
+            }
+
+            for (const child of tab.children) {
+              const childBox = child.getBoundingClientRect();
+
+              if (childBox.left < box.left - 1 || childBox.right > box.right + 1) {
+                return `${tierLabel}: child "${child.textContent?.trim()}" overflows tab "${tab.textContent?.trim()}"`;
+              }
+            }
+          }
+
+          const first = tabs[0]?.getBoundingClientRect();
+          const second = tabs[1]?.getBoundingClientRect();
+
+          if (first && second && first.right > second.left + 1) {
+            return `${tierLabel}: billing interval tabs overlap (${first.right} > ${second.left})`;
+          }
+
+          return null;
+        }, label);
+
+        if (tabError) throw new Error(tabError);
+      };
+
+      await assertTabsFit("Full");
+      await dialog.getByRole("button", { name: /Switch to Lite/u }).click();
+      await dialog.getByText("Continue to Lite checkout").waitFor({ state: "visible" });
+      await assertTabsFit("Lite");
+      await dialog.getByRole("button", { name: /Switch to Full/u }).click();
+      await dialog.getByText("Continue to Full checkout").waitFor({ state: "visible" });
     },
   },
   {
@@ -635,6 +719,21 @@ const CASES: readonly StateCase[] = [
       const dialog = page.locator('[data-slot="dialog-content"]');
       await dialog.waitFor({ state: "visible" });
       await dialog.getByText("$0 due today").waitFor({ state: "visible" });
+
+      // Submitting before checking terms surfaces inline alert instead of native hidden-input tooltip
+      await dialog.getByRole("button", { name: "Start 7-day free trial" }).click();
+      const consentAlert = await dialog.locator('[role="alert"]').textContent();
+
+      if (!consentAlert?.includes("Confirm the Terms of Service")) {
+        throw new Error(
+          `Expected inline consent alert before accepting terms, got: ${consentAlert}`,
+        );
+      }
+
+      if (checkoutBodies.length !== 0) {
+        throw new Error("Unchecked terms should not fire billing-checkout");
+      }
+
       await dialog.locator('[data-slot="checkbox"]').click();
       await dialog.getByRole("button", { name: "Start 7-day free trial" }).click();
       await dialog.locator('[role="alert"]').waitFor({ state: "visible" });
