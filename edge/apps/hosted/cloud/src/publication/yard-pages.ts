@@ -220,6 +220,7 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
 
     if (!status) return yield* conflict("Unable to read the publishing yard's prior state.");
     let after = "";
+    const batchLimit = 2_000;
 
     while (true) {
       const members = yield* sql<{ vin: string; present: boolean; data: unknown }>`SELECT m.vin,
@@ -227,7 +228,7 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
           (${plan.source},${plan.day}::date,${plan.runId},m.vin)) AS present,v.data
         FROM census_membership m LEFT JOIN inventory.source_census_vehicle v ON (v.source,v.day,v.run_id,v.code,v.vin)=
           (${plan.source},${plan.day}::date,${plan.runId},m.code,m.vin)
-        WHERE m.code=${entry.code} AND m.vin>${after} ORDER BY m.vin LIMIT 500`;
+        WHERE m.code=${entry.code} AND m.vin>${after} ORDER BY m.vin LIMIT ${batchLimit}`;
 
       const vehicles = yield* Schema.decodeUnknownEffect(Schema.Array(CensusVehicle))(
         members.flatMap((m) => (m.data === null ? [] : [m.data])),
@@ -260,7 +261,7 @@ export const reconcileCensusYards = Effect.fnUntraced(function* (plan: CensusPla
         affected.set(JSON.stringify([item.source, item.code]), item);
       const last = members.at(-1);
 
-      if (members.length < 500 || !last) break;
+      if (members.length < batchLimit || !last) break;
       after = last.vin;
     }
 

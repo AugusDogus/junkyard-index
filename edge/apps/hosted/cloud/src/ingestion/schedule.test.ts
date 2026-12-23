@@ -18,6 +18,7 @@ import {
   nextRetryAt,
   parseContainerUnavailableDeferrals,
   parseEnabledSources,
+  partitionPassExecutions,
   partitionPassLanes,
   passComplete,
   RETRY_DELAY_MS,
@@ -1115,4 +1116,73 @@ test("marathon soft-deadline checkpoints rotate oldest-completed first so non-la
 
   expect(due).toEqual(["byot", "urgiis", "pontiac"]);
   expect(selectPassBatch({ due, maxSources: 12, largeSources: large })).toEqual(["byot"]);
+});
+
+test("partitionPassExecutions separates pure-HTTP Worker lanes from bounded container lanes while serializing cross-runner conflict groups", () => {
+  const containerSet = new Set(["allied", "vanderhaags", "northwest", "urgiis"]);
+  const isHttpSource = (source: IngestionSourceDay["source"]) => !containerSet.has(source);
+
+  const lanes = partitionPassExecutions({
+    batch: [
+      "allied",
+      "vanderhaags",
+      "northwest",
+      "pontiac",
+      "chesterfield",
+      "harrys",
+      "oemgarage",
+      "chaz",
+      "aero",
+    ],
+    isHttpSource,
+    isSoloLarge: false,
+    containerConcurrency: 2,
+    httpConcurrency: 6,
+  });
+
+  const containerLanes = lanes.filter((lane) => lane.kind === "container");
+  const httpLanes = lanes.filter((lane) => lane.kind === "http");
+
+  expect(containerLanes.map((lane) => lane.slotName)).toEqual(["pool-0", "pool-1"]);
+  expect(containerLanes.flatMap((lane) => lane.sources)).toEqual([
+    "allied",
+    "northwest",
+    "vanderhaags",
+  ]);
+  expect(httpLanes).toHaveLength(6);
+  expect(httpLanes.flatMap((lane) => lane.sources).sort()).toEqual([
+    "aero",
+    "chaz",
+    "chesterfield",
+    "harrys",
+    "oemgarage",
+    "pontiac",
+  ]);
+
+  // Explicit operator batch with cross-runner conflict group (urgiis container + pratt HTTP)
+  // keeps both serialized in the same lane so 66.42.115.19 is never hit concurrently.
+  const crossGroupLanes = partitionPassExecutions({
+    batch: ["urgiis", "pratt", "aero"],
+    isHttpSource,
+    isSoloLarge: false,
+    containerConcurrency: 2,
+    httpConcurrency: 6,
+  });
+
+  const sharedLane = crossGroupLanes.find((lane) => lane.sources.includes("urgiis"));
+  expect(sharedLane?.sources).toEqual(["urgiis", "pratt"]);
+  expect(crossGroupLanes.filter((lane) => lane.kind === "http").flatMap((l) => l.sources)).toEqual([
+    "aero",
+  ]);
+
+  // Solo large container source still uses pool-large.
+  const soloLarge = partitionPassExecutions({
+    batch: ["urgiis"],
+    isHttpSource,
+    isSoloLarge: true,
+    containerConcurrency: 2,
+    httpConcurrency: 6,
+  });
+
+  expect(soloLarge).toEqual([{ kind: "container", slotName: "pool-large", sources: ["urgiis"] }]);
 });

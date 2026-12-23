@@ -146,14 +146,24 @@ export function reconcileYardInventory(
         SELECT vin,${commitClaimMs} FROM (${vins(change.observedOnly)}) s(vin)
         ON CONFLICT(vin) DO UPDATE SET observed_at=excluded.observed_at WHERE o.observed_at < excluded.observed_at`;
 
-    yield* sql`UPDATE inventory.vehicle SET last_seen_at=${commitClaimMs}, missing_since_at=NULL, missing_run_count=0 WHERE vin IN (${vins(change.heartbeat)})`;
-    yield* sql`DELETE FROM inventory.vehicle_departure d USING inventory.vehicle v WHERE d.vin=v.vin AND d.first_seen_at=v.first_seen_at AND v.missing_since_at IS NULL AND v.vin IN (${vins(change.withdrawals)})`;
-    yield* sql`UPDATE inventory.vehicle SET missing_since_at=coalesce(missing_since_at,${commitClaimMs}), missing_run_count=coalesce(missing_run_count,0)+1 WHERE vin IN (${vins(change.missing)})`;
+    if (change.heartbeat.length)
+      yield* sql`UPDATE inventory.vehicle SET last_seen_at=${commitClaimMs}, missing_since_at=NULL, missing_run_count=0 WHERE vin IN (${vins(change.heartbeat)})`;
+
+    if (change.withdrawals.size)
+      yield* sql`DELETE FROM inventory.vehicle_departure d USING inventory.vehicle v WHERE d.vin=v.vin AND d.first_seen_at=v.first_seen_at AND v.missing_since_at IS NULL AND v.vin IN (${vins(change.withdrawals)})`;
+
+    if (change.missing.length)
+      yield* sql`UPDATE inventory.vehicle SET missing_since_at=coalesce(missing_since_at,${commitClaimMs}), missing_run_count=coalesce(missing_run_count,0)+1 WHERE vin IN (${vins(change.missing)})`;
+
     // Materialize the hourly departure backstop in the same publication as its first missing mark.
-    yield* sql`INSERT INTO inventory.vehicle_departure(vin,source,location_code,year,make,model,available_date,first_seen_at,first_sighting,departed_at,recorded_at)
+    if (change.missing.length || change.deleted.length)
+      yield* sql`INSERT INTO inventory.vehicle_departure(vin,source,location_code,year,make,model,available_date,first_seen_at,first_sighting,departed_at,recorded_at)
       SELECT vin,source,location_code,year,make,model,available_date,first_seen_at,first_sighting,missing_since_at,${commitClaimMs}
       FROM inventory.vehicle WHERE vin IN (${vins([...change.missing, ...change.deleted])}) ON CONFLICT(vin,departed_at) DO NOTHING`;
-    yield* sql`DELETE FROM inventory.vehicle_departure d USING inventory.vehicle v WHERE (d.vin,d.source,d.location_code,d.first_seen_at)=(v.vin,v.source,v.location_code,v.first_seen_at) AND v.vin IN (${vins(change.retiredMirrors)})`;
+
+    if (change.retiredMirrors.length)
+      yield* sql`DELETE FROM inventory.vehicle_departure d USING inventory.vehicle v WHERE (d.vin,d.source,d.location_code,d.first_seen_at)=(v.vin,v.source,v.location_code,v.first_seen_at) AND v.vin IN (${vins(change.retiredMirrors)})`;
+
     const removals = [...change.deleted, ...change.retiredMirrors];
 
     if (removals.length) {
@@ -169,12 +179,17 @@ export function reconcileYardInventory(
       for (const row of existing)
         if (row.source === scope.source && row.location_code === scope.code)
           change.changed.add(row.vin);
-    const changed = vins(change.changed);
-    yield* sql`DELETE FROM search.vehicle WHERE vin IN (${changed})`;
 
-    const projected = yield* projectSearchRows(
-      sql`(${changed}) AS c(vin) JOIN inventory.vehicle v ON c.vin=v.vin`,
-    );
+    let projected = 0;
+
+    if (change.changed.size > 0) {
+      const changed = vins(change.changed);
+      yield* sql`DELETE FROM search.vehicle WHERE vin IN (${changed})`;
+
+      projected = yield* projectSearchRows(
+        sql`(${changed}) AS c(vin) JOIN inventory.vehicle v ON c.vin=v.vin`,
+      );
+    }
 
     const affected = new Map<string, { source: string; code: string }>();
 
