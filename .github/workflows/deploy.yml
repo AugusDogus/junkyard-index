@@ -46,6 +46,7 @@ jobs:
             edge/apps/hosted/cloud/alchemy.ingestion.ts \
             edge/apps/hosted/cloud/alchemy.database.ts \
             edge/apps/hosted/cloud/alchemy.state.ts \
+            edge/apps/hosted/cloud/scripts/ci-deploy.ts \
             edge/apps/hosted/cloud/src/ingestion-worker.ts \
             edge/apps/hosted/cloud/src/ingestion/ \
             edge/apps/hosted/cloud/src/source-pause.ts \
@@ -67,6 +68,7 @@ jobs:
         env:
           JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
           POLAR_WEBHOOK_SECRET: ${{ secrets.POLAR_WEBHOOK_SECRET }}
+          KERNEL_API_KEY: ${{ secrets.KERNEL_API_KEY }}
           JUNKYARD_STRIPE_BILLING: ${{ secrets.JUNKYARD_STRIPE_BILLING }}
           JUNKYARD_BOUNTY_STRIPE_CONNECT: ${{ secrets.JUNKYARD_BOUNTY_STRIPE_CONNECT }}
           BETTERSTACK_PROVIDERS: ${{ secrets.BETTERSTACK_PROVIDERS }}
