@@ -42,7 +42,7 @@ import {
   hasActiveLargeSource,
   nextRetryAt,
   parseEnabledSources,
-  partitionPassLanes,
+  partitionPassExecutions,
   passComplete,
   selectPassBatch,
   selectPassSources,
@@ -53,8 +53,9 @@ export class DailyIngestion extends Cloudflare.Worker<DailyIngestion, {}>()("Dai
 const handoffSnapshots = Cloudflare.R2.Bucket("HandoffSnapshots", {});
 
 const passCron = "*/5 4-23 * * *";
-const CRON_BATCH_LIMIT = 12;
+const CRON_BATCH_LIMIT = 24;
 const CONTAINER_CONCURRENCY = 2;
+const HTTP_WORKER_CONCURRENCY = 6;
 const SOFT_PASS_DEADLINE_MS = 7 * 60 * 1000;
 const CONTAINER_CHUNK_TIMEOUT = "4 minutes" as const;
 const CONTAINER_STOP_TIMEOUT = "15 seconds" as const;
@@ -217,27 +218,33 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     activeLargeInFlight: hasActiveLargeSource({ days, largeSources: LARGE_SOURCES, nowMs }),
   });
 
-  // Partition into fixed container pool lanes (pool-0..pool-1) so warm
-  // containers are reused within a pass and sources sharing an upstream
-  // backend (e.g. VinPlus Cloud Run or URG AWS) run serially inside one lane.
-  // Solo large sources run on a dedicated pool-large lane (3rd of
-  // maxInstances: 3) so overlapping 5m non-large ticks never contend with a
-  // large census container. Each slot is stopped immediately when its lane
-  // finishes so containers never bill memory or disk while idle.
+  // Partition Container-only sources onto fixed container pool lanes
+  // (pool-0..pool-1, or pool-large for solo large sources) and pure-HTTP
+  // sources onto separate zero-container-cost IngestionHttpRunner lanes
+  // (up to HTTP_WORKER_CONCURRENCY) so slow container crawls never block
+  // fast HTTP or cooldown-retrying sources. Each container slot stops
+  // immediately when its lane finishes so idle containers never bill.
   const isSoloLarge = batch.length === 1 && batch[0] !== undefined && LARGE_SOURCES.has(batch[0]);
+  const useExternalContainerUrl = Option.isSome(baseUrl);
 
-  const lanes = partitionPassLanes(batch, CONTAINER_CONCURRENCY);
+  const executionLanes = partitionPassExecutions({
+    batch,
+    isHttpSource: (source) => !useExternalContainerUrl && isWorkerHttpSource(source),
+    isSoloLarge,
+    containerConcurrency: CONTAINER_CONCURRENCY,
+    httpConcurrency: HTTP_WORKER_CONCURRENCY,
+  });
 
   const laneResults = yield* Effect.forEach(
-    lanes,
-    (laneSources, laneIndex) => {
-      const slotName = isSoloLarge ? "pool-large" : `pool-${laneIndex}`;
+    executionLanes,
+    (lane) => {
+      const slotName = lane.slotName;
       let usedContainer = false;
 
       return Effect.gen(function* () {
         const laneOutcomes: SourceRunOutcome[] = [];
 
-        for (const source of laneSources) {
+        for (const source of lane.sources) {
           const currentMs = yield* Clock.currentTimeMillis;
 
           if (currentMs >= passDeadlineMs) break;
@@ -318,7 +325,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
         ),
       );
     },
-    { concurrency: CONTAINER_CONCURRENCY },
+    { concurrency: Math.max(1, executionLanes.length) },
   );
 
   const outcomes = laneResults.flat();

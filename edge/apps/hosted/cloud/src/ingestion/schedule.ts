@@ -415,6 +415,82 @@ export function partitionPassLanes(
   return lanes;
 }
 
+/**
+ * Partition a pass batch into separate container lanes (bounded by
+ * `containerConcurrency` to keep container spend inside the included tier)
+ * and pure-HTTP Worker lanes (bounded by `httpConcurrency` at zero container
+ * cost) so slow Container crawls (`allied`, `vanderhaags`, `northwest`) never
+ * block fast pure-HTTP sources (`pontiac`, `chesterfield`, `harrys`, etc.).
+ * Shared-origin conflict groups still stay serialized in a single lane.
+ */
+export interface PassExecutionLane {
+  readonly kind: "container" | "http";
+  readonly slotName: string;
+  readonly sources: readonly IngestionSource[];
+}
+
+export function partitionPassExecutions(params: {
+  readonly batch: readonly IngestionSource[];
+  readonly isHttpSource: (source: IngestionSource) => boolean;
+  readonly isSoloLarge: boolean;
+  readonly containerConcurrency: number;
+  readonly httpConcurrency: number;
+}): readonly PassExecutionLane[] {
+  const containerGroups = new Set<string>();
+
+  for (const source of params.batch) {
+    if (!params.isHttpSource(source)) {
+      const group = sharedOriginGroup(source);
+
+      if (group !== null) containerGroups.add(group);
+    }
+  }
+
+  const containerSources: IngestionSource[] = [];
+  const httpSources: IngestionSource[] = [];
+
+  for (const source of params.batch) {
+    const group = sharedOriginGroup(source);
+
+    if (params.isHttpSource(source) && (group === null || !containerGroups.has(group)))
+      httpSources.push(source);
+    else containerSources.push(source);
+  }
+
+  const out: PassExecutionLane[] = [];
+
+  if (containerSources.length > 0) {
+    const lanes = partitionPassLanes(
+      containerSources,
+      params.isSoloLarge ? 1 : params.containerConcurrency,
+    );
+
+    for (const [index, sources] of lanes.entries()) {
+      if (sources.length === 0) continue;
+      out.push({
+        kind: "container",
+        slotName: params.isSoloLarge ? "pool-large" : `pool-${index}`,
+        sources,
+      });
+    }
+  }
+
+  if (httpSources.length > 0) {
+    const lanes = partitionPassLanes(httpSources, params.httpConcurrency);
+
+    for (const [index, sources] of lanes.entries()) {
+      if (sources.length === 0) continue;
+      out.push({
+        kind: "http",
+        slotName: `http-${index}`,
+        sources,
+      });
+    }
+  }
+
+  return out;
+}
+
 export function nextRetryAt(params: {
   readonly days: readonly IngestionSourceDay[];
   readonly enabledSources: readonly IngestionSource[];
