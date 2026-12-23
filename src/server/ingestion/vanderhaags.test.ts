@@ -2,8 +2,9 @@ import { VANDERHAAGS_YARDS } from "./vanderhaags-yards";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Either, Fiber, TestClock, TestContext } from "effect";
 import { z } from "zod";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
   parseVanderHaagsPage,
   parseVanderHaagsDetail,
@@ -702,4 +703,83 @@ test("corrupted cached evidence cold-falls back instead of silently carrying alt
   expect(VanderHaagsCursorSchema.safeParse(corrupt).success).toBe(false);
   const next = await incrementalRun({ previousCursor: corrupt });
   expect(next.details).toHaveLength(96);
+});
+
+async function runVanderHaagsWithTestClock<A, E>(effect: Effect.Effect<A, E>) {
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(Effect.either(effect));
+      while (fiber.unsafePoll() === null) {
+        yield* TestClock.adjust("1 second");
+      }
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+}
+
+test("Vander Haags pauses with validated detail progress when chunk work exceeds soft budget", async () => {
+  const outcome = await runVanderHaagsWithTestClock(
+    streamVanderHaagsInventoryFromSource(
+      {
+        maxPages: 12,
+        now: () => censusNow,
+        yards: [VANDERHAAGS_YARDS[0]],
+        onBatch: () => Effect.void,
+      },
+      {
+        fetchPage: (path) =>
+          Effect.sleep(
+            path === VANDERHAAGS_CATALOG_PATH ? "100 seconds" : "50 seconds",
+          ).pipe(
+            Effect.as(
+              path === VANDERHAAGS_CATALOG_PATH
+                ? catalogPage()
+                : detailPage(path.split("=")[1] ?? ""),
+            ),
+          ),
+      },
+    ).pipe(
+      ProviderChunkClock.deadline({
+        duration: "4 minutes",
+        onTimeout: () =>
+          new Error("Vander Haags checkpoint exceeded four minutes"),
+      }),
+    ),
+  );
+  if (Either.isLeft(outcome)) throw outcome.left;
+  expect(outcome.right.status).toBe("paused");
+  expect(outcome.right.pagesProcessed).toBe(2);
+  expect(outcome.right.cursor.phase).toBe("details");
+  if (outcome.right.cursor.phase === "details") {
+    expect(outcome.right.cursor.offset).toBe(2);
+  }
+});
+
+test("Vander Haags zero-progress hang still triggers the four-minute hard deadline", async () => {
+  const outcome = await runVanderHaagsWithTestClock(
+    streamVanderHaagsInventoryFromSource(
+      {
+        maxPages: 12,
+        now: () => censusNow,
+        yards: [VANDERHAAGS_YARDS[0]],
+        onBatch: () => Effect.void,
+      },
+      {
+        fetchPage: () =>
+          Effect.sleep("5 minutes").pipe(Effect.as(catalogPage())),
+      },
+    ).pipe(
+      ProviderChunkClock.deadline({
+        duration: "4 minutes",
+        onTimeout: () =>
+          new Error("Vander Haags checkpoint exceeded four minutes"),
+      }),
+    ),
+  );
+  expect(Either.isLeft(outcome)).toBe(true);
+  if (Either.isLeft(outcome)) {
+    expect(String(outcome.left)).toContain(
+      "Vander Haags checkpoint exceeded four minutes",
+    );
+  }
 });

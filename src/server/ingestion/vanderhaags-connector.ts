@@ -69,6 +69,13 @@ const empty: VanderHaagsStreamResult = {
   },
 };
 
+/** Worst-case duration for one in-page detail fetch (1.6 s pacing + 30 s fetch timeout). */
+const VANDERHAAGS_DETAIL_MS = 1_600 + 30_000;
+/** Remaining work headroom required before starting another detail fetch inside
+ * the 4-minute hard deadline (~180 s soft budget so slow chunks pause with
+ * validated detail progress instead of timing out at 240 s). */
+const VANDERHAAGS_WORK_RESERVE_MS = 60_000;
+
 function validate<T>(body: () => T) {
   return ingestionValidation({
     try: body,
@@ -282,6 +289,12 @@ export function streamVanderHaagsInventoryFromSource<E, R, FetchError>(
         evidence = undefined;
       if (!evidence) {
         if (detailRequests >= budget) break;
+        if (
+          detailRequests > 0 &&
+          (!(yield* ProviderChunkClock.fits(VANDERHAAGS_DETAIL_MS)) ||
+            !(yield* ProviderChunkClock.workFits(VANDERHAAGS_WORK_RESERVE_MS)))
+        )
+          break;
         const html = yield* source.fetchPage(donor.path);
         const detail = yield* validate(() =>
           parseVanderHaagsDetail(html, donor),
