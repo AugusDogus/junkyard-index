@@ -24,7 +24,7 @@ export class PullNSaveProviderError extends Data.TaggedError(
 const PULLNSAVE_RETRY_POLICY = {
   retryLimit: 2,
   retryBaseDelayMs: 1_000,
-  retryNetworkErrors: false,
+  retryNetworkErrors: true,
   jitter: false,
 } satisfies Partial<ProviderRetryPolicy>;
 

@@ -100,7 +100,7 @@ export function fetchPullNSaveYardList(requestGate: ProviderRequestGate) {
     context: "Pull-N-Save current public yard list",
     headers: { "User-Agent": "JunkyardIndex/1.0" },
     requestGate,
-    retry: { retryLimit: 2, retryNetworkErrors: false, jitter: false },
+    retry: { retryLimit: 2, retryNetworkErrors: true, jitter: false },
     onResponse: (response) => {
       if (response.status === 206 || response.headers.has("content-range"))
         throw new Error(
