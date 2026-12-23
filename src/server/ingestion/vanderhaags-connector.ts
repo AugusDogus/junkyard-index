@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Effect } from "effect";
+import { Effect, Either } from "effect";
 import { Config } from "./context";
 import { DocumentTransport } from "./document-transport";
 import { ProviderChunkClock } from "./provider-chunk-clock";
@@ -295,7 +295,13 @@ export function streamVanderHaagsInventoryFromSource<E, R, FetchError>(
             !(yield* ProviderChunkClock.workFits(VANDERHAAGS_WORK_RESERVE_MS)))
         )
           break;
-        const html = yield* source.fetchPage(donor.path);
+        const fetched = yield* source.fetchPage(donor.path).pipe(Effect.either);
+        if (Either.isLeft(fetched)) {
+          if (detailRequests > 0 && ProviderChunkClock.isDeferral(fetched.left))
+            break;
+          return yield* Effect.fail(fetched.left);
+        }
+        const html = fetched.right;
         const detail = yield* validate(() =>
           parseVanderHaagsDetail(html, donor),
         );

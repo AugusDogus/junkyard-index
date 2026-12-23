@@ -4,7 +4,10 @@ import { gunzipSync } from "node:zlib";
 import { expect, test } from "bun:test";
 import { Effect, Either, Fiber, TestClock, TestContext } from "effect";
 import { z } from "zod";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+} from "./provider-chunk-clock";
 import {
   parseVanderHaagsPage,
   parseVanderHaagsDetail,
@@ -781,5 +784,72 @@ test("Vander Haags zero-progress hang still triggers the four-minute hard deadli
     expect(String(outcome.left)).toContain(
       "Vander Haags checkpoint exceeded four minutes",
     );
+  }
+});
+
+test("Vander Haags preserves validated chunk progress when a later detail fetch defers", async () => {
+  let detailCalls = 0;
+  const result = await Effect.runPromise(
+    streamVanderHaagsInventoryFromSource(
+      {
+        maxPages: 12,
+        now: () => censusNow,
+        yards: [VANDERHAAGS_YARDS[0]],
+        onBatch: () => Effect.void,
+      },
+      {
+        fetchPage: (path) => {
+          if (path === VANDERHAAGS_CATALOG_PATH)
+            return Effect.succeed(catalogPage());
+          detailCalls++;
+          if (detailCalls === 2) {
+            return Effect.fail(
+              new ProviderNotReadyDeferred({
+                provider: "Vander Haags",
+                detail:
+                  "Vander Haags inventory returned HTTP 500 on all 3 attempts.",
+              }),
+            );
+          }
+          return Effect.succeed(detailPage(path.split("=")[1] ?? ""));
+        },
+      },
+    ),
+  );
+  expect(result.status).toBe("paused");
+  expect(result.pagesProcessed).toBe(1);
+  expect(result.cursor.phase).toBe("details");
+  if (result.cursor.phase === "details") {
+    expect(result.cursor.offset).toBe(1);
+  }
+});
+
+test("Vander Haags bubbles a first-detail ProviderNotReadyDeferred so prior checkpoints stay intact", async () => {
+  const outcome = await Effect.runPromise(
+    streamVanderHaagsInventoryFromSource(
+      {
+        maxPages: 12,
+        now: () => censusNow,
+        yards: [VANDERHAAGS_YARDS[0]],
+        onBatch: () => Effect.void,
+      },
+      {
+        fetchPage: (path) =>
+          path === VANDERHAAGS_CATALOG_PATH
+            ? Effect.succeed(catalogPage())
+            : Effect.fail(
+                new ProviderNotReadyDeferred({
+                  provider: "Vander Haags",
+                  detail:
+                    "Vander Haags inventory returned HTTP 500 on all 3 attempts.",
+                }),
+              ),
+      },
+    ).pipe(Effect.either),
+  );
+  expect(Either.isLeft(outcome)).toBe(true);
+  if (Either.isLeft(outcome)) {
+    expect(outcome.left).toBeInstanceOf(ProviderNotReadyDeferred);
+    expect(ProviderChunkClock.isDeferral(outcome.left)).toBe(true);
   }
 });
