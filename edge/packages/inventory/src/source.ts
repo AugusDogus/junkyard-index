@@ -101,6 +101,7 @@ const INGESTION_SOURCES = [
   "picknpullsa",
   "route34",
   "cfpickandpay",
+  "jandj",
   "yard_os",
 ] as const;
 
@@ -213,5 +214,6 @@ export const sourceDisplayNames = {
   picknpullsa: "Pick-N-Pull San Antonio",
   route34: "Route 34 U-PULL-M",
   cfpickandpay: "Central Florida Pick & Pay",
+  jandj: "J & J Auto Wrecking",
   yard_os: "Yard OS Direct",
 } as const satisfies Record<IngestionSource, string>;

@@ -559,6 +559,12 @@ The tests compare this census with exported configured yards, including every Ho
 | -------------- | ---------------------------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
 | `cfpickandpay` | `orlando` Central Florida Pick & Pay (Orlando, FL)         | `self_service` | Paved self-service U-Pull auto parts yard at 10694 Cosmonaut Blvd, Orlando, FL ([yard](https://centralfloridapickandpay.com/))                | high       |
 
+### jandj
+
+| Source  | Yard (canonical location code)                           | Type           | Evidence                                                                                                                                                     | Confidence |
+| ------- | -------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------- |
+| `jandj` | `marshallville` J & J Auto Wrecking (Marshallville, OH)  | `full_service` | Full-service enthusiast & OEM dismantler shipping pulled donor parts nationwide from 8558 Black Diamond Rd, Marshallville, OH ([yard](https://jandjautowrecking.com/)) | high       |
+
 ### pontiac
 
 | Source    | Yard (canonical location code)              | Type           | Evidence                                                                                           | Confidence |

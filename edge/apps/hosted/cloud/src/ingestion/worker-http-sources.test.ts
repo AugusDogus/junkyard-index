@@ -17,6 +17,7 @@ describe("worker-http-sources", () => {
       "picknpullsa",
       "route34",
       "cfpickandpay",
+      "jandj",
       "wrenchapart",
       "vinplus",
       "fenix",

@@ -108,6 +108,7 @@ const sourceDefaults: Record<IngestionSource, YardService> = {
   picknpullsa: selfService, // Evidence: yard-service-classification.md#picknpullsa
   route34: selfService, // Evidence: yard-service-classification.md#route34
   cfpickandpay: selfService, // Evidence: yard-service-classification.md#cfpickandpay
+  jandj: fullService, // Evidence: yard-service-classification.md#jandj
   row52: {
     kind: "unknown",
     reason:
