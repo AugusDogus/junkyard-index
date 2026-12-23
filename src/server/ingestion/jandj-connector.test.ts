@@ -374,19 +374,26 @@ describe("jandj durable connector and client", () => {
     ).rejects.toThrow(/page 1 returned 0 products/i);
   });
 
-  test("readJandjProductsPage reads 200 JSON, defers on 429, and rejects redirects", async () => {
+  test("readJandjProductsPage sends browser Shopify headers, reads 200 JSON, defers on 429, and rejects redirects", async () => {
     const originalFetch = globalThis.fetch;
     try {
-      globalThis.fetch = (async () =>
-        new Response('{"products":[]}', {
+      let seenHeaders: HeadersInit | undefined;
+      globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+        seenHeaders = init?.headers;
+        return new Response('{"products":[]}', {
           status: 200,
           headers: { "content-type": "application/json; charset=utf-8" },
-        })) as unknown as typeof fetch;
+        });
+      }) as unknown as typeof fetch;
 
       const ok = await Effect.runPromise(
         readJandjProductsPage(1, immediateGate),
       );
       expect(ok).toBe('{"products":[]}');
+      const headers = new Headers(seenHeaders);
+      expect(headers.get("user-agent")).toContain("Chrome/");
+      expect(headers.get("accept")).toBe("application/json");
+      expect(headers.get("accept-language")).toBe("en-US,en;q=0.9");
 
       globalThis.fetch = (async () =>
         new Response("Too Many Requests", {

@@ -67,7 +67,7 @@ export function streamJandjInventoryWithRequestGate<E, R>(
   gate: ProviderRequestGate,
 ) {
   return Effect.gen(function* () {
-    const budget = options.maxPages ?? 15;
+    const budget = options.maxPages ?? 10;
     if (!Number.isSafeInteger(budget) || budget < 1 || budget > 40) {
       return yield* Effect.fail(
         new JandjProviderError(
