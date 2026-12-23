@@ -196,6 +196,11 @@ export const acquireAlliedBrowser = (sessions: BrowserSessions) =>
     ALLIED_REQUEST_TIMEOUT_MS,
   );
 
+/** Opt-in residential HTTP proxy transport for Allied, kept alongside the
+ * host slot in `readAlliedPage`. */
+export const alliedProxyTransport = (proxyUrl?: string) =>
+  DocumentTransport.proxiedLazy(proxyUrl);
+
 /** Allied's sessions from its provider in `BROWSER_PROVIDERS`, metered
  * against Allied's Kernel caps in `Database` when that is Kernel. */
 export const alliedSessions = Effect.gen(function* () {

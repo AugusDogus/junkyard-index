@@ -9,14 +9,14 @@ import {
 import {
   acquireAlliedBrowser,
   ALLIED_MAX_BODY_BYTES,
+  alliedProxyTransport,
   alliedRequestGate,
   alliedSessions,
   readAlliedPage,
 } from "./allied-client";
-import {
-  DocumentTransport,
-  type BrowserSessions,
-  type LazyDocumentTransport,
+import type {
+  BrowserSessions,
+  LazyDocumentTransport,
 } from "./document-transport";
 import { Config } from "./context";
 import {
@@ -245,7 +245,7 @@ export function streamAlliedInventoryFromProvider<E, R>(
     if (config.ingestionProxyUrl) {
       return yield* streamAlliedInventoryWithTransport(
         options,
-        DocumentTransport.proxiedLazy(config.ingestionProxyUrl),
+        alliedProxyTransport(config.ingestionProxyUrl),
       );
     }
     const sessions = yield* alliedSessions;
