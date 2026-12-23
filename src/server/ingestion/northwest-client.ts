@@ -182,6 +182,11 @@ export const northwestRequestGate: ProviderRequestGate = (request) =>
  * same-origin in-page fetches with HTTP 200. */
 export const NORTHWEST_BROWSER_LANDING = NORTHWEST_ORIGIN + "/cdn-cgi/trace";
 
+/** Opt-in residential HTTP proxy transport for Northwest, kept beside the
+ * host slot in `fetchNorthwestPage`. */
+export const northwestProxyTransport = (proxyUrl?: string) =>
+  DocumentTransport.proxiedLazy(proxyUrl);
+
 /** Cloudflare refuses native requests from Vercel and challenges browser
  * navigations, so a browser session lands on `NORTHWEST_BROWSER_LANDING` and
  * reads every document by same-origin fetch. The transports live here,

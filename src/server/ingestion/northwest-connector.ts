@@ -10,6 +10,7 @@ import {
   acquireNorthwestBrowser,
   fetchNorthwestPage,
   northwestBrowserSessions,
+  northwestProxyTransport,
 } from "./northwest-client";
 import {
   NorthwestCursor,
@@ -42,10 +43,9 @@ import {
 } from "./northwest-yard-metadata";
 import type { NorthwestCandidate } from "./northwest-transform";
 import type { ProviderRequestGate } from "./provider-http-client";
-import {
-  DocumentTransport,
-  type BrowserSessions,
-  type LazyDocumentTransport,
+import type {
+  BrowserSessions,
+  LazyDocumentTransport,
 } from "./document-transport";
 import { Config } from "./context";
 import {
@@ -350,7 +350,7 @@ export function streamNorthwestInventory<E, R>(
       const config = yield* Config;
       const transport =
         sessions === undefined && config.ingestionProxyUrl
-          ? DocumentTransport.proxiedLazy(config.ingestionProxyUrl)
+          ? northwestProxyTransport(config.ingestionProxyUrl)
           : yield* acquireNorthwestBrowser(
               sessions ?? northwestBrowserSessions(config),
             );
