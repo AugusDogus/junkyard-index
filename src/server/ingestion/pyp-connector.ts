@@ -17,7 +17,7 @@ import { transformPypVehicle } from "./pyp-transform";
 import type { CanonicalVehicle } from "./types";
 import { pypYard, type OnYards } from "./yard-metadata";
 
-const DEFAULT_PAGE_CONCURRENCY = 4;
+const DEFAULT_PAGE_CONCURRENCY = 10;
 const PYP_PAGE_SIZE = 10;
 const PYP_DEFERRAL_COOLDOWN: DeferralCooldown = {
   delayMs: 5 * 60_000,
@@ -183,12 +183,17 @@ export function streamPypInventory<E, R>(options: {
         (_, offset) => startPage + offset,
       );
 
-      const results = yield* Effect.forEach(
-        requestedPages,
-        (pageNumber) =>
-          session.fetchInventoryPage(storeCode, pageNumber).pipe(Effect.either),
-        { concurrency: windowSize },
-      );
+      const results =
+        windowSize > 1 && session.fetchInventoryPages
+          ? yield* session.fetchInventoryPages(storeCode, requestedPages)
+          : yield* Effect.forEach(
+              requestedPages,
+              (pageNumber) =>
+                session.fetchInventoryPage(storeCode, pageNumber).pipe(
+                  Effect.either,
+                ),
+              { concurrency: windowSize },
+            );
 
       let stopChunk = false;
       for (let index = 0; index < results.length; index++) {

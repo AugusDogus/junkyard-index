@@ -419,3 +419,97 @@ test("counts a sent curl request with no response and excludes connection refusa
     server.close();
   }
 }, 10000);
+
+test("fetchInventoryPages batches pages via curl --parallel, retries transient 503, handles 404 lookahead, and cleans temp files", async () => {
+  const locations = Array.from({ length: 20 }, (_, index) => ({
+    ...apiLocation,
+    gyant_iid: String(1265 + index),
+    slug: index === 0 ? "1235-s-beach-boulevard" : `yard-${index}`,
+  }));
+  let transientPage3Attempts = 0;
+  const cookiesSeen: Array<string | null> = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/locations") {
+        return new Response(JSON.stringify(locations), {
+          headers: {
+            "Content-Type": "application/json",
+            "Set-Cookie": "batch-session=ready; Path=/",
+          },
+        });
+      }
+      if (url.pathname !== "/yard-inventory/1235-s-beach-boulevard") {
+        return new Response("unexpected path", { status: 404 });
+      }
+      cookiesSeen.push(request.headers.get("cookie"));
+      const pageParam = url.searchParams.get("page");
+      if (pageParam === "3" && transientPage3Attempts++ === 0) {
+        return new Response("temporary outage", { status: 503 });
+      }
+      if (pageParam === "5") {
+        return new Response("not found", { status: 404 });
+      }
+      if (pageParam === "6") {
+        return new Response("challenge", {
+          status: 403,
+          headers: { "CF-Mitigated": "Challenge", "Retry-After": "90" },
+        });
+      }
+      return new Response(
+        renderPageHtml("1235-s-beach-boulevard", Number(pageParam ?? "1")),
+        { headers: { "Content-Type": "text/html; charset=UTF-8" } },
+      );
+    },
+  });
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "pyp-batch-test-"));
+  const retryLogs = spyOn(Sentry.logger, "warn").mockImplementation(() => {});
+  try {
+    const outcomes = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* acquireDirectPypSession({
+            baseUrl: server.url.origin,
+            temporaryRoot,
+          });
+          if (!session.fetchInventoryPages) {
+            throw new Error("Expected fetchInventoryPages");
+          }
+          return yield* session.fetchInventoryPages("1265", [1, 2, 3, 4, 5]);
+        }),
+      ),
+    );
+    expect(outcomes).toHaveLength(5);
+    expect(outcomes[0]?._tag).toBe("Right");
+    expect(outcomes[1]?._tag).toBe("Right");
+    expect(outcomes[2]?._tag).toBe("Right");
+    expect(outcomes[3]?._tag).toBe("Right");
+    if (outcomes[3]?._tag === "Right") {
+      expect(outcomes[3].right).toEqual({
+        kind: "not_found",
+        storeCode: "1265",
+        pageNumber: 4,
+      });
+    }
+    expect(outcomes[4]?._tag).toBe("Left");
+    if (outcomes[4]?._tag === "Left") {
+      expect(outcomes[4].left.cause).toBeInstanceOf(PypHttpStatusError);
+      if (outcomes[4].left.cause instanceof PypHttpStatusError) {
+        expect(outcomes[4].left.cause.status).toBe(403);
+        expect(outcomes[4].left.cause.challenge).toBe(true);
+        expect(outcomes[4].left.cause.retryAfterMs).toBe(90_000);
+      }
+    }
+    expect(transientPage3Attempts).toBe(2);
+    expect(cookiesSeen.every((cookie) => cookie === "batch-session=ready")).toBe(
+      true,
+    );
+    expect(await readdir(temporaryRoot)).toEqual([]);
+  } finally {
+    retryLogs.mockRestore();
+    server.stop(true);
+    await rm(temporaryRoot, { recursive: true, force: true });
+  }
+}, 10000);
