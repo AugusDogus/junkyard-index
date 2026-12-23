@@ -48,6 +48,8 @@ const failure = (message: string) =>
       "; no advanced checkpoint accepted. Previously published inventory is preserved. Inspect the provider response and retry the last validated checkpoint.",
   });
 
+export const PONTIAC_CHUNK_CONCURRENCY = 4;
+
 export function streamPontiacInventoryWithRequestGate<E, R>(
   options: PontiacOptions<E, R>,
   gate: ProviderRequestGate,
@@ -124,223 +126,351 @@ export function streamPontiacInventoryWithRequestGate<E, R>(
           break;
         }
         case "makes": {
-          const year = cursor.years[cursor.index];
-          if (year === undefined)
-            return yield* failure("year checkpoint has no current directory");
-          const makesOption = yield* unlessDeferred(
-            fetchPontiacMakes(year, gate, deferHttp403),
+          const remaining = cursor.years.length - cursor.index;
+          const batchSize = Math.min(
+            PONTIAC_CHUNK_CONCURRENCY,
+            remaining,
+            maxPages - pagesProcessed,
           );
-          if (Option.isNone(makesOption)) break loop;
-          const makes = makesOption.value;
-          const pairs = [
-            ...cursor.pairs,
-            ...makes.map((m) => ({ year, make: m.vehicleMake })),
-          ];
-          if (cursor.index + 1 === cursor.years.length) {
-            if (pairs.length === 0)
-              return yield* failure("native make directories were all empty");
-            cursor = {
-              source: "pontiac",
-              phase: "models",
-              controls: cursor.controls,
+          const batchYears = cursor.years.slice(
+            cursor.index,
+            cursor.index + batchSize,
+          );
+          if (batchYears.length !== batchSize)
+            return yield* failure("year checkpoint has no current directory");
+          const fetchedBatch = yield* Effect.forEach(
+            batchYears,
+            (year) =>
+              Effect.either(fetchPontiacMakes(year, gate, deferHttp403)).pipe(
+                Effect.map((result) => ({ year, result })),
+              ),
+            { concurrency: PONTIAC_CHUNK_CONCURRENCY },
+          );
+          let nextCursor = cursor;
+          for (const item of fetchedBatch) {
+            if (item.result._tag === "Left") {
+              cursor = nextCursor;
+              const deferred = yield* Effect.fail(item.result.left).pipe(
+                ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
+              );
+              if (Option.isNone(deferred)) break loop;
+              return deferred.value;
+            }
+            const pairs = [
+              ...nextCursor.pairs,
+              ...item.result.right.map((m) => ({
+                year: item.year,
+                make: m.vehicleMake,
+              })),
+            ];
+            pagesProcessed++;
+            if (nextCursor.index + 1 === nextCursor.years.length) {
+              if (pairs.length === 0)
+                return yield* failure("native make directories were all empty");
+              cursor = {
+                source: "pontiac",
+                phase: "models",
+                controls: nextCursor.controls,
+                pairs,
+                index: 0,
+                mappings: [],
+              };
+              continue loop;
+            }
+            nextCursor = {
+              ...nextCursor,
+              index: nextCursor.index + 1,
               pairs,
-              index: 0,
-              mappings: [],
             };
-          } else cursor = { ...cursor, index: cursor.index + 1, pairs };
-          break;
+          }
+          cursor = nextCursor;
+          continue loop;
         }
         case "models": {
-          const pair = cursor.pairs[cursor.index];
-          if (!pair)
+          const remaining = cursor.pairs.length - cursor.index;
+          const batchSize = Math.min(
+            PONTIAC_CHUNK_CONCURRENCY,
+            remaining,
+            maxPages - pagesProcessed,
+          );
+          const batchPairs = cursor.pairs.slice(
+            cursor.index,
+            cursor.index + batchSize,
+          );
+          if (batchPairs.length !== batchSize)
             return yield* failure(
               "model checkpoint has no current year/make directory",
             );
-          const modelsOption = yield* unlessDeferred(
-            fetchPontiacModels(pair.year, pair.make, gate, deferHttp403),
+          const fetchedBatch = yield* Effect.forEach(
+            batchPairs,
+            (pair) =>
+              Effect.either(
+                fetchPontiacModels(pair.year, pair.make, gate, deferHttp403),
+              ).pipe(Effect.map((result) => ({ pair, result }))),
+            { concurrency: PONTIAC_CHUNK_CONCURRENCY },
           );
-          if (Option.isNone(modelsOption)) break loop;
-          const models = modelsOption.value;
-          const mappings = mergePontiacMappings(
-            cursor.mappings,
-            models.map((m) => ({ ...pair, ...m })),
-          );
-          if (cursor.index + 1 === cursor.pairs.length) {
-            const queries = pontiacQueries(mappings);
-            if (queries.length === 0)
-              return yield* failure("native model directories were all empty");
-            cursor = {
-              source: "pontiac",
-              phase: "search",
-              controls: cursor.controls,
-              queries,
-              index: 0,
-              donors: [],
+          let nextCursor = cursor;
+          for (const item of fetchedBatch) {
+            if (item.result._tag === "Left") {
+              cursor = nextCursor;
+              const deferred = yield* Effect.fail(item.result.left).pipe(
+                ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
+              );
+              if (Option.isNone(deferred)) break loop;
+              return deferred.value;
+            }
+            const mappings = mergePontiacMappings(
+              nextCursor.mappings,
+              item.result.right.map((m) => ({ ...item.pair, ...m })),
+            );
+            pagesProcessed++;
+            if (nextCursor.index + 1 === nextCursor.pairs.length) {
+              const queries = pontiacQueries(mappings);
+              if (queries.length === 0)
+                return yield* failure(
+                  "native model directories were all empty",
+                );
+              cursor = {
+                source: "pontiac",
+                phase: "search",
+                controls: nextCursor.controls,
+                queries,
+                index: 0,
+                donors: [],
+              };
+              continue loop;
+            }
+            nextCursor = {
+              ...nextCursor,
+              index: nextCursor.index + 1,
+              mappings,
             };
-          } else cursor = { ...cursor, index: cursor.index + 1, mappings };
-          break;
+          }
+          cursor = nextCursor;
+          continue loop;
         }
         case "search": {
-          const query = cursor.queries[cursor.index];
-          if (!query)
+          const remaining = cursor.queries.length - cursor.index;
+          const batchSize = Math.min(
+            PONTIAC_CHUNK_CONCURRENCY,
+            remaining,
+            maxPages - pagesProcessed,
+          );
+          const batchQueries = cursor.queries.slice(
+            cursor.index,
+            cursor.index + batchSize,
+          );
+          if (batchQueries.length !== batchSize)
             return yield* failure(
               "search checkpoint has no current native query",
             );
-          const rowsOption = yield* unlessDeferred(
-            fetchPontiacSearch(query, gate, deferHttp403),
+          const fetchedBatch = yield* Effect.forEach(
+            batchQueries,
+            (query) =>
+              Effect.either(
+                fetchPontiacSearch(query, gate, deferHttp403),
+              ).pipe(Effect.map((result) => ({ query, result }))),
+            { concurrency: PONTIAC_CHUNK_CONCURRENCY },
           );
-          if (Option.isNone(rowsOption)) break loop;
-          const rows = rowsOption.value;
-          const donors = new Map(cursor.donors.map((d) => [d.vehicleID, d]));
-          const stocks = new Map(
-            cursor.donors.flatMap((d) =>
-              d.stockID ? [[d.stockID, d.vehicleID] as const] : [],
-            ),
-          );
-          for (const row of rows) {
-            const previous = donors.get(row.vehicleID);
-            if (
-              (previous && !samePontiacSearch(previous, row)) ||
-              (row.stockID &&
-                stocks.has(row.stockID) &&
-                stocks.get(row.stockID) !== row.vehicleID)
-            )
-              return yield* failure(
-                "searches disagree on donor or stock identity " + row.vehicleID,
+          let nextCursor = cursor;
+          for (const item of fetchedBatch) {
+            if (item.result._tag === "Left") {
+              cursor = nextCursor;
+              const deferred = yield* Effect.fail(item.result.left).pipe(
+                ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
               );
-            donors.set(row.vehicleID, {
-              ...row,
-              stockID: row.stockID ?? previous?.stockID ?? null,
-              colorOfVehicle:
-                pontiacColor(row.colorOfVehicle) ??
-                pontiacColor(previous?.colorOfVehicle),
-              yardRow: row.yardRow ?? previous?.yardRow ?? null,
-            });
-            if (row.stockID) stocks.set(row.stockID, row.vehicleID);
-          }
-          if (cursor.index + 1 === cursor.queries.length) {
-            for (const control of cursor.controls) {
-              const donor = donors.get(control.vehicleID);
+              if (Option.isNone(deferred)) break loop;
+              return deferred.value;
+            }
+            const rows = item.result.right;
+            const donors = new Map(
+              nextCursor.donors.map((d) => [d.vehicleID, d]),
+            );
+            const stocks = new Map(
+              nextCursor.donors.flatMap((d) =>
+                d.stockID ? [[d.stockID, d.vehicleID] as const] : [],
+              ),
+            );
+            for (const row of rows) {
+              const previous = donors.get(row.vehicleID);
               if (
-                !donor ||
-                donor.modelYear !== control.modelYear ||
-                pontiacComparable(donor.modelMake) !==
-                  pontiacComparable(control.vehicleMake) ||
-                pontiacComparable(donor.modelName) !==
-                  pontiacComparable(control.modelName)
+                (previous && !samePontiacSearch(previous, row)) ||
+                (row.stockID &&
+                  stocks.has(row.stockID) &&
+                  stocks.get(row.stockID) !== row.vehicleID)
               )
                 return yield* failure(
-                  "search enumeration did not recover recent-arrival control " +
-                    control.vehicleID,
+                  "searches disagree on donor or stock identity " +
+                    row.vehicleID,
                 );
+              donors.set(row.vehicleID, {
+                ...row,
+                stockID: row.stockID ?? previous?.stockID ?? null,
+                colorOfVehicle:
+                  pontiacColor(row.colorOfVehicle) ??
+                  pontiacColor(previous?.colorOfVehicle),
+                yardRow: row.yardRow ?? previous?.yardRow ?? null,
+              });
+              if (row.stockID) stocks.set(row.stockID, row.vehicleID);
             }
-            cursor = {
-              source: "pontiac",
-              phase: "details",
+            pagesProcessed++;
+            if (nextCursor.index + 1 === nextCursor.queries.length) {
+              for (const control of nextCursor.controls) {
+                const donor = donors.get(control.vehicleID);
+                if (
+                  !donor ||
+                  donor.modelYear !== control.modelYear ||
+                  pontiacComparable(donor.modelMake) !==
+                    pontiacComparable(control.vehicleMake) ||
+                  pontiacComparable(donor.modelName) !==
+                    pontiacComparable(control.modelName)
+                )
+                  return yield* failure(
+                    "search enumeration did not recover recent-arrival control " +
+                      control.vehicleID,
+                  );
+              }
+              cursor = {
+                source: "pontiac",
+                phase: "details",
+                donors: [...donors.values()],
+                index: 0,
+                excluded: 0,
+                rejected: 0,
+                emitted: 0,
+                vins: [],
+                images: [],
+              };
+              continue loop;
+            }
+            nextCursor = {
+              ...nextCursor,
+              index: nextCursor.index + 1,
               donors: [...donors.values()],
-              index: 0,
-              excluded: 0,
-              rejected: 0,
-              emitted: 0,
-              vins: [],
-              images: [],
             };
-          } else
-            cursor = {
-              ...cursor,
-              index: cursor.index + 1,
-              donors: [...donors.values()],
-            };
-          break;
+          }
+          cursor = nextCursor;
+          continue loop;
         }
         case "details": {
-          const donor = cursor.donors[cursor.index];
-          if (!donor)
-            return yield* failure("detail checkpoint has no current donor");
-          const detailOption = yield* unlessDeferred(
-            fetchPontiacDetail(donor.vehicleID, gate, deferHttp403),
+          const remaining = cursor.donors.length - cursor.index;
+          const batchSize = Math.min(
+            PONTIAC_CHUNK_CONCURRENCY,
+            remaining,
+            maxPages - pagesProcessed,
           );
-          if (Option.isNone(detailOption)) break loop;
-          const detail = detailOption.value;
-          const result =
-            detail === null
-              ? { status: "unavailable" as const }
-              : yield* ingestionValidation({
-                  try: () => transformPontiacRecord(donor, detail),
-                  catch: (cause) =>
-                    new PontiacProviderError({
-                      operation: "donor " + donor.vehicleID,
-                      cause,
-                    }),
-                });
-          const next = {
-            ...cursor,
-            index: cursor.index + 1,
-            vins: [...cursor.vins],
-            images: [...cursor.images],
-          };
-          const stock = detail?.stockID ?? donor.stockID ?? null;
-          if (stock !== null) {
-            if (
-              next.donors.some(
-                (d) => d.vehicleID !== donor.vehicleID && d.stockID === stock,
+          const batchDonors = cursor.donors.slice(
+            cursor.index,
+            cursor.index + batchSize,
+          );
+          if (batchDonors.length !== batchSize)
+            return yield* failure("detail checkpoint has no current donor");
+          const fetchedBatch = yield* Effect.forEach(
+            batchDonors,
+            (donor) =>
+              Effect.either(
+                fetchPontiacDetail(donor.vehicleID, gate, deferHttp403),
+              ).pipe(Effect.map((result) => ({ donor, result }))),
+            { concurrency: PONTIAC_CHUNK_CONCURRENCY },
+          );
+          let nextCursor = cursor;
+          for (const item of fetchedBatch) {
+            if (item.result._tag === "Left") {
+              cursor = nextCursor;
+              const deferred = yield* Effect.fail(item.result.left).pipe(
+                ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
+              );
+              if (Option.isNone(deferred)) break loop;
+              return deferred.value;
+            }
+            const donor = item.donor;
+            const detail = item.result.right;
+            const result =
+              detail === null
+                ? { status: "unavailable" as const }
+                : yield* ingestionValidation({
+                    try: () => transformPontiacRecord(donor, detail),
+                    catch: (cause) =>
+                      new PontiacProviderError({
+                        operation: "donor " + donor.vehicleID,
+                        cause,
+                      }),
+                  });
+            const next = {
+              ...nextCursor,
+              index: nextCursor.index + 1,
+              vins: [...nextCursor.vins],
+              images: [...nextCursor.images],
+            };
+            const stock = detail?.stockID ?? donor.stockID ?? null;
+            if (stock !== null) {
+              if (
+                next.donors.some(
+                  (d) => d.vehicleID !== donor.vehicleID && d.stockID === stock,
+                )
               )
-            )
-              return yield* failure("different donors reuse stock " + stock);
-            next.donors = next.donors.map((d) =>
-              d.vehicleID === donor.vehicleID ? { ...d, stockID: stock } : d,
-            );
-          }
-          accounting.recordsProcessed++;
-          if (result.status === "unavailable") {
-            next.excluded++;
-            accounting.recordsExcluded++;
-          } else {
-            const vin =
-              result.status === "available" ? result.vehicle.vin : result.vin;
-            if (vin) {
-              if (next.vins.includes(vin))
-                return yield* failure("different donor IDs reuse VIN " + vin);
-              next.vins.push(vin);
+                return yield* failure("different donors reuse stock " + stock);
+              next.donors = next.donors.map((d) =>
+                d.vehicleID === donor.vehicleID ? { ...d, stockID: stock } : d,
+              );
             }
-            if (result.status === "incomplete") {
-              next.rejected++;
-              accounting.recordsRejected++;
-              if (vin) observedVins.add(vin);
+            accounting.recordsProcessed++;
+            if (result.status === "unavailable") {
+              next.excluded++;
+              accounting.recordsExcluded++;
             } else {
-              const image = result.vehicle.imageUrl;
-              if (image) {
-                if (next.images.includes(image))
-                  return yield* failure(
-                    "different donors reuse the same photo",
-                  );
-                next.images.push(image);
+              const vin =
+                result.status === "available" ? result.vehicle.vin : result.vin;
+              if (vin) {
+                if (next.vins.includes(vin))
+                  return yield* failure("different donor IDs reuse VIN " + vin);
+                next.vins.push(vin);
               }
-              next.emitted++;
+              if (result.status === "incomplete") {
+                next.rejected++;
+                accounting.recordsRejected++;
+                if (vin) observedVins.add(vin);
+              } else {
+                const image = result.vehicle.imageUrl;
+                if (image) {
+                  if (next.images.includes(image))
+                    return yield* failure(
+                      "different donors reuse the same photo",
+                    );
+                  next.images.push(image);
+                }
+                next.emitted++;
+              }
             }
+            const terminal = next.index === next.donors.length;
+            if (
+              terminal &&
+              (next.emitted === 0 ||
+                next.rejected / (next.index - next.excluded) >
+                  SourceValidationPolicy.maximumRejectionRatio)
+            )
+              return yield* failure(
+                "failed completion quality guard: " +
+                  next.emitted +
+                  " complete, " +
+                  next.rejected +
+                  " rejected, " +
+                  next.excluded +
+                  " unavailable",
+              );
+            if (result.status === "available") {
+              yield* options.onBatch([result.vehicle]);
+              count++;
+            }
+            pagesProcessed++;
+            if (terminal) {
+              cursor = { source: "pontiac", phase: "complete" };
+              continue loop;
+            }
+            nextCursor = next;
           }
-          const terminal = next.index === next.donors.length;
-          if (
-            terminal &&
-            (next.emitted === 0 ||
-              next.rejected / (next.index - next.excluded) >
-                SourceValidationPolicy.maximumRejectionRatio)
-          )
-            return yield* failure(
-              "failed completion quality guard: " +
-                next.emitted +
-                " complete, " +
-                next.rejected +
-                " rejected, " +
-                next.excluded +
-                " unavailable",
-            );
-          if (result.status === "available") {
-            yield* options.onBatch([result.vehicle]);
-            count++;
-          }
-          cursor = terminal ? { source: "pontiac", phase: "complete" } : next;
-          break;
+          cursor = nextCursor;
+          continue loop;
         }
       }
       pagesProcessed++;
@@ -378,14 +508,10 @@ export function streamPontiacInventoryWithRequestGate<E, R>(
 }
 
 export function streamPontiacInventory<E, R>(options: PontiacOptions<E, R>) {
-  // Pace Pontiac at 2.5 s/request and honor the interval before the first
-  // request of a resumed chunk so back-to-back container chunks stay under
-  // u-pullandsave.com's Cloudflare rate threshold.
-  const resumed =
-    options.startCursor !== undefined && options.startCursor.phase !== "start";
+  // Pace Pontiac at up to 4 req/s across 4 concurrent slots while preserving
+  // mid-crawl 403/429/503 checkpoint deferrals if u-pullandsave.com throttles.
   return Effect.scoped(
-    (resumed ? Effect.sleep("2500 millis") : Effect.void).pipe(
-      Effect.zipRight(RateLimiter.make({ limit: 1, interval: "2500 millis" })),
+    RateLimiter.make({ limit: 4, interval: "1000 millis" }).pipe(
       Effect.flatMap((gate) =>
         streamPontiacInventoryWithRequestGate(options, gate),
       ),

@@ -1,11 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
 import sharp from "sharp";
-import { streamChesterfieldInventoryWithRequestGate } from "./chesterfield-connector";
+import {
+  CHESTERFIELD_CHUNK_CONCURRENCY,
+  streamChesterfieldInventoryWithRequestGate,
+} from "./chesterfield-connector";
+import { DURABLE_SOURCE_DEFINITIONS } from "./durable-source";
 import {
   ChesterfieldCursor,
   ChesterfieldCursorSchema,
 } from "./chesterfield-cursor";
+import { chesterfieldIdentity } from "./chesterfield-evidence";
 import { DonorPhotoStore } from "./donor-photo-store";
 import {
   parseDurableSourceCursor,
@@ -810,4 +815,67 @@ test("rejects malformed ownership and row checkpoints before HTTP", async () => 
     "6-32 HTTP requests",
   );
   expect(requests).toHaveLength(0);
+});
+
+test("Chesterfield batches directory fetches concurrently and raises durable maxPagesPerChunk to 32", async () => {
+  expect(DURABLE_SOURCE_DEFINITIONS.chesterfield.maxPagesPerChunk).toBe(32);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const extraMakes = [
+    { id: "301", label: "TOYOTA" },
+    { id: "302", label: "CHEVROLET" },
+    { id: "303", label: "NISSAN" },
+  ];
+  const makes = [
+    { id: "298", label: "HONDA" },
+    { id: "287", label: "FORD" },
+    ...extraMakes,
+  ];
+  const htmlForMake = (selectedId: string) =>
+    chesterfieldPage([], { makeId: selectedId, extraMakes }).replace(
+      "</body>",
+      `${footer}</body>`,
+    );
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const makeId = url.searchParams.get("SelectedMake.Id") ?? "298";
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      inFlight--;
+      return new Response(htmlForMake(makeId), {
+        headers: { "content-type": "text/html" },
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const startCursor = ChesterfieldCursorSchema.parse({
+    source: "chesterfield",
+    phase: "directories",
+    lower: "1962",
+    upper: "2026",
+    makes,
+    controls: donors.map((record) => ({
+      yard: record.yard,
+      stock: record.stock,
+      identity: chesterfieldIdentity(record),
+    })),
+    queries: [],
+    index: 0,
+  });
+  const result = await Effect.runPromise(
+    streamChesterfieldInventoryWithRequestGate(
+      {
+        startCursor,
+        maxPages: 6,
+        photoStore: DonorPhotoStore.memory(),
+        appUrl: "https://junkyardindex.com",
+        onBatch: () => Effect.void,
+      },
+      gate,
+    ),
+  );
+  expect(result.cursor.phase).toBe("inventory");
+  expect(maxInFlight).toBe(CHESTERFIELD_CHUNK_CONCURRENCY);
 });

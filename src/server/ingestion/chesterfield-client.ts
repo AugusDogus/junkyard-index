@@ -14,11 +14,21 @@ import {
   type ChesterfieldQuery,
   type ChesterfieldRecord,
 } from "./chesterfield-parser";
-import type { ProviderRequestGate } from "./provider-http-client";
+import {
+  parseRetryAfterMs,
+  type ProviderRequestGate,
+} from "./provider-http-client";
+import { ProviderRefusedDeferred } from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
 
 export const CHESTERFIELD_ORIGIN = "https://chesterfieldauto.com";
 export const CHESTERFIELD_INVENTORY_URL =
   CHESTERFIELD_ORIGIN + "/search-our-inventory-by-location";
+const CHESTERFIELD_REFUSAL_COOLDOWN = {
+  delayMs: 5 * 60_000,
+  doubling: true,
+  limitMs: 60 * 60_000,
+} as const;
 type Form = ReturnType<typeof parseChesterfieldForm>;
 
 export class ChesterfieldProviderError extends Data.TaggedError(
@@ -39,11 +49,20 @@ export interface ChesterfieldSession {
   upper: string;
   directory(
     makeId: string,
-  ): Effect.Effect<Form["models"], ChesterfieldProviderError>;
+  ): Effect.Effect<
+    Form["models"],
+    ChesterfieldProviderError | ProviderRefusedDeferred
+  >;
   search(
     query: ChesterfieldQuery,
-  ): Effect.Effect<ChesterfieldRecord[], ChesterfieldProviderError>;
-  newest(): Effect.Effect<ChesterfieldRecord[], ChesterfieldProviderError>;
+  ): Effect.Effect<
+    ChesterfieldRecord[],
+    ChesterfieldProviderError | ProviderRefusedDeferred
+  >;
+  newest(): Effect.Effect<
+    ChesterfieldRecord[],
+    ChesterfieldProviderError | ProviderRefusedDeferred
+  >;
 }
 
 function isTransientChesterfieldError(cause: unknown): boolean {
@@ -63,7 +82,10 @@ export const ChesterfieldSession = {
       readonly maxAttempts?: number;
       readonly retryDelayMs?: number;
     },
-  ): Effect.Effect<ChesterfieldSession, ChesterfieldProviderError> {
+  ): Effect.Effect<
+    ChesterfieldSession,
+    ChesterfieldProviderError | ProviderRefusedDeferred
+  > {
     const requestTimeoutMs = options?.timeoutMs ?? 35_000;
     const maxAttempts = Math.max(1, options?.maxAttempts ?? 3);
     const retryDelayMs = options?.retryDelayMs ?? 1_000;
@@ -116,7 +138,36 @@ export const ChesterfieldSession = {
                       .toLowerCase() !== "text/html" ||
                     (response.url && response.url !== url)
                   ) {
+                    const retryHeader = response.headers.get("retry-after");
                     await response.body?.cancel();
+                    if (response.status === 429 || response.status === 503) {
+                      const parsed =
+                        retryHeader === null
+                          ? null
+                          : parseRetryAfterMs(retryHeader, Date.now());
+                      const retryAfterMs =
+                        parsed !== null && Number.isFinite(parsed) && parsed > 0
+                          ? Math.min(parsed, 24 * 60 * 60 * 1000)
+                          : null;
+                      throw new ProviderRefusedDeferred({
+                        failure: new ProviderFailure({
+                          context: `Chesterfield ${path}`,
+                          fault:
+                            response.status === 429
+                              ? {
+                                  kind: "rate-limited",
+                                  status: 429,
+                                  retryAfterMs,
+                                }
+                              : {
+                                  kind: "origin-unavailable",
+                                  status: response.status,
+                                  retryAfterMs,
+                                },
+                        }),
+                        cooldown: CHESTERFIELD_REFUSAL_COOLDOWN,
+                      });
+                    }
                     throw new Error(
                       `Native form returned unexpected HTTP ${response.status}, MIME, range or destination`,
                     );
@@ -161,10 +212,12 @@ export const ChesterfieldSession = {
               throw new Error("Chesterfield public form request exhausted retries");
             },
             catch: (cause) =>
-              new ChesterfieldProviderError({
-                operation: "public form request",
-                cause,
-              }),
+              cause instanceof ProviderRefusedDeferred
+                ? cause
+                : new ChesterfieldProviderError({
+                    operation: "public form request",
+                    cause,
+                  }),
           }),
         );
       }

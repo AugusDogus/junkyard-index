@@ -3,9 +3,12 @@ import { Clock, Effect, Fiber, TestClock, TestContext } from "effect";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
   BYOT_MAX_BODY_BYTES,
+  BYOT_REQUEST_CONCURRENCY,
+  BYOT_REQUEST_GAP_MS,
   byotRequestGate,
   readByotPage,
 } from "./byot-client";
+import { ProviderRefusedDeferred } from "./provider-chunk-clock";
 import { BYOT_ARRIVALS_URL } from "./byot-directory";
 
 const originalFetch = globalThis.fetch;
@@ -169,7 +172,7 @@ test("BYOT body shares the request deadline and releases a stalled response read
   expect(canceled).toBe(true);
   expect(response.body?.locked).toBe(false);
 });
-test("BYOT shared request gate serializes callers and preserves the two-second gap", async () => {
+test("BYOT shared request gate bounds concurrency and preserves per-slot pacing gap", async () => {
   const starts: number[] = [];
   await Effect.runPromise(
     Effect.gen(function* () {
@@ -178,18 +181,28 @@ test("BYOT shared request gate serializes callers and preserves the two-second g
           starts.push(yield* Clock.currentTimeMillis);
         }),
       );
-      const first = yield* Effect.fork(request);
-      const second = yield* Effect.fork(request);
-      yield* TestClock.adjust("4000 millis");
-      yield* Fiber.join(first);
-      yield* Fiber.join(second);
+      const fibers = [];
+      for (let i = 0; i < BYOT_REQUEST_CONCURRENCY + 1; i++) {
+        fibers.push(yield* Effect.fork(request));
+      }
+      yield* TestClock.adjust(`${BYOT_REQUEST_GAP_MS * 3} millis`);
+      for (const fiber of fibers) {
+        yield* Fiber.join(fiber);
+      }
     }).pipe(Effect.provide(TestContext.TestContext)),
   );
-  expect(starts).toHaveLength(2);
-  expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBe(2000);
+  expect(starts).toHaveLength(BYOT_REQUEST_CONCURRENCY + 1);
+  // First BYOT_REQUEST_CONCURRENCY callers run immediately; the next waits BYOT_REQUEST_GAP_MS.
+  const firstStart = starts[0] ?? 0;
+  expect(starts.slice(0, BYOT_REQUEST_CONCURRENCY)).toEqual(
+    Array.from({ length: BYOT_REQUEST_CONCURRENCY }, () => firstStart),
+  );
+  expect((starts[BYOT_REQUEST_CONCURRENCY] ?? 0) - firstStart).toBe(
+    BYOT_REQUEST_GAP_MS,
+  );
 });
 
-test("BYOT rejects mismatched location controls and reports Retry-After without retrying", async () => {
+test("BYOT rejects mismatched location controls and defers HTTP 429 with Retry-After without retrying", async () => {
   let calls = 0;
   stub(async () => {
     calls++;
@@ -207,7 +220,12 @@ test("BYOT rejects mismatched location controls and reports Retry-After without 
     Effect.either(readByotPage(url, "1123", direct)),
   );
   expect(rateLimit._tag).toBe("Left");
-  if (rateLimit._tag === "Left")
+  if (rateLimit._tag === "Left") {
+    expect(rateLimit.left).toBeInstanceOf(ProviderRefusedDeferred);
     expect(rateLimit.left.message).toContain("Retry-After: 120");
+    if (rateLimit.left instanceof ProviderRefusedDeferred) {
+      expect(rateLimit.left.wait.retryAfterMs).toBe(120_000);
+    }
+  }
   expect(calls).toBe(1);
 });

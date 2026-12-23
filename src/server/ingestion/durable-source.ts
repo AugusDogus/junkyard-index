@@ -292,7 +292,7 @@ export const DURABLE_SOURCE_DEFINITIONS: DurableSourceRegistry = {
   },
   pontiac: {
     initialCursor: PontiacCursor.initial,
-    maxPagesPerChunk: 16,
+    maxPagesPerChunk: 32,
     terminal: COMPLETE_PHASE,
   },
   aero: {
@@ -311,7 +311,7 @@ export const DURABLE_SOURCE_DEFINITIONS: DurableSourceRegistry = {
   },
   chesterfield: {
     initialCursor: ChesterfieldCursor.initial,
-    maxPagesPerChunk: 16,
+    maxPagesPerChunk: 32,
     terminal: COMPLETE_PHASE,
   },
   utpap: {
@@ -646,7 +646,7 @@ export const DURABLE_SOURCE_DEFINITIONS: DurableSourceRegistry = {
   },
   hollanderstores: {
     initialCursor: HollanderstoresDurableCursor.initial(),
-    maxPagesPerChunk: 1,
+    maxPagesPerChunk: 8,
     terminal: COMPLETE_PHASE,
   },
   cstruck: {

@@ -26,10 +26,17 @@ import {
 import {
   ProviderChunkClock,
   ProviderNotReadyDeferred,
+  ProviderRefusedDeferred,
 } from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
 
 const PONTIAC_MID_CRAWL_403_COOLDOWN = {
   delayMs: 15 * 60_000,
+  doubling: true,
+  limitMs: 60 * 60_000,
+} as const;
+const PONTIAC_REFUSAL_COOLDOWN = {
+  delayMs: 5 * 60_000,
   doubling: true,
   limitMs: 60 * 60_000,
 } as const;
@@ -119,9 +126,19 @@ function request(
       },
     });
   }).pipe(
-    ProviderChunkClock.wrapFailure(
-      (cause) => new PontiacProviderError({ operation: path, cause }),
-    ),
+    ProviderChunkClock.wrapFailure((cause) => {
+      if (
+        cause instanceof ProviderFailure &&
+        cause.refusal !== null &&
+        (cause.refusal.status === 429 || cause.refusal.status === 503)
+      ) {
+        return new ProviderRefusedDeferred({
+          failure: cause,
+          cooldown: PONTIAC_REFUSAL_COOLDOWN,
+        });
+      }
+      return new PontiacProviderError({ operation: path, cause });
+    }),
   );
 }
 

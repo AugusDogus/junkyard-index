@@ -1,8 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { PausedChunkWait } from "./paused-chunk-wait";
-import { ProviderChunkClock, ProviderNotReadyDeferred } from "./provider-chunk-clock";
-import { streamPontiacInventoryWithRequestGate } from "./pontiac-connector";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
+import {
+  PONTIAC_CHUNK_CONCURRENCY,
+  streamPontiacInventoryWithRequestGate,
+} from "./pontiac-connector";
 import { PontiacCursor, PontiacCursorSchema } from "./pontiac-cursor";
 import { PontiacDetailSchema, PontiacSearchSchema } from "./pontiac-record";
 import {
@@ -153,7 +160,7 @@ test("Pontiac traverses all mapping variants and resumes every request without d
     requests.filter((u) => u.pathname === "/api/vehicles/search/"),
   ).toHaveLength(2);
   expect(vehicles.map((v) => v.stockNumber)).toEqual(["P52089", "P52090"]);
-  expect(DURABLE_SOURCE_DEFINITIONS.pontiac.maxPagesPerChunk).toBe(16);
+  expect(DURABLE_SOURCE_DEFINITIONS.pontiac.maxPagesPerChunk).toBe(32);
   expect((await run(cursor)).pagesProcessed).toBe(0);
   expect(requests).toHaveLength(11);
 });
@@ -577,4 +584,82 @@ test("Pontiac defers mid-crawl HTTP 403 with a 15-minute cooldown and preserves 
     expect(partial.cursor.index).toBe(1);
   }
   expect(wait?.cooldown.delayMs).toBe(15 * 60_000);
+});
+
+test("Pontiac batches independent phase fetches concurrently and defers HTTP 429 with Retry-After", async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const pairs = [
+    { year: 2020, make: "Ford" },
+    { year: 2019, make: "Ford" },
+    { year: 2018, make: "Ford" },
+    { year: 2017, make: "Ford" },
+  ];
+  const cursor: PontiacCursor = {
+    source: "pontiac",
+    phase: "models",
+    controls: [
+      {
+        vehicleID: pontiacSearchRecord.vehicleID,
+        storeNumber: 105,
+        modelYear: pontiacSearchRecord.modelYear,
+        vehicleMake: pontiacSearchRecord.modelMake,
+        modelName: pontiacSearchRecord.modelName,
+      },
+    ],
+    pairs,
+    index: 0,
+    mappings: [],
+  };
+  globalThis.fetch = Object.assign(
+    async () => {
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      inFlight--;
+      return Response.json([
+        {
+          hollanderModel: "F150",
+          trueModel: "F-150",
+          mmdCD: "100",
+          mmdCategory: "TRK",
+        },
+      ]);
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const done = await Effect.runPromise(
+    streamPontiacInventoryWithRequestGate(
+      { startCursor: cursor, maxPages: 4, onBatch: () => Effect.void },
+      gate,
+    ),
+  );
+  expect(done.status).toBe("paused");
+  expect(done.pagesProcessed).toBe(4);
+  expect(done.cursor.phase).toBe("search");
+  expect(maxInFlight).toBe(PONTIAC_CHUNK_CONCURRENCY);
+
+  globalThis.fetch = Object.assign(
+    async () =>
+      new Response("Too Many Requests", {
+        status: 429,
+        headers: { "Retry-After": "90" },
+      }),
+    { preconnect: originalFetch.preconnect },
+  );
+  const rateLimited = await Effect.runPromise(
+    Effect.either(
+      streamPontiacInventoryWithRequestGate(
+        { startCursor: cursor, maxPages: 4, onBatch: () => Effect.void },
+        gate,
+      ),
+    ),
+  );
+  expect(rateLimited._tag).toBe("Left");
+  if (rateLimited._tag === "Left") {
+    expect(rateLimited.left).toBeInstanceOf(ProviderRefusedDeferred);
+    if (rateLimited.left instanceof ProviderRefusedDeferred) {
+      expect(rateLimited.left.wait.retryAfterMs).toBe(90_000);
+    }
+  }
 });
