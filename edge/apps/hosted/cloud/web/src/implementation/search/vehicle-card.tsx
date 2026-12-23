@@ -4,8 +4,8 @@ import { VehicleCardDetails } from "@junkyard-index/inventory/vehicle-card-detai
 import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 import { YardService } from "@junkyard-index/inventory/yard-service";
-import { ArrowUpRight, Copy, ImageOff, MapPin, Wrench } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowUpRight, Check, Copy, ImageOff, Info, MapPin, Wrench } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 function Photo({ card, title, priority }: { card: SearchCard; title: string; priority: boolean }) {
   const [stage, setStage] = useState<"proxy" | "direct" | "missing">("proxy");
@@ -58,37 +58,175 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
   );
 }
 
-function Destination({ card, title }: { card: SearchCard; title: string }) {
-  const [copyMessage, setCopyMessage] = useState("");
-  const destination = VehicleDestination.resolve(card);
+type VinCopyStatus = "idle" | "copied" | "error";
+
+function VinValue({ vin }: { readonly vin: string }) {
+  const trimmed = vin.trim();
+  const [status, setStatus] = useState<VinCopyStatus>("idle");
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  if (!trimmed) return <dd className="guest-vin">N/A</dd>;
 
   async function copyVin() {
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+
     try {
-      await navigator.clipboard.writeText(card.vin.trim());
-      setCopyMessage("VIN copied");
+      await navigator.clipboard.writeText(trimmed);
+      setStatus("copied");
+      timerRef.current = setTimeout(() => {
+        setStatus("idle");
+        timerRef.current = null;
+      }, 1800);
     } catch {
-      setCopyMessage("Could not copy VIN. Select and copy the VIN shown above.");
+      setStatus("error");
+      timerRef.current = setTimeout(() => {
+        setStatus("idle");
+        timerRef.current = null;
+      }, 3000);
     }
   }
 
+  const copied = status === "copied";
+
+  return (
+    <dd className="guest-vin">
+      <span className="guest-vin-value">{trimmed}</span>
+      <button
+        type="button"
+        className={copied ? "guest-vin-copy guest-vin-copy-copied" : "guest-vin-copy"}
+        onClick={copyVin}
+        aria-label="Copy VIN"
+        title={copied ? "VIN copied" : "Copy VIN"}
+        data-copied={copied ? "true" : undefined}
+      >
+        {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+      </button>
+      <span role="status" className="guest-sr">
+        {copied
+          ? "VIN copied"
+          : status === "error"
+            ? "Could not copy VIN. Select and copy the VIN shown."
+            : ""}
+      </span>
+    </dd>
+  );
+}
+
+interface InfoPopoverTrigger {
+  readonly pinned: boolean;
+  readonly hovered: boolean;
+  readonly focused: boolean;
+}
+
+const CLOSED_POPOVER: InfoPopoverTrigger = {
+  pinned: false,
+  hovered: false,
+  focused: false,
+};
+
+function DestinationInfoPopover({ explanation }: { readonly explanation: string }) {
+  const [trigger, setTrigger] = useState<InfoPopoverTrigger>(CLOSED_POPOVER);
+  const popoverId = useId();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const suppressFocusRef = useRef(false);
+  const open = trigger.pinned || trigger.hovered || trigger.focused;
+
+  const closeAll = useCallback(() => {
+    setTrigger(CLOSED_POPOVER);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+
+    function handlePointerDown(event: PointerEvent) {
+      if (event.target instanceof Node && containerRef.current?.contains(event.target)) return;
+      closeAll();
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      closeAll();
+
+      if (document.activeElement !== buttonRef.current) {
+        suppressFocusRef.current = true;
+        buttonRef.current?.focus();
+      }
+    }
+
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    document.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open, closeAll]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="guest-destination-info"
+      onMouseEnter={() => setTrigger((prev) => (prev.hovered ? prev : { ...prev, hovered: true }))}
+      onMouseLeave={() => setTrigger((prev) => (prev.hovered ? { ...prev, hovered: false } : prev))}
+      onBlur={(event) => {
+        if (
+          event.relatedTarget instanceof Node &&
+          containerRef.current?.contains(event.relatedTarget)
+        ) {
+          return;
+        }
+
+        closeAll();
+      }}
+    >
+      <button
+        ref={buttonRef}
+        type="button"
+        className="guest-destination-info-btn"
+        aria-label="How to find this vehicle"
+        aria-expanded={open}
+        aria-controls={popoverId}
+        aria-describedby={open ? popoverId : undefined}
+        onFocus={() => {
+          if (suppressFocusRef.current) {
+            suppressFocusRef.current = false;
+
+            return;
+          }
+
+          setTrigger((prev) => (prev.focused ? prev : { ...prev, focused: true }));
+        }}
+        onClick={() =>
+          setTrigger((prev) => (prev.pinned ? CLOSED_POPOVER : { ...prev, pinned: true }))
+        }
+      >
+        <Info aria-hidden="true" />
+      </button>
+      {open && (
+        <div id={popoverId} role="tooltip" tabIndex={-1} className="guest-destination-popover">
+          <p className="guest-destination-popover-title">How to find this vehicle</p>
+          <p className="guest-destination-popover-body">{explanation}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Destination({ card, title }: { card: SearchCard; title: string }) {
+  const destination = VehicleDestination.resolve(card);
+
   return (
     <div className="guest-card-actions">
-      {destination.kind === "manual-search" && destination.explanation.length > 50 ? (
-        <details>
-          <summary>How to find this vehicle</summary>
-          {destination.explanation}
-        </details>
-      ) : (
-        destination.kind !== "inventory" && <p>{destination.explanation}</p>
-      )}
-      {destination.kind !== "inventory" && card.vin.trim() && (
-        <button type="button" onClick={copyVin}>
-          <Copy aria-hidden="true" />
-          Copy VIN
-        </button>
-      )}
-      {copyMessage && <p role="status">{copyMessage}</p>}
-      {destination.kind !== "unavailable" && (
+      {destination.kind === "inventory" ? (
         <a
           href={destination.href}
           target="_blank"
@@ -98,6 +236,26 @@ function Destination({ card, title }: { card: SearchCard; title: string }) {
           {destination.label}
           <ArrowUpRight aria-hidden="true" />
         </a>
+      ) : (
+        <div className="guest-card-primary-row">
+          {destination.kind === "manual-search" ? (
+            <a
+              href={destination.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="guest-card-primary-link"
+              aria-label={`${destination.label} for the ${title} (opens in a new tab)`}
+            >
+              {destination.label}
+              <ArrowUpRight aria-hidden="true" />
+            </a>
+          ) : (
+            <span className="guest-card-unavailable">Provider link unavailable</span>
+          )}
+          {destination.explanation && (
+            <DestinationInfoPopover explanation={destination.explanation} />
+          )}
+        </div>
       )}
       <a
         href={
@@ -205,7 +363,7 @@ export function VehicleCard({
             </>
           )}
           <dt>VIN</dt>
-          <dd className="guest-vin">{card.vin || "N/A"}</dd>
+          <VinValue vin={card.vin} />
           <dt>Available</dt>
           <dd>{arrivalLabel(card.arrivalDate)}</dd>
         </dl>

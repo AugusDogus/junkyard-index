@@ -84,7 +84,7 @@ const SAMPLE_CARDS = [
   },
   {
     objectID: "v-none",
-    source: "wrenchapart",
+    source: "bigd",
     vin: "KNAFU4A23A5809130",
     year: 2010,
     make: "Kia",
@@ -95,19 +95,19 @@ const SAMPLE_CARDS = [
     transmission: null,
     engine: null,
     imageUrl: null,
-    stockNumber: "BWAP081796",
-    detailsUrl: "https://example.test/v-3",
-    locationCode: "belton",
-    locationName: "Wrench-A-Part - Belton",
-    locationCity: "Belton",
+    stockNumber: "BIGD-81796",
+    detailsUrl: "https://bigdsalvage.com/inventory/",
+    locationCode: "dallas",
+    locationName: "Big D Pick & Pull",
+    locationCity: "Dallas",
     stateAbbr: "TX",
     section: null,
-    row: "718",
+    row: "14",
     space: null,
     missingSinceAt: null,
     isMissing: false,
     arrivalDate: { kind: "yard", date: "2026-12-16" },
-    _geoloc: { lat: 31.056, lng: -97.464 },
+    _geoloc: { lat: 32.7767, lng: -96.797 },
   },
 ];
 
@@ -488,6 +488,23 @@ const CASES: readonly StateCase[] = [
     forbidText: ["Searching inventory"],
     checkSearchCards: true,
     checkStickyToolbar: true,
+  },
+  {
+    name: "search-card-info-popover-dark",
+    path: "/search",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: true,
+    searchPayload: FULL_SEARCH,
+    expectText: "Search the inventory table by VIN",
+    forbidText: ["Searching inventory"],
+    checkSearchCards: true,
+    interact: async (page) => {
+      const infoBtn = page.getByRole("button", { name: "How to find this vehicle" });
+      await infoBtn.click();
+      await page.getByRole("tooltip").waitFor({ state: "visible" });
+      await page.waitForTimeout(160);
+    },
   },
   {
     name: "search-account-menu-open",
@@ -1394,6 +1411,56 @@ async function runCase(
 
           if (gap < 10) {
             issues.push(`"Show them" bar too close to cards: gap=${Math.round(gap)}px (< 10px)`);
+          }
+        }
+
+        const cardEls = [...document.querySelectorAll<HTMLElement>(".guest-card")];
+
+        for (const card of cardEls) {
+          if (card.querySelector(".guest-card-actions details")) {
+            issues.push("Search card still renders <details> inside .guest-card-actions");
+          }
+
+          const vinCell = card.querySelector<HTMLElement>("dd.guest-vin");
+          const vinText = vinCell?.querySelector(".guest-vin-value")?.textContent?.trim();
+
+          if (vinText && !vinCell?.querySelector('button.guest-vin-copy[aria-label="Copy VIN"]')) {
+            issues.push(`Missing inline Copy VIN button for VIN ${vinText}`);
+          }
+        }
+
+        if (window.innerWidth >= 1024 && cardEls.length >= 3) {
+          const rowActionTops = cardEls
+            .slice(0, 3)
+            .map((card) =>
+              Math.round(
+                card.querySelector(".guest-card-actions")?.getBoundingClientRect().top ?? 0,
+              ),
+            );
+
+          const actionSpread = Math.max(...rowActionTops) - Math.min(...rowActionTops);
+
+          if (actionSpread > 2) {
+            issues.push(
+              `Uneven .guest-card-actions alignment across desktop row: ${rowActionTops.join(", ")}px`,
+            );
+          }
+        }
+
+        for (const popover of document.querySelectorAll<HTMLElement>(
+          ".guest-destination-popover",
+        )) {
+          const popRect = popover.getBoundingClientRect();
+          const ownerCard = popover.closest<HTMLElement>(".guest-card");
+
+          if (ownerCard) {
+            const cardRect = ownerCard.getBoundingClientRect();
+
+            if (popRect.left < cardRect.left - 1 || popRect.right > cardRect.right + 1) {
+              issues.push(
+                `Destination info popover overflows its card horizontally: pop=[${Math.round(popRect.left)}, ${Math.round(popRect.right)}] card=[${Math.round(cardRect.left)}, ${Math.round(cardRect.right)}]`,
+              );
+            }
           }
         }
       }

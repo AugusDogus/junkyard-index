@@ -1,0 +1,110 @@
+import { expect, test } from "bun:test";
+import type { SearchCard } from "@junkyard-index/inventory/search-card";
+import { renderToStaticMarkup } from "react-dom/server";
+import { VehicleCard } from "./vehicle-card.tsx";
+
+function makeCard(overrides: Partial<SearchCard> = {}): SearchCard {
+  return {
+    objectID: "card-1",
+    source: "pyp",
+    vin: "1GKS2EEF8BR388272",
+    year: 2011,
+    make: "GMC",
+    model: "Yukon",
+    sourceModel: "YUKON",
+    color: "White",
+    trim: "Denali",
+    transmission: "Automatic",
+    engine: "6.2L V8",
+    imageUrl: null,
+    stockNumber: "1287-72546",
+    detailsUrl: "https://www.lkqpickyourpart.com/inventory/victorville-1287/2011-gmc-yukon/",
+    locationCode: "1287",
+    locationName: "Pick Your Part - Victorville",
+    locationCity: "Victorville",
+    stateAbbr: "CA",
+    section: null,
+    row: "718",
+    space: null,
+    missingSinceAt: null,
+    isMissing: false,
+    arrivalDate: { kind: "yard", date: "2026-12-16" },
+    _geoloc: { lat: 34.5362, lng: -117.2912 },
+    ...overrides,
+  };
+}
+
+test("direct-inventory cards render an inline Copy VIN button next to the VIN and clean 2-row actions", () => {
+  const html = renderToStaticMarkup(
+    <VehicleCard card={makeCard()} priority={false} origin={null} />,
+  );
+
+  expect(html).toContain('class="guest-vin"');
+  expect(html).toContain('class="guest-vin-value">1GKS2EEF8BR388272</span>');
+  expect(html).toContain('class="guest-vin-copy"');
+  expect(html).toContain('aria-label="Copy VIN"');
+  expect(html).toContain("View inventory");
+  expect(html).toContain("Request pull bounty");
+  expect(html).not.toContain("<details");
+  expect(html).not.toContain("How to find this vehicle");
+  expect(html).not.toContain(">Copy VIN<");
+});
+
+test("manual-search cards replace the details block and full-width Copy VIN button with inline VIN copy and an info popover trigger", () => {
+  const html = renderToStaticMarkup(
+    <VehicleCard
+      card={makeCard({
+        objectID: "card-bigd",
+        source: "bigd",
+        vin: "1FADP3F29FL123456",
+        detailsUrl: "https://bigdsalvage.com/inventory/",
+        locationCode: "dallas",
+        locationName: "Big D Pick &amp; Pull",
+        locationCity: "Dallas",
+        stateAbbr: "TX",
+      })}
+      priority={false}
+      origin={null}
+    />,
+  );
+
+  expect(html).toContain('class="guest-vin-value">1FADP3F29FL123456</span>');
+  expect(html).toContain('class="guest-vin-copy"');
+  expect(html).toContain("Search provider inventory");
+  expect(html).toContain('class="guest-destination-info-btn"');
+  expect(html).toContain('aria-label="How to find this vehicle"');
+  expect(html).toContain('aria-expanded="false"');
+  expect(html).toContain("Request pull bounty");
+  expect(html).not.toContain("<details");
+  expect(html).not.toContain(">Copy VIN<");
+  expect(html).not.toContain("Search the inventory table by VIN");
+});
+
+test("unavailable destination cards keep uniform 2-row actions with the info popover trigger", () => {
+  const html = renderToStaticMarkup(
+    <VehicleCard
+      card={makeCard({
+        objectID: "card-unavailable",
+        source: "vinplus",
+        detailsUrl: "https://vinplus.texnrewards.com/parts/u-pull-auto-parts-pocatello",
+      })}
+      priority={false}
+      origin={null}
+    />,
+  );
+
+  expect(html).toContain('class="guest-vin-copy"');
+  expect(html).toContain("Provider link unavailable");
+  expect(html).toContain('aria-label="How to find this vehicle"');
+  expect(html).toContain("Request pull bounty");
+  expect(html).not.toContain("<details");
+});
+
+test("cards without a VIN omit the inline Copy VIN button", () => {
+  const html = renderToStaticMarkup(
+    <VehicleCard card={makeCard({ vin: "   " })} priority={false} origin={null} />,
+  );
+
+  expect(html).toContain('<dd class="guest-vin">N/A</dd>');
+  expect(html).not.toContain("guest-vin-copy");
+});
