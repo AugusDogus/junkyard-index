@@ -115,3 +115,26 @@ test.each([
     Effect.runPromise(fetchPullNSaveYardList((request) => request)),
   ).rejects.toThrow();
 });
+
+test("retries a transient ECONNRESET socket drop and parses the yard list", async () => {
+  let calls = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      calls += 1;
+      if (calls === 1) {
+        throw new Error(
+          "ECONNRESET: The socket connection was closed unexpectedly.",
+        );
+      }
+      return new Response(html, { status: 200 });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  const result = await fetchWithTestClock();
+  expect(Either.isRight(result)).toBe(true);
+  if (Either.isRight(result))
+    expect([...result.right.yardNumbers].sort((a, b) => a - b)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 9,
+    ]);
+  expect(calls).toBe(2);
+});
