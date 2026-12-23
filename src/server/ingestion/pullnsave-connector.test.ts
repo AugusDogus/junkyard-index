@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Either, Fiber, TestClock, TestContext } from "effect";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+} from "./provider-chunk-clock";
 import {
   streamPullNSaveInventoryWithRequestGate,
   type PullNSaveStreamResult,
@@ -543,5 +547,36 @@ describe("Pull-N-Save catalog streaming", () => {
       ),
     ).rejects.toThrow("403");
     expect(requests).toEqual(["https://www.pullnsave.com/inventory/"]);
+  });
+
+  test("defers as ProviderNotReadyDeferred when Pull-N-Save serves a persistent SiteGround bot challenge", async () => {
+    const challengeHtml =
+      '<html><head><meta http-equiv="refresh" content="0;/.well-known/sgcaptcha/"/></head><body>Robot Challenge Screen</body></html>';
+    globalThis.fetch = Object.assign(
+      async () =>
+        new Response(challengeHtml, {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+      { preconnect: originalFetch.preconnect },
+    );
+
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* streamPullNSaveInventoryWithRequestGate(
+          { onBatch: () => Effect.void },
+          noRateLimit,
+        ).pipe(Effect.either, Effect.fork);
+        yield* TestClock.adjust("5 minutes");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+
+    expect(Either.isLeft(outcome)).toBe(true);
+    if (Either.isLeft(outcome)) {
+      expect(outcome.left).toBeInstanceOf(ProviderNotReadyDeferred);
+      expect(ProviderChunkClock.isDeferral(outcome.left)).toBe(true);
+      expect(outcome.left.message).toContain("SiteGround bot challenge");
+    }
   });
 });

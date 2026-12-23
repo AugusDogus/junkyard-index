@@ -4,6 +4,7 @@ import {
   DocumentTransport,
   type BrowserSessionLifecycle,
 } from "./document-transport";
+import { ProviderNotReadyDeferred } from "./provider-chunk-clock";
 import {
   VANDERHAAGS_CATALOG_PATH,
   VANDERHAAGS_ORIGIN,
@@ -57,6 +58,62 @@ const blockedError = () =>
     detail:
       "its AWS WAF answered HTTP 403 or 429 to the browser session, so no more requests are sent to this host this run. Check whether the WAF now refuses this user agent or the browser's egress IP",
   });
+
+const TRANSIENT_STATUS_RETRY_DELAYS = ["2 seconds", "4 seconds"] as const;
+
+export type VanderHaagsFetchOutcome =
+  | { readonly ok: true; readonly html: string }
+  | { readonly ok: false; readonly status: number; readonly reason: string };
+
+function isTransientServerStatus(status: number): boolean {
+  return status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+/** Retry transient 5xx responses inside the existing browser session before
+ * deferring the chunk so a single upstream blip never wipes a multi-pass
+ * checkpoint. Non-5xx contract errors still fail immediately. */
+export function readVanderHaagsDocument(
+  path: string,
+  readOnce: () => Promise<VanderHaagsFetchOutcome>,
+  isBlocked: () => boolean = () => false,
+): Effect.Effect<string, VanderHaagsSessionError | ProviderNotReadyDeferred> {
+  return Effect.gen(function* () {
+    const maxAttempts = TRANSIENT_STATUS_RETRY_DELAYS.length + 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0) {
+        const delay = TRANSIENT_STATUS_RETRY_DELAYS[attempt - 1];
+        if (delay) yield* Effect.sleep(delay);
+        if (isBlocked()) return yield* Effect.fail(blockedError());
+      }
+      const outcome = yield* step("read " + path, readOnce);
+      if (outcome.ok) return outcome.html;
+      if (outcome.status === 403 || outcome.status === 429) {
+        return yield* Effect.fail(blockedError());
+      }
+      if (isTransientServerStatus(outcome.status)) {
+        if (attempt + 1 < maxAttempts) continue;
+        return yield* Effect.fail(
+          new ProviderNotReadyDeferred({
+            provider: "Vander Haags",
+            detail: `Vander Haags inventory returned HTTP ${outcome.status} for ${path} on all ${maxAttempts} attempts.`,
+          }),
+        );
+      }
+      return yield* Effect.fail(
+        new VanderHaagsSessionError({
+          step: "read " + path,
+          detail: outcome.reason,
+        }),
+      );
+    }
+    return yield* Effect.fail(
+      new VanderHaagsSessionError({
+        step: "read " + path,
+        detail: "exhausted retries without a document response",
+      }),
+    );
+  });
+}
 
 export interface VanderHaagsPageSource<E = Error> {
   fetchPage(path: string): Effect.Effect<string, E>;
@@ -139,34 +196,50 @@ export function acquireVanderHaagsSession(sessions: BrowserSessionLifecycle) {
           }
           yield* Effect.sleep("1600 millis");
           if (blocked) return yield* Effect.fail(blockedError());
-          const response = yield* step("read " + path, () =>
-            page.evaluate(async (path) => {
-              const r = await fetch(path, {
-                cache: "no-store",
-                signal: AbortSignal.timeout(30_000),
-                headers: { Accept: "text/html" },
-              });
-              if (
-                r.status !== 200 ||
-                r.redirected ||
-                r.headers.has("content-range") ||
-                r.headers.get("content-type")?.split(";")[0]?.trim() !==
-                  "text/html"
-              )
-                throw new Error(
-                  "Vander Haags inventory returned HTTP " +
-                    r.status +
-                    " or an unexpected response type",
-                );
-              const html = await r.text();
-              if (html.length > 5_000_000)
-                throw new Error(
-                  "Vander Haags response exceeded the document budget",
-                );
-              return html;
-            }, url.pathname + url.search),
+          return yield* readVanderHaagsDocument(
+            path,
+            () =>
+              page.evaluate(
+                async (targetPath): Promise<VanderHaagsFetchOutcome> => {
+                  const r = await fetch(targetPath, {
+                    cache: "no-store",
+                    signal: AbortSignal.timeout(30_000),
+                    headers: { Accept: "text/html" },
+                  });
+                  const contentType = r.headers
+                    .get("content-type")
+                    ?.split(";")[0]
+                    ?.trim();
+                  if (
+                    r.status !== 200 ||
+                    r.redirected ||
+                    r.headers.has("content-range") ||
+                    contentType !== "text/html"
+                  ) {
+                    return {
+                      ok: false,
+                      status: r.status,
+                      reason:
+                        "Vander Haags inventory returned HTTP " +
+                        r.status +
+                        " or an unexpected response type",
+                    };
+                  }
+                  const html = await r.text();
+                  if (html.length > 5_000_000) {
+                    return {
+                      ok: false,
+                      status: r.status,
+                      reason:
+                        "Vander Haags response exceeded the document budget",
+                    };
+                  }
+                  return { ok: true, html };
+                },
+                url.pathname + url.search,
+              ),
+            () => blocked,
           );
-          return response;
         }),
     } satisfies VanderHaagsPageSource;
   });

@@ -3,6 +3,8 @@ import { fetchPullNSavePage, PullNSaveProviderError } from "./pullnsave-client";
 import type { ConnectorChunkResult } from "./connector-chunk";
 import type { Yard } from "~/lib/yard";
 import { createPullNSaveYardResolver } from "./pullnsave-yard-directory";
+import { PullNSaveYardListChallengeError } from "./pullnsave-yard-list";
+import { ProviderNotReadyDeferred } from "./provider-chunk-clock";
 import type { OnYards } from "./yard-metadata";
 import { transformPullNSaveVehicle } from "./pullnsave-transform";
 import type { ProviderRequestGate } from "./provider-http-client";
@@ -34,7 +36,7 @@ export function streamPullNSaveInventoryWithRequestGate<E, R>(
   requestGate: ProviderRequestGate,
 ): Effect.Effect<
   PullNSaveStreamResult,
-  PullNSaveProviderError | PullNSaveStreamError | E,
+  PullNSaveProviderError | PullNSaveStreamError | ProviderNotReadyDeferred | E,
   R
 > {
   return Effect.gen(function* () {
@@ -49,11 +51,15 @@ export function streamPullNSaveInventoryWithRequestGate<E, R>(
       requestGate,
       options.cachedYards,
     ).pipe(
-      Effect.mapError(
-        (cause) =>
-          new PullNSaveStreamError({
-            message: `Pull-N-Save could not verify current yard eligibility: ${cause.message}. Retry the public yard list before resuming ingestion; no batches were emitted.`,
-          }),
+      Effect.mapError((cause) =>
+        cause instanceof PullNSaveYardListChallengeError
+          ? new ProviderNotReadyDeferred({
+              provider: "Pull-N-Save",
+              detail: cause.message,
+            })
+          : new PullNSaveStreamError({
+              message: `Pull-N-Save could not verify current yard eligibility: ${cause.message}. Retry the public yard list before resuming ingestion; no batches were emitted.`,
+            }),
       ),
     );
     const unlistedYards = new Map<number, number>();
@@ -199,7 +205,7 @@ export function streamPullNSaveInventory<E, R>(
   options: PullNSaveStreamOptions<E, R>,
 ): Effect.Effect<
   PullNSaveStreamResult,
-  PullNSaveProviderError | PullNSaveStreamError | E,
+  PullNSaveProviderError | PullNSaveStreamError | ProviderNotReadyDeferred | E,
   R
 > {
   return Effect.sleep(PULLNSAVE_REQUEST_INTERVAL).pipe(
