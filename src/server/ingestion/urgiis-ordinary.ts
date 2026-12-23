@@ -103,9 +103,14 @@ export class UrgiisReceiptUnavailable extends Error {}
 export function captureUrgiisChunk(run: UrgiisRun, cursor: string) {
   const attempts: Reference[] = [];
   let ordinal = 0;
-  const document: typeof fetchCrawlDocument = async (url, init, yard) => {
+  const document: typeof fetchCrawlDocument = async (
+    url,
+    init,
+    yard,
+    proxy,
+  ) => {
     const sender = yard && run.senders[yard];
-    if (!yard || !sender) return fetchCrawlDocument(url, init, yard);
+    if (!yard || !sender) return fetchCrawlDocument(url, init, yard, proxy);
     const day = new Date().toISOString().slice(0, 10);
     if (day !== run.schedule)
       throw new UrgiisReceiptUnavailable(

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { IngestionProxy } from "./ingestion-proxy";
 
 type ResponseOutcome = {
   readonly kind: "response";
@@ -104,13 +105,26 @@ export const crawlTraffic = new AsyncLocalStorage<CrawlTraffic>();
 const requestYard = new AsyncLocalStorage<{ origin: string; code: string }>();
 
 /** Bind the connector's yard to this fetch only. Reuse the normal transport,
- * including its redirects and retries, and keep other origins host-only. */
+ * including its redirects and retries, and keep other origins host-only. When
+ * `proxy` is provided, routes only this fetch through Bun's per-request proxy
+ * and redacts any proxy credentials from thrown errors. */
 export function fetchCrawlDocument(
   url: string,
   init: RequestInit,
   yard?: string,
+  proxy?: string,
 ) {
-  return withCrawlYard(url, yard, () => fetch(url, init));
+  const trimmedProxy = proxy?.trim() || undefined;
+  const effectiveInit = trimmedProxy
+    ? IngestionProxy.requestInit(init, trimmedProxy)
+    : init;
+  return withCrawlYard(url, yard, () =>
+    trimmedProxy
+      ? fetch(url, effectiveInit).catch((cause: unknown) => {
+          throw IngestionProxy.redactError(cause, trimmedProxy);
+        })
+      : fetch(url, effectiveInit),
+  );
 }
 
 export function withCrawlYard<T>(

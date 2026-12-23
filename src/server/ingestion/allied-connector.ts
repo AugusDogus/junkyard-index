@@ -13,10 +13,12 @@ import {
   alliedSessions,
   readAlliedPage,
 } from "./allied-client";
-import type {
-  BrowserSessions,
-  LazyDocumentTransport,
+import {
+  DocumentTransport,
+  type BrowserSessions,
+  type LazyDocumentTransport,
 } from "./document-transport";
+import { Config } from "./context";
 import {
   alliedCountWarnings,
   alliedNextUrl,
@@ -230,16 +232,23 @@ export function streamAlliedInventoryThroughBrowser<E, R>(
   );
 }
 
-/** Live-capable driver through Allied's provider in `BROWSER_PROVIDERS`,
- * metered against Allied's Kernel caps in `Database` when that is Kernel.
+/** Live-capable driver: routes through the opt-in residential HTTP proxy when
+ * `INGESTION_PROXY_URL` is configured (zero remote browser sessions), and falls
+ * back to Allied's browser provider in `BROWSER_PROVIDERS` when unset.
  * Registration and qualification remain caller-owned. Tests use the injected
  * reader above. */
 export function streamAlliedInventoryFromProvider<E, R>(
   options: Omit<AlliedOptions<E, R>, "readPage">,
 ) {
-  return alliedSessions.pipe(
-    Effect.flatMap((sessions) =>
-      streamAlliedInventoryThroughBrowser(options, sessions),
-    ),
-  );
+  return Effect.gen(function* () {
+    const config = yield* Config;
+    if (config.ingestionProxyUrl) {
+      return yield* streamAlliedInventoryWithTransport(
+        options,
+        DocumentTransport.proxiedLazy(config.ingestionProxyUrl),
+      );
+    }
+    const sessions = yield* alliedSessions;
+    return yield* streamAlliedInventoryThroughBrowser(options, sessions);
+  });
 }

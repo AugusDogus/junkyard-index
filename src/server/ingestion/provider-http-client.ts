@@ -4,6 +4,7 @@ import {
   verifiedProviderUtf8,
 } from "./ordinary-provider-receipts";
 import { fetchCrawlDocument } from "./crawl-traffic";
+import { IngestionProxy } from "./ingestion-proxy";
 import { Clock, Duration, Effect, Schedule, Schema } from "effect";
 import { ProviderRequestError } from "./errors";
 import { ProviderFailure } from "./provider-failure";
@@ -82,6 +83,8 @@ type ProviderRequestParams = {
   /** Opt in only for a complete bounded UTF-8 parser input. */
   receipt?: true | "native-utf8";
   yard?: string;
+  /** Strictly opt-in per-request HTTP proxy URL forwarded to `dispatch`. */
+  proxy?: string;
   context: string;
   method?: "GET" | "POST";
   redirect?: RequestRedirect;
@@ -256,6 +259,7 @@ function sendProviderRequest<A>(
               ]),
             },
             params.yard,
+            params.proxy,
           );
         const sent = params.receipt
           ? observeProviderDocument(
@@ -280,7 +284,10 @@ function sendProviderRequest<A>(
       catch: (cause) =>
         cause instanceof DOMException && cause.name === "TimeoutError"
           ? timedOut(params.context, policy)
-          : new ProviderRequestError({ context: params.context, cause }),
+          : new ProviderRequestError({
+              context: params.context,
+              cause: IngestionProxy.redactError(cause, params.proxy),
+            }),
     }).pipe(
       Effect.timeoutFail({
         duration: Duration.millis(policy.timeoutMs),

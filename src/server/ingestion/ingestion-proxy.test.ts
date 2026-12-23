@@ -1,0 +1,407 @@
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { createClient } from "@libsql/client";
+import { drizzle } from "drizzle-orm/libsql";
+import { Effect, Layer } from "effect";
+import { IngestionProxy } from "./ingestion-proxy";
+import { fetchCrawlDocument } from "./crawl-traffic";
+import { DocumentTransport, type BrowserSessions } from "./document-transport";
+import { Config, Database } from "./context";
+import { urgiisPageReader } from "./urgiis-client";
+import { URGIIS_TENANTS } from "./urgiis-configuration";
+import { UrgiisTenant } from "./urgiis-tenant";
+import { fetchAviationPage } from "./aviation-client";
+import { AVIATION_MAKES } from "./aviation-yard-metadata";
+import { readCaltonPage } from "./calton-client";
+import { CALTON_MAKES } from "./calton-contract";
+import { fetchCentralPage } from "./central-client";
+import { CENTRAL_MAKES } from "./central-yard-metadata";
+import { readJimsimportPage } from "./jimsimport-client";
+import { JIMSIMPORT_CATALOG } from "./jimsimport-yard-metadata";
+import { fetchScottsPage } from "./scotts-client";
+import { SCOTTS_MAKES } from "./scotts-yard-metadata";
+import { streamAlliedInventoryFromProvider } from "./allied-connector";
+import { ALLIED_CONTRACT } from "./allied-configuration";
+import { streamNorthwestInventory } from "./northwest-connector";
+import { streamSix03Inventory } from "./six03-connector";
+import { streamCitymotorsInventory } from "./citymotors-connector";
+
+const TEST_PROXY =
+  "http://user_proxy:secretPass99@core-residential.evomi.com:1000";
+const VALID_HTML = "<!doctype html><html><body>ok</body></html>";
+
+function proxyOf(init?: RequestInit): string | undefined {
+  if (!init || !("proxy" in init)) return undefined;
+  return typeof init.proxy === "string" ? init.proxy : undefined;
+}
+
+function mockFetch(
+  handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
+) {
+  return spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(handler, { preconnect: globalThis.fetch.preconnect }),
+  );
+}
+
+function failingBrowserSessions(events: string[]): BrowserSessions {
+  return {
+    provider: "kernel",
+    lease: Effect.sync(() => {
+      events.push("lease");
+    }),
+    create: async () => {
+      events.push("create");
+      throw new Error("Browser session should not be opened when proxy is set");
+    },
+    stop: async () => {
+      events.push("stop");
+    },
+    connect: async () => {
+      events.push("connect");
+      throw new Error("Browser connect should not run when proxy is set");
+    },
+  };
+}
+
+afterEach(() => {
+  spyOn(globalThis, "fetch").mockRestore();
+});
+
+describe("IngestionProxy", () => {
+  test("reads only INGESTION_PROXY_URL and ignores global HTTPS_PROXY/HTTP_PROXY", () => {
+    expect(
+      IngestionProxy.fromEnv({
+        HTTPS_PROXY: TEST_PROXY,
+        HTTP_PROXY: TEST_PROXY,
+      }),
+    ).toBeUndefined();
+    expect(
+      IngestionProxy.fromEnv({ INGESTION_PROXY_URL: "   " }),
+    ).toBeUndefined();
+    expect(
+      IngestionProxy.fromEnv({ INGESTION_PROXY_URL: `  ${TEST_PROXY}  ` }),
+    ).toBe(TEST_PROXY);
+  });
+
+  test("redacts proxy URLs and credentials from error messages and nested causes", () => {
+    const inner = new Error(`Proxy tunnel failed via ${TEST_PROXY}`);
+    const outer = new Error("Request failed with secretPass99", {
+      cause: inner,
+    });
+    const redacted = IngestionProxy.redactError(outer, TEST_PROXY);
+    expect(redacted).toBeInstanceOf(Error);
+    if (redacted instanceof Error) {
+      expect(redacted.message).not.toContain("secretPass99");
+      expect(redacted.message).not.toContain("user_proxy");
+      expect(redacted.cause).toBeInstanceOf(Error);
+      if (redacted.cause instanceof Error) {
+        expect(redacted.cause.message).not.toContain("secretPass99");
+        expect(redacted.cause.message).not.toContain("user_proxy");
+        expect(redacted.cause.message).toContain("[REDACTED_PROXY]");
+      }
+    }
+  });
+
+  test("preserves DOMException TimeoutError unchanged when no credentials appear", () => {
+    const timeout = new DOMException("signal timed out", "TimeoutError");
+    expect(IngestionProxy.redactError(timeout, TEST_PROXY)).toBe(timeout);
+  });
+});
+
+describe("fetchCrawlDocument and DocumentTransport.proxiedLazy", () => {
+  test("attaches Bun per-request proxy only when opted in and scrubs rejected errors", async () => {
+    const seen: { url: string; proxy: string | undefined }[] = [];
+    mockFetch(async (input, init) => {
+      seen.push({ url: String(input), proxy: proxyOf(init) });
+      return new Response(VALID_HTML, {
+        headers: { "content-type": "text/html" },
+      });
+    });
+
+    await fetchCrawlDocument("https://direct.example.com/", { method: "GET" });
+    await fetchCrawlDocument(
+      "https://proxied.example.com/",
+      { method: "GET" },
+      "yard-a",
+      TEST_PROXY,
+    );
+
+    expect(seen).toEqual([
+      { url: "https://direct.example.com/", proxy: undefined },
+      { url: "https://proxied.example.com/", proxy: TEST_PROXY },
+    ]);
+
+    spyOn(globalThis, "fetch").mockRestore();
+    mockFetch(async () => {
+      throw new Error(`connect failed through ${TEST_PROXY}`);
+    });
+
+    let caught: unknown;
+    try {
+      await fetchCrawlDocument(
+        "https://proxied.example.com/",
+        { method: "GET" },
+        undefined,
+        TEST_PROXY,
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    if (caught instanceof Error) {
+      expect(caught.message).not.toContain("secretPass99");
+      expect(caught.message).toContain("[REDACTED_PROXY]");
+    }
+  });
+
+  test("DocumentTransport.proxiedLazy forwards proxy per request without browser leases", async () => {
+    const seen: (string | undefined)[] = [];
+    mockFetch(async (_input, init) => {
+      seen.push(proxyOf(init));
+      return new Response(VALID_HTML, {
+        headers: { "content-type": "text/html" },
+      });
+    });
+
+    const lazy = DocumentTransport.proxiedLazy(TEST_PROXY);
+    const transport = await Effect.runPromise(
+      lazy.lease.pipe(Effect.zipRight(lazy.open)),
+    );
+    await transport("https://allied.example.com/", {
+      signal: AbortSignal.timeout(5_000),
+      headers: { Accept: "text/html" },
+    });
+    expect(seen).toEqual([TEST_PROXY]);
+  });
+});
+
+describe("URG IIS Ace tenant proxy routing", () => {
+  test("ace-st-paul is the only proxy tenant and qualification strips transport", () => {
+    const proxyTenants = URGIIS_TENANTS.filter((t) => t.transport === "proxy");
+    const browserTenants = URGIIS_TENANTS.filter(
+      (t) => t.transport === "browser",
+    );
+    expect(proxyTenants.map((t) => t.code)).toEqual(["ace-st-paul"]);
+    expect(browserTenants).toEqual([]);
+
+    const ace = proxyTenants[0];
+    expect(ace).toBeDefined();
+    if (ace) {
+      expect(UrgiisTenant.qualification(ace)).toEqual(
+        UrgiisTenant.qualification({ ...ace, transport: "browser" }),
+      );
+    }
+  });
+
+  test("proxies only ace-st-paul with zero browser opens and keeps other tenants direct", async () => {
+    const ace = URGIIS_TENANTS.find((t) => t.code === "ace-st-paul");
+    const eagle = URGIIS_TENANTS.find((t) => t.code === "eagle");
+    expect(ace).toBeDefined();
+    expect(eagle).toBeDefined();
+    if (!ace || !eagle) return;
+
+    const aceFast = { ...ace, pacingMs: 0 };
+    const eagleFast = { ...eagle, pacingMs: 0 };
+    const events: string[] = [];
+    const calls: { url: string; proxy: string | undefined }[] = [];
+    const customDoc = async (
+      url: string,
+      _init: RequestInit,
+      _yard?: string,
+      proxy?: string,
+    ) => {
+      calls.push({ url, proxy });
+      return new Response(VALID_HTML, {
+        headers: { "content-type": "text/html" },
+      });
+    };
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const readPage = yield* urgiisPageReader(
+            failingBrowserSessions(events),
+            customDoc,
+            TEST_PROXY,
+          );
+          expect(yield* readPage(aceFast.origin + aceFast.makesPath, aceFast)).toBe(
+            VALID_HTML,
+          );
+          expect(
+            yield* readPage(eagleFast.origin + eagleFast.makesPath, eagleFast),
+          ).toBe(VALID_HTML);
+        }),
+      ),
+    );
+
+    expect(events).toEqual([]);
+    expect(calls).toEqual([
+      { url: aceFast.origin + aceFast.makesPath, proxy: TEST_PROXY },
+      { url: eagleFast.origin + eagleFast.makesPath, proxy: undefined },
+    ]);
+  });
+
+  test("falls back to browser session for proxy tenant only when proxyUrl is unset", async () => {
+    const ace = URGIIS_TENANTS.find((t) => t.code === "ace-st-paul");
+    expect(ace).toBeDefined();
+    if (!ace) return;
+
+    const events: string[] = [];
+    const servingSessions: BrowserSessions = {
+      provider: "kernel",
+      lease: Effect.sync(() => {
+        events.push("lease");
+      }),
+      create: async () => {
+        events.push("create");
+        return { id: "s1", wsEndpoint: "ws://fake" };
+      },
+      stop: async () => {
+        events.push("stop");
+      },
+      connect: async () => ({
+        page: {
+          url: () => `${ace.origin}/cdn-cgi/trace`,
+          goto: async () => null,
+          evaluate: async () => ({
+            status: 200,
+            url: ace.origin + ace.makesPath,
+            redirected: false,
+            headers: [["content-type", "text/html"]],
+            body: Buffer.from(VALID_HTML).toString("base64"),
+          }),
+          cancel: async () => undefined,
+        },
+        close: async () => undefined,
+      }),
+    };
+
+    const html = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const readPage = yield* urgiisPageReader(
+            servingSessions,
+            fetchCrawlDocument,
+            undefined,
+          );
+          return yield* readPage(ace.origin + ace.makesPath, {
+            ...ace,
+            pacingMs: 0,
+          });
+        }),
+      ),
+    );
+    expect(html).toBe(VALID_HTML);
+    expect(events).toEqual(["lease", "create", "stop"]);
+  });
+});
+
+describe("URG AWS ALB clients opt-in proxy routing", () => {
+  test("aviation, calton, central, jimsimport, and scotts pass proxy when configured and omit when unset", async () => {
+    const seen: { url: string; proxy: string | undefined }[] = [];
+    mockFetch(async (input, init) => {
+      seen.push({ url: String(input), proxy: proxyOf(init) });
+      return new Response(VALID_HTML, {
+        headers: { "content-type": "text/html" },
+      });
+    });
+
+    await Effect.runPromise(
+      fetchAviationPage(AVIATION_MAKES, { proxy: TEST_PROXY }),
+    );
+    await Effect.runPromise(readCaltonPage(CALTON_MAKES, { proxy: TEST_PROXY }));
+    await Effect.runPromise(
+      fetchCentralPage(CENTRAL_MAKES, { proxy: TEST_PROXY }),
+    );
+    await Effect.runPromise(
+      readJimsimportPage(JIMSIMPORT_CATALOG, { proxy: TEST_PROXY }),
+    );
+    await Effect.runPromise(fetchScottsPage(SCOTTS_MAKES, { proxy: TEST_PROXY }));
+
+    expect(seen).toEqual([
+      { url: AVIATION_MAKES, proxy: TEST_PROXY },
+      { url: CALTON_MAKES, proxy: TEST_PROXY },
+      { url: CENTRAL_MAKES, proxy: TEST_PROXY },
+      { url: JIMSIMPORT_CATALOG, proxy: TEST_PROXY },
+      { url: SCOTTS_MAKES, proxy: TEST_PROXY },
+    ]);
+
+    seen.length = 0;
+    const prevEnv = process.env.INGESTION_PROXY_URL;
+    delete process.env.INGESTION_PROXY_URL;
+    try {
+      await Effect.runPromise(fetchAviationPage(AVIATION_MAKES));
+      expect(seen).toEqual([{ url: AVIATION_MAKES, proxy: undefined }]);
+    } finally {
+      if (prevEnv !== undefined) process.env.INGESTION_PROXY_URL = prevEnv;
+    }
+  });
+});
+
+describe("Migrated IP-blocked connectors bypass Kernel when INGESTION_PROXY_URL is set", () => {
+  test("allied, northwest, six03, and citymotors use proxied fetch with zero Kernel calls", async () => {
+    const seen: { url: string; proxy: string | undefined }[] = [];
+    mockFetch(async (input, init) => {
+      seen.push({ url: String(input), proxy: proxyOf(init) });
+      return new Response("forbidden", {
+        status: 403,
+        headers: { "content-type": "text/html" },
+      });
+    });
+
+    const proxyConfigLayer = Layer.succeed(Config, {
+      betterStackHeartbeatUrl: undefined,
+      hyperbrowserApiKey: "",
+      kernelApiKey: undefined,
+      ingestionProxyUrl: TEST_PROXY,
+    });
+    const databaseLayer = Layer.succeed(
+      Database,
+      drizzle(createClient({ url: ":memory:" })),
+    );
+    const layer = Layer.mergeAll(proxyConfigLayer, databaseLayer);
+
+    await Promise.all([
+      Effect.runPromiseExit(
+        streamAlliedInventoryFromProvider({
+          contract: ALLIED_CONTRACT,
+          previousUniqueInventory: null,
+          maxPages: 1,
+          onBatch: () => Effect.void,
+        }).pipe(Effect.provide(layer)),
+      ),
+      Effect.runPromiseExit(
+        streamNorthwestInventory({
+          maxPages: 1,
+          onBatch: () => Effect.void,
+        }).pipe(Effect.provide(proxyConfigLayer)),
+      ),
+      Effect.runPromiseExit(
+        streamSix03Inventory({
+          maxPages: 1,
+          onBatch: () => Effect.void,
+        }).pipe(Effect.provide(layer)),
+      ),
+      Effect.runPromiseExit(
+        streamCitymotorsInventory({
+          maxPages: 1,
+          onBatch: () => Effect.void,
+        }).pipe(Effect.provide(layer)),
+      ),
+    ]);
+
+    expect(seen.map((entry) => entry.proxy)).toEqual([
+      TEST_PROXY,
+      TEST_PROXY,
+      TEST_PROXY,
+      TEST_PROXY,
+    ]);
+    expect(
+      seen.map((entry) => new URL(entry.url).hostname).sort(),
+    ).toEqual([
+      "603autosalvage.com",
+      "alliedautowrecking.com",
+      "citymotorsparts.com",
+      "northwestautoparts.com",
+    ]);
+  }, 15_000);
+});

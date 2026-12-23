@@ -33,6 +33,7 @@ export class IngestionContainer extends Cloudflare.Container<IngestionContainer>
 
     const hyperbrowserKey = yield* Config.option(Config.Redacted("HYPERBROWSER_API_KEY"));
     const kernelKey = yield* Config.option(Config.Redacted("KERNEL_API_KEY"));
+    const ingestionProxyUrl = yield* Config.option(Config.Redacted("INGESTION_PROXY_URL"));
     const blobToken = yield* Config.option(Config.Redacted("BLOB_READ_WRITE_TOKEN"));
     const donorMirrorToken = yield* Config.option(Config.Redacted("PARALLEL_ORACLE_KEY"));
     const donorMirrorUrl = yield* Config.option(Config.NonEmptyString("DONOR_PHOTO_MIRROR_URL"));
@@ -70,6 +71,9 @@ export class IngestionContainer extends Cloudflare.Container<IngestionContainer>
           ? { HYPERBROWSER_API_KEY: hyperbrowserKey.value }
           : undefined),
         ...(Option.isSome(kernelKey) ? { KERNEL_API_KEY: kernelKey.value } : undefined),
+        ...(Option.isSome(ingestionProxyUrl)
+          ? { INGESTION_PROXY_URL: ingestionProxyUrl.value }
+          : undefined),
         ...(Option.isSome(blobToken) ? { BLOB_READ_WRITE_TOKEN: blobToken.value } : undefined),
         ...(Option.isSome(donorMirrorToken)
           ? {

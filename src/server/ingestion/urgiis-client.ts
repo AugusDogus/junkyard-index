@@ -131,6 +131,7 @@ export type UrgiisDocument = (
   url: string,
   init: RequestInit,
   yard?: string,
+  proxy?: string,
 ) => Promise<DocumentResponse>;
 
 /** How a tenant's pages are sent: natively through `document`, or through a
@@ -441,34 +442,47 @@ export const urgiisBrowserLanding = (origin: string) =>
   origin + "/cdn-cgi/trace";
 
 /**
- * The page reader for one chunk, for the enclosing scope. Tenants whose
- * `transport` is "browser" share one session from `sessions`: its lease is
- * taken before such a read's shared host turn and the session opens inside
- * it, so a chunk that reads no such tenant holds neither, and the scope stops
- * the session, then releases the lease. On each new origin it lands on
- * `/cdn-cgi/trace` and reads every document by same-origin in-page fetch,
- * carrying the browser's own user agent, cookies and same-origin Referer.
- * Every other tenant is read natively through `document`.
+ * The page reader for one chunk, for the enclosing scope.
+ * - Tenants whose `transport` is "proxy" route natively through `proxyUrl`
+ *   when configured (zero remote browser sessions) and fall back to the shared
+ *   browser session only when `proxyUrl` is unset.
+ * - Tenants whose `transport` is "browser" share one session from `sessions`:
+ *   its lease is taken before such a read's shared host turn and the session
+ *   opens inside it, so a chunk that reads no such tenant holds neither, and
+ *   the scope stops the session, then releases the lease.
+ * - Every other tenant is read directly through `document` with no proxy.
  */
 export function urgiisPageReader(
   sessions: BrowserSessions,
   document: UrgiisDocument = fetchCrawlDocument,
+  proxyUrl?: string,
 ) {
+  const trimmedProxy = proxyUrl?.trim() || undefined;
+  const proxiedDocument: UrgiisDocument = (target, init, yard) =>
+    document(target, init, yard, trimmedProxy);
   return DocumentTransport.acquireBrowser(
     sessions,
     { fetchAfter: urgiisBrowserLanding },
     URGIIS_BROWSER_TIMEOUT_MS,
   ).pipe(
-    Effect.map(
-      (transport) => (url: string, tenant: UrgiisTenant) =>
-        readUrgiisPage(
+    Effect.map((transport) => (url: string, tenant: UrgiisTenant) => {
+      if (tenant.transport === "proxy") {
+        return readUrgiisPage(
           url,
           tenant,
-          tenant.transport === "browser"
-            ? { kind: "browser", transport }
-            : { kind: "native", document },
-        ),
-    ),
+          trimmedProxy
+            ? { kind: "native", document: proxiedDocument }
+            : { kind: "browser", transport },
+        );
+      }
+      return readUrgiisPage(
+        url,
+        tenant,
+        tenant.transport === "browser"
+          ? { kind: "browser", transport }
+          : { kind: "native", document },
+      );
+    }),
   );
 }
 

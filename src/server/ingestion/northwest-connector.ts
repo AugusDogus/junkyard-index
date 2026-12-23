@@ -42,9 +42,10 @@ import {
 } from "./northwest-yard-metadata";
 import type { NorthwestCandidate } from "./northwest-transform";
 import type { ProviderRequestGate } from "./provider-http-client";
-import type {
-  BrowserSessions,
-  LazyDocumentTransport,
+import {
+  DocumentTransport,
+  type BrowserSessions,
+  type LazyDocumentTransport,
 } from "./document-transport";
 import { Config } from "./context";
 import {
@@ -334,10 +335,10 @@ export function streamNorthwestInventoryWithRequestGate<E, R>(
     }),
   );
 }
-/** At most one browser session per chunk, opened by the first request once
- * the chunk holds its provider's session lease and its one URG host turn
- * arrives, and stopped when the chunk ends. `sessions` defaults to
- * Northwest's provider in `BROWSER_PROVIDERS`. */
+/** Routes through the opt-in residential HTTP proxy when `INGESTION_PROXY_URL`
+ * is configured and no explicit browser `sessions` are injected (zero remote
+ * browser sessions). Otherwise acquires at most one browser session per chunk
+ * from `sessions` or Northwest's provider in `BROWSER_PROVIDERS`. */
 export function streamNorthwestInventory<E, R>(
   options: NorthwestOptions<E, R>,
   sessions?: BrowserSessions,
@@ -346,9 +347,13 @@ export function streamNorthwestInventory<E, R>(
     request.pipe(Effect.ensuring(Effect.sleep("1600 millis")));
   return Effect.scoped(
     Effect.gen(function* () {
-      const transport = yield* acquireNorthwestBrowser(
-        sessions ?? northwestBrowserSessions(yield* Config),
-      );
+      const config = yield* Config;
+      const transport =
+        sessions === undefined && config.ingestionProxyUrl
+          ? DocumentTransport.proxiedLazy(config.ingestionProxyUrl)
+          : yield* acquireNorthwestBrowser(
+              sessions ?? northwestBrowserSessions(config),
+            );
       return yield* streamNorthwestInventoryWithRequestGate(
         options,
         gate,

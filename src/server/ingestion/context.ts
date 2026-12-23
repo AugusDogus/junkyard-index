@@ -10,6 +10,8 @@ export interface IngestionConfig {
   hyperbrowserApiKey: string;
   /** Unset fails every Kernel browser create with `KernelKeyMissing`. */
   kernelApiKey: string | undefined;
+  /** Strictly opt-in per-request HTTP proxy URL for IP-blocked connectors. */
+  ingestionProxyUrl?: string;
 }
 
 export class Config extends Context.Tag("ingestion/Config")<

@@ -99,6 +99,10 @@ export const env = createEnv({
     // it). Optional: a source assigned to Kernel fails its browser opens with a
     // clear error while it is unset.
     KERNEL_API_KEY: z.string().optional(),
+    // Strictly opt-in per-request residential HTTP proxy URL used only by
+    // connectors that explicitly pass it to fetch(url, { proxy }). Never set
+    // as a global HTTPS_PROXY/HTTP_PROXY environment variable.
+    INGESTION_PROXY_URL: z.string().url().optional(),
     // The Kernel plan's concurrent browser limit (5 on Developer); unset means
     // 5. Read by src/server/ingestion/kernel-sessions.ts, validated here too
     // so a bad value fails the build.
@@ -217,6 +221,7 @@ export const env = createEnv({
       process.env.BETTERSTACK_CONSUMER_HEARTBEATS,
     HYPERBROWSER_API_KEY: process.env.HYPERBROWSER_API_KEY,
     KERNEL_API_KEY: process.env.KERNEL_API_KEY,
+    INGESTION_PROXY_URL: process.env.INGESTION_PROXY_URL,
     KERNEL_CONCURRENT_SESSIONS: process.env.KERNEL_CONCURRENT_SESSIONS,
     BLOB_READ_WRITE_TOKEN: process.env.BLOB_READ_WRITE_TOKEN,
     PORTLESS_URL: process.env.PORTLESS_URL,

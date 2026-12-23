@@ -7,6 +7,7 @@ import {
 } from "./provider-http-client";
 import { DocumentTransport, type DocumentResponse } from "./document-transport";
 import {
+  CITYMOTORS_ORIGIN,
   citymotorsCatalogPage,
   isCitymotorsDonorUrl,
 } from "./citymotors-yard-metadata";
@@ -114,7 +115,17 @@ async function readCitymotorsDocument(
   try {
     response = await documents(url, {
       signal,
-      headers: { "User-Agent": "Mozilla/5.0", Accept: "text/html" },
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+        Accept:
+          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        Referer: CITYMOTORS_ORIGIN + "/",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "same-origin",
+      },
     });
   } catch (cause) {
     throw cause instanceof DOMException && cause.name === "TimeoutError"

@@ -461,25 +461,30 @@ export function streamSix03InventoryWithRequestGate<E, R>(
   );
 }
 
-/** At most one browser session per chunk, opened by the first request under
- * its provider's session lease and stopped when the chunk ends. `sessions`
- * defaults to 603's provider in `BROWSER_PROVIDERS`, metered against 603's
- * Kernel caps in `Database` when that is Kernel. */
+/** Routes through the opt-in residential HTTP proxy when `INGESTION_PROXY_URL`
+ * is configured and no explicit browser `sessions` are injected (zero remote
+ * browser sessions). Otherwise acquires at most one browser session per chunk
+ * from `sessions` or 603's provider in `BROWSER_PROVIDERS`, metered against
+ * 603's Kernel caps in `Database` when that is Kernel. */
 export function streamSix03Inventory<E, R>(
   options: Six03Options<E, R>,
   sessions?: BrowserSessions,
 ) {
   return Effect.scoped(
     Effect.gen(function* () {
-      const transport = yield* acquireSix03Browser(
-        sessions ??
-          DocumentTransport.meteredSourceSessions(
-            "six03",
-            yield* Config,
-            yield* Database,
-            "page",
-          ),
-      );
+      const config = yield* Config;
+      const transport =
+        sessions === undefined && config.ingestionProxyUrl
+          ? DocumentTransport.proxiedLazy(config.ingestionProxyUrl)
+          : yield* acquireSix03Browser(
+              sessions ??
+                DocumentTransport.meteredSourceSessions(
+                  "six03",
+                  config,
+                  yield* Database,
+                  "page",
+                ),
+            );
       const limit = yield* RateLimiter.make({
         limit: 1,
         interval: "1600 millis",

@@ -3,6 +3,7 @@ import {
   URG_LANE_REQUEST_RETRY,
 } from "./shared-provider-host";
 import { Effect } from "effect";
+import { IngestionProxy } from "./ingestion-proxy";
 import { carryRejection } from "./ingestion-validation";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
@@ -99,9 +100,9 @@ async function document(
  * outside the shared host turn, so the gate does not hold the lane. */
 export function readCaltonPage(
   url: string,
-  options: { deferHttp403?: boolean } = {},
+  options: { deferHttp403?: boolean; proxy?: string } = {},
 ) {
-  const { deferHttp403 = false } = options;
+  const { deferHttp403 = false, proxy = IngestionProxy.fromEnv() } = options;
   return Effect.suspend(() => {
     const parsed = caltonOwnedUrl(url);
     if (
@@ -119,6 +120,7 @@ export function readCaltonPage(
     return fetchProviderBody({
       url,
       yard: CALTON_YARD.code,
+      proxy,
       context: "Calton " + url,
       redirect: "manual",
       headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },

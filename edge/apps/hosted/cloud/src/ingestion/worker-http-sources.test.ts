@@ -9,11 +9,9 @@ describe("worker-http-sources", () => {
       "chesterfield",
       "utpap",
       "weberbrothers",
-      "calton",
       "spartan",
       "beavers",
       "denton",
-      "aviation",
       "picknpullsa",
       "route34",
       "cfpickandpay",
@@ -38,6 +36,13 @@ describe("worker-http-sources", () => {
       "upullitdavie",
       "allied",
       "northwest",
+      "six03",
+      "citymotors",
+      "aviation",
+      "calton",
+      "central",
+      "jimsimport",
+      "scotts",
     ] as const) {
       expect(isWorkerHttpSource(source)).toBe(false);
     }
@@ -45,7 +50,7 @@ describe("worker-http-sources", () => {
     const workerCount = activeIngestionSources.filter(isWorkerHttpSource).length;
     const containerCount = activeIngestionSources.filter((s) => !isWorkerHttpSource(s)).length;
 
-    expect(workerCount).toBeGreaterThanOrEqual(75);
-    expect(containerCount).toBeLessThanOrEqual(17);
+    expect(workerCount).toBeGreaterThanOrEqual(70);
+    expect(containerCount).toBeLessThanOrEqual(22);
   });
 });
