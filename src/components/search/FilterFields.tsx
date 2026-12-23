@@ -78,6 +78,7 @@ const SOURCE_LABELS: Record<DataSource, string> = {
   picknpullsa: "Pick-N-Pull San Antonio",
   route34: "Route 34 U-PULL-M",
   cfpickandpay: "Central Florida Pick & Pay",
+  jandj: "J & J Auto Wrecking",
   byot: "BYOT Auto Parts",
   vinplus: "VinPlus app yards",
   army: "Army's Auto Wrecking",

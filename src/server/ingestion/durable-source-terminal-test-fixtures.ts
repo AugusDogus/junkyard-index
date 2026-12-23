@@ -264,6 +264,11 @@ export const TERMINAL_CURSOR_FIXTURES: {
     terminal:
       '{"source":"cfpickandpay","version":1,"scope":"37c85648","phase":"complete","checksum":"e29a7c86"}',
   },
+  jandj: {
+    kind: "wire",
+    terminal:
+      '{"source":"jandj","version":1,"scope":"450e9300","phase":"complete","checksum":"b81e5ff4"}',
+  },
 };
 
 /** Mid-crawl cursors for sources whose initial cursor is not representative. */

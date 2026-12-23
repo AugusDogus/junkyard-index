@@ -132,6 +132,7 @@ export const YARD_CHECK_POLICIES: Readonly<
   picknpullsa: live,
   route34: live,
   cfpickandpay: live,
+  jandj: live,
 };
 
 export const YardCheckPolicy = {
