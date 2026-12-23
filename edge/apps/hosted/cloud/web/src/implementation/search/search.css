@@ -691,45 +691,62 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 0.25rem;
   font-family: var(--font-mono);
   font-size: 0.75rem;
   letter-spacing: 0.02em;
 }
-.guest-vin-value {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  user-select: all;
-}
 .guest-search button.guest-vin-copy,
 :where(.dark) .guest-search button.guest-vin-copy {
-  flex-shrink: 0;
-  width: 1.5rem;
-  height: 1.5rem;
-  min-height: 1.5rem;
-  margin: -0.1875rem 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  max-width: 100%;
+  min-height: 0;
   padding: 0;
-  border: 1px solid transparent;
+  border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   box-shadow: none;
-  color: var(--muted-foreground);
+  color: inherit;
+  font-family: var(--font-mono);
+  font-size: inherit;
+  font-weight: 400;
+  line-height: inherit;
+  letter-spacing: inherit;
+  text-align: right;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
 }
 .guest-search button.guest-vin-copy:hover:not(:disabled),
 :where(.dark) .guest-search button.guest-vin-copy:hover:not(:disabled) {
-  background: var(--muted);
+  background: transparent;
   color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-color: color-mix(in oklch, var(--foreground) 55%, transparent);
+}
+.guest-search button.guest-vin-copy:focus-visible,
+:where(.dark) .guest-search button.guest-vin-copy:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  box-shadow: none;
 }
 .guest-search button.guest-vin-copy svg {
-  width: 0.8125rem;
-  height: 0.8125rem;
+  width: 0.75rem;
+  height: 0.75rem;
 }
 .guest-search button.guest-vin-copy.guest-vin-copy-copied,
-:where(.dark) .guest-search button.guest-vin-copy.guest-vin-copy-copied {
-  background: color-mix(in oklch, var(--color-success) 16%, transparent);
+.guest-search button.guest-vin-copy.guest-vin-copy-copied:hover:not(:disabled),
+:where(.dark) .guest-search button.guest-vin-copy.guest-vin-copy-copied,
+:where(.dark) .guest-search button.guest-vin-copy.guest-vin-copy-copied:hover:not(:disabled) {
+  background: transparent;
   color: var(--color-success);
+  text-decoration: none;
 }
-:where(.dark) .guest-search button.guest-vin-copy.guest-vin-copy-copied {
+:where(.dark) .guest-search button.guest-vin-copy.guest-vin-copy-copied,
+:where(.dark) .guest-search button.guest-vin-copy.guest-vin-copy-copied:hover:not(:disabled) {
   color: oklch(0.75 0.16 155);
 }
 .guest-card-actions {

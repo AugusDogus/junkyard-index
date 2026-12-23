@@ -4,7 +4,7 @@ import { VehicleCardDetails } from "@junkyard-index/inventory/vehicle-card-detai
 import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 import { YardService } from "@junkyard-index/inventory/yard-service";
-import { ArrowUpRight, Check, Copy, ImageOff, Info, MapPin, Wrench } from "lucide-react";
+import { ArrowUpRight, Check, ImageOff, Info, MapPin, Wrench } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 function Photo({ card, title, priority }: { card: SearchCard; title: string; priority: boolean }) {
@@ -83,7 +83,7 @@ function VinValue({ vin }: { readonly vin: string }) {
       timerRef.current = setTimeout(() => {
         setStatus("idle");
         timerRef.current = null;
-      }, 1800);
+      }, 1500);
     } catch {
       setStatus("error");
       timerRef.current = setTimeout(() => {
@@ -97,16 +97,22 @@ function VinValue({ vin }: { readonly vin: string }) {
 
   return (
     <dd className="guest-vin">
-      <span className="guest-vin-value">{trimmed}</span>
       <button
         type="button"
         className={copied ? "guest-vin-copy guest-vin-copy-copied" : "guest-vin-copy"}
         onClick={copyVin}
-        aria-label="Copy VIN"
-        title={copied ? "VIN copied" : "Copy VIN"}
+        aria-label={`Copy VIN ${trimmed}`}
+        title={copied ? "VIN copied" : "Click to copy VIN"}
         data-copied={copied ? "true" : undefined}
       >
-        {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+        {copied ? (
+          <>
+            <span>Copied</span>
+            <Check aria-hidden="true" />
+          </>
+        ) : (
+          trimmed
+        )}
       </button>
       <span role="status" className="guest-sr">
         {copied

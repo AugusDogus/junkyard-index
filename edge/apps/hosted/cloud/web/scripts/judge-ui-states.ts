@@ -1096,6 +1096,16 @@ async function runCase(
 
   await page.addInitScript((theme: string) => {
     localStorage.setItem("theme", theme);
+    let copiedText = "";
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          copiedText = text;
+        },
+        readText: async () => copiedText,
+      },
+    });
   }, testCase.theme);
 
   const settingsData = testCase.settingsPayload ?? SETTINGS_READY;
@@ -1422,10 +1432,31 @@ async function runCase(
           }
 
           const vinCell = card.querySelector<HTMLElement>("dd.guest-vin");
-          const vinText = vinCell?.querySelector(".guest-vin-value")?.textContent?.trim();
+          const vinText = vinCell?.textContent?.trim();
 
-          if (vinText && !vinCell?.querySelector('button.guest-vin-copy[aria-label="Copy VIN"]')) {
-            issues.push(`Missing inline Copy VIN button for VIN ${vinText}`);
+          if (vinText && vinText !== "N/A") {
+            const vinBtn = vinCell?.querySelector<HTMLButtonElement>(
+              'button.guest-vin-copy[aria-label^="Copy VIN"]',
+            );
+
+            if (!vinBtn) {
+              issues.push(`Missing click-to-copy VIN button for VIN ${vinText}`);
+            } else {
+              const dts = [...card.querySelectorAll<HTMLElement>("dl dt")];
+              const availableDt = dts.find((dt) => dt.textContent?.trim() === "Available");
+              const availableDd = availableDt?.nextElementSibling;
+
+              if (availableDd instanceof HTMLElement) {
+                const vinRect = vinBtn.getBoundingClientRect();
+                const availableRect = availableDd.getBoundingClientRect();
+
+                if (Math.abs(vinRect.right - availableRect.right) > 2) {
+                  issues.push(
+                    `VIN button right edge misaligned with Available: vinRight=${vinRect.right.toFixed(1)} availableRight=${availableRect.right.toFixed(1)}`,
+                  );
+                }
+              }
+            }
           }
         }
 
@@ -1475,6 +1506,54 @@ async function runCase(
     if (captureScreenshot) {
       const buf = await page.screenshot({ type: "png", fullPage: false });
       screenshotBase64 = buf.toString("base64");
+    }
+
+    if (testCase.checkSearchCards) {
+      const firstVinBtn = page.locator('dd.guest-vin button[aria-label^="Copy VIN"]').first();
+
+      if ((await firstVinBtn.count()) > 0) {
+        const expectedVin = (await firstVinBtn.innerText()).trim();
+
+        const beforeHeight = await firstVinBtn.evaluate(
+          (el) => el.closest("dd.guest-vin")?.getBoundingClientRect().height ?? 0,
+        );
+
+        await firstVinBtn.click();
+        await firstVinBtn.locator("svg").waitFor({ state: "visible" });
+
+        const copyCheck = await firstVinBtn.evaluate(async (el) => ({
+          copiedAttr: el.getAttribute("data-copied"),
+          text: el.textContent?.trim() ?? "",
+          statusText:
+            el.closest("dd.guest-vin")?.querySelector('[role="status"]')?.textContent?.trim() ?? "",
+          afterHeight: el.closest("dd.guest-vin")?.getBoundingClientRect().height ?? 0,
+          clipboard: await navigator.clipboard.readText(),
+        }));
+
+        if (copyCheck.copiedAttr !== "true" || !copyCheck.text.includes("Copied")) {
+          failures.push(
+            `Clicking VIN button did not show Copied state: data-copied=${copyCheck.copiedAttr} text="${copyCheck.text}"`,
+          );
+        }
+
+        if (copyCheck.clipboard !== expectedVin) {
+          failures.push(
+            `Clicking VIN button copied "${copyCheck.clipboard}" instead of "${expectedVin}"`,
+          );
+        }
+
+        if (copyCheck.statusText !== "VIN copied") {
+          failures.push(
+            `Clicking VIN button left status text "${copyCheck.statusText}" instead of "VIN copied"`,
+          );
+        }
+
+        if (Math.abs(copyCheck.afterHeight - beforeHeight) > 1) {
+          failures.push(
+            `Clicking VIN button shifted row height: before=${beforeHeight.toFixed(1)} after=${copyCheck.afterHeight.toFixed(1)}`,
+          );
+        }
+      }
     }
 
     if (testCase.checkThemeToggle) {
