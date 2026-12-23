@@ -48,13 +48,8 @@
 .auth-card input::placeholder {
   color: var(--muted-foreground);
 }
-.auth-card input[type="checkbox"] {
-  width: 1rem;
-  height: 1rem;
-  margin-top: 0.125rem;
-  accent-color: var(--primary);
-}
 .auth-card label[for="legal-acceptance"] {
+  cursor: pointer;
   color: var(--muted-foreground);
   font-weight: 400;
   line-height: 1.5;

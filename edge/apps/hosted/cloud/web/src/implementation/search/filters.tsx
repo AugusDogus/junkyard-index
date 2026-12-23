@@ -176,7 +176,7 @@ export function SearchFilters({
         {lockedFacets.map((facet) => (
           <li key={facet}>
             <a
-              href="/pricing"
+              href="/pricing?from=filters"
               className="guest-filters-locked-chip"
               aria-label={`Unlock ${facet} filter with Lite`}
               data-pricing-source="search_filters"
@@ -190,7 +190,7 @@ export function SearchFilters({
         ))}
       </ul>
       <a
-        href="/pricing"
+        href="/pricing?from=filters"
         className="guest-filters-unlock"
         data-pricing-source="search_filters"
         data-pricing-location="locked_filter"

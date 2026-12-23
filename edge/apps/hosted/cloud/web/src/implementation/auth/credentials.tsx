@@ -1,6 +1,8 @@
 import { plans } from "@junkyard-index/marketing/pricing-plans";
 import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
-import { useState, type FormEvent } from "react";
+import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
+import { LoaderCircle } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
 import { useExperiments } from "../experiments.tsx";
 import { credentialClient } from "./client.ts";
@@ -18,6 +20,8 @@ interface CheckoutIntent {
   readonly annual: boolean;
 }
 
+const consentRequiredError = "Please accept the Terms of Service and Privacy Policy to continue.";
+
 function parseCheckoutIntent(destination: string): CheckoutIntent | null {
   const url = new URL(destination, AuthPage.site);
 
@@ -32,19 +36,13 @@ function parseCheckoutIntent(destination: string): CheckoutIntent | null {
   };
 }
 
-function NextCheckout({
-  intent,
-  trialProof,
-}: {
-  readonly intent: CheckoutIntent | null;
-  readonly trialProof: boolean;
-}) {
+function NextCheckout({ intent }: { readonly intent: CheckoutIntent | null }) {
   if (!intent) return null;
 
   const plan = intent.tier === "lite" ? plans.lite : plans.full;
   const priceLabel = `$${intent.annual ? plan.annual : plan.monthly}/${intent.annual ? "yr" : "mo"}`;
 
-  if (trialProof && intent.tier === "full") {
+  if (intent.tier === "full") {
     return (
       <p className="bg-muted text-foreground rounded-lg px-3 py-2 text-sm">
         {`Next: 7-day free trial on Full ($0 today, then ${priceLabel}, cancel anytime)`}
@@ -63,20 +61,46 @@ export function Credentials({ page, destination, ready }: Props) {
   const signup = page === "sign-up";
   const { termsVersion } = AuthPage;
   const experiments = useExperiments();
-  const trialProof = experiments.trial_proof_geo_v1 === "geo_proof_trial";
   const checkoutIntent = signup ? parseCheckoutIntent(destination) : null;
   const hasTrialIntent = checkoutIntent?.tier === "full";
   const [consent, setConsent] = useState(false);
+  const [consentError, setConsentError] = useState(false);
   const [pending, setPending] = useState<"email" | "discord" | null>(null);
   const [error, setError] = useState("");
-  const blocked = !ready || pending !== null || (signup && !consent);
+  const viewedRef = useRef(false);
+  const unavailable = !ready || pending !== null;
+
+  useEffect(() => {
+    if (!signup || viewedRef.current) return;
+
+    viewedRef.current = true;
+    recordBuyerEvent({
+      event: "signup_viewed",
+      properties: {
+        has_checkout_intent: checkoutIntent !== null,
+        ...(checkoutIntent ? { tier: checkoutIntent.tier } : undefined),
+        experiment_id: "trial_proof_geo_v1",
+        variant: experiments.trial_proof_geo_v1,
+      },
+    });
+  }, [checkoutIntent, experiments.trial_proof_geo_v1, signup]);
+
+  function requireConsent(): boolean {
+    if (!signup || consent) return true;
+
+    setConsentError(true);
+    setError(consentRequiredError);
+    document.querySelector<HTMLElement>('.auth-card [data-slot="checkbox"]')?.focus();
+
+    return false;
+  }
 
   async function email(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (blocked) return;
+    if (unavailable || !requireConsent()) return;
     const data = new FormData(event.currentTarget);
-    const email = String(data.get("email") ?? "");
+    const emailAddress = String(data.get("email") ?? "");
     const password = String(data.get("password") ?? "");
 
     setPending("email");
@@ -87,12 +111,12 @@ export function Credentials({ page, destination, ready }: Props) {
 
       const result = signup
         ? await client.signUp.email({
-            email,
+            email: emailAddress,
             password,
             name: String(data.get("name") ?? ""),
             termsVersion,
           })
-        : await client.signIn.email({ email, password });
+        : await client.signIn.email({ email: emailAddress, password });
 
       if (result.error)
         setError(result.error.message || (signup ? "Failed to sign up" : "Failed to sign in"));
@@ -119,7 +143,7 @@ export function Credentials({ page, destination, ready }: Props) {
   }
 
   async function discord() {
-    if (blocked) return;
+    if (unavailable || !requireConsent()) return;
     setPending("discord");
     setError("");
 
@@ -145,10 +169,18 @@ export function Credentials({ page, destination, ready }: Props) {
     }
   }
 
+  const submitLabel = signup
+    ? hasTrialIntent
+      ? "Continue to 7-day free trial"
+      : checkoutIntent?.tier === "lite"
+        ? "Continue to Lite checkout"
+        : "Create Free Account"
+    : "Sign in";
+
   return (
     <form method="post" onSubmit={email} className="flex flex-col gap-4">
-      {signup && <NextCheckout intent={checkoutIntent} trialProof={trialProof} />}
-      <fieldset disabled={!ready || pending !== null} className="flex flex-col gap-4">
+      {signup && <NextCheckout intent={checkoutIntent} />}
+      <fieldset disabled={unavailable} className="flex flex-col gap-4">
         {signup && (
           <div>
             <label htmlFor="name">Name</label>
@@ -181,13 +213,23 @@ export function Credentials({ page, destination, ready }: Props) {
           forgot={signup ? undefined : AuthPage.href("forgot-password", destination)}
         />
         {signup && (
-          <div className="flex items-start gap-2">
-            <input
-              type="checkbox"
+          <div className="flex items-start gap-2.5">
+            <Checkbox
               id="legal-acceptance"
               checked={consent}
-              onChange={(e) => setConsent(e.currentTarget.checked)}
               required
+              aria-invalid={consentError || undefined}
+              className="mt-0.5"
+              onCheckedChange={(checked) => {
+                const next = checked === true;
+                setConsent(next);
+
+                if (next) {
+                  setConsentError(false);
+
+                  if (error === consentRequiredError) setError("");
+                }
+              }}
             />
             <label htmlFor="legal-acceptance">
               I agree to the <a href="/terms">Terms of Service</a> and acknowledge the{" "}
@@ -196,21 +238,35 @@ export function Credentials({ page, destination, ready }: Props) {
           </div>
         )}
         {error && <p role="alert">{error}</p>}
-        <button type="submit" className="auth-action" disabled={blocked}>
-          {signup
-            ? pending === "email"
-              ? "Creating account..."
-              : trialProof && hasTrialIntent
-                ? "Continue to 7-day free trial"
-                : "Create Free Account"
-            : pending === "email"
-              ? "Signing in..."
-              : "Sign in"}
+        <button
+          type="submit"
+          className="auth-action"
+          disabled={unavailable}
+          aria-busy={pending === "email"}
+        >
+          {pending === "email" && (
+            <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+          )}
+          <span>{submitLabel}</span>
+          {pending === "email" && (
+            <span className="sr-only">{signup ? "Creating account" : "Signing in"}</span>
+          )}
         </button>
         <div className="auth-divider">or continue with</div>
-        <button type="button" className="auth-secondary" disabled={blocked} onClick={discord}>
-          <DiscordIcon className="size-4" />
-          {pending === "discord" ? "Connecting..." : "Discord"}
+        <button
+          type="button"
+          className="auth-secondary"
+          disabled={unavailable}
+          aria-busy={pending === "discord"}
+          onClick={discord}
+        >
+          {pending === "discord" ? (
+            <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <DiscordIcon className="size-4" />
+          )}
+          <span>Discord</span>
+          {pending === "discord" && <span className="sr-only">Connecting to Discord</span>}
         </button>
       </fieldset>
       <p className="text-muted-foreground text-center text-xs leading-relaxed text-pretty">

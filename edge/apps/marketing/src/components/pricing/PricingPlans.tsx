@@ -104,14 +104,14 @@ type SourcePage = "home" | "pricing";
  * The featured plan's animated frame (pricing-plans.css). The light runs
  * only while the card is on screen, and not at all with reduced motion.
  */
-function FeaturedFrame({ children }: { children: ReactNode }) {
+function FeaturedFrame({ children, className }: { children: ReactNode; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const inView = useInView(ref);
 
   return (
     <div
       ref={ref}
-      className="pricing-plan-frame relative isolate h-full p-px"
+      className={cn("pricing-plan-frame relative isolate h-full p-px", className)}
       data-animated={inView}
     >
       <div
@@ -133,6 +133,12 @@ function FeaturedFrame({ children }: { children: ReactNode }) {
 
 const displayTiers: readonly Tier[] = ["free", "full", "lite"];
 
+const tierOrderClass: Record<Tier, string> = {
+  full: "order-1 md:order-2",
+  lite: "order-2 md:order-3",
+  free: "order-3 md:order-1",
+};
+
 function PlanCard({
   tier,
   interval,
@@ -152,7 +158,7 @@ function PlanCard({
   const Heading = sourcePage === "home" ? "h3" : "h2";
 
   const card = (
-    <Card className={cn("h-full gap-6 py-6", featured && "relative ring-0")}>
+    <Card className={cn("h-full gap-6 py-6", featured ? "relative ring-0" : tierOrderClass[tier])}>
       <CardHeader className="px-6">
         <div className="flex items-center justify-between gap-2">
           <CardTitle>
@@ -213,7 +219,7 @@ function PlanCard({
     </Card>
   );
 
-  return featured ? <FeaturedFrame>{card}</FeaturedFrame> : card;
+  return featured ? <FeaturedFrame className={tierOrderClass[tier]}>{card}</FeaturedFrame> : card;
 }
 
 export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage }) {

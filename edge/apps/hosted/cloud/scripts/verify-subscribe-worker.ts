@@ -26,8 +26,8 @@ export async function verifySubscribeWorker(port: string, key: string, cookie: s
   assert.ok(body.includes("Lite Plan") || body.includes("Lite<!-- --> Plan"));
   assert.ok(body.includes("Continue to Polar checkout"));
   assert.ok(body.includes("Terms of Service") && body.includes("Privacy Policy"));
-  assert.ok(/type="checkbox"[^>]+required/u.test(body));
-  assert.ok(/<button[^>]*disabled[^>]*>Continue to Polar checkout/u.test(body));
+  assert.ok(/<input[^>]+required[^>]+type="checkbox"|type="checkbox"[^>]+required/u.test(body));
+  assert.ok(/<button[^>]*>.*?Continue to Polar checkout.*?<\/button>/u.test(body));
 
   const denied = await fetch(root + path, {
     headers: { ...headers, host: "junkyardindex.com" },
@@ -132,7 +132,7 @@ export async function verifyStripeWorker(port: string, cookie: string) {
   const before = await review();
   assert.ok(before.includes("Start 7-day free trial"));
   assert.ok(!before.includes("Continue to Polar checkout"));
-  assert.match(before, /type="checkbox"[^>]+required/u);
+  assert.match(before, /<input[^>]+required[^>]+type="checkbox"|type="checkbox"[^>]+required/u);
   const checkout = root + "/api/dashboard/billing-checkout";
 
   const post = { method: "POST", headers, body: stripePlan };
