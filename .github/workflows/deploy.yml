@@ -66,6 +66,7 @@ jobs:
         working-directory: edge/apps/hosted/cloud
         env:
           JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
+          POLAR_WEBHOOK_SECRET: ${{ secrets.POLAR_WEBHOOK_SECRET }}
           JUNKYARD_STRIPE_BILLING: ${{ secrets.JUNKYARD_STRIPE_BILLING }}
           JUNKYARD_BOUNTY_STRIPE_CONNECT: ${{ secrets.JUNKYARD_BOUNTY_STRIPE_CONNECT }}
           BETTERSTACK_PROVIDERS: ${{ secrets.BETTERSTACK_PROVIDERS }}
