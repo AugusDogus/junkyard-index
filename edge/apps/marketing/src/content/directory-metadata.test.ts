@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  chainSearchHref,
   describeCarBoard,
   describeChain,
   describeChainDirectory,
@@ -89,6 +90,33 @@ describe("directory and catalog SEO metadata", () => {
     expect(meta.description).toContain("2,050 live vehicles across 2 Wrench-A-Part salvage yards");
     expect(meta.description).toContain("including Baltimore and Edgewood");
     expect(meta.description).toContain("Updated Dec 20, 2026.");
+  });
+
+  test("chainSearchHref maps LKQ Pick Your Part to sources[]=pyp and other chains to unique yards[]", () => {
+    const pypHref = chainSearchHref({
+      slug: "lkq-pick-your-part",
+      yards: [sampleYard, secondYard],
+    });
+
+    expect(pypHref).toBe("/search?sources%5B%5D=pyp&yardTypes%5B%5D=all");
+
+    const pnpHref = chainSearchHref({
+      slug: "pick-n-pull",
+      yards: [
+        { name: "PICK-n-PULL San Antonio" },
+        { name: "PICK-n-PULL Austin" },
+        { name: "pick-n-pull san antonio" },
+      ],
+    });
+
+    const parsed = new URL(pnpHref, "https://junkyardindex.com");
+    expect(parsed.pathname).toBe("/search");
+    expect(parsed.searchParams.getAll("yards[]")).toEqual([
+      "PICK-n-PULL San Antonio",
+      "PICK-n-PULL Austin",
+    ]);
+    expect(parsed.searchParams.get("yardTypes[]")).toBe("all");
+    expect(parsed.searchParams.has("q")).toBe(false);
   });
 
   test("describeRegionDirectory, describeChainDirectory, and describeCarBoard surface live totals", () => {

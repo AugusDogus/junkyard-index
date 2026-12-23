@@ -5,13 +5,15 @@ import "../saved-searches/saved-searches.css";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { guestPageAtom, seedGuestPage, type InitialSearchPayload } from "./guest-page.ts";
+import { Experiments } from "@junkyard-index/marketing/experiments";
 import { SearchUrl, SearchUrlOrder } from "@junkyard-index/search/url";
 import { useLocation, useRouter } from "@tanstack/react-router";
-import { BookmarkPlus, Search, SlidersHorizontal, X } from "lucide-react";
+import { BookmarkPlus, Lock, Search, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useDeviceLocation } from "./device-location.ts";
 import { AdvancedSearch } from "./advanced-search.tsx";
 import { ActiveFilters } from "./active-filters.tsx";
+import { describeLockedUrlFilters } from "./locked-filters.ts";
 import {
   Select,
   SelectContent,
@@ -370,6 +372,9 @@ export function GuestSearch({
     if (saveSearchLocked) closeSave();
   }
 
+  const lockedFilters =
+    !showPaidFilters && !confirmingPlan ? describeLockedUrlFilters(search, false) : null;
+
   function clearFilters() {
     const hadPendingTyping = timer.current !== null;
     const next = applyPendingInput({ ...search }, hadPendingTyping);
@@ -606,6 +611,7 @@ export function GuestSearch({
       {advancedOpen && paid && (
         <AdvancedSearch
           paid={paid}
+          signedIn={signedIn}
           search={search}
           update={change}
           close={() => setAdvancedOpen(false)}
@@ -635,6 +641,54 @@ export function GuestSearch({
         change={change}
         clear={clearFilters}
       />
+      {lockedFilters && (
+        <aside className="guest-locked-notice" aria-label="Locked filters">
+          <div className="guest-locked-notice-copy">
+            <p className="guest-locked-notice-eyebrow">
+              <Lock aria-hidden="true" />
+              Paid filter in URL
+            </p>
+            <p className="guest-locked-notice-title">
+              {lockedFilters.canUnlockWith7d
+                ? `All-dates filtering by ${lockedFilters.summary} requires a paid plan`
+                : `Filtering by ${lockedFilters.summary} requires a paid plan`}
+            </p>
+            <p className="guest-locked-notice-body">
+              {lockedFilters.canUnlockWith7d
+                ? "Showing all yards right now. View arrivals from the last 7 days for free, or unlock all dates with Lite ($3/mo) or a 7-day free trial on Full."
+                : "Showing unfiltered results right now. Unlock power filters with Lite ($3/mo) or start a 7-day free trial on Full."}
+            </p>
+          </div>
+          <div className="guest-locked-notice-actions">
+            {lockedFilters.canUnlockWith7d ? (
+              <button type="button" onClick={() => change({ ...search, arrivalWindow: "7d" })}>
+                Show last 7 days
+              </button>
+            ) : (
+              <button type="button" onClick={() => change(lockedFilters.clearLocked(search))}>
+                Clear locked filters
+              </button>
+            )}
+            <a
+              href="/pricing?from=filters"
+              data-pricing-source="search_filters"
+              data-pricing-location="locked_filter"
+              data-pricing-tier="lite"
+            >
+              Compare plans
+            </a>
+            <a
+              className="guest-btn-primary"
+              href={Experiments.trialSignupHref(signedIn)}
+              data-pricing-source="search_filters"
+              data-pricing-location="locked_filter"
+              data-pricing-tier="full"
+            >
+              Start 7-day free trial
+            </a>
+          </div>
+        </aside>
+      )}
       {search.radius && !origin && !place && (
         <p className="text-muted-foreground mb-4 flex flex-wrap items-center gap-3 text-sm">
           Choose a location to see arrivals within this radius.

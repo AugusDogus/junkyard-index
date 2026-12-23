@@ -1,7 +1,6 @@
-import { IngestionSource, sourceDisplayNames } from "@junkyard-index/inventory/source";
-import { Schema } from "effect";
 import { X } from "lucide-react";
 import type { SearchUrl } from "@junkyard-index/search/url";
+import { formatFacetLabel } from "./locked-filters.ts";
 import type { Preference } from "./location.tsx";
 
 type Chip = { label: string; remove(): void };
@@ -99,16 +98,8 @@ export function ActiveFilters({
       const values = search.facets[key];
 
       if (!values?.length) continue;
-      const single = values[0];
 
-      const label =
-        paid && key === "sources"
-          ? values.length === 1 && Schema.is(IngestionSource)(single)
-            ? sourceDisplayNames[single]
-            : values.length + " sources"
-          : values.length > 2
-            ? values.length + " " + key
-            : values.join(", ");
+      const label = formatFacetLabel(key, values);
 
       chips.push({
         label,

@@ -95,6 +95,40 @@ export function describeChain(chain: (typeof ChainPages.Type)[number], regionsLa
   return { title, description, vehicles, ranked };
 }
 
+const CHAIN_SOURCE_OVERRIDES = new Map<string, string>([["lkq-pick-your-part", "pyp"]]);
+const MAX_CHAIN_SEARCH_YARDS = 100;
+
+export function chainSearchHref(chain: {
+  readonly slug: string;
+  readonly yards: readonly { readonly name: string }[];
+}): string {
+  const params = new URLSearchParams();
+  const source = CHAIN_SOURCE_OVERRIDES.get(chain.slug);
+
+  if (source) {
+    params.append("sources[]", source);
+  } else {
+    const seen = new Set<string>();
+
+    for (const yard of chain.yards) {
+      const name = yard.name.trim();
+
+      if (!name) continue;
+      const key = name.toLowerCase();
+
+      if (seen.has(key)) continue;
+      seen.add(key);
+      params.append("yards[]", name);
+
+      if (seen.size >= MAX_CHAIN_SEARCH_YARDS) break;
+    }
+  }
+
+  params.set("yardTypes[]", "all");
+
+  return "/search?" + params.toString();
+}
+
 export function describeChainDirectory(chains: typeof ChainPages.Type) {
   const totalYards = chains.reduce((sum, chain) => sum + chain.yards.length, 0);
 

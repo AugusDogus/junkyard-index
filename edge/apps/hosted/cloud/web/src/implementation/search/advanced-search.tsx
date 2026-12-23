@@ -1,15 +1,18 @@
+import { Experiments } from "@junkyard-index/marketing/experiments";
 import type { SearchUrl } from "@junkyard-index/search/url";
 import { PaidAdvanced } from "./paid-advanced.tsx";
 import { useEffect, useRef } from "react";
 
 export function AdvancedSearch({
   paid,
+  signedIn = false,
   search,
   update,
   close,
   submitLabel = "Search inventory",
 }: {
   paid: boolean;
+  signedIn?: boolean;
   search: SearchUrl;
   update(value: SearchUrl): void;
   submitLabel?: string;
@@ -36,13 +39,30 @@ export function AdvancedSearch({
       ) : (
         <>
           <h2 id="advanced-search-title">Upgrade to use advanced search</h2>
-          <p>Build Boolean queries and combine inventory filters on a paid plan.</p>
+          <p>
+            Build Boolean queries and combine inventory filters with Lite ($3/mo), or start a 7-day
+            free trial on Full for alerts too.
+          </p>
           <div className="guest-dialog-actions">
             <button type="button" aria-label="Close advanced search" onClick={close}>
               Close
             </button>
-            <a href="/pricing" className="guest-btn-primary">
+            <a
+              href="/pricing?from=filters"
+              data-pricing-source="search_filters"
+              data-pricing-location="locked_filter"
+              data-pricing-tier="lite"
+            >
               Compare plans
+            </a>
+            <a
+              href={Experiments.trialSignupHref(signedIn)}
+              className="guest-btn-primary"
+              data-pricing-source="search_filters"
+              data-pricing-location="locked_filter"
+              data-pricing-tier="full"
+            >
+              Start 7-day free trial
             </a>
           </div>
         </>

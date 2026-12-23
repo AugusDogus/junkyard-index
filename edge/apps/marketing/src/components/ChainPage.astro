@@ -3,7 +3,7 @@ import type { ChainPages } from "@junkyard-index/inventory/chain-directory";
 import { cn } from "cn";
 import InventoryLayout from "../layouts/InventoryLayout.astro";
 import { buttonVariants } from "./ui/button-variants.ts";
-import { describeChain } from "../content/directory-metadata.ts";
+import { chainSearchHref, describeChain } from "../content/directory-metadata.ts";
 import { count, plural } from "../content/inventory-format.ts";
 import { siteOrigin } from "../content/site-origin.ts";
 import DirectoryFreshness from "./DirectoryFreshness.astro";
@@ -42,7 +42,7 @@ const regionLinks = groups.flatMap(([name, yards]) => {
   return slug ? [{ name, href: "/junkyards/" + slug, count: yards.length }] : [];
 });
 
-const searchHref = "/search?q=" + encodeURIComponent(chain.name);
+const searchHref = chainSearchHref(chain);
 
 const inlineLink =
   "text-foreground decoration-border hover:decoration-foreground font-medium underline underline-offset-4 transition-colors";
@@ -86,7 +86,11 @@ const nodes = [
       </div>
     </div>
     <div class="flex flex-col gap-2.5 sm:shrink-0 sm:flex-row sm:justify-end">
-      <a href={searchHref} class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
+      <a
+        href={searchHref}
+        rel="nofollow"
+        class={cn(buttonVariants({ variant: "default", size: "lg" }))}
+      >
         <svg
           aria-hidden="true"
           class="size-4 shrink-0"
@@ -223,10 +227,20 @@ const nodes = [
         .
       </p>
       <div class="mt-5 flex flex-col gap-2.5 sm:flex-row sm:justify-end">
-        <a href={searchHref} class={cn(buttonVariants({ variant: "outline", size: "lg" }))}>
+        <a
+          href={searchHref}
+          rel="nofollow"
+          class={cn(buttonVariants({ variant: "outline", size: "lg" }))}
+        >
           Search {chain.name}
         </a>
-        <a href="/pricing" class={cn(buttonVariants({ variant: "default", size: "lg" }))}>
+        <a
+          href="/pricing"
+          class={cn(buttonVariants({ variant: "default", size: "lg" }))}
+          data-pricing-source="chain_page"
+          data-pricing-location="inline_alert"
+          data-pricing-tier="full"
+        >
           See alert plans
         </a>
       </div>
