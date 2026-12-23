@@ -514,11 +514,20 @@ export function UpgradeModal({
                 if (value === "monthly" || value === "annual") setInterval(value);
               }}
             >
-              <TabsList aria-label="Billing interval" className="grid w-full grid-cols-2">
-                <TabsTrigger value="monthly" className="text-xs sm:text-sm">
+              <TabsList
+                aria-label="Billing interval"
+                className="grid w-full grid-cols-2 group-data-horizontal/tabs:h-auto"
+              >
+                <TabsTrigger
+                  value="monthly"
+                  className="h-auto min-h-8 flex-wrap px-2 py-1 text-center text-xs leading-tight whitespace-normal sm:text-sm"
+                >
                   {`Monthly (${price(tier, "monthly").amount}/mo)`}
                 </TabsTrigger>
-                <TabsTrigger value="annual" className="gap-1.5 text-xs sm:text-sm">
+                <TabsTrigger
+                  value="annual"
+                  className="h-auto min-h-8 flex-wrap gap-x-1.5 gap-y-0.5 px-2 py-1 text-center text-xs leading-tight whitespace-normal sm:text-sm"
+                >
                   <span>{`Annual (${price(tier, "annual").amount}/mo)`}</span>
                   {savings > 0 && (
                     <Badge variant="secondary" className="px-1.5 py-0 text-[0.6875rem]">
@@ -658,7 +667,7 @@ export function UpgradeModal({
                 ref={checkboxRef}
                 id="upgrade-modal-terms"
                 checked={accepted}
-                required
+                aria-required="true"
                 aria-invalid={consentError || undefined}
                 className="mt-0.5"
                 onCheckedChange={(checked) => {
