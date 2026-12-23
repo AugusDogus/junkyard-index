@@ -29,6 +29,7 @@ const PricingSource = Schema.Literals([
   "yard_header",
   "search_upgrade",
   "search_filters",
+  "search_modal",
 ]);
 
 const PricingLocation = Schema.Literals([
@@ -38,6 +39,11 @@ const PricingLocation = Schema.Literals([
   "inline_alert",
   "upgrade_card",
   "locked_filter",
+  "filters_unlock",
+  "advanced_search",
+  "result_cap",
+  "save_search",
+  "alert_cta",
 ]);
 
 const PricingTier = Schema.Literals(["free", "lite", "full"]);
@@ -99,6 +105,7 @@ function isSensitiveRoute(pathname: string): boolean {
 function experimentForEvent(event: BuyerEvent): "inline_alert_cta_v1" | "trial_proof_geo_v1" {
   if (
     event.event === "pricing_viewed" ||
+    event.event === "upgrade_modal_opened" ||
     event.event === "signup_viewed" ||
     event.event === "signup_completed" ||
     event.event === "subscribe_viewed" ||
@@ -111,7 +118,8 @@ function experimentForEvent(event: BuyerEvent): "inline_alert_cta_v1" | "trial_p
     event.event === "trial_cta_clicked" &&
     (event.properties.source_page === "pricing" ||
       event.properties.source_page === "home" ||
-      event.properties.source_page === "search_upgrade")
+      event.properties.source_page === "search_upgrade" ||
+      event.properties.source_page === "search_modal")
   ) {
     return "trial_proof_geo_v1";
   }

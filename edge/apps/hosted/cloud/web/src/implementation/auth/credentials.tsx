@@ -45,7 +45,7 @@ function NextCheckout({ intent }: { readonly intent: CheckoutIntent | null }) {
   if (intent.tier === "full") {
     return (
       <p className="bg-muted text-foreground rounded-lg px-3 py-2 text-sm">
-        {`Next: 7-day free trial on Full ($0 today, then ${priceLabel}, cancel anytime)`}
+        {`Next: Full plan checkout (${priceLabel}, 7-day free trial for first-time subscribers)`}
       </p>
     );
   }
@@ -127,6 +127,7 @@ export function Credentials({ page, destination, ready }: Props) {
             properties: {
               method: "email",
               has_trial_intent: hasTrialIntent,
+              source: "auth_page",
               experiment_id: "trial_proof_geo_v1",
               variant: experiments.trial_proof_geo_v1,
             },
@@ -171,7 +172,7 @@ export function Credentials({ page, destination, ready }: Props) {
 
   const submitLabel = signup
     ? hasTrialIntent
-      ? "Continue to 7-day free trial"
+      ? "Continue to Full checkout"
       : checkoutIntent?.tier === "lite"
         ? "Continue to Lite checkout"
         : "Create Free Account"

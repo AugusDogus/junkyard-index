@@ -360,6 +360,7 @@ interface StateCase {
   readonly settingsPayload?: SettingsFixture;
   readonly adminForbidden?: boolean;
   readonly billingOverview?: string;
+  readonly trialEligible?: boolean;
   readonly expectText: string;
   readonly forbidText?: readonly string[];
   readonly checkSearchCards?: boolean;
@@ -546,12 +547,110 @@ const CASES: readonly StateCase[] = [
       extraFullServiceCount: 163_624,
       hits: SAMPLE_CARDS,
     },
-    expectText: "Upgrade to use advanced search",
-    forbidText: ["Searching inventory"],
+    expectText: "Unlock Advanced search & all filters",
+    forbidText: ["Searching inventory", "$0 due today"],
     interact: async (page) => {
       await page.getByRole("button", { name: /^Filters/u }).click();
       await page.getByRole("button", { name: "Advanced search, upgrade required" }).click();
-      await page.getByRole("link", { name: "Compare plans" }).waitFor({ state: "visible" });
+      await page.getByRole("link", { name: "Compare all plans" }).waitFor({ state: "visible" });
+    },
+  },
+  {
+    name: "search-upgrade-modal-guest-desktop",
+    path: "/search",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: false,
+    searchPayload: {
+      viewer: "guest",
+      nbHits: 3,
+      extraFullServiceCount: 0,
+      hits: SAMPLE_CARDS,
+    },
+    expectText: "Unlock Salvage yard & all filters",
+    forbidText: ["Searching inventory", "Create Free Account", "$0 due today"],
+    interact: async (page) => {
+      await page.getByRole("button", { name: /^Filters/u }).click();
+      await page.getByRole("button", { name: "Unlock Salvage yard filter" }).click();
+      const dialog = page.locator('[data-slot="dialog-content"]');
+      await dialog.waitFor({ state: "visible" });
+
+      if (new URL(page.url()).pathname !== "/search") {
+        throw new Error("Clicking locked filter navigated away from /search");
+      }
+
+      // Switch to Lite in-place and back to Full
+      await dialog.getByRole("button", { name: /Switch to Lite/u }).click();
+      await dialog.getByText("Continue to Lite checkout").waitFor({ state: "visible" });
+      await dialog.getByRole("button", { name: /Switch to Full/u }).click();
+      await dialog.getByText("Continue to Full checkout").waitFor({ state: "visible" });
+
+      // Submitting Discord without checkbox highlights & focuses shadcn Checkbox
+      await dialog.getByRole("button", { name: "Continue with Discord" }).click();
+      await dialog.locator('[role="alert"]').waitFor({ state: "visible" });
+
+      const focusedCheckbox = await page.evaluate(
+        () => document.activeElement?.getAttribute("data-slot") === "checkbox",
+      );
+
+      if (!focusedCheckbox) {
+        throw new Error("Expected consent validation to focus the shadcn checkbox");
+      }
+    },
+  },
+  {
+    name: "search-upgrade-modal-free-mobile",
+    path: "/search",
+    viewport: MOBILE,
+    theme: "dark",
+    signedIn: true,
+    billingOverview: "stripe-checkout",
+    trialEligible: true,
+    savedPayload: SAVED_FREE_EMPTY,
+    searchPayload: {
+      viewer: "free",
+      nbHits: 3,
+      extraFullServiceCount: 0,
+      hits: SAMPLE_CARDS,
+    },
+    expectText: "Unlock Make & all filters",
+    forbidText: ["Searching inventory", "Create Free Account"],
+    interact: async (page) => {
+      const checkoutBodies: string[] = [];
+
+      await page.route("**/api/dashboard/billing-checkout", async (route) => {
+        checkoutBodies.push(route.request().postData() ?? "");
+        await route.fulfill({ status: 200, json: {} });
+      });
+
+      await page.getByRole("button", { name: /^Filters/u }).click();
+      await page.getByRole("button", { name: "Unlock Make filter" }).click();
+
+      const openFilterSheets = await page.locator("dialog.guest-filters[open]").count();
+
+      if (openFilterSheets > 0) {
+        throw new Error("Mobile filter sheet remained open behind UpgradeModal");
+      }
+
+      const dialog = page.locator('[data-slot="dialog-content"]');
+      await dialog.waitFor({ state: "visible" });
+      await dialog.getByText("$0 due today").waitFor({ state: "visible" });
+      await dialog.locator('[data-slot="checkbox"]').click();
+      await dialog.getByRole("button", { name: "Start 7-day free trial" }).click();
+      await dialog.locator('[role="alert"]').waitFor({ state: "visible" });
+
+      const checkoutBody = checkoutBodies[0] ?? "";
+
+      if (
+        !checkoutBody.includes('"tier":"full"') ||
+        !checkoutBody.includes('"provider":"stripe"')
+      ) {
+        throw new Error(`Expected direct Stripe billing-checkout POST, got ${checkoutBody}`);
+      }
+
+      if (new URL(page.url()).pathname !== "/search") {
+        throw new Error("Signed-in checkout flow navigated away from /search before Stripe URL");
+      }
     },
   },
   {
@@ -579,7 +678,7 @@ const CASES: readonly StateCase[] = [
       extraFullServiceCount: 163_624,
       hits: SAMPLE_CARDS,
     },
-    expectText: "Unlock with Lite",
+    expectText: "Unlock filters",
     forbidText: ["Searching inventory"],
     interact: async (page) => {
       await page.getByRole("button", { name: /^Filters/u }).click();
@@ -673,11 +772,11 @@ const CASES: readonly StateCase[] = [
       ).flat(),
     },
     expectText: "476 more vehicles not shown",
-    forbidText: ["Searching inventory"],
+    forbidText: ["Searching inventory", "Create Free Account"],
     checkSearchCards: true,
     interact: async (page) => {
       await page.locator(".guest-upgrade").scrollIntoViewIfNeeded();
-      await page.locator(".guest-upgrade a.guest-btn-primary[href='/pricing']").waitFor();
+      await page.locator(".guest-upgrade button.guest-btn-primary").waitFor();
     },
   },
   {
@@ -696,12 +795,12 @@ const CASES: readonly StateCase[] = [
         SAMPLE_CARDS.map((card, idx) => ({ ...card, objectID: `v-${round}-${idx}` })),
       ).flat(),
     },
-    expectText: "Upgrade to Lite",
+    expectText: "Unlock all results",
     forbidText: ["Searching inventory", "Create Free Account"],
     checkSearchCards: true,
     interact: async (page) => {
       await page.locator(".guest-upgrade").scrollIntoViewIfNeeded();
-      await page.locator(".guest-upgrade a.guest-btn-primary[href='/pricing']").waitFor();
+      await page.locator(".guest-upgrade button.guest-btn-primary").waitFor();
     },
   },
   {
@@ -710,7 +809,8 @@ const CASES: readonly StateCase[] = [
     viewport: DESKTOP,
     theme: "dark",
     signedIn: true,
-    billingOverview: "none",
+    billingOverview: "stripe-checkout",
+    trialEligible: true,
     savedPayload: SAVED_FREE_EMPTY,
     searchPayload: {
       viewer: "free",
@@ -721,11 +821,10 @@ const CASES: readonly StateCase[] = [
     expectText: "Unlock Saved Searches",
     forbidText: ["Searching inventory"],
     interact: async (page) => {
-      await page.locator(".saved-dialog .saved-locked-preview").waitFor();
-      await page.locator(".saved-dialog a.saved-btn-secondary[href='/pricing']").waitFor();
-      await page
-        .locator(".saved-dialog a.saved-btn-primary[href='/subscribe?tier=full&interval=annual']")
-        .waitFor();
+      const dialog = page.locator('[data-slot="dialog-content"]');
+      await dialog.waitFor({ state: "visible" });
+      await dialog.getByRole("link", { name: "Compare all plans" }).waitFor();
+      await dialog.getByRole("button", { name: "Start 7-day free trial" }).waitFor();
     },
   },
   {
@@ -1010,10 +1109,22 @@ const CASES: readonly StateCase[] = [
     theme: "dark",
     signedIn: true,
     billingOverview: "stripe-checkout",
+    trialEligible: true,
     expectText: "Start 7-day free trial",
     interact: async (page) => {
       await page.locator("nav[aria-label='Billing interval'] a[aria-current='page']").waitFor();
     },
+  },
+  {
+    name: "subscribe-stripe-returning-dark",
+    path: "/subscribe?tier=full&interval=annual",
+    viewport: DESKTOP,
+    theme: "dark",
+    signedIn: true,
+    billingOverview: "stripe-checkout",
+    trialEligible: false,
+    expectText: "Continue to Full checkout",
+    forbidText: ["$0 due today", "Start 7-day free trial", "7-day free trial"],
   },
   {
     name: "subscribe-lite-mobile-light",
@@ -1190,7 +1301,13 @@ async function runCase(
     }
 
     if (url.pathname === "/api/dashboard/billing-overview") {
-      return route.fulfill({ json: testCase.billingOverview ?? "active-full" });
+      const headers: Record<string, string> = {};
+
+      if (testCase.trialEligible !== undefined) {
+        headers["x-jyi-trial-eligible"] = testCase.trialEligible ? "true" : "false";
+      }
+
+      return route.fulfill({ json: testCase.billingOverview ?? "active-full", headers });
     }
 
     if (url.pathname === "/api/bounties/nearby") {
@@ -1258,6 +1375,10 @@ async function runCase(
 
       if (testCase.billingOverview) {
         ssrHeaders.set("x-jyi-billing-overview", testCase.billingOverview);
+      }
+
+      if (testCase.trialEligible !== undefined) {
+        ssrHeaders.set("x-jyi-trial-eligible", testCase.trialEligible ? "true" : "false");
       }
 
       const response = await dashboard.fetch(new Request(url, { headers: ssrHeaders }), {

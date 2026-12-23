@@ -10,6 +10,7 @@ import { useExperiments, usePartsAffiliate } from "../experiments.tsx";
 import { guestPageAtom, type BuyerPage } from "./guest-page.ts";
 import { NearbyBountyPill } from "./nearby-bounty-pill.tsx";
 import { PaidCards } from "./paid-cards.tsx";
+import type { UpgradeTrigger } from "./upgrade-modal.tsx";
 import { VehicleCard } from "./vehicle-card.tsx";
 
 const THIN_RESULT_MAX = 5;
@@ -62,6 +63,7 @@ function InlineAlertBanner({
   signedIn,
   isFull,
   save,
+  onUpgrade,
   onAction,
 }: {
   readonly surface: "search_zero" | "search_thin";
@@ -71,6 +73,7 @@ function InlineAlertBanner({
   readonly signedIn: boolean;
   readonly isFull: boolean;
   readonly save: string;
+  readonly onUpgrade?: ((trigger: UpgradeTrigger) => void) | undefined;
   readonly onAction: (action: "start_trial" | "save_search") => void;
 }) {
   const locationSuffix = zipCode ? " near " + zipCode : " nearby";
@@ -97,7 +100,7 @@ function InlineAlertBanner({
         <p>
           {isFull
             ? "Save this search to get email or Discord alerts the day a new match hits a yard."
-            : "Get email or Discord alerts the day a new match hits a yard. Cancel anytime during your 7-day free trial."}
+            : "Get email or Discord alerts the day a new match hits a yard. 7-day free trial for first-time subscribers."}
         </p>
       </div>
       <div className="guest-inline-alert-actions">
@@ -107,16 +110,42 @@ function InlineAlertBanner({
           </a>
         ) : (
           <>
-            <a href={save} onClick={() => onAction("save_search")}>
-              Save this search
-            </a>
-            <a
-              className="guest-btn-primary"
-              href={trialHref}
-              onClick={() => onAction("start_trial")}
-            >
-              Start 7-day free trial
-            </a>
+            {onUpgrade ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onAction("save_search");
+                    onUpgrade({ kind: "save_search" });
+                  }}
+                >
+                  Save this search
+                </button>
+                <button
+                  type="button"
+                  className="guest-btn-primary"
+                  onClick={() => {
+                    onAction("start_trial");
+                    onUpgrade({ kind: "alert_cta", surface });
+                  }}
+                >
+                  Get arrival alerts
+                </button>
+              </>
+            ) : (
+              <>
+                <a href={save} onClick={() => onAction("save_search")}>
+                  Save this search
+                </a>
+                <a
+                  className="guest-btn-primary"
+                  href={trialHref}
+                  onClick={() => onAction("start_trial")}
+                >
+                  Get arrival alerts
+                </a>
+              </>
+            )}
           </>
         )}
       </div>
@@ -210,6 +239,7 @@ export function GuestResults({
   clear,
   signup,
   save,
+  onUpgrade,
 }: {
   queryString: string;
   initialPage?: BuyerPage | null;
@@ -223,6 +253,7 @@ export function GuestResults({
   clear(): void;
   signup: string;
   save: string;
+  onUpgrade?: (trigger: UpgradeTrigger) => void;
 }) {
   const atom = guestPageAtom(queryString);
   const result = useAtomValue(atom);
@@ -493,6 +524,28 @@ export function GuestResults({
                 >
                   Save search for alerts
                 </a>
+              ) : onUpgrade ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      trackAlertClick("search_zero", "save_search");
+                      onUpgrade({ kind: "save_search" });
+                    }}
+                  >
+                    Save this search
+                  </button>
+                  <button
+                    type="button"
+                    className="guest-btn-primary"
+                    onClick={() => {
+                      trackAlertClick("search_zero", "start_trial");
+                      onUpgrade({ kind: "alert_cta", surface: "search_zero" });
+                    }}
+                  >
+                    Get arrival alerts
+                  </button>
+                </>
               ) : (
                 <>
                   <a href={save} onClick={() => trackAlertClick("search_zero", "save_search")}>
@@ -503,7 +556,7 @@ export function GuestResults({
                     href={trialHref}
                     onClick={() => trackAlertClick("search_zero", "start_trial")}
                   >
-                    Start 7-day free trial
+                    Get arrival alerts
                   </a>
                 </>
               )}
@@ -550,12 +603,39 @@ export function GuestResults({
             )}
           </div>
           <p className="guest-empty-links">
-            <a href={save} onClick={() => trackAlertClick("search_zero", "save_search")}>
-              Save this search
-            </a>
-            <a href="/pricing" onClick={() => trackAlertClick("search_zero", "see_plans")}>
-              Get alerts
-            </a>
+            {onUpgrade && !isFull ? (
+              <>
+                <button
+                  type="button"
+                  className="guest-empty-inline-btn"
+                  onClick={() => {
+                    trackAlertClick("search_zero", "save_search");
+                    onUpgrade({ kind: "save_search" });
+                  }}
+                >
+                  Save this search
+                </button>
+                <button
+                  type="button"
+                  className="guest-empty-inline-btn"
+                  onClick={() => {
+                    trackAlertClick("search_zero", "see_plans");
+                    onUpgrade({ kind: "alert_cta", surface: "search_zero" });
+                  }}
+                >
+                  Get alerts
+                </button>
+              </>
+            ) : (
+              <>
+                <a href={save} onClick={() => trackAlertClick("search_zero", "save_search")}>
+                  Save this search
+                </a>
+                <a href="/pricing" onClick={() => trackAlertClick("search_zero", "see_plans")}>
+                  Get alerts
+                </a>
+              </>
+            )}
             <span>
               Missing a salvage yard? <a href="/request-yard">Request it</a>
             </span>
@@ -627,6 +707,7 @@ export function GuestResults({
               signedIn={signedIn}
               isFull={isFull}
               save={save}
+              onUpgrade={onUpgrade}
               onAction={(action) => trackAlertClick("search_thin", action)}
             />
           )}
@@ -649,6 +730,7 @@ export function GuestResults({
             signedIn={signedIn}
             isFull={isFull}
             save={save}
+            onUpgrade={onUpgrade}
             onAction={(action) => trackAlertClick("search_thin", action)}
           />
         )}
@@ -671,9 +753,9 @@ export function GuestResults({
             <>
               <h3>See every result and get daily arrival alerts.</h3>
               <p>
-                Start a 7-day free trial on Full ($0 today, cancel anytime) to unlock all {count}{" "}
-                matches plus email and Discord arrival alerts, or choose Lite at $3/mo for every
-                result and power filters.
+                Unlock all {count} matches plus email and Discord arrival alerts with Full (7-day
+                free trial for first-time subscribers), or pick Lite at $3/mo for every result and
+                power filters.
               </p>
               <div className="guest-upgrade-actions">
                 <a
@@ -684,43 +766,61 @@ export function GuestResults({
                 >
                   Compare plans
                 </a>
-                <a
-                  className="guest-btn-primary"
-                  href={Experiments.trialSignupHref(signedIn)}
-                  data-pricing-source="search_upgrade"
-                  data-pricing-location="upgrade_card"
-                  data-pricing-tier="full"
-                >
-                  Start 7-day free trial
-                </a>
+                {onUpgrade ? (
+                  <button
+                    type="button"
+                    className="guest-btn-primary"
+                    onClick={() => onUpgrade({ kind: "result_cap", remaining })}
+                  >
+                    Unlock all results
+                  </button>
+                ) : (
+                  <a
+                    className="guest-btn-primary"
+                    href={Experiments.trialSignupHref(signedIn)}
+                    data-pricing-source="search_upgrade"
+                    data-pricing-location="upgrade_card"
+                    data-pricing-tier="full"
+                  >
+                    Unlock all results
+                  </a>
+                )}
               </div>
             </>
           ) : (
             <>
-              <h3>Upgrade to Lite to see every result.</h3>
+              <h3>Upgrade to see every result.</h3>
               <p>
-                Free search shows the first {visible} results. Lite is $3/mo for every result,
-                state, yard and power filters and saved searches. Full is $7/mo and adds email and
-                Discord alerts when new matches arrive.
+                Free search shows the first {visible} results. Full adds daily arrival alerts (7-day
+                free trial for first-time subscribers), and Lite is $3/mo for every result, power
+                filters, and saved searches.
               </p>
               <div className="guest-upgrade-actions">
                 <a
-                  className="guest-btn-primary"
                   href="/pricing"
                   data-pricing-source="search_upgrade"
                   data-pricing-location="upgrade_card"
-                  data-pricing-tier="full"
+                  data-pricing-tier="lite"
                 >
-                  See Pricing
+                  Compare plans
                 </a>
-                {page.viewer === "guest" && (
+                {onUpgrade ? (
+                  <button
+                    type="button"
+                    className="guest-btn-primary"
+                    onClick={() => onUpgrade({ kind: "result_cap", remaining })}
+                  >
+                    Unlock all results
+                  </button>
+                ) : (
                   <a
+                    className="guest-btn-primary"
                     href={signup}
                     data-pricing-source="search_upgrade"
                     data-pricing-location="upgrade_card"
-                    data-pricing-tier="free"
+                    data-pricing-tier="full"
                   >
-                    Create Free Account
+                    Unlock all results
                   </a>
                 )}
               </div>

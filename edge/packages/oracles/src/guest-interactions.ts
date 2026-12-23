@@ -85,9 +85,14 @@ export async function verifyGuestInteractions(
     });
 
   await page.goto(new URL("/search?advanced=1", origin).href, { waitUntil: "networkidle" });
-  const upgrade = page.getByRole("dialog", { name: "Upgrade to use advanced search", exact: true });
+
+  const upgrade = page.getByRole("dialog", {
+    name: "Unlock Advanced search & all filters",
+    exact: true,
+  });
+
   await upgrade.waitFor({ timeout: 5000 });
-  const compare = upgrade.getByRole("link", { name: "Compare plans", exact: true });
+  const compare = upgrade.getByRole("link", { name: "Compare all plans", exact: true });
 
   if (
     !(await compare.isVisible()) ||

@@ -1311,14 +1311,18 @@ section.guest-filters .guest-segmented {
 .guest-filters-locked li {
   display: flex;
 }
-.guest-search a.guest-filters-locked-chip {
+.guest-search button.guest-filters-locked-chip,
+:where(.dark) .guest-search button.guest-filters-locked-chip {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
+  min-height: 0;
   height: var(--control-h, 2rem);
   padding: 0 0.625rem;
   border: 1px dashed color-mix(in oklch, var(--foreground) 16%, transparent);
   border-radius: var(--radius-lg);
+  background: transparent;
+  box-shadow: none;
   color: color-mix(in oklch, var(--muted-foreground) 80%, transparent);
   font-size: 0.8125rem;
   font-weight: 500;
@@ -1329,25 +1333,29 @@ section.guest-filters .guest-segmented {
     border-color 120ms ease,
     color 120ms ease;
 }
-.guest-search a.guest-filters-locked-chip:hover {
+.guest-search button.guest-filters-locked-chip:hover,
+:where(.dark) .guest-search button.guest-filters-locked-chip:hover {
   border-color: color-mix(in oklch, var(--primary) 35%, transparent);
   background: color-mix(in oklch, var(--primary) 6%, transparent);
   color: var(--foreground);
 }
-.guest-search a.guest-filters-locked-chip > svg {
+.guest-search button.guest-filters-locked-chip > svg {
   width: 0.75rem;
   height: 0.75rem;
   opacity: 0.8;
 }
-.guest-search a.guest-filters-unlock {
+.guest-search button.guest-filters-unlock,
+:where(.dark) .guest-search button.guest-filters-unlock {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
+  min-height: 0;
   height: 1.75rem;
   padding: 0 0.75rem;
   border: 1px solid color-mix(in oklch, var(--primary) 22%, transparent);
   border-radius: 999px;
   background: color-mix(in oklch, var(--primary) 8%, transparent);
+  box-shadow: none;
   color: var(--foreground);
   font-size: 0.8125rem;
   font-weight: 500;
@@ -1357,16 +1365,17 @@ section.guest-filters .guest-segmented {
     background-color 120ms ease,
     border-color 120ms ease;
 }
-.guest-search a.guest-filters-unlock:hover {
+.guest-search button.guest-filters-unlock:hover,
+:where(.dark) .guest-search button.guest-filters-unlock:hover {
   border-color: color-mix(in oklch, var(--primary) 40%, transparent);
   background: color-mix(in oklch, var(--primary) 14%, transparent);
 }
-.guest-search a.guest-filters-unlock > svg {
+.guest-search button.guest-filters-unlock > svg {
   width: 0.875rem;
   height: 0.875rem;
   transition: translate 150ms ease;
 }
-.guest-search a.guest-filters-unlock:hover > svg {
+.guest-search button.guest-filters-unlock:hover > svg {
   translate: 2px 0;
 }
 

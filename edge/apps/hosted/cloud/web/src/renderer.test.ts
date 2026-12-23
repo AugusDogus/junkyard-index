@@ -495,7 +495,7 @@ test("zero-result /search SSR renders contextual inline alert CTA on byte 1 for 
   const treatmentHtml = await treatmentRes.text();
   expect(treatmentRes.status).toBe(200);
   expect(treatmentHtml).toContain("Notify me when a Honda Civic arrives near 78701");
-  expect(treatmentHtml).toContain("Start 7-day free trial");
+  expect(treatmentHtml).toContain("Get arrival alerts");
   expect(treatmentHtml).toContain('id="jyi-experiments"');
 
   const controlRes = await server.fetch(
@@ -532,7 +532,7 @@ test("zero-result /search SSR renders contextual inline alert CTA on byte 1 for 
   expect(affiliateHtml).toContain('rel="noopener noreferrer sponsored"');
 });
 
-test("sign-up preserves accurate 7-day trial and Lite checkout continuity on byte 1", async () => {
+test("sign-up preserves qualified Full trial and Lite checkout continuity without unqualified $0 claims", async () => {
   const noApiFetch: DocumentContext["apiFetch"] = async () => {
     throw new Error("Unexpected document API read");
   };
@@ -550,10 +550,12 @@ test("sign-up preserves accurate 7-day trial and Lite checkout continuity on byt
   const fullHtml = await fullRes.text();
   expect(fullRes.status).toBe(200);
   expect(fullHtml).toContain(
-    "Next: 7-day free trial on Full ($0 today, then $60/yr, cancel anytime)",
+    "Next: Full plan checkout ($60/yr, 7-day free trial for first-time subscribers)",
   );
-  expect(fullHtml).toContain("Continue to 7-day free trial");
+  expect(fullHtml).toContain("Continue to Full checkout");
   expect(fullHtml).toContain('data-slot="checkbox"');
+  expect(fullHtml).not.toContain("$0 today");
+  expect(fullHtml).not.toContain("$0 due today");
   expect(fullHtml).not.toContain("Create Free Account");
 
   const liteReturn =
@@ -613,13 +615,53 @@ test("yard-os live, invite, and demo routes SSR cleanly", async () => {
   expect(route14Html).toContain("Woodstock");
 });
 
-test("/subscribe renders plan-accurate heading, interval switcher, features, and trial CTA", async () => {
+test("/subscribe renders trial copy only when server confirms trial eligibility", async () => {
   const noApiFetch: DocumentContext["apiFetch"] = async () => {
     throw new Error("Unexpected document API read");
   };
 
-  const fullRes = await server.fetch(
+  const eligibleRes = await server.fetch(
     new Request("https://example.test/subscribe?tier=full&interval=annual", {
+      headers: {
+        "user-agent": "Mozilla/5.0",
+        "x-jyi-billing-overview": "stripe-checkout",
+        "x-jyi-trial-eligible": "true",
+      },
+    }),
+    { context: { apiFetch: noApiFetch } },
+  );
+
+  const eligibleHtml = await eligibleRes.text();
+  expect(eligibleRes.status).toBe(200);
+  expect(eligibleHtml).toContain("Subscribe to alerts");
+  expect(eligibleHtml).toContain("Start 7-day free trial");
+  expect(eligibleHtml).toContain("$0 due today");
+  expect(eligibleHtml).toContain("Save 29%");
+  expect(eligibleHtml).toContain('data-slot="checkbox"');
+  expect(eligibleHtml).toContain("New vehicle alerts by email");
+  expect(eligibleHtml).toContain('href="/subscribe?tier=full&amp;interval=monthly"');
+  expect(eligibleHtml).toContain('href="/pricing"');
+
+  const returningRes = await server.fetch(
+    new Request("https://example.test/subscribe?tier=full&interval=annual", {
+      headers: {
+        "user-agent": "Mozilla/5.0",
+        "x-jyi-billing-overview": "stripe-checkout",
+        "x-jyi-trial-eligible": "false",
+      },
+    }),
+    { context: { apiFetch: noApiFetch } },
+  );
+
+  const returningHtml = await returningRes.text();
+  expect(returningRes.status).toBe(200);
+  expect(returningHtml).toContain("Continue to Full checkout");
+  expect(returningHtml).not.toContain("$0 due today");
+  expect(returningHtml).not.toContain("Start 7-day free trial");
+  expect(returningHtml).not.toContain("7-day free trial");
+
+  const unknownRes = await server.fetch(
+    new Request("https://example.test/subscribe?tier=full&interval=monthly", {
       headers: {
         "user-agent": "Mozilla/5.0",
         "x-jyi-billing-overview": "stripe-checkout",
@@ -628,22 +670,18 @@ test("/subscribe renders plan-accurate heading, interval switcher, features, and
     { context: { apiFetch: noApiFetch } },
   );
 
-  const fullHtml = await fullRes.text();
-  expect(fullRes.status).toBe(200);
-  expect(fullHtml).toContain("Subscribe to alerts");
-  expect(fullHtml).toContain("Start 7-day free trial");
-  expect(fullHtml).toContain("$0 due today");
-  expect(fullHtml).toContain("Save 29%");
-  expect(fullHtml).toContain('data-slot="checkbox"');
-  expect(fullHtml).toContain("New vehicle alerts by email");
-  expect(fullHtml).toContain('href="/subscribe?tier=full&amp;interval=monthly"');
-  expect(fullHtml).toContain('href="/pricing"');
+  const unknownHtml = await unknownRes.text();
+  expect(unknownRes.status).toBe(200);
+  expect(unknownHtml).toContain("Continue to Full checkout");
+  expect(unknownHtml).not.toContain("$0 due today");
+  expect(unknownHtml).not.toContain("Start 7-day free trial");
 
   const liteRes = await server.fetch(
     new Request("https://example.test/subscribe?tier=lite&interval=annual", {
       headers: {
         "user-agent": "Mozilla/5.0",
         "x-jyi-billing-overview": "stripe-checkout",
+        "x-jyi-trial-eligible": "true",
       },
     }),
     { context: { apiFetch: noApiFetch } },

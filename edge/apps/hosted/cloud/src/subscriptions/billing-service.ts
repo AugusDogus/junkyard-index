@@ -3,7 +3,12 @@ import { Config, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { createBillingCheckout, createBillingPortal, polarOverview } from "./billing-overview.ts";
 import { stripeRequest, stripeSettings, verifyStripeEvent } from "./stripe.ts";
-import { startStripeCheckout, stripeCustomer, syncStripeCustomer } from "./stripe-store.ts";
+import {
+  hasPriorStripeSubscription,
+  startStripeCheckout,
+  stripeCustomer,
+  syncStripeCustomer,
+} from "./stripe-store.ts";
 
 const isPreviewBillingOnly = Effect.gen(function* () {
   const production = yield* Config.Boolean("JUNKYARD_PRODUCTION_WRITES").pipe(
@@ -61,6 +66,32 @@ export const billingOverview = (userId: string) =>
 
     return billing.checkout ? ("stripe-checkout" as const) : ("checkout-paused" as const);
   }).pipe(Effect.catch(() => Effect.succeed("unavailable" as const)));
+
+export const fullTrialEligible = (userId: string) =>
+  Effect.gen(function* () {
+    if (yield* isPreviewBillingOnly) return null;
+
+    const billing = yield* stripeSettings;
+
+    if (!billing || !billing.checkout) return false;
+
+    const sql = yield* SqlClient.SqlClient;
+
+    const priorPolar = yield* sql`SELECT 1 FROM billing.polar_subscription
+      WHERE user_id = ${userId} LIMIT 1`;
+
+    if (priorPolar.length > 0) return false;
+
+    const customer = yield* stripeCustomer(userId);
+
+    if (!customer) return true;
+
+    if (billing.live !== customer.live) return null;
+
+    const priorStripe = yield* hasPriorStripeSubscription(billing, customer.customer_id);
+
+    return !priorStripe;
+  }).pipe(Effect.catch(() => Effect.succeed(null)));
 
 export const checkout = Effect.fnUntraced(function* (
   user: { readonly id: string; readonly email: string },

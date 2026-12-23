@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
 import { ConfigProvider, Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import { billingOverview, checkout, portal } from "./billing-service.ts";
+import { billingOverview, checkout, fullTrialEligible, portal } from "./billing-service.ts";
 
 const runInPreviewDb = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(
@@ -66,5 +66,60 @@ test("preview billing resolves tiers from the isolated branch DB and disables ch
     checkoutStripe: null,
     checkoutPolar: null,
     portalUrl: null,
+  });
+});
+
+test("fullTrialEligible grants trial to first-time buyers and denies former Polar subscribers", async () => {
+  const stripeConfig = JSON.stringify({
+    secretKey: "sk_live_fixture",
+    webhookSecret: "whsec_fixture",
+    portalConfiguration: "bpc_fixture",
+    checkout: true,
+    prices: {
+      liteMonthly: "price_lm",
+      liteAnnual: "price_la",
+      fullMonthly: "price_fm",
+      fullAnnual: "price_fa",
+    },
+  });
+
+  const result = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`CREATE SCHEMA billing`;
+        yield* sql`CREATE TABLE billing.stripe_customer (
+          user_id text PRIMARY KEY,
+          customer_id text NOT NULL,
+          live boolean NOT NULL,
+          overview text NOT NULL,
+          paid_until timestamptz
+        )`;
+        yield* sql`CREATE TABLE billing.polar_subscription (
+          user_id text NOT NULL
+        )`;
+        yield* sql`INSERT INTO billing.polar_subscription (user_id) VALUES ('u-former-polar')`;
+
+        return {
+          firstTime: yield* fullTrialEligible("u-first-time"),
+          formerPolar: yield* fullTrialEligible("u-former-polar"),
+        };
+      }).pipe(
+        Effect.provide(PgliteClient.layer({})),
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              JUNKYARD_PRODUCTION_WRITES: "true",
+              JUNKYARD_STRIPE_BILLING: stripeConfig,
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  expect(result).toEqual({
+    firstTime: true,
+    formerPolar: false,
   });
 });

@@ -9,6 +9,7 @@ import {
 import { YardTypeFilter } from "./yard-type-filter.tsx";
 import type { SearchUrl } from "@junkyard-index/search/url";
 import { PaidFilters } from "./paid-filters.tsx";
+import type { UpgradeTrigger } from "./upgrade-modal.tsx";
 import { YearFilter } from "./year-filter.tsx";
 import { ArrowRight, ListFilter, Lock, MapPin, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -37,6 +38,7 @@ export function SearchFilters({
   locationLabel,
   chooseLocation,
   chooseAdvanced,
+  onUpgrade,
   activeCount,
   update,
   close,
@@ -48,6 +50,7 @@ export function SearchFilters({
   locationLabel: string;
   chooseLocation(): void;
   chooseAdvanced(): void;
+  onUpgrade(trigger: UpgradeTrigger): void;
   activeCount: number;
   update: Update;
   close(): void;
@@ -175,30 +178,26 @@ export function SearchFilters({
       <ul aria-label="Filters included with Lite">
         {lockedFacets.map((facet) => (
           <li key={facet}>
-            <a
-              href="/pricing?from=filters"
+            <button
+              type="button"
               className="guest-filters-locked-chip"
-              aria-label={`Unlock ${facet} filter with Lite`}
-              data-pricing-source="search_filters"
-              data-pricing-location="locked_filter"
-              data-pricing-tier="lite"
+              aria-label={`Unlock ${facet} filter`}
+              onClick={() => onUpgrade({ kind: "locked_filter", facet })}
             >
               <Lock aria-hidden="true" />
               {facet}
-            </a>
+            </button>
           </li>
         ))}
       </ul>
-      <a
-        href="/pricing?from=filters"
+      <button
+        type="button"
         className="guest-filters-unlock"
-        data-pricing-source="search_filters"
-        data-pricing-location="locked_filter"
-        data-pricing-tier="lite"
+        onClick={() => onUpgrade({ kind: "filters_unlock" })}
       >
-        Unlock with Lite
+        Unlock filters
         <ArrowRight aria-hidden="true" />
-      </a>
+      </button>
     </div>
   );
 
