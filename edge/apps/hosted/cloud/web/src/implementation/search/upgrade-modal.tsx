@@ -516,17 +516,17 @@ export function UpgradeModal({
             >
               <TabsList
                 aria-label="Billing interval"
-                className="grid w-full grid-cols-2 group-data-horizontal/tabs:h-auto"
+                className="grid w-full grid-cols-2 items-stretch group-data-horizontal/tabs:h-auto"
               >
                 <TabsTrigger
                   value="monthly"
-                  className="h-auto min-h-8 flex-wrap px-2 py-1 text-center text-xs leading-tight whitespace-normal sm:text-sm"
+                  className="h-full min-h-8 flex-wrap px-2 py-1 text-center text-xs leading-tight whitespace-normal"
                 >
                   {`Monthly (${price(tier, "monthly").amount}/mo)`}
                 </TabsTrigger>
                 <TabsTrigger
                   value="annual"
-                  className="h-auto min-h-8 flex-wrap gap-x-1.5 gap-y-0.5 px-2 py-1 text-center text-xs leading-tight whitespace-normal sm:text-sm"
+                  className="h-full min-h-8 flex-wrap gap-x-1.5 gap-y-0.5 px-2 py-1 text-center text-xs leading-tight whitespace-normal"
                 >
                   <span>{`Annual (${price(tier, "annual").amount}/mo)`}</span>
                   {savings > 0 && (

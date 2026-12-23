@@ -579,9 +579,45 @@ const CASES: readonly StateCase[] = [
         throw new Error("Clicking locked filter navigated away from /search");
       }
 
+      const assertDesktopTabsSingleLine = async (label: string) => {
+        const tabError = await page.evaluate((tierLabel) => {
+          const tabs = [
+            ...document.querySelectorAll<HTMLElement>('[data-slot="dialog-content"] [role="tab"]'),
+          ];
+
+          if (tabs.length < 2) return `${tierLabel}: missing billing interval tabs`;
+
+          for (const tab of tabs) {
+            if (tab.scrollWidth > tab.clientWidth + 1) {
+              return `${tierLabel}: desktop tab "${tab.textContent?.trim()}" overflows horizontally`;
+            }
+
+            const box = tab.getBoundingClientRect();
+
+            if (box.height > 36) {
+              return `${tierLabel}: desktop tab "${tab.textContent?.trim()}" wrapped (height=${box.height.toFixed(1)}px)`;
+            }
+          }
+
+          const first = tabs[0]?.getBoundingClientRect();
+          const second = tabs[1]?.getBoundingClientRect();
+
+          if (first && second && Math.abs(first.height - second.height) > 1) {
+            return `${tierLabel}: desktop tabs have unequal height (${first.height.toFixed(1)} vs ${second.height.toFixed(1)})`;
+          }
+
+          return null;
+        }, label);
+
+        if (tabError) throw new Error(tabError);
+      };
+
+      await assertDesktopTabsSingleLine("Full");
+
       // Switch to Lite in-place and back to Full
       await dialog.getByRole("button", { name: /Switch to Lite/u }).click();
       await dialog.getByText("Continue to Lite checkout").waitFor({ state: "visible" });
+      await assertDesktopTabsSingleLine("Lite");
       await dialog.getByRole("button", { name: /Switch to Full/u }).click();
       await dialog.getByText("Continue to Full checkout").waitFor({ state: "visible" });
 
@@ -668,6 +704,14 @@ const CASES: readonly StateCase[] = [
             return `${tierLabel}: billing interval tabs overlap (${first.right} > ${second.left})`;
           }
 
+          if (first && second && Math.abs(first.height - second.height) > 1) {
+            return `${tierLabel}: billing interval tabs have unequal height (${first.height.toFixed(1)} vs ${second.height.toFixed(1)})`;
+          }
+
+          if (first && second && Math.abs(first.top - second.top) > 1) {
+            return `${tierLabel}: billing interval tabs are not top-aligned (${first.top.toFixed(1)} vs ${second.top.toFixed(1)})`;
+          }
+
           return null;
         }, label);
 
@@ -675,6 +719,9 @@ const CASES: readonly StateCase[] = [
       };
 
       await assertTabsFit("Full");
+      await dialog.getByRole("tab", { name: /Monthly/u }).click();
+      await assertTabsFit("Full-Monthly");
+      await dialog.getByRole("tab", { name: /Annual/u }).click();
       await dialog.getByRole("button", { name: /Switch to Lite/u }).click();
       await dialog.getByText("Continue to Lite checkout").waitFor({ state: "visible" });
       await assertTabsFit("Lite");
