@@ -147,7 +147,7 @@ type PlanAction =
 export function planAction(viewer: PricingViewer, tier: Tier, interval: Interval): PlanAction {
   switch (viewer.kind) {
     case "pending":
-      return { kind: "disabled", label: "Checking account..." };
+      return { kind: "disabled", label: "Checking account" };
     case "unavailable":
       return { kind: "disabled", label: "Account unavailable" };
     case "account": {

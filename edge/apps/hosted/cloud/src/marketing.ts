@@ -1803,6 +1803,9 @@ export default Marketing.make(
             requestPath === "/pricing" &&
             resolvedExperiments.assignments.trial_proof_geo_v1 === "geo_proof_trial";
 
+          const rewritePricingFilterContext =
+            requestPath === "/pricing" && url.searchParams.get("from") === "filters";
+
           let pricingGeoProofHtml: string | null = null;
 
           if (rewritePricingGeoProof) {
@@ -1847,6 +1850,7 @@ export default Marketing.make(
             injectExperimentsScript ||
             rewriteContextualAlert ||
             pricingGeoProofHtml ||
+            rewritePricingFilterContext ||
             ebayCampaignId
           ) {
             const rewriter = new HTMLRewriter();
@@ -1865,6 +1869,17 @@ export default Marketing.make(
               rewriter.on('div[data-exp-slot="trial_proof_geo_v1"]', {
                 element(element) {
                   element.replace(renderedProof, { html: true });
+                },
+              });
+            }
+
+            if (rewritePricingFilterContext) {
+              rewriter.on("div[data-pricing-context]", {
+                element(element) {
+                  element.replace(
+                    '<p class="text-ink mt-4 text-sm font-medium text-pretty">Power filters (Make, State, Salvage yard, Color, Sources) unlock with Lite or Full (7-day free trial).</p>',
+                    { html: true },
+                  );
                 },
               });
             }

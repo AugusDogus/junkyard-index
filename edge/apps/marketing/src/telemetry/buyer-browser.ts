@@ -99,8 +99,10 @@ function isSensitiveRoute(pathname: string): boolean {
 function experimentForEvent(event: BuyerEvent): "inline_alert_cta_v1" | "trial_proof_geo_v1" {
   if (
     event.event === "pricing_viewed" ||
-    event.event === "checkout_started" ||
-    event.event === "signup_completed"
+    event.event === "signup_viewed" ||
+    event.event === "signup_completed" ||
+    event.event === "subscribe_viewed" ||
+    event.event === "checkout_started"
   ) {
     return "trial_proof_geo_v1";
   }

@@ -1,12 +1,13 @@
 import { Badge } from "@junkyard-index/marketing/ui/badge";
 import { buttonVariants } from "@junkyard-index/marketing/ui/button";
+import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
 import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { Link, createFileRoute, redirect } from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { Result, Schema } from "effect";
-import { Check } from "lucide-react";
-import { useState } from "react";
+import { Check, LoaderCircle } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
 import {
   BillingOverview as Overview,
@@ -79,7 +80,23 @@ function Subscribe() {
   const { tier, interval } = Route.useSearch();
   const [overview, setOverview] = useState<typeof Overview.Type>(Route.useLoaderData());
   const [accepted, setAccepted] = useState(false);
+  const [consentError, setConsentError] = useState(false);
   const [pending, setPending] = useState(false);
+  const viewedRef = useRef(false);
+
+  useEffect(() => {
+    if (viewedRef.current) return;
+
+    viewedRef.current = true;
+    recordBuyerEvent({
+      event: "subscribe_viewed",
+      properties: {
+        tier,
+        interval,
+        overview,
+      },
+    });
+  }, [interval, overview, tier]);
 
   async function retry() {
     setPending(true);
@@ -106,6 +123,13 @@ function Subscribe() {
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
   async function startCheckout() {
+    if (!accepted) {
+      setConsentError(true);
+      document.querySelector<HTMLElement>('[data-slot="checkbox"]')?.focus();
+
+      return;
+    }
+
     setCheckoutError(null);
     const provider = stripe ? ("stripe" as const) : ("polar" as const);
     recordBuyerEvent({
@@ -165,6 +189,12 @@ function Subscribe() {
   const savings = annualSavingsPercent(tier);
   const fullTrial = tier === "full" && stripe;
 
+  const ctaLabel = fullTrial
+    ? "Start 7-day free trial"
+    : stripe
+      ? "Continue to Stripe checkout"
+      : "Continue to Polar checkout";
+
   return (
     <main className="mx-auto max-w-xl px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
       <h1 className="mb-1.5 text-2xl font-semibold tracking-tight text-balance sm:text-3xl">
@@ -172,8 +202,8 @@ function Subscribe() {
       </h1>
       <p className="text-ink-2 mb-5 text-sm">
         {fullTrial
-          ? "Start your 7-day free trial ($0 today) and review renewal terms before checkout."
-          : "Review your plan and renewal terms before continuing to secure checkout."}
+          ? "$0 today for 7 days. Confirm renewal terms below to continue to Stripe."
+          : "Confirm your plan and renewal terms to continue to secure checkout."}
       </p>
       {checkoutError && (
         <p className="border-destructive/30 bg-destructive/10 text-destructive mb-4 rounded-lg border p-3 text-sm">
@@ -229,11 +259,6 @@ function Subscribe() {
               Change plan
             </a>
           </div>
-          <p className="text-ink-2 mt-1 text-sm">
-            {tier === "lite"
-              ? "Every result, power filters, and unlimited saved searches."
-              : "Every result, power filters, saved searches, and daily arrival alerts."}
-          </p>
           <nav
             aria-label="Billing interval"
             className="bg-muted mt-4 grid grid-cols-2 gap-1 rounded-lg p-1 text-xs sm:text-sm"
@@ -268,23 +293,29 @@ function Subscribe() {
               {savings > 0 && <Badge variant="secondary">{`Save ${savings}%`}</Badge>}
             </Link>
           </nav>
-          <div className="mt-4 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-            <p className="text-3xl font-semibold tracking-tight tabular-nums">
-              ${plan[interval]}
-              <span className="text-ink-2 text-base font-normal">
-                /{interval === "annual" ? "year" : "month"}
-              </span>
-            </p>
-            {interval === "annual" && (
-              <span className="text-ink-2 text-xs tabular-nums">
-                ({price(tier, interval).amount}/mo billed annually)
-              </span>
-            )}
-          </div>
-          {fullTrial && (
-            <p className="text-foreground mt-1.5 text-sm font-medium">
-              $0 due today. Includes a 7-day free trial for first-time subscribers.
-            </p>
+          {fullTrial ? (
+            <div className="mt-4">
+              <p className="text-3xl font-semibold tracking-tight tabular-nums">$0 due today</p>
+              <p className="text-ink-2 mt-1 text-sm tabular-nums">
+                {interval === "annual"
+                  ? `Then $${plan.annual}/year (${price(tier, interval).amount}/mo) after 7-day free trial. Cancel anytime.`
+                  : `Then $${plan.monthly}/month after 7-day free trial. Cancel anytime.`}
+              </p>
+            </div>
+          ) : (
+            <div className="mt-4 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+              <p className="text-3xl font-semibold tracking-tight tabular-nums">
+                ${plan[interval]}
+                <span className="text-ink-2 text-base font-normal">
+                  /{interval === "annual" ? "year" : "month"}
+                </span>
+              </p>
+              {interval === "annual" && (
+                <span className="text-ink-2 text-xs tabular-nums">
+                  ({price(tier, interval).amount}/mo billed annually)
+                </span>
+              )}
+            </div>
           )}
           <ul className="mt-3.5 grid gap-x-4 gap-y-1.5 border-y py-3 text-xs sm:grid-cols-2 sm:text-sm">
             {plan.features.map((feature) => (
@@ -294,58 +325,63 @@ function Subscribe() {
               </li>
             ))}
           </ul>
-          <p className="text-ink-2 mt-3.5 text-xs leading-relaxed sm:text-sm">
+          <p className="text-ink-2 mt-3.5 text-xs leading-relaxed">
             {fullTrial
-              ? "First-time subscribers will not be charged until the 7-day trial ends. Your subscription then renews automatically "
-              : "Your subscription renews automatically "}
-            {interval === "annual" ? "each year" : "each month"} until you cancel.
-            {interval === "annual"
-              ? " That is " + price(tier, interval).amount + " per month."
-              : ""}{" "}
-            You can cancel anytime from Manage Subscription.{" "}
+              ? "First-time subscribers are not charged until day 8. Renews automatically "
+              : "Renews automatically "}
+            {interval === "annual" ? "each year" : "each month"} until canceled in Manage
+            Subscription.{" "}
             {stripe
-              ? "You buy directly from whisp labs LLC. Stripe processes payment. Applicable taxes appear at checkout."
+              ? "Billed by whisp labs LLC via Stripe; applicable taxes appear at checkout."
               : "Polar handles payment, taxes, billing, and payment-related refunds."}
           </p>
-          <label className="bg-muted/50 mt-4 flex cursor-pointer items-start gap-3 rounded-lg border p-3.5 text-xs sm:text-sm">
-            <input
-              type="checkbox"
-              required
+          <div
+            className={
+              "bg-muted/50 mt-4 flex items-start gap-3 rounded-lg border p-3.5 text-xs transition-colors sm:text-sm " +
+              (consentError ? "border-destructive ring-destructive/20 ring-2" : "")
+            }
+          >
+            <Checkbox
+              id="subscribe-renewal-terms"
               checked={accepted}
-              onChange={(e) => setAccepted(e.target.checked)}
-              className="mt-0.5 shrink-0"
+              required
+              aria-invalid={consentError || undefined}
+              className="mt-0.5"
+              onCheckedChange={(checked) => {
+                const next = checked === true;
+                setAccepted(next);
+
+                if (next) setConsentError(false);
+              }}
             />
-            <span>
+            <label htmlFor="subscribe-renewal-terms" className="cursor-pointer leading-relaxed">
               I agree to the{" "}
               <a href="/terms" className="underline underline-offset-4">
                 Terms of Service
               </a>{" "}
-              and acknowledge the{" "}
+              and{" "}
               <a href="/privacy" className="underline underline-offset-4">
                 Privacy Policy
               </a>
-              , including the recurring auto-renewal and cancellation terms above.
-            </span>
-          </label>
+              , including the auto-renewal and cancellation terms above.
+            </label>
+          </div>
+          {consentError && (
+            <p role="alert" className="text-destructive mt-2 text-xs font-medium">
+              Check the box above to confirm renewal terms and continue.
+            </p>
+          )}
           <button
             type="button"
             className={button}
-            disabled={!accepted || pending}
+            disabled={pending}
+            aria-busy={pending}
             onClick={() => void startCheckout()}
           >
-            {pending
-              ? "Starting checkout..."
-              : fullTrial
-                ? "Start 7-day free trial"
-                : stripe
-                  ? "Continue to Stripe checkout"
-                  : "Continue to Polar checkout"}
+            {pending && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
+            <span>{ctaLabel}</span>
+            {pending && <span className="sr-only">Starting checkout</span>}
           </button>
-          {!accepted && !pending && (
-            <p className="text-ink-3 mt-2 text-center text-xs">
-              Check the box above to agree to renewal terms and continue.
-            </p>
-          )}
           {!stripe && (
             <p className="text-ink-3 mt-3 text-center text-xs">
               Your purchase is also subject to the{" "}

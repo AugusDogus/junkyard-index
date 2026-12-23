@@ -532,7 +532,7 @@ test("zero-result /search SSR renders contextual inline alert CTA on byte 1 for 
   expect(affiliateHtml).toContain('rel="noopener noreferrer sponsored"');
 });
 
-test("trial_proof_geo_v1 renders 7-day trial continuity on sign-up on byte 1", async () => {
+test("sign-up preserves accurate 7-day trial and Lite checkout continuity on byte 1", async () => {
   const noApiFetch: DocumentContext["apiFetch"] = async () => {
     throw new Error("Unexpected document API read");
   };
@@ -540,39 +540,47 @@ test("trial_proof_geo_v1 renders 7-day trial continuity on sign-up on byte 1", a
   const fullReturn =
     "/auth/sign-up?returnTo=" + encodeURIComponent("/subscribe?tier=full&interval=annual");
 
-  const treatmentRes = await server.fetch(
-    new Request("https://example.test" + fullReturn, {
-      headers: {
-        "user-agent": "Mozilla/5.0",
-        "x-jyi-experiments": encodeURIComponent(
-          JSON.stringify({
-            inline_alert_cta_v1: "control",
-            trial_proof_geo_v1: "geo_proof_trial",
-          }),
-        ),
-      },
-    }),
-    { context: { apiFetch: noApiFetch } },
-  );
-
-  const treatmentHtml = await treatmentRes.text();
-  expect(treatmentRes.status).toBe(200);
-  expect(treatmentHtml).toContain(
-    "Next: 7-day free trial on Full ($0 today, then $60/yr, cancel anytime)",
-  );
-  expect(treatmentHtml).toContain("Continue to 7-day free trial");
-
-  const controlRes = await server.fetch(
+  const fullRes = await server.fetch(
     new Request("https://example.test" + fullReturn, {
       headers: { "user-agent": "Mozilla/5.0" },
     }),
     { context: { apiFetch: noApiFetch } },
   );
 
-  const controlHtml = await controlRes.text();
-  expect(controlRes.status).toBe(200);
-  expect(controlHtml).toContain("Next: Full plan checkout ($60/yr)");
-  expect(controlHtml).toContain("Create Free Account");
+  const fullHtml = await fullRes.text();
+  expect(fullRes.status).toBe(200);
+  expect(fullHtml).toContain(
+    "Next: 7-day free trial on Full ($0 today, then $60/yr, cancel anytime)",
+  );
+  expect(fullHtml).toContain("Continue to 7-day free trial");
+  expect(fullHtml).toContain('data-slot="checkbox"');
+  expect(fullHtml).not.toContain("Create Free Account");
+
+  const liteReturn =
+    "/auth/sign-up?returnTo=" + encodeURIComponent("/subscribe?tier=lite&interval=annual");
+
+  const liteRes = await server.fetch(
+    new Request("https://example.test" + liteReturn, {
+      headers: { "user-agent": "Mozilla/5.0" },
+    }),
+    { context: { apiFetch: noApiFetch } },
+  );
+
+  const liteHtml = await liteRes.text();
+  expect(liteRes.status).toBe(200);
+  expect(liteHtml).toContain("Next: Lite plan checkout ($30/yr)");
+  expect(liteHtml).toContain("Continue to Lite checkout");
+
+  const freeRes = await server.fetch(
+    new Request("https://example.test/auth/sign-up", {
+      headers: { "user-agent": "Mozilla/5.0" },
+    }),
+    { context: { apiFetch: noApiFetch } },
+  );
+
+  const freeHtml = await freeRes.text();
+  expect(freeRes.status).toBe(200);
+  expect(freeHtml).toContain("Create Free Account");
 });
 
 test("yard-os live, invite, and demo routes SSR cleanly", async () => {
@@ -626,6 +634,7 @@ test("/subscribe renders plan-accurate heading, interval switcher, features, and
   expect(fullHtml).toContain("Start 7-day free trial");
   expect(fullHtml).toContain("$0 due today");
   expect(fullHtml).toContain("Save 29%");
+  expect(fullHtml).toContain('data-slot="checkbox"');
   expect(fullHtml).toContain("New vehicle alerts by email");
   expect(fullHtml).toContain('href="/subscribe?tier=full&amp;interval=monthly"');
   expect(fullHtml).toContain('href="/pricing"');

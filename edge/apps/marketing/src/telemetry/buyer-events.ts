@@ -130,10 +130,35 @@ export const BuyerEvent = Schema.Union([
     }),
   }),
   Schema.Struct({
+    event: Schema.Literal("signup_viewed"),
+    properties: Schema.Struct({
+      has_checkout_intent: Schema.Boolean,
+      tier: Schema.optionalKey(Schema.Literals(["lite", "full"])),
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
     event: Schema.Literal("signup_completed"),
     properties: Schema.Struct({
       method: Schema.Literals(["email", "discord"]),
       has_trial_intent: Schema.Boolean,
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("subscribe_viewed"),
+    properties: Schema.Struct({
+      tier: Schema.Literals(["lite", "full"]),
+      interval: Schema.Literals(["monthly", "annual"]),
+      overview: Schema.Literals([
+        "none",
+        "stripe-checkout",
+        "checkout-paused",
+        "active-lite",
+        "active-full",
+        "needs_attention",
+        "unavailable",
+      ]),
       ...ExperimentMeta,
     }),
   }),

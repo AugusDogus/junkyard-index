@@ -1,3 +1,4 @@
+import { LoaderCircle } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
 import { credentialClient } from "./client.ts";
@@ -78,7 +79,7 @@ export function Recovery({
       <div className="flex flex-col gap-4">
         <p role="status">
           {reset
-            ? "Your password has been reset successfully. Redirecting to sign in..."
+            ? "Your password has been reset. Returning to sign in."
             : "If an account exists with that email, you'll receive a password reset link shortly. Check your inbox and spam folder."}
         </p>
         {!reset && <a href={signin}>Back to sign in</a>}
@@ -111,14 +112,10 @@ export function Recovery({
           </div>
         )}
         {error && <p role="alert">{error}</p>}
-        <button type="submit" className="auth-action">
-          {reset
-            ? busy
-              ? "Resetting..."
-              : "Reset Password"
-            : busy
-              ? "Sending..."
-              : "Send Reset Link"}
+        <button type="submit" className="auth-action" aria-busy={busy}>
+          {busy && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
+          <span>{reset ? "Reset Password" : "Send Reset Link"}</span>
+          {busy && <span className="sr-only">{reset ? "Resetting password" : "Sending link"}</span>}
         </button>
       </fieldset>
       <p className="text-muted-foreground mt-4 text-center text-sm">
