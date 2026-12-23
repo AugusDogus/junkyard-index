@@ -3,7 +3,8 @@ import type { IngestionSource } from "@junkyard-index/inventory/source";
 /**
  * Sources that require IngestionContainer (remote CDP browsers via
  * `playwright-core`, raw sockets via `node:net`, `curl` subprocesses via
- * `node:child_process`, or >4,000-vehicle single-chunk responses requiring
+ * `node:child_process`, per-request residential HTTP proxy egress via Bun
+ * `fetch(url, { proxy })`, or >4,000-vehicle single-chunk responses requiring
  * stateful `batchContinuation` slices). Every other source runs inside the
  * pure-HTTP Cloudflare Worker (`IngestionHttpRunner`) with zero container
  * memory, disk, or vCPU billing.
@@ -26,6 +27,11 @@ const CONTAINER_ONLY_SOURCES: ReadonlySet<IngestionSource> = new Set<IngestionSo
   "citymotors",
   "bigd",
   "michigantruck",
+  "aviation",
+  "calton",
+  "central",
+  "jimsimport",
+  "scotts",
 ]);
 
 export function isWorkerHttpSource(source: IngestionSource): boolean {

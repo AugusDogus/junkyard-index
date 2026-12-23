@@ -3,6 +3,7 @@ import {
   URG_LANE_REQUEST_RETRY,
 } from "./shared-provider-host";
 import { Data, Effect } from "effect";
+import { IngestionProxy } from "./ingestion-proxy";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
 import {
@@ -113,9 +114,9 @@ async function readCentralDocument(
  * its validated pages. */
 export function fetchCentralPage(
   url: string,
-  options: { deferHttp403?: boolean } = {},
+  options: { deferHttp403?: boolean; proxy?: string } = {},
 ) {
-  const { deferHttp403 = false } = options;
+  const { deferHttp403 = false, proxy = IngestionProxy.fromEnv() } = options;
   return Effect.suspend(() => {
     if (
       ![CENTRAL_ROOT, CENTRAL_MAKES].includes(url) &&
@@ -129,6 +130,7 @@ export function fetchCentralPage(
       url,
       receipt: true,
       yard: CENTRAL_YARD.code,
+      proxy,
       context: "Central " + url,
       redirect: "manual",
       headers: { "User-Agent": "Mozilla/5.0", Accept: "text/html" },

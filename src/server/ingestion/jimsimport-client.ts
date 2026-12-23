@@ -3,6 +3,7 @@ import {
   URG_LANE_REQUEST_RETRY,
 } from "./shared-provider-host";
 import { Effect } from "effect";
+import { IngestionProxy } from "./ingestion-proxy";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
 import {
@@ -112,9 +113,9 @@ async function document(
  * hold the lane. */
 export function readJimsimportPage(
   url: string,
-  options: { deferHttp403?: boolean } = {},
+  options: { deferHttp403?: boolean; proxy?: string } = {},
 ) {
-  const { deferHttp403 = false } = options;
+  const { deferHttp403 = false, proxy = IngestionProxy.fromEnv() } = options;
   return Effect.suspend(() => {
     if (
       url !== JIMSIMPORT_OWNER &&
@@ -133,6 +134,7 @@ export function readJimsimportPage(
       url,
       receipt: true,
       yard: JIMSIMPORT_YARD.code,
+      proxy,
       context: "Jim's Import " + url,
       redirect: "manual",
       headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },

@@ -3,6 +3,7 @@ import {
   URG_LANE_REQUEST_RETRY,
 } from "./shared-provider-host";
 import { Data, Effect } from "effect";
+import { IngestionProxy } from "./ingestion-proxy";
 import { fetchProviderBody } from "./provider-http-client";
 import { readProviderRefusalDiagnostics } from "./provider-refusal-diagnostics";
 import {
@@ -104,9 +105,9 @@ async function readAviationDocument(
  * this one. */
 export function fetchAviationPage(
   url: string,
-  options: { deferHttp403?: boolean } = {},
+  options: { deferHttp403?: boolean; proxy?: string } = {},
 ) {
-  const { deferHttp403 = false } = options;
+  const { deferHttp403 = false, proxy = IngestionProxy.fromEnv() } = options;
   return Effect.gen(function* () {
     if (
       ![
@@ -125,6 +126,7 @@ export function fetchAviationPage(
       url,
       receipt: true,
       yard: AVIATION_YARD.code,
+      proxy,
       context: "Aviation " + url,
       method: "GET",
       redirect: "manual",

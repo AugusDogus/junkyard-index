@@ -153,8 +153,11 @@ test("Northwest replays all 36 makes and 334 models through its real client and 
         const url = String(input),
           headers = new Headers(init?.headers);
         requested.push(url);
-        expect(headers.get("User-Agent")).toBe("Mozilla/5.0");
-        expect(headers.get("Accept")).toBe("text/html");
+        expect(headers.get("User-Agent")).toContain("Chrome/142.0.0.0");
+        expect(headers.get("Accept")).toContain("text/html");
+        expect(headers.get("Referer")).toBe(
+          "https://northwestautoparts.com/search-inventory/",
+        );
         expect(init?.redirect).toBe("manual");
         const body = pages.get(url);
         if (body === undefined)

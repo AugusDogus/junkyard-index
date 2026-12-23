@@ -453,17 +453,21 @@ export function streamCitymotorsInventory<E, R>(
     request.pipe(Effect.ensuring(Effect.sleep(CITYMOTORS_REQUEST_GAP_MS)));
   return Effect.scoped(
     Effect.gen(function* () {
-      const transport = yield* DocumentTransport.acquireBrowser(
-        sessions ??
-          DocumentTransport.meteredSourceSessions(
-            "citymotors",
-            yield* Config,
-            yield* Database,
-            "none",
-          ),
-        { fetchAfter: CITYMOTORS_BROWSER_LANDING },
-        CITYMOTORS_BROWSER_REQUEST_TIMEOUT_MS,
-      );
+      const config = yield* Config;
+      const transport =
+        sessions === undefined && config.ingestionProxyUrl
+          ? DocumentTransport.proxiedLazy(config.ingestionProxyUrl)
+          : yield* DocumentTransport.acquireBrowser(
+              sessions ??
+                DocumentTransport.meteredSourceSessions(
+                  "citymotors",
+                  config,
+                  yield* Database,
+                  "none",
+                ),
+              { fetchAfter: CITYMOTORS_BROWSER_LANDING },
+              CITYMOTORS_BROWSER_REQUEST_TIMEOUT_MS,
+            );
       return yield* streamCitymotorsInventoryWithRequestGate(
         options,
         gate,

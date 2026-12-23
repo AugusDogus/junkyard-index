@@ -125,7 +125,7 @@ import {
   type DurableCursorFor,
   type DurableIngestionSource,
 } from "./durable-source";
-import { Database } from "./context";
+import { Config, Database } from "./context";
 import { PersistenceError } from "./errors";
 import { runIngestionEffect } from "./runtime";
 import { TEARAPART_SITE_CONFIG } from "./tap-sites";
@@ -992,14 +992,17 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           ? context.previousCursor
           : await loadUrgiisPublishedCursor(db)
         : null;
-    // Tenants whose `transport` is "browser" share one metered browser
-    // session for the chunk; every other tenant is read natively.
+    // Tenants whose `transport` is "proxy" route through the opt-in
+    // residential proxy (zero browser sessions); "browser" tenants share one
+    // metered browser session; every other tenant is read directly.
     const result = await runIngestionEffect(
       Effect.scoped(
         Effect.gen(function* () {
+          const config = yield* Config;
           const readPage = yield* urgiisPageReader(
             yield* urgiisSessions,
             capture?.document,
+            config.ingestionProxyUrl,
           );
           return yield* streamUrgiisInventory({
             readPage,

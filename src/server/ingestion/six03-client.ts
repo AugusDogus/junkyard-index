@@ -84,7 +84,17 @@ async function readSix03Document(
 ): Promise<string> {
   const response = await transport(url, {
     signal,
-    headers: { "User-Agent": "Mozilla/5.0", Accept: "text/html" },
+    headers: {
+      "User-Agent":
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+      Accept:
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.9",
+      Referer: SIX03_CATALOG,
+      "Sec-Fetch-Dest": "document",
+      "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Site": "same-origin",
+    },
   });
   if (
     response.status !== 200 ||

@@ -336,7 +336,10 @@ test("fetch mode navigates to a new origin once, then uses unredirected same-ori
   expect(calls[0]?.init).toMatchObject({
     redirect: "manual",
     credentials: "same-origin",
-    headers: { Accept: "text/html" },
+    headers: {
+      Accept:
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    },
   });
 });
 

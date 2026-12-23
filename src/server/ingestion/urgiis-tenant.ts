@@ -19,11 +19,17 @@ export interface UrgiisTenant extends UrgiisSite {
   ownerClaims: readonly string[];
   cookie: string | null;
   userAgent?: "firefox";
-  /** "browser": pages are read through the source's metered browser
-   * sessions (`urgiisPageReader`), for a tenant whose Cloudflare refuses the
-   * deployment's native requests. It decides how pages are sent, not what is
-   * read, so it is not part of the tenant's qualification. */
-  transport?: "browser";
+  /**
+   * "proxy": pages are read natively through the opt-in residential HTTP proxy
+   * (`INGESTION_PROXY_URL`, falling back to metered browser sessions when
+   * unset), for a tenant whose Cloudflare refuses datacenter IPs without a JS
+   * challenge.
+   * "browser": pages are read through the source's metered browser sessions
+   * (`urgiisPageReader`), for a tenant whose Cloudflare requires a full browser.
+   * It decides how pages are sent, not what is read, so it is not part of the
+   * tenant's qualification.
+   */
+  transport?: "browser" | "proxy";
   /** Qualified model requests use raw &, while donor links publish and__. */
   modelEncoding?: "literal-ampersand";
   pacingMs: number;

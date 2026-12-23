@@ -2,6 +2,7 @@ import { Effect, Layer, ManagedRuntime } from "effect";
 import { db } from "~/lib/db";
 import { env } from "~/env";
 import { Config, Database } from "./context";
+import { IngestionProxy } from "./ingestion-proxy";
 import { PausedChunkWait } from "./paused-chunk-wait";
 
 export { Config, Database } from "./context";
@@ -11,6 +12,7 @@ const ConfigLive = Layer.succeed(Config, {
   betterStackHeartbeatUrl: env.BETTERSTACK_HEARTBEAT_URL,
   hyperbrowserApiKey: env.HYPERBROWSER_API_KEY,
   kernelApiKey: env.KERNEL_API_KEY,
+  ingestionProxyUrl: IngestionProxy.fromEnv(env),
 });
 
 export const IngestionLayer = Layer.mergeAll(DatabaseLive, ConfigLive);
