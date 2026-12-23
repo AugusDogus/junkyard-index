@@ -1,0 +1,561 @@
+import { formatUsd, type DeliveryPreference } from "@junkyard-index/hosted-cloud-web/bounties";
+import { milesBetween } from "@junkyard-index/inventory/distance";
+import { Effect, Option, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import { liveFormMailConfig } from "../forms/inbox.ts";
+import { sendNightmailEmail } from "../infrastructure/nightmail.ts";
+
+const PULLER_ALERT_RADIUS_MILES = 75;
+const MAX_PULLER_ALERT_RECIPIENTS = 50;
+
+export interface NewBountyAlertTarget {
+  readonly id: string;
+  readonly buyerUserId: string;
+  readonly partName: string;
+  readonly yearMin: number;
+  readonly yearMax: number;
+  readonly make: string;
+  readonly model: string;
+  readonly preferredYard: string | null;
+  readonly destinationZip: string;
+  readonly destinationCity: string | null;
+  readonly destinationState: string | null;
+  readonly destinationLat: number | null;
+  readonly destinationLng: number | null;
+  readonly deliveryPreference: DeliveryPreference;
+  readonly bountyCents: number;
+  readonly platformFeeCents: number;
+  readonly shippingCents: number;
+}
+
+export interface LiveDonorYard {
+  readonly locationName: string;
+  readonly locationCity: string;
+  readonly stateAbbr: string;
+  readonly lat: number | null;
+  readonly lng: number | null;
+  readonly vehicleCount: number;
+}
+
+export interface RegisteredPullerCandidate {
+  readonly userId: string;
+  readonly email: string;
+  readonly displayName: string;
+  readonly stateAbbr: string | null;
+  readonly lat: number | null;
+  readonly lng: number | null;
+  readonly frequentYards: string;
+  readonly canShip: boolean;
+  readonly emailAlertsEnabled: boolean;
+}
+
+interface MatchedPullerYard {
+  readonly locationName: string;
+  readonly locationCity: string;
+  readonly stateAbbr: string;
+  readonly distanceMiles: number | null;
+  readonly vehicleCount: number;
+}
+
+export interface PullerBountyAlertMatch {
+  readonly puller: RegisteredPullerCandidate;
+  readonly matchedYards: readonly MatchedPullerYard[];
+  readonly closestDistanceMiles: number | null;
+  readonly matchedByFavoriteYard: boolean;
+}
+
+export interface PullerAlertEmail {
+  readonly subject: string;
+  readonly text: string;
+  readonly html: string;
+}
+
+export type PullerEmailSender = (params: {
+  readonly to: string;
+  readonly subject: string;
+  readonly text: string;
+  readonly html: string;
+  readonly idempotencyKey: string;
+}) => Effect.Effect<void, unknown>;
+
+function normalizeYardText(value: string): string {
+  return value
+    .trim()
+    .toLocaleLowerCase("en-US")
+    .replace(/[^a-z0-9]+/gu, " ")
+    .trim();
+}
+
+function parseFavoriteYards(raw: string): readonly string[] {
+  return raw
+    .split(/[,;\n]+/u)
+    .map(normalizeYardText)
+    .filter((token) => token.length >= 4);
+}
+
+function yardMatchesFavorite(yardName: string, favorites: readonly string[]): boolean {
+  const normalized = normalizeYardText(yardName);
+
+  if (normalized.length < 4) return false;
+
+  return favorites.some((fav) => normalized.includes(fav) || fav.includes(normalized));
+}
+
+export function matchPullersForBounty(
+  bounty: NewBountyAlertTarget,
+  donorYards: readonly LiveDonorYard[],
+  pullers: readonly RegisteredPullerCandidate[],
+  options?: {
+    readonly radiusMiles?: number;
+    readonly maxRecipients?: number;
+  },
+): readonly PullerBountyAlertMatch[] {
+  const radiusMiles = options?.radiusMiles ?? PULLER_ALERT_RADIUS_MILES;
+  const maxRecipients = options?.maxRecipients ?? MAX_PULLER_ALERT_RECIPIENTS;
+  const destState = bounty.destinationState?.trim().toUpperCase() || null;
+
+  const matches: PullerBountyAlertMatch[] = [];
+
+  for (const puller of pullers) {
+    if (puller.userId === bounty.buyerUserId) continue;
+
+    if (!puller.emailAlertsEnabled) continue;
+
+    if (!puller.email.trim()) continue;
+
+    if (bounty.deliveryPreference === "ship_to_me" && !puller.canShip) continue;
+
+    const pullerState = puller.stateAbbr?.trim().toUpperCase() || null;
+
+    const pullerOrigin =
+      puller.lat !== null && puller.lng !== null ? { lat: puller.lat, lng: puller.lng } : null;
+
+    const favorites = parseFavoriteYards(puller.frequentYards);
+    const matchedYards: MatchedPullerYard[] = [];
+    let matchedByFavoriteYard = false;
+    let closestDistanceMiles: number | null = null;
+
+    for (const yard of donorYards) {
+      const distance =
+        pullerOrigin && yard.lat !== null && yard.lng !== null
+          ? Math.round(milesBetween(pullerOrigin, { lat: yard.lat, lng: yard.lng }))
+          : null;
+
+      const byRadius = distance !== null && distance <= radiusMiles;
+      const byFavorite = yardMatchesFavorite(yard.locationName, favorites);
+      const yardState = yard.stateAbbr.trim().toUpperCase();
+      const byState = Boolean(pullerState && yardState && pullerState === yardState);
+
+      if (byFavorite) matchedByFavoriteYard = true;
+
+      if (byRadius || byFavorite || byState) {
+        if (
+          distance !== null &&
+          (closestDistanceMiles === null || distance < closestDistanceMiles)
+        ) {
+          closestDistanceMiles = distance;
+        }
+
+        matchedYards.push({
+          locationName: yard.locationName,
+          locationCity: yard.locationCity,
+          stateAbbr: yard.stateAbbr,
+          distanceMiles: distance,
+          vehicleCount: yard.vehicleCount,
+        });
+      }
+    }
+
+    const preferredMatch = Boolean(
+      bounty.preferredYard && yardMatchesFavorite(bounty.preferredYard, favorites),
+    );
+
+    if (preferredMatch) matchedByFavoriteYard = true;
+
+    const destDistance =
+      pullerOrigin && bounty.destinationLat !== null && bounty.destinationLng !== null
+        ? Math.round(
+            milesBetween(pullerOrigin, {
+              lat: bounty.destinationLat,
+              lng: bounty.destinationLng,
+            }),
+          )
+        : null;
+
+    const destRadiusMatch = destDistance !== null && destDistance <= radiusMiles;
+
+    const localPickupStateMatch =
+      bounty.deliveryPreference !== "ship_to_me" &&
+      Boolean(pullerState && destState && pullerState === destState);
+
+    if (
+      destDistance !== null &&
+      destRadiusMatch &&
+      (closestDistanceMiles === null || destDistance < closestDistanceMiles)
+    ) {
+      closestDistanceMiles = destDistance;
+    }
+
+    const isLocalPickupOnly = bounty.deliveryPreference === "local_pickup";
+
+    const matchesLocalPickup =
+      destRadiusMatch ||
+      localPickupStateMatch ||
+      preferredMatch ||
+      matchedYards.some(
+        (yard) =>
+          (yard.distanceMiles !== null && yard.distanceMiles <= radiusMiles) ||
+          yardMatchesFavorite(yard.locationName, favorites) ||
+          (destState !== null && yard.stateAbbr.toUpperCase() === destState),
+      );
+
+    const matched = isLocalPickupOnly
+      ? matchesLocalPickup
+      : matchedYards.length > 0 || destRadiusMatch || localPickupStateMatch || preferredMatch;
+
+    if (!matched) continue;
+
+    matchedYards.sort((a, b) => {
+      const aFav = yardMatchesFavorite(a.locationName, favorites) ? 0 : 1;
+      const bFav = yardMatchesFavorite(b.locationName, favorites) ? 0 : 1;
+
+      if (aFav !== bFav) return aFav - bFav;
+
+      const aDist = a.distanceMiles ?? 99999;
+      const bDist = b.distanceMiles ?? 99999;
+
+      if (aDist !== bDist) return aDist - bDist;
+
+      return b.vehicleCount - a.vehicleCount;
+    });
+
+    matches.push({
+      puller,
+      matchedYards: matchedYards.slice(0, 3),
+      closestDistanceMiles,
+      matchedByFavoriteYard,
+    });
+  }
+
+  matches.sort((a, b) => {
+    if (a.matchedByFavoriteYard !== b.matchedByFavoriteYard) {
+      return a.matchedByFavoriteYard ? -1 : 1;
+    }
+
+    const aDist = a.closestDistanceMiles ?? 99999;
+    const bDist = b.closestDistanceMiles ?? 99999;
+
+    if (aDist !== bDist) return aDist - bDist;
+
+    return a.puller.userId.localeCompare(b.puller.userId);
+  });
+
+  return matches.slice(0, maxRecipients);
+}
+
+function escapeHtml(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+export function formatNewBountyPullerAlertEmail(
+  bounty: NewBountyAlertTarget,
+  match: PullerBountyAlertMatch,
+  totalMatchingDonors: number,
+): PullerAlertEmail {
+  const yearLabel =
+    bounty.yearMin === bounty.yearMax
+      ? String(bounty.yearMin)
+      : `${bounty.yearMin}-${bounty.yearMax}`;
+
+  const vehicleLabel = `${yearLabel} ${bounty.make} ${bounty.model}`;
+  const netPayoutCents = Math.max(0, bounty.bountyCents - bounty.platformFeeCents);
+  const netPayoutLabel = formatUsd(netPayoutCents);
+
+  const payoutLine =
+    bounty.shippingCents > 0
+      ? `You earn ${netPayoutLabel} + ${formatUsd(bounty.shippingCents)} shipping (after 15% Junkyard Index fee).`
+      : `You earn ${netPayoutLabel} (after 15% Junkyard Index fee; local pickup or shipping TBD).`;
+
+  const subject = `New part request: ${netPayoutLabel} net for ${vehicleLabel} ${bounty.partName}`;
+  const bountyUrl = `https://junkyardindex.com/bounties?bounty=${bounty.id}`;
+  const manageUrl = "https://junkyardindex.com/bounties?action=become-puller";
+
+  const yardLines = match.matchedYards.map((yard) => {
+    const place = [yard.locationCity, yard.stateAbbr].filter(Boolean).join(", ");
+    const dist = yard.distanceMiles !== null ? `, ${yard.distanceMiles} mi` : "";
+
+    return `${yard.locationName}${place ? ` (${place}${dist})` : ""}`;
+  });
+
+  const donorLine =
+    totalMatchingDonors > 0
+      ? yardLines.length > 0
+        ? `Live matching donors: ${totalMatchingDonors} car${totalMatchingDonors === 1 ? "" : "s"} in yards, including ${yardLines.join("; ")}.`
+        : `Live matching donors: ${totalMatchingDonors} car${totalMatchingDonors === 1 ? "" : "s"} currently indexed in yards.`
+      : `Destination: ${[bounty.destinationCity, bounty.destinationState].filter(Boolean).join(", ") || bounty.destinationZip}.`;
+
+  const lines = [
+    `Hi ${match.puller.displayName},`,
+    "",
+    `A new part request matches your area on Junkyard Index:`,
+    `Part: ${bounty.partName}`,
+    `Vehicle: ${vehicleLabel}`,
+    payoutLine,
+    donorLine,
+    "",
+    `View the request and submit an offer: ${bountyUrl}`,
+    "",
+    `You can pause or update puller alert emails anytime in your puller profile: ${manageUrl}`,
+  ];
+
+  const text = lines.join("\n");
+
+  const html = lines
+    .flatMap((line) => (line.length > 0 ? [`<p>${escapeHtml(line)}</p>`] : []))
+    .join("");
+
+  return { subject, text, html };
+}
+
+const CreatedBountyRow = Schema.Struct({
+  id: Schema.String,
+  buyer_user_id: Schema.String,
+  part_name: Schema.String,
+  year_min: Schema.Int,
+  year_max: Schema.Int,
+  make: Schema.String,
+  model: Schema.String,
+  preferred_yard: Schema.NullOr(Schema.String),
+  destination_zip: Schema.String,
+  destination_city: Schema.NullOr(Schema.String),
+  destination_state: Schema.NullOr(Schema.String),
+  destination_lat: Schema.NullOr(Schema.Number),
+  destination_lng: Schema.NullOr(Schema.Number),
+  delivery_preference: Schema.Literals(["ship_to_me", "local_pickup", "either"]),
+  bounty_cents: Schema.Int,
+  platform_fee_cents: Schema.Int,
+  shipping_cents: Schema.Int,
+});
+
+const LiveDonorYardRow = Schema.Struct({
+  location_name: Schema.String,
+  location_city: Schema.String,
+  state_abbr: Schema.String,
+  lat: Schema.NullOr(Schema.Number),
+  lng: Schema.NullOr(Schema.Number),
+  vehicle_count: Schema.Int,
+});
+
+const PullerCandidateRow = Schema.Struct({
+  user_id: Schema.String,
+  email: Schema.String,
+  display_name: Schema.String,
+  state_abbr: Schema.NullOr(Schema.String),
+  lat: Schema.NullOr(Schema.Number),
+  lng: Schema.NullOr(Schema.Number),
+  frequent_yards: Schema.String,
+  can_ship: Schema.Boolean,
+  email_alerts_enabled: Schema.Boolean,
+});
+
+const findMatchingPullersForBounty = Effect.fnUntraced(function* (bountyId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const [bountyRow] = yield* Schema.decodeUnknownEffect(Schema.Array(CreatedBountyRow))(
+    yield* sql`SELECT
+      id::text AS id,
+      buyer_user_id,
+      part_name,
+      year_min,
+      year_max,
+      make,
+      model,
+      preferred_yard,
+      destination_zip,
+      destination_city,
+      destination_state,
+      destination_lat,
+      destination_lng,
+      delivery_preference,
+      bounty_cents,
+      platform_fee_cents,
+      shipping_cents
+    FROM bounties.bounty
+    WHERE id = ${bountyId}::uuid
+    LIMIT 1`,
+  );
+
+  if (!bountyRow) return null;
+
+  const bounty: NewBountyAlertTarget = {
+    id: bountyRow.id,
+    buyerUserId: bountyRow.buyer_user_id,
+    partName: bountyRow.part_name,
+    yearMin: bountyRow.year_min,
+    yearMax: bountyRow.year_max,
+    make: bountyRow.make,
+    model: bountyRow.model,
+    preferredYard: bountyRow.preferred_yard,
+    destinationZip: bountyRow.destination_zip,
+    destinationCity: bountyRow.destination_city,
+    destinationState: bountyRow.destination_state,
+    destinationLat: bountyRow.destination_lat,
+    destinationLng: bountyRow.destination_lng,
+    deliveryPreference: bountyRow.delivery_preference,
+    bountyCents: bountyRow.bounty_cents,
+    platformFeeCents: bountyRow.platform_fee_cents,
+    shippingCents: bountyRow.shipping_cents,
+  };
+
+  const makeLower = bounty.make.trim().toLocaleLowerCase("en-US");
+  const modelToken = bounty.model.trim().toLocaleLowerCase("en-US").split(/\s+/u)[0] ?? "";
+  const modelPattern = modelToken ? `%${modelToken}%` : "%";
+
+  const [yardRows, pullerRows] = yield* Effect.all(
+    [
+      Schema.decodeUnknownEffect(Schema.Array(LiveDonorYardRow))(
+        yield* sql`SELECT
+          coalesce(card->>'locationName', '') AS location_name,
+          coalesce(card->>'locationCity', '') AS location_city,
+          coalesce(card->>'stateAbbr', '') AS state_abbr,
+          (card #>> '{_geoloc,lat}')::float8 AS lat,
+          (card #>> '{_geoloc,lng}')::float8 AS lng,
+          count(*)::int AS vehicle_count
+        FROM search.vehicle
+        WHERE year BETWEEN ${bounty.yearMin} AND ${bounty.yearMax}
+          AND make_aliases @> ARRAY[${makeLower}]::text[]
+          AND lower(card->>'model') LIKE ${modelPattern}
+          AND (card->>'isMissing')::boolean IS NOT TRUE
+        GROUP BY 1, 2, 3, 4, 5
+        LIMIT 250`,
+      ).pipe(Effect.orElseSucceed(() => [])),
+      Schema.decodeUnknownEffect(Schema.Array(PullerCandidateRow))(
+        yield* sql`SELECT
+          p.user_id,
+          u.email,
+          p.display_name,
+          p.state_abbr,
+          p.lat,
+          p.lng,
+          p.frequent_yards,
+          p.can_ship,
+          coalesce((to_jsonb(p)->>'email_alerts_enabled')::boolean, true) AS email_alerts_enabled
+        FROM bounties.puller_profile p
+        JOIN auth."user" u ON u.id = p.user_id
+        WHERE p.user_id <> ${bounty.buyerUserId}
+          AND coalesce((to_jsonb(p)->>'email_alerts_enabled')::boolean, true) IS TRUE
+          AND u.email IS NOT NULL
+          AND length(trim(u.email)) > 0
+        ORDER BY p.updated_at DESC
+        LIMIT 500`,
+      ).pipe(Effect.orElseSucceed(() => [])),
+    ],
+    { concurrency: "unbounded" },
+  );
+
+  const donorYards: readonly LiveDonorYard[] = yardRows.map((row) => ({
+    locationName: row.location_name,
+    locationCity: row.location_city,
+    stateAbbr: row.state_abbr,
+    lat: row.lat,
+    lng: row.lng,
+    vehicleCount: row.vehicle_count,
+  }));
+
+  const pullers: readonly RegisteredPullerCandidate[] = pullerRows.map((row) => ({
+    userId: row.user_id,
+    email: row.email,
+    displayName: row.display_name,
+    stateAbbr: row.state_abbr,
+    lat: row.lat,
+    lng: row.lng,
+    frequentYards: row.frequent_yards,
+    canShip: row.can_ship,
+    emailAlertsEnabled: row.email_alerts_enabled,
+  }));
+
+  const totalMatchingDonors = donorYards.reduce((sum, yard) => sum + yard.vehicleCount, 0);
+  const matches = matchPullersForBounty(bounty, donorYards, pullers);
+
+  return { bounty, totalMatchingDonors, matches };
+});
+
+export const notifyMatchingPullersForNewBounty = Effect.fnUntraced(function* (
+  bountyId: string,
+  customSender?: PullerEmailSender,
+) {
+  let sender: PullerEmailSender | null = customSender ?? null;
+
+  if (!sender) {
+    const mail = yield* liveFormMailConfig;
+
+    if (Option.isNone(mail)) return { attempted: 0, sent: 0, failed: 0 };
+
+    const mailCfg = mail.value;
+
+    sender = ({ to, subject, text, html, idempotencyKey }) =>
+      sendNightmailEmail({
+        apiKey: mailCfg.nightmailApiKey,
+        baseUrl: mailCfg.baseUrl,
+        from: `Junkyard Index Bounties <${mailCfg.fromEmail}>`,
+        to: [to],
+        subject,
+        text,
+        html,
+        idempotencyKey,
+      });
+  }
+
+  const found = yield* findMatchingPullersForBounty(bountyId).pipe(
+    Effect.catch((error) =>
+      Effect.logError("Failed to find matching pullers for new bounty", {
+        bountyId,
+        error: String(error),
+      }).pipe(Effect.as(null)),
+    ),
+  );
+
+  if (!found || found.matches.length === 0) {
+    return { attempted: 0, sent: 0, failed: 0 };
+  }
+
+  let sent = 0;
+  let failed = 0;
+
+  yield* Effect.forEach(
+    found.matches,
+    (match) => {
+      const email = formatNewBountyPullerAlertEmail(found.bounty, match, found.totalMatchingDonors);
+
+      return sender({
+        to: match.puller.email,
+        subject: email.subject,
+        text: email.text,
+        html: email.html,
+        idempotencyKey: `puller-bounty-alert:${found.bounty.id}:${match.puller.userId}`,
+      }).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            sent += 1;
+          }),
+        ),
+        Effect.catch((error) =>
+          Effect.logError("Failed to send puller alert email for new bounty", {
+            bountyId: found.bounty.id,
+            pullerUserId: match.puller.userId,
+            error: String(error),
+          }).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                failed += 1;
+              }),
+            ),
+          ),
+        ),
+      );
+    },
+    { concurrency: 5 },
+  );
+
+  return { attempted: found.matches.length, sent, failed };
+});

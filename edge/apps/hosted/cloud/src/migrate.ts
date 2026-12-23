@@ -77,6 +77,7 @@ import { addVehicleSpecFilters } from "./migrations/search-vehicle-specs.ts";
 import { createBountyBoard } from "./migrations/bounty-board.ts";
 import { createYardOs } from "./migrations/yard-os.ts";
 import { indexFacetCountYardVehicles } from "./migrations/search-facet-count-yard-index.ts";
+import { addPullerEmailAlerts } from "./migrations/puller-email-alerts.ts";
 
 const migrate = PgMigrator.run({
   loader: PgMigrator.fromRecord({
@@ -141,6 +142,7 @@ const migrate = PgMigrator.run({
     "59_route34_census_baseline": seedRoute34CensusBaseline,
     "60_cfpickandpay_census_baseline": seedCfpickandpayCensusBaseline,
     "61_jandj_census_baseline": seedJandjCensusBaseline,
+    "62_puller_email_alerts": addPullerEmailAlerts,
   }),
 });
 

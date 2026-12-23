@@ -4,6 +4,7 @@ import {
 } from "@junkyard-index/search/saved-search";
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { findNearbyBountiesForSavedSearches } from "../../bounties/nearby.ts";
 import { accountSession } from "../session.ts";
 import { billingOverview } from "../../subscriptions/billing-service.ts";
 import {
@@ -109,8 +110,18 @@ export const readSavedSearches = Effect.fnUntraced(
       { concurrency: "unbounded" },
     );
 
+    const nearbyBounties = yield* findNearbyBountiesForSavedSearches(userId, searches, 3).pipe(
+      Effect.orElseSucceed(() => []),
+    );
+
     return {
-      state: { owner: "candidate", tier, discordReady, searches },
+      state: {
+        owner: "candidate",
+        tier,
+        discordReady,
+        searches,
+        ...(nearbyBounties.length > 0 ? { nearbyBounties } : undefined),
+      },
     } satisfies SavedListResult;
   },
   Effect.catchTag("SavedSearchProblem", (error) => Effect.succeed(domainFailure(error))),

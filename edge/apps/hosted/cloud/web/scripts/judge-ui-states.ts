@@ -169,6 +169,30 @@ const SAVED_READY = {
       discordAlertsEnabled: false,
     },
   ],
+  nearbyBounties: [
+    {
+      id: "b-nearby-1",
+      partName: "Oil pump plate and gears",
+      yearMin: 2006,
+      yearMax: 2006,
+      make: "Subaru",
+      model: "B9 Tribeca",
+      pullerPayoutCents: 8500,
+      shippingCents: 3500,
+      distanceMiles: 14,
+    },
+    {
+      id: "b-nearby-2",
+      partName: "Wheel / Rim",
+      yearMin: 2000,
+      yearMax: 2005,
+      make: "Ford",
+      model: "Mustang",
+      pullerPayoutCents: 8500,
+      shippingCents: 3500,
+      distanceMiles: 29,
+    },
+  ],
 };
 
 const SAVED_EMPTY = {

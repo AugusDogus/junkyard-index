@@ -153,6 +153,7 @@ const PullerProfileRow = Schema.Struct({
   state_abbr: Schema.NullOr(Schema.String),
   frequent_yards: Schema.String,
   can_ship: Schema.Boolean,
+  email_alerts_enabled: Schema.Boolean,
   specialties: Schema.NullOr(Schema.String),
   payout_status: Schema.Literals(["not_started", "pending", "enabled", "restricted"]),
 });
@@ -282,10 +283,18 @@ const readPullerProfile = Effect.fnUntraced(function* (userId: string) {
   const sql = yield* SqlClient.SqlClient;
 
   const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(PullerProfileRow))(
-    yield* sql`SELECT display_name, home_zip, metro_area, state_abbr, frequent_yards,
-        can_ship, specialties, payout_status
-      FROM bounties.puller_profile
-      WHERE user_id = ${userId}`,
+    yield* sql`SELECT
+        p.display_name,
+        p.home_zip,
+        p.metro_area,
+        p.state_abbr,
+        p.frequent_yards,
+        p.can_ship,
+        coalesce((to_jsonb(p)->>'email_alerts_enabled')::boolean, true) AS email_alerts_enabled,
+        p.specialties,
+        p.payout_status
+      FROM bounties.puller_profile p
+      WHERE p.user_id = ${userId}`,
   );
 
   if (!row) return null;
@@ -297,6 +306,7 @@ const readPullerProfile = Effect.fnUntraced(function* (userId: string) {
     stateAbbr: row.state_abbr,
     frequentYards: row.frequent_yards,
     canShip: row.can_ship,
+    emailAlertsEnabled: row.email_alerts_enabled,
     specialties: row.specialties,
     payoutStatus: row.payout_status satisfies PayoutStatus,
   };
@@ -569,13 +579,14 @@ export const mutateBounty = Effect.fnUntraced(function* (
 
   if (command.action === "save_puller_profile") {
     const geo = yield* resolveZip(command.homeZip);
+    const emailAlertsEnabled = command.emailAlertsEnabled ?? true;
 
     yield* sql`INSERT INTO bounties.puller_profile
-      (user_id, display_name, home_zip, metro_area, state_abbr, lat, lng, frequent_yards, can_ship, specialties)
+      (user_id, display_name, home_zip, metro_area, state_abbr, lat, lng, frequent_yards, can_ship, email_alerts_enabled, specialties)
       VALUES (
         ${userId}, ${command.displayName}, ${command.homeZip}, ${command.metroArea},
         ${geo?.stateAbbr ?? null}, ${geo?.lat ?? null}, ${geo?.lng ?? null},
-        ${command.frequentYards}, ${command.canShip}, ${optionalText(command.specialties)}
+        ${command.frequentYards}, ${command.canShip}, ${emailAlertsEnabled}, ${optionalText(command.specialties)}
       )
       ON CONFLICT (user_id) DO UPDATE SET
         display_name = excluded.display_name,
@@ -586,8 +597,30 @@ export const mutateBounty = Effect.fnUntraced(function* (
         lng = excluded.lng,
         frequent_yards = excluded.frequent_yards,
         can_ship = excluded.can_ship,
+        email_alerts_enabled = excluded.email_alerts_enabled,
         specialties = excluded.specialties,
         updated_at = now()`.pipe(
+      Effect.catch(
+        () =>
+          sql`INSERT INTO bounties.puller_profile
+          (user_id, display_name, home_zip, metro_area, state_abbr, lat, lng, frequent_yards, can_ship, specialties)
+          VALUES (
+            ${userId}, ${command.displayName}, ${command.homeZip}, ${command.metroArea},
+            ${geo?.stateAbbr ?? null}, ${geo?.lat ?? null}, ${geo?.lng ?? null},
+            ${command.frequentYards}, ${command.canShip}, ${optionalText(command.specialties)}
+          )
+          ON CONFLICT (user_id) DO UPDATE SET
+            display_name = excluded.display_name,
+            home_zip = excluded.home_zip,
+            metro_area = excluded.metro_area,
+            state_abbr = excluded.state_abbr,
+            lat = excluded.lat,
+            lng = excluded.lng,
+            frequent_yards = excluded.frequent_yards,
+            can_ship = excluded.can_ship,
+            specialties = excluded.specialties,
+            updated_at = now()`,
+      ),
       Effect.mapError(
         () => new BountyProblem({ status: 503, message: "Could not save puller profile." }),
       ),

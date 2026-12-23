@@ -1,4 +1,5 @@
 import { milesBetween } from "@junkyard-index/inventory/distance";
+import type { NearbySavedSearchBounty, SavedSearchRow } from "@junkyard-index/search/saved-search";
 import { Effect, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -236,6 +237,170 @@ export const readRecipientAlertLocation = Effect.fnUntraced(function* (
   }
 
   return null;
+});
+
+const hasDonorInWatchedYardsOrStates = Effect.fnUntraced(function* (
+  bounty: OpenBountyCandidate,
+  yardsLower: readonly string[],
+  statesUpper: readonly string[],
+) {
+  if (yardsLower.length === 0 && statesUpper.length === 0) return false;
+
+  const sql = yield* SqlClient.SqlClient;
+  const makeLower = bounty.make.trim().toLocaleLowerCase("en-US");
+  const modelToken = bounty.model.trim().toLocaleLowerCase("en-US").split(/\s+/u)[0] ?? "";
+  const modelPattern = modelToken ? `%${modelToken}%` : "%";
+
+  const scopeClauses = [];
+
+  if (yardsLower.length > 0) {
+    scopeClauses.push(sql`lower(coalesce(card->>'locationName', '')) IN ${sql.in(yardsLower)}`);
+  }
+
+  if (statesUpper.length > 0) {
+    scopeClauses.push(sql`upper(coalesce(card->>'stateAbbr', '')) IN ${sql.in(statesUpper)}`);
+  }
+
+  const rows = yield* sql`SELECT 1 AS hit
+    FROM search.vehicle
+    WHERE year BETWEEN ${bounty.yearMin} AND ${bounty.yearMax}
+      AND make_aliases @> ARRAY[${makeLower}]::text[]
+      AND lower(card->>'model') LIKE ${modelPattern}
+      AND (card->>'isMissing')::boolean IS NOT TRUE
+      AND (${sql.or(scopeClauses)})
+    LIMIT 1`.pipe(Effect.orElseSucceed(() => []));
+
+  return rows.length > 0;
+});
+
+export const findNearbyBountiesForSavedSearches = Effect.fnUntraced(function* (
+  userId: string,
+  searches: readonly SavedSearchRow[],
+  limit = 3,
+) {
+  const empty: readonly NearbySavedSearchBounty[] = [];
+
+  const openBounties = (yield* readOpenBountyCandidates).filter(
+    (bounty) => bounty.buyerUserId !== userId,
+  );
+
+  if (openBounties.length === 0) return empty;
+
+  const origins: { readonly lat: number; readonly lng: number; readonly radiusMiles: number }[] =
+    [];
+
+  const yardSet = new Set<string>();
+  const stateSet = new Set<string>();
+
+  for (const search of searches) {
+    if (search.filters.near) {
+      origins.push({
+        lat: search.filters.near.lat,
+        lng: search.filters.near.lng,
+        radiusMiles: Math.min(search.filters.near.radiusMiles, 100),
+      });
+    }
+
+    for (const yard of search.filters.salvageYards ?? []) {
+      const cleaned = yard.trim().toLocaleLowerCase("en-US");
+
+      if (cleaned) yardSet.add(cleaned);
+    }
+
+    for (const state of search.filters.states ?? []) {
+      const cleaned = state.trim().toUpperCase();
+
+      if (/^[A-Z]{2}$/u.test(cleaned)) stateSet.add(cleaned);
+    }
+  }
+
+  const sql = yield* SqlClient.SqlClient;
+
+  const [userRow] = yield* Schema.decodeUnknownEffect(Schema.Array(UserLocationRow))(
+    yield* sql`SELECT
+      location_zip_code AS zip,
+      location_lat AS lat,
+      location_lng AS lng
+    FROM auth."user"
+    WHERE id = ${userId}
+    LIMIT 1`,
+  ).pipe(Effect.orElseSucceed(() => []));
+
+  if (
+    userRow &&
+    userRow.lat !== null &&
+    userRow.lng !== null &&
+    Number.isFinite(userRow.lat) &&
+    Number.isFinite(userRow.lng)
+  ) {
+    origins.push({ lat: userRow.lat, lng: userRow.lng, radiusMiles: 60 });
+  }
+
+  const yardsLower = [...yardSet];
+  const statesUpper = [...stateSet];
+
+  if (origins.length === 0 && yardsLower.length === 0 && statesUpper.length === 0) {
+    return empty;
+  }
+
+  const matches: NearbySavedSearchBounty[] = [];
+
+  for (const bounty of openBounties) {
+    let bestDistance: number | null = null;
+    let matched = false;
+
+    for (const origin of origins) {
+      const destMiles =
+        bounty.destinationLat !== null && bounty.destinationLng !== null
+          ? Math.round(
+              milesBetween(origin, { lat: bounty.destinationLat, lng: bounty.destinationLng }),
+            )
+          : null;
+
+      let candidateDist: number | null =
+        destMiles !== null && destMiles <= origin.radiusMiles ? destMiles : null;
+
+      if (candidateDist === null) {
+        candidateDist = yield* closestDonorWithinRadius(bounty, origin, origin.radiusMiles);
+      }
+
+      if (candidateDist !== null) {
+        matched = true;
+
+        if (bestDistance === null || candidateDist < bestDistance) {
+          bestDistance = candidateDist;
+        }
+      }
+    }
+
+    if (!matched && (yardsLower.length > 0 || statesUpper.length > 0)) {
+      matched = yield* hasDonorInWatchedYardsOrStates(bounty, yardsLower, statesUpper);
+    }
+
+    if (matched) {
+      matches.push({
+        id: bounty.id,
+        partName: bounty.partName,
+        yearMin: bounty.yearMin,
+        yearMax: bounty.yearMax,
+        make: bounty.make,
+        model: bounty.model,
+        pullerPayoutCents: bounty.pullerPayoutCents,
+        shippingCents: bounty.shippingCents,
+        distanceMiles: bestDistance,
+      });
+    }
+  }
+
+  matches.sort((a, b) => {
+    if (b.pullerPayoutCents !== a.pullerPayoutCents) {
+      return b.pullerPayoutCents - a.pullerPayoutCents;
+    }
+
+    return (a.distanceMiles ?? 9999) - (b.distanceMiles ?? 9999);
+  });
+
+  return matches.slice(0, limit);
 });
 
 export const nearbyBountiesResponse = Effect.fnUntraced(function* (url: URL) {

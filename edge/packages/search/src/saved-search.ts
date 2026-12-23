@@ -138,6 +138,20 @@ export const SavedSearchRow = Schema.Struct({
 
 export type SavedSearchRow = typeof SavedSearchRow.Type;
 
+export const NearbySavedSearchBounty = Schema.Struct({
+  id: Schema.NonEmptyString,
+  partName: Schema.NonEmptyString,
+  yearMin: Schema.Int,
+  yearMax: Schema.Int,
+  make: Schema.NonEmptyString,
+  model: Schema.NonEmptyString,
+  pullerPayoutCents: Schema.Int,
+  shippingCents: Schema.Int,
+  distanceMiles: Schema.NullOr(Schema.Int),
+});
+
+export type NearbySavedSearchBounty = typeof NearbySavedSearchBounty.Type;
+
 export const SavedSearchState = Schema.Union([
   Schema.Struct({ owner: Schema.Literal("vercel") }),
   Schema.Struct({
@@ -145,6 +159,7 @@ export const SavedSearchState = Schema.Union([
     tier: Schema.Literals(["unconfirmed", "free", "lite", "full"]),
     discordReady: Schema.Boolean,
     searches: Schema.Array(SavedSearchRow),
+    nearbyBounties: optional(Schema.Array(NearbySavedSearchBounty)),
   }),
 ]);
 

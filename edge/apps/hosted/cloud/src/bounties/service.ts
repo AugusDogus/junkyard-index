@@ -35,6 +35,7 @@ import {
   verifyBountyConnectWebhook,
   type BountyStripeConnect,
 } from "./stripe-connect.ts";
+import { notifyMatchingPullersForNewBounty } from "./puller-alerts.ts";
 import {
   type BountyListFilter,
   BountyProblem,
@@ -332,6 +333,17 @@ export const executeBountyCommand = Effect.fnUntraced(function* (
         status: outcome.status,
       },
     }).pipe(Effect.ignore);
+
+    if (command.action === "create_bounty") {
+      yield* notifyMatchingPullersForNewBounty(outcome.id).pipe(
+        Effect.catch((error) =>
+          Effect.logError("Puller alert fan-out failed for new bounty", {
+            bountyId: outcome.id,
+            error: String(error),
+          }),
+        ),
+      );
+    }
 
     if (outcome.notifyUserId && outcome.notifySubject && outcome.notifyText) {
       yield* sendCounterpartyNotification(
