@@ -18,18 +18,32 @@ export class JandjProviderError extends Error {
   }
 }
 
-// 5 s spacing keeps 15-page Worker chunks (~85 s) under Shopify's storefront
-// rate-limit window while finishing the full ~90-page catalog in ~6-8 ticks.
-export const JANDJ_REQUEST_GAP_MS = 5_000;
+// 12 s spacing matches shopify-yard-client.ts so 10-page Worker chunks (~125 s)
+// stay comfortably inside Shopify's storefront rate-limit window without 429s.
+export const JANDJ_REQUEST_GAP_MS = 12_000;
 const JANDJ_REQUEST_TIMEOUT_MS = 25_000;
 const JANDJ_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const JANDJ_USER_AGENT =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
 
 const serial = Effect.runSync(Effect.makeSemaphore(1));
+let nextRequestAt = 0;
 export const jandjRequestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(
-    request.pipe(
-      Effect.ensuring(Effect.sleep(`${JANDJ_REQUEST_GAP_MS} millis`)),
-    ),
+    Effect.gen(function* () {
+      const waitMs = nextRequestAt - Date.now();
+      if (waitMs > 0) yield* Effect.sleep(`${waitMs} millis`);
+      return yield* request.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            nextRequestAt = Math.max(
+              nextRequestAt,
+              Date.now() + JANDJ_REQUEST_GAP_MS,
+            );
+          }),
+        ),
+      );
+    }),
   );
 
 const TRANSIENT_COOLDOWN = {
@@ -64,8 +78,9 @@ async function fetchJandjProductsPage(
     redirect: "manual",
     signal,
     headers: {
-      "User-Agent": "JunkyardIndex/1.0",
+      "User-Agent": JANDJ_USER_AGENT,
       Accept: "application/json",
+      "Accept-Language": "en-US,en;q=0.9",
     },
   });
 
