@@ -6,6 +6,7 @@ import { SqlClient } from "effect/sql";
 
 export interface OpenBountyCandidate {
   readonly id: string;
+  readonly buyerUserId?: string;
   readonly partName: string;
   readonly yearMin: number;
   readonly yearMax: number;
@@ -136,6 +137,7 @@ export function matchOpenBountiesForYard(
 
 const OpenBountyRow = Schema.Struct({
   id: Schema.String,
+  buyer_user_id: Schema.String,
   part_name: Schema.String,
   year_min: Schema.Int,
   year_max: Schema.Int,
@@ -154,6 +156,7 @@ export const readOpenBountyCandidates = Effect.gen(function* () {
   const rows = yield* Schema.decodeUnknownEffect(Schema.Array(OpenBountyRow))(
     yield* sql`SELECT
       id::text AS id,
+      buyer_user_id,
       part_name,
       year_min,
       year_max,
@@ -172,6 +175,7 @@ export const readOpenBountyCandidates = Effect.gen(function* () {
 
   return rows.map((row): OpenBountyCandidate => ({
     id: row.id,
+    buyerUserId: row.buyer_user_id,
     partName: row.part_name,
     yearMin: row.year_min,
     yearMax: row.year_max,

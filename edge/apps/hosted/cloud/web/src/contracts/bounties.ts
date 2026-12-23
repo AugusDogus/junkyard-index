@@ -127,6 +127,7 @@ export const BountyCommand = Schema.Union([
     metroArea: Schema.Trim.check(Schema.isMinLength(2), Schema.isMaxLength(120)),
     frequentYards: Schema.Trim.check(Schema.isMinLength(2), Schema.isMaxLength(500)),
     canShip: Schema.Boolean,
+    emailAlertsEnabled: Schema.optional(Schema.Boolean),
     specialties: optionalShort(500),
   }),
 ]);
@@ -218,6 +219,7 @@ export const PullerProfileSummary = Schema.Struct({
   stateAbbr: Schema.NullOr(Schema.String),
   frequentYards: Schema.String,
   canShip: Schema.Boolean,
+  emailAlertsEnabled: Schema.optionalKey(Schema.Boolean),
   specialties: Schema.NullOr(Schema.String),
   payoutStatus: PayoutStatus,
 });

@@ -552,7 +552,19 @@ function PullerProfileDialog({
   const [frequentYards, setFrequentYards] = useState(initial?.frequentYards ?? "");
   const [specialties, setSpecialties] = useState(initial?.specialties ?? "");
   const [canShip, setCanShip] = useState(initial?.canShip ?? true);
+  const [emailAlertsEnabled, setEmailAlertsEnabled] = useState(initial?.emailAlertsEnabled ?? true);
   const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setDisplayName(initial?.displayName ?? defaultName);
+    setHomeZip(initial?.homeZip ?? "");
+    setMetroArea(initial?.metroArea ?? "");
+    setFrequentYards(initial?.frequentYards ?? "");
+    setSpecialties(initial?.specialties ?? "");
+    setCanShip(initial?.canShip ?? true);
+    setEmailAlertsEnabled(initial?.emailAlertsEnabled ?? true);
+  }, [open, initial, defaultName]);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
@@ -600,6 +612,7 @@ function PullerProfileDialog({
       metroArea,
       frequentYards,
       canShip,
+      emailAlertsEnabled,
       specialties: specialties.trim() || undefined,
     });
 
@@ -721,6 +734,18 @@ function PullerProfileDialog({
                 onCheckedChange={(checked) => setCanShip(checked === true)}
               />
               <span>I can pack and ship pulled parts with tracking</span>
+            </label>
+
+            <label
+              htmlFor="pp-email-alerts"
+              className="flex cursor-pointer items-center gap-2.5 text-sm select-none"
+            >
+              <Checkbox
+                id="pp-email-alerts"
+                checked={emailAlertsEnabled}
+                onCheckedChange={(checked) => setEmailAlertsEnabled(checked === true)}
+              />
+              <span>Email me when new requests match my yards</span>
             </label>
 
             {statusNote && <div className="bounty-alert bounty-alert-ok">{statusNote}</div>}
