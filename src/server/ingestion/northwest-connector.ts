@@ -118,6 +118,10 @@ const closed = (state: NorthwestProgress) =>
 /** The longest a page after a turn's first can take: the URG gap before it,
  * its 20-second request deadline and the 1.6-second gate after it. */
 const NORTHWEST_PAGE_MS = 3_500 + 20_000 + 1_600;
+/** Remaining chunk work headroom required before starting another page inside
+ * the 3-minute hard deadline (~120 s soft budget so slow browser chunks pause
+ * with validated progress instead of timing out at 180 s). */
+const NORTHWEST_WORK_RESERVE_MS = 60_000;
 function advance(state: NorthwestProgress, raw: string): NorthwestProgress {
   const next = { ...state, requests: state.requests + 1 };
   switch (state.phase) {
@@ -250,10 +254,12 @@ export function streamNorthwestInventoryWithRequestGate<E, R>(
             operation: "request ceiling",
             cause: "1600 native GET limit reached; preserve prior inventory",
           });
-        // A later page starts only if it can end by the chunk's turn horizon.
+        // A later page starts only if it fits both the turn horizon and the
+        // chunk's 3-minute work deadline with completion headroom.
         if (
           summary.pagesProcessed > 0 &&
-          !(yield* ProviderChunkClock.fits(NORTHWEST_PAGE_MS))
+          (!(yield* ProviderChunkClock.fits(NORTHWEST_PAGE_MS)) ||
+            !(yield* ProviderChunkClock.workFits(NORTHWEST_WORK_RESERVE_MS)))
         )
           break;
         const url = yield* attempt("next control", () => nextUrl(current));

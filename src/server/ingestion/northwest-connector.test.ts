@@ -1,16 +1,19 @@
 import { afterEach, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Either, Fiber, TestClock, TestContext } from "effect";
 import {
   streamNorthwestInventoryWithRequestGate,
   type NorthwestStreamResult,
 } from "./northwest-connector";
+import { NorthwestProviderError } from "./northwest-client";
 import { NorthwestCursor } from "./northwest-cursor";
+import type { LazyDocumentTransport } from "./document-transport";
 import {
   NORTHWEST_MAKES,
   NORTHWEST_ORIGIN,
   NORTHWEST_ROOT,
 } from "./northwest-yard-metadata";
 import {
+  durableSourceChunkProgressError,
   isDurableSourceCursorTerminal,
   parseDurableSourceCursor,
   serializeDurableSourceCursor,
@@ -111,4 +114,102 @@ test("Northwest cold crawl ends on a terminal census cursor and its first checkp
   expect(midWire).not.toBeNull();
   expect(midWire).not.toBe(wire);
   expect(isDurableSourceCursorTerminal("northwest", midWire)).toBe(false);
+});
+
+async function runWithTestClock<A, E>(effect: Effect.Effect<A, E>) {
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(Effect.either(effect));
+      while (fiber.unsafePoll() === null) {
+        yield* TestClock.adjust("1 second");
+      }
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+}
+
+test("Northwest pauses with validated checkpoint when chunk work exceeds soft budget after >= 1 page", async () => {
+  transport();
+  let opened = false;
+  const slowBrowser: LazyDocumentTransport = {
+    lease: Effect.void,
+    open: Effect.suspend(() => {
+      if (opened) {
+        return Effect.succeed((url, init) =>
+          fetch(url, {
+            method: "GET",
+            redirect: "manual",
+            signal: init.signal,
+            headers: { ...init.headers },
+          }),
+        );
+      }
+      opened = true;
+      return Effect.sleep("75 seconds").pipe(
+        Effect.as(
+          (
+            url: string,
+            init: {
+              signal: AbortSignal;
+              headers: Readonly<Record<string, string>>;
+            },
+          ) =>
+            fetch(url, {
+              method: "GET",
+              redirect: "manual",
+              signal: init.signal,
+              headers: { ...init.headers },
+            }),
+        ),
+      );
+    }),
+  };
+  const slowGate = <A, E, R>(request: Effect.Effect<A, E, R>) =>
+    request.pipe(Effect.ensuring(Effect.sleep("25 seconds")));
+
+  const outcome = await runWithTestClock(
+    streamNorthwestInventoryWithRequestGate(
+      {
+        startCursor: NorthwestCursor.initial,
+        maxPages: 8,
+        onBatch: () => Effect.void,
+      },
+      slowGate,
+      slowBrowser,
+    ),
+  );
+  if (Either.isLeft(outcome)) throw outcome.left;
+  expect(outcome.right.status).toBe("paused");
+  expect(outcome.right.pagesProcessed).toBe(2);
+  expect(outcome.right.cursor.phase).toBe("makes");
+  expect(
+    durableSourceChunkProgressError(NorthwestCursor.initial, outcome.right),
+  ).toBeNull();
+});
+
+test("Northwest zero-progress hang still triggers the three-minute hard chunk deadline", async () => {
+  transport();
+  const hungBrowser: LazyDocumentTransport = {
+    lease: Effect.void,
+    open: Effect.sleep("4 minutes").pipe(
+      Effect.andThen(Effect.dieMessage("should have timed out")),
+    ),
+  };
+
+  const outcome = await runWithTestClock(
+    streamNorthwestInventoryWithRequestGate(
+      {
+        startCursor: NorthwestCursor.initial,
+        maxPages: 8,
+        onBatch: () => Effect.void,
+      },
+      gate,
+      hungBrowser,
+    ),
+  );
+  expect(Either.isLeft(outcome)).toBe(true);
+  if (Either.isLeft(outcome)) {
+    expect(outcome.left).toBeInstanceOf(NorthwestProviderError);
+    expect(outcome.left.message).toContain("Three-minute limit exceeded");
+  }
 });
