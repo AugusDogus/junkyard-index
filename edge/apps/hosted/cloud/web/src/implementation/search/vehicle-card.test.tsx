@@ -34,15 +34,16 @@ function makeCard(overrides: Partial<SearchCard> = {}): SearchCard {
   };
 }
 
-test("direct-inventory cards render an inline Copy VIN button next to the VIN and clean 2-row actions", () => {
+test("direct-inventory cards render the VIN text itself as a copy button and keep clean 2-row actions", () => {
   const html = renderToStaticMarkup(
     <VehicleCard card={makeCard()} priority={false} origin={null} />,
   );
 
   expect(html).toContain('class="guest-vin"');
-  expect(html).toContain('class="guest-vin-value">1GKS2EEF8BR388272</span>');
-  expect(html).toContain('class="guest-vin-copy"');
-  expect(html).toContain('aria-label="Copy VIN"');
+  expect(html).toContain(
+    '<button type="button" class="guest-vin-copy" aria-label="Copy VIN 1GKS2EEF8BR388272" title="Click to copy VIN">1GKS2EEF8BR388272</button>',
+  );
+  expect(html).not.toContain("guest-vin-value");
   expect(html).toContain("View inventory");
   expect(html).toContain("Request pull bounty");
   expect(html).not.toContain("<details");
@@ -50,7 +51,7 @@ test("direct-inventory cards render an inline Copy VIN button next to the VIN an
   expect(html).not.toContain(">Copy VIN<");
 });
 
-test("manual-search cards replace the details block and full-width Copy VIN button with inline VIN copy and an info popover trigger", () => {
+test("manual-search cards replace the details block and full-width Copy VIN button with click-to-copy VIN and an info popover trigger", () => {
   const html = renderToStaticMarkup(
     <VehicleCard
       card={makeCard({
@@ -68,8 +69,10 @@ test("manual-search cards replace the details block and full-width Copy VIN butt
     />,
   );
 
-  expect(html).toContain('class="guest-vin-value">1FADP3F29FL123456</span>');
-  expect(html).toContain('class="guest-vin-copy"');
+  expect(html).toContain(
+    '<button type="button" class="guest-vin-copy" aria-label="Copy VIN 1FADP3F29FL123456" title="Click to copy VIN">1FADP3F29FL123456</button>',
+  );
+  expect(html).not.toContain("guest-vin-value");
   expect(html).toContain("Search provider inventory");
   expect(html).toContain('class="guest-destination-info-btn"');
   expect(html).toContain('aria-label="How to find this vehicle"');
@@ -80,7 +83,7 @@ test("manual-search cards replace the details block and full-width Copy VIN butt
   expect(html).not.toContain("Search the inventory table by VIN");
 });
 
-test("unavailable destination cards keep uniform 2-row actions with the info popover trigger", () => {
+test("unavailable destination cards keep uniform 2-row actions with click-to-copy VIN and the info popover trigger", () => {
   const html = renderToStaticMarkup(
     <VehicleCard
       card={makeCard({
@@ -93,14 +96,14 @@ test("unavailable destination cards keep uniform 2-row actions with the info pop
     />,
   );
 
-  expect(html).toContain('class="guest-vin-copy"');
+  expect(html).toContain('aria-label="Copy VIN 1GKS2EEF8BR388272"');
   expect(html).toContain("Provider link unavailable");
   expect(html).toContain('aria-label="How to find this vehicle"');
   expect(html).toContain("Request pull bounty");
   expect(html).not.toContain("<details");
 });
 
-test("cards without a VIN omit the inline Copy VIN button", () => {
+test("cards without a VIN render plain N/A without a copy button", () => {
   const html = renderToStaticMarkup(
     <VehicleCard card={makeCard({ vin: "   " })} priority={false} origin={null} />,
   );
