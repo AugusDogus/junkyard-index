@@ -86,6 +86,8 @@ function validateCompletion(
   }
 }
 
+export const CHESTERFIELD_CHUNK_CONCURRENCY = 4;
+
 export function streamChesterfieldInventoryWithRequestGate<E, R>(
   options: ChesterfieldOptions<E, R>,
   gate: ProviderRequestGate,
@@ -211,250 +213,341 @@ export function streamChesterfieldInventoryWithRequestGate<E, R>(
 
       while (cursor.phase !== "complete" && pagesProcessed < maxPages) {
         if (cursor.phase === "directories") {
-          const make = cursor.makes[cursor.index];
-          if (!make)
+          const remaining = cursor.makes.length - cursor.index;
+          const batchSize = Math.min(
+            CHESTERFIELD_CHUNK_CONCURRENCY,
+            remaining,
+            maxPages - pagesProcessed,
+          );
+          const batchMakes = cursor.makes.slice(
+            cursor.index,
+            cursor.index + batchSize,
+          );
+          if (batchMakes.length !== batchSize)
             return yield* failure(
               "model directory",
               "Checkpoint has no current make",
             );
-          const models = yield* session.directory(make.id);
-          const queries = [
-            ...cursor.queries,
-            ...models.map((model) => ({ makeId: make.id, modelId: model.id })),
-          ];
-          if (cursor.index + 1 === cursor.makes.length) {
-            if (!queries.length)
-              return yield* failure(
-                "model directories",
-                "Native model directories were all empty",
+          const fetchedBatch = yield* Effect.forEach(
+            batchMakes,
+            (make) =>
+              Effect.either(session.directory(make.id)).pipe(
+                Effect.map((result) => ({ make, result })),
+              ),
+            { concurrency: CHESTERFIELD_CHUNK_CONCURRENCY },
+          );
+          let nextCursor = cursor;
+          let pausedOnDeferral = false;
+          for (const item of fetchedBatch) {
+            if (item.result._tag === "Left") {
+              cursor = nextCursor;
+              const deferred = yield* Effect.fail(item.result.left).pipe(
+                ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
               );
-            cursor = {
-              source: "chesterfield",
-              phase: "inventory",
-              lower: cursor.lower,
-              upper: cursor.upper,
-              makes: cursor.makes,
-              controls: cursor.controls,
+              if (Option.isNone(deferred)) {
+                pausedOnDeferral = true;
+                break;
+              }
+              return deferred.value;
+            }
+            const queries = [
+              ...nextCursor.queries,
+              ...item.result.right.map((model) => ({
+                makeId: item.make.id,
+                modelId: model.id,
+              })),
+            ];
+            if (nextCursor.index + 1 === nextCursor.makes.length) {
+              if (!queries.length)
+                return yield* failure(
+                  "model directories",
+                  "Native model directories were all empty",
+                );
+              cursor = {
+                source: "chesterfield",
+                phase: "inventory",
+                lower: nextCursor.lower,
+                upper: nextCursor.upper,
+                makes: nextCursor.makes,
+                controls: nextCursor.controls,
+                queries,
+                queryIndex: 0,
+                rowIndex: 0,
+                pageHash: null,
+                seen: [],
+              };
+              break;
+            }
+            nextCursor = {
+              ...nextCursor,
+              index: nextCursor.index + 1,
               queries,
-              queryIndex: 0,
-              rowIndex: 0,
-              pageHash: null,
-              seen: [],
             };
-          } else cursor = { ...cursor, index: cursor.index + 1, queries };
+          }
+          if (pausedOnDeferral) break;
+          if (cursor.phase === "directories") cursor = nextCursor;
           continue;
         }
         if (cursor.phase !== "inventory")
           return yield* failure("checkpoint", "Unexpected traversal phase");
-        const query = cursor.queries[cursor.queryIndex];
-        if (!query)
+        const remainingQueries = cursor.queries.length - cursor.queryIndex;
+        const searchBatchSize =
+          cursor.rowIndex === 0
+            ? Math.min(
+                CHESTERFIELD_CHUNK_CONCURRENCY,
+                remainingQueries,
+                Math.max(1, Math.floor((maxPages - pagesProcessed) / 6)),
+              )
+            : 1;
+        const batchQueries = cursor.queries.slice(
+          cursor.queryIndex,
+          cursor.queryIndex + searchBatchSize,
+        );
+        if (batchQueries.length !== searchBatchSize)
           return yield* failure(
             "search",
             "Checkpoint has no current native query",
           );
-        const records = yield* session.search(query);
-        const pageHash = chesterfieldPageHash(records);
-        if (
-          cursor.rowIndex > records.length ||
-          (cursor.pageHash !== null && cursor.pageHash !== pageHash)
-        )
-          return yield* failure(
-            "row recovery",
-            "Search page changed after its donor checkpoint; inspect the source and restart the crawl instead of skipping changed rows",
-          );
-        const seen = [...cursor.seen];
-        for (const previous of records.slice(0, cursor.rowIndex)) {
+        const [singleQuery] = batchQueries;
+        const fetchedSearches =
+          batchQueries.length === 1 && singleQuery !== undefined
+            ? [
+                {
+                  query: singleQuery,
+                  result: yield* Effect.either(session.search(singleQuery)),
+                },
+              ]
+            : yield* Effect.forEach(
+                batchQueries,
+                (query) =>
+                  Effect.either(session.search(query)).pipe(
+                    Effect.map((result) => ({ query, result })),
+                  ),
+                { concurrency: CHESTERFIELD_CHUNK_CONCURRENCY },
+              );
+        let pausedChunk = false;
+        for (const fetched of fetchedSearches) {
+          if (cursor.phase !== "inventory") break;
+          if (fetched.result._tag === "Left") {
+            const deferred = yield* Effect.fail(fetched.result.left).pipe(
+              ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
+            );
+            if (Option.isNone(deferred)) {
+              pausedChunk = true;
+              break;
+            }
+            return deferred.value;
+          }
+          const records = fetched.result.right;
+          const pageHash = chesterfieldPageHash(records);
           if (
-            !seen.some(
-              (entry) =>
-                chesterfieldDonorKey(entry) ===
-                  chesterfieldDonorKey(previous) &&
-                entry.description === chesterfieldDescription(previous),
-            )
+            cursor.rowIndex > records.length ||
+            (cursor.pageHash !== null && cursor.pageHash !== pageHash)
           )
             return yield* failure(
               "row recovery",
-              "Checkpoint lacks ownership evidence for a previously processed row; retain prior inventory and restart the crawl",
+              "Search page changed after its donor checkpoint; inspect the source and restart the crawl instead of skipping changed rows",
             );
-        }
-        // Decide each repeated VIN's kept listing from the whole page before
-        // emitting any row. Every resume refetches and hash-checks the page,
-        // so the decision holds across chunk boundaries.
-        const vins = records.map((record) => {
-          const result = ChesterfieldDonor.parse(record);
-          return result.status === "available" ? result.donor.vin : result.vin;
-        });
-        const kept = new Map<string, number>();
-        for (const [index, record] of records.entries()) {
-          const vin = vins[index];
-          if (!vin) continue;
-          const current = records[kept.get(vin) ?? -1];
-          if (!current || ChesterfieldDonor.keeps(record, current))
-            kept.set(vin, index);
-        }
-        let index = cursor.rowIndex;
-        for (; index < records.length; index++) {
-          const record = records[index];
-          if (!record)
-            return yield* failure("donor", "Native search row disappeared");
-          const yard = chesterfieldYardName(record.yard);
-          const owner = yard ? CHESTERFIELD_YARDS[yard] : null;
-          if (!owner || !/^\d{12}$/.test(record.stock))
-            return yield* failure(
-              "donor identity",
-              "Native row has an unidentified yard or stock; do not omit it from quality accounting",
-            );
-          const key = chesterfieldDonorKey(record);
-          const previous = seen.find(
-            (entry) => chesterfieldDonorKey(entry) === key,
-          );
-          const description = chesterfieldDescription(record);
-          if (previous) {
-            if (previous.description !== description)
+          const seen: ChesterfieldSeen[] = [...cursor.seen];
+          for (const previous of records.slice(0, cursor.rowIndex)) {
+            if (
+              !seen.some(
+                (entry) =>
+                  chesterfieldDonorKey(entry) ===
+                    chesterfieldDonorKey(previous) &&
+                  entry.description === chesterfieldDescription(previous),
+              )
+            )
               return yield* failure(
-                "donor ownership",
-                "Repeated donor descriptions disagree for " + key,
+                "row recovery",
+                "Checkpoint lacks ownership evidence for a previously processed row; retain prior inventory and restart the crawl",
               );
-            accounting.duplicateVehicles++;
-          } else {
-            const result = ChesterfieldDonor.parse(record);
-            const vin =
-              result.status === "available" ? result.donor.vin : result.vin;
-            let entry: ChesterfieldSeen;
-            const evidence = {
-              yard: owner.code,
-              stock: record.stock,
-              identity: chesterfieldIdentity(record),
-              description,
-            };
-            // A listing kept on this page can still meet its VIN from an
-            // earlier search. That listing is already staged, and staging
-            // keeps the first listing of a VIN, so the earlier one stays.
-            const published = vin
-              ? seen.find(
-                  (entry) => entry.vin === vin && entry.status !== "duplicate",
-                )
-              : undefined;
-            if (vin && (kept.get(vin) !== index || published)) {
-              entry = { ...evidence, status: "duplicate", vin };
-              accounting.duplicateVehicles++;
-              if (published && kept.get(vin) === index)
-                earlierSearchDuplicates.push(
-                  `${vin} (${key} after ${chesterfieldDonorKey(published)})`,
-                );
-            } else if (result.status === "incomplete") {
-              entry = { ...evidence, status: "incomplete", vin };
-              accounting.recordsRejected++;
-              if (vin) observedVins.push(vin);
-            } else {
-              // Four possible photo hops must fit before starting this donor.
-              // No signed URL or session state is persisted to cross a chunk boundary.
-              if (
-                result.donor.photoUrl !== null &&
-                pagesProcessed + 4 > maxPages
-              )
-                break;
-              if (
-                result.donor.blobIdentity !== null &&
-                seen.some(
-                  (item) =>
-                    item.status === "available" &&
-                    item.blobIdentity === result.donor.blobIdentity,
-                )
-              )
-                return yield* failure(
-                  "photo ownership",
-                  "Different donors reuse a native photo identity",
-                );
-              let photoHash: string | null = null;
-              if (result.donor.photoUrl !== null) {
-                const preserved = yield* preserveChesterfieldPhoto(
-                  result.donor.photoUrl,
-                  options.photoStore,
-                  countedGate,
-                  owner.code,
-                  record.stock,
-                ).pipe(
-                  Effect.catchTag("ChesterfieldPhotoUnavailable", (cause) =>
-                    Effect.sync(() => {
-                      unavailablePhotos.push(`${key} (${cause.detail})`);
-                      return null;
-                    }),
-                  ),
-                  ProviderChunkClock.wrapFailure((cause) =>
-                    failure("photo preservation " + key, cause),
-                  ),
-                  ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
-                );
-                if (Option.isNone(preserved)) break;
-                photoHash = preserved.value;
-              }
-              if (
-                photoHash !== null &&
-                seen.some(
-                  (item) =>
-                    item.status === "available" && item.photoHash === photoHash,
-                )
-              )
-                return yield* failure(
-                  "photo ownership",
-                  "Different donors reuse identical photo content",
-                );
-              entry =
-                photoHash !== null && result.donor.blobIdentity !== null
-                  ? {
-                      ...evidence,
-                      status: "available",
-                      vin: result.donor.vin,
-                      photoHash,
-                      blobIdentity: result.donor.blobIdentity,
-                    }
-                  : {
-                      ...evidence,
-                      status: "available",
-                      vin: result.donor.vin,
-                      photoHash: null,
-                      blobIdentity: null,
-                    };
-              yield* options.onBatch([
-                transformChesterfieldDonor(
-                  photoHash === null
-                    ? { ...result.donor, photoUrl: null, blobIdentity: null }
-                    : result.donor,
-                  photoHash,
-                  appOrigin,
-                ),
-              ]);
-              count++;
-            }
-            seen.push(entry);
           }
-          accounting.recordsProcessed++;
-        }
-        if (index < records.length) {
-          cursor = {
-            ...cursor,
-            seen,
-            rowIndex: index,
-            pageHash: index === 0 ? null : pageHash,
-          };
-          break;
-        }
-        if (cursor.queryIndex + 1 === cursor.queries.length) {
-          const completed = { ...cursor, seen };
-          yield* ingestionValidation({
-            try: () => validateCompletion(completed),
-            catch: (cause) => failure("catalog completion", cause),
+          // Decide each repeated VIN's kept listing from the whole page before
+          // emitting any row. Every resume refetches and hash-checks the page,
+          // so the decision holds across chunk boundaries.
+          const vins = records.map((record) => {
+            const result = ChesterfieldDonor.parse(record);
+            return result.status === "available"
+              ? result.donor.vin
+              : result.vin;
           });
-          cursor = { source: "chesterfield", phase: "complete" };
-        } else
-          cursor = {
-            ...cursor,
-            seen,
-            queryIndex: cursor.queryIndex + 1,
-            rowIndex: 0,
-            pageHash: null,
-          };
+          const kept = new Map<string, number>();
+          for (const [index, record] of records.entries()) {
+            const vin = vins[index];
+            if (!vin) continue;
+            const current = records[kept.get(vin) ?? -1];
+            if (!current || ChesterfieldDonor.keeps(record, current))
+              kept.set(vin, index);
+          }
+          let index = cursor.rowIndex;
+          for (; index < records.length; index++) {
+            const record = records[index];
+            if (!record)
+              return yield* failure("donor", "Native search row disappeared");
+            const yard = chesterfieldYardName(record.yard);
+            const owner = yard ? CHESTERFIELD_YARDS[yard] : null;
+            if (!owner || !/^\d{12}$/.test(record.stock))
+              return yield* failure(
+                "donor identity",
+                "Native row has an unidentified yard or stock; do not omit it from quality accounting",
+              );
+            const key = chesterfieldDonorKey(record);
+            const previous = seen.find(
+              (entry) => chesterfieldDonorKey(entry) === key,
+            );
+            const description = chesterfieldDescription(record);
+            if (previous) {
+              if (previous.description !== description)
+                return yield* failure(
+                  "donor ownership",
+                  "Repeated donor descriptions disagree for " + key,
+                );
+              accounting.duplicateVehicles++;
+            } else {
+              const result = ChesterfieldDonor.parse(record);
+              const vin =
+                result.status === "available" ? result.donor.vin : result.vin;
+              let entry: ChesterfieldSeen;
+              const evidence = {
+                yard: owner.code,
+                stock: record.stock,
+                identity: chesterfieldIdentity(record),
+                description,
+              };
+              // A listing kept on this page can still meet its VIN from an
+              // earlier search. That listing is already staged, and staging
+              // keeps the first listing of a VIN, so the earlier one stays.
+              const published = vin
+                ? seen.find(
+                    (entry) =>
+                      entry.vin === vin && entry.status !== "duplicate",
+                  )
+                : undefined;
+              if (vin && (kept.get(vin) !== index || published)) {
+                entry = { ...evidence, status: "duplicate", vin };
+                accounting.duplicateVehicles++;
+                if (published && kept.get(vin) === index)
+                  earlierSearchDuplicates.push(
+                    `${vin} (${key} after ${chesterfieldDonorKey(published)})`,
+                  );
+              } else if (result.status === "incomplete") {
+                entry = { ...evidence, status: "incomplete", vin };
+                accounting.recordsRejected++;
+                if (vin) observedVins.push(vin);
+              } else {
+                // Four possible photo hops must fit before starting this donor.
+                // No signed URL or session state is persisted to cross a chunk boundary.
+                if (
+                  result.donor.photoUrl !== null &&
+                  pagesProcessed + 4 > maxPages
+                )
+                  break;
+                if (
+                  result.donor.blobIdentity !== null &&
+                  seen.some(
+                    (item) =>
+                      item.status === "available" &&
+                      item.blobIdentity === result.donor.blobIdentity,
+                  )
+                )
+                  return yield* failure(
+                    "photo ownership",
+                    "Different donors reuse a native photo identity",
+                  );
+                let photoHash: string | null = null;
+                if (result.donor.photoUrl !== null) {
+                  const preserved = yield* preserveChesterfieldPhoto(
+                    result.donor.photoUrl,
+                    options.photoStore,
+                    countedGate,
+                    owner.code,
+                    record.stock,
+                  ).pipe(
+                    Effect.catchTag("ChesterfieldPhotoUnavailable", (cause) =>
+                      Effect.sync(() => {
+                        unavailablePhotos.push(`${key} (${cause.detail})`);
+                        return null;
+                      }),
+                    ),
+                    ProviderChunkClock.wrapFailure((cause) =>
+                      failure("photo preservation " + key, cause),
+                    ),
+                    ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
+                  );
+                  if (Option.isNone(preserved)) break;
+                  photoHash = preserved.value;
+                }
+                if (
+                  photoHash !== null &&
+                  seen.some(
+                    (item) =>
+                      item.status === "available" &&
+                      item.photoHash === photoHash,
+                  )
+                )
+                  return yield* failure(
+                    "photo ownership",
+                    "Different donors reuse identical photo content",
+                  );
+                entry =
+                  photoHash !== null && result.donor.blobIdentity !== null
+                    ? {
+                        ...evidence,
+                        status: "available",
+                        vin: result.donor.vin,
+                        photoHash,
+                        blobIdentity: result.donor.blobIdentity,
+                      }
+                    : {
+                        ...evidence,
+                        status: "available",
+                        vin: result.donor.vin,
+                        photoHash: null,
+                        blobIdentity: null,
+                      };
+                yield* options.onBatch([
+                  transformChesterfieldDonor(
+                    photoHash === null
+                      ? { ...result.donor, photoUrl: null, blobIdentity: null }
+                      : result.donor,
+                    photoHash,
+                    appOrigin,
+                  ),
+                ]);
+                count++;
+              }
+              seen.push(entry);
+            }
+            accounting.recordsProcessed++;
+          }
+          if (index < records.length) {
+            cursor = {
+              ...cursor,
+              seen,
+              rowIndex: index,
+              pageHash: index === 0 ? null : pageHash,
+            };
+            pausedChunk = true;
+            break;
+          }
+          if (cursor.queryIndex + 1 === cursor.queries.length) {
+            const completed = { ...cursor, seen };
+            yield* ingestionValidation({
+              try: () => validateCompletion(completed),
+              catch: (cause) => failure("catalog completion", cause),
+            });
+            cursor = { source: "chesterfield", phase: "complete" };
+          } else
+            cursor = {
+              ...cursor,
+              seen,
+              queryIndex: cursor.queryIndex + 1,
+              rowIndex: 0,
+              pageHash: null,
+            };
+        }
+        if (pausedChunk) break;
       }
     }
     const checkpoint = ChesterfieldCursorSchema.safeParse(cursor);
@@ -508,7 +601,7 @@ export function streamChesterfieldInventory<E, R>(
   options: ChesterfieldOptions<E, R>,
 ) {
   return Effect.scoped(
-    RateLimiter.make({ limit: 1, interval: "1600 millis" }).pipe(
+    RateLimiter.make({ limit: 4, interval: "1000 millis" }).pipe(
       Effect.flatMap((gate) =>
         streamChesterfieldInventoryWithRequestGate(options, gate),
       ),

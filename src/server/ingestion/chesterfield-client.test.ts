@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { ChesterfieldSession } from "./chesterfield-client";
+import { ProviderRefusedDeferred } from "./provider-chunk-clock";
 import {
   chesterfieldPage,
   chesterfieldRecord,
@@ -133,4 +134,26 @@ test("retries transient timeout and socket errors before opening native form ses
   );
   expect(requests).toBe(2);
   expect(session.makes.length).toBeGreaterThan(0);
+});
+
+test("defers HTTP 429 with Retry-After as ProviderRefusedDeferred without retrying", async () => {
+  let requests = 0;
+  respond(async () => {
+    requests++;
+    return new Response("Too Many Requests", {
+      status: 429,
+      headers: { "Retry-After": "75", "content-type": "text/html" },
+    });
+  });
+  const outcome = await Effect.runPromise(
+    Effect.either(ChesterfieldSession.open(gate)),
+  );
+  expect(requests).toBe(1);
+  expect(outcome._tag).toBe("Left");
+  if (outcome._tag === "Left") {
+    expect(outcome.left).toBeInstanceOf(ProviderRefusedDeferred);
+    if (outcome.left instanceof ProviderRefusedDeferred) {
+      expect(outcome.left.wait.retryAfterMs).toBe(75_000);
+    }
+  }
 });

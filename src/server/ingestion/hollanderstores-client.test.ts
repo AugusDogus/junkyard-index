@@ -1,12 +1,17 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { Effect, Fiber, Option, TestClock, TestContext } from "effect";
-import { streamHollanderstoresInventory } from "./hollanderstores-connector";
+import {
+  HOLLANDERSTORES_CHUNK_CONCURRENCY,
+  streamHollanderstoresInventory,
+} from "./hollanderstores-connector";
+import { DURABLE_SOURCE_DEFINITIONS } from "./durable-source";
 import { streamHollanderstoresDurableInventory } from "./hollanderstores-durable";
 import { HollanderstoresDurableCursor } from "./hollanderstores-durable-cursor";
 import { hollanderstoresFixture } from "./hollanderstores-test-fixtures";
 import {
   PROVIDER_CHUNK_WALL_LIMIT,
   ProviderChunkClock,
+  ProviderRefusedDeferred,
   ProviderTurnDeferred,
 } from "./provider-chunk-clock";
 import {
@@ -412,4 +417,45 @@ test("cachedHollanderstoresMakes batches 500 VINs per cache read", async () => {
   const result = await Effect.runPromise(cachedHollanderstoresMakes(vins, cache));
   expect(Object.keys(result).length).toBe(650);
   expect(batchSizes.sort((a, b) => b - a)).toEqual([500, 150]);
+});
+
+test("Hollander Stores batches distinct non-paged yards concurrently and defers HTTP 429 with Retry-After", async () => {
+  expect(DURABLE_SOURCE_DEFINITIONS.hollanderstores.maxPagesPerChunk).toBe(8);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const result = await Effect.runPromise(
+    streamHollanderstoresInventory({
+      maxPages: 4,
+      readPage: (yard) =>
+        Effect.promise(async () => {
+          inFlight++;
+          if (inFlight > maxInFlight) maxInFlight = inFlight;
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          inFlight--;
+          return hollanderstoresFixture(yard.code);
+        }),
+      decodeBatch: () => Effect.die("Unexpected decode"),
+      onBatch: () => Effect.die("Partial census must not publish"),
+    }),
+  );
+  expect(result.status).toBe("paused");
+  expect(result.pagesProcessed).toBe(4);
+  expect(maxInFlight).toBe(HOLLANDERSTORES_CHUNK_CONCURRENCY);
+
+  fetchMock = spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response("Too Many Requests", {
+      status: 429,
+      headers: { "Retry-After": "120", "content-type": "text/html" },
+    }),
+  );
+  const rateLimited = await Effect.runPromise(
+    Effect.either(fetchHollanderstoresPage(HOLLANDERSTORES_YARDS[0], gate)),
+  );
+  expect(rateLimited._tag).toBe("Left");
+  if (rateLimited._tag === "Left") {
+    expect(rateLimited.left).toBeInstanceOf(ProviderRefusedDeferred);
+    if (rateLimited.left instanceof ProviderRefusedDeferred) {
+      expect(rateLimited.left.wait.retryAfterMs).toBe(120_000);
+    }
+  }
 });

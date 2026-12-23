@@ -5,9 +5,14 @@ import { Data, Effect, Either } from "effect";
 import { z } from "zod";
 import {
   ProviderChunkClock,
+  ProviderRefusedDeferred,
   type ProviderTurnDeferred,
 } from "./provider-chunk-clock";
-import type { ProviderRequestGate } from "./provider-http-client";
+import { ProviderFailure } from "./provider-failure";
+import {
+  parseRetryAfterMs,
+  type ProviderRequestGate,
+} from "./provider-http-client";
 import { readBoundedResponseText } from "./ipullupull-response-text";
 import {
   hollanderstoresUsesPaging,
@@ -29,12 +34,22 @@ export class HollanderstoresProviderError extends Data.TaggedError(
 }
 export type HollanderstoresRequestError =
   | HollanderstoresProviderError
-  | ProviderTurnDeferred;
+  | ProviderTurnDeferred
+  | ProviderRefusedDeferred;
 
-const REQUEST_GAP_MS = 3_000;
-const serial = Effect.runSync(Effect.makeSemaphore(1));
+export const HOLLANDERSTORES_REQUEST_CONCURRENCY = 4;
+const REQUEST_GAP_MS = 500;
+const WORK_ROOM_MARGIN_MS = 3_000;
+const HOLLANDERSTORES_REFUSAL_COOLDOWN = {
+  delayMs: 5 * 60_000,
+  doubling: true,
+  limitMs: 60 * 60_000,
+} as const;
+const permits = Effect.runSync(
+  Effect.makeSemaphore(HOLLANDERSTORES_REQUEST_CONCURRENCY),
+);
 export const hollanderstoresRequestGate: ProviderRequestGate = (request) =>
-  serial.withPermits(1)(
+  permits.withPermits(1)(
     request.pipe(Effect.ensuring(Effect.sleep(REQUEST_GAP_MS))),
   );
 export function hollanderstoresAttempt<A>(operation: string, run: () => A) {
@@ -57,7 +72,7 @@ function request(
     Effect.gen(function* () {
       if (
         !(yield* ProviderChunkClock.workFits(
-          backoffMs + timeoutMs + REQUEST_GAP_MS,
+          backoffMs + timeoutMs + Math.max(REQUEST_GAP_MS, WORK_ROOM_MARGIN_MS),
         ))
       )
         return yield* Effect.flip(
@@ -104,7 +119,32 @@ function request(
               ?.trim()
               .toLowerCase() !== mime
           ) {
+            const retryHeader = response.headers.get("retry-after");
             await response.body?.cancel();
+            if (response.status === 429 || response.status === 503) {
+              const parsed =
+                retryHeader === null
+                  ? null
+                  : parseRetryAfterMs(retryHeader, Date.now());
+              const retryAfterMs =
+                parsed !== null && Number.isFinite(parsed) && parsed > 0
+                  ? Math.min(parsed, 24 * 60 * 60 * 1000)
+                  : null;
+              throw new ProviderRefusedDeferred({
+                failure: new ProviderFailure({
+                  context: `Hollander Stores ${url}`,
+                  fault:
+                    response.status === 429
+                      ? { kind: "rate-limited", status: 429, retryAfterMs }
+                      : {
+                          kind: "origin-unavailable",
+                          status: response.status,
+                          retryAfterMs,
+                        },
+                }),
+                cooldown: HOLLANDERSTORES_REFUSAL_COOLDOWN,
+              });
+            }
             throw new Error(
               `Expected complete HTTP 200 ${mime}; received ${response.status}`,
             );
@@ -122,7 +162,9 @@ function request(
         return pending;
       },
       catch: (cause) =>
-        new HollanderstoresProviderError({ operation: url, cause }),
+        cause instanceof ProviderRefusedDeferred
+          ? cause
+          : new HollanderstoresProviderError({ operation: url, cause }),
     }).pipe(
       Effect.ensuring(
         Effect.promise(async () => {

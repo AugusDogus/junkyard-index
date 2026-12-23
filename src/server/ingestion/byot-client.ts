@@ -4,23 +4,38 @@ import {
 } from "./ordinary-provider-receipts";
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
-import type { ProviderRequestGate } from "./provider-http-client";
+import {
+  parseRetryAfterMs,
+  type ProviderRequestGate,
+} from "./provider-http-client";
+import {
+  ProviderChunkClock,
+  ProviderRefusedDeferred,
+} from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
 import { BYOT_YARDS } from "./byot-configuration";
 import {
   BYOT_ARRIVALS_URL,
   BYOT_QUERIES,
   byotSearchUrl,
 } from "./byot-directory";
-import { ByotResult } from "./byot-result";
+import { ByotResult, type ByotError } from "./byot-result";
 
 export const BYOT_REQUEST_TIMEOUT_MS = 45_000;
 export const BYOT_MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const BYOT_REQUEST_GAP_MS = 2_000;
-const serial = Effect.runSync(Effect.makeSemaphore(1));
-/** Hold the permit through body completion and padding, including failures.
- * Module scope preserves the gap across consecutive connector chunks. */
+export const BYOT_REQUEST_CONCURRENCY = 5;
+export const BYOT_REQUEST_GAP_MS = 150;
+const BYOT_REFUSAL_COOLDOWN = {
+  delayMs: 5 * 60_000,
+  doubling: true,
+  limitMs: 60 * 60_000,
+} as const;
+const permits = Effect.runSync(Effect.makeSemaphore(BYOT_REQUEST_CONCURRENCY));
+/** Hold each bounded permit through body completion and polite pacing gap,
+ * including failures. Module scope preserves pacing across consecutive chunks
+ * while staying within Cloudflare Workers' 6-socket outbound limit. */
 export const byotRequestGate: ProviderRequestGate = (request) =>
-  serial.withPermits(1)(
+  permits.withPermits(1)(
     request.pipe(Effect.ensuring(Effect.sleep(BYOT_REQUEST_GAP_MS))),
   );
 
@@ -61,9 +76,34 @@ async function document(
       ?.trim()
       .toLowerCase() !== "application/json"
   ) {
-    const failure = new Error(
-      `Expected complete owned HTTP200 application/json at ${url}; received HTTP${response.status}${response.headers.has("retry-after") ? "; Retry-After: " + response.headers.get("retry-after") : ""}`,
-    );
+    const retryHeader = response.headers.get("retry-after");
+    const parsedRetryAfter =
+      retryHeader === null ? null : parseRetryAfterMs(retryHeader, Date.now());
+    const retryAfterMs =
+      parsedRetryAfter !== null &&
+      Number.isFinite(parsedRetryAfter) &&
+      parsedRetryAfter > 0
+        ? Math.min(parsedRetryAfter, 24 * 60 * 60 * 1000)
+        : null;
+    const failure =
+      response.status === 429 || response.status === 503
+        ? new ProviderRefusedDeferred({
+            failure: new ProviderFailure({
+              context: `Byot ${url}${retryHeader !== null ? ` (Retry-After: ${retryHeader})` : ""}`,
+              fault:
+                response.status === 429
+                  ? { kind: "rate-limited", status: 429, retryAfterMs }
+                  : {
+                      kind: "origin-unavailable",
+                      status: response.status,
+                      retryAfterMs,
+                    },
+            }),
+            cooldown: BYOT_REFUSAL_COOLDOWN,
+          })
+        : new Error(
+            `Expected complete owned HTTP200 application/json at ${url}; received HTTP${response.status}${retryHeader !== null ? "; Retry-After: " + retryHeader : ""}`,
+          );
     try {
       await response.body?.cancel();
     } catch (cleanup) {
@@ -109,7 +149,7 @@ export function readByotPage(
       const lifetime = new AbortController();
       const deadline = AbortSignal.timeout(BYOT_REQUEST_TIMEOUT_MS);
       let pending: Promise<string> | null = null;
-      return Effect.tryPromise({
+      return Effect.tryPromise<string, ByotError | ProviderRefusedDeferred>({
         try: (interrupted) => {
           pending = document(
             url,
@@ -119,10 +159,12 @@ export function readByotPage(
           return pending;
         },
         catch: (cause) =>
-          ByotResult.error(
-            "request/body " + url,
-            cause instanceof Error ? cause.message : String(cause),
-          ),
+          cause instanceof ProviderRefusedDeferred
+            ? cause
+            : ByotResult.error(
+                "request/body " + url,
+                cause instanceof Error ? cause.message : String(cause),
+              ),
       }).pipe(
         Effect.ensuring(
           Effect.promise(async () => {
@@ -143,6 +185,9 @@ export function readByotPage(
               "Combined request and body deadline exceeded 45 seconds",
             ),
         }),
+        ProviderChunkClock.wrapFailure((cause) =>
+          cause instanceof ProviderRefusedDeferred ? cause : cause,
+        ),
       );
     }),
   );

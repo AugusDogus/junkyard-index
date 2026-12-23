@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { Effect, Logger, TestClock, TestContext } from "effect";
-import { streamByotInventory } from "./byot-connector";
+import {
+  BYOT_CHUNK_CONCURRENCY,
+  streamByotInventory,
+} from "./byot-connector";
 import {
   BYOT_CHUNK_REQUESTS,
   BYOT_MAX_RUN_MS,
@@ -92,7 +95,7 @@ describe("BYOT bounded durable daily sweep", () => {
       ),
     );
     expect(result._tag).toBe("Left");
-    expect(calls).toBe(1);
+    expect(calls).toBe(BYOT_CHUNK_CONCURRENCY);
     expect(emitted).toBe(false);
     expect(initial).toEqual(ByotCursor.initial());
   });
@@ -349,12 +352,39 @@ test("a chunk stops starting requests while one more could overrun its deadline"
       onBatch: () => Effect.void,
     }).pipe(Effect.provide(TestContext.TestContext)),
   );
-  // Requests start every 3 s. The 58th starts at 171 s, the last start that
-  // leaves 47 s for the request and its gap and 20 s for the snapshot
-  // inside the four-minute chunk.
+  // Batches of 5 advance virtual time by 15 s each (3 s per request).
+  // The 12th batch starts at 165 s (inside the ~174.85 s request start window)
+  // and stops before the 13th batch at 180 s could overrun the 4-minute chunk.
   expect(result.status).toBe("paused");
-  expect(result.pagesProcessed).toBe(58);
+  expect(result.pagesProcessed).toBe(60);
   expect(result.cursor.phase).toBe("search");
+});
+
+test("BYOT batches requests up to BYOT_CHUNK_CONCURRENCY concurrently", async () => {
+  const begin = byotValue(ByotCursor.begin(null, start));
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const result = await Effect.runPromise(
+    streamByotInventory({
+      startCursor: begin,
+      now: start,
+      maxPages: 10,
+      readPage: (url, code) =>
+        Effect.promise(async () => {
+          inFlight++;
+          if (inFlight > maxInFlight) maxInFlight = inFlight;
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          inFlight--;
+          return url === BYOT_ARRIVALS_URL
+            ? JSON.stringify(byotFixtureFeeds[code] ?? [])
+            : empty;
+        }),
+      onBatch: () => Effect.void,
+    }),
+  );
+  expect(result.status).toBe("paused");
+  expect(result.pagesProcessed).toBe(10);
+  expect(maxInFlight).toBe(BYOT_CHUNK_CONCURRENCY);
 });
 
 test("after a request succeeds, a failed one ends the chunk with the work before it, and the next chunk fails on it", async () => {
