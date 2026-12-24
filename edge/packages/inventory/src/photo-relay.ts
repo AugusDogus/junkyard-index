@@ -14,13 +14,15 @@ const RELAY_PATH = "/api/yard-photos";
 
 /**
  * Photo CDNs whose WAF answers 403 to wsrv's requests while already serving
- * right-sized thumbnails directly to browsers (e.g. Vander Haag's `/640/*.JPG`
- * and U-Pull And Save's `/medium/*.jpg` on CloudFront). Skip wsrv so browsers
- * don't eat a 404 + ORB failure before hydration can fall back.
+ * right-sized thumbnails directly to browsers (e.g. Vander Haag's `/640/*.JPG`,
+ * U-Pull And Save's `/medium/*.jpg` on CloudFront, and Nordstrom's Ewe Pullet
+ * `/carphotos/202L/*.jpg` which redirects browsers to 640x480 JPEGs). Skip wsrv
+ * so browsers don't eat a 404 + ORB failure before hydration can fall back.
  */
 const DIRECT_BROWSER_ORIGINS = new Set([
   "https://pix.vanderhaags.com",
   "https://static.u-pullandsave.com",
+  "https://www.nordstromsauto.com",
 ]);
 
 export const YardPhotoRelay = {

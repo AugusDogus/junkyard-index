@@ -269,6 +269,11 @@ export const TERMINAL_CURSOR_FIXTURES: {
     terminal:
       '{"source":"jandj","version":1,"scope":"450e9300","phase":"complete","checksum":"b81e5ff4"}',
   },
+  ewepullet: {
+    kind: "wire",
+    terminal:
+      '{"source":"ewepullet","version":1,"scope":"f6cb771b","phase":"complete","checksum":"6a3d0e52"}',
+  },
 };
 
 /** Mid-crawl cursors for sources whose initial cursor is not representative. */

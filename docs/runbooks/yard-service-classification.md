@@ -565,6 +565,12 @@ The tests compare this census with exported configured yards, including every Ho
 | ------- | -------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------- |
 | `jandj` | `marshallville` J & J Auto Wrecking (Marshallville, OH)  | `full_service` | Full-service enthusiast & OEM dismantler shipping pulled donor parts nationwide from 8558 Black Diamond Rd, Marshallville, OH ([yard](https://jandjautowrecking.com/)) | high       |
 
+### ewepullet
+
+| Source      | Yard (canonical location code)                     | Type           | Evidence                                                                                                                                                                             | Confidence |
+| ----------- | -------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------- |
+| `ewepullet` | `garretson` Nordstrom's Ewe Pullet (Garretson, SD) | `self_service` | Self-service U-Pull auto parts facility operated separately from Nordstrom's Full Service at 47989 255th St, Garretson, SD ("Your Tools, Your Labor, Your Savings") ([yard](https://ewepullet.com/)) | high       |
+
 ### pontiac
 
 | Source    | Yard (canonical location code)              | Type           | Evidence                                                                                           | Confidence |

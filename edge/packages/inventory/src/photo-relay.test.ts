@@ -51,4 +51,10 @@ test("skips wsrv for photo CDNs that block wsrv requests", () => {
       site,
     ),
   ).toBeNull();
+  expect(
+    YardPhotoRelay.wsrvSource(
+      "https://www.nordstromsauto.com/carphotos/202L/KD1972-202L.jpg",
+      site,
+    ),
+  ).toBeNull();
 });
