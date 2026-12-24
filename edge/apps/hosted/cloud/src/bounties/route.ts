@@ -47,6 +47,28 @@ function parseFilter(params: URLSearchParams): BountyListFilter {
   };
 }
 
+/**
+ * Builds the SSR preload filter for `/bounties` page loads while ignoring
+ * dialog-prefill query parameters (`state` for `action=become-puller`, `make`
+ * for `action=post` or `new=1`) so prefilled deep links do not hide open
+ * bounties behind an unfiltered board toolbar.
+ */
+export function parseBountiesPreloadFilter(params: URLSearchParams): BountyListFilter {
+  const rawStatus = params.get("status");
+  const status = Schema.is(StatusFilter)(rawStatus) ? rawStatus : "open";
+  const action = params.get("action");
+  const isPullerPrefill = action === "become-puller";
+  const isPostPrefill = action === "post" || params.get("new") === "1";
+
+  return {
+    status,
+    state: isPullerPrefill ? undefined : params.get("state")?.trim() || undefined,
+    make: isPostPrefill ? undefined : params.get("make")?.trim() || undefined,
+    q: params.get("q")?.trim() || undefined,
+    mine: params.get("mine") === "1",
+  };
+}
+
 function detectImageType(bytes: Uint8Array): "image/jpeg" | "image/png" | null {
   if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
     return "image/jpeg";

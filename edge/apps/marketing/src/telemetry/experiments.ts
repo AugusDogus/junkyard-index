@@ -395,6 +395,48 @@ function escapeHtml(text: string): string {
     .replaceAll(">", "&gt;");
 }
 
+const HTML_NAMED_ENTITIES = new Map<string, string>([
+  ["amp", "&"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+]);
+
+/**
+ * Decodes HTML character references returned raw by Cloudflare's HTMLRewriter
+ * `element.getAttribute(...)` so downstream URL builders and HTML renderers do
+ * not double-escape entities like `&#x27;` or `&amp;`.
+ */
+function decodeHtmlAttribute(raw: string): string {
+  if (!raw.includes("&")) return raw;
+
+  return raw.replace(
+    /&(?:#x([0-9a-fA-F]+)|#([0-9]+)|(amp|lt|gt|quot|apos));/gu,
+    (match, hex: string | undefined, dec: string | undefined, named: string | undefined) => {
+      if (named !== undefined) return HTML_NAMED_ENTITIES.get(named) ?? match;
+
+      const codePoint =
+        hex !== undefined
+          ? Number.parseInt(hex, 16)
+          : dec !== undefined
+            ? Number.parseInt(dec, 10)
+            : Number.NaN;
+
+      if (
+        !Number.isInteger(codePoint) ||
+        codePoint <= 0 ||
+        codePoint > 0x10ffff ||
+        (codePoint >= 0xd800 && codePoint <= 0xdfff)
+      ) {
+        return match;
+      }
+
+      return String.fromCodePoint(codePoint);
+    },
+  );
+}
+
 function indefiniteArticle(phrase: string): "a" | "an" {
   return /^[aeiou]/iu.test(phrase.trim()) ? "an" : "a";
 }
@@ -617,6 +659,7 @@ export const Experiments = {
   decodeHeader,
   readDocumentAssignments,
   primaryExperiment,
+  decodeHtmlAttribute,
   indefiniteArticle,
   trialSignupHref,
   pullerSignupHref,

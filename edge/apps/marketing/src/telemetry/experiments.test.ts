@@ -336,4 +336,43 @@ describe("Experiments", () => {
     expect(chainHtml).toContain('data-puller-has-chain="true"');
     expect(chainHtml).not.toContain("\u2014");
   });
+
+  test("decodes raw HTMLRewriter attribute entities in a single pass without double-escaping", () => {
+    const rawYardName = "Grandpa John&#x27;s Pick &amp; Pull";
+    const decodedYardName = Experiments.decodeHtmlAttribute(rawYardName);
+
+    expect(decodedYardName).toBe("Grandpa John's Pick & Pull");
+    expect(Experiments.decodeHtmlAttribute("&lt;&quot;A&#39;B&apos;&gt;")).toBe(`<"A'B'>`);
+    expect(Experiments.decodeHtmlAttribute("&amp;#x27;")).toBe("&#x27;");
+    expect(Experiments.decodeHtmlAttribute("&#x110000;&#xD800;&#0;")).toBe(
+      "&#x110000;&#xD800;&#0;",
+    );
+
+    const pullerHtml = Experiments.renderYardPullerContactRowHtml({
+      yardName: decodedYardName,
+      city: "Green Bay",
+      state: "WI",
+      hasChain: false,
+    });
+
+    expect(pullerHtml).toContain(
+      'href="/bounties?action=become-puller&amp;yard=Grandpa+John%27s+Pick+%26+Pull&amp;city=Green+Bay&amp;state=WI"',
+    );
+    expect(pullerHtml).not.toContain("%26%23x27%3B");
+    expect(pullerHtml).not.toContain("%26amp%3B");
+
+    const asideHtml = Experiments.renderContextualAlertAsideHtml({
+      surface: "yard_page",
+      subject: "",
+      place: decodedYardName,
+      city: "Green Bay",
+      searchHref: Experiments.decodeHtmlAttribute("/search?make=Ford&amp;model=F-150"),
+      hasSession: false,
+    });
+
+    expect(asideHtml).toContain("arrives at Grandpa John's Pick &amp; Pull");
+    expect(asideHtml).not.toContain("&amp;#x27;");
+    expect(asideHtml).not.toContain("&amp;amp;");
+    expect(asideHtml).toContain('href="/search?make=Ford&amp;model=F-150"');
+  });
 });

@@ -45,6 +45,7 @@ import {
   bountyEscrowReleaseResponse,
   bountyProofUploadResponse,
   bountyStripeWebhookResponse,
+  parseBountiesPreloadFilter,
 } from "./bounties/route.ts";
 import { parseYardBountiesSlug } from "./bounties/yard-match.ts";
 import { buyerTelemetryResponse } from "./telemetry/posthog.ts";
@@ -1226,24 +1227,9 @@ const serve = Effect.fnUntraced(function* (
 
   if (path === "/bounties" && request.method === "GET") {
     const cookie = sessionCookie(request.headers.cookie) ?? "";
-    const statusParam = url.searchParams.get("status");
-
-    const status =
-      statusParam === "open" ||
-      statusParam === "in_progress" ||
-      statusParam === "completed" ||
-      statusParam === "all"
-        ? statusParam
-        : "open";
 
     const loaded = yield* account
-      .readBountyBoard(cookie, {
-        status,
-        state: url.searchParams.get("state")?.trim() || undefined,
-        make: url.searchParams.get("make")?.trim() || undefined,
-        q: url.searchParams.get("q")?.trim() || undefined,
-        mine: url.searchParams.get("mine") === "1",
-      })
+      .readBountyBoard(cookie, parseBountiesPreloadFilter(url.searchParams))
       .pipe(Effect.option);
 
     if (Option.isSome(loaded) && loaded.value.ok)
@@ -1925,7 +1911,9 @@ export default Marketing.make(
                   const html = PartsAffiliate.renderModelAffiliateHtml({
                     campaignId: ebayCampaignId,
                     surface,
-                    subject: element.getAttribute("data-affiliate-subject") ?? "",
+                    subject: Experiments.decodeHtmlAttribute(
+                      element.getAttribute("data-affiliate-subject") ?? "",
+                    ),
                   });
 
                   if (html) element.replace(html, { html: true });
@@ -1940,7 +1928,9 @@ export default Marketing.make(
 
                   if (surface !== "model_page" && surface !== "yard_page") return;
 
-                  const subject = element.getAttribute("data-exp-subject") ?? "";
+                  const subject = Experiments.decodeHtmlAttribute(
+                    element.getAttribute("data-exp-subject") ?? "",
+                  );
 
                   const affiliateFooterHtml =
                     surface === "model_page" && ebayCampaignId
@@ -1951,12 +1941,18 @@ export default Marketing.make(
                         })
                       : null;
 
+                  const rawPlace = element.getAttribute("data-exp-place");
+                  const rawCity = element.getAttribute("data-exp-city");
+
                   const html = Experiments.renderContextualAlertAsideHtml({
                     surface,
                     subject,
-                    place: element.getAttribute("data-exp-place") ?? undefined,
-                    city: element.getAttribute("data-exp-city") ?? undefined,
-                    searchHref: element.getAttribute("data-exp-search-href") ?? "/search",
+                    place:
+                      rawPlace !== null ? Experiments.decodeHtmlAttribute(rawPlace) : undefined,
+                    city: rawCity !== null ? Experiments.decodeHtmlAttribute(rawCity) : undefined,
+                    searchHref: Experiments.decodeHtmlAttribute(
+                      element.getAttribute("data-exp-search-href") ?? "/search",
+                    ),
                     hasSession,
                     affiliateFooterHtml,
                   });
@@ -1969,7 +1965,9 @@ export default Marketing.make(
               rewriter.on('span[data-exp-yard-header="inline_alert_cta_v1"]', {
                 element(element) {
                   const html = Experiments.renderYardHeaderAlertHtml({
-                    subject: element.getAttribute("data-exp-subject") ?? "",
+                    subject: Experiments.decodeHtmlAttribute(
+                      element.getAttribute("data-exp-subject") ?? "",
+                    ),
                     hasSession,
                   });
 
@@ -1982,9 +1980,15 @@ export default Marketing.make(
               rewriter.on('span[data-exp-yard-puller="yard_puller_cta_v1"]', {
                 element(element) {
                   const html = Experiments.renderYardPullerContactRowHtml({
-                    yardName: element.getAttribute("data-exp-yard-name") ?? "",
-                    city: element.getAttribute("data-exp-yard-city") ?? "",
-                    state: element.getAttribute("data-exp-yard-state") ?? "",
+                    yardName: Experiments.decodeHtmlAttribute(
+                      element.getAttribute("data-exp-yard-name") ?? "",
+                    ),
+                    city: Experiments.decodeHtmlAttribute(
+                      element.getAttribute("data-exp-yard-city") ?? "",
+                    ),
+                    state: Experiments.decodeHtmlAttribute(
+                      element.getAttribute("data-exp-yard-state") ?? "",
+                    ),
                     hasChain: element.getAttribute("data-exp-has-chain") === "true",
                   });
 
