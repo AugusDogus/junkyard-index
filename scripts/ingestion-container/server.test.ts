@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
+import { gzipSync } from "node:zlib";
 import { INGESTION_SOURCES } from "../../src/lib/ingestion-source";
 import { BEAVERS_TRANSIENT_COOLDOWN } from "../../src/server/ingestion/beavers-client";
 import { CALTON_MID_CRAWL_403_COOLDOWN } from "../../src/server/ingestion/calton-client";
 import { CENTRAL_MID_CRAWL_403_COOLDOWN } from "../../src/server/ingestion/central-client";
 import { JIMSIMPORT_MID_CRAWL_403_COOLDOWN } from "../../src/server/ingestion/jimsimport-client";
 import { SCOTTS_MID_CRAWL_403_COOLDOWN } from "../../src/server/ingestion/scotts-client";
+import { getDurableSourceDefinition } from "../../src/server/ingestion/durable-source";
 import { IngestionSnapshotStore } from "../../src/server/ingestion/ingestion-snapshot-store";
 import {
   ProviderChunkClock,
@@ -17,7 +19,9 @@ import {
   createIdleShutdownTracker,
   createIngestionContainerHandler,
   DEFAULT_IDLE_SHUTDOWN_MS,
+  packCursor,
   parseIdleShutdownMs,
+  unpackCursor,
 } from "./server";
 
 test("health endpoint advertises all 103 production ingestion sources", async () => {
@@ -935,4 +939,40 @@ test("disallowedSources rejects container-only sources with HTTP 400", async () 
   expect(await res.json()).toEqual({
     error: "Source hollanderstores requires IngestionContainer.",
   });
+});
+
+test("a large URG cursor travels compressed and resumes; other cursors stay readable", async () => {
+  const initial = getDurableSourceDefinition("urgiis").initialCursor;
+  const large = { ...initial, evidence: "é".repeat(1024 * 1024) };
+  const packed = packCursor("urgiis", large);
+  if (typeof packed !== "string") throw new Error("Expected a packed cursor");
+  expect(packed.length).toBeLessThan(100_000);
+  expect(JSON.parse(unpackCursor(packed))).toEqual(large);
+  expect(packCursor("urgiis", initial)).toBe(initial);
+  expect(packCursor("byot", large)).toBe(large);
+
+  const seen: unknown[] = [];
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async (cursor: unknown) => {
+      seen.push(cursor);
+      throw new Error("stop");
+    }) as never,
+  });
+  await handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "urgiis",
+        day: "2026-12-23",
+        runId: "packed",
+        cursor: "gzip:" + gzipSync(JSON.stringify(initial)).toString("base64"),
+      }),
+    }),
+  );
+  expect(seen).toEqual([initial]);
 });
