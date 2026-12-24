@@ -133,6 +133,7 @@ export const YARD_CHECK_POLICIES: Readonly<
   route34: live,
   cfpickandpay: live,
   jandj: live,
+  ewepullet: live,
 };
 
 export const YardCheckPolicy = {

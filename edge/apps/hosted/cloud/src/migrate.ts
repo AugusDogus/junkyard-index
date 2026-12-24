@@ -72,6 +72,7 @@ import { seedPicknpullsaCensusBaseline } from "./migrations/picknpullsa-census-b
 import { seedRoute34CensusBaseline } from "./migrations/route34-census-baseline.ts";
 import { seedCfpickandpayCensusBaseline } from "./migrations/cfpickandpay-census-baseline.ts";
 import { seedJandjCensusBaseline } from "./migrations/jandj-census-baseline.ts";
+import { seedEwepulletCensusBaseline } from "./migrations/ewepullet-census-baseline.ts";
 import { createDemandIntake } from "./migrations/demand-intake.ts";
 import { addVehicleSpecFilters } from "./migrations/search-vehicle-specs.ts";
 import { createBountyBoard } from "./migrations/bounty-board.ts";
@@ -143,6 +144,7 @@ const migrate = PgMigrator.run({
     "60_cfpickandpay_census_baseline": seedCfpickandpayCensusBaseline,
     "61_jandj_census_baseline": seedJandjCensusBaseline,
     "62_puller_email_alerts": addPullerEmailAlerts,
+    "63_ewepullet_census_baseline": seedEwepulletCensusBaseline,
   }),
 });
 

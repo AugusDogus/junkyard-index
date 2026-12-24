@@ -10,6 +10,7 @@ import { streamPicknpullsaInventory } from "../src/server/ingestion/picknpullsa-
 import { streamRoute34Inventory } from "../src/server/ingestion/route34-connector";
 import { streamCfpickandpayInventory } from "../src/server/ingestion/cfpickandpay-connector";
 import { streamJandjInventory } from "../src/server/ingestion/jandj-connector";
+import { streamEwepulletInventory } from "../src/server/ingestion/ewepullet-connector";
 import { soakHarrysInventory } from "./soak-harrys";
 import { soakBudgetInventory } from "./soak-budget";
 import { soakStandardupicInventory } from "./soak-standardupic";
@@ -18,6 +19,7 @@ import { soakPicknpullsaInventory } from "./soak-picknpullsa";
 import { soakRoute34Inventory } from "./soak-route34";
 import { soakCfpickandpayInventory } from "./soak-cfpickandpay";
 import { soakJandjInventory } from "./soak-jandj";
+import { soakEwepulletInventory } from "./soak-ewepullet";
 import { GRANDPAJOHNS_TENANT } from "../src/server/ingestion/alln1-yard-metadata";
 import { streamHawaiipartsInventory } from "../src/server/ingestion/hawaiiparts-connector";
 import { streamModernmuscleInventory } from "../src/server/ingestion/modernmuscle-connector";
@@ -1022,6 +1024,18 @@ async function main(): Promise<void> {
               (startCursor, maxPages) =>
                 runProgram(
                   streamJandjInventory({
+                    startCursor,
+                    maxPages,
+                    onBatch,
+                  }),
+                ),
+              config.maxPages,
+            );
+          case "ewepullet":
+            return soakEwepulletInventory(
+              (startCursor, maxPages) =>
+                runProgram(
+                  streamEwepulletInventory({
                     startCursor,
                     maxPages,
                     onBatch,

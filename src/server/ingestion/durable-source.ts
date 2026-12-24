@@ -7,6 +7,7 @@ import { PicknpullsaCursor } from "./picknpullsa-cursor";
 import { Route34Cursor } from "./route34-cursor";
 import { CfpickandpayCursor } from "./cfpickandpay-cursor";
 import { JandjCursor } from "./jandj-cursor";
+import { EwepulletCursor } from "./ewepullet-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
 import { UrgiisCursor } from "./urgiis-cursor";
@@ -722,6 +723,11 @@ export const DURABLE_SOURCE_DEFINITIONS: DurableSourceRegistry = {
   jandj: {
     initialCursor: JandjCursor.initial(),
     maxPagesPerChunk: 15,
+    terminal: COMPLETE_PHASE,
+  },
+  ewepullet: {
+    initialCursor: EwepulletCursor.initial(),
+    maxPagesPerChunk: 10,
     terminal: COMPLETE_PHASE,
   },
 };

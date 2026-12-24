@@ -7,6 +7,7 @@ import { PicknpullsaCursor } from "./picknpullsa-cursor";
 import { Route34Cursor } from "./route34-cursor";
 import { CfpickandpayCursor } from "./cfpickandpay-cursor";
 import { JandjCursor } from "./jandj-cursor";
+import { EwepulletCursor } from "./ewepullet-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
 import { UrgiisCursor } from "./urgiis-cursor";
@@ -490,6 +491,10 @@ const DURABLE_CURSOR_DEFINITIONS = {
   jandj: {
     parse: JandjCursor.fromWire,
     serialize: JandjCursor.serialize,
+  },
+  ewepullet: {
+    parse: EwepulletCursor.fromWire,
+    serialize: EwepulletCursor.serialize,
   },
   indianriver: {
     parse: (value: string) => {

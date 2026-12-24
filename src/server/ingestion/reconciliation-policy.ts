@@ -107,6 +107,7 @@ export const RECONCILIATION_SOURCE_PRIORITY: readonly SourceName[] = [
   "route34",
   "cfpickandpay",
   "jandj",
+  "ewepullet",
   "autorecycler",
 ];
 
