@@ -72,6 +72,9 @@ export function readVinplusControl(
             "Control is outside the verified public tenant endpoints",
           ),
         );
+      const tenant = VINPLUS_TENANTS.find(
+        (candidate) => candidate.yard.code === control.yard,
+      );
       return fetchProviderBody({
         url: control.url,
         yard: control.yard,
@@ -87,8 +90,8 @@ export function readVinplusControl(
             : { "Content-Type": "application/json" }),
           ...VinplusRequestHeaders.forUrl(
             control.url,
-            VINPLUS_TENANTS.find((tenant) => tenant.yard.code === control.yard)
-              ?.yard.websiteUrl,
+            tenant?.yard.websiteUrl,
+            { omitOrigin: tenant?.hiddenSearch === true },
           ),
         },
         retry: VINPLUS_REQUEST_RETRY,

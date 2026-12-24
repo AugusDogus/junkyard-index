@@ -27,8 +27,9 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-const tenant = VINPLUS_TENANTS[0];
-if (!tenant) throw new Error("Missing VinPlus tenant");
+const hiddenTenant = VINPLUS_TENANTS.find((candidate) => candidate.hiddenSearch);
+const tenant = VINPLUS_TENANTS.find((candidate) => !candidate.hiddenSearch);
+if (!tenant || !hiddenTenant) throw new Error("Missing VinPlus tenants");
 const search: VinplusControl = {
   url: VINPLUS_API + "/searchVehicleHttp",
   mime: "application/json",
@@ -179,4 +180,33 @@ test("VinPlus API controls send the public app's headers and the tenant page kee
   expect(BrowserProfiles.isValidUserAgent(page.get("user-agent"))).toBe(true);
   expect(page.get("origin")).toBeNull();
   expect(page.get("referer")).toBeNull();
+});
+
+test("VinPlus hiddenSearch tenants omit Origin and Referer to avoid embed domain 403", async () => {
+  const seen: { url: string; init?: RequestInit }[] = [];
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      seen.push({ url, init });
+      return new Response("{}", {
+        headers: { "content-type": "application/json" },
+      });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  await Effect.runPromise(
+    readVinplusControl(
+      {
+        url: VINPLUS_API + "/searchVehicleHttp",
+        mime: "application/json",
+        body: JSON.stringify({ yard_id: hiddenTenant.yardId }),
+        yard: hiddenTenant.yard.code,
+      },
+      ungated,
+    ),
+  );
+  const headers = new Headers(seen[0]?.init?.headers);
+  expect(BrowserProfiles.isValidUserAgent(headers.get("user-agent"))).toBe(true);
+  expect(headers.get("origin")).toBeNull();
+  expect(headers.get("referer")).toBeNull();
 });
