@@ -14,7 +14,7 @@ test("each generic catalog binds one physical yard to its registered owner and b
 
     for (const path of [
       tenant.ownerPath,
-      tenant.arrivalsPath,
+      ...(tenant.arrivalsPath ? [tenant.arrivalsPath] : []),
       tenant.makesPath,
       "/" + tenant.pathStyle + "/FORD/ESCAPE",
     ])

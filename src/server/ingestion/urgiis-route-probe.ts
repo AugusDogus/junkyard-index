@@ -23,9 +23,15 @@ const coverageProbes = z
     ),
   );
 
-/** Verified substitutes for two tenants' broken model routes, plus Eagle's retry.
- * This evidence helper is offline only; the provider never imports it. */
+const probedOrigins = new Set(
+  coverageProbes.responses.map((p) => new URL(p.url).origin),
+);
+
+/** Verified substitutes for historical archives captured before literal-ampersand
+ * requests existed, plus Eagle's retry. Newer archives retain their own
+ * literal-ampersand responses directly. Offline only; the provider never imports this. */
 export function urgiisCoverageProbe(tenant: UrgiisTenant, url: string) {
+  if (!probedOrigins.has(tenant.origin)) return undefined;
   const path = new URL(url).pathname;
   const requestPath = urgiisModelRoute(path, tenant).requestPath;
   if (

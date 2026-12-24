@@ -135,6 +135,8 @@ const configuredWebsites = new Map(
     "urgiis:lambert": "https://www.lambertsalvage.com/",
     "urgiis:norbs": "https://norbsauto.com/",
     "urgiis:stroud": "https://www.rstroud.com/",
+    "urgiis:tilghmans": "https://tilghmansautoparts.com/",
+    "urgiis:fitz": "https://www.fitzautoparts.com/",
   }),
 );
 

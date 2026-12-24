@@ -256,6 +256,38 @@
       ],
       "reasons": [],
       "retryRequests": 0
+    },
+    {
+      "tenant": "tilghmans",
+      "status": "published",
+      "accepted": 3422,
+      "candidates": 3422,
+      "advertised": 3596,
+      "unreachable": 1,
+      "unreachableModels": [
+        {
+          "path": "/used-parts/SUBARU/SUBARU_PASS.",
+          "label": "SUBARU PASS.",
+          "count": 1
+        }
+      ],
+      "warnings": [
+        "1/3596 advertised donors are platform-unreachable (SUBARU PASS.: 1 [/used-parts/SUBARU/SUBARU_PASS.]); maximum is 1%"
+      ],
+      "reasons": [],
+      "retryRequests": 0
+    },
+    {
+      "tenant": "fitz",
+      "status": "published",
+      "accepted": 545,
+      "candidates": 545,
+      "advertised": 789,
+      "unreachable": 0,
+      "unreachableModels": [],
+      "warnings": [],
+      "reasons": [],
+      "retryRequests": 0
     }
   ],
   "rows": [
@@ -265,7 +297,15 @@
       "models": 284,
       "fullRequests": 364,
       "unchangedNoSweep": 79,
-      "weeklyRequests": [126, 126, 126, 126, 127, 127, 126],
+      "weeklyRequests": [
+        126,
+        126,
+        126,
+        126,
+        127,
+        127,
+        126
+      ],
       "dailyAverage": 126.3,
       "beforeMinutes": 49.7,
       "afterMinutes": 17.3,
@@ -289,7 +329,15 @@
       "models": 426,
       "fullRequests": 513,
       "unchangedNoSweep": 87,
-      "weeklyRequests": [158, 158, 158, 158, 158, 158, 158],
+      "weeklyRequests": [
+        158,
+        158,
+        158,
+        158,
+        158,
+        158,
+        158
+      ],
       "dailyAverage": 158,
       "beforeMinutes": 70.1,
       "afterMinutes": 21.6,
@@ -313,7 +361,15 @@
       "models": 407,
       "fullRequests": 498,
       "unchangedNoSweep": 91,
-      "weeklyRequests": [159, 159, 159, 158, 159, 159, 159],
+      "weeklyRequests": [
+        159,
+        159,
+        159,
+        158,
+        159,
+        159,
+        159
+      ],
       "dailyAverage": 158.9,
       "beforeMinutes": 78.8,
       "afterMinutes": 25.2,
@@ -337,7 +393,15 @@
       "models": 342,
       "fullRequests": 423,
       "unchangedNoSweep": 81,
-      "weeklyRequests": [138, 138, 138, 138, 138, 138, 138],
+      "weeklyRequests": [
+        138,
+        138,
+        138,
+        138,
+        138,
+        138,
+        138
+      ],
       "dailyAverage": 138,
       "beforeMinutes": 67,
       "afterMinutes": 21.9,
@@ -361,7 +425,15 @@
       "models": 415,
       "fullRequests": 502,
       "unchangedNoSweep": 87,
-      "weeklyRequests": [156, 156, 156, 156, 157, 156, 156],
+      "weeklyRequests": [
+        156,
+        156,
+        156,
+        156,
+        157,
+        156,
+        156
+      ],
       "dailyAverage": 156.1,
       "beforeMinutes": 79.5,
       "afterMinutes": 24.7,
@@ -385,7 +457,15 @@
       "models": 240,
       "fullRequests": 317,
       "unchangedNoSweep": 77,
-      "weeklyRequests": [117, 117, 117, 117, 117, 117, 117],
+      "weeklyRequests": [
+        117,
+        117,
+        117,
+        117,
+        117,
+        117,
+        117
+      ],
       "dailyAverage": 117,
       "beforeMinutes": 50.2,
       "afterMinutes": 18.5,
@@ -409,7 +489,15 @@
       "models": 512,
       "fullRequests": 611,
       "unchangedNoSweep": 99,
-      "weeklyRequests": [184, 184, 184, 184, 185, 185, 184],
+      "weeklyRequests": [
+        184,
+        184,
+        184,
+        184,
+        185,
+        185,
+        184
+      ],
       "dailyAverage": 184.3,
       "beforeMinutes": 96.7,
       "afterMinutes": 29.2,
@@ -433,7 +521,15 @@
       "models": 667,
       "fullRequests": 774,
       "unchangedNoSweep": 107,
-      "weeklyRequests": [218, 218, 218, 218, 219, 218, 218],
+      "weeklyRequests": [
+        218,
+        218,
+        218,
+        218,
+        219,
+        218,
+        218
+      ],
       "dailyAverage": 218.1,
       "beforeMinutes": 122.5,
       "afterMinutes": 34.5,
@@ -457,7 +553,15 @@
       "models": 438,
       "fullRequests": 529,
       "unchangedNoSweep": 91,
-      "weeklyRequests": [164, 164, 164, 164, 164, 164, 164],
+      "weeklyRequests": [
+        164,
+        164,
+        164,
+        164,
+        164,
+        164,
+        164
+      ],
       "dailyAverage": 164,
       "beforeMinutes": 123.4,
       "afterMinutes": 38.3,
@@ -474,22 +578,86 @@
       "arrivalModelOverlap": 57,
       "arrivalsOnly": 3,
       "censusBytes": 1278522
+    },
+    {
+      "tenant": "tilghmans",
+      "makes": 41,
+      "models": 462,
+      "fullRequests": 548,
+      "unchangedNoSweep": 86,
+      "weeklyRequests": [
+        163,
+        163,
+        163,
+        163,
+        163,
+        163,
+        163
+      ],
+      "dailyAverage": 163,
+      "beforeMinutes": 86.8,
+      "afterMinutes": 25.8,
+      "recoveryRequests": 317,
+      "recoveryMinutes": 50.2,
+      "modelStocks": 3540,
+      "arrivalStocks": 0,
+      "purchaseDatedArrivals": 0,
+      "datedArrivals": 0,
+      "comparableDatePairs": 0,
+      "outOfOrderDatePairs": 0,
+      "comparablePurchasePairs": 0,
+      "outOfOrderPurchasePairs": 0,
+      "arrivalModelOverlap": 0,
+      "arrivalsOnly": 0,
+      "censusBytes": 1615670
+    },
+    {
+      "tenant": "fitz",
+      "makes": 35,
+      "models": 251,
+      "fullRequests": 325,
+      "unchangedNoSweep": 74,
+      "weeklyRequests": [
+        116,
+        116,
+        116,
+        115,
+        116,
+        116,
+        116
+      ],
+      "dailyAverage": 115.9,
+      "beforeMinutes": 75.8,
+      "afterMinutes": 27,
+      "recoveryRequests": 199,
+      "recoveryMinutes": 46.4,
+      "modelStocks": 569,
+      "arrivalStocks": 0,
+      "purchaseDatedArrivals": 0,
+      "datedArrivals": 0,
+      "comparableDatePairs": 0,
+      "outOfOrderDatePairs": 0,
+      "comparablePurchasePairs": 0,
+      "outOfOrderPurchasePairs": 0,
+      "arrivalModelOverlap": 0,
+      "arrivalsOnly": 0,
+      "censusBytes": 292649
     }
   ],
   "totals": {
-    "publishedTenants": 9,
+    "publishedTenants": 11,
     "blockedTenants": 0,
-    "accepted": 36780,
-    "unreachableAdvertised": 86,
-    "beforeRequests": 4531,
-    "afterRequests": 1420.7,
-    "beforeMinutes": 737.9,
-    "afterMinutes": 231.2,
-    "censusBytes": 13733498,
+    "accepted": 40747,
+    "unreachableAdvertised": 87,
+    "beforeRequests": 5404,
+    "afterRequests": 1699.6,
+    "beforeMinutes": 900.5,
+    "afterMinutes": 284,
+    "censusBytes": 15641817,
     "worstRecovery": {
       "tenant": "norbs",
-      "requests": 2995,
-      "minutes": 486
+      "requests": 3511,
+      "minutes": 582.6
     }
   }
 }

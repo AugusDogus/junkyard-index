@@ -1,0 +1,42 @@
+{
+  "result": {
+    "input": {
+      "address": {
+        "address": "1623 Glassboro Rd, Williamstown, NJ 08094"
+      },
+      "benchmark": {
+        "isDefault": true,
+        "benchmarkDescription": "Public Address Ranges - Current Benchmark",
+        "id": "4",
+        "benchmarkName": "Public_AR_Current"
+      }
+    },
+    "addressMatches": [
+      {
+        "tigerLine": {
+          "side": "L",
+          "tigerLineId": "639691191"
+        },
+        "coordinates": {
+          "x": -75.068692681079,
+          "y": 39.697693177328
+        },
+        "addressComponents": {
+          "zip": "08094",
+          "streetName": "GLASSBORO",
+          "preType": "",
+          "city": "WILLIAMSTOWN",
+          "preDirection": "",
+          "suffixDirection": "",
+          "fromAddress": "1601",
+          "state": "NJ",
+          "suffixType": "RD",
+          "toAddress": "1663",
+          "suffixQualifier": "",
+          "preQualifier": ""
+        },
+        "matchedAddress": "1623 GLASSBORO RD, WILLIAMSTOWN, NJ, 08094"
+      }
+    ]
+  }
+}

@@ -53,6 +53,8 @@ const observed = new Map([
   ["lambert", 200],
   ["norbs", 291],
   ["stroud", 172],
+  ["tilghmans", 170],
+  ["fitz", 120],
 ]);
 const dailyLimit = observed.get(site.code);
 if (!dailyLimit) throw new Error("No observed ordinary budget for this yard.");
