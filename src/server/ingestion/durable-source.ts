@@ -12,7 +12,7 @@ import { LuckyselfserveCursor } from "./luckyselfserve-cursor";
 import { LomocaCursor } from "./lomoca-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
-import { UrgiisCursor } from "./urgiis-cursor";
+import { UrgiisRunCursor, URGIIS_CHUNK_PAGES } from "./urgiis-run-cursor";
 import type { ConnectorChunkStatus } from "./connector-chunk";
 import { CstruckCursor } from "./cstruck-cursor";
 import { BYOT_CHUNK_REQUESTS, ByotCursor } from "./byot-cursor";
@@ -678,8 +678,9 @@ export const DURABLE_SOURCE_DEFINITIONS: DurableSourceRegistry = {
     terminal: COMPLETE_PHASE,
   },
   urgiis: {
-    initialCursor: UrgiisCursor.initial(),
-    maxPagesPerChunk: 3,
+    initialCursor: UrgiisRunCursor.initial(),
+    // For each active tenant.
+    maxPagesPerChunk: URGIIS_CHUNK_PAGES,
     terminal: COMPLETE_PHASE,
   },
   harrys: {

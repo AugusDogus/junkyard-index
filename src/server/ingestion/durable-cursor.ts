@@ -12,7 +12,7 @@ import { LuckyselfserveCursor } from "./luckyselfserve-cursor";
 import { LomocaCursor } from "./lomoca-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
-import { UrgiisCursor } from "./urgiis-cursor";
+import { UrgiisRunCursor } from "./urgiis-run-cursor";
 import { CstruckCursor } from "./cstruck-cursor";
 import { ByotCursor } from "./byot-cursor";
 import { AlliedCursor } from "./allied-cursor";
@@ -771,7 +771,10 @@ const DURABLE_CURSOR_DEFINITIONS = {
       return result.value;
     },
   },
-  urgiis: { parse: UrgiisCursor.fromWire, serialize: UrgiisCursor.serialize },
+  urgiis: {
+    parse: UrgiisRunCursor.fromWire,
+    serialize: UrgiisRunCursor.serialize,
+  },
   allied: {
     parse: (value: string) => {
       const parsed = AlliedCursor.fromWire(value, ALLIED_CONTRACT);

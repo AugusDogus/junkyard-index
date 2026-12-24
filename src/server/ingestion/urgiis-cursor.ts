@@ -17,7 +17,7 @@ export const URGIIS_MAX_CURSOR_BYTES = 16 * 1024 * 1024;
 export const URGIIS_MAX_REQUESTS = 30_000;
 /** Reads of one page, in separate chunks, before its failure blocks the tenant. */
 export const URGIIS_PAGE_ATTEMPTS = 3;
-const base = {
+export const urgiisCursorBase = {
   source: z.literal("urgiis"),
   version: z.literal(2),
   scope: z.string(),
@@ -52,7 +52,7 @@ const base = {
     .max(100),
 };
 const working = {
-  ...base,
+  ...urgiisCursorBase,
   entries: z.array(UrgiisEntrySchema).max(12_000),
   closed: z.number().int().min(0).max(1026),
   // Older v1 checkpoints required exact badge equality, so omitted drift is zero.
@@ -87,7 +87,7 @@ const schema = z.discriminatedUnion("phase", [
   z.object({ ...working, phase: z.literal("opening") }).strict(),
   z.object({ ...working, phase: z.literal("closing") }).strict(),
   z.object({ ...working, phase: z.literal("ready") }).strict(),
-  z.object({ ...base, phase: z.literal("complete") }).strict(),
+  z.object({ ...urgiisCursorBase, phase: z.literal("complete") }).strict(),
 ]);
 type State = z.infer<typeof schema>;
 export type UrgiisCursor = State & { checksum: string };
@@ -136,7 +136,7 @@ function wireBytes(cursor: UrgiisCursor) {
 }
 /** Throws unless `signed` matches the parsed state's checksum. Checkpoints
  * older than the "e1-" form signed their raw JSON. */
-function verifyChecksum(signed: string, computed: string, raw: object) {
+export function verifyChecksum(signed: string, computed: string, raw: object) {
   if (
     computed !== signed &&
     (signed.startsWith("e1-") ||
@@ -145,7 +145,7 @@ function verifyChecksum(signed: string, computed: string, raw: object) {
     throw new Error("IIS checkpoint checksum changed");
 }
 /** The qualification every checkpoint of `tenants` is bound to. */
-const tenantScope = (tenants: readonly UrgiisTenant[]) =>
+export const tenantScope = (tenants: readonly UrgiisTenant[]) =>
   urgiisFingerprint(tenants.map(UrgiisTenant.qualification));
 function checkpoint(
   input: unknown,
@@ -387,7 +387,7 @@ export const UrgiisCursor = {
   checkpoint,
   nextTenant(
     cursor: UrgiisCursor,
-    done: z.infer<typeof base.completed>[number],
+    done: z.infer<typeof urgiisCursorBase.completed>[number],
     tenants: readonly UrgiisTenant[],
     stateHash: string,
   ): UrgiisCursor {

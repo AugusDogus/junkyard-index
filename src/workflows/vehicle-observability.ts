@@ -1,5 +1,6 @@
 import * as Sentry from "@sentry/nextjs";
 import type { DurableSourceCursor } from "~/server/ingestion/durable-source";
+import { UrgiisRunCursor } from "~/server/ingestion/urgiis-run-cursor";
 import type { DurableSourceValidationSummary } from "~/server/ingestion/durable-source-validation";
 
 const SOURCE_REJECTION_CATEGORY = "vehicle-ingestion-source-rejected";
@@ -18,34 +19,30 @@ export function recordUrgiisBlockedTenant(params: {
   captureMessage?: typeof Sentry.captureMessage;
 }): void {
   const { before, after } = params;
-  if (
-    before.source !== "urgiis" ||
-    after.source !== "urgiis" ||
-    after.completed.length !== before.completed.length + 1
-  )
-    return;
-  const done = after.completed.at(-1);
-  if (!done || !("blocked" in done)) return;
-  try {
-    (params.captureMessage ?? Sentry.captureMessage)(
-      `urgiis tenant ${done.code} blocked; its yards are not refreshed, and any that never published stay missing`,
-      {
-        level: "warning",
-        fingerprint: [URGIIS_TENANT_BLOCKED_CATEGORY, done.code],
-        tags: {
-          failure_category: URGIIS_TENANT_BLOCKED_CATEGORY,
-          ingestion_source: "urgiis",
-          urgiis_tenant: done.code,
-          workflow: "vehicle-ingestion",
+  if (before.source !== "urgiis" || after.source !== "urgiis") return;
+  for (const done of UrgiisRunCursor.finished(before, after)) {
+    if (!("blocked" in done)) continue;
+    try {
+      (params.captureMessage ?? Sentry.captureMessage)(
+        `urgiis tenant ${done.code} blocked; its yards are not refreshed, and any that never published stay missing`,
+        {
+          level: "warning",
+          fingerprint: [URGIIS_TENANT_BLOCKED_CATEGORY, done.code],
+          tags: {
+            failure_category: URGIIS_TENANT_BLOCKED_CATEGORY,
+            ingestion_source: "urgiis",
+            urgiis_tenant: done.code,
+            workflow: "vehicle-ingestion",
+          },
+          extra: { runId: params.runId, reason: done.blocked },
         },
-        extra: { runId: params.runId, reason: done.blocked },
-      },
-    );
-  } catch (error) {
-    console.error(
-      `Failed to report blocked URG IIS tenant ${done.code}`,
-      error,
-    );
+      );
+    } catch (error) {
+      console.error(
+        `Failed to report blocked URG IIS tenant ${done.code}`,
+        error,
+      );
+    }
   }
 }
 

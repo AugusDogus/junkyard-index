@@ -5,7 +5,7 @@ import type { YardCheckReport } from "~/lib/yard-check";
 
 /** A terminal blocked tenant is deliberately outside reconciliation, including
  * its floor and previous-run baseline. Its prior rows remain untouched. */
-export function urgiisPublication(cursor: UrgiisCursor) {
+export function urgiisPublication(cursor: Pick<UrgiisCursor, "completed">) {
   const blocked = new Set(
     cursor.completed.filter((c) => "blocked" in c).map((c) => c.code),
   );

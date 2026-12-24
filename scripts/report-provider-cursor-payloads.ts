@@ -30,6 +30,7 @@ import {
 import { URGIIS_TENANTS } from "../src/server/ingestion/urgiis-configuration";
 import { UrgiisReplayArchive } from "../src/server/ingestion/urgiis-replay-archive";
 import { UrgiisCursor } from "../src/server/ingestion/urgiis-cursor";
+import { UrgiisRunCursor } from "../src/server/ingestion/urgiis-run-cursor";
 import { iisCards, iisDirectory } from "../src/server/ingestion/urgiis-catalog";
 import { urgiisDetailSeller } from "../src/server/ingestion/urgiis-detail";
 import {
@@ -263,7 +264,7 @@ try {
     }
   }
   await measure(
-    largestUrg,
+    UrgiisRunCursor.parse(largestUrg),
     "largest reconstructed current-tenant graph across all repository replays; prior-prefix counts use floors",
   );
   console.log(JSON.stringify(rows, null, 2));

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { drizzle } from "drizzle-orm/libsql";
 import { UrgiisCursor } from "./urgiis-cursor";
+import { UrgiisRunCursor } from "./urgiis-run-cursor";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 import { reportUrgiisCensusProgress } from "./urgiis-progress";
 import {
@@ -31,7 +32,7 @@ const next = UrgiisCursor.nextTenant(
   "state",
 );
 const chunk = (cursor: UrgiisCursor): DurableSourceChunkResult<"urgiis"> => ({
-  cursor,
+  cursor: UrgiisRunCursor.parse(cursor),
   status: "paused",
   count: first.minimumInventory,
   errors: [],
@@ -49,7 +50,7 @@ test("cold census heartbeats require a new accepted tenant and never repeat prog
     reportUrgiisCensusProgress({
       database,
       runId: "current",
-      before,
+      before: UrgiisRunCursor.parse(before),
       result,
       ping: async () => {
         pings++;
@@ -118,7 +119,7 @@ test("recovery runs, which share the three-day deadline, heartbeat each newly ac
     await reportUrgiisCensusProgress({
       database,
       runId: "current",
-      before: recovery(initial),
+      before: UrgiisRunCursor.parse(recovery(initial)),
       result: chunk(recovery(completed)),
       ping: async () => {
         pings++;

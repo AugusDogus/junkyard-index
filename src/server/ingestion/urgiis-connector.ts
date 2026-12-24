@@ -74,11 +74,17 @@ export interface UrgiisOptions<E, R> extends UrgiisCensusHistory {
   ) => Effect.Effect<string, UrgiisError | ProviderChunkDeferral>;
   onBatch: (vehicles: CanonicalVehicle[]) => Effect.Effect<void, E, R>;
   onYards?: (yards: Yard[]) => Effect.Effect<void, E, R>;
+  /** Whether this chunk may still accept a tenant. A tenant refused its turn
+   * stays ready and is accepted by a later chunk, without rereading. */
+  mayAccept?: () => boolean;
+  /** `readPage` ends every page within the chunk itself, so a tenant with
+   * slow pages needs no chunk of its own for each model. */
+  boundedPages?: boolean;
 }
-export interface UrgiisStreamResult {
+export interface UrgiisStreamResult<Cursor = UrgiisCursor> {
   source: "urgiis";
   status: "paused" | "complete" | "failed";
-  cursor: UrgiisCursor;
+  cursor: Cursor;
   count: number;
   pagesProcessed: number;
   errors: string[];
@@ -88,6 +94,29 @@ export interface UrgiisStreamResult {
   checkpointState?: UrgiisCensus;
   seed?: { path: string; stateHash: string } | null;
 }
+export const UrgiisStreamResult = {
+  empty: <Cursor>(
+    cursor: Cursor,
+    status: UrgiisStreamResult["status"],
+  ): UrgiisStreamResult<Cursor> => ({
+    source: "urgiis",
+    status,
+    cursor,
+    count: 0,
+    pagesProcessed: 0,
+    errors: [],
+    warnings: [],
+    observedVins: [],
+    accounting: {
+      recordsProcessed: 0,
+      recordsExcluded: 0,
+      recordsRejected: 0,
+      duplicateVehicles: 0,
+    },
+  }),
+} as const;
+export const urgiisChunkTimeout = () =>
+  urgiisError("chunk deadline", "Eight-minute request/body limit exceeded");
 function parseEntry(
   raw: string,
   task: UrgiisTask,
@@ -151,11 +180,13 @@ function parseEntry(
       }
     : { ...receipt, kind: "arrivals", records: page.records };
 }
-const boundary = <T>(operation: string, run: () => T) =>
+export const boundary = <T>(operation: string, run: () => T) =>
   ingestionValidation({
     try: run,
     catch: (cause) => urgiisError(operation, cause),
   });
+/** One chunk of a serial crawl over `options.tenants`, as the qualification
+ * replays run it. Production runs use `streamUrgiisRun`. */
 export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
   return Effect.gen(function* () {
     const tenants = options.tenants ?? URGIIS_TENANTS;
@@ -170,37 +201,51 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
         tenants,
       ),
     );
-    const result: UrgiisStreamResult = {
-      source: "urgiis",
-      status: "paused",
-      cursor,
-      count: 0,
-      pagesProcessed: 0,
-      errors: [],
-      warnings: [],
-      observedVins: [],
-      accounting: {
-        recordsProcessed: 0,
-        recordsExcluded: 0,
-        recordsRejected: 0,
-        duplicateVehicles: 0,
-      },
-    };
     if (cursor.phase === "complete")
-      return { ...result, status: "complete" as const };
-    const wallNow = options.now ?? Date.now();
+      return UrgiisStreamResult.empty(cursor, "complete");
     const resumed = yield* resumeUrgiisCensus(
       cursor,
       tenants,
-      wallNow,
+      options.now ?? Date.now(),
       options,
     );
-    if (cursor.startedAt === null) result.seed = resumed.seed;
-    cursor = resumed.cursor;
+    const { begun } = resumed;
+    if (begun)
+      cursor = yield* boundary("begin census", () =>
+        UrgiisCursor.checkpoint({ ...cursor, ...begun }, tenants),
+      );
+    const result = yield* crawlUrgiisTenants(options, cursor, resumed.census);
+    return {
+      ...result,
+      warnings: [...resumed.warnings, ...result.warnings],
+      ...(begun ? { seed: resumed.seed } : {}),
+      ...(resumed.changed && !result.checkpointState
+        ? { checkpointState: resumed.census }
+        : {}),
+    };
+  }).pipe(
+    ProviderChunkClock.deadline({
+      duration: "8 minutes",
+      onTimeout: urgiisChunkTimeout,
+    }),
+  );
+}
+/** Crawls `options.tenants` in order from a started cursor, for one chunk,
+ * inside the caller's chunk deadline. A run crawls several tenants at once by
+ * giving each its own cursor over that tenant alone (`streamUrgiisRun`). */
+export function crawlUrgiisTenants<E, R>(
+  options: UrgiisOptions<E, R>,
+  start: UrgiisCursor,
+  accepted: UrgiisCensus,
+) {
+  return Effect.gen(function* () {
+    const tenants = options.tenants ?? URGIIS_TENANTS;
+    const budget = options.maxPages ?? 3;
+    let cursor = start;
+    let census = accepted;
+    const result = UrgiisStreamResult.empty(cursor, "paused");
     const resumedCursor = cursor;
-    let census = resumed.census;
-    if (resumed.changed) result.checkpointState = census;
-    result.warnings.push(...resumed.warnings);
+    const wallNow = options.now ?? Date.now();
     // Date every observation conservatively at the persistent run start. Carry,
     // retry and acceptance decisions use this same clock across chunk retries.
     const now = cursor.startedAt ?? wallNow;
@@ -337,6 +382,7 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
         unsealed = false;
       }
       if (cursor.phase === "ready") {
+        if (options.mayAccept && !options.mayAccept()) break;
         const openingCoverage = urgiisModelCoverage(cursor.entries);
         const coverage = openingCoverage.blocked
           ? openingCoverage
@@ -719,6 +765,7 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
       // One 90-second model (with its retries) fits the chunk deadline. Do not
       // begin it after other requests have already consumed this chunk's budget.
       if (
+        !options.boundedPages &&
         task.kind === "model" &&
         tenant.requestTimeoutMs > 60_000 &&
         result.pagesProcessed > 0
@@ -1039,16 +1086,7 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
         : cursor,
       status: cursor.phase === "complete" ? "complete" : "paused",
     } satisfies UrgiisStreamResult;
-  }).pipe(
-    ProviderChunkClock.deadline({
-      duration: "8 minutes",
-      onTimeout: () =>
-        urgiisError(
-          "chunk deadline",
-          "Eight-minute request/body limit exceeded",
-        ),
-    }),
-  );
+  });
 }
 export function streamUrgiisInventoryFromProvider<E, R>(
   options: Omit<UrgiisOptions<E, R>, "readPage">,

@@ -38,7 +38,7 @@ import { streamHeavytruckpartsInventory } from "../src/server/ingestion/heavytru
 import { soakHeavytruckpartsInventory } from "./soak-heavytruckparts";
 import { streamVinplusInventory } from "../src/server/ingestion/vinplus-connector";
 import { soakVinplusInventory } from "./soak-vinplus";
-import { streamUrgiisInventoryFromProvider } from "../src/server/ingestion/urgiis-connector";
+import { streamUrgiisRunFromProvider } from "../src/server/ingestion/urgiis-run";
 import { soakUrgiisInventory } from "./soak-urgiis";
 import { streamCstruckInventory } from "../src/server/ingestion/cstruck-connector";
 import { soakCstruckInventory } from "./soak-cstruck";
@@ -1313,7 +1313,7 @@ async function main(): Promise<void> {
             return soakUrgiisInventory(
               (cursor, maxPages, censusState) =>
                 runProgram(
-                  streamUrgiisInventoryFromProvider({
+                  streamUrgiisRunFromProvider({
                     startCursor: cursor,
                     censusState,
                     maxPages,

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import { UrgiisCensus, URGIIS_DAY_MS as DAY } from "./urgiis-census";
-import { UrgiisCursor } from "./urgiis-cursor";
+import { UrgiisRunCursor } from "./urgiis-run-cursor";
 import {
   crawlFixtures,
   fixtureTenant,
@@ -279,12 +279,14 @@ describe("a changed tenant list", () => {
   });
 
   test("a run already in progress fails closed", () => {
-    const running = UrgiisCursor.checkpoint(
-      { ...UrgiisCursor.initial([alpha, beta]), startedAt: 1, asOf: 1 },
+    const initial = UrgiisRunCursor.initial([alpha, beta]);
+    if (initial.phase === "complete") throw new Error("Expected a crawl");
+    const running = UrgiisRunCursor.checkpoint(
+      { ...initial, startedAt: 1, asOf: 1 },
       [alpha, beta],
     );
-    const wire = UrgiisCursor.serialize(running, [alpha, beta]);
-    expect(() => UrgiisCursor.fromWire(wire, [alpha, beta, gamma])).toThrow(
+    const wire = UrgiisRunCursor.serialize(running, [alpha, beta]);
+    expect(() => UrgiisRunCursor.fromWire(wire, [alpha, beta, gamma])).toThrow(
       "qualification changed",
     );
     // Nor does a run's own census drop a tenant once it has started.

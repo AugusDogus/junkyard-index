@@ -71,6 +71,36 @@ describe("HostClaims.admit", () => {
   });
 });
 
+describe("HostClaims with several places", () => {
+  const three: HostClaims = {
+    lanes: ["urg:a", "urg:b", "urg:c"],
+    places: [{ group: "urg", capacity: 4, count: 3 }],
+  };
+  const one = (lane: string): HostClaims => ({
+    lanes: ["urg:" + lane],
+    places: [{ group: "urg", capacity: 4 }],
+  });
+
+  test("admits a run only when all its places are free", () => {
+    expect(
+      HostClaims.admit([run("urgiis", three)], [one("d"), one("e")]),
+    ).toEqual([]);
+    expect(
+      HostClaims.admit(
+        [run("urgiis", three), run("d", one("d")), run("e", one("e"))],
+        [],
+      ).map((r) => r.runId),
+    ).toEqual(["urgiis", "d"]);
+  });
+
+  test("covers no more places than it holds", () => {
+    expect(HostClaims.covers(three, one("a"))).toBe(true);
+    expect(
+      HostClaims.covers({ ...three, places: one("a").places }, three),
+    ).toBe(false);
+  });
+});
+
 describe("HostClaims.covers", () => {
   test("holds when every needed lane and group is already held", () => {
     expect(HostClaims.covers(urg("aws"), urg("aws"))).toBe(true);

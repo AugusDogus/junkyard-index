@@ -10,6 +10,7 @@ import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import { makeVehicle } from "./durable-ingestion-test-fixtures";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 import { UrgiisCursor } from "./urgiis-cursor";
+import { UrgiisRunCursor } from "./urgiis-run-cursor";
 
 const birmingham =
   "1348695171700984260__LOOKUP__1780608885295x623625493214308200";
@@ -60,26 +61,28 @@ test.each(
                 preservedYards: [preserved],
               },
             }
-          : UrgiisCursor.checkpoint({
-              source,
-              version: first.version,
-              scope: first.scope,
-              startedAt: null,
-              asOf: null,
-              statePath: null,
-              stateHash: null,
-              requests: 0,
-              bytes: 0,
-              phase: "complete",
-              completed: URGIIS_TENANTS.map((tenant) =>
-                tenant === healthy
-                  ? { code: tenant.code, accepted: floor }
-                  : {
-                      code: tenant.code,
-                      blocked: "Supplier identity mismatch",
-                    },
-              ),
-            });
+          : UrgiisRunCursor.parse(
+              UrgiisCursor.checkpoint({
+                source,
+                version: first.version,
+                scope: first.scope,
+                startedAt: null,
+                asOf: null,
+                statePath: null,
+                stateHash: null,
+                requests: 0,
+                bytes: 0,
+                phase: "complete",
+                completed: URGIIS_TENANTS.map((tenant) =>
+                  tenant === healthy
+                    ? { code: tenant.code, accepted: floor }
+                    : {
+                        code: tenant.code,
+                        blocked: "Supplier identity mismatch",
+                      },
+                ),
+              }),
+            );
       const vehicles = Array.from({ length: count }, (_, index) => ({
         ...makeVehicle(`NEW-${index}`),
         source,

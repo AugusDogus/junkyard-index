@@ -2,6 +2,7 @@ import { parseAcceptedSources } from "./durable-run-state";
 import { type IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import { urgiisWireUrl } from "./urgiis-model-route";
 import { UrgiisCursor } from "./urgiis-cursor";
+import { UrgiisRunCursor } from "./urgiis-run-cursor";
 import { UrgiisCensus } from "./urgiis-census";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 import { urgiisFingerprint } from "./urgiis-traversal";
@@ -95,7 +96,7 @@ export async function publishedUrgiisManifest(
     startedAt: cursor.startedAt,
     completedAt: source.completedAt.getTime(),
     publishedAt: run.inventoryPublishedAt.getTime(),
-    initial: UrgiisCursor.initial().checksum,
+    initial: UrgiisRunCursor.initial().checksum,
     terminal: cursor.checksum,
     stateHash: cursor.stateHash,
     censusSha256: digestIis(JSON.stringify(state)),

@@ -1,21 +1,19 @@
-import {
-  UrgiisCursor,
-  URGIIS_MAX_REQUESTS,
-} from "../src/server/ingestion/urgiis-cursor";
-import type { UrgiisStreamResult } from "../src/server/ingestion/urgiis-connector";
+import { URGIIS_MAX_REQUESTS } from "../src/server/ingestion/urgiis-cursor";
+import type { UrgiisRunResult } from "../src/server/ingestion/urgiis-run";
+import { UrgiisRunCursor } from "../src/server/ingestion/urgiis-run-cursor";
 
 /** Count-only run through checked serialized checkpoints. No database writes. */
 export async function soakUrgiisInventory(
   runChunk: (
-    cursor: UrgiisCursor,
+    cursor: UrgiisRunCursor,
     maxPages: number,
     censusState?: unknown,
-  ) => Promise<UrgiisStreamResult>,
+  ) => Promise<UrgiisRunResult>,
   maxRequests = URGIIS_MAX_REQUESTS,
-): Promise<UrgiisStreamResult> {
+): Promise<UrgiisRunResult> {
   if (!Number.isSafeInteger(maxRequests) || maxRequests < 1)
     throw new Error("URG IIS soak needs a positive request budget");
-  let cursor = UrgiisCursor.initial();
+  let cursor = UrgiisRunCursor.initial();
   let pagesProcessed = 0;
   let censusState: unknown;
   let count = 0;
@@ -33,7 +31,9 @@ export async function soakUrgiisInventory(
       censusState,
     );
     censusState = chunk.checkpointState ?? censusState;
-    const next = UrgiisCursor.fromWire(UrgiisCursor.serialize(chunk.cursor));
+    const next = UrgiisRunCursor.fromWire(
+      UrgiisRunCursor.serialize(chunk.cursor),
+    );
     if (
       chunk.status === "paused" &&
       next.requests <= cursor.requests &&

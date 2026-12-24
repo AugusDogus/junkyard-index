@@ -1,6 +1,7 @@
 import { RETIRED_INGESTION_SOURCES } from "~/lib/ingestion-source";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 import { UrgiisCursor } from "./urgiis-cursor";
+import { UrgiisRunCursor } from "./urgiis-run-cursor";
 import { RECONCILIATION_TEST_SCHEMA } from "./durable-reconciliation-test-fixtures";
 import { createClient } from "@libsql/client";
 import { describe, expect, test } from "bun:test";
@@ -560,7 +561,9 @@ describe("bounded durable reconciliation", () => {
           status: "success",
           vehiclesProcessed: vehicles.length,
           uniqueVehicles: vehicles.length,
-          nextCursor: serializeDurableSourceCursor(cursor),
+          nextCursor: serializeDurableSourceCursor(
+            UrgiisRunCursor.parse(cursor),
+          ),
           snapshotChunks: JSON.stringify([chunk]),
         })
         .where(eq(ingestionSourceRun.id, runId + ":urgiis"));

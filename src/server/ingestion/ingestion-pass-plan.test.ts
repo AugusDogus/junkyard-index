@@ -15,17 +15,18 @@ const run = (
   source,
   fetching: true,
   attached: false,
-  tenantsDone: 0,
+  tenantsDone: [],
   ...fields,
 });
 
 describe("ingestionPassPlan", () => {
-  test("claims a waiting URG IIS run's next tenant and an attached one's remaining tenants", () => {
+  test("claims a waiting URG IIS run's active tenants and an attached one's remaining tenants", () => {
+    const done = ["eagle", "chuckran"];
     const plan = ingestionPassPlan({
       status: "active",
       runs: [
-        run("waiting", "urgiis", { tenantsDone: 3 }),
-        run("attached", "urgiis", { tenantsDone: 3, attached: true }),
+        run("waiting", "urgiis", { tenantsDone: done }),
+        run("attached", "urgiis", { tenantsDone: done, attached: true }),
       ],
       stopped: [],
       retryAt: null,
@@ -36,12 +37,12 @@ describe("ingestionPassPlan", () => {
       runs: [
         {
           runId: "waiting",
-          claims: SourceHostClaims.next("urgiis", 3),
+          claims: SourceHostClaims.next("urgiis", done),
           started: false,
         },
         {
           runId: "attached",
-          claims: SourceHostClaims.held("urgiis", 3),
+          claims: SourceHostClaims.held("urgiis", done),
           started: true,
         },
       ],

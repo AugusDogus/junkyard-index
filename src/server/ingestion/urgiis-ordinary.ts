@@ -102,7 +102,9 @@ export class UrgiisReceiptUnavailable extends Error {}
 
 export function captureUrgiisChunk(run: UrgiisRun, cursor: string) {
   const attempts: Reference[] = [];
-  let ordinal = 0;
+  // Counted per yard: yards are read side by side, so an order across them
+  // would differ between deliveries of the same chunk.
+  const ordinals = new Map<string, number>();
   const document: typeof fetchCrawlDocument = async (
     url,
     init,
@@ -126,7 +128,8 @@ export function captureUrgiisChunk(run: UrgiisRun, cursor: string) {
       throw new UrgiisReceiptUnavailable(
         "Unsupported ordinary IIS demand. Preserve its checkpoint.",
       );
-    const position = ordinal++;
+    const position = ordinals.get(yard) ?? 0;
+    ordinals.set(yard, position + 1);
     const logicalKeySha256 = digestIis(
       JSON.stringify([
         "urgiis/v1",
@@ -138,7 +141,9 @@ export function captureUrgiisChunk(run: UrgiisRun, cursor: string) {
       ]),
     );
     const id = attemptId(
-      digestIis(JSON.stringify(["urgiis/v1", run.runId, cursor, position])),
+      digestIis(
+        JSON.stringify(["urgiis/v1", run.runId, cursor, yard, position]),
+      ),
     );
     const base = {
       position,

@@ -45,9 +45,10 @@ export interface DurableIngestionWakeupRun {
   fetching: boolean;
   /** A workflow has attached to the run, so it may be running now. */
   attached: boolean;
-  /** URG IIS tenants the run's cursor has finished (its `completed` list),
-   * which name the lanes it fetches from next; 0 for every other source. */
-  tenantsDone: number;
+  /** Codes of the URG IIS tenants the run's cursor has finished (its
+   * `completed` list), which decide the lanes it fetches from next; empty for
+   * every other source. */
+  tenantsDone: readonly string[];
 }
 
 /** A run stopped while fetching, whose last chunk may still be sending
