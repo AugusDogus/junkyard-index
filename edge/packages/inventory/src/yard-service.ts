@@ -319,11 +319,13 @@ const yardOverrides: Partial<Record<IngestionSource, ReadonlyMap<string, YardSer
     ["chuckran", fullService], // Chuckran Auto Parts
     ["chucks", fullService], // Chuck's Auto Salvage
     ["eagle-martinsburg", fullService], // Eagle Auto Parts
+    ["fitz", fullService], // Fitz Auto Parts
     ["higgins", fullService], // Higgins Auto Parts
     ["lambert", fullService], // Lambert Auto Salvage
     ["linders", fullService], // Linder's Inc
     ["norbs", fullService], // Norb's Auto Salvage
     ["stroud", fullService], // R. Stroud's Auto Parts
+    ["tilghmans", fullService], // Tilghman's Auto Parts II
   ]),
   // Evidence: docs/runbooks/yard-service-classification.md#vinplus, by exact location code.
   vinplus: new Map<string, YardService>([

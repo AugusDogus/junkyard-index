@@ -313,7 +313,7 @@ export function iisCards(
     const destinations = elements(body, "a")
       .filter(
         (a) =>
-          /^See Parts\b/i.test(text(a.body)) ||
+          /^See (?:Photos & )?Parts\b/i.test(text(a.body)) ||
           cls(a.tag, "aps-la-card-link-premium") ||
           cls(a.tag, "aps-la-parts-btn"),
       )

@@ -51,4 +51,6 @@ export const urgiisCeiling = {
   lambert: 200,
   norbs: 291,
   stroud: 172,
+  tilghmans: 170,
+  fitz: 120,
 } as const;

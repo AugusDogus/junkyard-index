@@ -88,6 +88,13 @@ test("URG used-parts make directories use their canonical trailing slash", () =>
   expect(iisDirectory(makes, tenant)).toEqual([make]);
 });
 
+test("URG IIS recognizes See Photos & Parts donor links alongside See Parts", () => {
+  const photosAndParts = page.replace("See Parts", "See Photos &#038; Parts");
+  expect(iisCards(photosAndParts, tenant).records[0]?.destinations).toEqual([
+    "https://example.com/parts/ACURA/ILX/JC8438/2016",
+  ]);
+});
+
 test("URG IIS accepts known arrivals titles and rejects unknown variants", () => {
   for (const title of [
     "Recent Arrivals",

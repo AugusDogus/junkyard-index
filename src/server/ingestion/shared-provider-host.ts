@@ -79,6 +79,7 @@ const URG_SERVERS: Readonly<Record<string, readonly string[]>> = {
     "centralautoliq.com",
     "hondapartsused.com",
     "jimsimport.com",
+    "tilghmansautoparts.com",
   ],
   // Vultr 66.42.115.19 (Cloudways).
   "66.42.115.19": ["lambertsalvage.com", "prattsautosalvage.com"],

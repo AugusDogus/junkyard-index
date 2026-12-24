@@ -1,0 +1,31 @@
+{
+  "censusQuery": "2789 Lyons Road, Geneva, NY 14456",
+  "censusMatches": 0,
+  "arcgis": {
+    "spatialReference": {
+      "wkid": 4326,
+      "latestWkid": 4326
+    },
+    "candidates": [
+      {
+        "address": "2789 Lyons Rd, Geneva, New York, 14456",
+        "location": {
+          "x": -76.977976596859,
+          "y": 42.899235590277
+        },
+        "score": 100,
+        "attributes": {
+          "Match_addr": "2789 Lyons Rd, Geneva, New York, 14456",
+          "Addr_type": "StreetAddress",
+          "Place_addr": "2789 Lyons Rd, Geneva, New York, 14456"
+        },
+        "extent": {
+          "xmin": -76.978976596859,
+          "ymin": 42.898235590277,
+          "xmax": -76.976976596859,
+          "ymax": 42.900235590277
+        }
+      }
+    ]
+  }
+}

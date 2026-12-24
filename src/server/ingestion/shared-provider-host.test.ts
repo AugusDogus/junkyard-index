@@ -38,6 +38,7 @@ test("URG hosts share a lane only with hosts on the same origin server, while Vi
       "centralautoliq.com",
       "hondapartsused.com",
       "jimsimport.com",
+      "tilghmansautoparts.com",
     ],
     ["lambertsalvage.com", "prattsautosalvage.com"],
     ["chazsauto.com"],

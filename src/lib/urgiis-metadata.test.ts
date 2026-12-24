@@ -51,6 +51,8 @@ test("the 11 Cloudflare-blocked tenants the owner cut stay out of URG IIS with t
     "lambert",
     "norbs",
     "stroud",
+    "tilghmans",
+    "fitz",
   ]);
 });
 
