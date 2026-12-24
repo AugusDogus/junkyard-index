@@ -7,7 +7,7 @@ import { siteOrigin } from "../content/site-origin.ts";
 import { buttonVariants } from "../components/ui/button.tsx";
 import { cn } from "cn";
 
-const description = `Search salvage yard inventory free with year and radius filters. Upgrade to Lite ($${plans.lite.monthly}/mo) for full results and saved searches, or Full ($${plans.full.monthly}/mo) for alerts.`;
+const description = `Search salvage yard inventory free with year range, radius filters, and 1 saved search. Upgrade to Full ($${plans.full.monthly}/mo or $${plans.full.annual}/yr, 7-day free trial) for every result, all filters, unlimited saved searches, and alerts.`;
 const structuredData = pricingStructuredData(siteOrigin);
 ---
 <script>
@@ -21,7 +21,7 @@ const structuredData = pricingStructuredData(siteOrigin);
   <div>
     <div class="max-w-2xl">
       <h1 class="text-display-s leading-[1.02] font-medium">Pricing</h1>
-      <p class="text-ink-2 text-lead mt-4 text-pretty">Search by year range and distance radius for free. Add power filters and saved searches with Lite, or start a 7-day free trial on Full for daily donor alerts.</p>
+      <p class="text-ink-2 text-lead mt-4 text-pretty">Search by year range and distance radius for free, with 1 saved search included. Start a 7-day free trial on Full for every result, power filters, unlimited saved searches, and daily donor alerts.</p>
     </div>
     <div data-exp-slot="trial_proof_geo_v1" />
     <div data-pricing-context />
@@ -45,7 +45,7 @@ const structuredData = pricingStructuredData(siteOrigin);
     </section>
     <div class="bg-paper-2 border-rule-strong mt-20 grid gap-6 rounded-xl border p-6 sm:p-10 lg:grid-cols-12 lg:items-end lg:gap-8">
       <h2 class="text-title leading-tight font-medium lg:col-span-5">Keep searching for free.</h2>
-      <p class="text-ink-2 text-pretty lg:col-span-7">Every plan includes unlimited searches. Free shows the first 24 results of each search. Lite shows every result.</p>
+      <p class="text-ink-2 text-pretty lg:col-span-7">Every plan includes unlimited searches. Free shows the first 24 results of each search and includes 1 saved search. Full shows every result, all power filters, unlimited saved searches, and daily alerts.</p>
       <div class="flex flex-col gap-3 sm:flex-row sm:justify-end lg:col-span-12">
         <a
           href="/search"

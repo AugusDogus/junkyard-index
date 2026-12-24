@@ -94,6 +94,14 @@ export const BuyerEvent = Schema.Union([
     }),
   }),
   Schema.Struct({
+    event: Schema.Literal("billing_interval_toggled"),
+    properties: Schema.Struct({
+      source_page: Schema.Literals(["pricing", "home", "subscribe", "search_modal"]),
+      interval: Schema.Literals(["monthly", "annual"]),
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
     event: Schema.Literal("upgrade_modal_opened"),
     properties: Schema.Struct({
       trigger_feature: Schema.Literals([
@@ -241,7 +249,7 @@ export const BuyerEvent = Schema.Union([
   Schema.Struct({
     event: Schema.Literal("saved_search_created"),
     properties: Schema.Struct({
-      tier: Schema.Literals(["lite", "full"]),
+      tier: Schema.Literals(["free", "lite", "full"]),
       has_query: Schema.Boolean,
       has_filters: Schema.Boolean,
       email_alerts_enabled: Schema.Boolean,

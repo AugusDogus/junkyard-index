@@ -112,8 +112,10 @@ export function SavedEditor({
   source?: "search_toolbar" | "checkout_return" | "inline_prompt" | "direct_url";
 }) {
   const row = mode.kind === "edit" ? mode.row : null;
-  const locked = model.tier !== "lite" && model.tier !== "full";
   const full = model.tier === "full";
+  const paid = model.tier === "lite" || model.tier === "full";
+  const freeAtLimit = model.tier === "free" && !row && model.searches.length >= 1;
+  const locked = model.tier === "unconfirmed" || freeAtLimit;
   const [criteriaError, setCriteriaError] = useState("");
 
   const [name, setName] = useState(() =>
@@ -243,7 +245,7 @@ export function SavedEditor({
         IntentDrafts.clearSavedSearch();
         IntentDrafts.clearPendingReturn();
 
-        if (model.tier === "lite" || model.tier === "full") {
+        if (model.tier === "free" || model.tier === "lite" || model.tier === "full") {
           recordBuyerEvent({
             event: "saved_search_created",
             properties: {
@@ -290,12 +292,20 @@ export function SavedEditor({
             Saved searches
           </button>
         )}
-        <h1>{row ? "Edit saved search" : locked ? "Unlock Saved Searches" : "Save search"}</h1>
+        <h1>
+          {row
+            ? "Edit saved search"
+            : freeAtLimit
+              ? "Free saved search limit reached"
+              : locked
+                ? "Unlock Saved Searches"
+                : "Save search"}
+        </h1>
       </header>
       {locked && row && (
         <p>
-          Upgrade to Lite to edit this search. You can still delete it.{" "}
-          <a href="/pricing">View Lite</a>
+          Subscription status could not be confirmed. You can still delete this search, or{" "}
+          <a href="/pricing">compare plans</a>.
         </p>
       )}
       {locked && !row && (
@@ -305,22 +315,22 @@ export function SavedEditor({
             <p>{criteriaSummary}</p>
           </section>
           <p>
-            Full includes a 7-day free trial for first-time subscribers to save unlimited searches
-            and get email or Discord alerts when matching vehicles arrive, or pick Lite ($3/mo) for
-            saved searches and every result.
+            {freeAtLimit
+              ? "Free accounts include 1 saved search. Delete or edit your existing saved search to replace it, or start a 7-day free trial on Full for unlimited saved searches and daily email or Discord alerts."
+              : "Full includes a 7-day free trial for first-time subscribers to save unlimited searches and get email or Discord alerts when matching vehicles arrive."}
           </p>
           <footer>
             <button type="button" onClick={close}>
               Close
             </button>
             <a
-              href="/pricing"
+              href={freeAtLimit ? "/settings/searches" : "/pricing"}
               className="saved-btn-secondary"
               data-pricing-source="search_upgrade"
               data-pricing-location="upgrade_card"
-              data-pricing-tier="lite"
+              data-pricing-tier="full"
             >
-              Compare plans
+              {freeAtLimit ? "Manage saved searches" : "Compare plans"}
             </a>
             <a
               href="/subscribe?tier=full&interval=annual"
@@ -408,12 +418,12 @@ export function SavedEditor({
                 <a
                   href={
                     row
-                      ? "/pricing?returnTo=" +
+                      ? "/subscribe?tier=full&interval=annual&returnTo=" +
                         encodeURIComponent(`/saved-searches/${row.id}/edit?focus=alerts`)
-                      : "/pricing"
+                      : "/subscribe?tier=full&interval=annual"
                   }
                 >
-                  Get alerts with Full
+                  Turn on alerts
                 </a>
               )}
             </fieldset>
@@ -430,7 +440,7 @@ export function SavedEditor({
                 >
                   Delete
                 </button>
-                {!locked && (
+                {!locked && paid && (
                   <button
                     type="button"
                     disabled={client.busy}
@@ -459,7 +469,7 @@ export function SavedEditor({
       )}
       {criteriaOpen && (
         <AdvancedSearch
-          paid={!locked}
+          paid={paid}
           signedIn
           search={search}
           update={(value) => {

@@ -175,7 +175,7 @@ export function SearchFilters({
     <PaidFilters search={search} update={update} layout={layout} disabled={confirmingPlan} />
   ) : (
     <div className="guest-filters-locked">
-      <ul aria-label="Filters included with Lite">
+      <ul aria-label="Filters included with Full">
         {lockedFacets.map((facet) => (
           <li key={facet}>
             <button

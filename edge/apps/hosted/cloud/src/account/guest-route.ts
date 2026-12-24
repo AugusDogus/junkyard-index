@@ -19,13 +19,20 @@ export const protectedRoute = (url: URL) => {
 
   if (url.pathname === "/subscribe") {
     const tiers = url.searchParams.getAll("tier");
+    const plans = url.searchParams.getAll("plan");
     const intervals = url.searchParams.getAll("interval");
-    const tier = tiers.length === 1 && tiers[0] === "lite" ? "lite" : "full";
+
+    const legacyLite =
+      (tiers.length === 1 && tiers[0] === "lite") || (plans.length === 1 && plans[0] === "lite");
+
     const interval = intervals.length === 1 && intervals[0] === "annual" ? "annual" : "monthly";
+    const params = new URLSearchParams({ tier: "full", interval });
+
+    if (legacyLite) params.set("from", "lite");
 
     return {
       title: "Subscribe to Alerts | Junkyard Index",
-      returnTo: `/subscribe?tier=${tier}&interval=${interval}`,
+      returnTo: "/subscribe?" + params.toString(),
     };
   }
 

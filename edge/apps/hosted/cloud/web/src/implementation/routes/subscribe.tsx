@@ -68,16 +68,22 @@ const billing = createIsomorphicFn()
   .client(refresh);
 
 function signIn(selection: {
-  readonly tier: "lite" | "full";
+  readonly tier: "full";
   readonly interval: "monthly" | "annual";
   readonly returnTo?: string | null | undefined;
+  readonly legacyLite?: boolean | undefined;
 }) {
-  return "/auth/sign-in?returnTo=" + encodeURIComponent(AuthPage.subscribeHref(selection));
+  const base = AuthPage.subscribeHref(selection);
+  const href = selection.legacyLite ? base + "&from=lite" : base;
+
+  return "/auth/sign-in?returnTo=" + encodeURIComponent(href);
 }
 
 export const Route = createFileRoute("/subscribe")({
   validateSearch: (input) => {
     const tier = input.tier === "lite" ? ("lite" as const) : ("full" as const);
+    const plan = input.plan === "lite" ? ("lite" as const) : undefined;
+    const from = input.from === "lite" ? ("lite" as const) : undefined;
     const interval = input.interval === "annual" ? ("annual" as const) : ("monthly" as const);
 
     const returnTo = Schema.is(Schema.String)(input.returnTo)
@@ -87,6 +93,8 @@ export const Route = createFileRoute("/subscribe")({
     return {
       tier,
       interval,
+      ...(plan ? { plan } : undefined),
+      ...(from ? { from } : undefined),
       ...(returnTo ? { returnTo } : undefined),
     };
   },
@@ -94,7 +102,17 @@ export const Route = createFileRoute("/subscribe")({
   loader: async ({ deps }): Promise<SubscribeBillingState> => {
     const state = await billing();
 
-    if (state === "guest") throw redirect({ href: signIn(deps), statusCode: 307 });
+    if (state === "guest") {
+      throw redirect({
+        href: signIn({
+          tier: "full",
+          interval: deps.interval,
+          returnTo: deps.returnTo,
+          legacyLite: deps.tier === "lite" || deps.plan === "lite" || deps.from === "lite",
+        }),
+        statusCode: 307,
+      });
+    }
 
     return state;
   },
@@ -109,7 +127,10 @@ export const Route = createFileRoute("/subscribe")({
 });
 
 function Subscribe() {
-  const { tier, interval, returnTo: urlReturnTo } = Route.useSearch();
+  const { tier: rawTier, plan: rawPlan, interval, from, returnTo: urlReturnTo } = Route.useSearch();
+
+  const tier = "full" as const;
+  const legacyLite = rawTier === "lite" || rawPlan === "lite" || from === "lite";
   const initialBilling = Route.useLoaderData();
   const [overview, setOverview] = useState<typeof Overview.Type>(initialBilling.overview);
   const [trialEligible, setTrialEligible] = useState<boolean | null>(initialBilling.trialEligible);
@@ -151,7 +172,7 @@ function Subscribe() {
     const result = await refresh();
 
     if (result === "guest")
-      window.location.assign(signIn({ tier, interval, returnTo: effectiveReturnTo }));
+      window.location.assign(signIn({ tier, interval, returnTo: effectiveReturnTo, legacyLite }));
     else {
       setOverview(result.overview);
       setTrialEligible(result.trialEligible);
@@ -218,7 +239,7 @@ function Subscribe() {
       });
 
       if (response.status === 401) {
-        window.location.assign(signIn({ tier, interval, returnTo: effectiveReturnTo }));
+        window.location.assign(signIn({ tier, interval, returnTo: effectiveReturnTo, legacyLite }));
 
         return;
       }
@@ -253,21 +274,43 @@ function Subscribe() {
   const ctaLabel = fullTrial
     ? "Start 7-day free trial"
     : stripe
-      ? tier === "full"
-        ? "Continue to Full checkout"
-        : "Continue to Stripe checkout"
+      ? "Continue to Full checkout"
       : "Continue to Polar checkout";
 
   return (
     <main className="mx-auto max-w-xl px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
       <h1 className="mb-1.5 text-2xl font-semibold tracking-tight text-balance sm:text-3xl">
-        {tier === "lite" ? "Subscribe to Lite" : "Subscribe to alerts"}
+        Subscribe to Full
       </h1>
       <p className="text-ink-2 mb-5 text-sm">
         {fullTrial
           ? "$0 due today for 7 days. Confirm renewal terms below to continue to Stripe."
           : "Confirm your plan and renewal terms to continue to secure checkout."}
       </p>
+      {legacyLite && (
+        <aside
+          role="status"
+          className="border-border bg-muted/60 text-foreground mb-4 rounded-xl border p-4 text-sm leading-relaxed"
+        >
+          <p className="font-medium">The Lite plan is no longer available for new sign-ups.</p>
+          <p className="text-ink-2 mt-1 text-xs leading-relaxed sm:text-sm">
+            Everything Lite included (every result, all power filters, and unlimited saved searches)
+            is now in Full (${plans.full.monthly}/mo or ${plans.full.annual}/yr, with a 7-day free
+            trial for first-time subscribers), and Free accounts now include 1 saved search. Nothing
+            has been charged.{" "}
+            <a
+              href={
+                effectiveReturnTo
+                  ? "/pricing?returnTo=" + encodeURIComponent(effectiveReturnTo)
+                  : "/pricing"
+              }
+              className="text-foreground font-medium underline underline-offset-4"
+            >
+              Compare Free and Full
+            </a>
+          </p>
+        </aside>
+      )}
       {checkoutError && (
         <p className="border-destructive/30 bg-destructive/10 text-destructive mb-4 rounded-lg border p-3 text-sm">
           {checkoutError}
@@ -335,9 +378,16 @@ function Subscribe() {
               search={{
                 tier,
                 interval: "monthly",
+                ...(legacyLite ? { from: "lite" as const } : undefined),
                 ...(effectiveReturnTo ? { returnTo: effectiveReturnTo } : undefined),
               }}
               replace
+              onClick={() =>
+                recordBuyerEvent({
+                  event: "billing_interval_toggled",
+                  properties: { source_page: "subscribe", interval: "monthly" },
+                })
+              }
               aria-current={interval === "monthly" ? "page" : undefined}
               className={
                 "flex items-center justify-center rounded-md px-2.5 py-1.5 text-center font-medium transition-colors " +
@@ -353,9 +403,16 @@ function Subscribe() {
               search={{
                 tier,
                 interval: "annual",
+                ...(legacyLite ? { from: "lite" as const } : undefined),
                 ...(effectiveReturnTo ? { returnTo: effectiveReturnTo } : undefined),
               }}
               replace
+              onClick={() =>
+                recordBuyerEvent({
+                  event: "billing_interval_toggled",
+                  properties: { source_page: "subscribe", interval: "annual" },
+                })
+              }
               aria-current={interval === "annual" ? "page" : undefined}
               className={
                 "flex flex-wrap items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-center font-medium transition-colors " +

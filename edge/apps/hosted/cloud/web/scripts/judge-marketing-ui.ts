@@ -402,7 +402,7 @@ const CASES: readonly MarketingStateCase[] = [
 
         const bodyText = document.body.innerText;
 
-        for (const snippet of ["Save up to 29% annually", "Save 17%", "Save 29%"]) {
+        for (const snippet of ["Save 29% annually", "Save 29%"]) {
           if (!bodyText.includes(snippet)) {
             errors.push(`/pricing missing annual savings badge "${snippet}"`);
           }
@@ -429,8 +429,8 @@ const CASES: readonly MarketingStateCase[] = [
           const errors: string[] = [];
           const cards = [...document.querySelectorAll<HTMLElement>('[data-slot="card"]')];
 
-          if (cards.length !== 3) {
-            return [`/pricing (${currentMode}) expected 3 plan cards, found ${cards.length}`];
+          if (cards.length !== 2) {
+            return [`/pricing (${currentMode}) expected 2 plan cards, found ${cards.length}`];
           }
 
           const ctaTops = cards.map((card) =>

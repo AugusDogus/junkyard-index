@@ -60,8 +60,9 @@ const FAQ_ITEMS = [
     question: HOME_FAQ_ENTRIES[4].question,
     answer: (
       <p>
-        Yes. Searches are free and unlimited, and each shows its first 24 results. Lite adds every
-        result, advanced filters and saved searches. Full adds email and Discord alerts. See the{" "}
+        Yes. Searches are free and unlimited, each shows its first 24 results, and free accounts
+        include 1 saved search. Full adds every result, advanced filters, unlimited saved searches,
+        and email and Discord arrival alerts. See the{" "}
         <a href="/pricing" className={inlineLinkClassName}>
           plan comparison
         </a>{" "}

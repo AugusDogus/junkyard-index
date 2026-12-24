@@ -33,6 +33,8 @@ export type Interval = "monthly" | "annual";
 
 export const tiers = ["free", "lite", "full"] as const;
 
+export const publicTiers = ["free", "full"] as const;
+
 export type Tier = (typeof tiers)[number];
 
 export const plans = {
@@ -40,12 +42,13 @@ export const plans = {
     name: "Free",
     monthly: 0,
     annual: 0,
-    description: "Look up vehicles across the yards we index.",
+    description: "Look up vehicles across the yards we index and keep one saved search.",
     features: [
       "Unlimited searches",
       "Search by year, make, model, or VIN",
       "Year range and distance radius filters",
       "The first 24 results of every search",
+      "1 saved search (no alerts)",
       "No credit card required",
     ],
   },
@@ -53,7 +56,7 @@ export const plans = {
     name: "Lite",
     monthly: 3,
     annual: 30,
-    description: "Narrow your results and save your searches.",
+    description: "Legacy plan for existing subscribers.",
     features: [
       "Everything in Free",
       "Every result, not just the first 24",
@@ -66,12 +69,13 @@ export const plans = {
     name: "Full",
     monthly: 7,
     annual: 60,
-    description: "Get notified when a matching vehicle arrives.",
+    description: "Every result, all power filters, unlimited saved searches, and arrival alerts.",
     features: [
-      "Everything in Lite",
-      "7-day free trial for new subscribers",
-      "New vehicle alerts by email",
-      "New vehicle alerts in Discord",
+      "7-day free trial for first-time subscribers",
+      "Every result, not just the first 24",
+      "Filter by source, make, color, state, and yard",
+      "Unlimited saved searches",
+      "Daily email and Discord arrival alerts",
       "Choose alerts for each saved search",
     ],
   },
@@ -102,7 +106,7 @@ export function annualSavingsPercent(tier: Tier): number {
 }
 
 export function maxAnnualSavingsPercent(): number {
-  return Math.max(...tiers.map(annualSavingsPercent));
+  return Math.max(...publicTiers.map(annualSavingsPercent));
 }
 
 export function pricingStructuredData(origin: string) {
@@ -113,7 +117,7 @@ export function pricingStructuredData(origin: string) {
     applicationCategory: "UtilitiesApplication",
     operatingSystem: "Web",
     url: origin + "/pricing",
-    offers: tiers.map((tier) => {
+    offers: publicTiers.map((tier) => {
       const plan = plans[tier];
 
       const base = {

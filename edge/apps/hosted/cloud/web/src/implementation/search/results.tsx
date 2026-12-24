@@ -753,16 +753,15 @@ export function GuestResults({
             <>
               <h3>See every result and get daily arrival alerts.</h3>
               <p>
-                Unlock all {count} matches plus email and Discord arrival alerts with Full (7-day
-                free trial for first-time subscribers), or pick Lite at $3/mo for every result and
-                power filters.
+                Unlock all {count} matches, all power filters, unlimited saved searches, and email
+                and Discord arrival alerts with Full (7-day free trial for first-time subscribers).
               </p>
               <div className="guest-upgrade-actions">
                 <a
                   href="/pricing"
                   data-pricing-source="search_upgrade"
                   data-pricing-location="upgrade_card"
-                  data-pricing-tier="lite"
+                  data-pricing-tier="full"
                 >
                   Compare plans
                 </a>
@@ -791,16 +790,16 @@ export function GuestResults({
             <>
               <h3>Upgrade to see every result.</h3>
               <p>
-                Free search shows the first {visible} results. Full adds daily arrival alerts (7-day
-                free trial for first-time subscribers), and Lite is $3/mo for every result, power
-                filters, and saved searches.
+                Free search shows the first {visible} results and includes 1 saved search. Full adds
+                every result, power filters, unlimited saved searches, and daily arrival alerts
+                (7-day free trial for first-time subscribers).
               </p>
               <div className="guest-upgrade-actions">
                 <a
                   href="/pricing"
                   data-pricing-source="search_upgrade"
                   data-pricing-location="upgrade_card"
-                  data-pricing-tier="lite"
+                  data-pricing-tier="full"
                 >
                   Compare plans
                 </a>

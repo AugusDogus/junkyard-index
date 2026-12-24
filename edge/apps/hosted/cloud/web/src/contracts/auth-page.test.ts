@@ -92,7 +92,12 @@ test("safeCheckoutReturn and postCheckoutDestination preserve same-site search, 
     "",
     "https://evil.example/search",
     "//evil.example/search",
+    "//evil.example",
     "/\\evil.example",
+    "%2F%2Fevil.example",
+    "%2f%5cevil.example",
+    "javascript:alert(1)",
+    "javascript%3Aalert(1)",
     "/auth/sign-in",
     "/api/dashboard/billing-return",
     "/search?" + "x".repeat(600),
@@ -100,6 +105,23 @@ test("safeCheckoutReturn and postCheckoutDestination preserve same-site search, 
     expect(AuthPage.safeCheckoutReturn(bad)).toBeNull();
     expect(AuthPage.postCheckoutDestination(bad)).toBe("/settings/searches?checkout=success");
   }
+
+  const complexSearch =
+    "/search?q=B%26M+Shifter&minYear=2004&maxYear=2008&radius=50&sort=distance&makes%5B%5D=Honda&states%5B%5D=TX";
+
+  expect(AuthPage.safeCheckoutReturn(complexSearch)).toBe(complexSearch);
+
+  const postComplex = new URL(AuthPage.postCheckoutDestination(complexSearch), AuthPage.site);
+  expect(postComplex.pathname).toBe("/search");
+  expect(postComplex.searchParams.get("q")).toBe("B&M Shifter");
+  expect(postComplex.searchParams.get("minYear")).toBe("2004");
+  expect(postComplex.searchParams.get("maxYear")).toBe("2008");
+  expect(postComplex.searchParams.get("radius")).toBe("50");
+  expect(postComplex.searchParams.get("sort")).toBe("distance");
+  expect(postComplex.searchParams.getAll("makes[]")).toEqual(["Honda"]);
+  expect(postComplex.searchParams.getAll("states[]")).toEqual(["TX"]);
+  expect(postComplex.searchParams.get("saveSearch")).toBe("1");
+  expect(postComplex.searchParams.get("subscription")).toBe("success");
 
   expect(
     AuthPage.subscribeHref({

@@ -129,7 +129,7 @@ test("serves canonical authentication documents while keeping the reset token ou
     expect(html).not.toContain("sensitive-token");
     expect(html).not.toContain("private-email");
 
-    if (page === "sign-up") expect(html).toContain("Lite plan checkout");
+    if (page === "sign-up") expect(html).toContain("Next: review Full plan options");
   }
 });
 
@@ -532,7 +532,7 @@ test("zero-result /search SSR renders contextual inline alert CTA on byte 1 for 
   expect(affiliateHtml).toContain('rel="noopener noreferrer sponsored"');
 });
 
-test("sign-up preserves qualified Full trial and Lite checkout continuity without unqualified $0 claims", async () => {
+test("sign-up preserves qualified Full trial and routes legacy Lite intent cleanly without unqualified $0 claims", async () => {
   const noApiFetch: DocumentContext["apiFetch"] = async () => {
     throw new Error("Unexpected document API read");
   };
@@ -570,8 +570,8 @@ test("sign-up preserves qualified Full trial and Lite checkout continuity withou
 
   const liteHtml = await liteRes.text();
   expect(liteRes.status).toBe(200);
-  expect(liteHtml).toContain("Next: Lite plan checkout ($30/yr)");
-  expect(liteHtml).toContain("Continue to Lite checkout");
+  expect(liteHtml).toContain("Next: review Full plan options");
+  expect(liteHtml).toContain("Continue to plan options");
 
   const freeRes = await server.fetch(
     new Request("https://example.test/auth/sign-up", {
@@ -633,12 +633,12 @@ test("/subscribe renders trial copy only when server confirms trial eligibility"
 
   const eligibleHtml = await eligibleRes.text();
   expect(eligibleRes.status).toBe(200);
-  expect(eligibleHtml).toContain("Subscribe to alerts");
+  expect(eligibleHtml).toContain("Subscribe to Full");
   expect(eligibleHtml).toContain("Start 7-day free trial");
   expect(eligibleHtml).toContain("$0 due today");
   expect(eligibleHtml).toContain("Save 29%");
   expect(eligibleHtml).toContain('data-slot="checkbox"');
-  expect(eligibleHtml).toContain("New vehicle alerts by email");
+  expect(eligibleHtml).toContain("Daily email and Discord arrival alerts");
   expect(eligibleHtml).toContain('href="/subscribe?tier=full&amp;interval=monthly"');
   expect(eligibleHtml).toContain('href="/pricing"');
 
@@ -689,14 +689,43 @@ test("/subscribe renders trial copy only when server confirms trial eligibility"
 
   const liteHtml = await liteRes.text();
   expect(liteRes.status).toBe(200);
-  expect(liteHtml).toContain("Subscribe to Lite");
-  expect(liteHtml).not.toContain("Subscribe to alerts");
-  expect(liteHtml).toContain("Save 17%");
-  expect(liteHtml).toContain("Continue to Stripe checkout");
+  expect(liteHtml).toContain("Subscribe to Full");
+  expect(liteHtml).toContain("The Lite plan is no longer available for new sign-ups.");
+  expect(liteHtml).toContain("Save 29%");
+  expect(liteHtml).toContain("Compare Free and Full");
   expect(liteHtml).toContain("Unlimited saved searches");
+
+  const planLiteRes = await server.fetch(
+    new Request("https://example.test/subscribe?plan=lite", {
+      headers: {
+        "user-agent": "Mozilla/5.0",
+        "x-jyi-billing-overview": "stripe-checkout",
+        "x-jyi-trial-eligible": "true",
+      },
+    }),
+    { context: { apiFetch: noApiFetch } },
+  );
+
+  const settledPlanLiteRes =
+    planLiteRes.status === 307 && planLiteRes.headers.get("location")
+      ? await server.fetch(
+          new Request(new URL(planLiteRes.headers.get("location") ?? "", "https://example.test"), {
+            headers: {
+              "user-agent": "Mozilla/5.0",
+              "x-jyi-billing-overview": "stripe-checkout",
+              "x-jyi-trial-eligible": "true",
+            },
+          }),
+          { context: { apiFetch: noApiFetch } },
+        )
+      : planLiteRes;
+
+  const planLiteHtml = await settledPlanLiteRes.text();
+  expect(settledPlanLiteRes.status).toBe(200);
+  expect(planLiteHtml).toContain("The Lite plan is no longer available for new sign-ups.");
 });
 
-test("free-tier /settings/searches empty state surfaces trial CTA instead of locked advanced search", async () => {
+test("free-tier /settings/searches empty state lets users create 1 free saved search alongside Full trial CTA", async () => {
   const noApiFetch: DocumentContext["apiFetch"] = async () => {
     throw new Error("Unexpected document API read");
   };
@@ -723,9 +752,10 @@ test("free-tier /settings/searches empty state surfaces trial CTA instead of loc
   const html = await res.text();
   expect(res.status).toBe(200);
   expect(html).toContain("No saved searches yet");
+  expect(html).toContain("Create a search");
+  expect(html).toContain('href="/search?saveSearch=1"');
   expect(html).toContain("Start 7-day free trial");
   expect(html).toContain('href="/subscribe?tier=full&amp;interval=annual"');
-  expect(html).toContain('href="/pricing"');
   expect(html).not.toContain('href="/search?advanced=1"');
 
   const fullSavedHeader = encodeURIComponent(

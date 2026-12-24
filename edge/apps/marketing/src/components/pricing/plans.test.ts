@@ -153,12 +153,11 @@ test("the viewer endpoint must explicitly distinguish an account from a guest", 
     expect(Schema.is(Viewer)(input)).toBe(false);
 });
 
-test("only the Full plan advertises email and Discord alerts", () => {
-  expect(plans.full.features).toContain("New vehicle alerts by email");
-  expect(plans.full.features).toContain("New vehicle alerts in Discord");
-
-  for (const tier of ["free", "lite"] as const)
-    expect(plans[tier].features.some((feature) => feature.includes("alerts"))).toBe(false);
+test("only the Full plan advertises email and Discord alerts, and Free includes 1 saved search", () => {
+  expect(plans.full.features).toContain("Daily email and Discord arrival alerts");
+  expect(plans.free.features).toContain("1 saved search (no alerts)");
+  expect(plans.free.features.some((feature) => feature.includes("Daily email"))).toBe(false);
+  expect(plans.lite.features.some((feature) => feature.includes("alerts"))).toBe(false);
 });
 
 test("annual savings percentages match the difference between monthly and annual totals", () => {
@@ -168,13 +167,12 @@ test("annual savings percentages match the difference between monthly and annual
   expect(maxAnnualSavingsPercent()).toBe(29);
 });
 
-test("pricing structured data lists SoftwareApplication offers for every plan tier", () => {
+test("pricing structured data lists SoftwareApplication offers for Free and Full only", () => {
   const data = pricingStructuredData("https://junkyardindex.com");
   expect(data["@type"]).toBe("SoftwareApplication");
   expect(data.url).toBe("https://junkyardindex.com/pricing");
   expect(data.offers.map((offer) => [offer.name, offer.price])).toEqual([
     ["Junkyard Index Free", "0"],
-    ["Junkyard Index Lite", "3"],
     ["Junkyard Index Full", "7"],
   ]);
 });

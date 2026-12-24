@@ -19,8 +19,9 @@ type Props = {
 };
 
 interface CheckoutIntent {
-  readonly tier: "lite" | "full";
+  readonly tier: "full";
   readonly annual: boolean;
+  readonly legacyLite: boolean;
 }
 
 const consentRequiredError = "Please accept the Terms of Service and Privacy Policy to continue.";
@@ -31,31 +32,40 @@ function parseCheckoutIntent(destination: string): CheckoutIntent | null {
   if (url.pathname !== "/subscribe") return null;
 
   const tiers = url.searchParams.getAll("tier");
+  const plansParam = url.searchParams.getAll("plan");
+  const fromParam = url.searchParams.getAll("from");
   const intervals = url.searchParams.getAll("interval");
 
+  const legacyLite =
+    (tiers.length === 1 && tiers[0] === "lite") ||
+    (plansParam.length === 1 && plansParam[0] === "lite") ||
+    (fromParam.length === 1 && fromParam[0] === "lite");
+
   return {
-    tier: tiers.length === 1 && tiers[0] === "lite" ? "lite" : "full",
+    tier: "full",
     annual: intervals.length === 1 && intervals[0] === "annual",
+    legacyLite,
   };
 }
 
 function NextCheckout({ intent }: { readonly intent: CheckoutIntent | null }) {
   if (!intent) return null;
 
-  const plan = intent.tier === "lite" ? plans.lite : plans.full;
+  const plan = plans.full;
   const priceLabel = `$${intent.annual ? plan.annual : plan.monthly}/${intent.annual ? "yr" : "mo"}`;
 
-  if (intent.tier === "full") {
+  if (intent.legacyLite) {
     return (
       <p className="bg-muted text-foreground rounded-lg px-3 py-2 text-sm">
-        {`Next: Full plan checkout (${priceLabel}, 7-day free trial for first-time subscribers)`}
+        Next: review Full plan options (Lite is closed to new sign-ups; Free includes 1 saved
+        search)
       </p>
     );
   }
 
   return (
     <p className="bg-muted text-foreground rounded-lg px-3 py-2 text-sm">
-      {`Next: ${plan.name} plan checkout (${priceLabel})`}
+      {`Next: Full plan checkout (${priceLabel}, 7-day free trial for first-time subscribers)`}
     </p>
   );
 }
@@ -183,10 +193,10 @@ export function Credentials({ page, destination, ready }: Props) {
 
   const submitLabel = signup
     ? hasTrialIntent
-      ? "Continue to Full checkout"
-      : checkoutIntent?.tier === "lite"
-        ? "Continue to Lite checkout"
-        : "Create Free Account"
+      ? checkoutIntent?.legacyLite
+        ? "Continue to plan options"
+        : "Continue to Full checkout"
+      : "Create Free Account"
     : "Sign in";
 
   return (
@@ -283,7 +293,7 @@ export function Credentials({ page, destination, ready }: Props) {
       </fieldset>
       <p className="text-muted-foreground text-center text-xs leading-relaxed text-pretty">
         {signup
-          ? "Search free with year and distance filters. Lite adds every result and saved searches; Full adds alerts."
+          ? "Search free with year and distance filters plus 1 saved search. Full adds every result, power filters, unlimited saved searches, and alerts."
           : "Your saved searches and inventory tracking pick up where you left off."}
       </p>
       <p className="text-muted-foreground text-center text-sm">

@@ -102,10 +102,10 @@ beforeEach(() =>
 afterAll(() => db.dispose());
 
 test("gates saving, enabling each alert, and Discord setup before writing", async () => {
-  await expect(write("free", draft)).rejects.toMatchObject({ status: 403 });
   await expect(write("unconfirmed", draft)).rejects.toMatchObject({ status: 503 });
 
   for (const alerts of [{ emailAlertsEnabled: true }, { discordAlertsEnabled: true }]) {
+    await expect(write("free", { ...draft, ...alerts })).rejects.toMatchObject({ status: 403 });
     await expect(write("lite", { ...draft, ...alerts })).rejects.toMatchObject({ status: 403 });
   }
 
@@ -136,6 +136,47 @@ test("gates saving, enabling each alert, and Discord setup before writing", asyn
       quarantined: false,
     },
   ]);
+});
+
+test("free accounts keep 1 saved search without alerts, enforce concurrent cap, and preserve downgraded searches", async () => {
+  const [first, second] = await Promise.allSettled([
+    write("free", { ...draft, name: "First Free" }),
+    write("free", { ...draft, name: "Second Free" }),
+  ]);
+
+  const fulfilled = [first, second].filter((r) => r.status === "fulfilled");
+  const rejected = [first, second].filter((r) => r.status === "rejected");
+  expect(fulfilled).toHaveLength(1);
+  expect(rejected).toHaveLength(1);
+
+  const onlyId = fulfilled[0]?.status === "fulfilled" ? fulfilled[0].value.id : "";
+  expect(await db.runPromise(listSavedSearches("a"))).toHaveLength(1);
+
+  // Free user cannot create or copy a second search, nor enable alerts on their one search.
+  await expect(write("free", { ...draft, name: "Extra" })).rejects.toMatchObject({ status: 403 });
+  await expect(write("free", { action: "copy", id: onlyId, name: "Copy" })).rejects.toMatchObject({
+    status: 403,
+  });
+  await expect(
+    write("free", { action: "alerts", id: onlyId, channel: "email", enabled: true }),
+  ).rejects.toMatchObject({ status: 403 });
+
+  // Free user can edit or delete and replace their one saved search.
+  await write("free", { ...draft, action: "update", id: onlyId, name: "Edited Free" });
+  expect((await db.runPromise(listSavedSearches("a")))[0]?.name).toBe("Edited Free");
+  await write("free", { action: "delete", id: onlyId });
+  expect(await db.runPromise(listSavedSearches("a"))).toEqual([]);
+  const replacement = await write("free", { ...draft, name: "Replaced Free" });
+  expect((await db.runPromise(listSavedSearches("a")))[0]?.id).toBe(replacement.id);
+
+  // Downgraded user with multiple searches keeps all of them, cannot add more while over the limit.
+  await write("full", { ...draft, name: "Full Second" });
+  await write("full", { ...draft, name: "Full Third" });
+  expect(await db.runPromise(listSavedSearches("a"))).toHaveLength(3);
+  await expect(write("free", { ...draft, name: "Blocked Fourth" })).rejects.toMatchObject({
+    status: 403,
+  });
+  expect(await db.runPromise(listSavedSearches("a"))).toHaveLength(3);
 });
 
 test("scopes every read and mutation to its verified owner and copies criteria with alerts off", async () => {

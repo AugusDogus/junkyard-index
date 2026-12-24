@@ -95,7 +95,7 @@ export const GUIDE_ARTICLES: readonly GuideArticle[] = [
         },
         {
           criterion: "Pricing",
-          left: "Free (unlimited searches, first 24 results), Lite ($3/mo or $30/yr), Full ($7/mo or $60/yr)",
+          left: "Free (unlimited searches, first 24 results, 1 saved search), Full ($7/mo or $60/yr, 7-day free trial)",
           right: "Free vehicle search; fees apply when hiring a Parts Puller",
         },
       ],
@@ -146,7 +146,7 @@ export const GUIDE_ARTICLES: readonly GuideArticle[] = [
       {
         question: "Is Junkyard Index free to use like Row52?",
         answer:
-          "Yes. Searches on Junkyard Index are free and unlimited with year range and distance radius filters, showing the first 24 results per search. Optional Lite ($3/mo) and Full ($7/mo with a 7-day free trial) plans add full results, saved searches, and email or Discord alerts.",
+          "Yes. Searches on Junkyard Index are free and unlimited with year range and distance radius filters, showing the first 24 results per search and 1 saved search. The optional Full plan ($7/mo or $60/yr, with a 7-day free trial for first-time subscribers) adds every result, power filters, unlimited saved searches, and email or Discord alerts.",
       },
       {
         question: "Which tool is better for finding rare donor cars quickly?",
@@ -483,14 +483,14 @@ export const GUIDE_ARTICLES: readonly GuideArticle[] = [
       {
         question: "How much do salvage yard alerts cost?",
         answer:
-          "Email and Discord arrival alerts are included on the Full plan at $7/month or $60/year, with a 7-day free trial for first-time subscribers. Free and Lite plans do not include arrival alerts.",
+          "Email and Discord arrival alerts are included on the Full plan at $7/month or $60/year, with a 7-day free trial for first-time subscribers. Free accounts include 1 saved search without arrival alerts.",
       },
     ],
     relatedLinks: [
       {
         label: "Start a 7-day free trial for alerts",
         href: "/pricing",
-        note: "Compare Free, Lite, and Full alert plans",
+        note: "Compare Free and Full plans",
       },
       {
         label: "Search live salvage inventory",

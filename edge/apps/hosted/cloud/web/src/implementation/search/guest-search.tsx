@@ -430,8 +430,16 @@ export function GuestSearch({
         AuthPage.subscribeHref({ tier: "full", interval: "annual", returnTo: liveSearchHref }),
       );
 
+  const canSaveDirectly = Boolean(
+    paid || (viewer === "free" && (!model || model.searches.length === 0)),
+  );
+
   const saveSearchLocked = Boolean(
-    model && !paid && !confirmingPlan && params.get("saveSearch") === "1",
+    model &&
+    !paid &&
+    !(model.tier === "free" && model.searches.length === 0) &&
+    !confirmingPlan &&
+    params.get("saveSearch") === "1",
   );
 
   const activeUpgrade = resolveActiveUpgradeTrigger({
@@ -576,7 +584,7 @@ export function GuestSearch({
             </SelectContent>
           </Select>
           <div className="guest-actions-right">
-            {paid ? (
+            {canSaveDirectly ? (
               <a
                 href={accountSave ?? "/auth/sign-in?returnTo=" + callback}
                 aria-label="Save search"
@@ -672,21 +680,23 @@ export function GuestSearch({
           </div>
         </aside>
       )}
-      {model && paid && params.get("saveSearch") === "1" && (
-        <SavedEditor
-          mode={{
-            kind: "create",
-            initial:
-              effectiveSearch.radius && origin
-                ? { ...effectiveSearch, area: { lat: origin.lat, lng: origin.lng } }
-                : effectiveSearch,
-          }}
-          model={model}
-          client={saved}
-          close={closeSave}
-          source={saveDialogSource}
-        />
-      )}
+      {model &&
+        (paid || (model.tier === "free" && model.searches.length === 0)) &&
+        params.get("saveSearch") === "1" && (
+          <SavedEditor
+            mode={{
+              kind: "create",
+              initial:
+                effectiveSearch.radius && origin
+                  ? { ...effectiveSearch, area: { lat: origin.lat, lng: origin.lng } }
+                  : effectiveSearch,
+            }}
+            model={model}
+            client={saved}
+            close={closeSave}
+            source={saveDialogSource}
+          />
+        )}
       {filters && (
         <SearchFilters
           paid={showPaidFilters}
@@ -772,8 +782,8 @@ export function GuestSearch({
             </p>
             <p className="guest-locked-notice-body">
               {lockedFilters.canUnlockWith7d
-                ? "Showing all yards right now. View arrivals from the last 7 days for free, or unlock all dates with Lite ($3/mo) or a 7-day free trial on Full."
-                : "Showing unfiltered results right now. Unlock power filters with Lite ($3/mo) or start a 7-day free trial on Full."}
+                ? "Showing all yards right now. View arrivals from the last 7 days for free, or unlock all dates, every result, and daily arrival alerts with a 7-day free trial on Full."
+                : "Showing unfiltered results right now. Unlock power filters, every result, unlimited saved searches, and daily arrival alerts with a 7-day free trial on Full."}
             </p>
           </div>
           <div className="guest-locked-notice-actions">
@@ -790,7 +800,7 @@ export function GuestSearch({
               href={"/pricing?from=filters&returnTo=" + encodeURIComponent(liveSearchHref)}
               data-pricing-source="search_filters"
               data-pricing-location="locked_filter"
-              data-pricing-tier="lite"
+              data-pricing-tier="full"
             >
               Compare plans
             </a>
