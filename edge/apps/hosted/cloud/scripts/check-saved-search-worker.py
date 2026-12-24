@@ -291,7 +291,7 @@ with compiled_workers(nonce, public_reads=True) as (port, api_port):
     for route in ("/api/contact", "/api/request-yard", "/api/dashboard/saved-searches", "/api/unsubscribe", "/api/auth/sign-up"):
         assert request(port, route, "POST", {**public,"cookie":cookies["full"]})[0] == 405, route
     status, headers, _ = request(port, "/subscribe?tier=lite&interval=annual", headers=public)
-    assert status == 307 and headers["location"] == "https://junkyardindex.com/subscribe?tier=lite&interval=annual"
+    assert status == 307 and headers["location"] == "https://junkyardindex.com/subscribe?tier=full&interval=annual&from=lite"
     total = exercise(port, cookies)
 print(json.dumps({"ownershipConfigurations": 4, "tiers": 4, "httpChecks": total + 12, "readIngressHttpChecks": 16,
                   "savedSearchesAfterCleanup": 0, "notificationIntents": 0,
