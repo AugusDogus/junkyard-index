@@ -63,6 +63,8 @@ import { serveYardRedirect } from "./infrastructure/yard-redirect.ts";
 import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
 import {
   readCachedYardDocument,
+  readLastGoodYardDocument,
+  readYardWithFallback,
   writeCachedYardDocument,
 } from "./infrastructure/yard-document-cache.ts";
 import { applyAutomaticOrigin, lookupZip, readEdgeLocation } from "./dashboard-location.ts";
@@ -1472,33 +1474,47 @@ const serve = Effect.fnUntraced(function* (
 
       if (yard) lookupUrl.pathname = yard.path;
 
-      const lookup = yield* api.readInventoryBuffered(
-        serializeRequestInit(lookupUrl, {
-          headers: { accept: "application/vnd.junkyard.yard-head+json" },
-        }),
+      const result = yield* readYardWithFallback(
+        api.readInventoryBuffered(
+          serializeRequestInit(lookupUrl, {
+            headers: { accept: "application/vnd.junkyard.yard-head+json" },
+          }),
+        ),
+        canUseYardCache ? readLastGoodYardDocument(yard.path) : Effect.succeed(null),
       );
 
-      if (yard && !proofPath && lookup.status === 308)
-        return yield* serveYardRedirect(
-          serializedResponseToWeb(lookup),
-          assets,
-          url,
-          request.method,
-        );
-
-      if (lookup.status === 200) {
-        const lookupText = serializedResponseText(lookup);
-
+      if (result.kind === "lastGood") {
         const wire = yield* Effect.try({
-          try: () => JSON.parse(lookupText),
+          try: () => JSON.parse(result.json),
           catch: () => new AssetUnavailable(),
         });
 
         model = yield* Schema.decodeUnknownEffect(YardDocument)(wire);
+      } else {
+        const { lookup } = result;
 
-        if (canUseYardCache) yield* writeCachedYardDocument(yard.path, lookupText);
-      } else if (proofPath || lookup.status !== 404) {
-        return serializedResponseToHttp(lookup);
+        if (yard && !proofPath && lookup.status === 308)
+          return yield* serveYardRedirect(
+            serializedResponseToWeb(lookup),
+            assets,
+            url,
+            request.method,
+          );
+
+        if (lookup.status === 200) {
+          const lookupText = serializedResponseText(lookup);
+
+          const wire = yield* Effect.try({
+            try: () => JSON.parse(lookupText),
+            catch: () => new AssetUnavailable(),
+          });
+
+          model = yield* Schema.decodeUnknownEffect(YardDocument)(wire);
+
+          if (canUseYardCache) yield* writeCachedYardDocument(yard.path, lookupText);
+        } else if (proofPath || lookup.status !== 404) {
+          return serializedResponseToHttp(lookup);
+        }
       }
     }
 
