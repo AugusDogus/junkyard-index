@@ -82,6 +82,11 @@ census of every tenant, as does a new census contract version. The census
 format did not change, so a census accepted before this rule seeds the same way.
 Snapshot cleanup keeps the published census Blob after the list changes.
 
+An unfinished run is different: it continues only under the tenant list it
+started with. Neither the cursor nor the census format changed, so a run started
+by the code before this rule continues where it stopped, including the progress
+the Worker carries over to the next UTC day.
+
 ### Starting a new yard from a captured census
 
 A complete single-tenant cold census captured outside production can seed a new

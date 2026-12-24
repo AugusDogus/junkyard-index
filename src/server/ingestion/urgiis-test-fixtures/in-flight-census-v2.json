@@ -1,0 +1,277 @@
+{
+  "cursor": {
+    "source": "urgiis",
+    "version": 2,
+    "scope": "b161eeea",
+    "startedAt": 1794787200000,
+    "runKind": "cold",
+    "asOf": 1794787200000,
+    "statePath": "ingestion-runs/old/urgiis/checkpoint-state/census.json.gz",
+    "stateHash": "8bd5f620",
+    "requests": 17,
+    "bytes": 5806,
+    "completed": [
+      {
+        "code": "alpha",
+        "accepted": 4
+      }
+    ],
+    "entries": [
+      {
+        "url": "https://beta.example.com/",
+        "bytes": 150,
+        "kind": "owner",
+        "identity": "83fca7b9"
+      },
+      {
+        "url": "https://beta.example.com/parts/makes/",
+        "bytes": 242,
+        "kind": "makes",
+        "controls": [
+          {
+            "path": "/parts/ACURA",
+            "label": "ACURA",
+            "count": 4
+          }
+        ]
+      },
+      {
+        "url": "https://beta.example.com/recent-arrivals/",
+        "bytes": 206,
+        "kind": "arrivals",
+        "records": []
+      },
+      {
+        "url": "https://beta.example.com/parts/ACURA",
+        "bytes": 432,
+        "kind": "menu",
+        "controls": [
+          {
+            "path": "/parts/ACURA/ILX/",
+            "label": "ILX",
+            "count": 1
+          },
+          {
+            "path": "/parts/ACURA/MDX/",
+            "label": "MDX",
+            "count": 1
+          },
+          {
+            "path": "/parts/ACURA/RDX/",
+            "label": "RDX",
+            "count": 1
+          },
+          {
+            "path": "/parts/ACURA/TLX/",
+            "label": "TLX",
+            "count": 1
+          }
+        ]
+      },
+      {
+        "url": "https://beta.example.com/parts/ACURA/ILX/",
+        "bytes": 487,
+        "kind": "model",
+        "records": [
+          {
+            "years": ["2016"],
+            "titles": ["ACURA ILX"],
+            "vins": ["19UDE2F78GA850130"],
+            "inquiries": [],
+            "destinations": [
+              "https://beta.example.com/parts/ACURA/ILX/S0/2016"
+            ],
+            "stock": "S0",
+            "image": "https://da8h1v3w8q6n5.cloudfront.net/aa01/images/S0/a.jpg",
+            "date": null
+          }
+        ],
+        "freshness": {
+          "kind": "read",
+          "readAt": 1794787200000
+        }
+      },
+      {
+        "url": "https://beta.example.com/parts/ACURA/MDX/",
+        "bytes": 487,
+        "kind": "model",
+        "records": [
+          {
+            "years": ["2016"],
+            "titles": ["ACURA MDX"],
+            "vins": ["19UDE2F7XGA850131"],
+            "inquiries": [],
+            "destinations": [
+              "https://beta.example.com/parts/ACURA/MDX/S1/2016"
+            ],
+            "stock": "S1",
+            "image": "https://da8h1v3w8q6n5.cloudfront.net/aa01/images/S1/a.jpg",
+            "date": null
+          }
+        ],
+        "freshness": {
+          "kind": "read",
+          "readAt": 1794787200000
+        }
+      }
+    ],
+    "closed": 0,
+    "phase": "opening",
+    "checksum": "e1-47c329c0"
+  },
+  "census": {
+    "version": 1,
+    "tenants": [
+      {
+        "code": "alpha",
+        "scope": "48bdab78",
+        "acceptedAt": 1794787200000,
+        "entries": [
+          {
+            "url": "https://alpha.example.com/",
+            "bytes": 150,
+            "kind": "owner",
+            "identity": "83fca7b9"
+          },
+          {
+            "url": "https://alpha.example.com/parts/makes/",
+            "bytes": 242,
+            "kind": "makes",
+            "controls": [
+              {
+                "path": "/parts/ACURA",
+                "label": "ACURA",
+                "count": 4
+              }
+            ]
+          },
+          {
+            "url": "https://alpha.example.com/recent-arrivals/",
+            "bytes": 206,
+            "kind": "arrivals",
+            "records": []
+          },
+          {
+            "url": "https://alpha.example.com/parts/ACURA",
+            "bytes": 432,
+            "kind": "menu",
+            "controls": [
+              {
+                "path": "/parts/ACURA/ILX/",
+                "label": "ILX",
+                "count": 1
+              },
+              {
+                "path": "/parts/ACURA/MDX/",
+                "label": "MDX",
+                "count": 1
+              },
+              {
+                "path": "/parts/ACURA/RDX/",
+                "label": "RDX",
+                "count": 1
+              },
+              {
+                "path": "/parts/ACURA/TLX/",
+                "label": "TLX",
+                "count": 1
+              }
+            ]
+          },
+          {
+            "url": "https://alpha.example.com/parts/ACURA/ILX/",
+            "bytes": 487,
+            "kind": "model",
+            "records": [
+              {
+                "years": ["2016"],
+                "titles": ["ACURA ILX"],
+                "vins": ["19UDE2F7XGA169080"],
+                "inquiries": [],
+                "destinations": [
+                  "https://alpha.example.com/parts/ACURA/ILX/S0/2016"
+                ],
+                "stock": "S0",
+                "image": "https://da8h1v3w8q6n5.cloudfront.net/aa01/images/S0/a.jpg",
+                "date": null
+              }
+            ],
+            "freshness": {
+              "kind": "read",
+              "readAt": 1794787200000
+            }
+          },
+          {
+            "url": "https://alpha.example.com/parts/ACURA/MDX/",
+            "bytes": 487,
+            "kind": "model",
+            "records": [
+              {
+                "years": ["2016"],
+                "titles": ["ACURA MDX"],
+                "vins": ["19UDE2F71GA169081"],
+                "inquiries": [],
+                "destinations": [
+                  "https://alpha.example.com/parts/ACURA/MDX/S1/2016"
+                ],
+                "stock": "S1",
+                "image": "https://da8h1v3w8q6n5.cloudfront.net/aa01/images/S1/a.jpg",
+                "date": null
+              }
+            ],
+            "freshness": {
+              "kind": "read",
+              "readAt": 1794787200000
+            }
+          },
+          {
+            "url": "https://alpha.example.com/parts/ACURA/RDX/",
+            "bytes": 487,
+            "kind": "model",
+            "records": [
+              {
+                "years": ["2016"],
+                "titles": ["ACURA RDX"],
+                "vins": ["19UDE2F73GA169082"],
+                "inquiries": [],
+                "destinations": [
+                  "https://alpha.example.com/parts/ACURA/RDX/S2/2016"
+                ],
+                "stock": "S2",
+                "image": "https://da8h1v3w8q6n5.cloudfront.net/aa01/images/S2/a.jpg",
+                "date": null
+              }
+            ],
+            "freshness": {
+              "kind": "read",
+              "readAt": 1794787200000
+            }
+          },
+          {
+            "url": "https://alpha.example.com/parts/ACURA/TLX/",
+            "bytes": 487,
+            "kind": "model",
+            "records": [
+              {
+                "years": ["2016"],
+                "titles": ["ACURA TLX"],
+                "vins": ["19UDE2F75GA169083"],
+                "inquiries": [],
+                "destinations": [
+                  "https://alpha.example.com/parts/ACURA/TLX/S3/2016"
+                ],
+                "stock": "S3",
+                "image": "https://da8h1v3w8q6n5.cloudfront.net/aa01/images/S3/a.jpg",
+                "date": null
+              }
+            ],
+            "freshness": {
+              "kind": "read",
+              "readAt": 1794787200000
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

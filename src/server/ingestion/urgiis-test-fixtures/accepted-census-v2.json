@@ -88,15 +88,9 @@
             "kind": "model",
             "records": [
               {
-                "years": [
-                  "2016"
-                ],
-                "titles": [
-                  "ACURA ILX"
-                ],
-                "vins": [
-                  "19UDE2F7XGA169080"
-                ],
+                "years": ["2016"],
+                "titles": ["ACURA ILX"],
+                "vins": ["19UDE2F7XGA169080"],
                 "inquiries": [],
                 "destinations": [
                   "https://alpha.example.com/parts/ACURA/ILX/S0/2016"
@@ -117,15 +111,9 @@
             "kind": "model",
             "records": [
               {
-                "years": [
-                  "2016"
-                ],
-                "titles": [
-                  "ACURA MDX"
-                ],
-                "vins": [
-                  "19UDE2F71GA169081"
-                ],
+                "years": ["2016"],
+                "titles": ["ACURA MDX"],
+                "vins": ["19UDE2F71GA169081"],
                 "inquiries": [],
                 "destinations": [
                   "https://alpha.example.com/parts/ACURA/MDX/S1/2016"
@@ -146,15 +134,9 @@
             "kind": "model",
             "records": [
               {
-                "years": [
-                  "2016"
-                ],
-                "titles": [
-                  "ACURA RDX"
-                ],
-                "vins": [
-                  "19UDE2F73GA169082"
-                ],
+                "years": ["2016"],
+                "titles": ["ACURA RDX"],
+                "vins": ["19UDE2F73GA169082"],
                 "inquiries": [],
                 "destinations": [
                   "https://alpha.example.com/parts/ACURA/RDX/S2/2016"
@@ -175,15 +157,9 @@
             "kind": "model",
             "records": [
               {
-                "years": [
-                  "2016"
-                ],
-                "titles": [
-                  "ACURA TLX"
-                ],
-                "vins": [
-                  "19UDE2F75GA169083"
-                ],
+                "years": ["2016"],
+                "titles": ["ACURA TLX"],
+                "vins": ["19UDE2F75GA169083"],
                 "inquiries": [],
                 "destinations": [
                   "https://alpha.example.com/parts/ACURA/TLX/S3/2016"
@@ -262,15 +238,9 @@
             "kind": "model",
             "records": [
               {
-                "years": [
-                  "2016"
-                ],
-                "titles": [
-                  "ACURA ILX"
-                ],
-                "vins": [
-                  "19UDE2F78GA850130"
-                ],
+                "years": ["2016"],
+                "titles": ["ACURA ILX"],
+                "vins": ["19UDE2F78GA850130"],
                 "inquiries": [],
                 "destinations": [
                   "https://beta.example.com/parts/ACURA/ILX/S0/2016"
@@ -291,15 +261,9 @@
             "kind": "model",
             "records": [
               {
-                "years": [
-                  "2016"
-                ],
-                "titles": [
-                  "ACURA MDX"
-                ],
-                "vins": [
-                  "19UDE2F7XGA850131"
-                ],
+                "years": ["2016"],
+                "titles": ["ACURA MDX"],
+                "vins": ["19UDE2F7XGA850131"],
                 "inquiries": [],
                 "destinations": [
                   "https://beta.example.com/parts/ACURA/MDX/S1/2016"
@@ -320,15 +284,9 @@
             "kind": "model",
             "records": [
               {
-                "years": [
-                  "2016"
-                ],
-                "titles": [
-                  "ACURA RDX"
-                ],
-                "vins": [
-                  "19UDE2F71GA850132"
-                ],
+                "years": ["2016"],
+                "titles": ["ACURA RDX"],
+                "vins": ["19UDE2F71GA850132"],
                 "inquiries": [],
                 "destinations": [
                   "https://beta.example.com/parts/ACURA/RDX/S2/2016"
@@ -349,15 +307,9 @@
             "kind": "model",
             "records": [
               {
-                "years": [
-                  "2016"
-                ],
-                "titles": [
-                  "ACURA TLX"
-                ],
-                "vins": [
-                  "19UDE2F73GA850133"
-                ],
+                "years": ["2016"],
+                "titles": ["ACURA TLX"],
+                "vins": ["19UDE2F73GA850133"],
                 "inquiries": [],
                 "destinations": [
                   "https://beta.example.com/parts/ACURA/TLX/S3/2016"

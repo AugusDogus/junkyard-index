@@ -100,12 +100,17 @@ export async function crawlFixtures(options: {
   now: number;
   previous?: unknown;
   seeds?: ReadonlyMap<string, UrgiisCensusSeed>;
+  /** A saved checkpoint to continue instead of starting a run. */
+  resume?: unknown;
 }) {
   const { tenants, store, now } = options;
   const reads: string[] = [];
   const warnings: string[] = [];
   const vehicles: CanonicalVehicle[] = [];
-  let cursor = UrgiisCursor.initial(tenants);
+  let cursor = UrgiisCursor.parse(
+    options.resume ?? UrgiisCursor.initial(tenants),
+    tenants,
+  );
   for (let chunk = 0; cursor.phase !== "complete"; chunk++) {
     if (chunk > 500) throw new Error("Fixture census did not finish");
     const result = await Effect.runPromise(
