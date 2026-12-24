@@ -153,6 +153,42 @@ describe("fetchCrawlDocument and DocumentTransport.proxiedLazy", () => {
     }
   });
 
+  test("retries once on a transient residential proxy ECONNRESET and never retries direct requests", async () => {
+    let attempts = 0;
+    mockFetch(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error(
+          "ECONNRESET: The socket connection was closed unexpectedly.",
+        );
+      }
+      return new Response(VALID_HTML, {
+        headers: { "content-type": "text/html" },
+      });
+    });
+
+    const res = await fetchCrawlDocument(
+      "https://proxied.example.com/",
+      { method: "GET" },
+      undefined,
+      TEST_PROXY,
+    );
+    expect(res.status).toBe(200);
+    expect(attempts).toBe(2);
+
+    attempts = 0;
+    let directCaught: unknown;
+    try {
+      await fetchCrawlDocument("https://direct.example.com/", {
+        method: "GET",
+      });
+    } catch (error) {
+      directCaught = error;
+    }
+    expect(directCaught).toBeInstanceOf(Error);
+    expect(attempts).toBe(1);
+  });
+
   test("DocumentTransport.proxiedLazy forwards proxy per request without browser leases", async () => {
     const seen: (string | undefined)[] = [];
     mockFetch(async (_input, init) => {
