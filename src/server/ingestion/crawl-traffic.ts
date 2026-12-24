@@ -118,13 +118,20 @@ export function fetchCrawlDocument(
   const effectiveInit = trimmedProxy
     ? IngestionProxy.requestInit(init, trimmedProxy)
     : init;
-  return withCrawlYard(url, yard, () =>
-    trimmedProxy
-      ? fetch(url, effectiveInit).catch((cause: unknown) => {
-          throw IngestionProxy.redactError(cause, trimmedProxy);
-        })
-      : fetch(url, effectiveInit),
-  );
+  return withCrawlYard(url, yard, () => {
+    if (!trimmedProxy) return fetch(url, effectiveInit);
+    return fetch(url, effectiveInit).catch((firstCause: unknown) => {
+      if (
+        !init.signal?.aborted &&
+        IngestionProxy.isTransientTunnelError(firstCause)
+      ) {
+        return fetch(url, effectiveInit).catch((retryCause: unknown) => {
+          throw IngestionProxy.redactError(retryCause, trimmedProxy);
+        });
+      }
+      throw IngestionProxy.redactError(firstCause, trimmedProxy);
+    });
+  });
 }
 
 export function withCrawlYard<T>(

@@ -17,6 +17,29 @@ export interface BunProxyRequestInit extends RequestInit {
 const URL_CREDENTIALS_RE = /(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi;
 const SESSION_ID_RE = /^[a-zA-Z0-9]{4,32}$/;
 const EXISTING_EVOMI_SESSION_RE = /_session-[a-zA-Z0-9]+/g;
+const TRANSIENT_PROXY_ERROR_CODES = new Set([
+  "ECONNRESET",
+  "ECONNABORTED",
+  "EPIPE",
+]);
+const TRANSIENT_PROXY_MESSAGE_RE =
+  /ECONNRESET|socket connection was closed|Proxy refused to open a tunnel/i;
+
+function isTransientTunnelError(cause: unknown): boolean {
+  if (
+    cause instanceof DOMException &&
+    (cause.name === "AbortError" || cause.name === "TimeoutError")
+  ) {
+    return false;
+  }
+  if (cause instanceof Error) {
+    if ("code" in cause && typeof cause.code === "string") {
+      if (TRANSIENT_PROXY_ERROR_CODES.has(cause.code)) return true;
+    }
+    if (TRANSIENT_PROXY_MESSAGE_RE.test(cause.message)) return true;
+  }
+  return false;
+}
 
 function fromEnv(
   source: {
@@ -129,6 +152,7 @@ export const IngestionProxy = {
   fromEnv,
   withStickySession,
   stickyFromEnv,
+  isTransientTunnelError,
   redact,
   redactError,
   requestInit,
