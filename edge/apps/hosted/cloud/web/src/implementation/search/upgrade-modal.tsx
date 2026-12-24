@@ -486,7 +486,7 @@ export function UpgradeModal({
         if (!nextOpen) onClose();
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[90svh] overflow-y-auto overscroll-contain sm:max-w-md">
         <DialogHeader>
           <div className="flex flex-wrap items-center gap-2">
             <DialogTitle>{upgradeModalHeading(trigger)}</DialogTitle>
