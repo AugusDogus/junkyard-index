@@ -159,7 +159,7 @@ def exercise(port, cookies):
     call("full", 415, create, headers={"content-type": "text/plain"})
     call("free", 400, {**create, "userId": "full", "tier": "full"})
     call("full", 400, {**create, "filters": {"unsupported": "value"}})
-    call("free", 403, create, headers={"x-user-id": "full", "x-plan": "full"})
+    call("free", 403, {**create, "emailAlertsEnabled": True}, headers={"x-user-id": "full", "x-plan": "full"})
     call("unconfirmed", 503, create)
     call("guest", 401, create)
     call("lite", 403, {**create, "emailAlertsEnabled": True})
@@ -179,12 +179,16 @@ def exercise(port, cookies):
               projected_change,allocated_change)
            VALUES (true,'fixture','auth','digest',17,17,5,7)""")
     assert sql("SELECT alerts.current_publication_sequence()") == "17"
+    free_id = call("free", 200, create)["id"]
+    call("free", 403, create, headers={"x-user-id": "full", "x-plan": "full"})
+    call("free", 403, {"action": "copy", "id": free_id, "name": "Second free search"})
+    call("free", 403, {"action": "alerts", "id": free_id, "channel": "email", "enabled": True})
     lite_id = call("lite", 200, create)["id"]
     full_id = call("full", 200, {**create, "emailAlertsEnabled": True})["id"]
-    assert lite_id != full_id
+    assert len({free_id, lite_id, full_id}) == 3
     assert sql("SELECT email_start_sequence,discord_start_sequence FROM alerts.saved_search WHERE id=:'id'",
                id=full_id) == "17|17"
-    for user, row_id in [("lite", lite_id), ("full", full_id)]:
+    for user, row_id in [("free", free_id), ("lite", lite_id), ("full", full_id)]:
         [row] = call(user, 200)["searches"]
         assert row == {"id": row_id, **draft, "emailAlertsEnabled": user == "full",
                        "discordAlertsEnabled": False}, row
@@ -221,8 +225,10 @@ def exercise(port, cookies):
     call("full", 200, {"action": "update", "id": full_id, **draft, "query": "Ford"})
     assert sql("""SELECT search_match_version,email_start_sequence,discord_start_sequence
                   FROM alerts.saved_search WHERE id=:'id'""", id=full_id) == "2|18|18"
-    for user, row_id in [("full", copy), ("full", full_id), ("lite", lite_id)]:
+    for user, row_id in [("free", free_id), ("full", copy), ("full", full_id), ("lite", lite_id)]:
         assert call(user, 200, {"action": "delete", "id": row_id}) == {"id": row_id}
+    free_replacement = call("free", 200, create)["id"]
+    assert call("free", 200, {"action": "delete", "id": free_replacement}) == {"id": free_replacement}
     assert sql("SELECT count(*) FROM alerts.saved_search") == "0"
     assert sql("SELECT count(*) FROM alerts.search_notification_intent") == "0"
     status, _, empty = request(port, "/api/buyer-telemetry", "POST",
