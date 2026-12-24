@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import {
   savedSearchUrl,
   savedSearchCriteria,
@@ -57,12 +58,14 @@ export function SavedEditor({
   client,
   close,
   focusAlerts = false,
+  source = "search_toolbar",
 }: {
   mode: Mode;
   model: Candidate;
   client: SavedSearchClient;
   close(): void;
   focusAlerts?: boolean;
+  source?: "search_toolbar" | "checkout_return" | "inline_prompt" | "direct_url";
 }) {
   const row = mode.kind === "edit" ? mode.row : null;
   const [criteriaError, setCriteriaError] = useState("");
@@ -82,9 +85,28 @@ export function SavedEditor({
   const locked = model.tier !== "lite" && model.tier !== "full";
   const full = model.tier === "full";
   const alertPanel = useRef<HTMLFieldSetElement>(null);
+  const openedTrackedRef = useRef(false);
+
   useEffect(() => {
     if (focusAlerts) alertPanel.current?.focus();
   }, [focusAlerts]);
+
+  useEffect(() => {
+    if (mode.kind !== "create" || openedTrackedRef.current) return;
+
+    openedTrackedRef.current = true;
+    const initialCriteria = savedSearchCriteria(mode.initial);
+
+    recordBuyerEvent({
+      event: "saved_search_dialog_opened",
+      properties: {
+        tier: model.tier,
+        has_query: initialCriteria.query.trim().length > 0,
+        has_filters: Object.keys(initialCriteria.filters).length > 0,
+        source,
+      },
+    });
+  }, [mode, model.tier, source]);
 
   async function save() {
     if (locked || !name.trim() || client.busy) return;
@@ -125,7 +147,32 @@ export function SavedEditor({
           discordAlertsEnabled: alerts && discord,
         };
 
-    if (await client.change(command)) close();
+    const savedId = await client.change(command);
+
+    if (savedId) {
+      if (command.action === "create" && (model.tier === "lite" || model.tier === "full")) {
+        recordBuyerEvent({
+          event: "saved_search_created",
+          properties: {
+            tier: model.tier,
+            has_query: criteria.query.trim().length > 0,
+            has_filters: Object.keys(criteria.filters).length > 0,
+            email_alerts_enabled: Boolean(command.emailAlertsEnabled),
+            discord_alerts_enabled: Boolean(command.discordAlertsEnabled),
+          },
+        });
+      }
+
+      close();
+    } else if (command.action === "create") {
+      recordBuyerEvent({
+        event: "saved_search_failed",
+        properties: {
+          tier: model.tier,
+          status: client.lastErrorStatus() ?? 0,
+        },
+      });
+    }
   }
 
   const criteriaSummary =

@@ -159,6 +159,7 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const lastErrorStatusRef = useRef<number | null>(null);
   const inFlight = useRef(false);
 
   useEffect(() => {
@@ -229,6 +230,7 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
     inFlight.current = true;
     setBusy(true);
     setError("");
+    lastErrorStatusRef.current = null;
 
     try {
       const write = request({
@@ -250,6 +252,7 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
       const result = await Effect.runPromise(Effect.result(write));
 
       if (Result.isFailure(result)) {
+        lastErrorStatusRef.current = result.failure.status;
         setError(result.failure.message);
 
         return null;
@@ -264,7 +267,14 @@ export function useSavedSearches(enabled: boolean, initialLoad?: SavedSearchLoad
     }
   }
 
-  return { load, busy, error, change, refresh };
+  return {
+    load,
+    busy,
+    error,
+    lastErrorStatus: () => lastErrorStatusRef.current,
+    change,
+    refresh,
+  };
 }
 
 export type SavedSearchClient = ReturnType<typeof useSavedSearches>;

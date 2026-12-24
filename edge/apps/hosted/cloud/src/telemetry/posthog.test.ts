@@ -87,12 +87,55 @@ test("buyer telemetry accepts only reviewed, same-origin fields and honors brows
     expect((await run(data, { authorization: "Bearer oracle-marker" })).status).toBe(204);
     expect((await run(data, { dnt: "1" })).status).toBe(204);
     expect((await run(data, { "sec-gpc": "1" })).status).toBe(204);
+    expect(
+      (await run(data, { "user-agent": "Mozilla/5.0 HeadlessChrome/130.0.0.0 Safari/537.36" }))
+        .status,
+    ).toBe(204);
     expect((await run(" ".repeat(2048) + data)).status).toBe(400);
     expect(posts).toHaveLength(1);
     expect(posts[0]).toContain('"event":"search_completed"');
     expect(posts[0]).toContain('"result_count":4');
     expect(posts[0]).toContain('"$process_person_profile":false');
     expect(posts[0]).not.toContain("private-marker");
+
+    expect(
+      (
+        await run(
+          JSON.stringify({
+            documentId,
+            event: "saved_search_created",
+            properties: {
+              tier: "full",
+              has_query: true,
+              has_filters: false,
+              email_alerts_enabled: true,
+              discord_alerts_enabled: false,
+            },
+          }),
+        )
+      ).status,
+    ).toBe(204);
+    expect(
+      (
+        await run(
+          JSON.stringify({
+            documentId,
+            event: "saved_search_created",
+            properties: {
+              tier: "full",
+              has_query: true,
+              has_filters: false,
+              email_alerts_enabled: true,
+              discord_alerts_enabled: false,
+              query: "1GKS2EEF8BR388272",
+            },
+          }),
+        )
+      ).status,
+    ).toBe(400);
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toContain('"event":"saved_search_created"');
+    expect(posts[1]).not.toContain("1GKS2EEF8BR388272");
 
     expect(
       (
@@ -110,14 +153,14 @@ test("buyer telemetry accepts only reviewed, same-origin fields and honors brows
         )
       ).status,
     ).toBe(204);
-    expect(posts).toHaveLength(2);
-    expect(posts[1]).toContain('"event":"alert_cta_clicked"');
-    expect(posts[1]).toContain('"experiment_id":"inline_alert_cta_v1"');
-    expect(posts[1]).toContain('"variant":"contextual_trial"');
+    expect(posts).toHaveLength(3);
+    expect(posts[2]).toContain('"event":"alert_cta_clicked"');
+    expect(posts[2]).toContain('"experiment_id":"inline_alert_cta_v1"');
+    expect(posts[2]).toContain('"variant":"contextual_trial"');
 
     redirectCollector = true;
     expect((await run(data)).status).toBe(502);
-    expect(posts).toHaveLength(3);
+    expect(posts).toHaveLength(4);
 
     // workerd supports manual and follow. Only manual keeps exports on the configured collector.
     expect(outbound.mock.calls.every(([, init]) => init?.redirect === "manual")).toBe(true);
