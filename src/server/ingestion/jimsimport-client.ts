@@ -3,6 +3,7 @@ import {
   URG_LANE_REQUEST_RETRY,
 } from "./shared-provider-host";
 import { Effect } from "effect";
+import { BrowserProfiles } from "./browser-profiles";
 import { IngestionProxy } from "./ingestion-proxy";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
@@ -115,7 +116,8 @@ export function readJimsimportPage(
   url: string,
   options: { deferHttp403?: boolean; proxy?: string } = {},
 ) {
-  const { deferHttp403 = false, proxy = IngestionProxy.fromEnv() } = options;
+  const { deferHttp403 = false, proxy = IngestionProxy.stickyFromEnv() } =
+    options;
   return Effect.suspend(() => {
     if (
       url !== JIMSIMPORT_OWNER &&
@@ -137,7 +139,10 @@ export function readJimsimportPage(
       proxy,
       context: "Jim's Import " + url,
       redirect: "manual",
-      headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
+      headers: BrowserProfiles.documentHeaders(BrowserProfiles.current(), {
+        referer: JIMSIMPORT_OWNER,
+        fetchSite: "same-origin",
+      }),
       retry: URG_LANE_REQUEST_RETRY,
       read: (response, signal) => document(response, url, signal, deferHttp403),
     }).pipe(

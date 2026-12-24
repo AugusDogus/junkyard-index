@@ -3,6 +3,7 @@ import {
   URG_LANE_REQUEST_RETRY,
 } from "./shared-provider-host";
 import { Data, Effect } from "effect";
+import { BrowserProfiles } from "./browser-profiles";
 import { IngestionProxy } from "./ingestion-proxy";
 import { fetchProviderBody } from "./provider-http-client";
 import { readProviderRefusalDiagnostics } from "./provider-refusal-diagnostics";
@@ -107,7 +108,8 @@ export function fetchAviationPage(
   url: string,
   options: { deferHttp403?: boolean; proxy?: string } = {},
 ) {
-  const { deferHttp403 = false, proxy = IngestionProxy.fromEnv() } = options;
+  const { deferHttp403 = false, proxy = IngestionProxy.stickyFromEnv() } =
+    options;
   return Effect.gen(function* () {
     if (
       ![
@@ -130,6 +132,10 @@ export function fetchAviationPage(
       context: "Aviation " + url,
       method: "GET",
       redirect: "manual",
+      headers: BrowserProfiles.documentHeaders(BrowserProfiles.current(), {
+        referer: AVIATION_ROOT,
+        fetchSite: "same-origin",
+      }),
       retry: URG_LANE_REQUEST_RETRY,
       read: (response, signal) =>
         readAviationDocument(response, url, signal, deferHttp403),

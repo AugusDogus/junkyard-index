@@ -39,6 +39,8 @@ import {
   type CitymotorsYard,
 } from "./citymotors-yard-metadata";
 import { Config, Database } from "./context";
+import { BrowserProfiles } from "./browser-profiles";
+import { IngestionProxy } from "./ingestion-proxy";
 import {
   DocumentTransport,
   type BrowserSessions,
@@ -456,7 +458,12 @@ export function streamCitymotorsInventory<E, R>(
       const config = yield* Config;
       const transport =
         sessions === undefined && config.ingestionProxyUrl
-          ? DocumentTransport.proxiedLazy(config.ingestionProxyUrl)
+          ? DocumentTransport.proxiedLazy(
+              IngestionProxy.withStickySession(
+                config.ingestionProxyUrl,
+                BrowserProfiles.currentSessionId(),
+              ),
+            )
           : yield* DocumentTransport.acquireBrowser(
               sessions ??
                 DocumentTransport.meteredSourceSessions(

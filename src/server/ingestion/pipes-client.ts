@@ -15,6 +15,7 @@ import {
   PIPES_SEARCH_URL,
 } from "./pipes-yard-metadata";
 import { ProviderChunkClock } from "./provider-chunk-clock";
+import { IngestionProxy } from "./ingestion-proxy";
 import { VinplusRequestHeaders } from "./vinplus-request-headers";
 
 export class PipesProviderError extends Data.TaggedError("PipesProviderError")<{
@@ -76,6 +77,7 @@ export function fetchPipesControl(
       fetchProviderBody({
         receipt: true,
         url,
+        proxy: IngestionProxy.stickyFromEnv(),
         context: "Pipes " + url,
         method: body === undefined ? "GET" : "POST",
         redirect: "manual",

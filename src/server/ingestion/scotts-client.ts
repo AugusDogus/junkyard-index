@@ -3,6 +3,7 @@ import {
   URG_LANE_REQUEST_RETRY,
 } from "./shared-provider-host";
 import { Data, Effect } from "effect";
+import { BrowserProfiles } from "./browser-profiles";
 import { IngestionProxy } from "./ingestion-proxy";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
@@ -115,7 +116,8 @@ export function fetchScottsPage(
   url: string,
   options: { deferHttp403?: boolean; proxy?: string } = {},
 ) {
-  const { deferHttp403 = false, proxy = IngestionProxy.fromEnv() } = options;
+  const { deferHttp403 = false, proxy = IngestionProxy.stickyFromEnv() } =
+    options;
   return Effect.suspend(() => {
     if (
       ![SCOTTS_ROOT, SCOTTS_MAKES].includes(url) &&
@@ -132,7 +134,10 @@ export function fetchScottsPage(
       proxy,
       context: "Scotts " + url,
       redirect: "manual",
-      headers: { "User-Agent": "Mozilla/5.0", Accept: "text/html" },
+      headers: BrowserProfiles.documentHeaders(BrowserProfiles.current(), {
+        referer: SCOTTS_ROOT,
+        fetchSite: "same-origin",
+      }),
       retry: URG_LANE_REQUEST_RETRY,
       read: (response, signal) =>
         readScottsDocument(response, url, signal, deferHttp403),

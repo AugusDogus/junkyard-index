@@ -17,7 +17,6 @@ describe("worker-http-sources", () => {
       "cfpickandpay",
       "jandj",
       "wrenchapart",
-      "vinplus",
       "fenix",
     ] as const) {
       expect(isWorkerHttpSource(source)).toBe(true);
@@ -43,6 +42,13 @@ describe("worker-http-sources", () => {
       "central",
       "jimsimport",
       "scotts",
+      "chaz",
+      "vinplus",
+      "joliet",
+      "littleton",
+      "pickers",
+      "pipes",
+      "uwrench",
     ] as const) {
       expect(isWorkerHttpSource(source)).toBe(false);
     }
@@ -50,7 +56,7 @@ describe("worker-http-sources", () => {
     const workerCount = activeIngestionSources.filter(isWorkerHttpSource).length;
     const containerCount = activeIngestionSources.filter((s) => !isWorkerHttpSource(s)).length;
 
-    expect(workerCount).toBeGreaterThanOrEqual(70);
-    expect(containerCount).toBeLessThanOrEqual(22);
+    expect(workerCount).toBeGreaterThanOrEqual(63);
+    expect(containerCount).toBeLessThanOrEqual(29);
   });
 });

@@ -20,7 +20,7 @@ import { readVinplusControl } from "./vinplus-client";
 import { VINPLUS_API, VINPLUS_TENANTS } from "./vinplus-configuration";
 import type { VinplusControl } from "./vinplus-parser";
 import { expectVinplusRequestHeaders } from "./vinplus-request-headers.test-support";
-import { BrowserUserAgents } from "./browser-user-agents";
+import { BrowserProfiles } from "./browser-profiles";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -176,7 +176,7 @@ test("VinPlus API controls send the public app's headers and the tenant page kee
     "https://vinplus.texnrewards.com/",
   );
   const page = new Headers(pageCall?.init?.headers);
-  expect(BrowserUserAgents.isFromPool(page.get("user-agent"))).toBe(true);
+  expect(BrowserProfiles.isValidUserAgent(page.get("user-agent"))).toBe(true);
   expect(page.get("origin")).toBeNull();
   expect(page.get("referer")).toBeNull();
 });

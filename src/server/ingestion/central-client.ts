@@ -3,6 +3,7 @@ import {
   URG_LANE_REQUEST_RETRY,
 } from "./shared-provider-host";
 import { Data, Effect } from "effect";
+import { BrowserProfiles } from "./browser-profiles";
 import { IngestionProxy } from "./ingestion-proxy";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
@@ -116,7 +117,8 @@ export function fetchCentralPage(
   url: string,
   options: { deferHttp403?: boolean; proxy?: string } = {},
 ) {
-  const { deferHttp403 = false, proxy = IngestionProxy.fromEnv() } = options;
+  const { deferHttp403 = false, proxy = IngestionProxy.stickyFromEnv() } =
+    options;
   return Effect.suspend(() => {
     if (
       ![CENTRAL_ROOT, CENTRAL_MAKES].includes(url) &&
@@ -133,7 +135,10 @@ export function fetchCentralPage(
       proxy,
       context: "Central " + url,
       redirect: "manual",
-      headers: { "User-Agent": "Mozilla/5.0", Accept: "text/html" },
+      headers: BrowserProfiles.documentHeaders(BrowserProfiles.current(), {
+        referer: CENTRAL_ROOT,
+        fetchSite: "same-origin",
+      }),
       retry: URG_LANE_REQUEST_RETRY,
       read: (response, signal) =>
         readCentralDocument(response, url, signal, deferHttp403),

@@ -24,6 +24,7 @@ import {
   type LazyDocumentTransport,
 } from "./document-transport";
 import { Config, Database } from "./context";
+import { BrowserProfiles } from "./browser-profiles";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 
 export type UrgiisError = {
@@ -198,22 +199,30 @@ export function readUrgiisPage(
         try: async (signal) => {
           const timeout = AbortSignal.timeout(tenant.requestTimeoutMs);
           const combined = AbortSignal.any([signal, timeout]);
+          const headers =
+            tenant.transport === "proxy"
+              ? BrowserProfiles.documentHeaders(BrowserProfiles.current(), {
+                  referer: tenant.origin + "/",
+                  fetchSite: "same-origin",
+                  cookie: tenant.cookie ?? undefined,
+                })
+              : {
+                  "User-Agent":
+                    tenant.userAgent === "firefox"
+                      ? "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0"
+                      : "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+                  Accept:
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+                  Referer: tenant.origin + "/",
+                  "Sec-Fetch-Dest": "document",
+                  "Sec-Fetch-Mode": "navigate",
+                  "Sec-Fetch-Site": "same-origin",
+                  "Accept-Language": "en-US,en;q=0.9",
+                  ...(tenant.cookie ? { Cookie: tenant.cookie } : {}),
+                };
           const response = await send(target, {
             signal: combined,
-            headers: {
-              "User-Agent":
-                tenant.userAgent === "firefox"
-                  ? "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0"
-                  : "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
-              Accept:
-                "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-              Referer: tenant.origin + "/",
-              "Sec-Fetch-Dest": "document",
-              "Sec-Fetch-Mode": "navigate",
-              "Sec-Fetch-Site": "same-origin",
-              "Accept-Language": "en-US,en;q=0.9",
-              ...(tenant.cookie ? { Cookie: tenant.cookie } : {}),
-            },
+            headers,
           });
           return { response, signal: combined };
         },

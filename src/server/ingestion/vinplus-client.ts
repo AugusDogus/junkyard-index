@@ -8,15 +8,15 @@ import {
   type ProviderRetryPolicy,
 } from "./provider-http-client";
 import type { VinplusControl } from "./vinplus-parser";
-import { BrowserUserAgents } from "./browser-user-agents";
+import { BrowserProfiles } from "./browser-profiles";
+import { IngestionProxy } from "./ingestion-proxy";
+import { RequestPacing } from "./request-pacing";
 import { VINPLUS_API, VINPLUS_TENANTS } from "./vinplus-configuration";
 import { VinplusError } from "./vinplus-error";
 import { VinplusRequestHeaders } from "./vinplus-request-headers";
-const serial = Effect.runSync(Effect.makeSemaphore(1));
-export const vinplusRequestGate: ProviderRequestGate = (request) =>
-  serial.withPermits(1)(
-    request.pipe(Effect.ensuring(Effect.sleep("1600 millis"))),
-  );
+
+export const vinplusRequestGate: ProviderRequestGate =
+  RequestPacing.jitteredGate({ serialize: true });
 
 /**
  * The VinPlus API answers HTTP 429 once a client passes its rate window, about
@@ -75,13 +75,13 @@ export function readVinplusControl(
       return fetchProviderBody({
         url: control.url,
         yard: control.yard,
+        proxy: IngestionProxy.stickyFromEnv(),
         context: "VinPlus " + control.url,
         method: control.body === null ? "GET" : "POST",
         body: control.body ?? undefined,
         redirect: "manual",
         headers: {
-          "User-Agent": BrowserUserAgents.next(),
-          Accept: "application/json,text/html;q=0.9,*/*;q=0.8",
+          ...BrowserProfiles.documentHeaders(BrowserProfiles.current()),
           ...(control.body === null
             ? {}
             : { "Content-Type": "application/json" }),

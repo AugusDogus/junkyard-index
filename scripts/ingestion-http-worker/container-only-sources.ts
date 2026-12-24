@@ -32,4 +32,11 @@ export const CONTAINER_ONLY_SOURCES: ReadonlySet<IngestionSource> = new Set<Inge
   "central",
   "jimsimport",
   "scotts",
+  "chaz",
+  "vinplus",
+  "joliet",
+  "littleton",
+  "pickers",
+  "pipes",
+  "uwrench",
 ]);

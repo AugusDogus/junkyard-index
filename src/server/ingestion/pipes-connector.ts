@@ -3,6 +3,7 @@ import {
   transientRejection,
 } from "./ingestion-validation";
 import { Effect, Option } from "effect";
+import { RequestPacing } from "./request-pacing";
 import {
   fetchPipesControl,
   PipesProviderError,
@@ -385,9 +386,8 @@ export function streamPipesInventoryWithRequestGate<E, R>(
 }
 
 export function streamPipesInventory<E, R>(options: PipesOptions<E, R>) {
-  // Requests are sequential. Waiting after the entire body also preserves the
-  // 1600 ms spacing across chunk boundaries, including failure/retry boundaries.
-  const gate: ProviderRequestGate = (request) =>
-    request.pipe(Effect.ensuring(Effect.sleep("1600 millis")));
+  // Requests are sequential. Jittered spacing after the entire body preserves
+  // polite pacing across chunk boundaries without clockwork intervals.
+  const gate = RequestPacing.jitteredGate();
   return streamPipesInventoryWithRequestGate(options, gate);
 }

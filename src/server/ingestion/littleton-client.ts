@@ -36,6 +36,7 @@ import {
   LITTLETON_SEARCH_URL,
   LITTLETON_YARD,
 } from "./littleton-yard-metadata";
+import { IngestionProxy } from "./ingestion-proxy";
 import { VinplusRequestHeaders } from "./vinplus-request-headers";
 
 export class LittletonProviderError extends Data.TaggedError(
@@ -83,6 +84,7 @@ function read(
     const { response, text } = yield* fetchProviderBody({
       url,
       yard: LITTLETON_YARD.code,
+      proxy: IngestionProxy.stickyFromEnv(),
       context: "Littleton " + url,
       method: body === undefined ? "GET" : "POST",
       body,

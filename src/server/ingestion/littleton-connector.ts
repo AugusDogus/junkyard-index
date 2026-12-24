@@ -1,5 +1,6 @@
 import { ingestionValidation } from "./ingestion-validation";
-import { Effect, Option, RateLimiter } from "effect";
+import { Effect, Option } from "effect";
+import { RequestPacing } from "./request-pacing";
 import {
   fetchLittletonContext,
   fetchLittletonSearch,
@@ -412,11 +413,6 @@ export function streamLittletonInventoryWithRequestGate<E, R>(
 export function streamLittletonInventory<E, R>(
   options: LittletonOptions<E, R>,
 ) {
-  return Effect.scoped(
-    RateLimiter.make({ limit: 1, interval: "1600 millis" }).pipe(
-      Effect.flatMap((gate) =>
-        streamLittletonInventoryWithRequestGate(options, gate),
-      ),
-    ),
-  );
+  const gate = RequestPacing.jitteredGate({ serialize: true });
+  return streamLittletonInventoryWithRequestGate(options, gate);
 }

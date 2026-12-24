@@ -1,11 +1,13 @@
+import { BrowserProfiles } from "./browser-profiles";
+
 /**
  * Strictly opt-in per-request HTTP proxy helper for ingestion crawlers.
  *
  * Bun's native `fetch(url, { proxy })` accepts a per-request proxy URL without
  * setting global `HTTPS_PROXY`/`HTTP_PROXY`. Only connectors that explicitly
  * opt in route requests through `INGESTION_PROXY_URL`, and any proxy URL or
- * embedded credentials are stripped from thrown errors before they can reach
- * logs, Sentry, or crawl evidence.
+ * embedded credentials (including Evomi sticky session tokens) are stripped
+ * from thrown errors before they can reach logs, Sentry, or crawl evidence.
  */
 
 export interface BunProxyRequestInit extends RequestInit {
@@ -13,6 +15,8 @@ export interface BunProxyRequestInit extends RequestInit {
 }
 
 const URL_CREDENTIALS_RE = /(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi;
+const SESSION_ID_RE = /^[a-zA-Z0-9]{4,32}$/;
+const EXISTING_EVOMI_SESSION_RE = /_session-[a-zA-Z0-9]+/g;
 
 function fromEnv(
   source: {
@@ -24,6 +28,48 @@ function fromEnv(
   return value && value.length > 0 ? value : undefined;
 }
 
+/**
+ * Returns a sticky-session variant of an Evomi proxy URL by appending
+ * `_session-<sessionId>` to the proxy password (preserving existing suffixes
+ * such as `_country-US` and replacing any prior `_session-*` token). Non-Evomi
+ * URLs or calls without a valid session ID are returned unchanged.
+ */
+function withStickySession(
+  proxyUrl: string | undefined,
+  sessionId: string | undefined,
+): string | undefined {
+  const trimmed = proxyUrl?.trim();
+  if (!trimmed) return undefined;
+  const cleanSession = sessionId?.trim();
+  if (!cleanSession || !SESSION_ID_RE.test(cleanSession)) return trimmed;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return trimmed;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host.endsWith(".evomi.com") && host !== "evomi.com") {
+    return trimmed;
+  }
+  const basePassword = decodeURIComponent(parsed.password).replace(
+    EXISTING_EVOMI_SESSION_RE,
+    "",
+  );
+  parsed.password = `${basePassword}_session-${cleanSession}`;
+  return parsed.toString();
+}
+
+function stickyFromEnv(
+  source: {
+    readonly INGESTION_PROXY_URL?: string;
+    readonly [key: string]: unknown;
+  } = process.env,
+  sessionId: string | undefined = BrowserProfiles.currentSessionId(),
+): string | undefined {
+  return withStickySession(fromEnv(source), sessionId);
+}
+
 function redact(text: string, proxyUrl?: string): string {
   let out = text;
   const trimmed = proxyUrl?.trim();
@@ -32,10 +78,18 @@ function redact(text: string, proxyUrl?: string): string {
     try {
       const parsed = new URL(trimmed);
       if (parsed.username || parsed.password) {
+        const decodedPassword = decodeURIComponent(parsed.password);
+        const basePassword = decodedPassword.replace(
+          EXISTING_EVOMI_SESSION_RE,
+          "",
+        );
         const userinfo = `${parsed.username}:${parsed.password}@`;
         out = out.replaceAll(userinfo, "***:***@");
-        if (parsed.password.length >= 4) {
-          out = out.replaceAll(parsed.password, "***");
+        if (decodedPassword.length >= 4) {
+          out = out.replaceAll(decodedPassword, "***");
+        }
+        if (basePassword.length >= 4) {
+          out = out.replaceAll(basePassword, "***");
         }
       }
     } catch {
@@ -73,6 +127,8 @@ function requestInit(
 
 export const IngestionProxy = {
   fromEnv,
+  withStickySession,
+  stickyFromEnv,
   redact,
   redactError,
   requestInit,
