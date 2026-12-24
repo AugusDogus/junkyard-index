@@ -7,10 +7,25 @@ import { YardService } from "@junkyard-index/inventory/yard-service";
 import { ArrowUpRight, Check, ImageOff, Info, MapPin, Wrench } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
+export type PhotoStage = "proxy" | "direct" | "missing";
+
+export function nextPhotoStageOnError(stage: PhotoStage, hasProxy: boolean): PhotoStage {
+  return stage === "proxy" && hasProxy ? "direct" : "missing";
+}
+
+export function resolveCompletedPhotoState(
+  img: { readonly complete: boolean; readonly naturalWidth: number } | null,
+  stage: PhotoStage,
+  hasProxy: boolean,
+): { readonly loaded: boolean; readonly stage: PhotoStage } | null {
+  if (!img?.complete) return null;
+
+  if (img.naturalWidth > 0) return { loaded: true, stage };
+
+  return { loaded: false, stage: nextPhotoStageOnError(stage, hasProxy) };
+}
+
 function Photo({ card, title, priority }: { card: SearchCard; title: string; priority: boolean }) {
-  const [stage, setStage] = useState<"proxy" | "direct" | "missing">("proxy");
-  const [loaded, setLoaded] = useState(false);
-  const imgRef = useRef<HTMLImageElement>(null);
   const source = card.imageUrl?.trim();
   const stock = VehicleCardDetails.text(card.stockNumber);
   const target = source && YardPhotoRelay.wsrvSource(source, "https://junkyardindex.com");
@@ -19,11 +34,20 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
     target &&
     "https://wsrv.nl/?" + new URLSearchParams({ url: target, w: "640", q: "75", output: "webp" });
 
-  useEffect(() => {
-    const el = imgRef.current;
+  const hasProxy = Boolean(proxy);
+  const [stage, setStage] = useState<PhotoStage>(hasProxy ? "proxy" : "direct");
+  const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement>(null);
 
-    if (el && el.complete && el.naturalWidth > 0) setLoaded(true);
-  }, [stage, source]);
+  useEffect(() => {
+    const resolved = resolveCompletedPhotoState(imgRef.current, stage, hasProxy);
+
+    if (!resolved) return;
+
+    setLoaded(resolved.loaded);
+
+    if (resolved.stage !== stage) setStage(resolved.stage);
+  }, [stage, source, hasProxy]);
 
   if (!source || !/^https?:\/\//iu.test(source) || stage === "missing")
     return (
@@ -34,7 +58,7 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
       </div>
     );
 
-  const fromProxy = stage === "proxy" && Boolean(proxy);
+  const fromProxy = stage === "proxy" && hasProxy;
 
   return (
     <div className="guest-photo">
@@ -46,11 +70,11 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
         loading={priority ? "eager" : "lazy"}
         fetchPriority={priority ? "high" : "auto"}
         decoding="async"
-        referrerPolicy={stage === "direct" ? "no-referrer" : undefined}
+        referrerPolicy={stage === "direct" && hasProxy ? "no-referrer" : undefined}
         onLoad={() => setLoaded(true)}
         onError={() => {
           setLoaded(false);
-          setStage(fromProxy ? "direct" : "missing");
+          setStage((current) => nextPhotoStageOnError(current, hasProxy));
         }}
       />
       {stock && <span className="guest-photo-stock">Stock #{stock}</span>}
@@ -303,7 +327,7 @@ export function VehicleCard({
 
   return (
     <article aria-label={title} className="guest-card">
-      <Photo card={card} title={title} priority={priority} />
+      <Photo key={card.imageUrl ?? ""} card={card} title={title} priority={priority} />
       <div className="guest-card-body">
         <div className="guest-card-heading">
           <h3>{title}</h3>
