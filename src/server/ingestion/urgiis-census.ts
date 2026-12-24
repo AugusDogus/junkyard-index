@@ -482,6 +482,35 @@ export const UrgiisCensus = {
     }
     return state;
   },
+  /**
+   * An accepted census as evidence for a new run over `tenants`, whose list
+   * may have changed since: tenants whose own qualification still matches
+   * keep their entry, and every other entry is dropped, so new and changed
+   * tenants are read in full. Kept entries are validated like any other.
+   */
+  seed(
+    input: unknown,
+    stateHash: string,
+    tenants: readonly UrgiisTenant[],
+    now: number,
+  ): { census: UrgiisCensus; dropped: readonly string[] } {
+    const state = schema.parse(input);
+    if (urgiisFingerprint(state) !== stateHash)
+      throw new Error("IIS census checksum changed");
+    const scopes = new Map(tenants.map((t) => [t.code, scope(t)]));
+    const matches = (item: UrgiisTenantCensus) =>
+      scopes.get(item.code) === item.scope;
+    return {
+      census: UrgiisCensus.parse(
+        { ...state, tenants: state.tenants.filter(matches) },
+        tenants,
+        now,
+      ),
+      dropped: state.tenants
+        .filter((item) => !matches(item))
+        .map((item) => item.code),
+    };
+  },
   accept(
     state: UrgiisCensus,
     tenant: UrgiisTenant,

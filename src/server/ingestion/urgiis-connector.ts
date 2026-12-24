@@ -195,17 +195,11 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
       wallNow,
       options,
     );
-    if (cursor.startedAt === null)
-      result.seed =
-        resumed.cursor.statePath && resumed.cursor.stateHash
-          ? {
-              path: resumed.cursor.statePath,
-              stateHash: resumed.cursor.stateHash,
-            }
-          : null;
+    if (cursor.startedAt === null) result.seed = resumed.seed;
     cursor = resumed.cursor;
     const resumedCursor = cursor;
     let census = resumed.census;
+    if (resumed.narrowed) result.checkpointState = census;
     result.warnings.push(...resumed.warnings);
     // Date every observation conservatively at the persistent run start. Carry,
     // retry and acceptance decisions use this same clock across chunk retries.

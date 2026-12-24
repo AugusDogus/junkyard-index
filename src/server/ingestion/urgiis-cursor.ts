@@ -134,6 +134,16 @@ function wireBytes(cursor: UrgiisCursor) {
     Math.max(0, cursor.entries.length - 1)
   );
 }
+/** Throws unless `signed` matches the parsed state's checksum. Checkpoints
+ * older than the "e1-" form signed their raw JSON. */
+function verifyChecksum(signed: string, computed: string, raw: object) {
+  if (
+    computed !== signed &&
+    (signed.startsWith("e1-") ||
+      urgiisFingerprint({ ...raw, statePath: undefined }) !== signed)
+  )
+    throw new Error("IIS checkpoint checksum changed");
+}
 /** The qualification every checkpoint of `tenants` is bound to. */
 const tenantScope = (tenants: readonly UrgiisTenant[]) =>
   urgiisFingerprint(tenants.map(UrgiisTenant.qualification));
@@ -333,13 +343,25 @@ function parse(
   const signed = z.object({ checksum: z.string() }).passthrough().parse(input);
   const { checksum, ...state } = signed;
   const cursor = checkpoint(state, tenants);
-  if (
-    cursor.checksum !== checksum &&
-    (checksum.startsWith("e1-") ||
-      urgiisFingerprint({ ...state, statePath: undefined }) !== checksum)
-  )
-    throw new Error("IIS checkpoint checksum changed");
+  verifyChecksum(checksum, cursor.checksum, state);
   return cursor;
+}
+/** Where an intact terminal cursor keeps its accepted census, or null when it
+ * holds none. The run may have crawled another tenant list: each census entry
+ * is bound to its own tenant's qualification (`UrgiisCensus.seed`), so the
+ * cursor's scope and tenants are not checked here. */
+function acceptedCensus(
+  input: unknown,
+): { path: string; stateHash: string } | null {
+  const { checksum: signed, ...raw } = z
+    .object({ checksum: z.string() })
+    .passthrough()
+    .parse(input);
+  const state = schema.parse(raw);
+  verifyChecksum(signed, checksum(state), raw);
+  return state.phase === "complete" && state.statePath && state.stateHash
+    ? { path: state.statePath, stateHash: state.stateHash }
+    : null;
 }
 export const UrgiisCursor = {
   initial(tenants: readonly UrgiisTenant[] = URGIIS_TENANTS): UrgiisCursor {
@@ -391,6 +413,7 @@ export const UrgiisCursor = {
     );
   },
   parse,
+  acceptedCensus,
   serialize(
     cursor: UrgiisCursor,
     tenants: readonly UrgiisTenant[] = URGIIS_TENANTS,

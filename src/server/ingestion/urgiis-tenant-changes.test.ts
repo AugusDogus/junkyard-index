@@ -1,0 +1,139 @@
+import { describe, expect, test } from "bun:test";
+import { z } from "zod";
+import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
+import { UrgiisCensus, URGIIS_DAY_MS as DAY } from "./urgiis-census";
+import { UrgiisCursor } from "./urgiis-cursor";
+import {
+  crawlFixtures,
+  fixtureTenant,
+  FIXTURE_CENSUS_REQUESTS,
+  isModelRead,
+} from "./urgiis-tenant-test-fixtures";
+import type { UrgiisTenant } from "./urgiis-tenant";
+import savedCensus from "./urgiis-test-fixtures/accepted-census-v2.json";
+
+// `accepted-census-v2.json` is the terminal cursor and census Blob of a run
+// over alpha and beta, written by the code before per-tenant reuse (dcbb79f5).
+const start = Date.UTC(2026, 10, 16);
+const alpha = fixtureTenant("alpha");
+const beta = fixtureTenant("beta");
+const gamma = fixtureTenant("gamma");
+
+async function crawl(
+  tenants: readonly UrgiisTenant[],
+  options: { previous?: object; census?: unknown; now?: number } = {},
+) {
+  const store = IngestionSnapshotStore.memory();
+  const statePath = await store.putCheckpointState({
+    runId: "old",
+    source: "urgiis",
+    state: options.census ?? savedCensus.census,
+  });
+  const result = await crawlFixtures({
+    tenants,
+    store,
+    now: options.now ?? start + 3600_000,
+    previous: { ...savedCensus.cursor, statePath, ...options.previous },
+  });
+  const requests = (tenant: UrgiisTenant) =>
+    result.reads.filter((url) => url.startsWith(tenant.origin + "/"));
+  const state = z
+    .object({ tenants: z.array(z.object({ code: z.string() })) })
+    .parse((await store.load(result.cursor.statePath ?? "")).checkpointState);
+  return {
+    ...result,
+    requests,
+    models: (tenant: UrgiisTenant) => requests(tenant).filter(isModelRead),
+    census: state.tenants.map((t) => t.code).sort(),
+  };
+}
+
+describe("a changed tenant list", () => {
+  test("an old-format census seeds an unchanged tenant list", async () => {
+    const result = await crawl([alpha, beta]);
+    expect(result.cursor.runKind).toBe("incremental");
+    expect(result.reads.filter(isModelRead)).toEqual([]);
+    expect(result.vehicles).toHaveLength(8);
+  });
+
+  test("an added tenant is read in full while the others keep their census", async () => {
+    for (const tenants of [
+      [alpha, beta, gamma],
+      [gamma, alpha, beta],
+    ]) {
+      const result = await crawl(tenants);
+      expect(result.models(alpha)).toEqual([]);
+      expect(result.models(beta)).toEqual([]);
+      expect(result.requests(gamma)).toHaveLength(FIXTURE_CENSUS_REQUESTS);
+      // The new tenant's full census needs the three-day deadline.
+      expect(result.cursor.runKind).toBe("recovery");
+      expect(result.vehicles).toHaveLength(12);
+      expect(result.census).toEqual(["alpha", "beta", "gamma"]);
+      expect(result.warnings.join(" ")).toContain(
+        "Kept the accepted census of alpha, beta; reading gamma in full",
+      );
+    }
+  });
+
+  test("a removed tenant's evidence is dropped and the rest stay incremental", async () => {
+    const result = await crawl([beta]);
+    expect(result.cursor.runKind).toBe("incremental");
+    expect(result.requests(alpha)).toEqual([]);
+    expect(result.models(beta)).toEqual([]);
+    expect(result.vehicles).toHaveLength(4);
+    expect(result.census).toEqual(["beta"]);
+    expect(result.warnings.join(" ")).toContain("dropped alpha");
+  });
+
+  test("a changed qualification rereads only that tenant", async () => {
+    const changed = { ...alpha, minimumInventory: 2 };
+    const result = await crawl([changed, beta]);
+    expect(result.requests(alpha)).toHaveLength(FIXTURE_CENSUS_REQUESTS);
+    expect(result.models(beta)).toEqual([]);
+    expect(result.cursor.runKind).toBe("recovery");
+    expect(result.vehicles).toHaveLength(8);
+  });
+
+  test("kept evidence still ages out", async () => {
+    // A recovery run carries nothing four or more days old.
+    const result = await crawl([alpha, beta, gamma], { now: start + 4 * DAY });
+    expect(result.models(alpha)).toHaveLength(4);
+    expect(result.models(beta)).toHaveLength(4);
+  });
+
+  test("unmatched or corrupt evidence reads every tenant in full", async () => {
+    const { census } = savedCensus;
+    const corrupt = {
+      ...census,
+      tenants: census.tenants.map((t) => ({ ...t, acceptedAt: start + 1 })),
+    };
+    for (const options of [
+      { previous: { checksum: "e1-00000000" } },
+      { previous: { stateHash: "00000000" } },
+      { census: corrupt },
+      { census: { ...census, tenants: census.tenants.slice(1) } },
+    ]) {
+      const result = await crawl([alpha, beta, gamma], options);
+      expect(result.cursor.runKind).toBe("cold");
+      expect(result.reads).toHaveLength(3 * FIXTURE_CENSUS_REQUESTS);
+    }
+    const unmatched = await crawl([gamma]);
+    expect(unmatched.cursor.runKind).toBe("cold");
+    expect(unmatched.requests(gamma)).toHaveLength(FIXTURE_CENSUS_REQUESTS);
+  });
+
+  test("a run already in progress fails closed", () => {
+    const running = UrgiisCursor.checkpoint(
+      { ...UrgiisCursor.initial([alpha, beta]), startedAt: 1, asOf: 1 },
+      [alpha, beta],
+    );
+    const wire = UrgiisCursor.serialize(running, [alpha, beta]);
+    expect(() => UrgiisCursor.fromWire(wire, [alpha, beta, gamma])).toThrow(
+      "qualification changed",
+    );
+    // Nor does a run's own census drop a tenant once it has started.
+    expect(() => UrgiisCensus.parse(savedCensus.census, [beta], start)).toThrow(
+      "qualification changed",
+    );
+  });
+});
