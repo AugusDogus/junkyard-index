@@ -133,8 +133,8 @@
 }
 
 /* Buttons mirror the base-nova outline and default variants. */
-.saved-page button,
-.saved-dialog button,
+.saved-page button:not([data-slot="checkbox"]),
+.saved-dialog button:not([data-slot="checkbox"]),
 :is(.saved-page, .saved-dialog) a.saved-btn-secondary,
 .saved-dropdown > summary {
   display: inline-flex;
@@ -160,8 +160,8 @@
 }
 :where(.dark)
   :is(
-    .saved-page button,
-    .saved-dialog button,
+    .saved-page button:not([data-slot="checkbox"]),
+    .saved-dialog button:not([data-slot="checkbox"]),
     .saved-page a.saved-btn-secondary,
     .saved-dialog a.saved-btn-secondary,
     .saved-dropdown > summary
@@ -169,12 +169,12 @@
   border-color: var(--input);
   background: color-mix(in oklch, var(--input) 30%, var(--background));
 }
-:is(.saved-page, .saved-dialog) button:hover:not(:disabled),
+:is(.saved-page, .saved-dialog) button:not([data-slot="checkbox"]):hover:not(:disabled),
 :is(.saved-page, .saved-dialog) a.saved-btn-secondary:hover,
 .saved-dropdown > summary:hover {
   background-color: var(--muted);
 }
-:is(.saved-page, .saved-dialog) button:disabled {
+:is(.saved-page, .saved-dialog) button:not([data-slot="checkbox"]):disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -477,7 +477,12 @@
     font-size: 16px;
   }
   :is(.saved-page, .saved-dialog)
-    :is(button, a.saved-btn-primary, a.saved-btn-secondary, input:not([type="checkbox"])),
+    :is(
+      button:not([data-slot="checkbox"]),
+      a.saved-btn-primary,
+      a.saved-btn-secondary,
+      input:not([type="checkbox"])
+    ),
   .saved-dropdown > summary {
     min-height: 44px;
   }

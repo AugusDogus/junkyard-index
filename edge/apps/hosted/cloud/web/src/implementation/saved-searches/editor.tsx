@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
+import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
 import {
   savedSearchUrl,
   savedSearchCriteria,
@@ -7,6 +8,7 @@ import {
 } from "@junkyard-index/search/saved-search";
 import { alertVinGroups } from "@junkyard-index/search/vin-pattern";
 import { SearchUrl } from "@junkyard-index/search/url";
+import { LoaderCircle } from "lucide-react";
 import { AdvancedSearch } from "../search/advanced-search.tsx";
 import type { Candidate, SavedSearchClient } from "./client.ts";
 
@@ -211,7 +213,7 @@ export function SavedEditor({
             <p>{criteriaSummary}</p>
           </section>
           <p>
-            Start a 7-day free trial on Full ($0 today, cancel anytime) to save unlimited searches
+            Full includes a 7-day free trial for first-time subscribers to save unlimited searches
             and get email or Discord alerts when matching vehicles arrive, or pick Lite ($3/mo) for
             saved searches and every result.
           </p>
@@ -267,39 +269,40 @@ export function SavedEditor({
             <fieldset ref={alertPanel} tabIndex={-1}>
               <legend>Alerts</legend>
               {!row && (
-                <label>
-                  <input
-                    type="checkbox"
+                <label htmlFor="saved-enable-alerts" className="cursor-pointer select-none">
+                  <Checkbox
+                    id="saved-enable-alerts"
                     checked={alerts}
                     disabled={!full}
-                    onChange={(event) => {
-                      setAlerts(event.target.checked);
+                    onCheckedChange={(checked) => {
+                      const next = checked === true;
+                      setAlerts(next);
 
-                      if (event.target.checked && !email && !discord) setEmail(true);
+                      if (next && !email && !discord) setEmail(true);
                     }}
                   />
-                  Get alerts when new vehicles match
+                  <span>Get alerts when new vehicles match</span>
                 </label>
               )}
               {(row || alerts) && (
                 <>
-                  <label>
-                    <input
-                      type="checkbox"
+                  <label htmlFor="saved-email-alerts" className="cursor-pointer select-none">
+                    <Checkbox
+                      id="saved-email-alerts"
                       checked={email}
                       disabled={!full && !email}
-                      onChange={(event) => setEmail(event.target.checked)}
+                      onCheckedChange={(checked) => setEmail(checked === true)}
                     />
-                    Email alerts
+                    <span>Email alerts</span>
                   </label>
-                  <label>
-                    <input
-                      type="checkbox"
+                  <label htmlFor="saved-discord-alerts" className="cursor-pointer select-none">
+                    <Checkbox
+                      id="saved-discord-alerts"
                       checked={discord}
                       disabled={(!full || !model.discordReady) && !discord}
-                      onChange={(event) => setDiscord(event.target.checked)}
+                      onCheckedChange={(checked) => setDiscord(checked === true)}
                     />
-                    Discord alerts
+                    <span>Discord alerts</span>
                   </label>
                   {!model.discordReady && (
                     <p>
@@ -342,8 +345,10 @@ export function SavedEditor({
               Cancel
             </button>
             {!locked && (
-              <button type="submit" disabled={!name.trim() || client.busy}>
-                {client.busy ? "Saving…" : row ? "Save changes" : "Save search"}
+              <button type="submit" disabled={!name.trim() || client.busy} aria-busy={client.busy}>
+                {client.busy && <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />}
+                <span>{row ? "Save changes" : "Save search"}</span>
+                {client.busy && <span className="sr-only">Saving search</span>}
               </button>
             )}
           </footer>
