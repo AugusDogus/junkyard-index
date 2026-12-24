@@ -6,6 +6,7 @@ import {
   type BountySummary,
   type DeliveryPreference,
 } from "@junkyard-index/hosted-cloud-web/bounties";
+import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { Button } from "@junkyard-index/marketing/ui/button";
 import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
 import {
@@ -66,6 +67,59 @@ interface Prefill {
   readonly trim: string;
   readonly vin: string;
   readonly yard: string;
+  readonly city: string;
+  readonly state: string;
+}
+
+export interface PullerPrefillInput {
+  readonly yard: string;
+  readonly city: string;
+  readonly state: string;
+}
+
+export function buildPullerReturnTo(prefill: PullerPrefillInput): string {
+  const params = new URLSearchParams({ action: "become-puller" });
+  const yard = prefill.yard.trim();
+  const city = prefill.city.trim();
+  const state = prefill.state.trim();
+
+  if (yard) params.set("yard", yard);
+
+  if (city) params.set("city", city);
+
+  if (state) params.set("state", state);
+
+  return "/bounties?" + params.toString();
+}
+
+export function resolvePullerInitialFields(
+  initial: Extract<BountyBoardState["viewer"], { kind: "account" }>["pullerProfile"],
+  defaultName: string,
+  prefill: PullerPrefillInput,
+) {
+  if (initial) {
+    return {
+      displayName: initial.displayName,
+      homeZip: initial.homeZip,
+      metroArea: initial.metroArea,
+      frequentYards: initial.frequentYards,
+      specialties: initial.specialties ?? "",
+      canShip: initial.canShip,
+      emailAlertsEnabled: initial.emailAlertsEnabled,
+    };
+  }
+
+  const metroArea = [prefill.city.trim(), prefill.state.trim()].filter(Boolean).join(", ");
+
+  return {
+    displayName: defaultName,
+    homeZip: "",
+    metroArea,
+    frequentYards: prefill.yard.trim(),
+    specialties: "",
+    canShip: true,
+    emailAlertsEnabled: true,
+  };
 }
 
 const US_STATES = [
@@ -535,6 +589,7 @@ function PullerProfileDialog({
   signedIn,
   initial,
   defaultName,
+  prefill,
   stripeConnectLive,
   onSaved,
 }: {
@@ -543,28 +598,57 @@ function PullerProfileDialog({
   readonly signedIn: boolean;
   readonly initial: Extract<BountyBoardState["viewer"], { kind: "account" }>["pullerProfile"];
   readonly defaultName: string;
+  readonly prefill: PullerPrefillInput;
   readonly stripeConnectLive: boolean;
   readonly onSaved: () => Promise<void>;
 }) {
-  const [displayName, setDisplayName] = useState(initial?.displayName ?? defaultName);
-  const [homeZip, setHomeZip] = useState(initial?.homeZip ?? "");
-  const [metroArea, setMetroArea] = useState(initial?.metroArea ?? "");
-  const [frequentYards, setFrequentYards] = useState(initial?.frequentYards ?? "");
-  const [specialties, setSpecialties] = useState(initial?.specialties ?? "");
-  const [canShip, setCanShip] = useState(initial?.canShip ?? true);
-  const [emailAlertsEnabled, setEmailAlertsEnabled] = useState(initial?.emailAlertsEnabled ?? true);
+  const prefillYard = prefill.yard;
+  const prefillCity = prefill.city;
+  const prefillState = prefill.state;
+
+  const initialFields = resolvePullerInitialFields(initial, defaultName, {
+    yard: prefillYard,
+    city: prefillCity,
+    state: prefillState,
+  });
+
+  const [displayName, setDisplayName] = useState(initialFields.displayName);
+  const [homeZip, setHomeZip] = useState(initialFields.homeZip);
+  const [metroArea, setMetroArea] = useState(initialFields.metroArea);
+  const [frequentYards, setFrequentYards] = useState(initialFields.frequentYards);
+  const [specialties, setSpecialties] = useState(initialFields.specialties);
+  const [canShip, setCanShip] = useState(initialFields.canShip);
+  const [emailAlertsEnabled, setEmailAlertsEnabled] = useState(initialFields.emailAlertsEnabled);
   const [pending, setPending] = useState(false);
+  const zipInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
-    setDisplayName(initial?.displayName ?? defaultName);
-    setHomeZip(initial?.homeZip ?? "");
-    setMetroArea(initial?.metroArea ?? "");
-    setFrequentYards(initial?.frequentYards ?? "");
-    setSpecialties(initial?.specialties ?? "");
-    setCanShip(initial?.canShip ?? true);
-    setEmailAlertsEnabled(initial?.emailAlertsEnabled ?? true);
-  }, [open, initial, defaultName]);
+
+    const next = resolvePullerInitialFields(initial, defaultName, {
+      yard: prefillYard,
+      city: prefillCity,
+      state: prefillState,
+    });
+
+    setDisplayName(next.displayName);
+    setHomeZip(next.homeZip);
+    setMetroArea(next.metroArea);
+    setFrequentYards(next.frequentYards);
+    setSpecialties(next.specialties);
+    setCanShip(next.canShip);
+    setEmailAlertsEnabled(next.emailAlertsEnabled);
+
+    if (signedIn && !initial && (prefillYard.trim() || prefillCity.trim() || prefillState.trim())) {
+      const frame = window.requestAnimationFrame(() => {
+        zipInputRef.current?.focus();
+      });
+
+      return () => window.cancelAnimationFrame(frame);
+    }
+
+    return undefined;
+  }, [open, signedIn, initial, defaultName, prefillYard, prefillCity, prefillState]);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
@@ -624,8 +708,24 @@ function PullerProfileDialog({
       return;
     }
 
+    recordBuyerEvent({
+      event: "puller_profile_saved",
+      properties: {
+        has_yard_prefill: prefillYard.trim().length > 0,
+        is_new_profile: !initial,
+      },
+    });
+
     await onSaved();
   };
+
+  const encodedReturnTo = encodeURIComponent(
+    buildPullerReturnTo({
+      yard: prefillYard,
+      city: prefillCity,
+      state: prefillState,
+    }),
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -641,18 +741,18 @@ function PullerProfileDialog({
         {!signedIn ? (
           <div className="flex flex-col gap-4">
             <p className="text-muted-foreground text-sm">
-              Sign in with your Junkyard Index account to save the yards you visit, submit offers on
-              open bounties, and connect bank payouts.
+              Create an account or sign in to save the yards you visit, submit offers on open
+              bounties, and connect bank payouts.
             </p>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-                Cancel
-              </Button>
+              <a href={`/auth/sign-in?returnTo=${encodedReturnTo}`} className="bounties-btn">
+                Sign in
+              </a>
               <a
-                href="/auth/sign-in?returnTo=%2Fbounties%3Faction%3Dbecome-puller"
+                href={`/auth/sign-up?returnTo=${encodedReturnTo}`}
                 className="bounties-btn bounties-btn-primary"
               >
-                Sign in to continue
+                Create account
               </a>
             </DialogFooter>
           </div>
@@ -675,6 +775,7 @@ function PullerProfileDialog({
               <div className="bounty-field">
                 <label htmlFor="pp-zip">Home ZIP</label>
                 <input
+                  ref={zipInputRef}
                   id="pp-zip"
                   className="bounties-input"
                   required
@@ -1811,6 +1912,7 @@ export function BountyBoardPage({
         signedIn={signedIn}
         initial={board?.viewer.kind === "account" ? board.viewer.pullerProfile : null}
         defaultName={board?.viewer.kind === "account" ? board.viewer.displayName : ""}
+        prefill={{ yard: prefill.yard, city: prefill.city, state: prefill.state }}
         stripeConnectLive={stripeConnectLive}
         onSaved={async () => {
           setShowProfile(false);

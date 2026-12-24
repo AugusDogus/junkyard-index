@@ -1,6 +1,6 @@
 import { PgliteClient } from "@effect/sql-pglite";
 import { describe, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
@@ -8,6 +8,7 @@ import {
   matchOpenBountiesForYard,
   parseYardBountiesSlug,
   readOpenBountyCandidates,
+  readOpenBountyCandidatesOption,
   type OpenBountyCandidate,
 } from "./yard-match.ts";
 
@@ -175,5 +176,25 @@ describe("matchOpenBountiesForYard", () => {
         expect(candidates[0]?.shippingCents).toBe(3500);
       }).pipe(Effect.provide(PgliteClient.layer({}))),
     );
+  });
+
+  test("readOpenBountyCandidatesOption distinguishes verified empty reads from failed DB reads", async () => {
+    const emptyResult = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* createAuth;
+        yield* createBountyBoard;
+
+        return yield* readOpenBountyCandidatesOption;
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+
+    expect(Option.isSome(emptyResult)).toBe(true);
+    expect(Option.getOrElse(emptyResult, () => [])).toEqual([]);
+
+    const failedResult = await Effect.runPromise(
+      readOpenBountyCandidatesOption.pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+
+    expect(Option.isNone(failedResult)).toBe(true);
   });
 });

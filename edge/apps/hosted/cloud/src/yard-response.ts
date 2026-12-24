@@ -1,12 +1,12 @@
 import { YardListingRow } from "@junkyard-index/inventory/yard-listing";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
 import { YardPage } from "@junkyard-index/inventory/yard-page";
-import { renderYardView } from "@junkyard-index/marketing/yard-view";
-import { Clock, Effect, Schema, Struct } from "effect";
+import { renderYardView, type LocalYardBounty } from "@junkyard-index/marketing/yard-view";
+import { Clock, Effect, Option, Schema, Struct } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { AcceptedKilleenPublication } from "./infrastructure/killeen-document.ts";
-import { matchOpenBountiesForYard, readOpenBountyCandidates } from "./bounties/yard-match.ts";
+import { matchOpenBountiesForYard, readOpenBountyCandidatesOption } from "./bounties/yard-match.ts";
 import { acceptedKilleenPublication, killeenPublicationProof } from "./yard/killeen-publication.ts";
 import { StoredYardContext, YardTaxon } from "./yard/stored-context.ts";
 
@@ -128,16 +128,23 @@ export const readYardPage = Effect.fnUntraced(function* (
 
   if (mode === "proof" && proof === null) return HttpServerResponse.empty({ status: 503 });
 
-  const localBounties =
-    mode === "proof" || effectiveContext.yard.dormant
-      ? []
-      : matchOpenBountiesForYard(
-          { lat: effectiveContext.yard.lat, lng: effectiveContext.yard.lng },
-          rows,
-          yield* readOpenBountyCandidates,
-        );
+  let localBounties: readonly LocalYardBounty[] = [];
+  let bountiesVerified = false;
 
-  const html = yield* Effect.try(() => renderYardView(model, localBounties));
+  if (mode !== "proof" && !effectiveContext.yard.dormant) {
+    const candidates = yield* readOpenBountyCandidatesOption;
+
+    if (Option.isSome(candidates)) {
+      bountiesVerified = true;
+      localBounties = matchOpenBountiesForYard(
+        { lat: effectiveContext.yard.lat, lng: effectiveContext.yard.lng },
+        rows,
+        candidates.value,
+      );
+    }
+  }
+
+  const html = yield* Effect.try(() => renderYardView(model, localBounties, { bountiesVerified }));
 
   const document = {
     title: model.title,

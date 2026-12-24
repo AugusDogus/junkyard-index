@@ -125,12 +125,28 @@ describe("Experiments", () => {
     const encoded = Experiments.encodeHeader({
       inline_alert_cta_v1: "contextual_trial",
       trial_proof_geo_v1: "geo_proof_trial",
+      yard_puller_cta_v1: "contact_row",
     });
 
     expect(Experiments.decodeHeader(encoded)).toEqual({
       inline_alert_cta_v1: "contextual_trial",
       trial_proof_geo_v1: "geo_proof_trial",
+      yard_puller_cta_v1: "contact_row",
     });
+
+    const legacyEncoded = encodeURIComponent(
+      JSON.stringify({
+        inline_alert_cta_v1: "contextual_trial",
+        trial_proof_geo_v1: "geo_proof_trial",
+      }),
+    );
+
+    expect(Experiments.decodeHeader(legacyEncoded)).toEqual({
+      inline_alert_cta_v1: "contextual_trial",
+      trial_proof_geo_v1: "geo_proof_trial",
+      yard_puller_cta_v1: "control",
+    });
+
     expect(Experiments.decodeHeader("not-valid-json")).toEqual(Experiments.defaults);
     expect(Experiments.decodeHeader(undefined)).toEqual(Experiments.defaults);
   });
@@ -231,5 +247,93 @@ describe("Experiments", () => {
     );
     expect(makeHtml).toContain('href="/subscribe?tier=full&amp;interval=annual"');
     expect(makeHtml).not.toContain("\u2014");
+  });
+
+  test("buckets yard_puller_cta_v1 independently, honors preview override, and defaults crawlers to control", () => {
+    let control = 0;
+    let contactRow = 0;
+
+    for (let index = 0; index < 1000; index += 1) {
+      const seed = index.toString(16).padStart(32, "0");
+
+      const result = Experiments.resolveRequest({
+        cookie: `jyi_exp=${seed}`,
+        crawler: false,
+        secure: true,
+        allowOverride: false,
+        searchParams: new URLSearchParams(),
+        geo: {},
+      });
+
+      if (result.assignments.yard_puller_cta_v1 === "control") control += 1;
+      else contactRow += 1;
+    }
+
+    expect(control).toBeGreaterThan(420);
+    expect(contactRow).toBeGreaterThan(420);
+
+    const params = new URLSearchParams("jyi_exp=yard_puller_cta_v1:contact_row");
+
+    const preview = Experiments.resolveRequest({
+      crawler: true,
+      secure: true,
+      allowOverride: true,
+      searchParams: params,
+      geo: {},
+    });
+
+    expect(preview.assignments.yard_puller_cta_v1).toBe("contact_row");
+    expect(preview.setCookie).toBeNull();
+
+    const prodCrawler = Experiments.resolveRequest({
+      crawler: true,
+      secure: true,
+      allowOverride: false,
+      searchParams: params,
+      geo: {},
+    });
+
+    expect(prodCrawler.assignments.yard_puller_cta_v1).toBe("control");
+    expect(prodCrawler.setCookie).toBeNull();
+
+    expect(Experiments.primaryExperiment(preview.assignments, "yard_puller_cta_v1")).toEqual({
+      experiment_id: "yard_puller_cta_v1",
+      variant: "contact_row",
+    });
+  });
+
+  test("renders escaped yard puller contact row with chain border guard and dedicated telemetry", () => {
+    const independentHtml = Experiments.renderYardPullerContactRowHtml({
+      yardName: 'Joe\'s <Auto> "U-Pull"',
+      city: "San Antonio",
+      state: "TX",
+      hasChain: false,
+    });
+
+    expect(independentHtml).toContain("border-t");
+    expect(independentHtml).toContain('data-puller-cta="yard_puller_cta_v1"');
+    expect(independentHtml).toContain('data-puller-click="yard_puller_cta_v1"');
+    expect(independentHtml).toContain('data-puller-has-chain="false"');
+    expect(independentHtml).toContain('rel="nofollow"');
+    expect(independentHtml).toContain("Here often?");
+    expect(independentHtml).toContain("Get paid to pull parts");
+    expect(independentHtml).toContain(
+      'href="/bounties?action=become-puller&amp;yard=Joe%27s+%3CAuto%3E+%22U-Pull%22&amp;city=San+Antonio&amp;state=TX"',
+    );
+    expect(independentHtml).not.toContain("data-exp-cta");
+    expect(independentHtml).not.toContain("data-cro-action");
+    expect(independentHtml).not.toContain("\u2014");
+
+    const chainHtml = Experiments.renderYardPullerContactRowHtml({
+      yardName: "LKQ Pick Your Part Austin",
+      city: "Austin",
+      state: "TX",
+      hasChain: true,
+    });
+
+    expect(chainHtml).toContain("mt-2.5");
+    expect(chainHtml).not.toContain("border-t");
+    expect(chainHtml).toContain('data-puller-has-chain="true"');
+    expect(chainHtml).not.toContain("\u2014");
   });
 });

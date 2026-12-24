@@ -16,6 +16,8 @@ const BountySearch = Schema.Struct({
   trim: Schema.optionalKey(Schema.String),
   vin: Schema.optionalKey(Schema.String),
   yard: Schema.optionalKey(Schema.String),
+  city: Schema.optionalKey(Schema.String),
+  state: Schema.optionalKey(Schema.String),
 });
 
 const decodeSearch = Schema.decodeUnknownOption(BountySearch);
@@ -60,6 +62,8 @@ function BountiesRoute() {
         trim: search.trim ?? "",
         vin: search.vin ?? "",
         yard: search.yard ?? "",
+        city: search.city ?? "",
+        state: search.state ?? "",
       }}
     />
   );

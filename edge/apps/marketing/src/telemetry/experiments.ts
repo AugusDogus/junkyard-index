@@ -1,6 +1,10 @@
 import { Option, Schema } from "effect";
 
-export const ExperimentId = Schema.Literals(["inline_alert_cta_v1", "trial_proof_geo_v1"]);
+export const ExperimentId = Schema.Literals([
+  "inline_alert_cta_v1",
+  "trial_proof_geo_v1",
+  "yard_puller_cta_v1",
+]);
 
 export type ExperimentId = typeof ExperimentId.Type;
 
@@ -12,10 +16,15 @@ export const TrialProofVariant = Schema.Literals(["control", "geo_proof_trial"])
 
 export type TrialProofVariant = typeof TrialProofVariant.Type;
 
+export const YardPullerVariant = Schema.Literals(["control", "contact_row"]);
+
+export type YardPullerVariant = typeof YardPullerVariant.Type;
+
 export const ExperimentVariant = Schema.Literals([
   "control",
   "contextual_trial",
   "geo_proof_trial",
+  "contact_row",
 ]);
 
 export type ExperimentVariant = typeof ExperimentVariant.Type;
@@ -23,9 +32,16 @@ export type ExperimentVariant = typeof ExperimentVariant.Type;
 export const ExperimentAssignments = Schema.Struct({
   inline_alert_cta_v1: InlineAlertVariant,
   trial_proof_geo_v1: TrialProofVariant,
+  yard_puller_cta_v1: YardPullerVariant,
 });
 
 export type ExperimentAssignments = typeof ExperimentAssignments.Type;
+
+const ExperimentAssignmentsWire = Schema.Struct({
+  inline_alert_cta_v1: InlineAlertVariant,
+  trial_proof_geo_v1: TrialProofVariant,
+  yard_puller_cta_v1: Schema.optionalKey(YardPullerVariant),
+});
 
 const GeoCountry = Schema.String.check(Schema.isPattern(/^[A-Z]{2}$/u));
 const GeoRegion = Schema.String.check(Schema.isPattern(/^[A-Z0-9]{1,4}$/u));
@@ -85,6 +101,7 @@ export interface PrimaryExperiment {
 interface PreviewOverrides {
   readonly inline_alert_cta_v1?: InlineAlertVariant;
   readonly trial_proof_geo_v1?: TrialProofVariant;
+  readonly yard_puller_cta_v1?: YardPullerVariant;
 }
 
 const COOKIE_NAME = "jyi_exp";
@@ -96,6 +113,7 @@ const HIGH_DENSITY_MIN_YARDS = 3;
 const DEFAULT_ASSIGNMENTS: ExperimentAssignments = {
   inline_alert_cta_v1: "control",
   trial_proof_geo_v1: "control",
+  yard_puller_cta_v1: "control",
 };
 
 const inlineAlertDefinition: ExperimentDefinition<InlineAlertVariant> = {
@@ -110,11 +128,29 @@ const trialProofDefinition: ExperimentDefinition<TrialProofVariant> = {
   weights: [5000, 5000],
 };
 
-const definitions: readonly ExperimentDefinition[] = [inlineAlertDefinition, trialProofDefinition];
+const yardPullerDefinition: ExperimentDefinition<YardPullerVariant> = {
+  id: "yard_puller_cta_v1",
+  variants: ["control", "contact_row"],
+  weights: [5000, 5000],
+};
+
+const definitions: readonly ExperimentDefinition[] = [
+  inlineAlertDefinition,
+  trialProofDefinition,
+  yardPullerDefinition,
+];
 
 const decodeAssignmentsJson = Schema.decodeUnknownOption(
-  Schema.fromJsonString(ExperimentAssignments),
+  Schema.fromJsonString(ExperimentAssignmentsWire),
 );
+
+function normalizeAssignments(wire: typeof ExperimentAssignmentsWire.Type): ExperimentAssignments {
+  return {
+    inline_alert_cta_v1: wire.inline_alert_cta_v1,
+    trial_proof_geo_v1: wire.trial_proof_geo_v1,
+    yard_puller_cta_v1: wire.yard_puller_cta_v1 ?? DEFAULT_ASSIGNMENTS.yard_puller_cta_v1,
+  };
+}
 
 const decodeGeoProofJson = Schema.decodeUnknownOption(Schema.fromJsonString(GeoProofCatalog));
 
@@ -229,6 +265,7 @@ function parsePreviewOverride(searchParams: URLSearchParams): PreviewOverrides {
 
   let inlineAlert: InlineAlertVariant | undefined;
   let trialProof: TrialProofVariant | undefined;
+  let yardPuller: YardPullerVariant | undefined;
 
   for (const entry of raw.split(",")) {
     const [id, variant] = entry.split(":");
@@ -240,11 +277,16 @@ function parsePreviewOverride(searchParams: URLSearchParams): PreviewOverrides {
     if (id === "trial_proof_geo_v1" && Schema.is(TrialProofVariant)(variant)) {
       trialProof = variant;
     }
+
+    if (id === "yard_puller_cta_v1" && Schema.is(YardPullerVariant)(variant)) {
+      yardPuller = variant;
+    }
   }
 
   return {
     ...(inlineAlert ? { inline_alert_cta_v1: inlineAlert } : undefined),
     ...(trialProof ? { trial_proof_geo_v1: trialProof } : undefined),
+    ...(yardPuller ? { yard_puller_cta_v1: yardPuller } : undefined),
   };
 }
 
@@ -276,6 +318,7 @@ function resolveRequest(input: {
         inline_alert_cta_v1:
           overrides.inline_alert_cta_v1 ?? DEFAULT_ASSIGNMENTS.inline_alert_cta_v1,
         trial_proof_geo_v1: overrides.trial_proof_geo_v1 ?? DEFAULT_ASSIGNMENTS.trial_proof_geo_v1,
+        yard_puller_cta_v1: overrides.yard_puller_cta_v1 ?? DEFAULT_ASSIGNMENTS.yard_puller_cta_v1,
       },
       setCookie: null,
     };
@@ -289,11 +332,13 @@ function resolveRequest(input: {
 
   const inlineAssigned = assignVariant(seed, inlineAlertDefinition, input.geo);
   const trialAssigned = assignVariant(seed, trialProofDefinition, input.geo);
+  const yardPullerAssigned = assignVariant(seed, yardPullerDefinition, input.geo);
 
   return {
     assignments: {
       inline_alert_cta_v1: overrides.inline_alert_cta_v1 ?? inlineAssigned,
       trial_proof_geo_v1: overrides.trial_proof_geo_v1 ?? trialAssigned,
+      yard_puller_cta_v1: overrides.yard_puller_cta_v1 ?? yardPullerAssigned,
     },
     setCookie: existingSeed ? null : buildSeedCookie(seed, input.secure),
   };
@@ -309,7 +354,7 @@ function decodeHeader(raw: string | undefined): ExperimentAssignments {
   try {
     const decoded = decodeAssignmentsJson(decodeURIComponent(raw));
 
-    return Option.isSome(decoded) ? decoded.value : DEFAULT_ASSIGNMENTS;
+    return Option.isSome(decoded) ? normalizeAssignments(decoded.value) : DEFAULT_ASSIGNMENTS;
   } catch {
     return DEFAULT_ASSIGNMENTS;
   }
@@ -324,16 +369,22 @@ function readDocumentAssignments(): ExperimentAssignments {
 
   const decoded = decodeAssignmentsJson(raw);
 
-  return Option.isSome(decoded) ? decoded.value : DEFAULT_ASSIGNMENTS;
+  return Option.isSome(decoded) ? normalizeAssignments(decoded.value) : DEFAULT_ASSIGNMENTS;
 }
 
 function primaryExperiment(
   assignments: ExperimentAssignments,
   id: ExperimentId = "inline_alert_cta_v1",
 ): PrimaryExperiment {
-  return id === "trial_proof_geo_v1"
-    ? { experiment_id: "trial_proof_geo_v1", variant: assignments.trial_proof_geo_v1 }
-    : { experiment_id: "inline_alert_cta_v1", variant: assignments.inline_alert_cta_v1 };
+  if (id === "trial_proof_geo_v1") {
+    return { experiment_id: "trial_proof_geo_v1", variant: assignments.trial_proof_geo_v1 };
+  }
+
+  if (id === "yard_puller_cta_v1") {
+    return { experiment_id: "yard_puller_cta_v1", variant: assignments.yard_puller_cta_v1 };
+  }
+
+  return { experiment_id: "inline_alert_cta_v1", variant: assignments.inline_alert_cta_v1 };
 }
 
 function escapeHtml(text: string): string {
@@ -497,6 +548,60 @@ function renderPricingGeoProofHtml(catalog: GeoProofCatalog | null, geo: EdgeGeo
   );
 }
 
+function pullerSignupHref(input: {
+  readonly yard?: string | undefined;
+  readonly city?: string | undefined;
+  readonly state?: string | undefined;
+}): string {
+  const params = new URLSearchParams({ action: "become-puller" });
+  const yard = input.yard?.trim() ?? "";
+  const city = input.city?.trim() ?? "";
+  const state = input.state?.trim() ?? "";
+
+  if (yard) params.set("yard", yard);
+
+  if (city) params.set("city", city);
+
+  if (state) params.set("state", state);
+
+  return "/bounties?" + params.toString();
+}
+
+function renderYardPullerContactRowHtml(input: {
+  readonly yardName: string;
+  readonly city: string;
+  readonly state: string;
+  readonly hasChain: boolean;
+}): string {
+  const href = pullerSignupHref({
+    yard: input.yardName,
+    city: input.city,
+    state: input.state,
+  });
+
+  const hasChainAttr = input.hasChain ? "true" : "false";
+
+  const containerClass = input.hasChain
+    ? "mt-2.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm"
+    : "border-border mt-4 flex flex-wrap items-center gap-x-1.5 gap-y-1 border-t pt-3 text-sm";
+
+  return (
+    '<p class="' +
+    containerClass +
+    '" data-puller-cta="yard_puller_cta_v1" data-puller-surface="contact_row" data-puller-has-chain="' +
+    hasChainAttr +
+    '">' +
+    '<svg aria-hidden="true" class="text-muted-foreground size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/></svg>' +
+    '<span class="text-muted-foreground">Here often?</span>' +
+    '<a href="' +
+    escapeHtml(href) +
+    '" rel="nofollow" class="text-foreground decoration-border hover:decoration-foreground inline-flex items-center gap-1 font-medium underline underline-offset-4 transition-colors" data-puller-click="yard_puller_cta_v1" data-puller-has-chain="' +
+    hasChainAttr +
+    '">Get paid to pull parts<svg aria-hidden="true" class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>' +
+    "</p>"
+  );
+}
+
 export const Experiments = {
   cookieName: COOKIE_NAME,
   defaults: DEFAULT_ASSIGNMENTS,
@@ -514,7 +619,9 @@ export const Experiments = {
   primaryExperiment,
   indefiniteArticle,
   trialSignupHref,
+  pullerSignupHref,
   renderContextualAlertAsideHtml,
   renderYardHeaderAlertHtml,
+  renderYardPullerContactRowHtml,
   renderPricingGeoProofHtml,
 } as const;

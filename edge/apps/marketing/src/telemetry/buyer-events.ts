@@ -207,6 +207,28 @@ export const BuyerEvent = Schema.Union([
     }),
   }),
   Schema.Struct({
+    event: Schema.Literal("yard_puller_cta_exposed"),
+    properties: Schema.Struct({
+      has_chain: Schema.Boolean,
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("yard_puller_cta_clicked"),
+    properties: Schema.Struct({
+      has_chain: Schema.Boolean,
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("puller_profile_saved"),
+    properties: Schema.Struct({
+      has_yard_prefill: Schema.Boolean,
+      is_new_profile: Schema.Boolean,
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
     event: Schema.Literal("web_vital"),
     properties: Schema.Struct({
       metric: VitalMetric,

@@ -1,6 +1,6 @@
 import { milesBetween } from "@junkyard-index/inventory/distance";
 import type { LocalYardBounty } from "@junkyard-index/marketing/yard-view";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 
@@ -150,7 +150,7 @@ const OpenBountyRow = Schema.Struct({
   shipping_cents: Schema.Int,
 });
 
-export const readOpenBountyCandidates = Effect.gen(function* () {
+export const readOpenBountyCandidatesOption = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
   const rows = yield* Schema.decodeUnknownEffect(Schema.Array(OpenBountyRow))(
@@ -173,22 +173,28 @@ export const readOpenBountyCandidates = Effect.gen(function* () {
     LIMIT 50`,
   );
 
-  return rows.map((row): OpenBountyCandidate => ({
-    id: row.id,
-    buyerUserId: row.buyer_user_id,
-    partName: row.part_name,
-    yearMin: row.year_min,
-    yearMax: row.year_max,
-    make: row.make,
-    model: row.model,
-    destinationLat: row.destination_lat,
-    destinationLng: row.destination_lng,
-    bountyCents: row.bounty_cents,
-    platformFeeCents: row.platform_fee_cents,
-    pullerPayoutCents: Math.max(0, row.bounty_cents - row.platform_fee_cents),
-    shippingCents: row.shipping_cents,
-  }));
-}).pipe(Effect.orElseSucceed((): readonly OpenBountyCandidate[] => []));
+  return Option.some(
+    rows.map((row): OpenBountyCandidate => ({
+      id: row.id,
+      buyerUserId: row.buyer_user_id,
+      partName: row.part_name,
+      yearMin: row.year_min,
+      yearMax: row.year_max,
+      make: row.make,
+      model: row.model,
+      destinationLat: row.destination_lat,
+      destinationLng: row.destination_lng,
+      bountyCents: row.bounty_cents,
+      platformFeeCents: row.platform_fee_cents,
+      pullerPayoutCents: Math.max(0, row.bounty_cents - row.platform_fee_cents),
+      shippingCents: row.shipping_cents,
+    })),
+  );
+}).pipe(Effect.orElseSucceed((): Option.Option<readonly OpenBountyCandidate[]> => Option.none()));
+
+export const readOpenBountyCandidates = readOpenBountyCandidatesOption.pipe(
+  Effect.map(Option.getOrElse((): readonly OpenBountyCandidate[] => [])),
+);
 
 export function parseYardBountiesSlug(path: string): string | null {
   const match = /^\/api\/bounties\/for-yard\/([a-z0-9]+(?:-[a-z0-9]+)*)$/u.exec(path);
