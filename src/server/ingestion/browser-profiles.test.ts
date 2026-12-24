@@ -162,7 +162,9 @@ describe("IngestionProxy.withStickySession", () => {
       otherProxy,
     );
 
-    expect(IngestionProxy.withStickySession(undefined, "ab12cd34")).toBeUndefined();
+    expect(
+      IngestionProxy.withStickySession(undefined, "ab12cd34"),
+    ).toBeUndefined();
     expect(IngestionProxy.withStickySession(evomiWithCountry, undefined)).toBe(
       evomiWithCountry,
     );
@@ -198,15 +200,9 @@ describe("RequestPacing", () => {
       expect(ms).toBeGreaterThanOrEqual(HUMAN_PACING_MIN_MS);
       expect(ms).toBeLessThanOrEqual(HUMAN_PACING_MAX_MS);
     }
-    expect(
-      RequestPacing.jitterDelayMs(1_200, 2_800, () => 0),
-    ).toBe(1_200);
-    expect(
-      RequestPacing.jitterDelayMs(1_200, 2_800, () => 0.5),
-    ).toBe(2_000);
-    expect(
-      RequestPacing.jitterDelayMs(1_200, 2_800, () => 1),
-    ).toBe(2_800);
+    expect(RequestPacing.jitterDelayMs(1_200, 2_800, () => 0)).toBe(1_200);
+    expect(RequestPacing.jitterDelayMs(1_200, 2_800, () => 0.5)).toBe(2_000);
+    expect(RequestPacing.jitterDelayMs(1_200, 2_800, () => 1)).toBe(2_800);
   });
 
   test("jitteredGate honors injectable RNG and runs request cleanly", async () => {

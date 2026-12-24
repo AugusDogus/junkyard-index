@@ -124,7 +124,9 @@ describe("OEM published inventory boundaries", () => {
   test("includes source URL, failing predicate, and HTML summary diagnostics when oemDocument rejects", () => {
     expect(() =>
       parseOemDonors(oemDonorFixture.replace("'OH40'", "'MI07'"), context),
-    ).toThrow(/OEM response lost its complete document.*parts\/FORD\/FORD_F150_PICKUP\/.*urgid=MI07.*bytes=\d+.*title=/);
+    ).toThrow(
+      /OEM response lost its complete document.*parts\/FORD\/FORD_F150_PICKUP\/.*urgid=MI07.*bytes=\d+.*title=/,
+    );
     expect(() =>
       parseOemDonors(oemDonorFixture.replace("</html>", ""), context),
     ).toThrow(/doc-tags.*unclosed-html-tail/);
@@ -133,6 +135,8 @@ describe("OEM published inventory boundaries", () => {
         "<!doctype html><html><head><title>Just a moment...</title></head><body>Checking browser</body></html>",
         { kind: "arrivals" },
       ),
-    ).toThrow(/urgid=none.*title="Just a moment\.\.\.".*snippet="Checking browser"/);
+    ).toThrow(
+      /urgid=none.*title="Just a moment\.\.\.".*snippet="Checking browser"/,
+    );
   });
 });

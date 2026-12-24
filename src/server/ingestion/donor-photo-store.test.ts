@@ -156,7 +156,12 @@ test("photo URL references survive a fresh adapter and never use a missing or co
 });
 
 test("withMirror replicates saved donor photos to the R2 mirror endpoint", async () => {
-  const calls: { url: string; auth: string | null; contentType: string | null; size: number }[] = [];
+  const calls: {
+    url: string;
+    auth: string | null;
+    contentType: string | null;
+    size: number;
+  }[] = [];
   const store = DonorPhotoStore.withMirror(DonorPhotoStore.memory(), {
     url: "https://api.example/",
     token: "secret-token",

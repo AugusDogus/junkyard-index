@@ -137,9 +137,9 @@ describe("Lomoca Heavy Truck Parts parser & metadata", () => {
   test("extracts public restNonce from captured /trucks/ page script", () => {
     const nonce = parseLomocaRestNonce(FIXTURES.trucksPageNonceScript);
     expect(nonce).toMatch(/^[a-f0-9]{6,64}$/i);
-    expect(() => parseLomocaRestNonce("<html><body>no nonce</body></html>")).toThrow(
-      /restNonce/i,
-    );
+    expect(() =>
+      parseLomocaRestNonce("<html><body>no nonce</body></html>"),
+    ).toThrow(/restNonce/i);
   });
 
   test("validates listing URLs, search URLs, and skips 10px placeholder images", () => {
@@ -205,9 +205,9 @@ describe("Lomoca Heavy Truck Parts parser & metadata", () => {
       ...FIXTURES.page1,
       items: FIXTURES.page1.items.slice(0, 10),
     };
-    expect(() =>
-      parseLomocaSearchPage(JSON.stringify(truncated), 1),
-    ).toThrow(/expected 72/);
+    expect(() => parseLomocaSearchPage(JSON.stringify(truncated), 1)).toThrow(
+      /expected 72/,
+    );
 
     const dupItems = [...FIXTURES.page1.items];
     dupItems[1] = dupItems[0]!;
@@ -226,7 +226,8 @@ describe("Lomoca Heavy Truck Parts transform & snapshot validation", () => {
       {
         id: "115041",
         url: "https://www.lomoca.com/trucks/197001/",
-        imageUrl: "https://www.lomoca.com/wp-content/uploads/2026/12/a-640x480.webp",
+        imageUrl:
+          "https://www.lomoca.com/wp-content/uploads/2026/12/a-640x480.webp",
         title: "2019 Western Star 5700",
         stockNumber: "WS-0933",
         vin: "5KJJBHDR4KLKU5734",
@@ -234,7 +235,8 @@ describe("Lomoca Heavy Truck Parts transform & snapshot validation", () => {
       {
         id: "110581",
         url: "https://www.lomoca.com/trucks/197002/",
-        imageUrl: "https://www.lomoca.com/wp-content/uploads/2026/12/b-640x480.webp",
+        imageUrl:
+          "https://www.lomoca.com/wp-content/uploads/2026/12/b-640x480.webp",
         title: "2024 IC Corporation PB105",
         stockNumber: "IN-0922",
         vin: "4DRBUC8P7RB044350",
@@ -242,7 +244,8 @@ describe("Lomoca Heavy Truck Parts transform & snapshot validation", () => {
       {
         id: "63628",
         url: "https://www.lomoca.com/trucks/197003/",
-        imageUrl: "https://www.lomoca.com/wp-content/uploads/2026/12/c-640x480.webp",
+        imageUrl:
+          "https://www.lomoca.com/wp-content/uploads/2026/12/c-640x480.webp",
         title: "2012 Blue Bird All American/All Canadian",
         stockNumber: "BB-0817",
         vin: "1BABJCPHXCF283263",
@@ -250,7 +253,8 @@ describe("Lomoca Heavy Truck Parts transform & snapshot validation", () => {
       {
         id: "35182",
         url: "https://www.lomoca.com/trucks/197004/",
-        imageUrl: "https://www.lomoca.com/wp-content/uploads/2026/12/d-640x480.webp",
+        imageUrl:
+          "https://www.lomoca.com/wp-content/uploads/2026/12/d-640x480.webp",
         title: "1976 GM/Chev (HD) 6500",
         stockNumber: "GM-0616",
         vin: "TCE676V561776",
@@ -258,7 +262,8 @@ describe("Lomoca Heavy Truck Parts transform & snapshot validation", () => {
       {
         id: "112964",
         url: "https://www.lomoca.com/trucks/197005/",
-        imageUrl: "https://www.lomoca.com/wp-content/uploads/2026/12/e-640x480.webp",
+        imageUrl:
+          "https://www.lomoca.com/wp-content/uploads/2026/12/e-640x480.webp",
         title: "1977 Kenworth W900",
         stockNumber: "KW-0928",
         vin: "896719C",
@@ -541,7 +546,11 @@ describe("Lomoca Heavy Truck Parts cursor & multi-chunk connector", () => {
                   new ProviderNotReadyDeferred({
                     provider: "Lomoca Heavy Truck Parts",
                     detail: "search page 2 returned HTTP 429.",
-                    cooldown: { delayMs: 60_000, doubling: true, limitMs: 3_600_000 },
+                    cooldown: {
+                      delayMs: 60_000,
+                      doubling: true,
+                      limitMs: 3_600_000,
+                    },
                   }),
                 ),
           onBatch: () => Effect.void,

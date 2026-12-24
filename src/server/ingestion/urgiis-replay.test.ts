@@ -59,6 +59,16 @@ const makeAliasPairs: Record<string, number> = {
   higgins: 2,
   lambert: 3,
   norbs: 3,
+  united: 1,
+  "ace-iowa": 4,
+  lentini: 11,
+  dings: 3,
+  premier: 4,
+  "junior-sinn": 3,
+};
+/** Of a tenant's pairs above, those at a yard other than its first. */
+const makeAliasPairsAtOtherYards: Record<string, number> = {
+  "lentini-port-murray": 2,
 };
 
 for (const tenant of URGIIS_TENANTS) {
@@ -197,6 +207,10 @@ for (const tenant of URGIIS_TENANTS) {
         expect(cursor.completed[0]).toHaveProperty("accepted");
         expect(batches).toBe(1);
         const aliases = makeAliasPairs[tenant.code] ?? 0;
+        const otherYardAliases = UrgiisTenant.yards(tenant).reduce(
+          (sum, yard) => sum + (makeAliasPairsAtOtherYards[yard.code] ?? 0),
+          0,
+        );
         expect(count).toBe(expected.accepted + aliases);
         const added = recoveredAccounting[tenant.code];
         expect(accounting).toEqual({
@@ -220,7 +234,9 @@ for (const tenant of URGIIS_TENANTS) {
             : Object.fromEntries(
                 Object.entries(archive.expected.byYard).map(([yard, n]) => [
                   yard,
-                  yard === tenant.yard.code ? n + aliases : n,
+                  yard === tenant.yard.code
+                    ? n + aliases - otherYardAliases
+                    : n + (makeAliasPairsAtOtherYards[yard] ?? 0),
                 ]),
               ),
         );

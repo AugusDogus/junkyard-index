@@ -34,9 +34,29 @@ function loadFixture(): {
 
 function makeValidVin(index: number): string {
   const translit: Record<string, number> = {
-    A: 1, B: 2, C: 3, D: 4, E: 5, F: 6, G: 7, H: 8,
-    J: 1, K: 2, L: 3, M: 4, N: 5, P: 7, R: 9,
-    S: 2, T: 3, U: 4, V: 5, W: 6, X: 7, Y: 8, Z: 9,
+    A: 1,
+    B: 2,
+    C: 3,
+    D: 4,
+    E: 5,
+    F: 6,
+    G: 7,
+    H: 8,
+    J: 1,
+    K: 2,
+    L: 3,
+    M: 4,
+    N: 5,
+    P: 7,
+    R: 9,
+    S: 2,
+    T: 3,
+    U: 4,
+    V: 5,
+    W: 6,
+    X: 7,
+    Y: 8,
+    Z: 9,
   };
   const weights = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
   const serial = String(100_000 + index).padStart(6, "0");
@@ -61,7 +81,9 @@ function makeCardHtml(record: {
   dateAdded: string;
   imageUrl?: string;
 }): string {
-  const img = record.imageUrl ?? `https://ik.imagekit.io/rm8xun1iy5t/${record.vin}/${record.id}_01.jpg`;
+  const img =
+    record.imageUrl ??
+    `https://ik.imagekit.io/rm8xun1iy5t/${record.vin}/${record.id}_01.jpg`;
   return `<div class="col-lg-12"><div class="inventory clearfix" data-listing="${record.id}"><a class="inventory" href="https://www.wellerselfserve.com/listings/${record.vin.toLowerCase()}/"><img src="${img}" class="preview" width="200" height="150"><div class="listing-info-container"><table class='options-primary'><tr class='listing_category_date-added'><td class='option primary'>Date Added: </td><td class='spec'>${record.dateAdded}</td></tr><tr class='listing_category_year'><td class='option primary'>Year: </td><td class='spec'>${record.year}</td></tr><tr class='listing_category_make'><td class='option primary'>Make: </td><td class='spec'>${record.make}</td></tr><tr class='listing_category_model'><td class='option primary'>Model: </td><td class='spec'>${record.model}</td></tr><tr class='listing_category_vin-number'><td class='option primary'>VIN Number: </td><td class='spec'>${record.vin}</td></tr></table></div></a></div></div>`;
 }
 
@@ -85,7 +107,10 @@ function makeSyntheticCatalog(count: number): Map<number, string> {
         }),
       );
     }
-    pages.set(page, JSON.stringify({ content: htmlParts.join(""), number: count }));
+    pages.set(
+      page,
+      JSON.stringify({ content: htmlParts.join(""), number: count }),
+    );
   }
   return pages;
 }
@@ -114,7 +139,10 @@ describe("weller parser and transform", () => {
     expect(noPhoto?.imageUrl).toBeNull();
 
     const lastPage = Math.ceil(fixture.pageLast.number / WELLER_PAGE_SIZE);
-    const pLast = parseWellerAjaxPage(JSON.stringify(fixture.pageLast), lastPage);
+    const pLast = parseWellerAjaxPage(
+      JSON.stringify(fixture.pageLast),
+      lastPage,
+    );
     expect(pLast.total).toBe(fixture.pageLast.number);
     expect(pLast.records).toHaveLength(
       fixture.pageLast.number - (lastPage - 1) * WELLER_PAGE_SIZE,
@@ -124,7 +152,10 @@ describe("weller parser and transform", () => {
 
   test("parses cards whose VIN spills into options-secondary alongside color, engine, and transmission", () => {
     const html = `<div class="col-lg-12"><div class="inventory clearfix" data-listing="22463"><a class="inventory" href="https://www.wellerselfserve.com/listings/2c4rdgeg5hr596704/"><img src="https://ik.imagekit.io/rm8xun1iy5t/2C4RDGEG5HR596704/301502_01.jpg" class="preview" width="200" height="150"><div class="listing-info-container"><table class='options-primary'><tr class='listing_category_date-added'><td class='option primary'>Date Added: </td><td class='spec'>12/19/2026</td></tr><tr class='listing_category_year'><td class='option primary'>Year: </td><td class='spec'>2017</td></tr><tr class='listing_category_make'><td class='option primary'>Make: </td><td class='spec'>Dodge</td></tr><tr class='listing_category_model'><td class='option primary'>Model: </td><td class='spec'>CARAVAN </td></tr><tr class='listing_category_transmission'><td class='option primary'>Transmission: </td><td class='spec'>Automatic</td></tr><tr class='listing_category_engine'><td class='option primary'>Engine: </td><td class='spec'>3.6L V-6 DOHC, VVT, regular ,</td></tr></table><table class='options-secondary'><tr class='listing_category_exterior-color'><td class='option secondary'>Exterior Color: </td><td class='spec'>White</td></tr><tr class='listing_category_vin-number'><td class='option secondary'>VIN Number: </td><td class='spec'>2C4RDGEG5HR596704</td></tr></table></div></a></div></div>`;
-    const parsed = parseWellerAjaxPage(JSON.stringify({ content: html, number: 1 }), 1);
+    const parsed = parseWellerAjaxPage(
+      JSON.stringify({ content: html, number: 1 }),
+      1,
+    );
     expect(parsed.records[0]).toMatchObject({
       id: "22463",
       vin: "2C4RDGEG5HR596704",
@@ -149,11 +180,14 @@ describe("weller parser and transform", () => {
     expect(() => parseWellerAjaxPage("<html>oops</html>", 1)).toThrow(
       /invalid JSON/i,
     );
-    expect(() => parseWellerAjaxPage(JSON.stringify({ content: "" }), 1)).toThrow(
-      /envelope/i,
-    );
     expect(() =>
-      parseWellerAjaxPage(JSON.stringify({ content: "<div></div>", number: 25 }), 1),
+      parseWellerAjaxPage(JSON.stringify({ content: "" }), 1),
+    ).toThrow(/envelope/i);
+    expect(() =>
+      parseWellerAjaxPage(
+        JSON.stringify({ content: "<div></div>", number: 25 }),
+        1,
+      ),
     ).toThrow(/expected 10/i);
   });
 
@@ -295,7 +329,11 @@ describe("weller cursor and streaming connector", () => {
               new ProviderNotReadyDeferred({
                 provider: "Weller Self Serve",
                 detail: "HTTP 503 transient",
-                cooldown: { delayMs: 300_000, doubling: true, limitMs: 3_600_000 },
+                cooldown: {
+                  delayMs: 300_000,
+                  doubling: true,
+                  limitMs: 3_600_000,
+                },
               }),
             );
           }
@@ -324,7 +362,11 @@ describe("weller cursor and streaming connector", () => {
             new ProviderNotReadyDeferred({
               provider: "Weller Self Serve",
               detail: "HTTP 429",
-              cooldown: { delayMs: 300_000, doubling: true, limitMs: 3_600_000 },
+              cooldown: {
+                delayMs: 300_000,
+                doubling: true,
+                limitMs: 3_600_000,
+              },
             }),
           ),
         onBatch: () => Effect.void,
@@ -343,9 +385,15 @@ describe("weller cursor and streaming connector", () => {
         readPage: (page) => {
           const raw = pages.get(page) ?? "";
           if (page === 2) {
-            const parsed = JSON.parse(raw) as { content: string; number: number };
+            const parsed = JSON.parse(raw) as {
+              content: string;
+              number: number;
+            };
             return Effect.succeed(
-              JSON.stringify({ content: parsed.content, number: parsed.number + 1 }),
+              JSON.stringify({
+                content: parsed.content,
+                number: parsed.number + 1,
+              }),
             );
           }
           return Effect.succeed(raw);

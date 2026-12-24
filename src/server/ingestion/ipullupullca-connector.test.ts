@@ -40,7 +40,11 @@ const noGate = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect;
 
 function mockCsvResponse(
   body: string,
-  init: { status?: number; contentType?: string; headers?: Record<string, string> } = {},
+  init: {
+    status?: number;
+    contentType?: string;
+    headers?: Record<string, string>;
+  } = {},
 ) {
   const status = init.status ?? 200;
   const headers = new Headers({
@@ -68,9 +72,7 @@ describe("ipullupullca CSV parser", () => {
   });
 
   test("rejects unterminated CSV payloads", () => {
-    const exit = Effect.runSyncExit(
-      parseIPullUPullCaCsv(SAMPLE_CSV.trimEnd()),
-    );
+    const exit = Effect.runSyncExit(parseIPullUPullCaCsv(SAMPLE_CSV.trimEnd()));
     expect(exit._tag).toBe("Failure");
   });
 

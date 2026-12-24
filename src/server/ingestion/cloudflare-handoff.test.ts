@@ -61,7 +61,9 @@ describe("tryReadCloudflareHandoff", () => {
       },
     });
 
-    expect(seenUrl).toBe("https://handoff.example.com/handoff/2026-12-13/wrenchapart");
+    expect(seenUrl).toBe(
+      "https://handoff.example.com/handoff/2026-12-13/wrenchapart",
+    );
     expect(seenAuth).toBe("Bearer secret-key");
     expect(result).not.toBeNull();
     expect(result?.status).toBe("complete");

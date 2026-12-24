@@ -520,7 +520,11 @@ test("Pontiac defers mid-crawl HTTP 403 with a 15-minute cooldown and preserves 
   const cold = await Effect.runPromise(
     Effect.either(
       streamPontiacInventoryWithRequestGate(
-        { startCursor: PontiacCursor.initial, maxPages: 4, onBatch: () => Effect.void },
+        {
+          startCursor: PontiacCursor.initial,
+          maxPages: 4,
+          onBatch: () => Effect.void,
+        },
         gate,
       ),
     ),

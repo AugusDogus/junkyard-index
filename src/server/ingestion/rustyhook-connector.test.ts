@@ -6,7 +6,10 @@ import {
 import { Effect } from "effect";
 import { soakRustyhookInventory } from "../../../scripts/soak-rustyhook";
 import { PausedChunkWait } from "./paused-chunk-wait";
-import { ProviderChunkClock, ProviderNotReadyDeferred } from "./provider-chunk-clock";
+import {
+  ProviderChunkClock,
+  ProviderNotReadyDeferred,
+} from "./provider-chunk-clock";
 import { streamRustyhookInventoryWithRequestGate } from "./rustyhook-connector";
 import {
   RUSTYHOOK_MAX_CURSOR_BYTES,
@@ -283,14 +286,17 @@ test("Rusty Hook requests text/html and defers mid-crawl HTTP 403 while preservi
       },
     },
   );
-  globalThis.fetch = Object.assign(
-    async () => blocked,
-    { preconnect: wrappedFetch.preconnect },
-  );
+  globalThis.fetch = Object.assign(async () => blocked, {
+    preconnect: wrappedFetch.preconnect,
+  });
   const deferred = await Effect.runPromise(
     Effect.either(
       streamRustyhookInventoryWithRequestGate(
-        { startCursor: firstPage.cursor, maxPages: 2, onBatch: () => Effect.void },
+        {
+          startCursor: firstPage.cursor,
+          maxPages: 2,
+          onBatch: () => Effect.void,
+        },
         gate,
       ),
     ),
@@ -300,7 +306,8 @@ test("Rusty Hook requests text/html and defers mid-crawl HTTP 403 while preservi
   if (deferred._tag === "Left") {
     expect(deferred.left).toBeInstanceOf(ProviderNotReadyDeferred);
     expect(
-      ProviderChunkClock.cooldownOf(deferred.left as ProviderNotReadyDeferred)?.delayMs,
+      ProviderChunkClock.cooldownOf(deferred.left as ProviderNotReadyDeferred)
+        ?.delayMs,
     ).toBe(10 * 60_000);
     expect(deferred.left.message).toContain("server=Apache");
     expect(deferred.left.message).toContain("x-sucuri-id=12345");
@@ -319,14 +326,17 @@ test("Rusty Hook requests text/html and defers mid-crawl HTTP 403 while preservi
       },
     },
   );
-  globalThis.fetch = Object.assign(
-    async () => coldBlocked,
-    { preconnect: wrappedFetch.preconnect },
-  );
+  globalThis.fetch = Object.assign(async () => coldBlocked, {
+    preconnect: wrappedFetch.preconnect,
+  });
   const coldStart = await Effect.runPromise(
     Effect.either(
       streamRustyhookInventoryWithRequestGate(
-        { startCursor: RustyhookCursor.initial, maxPages: 1, onBatch: () => Effect.void },
+        {
+          startCursor: RustyhookCursor.initial,
+          maxPages: 1,
+          onBatch: () => Effect.void,
+        },
         gate,
       ),
     ),
@@ -358,7 +368,11 @@ test("Rusty Hook requests text/html and defers mid-crawl HTTP 403 while preservi
     Effect.runPromise(
       PausedChunkWait.bind(
         streamRustyhookInventoryWithRequestGate(
-          { startCursor: firstPage.cursor, maxPages: 3, onBatch: () => Effect.void },
+          {
+            startCursor: firstPage.cursor,
+            maxPages: 3,
+            onBatch: () => Effect.void,
+          },
           gate,
         ),
       ),

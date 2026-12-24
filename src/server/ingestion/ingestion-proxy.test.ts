@@ -211,15 +211,21 @@ describe("fetchCrawlDocument and DocumentTransport.proxiedLazy", () => {
 });
 
 describe("URG IIS Ace tenant proxy routing", () => {
-  test("ace-st-paul is the only proxy tenant and qualification strips transport", () => {
+  test("the tenants that refuse the container's network use the proxy, and qualification strips transport", () => {
     const proxyTenants = URGIIS_TENANTS.filter((t) => t.transport === "proxy");
     const browserTenants = URGIIS_TENANTS.filter(
       (t) => t.transport === "browser",
     );
-    expect(proxyTenants.map((t) => t.code)).toEqual(["ace-st-paul"]);
+    expect(proxyTenants.map((t) => t.code)).toEqual([
+      "chuckran",
+      "ace-st-paul",
+      "lambert",
+      "norbs",
+      "stroud",
+    ]);
     expect(browserTenants).toEqual([]);
 
-    const ace = proxyTenants[0];
+    const ace = proxyTenants.find((t) => t.code === "ace-st-paul");
     expect(ace).toBeDefined();
     if (ace) {
       expect(UrgiisTenant.qualification(ace)).toEqual(
@@ -228,7 +234,7 @@ describe("URG IIS Ace tenant proxy routing", () => {
     }
   });
 
-  test("proxies only ace-st-paul with zero browser opens and keeps other tenants direct", async () => {
+  test("proxies ace-st-paul with zero browser opens and keeps eagle direct", async () => {
     const ace = URGIIS_TENANTS.find((t) => t.code === "ace-st-paul");
     const eagle = URGIIS_TENANTS.find((t) => t.code === "eagle");
     expect(ace).toBeDefined();
@@ -259,9 +265,9 @@ describe("URG IIS Ace tenant proxy routing", () => {
             customDoc,
             TEST_PROXY,
           );
-          expect(yield* readPage(aceFast.origin + aceFast.makesPath, aceFast)).toBe(
-            VALID_HTML,
-          );
+          expect(
+            yield* readPage(aceFast.origin + aceFast.makesPath, aceFast),
+          ).toBe(VALID_HTML);
           expect(
             yield* readPage(eagleFast.origin + eagleFast.makesPath, eagleFast),
           ).toBe(VALID_HTML);
@@ -344,14 +350,18 @@ describe("URG AWS ALB clients opt-in proxy routing", () => {
     await Effect.runPromise(
       fetchAviationPage(AVIATION_MAKES, { proxy: TEST_PROXY }),
     );
-    await Effect.runPromise(readCaltonPage(CALTON_MAKES, { proxy: TEST_PROXY }));
+    await Effect.runPromise(
+      readCaltonPage(CALTON_MAKES, { proxy: TEST_PROXY }),
+    );
     await Effect.runPromise(
       fetchCentralPage(CENTRAL_MAKES, { proxy: TEST_PROXY }),
     );
     await Effect.runPromise(
       readJimsimportPage(JIMSIMPORT_CATALOG, { proxy: TEST_PROXY }),
     );
-    await Effect.runPromise(fetchScottsPage(SCOTTS_MAKES, { proxy: TEST_PROXY }));
+    await Effect.runPromise(
+      fetchScottsPage(SCOTTS_MAKES, { proxy: TEST_PROXY }),
+    );
 
     expect(seen).toEqual([
       { url: AVIATION_MAKES, proxy: TEST_PROXY },
@@ -431,9 +441,7 @@ describe("Migrated IP-blocked connectors bypass Kernel when INGESTION_PROXY_URL 
       TEST_PROXY,
       TEST_PROXY,
     ]);
-    expect(
-      seen.map((entry) => new URL(entry.url).hostname).sort(),
-    ).toEqual([
+    expect(seen.map((entry) => new URL(entry.url).hostname).sort()).toEqual([
       "603autosalvage.com",
       "alliedautowrecking.com",
       "citymotorsparts.com",

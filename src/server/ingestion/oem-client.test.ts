@@ -54,7 +54,9 @@ test("OEM defers HTTP 429 and 503 with Retry-After instead of failing the run", 
     if (outcome._tag !== "Left") throw new Error("Expected deferral");
     expect(outcome.left).toBeInstanceOf(ProviderRefusedDeferred);
     const deferral = ProviderChunkClock.deferralOf(outcome.left);
-    expect(ProviderChunkClock.cooldownOf(deferral!)?.retryAfterMs).toBe(600_000);
+    expect(ProviderChunkClock.cooldownOf(deferral!)?.retryAfterMs).toBe(
+      600_000,
+    );
   } finally {
     globalThis.fetch = original;
   }
