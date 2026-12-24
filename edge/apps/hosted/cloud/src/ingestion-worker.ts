@@ -92,6 +92,10 @@ const INCREMENTAL_CURSOR_SOURCES = new Set<IngestionSource>([
   "vanderhaags",
 ]);
 
+/** URG's cold census has a three-day deadline (`URGIIS_RUN_DAYS`) and rarely
+ * fits in one UTC day, so it continues the last two days' progress. */
+const RESUME_DAYS: Partial<Record<IngestionSource, number>> = { urgiis: 2 };
+
 const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
 const containerUrl = Config.option(Config.NonEmptyString("INGESTION_CONTAINER_URL"));
 const containerSecret = Config.option(Config.Redacted("INGESTION_CONTAINER_SECRET"));
@@ -270,6 +274,7 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
             runner,
             deadlineMs: passDeadlineMs,
             progressStore,
+            resumeDays: RESUME_DAYS[source] ?? 0,
             onPublished: saveHandoff,
             onProviderStatus: (state) => reportProviderStatus(source, state),
             onTerminalFailure: (failure: TerminalSourceFailure) =>
