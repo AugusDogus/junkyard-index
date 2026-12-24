@@ -14,9 +14,13 @@ uses it with `transport: "boat"`; no tenant does yet.
 - A yard is opened once by loading its makes page, which runs the challenge.
   Its other pages are fetched from inside that page. The browser stays open
   across chunks.
+- Up to three yards stay open, one browser page each, and are read side by side
+  (`MAX_YARDS`, the same as `URGIIS_ACTIVE_TENANTS`). Requests to one yard run
+  one at a time. A fourth yard closes the one read longest ago.
 - The first load in a new browser often sticks, so an open is tried three
   times, 18 seconds each. A page challenged again reopens the yard, then tries
-  a new browser and proxy address. A challenge that persists is returned as
+  a new browser and proxy address. That restart waits for the other yards'
+  current reads; they reopen on their next read. A challenge that persists is returned as
   HTTP 403.
 - The service token is passed as the start command's `env`, which Boat does not
   save, and the proxy is sent with each request. Neither is written to disk.
@@ -51,4 +55,5 @@ the new version. Boat may delete a machine that stays stopped for 14 days.
 - The client woke the stopped machine in 4 seconds and read A-Z's first page in
   24 seconds. Later pages took about 3 seconds. A first open took up to 54
   seconds on the 2 vCPU machine.
-- No full crawl has been run.
+- No full crawl has been run, and three yards at once have not been tried on the
+  machine. One open yard used about 1.5 GB of its 4 GB, browser included.
