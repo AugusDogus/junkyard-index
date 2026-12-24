@@ -1,5 +1,7 @@
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Effect } from "effect";
+import { BrowserProfiles } from "./browser-profiles";
+import { IngestionProxy } from "./ingestion-proxy";
 import { BrowserSessionError } from "./errors";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 import type { ProviderRequestGate } from "./provider-http-client";
@@ -39,17 +41,10 @@ async function readNorthwestDocument(
 ): Promise<string> {
   const response = await transport(url, {
     signal,
-    headers: {
-      "User-Agent":
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
-      Accept:
-        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-      "Accept-Language": "en-US,en;q=0.9",
-      Referer: NORTHWEST_ROOT,
-      "Sec-Fetch-Dest": "document",
-      "Sec-Fetch-Mode": "navigate",
-      "Sec-Fetch-Site": "same-origin",
-    },
+    headers: BrowserProfiles.documentHeaders(BrowserProfiles.current(), {
+      referer: NORTHWEST_ROOT,
+      fetchSite: "same-origin",
+    }),
   });
   if (
     response.status !== 200 ||
@@ -183,9 +178,14 @@ export const northwestRequestGate: ProviderRequestGate = (request) =>
 export const NORTHWEST_BROWSER_LANDING = NORTHWEST_ORIGIN + "/cdn-cgi/trace";
 
 /** Opt-in residential HTTP proxy transport for Northwest, kept beside the
- * host slot in `fetchNorthwestPage`. */
+ * host slot in `fetchNorthwestPage` and pinned to the chunk's sticky session. */
 export const northwestProxyTransport = (proxyUrl?: string) =>
-  DocumentTransport.proxiedLazy(proxyUrl);
+  DocumentTransport.proxiedLazy(
+    IngestionProxy.withStickySession(
+      proxyUrl,
+      BrowserProfiles.currentSessionId(),
+    ),
+  );
 
 /** Cloudflare refuses native requests from Vercel and challenges browser
  * navigations, so a browser session lands on `NORTHWEST_BROWSER_LANDING` and

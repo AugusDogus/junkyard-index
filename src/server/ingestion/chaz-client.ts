@@ -1,6 +1,7 @@
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Effect } from "effect";
-import { BrowserUserAgents } from "./browser-user-agents";
+import { BrowserProfiles } from "./browser-profiles";
+import { IngestionProxy } from "./ingestion-proxy";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 import { fetchProviderBody } from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
@@ -37,7 +38,11 @@ const CHAZ_REFUSALS = {
 
 /** One native page inside its URG host slot. The caller's own pacing gate
  * belongs outside the shared host turn, so it does not hold the lane. */
-export function fetchChazPage(url: string) {
+export function fetchChazPage(
+  url: string,
+  options: { proxy?: string } = {},
+) {
+  const { proxy = IngestionProxy.stickyFromEnv() } = options;
   return Effect.gen(function* () {
     if (
       ![CHAZ_ROOT, CHAZ_CONTACT, CHAZ_MAKES].includes(url) &&
@@ -49,13 +54,14 @@ export function fetchChazPage(url: string) {
       );
     return yield* fetchProviderBody({
       url,
+      proxy,
       context: "Chaz " + url,
       method: "GET",
       redirect: "manual",
-      headers: {
-        "User-Agent": BrowserUserAgents.next(),
-        Referer: CHAZ_ORIGIN + "/",
-      },
+      headers: BrowserProfiles.documentHeaders(BrowserProfiles.current(), {
+        referer: CHAZ_ORIGIN + "/",
+        fetchSite: "same-origin",
+      }),
       retry: {
         timeoutMs: 20_000,
         retryLimit: 0,

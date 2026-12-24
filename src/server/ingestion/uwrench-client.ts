@@ -28,6 +28,7 @@ import {
   UWRENCH_YARD,
 } from "./uwrench-yard-metadata";
 import { ProviderChunkClock } from "./provider-chunk-clock";
+import { IngestionProxy } from "./ingestion-proxy";
 import { VinplusRequestHeaders } from "./vinplus-request-headers";
 
 export class UwrenchProviderError extends Data.TaggedError(
@@ -68,6 +69,7 @@ function read(
     return yield* fetchProviderBody({
       receipt: true,
       url,
+      proxy: IngestionProxy.stickyFromEnv(),
       context: "Tri-State U-Wrench " + url,
       method: body === undefined ? "GET" : "POST",
       body,

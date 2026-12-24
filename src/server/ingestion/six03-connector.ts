@@ -43,6 +43,8 @@ import {
   type LazyDocumentTransport,
 } from "./document-transport";
 import { Config, Database } from "./context";
+import { BrowserProfiles } from "./browser-profiles";
+import { IngestionProxy } from "./ingestion-proxy";
 import {
   ProviderChunkClock,
   ProviderNotReadyDeferred,
@@ -475,7 +477,12 @@ export function streamSix03Inventory<E, R>(
       const config = yield* Config;
       const transport =
         sessions === undefined && config.ingestionProxyUrl
-          ? DocumentTransport.proxiedLazy(config.ingestionProxyUrl)
+          ? DocumentTransport.proxiedLazy(
+              IngestionProxy.withStickySession(
+                config.ingestionProxyUrl,
+                BrowserProfiles.currentSessionId(),
+              ),
+            )
           : yield* acquireSix03Browser(
               sessions ??
                 DocumentTransport.meteredSourceSessions(

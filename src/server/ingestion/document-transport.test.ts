@@ -7,6 +7,7 @@ import { streamBigdInventory } from "./bigd-connector";
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { Config, Database } from "./context";
+import { BrowserProfiles } from "./browser-profiles";
 import {
   BROWSER_REQUEST_TIMEOUT_MS,
   DocumentTransport,
@@ -337,8 +338,7 @@ test("fetch mode navigates to a new origin once, then uses unredirected same-ori
     redirect: "manual",
     credentials: "same-origin",
     headers: {
-      Accept:
-        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+      Accept: BrowserProfiles.documentHeaders(BrowserProfiles.current()).Accept,
     },
   });
 });

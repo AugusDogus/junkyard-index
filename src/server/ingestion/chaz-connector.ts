@@ -1,5 +1,6 @@
 import { ingestionValidation } from "./ingestion-validation";
 import { Effect, Option } from "effect";
+import { RequestPacing } from "./request-pacing";
 import type {
   ConnectorChunkAccounting,
   ConnectorChunkStatus,
@@ -301,9 +302,8 @@ export function streamChazInventoryWithRequestGate<E, R>(
 }
 
 export function streamChazInventory<E, R>(options: ChazOptions<E, R>) {
-  // Padding the complete body on both success and failure also bounds starts
-  // across serialized chunks whose local limiter would otherwise be reset.
-  const gate: ProviderRequestGate = (request) =>
-    request.pipe(Effect.ensuring(Effect.sleep("1600 millis")));
+  // Jittered spacing after the complete body avoids metronomic intervals
+  // while keeping requests polite across serialized chunks.
+  const gate = RequestPacing.jitteredGate();
   return streamChazInventoryWithRequestGate(options, gate);
 }

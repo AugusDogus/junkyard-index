@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { Effect } from "effect";
+import { BrowserProfiles } from "./browser-profiles";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { z } from "zod";
@@ -153,7 +154,9 @@ test("Northwest replays all 36 makes and 334 models through its real client and 
         const url = String(input),
           headers = new Headers(init?.headers);
         requested.push(url);
-        expect(headers.get("User-Agent")).toContain("Chrome/142.0.0.0");
+        expect(
+          BrowserProfiles.isValidUserAgent(headers.get("User-Agent")),
+        ).toBe(true);
         expect(headers.get("Accept")).toContain("text/html");
         expect(headers.get("Referer")).toBe(
           "https://northwestautoparts.com/search-inventory/",

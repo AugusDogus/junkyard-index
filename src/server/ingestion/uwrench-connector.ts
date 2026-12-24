@@ -1,4 +1,5 @@
-import { Effect, Option, RateLimiter } from "effect";
+import { Effect, Option } from "effect";
+import { RequestPacing } from "./request-pacing";
 import {
   fetchUwrenchContext,
   fetchUwrenchSearch,
@@ -355,11 +356,6 @@ export function streamUwrenchInventoryWithRequestGate<E, R>(
   );
 }
 export function streamUwrenchInventory<E, R>(options: UwrenchOptions<E, R>) {
-  return Effect.scoped(
-    RateLimiter.make({ limit: 1, interval: "1600 millis" }).pipe(
-      Effect.flatMap((gate) =>
-        streamUwrenchInventoryWithRequestGate(options, gate),
-      ),
-    ),
-  );
+  const gate = RequestPacing.jitteredGate({ serialize: true });
+  return streamUwrenchInventoryWithRequestGate(options, gate);
 }

@@ -126,6 +126,8 @@ import {
   type DurableIngestionSource,
 } from "./durable-source";
 import { Config, Database } from "./context";
+import { BrowserProfiles } from "./browser-profiles";
+import { IngestionProxy } from "./ingestion-proxy";
 import { PersistenceError } from "./errors";
 import { runIngestionEffect } from "./runtime";
 import { TEARAPART_SITE_CONFIG } from "./tap-sites";
@@ -1002,7 +1004,10 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
           const readPage = yield* urgiisPageReader(
             yield* urgiisSessions,
             capture?.document,
-            config.ingestionProxyUrl,
+            IngestionProxy.withStickySession(
+              config.ingestionProxyUrl,
+              BrowserProfiles.currentSessionId(),
+            ),
           );
           return yield* streamUrgiisInventory({
             readPage,
@@ -2209,18 +2214,20 @@ export async function fetchDurableSourceChunk<
       }
     });
   const maxPages = getDurableSourceDefinition(cursor.source).maxPagesPerChunk;
-  const { result: fetched, wait } = await PausedChunkWait.around(() =>
-    getDurableSourceFetcher(cursor.source)(cursor, {
-      row52Run,
-      deliveryStep,
-      urgiisRun,
-      previousCursor,
-      maxPages,
-      onBatch,
-      onYards,
-      yardsByCode,
-      vehiclesByVin,
-    }),
+  const { result: fetched, wait } = await BrowserProfiles.withSession(() =>
+    PausedChunkWait.around(() =>
+      getDurableSourceFetcher(cursor.source)(cursor, {
+        row52Run,
+        deliveryStep,
+        urgiisRun,
+        previousCursor,
+        maxPages,
+        onBatch,
+        onYards,
+        yardsByCode,
+        vehiclesByVin,
+      }),
+    ),
   );
   return {
     ...fetched,

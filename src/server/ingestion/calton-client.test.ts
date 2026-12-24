@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { Clock, Effect, Either, Fiber, TestClock, TestContext } from "effect";
+import { BrowserProfiles } from "./browser-profiles";
 import {
   CALTON_MAX_BODY_BYTES,
   CALTON_MID_CRAWL_403_COOLDOWN,
@@ -67,10 +68,12 @@ test("Calton preserves the exact literal dot control and owns one bounded manual
   expect(calls[0]?.url).toBe(url);
   expect(calls[0]?.yard).toBe("elkridge");
   expect(calls[0]?.options?.redirect).toBe("manual");
-  expect(new Headers(calls[0]?.options?.headers).get("user-agent")).toBe(
-    "JunkyardIndex/1.0",
-  );
-  expect(new Headers(calls[0]?.options?.headers).get("accept")).toBe(
+  expect(
+    BrowserProfiles.isValidUserAgent(
+      new Headers(calls[0]?.options?.headers).get("user-agent"),
+    ),
+  ).toBe(true);
+  expect(new Headers(calls[0]?.options?.headers).get("accept")).toContain(
     "text/html",
   );
   // The lifetime ends with the body read: its reader is released.

@@ -1,4 +1,5 @@
 import { Data, Effect } from "effect";
+import { BrowserProfiles } from "./browser-profiles";
 import { ProviderRequestError, RequestTimeoutError } from "./errors";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
@@ -115,17 +116,10 @@ async function readCitymotorsDocument(
   try {
     response = await documents(url, {
       signal,
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
-        Accept:
-          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9",
-        Referer: CITYMOTORS_ORIGIN + "/",
-        "Sec-Fetch-Dest": "document",
-        "Sec-Fetch-Mode": "navigate",
-        "Sec-Fetch-Site": "same-origin",
-      },
+      headers: BrowserProfiles.documentHeaders(BrowserProfiles.current(), {
+        referer: CITYMOTORS_ORIGIN + "/",
+        fetchSite: "same-origin",
+      }),
     });
   } catch (cause) {
     throw cause instanceof DOMException && cause.name === "TimeoutError"

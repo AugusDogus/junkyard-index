@@ -33,6 +33,7 @@ import {
   JOLIET_YARD,
 } from "./joliet-yard-metadata";
 import { ProviderChunkClock } from "./provider-chunk-clock";
+import { IngestionProxy } from "./ingestion-proxy";
 import { VinplusRequestHeaders } from "./vinplus-request-headers";
 
 export class JolietProviderError extends Data.TaggedError(
@@ -71,6 +72,7 @@ function read(
     return yield* fetchProviderBody({
       receipt: true,
       url,
+      proxy: IngestionProxy.stickyFromEnv(),
       context: "Joliet " + url,
       method: body === undefined ? "GET" : "POST",
       body,

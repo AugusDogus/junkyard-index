@@ -27,6 +27,7 @@ import {
   type PickersSite,
 } from "./pickers-yard-metadata";
 import { ProviderChunkClock } from "./provider-chunk-clock";
+import { IngestionProxy } from "./ingestion-proxy";
 import { VinplusRequestHeaders } from "./vinplus-request-headers";
 
 export class PickersProviderError extends Data.TaggedError(
@@ -71,6 +72,7 @@ function read<A>(
       receipt: true,
       url,
       yard: site.yard.code,
+      proxy: IngestionProxy.stickyFromEnv(),
       context: "Pickers " + url,
       method: body === undefined ? "GET" : "POST",
       body,

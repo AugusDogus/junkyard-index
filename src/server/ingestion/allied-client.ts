@@ -1,5 +1,7 @@
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Effect } from "effect";
+import { BrowserProfiles } from "./browser-profiles";
+import { IngestionProxy } from "./ingestion-proxy";
 import { carryRejection } from "./ingestion-validation";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { BodyCheck } from "./provider-body";
@@ -42,13 +44,10 @@ async function document(
     : url.replaceAll("(", "%28").replaceAll(")", "%29");
   const response = await transport(wireUrl, {
     signal,
-    headers: {
-      "User-Agent":
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
-      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      "Accept-Language": "en-US,en;q=0.9",
-      Referer: ALLIED_MAKES,
-    },
+    headers: BrowserProfiles.documentHeaders(BrowserProfiles.current(), {
+      referer: ALLIED_MAKES,
+      fetchSite: "same-origin",
+    }),
   });
   if (
     response.status !== 200 ||
@@ -197,9 +196,14 @@ export const acquireAlliedBrowser = (sessions: BrowserSessions) =>
   );
 
 /** Opt-in residential HTTP proxy transport for Allied, kept alongside the
- * host slot in `readAlliedPage`. */
+ * host slot in `readAlliedPage` and pinned to the chunk's sticky session. */
 export const alliedProxyTransport = (proxyUrl?: string) =>
-  DocumentTransport.proxiedLazy(proxyUrl);
+  DocumentTransport.proxiedLazy(
+    IngestionProxy.withStickySession(
+      proxyUrl,
+      BrowserProfiles.currentSessionId(),
+    ),
+  );
 
 /** Allied's sessions from its provider in `BROWSER_PROVIDERS`, metered
  * against Allied's Kernel caps in `Database` when that is Kernel. */

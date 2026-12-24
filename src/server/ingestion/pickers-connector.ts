@@ -1,5 +1,6 @@
 import { transientRejection } from "./ingestion-validation";
 import { Effect, Option } from "effect";
+import { RequestPacing } from "./request-pacing";
 import {
   fetchPickersApp,
   fetchPickersConfig,
@@ -643,5 +644,5 @@ export function streamPickersInventory<E, R>(options: PickersOptions<E, R>) {
   return streamPickersInventoryWithRequestGate(options, gate);
 }
 
-export const pickersRequestGate: ProviderRequestGate = (request) =>
-  request.pipe(Effect.ensuring(Effect.sleep("1600 millis")));
+export const pickersRequestGate: ProviderRequestGate =
+  RequestPacing.jitteredGate();

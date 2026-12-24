@@ -1,4 +1,5 @@
-import { Effect, Option, RateLimiter } from "effect";
+import { Effect, Option } from "effect";
+import { RequestPacing } from "./request-pacing";
 import {
   fetchJolietContext,
   fetchJolietSearch,
@@ -613,11 +614,6 @@ export function streamJolietInventoryWithRequestGate<E, R>(
   );
 }
 export function streamJolietInventory<E, R>(options: JolietOptions<E, R>) {
-  return Effect.scoped(
-    RateLimiter.make({ limit: 1, interval: "1600 millis" }).pipe(
-      Effect.flatMap((gate) =>
-        streamJolietInventoryWithRequestGate(options, gate),
-      ),
-    ),
-  );
+  const gate = RequestPacing.jitteredGate({ serialize: true });
+  return streamJolietInventoryWithRequestGate(options, gate);
 }
