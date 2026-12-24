@@ -26,7 +26,7 @@ yards retain their VIN, complete-census, freshness and rejection checks.
 
 The following floors use committed qualification evidence. The Stricker follow-up includes new read-only provider qualification, documented in [the Hollander runbook](hollanderstores-ingestion.md#stricker-response-bound-repair-november-17). These values supersede historical qualification receipts. Pickers includes Texarkana, Longview and Reno (540 + 843 + 545 = 1,928); Midway includes Muncie, Liberty and Tulsa (763 + 1,064 = 1,827). Their source floors are 642 and 609, respectively.
 
-The [five-state sweep](provider-coverage-sweep-md-ny-ct-ma-va.md) adds Paradise Auto Parts with a 162-yard floor. The combined Hollander source floor is 25,359.
+The [five-state sweep](provider-coverage-sweep-md-ny-ct-ma-va.md) adds Paradise Auto Parts with a 162-yard floor. The December 23, 2026 discovery-sweep addition adds seven verified yards (`autorecycling`, `autoworld`, `aceautoparts`, `bluelicktruck`, `aadco`, `allstarautopart`, `canddautopart`; 8,662 accepted donors, 2,885 added to the floor). The combined Hollander source floor is 28,244.
 
 | Source or yard                    | Qualified accepted census | Previous floor | New floor |
 | --------------------------------- | ------------------------: | -------------: | --------: |
@@ -81,6 +81,13 @@ The [five-state sweep](provider-coverage-sweep-md-ny-ct-ma-va.md) adds Paradise 
 | `hollanderstores/tvilleauto`      |                       318 |       New yard |       106 |
 | `hollanderstores/rowlanut`        |                     3,797 |            new |     1,265 |
 | `hollanderstores/allsmallauto`    |                     1,174 |            new |       391 |
+| `hollanderstores/autorecycling`   |                     6,632 |            new |     2,210 |
+| `hollanderstores/autoworld`       |                     1,308 |            new |       436 |
+| `hollanderstores/aceautoparts`    |                       272 |            new |        90 |
+| `hollanderstores/bluelicktruck`   |                       203 |            new |        67 |
+| `hollanderstores/aadco`           |                       115 |            new |        38 |
+| `hollanderstores/allstarautopart` |                        78 |            new |        26 |
+| `hollanderstores/canddautopart`   |                        54 |            new |        18 |
 | `heavytruckparts/rydemore`        |                         8 |              5 |         2 |
 | `heavytruckparts/westside`        |                       565 |            450 |       188 |
 | `heavytruckparts/allcounty`       |                        40 |             30 |        13 |
@@ -130,7 +137,7 @@ The [five-state sweep](provider-coverage-sweep-md-ny-ct-ma-va.md) adds Paradise 
 | `alshned`                         |                        41 |             35 |        13 |
 | `carsandparts`                    |                        77 |            new |        25 |
 | `spartan`                         |                       969 |            new |       323 |
-| `hollanderstores`                 |                    76,132 |         18,638 |    25,359 |
+| `hollanderstores`                 |                    84,794 |         25,359 |    28,244 |
 | `cstruck`                         |                        59 |             50 |        19 |
 | `heavytruckparts`                 |                       834 |            700 |       277 |
 | `beavers`                         |                       278 |            240 |        92 |

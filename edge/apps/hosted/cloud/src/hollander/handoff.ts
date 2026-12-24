@@ -8,6 +8,7 @@ import {
 
 const largeCardMiB: Record<HollanderBasicYard, number> = {
   aabcoautoparts: 24,
+  autorecycling: 32,
   flap: 26,
   nwaupiautoparts: 32,
   pascoauto: 27,
@@ -60,7 +61,10 @@ const manifest = Schema.Struct({
   startedAt: time,
   closedAt: time,
   ordinaryClock: Schema.optionalKey(Schema.Struct({ commitStartedAt: time, publishedAt: time })),
-  rosters: Schema.Array(roster).check(Schema.isMinLength(126), Schema.isMaxLength(126)),
+  rosters: Schema.Array(roster).check(
+    Schema.isMinLength(HOLLANDER_YARDS.length * 2),
+    Schema.isMaxLength(HOLLANDER_YARDS.length * 2),
+  ),
   fieldsSha256: digest,
   makes: Schema.Array(lookup).check(Schema.isMaxLength(5000)),
 });

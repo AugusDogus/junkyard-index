@@ -5,10 +5,11 @@ import { nativeUpload, provenance, type NativeAttempt } from "./contract.ts";
 import { hollanderCardPolicy } from "./hollander.ts";
 import { observedTimes, type interval } from "./observation.ts";
 
-// The archived maxima at these Basic placements were 19.7, 21.2, 27.7, 22.7
-// and 45.7 MiB. Keep each below its ordinary source cap.
+// The archived maxima at these Basic placements were 19.7, 24.9, 21.2, 27.7,
+// 22.7 and 45.7 MiB. Keep each below its ordinary source cap.
 const limits = new Map<string, number>([
   ["aabcoautoparts", 24],
+  ["autorecycling", 32],
   ["flap", 26],
   ["nwaupiautoparts", 32],
   ["pascoauto", 27],

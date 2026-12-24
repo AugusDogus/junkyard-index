@@ -109,6 +109,13 @@ const configuredWebsites = new Map(
     "hollanderstores:crossroid": "https://crossroid.hollanderstores.com/",
     "hollanderstores:paradiseautopar": "https://paradiseautopar.hollanderstores.com/",
     "hollanderstores:waugh": "https://waugh.hollanderstores.com/",
+    "hollanderstores:autorecycling": "https://autorecycling.hollanderstores.com/",
+    "hollanderstores:autoworld": "https://autoworld.hollanderstores.com/",
+    "hollanderstores:aceautoparts": "https://aceautoparts.hollanderstores.com/",
+    "hollanderstores:bluelicktruck": "https://bluelicktruck.hollanderstores.com/",
+    "hollanderstores:aadco": "https://aadco.hollanderstores.com/",
+    "hollanderstores:allstarautopart": "https://allstarautopart.hollanderstores.com/",
+    "hollanderstores:canddautopart": "https://canddautopart.hollanderstores.com/",
     "vanderhaags:sioux-falls":
       "https://www.vanderhaags.com/locationtemplate.php?store=Sioux%20Falls",
     "vanderhaags:spencer": "https://www.vanderhaags.com/locationtemplate.php?store=Spencer",

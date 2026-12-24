@@ -2,13 +2,34 @@
 
 See the current [source flags and census floors](provider-coverage-go-live.md).
 
-The `hollanderstores` source runs unless its pause flag serves false. It covers 63 physical yard locations belonging to 55 businesses in VT, IA, MA, NJ, CT, MN, MS, NY, OR, WI, AR, IN, MO, FL, LA, MI, AL, CA, CO, GA, KY, OK, WA, OH, NM, NE, UT, ID and MD. The November 15 expansion adds 30 locations from 22 businesses and leaves AAA Auto Parts and OK Auto Parts out of the configured tenant registry. It does not alter the existing `beavers` source, tenant 503, or its make policy.
+The `hollanderstores` source runs unless its pause flag serves false. It covers 70 physical yard locations belonging to 62 businesses in VT, IA, MA, NJ, CT, MN, MS, NY, OR, WI, AR, IN, MO, FL, LA, MI, AL, CA, CO, GA, KY, OK, WA, OH, NM, NE, UT, ID, MD, TX, BC and ON. The November 15 expansion adds 30 locations from 22 businesses and leaves AAA Auto Parts and OK Auto Parts out of the configured tenant registry. It does not alter the existing `beavers` source, tenant 503, or its make policy.
+
+The December 23, 2026 discovery-sweep expansion adds seven verified full-service yards (D & M Auto Recycling in BC, Auto World Salvage in AL, Ace Auto Wreckers in NY, Bluelick Truck & Van in KY, AADCO Auto Parts in ON, All Star Auto Parts in MO, and C & D Auto Parts in TX): 8,662 accepted donors, 14 daily direct-HTTP roster requests, and 2,885 added to the source floor. Current combined replay accepts 84,794 donors across 70 yards (85,992 published rows, 20.46 MiB complete cursor); the combined source floor is 28,244. Earlier batch counts below are historical.
+
+## December 23, 2026 discovery-sweep addition
+
+Seven candidates passed live direct-HTTP verification (HTTP 200 without proxy or browser), exact opening/closing stability (zero duplicate stock numbers and zero drift), check-digit VIN admission (<4% rejects per yard), December 2026 `Date Acquired` freshness on newest donor part pages, single-yard location attribution, and read-only production Postgres deduplication (0 yard collisions and 0.00% VIN overlap across `inventory.yard` and `inventory.vehicle`). One candidate (`domsauto / 966`, Dom's Auto Parts in Courtice, ON) failed opening/closing stability and was excluded.
+
+| Yard                 | Tenant                   | Physical address                               | Coordinates (lat, lng)   | Published | Accepted | Rejected (%) | Floor | Newest Date Acquired |
+| -------------------- | ------------------------ | ---------------------------------------------- | ------------------------ | --------: | -------: | -----------: | ----: | -------------------- |
+| D & M Auto Recycling | `autorecycling / 888`    | 1676 Shuswap Ave, Lumby BC V0E 2G0             | 50.2430690, -118.9680029 |     6,765 |    6,632 |  133 (1.97%) | 2,210 | 2026-12-23           |
+| Auto World Salvage   | `autoworld / 3533`       | 7980 Tanner Williams Rd, Mobile AL 36608       | 30.6957482, -88.2313203  |     1,316 |    1,308 |    8 (0.61%) |   436 | 2026-12-15           |
+| Ace Auto Wreckers    | `aceautoparts / 3144`    | 1028 Long Island Ave, Deer Park NY 11729       | 40.7658876, -73.3112787  |       277 |      272 |    5 (1.81%) |    90 | 2026-12-22           |
+| Bluelick Truck & Van | `bluelicktruck / 4037`   | 4222 E Blue Lick Rd, Louisville KY 40229       | 38.0842677, -85.6983835  |       211 |      203 |    8 (3.79%) |    67 | 2026-12-23           |
+| AADCO Auto Parts     | `aadco / 2735`           | 38 Hansen Rd S, Brampton ON L6W 3H4            | 43.6956746, -79.7409431  |       118 |      115 |    3 (2.54%) |    38 | 2026-12-08           |
+| All Star Auto Parts  | `allstarautopart / 2993` | 6101 E. 32nd St, Kansas City MO 64129          | 39.0668155, -94.5125708  |        78 |       78 |    0 (0.00%) |    26 | 2026-12-22           |
+| C & D Auto Parts     | `canddautopart / 687`    | 205 W Mockingbird Ln, Victoria TX 77904        | 28.8350313, -97.0076235  |        54 |       54 |    0 (0.00%) |    18 | 2026-12-18           |
+
+Location notes: all five US yards use exact-address US Census `Public_AR_Current` coordinates. Bluelick Truck & Van's `/AboutUs` page lists its mailing PO Box 36 in Hillview, KY, while its official site (`http://bluelicktruck.com/`, matching phone `(502) 955-1599`) publishes the physical yard at `4222 E Blue Lick Road, Louisville, KY 40229`, which replaces the PO Box. D & M Auto Recycling uses the official Province of British Columbia Address Geocoder exact `CIVIC_NUMBER` score-100 match (cross-checked inside OSM industrial yard polygon `way/691504729`, `D&M Auto Recycling`); its 26,124,487-byte (24.91 MiB) card roster stays well below the 40 MiB legacy cap and is registered as a Basic large-card placement (32 MiB cap) in `edge/`. AADCO Auto Parts uses its exact OSM Nominatim `shop=car_parts` node at `38 Hansen Road South, Brampton, ON`.
+
+46 serial NHTSA vPIC batch POSTs decoded 2,275 of 2,276 unique missing-make VINs across the seven yards and extend `hollanderstores-vpic-seed.json`; one unresolvable VIN (`2BGC031657A010605`) remains an explicit reject.
+
+Dom's Auto Parts (`domsauto / 966`, Courtice, ON) is excluded. Three independent captures publish 2,167 rows containing four duplicate stock numbers (`530965`, `490739`, `480564`, `450459`) whose row order flips non-deterministically between captures (4 of 2,167 surviving positions differ, swapping `/VehicleDealerShowParts/966/38516419` and `/VehicleDealerShowParts/966/57541204` on stock `530965`), failing the ordered opening/closing guard in the exact same way as `okautoms / 1897`. Its opening and closing captures are retained in `hollanderstores-test-fixtures/discovery-sweep/` as exclusion regression evidence.
 
 The November 17 [west/plains expansion](provider-coverage-west-plains.md) adds
 A-1 Auto Recyclers (NM), Kramer's Auto Parts (NE), Horseshoe Auto Wrecking (WA)
 and Midwest Auto Parts (OK): 1,252 accepted donors, eight daily roster requests
-and independent one-third floors. Current combined replay accepts 76,132; the
-source floor is 25,359. Earlier batch counts below are historical.
+and independent one-third floors. Earlier batch counts below are historical.
 
 The [November 17 east expansion](provider-coverage-east.md) adds Floras Auto Parts (IN) and T-ville Auto Salvage (KY), with 899 accepted donors and four daily roster requests.
 

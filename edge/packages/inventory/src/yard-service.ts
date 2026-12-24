@@ -187,17 +187,24 @@ const yardOverrides: Partial<Record<IngestionSource, ReadonlyMap<string, YardSer
     ["a1nm", fullService], // A-1 Auto Recyclers
     ["aaautosalvage", fullService], // AA Auto Salvage
     ["aabcoautoparts", fullService], // A-Abco Auto Parts
+    ["aadco", fullService], // AADCO Auto Parts
+    ["aceautoparts", fullService], // Ace Auto Wreckers
     ["allsmallauto", fullService], // Midvale All Small Auto
+    ["allstarautopart", fullService], // All Star Auto Parts
     ["alsautosalvage", fullService], // ALS Auto Salvage
     ["aplusparts", fullService], // A-Plus Parts Online
+    ["autorecycling", fullService], // D & M Auto Recycling
+    ["autoworld", fullService], // Auto World Salvage
     ["awcaw", fullService], // All West Coast Auto Wrecking
     ["bandkautosalvag", fullService], // B&K Auto Salvage
     ["bandmauto", fullService], // B&M Auto Parts
     ["biloxiauto", fullService], // Biloxi Auto Recycling
+    ["bluelicktruck", fullService], // Bluelick Truck & Van
     ["blvdautoparts", fullService], // Monster Junkyard
     ["bobbysauto", fullService], // Bobby's Auto Parts
     ["branson", fullService], // Branson Salvage
     ["brother", fullService], // Brothers Pro Parts
+    ["canddautopart", fullService], // C & D Auto Parts
     ["champion", both], // Champion Auto Parts
     ["conrads", fullService], // Conrads Auto Salvage
     ["crossroid", fullService], // Crossroads Salvage

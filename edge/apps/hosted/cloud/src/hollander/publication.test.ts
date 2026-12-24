@@ -96,7 +96,12 @@ function verdict() {
       { code: first.code, accepted: 1001, rejected: 1, duplicates: 1, total: 1003 },
       { code: second.code, accepted: 32, rejected: 1, duplicates: 0, total: 33 },
     ],
-    requests: { opening: 63, closing: 63, lookupBatches: 1, total: 127 },
+    requests: {
+      opening: HOLLANDER_YARDS.length,
+      closing: HOLLANDER_YARDS.length,
+      lookupBatches: 1,
+      total: HOLLANDER_YARDS.length * 2 + 1,
+    },
   };
 }
 
@@ -115,7 +120,9 @@ test("stages bounded parts and reconciles preserved yards, protected VINs and al
     unique: 1033,
     reportedDuplicates: 1,
   });
-  expect(plan.yards.filter((y) => y.disposition === "preserved")).toHaveLength(61);
+  expect(plan.yards.filter((y) => y.disposition === "preserved")).toHaveLength(
+    HOLLANDER_YARDS.length - 2,
+  );
 
   const data = await Promise.all(
     plan.parts.map((sha, i) => readHollanderPart(winner, archive, i, sha)),
