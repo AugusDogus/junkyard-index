@@ -21,7 +21,7 @@ describe("UpgradeModal helpers", () => {
       "Unlock power filters & all results",
       "Unlock Advanced search & all filters",
       "See all 476 remaining results",
-      "Unlock Saved Searches",
+      "Save unlimited searches & get alerts",
       "Get daily vehicle arrival alerts",
     ]);
 
@@ -83,8 +83,8 @@ describe("UpgradeModal helpers", () => {
     }
   });
 
-  test("Lite plan uses accurate plans.ts pricing and post-signup retry label works", () => {
-    const liteCopy = upgradeModalCopy({
+  test("Full plan copy applies even for legacy lite callers and post-signup retry label works", () => {
+    const legacyCopy = upgradeModalCopy({
       tier: "lite",
       interval: "annual",
       signedIn: true,
@@ -93,9 +93,9 @@ describe("UpgradeModal helpers", () => {
       sessionCreated: false,
     });
 
-    expect(liteCopy.subline).toContain("$30/yr ($2.50/mo)");
-    expect(liteCopy.ctaLabel).toBe("Continue to Stripe checkout");
-    expect(liteCopy.features.some((item) => item.toLowerCase().includes("alerts"))).toBe(false);
+    expect(legacyCopy.subline).toContain("$60/yr ($5/mo)");
+    expect(legacyCopy.ctaLabel).toBe("Start 7-day free trial");
+    expect(legacyCopy.features.some((item) => item.toLowerCase().includes("alerts"))).toBe(true);
 
     const retryCopy = upgradeModalCopy({
       tier: "full",

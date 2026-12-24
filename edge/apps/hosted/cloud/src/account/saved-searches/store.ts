@@ -17,6 +17,11 @@ export class SavedSearchProblem extends Schema.TaggedError<SavedSearchProblem>()
 
 type Tier = "free" | "lite" | "full" | "unconfirmed";
 
+const FREE_SAVED_SEARCH_LIMIT = 1;
+
+const FREE_LIMIT_MESSAGE =
+  "Free accounts include 1 saved search. Delete or edit your existing search, or upgrade to Full for unlimited saved searches and arrival alerts.";
+
 type Publication = Effect.Effect<number, SavedSearchProblem, SqlClient.SqlClient>;
 
 type Create = Extract<SavedSearchCommand, { action: "create" }>;
@@ -100,13 +105,6 @@ const planAccess = Effect.fnUntraced(function* (
     return yield* new SavedSearchProblem({
       status: 503,
       message: "Subscription status could not be verified. No changes were made. Please try again.",
-    });
-
-  if (command.action !== "alerts" && tier === "free")
-    return yield* new SavedSearchProblem({
-      status: 403,
-      message:
-        "Saved searches are included in the Lite plan. Upgrade at /pricing to save searches.",
     });
 
   if ((enableEmail || enableDiscord) && tier !== "full")
@@ -256,6 +254,24 @@ export const mutateSavedSearch = Effect.fnUntraced(function* (
       }
 
       yield* planAccess(tier, userId, command);
+
+      if (tier === "free" && (command.action === "create" || command.action === "copy")) {
+        // Lock the owning user row so concurrent saves serialize before checking the 1-search cap.
+        yield* sql`SELECT id FROM auth."user" WHERE id=${userId} FOR UPDATE`;
+
+        const [countRow] = yield* Schema.decodeUnknownEffect(
+          Schema.Array(Schema.Struct({ count: Schema.NumberFromString })),
+        )(
+          yield* sql`SELECT count(*)::text AS count FROM alerts.saved_search WHERE user_id=${userId}`,
+        );
+
+        if ((countRow?.count ?? 0) >= FREE_SAVED_SEARCH_LIMIT) {
+          return yield* new SavedSearchProblem({
+            status: 403,
+            message: FREE_LIMIT_MESSAGE,
+          });
+        }
+      }
 
       if (command.action === "copy") {
         const old = yield* ownedRow(sql, userId, command.id);

@@ -3,9 +3,12 @@ import { protectedRoute, sessionCookie } from "./guest-route.ts";
 
 const route = (path: string) => protectedRoute(new URL(path, "https://junkyardindex.com"));
 
-test("preserves the protected destination the buyer selected", () => {
+test("preserves the protected destination the buyer selected and routes legacy Lite links to Full with notice flag", () => {
   expect(route("/subscribe?tier=lite&interval=annual")?.returnTo).toBe(
-    "/subscribe?tier=lite&interval=annual",
+    "/subscribe?tier=full&interval=annual&from=lite",
+  );
+  expect(route("/subscribe?plan=lite")?.returnTo).toBe(
+    "/subscribe?tier=full&interval=monthly&from=lite",
   );
   expect(route("/subscribe?tier=lite&tier=lite&interval=weekly")?.returnTo).toBe(
     "/subscribe?tier=full&interval=monthly",

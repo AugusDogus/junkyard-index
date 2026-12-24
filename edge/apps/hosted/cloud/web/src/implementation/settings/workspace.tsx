@@ -669,7 +669,7 @@ const planCopy = {
   none: {
     name: "Free",
     detail:
-      "Unlimited searches with the first 24 results per search. Upgrade for full results, power filters, saved searches, and alerts.",
+      "Unlimited searches with the first 24 results per search and 1 saved search. Upgrade to Full for every result, power filters, unlimited saved searches, and arrival alerts.",
   },
   "active-lite": {
     name: "Lite",
@@ -777,7 +777,7 @@ export function BillingSettingsPage({ initialLoad }: { readonly initialLoad?: Se
                   className={secondaryBtnClass}
                   data-pricing-source="search_upgrade"
                   data-pricing-location="upgrade_card"
-                  data-pricing-tier="lite"
+                  data-pricing-tier="full"
                 >
                   Compare plans
                 </a>

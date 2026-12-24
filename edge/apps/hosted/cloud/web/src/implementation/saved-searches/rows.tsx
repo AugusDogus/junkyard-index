@@ -5,6 +5,21 @@ import { SearchUrl } from "@junkyard-index/search/url";
 import type { Candidate, SavedSearchClient } from "./client.ts";
 
 const paid = (model: Candidate) => model.tier === "full" || model.tier === "lite";
+const canOpen = (model: Candidate) => model.tier === "free" || paid(model);
+
+const canCreate = (model: Candidate) =>
+  paid(model) || (model.tier === "free" && model.searches.length === 0);
+
+function emptyCardCopy(tier: Candidate["tier"]): string {
+  switch (tier) {
+    case "full":
+      return "Save a search to revisit your filters and turn on email or Discord alerts when matching vehicles arrive.";
+    case "lite":
+      return "Save a search when you want to revisit the same vehicle and filters later.";
+    default:
+      return "Free accounts include 1 saved search (no alerts). Save a search to revisit your vehicle anytime, or start a 7-day free trial on Full for unlimited saved searches and daily arrival alerts.";
+  }
+}
 
 const href = (row: SavedSearchRow) =>
   SearchUrl.format("/search", savedSearchUrl(row.query, row.filters));
@@ -19,10 +34,10 @@ export function SavedDropdown({ model }: { model: Candidate }) {
       </summary>
       <div>
         <strong>Saved searches</strong>
-        {!paid(model) && <a href="/pricing">Upgrade to Lite to reopen these searches</a>}
+        {!canOpen(model) && <a href="/pricing">Compare plans to manage saved searches</a>}
         {model.searches.map((row) => (
           <div key={row.id}>
-            {paid(model) ? <a href={href(row)}>{row.name}</a> : <span>{row.name}</span>}
+            {canOpen(model) ? <a href={href(row)}>{row.name}</a> : <span>{row.name}</span>}
             <small>
               {row.filters.expression || row.query || row.filters.vinPattern || "All vehicles"}
             </small>
@@ -54,19 +69,26 @@ export function SavedRows({
             Manage
           </Link>
         ) : (
-          paid(model) && <a href="/search?saveSearch=1">New search</a>
+          canCreate(model) && <a href="/search?saveSearch=1">New search</a>
         )}
       </div>
       {!model.searches.length &&
-        (paid(model) ? (
+        (canCreate(model) ? (
           <div className="saved-empty-card">
             <h3>No saved searches yet</h3>
-            <p>
-              {model.tier === "full"
-                ? "Save a search to revisit your filters and turn on email or Discord alerts when matching vehicles arrive."
-                : "Save a search when you want to revisit the same vehicle and filters later."}
-            </p>
+            <p>{emptyCardCopy(model.tier)}</p>
             <div className="saved-empty-actions">
+              {model.tier === "free" && (
+                <a
+                  href="/subscribe?tier=full&interval=annual"
+                  className="saved-btn-secondary"
+                  data-pricing-source="search_upgrade"
+                  data-pricing-location="upgrade_card"
+                  data-pricing-tier="full"
+                >
+                  Start 7-day free trial
+                </a>
+              )}
               <a href="/search?saveSearch=1" className="saved-btn-primary">
                 Create a search
               </a>
@@ -77,8 +99,7 @@ export function SavedRows({
             <h3>No saved searches yet</h3>
             <p>
               Full includes a 7-day free trial for first-time subscribers to save unlimited searches
-              and get email or Discord alerts when new matches hit a yard, or choose Lite ($3/mo)
-              for saved searches and every result.
+              and get email or Discord alerts when new matches hit a yard.
             </p>
             <div className="saved-empty-actions">
               <a
@@ -86,7 +107,7 @@ export function SavedRows({
                 className="saved-btn-secondary"
                 data-pricing-source="search_upgrade"
                 data-pricing-location="upgrade_card"
-                data-pricing-tier="lite"
+                data-pricing-tier="full"
               >
                 Compare plans
               </a>
@@ -102,10 +123,24 @@ export function SavedRows({
             </div>
           </div>
         ))}
-      {!paid(model) && model.searches.length > 0 && (
+      {model.tier === "free" && model.searches.length === 1 && (
         <p>
-          Upgrade to Lite to reopen your saved searches, or start a 7-day free trial on Full for
-          alerts. <a href="/pricing">Compare plans</a>
+          Using 1 of 1 free saved search. Upgrade to Full for unlimited saved searches and daily
+          email or Discord arrival alerts.{" "}
+          <a href="/subscribe?tier=full&interval=annual">Turn on alerts</a>
+        </p>
+      )}
+      {model.tier === "free" && model.searches.length > 1 && (
+        <p>
+          Your existing saved searches are safe. Free accounts include 1 saved search, so delete
+          searches or upgrade to Full to add more and turn on arrival alerts.{" "}
+          <a href="/subscribe?tier=full&interval=annual">Upgrade to Full</a>
+        </p>
+      )}
+      {model.tier === "unconfirmed" && model.searches.length > 0 && (
+        <p>
+          Plan status could not be confirmed. Refresh to manage alerts or{" "}
+          <a href="/pricing">compare plans</a>.
         </p>
       )}
       {model.searches.map((row) => {
@@ -127,10 +162,14 @@ export function SavedRows({
             .filter(Boolean)
             .join(", ") || "All vehicles";
 
+        const turnOnAlertsHref =
+          "/subscribe?tier=full&interval=annual&returnTo=" +
+          encodeURIComponent(`/saved-searches/${row.id}/edit?focus=alerts`);
+
         return (
           <article aria-label={row.name} key={row.id}>
             <h3>
-              {paid(model) ? (
+              {canOpen(model) ? (
                 <a aria-label={"Open saved search " + row.name} href={href(row)}>
                   {row.name}
                 </a>
@@ -140,6 +179,16 @@ export function SavedRows({
             </h3>
             <p>{criteria}</p>
             <div className="saved-actions">
+              {model.tier === "free" && (
+                <a
+                  href={turnOnAlertsHref}
+                  data-pricing-source="search_upgrade"
+                  data-pricing-location="upgrade_card"
+                  data-pricing-tier="full"
+                >
+                  Turn on alerts
+                </a>
+              )}
               {paid(model) && (
                 <details>
                   <summary>Alerts for {row.name}</summary>
@@ -178,16 +227,7 @@ export function SavedRows({
                       </label>
                     );
                   })}
-                  {model.tier !== "full" && (
-                    <a
-                      href={
-                        "/pricing?returnTo=" +
-                        encodeURIComponent(`/saved-searches/${row.id}/edit?focus=alerts`)
-                      }
-                    >
-                      Get alerts with Full
-                    </a>
-                  )}
+                  {model.tier !== "full" && <a href={turnOnAlertsHref}>Turn on alerts</a>}
                   {fromSearch && (
                     <Link to="/settings/searches" preload="intent">
                       Manage alert settings

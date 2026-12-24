@@ -35,6 +35,7 @@ import {
 } from "./infrastructure/marketing-ingress.ts";
 import { savedSearchResponse } from "./account/saved-searches/route.ts";
 import type { BillingOverview } from "./subscriptions/billing-overview.ts";
+import { resolveBillingReturnLocation } from "./subscriptions/billing-return.ts";
 import { unsubscribeResponse } from "./subscriptions/unsubscribe-route.ts";
 import { formResponse } from "./forms/route.ts";
 import {
@@ -298,18 +299,7 @@ const serve = Effect.fnUntraced(function* (
 
     const cookie = sessionCookie(request.headers.cookie);
     const paid = cookie ? yield* account.checkoutReturn(cookie) : null;
-    const validatedReturn = AuthPage.safeCheckoutReturn(url.searchParams.get("returnTo"));
-
-    const returnCallback = validatedReturn
-      ? "/api/dashboard/billing-return?returnTo=" + encodeURIComponent(validatedReturn)
-      : "/api/dashboard/billing-return";
-
-    const location =
-      paid === null
-        ? AuthPage.href("sign-in", returnCallback)
-        : paid
-          ? AuthPage.postCheckoutDestination(validatedReturn)
-          : "/settings/searches";
+    const location = resolveBillingReturnLocation(paid, url.searchParams.get("returnTo"));
 
     return HttpServerResponse.empty({ status: 303, headers: { location } });
   }
@@ -1913,7 +1903,7 @@ export default Marketing.make(
               rewriter.on("div[data-pricing-context]", {
                 element(element) {
                   element.replace(
-                    '<p class="text-ink mt-4 text-sm font-medium text-pretty">Power filters (Make, State, Salvage yard, Color, Sources) unlock with Lite or Full (7-day free trial).</p>',
+                    '<p class="text-ink mt-4 text-sm font-medium text-pretty">Power filters (Make, State, Salvage yard, Color, Sources) unlock with Full (7-day free trial for first-time subscribers).</p>',
                     { html: true },
                   );
                 },

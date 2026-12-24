@@ -209,6 +209,13 @@ const SAVED_FREE_EMPTY = {
   searches: [],
 };
 
+const SAVED_FREE_AT_LIMIT = {
+  owner: "candidate" as const,
+  tier: "free" as const,
+  discordReady: false,
+  searches: SAVED_READY.searches.slice(0, 1),
+};
+
 const ADMIN_READY = {
   generatedAt: "2026-12-16T19:27:46.000Z",
   todayDay: "2026-12-16",
@@ -380,7 +387,11 @@ interface StateCase {
     readonly extraFullServiceCount: number;
     readonly hits: typeof SAMPLE_CARDS;
   };
-  readonly savedPayload?: typeof SAVED_READY | typeof SAVED_EMPTY | typeof SAVED_FREE_EMPTY;
+  readonly savedPayload?:
+    | typeof SAVED_READY
+    | typeof SAVED_EMPTY
+    | typeof SAVED_FREE_EMPTY
+    | typeof SAVED_FREE_AT_LIMIT;
   readonly settingsPayload?: SettingsFixture;
   readonly adminForbidden?: boolean;
   readonly billingOverview?: string;
@@ -576,7 +587,7 @@ const CASES: readonly StateCase[] = [
     interact: async (page) => {
       await page.getByRole("button", { name: /^Filters/u }).click();
       await page.getByRole("button", { name: "Advanced search, upgrade required" }).click();
-      await page.getByRole("link", { name: "Compare all plans" }).waitFor({ state: "visible" });
+      await page.getByRole("link", { name: "Compare plans" }).waitFor({ state: "visible" });
     },
   },
   {
@@ -637,13 +648,10 @@ const CASES: readonly StateCase[] = [
       };
 
       await assertDesktopTabsSingleLine("Full");
-
-      // Switch to Lite in-place and back to Full
-      await dialog.getByRole("button", { name: /Switch to Lite/u }).click();
-      await dialog.getByText("Continue to Lite checkout").waitFor({ state: "visible" });
-      await assertDesktopTabsSingleLine("Lite");
-      await dialog.getByRole("button", { name: /Switch to Full/u }).click();
-      await dialog.getByText("Continue to Full checkout").waitFor({ state: "visible" });
+      await dialog.getByRole("tab", { name: /Monthly/u }).click();
+      await assertDesktopTabsSingleLine("Full-Monthly");
+      await dialog.getByRole("tab", { name: /Annual/u }).click();
+      await assertDesktopTabsSingleLine("Full-Annual");
 
       // Submitting the email form without checking terms shows inline consent alert & focuses checkbox
       // instead of being blocked by native validation on a visually hidden checkbox input.
@@ -746,11 +754,7 @@ const CASES: readonly StateCase[] = [
       await dialog.getByRole("tab", { name: /Monthly/u }).click();
       await assertTabsFit("Full-Monthly");
       await dialog.getByRole("tab", { name: /Annual/u }).click();
-      await dialog.getByRole("button", { name: /Switch to Lite/u }).click();
-      await dialog.getByText("Continue to Lite checkout").waitFor({ state: "visible" });
-      await assertTabsFit("Lite");
-      await dialog.getByRole("button", { name: /Switch to Full/u }).click();
-      await dialog.getByText("Continue to Full checkout").waitFor({ state: "visible" });
+      await assertTabsFit("Full-Annual");
     },
   },
   {
@@ -981,19 +985,19 @@ const CASES: readonly StateCase[] = [
     signedIn: true,
     billingOverview: "stripe-checkout",
     trialEligible: true,
-    savedPayload: SAVED_FREE_EMPTY,
+    savedPayload: SAVED_FREE_AT_LIMIT,
     searchPayload: {
       viewer: "free",
       nbHits: 3,
       extraFullServiceCount: 0,
       hits: SAMPLE_CARDS,
     },
-    expectText: "Unlock Saved Searches",
+    expectText: "Save unlimited searches & get alerts",
     forbidText: ["Searching inventory"],
     interact: async (page) => {
       const dialog = page.locator('[data-slot="dialog-content"]');
       await dialog.waitFor({ state: "visible" });
-      await dialog.getByRole("link", { name: "Compare all plans" }).waitFor();
+      await dialog.getByRole("link", { name: "Compare plans" }).waitFor();
       await dialog.getByRole("button", { name: "Start 7-day free trial" }).waitFor();
     },
   },
@@ -1140,14 +1144,16 @@ const CASES: readonly StateCase[] = [
     billingOverview: "none",
     savedPayload: SAVED_FREE_EMPTY,
     settingsPayload: { ...SETTINGS_READY, billing: "none" },
-    expectText: "Start 7-day free trial",
-    forbidText: ["Loading saved searches", "Create a search"],
+    expectText: "Create a search",
+    forbidText: ["Loading saved searches"],
     interact: async (page) => {
-      await page.locator(".saved-empty-card a.saved-btn-secondary[href='/pricing']").waitFor();
       await page
         .locator(
-          ".saved-empty-card a.saved-btn-primary[href='/subscribe?tier=full&interval=annual']",
+          ".saved-empty-card a.saved-btn-secondary[href='/subscribe?tier=full&interval=annual']",
         )
+        .waitFor();
+      await page
+        .locator(".saved-empty-card a.saved-btn-primary[href='/search?saveSearch=1']")
         .waitFor();
     },
   },
@@ -1313,7 +1319,7 @@ const CASES: readonly StateCase[] = [
     theme: "dark",
     signedIn: true,
     billingOverview: "none",
-    expectText: "Subscribe to alerts",
+    expectText: "Subscribe to Full",
   },
   {
     name: "subscribe-stripe-trial-dark",
@@ -1346,8 +1352,7 @@ const CASES: readonly StateCase[] = [
     theme: "light",
     signedIn: true,
     billingOverview: "stripe-checkout",
-    expectText: "Subscribe to Lite",
-    forbidText: ["Subscribe to alerts"],
+    expectText: "The Lite plan is no longer available for new sign-ups.",
   },
   {
     name: "subscribe-active-light",
@@ -1356,7 +1361,7 @@ const CASES: readonly StateCase[] = [
     theme: "light",
     signedIn: true,
     billingOverview: "active-full",
-    expectText: "Subscribe to alerts",
+    expectText: "Subscribe to Full",
   },
   {
     name: "auth-sign-in-dark",

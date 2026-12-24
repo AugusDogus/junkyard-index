@@ -53,6 +53,7 @@ const PricingLocation = Schema.Literals([
 ]);
 
 const PricingTier = Schema.Literals(["free", "lite", "full"]);
+const PricingInterval = Schema.Literals(["monthly", "annual"]);
 
 type TelemetryRoute = "/" | "/search" | "public" | "app";
 
@@ -256,6 +257,7 @@ function attachDomFunnelObservers(send: (event: BuyerEvent) => void) {
       const source = pricingLink.dataset.pricingSource;
       const location = pricingLink.dataset.pricingLocation;
       const tier = pricingLink.dataset.pricingTier;
+      const interval = pricingLink.dataset.pricingInterval;
 
       if (Schema.is(PricingSource)(source) && Schema.is(PricingLocation)(location)) {
         const resolvedTier = Schema.is(PricingTier)(tier) ? tier : "free";
@@ -265,6 +267,7 @@ function attachDomFunnelObservers(send: (event: BuyerEvent) => void) {
           properties: {
             source_page: source,
             tier: resolvedTier,
+            ...(Schema.is(PricingInterval)(interval) ? { interval } : undefined),
             cta_location: location,
           },
         });

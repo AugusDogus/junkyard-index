@@ -101,7 +101,7 @@ export function upgradeModalHeading(trigger: UpgradeTrigger): string {
         ? `See all ${trigger.remaining.toLocaleString("en-US")} remaining results`
         : "Unlock every search result";
     case "save_search":
-      return "Unlock Saved Searches";
+      return "Save unlimited searches & get alerts";
     case "alert_cta":
       return "Get daily vehicle arrival alerts";
   }
@@ -123,51 +123,31 @@ export function upgradeModalCopy(input: {
   readonly trialEligible: boolean | null;
   readonly sessionCreated: boolean;
 }) {
-  const sentence = priceSentence(input.tier, input.interval);
+  const sentence = priceSentence("full", input.interval);
 
   const confirmedTrial =
-    input.tier === "full" &&
-    input.signedIn &&
-    input.overview === "stripe-checkout" &&
-    input.trialEligible === true;
+    input.signedIn && input.overview === "stripe-checkout" && input.trialEligible === true;
 
   const ineligibleReturning =
-    input.tier === "full" &&
-    input.signedIn &&
-    input.overview === "stripe-checkout" &&
-    input.trialEligible === false;
+    input.signedIn && input.overview === "stripe-checkout" && input.trialEligible === false;
 
-  const subline =
-    input.tier === "lite"
-      ? `Lite is ${sentence} for every result, all power filters, and saved searches. Cancel anytime.`
-      : confirmedTrial
-        ? `Start a 7-day free trial on Full. $0 due today, then ${sentence}. Cancel anytime.`
-        : ineligibleReturning
-          ? `Full is ${sentence}. Cancel anytime from Manage Subscription.`
-          : `Full is ${sentence} (7-day free trial for first-time subscribers). Cancel anytime.`;
+  const subline = confirmedTrial
+    ? `Start a 7-day free trial on Full. $0 due today, then ${sentence}. Cancel anytime.`
+    : ineligibleReturning
+      ? `Full is ${sentence}. Cancel anytime from Manage Subscription.`
+      : `Full is ${sentence} (7-day free trial for first-time subscribers). Cancel anytime.`;
 
   const ctaLabel = input.sessionCreated
     ? "Retry Stripe checkout"
     : confirmedTrial
       ? "Start 7-day free trial"
-      : input.tier === "full"
-        ? "Continue to Full checkout"
-        : input.signedIn && input.overview === "stripe-checkout"
-          ? "Continue to Stripe checkout"
-          : "Continue to Lite checkout";
+      : "Continue to Full checkout";
 
-  const features =
-    input.tier === "full"
-      ? [
-          "All power filters (Make, State, Yard, Color, Sources)",
-          "Every search result & unlimited saved searches",
-          "Daily email & Discord arrival alerts",
-        ]
-      : [
-          "All power filters (Make, State, Yard, Color, Sources)",
-          "Every search result, not just the first 24",
-          "Unlimited saved searches",
-        ];
+  const features = [
+    "All power filters (Make, State, Yard, Color, Sources)",
+    "Every search result & unlimited saved searches",
+    "Daily email & Discord arrival alerts",
+  ];
 
   return { confirmedTrial, ineligibleReturning, subline, ctaLabel, features };
 }
@@ -185,7 +165,7 @@ export function UpgradeModal({
 }) {
   const open = trigger !== null;
   const initiallySignedIn = Boolean(viewer && viewer !== "guest");
-  const [tier, setTier] = useState<"full" | "lite">("full");
+  const tier = "full" as const;
   const [interval, setInterval] = useState<Interval>("annual");
   const [authMode, setAuthMode] = useState<"sign-up" | "sign-in">("sign-up");
   const [showPassword, setShowPassword] = useState(false);
@@ -214,7 +194,6 @@ export function UpgradeModal({
   useEffect(() => {
     if (!trigger) return;
 
-    setTier("full");
     setInterval("annual");
     setAuthMode("sign-up");
     setAccepted(false);
@@ -560,7 +539,13 @@ export function UpgradeModal({
             <Tabs
               value={interval}
               onValueChange={(value) => {
-                if (value === "monthly" || value === "annual") setInterval(value);
+                if (value === "monthly" || value === "annual") {
+                  setInterval(value);
+                  recordBuyerEvent({
+                    event: "billing_interval_toggled",
+                    properties: { source_page: "search_modal", interval: value },
+                  });
+                }
               }}
             >
               <TabsList
@@ -763,15 +748,34 @@ export function UpgradeModal({
             </DialogFooter>
 
             <div className="text-muted-foreground flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs">
-              <button
-                type="button"
-                className="hover:text-foreground text-left underline underline-offset-4"
-                onClick={() => setTier(tier === "full" ? "lite" : "full")}
-              >
-                {tier === "full"
-                  ? `Only need filters without alerts? Switch to Lite ($${plans.lite.monthly}/mo)`
-                  : "Need email or Discord alerts? Switch to Full"}
-              </button>
+              {trigger.kind === "save_search" ? (
+                effectiveSignedIn ? (
+                  <a
+                    href="/settings/searches"
+                    className="hover:text-foreground underline underline-offset-4"
+                  >
+                    Manage your 1 free saved search
+                  </a>
+                ) : (
+                  <a
+                    href={
+                      "/auth/sign-up?returnTo=" +
+                      encodeURIComponent(
+                        checkoutReturnTo && checkoutReturnTo.startsWith("/search")
+                          ? checkoutReturnTo +
+                              (checkoutReturnTo.includes("?") ? "&" : "?") +
+                              "saveSearch=1"
+                          : "/search?saveSearch=1",
+                      )
+                    }
+                    className="hover:text-foreground underline underline-offset-4"
+                  >
+                    Or save 1 search free (no alerts)
+                  </a>
+                )
+              ) : (
+                <span>Free accounts include unlimited search and 1 saved search.</span>
+              )}
               <a
                 href={
                   checkoutReturnTo
@@ -780,7 +784,7 @@ export function UpgradeModal({
                 }
                 className="hover:text-foreground underline underline-offset-4"
               >
-                Compare all plans
+                Compare plans
               </a>
             </div>
           </form>

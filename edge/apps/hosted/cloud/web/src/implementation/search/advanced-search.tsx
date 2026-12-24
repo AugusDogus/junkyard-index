@@ -40,8 +40,8 @@ export function AdvancedSearch({
         <>
           <h2 id="advanced-search-title">Upgrade to use advanced search</h2>
           <p>
-            Build Boolean queries and combine inventory filters with Lite ($3/mo), or start a 7-day
-            free trial on Full for alerts too.
+            Build Boolean queries, unlock all power filters, save unlimited searches, and get daily
+            arrival alerts with Full (7-day free trial for first-time subscribers).
           </p>
           <div className="guest-dialog-actions">
             <button type="button" aria-label="Close advanced search" onClick={close}>
@@ -51,7 +51,7 @@ export function AdvancedSearch({
               href="/pricing?from=filters"
               data-pricing-source="search_filters"
               data-pricing-location="locked_filter"
-              data-pricing-tier="lite"
+              data-pricing-tier="full"
             >
               Compare plans
             </a>

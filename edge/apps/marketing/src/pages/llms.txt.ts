@@ -21,7 +21,7 @@ export function buildLlmsTxt(): string {
     `- [Vehicle Make & Model Directory](${siteOrigin}/cars): Live donor counts by make and model.`,
     `- [Salvage Yard Chains](${siteOrigin}/chains): Directory of major self-service yard networks.`,
     `- [Part Pull Bounties](${siteOrigin}/bounties): Post or claim local salvage part pull bounties.`,
-    `- [Arrival Alert Plans](${siteOrigin}/pricing): Email and Discord arrival alerts with a 7-day free trial.`,
+    `- [Arrival Alert Plans](${siteOrigin}/pricing): Free plan (unlimited search and 1 saved search) and Full plan ($7/mo or $60/yr, 7-day free trial) with every result, power filters, unlimited saved searches, and email/Discord alerts.`,
     "",
     "## Guides & Comparisons",
     `- [Salvage Yard Guides](${siteOrigin}/guides): Practical guides for finding donor vehicles and setting arrival alerts.`,

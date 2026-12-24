@@ -132,12 +132,12 @@ function FeaturedFrame({ children, className }: { children: ReactNode; className
   );
 }
 
-const displayTiers: readonly Tier[] = ["free", "full", "lite"];
+const displayTiers: readonly Tier[] = ["free", "full"];
 
 const tierOrderClass: Record<Tier, string> = {
   full: "order-1 md:order-2",
   lite: "order-2 md:order-3",
-  free: "order-3 md:order-1",
+  free: "order-2 md:order-1",
 };
 
 function PlanCard({
@@ -203,6 +203,7 @@ function PlanCard({
             data-pricing-source={sourcePage}
             data-pricing-location="pricing_plan"
             data-pricing-tier={tier}
+            data-pricing-interval={interval}
           >
             {action.label}
           </a>
@@ -318,7 +319,16 @@ export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage })
         <Tabs
           value={interval}
           onValueChange={(value) => {
-            if (value === "monthly" || value === "annual") setInterval(value);
+            if (value === "monthly" || value === "annual") {
+              setInterval(value);
+              recordBuyerEvent({
+                event: "billing_interval_toggled",
+                properties: {
+                  source_page: sourcePage,
+                  interval: value,
+                },
+              });
+            }
           }}
         >
           <TabsList aria-label="Billing interval">
@@ -326,9 +336,9 @@ export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage })
             <TabsTrigger value="annual">Annual</TabsTrigger>
           </TabsList>
         </Tabs>
-        {maxSavings > 0 && <Badge variant="secondary">Save up to {maxSavings}% annually</Badge>}
+        {maxSavings > 0 && <Badge variant="secondary">Save {maxSavings}% annually</Badge>}
       </div>
-      <div className="grid gap-4 md:grid-cols-3 lg:gap-6">
+      <div className="grid max-w-4xl gap-4 md:grid-cols-2 lg:gap-6">
         {displayTiers.map((tier) => (
           <PlanCard
             key={tier}

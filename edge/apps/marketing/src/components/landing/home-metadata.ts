@@ -24,7 +24,7 @@ export const HOME_FAQ_ENTRIES = [
   {
     question: "Is Junkyard Index free to use?",
     answerText:
-      "Yes. Searches are free and unlimited, and each shows its first 24 results. Lite adds every result, advanced filters and saved searches. Full adds email and Discord alerts. See the plan comparison for details.",
+      "Yes. Searches are free and unlimited, each shows its first 24 results, and free accounts include 1 saved search. Full adds every result, advanced filters, unlimited saved searches, and email and Discord arrival alerts. See the plan comparison for details.",
   },
   {
     question: "Can I get an alert when a vehicle arrives?",
