@@ -1,5 +1,8 @@
 import { plans } from "@junkyard-index/marketing/pricing-plans";
-import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
+import {
+  holdPendingDiscordSignup,
+  recordBuyerEvent,
+} from "@junkyard-index/marketing/record-buyer-event";
 import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
 import { LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -161,8 +164,16 @@ export function Credentials({ page, destination, ready }: Props) {
 
       const url = AuthPage.discordAuthorization(result.data?.url);
 
-      if (url) window.location.assign(url);
-      else setError(result.error?.message || "Could not connect to Discord. Try again.");
+      if (url) {
+        if (signup) {
+          holdPendingDiscordSignup({
+            hasTrialIntent,
+            source: "auth_page",
+          });
+        }
+
+        window.location.assign(url);
+      } else setError(result.error?.message || "Could not connect to Discord. Try again.");
     } catch {
       setError("An unexpected error occurred");
     } finally {

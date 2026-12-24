@@ -229,6 +229,35 @@ export const BuyerEvent = Schema.Union([
     }),
   }),
   Schema.Struct({
+    event: Schema.Literal("saved_search_dialog_opened"),
+    properties: Schema.Struct({
+      tier: Schema.Literals(["free", "lite", "full", "unconfirmed"]),
+      has_query: Schema.Boolean,
+      has_filters: Schema.Boolean,
+      source: Schema.Literals(["search_toolbar", "checkout_return", "inline_prompt", "direct_url"]),
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("saved_search_created"),
+    properties: Schema.Struct({
+      tier: Schema.Literals(["lite", "full"]),
+      has_query: Schema.Boolean,
+      has_filters: Schema.Boolean,
+      email_alerts_enabled: Schema.Boolean,
+      discord_alerts_enabled: Schema.Boolean,
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
+    event: Schema.Literal("saved_search_failed"),
+    properties: Schema.Struct({
+      tier: Schema.Literals(["free", "lite", "full", "unconfirmed"]),
+      status: count,
+      ...ExperimentMeta,
+    }),
+  }),
+  Schema.Struct({
     event: Schema.Literal("web_vital"),
     properties: Schema.Struct({
       metric: VitalMetric,

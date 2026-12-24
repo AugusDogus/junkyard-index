@@ -1,8 +1,10 @@
 import { Option, Schema } from "effect";
+import { readSessionAccount } from "../components/header-account.ts";
 import { holdLandingSubmission, takeLandingSubmission } from "./landing-submission.ts";
 import { BuyerEvent } from "./buyer-events.ts";
 import { permitsAnalytics } from "./analytics-consent.ts";
 import { Experiments, type ExperimentId } from "./experiments.ts";
+import { clearPendingDiscordSignup, peekPendingDiscordSignup } from "./record-buyer-event.ts";
 
 const decode = Schema.decodeUnknownOption(BuyerEvent, { onExcessProperty: "error" });
 const UuidV4 = Schema.String.check(Schema.isUUID(4));
@@ -120,7 +122,10 @@ function experimentForEvent(event: BuyerEvent): ExperimentId {
     event.event === "signup_viewed" ||
     event.event === "signup_completed" ||
     event.event === "subscribe_viewed" ||
-    event.event === "checkout_started"
+    event.event === "checkout_started" ||
+    event.event === "saved_search_dialog_opened" ||
+    event.event === "saved_search_created" ||
+    event.event === "saved_search_failed"
   ) {
     return "trial_proof_geo_v1";
   }
@@ -379,6 +384,26 @@ export function startBuyerTelemetry(token: string, route: TelemetryRoute, host?:
   };
 
   if (landing) send({ event: landing.event, properties: landing.properties }, landing.documentId);
+
+  const pendingDiscordSignup = !window.location.pathname.startsWith("/auth/")
+    ? peekPendingDiscordSignup(Date.now())
+    : null;
+
+  if (pendingDiscordSignup) {
+    clearPendingDiscordSignup();
+    void readSessionAccount().then((account) => {
+      if (!account || !permitsAnalytics(token)) return;
+
+      send({
+        event: "signup_completed",
+        properties: {
+          method: "discord",
+          has_trial_intent: pendingDiscordSignup.hasTrialIntent,
+          source: pendingDiscordSignup.source,
+        },
+      });
+    });
+  }
 
   window.addEventListener("analytics:capture", (e) => {
     if (!(e instanceof CustomEvent)) return;

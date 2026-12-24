@@ -41,7 +41,12 @@ export const buyerTelemetryResponse = Effect.gen(function* () {
   )
     return HttpServerResponse.empty({ status: 403 });
 
-  if (req.headers.authorization || req.headers.dnt === "1" || req.headers["sec-gpc"] === "1")
+  if (
+    req.headers.authorization ||
+    req.headers.dnt === "1" ||
+    req.headers["sec-gpc"] === "1" ||
+    /HeadlessChrome|Playwright/iu.test(req.headers["user-agent"] ?? "")
+  )
     return HttpServerResponse.empty({ status: 204 });
 
   const parsed = yield* req.json.pipe(
