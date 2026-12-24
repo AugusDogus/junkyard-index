@@ -118,8 +118,15 @@ export function AccountSavedSearches({
 
   if (state.kind === "loading")
     return (
-      <main className="saved-page">
-        <p role="status">Loading saved searches…</p>
+      <main className="saved-page" aria-busy="true" aria-label="Saved searches">
+        <div className="grid gap-3">
+          <div className="bg-muted h-6 w-40 animate-pulse rounded-md" />
+          <div className="border-border bg-card grid gap-2 rounded-xl border p-5">
+            <div className="bg-muted h-5 w-48 animate-pulse rounded-md" />
+            <div className="bg-muted h-4 w-full max-w-md animate-pulse rounded-md" />
+            <div className="bg-muted mt-1 h-9 w-36 animate-pulse rounded-lg" />
+          </div>
+        </div>
       </main>
     );
 

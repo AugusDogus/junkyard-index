@@ -1,3 +1,4 @@
+import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
 import { Link } from "@tanstack/react-router";
 import { type SavedSearchRow, savedSearchUrl } from "@junkyard-index/search/saved-search";
 import { SearchUrl } from "@junkyard-index/search/url";
@@ -75,7 +76,7 @@ export function SavedRows({
           <div className="saved-empty-card">
             <h3>No saved searches yet</h3>
             <p>
-              Start a 7-day free trial on Full ($0 today, cancel anytime) to save unlimited searches
+              Full includes a 7-day free trial for first-time subscribers to save unlimited searches
               and get email or Discord alerts when new matches hit a yard, or choose Lite ($3/mo)
               for saved searches and every result.
             </p>
@@ -150,13 +151,19 @@ export function SavedRows({
                       !checked &&
                       (model.tier !== "full" || (channel === "discord" && !model.discordReady));
 
+                    const checkboxId = `saved-${row.id}-${channel}`;
+
                     return (
-                      <label key={channel}>
-                        <input
-                          type="checkbox"
+                      <label
+                        key={channel}
+                        htmlFor={checkboxId}
+                        className="cursor-pointer select-none"
+                      >
+                        <Checkbox
+                          id={checkboxId}
                           checked={checked}
                           disabled={client.busy || blocked}
-                          onChange={() =>
+                          onCheckedChange={() =>
                             void client.change({
                               action: "alerts",
                               id: row.id,
@@ -165,7 +172,9 @@ export function SavedRows({
                             })
                           }
                         />
-                        {channel === "email" ? "Email" : "Discord"} alerts for {row.name}
+                        <span>
+                          {channel === "email" ? "Email" : "Discord"} alerts for {row.name}
+                        </span>
                       </label>
                     );
                   })}
