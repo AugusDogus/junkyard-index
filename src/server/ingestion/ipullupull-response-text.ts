@@ -118,10 +118,27 @@ export async function readBoundedResponseText(
           declaredLength: length,
         },
       });
-    const raw = Buffer.concat(chunks);
+    let raw: Uint8Array | null = null;
     let text: string;
     try {
-      text = decodeResponseText(raw, decoding);
+      if (onVerifiedBytes) {
+        raw = Buffer.concat(chunks);
+        chunks.length = 0;
+        text = decodeResponseText(raw, decoding);
+      } else {
+        const decoder = new TextDecoder("utf-8", {
+          fatal: decoding === "utf-8-fatal",
+        });
+        const parts: string[] = [];
+        for (let i = 0; i < chunks.length; i++) {
+          const piece = chunks[i];
+          if (piece) parts.push(decoder.decode(piece, { stream: true }));
+          chunks[i] = new Uint8Array(0);
+        }
+        chunks.length = 0;
+        parts.push(decoder.decode());
+        text = parts.join("");
+      }
     } catch (cause) {
       throw new ProviderFailure({
         context,
@@ -139,7 +156,7 @@ export async function readBoundedResponseText(
       response.url ?? null,
     );
     if (verified instanceof ProviderFailure) throw verified;
-    onVerifiedBytes?.(raw, verified);
+    if (onVerifiedBytes && raw) onVerifiedBytes(raw, verified);
     return verified;
   };
   let abort = () => {};

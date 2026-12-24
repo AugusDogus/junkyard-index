@@ -61,22 +61,34 @@ export function hollanderstoresSnapshot(
   expectedYards: readonly HollanderstoresYard[] = HOLLANDERSTORES_YARDS,
 ) {
   const vehicles = new Map<string, HollanderstoresVehicle>();
-  const claims = new Map<string, Set<string>>();
+  const firstClaims = new Map<
+    string,
+    { yard: string; row: HollanderstoresPage["rows"][number] }
+  >();
+  const conflicts = new Set<string>();
   for (const page of pages)
     for (const row of page.rows) {
       const vin = inventoryVin(row.vin, "");
-      if (vin)
-        claims.set(
-          vin,
-          new Set([
-            ...(claims.get(vin) ?? []),
-            JSON.stringify([page.yard, row]),
-          ]),
-        );
+      if (!vin || conflicts.has(vin)) continue;
+      const existing = firstClaims.get(vin);
+      if (!existing) {
+        firstClaims.set(vin, { yard: page.yard, row });
+        continue;
+      }
+      const prev = existing.row;
+      if (
+        existing.yard !== page.yard ||
+        prev.displayYear !== row.displayYear ||
+        prev.make !== row.make ||
+        prev.model !== row.model ||
+        prev.vin !== row.vin ||
+        prev.stock !== row.stock ||
+        prev.url !== row.url ||
+        prev.imageUrl !== row.imageUrl
+      )
+        conflicts.add(vin);
     }
-  const conflicts = new Set(
-    [...claims].filter(([, values]) => values.size > 1).map(([vin]) => vin),
-  );
+  firstClaims.clear();
   const observedVins = new Set<string>();
   const warnings: string[] = [],
     errors: string[] = [];

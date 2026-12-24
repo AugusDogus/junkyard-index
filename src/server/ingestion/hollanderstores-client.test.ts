@@ -1,13 +1,23 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { Effect, Fiber, Option, TestClock, TestContext } from "effect";
+import {
+  Duration,
+  Effect,
+  Fiber,
+  Option,
+  TestClock,
+  TestContext,
+} from "effect";
 import {
   HOLLANDERSTORES_CHUNK_CONCURRENCY,
+  HOLLANDERSTORES_CHUNK_WALL_LIMIT,
   streamHollanderstoresInventory,
 } from "./hollanderstores-connector";
 import { DURABLE_SOURCE_DEFINITIONS } from "./durable-source";
 import { streamHollanderstoresDurableInventory } from "./hollanderstores-durable";
 import { HollanderstoresDurableCursor } from "./hollanderstores-durable-cursor";
+import { HollanderstoresCursor } from "./hollanderstores-cursor";
 import { hollanderstoresFixture } from "./hollanderstores-test-fixtures";
+import { validationRejectionKind } from "./ingestion-validation";
 import {
   PROVIDER_CHUNK_WALL_LIMIT,
   ProviderChunkClock,
@@ -16,11 +26,20 @@ import {
 } from "./provider-chunk-clock";
 import {
   decodeHollanderstoresBatch,
+  fetchAndParseHollanderstoresPage,
   fetchHollanderstoresPage,
+  HOLLANDERSTORES_HTML_TIMEOUT_MS,
+  HOLLANDERSTORES_VPIC_TIMEOUT_MS,
   HOLLANDERSTORES_VPIC_URL,
   HollanderstoresProviderError,
 } from "./hollanderstores-client";
-import { HOLLANDERSTORES_YARDS } from "./hollanderstores-yard-metadata";
+import {
+  HOLLANDERSTORES_SOLO_YARD_MINIMUM,
+  HOLLANDERSTORES_YARDS,
+  hollanderstoresIsSoloYard,
+  type HollanderstoresYard,
+} from "./hollanderstores-yard-metadata";
+import { parseHollanderstoresRoster } from "./hollanderstores-parser";
 import {
   cachedHollanderstoresMakes,
   loadHollanderstoresMakes,
@@ -394,9 +413,29 @@ test("cachedHollanderstoresMakes batches 500 VINs per cache read", async () => {
     c >= "0" && c <= "9"
       ? Number(c)
       : ({
-          A: 1, B: 2, C: 3, D: 4, E: 5, F: 6, G: 7, H: 8,
-          J: 1, K: 2, L: 3, M: 4, N: 5, P: 7, R: 9,
-          S: 2, T: 3, U: 4, V: 5, W: 6, X: 7, Y: 8, Z: 9,
+          A: 1,
+          B: 2,
+          C: 3,
+          D: 4,
+          E: 5,
+          F: 6,
+          G: 7,
+          H: 8,
+          J: 1,
+          K: 2,
+          L: 3,
+          M: 4,
+          N: 5,
+          P: 7,
+          R: 9,
+          S: 2,
+          T: 3,
+          U: 4,
+          V: 5,
+          W: 6,
+          X: 7,
+          Y: 8,
+          Z: 9,
         }[c] ?? 0);
   const makeVin = (n: number) => {
     const raw = `1HGCM82603A${String(n).padStart(6, "0")}`;
@@ -414,7 +453,9 @@ test("cachedHollanderstoresMakes batches 500 VINs per cache read", async () => {
     },
     write: () => Effect.void,
   };
-  const result = await Effect.runPromise(cachedHollanderstoresMakes(vins, cache));
+  const result = await Effect.runPromise(
+    cachedHollanderstoresMakes(vins, cache),
+  );
   expect(Object.keys(result).length).toBe(650);
   expect(batchSizes.sort((a, b) => b - a)).toEqual([500, 150]);
 });
@@ -458,4 +499,211 @@ test("Hollander Stores batches distinct non-paged yards concurrently and defers 
       expect(rateLimited.left.wait.retryAfterMs).toBe(120_000);
     }
   }
+});
+
+test("Hollander timeouts and chunk wall limit stay strictly inside the 240 s container RPC timeout", async () => {
+  expect(HOLLANDERSTORES_HTML_TIMEOUT_MS).toBe(120_000);
+  expect(HOLLANDERSTORES_VPIC_TIMEOUT_MS).toBe(60_000);
+  expect(Duration.toMillis(HOLLANDERSTORES_CHUNK_WALL_LIMIT)).toBe(180_000);
+  expect(Duration.toMillis(HOLLANDERSTORES_CHUNK_WALL_LIMIT)).toBeLessThan(
+    240_000,
+  );
+  // Stalled POST aborts at 120 s and defers cleanly before 180 s (never reaching 240 s).
+  const signals: AbortSignal[] = [];
+  fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      (_url: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal;
+        if (!signal) throw new Error("Expected abortable POST");
+        signals.push(signal);
+        return new Promise<Response>((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
+  const exit = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(
+        Effect.either(
+          streamHollanderstoresInventory({
+            maxPages: 1,
+            decodeBatch: () => Effect.die("Unexpected decode"),
+            onBatch: () => Effect.die("Partial census must not publish"),
+          }),
+        ),
+      );
+      yield* TestClock.adjust("125 seconds");
+      const polled = yield* Fiber.poll(fiber);
+      expect(Option.isSome(polled)).toBe(true);
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+  expect(exit._tag).toBe("Left");
+  if (exit._tag === "Left") {
+    expect(exit.left).toBeInstanceOf(ProviderTurnDeferred);
+  }
+  expect(signals.map((s) => s.aborted)).toEqual([true]);
+});
+
+test("large yards run solo so they never stack concurrently or discard smaller batch neighbors", async () => {
+  expect(HOLLANDERSTORES_SOLO_YARD_MINIMUM).toBe(1_000);
+  for (const code of ["pascoauto", "strickerauto", "autorecycling"]) {
+    const yard = HOLLANDERSTORES_YARDS.find((y) => y.code === code);
+    expect(yard).toBeDefined();
+    if (yard) expect(hollanderstoresIsSoloYard(yard)).toBe(true);
+  }
+  for (const code of ["rainbowauto", "awcaw", "leblancsauto"]) {
+    const yard = HOLLANDERSTORES_YARDS.find((y) => y.code === code);
+    expect(yard).toBeDefined();
+    if (yard) expect(hollanderstoresIsSoloYard(yard)).toBe(false);
+  }
+
+  // Start at index 48 (rainbowauto, pascoauto [solo], awcaw, strickerauto [solo]).
+  const minimalPages = HOLLANDERSTORES_YARDS.slice(0, 48).map((yard) => ({
+    yard: yard.code,
+    total: 1,
+    rows: [
+      {
+        displayYear: "'13",
+        make: "ACURA",
+        model: "RDX",
+        stock: "s1",
+        vin: "5J8TB4H35DL015046",
+        url: `${yard.websiteUrl}VehicleDealerShowParts/${yard.tenant}/1`,
+      },
+    ],
+  }));
+  const { checksum, ...initial } = HollanderstoresCursor.initial(null);
+  expect(checksum).toBeString();
+  const start48 = HollanderstoresCursor.checkpoint({
+    ...initial,
+    phase: "opening",
+    startedAt: Date.now() - 1_000,
+    pages: minimalPages,
+    requests: 48,
+  });
+
+  const makeCardHtml = (yard: HollanderstoresYard) =>
+    `<html><body><a class="hpdcLogo">${yard.logo.replaceAll("&", "&amp;")}</a>` +
+    `<p>Showing 1 Vehicles in Inventory</p><div class="individualPartHolder">` +
+    `<span>&#39;13 ACURA RDX</span><li>VIN 5J8TB4H35DL015046</li><li>Stock# s1</li>` +
+    `<a href="/VehicleDealerShowParts/${yard.tenant}/1">View Parts</a></div></body></html>`;
+
+  let inFlight = 0;
+  const observedConcurrency = new Map<string, number>();
+  const completed = await Effect.runPromise(
+    streamHollanderstoresInventory({
+      startCursor: start48,
+      maxPages: 4,
+      readPage: (yard) =>
+        Effect.promise(async () => {
+          inFlight++;
+          observedConcurrency.set(
+            yard.code,
+            Math.max(observedConcurrency.get(yard.code) ?? 0, inFlight),
+          );
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          inFlight--;
+          return makeCardHtml(yard);
+        }),
+      decodeBatch: () => Effect.die("Unexpected decode"),
+      onBatch: () => Effect.die("Partial census must not publish"),
+    }),
+  );
+  expect(completed.pagesProcessed).toBe(4);
+  expect(observedConcurrency.get("rainbowauto")).toBe(1);
+  expect(observedConcurrency.get("pascoauto")).toBe(1);
+  expect(observedConcurrency.get("awcaw")).toBe(1);
+  expect(observedConcurrency.get("strickerauto")).toBe(1);
+
+  // If pascoauto defers after rainbowauto completes, rainbowauto is preserved.
+  const partial = await Effect.runPromise(
+    streamHollanderstoresInventory({
+      startCursor: start48,
+      maxPages: 4,
+      readPage: (yard) =>
+        yard.code === "pascoauto"
+          ? Effect.fail(
+              new ProviderTurnDeferred({
+                host: "pascoauto.hollanderstores.com",
+                stage: "allowance",
+                elapsedMs: 120_000,
+                queuedMs: 0,
+              }),
+            )
+          : Effect.succeed(makeCardHtml(yard)),
+      decodeBatch: () => Effect.die("Unexpected decode"),
+      onBatch: () => Effect.die("Partial census must not publish"),
+    }),
+  );
+  expect(partial.status).toBe("paused");
+  expect(partial.pagesProcessed).toBe(1);
+  expect(partial.cursor.pages.length).toBe(49);
+  expect(partial.cursor.pages[48]?.yard).toBe("rainbowauto");
+});
+
+test("streaming card parser matches full-string parse across tiny chunk splits and fails deterministically without transport retries", async () => {
+  const yard = HOLLANDERSTORES_YARDS[2]; // standardauto
+  const html = hollanderstoresFixture(yard.code);
+  const expected = parseHollanderstoresRoster(html, yard, 1);
+  const bytes = Buffer.from(html, "utf8");
+
+  fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            // Prime chunk size splits comments, script tags, card divs, and entities.
+            for (let off = 0; off < bytes.byteLength; off += 17) {
+              controller.enqueue(
+                bytes.subarray(off, Math.min(off + 17, bytes.byteLength)),
+              );
+            }
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "content-length": String(bytes.byteLength),
+          },
+        });
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
+
+  const streamed = await Effect.runPromise(
+    fetchAndParseHollanderstoresPage(yard, gate, 1),
+  );
+  expect(streamed).toEqual(expected);
+
+  // A grammar mismatch fails deterministically in 1 attempt (no 20s transport retry loop).
+  let grammarCalls = 0;
+  fetchMock.mockRestore();
+  fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async () => {
+        grammarCalls++;
+        return new Response(
+          html.replace("Standard Auto Parts</a>", "Other Yard</a>"),
+          { headers: { "content-type": "text/html" } },
+        );
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
+  const failed = await Effect.runPromise(
+    Effect.either(fetchAndParseHollanderstoresPage(yard, gate, 1)),
+  );
+  expect(failed._tag).toBe("Left");
+  if (failed._tag === "Left") {
+    expect(validationRejectionKind(failed.left)).toBe("deterministic");
+  }
+  expect(grammarCalls).toBe(1);
 });
