@@ -976,3 +976,61 @@ test("a large URG cursor travels compressed and resumes; other cursors stay read
   );
   expect(seen).toEqual([initial]);
 });
+
+test("the container sends a large URG cursor compressed, and says when the request arrived", async () => {
+  const large = {
+    ...getDurableSourceDefinition("urgiis").initialCursor,
+    evidence: "x".repeat(2 * 1024 * 1024),
+  };
+  let requestedAt: unknown;
+  const handler = createIngestionContainerHandler({
+    secret: "test-secret",
+    fetcher: (async (...args: unknown[]) => {
+      requestedAt = args[5];
+      return {
+        cursor: large,
+        status: "paused",
+        pagesProcessed: 9,
+        vehiclesProcessed: 0,
+        uniqueVehicles: 0,
+        duplicateVehicles: 0,
+        rejectedVehicles: 0,
+        errors: [],
+        vehicles: [],
+        yards: [],
+        observedVins: [],
+      };
+    }) as never,
+  });
+  let sendBody = () => {};
+  const body = new ReadableStream({
+    start(controller) {
+      sendBody = () => {
+        controller.enqueue(
+          new TextEncoder().encode(
+            JSON.stringify({ source: "urgiis", day: "2026-12-23", runId: "r" }),
+          ),
+        );
+        controller.close();
+      };
+    },
+  });
+  const before = Date.now();
+  const response = handler(
+    new Request("http://container/crawl/chunk", {
+      method: "POST",
+      headers: { authorization: "Bearer test-secret" },
+      body,
+    }),
+  );
+  await Bun.sleep(50);
+  const bodySentAt = Date.now();
+  sendBody();
+  const { cursor } = (await (await response).json()) as { cursor: unknown };
+  if (typeof cursor !== "string") throw new Error("Expected a packed cursor");
+  expect(cursor.startsWith("gzip:")).toBe(true);
+  expect(JSON.parse(unpackCursor(cursor))).toEqual(large);
+  // Time spent receiving the body counts.
+  expect(requestedAt).toBeGreaterThanOrEqual(before);
+  expect(requestedAt).toBeLessThan(bodySentAt);
+});

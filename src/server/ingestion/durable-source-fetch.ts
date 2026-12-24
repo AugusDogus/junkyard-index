@@ -149,6 +149,7 @@ interface FetchContext {
   row52Run?: Row52Run;
   urgiisRun?: UrgiisRun;
   previousCursor?: unknown;
+  requestedAt?: number;
   maxPages: number;
   onBatch: OnVehicleBatch;
   onYards: OnYards;
@@ -1042,6 +1043,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
             yield* urgiisBoatReader,
           );
           return yield* streamUrgiisRun({
+            requestedAt: context.requestedAt,
             readPage,
             startCursor: cursor,
             previousCursor,
@@ -2232,6 +2234,8 @@ export async function fetchDurableSourceChunk<
   deliveryStep?: BristolStep,
   urgiisRun?: UrgiisRun,
   previousCursor?: unknown,
+  /** When the chunk's request arrived, for a caller that times it out. */
+  requestedAt?: number,
 ): Promise<FetchedDurableSourceChunk<Source>> {
   const vehiclesByVin = new Map<string, CanonicalVehicle>();
   const yardsByCode = new Map<string, Yard>();
@@ -2254,6 +2258,7 @@ export async function fetchDurableSourceChunk<
         deliveryStep,
         urgiisRun,
         previousCursor,
+        requestedAt,
         maxPages,
         onBatch,
         onYards,

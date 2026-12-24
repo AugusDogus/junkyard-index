@@ -34,11 +34,7 @@ export async function soakUrgiisInventory(
     const next = UrgiisRunCursor.fromWire(
       UrgiisRunCursor.serialize(chunk.cursor),
     );
-    if (
-      chunk.status === "paused" &&
-      next.requests <= cursor.requests &&
-      next.completed.length <= cursor.completed.length
-    )
+    if (chunk.status === "paused" && next.checksum === cursor.checksum)
       throw new Error(
         "URG IIS soak made no progress; retain the last validated checkpoint",
       );

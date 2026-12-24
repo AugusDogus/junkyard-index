@@ -74,22 +74,61 @@ them.
 
 - A blocked yard ends alone. A yard with a Retry-After waits alone; the run
   sleeps only when every active yard is waiting.
-- One yard is accepted per chunk, which keeps chunks small and lets the
-  container attribute rejected VINs to that chunk's yard.
-- A yard starts its second or third page only in the first 90 seconds of a
-  chunk, and a page with its retries ends by 205 seconds. The Worker drops a
-  chunk after four minutes, with every yard's pages. A later page cut off this
-  way goes first in the next chunk; a first page cut off is a failed read, with
-  the usual three chunk attempts. With these limits a yard whose request timeout
-  is above 60 seconds also reads three model pages a chunk, instead of one.
+- Yards finish in any order, but their cars are handed over in `URGIIS_TENANTS`
+  order, one yard per chunk, rebuilt from the evidence just accepted. A car two
+  yards list therefore always goes to the first, as in a serial run. After the
+  last yard finishes, chunks without requests hand over what is left. One yard
+  per chunk also lets the container attribute rejected VINs to that yard.
+- The Worker drops a chunk four minutes after sending it, with every yard's
+  pages. Counted from the request's arrival at the container, a yard starts its
+  second or third page only in the first 90 seconds, and a page with its retries
+  ends by 180 seconds. A later page cut off this way goes first in the next
+  chunk; a first page cut off is a failed read, with the usual three chunk
+  attempts. With these limits a yard whose request timeout is above 60 seconds
+  also reads three model pages a chunk, instead of one.
 - The container sends a cursor over 1 MiB to the Worker compressed. Three large
   yards reach about 10 MiB, and the Worker holds it in a 128 MiB isolate.
-- A serial (version 2) checkpoint continues with its current yard active and two
-  more started beside it. Code from before this cannot read an unfinished
-  version 3 checkpoint, so a rollback in mid-run restarts that run. The accepted
-  census and terminal cursor are unchanged.
-- In the Vercel pass, a URG IIS run claims three of the six URG places, so it
-  starts once three are free.
+- The container runs on `basic` (1 GiB, 1/4 vCPU). `lite` (256 MiB) was killed.
+
+**Deploy this version only while no `urgiis` run is active** (no unfinished
+progress for today or the two days before). The new code continues an unfinished
+serial checkpoint with its current yard and two more. An old container cannot
+read an unfinished version 3 checkpoint, and during a rollout or after a rollback
+one can still answer: the chunk fails and the Worker clears the run's progress,
+so the census starts again. The accepted census and terminal cursor are readable
+by both.
+
+### Measured on December 24, 2026
+
+The real container bundle ran under a 1 GiB, 1/4 CPU limit with three active
+yards of 3.0 to 4.0 MiB (10.2 MiB cursor) and an 18.8 MiB census of 13 yards.
+Pages took 1.5 seconds each.
+
+| Chunk                                                  |   Runs | Peak memory | Total time |
+| ------------------------------------------------------ | -----: | ----------: | ---------: |
+| three yards finish together, first hands over its cars | 5 of 5 | 592-612 MiB |    34-35 s |
+| the same, with one yard's page hanging                 | 2 of 2 | 566-580 MiB |      190 s |
+| an earlier build of that chunk, on `lite` limits       | 0 of 1 |      killed |            |
+
+Loading takes about 10 seconds and saving 5 to 10, so a chunk with a hung page
+returns about 50 seconds before the Worker's limit. That covers the container's
+start, which took under a second here and is not measured on Cloudflare.
+
+### What limits URG concurrency
+
+The six-lane cap in `shared-provider-host.ts` and the pass's host claims apply
+only to runs on Vercel. The container bypasses them: `onHostStore` needs
+`VERCEL=1` or `NODE_ENV=production`, and the container has neither. Setting
+`NODE_ENV=production` would not turn them on either: the bundler replaces
+`process.env.NODE_ENV` when the image is built. In production these limits hold
+instead:
+
+- each yard's own gate: one request at a time, with its `pacingMs` after each;
+- three active yards in a run (`URGIIS_ACTIVE_TENANTS`);
+- the Worker's schedule: `urgiis` is a large source and runs alone in
+  `pool-large`, at most two container lanes run at once, and sources that share a
+  server (`SHARED_ORIGIN_GROUP_BY_SOURCE`, such as Pratt and `urgiis`) never
+  overlap.
 
 The slowest yard sets the shortest run. Put a much larger yard first in
 `URGIIS_TENANTS`: Lentini's 3,969 requests then run beside all the others

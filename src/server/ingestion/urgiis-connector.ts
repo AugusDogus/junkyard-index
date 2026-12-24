@@ -74,9 +74,6 @@ export interface UrgiisOptions<E, R> extends UrgiisCensusHistory {
   ) => Effect.Effect<string, UrgiisError | ProviderChunkDeferral>;
   onBatch: (vehicles: CanonicalVehicle[]) => Effect.Effect<void, E, R>;
   onYards?: (yards: Yard[]) => Effect.Effect<void, E, R>;
-  /** Whether this chunk may still accept a tenant. A tenant refused its turn
-   * stays ready and is accepted by a later chunk, without rereading. */
-  mayAccept?: () => boolean;
   /** `readPage` ends every page within the chunk itself, so a tenant with
    * slow pages needs no chunk of its own for each model. */
   boundedPages?: boolean;
@@ -185,6 +182,36 @@ export const boundary = <T>(operation: string, run: () => T) =>
     try: run,
     catch: (cause) => urgiisError(operation, cause),
   });
+/** The inventory one tenant's complete evidence holds. */
+export function urgiisTenantSnapshot(
+  tenant: UrgiisTenant,
+  entries: readonly UrgiisEntry[],
+) {
+  const tasks = urgiisTasks(entries, tenant);
+  const pages: UrgiisModelPage[] = [];
+  entries.forEach((entry, i) => {
+    const task = tasks[i];
+    if (entry.kind === "model" && task?.kind === "model")
+      pages.push({
+        make: task.make,
+        model: task.model,
+        records: entry.records,
+        hash: urgiisFingerprint(entry.records),
+      });
+  });
+  const sellers = new Map(
+    entries.flatMap((entry) =>
+      entry.kind === "detail" ? [[entry.url, entry.seller] as const] : [],
+    ),
+  );
+  const arrivals = entries.find((e) => e.kind === "arrivals");
+  return urgiisSnapshot(
+    pages,
+    tenant,
+    sellers,
+    arrivals && "records" in arrivals ? arrivals.records : [],
+  );
+}
 /** One chunk of a serial crawl over `options.tenants`, as the qualification
  * replays run it. Production runs use `streamUrgiisRun`. */
 export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
@@ -382,7 +409,6 @@ export function crawlUrgiisTenants<E, R>(
         unsealed = false;
       }
       if (cursor.phase === "ready") {
-        if (options.mayAccept && !options.mayAccept()) break;
         const openingCoverage = urgiisModelCoverage(cursor.entries);
         const coverage = openingCoverage.blocked
           ? openingCoverage
@@ -393,32 +419,10 @@ export function crawlUrgiisTenants<E, R>(
           yield* blockTenant(coverage.message, null);
           break;
         }
-        const pages: UrgiisModelPage[] = [];
-        cursor.entries.forEach((entry, i) => {
-          const task = tasks[i];
-          if (entry.kind === "model" && task?.kind === "model")
-            pages.push({
-              make: task.make,
-              model: task.model,
-              records: entry.records,
-              hash: urgiisFingerprint(entry.records),
-            });
-        });
         const cursorEntries = cursor.entries;
         const acceptedAt = now;
-        const sellers = new Map(
-          cursor.entries.flatMap((entry) =>
-            entry.kind === "detail" ? [[entry.url, entry.seller] as const] : [],
-          ),
-        );
         const assessed = yield* boundary("snapshot " + tenant.code, () => {
-          const arrivals = cursorEntries.find((e) => e.kind === "arrivals");
-          const snapshot = urgiisSnapshot(
-            pages,
-            tenant,
-            sellers,
-            arrivals && "records" in arrivals ? arrivals.records : [],
-          );
+          const snapshot = urgiisTenantSnapshot(tenant, cursorEntries);
           validateUrgiisSnapshot(snapshot, tenant);
           if (
             cursorEntries.some(
