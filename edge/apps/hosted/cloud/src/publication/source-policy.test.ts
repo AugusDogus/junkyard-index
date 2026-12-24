@@ -2,7 +2,7 @@ import { HOLLANDER_YARDS } from "@junkyard-index/crawlers/hollander-yards";
 import { expect, test } from "bun:test";
 import { Schema } from "effect";
 import { CensusPlan } from "./contracts.ts";
-import { sourceQuality } from "./source-policy.ts";
+import { sourceQuality, urgiisYardQuality } from "./source-policy.ts";
 
 const day = 86_400_000;
 const startedAt = Date.parse("2026-08-11T07:00:00Z");
@@ -124,4 +124,45 @@ test("slow-turnover sources honor their 60-day freshness window and all 94 sourc
   expect(fails(aviation, startedAt - 60 * day)).toBe(false);
   expect(fails(aviation, startedAt - 60 * day - 1)).toBe(true);
   expect(fails({ ...aviation, expected: { ...aviation.expected, unique: 774 } })).toBe(true);
+});
+
+test("a blocked URG yard does not count against the yards that were read", () => {
+  // December 24, 2026: four of nine yards were read, 8,823 cars.
+  const read = ["chucks", "eagle-martinsburg", "higgins", "linders"];
+  const preserved = ["ace-st-paul", "chuckran", "lambert", "norbs", "stroud"];
+
+  const candidate = Schema.decodeUnknownSync(CensusPlan)({
+    ...plan,
+    source: "urgiis",
+    priorAccepted: 8_925,
+    yards: [
+      ...read.map((code) => ({ code, disposition: "accepted" })),
+      ...preserved.map((code) => ({ code, disposition: "preserved" })),
+    ],
+    expected: {
+      raw: 9_489,
+      processed: 9_489,
+      rejected: 568,
+      unique: 8_823,
+      reportedDuplicates: 98,
+    },
+  });
+
+  expect(fails(candidate)).toBe(false);
+  // The four yards' floors total 2,932.
+  expect(
+    fails({ ...candidate, priorAccepted: 1, expected: { ...candidate.expected, unique: 2_931 } }),
+  ).toBe(true);
+  expect(fails({ ...candidate, priorAccepted: 17_648 })).toBe(true);
+});
+
+test("each URG yard must meet its own floor and keep half its last count", () => {
+  const eagle = { code: "eagle-martinsburg", accepted: 1_385, prior: 1_447 };
+  expect(urgiisYardQuality([eagle, { code: "linders", accepted: 3_314, prior: 3_316 }])).toBeNull();
+  expect(urgiisYardQuality([{ ...eagle, accepted: 481, prior: 0 }])).toContain("eagle-martinsburg");
+  expect(urgiisYardQuality([{ ...eagle, accepted: 722 }])).toContain("eagle-martinsburg");
+  expect(urgiisYardQuality([{ ...eagle, accepted: 723 }])).toBeNull();
+  expect(urgiisYardQuality([{ code: "unreviewed", accepted: 9_000, prior: 0 }])).toContain(
+    "no reviewed inventory floor",
+  );
 });

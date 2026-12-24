@@ -12,6 +12,7 @@ import {
   VINPLUS_TENANTS,
 } from "@junkyard-index/crawlers/vinplus-roster";
 import { singleCatalogSources } from "@junkyard-index/crawlers/single-catalog-source";
+import { URGIIS_TENANTS } from "@junkyard-index/crawlers/urgiis-tenant";
 import { Schema } from "effect";
 import type { CensusSource, CensusPlan } from "./contracts.ts";
 
@@ -21,6 +22,35 @@ class SourceCensusConflict extends Schema.TaggedError<SourceCensusConflict>()(
 ) {}
 
 export const conflict = (message: string) => new SourceCensusConflict({ message });
+
+/** Sources whose yards are independent: one that could not be read is preserved,
+ * and neither its floor nor its last count is held against the others. */
+const yardFloors: Partial<Record<typeof CensusSource.Type, ReadonlyMap<string, number>>> = {
+  hollanderstores: new Map(HOLLANDER_YARDS.map((yard) => [yard.code, yard.minimum])),
+  urgiis: new Map(
+    Object.values(URGIIS_TENANTS).map((tenant) => [tenant.yard.code, tenant.minimumInventory]),
+  ),
+};
+
+export const hasIndependentYards = (source: typeof CensusSource.Type) =>
+  yardFloors[source] !== undefined;
+
+/** Why an accepted URG yard may not publish: each must meet its own floor and
+ * keep half its last count, so a healthy yard cannot hide another's collapse. */
+export function urgiisYardQuality(
+  yards: readonly { readonly code: string; readonly accepted: number; readonly prior: number }[],
+) {
+  for (const { code, accepted, prior } of yards) {
+    const floor = yardFloors.urgiis?.get(code);
+
+    if (floor === undefined) return `URG yard ${code} has no reviewed inventory floor.`;
+
+    if (accepted < floor || accepted < Math.floor(prior / 2))
+      return `URG yard ${code} is below its own floor or half its previous count.`;
+  }
+
+  return null;
+}
 
 const sourceFloors = {
   row52: 10_000,
@@ -151,10 +181,11 @@ export function sourceQuality(plan: CensusPlan, latest: number | null) {
     plan.yards.filter((y) => y.disposition === "accepted").map((y) => y.code),
   );
 
-  const floor =
-    plan.source === "hollanderstores"
-      ? HOLLANDER_YARDS.reduce((sum, yard) => sum + (accepted.has(yard.code) ? yard.minimum : 0), 0)
-      : sourceFloors[plan.source];
+  const floors = yardFloors[plan.source];
+
+  const floor = floors
+    ? [...accepted].reduce((sum, code) => sum + (floors.get(code) ?? 0), 0)
+    : sourceFloors[plan.source];
 
   if (
     !accepted.size ||
