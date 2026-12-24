@@ -8,6 +8,7 @@ import {
   type ProviderRetryPolicy,
 } from "./provider-http-client";
 import type { VinplusControl } from "./vinplus-parser";
+import { BrowserUserAgents } from "./browser-user-agents";
 import { VINPLUS_API, VINPLUS_TENANTS } from "./vinplus-configuration";
 import { VinplusError } from "./vinplus-error";
 import { VinplusRequestHeaders } from "./vinplus-request-headers";
@@ -79,8 +80,7 @@ export function readVinplusControl(
         body: control.body ?? undefined,
         redirect: "manual",
         headers: {
-          "User-Agent":
-            "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0",
+          "User-Agent": BrowserUserAgents.next(),
           Accept: "application/json,text/html;q=0.9,*/*;q=0.8",
           ...(control.body === null
             ? {}

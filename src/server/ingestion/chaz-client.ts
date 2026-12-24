@@ -1,5 +1,6 @@
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Effect } from "effect";
+import { BrowserUserAgents } from "./browser-user-agents";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 import { fetchProviderBody } from "./provider-http-client";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
@@ -52,6 +53,7 @@ export function fetchChazPage(url: string) {
       method: "GET",
       redirect: "manual",
       headers: {
+        "User-Agent": BrowserUserAgents.next(),
         Referer: CHAZ_ORIGIN + "/",
       },
       retry: {
