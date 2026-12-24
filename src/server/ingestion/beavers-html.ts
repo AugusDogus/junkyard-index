@@ -3,28 +3,29 @@ import {
   stripInventoryRawText,
 } from "./inventory-html";
 
+const BEAVERS_ENTITIES = new Map([
+  ["amp", "&"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+  ["nbsp", " "],
+  ["reg", "®"],
+  ["copy", "©"],
+  ["ndash", "-"],
+  ["mdash", "-"],
+  ["rsquo", "'"],
+  ["hellip", "..."],
+]);
+
 export const beaversClass = (tag: string, name: string) =>
   (inventoryHtmlAttribute(tag, "class") ?? "").split(/\s+/).includes(name);
 export function beaversText(raw: string): string {
-  const entities = new Map([
-    ["amp", "&"],
-    ["lt", "<"],
-    ["gt", ">"],
-    ["quot", '"'],
-    ["apos", "'"],
-    ["nbsp", " "],
-    ["reg", "®"],
-    ["copy", "©"],
-    ["ndash", "-"],
-    ["mdash", "-"],
-    ["rsquo", "'"],
-    ["hellip", "..."],
-  ]);
   return raw
     .replace(/<[^>]*>/g, " ")
     .replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (literal: string, key: string) => {
       if (!key.startsWith("#")) {
-        const value = entities.get(key.toLowerCase());
+        const value = BEAVERS_ENTITIES.get(key.toLowerCase());
         if (value === undefined)
           throw new Error("Unsupported Beaver's entity " + literal);
         return value;

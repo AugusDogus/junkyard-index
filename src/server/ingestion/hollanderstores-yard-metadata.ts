@@ -1283,6 +1283,15 @@ export type HollanderstoresYard = Yard & {
 export const hollanderstoresUsesPaging = (
   yard: Pick<HollanderstoresYard, "code">,
 ) => yard.code === "aaaparts";
+// Yards with >= 1,000 minimum (~3,000+ live vehicles, 12-50 MiB card HTML,
+// 35-80 s response times) run solo rather than in a 4-yard concurrent batch so
+// they never stack multi-20 MiB bodies in a lite container or stall neighbors.
+export const HOLLANDERSTORES_SOLO_YARD_MINIMUM = 1_000;
+export const hollanderstoresIsSoloYard = (
+  yard: Pick<HollanderstoresYard, "code" | "minimum">,
+) =>
+  hollanderstoresUsesPaging(yard) ||
+  yard.minimum >= HOLLANDERSTORES_SOLO_YARD_MINIMUM;
 export const hollanderstoresPageCount = (
   yard: Pick<HollanderstoresYard, "code">,
   total: number,

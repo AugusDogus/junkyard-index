@@ -1,11 +1,8 @@
 import { Duration, Effect, Either, Option } from "effect";
-import {
-  PROVIDER_CHUNK_WALL_LIMIT,
-  ProviderChunkClock,
-} from "./provider-chunk-clock";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 import { z } from "zod";
 import {
-  fetchHollanderstoresPage,
+  fetchAndParseHollanderstoresPage,
   HOLLANDERSTORES_REQUEST_CONCURRENCY,
   hollanderstoresAttempt,
   hollanderstoresSeed,
@@ -20,6 +17,7 @@ import {
 import {
   parseHollanderstoresRoster,
   HollanderstoresPageSchema,
+  type HollanderstoresRosterSlice,
 } from "./hollanderstores-parser";
 import {
   hollanderstoresPreservedReason,
@@ -28,12 +26,18 @@ import {
 } from "./hollanderstores-snapshot";
 import {
   HOLLANDERSTORES_YARDS,
-  hollanderstoresUsesPaging,
+  hollanderstoresIsSoloYard,
   type HollanderstoresYard,
 } from "./hollanderstores-yard-metadata";
 
 export const HOLLANDERSTORES_CHUNK_CONCURRENCY =
   HOLLANDERSTORES_REQUEST_CONCURRENCY;
+/**
+ * Chunk wall deadline inside the 240 s Cloudflare `CONTAINER_CHUNK_TIMEOUT`,
+ * leaving 60 s of headroom for container startup, cursor hydration, checkpoint
+ * compression/upload, and response delivery.
+ */
+export const HOLLANDERSTORES_CHUNK_WALL_LIMIT = Duration.seconds(180);
 import type { ConnectorChunkAccounting } from "./connector-chunk";
 import { hollanderstoresCensusError } from "./hollanderstores-census";
 import {
@@ -147,7 +151,9 @@ export function streamHollanderstoresInventory<E, R>(
       if (current.phase === "decoding") {
         const missing = (missingVins ??= hollanderstoresMissing(current));
         const decodedSoFar = Object.keys(current.decoded).length;
-        const remainingBatches = Math.ceil((missing.length - decodedSoFar) / 50);
+        const remainingBatches = Math.ceil(
+          (missing.length - decodedSoFar) / 50,
+        );
         const batchCount = Math.min(
           HOLLANDERSTORES_CHUNK_CONCURRENCY,
           remainingBatches,
@@ -256,7 +262,7 @@ export function streamHollanderstoresInventory<E, R>(
           }),
         );
       const canBatchNonPaged =
-        current.pending === null && !hollanderstoresUsesPaging(firstYard);
+        current.pending === null && !hollanderstoresIsSoloYard(firstYard);
       const batchYards: HollanderstoresYard[] = [];
       if (canBatchNonPaged) {
         const limit = Math.min(
@@ -266,7 +272,7 @@ export function streamHollanderstoresInventory<E, R>(
         );
         for (let offset = 0; offset < limit; offset++) {
           const candidate = HOLLANDERSTORES_YARDS[startIndex + offset];
-          if (!candidate || hollanderstoresUsesPaging(candidate)) break;
+          if (!candidate || hollanderstoresIsSoloYard(candidate)) break;
           batchYards.push(candidate);
         }
       }
@@ -292,45 +298,65 @@ export function streamHollanderstoresInventory<E, R>(
                   : 1,
               },
             ];
+      const readTarget = (target: {
+        readonly yard: HollanderstoresYard;
+        readonly index: number;
+        readonly pageNumber: number;
+      }): Effect.Effect<
+        | { readonly kind: "raw"; readonly html: string }
+        | {
+            readonly kind: "slice";
+            readonly slice: HollanderstoresRosterSlice;
+          },
+        HollanderstoresRequestError
+      > =>
+        options.readPage
+          ? options
+              .readPage(target.yard, target.pageNumber, phase)
+              .pipe(Effect.map((html) => ({ kind: "raw" as const, html })))
+          : fetchAndParseHollanderstoresPage(
+              target.yard,
+              undefined,
+              target.pageNumber,
+            ).pipe(Effect.map((slice) => ({ kind: "slice" as const, slice })));
       const [singleTarget] = pageTargets;
-      const fetchedPages =
+      const fetchedPages: Array<
+        | {
+            readonly target: (typeof pageTargets)[number];
+            readonly result: Either.Either<
+              | { readonly kind: "raw"; readonly html: string }
+              | {
+                  readonly kind: "slice";
+                  readonly slice: HollanderstoresRosterSlice;
+                },
+              HollanderstoresRequestError
+            >;
+          }
+        | undefined
+      > =
         pageTargets.length === 1 && singleTarget !== undefined
           ? [
               {
                 target: singleTarget,
-                result: yield* Effect.either(
-                  options.readPage
-                    ? options.readPage(
-                        singleTarget.yard,
-                        singleTarget.pageNumber,
-                        phase,
-                      )
-                    : fetchHollanderstoresPage(
-                        singleTarget.yard,
-                        undefined,
-                        singleTarget.pageNumber,
-                      ),
-                ),
+                result: yield* Effect.either(readTarget(singleTarget)),
               },
             ]
           : yield* Effect.forEach(
               pageTargets,
               (target) =>
-                Effect.either(
-                  options.readPage
-                    ? options.readPage(target.yard, target.pageNumber, phase)
-                    : fetchHollanderstoresPage(
-                        target.yard,
-                        undefined,
-                        target.pageNumber,
-                      ),
-                ).pipe(Effect.map((result) => ({ target, result }))),
+                Effect.either(readTarget(target)).pipe(
+                  Effect.map((result) => ({ target, result })),
+                ),
               { concurrency: HOLLANDERSTORES_CHUNK_CONCURRENCY },
             );
 
       let state: HollanderstoresState = current;
       let pausedOnDeferral = false;
-      for (const fetched of fetchedPages) {
+      for (let slot = 0; slot < fetchedPages.length; slot++) {
+        const fetched = fetchedPages[slot];
+        // Release raw HTML from the batch array as soon as it is consumed.
+        fetchedPages[slot] = undefined;
+        if (!fetched) continue;
         if (Either.isLeft(fetched.result)) {
           const deferred = yield* Effect.fail(fetched.result.left).pipe(
             ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
@@ -341,7 +367,7 @@ export function streamHollanderstoresInventory<E, R>(
           }
           return deferred.value;
         }
-        const rawHtml = fetched.result.right;
+        const payload = fetched.result.right;
         const currentState = state;
         const { yard, index, pageNumber } = fetched.target;
         const common = {
@@ -358,8 +384,14 @@ export function streamHollanderstoresInventory<E, R>(
         const next = yield* hollanderstoresAttempt(
           "complete native card view " + yard.code,
           (): HollanderstoresState | { phase: "failed"; errors: string[] } => {
-            const slice = parseHollanderstoresRoster(rawHtml, yard, pageNumber);
-            if (currentState.pending && currentState.pending.total !== slice.total)
+            const slice =
+              payload.kind === "slice"
+                ? payload.slice
+                : parseHollanderstoresRoster(payload.html, yard, pageNumber);
+            if (
+              currentState.pending &&
+              currentState.pending.total !== slice.total
+            )
               throw new Error(
                 "Hollander Stores published total changed between list pages",
               );
@@ -569,11 +601,11 @@ export function streamHollanderstoresInventory<E, R>(
     };
   }).pipe(
     ProviderChunkClock.deadline({
-      duration: PROVIDER_CHUNK_WALL_LIMIT,
+      duration: HOLLANDERSTORES_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new HollanderstoresProviderError({
           operation: "chunk deadline",
-          cause: `The ${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} step allowance expired; retry from the previous checkpoint`,
+          cause: `The ${Duration.format(HOLLANDERSTORES_CHUNK_WALL_LIMIT)} step allowance expired; retry from the previous checkpoint`,
         }),
     }),
   );

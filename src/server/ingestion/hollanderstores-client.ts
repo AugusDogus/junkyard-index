@@ -20,6 +20,11 @@ import {
 } from "./hollanderstores-yard-metadata";
 import { hollanderstoresVin } from "./hollanderstores-vin";
 import { hollanderstoresBodyLimit } from "./hollanderstores-limits";
+import {
+  createHollanderstoresCardStreamParser,
+  parseHollanderstoresRoster,
+  type HollanderstoresRosterSlice,
+} from "./hollanderstores-parser";
 import seed from "./hollanderstores-vpic-seed.json";
 
 // Verified NHTSA batch responses, November 15-17, 2026. The seed also
@@ -38,6 +43,11 @@ export type HollanderstoresRequestError =
   | ProviderRefusedDeferred;
 
 export const HOLLANDERSTORES_REQUEST_CONCURRENCY = 4;
+// Stay well inside Cloudflare's 240 s CONTAINER_CHUNK_TIMEOUT (and our 180 s
+// chunk wall limit) while leaving generous headroom over the slowest verified
+// live card roster (Stricker ~48 MiB in ~72 s).
+export const HOLLANDERSTORES_HTML_TIMEOUT_MS = 120_000;
+export const HOLLANDERSTORES_VPIC_TIMEOUT_MS = 60_000;
 const REQUEST_GAP_MS = 500;
 const WORK_ROOM_MARGIN_MS = 3_000;
 const HOLLANDERSTORES_REFUSAL_COOLDOWN = {
@@ -58,16 +68,121 @@ export function hollanderstoresAttempt<A>(operation: string, run: () => A) {
     catch: (cause) => new HollanderstoresProviderError({ operation, cause }),
   });
 }
-function request(
+
+class HollanderstoresParseFailure {
+  constructor(readonly cause: unknown) {}
+}
+
+async function readAndParseCardStream(
+  response: Response,
+  context: string,
+  signal: AbortSignal,
+  maxBodyBytes: number,
+  yard: HollanderstoresYard,
+): Promise<HollanderstoresRosterSlice> {
+  if (!response.body)
+    throw new Error(`${context} has no body; retry the request.`);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const parser = createHollanderstoresCardStreamParser(yard);
+  let bytes = 0;
+  const read = async () => {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes > maxBodyBytes) {
+        throw new ProviderFailure({
+          context,
+          fault: { kind: "oversize", limitBytes: maxBodyBytes },
+        });
+      }
+      let piece: string;
+      try {
+        piece = decoder.decode(chunk.value, { stream: true });
+      } catch (cause) {
+        throw new ProviderFailure({
+          context,
+          fault: {
+            kind: "malformed-encoding",
+            receivedBytes: bytes,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          },
+        });
+      }
+      try {
+        parser.write(piece);
+      } catch (cause) {
+        throw new HollanderstoresParseFailure(cause);
+      }
+    }
+    const length = response.headers.get("content-length");
+    if (
+      length !== null &&
+      !response.headers.has("content-encoding") &&
+      (!/^\d+$/.test(length) || Number(length) !== bytes)
+    ) {
+      throw new ProviderFailure({
+        context,
+        fault: {
+          kind: "truncated",
+          evidence: "content-length",
+          receivedBytes: bytes,
+          declaredLength: length,
+        },
+      });
+    }
+    let tail: string;
+    try {
+      tail = decoder.decode();
+    } catch (cause) {
+      throw new ProviderFailure({
+        context,
+        fault: {
+          kind: "malformed-encoding",
+          receivedBytes: bytes,
+          detail: cause instanceof Error ? cause.message : String(cause),
+        },
+      });
+    }
+    try {
+      parser.write(tail);
+      return parser.finish();
+    } catch (cause) {
+      throw new HollanderstoresParseFailure(cause);
+    }
+  };
+  let abort = () => {};
+  const aborted = new Promise<never>((_resolve, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    signal.throwIfAborted();
+    return await Promise.race([read(), aborted]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+    try {
+      await reader.cancel();
+    } finally {
+      reader.releaseLock();
+    }
+  }
+}
+
+function requestWithConsumer<A>(
   url: string,
   body: URLSearchParams,
   mime: string,
   gate: ProviderRequestGate,
-  maxBodyBytes = 4 * 1024 * 1024,
+  consume: (response: Response, signal: AbortSignal) => Promise<A>,
   yard?: string,
   observe?: HollanderCardObservation,
-) {
-  const timeoutMs = mime === "text/html" ? 300_000 : 120_000;
+): Effect.Effect<A, HollanderstoresRequestError | HollanderstoresParseFailure> {
+  const timeoutMs =
+    mime === "text/html"
+      ? HOLLANDERSTORES_HTML_TIMEOUT_MS
+      : HOLLANDERSTORES_VPIC_TIMEOUT_MS;
   const requireRoom = (backoffMs: number) =>
     Effect.gen(function* () {
       if (
@@ -82,7 +197,7 @@ function request(
   const attempt = Effect.suspend(() => {
     const lifetime = new AbortController();
     const deadline = AbortSignal.timeout(timeoutMs);
-    let pending: Promise<string> | null = null;
+    let pending: Promise<A> | null = null;
     return Effect.tryPromise({
       try: (interrupted) => {
         const signal = AbortSignal.any([
@@ -149,20 +264,13 @@ function request(
               `Expected complete HTTP 200 ${mime}; received ${response.status}`,
             );
           }
-          return await readBoundedResponseText(
-            response,
-            "Hollander Stores " + url,
-            signal,
-            maxBodyBytes,
-            undefined,
-            undefined,
-            observe?.received,
-          );
+          return await consume(response, signal);
         })();
         return pending;
       },
       catch: (cause) =>
-        cause instanceof ProviderRefusedDeferred
+        cause instanceof ProviderRefusedDeferred ||
+        cause instanceof HollanderstoresParseFailure
           ? cause
           : new HollanderstoresProviderError({ operation: url, cause }),
     }).pipe(
@@ -192,13 +300,58 @@ function request(
     for (let retries = 0; ; retries++) {
       const outcome = yield* Effect.either(send);
       if (Either.isRight(outcome)) return outcome.right;
-      if (retries === 2 || ProviderChunkClock.isDeferral(outcome.left))
+      if (
+        retries === 2 ||
+        outcome.left instanceof HollanderstoresParseFailure ||
+        ProviderChunkClock.isDeferral(outcome.left)
+      )
         return yield* Effect.fail(outcome.left);
       const backoffMs = 20_000;
       yield* requireRoom(backoffMs);
       yield* Effect.sleep(backoffMs);
     }
   });
+}
+
+function request(
+  url: string,
+  body: URLSearchParams,
+  mime: string,
+  gate: ProviderRequestGate,
+  maxBodyBytes = 4 * 1024 * 1024,
+  yard?: string,
+  observe?: HollanderCardObservation,
+): Effect.Effect<string, HollanderstoresRequestError> {
+  return requestWithConsumer(
+    url,
+    body,
+    mime,
+    gate,
+    (response, signal) =>
+      readBoundedResponseText(
+        response,
+        "Hollander Stores " + url,
+        signal,
+        maxBodyBytes,
+        undefined,
+        undefined,
+        observe?.received,
+      ),
+    yard,
+    observe,
+  ).pipe(
+    Effect.catchIf(
+      (error): error is HollanderstoresParseFailure =>
+        error instanceof HollanderstoresParseFailure,
+      (error) =>
+        Effect.fail(
+          new HollanderstoresProviderError({
+            operation: url,
+            cause: error.cause,
+          }),
+        ),
+    ),
+  );
 }
 export function fetchHollanderstoresPage(
   yard: HollanderstoresYard,
@@ -218,6 +371,69 @@ export function fetchHollanderstoresPage(
     hollanderstoresBodyLimit(yard.code),
     yard.code,
     observe,
+  );
+}
+
+/**
+ * Fetches and incrementally parses a Hollander Stores roster page directly
+ * from the HTTP response body stream so large card rosters (up to 50 MiB)
+ * never materialize a full-document UTF-16 string in memory.
+ */
+export function fetchAndParseHollanderstoresPage(
+  yard: HollanderstoresYard,
+  gate = hollanderstoresRequestGate,
+  pageNumber = 1,
+): Effect.Effect<HollanderstoresRosterSlice, HollanderstoresRequestError> {
+  const paged = hollanderstoresUsesPaging(yard);
+  const url =
+    yard.websiteUrl +
+    "VehicleDealerSearch" +
+    (paged ? `?page=${pageNumber}` : "");
+  const body = new URLSearchParams({
+    hdnChangeDisplay: paged ? "list" : "card",
+  });
+  const maxBodyBytes = hollanderstoresBodyLimit(yard.code);
+  return requestWithConsumer(
+    url,
+    body,
+    "text/html",
+    gate,
+    async (response, signal) => {
+      if (paged) {
+        const raw = await readBoundedResponseText(
+          response,
+          "Hollander Stores " + url,
+          signal,
+          maxBodyBytes,
+        );
+        try {
+          return parseHollanderstoresRoster(raw, yard, pageNumber);
+        } catch (cause) {
+          throw new HollanderstoresParseFailure(cause);
+        }
+      }
+      if (pageNumber !== 1)
+        throw new HollanderstoresParseFailure(
+          new Error("Hollander Stores card view cannot be paged"),
+        );
+      return readAndParseCardStream(
+        response,
+        "Hollander Stores " + url,
+        signal,
+        maxBodyBytes,
+        yard,
+      );
+    },
+    yard.code,
+  ).pipe(
+    Effect.catchIf(
+      (error): error is HollanderstoresParseFailure =>
+        error instanceof HollanderstoresParseFailure,
+      (error) =>
+        hollanderstoresAttempt("complete native card view " + yard.code, () => {
+          throw error.cause;
+        }),
+    ),
   );
 }
 export const HOLLANDERSTORES_VPIC_URL =
