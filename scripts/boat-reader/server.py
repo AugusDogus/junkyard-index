@@ -4,7 +4,7 @@ Runs on a Boat machine that sleeps between crawls. The caller sends the page
 URL and a proxy with each request; neither the proxy nor a page is stored.
 
   GET  /health           -> {"ok": true}
-  POST /read {url, landing, proxy, timeoutMs}
+  POST /read {url, landing, proxy, timeoutMs, pacingMs}
        -> {status, url, redirected, headers, body}
 
 A yard is opened once by navigating to `landing`, which runs Cloudflare's
@@ -15,6 +15,11 @@ its yard, then retries from a new proxy address, which restarts the browser once
 the other yards' current reads end; they reopen on their next read. The answer
 is returned as received, so a challenge that persists reaches the caller as its
 HTTP 403.
+
+The caller gives up after `timeoutMs`. A read ends just after that, whatever it
+is waiting for, so a page that never answers cannot keep the browser from the
+other yards. The next read of that yard still waits `pacingMs` from the end of
+the abandoned one, which the caller could not see.
 """
 
 import asyncio
@@ -37,6 +42,8 @@ OPEN_TRY_SECONDS = 18
 # One open yard used about 1.5 GB of the machine's 4 GB, browser included. Keep
 # in step with URGIIS_ACTIVE_TENANTS in src/server/ingestion/urgiis-tenant.ts.
 MAX_YARDS = 3
+READ_GRACE_SECONDS = 5
+CLOSE_SECONDS = 10
 KEPT_HEADERS = (
     "content-type", "content-range", "cf-mitigated", "cf-cache-status", "cf-ray",
     "age", "date", "etag", "last-modified", "retry-after", "x-urg-check",
@@ -62,6 +69,7 @@ class Reader:
         self.launcher = self.browser = self.proxy = None
         self.pages = {}  # Open yards by origin, least recently used first.
         self.locks = {}  # One per origin.
+        self.ended = {}  # When each origin's last read ended.
         self.slots = asyncio.Semaphore(MAX_YARDS)
         self.busy = set()  # Origins being read, at most MAX_YARDS.
         # Yards share the browser; a relaunch waits for it alone.
@@ -86,7 +94,7 @@ class Reader:
         self.pages.clear()
         if launcher:
             try:
-                await launcher.__aexit__(None, None, None)
+                await asyncio.wait_for(launcher.__aexit__(None, None, None), CLOSE_SECONDS)
             except Exception as error:
                 print("browser close failed:", type(error).__name__, flush=True)
 
@@ -115,8 +123,9 @@ class Reader:
                     "password": f"{password}_session-{secrets.token_hex(4)}",
                 },
             )
+            self.launcher = launcher  # Before it starts, so close() ends a cut-off start.
             self.browser = await launcher.__aenter__()
-            self.launcher, self.proxy = launcher, proxy
+            self.proxy = proxy
         finally:
             async with self.browser_use:
                 self.launching = False
@@ -126,7 +135,7 @@ class Reader:
         page = self.pages.pop(origin, None)
         if page:
             try:
-                await page.close()
+                await asyncio.wait_for(page.close(), CLOSE_SECONDS)
             except Exception as error:
                 print(f"page close failed on {origin}: {type(error).__name__}", flush=True)
 
@@ -152,16 +161,26 @@ class Reader:
                 await asyncio.sleep(0.5)
         raise Blocked(origin)
 
-    async def read(self, url, landing, proxy, timeout_ms):
+    async def read(self, url, landing, proxy, timeout_ms, pacing_ms):
+        return await asyncio.wait_for(
+            self.paced(url, landing, proxy, timeout_ms, pacing_ms),
+            timeout_ms / 1000 + READ_GRACE_SECONDS,
+        )
+
+    async def paced(self, url, landing, proxy, timeout_ms, pacing_ms):
         origin = "{0.scheme}://{0.netloc}".format(urlsplit(url))
         async with self.locks.setdefault(origin, asyncio.Lock()), self.slots:
             self.busy.add(origin)
             try:
+                rest = self.ended.get(origin, 0) + pacing_ms / 1000 - time.monotonic()
+                if rest > 0:
+                    await asyncio.sleep(rest)
                 return await self.attempt(origin, url, landing, proxy, timeout_ms)
             except BaseException:
                 await self.drop(origin)
                 raise
             finally:
+                self.ended[origin] = time.monotonic()
                 self.busy.discard(origin)
 
     async def attempt(self, origin, url, landing, proxy, timeout_ms):
@@ -178,6 +197,7 @@ class Reader:
                 if result["headers"].get("cf-mitigated") is None:
                     return result
             except Blocked:
+                await self.drop(origin)
                 result = {"status": 403, "url": url, "redirected": False,
                           "headers": {"cf-mitigated": "challenge"}, "body": ""}
             except Exception as error:
@@ -208,7 +228,9 @@ async def read(request):
     if urlsplit(url).scheme != "https" or urlsplit(url).netloc != urlsplit(landing).netloc:
         return web.json_response({"error": "url and landing must share an https origin"}, status=400)
     try:
-        result = await reader.read(url, landing, proxy, int(body.get("timeoutMs", 40_000)))
+        result = await reader.read(
+            url, landing, proxy,
+            int(body.get("timeoutMs", 40_000)), int(body.get("pacingMs", 3_500)))
     except Exception as error:
         return web.json_response({"error": type(error).__name__}, status=502)
     result["headers"] = {k: v for k, v in result["headers"].items() if k in KEPT_HEADERS}

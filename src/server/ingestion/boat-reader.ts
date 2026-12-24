@@ -78,11 +78,16 @@ interface Service {
 export interface BoatReader {
   /** Wakes the machine and starts the service, once per reader. */
   readonly ready: () => Promise<void>;
-  /** One page, opened from `landing` on the same origin. */
+  /** One page, opened from `landing` on the same origin. The service keeps
+   * `pacingMs` after a read this client gave up on. */
   readonly read: (
     url: string,
     landing: string,
-    init: { readonly signal: AbortSignal; readonly timeoutMs: number },
+    init: {
+      readonly signal: AbortSignal;
+      readonly timeoutMs: number;
+      readonly pacingMs: number;
+    },
   ) => Promise<DocumentResponse>;
 }
 
@@ -199,7 +204,7 @@ export function boatReader(
     ready: async () => {
       await awake();
     },
-    read: async (url, landing, { signal, timeoutMs }) => {
+    read: async (url, landing, { signal, timeoutMs, pacingMs }) => {
       const { origin, headers } = await awake();
       const response = await send(origin + "/read", {
         method: "POST",
@@ -210,6 +215,7 @@ export function boatReader(
           landing,
           proxy: config.proxyUrl,
           timeoutMs,
+          pacingMs,
         }),
         signal,
       });

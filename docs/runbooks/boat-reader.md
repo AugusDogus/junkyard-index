@@ -17,6 +17,9 @@ uses it with `transport: "boat"`; no tenant does yet.
 - Up to three yards stay open, one browser page each, and are read side by side
   (`MAX_YARDS`, the same as `URGIIS_ACTIVE_TENANTS`). Requests to one yard run
   one at a time. A fourth yard closes the one read longest ago.
+- A read ends five seconds after its client gives up, whatever it waits for, so
+  a hung page holds the shared browser for that long at most. The yard's next
+  read then still waits its `pacingMs`.
 - The first load in a new browser often sticks, so an open is tried three
   times, 18 seconds each. A page challenged again reopens the yard, then tries
   a new browser and proxy address. That restart waits for the other yards'
