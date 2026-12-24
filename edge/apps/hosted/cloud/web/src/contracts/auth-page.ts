@@ -108,10 +108,154 @@ function documentUrl(input: URL) {
   return page;
 }
 
+const MAX_CHECKOUT_RETURN_LENGTH = 512;
+
+function humanizeSlug(slug: string): string {
+  return decodeURIComponent(slug)
+    .replaceAll("-", " ")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .split(" ")
+    .flatMap((word) =>
+      word ? [word.length <= 2 ? word.toUpperCase() : word[0]?.toUpperCase() + word.slice(1)] : [],
+    )
+    .join(" ");
+}
+
+function safeCheckoutReturn(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+
+  const trimmed = raw.trim();
+
+  if (!trimmed || trimmed.length > MAX_CHECKOUT_RETURN_LENGTH) return null;
+
+  let path: string;
+
+  try {
+    path = /^%2f/iu.test(trimmed) ? decodeURIComponent(trimmed) : trimmed;
+  } catch {
+    return null;
+  }
+
+  if (
+    !path.startsWith("/") ||
+    path.startsWith("//") ||
+    path.length > MAX_CHECKOUT_RETURN_LENGTH ||
+    /[\\\s\p{Cc}]/u.test(path)
+  ) {
+    return null;
+  }
+
+  const parsed = parseUrl(path, site);
+
+  if (!parsed || parsed.origin !== site || parsed.pathname.startsWith("//")) return null;
+
+  const { pathname } = parsed;
+
+  if (
+    pathname !== "/search" &&
+    pathname !== "/bounties" &&
+    pathname !== "/settings/searches" &&
+    !pathname.startsWith("/junkyards/") &&
+    !pathname.startsWith("/cars/") &&
+    !/^\/saved-searches\/[A-Za-z0-9_-]+\/edit$/u.test(pathname)
+  ) {
+    return null;
+  }
+
+  return pathname + parsed.search;
+}
+
+function postCheckoutDestination(raw: string | null | undefined): string {
+  const safe = safeCheckoutReturn(raw);
+
+  if (!safe) return "/settings/searches?checkout=success";
+
+  const parsed = parseUrl(safe, site);
+
+  if (!parsed) return "/settings/searches?checkout=success";
+
+  if (parsed.pathname === "/settings/searches") return "/settings/searches?checkout=success";
+
+  if (/^\/saved-searches\/[A-Za-z0-9_-]+\/edit$/u.test(parsed.pathname)) {
+    const params = new URLSearchParams(parsed.search);
+    params.set("focus", "alerts");
+    params.set("subscription", "success");
+
+    return parsed.pathname + "?" + params.toString();
+  }
+
+  if (parsed.pathname === "/bounties") {
+    const params = new URLSearchParams(parsed.search);
+    params.set("subscription", "success");
+
+    return "/bounties?" + params.toString();
+  }
+
+  if (parsed.pathname === "/search") {
+    const params = new URLSearchParams(parsed.search);
+    params.delete("advanced");
+    params.set("saveSearch", "1");
+    params.set("subscription", "success");
+
+    return "/search?" + params.toString();
+  }
+
+  const params = new URLSearchParams();
+  const segments = parsed.pathname.split("/").filter(Boolean);
+
+  if (segments[0] === "cars" && segments[1]) {
+    const query = [segments[1], segments[2]]
+      .flatMap((segment) => (segment ? [humanizeSlug(segment)] : []))
+      .join(" ")
+      .trim();
+
+    if (query) params.set("q", query);
+  } else if (segments[0] === "junkyards" && segments[2]) {
+    const makeIdx = segments.indexOf("make");
+    const modelIdx = segments.indexOf("model");
+
+    const query =
+      makeIdx > 0 && segments[makeIdx + 1]
+        ? [segments[makeIdx + 1], modelIdx > 0 ? segments[modelIdx + 1] : undefined]
+            .flatMap((segment) => (segment ? [humanizeSlug(segment)] : []))
+            .join(" ")
+            .trim()
+        : humanizeSlug(segments[2]);
+
+    if (query) params.set("q", query);
+  }
+
+  params.set("saveSearch", "1");
+  params.set("subscription", "success");
+
+  return "/search?" + params.toString();
+}
+
+function subscribeHref(input: {
+  readonly tier: "lite" | "full";
+  readonly interval: "monthly" | "annual";
+  readonly returnTo?: string | null | undefined;
+}): string {
+  const params = new URLSearchParams({
+    tier: input.tier,
+    interval: input.interval,
+  });
+
+  const safe = safeCheckoutReturn(input.returnTo);
+
+  if (safe) params.set("returnTo", safe);
+
+  return "/subscribe?" + params.toString();
+}
+
 export const AuthPage = {
   pages,
   fromPath,
   returnTo,
+  safeCheckoutReturn,
+  postCheckoutDestination,
+  subscribeHref,
   href,
   handoff,
   site,

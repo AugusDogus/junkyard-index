@@ -5,11 +5,12 @@ import "../saved-searches/saved-searches.css";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { guestPageAtom, seedGuestPage, type InitialSearchPayload } from "./guest-page.ts";
-import { Experiments } from "@junkyard-index/marketing/experiments";
+import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
 import { SearchUrl, SearchUrlOrder } from "@junkyard-index/search/url";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import { BookmarkPlus, Lock, Search, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { AuthPage } from "../../contracts/auth-page.ts";
 import { useDeviceLocation } from "./device-location.ts";
 import { AdvancedSearch } from "./advanced-search.tsx";
 import { ActiveFilters } from "./active-filters.tsx";
@@ -40,6 +41,7 @@ import {
 import "./search.css";
 
 const sortItems = sorts.map(([value, label]) => ({ value, label }));
+const FIRST_SAVE_DISMISSED_KEY = "junkyard-index:dismissed-first-save-prompt";
 
 function searchParameters(params: URLSearchParams) {
   const known = new URLSearchParams();
@@ -110,11 +112,37 @@ export function GuestSearch({
     () => params.get("subscription") === "success",
   );
 
+  const [saveDialogSource, setSaveDialogSource] = useState<
+    "search_toolbar" | "checkout_return" | "inline_prompt" | "direct_url"
+  >(() => (params.get("subscription") === "success" ? "checkout_return" : "search_toolbar"));
+
+  const [firstSaveDismissed, setFirstSaveDismissed] = useState(true);
+
+  useEffect(() => {
+    try {
+      setFirstSaveDismissed(localStorage.getItem(FIRST_SAVE_DISMISSED_KEY) === "1");
+    } catch {
+      setFirstSaveDismissed(false);
+    }
+  }, []);
+
+  function dismissFirstSavePrompt() {
+    setFirstSaveDismissed(true);
+
+    try {
+      localStorage.setItem(FIRST_SAVE_DISMISSED_KEY, "1");
+    } catch {
+      // Ignore storage failures.
+    }
+  }
+
   useEffect(() => {
     const route = new URLSearchParams(location.searchStr);
 
     if (route.get("subscription") !== "success") return;
     setSubscriptionNotice(true);
+    setSaveDialogSource("checkout_return");
+    IntentDrafts.clearPendingReturn();
     route.delete("subscription");
     const next = route.toString();
     void router.navigate({
@@ -327,13 +355,39 @@ export function GuestSearch({
     });
   }
 
-  const saveParams = searchParameters(params);
+  const effectiveSearch: SearchUrl =
+    input !== query
+      ? (() => {
+          const next = { ...search };
+
+          if (input.trim()) next.query = input.trim();
+          else {
+            delete next.query;
+            delete next.expression;
+          }
+
+          return next;
+        })()
+      : search;
+
+  const liveSearchParams = searchParameters(
+    SearchUrl.update(
+      params,
+      effectiveSearch,
+      SearchUrl.facets.filter((key) => effectiveSearch.facets?.[key] === search.facets?.[key]),
+    ),
+  );
+
+  const liveSearchHref =
+    "/search" + (liveSearchParams.size ? "?" + liveSearchParams.toString() : "");
+
+  const saveParams = new URLSearchParams(liveSearchParams);
   saveParams.set("saveSearch", "1");
   const callback = encodeURIComponent("/search?" + saveParams.toString());
 
   const accountSave = viewer && viewer !== "guest" ? "/search?" + saveParams.toString() : null;
 
-  const signup = "/auth/sign-up?returnTo=" + encodeURIComponent("/search" + location.searchStr);
+  const signup = "/auth/sign-up?returnTo=" + encodeURIComponent(liveSearchHref);
   const yardTypes = search.yardTypes ?? ["self_service"];
 
   const activeFilterCount =
@@ -349,14 +403,32 @@ export function GuestSearch({
 
   const criteriaSummary =
     [
-      search.query?.trim() || null,
-      search.minYear || search.maxYear
-        ? `${search.minYear ?? "Any"}-${search.maxYear ?? "Any"}`
+      effectiveSearch.query?.trim() || null,
+      effectiveSearch.minYear || effectiveSearch.maxYear
+        ? `${effectiveSearch.minYear ?? "Any"}-${effectiveSearch.maxYear ?? "Any"}`
         : null,
-      search.radius ? `Within ${search.radius} mi` : null,
+      effectiveSearch.radius ? `Within ${effectiveSearch.radius} mi` : null,
     ]
       .filter(Boolean)
       .join(", ") || "All vehicles";
+
+  const showFirstSavePrompt = Boolean(
+    paid &&
+    model &&
+    model.searches.length === 0 &&
+    (Boolean(query.trim()) || activeFilterCount > 0) &&
+    !firstSaveDismissed &&
+    !subscriptionNotice &&
+    params.get("saveSearch") !== "1" &&
+    !(AsyncResult.isSuccess(firstPage) && firstPage.value.nbHits <= 5),
+  );
+
+  const trialReturnHref = signedIn
+    ? AuthPage.subscribeHref({ tier: "full", interval: "annual", returnTo: liveSearchHref })
+    : "/auth/sign-up?returnTo=" +
+      encodeURIComponent(
+        AuthPage.subscribeHref({ tier: "full", interval: "annual", returnTo: liveSearchHref }),
+      );
 
   const saveSearchLocked = Boolean(
     model && !paid && !confirmingPlan && params.get("saveSearch") === "1",
@@ -508,6 +580,7 @@ export function GuestSearch({
               <a
                 href={accountSave ?? "/auth/sign-in?returnTo=" + callback}
                 aria-label="Save search"
+                onClick={() => setSaveDialogSource("search_toolbar")}
               >
                 <BookmarkPlus aria-hidden="true" />
                 Save<span className="guest-actions-label"> search</span>
@@ -568,18 +641,50 @@ export function GuestSearch({
           </div>
         </div>
       )}
+      {showFirstSavePrompt && accountSave && (
+        <aside
+          aria-label="Save your first search"
+          className="guest-subscription-notice bg-card text-card-foreground mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm"
+        >
+          <div className="flex flex-col gap-0.5">
+            <p className="font-medium">
+              {viewer === "full"
+                ? "Save this search for daily arrival alerts"
+                : "Save this search to keep your filters"}
+            </p>
+            <p className="text-muted-foreground text-xs">
+              {viewer === "full"
+                ? "Your Full plan includes unlimited saved searches and email or Discord alerts when new matches arrive."
+                : "Your Lite plan includes unlimited saved searches so you can jump back to these filters in one click."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={dismissFirstSavePrompt} className="guest-link">
+              Dismiss
+            </button>
+            <a
+              href={accountSave}
+              onClick={() => setSaveDialogSource("inline_prompt")}
+              className="guest-btn-primary"
+            >
+              Save this search
+            </a>
+          </div>
+        </aside>
+      )}
       {model && paid && params.get("saveSearch") === "1" && (
         <SavedEditor
           mode={{
             kind: "create",
             initial:
-              search.radius && origin
-                ? { ...search, area: { lat: origin.lat, lng: origin.lng } }
-                : search,
+              effectiveSearch.radius && origin
+                ? { ...effectiveSearch, area: { lat: origin.lat, lng: origin.lng } }
+                : effectiveSearch,
           }}
           model={model}
           client={saved}
           close={closeSave}
+          source={saveDialogSource}
         />
       )}
       {filters && (
@@ -624,7 +729,12 @@ export function GuestSearch({
           close={() => setAdvancedOpen(false)}
         />
       )}
-      <UpgradeModal trigger={activeUpgrade} viewer={viewer} onClose={closeUpgrade} />
+      <UpgradeModal
+        trigger={activeUpgrade}
+        viewer={viewer}
+        returnTo={liveSearchHref}
+        onClose={closeUpgrade}
+      />
       {locationOpen && (
         <DistanceLocation
           saved={place}
@@ -677,7 +787,7 @@ export function GuestSearch({
               </button>
             )}
             <a
-              href="/pricing?from=filters"
+              href={"/pricing?from=filters&returnTo=" + encodeURIComponent(liveSearchHref)}
               data-pricing-source="search_filters"
               data-pricing-location="locked_filter"
               data-pricing-tier="lite"
@@ -686,7 +796,7 @@ export function GuestSearch({
             </a>
             <a
               className="guest-btn-primary"
-              href={Experiments.trialSignupHref(signedIn)}
+              href={trialReturnHref}
               data-pricing-source="search_filters"
               data-pricing-location="locked_filter"
               data-pricing-tier="full"

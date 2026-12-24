@@ -1,6 +1,7 @@
 import { Badge } from "@junkyard-index/marketing/ui/badge";
 import { buttonVariants } from "@junkyard-index/marketing/ui/button";
 import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
+import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
 import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { Link, createFileRoute, redirect } from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
@@ -66,17 +67,29 @@ const billing = createIsomorphicFn()
   })
   .client(refresh);
 
-function signIn(selection: { tier: string; interval: string }) {
-  return (
-    "/auth/sign-in?returnTo=" + encodeURIComponent("/subscribe?" + new URLSearchParams(selection))
-  );
+function signIn(selection: {
+  readonly tier: "lite" | "full";
+  readonly interval: "monthly" | "annual";
+  readonly returnTo?: string | null | undefined;
+}) {
+  return "/auth/sign-in?returnTo=" + encodeURIComponent(AuthPage.subscribeHref(selection));
 }
 
 export const Route = createFileRoute("/subscribe")({
-  validateSearch: (input) => ({
-    tier: input.tier === "lite" ? ("lite" as const) : ("full" as const),
-    interval: input.interval === "annual" ? ("annual" as const) : ("monthly" as const),
-  }),
+  validateSearch: (input) => {
+    const tier = input.tier === "lite" ? ("lite" as const) : ("full" as const);
+    const interval = input.interval === "annual" ? ("annual" as const) : ("monthly" as const);
+
+    const returnTo = Schema.is(Schema.String)(input.returnTo)
+      ? AuthPage.safeCheckoutReturn(input.returnTo)
+      : null;
+
+    return {
+      tier,
+      interval,
+      ...(returnTo ? { returnTo } : undefined),
+    };
+  },
   loaderDeps: ({ search }) => search,
   loader: async ({ deps }): Promise<SubscribeBillingState> => {
     const state = await billing();
@@ -96,14 +109,28 @@ export const Route = createFileRoute("/subscribe")({
 });
 
 function Subscribe() {
-  const { tier, interval } = Route.useSearch();
+  const { tier, interval, returnTo: urlReturnTo } = Route.useSearch();
   const initialBilling = Route.useLoaderData();
   const [overview, setOverview] = useState<typeof Overview.Type>(initialBilling.overview);
   const [trialEligible, setTrialEligible] = useState<boolean | null>(initialBilling.trialEligible);
+  const [effectiveReturnTo, setEffectiveReturnTo] = useState<string | null>(urlReturnTo ?? null);
   const [accepted, setAccepted] = useState(false);
   const [consentError, setConsentError] = useState(false);
   const [pending, setPending] = useState(false);
   const viewedRef = useRef(false);
+
+  useEffect(() => {
+    if (urlReturnTo) {
+      setEffectiveReturnTo(urlReturnTo);
+      IntentDrafts.savePendingReturn({ path: urlReturnTo, action: "enable_alerts" });
+
+      return;
+    }
+
+    const pendingReturn = AuthPage.safeCheckoutReturn(IntentDrafts.readPendingReturn()?.path);
+
+    if (pendingReturn) setEffectiveReturnTo(pendingReturn);
+  }, [urlReturnTo]);
 
   useEffect(() => {
     if (viewedRef.current) return;
@@ -123,7 +150,8 @@ function Subscribe() {
     setPending(true);
     const result = await refresh();
 
-    if (result === "guest") window.location.assign(signIn({ tier, interval }));
+    if (result === "guest")
+      window.location.assign(signIn({ tier, interval, returnTo: effectiveReturnTo }));
     else {
       setOverview(result.overview);
       setTrialEligible(result.trialEligible);
@@ -142,8 +170,10 @@ function Subscribe() {
   const manage =
     overview === "active-lite" || overview === "active-full" || overview === "needs_attention";
 
-  const subscribeUrl = new URL("https://junkyardindex.com/subscribe");
-  subscribeUrl.search = new URLSearchParams({ tier, interval }).toString();
+  const subscribeUrl = new URL(
+    AuthPage.subscribeHref({ tier, interval, returnTo: effectiveReturnTo }),
+    AuthPage.site,
+  );
 
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
@@ -182,12 +212,13 @@ function Subscribe() {
           interval,
           provider,
           termsVersion: AuthPage.termsVersion,
+          ...(effectiveReturnTo ? { returnTo: effectiveReturnTo } : undefined),
         }),
         redirect: "error",
       });
 
       if (response.status === 401) {
-        window.location.assign(signIn({ tier, interval }));
+        window.location.assign(signIn({ tier, interval, returnTo: effectiveReturnTo }));
 
         return;
       }
@@ -285,7 +316,11 @@ function Subscribe() {
               {fullTrial && <Badge>7-day free trial</Badge>}
             </div>
             <a
-              href="/pricing"
+              href={
+                effectiveReturnTo
+                  ? "/pricing?returnTo=" + encodeURIComponent(effectiveReturnTo)
+                  : "/pricing"
+              }
               className="text-ink-2 hover:text-foreground shrink-0 text-xs font-medium underline underline-offset-4"
             >
               Change plan
@@ -297,7 +332,11 @@ function Subscribe() {
           >
             <Link
               to="/subscribe"
-              search={{ tier, interval: "monthly" }}
+              search={{
+                tier,
+                interval: "monthly",
+                ...(effectiveReturnTo ? { returnTo: effectiveReturnTo } : undefined),
+              }}
               replace
               aria-current={interval === "monthly" ? "page" : undefined}
               className={
@@ -311,7 +350,11 @@ function Subscribe() {
             </Link>
             <Link
               to="/subscribe"
-              search={{ tier, interval: "annual" }}
+              search={{
+                tier,
+                interval: "annual",
+                ...(effectiveReturnTo ? { returnTo: effectiveReturnTo } : undefined),
+              }}
               replace
               aria-current={interval === "annual" ? "page" : undefined}
               className={

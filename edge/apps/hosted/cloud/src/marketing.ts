@@ -298,12 +298,17 @@ const serve = Effect.fnUntraced(function* (
 
     const cookie = sessionCookie(request.headers.cookie);
     const paid = cookie ? yield* account.checkoutReturn(cookie) : null;
+    const validatedReturn = AuthPage.safeCheckoutReturn(url.searchParams.get("returnTo"));
+
+    const returnCallback = validatedReturn
+      ? "/api/dashboard/billing-return?returnTo=" + encodeURIComponent(validatedReturn)
+      : "/api/dashboard/billing-return";
 
     const location =
       paid === null
-        ? "/auth/sign-in?returnTo=%2Fapi%2Fdashboard%2Fbilling-return"
+        ? AuthPage.href("sign-in", returnCallback)
         : paid
-          ? "/settings/searches?checkout=success"
+          ? AuthPage.postCheckoutDestination(validatedReturn)
           : "/settings/searches";
 
     return HttpServerResponse.empty({ status: 303, headers: { location } });
@@ -327,17 +332,21 @@ const serve = Effect.fnUntraced(function* (
           termsVersion: Schema.Literal(AuthPage.termsVersion),
           tier: Schema.Literals(["lite", "full"]),
           interval: Schema.Literals(["monthly", "annual"]),
+          returnTo: Schema.optionalKey(Schema.String),
         }),
       )(raw),
     );
 
     if (Option.isNone(plan)) return HttpServerResponse.empty({ status: 400 });
 
+    const safeReturn = AuthPage.safeCheckoutReturn(plan.value.returnTo);
+
     const checkout = yield* account.createCheckout(
       cookie,
       plan.value.tier,
       plan.value.interval,
       plan.value.provider,
+      safeReturn,
     );
 
     return checkout.status === 200

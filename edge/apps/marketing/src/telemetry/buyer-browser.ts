@@ -1,5 +1,6 @@
 import { Option, Schema } from "effect";
 import { readSessionAccount } from "../components/header-account.ts";
+import { IntentDrafts } from "../drafts/intent-drafts.ts";
 import { holdLandingSubmission, takeLandingSubmission } from "./landing-submission.ts";
 import { BuyerEvent } from "./buyer-events.ts";
 import { permitsAnalytics } from "./analytics-consent.ts";
@@ -358,6 +359,8 @@ function startDeferredPostHogSession(token: string, host: string | undefined, se
 
 // A tab-scoped anonymous session UUID stitches funnel events across pages without cookies or PII.
 export function startBuyerTelemetry(token: string, route: TelemetryRoute, host?: string) {
+  IntentDrafts.installNavigationCapture();
+
   if (!token || started) return;
 
   started = true;

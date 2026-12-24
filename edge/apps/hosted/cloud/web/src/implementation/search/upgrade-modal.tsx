@@ -21,6 +21,7 @@ import {
   holdPendingDiscordSignup,
   recordBuyerEvent,
 } from "@junkyard-index/marketing/record-buyer-event";
+import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
 import { Result, Schema } from "effect";
 import { Check, Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -174,10 +175,12 @@ export function upgradeModalCopy(input: {
 export function UpgradeModal({
   trigger,
   viewer,
+  returnTo,
   onClose,
 }: {
   readonly trigger: UpgradeTrigger | null;
   readonly viewer: BuyerPage["viewer"] | undefined;
+  readonly returnTo?: string | null | undefined;
   readonly onClose: () => void;
 }) {
   const open = trigger !== null;
@@ -202,6 +205,12 @@ export function UpgradeModal({
   const checkboxRef = useRef<HTMLButtonElement>(null);
   const effectiveSignedIn = initiallySignedIn || sessionCreated;
 
+  const checkoutReturnTo =
+    AuthPage.safeCheckoutReturn(returnTo) ??
+    ("location" in globalThis
+      ? AuthPage.safeCheckoutReturn(window.location.pathname + window.location.search)
+      : null);
+
   useEffect(() => {
     if (!trigger) return;
 
@@ -214,6 +223,13 @@ export function UpgradeModal({
     setError(null);
     setSessionCreated(false);
 
+    if (checkoutReturnTo) {
+      IntentDrafts.savePendingReturn({
+        path: checkoutReturnTo,
+        action: trigger.kind === "alert_cta" ? "enable_alerts" : "save_search",
+      });
+    }
+
     recordBuyerEvent({
       event: "upgrade_modal_opened",
       properties: {
@@ -221,7 +237,7 @@ export function UpgradeModal({
         viewer: viewer ?? "guest",
       },
     });
-  }, [trigger, viewer]);
+  }, [checkoutReturnTo, trigger, viewer]);
 
   useEffect(() => {
     if (!open) return;
@@ -324,6 +340,7 @@ export function UpgradeModal({
         interval,
         provider: activeProvider,
         termsVersion: AuthPage.termsVersion,
+        ...(checkoutReturnTo ? { returnTo: checkoutReturnTo } : undefined),
       }),
       redirect: "error",
     });
@@ -449,7 +466,7 @@ export function UpgradeModal({
 
     try {
       const client = credentialClient();
-      const callbackURL = "/subscribe?" + new URLSearchParams({ tier, interval }).toString();
+      const callbackURL = AuthPage.subscribeHref({ tier, interval, returnTo: checkoutReturnTo });
 
       const result = await client.signIn.social({
         provider: "discord",
@@ -755,7 +772,14 @@ export function UpgradeModal({
                   ? `Only need filters without alerts? Switch to Lite ($${plans.lite.monthly}/mo)`
                   : "Need email or Discord alerts? Switch to Full"}
               </button>
-              <a href="/pricing" className="hover:text-foreground underline underline-offset-4">
+              <a
+                href={
+                  checkoutReturnTo
+                    ? "/pricing?returnTo=" + encodeURIComponent(checkoutReturnTo)
+                    : "/pricing"
+                }
+                className="hover:text-foreground underline underline-offset-4"
+              >
                 Compare all plans
               </a>
             </div>

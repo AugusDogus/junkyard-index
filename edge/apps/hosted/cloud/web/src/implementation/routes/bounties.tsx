@@ -52,6 +52,7 @@ function BountiesRoute() {
       prefill={{
         openNew: search.new === "1" || search.action === "post",
         openPuller: search.action === "become-puller",
+        openOffer: search.action === "offer",
         highlightBountyId: search.bounty ?? "",
         initialQuery: search.q ?? "",
         initialZip: search.zip ?? "",

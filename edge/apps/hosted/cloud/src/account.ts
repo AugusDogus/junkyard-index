@@ -351,14 +351,14 @@ export default Account.make(
           Effect.tapCause(reportFailure("account.checkoutReturn")),
           Effect.mapError(() => unavailable("checkoutReturn")),
         ),
-      createCheckout: (cookie, tier, interval, provider) =>
+      createCheckout: (cookie, tier, interval, provider, returnTo) =>
         Effect.gen(function* () {
           const secret = yield* signer;
           const identity = yield* sessionIdentity(cookie, secret).pipe(Effect.provide(database));
 
           if (identity === null) return { status: 401 as const };
 
-          const url = yield* checkout(identity, provider, { tier, interval }).pipe(
+          const url = yield* checkout(identity, provider, { tier, interval }, returnTo).pipe(
             Effect.provide(database),
           );
 
