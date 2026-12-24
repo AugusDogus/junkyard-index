@@ -24,7 +24,11 @@ import { containerSecretHeader, IngestionContainerRunner } from "./ingestion/con
 import { IngestionHttpRunner } from "./ingestion/http-runner-worker.ts";
 import { isWorkerHttpSource } from "./ingestion/worker-http-sources.ts";
 import { IngestionDay, type SourceRunOutcome } from "./ingestion/contracts.ts";
-import { listSourceDays } from "./ingestion/day-store.ts";
+import {
+  listResumableSources,
+  listSourceDays,
+  listSourceLastPublishedAt,
+} from "./ingestion/day-store.ts";
 import {
   clearProgressCheckpoint,
   parseHandoffPath,
@@ -205,14 +209,23 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
   const nowMs = yield* Clock.currentTimeMillis;
   const passDeadlineMs = nowMs + SOFT_PASS_DEADLINE_MS;
 
-  const { days, paused } = yield* Effect.gen(function* () {
+  const { days, paused, lastPublishedAt, resumableSources } = yield* Effect.gen(function* () {
     const days = yield* listSourceDays(params.day);
     const paused = yield* readPausedSources(nowMs);
+    const lastPublishedAt = yield* listSourceLastPublishedAt();
+    const resumableSources = yield* listResumableSources(params.day, RESUME_DAYS);
 
-    return { days, paused };
+    return { days, paused, lastPublishedAt, resumableSources };
   }).pipe(Effect.provide(database));
 
-  const due = dueSources({ days, enabledSources: enabled, pausedSources: paused, nowMs });
+  const due = dueSources({
+    days,
+    enabledSources: enabled,
+    pausedSources: paused,
+    nowMs,
+    lastPublishedAt,
+    resumableSources,
+  });
 
   const batch = selectPassBatch({
     due,
@@ -220,6 +233,8 @@ const runDuePass = Effect.fnUntraced(function* <DbErr>(
     largeSources: LARGE_SOURCES,
     explicitRequest: params.requestedSources !== undefined,
     activeLargeInFlight: hasActiveLargeSource({ days, largeSources: LARGE_SOURCES, nowMs }),
+    days,
+    nowMs,
   });
 
   // Partition Container-only sources onto fixed container pool lanes
@@ -595,14 +610,30 @@ export default DailyIngestion.make(
 
           const rawEnabled = yield* enabledSourcesEnv;
           const enabled = parseEnabledSources(Option.getOrUndefined(rawEnabled));
-          const days = yield* listSourceDays(day).pipe(Effect.provide(database));
-          const paused = yield* readPausedSources(nowMs).pipe(Effect.provide(database));
+
+          const { days, paused, lastPublishedAt, resumableSources } = yield* Effect.gen(
+            function* () {
+              const days = yield* listSourceDays(day);
+              const paused = yield* readPausedSources(nowMs);
+              const lastPublishedAt = yield* listSourceLastPublishedAt();
+              const resumableSources = yield* listResumableSources(day, RESUME_DAYS);
+
+              return { days, paused, lastPublishedAt, resumableSources };
+            },
+          ).pipe(Effect.provide(database));
 
           return yield* HttpServerResponse.json({
             day,
             enabledCount: enabled.length,
             pausedCount: paused.size,
-            due: dueSources({ days, enabledSources: enabled, pausedSources: paused, nowMs }),
+            due: dueSources({
+              days,
+              enabledSources: enabled,
+              pausedSources: paused,
+              nowMs,
+              lastPublishedAt,
+              resumableSources,
+            }),
             nextRetryAt: nextRetryAt({ days, enabledSources: enabled, pausedSources: paused }),
             complete: passComplete({ days, enabledSources: enabled, pausedSources: paused }),
             days,
