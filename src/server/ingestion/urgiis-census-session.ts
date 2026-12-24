@@ -23,18 +23,20 @@ export function resumeUrgiisCensus(
   return Effect.gen(function* () {
     let cursor = initial;
     let census = UrgiisCensus.empty();
+    // The accepted census this run starts from, or null for a cold start.
+    let seed: { path: string; stateHash: string } | null = null;
+    // Set when the seed was narrowed to the current tenants: its Blob holds
+    // more, so the caller must store this state with the first checkpoint.
+    let narrowed = false;
     const warnings: string[] = [];
-    const load = (path: string, hash: string) =>
+    const load = <T>(path: string, read: (input: unknown) => T) =>
       Effect.tryPromise({
         try: async () => {
           if (!history.loadCensus && history.censusState === undefined)
             throw new Error("IIS census loader is unavailable");
-          const input =
-            history.censusState ?? (await history.loadCensus?.(path));
-          const state = UrgiisCensus.parse(input, tenants, now);
-          if (urgiisFingerprint(state) !== hash)
-            throw new Error("IIS census checksum changed");
-          return state;
+          return read(
+            history.censusState ?? (await history.loadCensus?.(path)),
+          );
         },
         catch: (cause) => urgiisError("load accepted census", cause),
       });
@@ -43,25 +45,33 @@ export function resumeUrgiisCensus(
       const previous = yield* Effect.try({
         try: () =>
           history.previousCursor
-            ? UrgiisCursor.parse(history.previousCursor, tenants)
+            ? UrgiisCursor.acceptedCensus(history.previousCursor)
             : null,
         catch: (cause) => urgiisError("previous census", cause),
       }).pipe(Effect.either);
-      let statePath: string | null = null;
-      if (
-        previous._tag === "Right" &&
-        previous.right?.phase === "complete" &&
-        previous.right.statePath &&
-        previous.right.stateHash
-      ) {
-        const loaded = yield* load(
-          previous.right.statePath,
-          previous.right.stateHash,
+      if (previous._tag === "Right" && previous.right) {
+        const { path, stateHash } = previous.right;
+        const loaded = yield* load(path, (input) =>
+          UrgiisCensus.seed(input, stateHash, tenants, now),
         ).pipe(Effect.either);
-        if (loaded._tag === "Right") {
-          census = loaded.right;
-          statePath = previous.right.statePath;
-        } else warnings.push(loaded.left.message + " Starting a full census.");
+        if (loaded._tag === "Left")
+          warnings.push(loaded.left.message + " Starting a full census.");
+        else if (!loaded.right.census.tenants.length)
+          warnings.push(
+            "Previous IIS census matches no current tenant; starting a full census.",
+          );
+        else {
+          census = loaded.right.census;
+          seed = previous.right;
+          const { dropped } = loaded.right;
+          narrowed = dropped.length > 0;
+          const kept = new Set(census.tenants.map((t) => t.code));
+          const added = tenants.filter((t) => !kept.has(t.code));
+          if (narrowed || added.length)
+            warnings.push(
+              `Kept the accepted census of ${[...kept].join(", ")}; reading ${added.map((t) => t.code).join(", ") || "no tenant"} in full (new, changed or not yet accepted) and dropped ${dropped.join(", ") || "none"}.`,
+            );
+        }
       } else if (history.previousCursor) {
         warnings.push(
           "Previous IIS census is incompatible or incomplete; starting a full census.",
@@ -75,7 +85,7 @@ export function resumeUrgiisCensus(
               startedAt: now,
               runKind: urgiisRunKind(census, tenants, now),
               asOf: now,
-              statePath,
+              statePath: seed?.path ?? null,
               stateHash: census.tenants.length
                 ? urgiisFingerprint(census)
                 : null,
@@ -85,7 +95,12 @@ export function resumeUrgiisCensus(
         catch: (cause) => urgiisError("begin census", cause),
       });
     } else if (cursor.stateHash) {
-      census = yield* load(cursor.statePath ?? "", cursor.stateHash);
+      census = yield* load(cursor.statePath ?? "", (input) => {
+        const state = UrgiisCensus.parse(input, tenants, now);
+        if (urgiisFingerprint(state) !== cursor.stateHash)
+          throw new Error("IIS census checksum changed");
+        return state;
+      });
     }
     if (cursor.asOf !== null && now < cursor.asOf)
       return yield* Effect.fail(
@@ -94,6 +109,6 @@ export function resumeUrgiisCensus(
           "Run time moved backwards; restart this run",
         ),
       );
-    return { cursor, census, warnings };
+    return { cursor, census, seed, narrowed, warnings };
   });
 }

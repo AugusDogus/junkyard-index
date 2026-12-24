@@ -53,16 +53,34 @@ the nine remaining yards, so nothing on the site changes. The nine remaining
 contracts are unchanged, and URG stayed fully native until Ace moved to
 browsers (below).
 
-The tenant list is part of the URG cursor scope (`urgiisFingerprint(tenants)`),
-which the crawl, validation and reconciliation stages all check when they parse
-the run's cursor. Deploy a tenant change only while no `urgiis` run is active
-(`ingestion_run.active_slot = 1`): a run past its crawl still re-parses its
-terminal cursor in validation and reconciliation and would fail on the new
-scope. The previous accepted cursor also has the old scope, so the first run
-after the deploy starts a full cold census of the nine tenants (4,531 requests
-in the saved-evidence scenario, about 20 hours at the 15.7 seconds per request
-observed in production, inside the three-day cold deadline). Published URG
-inventory stays in place until that census is accepted.
+The tenant list is part of a running URG cursor's scope
+(`urgiisFingerprint(tenants)`), which the crawl, validation and reconciliation
+stages all check when they parse the run's cursor. Deploy a tenant change only
+while no `urgiis` run is active (`ingestion_run.active_slot = 1`): a run past
+its crawl still re-parses its terminal cursor in validation and reconciliation
+and would fail on the new scope. At the time of this cut the accepted census was
+discarded with the scope, so the first run read all nine tenants in full (4,531
+requests in the saved-evidence scenario). Later changes keep it, as follows.
+
+## Changing the tenant list
+
+Every tenant's entry in the accepted census carries its own qualification
+fingerprint, so a new run seeds each tenant separately (`UrgiisCensus.seed`):
+
+- An unchanged tenant keeps its evidence, whatever else was added, removed or
+  reordered.
+- A new tenant, or one whose qualification changed, is read in full.
+- A removed tenant's evidence is dropped. The first checkpoint stores the
+  narrowed census.
+
+The run reports which tenants it kept, read in full and dropped. A run with a
+tenant to read in full is a recovery run: it has three days, and the kept
+tenants carry only evidence under four days old, so they reread somewhat more
+than on an ordinary day. Removing a tenant leaves the run incremental. A cursor
+or census that fails its checksum, or an invalid kept entry, still starts a full
+census of every tenant, as does a new census contract version. The census
+format did not change, so a census accepted before this rule seeds the same way.
+Snapshot cleanup keeps the published census Blob after the list changes.
 
 ## Browser tenants
 
@@ -191,7 +209,7 @@ Seller-attributed tenants (Lentini) reuse a donor's seller detail while the dono
 
 Cursors are version 2 and remain bounded at 16 MiB. They contain only the current tenant’s graph, completed prefix, freshness metadata, and a private census Blob pointer/checksum. Accepted census evidence uses the existing `IngestionSnapshotStore.checkpointState` protocol. The repository installs its pointer atomically with the guarded checkpoint, and deletes losing staged writes. Census Blobs are written once per validated tenant, rather than for every unchanged page. Cleanup retains only the newest published terminal census Blob; the preceding one becomes collectible after a newer publication. Active checkpoints retain their normal snapshot lifecycle. No Node built-ins enter Workflow imports.
 
-Missing, corrupt or incompatible previous history starts a full census. Corrupt active state fails instead of mixing a partial run with a cold restart. Qualification changes and the census contract version invalidate reuse. New traversal or carry semantics, or admission that needs evidence older entries lack or that an accepted census could fail, must bump that contract. An admission rule that only re-judges stored cards from fields they already carry, and that every accepted census still passes, applies to carried evidence as it does to fresh reads and needs no bump. Contract v4 invalidates earlier census interpretations. Active cursors validate pending retries and structurally broken routes explicitly; pending empties cannot reach closing or acceptance. Offline and count-only runners pass the returned in-memory `checkpointState` into their next chunk; they never read production history.
+Missing, corrupt or incompatible previous history starts a full census. Corrupt active state fails instead of mixing a partial run with a cold restart. A tenant's qualification change invalidates that tenant's evidence, and a new census contract version invalidates all of it. New traversal or carry semantics, or admission that needs evidence older entries lack or that an accepted census could fail, must bump that contract. An admission rule that only re-judges stored cards from fields they already carry, and that every accepted census still passes, applies to carried evidence as it does to fresh reads and needs no bump. Contract v4 invalidates earlier census interpretations. Active cursors validate pending retries and structurally broken routes explicitly; pending empties cannot reach closing or acceptance. Offline and count-only runners pass the returned in-memory `checkpointState` into their next chunk; they never read production history.
 
 ### Arrivals under another make spelling
 

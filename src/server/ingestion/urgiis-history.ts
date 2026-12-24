@@ -26,8 +26,9 @@ export async function urgiisPublishedStatePath(
 ): Promise<string | null> {
   const previous = await loadUrgiisPublishedCursor(database);
   try {
-    const cursor = UrgiisCursor.parse(previous);
-    return cursor.phase === "complete" ? cursor.statePath : null;
+    // Whatever tenants it crawled: after the tenant list changes, this census
+    // still seeds the unchanged ones.
+    return UrgiisCursor.acceptedCensus(previous)?.path ?? null;
   } catch {
     return null;
   }

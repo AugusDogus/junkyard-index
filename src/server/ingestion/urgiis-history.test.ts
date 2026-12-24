@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import { drizzle } from "drizzle-orm/libsql";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 import { UrgiisCursor } from "./urgiis-cursor";
-import { loadUrgiisPublishedCursor } from "./urgiis-history";
+import {
+  loadUrgiisPublishedCursor,
+  urgiisPublishedStatePath,
+} from "./urgiis-history";
 import { createDurableIngestionRepository } from "./durable-ingestion-repository";
 import {
   createTestClient,
@@ -10,23 +13,26 @@ import {
 } from "./durable-ingestion-test-fixtures";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 
-const terminal = (statePath: string) =>
-  UrgiisCursor.checkpoint({
-    source: "urgiis",
-    version: 2,
-    scope: UrgiisCursor.initial(URGIIS_TENANTS).scope,
-    startedAt: 1,
-    asOf: 1,
-    statePath,
-    stateHash: "offline-census",
-    requests: 0,
-    bytes: 0,
-    phase: "complete",
-    completed: URGIIS_TENANTS.map((t) => ({
-      code: t.code,
-      accepted: t.minimumInventory,
-    })),
-  });
+const terminal = (statePath: string, tenants = URGIIS_TENANTS) =>
+  UrgiisCursor.checkpoint(
+    {
+      source: "urgiis",
+      version: 2,
+      scope: UrgiisCursor.initial(tenants).scope,
+      startedAt: 1,
+      asOf: 1,
+      statePath,
+      stateHash: "offline-census",
+      requests: 0,
+      bytes: 0,
+      phase: "complete",
+      completed: tenants.map((t) => ({
+        code: t.code,
+        accepted: t.minimumInventory,
+      })),
+    },
+    tenants,
+  );
 
 test("only accepted published census seeds history; cleanup retains its Blob until the next publication", async () => {
   const { client } = createTestClient();
@@ -102,6 +108,20 @@ test("only accepted published census seeds history; cleanup retains its Blob unt
       sql: "insert into ingestion_source_run (id, run_id, source, status, acceptance_status, next_cursor, snapshot_chunks, started_at) values ('next', 'next', 'urgiis', 'success', 'accepted', ?, ?, 1)",
       args: [UrgiisCursor.serialize(terminal(next)), JSON.stringify([next])],
     });
+    await repository.cleanupStaleSnapshots();
+    expect(store.pathnames()).toEqual([next]);
+    // A census published under another tenant list still seeds its unchanged
+    // tenants, so cleanup keeps its Blob.
+    await client.execute({
+      sql: "update ingestion_source_run set next_cursor = ? where id = 'next'",
+      args: [
+        UrgiisCursor.serialize(
+          terminal(next, URGIIS_TENANTS.slice(1)),
+          URGIIS_TENANTS.slice(1),
+        ),
+      ],
+    });
+    expect(await urgiisPublishedStatePath(database)).toBe(next);
     await repository.cleanupStaleSnapshots();
     expect(store.pathnames()).toEqual([next]);
     await client.execute(
