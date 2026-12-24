@@ -39,9 +39,32 @@ const knownFailure = Schema.decodeUnknownOption(
   }),
 );
 
+// Why a SQL operation failed: Effect's reason name and the driver's error code (a
+// SQLSTATE such as 57014, or a name such as CONNECT_TIMEOUT). Both are fixed
+// identifiers; a value of any other shape is left out.
+const sqlFailureReason = Schema.decodeUnknownOption(
+  Schema.Struct({
+    _tag: Schema.Literal("SqlError"),
+    reason: Schema.Struct({
+      _tag: Schema.String.check(Schema.isPattern(/^[A-Za-z]{1,40}$/u)),
+    }),
+  }),
+);
+
+const sqlFailureCode = Schema.decodeUnknownOption(
+  Schema.Struct({
+    _tag: Schema.Literal("SqlError"),
+    reason: Schema.Struct({
+      cause: Schema.Struct({
+        code: Schema.String.check(Schema.isPattern(/^[A-Z0-9_]{5,40}$/u)),
+      }),
+    }),
+  }),
+);
+
 class ExportFailed extends Schema.TaggedError<ExportFailed>()("SentryExportFailed", {}) {}
 
-// Only a boundary name and the failure class cross the transport. DB diagnostics,
+// Only a boundary name, the failure class and SQL failure identifiers cross the transport. DB diagnostics,
 // OAuth parameters, cookies, query text and URLs can all occur in a thrown value.
 export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unknown>) =>
   Effect.gen(function* () {
@@ -54,7 +77,10 @@ export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unkno
       settings.value,
     );
 
-    const failure = knownFailure(Cause.squash(cause));
+    const error = Cause.squash(cause);
+    const failure = knownFailure(error);
+    const sqlReason = sqlFailureReason(error);
+    const sqlCode = sqlFailureCode(error);
 
     const kind = Option.isSome(failure)
       ? failure.value._tag
@@ -106,7 +132,11 @@ export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unkno
       {
         level: "error",
         fingerprint: [operation, kind],
-        tags: { operation },
+        tags: {
+          operation,
+          ...(Option.isSome(sqlReason) ? { sql_reason: sqlReason.value.reason._tag } : undefined),
+          ...(Option.isSome(sqlCode) ? { sql_code: sqlCode.value.reason.cause.code } : undefined),
+        },
         exception: { values: [{ type: kind, value: operation + " failed" }] },
       },
       undefined,
