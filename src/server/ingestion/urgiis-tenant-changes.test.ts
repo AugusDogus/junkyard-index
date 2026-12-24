@@ -130,9 +130,24 @@ describe("a captured census for a new tenant", () => {
     expect(result.models).toHaveLength(12);
   });
 
-  test("is ignored once the tenant has an accepted census", async () => {
+  test("replaces an older accepted entry and never a newer one", async () => {
+    // A blocked first run saves its seed in the accepted census, so a later
+    // capture has to win over it. Every page of a capture is dated at its start.
+    const later = await captured(beta, start + 3 * DAY);
+    const newer = await seeded(later, beta, start + 3 * DAY + 3600_000);
+    expect(newer.models.some((url) => url.startsWith(beta.origin))).toBe(false);
+    expect(newer.warnings.join(" ")).toContain(
+      "beta starts from its captured census",
+    );
+    const older = await seeded(await captured(beta, start - DAY), beta);
+    expect(older.models).toEqual([]);
+    expect(older.warnings.join(" ")).not.toContain("captured census");
+  });
+
+  test("a refused capture leaves the accepted entry in use", async () => {
     const result = await seeded({ state: null, stateHash: "unused" }, beta);
-    expect(result.warnings.join(" ")).not.toContain("captured census");
+    expect(result.models).toEqual([]);
+    expect(result.warnings.join(" ")).toContain("keeping its accepted census");
   });
 });
 
@@ -215,6 +230,17 @@ describe("a changed tenant list", () => {
     const unmatched = await crawl([gamma]);
     expect(unmatched.cursor.runKind).toBe("cold");
     expect(unmatched.requests(gamma)).toHaveLength(FIXTURE_CENSUS_REQUESTS);
+  });
+
+  test("an unfinished run's census never seeds another run", () => {
+    const { cursor } = inFlight;
+    expect(cursor.stateHash).toBeTruthy();
+    expect(cursor.statePath).toBeTruthy();
+    expect(UrgiisCursor.acceptedCensus(cursor)).toBeNull();
+    expect(UrgiisCursor.acceptedCensus(savedCensus.cursor)).toEqual({
+      path: savedCensus.cursor.statePath,
+      stateHash: savedCensus.cursor.stateHash,
+    });
   });
 
   test("an unfinished run of the previous code continues where it stopped", async () => {
