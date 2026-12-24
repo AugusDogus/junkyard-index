@@ -7,6 +7,7 @@ import {
   UrgiisStreamResult,
   boundary,
   crawlUrgiisTenants,
+  urgiisTenantSnapshot,
   urgiisChunkTimeout,
   type UrgiisOptions,
 } from "./urgiis-connector";
@@ -21,21 +22,31 @@ import { urgiisFingerprint } from "./urgiis-traversal";
 
 export type UrgiisRunResult = UrgiisStreamResult<UrgiisRunCursor>;
 
-/** The Worker gives a chunk four minutes and drops one that runs longer, with
- * every tenant's pages. A tenant starts another page only this early in the
- * chunk, and each page, retries included, ends by the second limit. */
-const LAST_PAGE_START_MS = 90_000;
-const LAST_PAGE_END_MS = 205_000;
+/** The Worker drops a chunk four minutes after sending it, with every tenant's
+ * pages, and that includes loading the checkpoint before the first page and
+ * saving it after the last. Measured from the request's arrival, a tenant starts
+ * another page only before the first limit, and each page, retries included,
+ * ends by the second. The minute left covers the save and, on a first chunk, the
+ * container's start (docs/runbooks/urgiis-ingestion.md, "Yards in parallel"). */
+export const URGIIS_LAST_PAGE_START_MS = 90_000;
+export const URGIIS_LAST_PAGE_END_MS = 180_000;
 
 /**
  * One chunk of a run over every tenant. Its active tenants each crawl one
  * `crawlUrgiisTenants` chunk side by side, `maxPages` pages each, and their
  * results merge into one checkpoint. A tenant that is blocked, cooling down or
- * without a host turn never holds back another. At most one tenant is
- * accepted per chunk, so a chunk's inventory stays as small as in a serial run.
+ * without a host turn never holds back another. A chunk then hands over at most
+ * one finished tenant's inventory, the next in tenant order, rebuilt from its
+ * accepted evidence.
  */
-export function streamUrgiisRun<E, R>(options: UrgiisOptions<E, R>) {
+export function streamUrgiisRun<E, R>(
+  options: UrgiisOptions<E, R> & {
+    /** When this chunk's request arrived, in epoch ms. Defaults to now. */
+    requestedAt?: number;
+  },
+) {
   return Effect.gen(function* () {
+    const requestedAt = options.requestedAt ?? (yield* Clock.currentTimeMillis);
     const tenants = options.tenants ?? URGIIS_TENANTS;
     const budget = options.maxPages ?? 3;
     if (!Number.isSafeInteger(budget) || budget < 1 || budget > 3)
@@ -59,9 +70,14 @@ export function streamUrgiisRun<E, R>(options: UrgiisOptions<E, R>) {
     );
     const { begun } = resumed;
     const run = begun ? { ...cursor, ...begun } : cursor;
+    const reading = UrgiisTenant.active(
+      tenants,
+      run.completed.map((c) => c.code),
+    );
     if (
-      run.requests >= URGIIS_MAX_REQUESTS ||
-      run.bytes > 8 * 1024 * 1024 * 1024 - 4 * 1024 * 1024
+      reading.length &&
+      (run.requests >= URGIIS_MAX_REQUESTS ||
+        run.bytes > 8 * 1024 * 1024 * 1024 - 4 * 1024 * 1024)
     )
       return yield* Effect.fail(
         urgiisError(
@@ -69,7 +85,6 @@ export function streamUrgiisRun<E, R>(options: UrgiisOptions<E, R>) {
           "Native graph incomplete at request/body limit",
         ),
       );
-    const chunkStartedAt = yield* Clock.currentTimeMillis;
     /** `options.readPage` for one tenant, within the chunk's page limits. A
      * page that would start or end too late moves to the next chunk, where it
      * goes first. A first page that ends too late is a failed read, which the
@@ -78,16 +93,19 @@ export function streamUrgiisRun<E, R>(options: UrgiisOptions<E, R>) {
       let pages = 0;
       return (url, tenant) =>
         Effect.gen(function* () {
-          const elapsed = (yield* Clock.currentTimeMillis) - chunkStartedAt;
+          const elapsed = (yield* Clock.currentTimeMillis) - requestedAt;
           const first = pages++ === 0;
           const nextChunk = Effect.flip(
             ProviderChunkClock.deferred(tenant.origin, "allowance"),
           );
-          if (!first && elapsed > LAST_PAGE_START_MS) return yield* nextChunk;
+          if (!first && elapsed > URGIIS_LAST_PAGE_START_MS)
+            return yield* nextChunk;
           const read = yield* options
             .readPage(url, tenant)
             .pipe(
-              Effect.timeoutOption(Math.max(0, LAST_PAGE_END_MS - elapsed)),
+              Effect.timeoutOption(
+                Math.max(0, URGIIS_LAST_PAGE_END_MS - elapsed),
+              ),
             );
           if (Option.isSome(read)) return read.value;
           if (!first) return yield* nextChunk;
@@ -103,17 +121,8 @@ export function streamUrgiisRun<E, R>(options: UrgiisOptions<E, R>) {
       version: 1,
       tenants: resumed.census.tenants.filter((t) => t.code === tenant.code),
     });
-    let accepted = false;
-    const mayAccept = () => {
-      if (accepted) return false;
-      accepted = true;
-      return true;
-    };
     const crawled = yield* Effect.forEach(
-      UrgiisTenant.active(
-        tenants,
-        run.completed.map((c) => c.code),
-      ),
+      reading,
       (tenant) =>
         Effect.gen(function* () {
           const start =
@@ -128,7 +137,9 @@ export function streamUrgiisRun<E, R>(options: UrgiisOptions<E, R>) {
             {
               ...options,
               tenants: [tenant],
-              mayAccept,
+              // Handed over below, in tenant order.
+              onBatch: () => Effect.void,
+              onYards: undefined,
               readPage: pageReader(),
               boundedPages: true,
             },
@@ -154,8 +165,17 @@ export function streamUrgiisRun<E, R>(options: UrgiisOptions<E, R>) {
     );
     const results = crawled.flatMap(({ result }) => result ?? []);
     const [deferral] = crawled.flatMap((c) => c.deferral ?? []);
-    // Nothing advanced, so the whole chunk waits and retries this cursor.
-    if (!results.length && deferral) return yield* Effect.fail(deferral);
+    const finishedNext = (
+      done: UrgiisRunCursor["completed"],
+      emitted: number,
+    ) => done.find((c) => c.code === tenants[emitted]?.code);
+    // Nothing can advance, so the whole chunk waits and retries this cursor.
+    if (
+      !results.length &&
+      deferral &&
+      !finishedNext(run.completed, run.emitted)
+    )
+      return yield* Effect.fail(deferral);
 
     const total = UrgiisStreamResult.empty<UrgiisRunCursor>(cursor, "paused");
     total.warnings.push(
@@ -167,21 +187,12 @@ export function streamUrgiisRun<E, R>(options: UrgiisOptions<E, R>) {
     let census = resumed.census;
     let stateChanged = resumed.changed;
     for (const result of results) {
-      total.count += result.count;
       total.pagesProcessed += result.pagesProcessed;
       // Every tenant reports the run's own deadline.
       total.errors.push(
         ...result.errors.filter((error) => !total.errors.includes(error)),
       );
       total.warnings.push(...result.warnings);
-      total.observedVins.push(...result.observedVins);
-      for (const k of [
-        "recordsProcessed",
-        "recordsExcluded",
-        "recordsRejected",
-        "duplicateVehicles",
-      ] as const)
-        total.accounting[k] += result.accounting[k];
       if (!result.checkpointState) continue;
       const updated = result.checkpointState.tenants;
       census = {
@@ -202,12 +213,45 @@ export function streamUrgiisRun<E, R>(options: UrgiisOptions<E, R>) {
       ...run.completed,
       ...crawled.flatMap(({ cursor: own }) => own.completed),
     ];
-    // The run sleeps only when no tenant could read: every active one is
-    // cooling down and no finished one frees a place.
+    const failed = results.some((result) => result.status === "failed");
+    let emitted = run.emitted;
+    let handedOver = false;
+    while (!failed) {
+      const tenant = tenants[emitted];
+      const verdict = finishedNext(completed, emitted);
+      if (!tenant || !verdict) break;
+      if ("accepted" in verdict) {
+        if (handedOver) break;
+        const entries = census.tenants.find(
+          (t) => t.code === tenant.code,
+        )?.entries;
+        const snapshot = yield* boundary("hand over " + tenant.code, () => {
+          if (!entries) throw new Error("Its accepted census is missing");
+          const snapshot = urgiisTenantSnapshot(tenant, entries);
+          if (snapshot.vehicles.length !== verdict.accepted)
+            throw new Error("Its accepted census no longer matches its count");
+          return snapshot;
+        });
+        if (options.onYards)
+          yield* options.onYards(
+            UrgiisTenant.yards(tenant).map((y) => ({ ...y })),
+          );
+        yield* options.onBatch(snapshot.vehicles.map((v) => ({ ...v })));
+        total.count = snapshot.vehicles.length;
+        total.accounting = { ...snapshot.accounting };
+        total.observedVins.push(...snapshot.observedVins);
+        handedOver = true;
+      }
+      emitted++;
+    }
+    // The run sleeps only when it has nothing to do: every active tenant is
+    // cooling down, no finished one frees a place and none waits to be handed
+    // over.
     const waits = active.flatMap(({ cursor: own }) =>
       own.retryAt !== undefined && own.retryAt > wallNow ? [own.retryAt] : [],
     );
     const idle =
+      !finishedNext(completed, emitted) &&
       waits.length > 0 &&
       waits.length ===
         UrgiisTenant.active(
@@ -228,6 +272,7 @@ export function streamUrgiisRun<E, R>(options: UrgiisOptions<E, R>) {
           requests: spent("requests"),
           bytes: spent("bytes"),
           completed,
+          emitted,
           active,
         },
         tenants,
@@ -236,7 +281,7 @@ export function streamUrgiisRun<E, R>(options: UrgiisOptions<E, R>) {
     return {
       ...total,
       cursor: next,
-      status: results.some((result) => result.status === "failed")
+      status: failed
         ? "failed"
         : next.phase === "complete"
           ? "complete"

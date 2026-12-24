@@ -71,8 +71,19 @@ const document = (body: string) =>
 const link = (path: string, label: string, count: number) =>
   `<a href="${path}">${label}<span class="badge">${count}</span></a>`;
 
-/** The page a fixture yard serves at `url`. */
-export function fixturePage(url: string, tenant: UrgiisTenant): string {
+export interface FixtureCard {
+  tenant: UrgiisTenant;
+  /** Which of the tenant's VINs. */
+  vin: number;
+  stock: string;
+}
+/** The page a fixture yard serves at `url`. `extra` cards follow its own car
+ * on the first model page. */
+export function fixturePage(
+  url: string,
+  tenant: UrgiisTenant,
+  extra: readonly FixtureCard[] = [],
+): string {
   const path = new URL(url).pathname;
   if (path === "/") return document("");
   if (path === "/parts/makes/")
@@ -88,10 +99,14 @@ export function fixturePage(url: string, tenant: UrgiisTenant): string {
   const index = MODELS.findIndex((m) => path === `/parts/ACURA/${m}/`);
   const model = MODELS[index];
   if (!model) throw new Error("Unexpected fixture request " + url);
-  const stock = `S${index}`;
-  return document(
-    `<div class="card-deck"><div class="card-price"><div class="card-img"><img src="https://da8h1v3w8q6n5.cloudfront.net/aa01/images/${stock}/a.jpg"></div><div class="car-details"><b>Stock:</b>${stock}<br><b>Year:</b>2016<br><b>Make/Model:</b>ACURA ${model}<br><b>VIN:</b>${vin(tenant, index)}<br></div><a href="/parts/ACURA/${model}/${stock}/2016">See Parts</a></div></div>`,
+  const cards = [
+    { tenant, vin: index, stock: `S${index}` },
+    ...(index === 0 ? extra : []),
+  ].map(
+    ({ tenant: owner, vin: car, stock }) =>
+      `<div class="card-price"><div class="card-img"><img src="https://da8h1v3w8q6n5.cloudfront.net/aa01/images/${stock}/a.jpg"></div><div class="car-details"><b>Stock:</b>${stock}<br><b>Year:</b>2016<br><b>Make/Model:</b>ACURA ${model}<br><b>VIN:</b>${vin(owner, car)}<br></div><a href="/parts/ACURA/${model}/${stock}/2016">See Parts</a></div>`,
   );
+  return document(`<div class="card-deck">${cards.join("")}</div>`);
 }
 
 /** Runs a whole census through serialized checkpoints and stored state. */

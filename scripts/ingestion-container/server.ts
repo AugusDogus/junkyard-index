@@ -174,6 +174,7 @@ export async function handleChunkRequest(
   payload: ChunkRequestPayload,
   fetcher?: typeof fetchDurableSourceChunk,
   snapshotStore?: IngestionSnapshotStore,
+  requestedAt = Date.now(),
 ) {
   const { source } = payload;
   const definition = DURABLE_SOURCE_DEFINITIONS[source];
@@ -199,6 +200,7 @@ export async function handleChunkRequest(
       undefined,
       undefined,
       payload.previousCursor ?? null,
+      requestedAt,
     );
   } catch (cause) {
     const deferral = ProviderChunkClock.deferralOf(cause);
@@ -377,6 +379,8 @@ export function createIngestionContainerHandler(options?: {
   }
 
   return async function fetch(request: Request): Promise<Response> {
+    // Before the body is read: the Worker is already counting.
+    const requestedAt = Date.now();
     idleTracker?.onRequestStart();
     try {
       const url = new URL(request.url);
@@ -486,6 +490,7 @@ export function createIngestionContainerHandler(options?: {
             },
             fetcher,
             snapshotStore,
+            requestedAt,
           );
 
           if (result.vehicles.length <= maxVehiclesPerResponse) {

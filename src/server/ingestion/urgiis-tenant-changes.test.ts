@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import { UrgiisCensus, URGIIS_DAY_MS as DAY } from "./urgiis-census";
+import { UrgiisCursor } from "./urgiis-cursor";
 import { UrgiisRunCursor } from "./urgiis-run-cursor";
 import {
   crawlFixtures,

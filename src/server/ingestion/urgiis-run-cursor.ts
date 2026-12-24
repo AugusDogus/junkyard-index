@@ -16,7 +16,9 @@ export const URGIIS_CHUNK_PAGES = 3;
  * The checkpoint of a run that crawls several tenants at once. Each active
  * tenant has its own `UrgiisCursor` over that tenant alone, so one tenant's
  * frontier, failed reads and cooldown never touch another's. `completed` is in
- * tenant order. Once every tenant is done the checkpoint is the same terminal
+ * tenant order. Tenants finish in any order, but their inventory is handed over
+ * in tenant order (`emitted`), so a car two yards list always goes to the first,
+ * as in a serial run. Once every tenant is handed over the checkpoint is the same terminal
  * `UrgiisCursor` a serial run ends with, which history, validation and older
  * deployments already read.
  */
@@ -25,6 +27,8 @@ const crawlingSchema = z
     ...urgiisCursorBase,
     version: z.literal(3),
     phase: z.literal("crawling"),
+    // Leading tenants, in list order, whose inventory the run has handed over.
+    emitted: z.number().int().min(0),
     active: z
       .array(z.object({ code: z.string(), cursor: z.unknown() }).strict())
       .max(URGIIS_ACTIVE_TENANTS),
@@ -62,7 +66,6 @@ function crawling(
   const ordered = tenants.filter((t) => done.includes(t.code));
   if (
     ordered.length !== done.length ||
-    ordered.length === tenants.length ||
     parsed.completed.some((c, i) => {
       const tenant = ordered[i];
       return (
@@ -72,6 +75,11 @@ function crawling(
     })
   )
     throw new Error("IIS completed tenants or qualified floors changed");
+  if (
+    parsed.emitted >= tenants.length ||
+    tenants.slice(0, parsed.emitted).some((t) => !done.includes(t.code))
+  )
+    throw new Error("IIS checkpoint handed over an unfinished tenant");
   const eligible = UrgiisTenant.active(tenants, done);
   const active = parsed.active.map(({ code, cursor }) => {
     const tenant = eligible.find((t) => t.code === code);
@@ -143,6 +151,8 @@ function fromSerial(
       bytes,
       completed,
       phase: "crawling",
+      // A serial run hands a tenant over as it finishes.
+      emitted: completed.length,
       active:
         startedAt === null
           ? []
@@ -204,14 +214,14 @@ export const UrgiisRunCursor = {
         );
   },
   /** The checkpoint for `state`: crawling, or terminal once every tenant is
-   * done. */
+   * handed over. */
   checkpoint(
     state: Omit<CrawlingState, "source" | "version" | "scope" | "phase"> & {
       checksum?: string;
     },
     tenants: readonly UrgiisTenant[],
   ): UrgiisRunCursor {
-    const { active, checksum: _checksum, ...rest } = state;
+    const { active, emitted, checksum: _checksum, ...rest } = state;
     void _checksum;
     const base = {
       ...rest,
@@ -221,9 +231,9 @@ export const UrgiisRunCursor = {
         (t) => rest.completed.find((c) => c.code === t.code) ?? [],
       ),
     };
-    if (base.completed.length < tenants.length)
+    if (emitted < tenants.length)
       return crawling(
-        { ...base, version: 3, phase: "crawling", active },
+        { ...base, version: 3, phase: "crawling", emitted, active },
         tenants,
       );
     const terminal = UrgiisCursor.checkpoint(

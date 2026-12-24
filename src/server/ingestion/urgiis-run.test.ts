@@ -3,7 +3,7 @@ import { Effect, Fiber, TestClock, TestContext } from "effect";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import { ProviderTurnDeferred } from "./provider-chunk-clock";
 import { readUrgiisPage, type UrgiisError } from "./urgiis-client";
-import { UrgiisCursor } from "./urgiis-cursor";
+import { UrgiisCursor, URGIIS_MAX_REQUESTS } from "./urgiis-cursor";
 import { streamUrgiisRun } from "./urgiis-run";
 import { UrgiisRunCursor } from "./urgiis-run-cursor";
 import type { UrgiisTenant } from "./urgiis-tenant";
@@ -57,10 +57,8 @@ describe("a run over several tenants", () => {
       onChunk: (chunk, before) => {
         active.push(activeCodes(chunk.cursor));
         // One tenant's cars per chunk, as in a serial run.
-        const finished = UrgiisRunCursor.finished(before, chunk.cursor);
-        expect(finished.length).toBeLessThanOrEqual(1);
-        expect(chunk.count).toBe(finished.length * 4);
-        accepted += finished.length;
+        expect([0, 4]).toContain(chunk.count);
+        accepted += UrgiisRunCursor.finished(before, chunk.cursor).length;
       },
     });
     expect(most).toBe(3);
@@ -71,6 +69,10 @@ describe("a run over several tenants", () => {
     );
     expect(result.reads).toHaveLength(tenants.length * FIXTURE_CENSUS_REQUESTS);
     expect(result.cursor.requests).toBe(result.reads.length);
+    // Handed over in tenant order, though tenants finish side by side.
+    expect([...new Set(result.vehicles.map((v) => v.locationCode))]).toEqual(
+      tenants.map((t) => t.yard.code),
+    );
     // The same cars and requests as each tenant crawled alone.
     for (const tenant of tenants) {
       const alone = await crawl({ tenants: [tenant] });
@@ -109,6 +111,169 @@ describe("a run over several tenants", () => {
       expect(resumed.cursor.completed).toEqual(whole.cursor.completed);
       expect(resumed.cursor.stateHash).toBe(whole.cursor.stateHash);
     }
+  });
+
+  test("a car two yards list goes to the first in tenant order, whichever finishes first", async () => {
+    const [alpha, beta] = tenants;
+    if (!alpha || !beta) throw new Error("Missing fixture yards");
+    for (const slow of ["alpha", "beta"]) {
+      let chunk = 0;
+      const finished: string[] = [];
+      const result = await crawl({
+        readPage: (url, tenant) =>
+          tenant.code === slow && chunk < 8
+            ? Effect.fail(
+                new ProviderTurnDeferred({
+                  host: slow,
+                  stage: "wait",
+                  elapsedMs: 0,
+                  queuedMs: 0,
+                }),
+              )
+            : Effect.sync(() =>
+                fixturePage(
+                  url,
+                  tenant,
+                  tenant === beta
+                    ? [{ tenant: alpha, vin: 0, stock: "SHARED" }]
+                    : [],
+                ),
+              ),
+        onChunk: (after, before) => {
+          chunk++;
+          finished.push(
+            ...UrgiisRunCursor.finished(before, after.cursor).map(
+              (c) => c.code,
+            ),
+          );
+        },
+      });
+      expect(finished.at(-1)).toBe(slow);
+      // The Worker and the snapshot both keep a VIN's first yard.
+      const owners = new Map<string, string>();
+      for (const car of result.vehicles)
+        if (!owners.has(car.vin)) owners.set(car.vin, car.locationCode);
+      const shared = result.vehicles.filter(
+        (car, i, all) => all.findIndex((c) => c.vin === car.vin) !== i,
+      );
+      expect(shared).toHaveLength(1);
+      expect(owners.get(shared[0]?.vin ?? "")).toBe("alpha");
+    }
+  });
+
+  test("hands over every tenant's rejected, duplicate and observed counts", async () => {
+    // Ten more good cars, one listed twice, and one VIN on two stocks, which
+    // rejects both cards but still shows that VIN is there.
+    const extra = (tenant: UrgiisTenant) => [
+      ...Array.from({ length: 20 }, (_, i) => ({
+        tenant,
+        vin: 10 + i,
+        stock: `E${i}`,
+      })),
+      { tenant, vin: 10, stock: "E0" },
+      { tenant, vin: 40, stock: "X1" },
+      { tenant, vin: 40, stock: "X2" },
+    ];
+    const readPage = (url: string, tenant: UrgiisTenant) =>
+      Effect.sync(() => fixturePage(url, tenant, extra(tenant)));
+    const totals = async (list: readonly UrgiisTenant[]) => {
+      const sum = { count: 0, processed: 0, rejected: 0, duplicates: 0 };
+      const observed: string[] = [];
+      await crawl({
+        tenants: list,
+        readPage,
+        onChunk: ({ count, accounting, observedVins }) => {
+          sum.count += count;
+          sum.processed += accounting.recordsProcessed;
+          sum.rejected += accounting.recordsRejected;
+          sum.duplicates += accounting.duplicateVehicles;
+          observed.push(...observedVins);
+        },
+      });
+      return { ...sum, observed };
+    };
+    const one = await totals(tenants.slice(0, 1));
+    expect(one).toMatchObject({
+      count: 24,
+      processed: 27,
+      rejected: 2,
+      duplicates: 1,
+    });
+    expect(one.observed).toHaveLength(1);
+    const all = await totals(tenants);
+    expect(all).toMatchObject({
+      count: 24 * 5,
+      processed: 27 * 5,
+      rejected: 2 * 5,
+      duplicates: 5,
+    });
+    expect(new Set(all.observed).size).toBe(5);
+  });
+
+  test("the run's own deadline fails the chunk once, without handing anything over", async () => {
+    let handedOver = 0;
+    const result = await Effect.runPromise(
+      streamUrgiisRun({
+        tenants,
+        now: now + 4 * 24 * 3600_000,
+        startCursor: await (async () => {
+          const { cursor } = await Effect.runPromise(
+            streamUrgiisRun({
+              tenants,
+              now,
+              readPage: page,
+              onBatch: () => Effect.void,
+            }),
+          );
+          return cursor;
+        })(),
+        readPage: () => Effect.die("No page may be read"),
+        onBatch: () => Effect.sync(() => void handedOver++),
+      }),
+    );
+    expect(result.status).toBe("failed");
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain("deadline");
+    expect(handedOver).toBe(0);
+  });
+
+  test("a run out of requests stops before reading, not before handing over", async () => {
+    const spent = (completed: { code: string; blocked: string }[]) => {
+      const initial = UrgiisRunCursor.initial(tenants);
+      if (initial.phase === "complete") throw new Error("Expected a crawl");
+      return UrgiisRunCursor.checkpoint(
+        {
+          ...initial,
+          startedAt: now,
+          asOf: now,
+          runKind: "cold",
+          requests: URGIIS_MAX_REQUESTS,
+          completed,
+        },
+        tenants,
+      );
+    };
+    const run = (startCursor: UrgiisRunCursor) =>
+      Effect.runPromise(
+        Effect.either(
+          streamUrgiisRun({
+            tenants,
+            now,
+            startCursor,
+            readPage: () => Effect.die("No page may be read"),
+            onBatch: () => Effect.void,
+          }),
+        ),
+      );
+    const refusedRun = await run(spent([]));
+    expect(refusedRun._tag === "Left" && String(refusedRun.left)).toBeTruthy();
+    expect(JSON.stringify(refusedRun)).toContain("whole-run budget");
+    const finishing = await run(
+      spent(tenants.map((t) => ({ code: t.code, blocked: "fixture" }))),
+    );
+    expect(finishing._tag === "Right" && finishing.right.status).toBe(
+      "complete",
+    );
   });
 
   test("ends in the terminal cursor a serial run ends with", async () => {
@@ -176,6 +341,37 @@ describe("a run over several tenants", () => {
     expect(cursor.retryAt).toBe(now + 3600_000);
   });
 
+  test("does not sleep on a cooldown while a finished tenant waits to be handed over", async () => {
+    const three = tenants.slice(0, 3);
+    const sleeps: [number, boolean][] = [];
+    let cursor = UrgiisRunCursor.initial(three);
+    let state: unknown;
+    while (cursor.phase !== "complete" && cursor.retryAt === undefined) {
+      const result = await Effect.runPromise(
+        streamUrgiisRun({
+          tenants: three,
+          startCursor: cursor,
+          censusState: state,
+          now,
+          readPage: (url, tenant) =>
+            tenant.code === "gamma"
+              ? Effect.fail(refused(3600_000))
+              : page(url, tenant),
+          onBatch: () => Effect.void,
+        }),
+      );
+      state = result.checkpointState ?? state;
+      cursor = result.cursor;
+      if (cursor.phase !== "complete" && cursor.completed.length === 2)
+        sleeps.push([cursor.emitted, cursor.retryAt !== undefined]);
+    }
+    // Alpha and beta finish in one chunk; beta's cars follow in the next.
+    expect(sleeps).toEqual([
+      [1, false],
+      [2, true],
+    ]);
+  });
+
   test("a tenant without a host turn keeps its checkpoint; the chunk defers only when none advanced", async () => {
     const deferral = new ProviderTurnDeferred({
       host: "fixture",
@@ -223,8 +419,8 @@ describe("a run over several tenants", () => {
             onBatch: () => Effect.void,
           }),
         );
-        // Inside the Worker's four minutes.
-        yield* TestClock.adjust("210 seconds");
+        // Leaves a minute of the Worker's four for saving.
+        yield* TestClock.adjust("181 seconds");
         return yield* Fiber.join(chunk);
       }).pipe(Effect.provide(TestContext.TestContext)),
     );
@@ -234,6 +430,38 @@ describe("a run over several tenants", () => {
       failedReads: { url: "https://alpha.example.com/", attempts: 1 },
     });
     expect(beta?.cursor.requests).toBe(3);
+  });
+
+  test("page limits count from the request's arrival, not from the end of loading", async () => {
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* TestClock.adjust("100 seconds");
+        const reads: string[] = [];
+        const chunk = yield* Effect.fork(
+          streamUrgiisRun({
+            tenants,
+            now,
+            // The clock starts at 0: loading took the first 100 seconds.
+            requestedAt: 0,
+            readPage: (url, tenant) => {
+              reads.push(tenant.code);
+              return tenant.code === "alpha" ? Effect.never : page(url, tenant);
+            },
+            onBatch: () => Effect.void,
+          }),
+        );
+        yield* TestClock.adjust("81 seconds");
+        return { chunk: yield* Fiber.join(chunk), reads };
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    const { cursor } = result.chunk;
+    if (cursor.phase === "complete") throw new Error("Unexpected end");
+    // Too late for a second page, and the hung page's failure is kept.
+    expect(result.reads.sort()).toEqual(["alpha", "beta", "gamma"]);
+    expect(cursor.active.map((a) => a.cursor.requests)).toEqual([1, 1, 1]);
+    expect(cursor.active[0]?.cursor).toMatchObject({
+      failedReads: { attempts: 1 },
+    });
   });
 
   test("a later page cut off by the chunk goes first in the next one, without counting as failed", async () => {
@@ -372,6 +600,33 @@ describe("UrgiisRunCursor", () => {
     ).toThrow("out of tenant order");
     expect(() => parse({ ...wire, startedAt: now - 1 })).toThrow(
       "does not belong to this run",
+    );
+    expect(() => parse({ ...wire, runKind: "incremental" })).toThrow(
+      "does not belong to this run",
+    );
+    for (const key of ["requests", "bytes"])
+      expect(() => parse({ ...wire, [key]: 1 })).toThrow(
+        "accounting is inconsistent",
+      );
+    const accepted = (count: number) => ({
+      ...wire,
+      active: [],
+      completed: [{ code: "alpha", accepted: count }],
+    });
+    const floors = tenants.map((t) => ({ ...t, minimumInventory: 3 }));
+    const scope = UrgiisRunCursor.initial(floors).scope;
+    expect(() => parse({ ...accepted(2), scope }, floors)).toThrow(
+      "qualified floors changed",
+    );
+    // At the floor only the checksum of this hand-made cursor is wrong.
+    expect(() => parse({ ...accepted(3), scope }, floors)).toThrow(
+      "checksum changed",
+    );
+    expect(() =>
+      parse({ ...wire, completed: [{ code: "zeta", accepted: 4 }] }),
+    ).toThrow("completed tenants");
+    expect(() => parse({ ...wire, emitted: 1 })).toThrow(
+      "handed over an unfinished tenant",
     );
   });
 
