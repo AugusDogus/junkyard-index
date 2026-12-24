@@ -10,10 +10,13 @@ import {
   isModelRead,
 } from "./urgiis-tenant-test-fixtures";
 import type { UrgiisTenant } from "./urgiis-tenant";
+import inFlight from "./urgiis-test-fixtures/in-flight-census-v2.json";
 import savedCensus from "./urgiis-test-fixtures/accepted-census-v2.json";
 
 // `accepted-census-v2.json` is the terminal cursor and census Blob of a run
 // over alpha and beta, written by the code before per-tenant reuse (dcbb79f5).
+// `in-flight-census-v2.json` is an unfinished run of the same code over alpha,
+// beta, gamma and delta: alpha accepted, beta stopped between model pages.
 const start = Date.UTC(2026, 10, 16);
 const alpha = fixtureTenant("alpha");
 const beta = fixtureTenant("beta");
@@ -186,6 +189,13 @@ describe("a changed tenant list", () => {
     expect(result.models(beta)).toHaveLength(4);
   });
 
+  test("a census past the seven-day limit carries nothing", async () => {
+    const result = await crawl([alpha, beta], { now: start + 7 * DAY });
+    expect(result.cursor.runKind).toBe("recovery");
+    expect(result.reads).toHaveLength(2 * FIXTURE_CENSUS_REQUESTS);
+    expect(result.vehicles).toHaveLength(8);
+  });
+
   test("unmatched or corrupt evidence reads every tenant in full", async () => {
     const { census } = savedCensus;
     const corrupt = {
@@ -205,6 +215,41 @@ describe("a changed tenant list", () => {
     const unmatched = await crawl([gamma]);
     expect(unmatched.cursor.runKind).toBe("cold");
     expect(unmatched.requests(gamma)).toHaveLength(FIXTURE_CENSUS_REQUESTS);
+  });
+
+  test("an unfinished run of the previous code continues where it stopped", async () => {
+    const tenants = [alpha, beta, gamma, fixtureTenant("delta")];
+    const store = IngestionSnapshotStore.memory();
+    const statePath = await store.putCheckpointState({
+      runId: "old",
+      source: "urgiis",
+      state: inFlight.census,
+    });
+    const result = await crawlFixtures({
+      tenants,
+      store,
+      // A later UTC day, within the cold run's three-day deadline.
+      now: start + 2 * DAY,
+      resume: { ...inFlight.cursor, statePath },
+    });
+    const total = tenants.length * FIXTURE_CENSUS_REQUESTS;
+    expect(result.reads).toHaveLength(total - inFlight.cursor.requests);
+    // Nothing already read is read again.
+    expect(result.reads.some((url) => url.startsWith(alpha.origin))).toBe(
+      false,
+    );
+    const done = new Set(inFlight.cursor.entries.map((entry) => entry.url));
+    expect(
+      result.reads.filter((url) => isModelRead(url) && done.has(url)),
+    ).toEqual([]);
+    expect(result.cursor).toMatchObject({
+      phase: "complete",
+      runKind: "cold",
+      startedAt: inFlight.cursor.startedAt,
+      requests: total,
+    });
+    // Alpha's cars were emitted before the stop.
+    expect(result.vehicles).toHaveLength(12);
   });
 
   test("a run already in progress fails closed", () => {
