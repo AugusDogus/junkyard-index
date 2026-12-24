@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { Stage } from "alchemy/Stage";
 import { ConfigProvider, Effect, Result } from "effect";
 import { telemetryBindings } from "../../alchemy.telemetry.ts";
+import { SqlError, StatementTimeoutError, UnknownError } from "effect/sql/SqlError";
 import { reportDashboardResponse, reportFailure } from "./sentry.ts";
 
 test("parallel replays emit zero bindings even with production configuration present", async () => {
@@ -90,6 +91,32 @@ test("a Worker failure reaches the loopback Sentry envelope without request or e
     expect(envelopes[0]).toContain('"environment":"verification"');
     expect(envelopes[0]).not.toContain("session-marker");
     expect(envelopes[0]).not.toContain("raw-query");
+
+    for (const reason of [
+      new StatementTimeoutError({
+        message: "raw-query",
+        cause: Object.assign(new Error("session-marker"), { code: "57014" }),
+      }),
+      new UnknownError({ cause: { code: "raw-query session-marker" } }),
+    ])
+      await Effect.runPromise(
+        Effect.fail(new SqlError({ reason })).pipe(
+          Effect.tapCause(reportFailure("api.read")),
+          Effect.result,
+          Effect.provide(environment),
+        ),
+      );
+
+    expect(envelopes[2]).toContain('"sql_reason":"StatementTimeoutError"');
+    expect(envelopes[2]).toContain('"sql_code":"57014"');
+    expect(envelopes[3]).toContain('"sql_reason":"UnknownError"');
+    expect(envelopes[3]).not.toContain("sql_code");
+
+    for (const envelope of envelopes.slice(2)) {
+      expect(envelope).not.toContain("raw-query");
+      expect(envelope).not.toContain("session-marker");
+    }
+
     // workerd supports manual and follow. Only manual keeps exports on the configured collector.
     expect(outbound.mock.calls.every(([, init]) => init?.redirect === "manual")).toBe(true);
   } finally {
