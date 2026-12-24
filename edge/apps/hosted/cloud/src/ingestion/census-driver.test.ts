@@ -1,5 +1,5 @@
 import { PgliteClient } from "@effect/sql-pglite";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { Effect, Exit } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
@@ -2392,6 +2392,181 @@ test("an unexpected defect after recordAttemptStart closes last_completed_at ins
       expect(scottsRow?.failedAttempts).toBe(1);
       expect(scottsRow?.lastCompletedAt).not.toBeNull();
       expect(scottsRow?.lastError).toContain("Simulated R2 checkpoint load defect");
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+/** A two-page census whose first page is read on one UTC day and whose second
+ * is read on the next. */
+function twoDayCensus(yesterday: string) {
+  const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+  const readAt = `${yesterday}T22:00:00.000Z`;
+
+  const vehicles = Array.from({ length: 1100 }, (_, i) =>
+    makeVehicle("aero", "chicago", i, readAt),
+  );
+
+  const observed = (part: typeof vehicles) =>
+    part.map((v) => ({ vin: v.vin, locationCode: yard.code }));
+
+  const first = vehicles.slice(0, 600);
+  const second = vehicles.slice(600);
+  const cursors: unknown[] = [];
+  const checkpoints = new Map<string, import("./handoff-store.ts").ProgressCheckpoint>();
+
+  const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+    load: (d, s) => Effect.succeed(checkpoints.get(`${d}:${s}`) ?? null),
+    save: (cp) => Effect.sync(() => void checkpoints.set(`${cp.day}:${cp.source}`, cp)),
+    clear: (d, s) => Effect.sync(() => void checkpoints.delete(`${d}:${s}`)),
+  };
+
+  const runner: ChunkRunner = {
+    runChunk: (req) => {
+      cursors.push(req.cursor);
+      const opening = req.cursor === undefined;
+      const part = opening ? first : second;
+
+      return Effect.succeed({
+        source: "aero",
+        status: opening ? "paused" : "complete",
+        terminal: !opening,
+        cursor: { page: opening ? 2 : 3 },
+        pagesProcessed: 1,
+        raw: part.length,
+        processed: part.length,
+        rejected: 0,
+        duplicateVehicles: 0,
+        vehicles: part,
+        yards: [yard],
+        observedVins: observed(part),
+        errors: [],
+      });
+    },
+  };
+
+  return {
+    cursors,
+    checkpoints,
+    progressStore,
+    runner,
+    unfinished: {
+      version: 1 as const,
+      source: "aero" as const,
+      day: yesterday,
+      cursor: { page: 2 },
+      pagesProcessed: 1,
+      raw: first.length,
+      processed: first.length,
+      rejected: 0,
+      reportedDuplicates: 0,
+      yards: [yard],
+      vehicles: first,
+      observed: observed(first),
+    },
+  };
+}
+
+const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+test("a multi-day source continues yesterday's unfinished census and publishes all of it", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const yesterday = utcDay(Date.now() - 86_400_000);
+      const census = twoDayCensus(yesterday);
+      census.checkpoints.set(`${yesterday}:aero`, census.unfinished);
+
+      const outcome = yield* runSourceDailyIngestion({
+        source: "aero",
+        day: utcDay(Date.now()),
+        runId: "multi-day",
+        runner: census.runner,
+        progressStore: census.progressStore,
+        resumeDays: 2,
+      });
+
+      expect(census.cursors).toEqual([{ page: 2 }]);
+      expect(outcome).toMatchObject({ status: "published", observed: 1100 });
+      expect(census.checkpoints.size).toBe(0);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("a one-day source starts over instead of continuing yesterday's census", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const yesterday = utcDay(Date.now() - 86_400_000);
+      const census = twoDayCensus(yesterday);
+      census.checkpoints.set(`${yesterday}:aero`, census.unfinished);
+
+      yield* runSourceDailyIngestion({
+        source: "aero",
+        day: utcDay(Date.now()),
+        runId: "one-day",
+        runner: census.runner,
+        progressStore: census.progressStore,
+      });
+
+      expect(census.cursors[0]).toBeUndefined();
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("earlier progress stays when it cannot be moved to the new day", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const yesterday = utcDay(Date.now() - 86_400_000);
+      const census = twoDayCensus(yesterday);
+      census.checkpoints.set(`${yesterday}:aero`, census.unfinished);
+
+      yield* runSourceDailyIngestion({
+        source: "aero",
+        day: utcDay(Date.now()),
+        runId: "lost-write",
+        runner: census.runner,
+        progressStore: { ...census.progressStore, save: () => Effect.void },
+        resumeDays: 2,
+      });
+
+      expect(census.checkpoints.has(`${yesterday}:aero`)).toBe(true);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("a multi-day source keeps its progress when midnight passes during a run", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const started = Date.now();
+      const day = utcDay(started);
+      const census = twoDayCensus(utcDay(started - 86_400_000));
+      const clock = spyOn(Date, "now");
+
+      try {
+        const outcome = yield* runSourceDailyIngestion({
+          source: "aero",
+          day,
+          runId: "midnight",
+          runner: {
+            runChunk: (req) => {
+              clock.mockReturnValue(started + 86_400_000);
+
+              return census.runner.runChunk(req);
+            },
+          },
+          progressStore: census.progressStore,
+          resumeDays: 2,
+        });
+
+        expect(outcome.status).toBe("held");
+      } finally {
+        clock.mockRestore();
+      }
+
+      expect(census.cursors).toEqual([undefined]);
+      expect(census.checkpoints.get(`${day}:aero`)?.cursor).toEqual({ page: 2 });
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);

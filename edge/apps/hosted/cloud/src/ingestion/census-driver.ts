@@ -16,7 +16,7 @@ import type {
   CensusVehicle,
   CensusYard,
 } from "../publication/contracts.ts";
-import type { ChunkRequest, IngestionDay, SourceRunOutcome } from "./contracts.ts";
+import { type ChunkRequest, IngestionDay, type SourceRunOutcome } from "./contracts.ts";
 import type { HandoffSnapshot, ProgressCheckpoint } from "./handoff-store.ts";
 import { activePauseSources, readPausedSources } from "../source-pause.ts";
 import type { ChunkRunner } from "./container-client.ts";
@@ -142,6 +142,36 @@ export interface TerminalSourceFailure {
   readonly error: string;
 }
 
+/** Moves the newest unfinished progress of the last `days` UTC days to `day`.
+ * The earlier copy is cleared only once the moved one reads back, so a failed
+ * write loses nothing, and a later reset of `day` cannot bring it back. */
+const adoptEarlierProgress = Effect.fnUntraced(function* (
+  store: ProgressCheckpointStore,
+  day: typeof IngestionDay.Type,
+  source: IngestionSource,
+  days: number,
+) {
+  for (let back = 1; back <= days; back += 1) {
+    const earlierDay = IngestionDay.make(
+      new Date(Date.parse(day) - back * 86_400_000).toISOString().slice(0, 10),
+    );
+
+    const earlier = yield* store.load(earlierDay, source);
+
+    if (!earlier || earlier.source !== source || earlier.pendingPublish) continue;
+
+    yield* store.save({ ...earlier, day });
+
+    const moved = yield* store.load(day, source);
+
+    if (moved) yield* store.clear(earlierDay, source);
+
+    return moved;
+  }
+
+  return null;
+});
+
 export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly source: IngestionSource;
   readonly day: typeof IngestionDay.Type;
@@ -150,6 +180,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly maxChunks?: number;
   readonly deadlineMs?: number;
   readonly progressStore?: ProgressCheckpointStore;
+  /** Earlier UTC days whose unfinished progress this source may continue. Only
+   * for a source whose own census deadline is longer than a day. */
+  readonly resumeDays?: number;
   readonly loadPreviousCursor?: () => Effect.Effect<unknown>;
   readonly onPublished?: (snapshot: HandoffSnapshot) => Effect.Effect<void>;
   readonly onProviderStatus?: (state: ProviderReportState) => Effect.Effect<void>;
@@ -157,6 +190,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 }) {
   const { source, day, runId, runner, deadlineMs, progressStore } = params;
   const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_RUN;
+  const resumeDays = params.resumeDays ?? 0;
 
   const startedAt = yield* Clock.currentTimeMillis;
 
@@ -254,6 +288,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
     let resumed = progressStore ? yield* progressStore.load(day, source) : null;
 
+    if (progressStore && !resumed && resumeDays > 0)
+      resumed = yield* adoptEarlierProgress(progressStore, day, source, resumeDays);
+
     if (
       resumed &&
       resumed.source === source &&
@@ -347,8 +384,15 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       if (batchContinuation === undefined && completedChunks > 0) {
         const now = yield* Clock.currentTimeMillis;
 
-        if (new Date(now).toISOString().slice(0, 10) !== day)
+        if (new Date(now).toISOString().slice(0, 10) !== day) {
+          if (resumeDays > 0 && progressStore && cursor !== undefined) {
+            yield* progressStore.save(takeCheckpoint());
+
+            return yield* stop("held", CHECKPOINT_RESUME_ERROR, { preserveCheckpoint: true });
+          }
+
           return yield* stop("held", "The UTC day changed before the next chunk.");
+        }
 
         if (deadlineMs !== undefined && now >= deadlineMs) {
           if (progressStore && cursor !== undefined) {
