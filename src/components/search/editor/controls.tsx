@@ -100,6 +100,7 @@ const SOURCES = [
   ["jandj", "J & J Auto Wrecking"],
   ["ewepullet", "Nordstrom's Ewe Pullet"],
   ["luckyselfserve", "Lucky's Self Serve"],
+  ["lomoca", "Lomoca Heavy Truck Parts"],
   ["pyp", "Pick Your Part"],
   ["pullapart", "Pull-A-Part"],
   ["upullitne", "U Pull-It (NE/IA)"],

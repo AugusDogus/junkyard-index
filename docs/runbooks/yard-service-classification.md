@@ -583,6 +583,12 @@ The tests compare this census with exported configured yards, including every Ho
 | ---------------- | --------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
 | `luckyselfserve` | `grand-rapids` Lucky's Self Serve (Grand Rapids, MI)      | `self_service` | Self-service U-Pull auto parts yard at 1981 Alpine Ave NW, Grand Rapids, MI 49504 ([yard](https://luckyselfserve.com/contact-us/))     | high       |
 
+### lomoca
+
+| Source   | Yard (canonical location code)                      | Type           | Evidence                                                                                                                                                           | Confidence |
+| -------- | --------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------- |
+| `lomoca` | `york` Lomoca Heavy Truck Parts (York, ON)          | `full_service` | Full-service heavy truck parts dismantler and salvage yard at 115 Emerson Road, York, ON N0A 1R0 ("Used Heavy Truck Parts, Salvage Yard") ([yard](https://www.lomoca.com/contact-us/)) | high       |
+
 ### pontiac
 
 | Source    | Yard (canonical location code)              | Type           | Evidence                                                                                           | Confidence |

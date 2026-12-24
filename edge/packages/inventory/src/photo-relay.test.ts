@@ -57,4 +57,10 @@ test("skips wsrv for photo CDNs that block wsrv requests", () => {
       site,
     ),
   ).toBeNull();
+  expect(
+    YardPhotoRelay.wsrvSource(
+      "https://www.lomoca.com/wp-content/uploads/2026/12/461c6325-48c7-4c19-9cd1-58560933ef18-2012-Kenworth-T800_f-640x480.webp",
+      site,
+    ),
+  ).toBeNull();
 });

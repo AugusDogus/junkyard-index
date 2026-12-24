@@ -9,6 +9,7 @@ import { CfpickandpayCursor } from "./cfpickandpay-cursor";
 import { JandjCursor } from "./jandj-cursor";
 import { EwepulletCursor } from "./ewepullet-cursor";
 import { LuckyselfserveCursor } from "./luckyselfserve-cursor";
+import { LomocaCursor } from "./lomoca-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
 import { UrgiisCursor } from "./urgiis-cursor";
@@ -500,6 +501,10 @@ const DURABLE_CURSOR_DEFINITIONS = {
   luckyselfserve: {
     parse: LuckyselfserveCursor.fromWire,
     serialize: LuckyselfserveCursor.serialize,
+  },
+  lomoca: {
+    parse: LomocaCursor.fromWire,
+    serialize: LomocaCursor.serialize,
   },
   indianriver: {
     parse: (value: string) => {
