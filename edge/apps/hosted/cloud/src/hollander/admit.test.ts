@@ -156,7 +156,7 @@ async function fixture(scenario: Scenario = "normal") {
     version: 1,
     fieldsSha256: "a".repeat(64),
     startedAt,
-    closedAt: startedAt + 380_000,
+    closedAt: startedAt + rosters.length * 3000 + 2_000,
     checkpointSha256: digestBytes("synthetic checkpoint"),
     nativeReceipt: digestBytes("terminal link"),
     rosters,
@@ -275,20 +275,20 @@ async function fixture(scenario: Scenario = "normal") {
 test("closes the winning daily handoff through admission and bounded staged publication", async () => {
   const f = await fixture();
   const { result, plan, parts } = await f.admit(59);
-  expect(f.handoff.rosters.length).toBe(126);
-  expect(f.pieces.size).toBe(126);
-  expect(f.reads.size).toBe(126);
+  expect(f.handoff.rosters.length).toBe(HOLLANDER_YARDS.length * 2);
+  expect(f.pieces.size).toBe(HOLLANDER_YARDS.length * 2);
+  expect(f.reads.size).toBe(HOLLANDER_YARDS.length * 2);
 
   for (const r of f.handoff.rosters)
     expect(f.reads.get(r.attemptId)).toBe(r.phase === "opening" ? 2 : 1);
   expect(f.stages).toEqual([active.code]);
   expect(f.scoped).toEqual([[active.code]]);
-  expect(result.preserved).toHaveLength(62);
+  expect(result.preserved).toHaveLength(HOLLANDER_YARDS.length - 1);
   expect(result.preserved.find((y) => y.code === changed.code)?.reason).toContain(
     "changed surviving",
   );
   expect(plan.expected).toEqual({
-    raw: 92,
+    raw: 30 + (HOLLANDER_YARDS.length - 1),
     processed: 30,
     rejected: 1,
     unique: 29,
@@ -301,7 +301,12 @@ test("closes the winning daily handoff through admission and bounded staged publ
       yard.code === active.code ? "accepted" : "preserved",
     ]),
   );
-  expect(result.requests).toEqual({ opening: 63, closing: 63, lookupBatches: 1, total: 127 });
+  expect(result.requests).toEqual({
+    opening: HOLLANDER_YARDS.length,
+    closing: HOLLANDER_YARDS.length,
+    lookupBatches: 1,
+    total: HOLLANDER_YARDS.length * 2 + 1,
+  });
   expect(result.observedVins).toEqual([vin(0)]);
   const vehicles = parts.flatMap((p) => p.vehicles);
   expect(vehicles.map((v) => v.vin)).toEqual(Array.from({ length: 29 }, (_, i) => vin(i + 1)));
@@ -341,7 +346,7 @@ test("publishes a formerly preserved yard when its fresh opening and closing agr
   expect(result.acceptedYards).toEqual([active.code, changed.code]);
   expect(recovered.scoped).toEqual([[active.code, changed.code]]);
   expect(plan.expected).toEqual({
-    raw: 92,
+    raw: 30 + (HOLLANDER_YARDS.length - 1),
     processed: 31,
     rejected: 1,
     unique: 30,

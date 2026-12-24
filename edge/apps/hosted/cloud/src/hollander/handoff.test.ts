@@ -47,11 +47,11 @@ function fixture(): HollanderHandoff {
     rosters,
     makes: [],
     startedAt,
-    closedAt: startedAt + 400_000,
+    closedAt: startedAt + rosters.length * 3000 + 2_000,
   };
 }
 
-function check(value: HollanderHandoff, now = startedAt + 500_000) {
+function check(value: HollanderHandoff, now = value.closedAt + 100_000) {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
 
   return decodeHollanderHandoff(bytes, { ...identity, manifestSha256: digestBytes(bytes) }, now);

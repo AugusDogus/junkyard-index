@@ -8,14 +8,17 @@ import { digestBytes } from "@junkyard-index/crawlers/hollander-archive";
 const terminal = Schema.Struct({
   source: Schema.Literal("hollanderstores"),
   version: Schema.Literal(2),
-  scope: Schema.Literal("3548ddf2"),
+  scope: Schema.Literal("be118a07"),
   phase: Schema.Literal("complete"),
   nativeReceipt: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
   requests: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5000 })),
   checksum: Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}$/)),
   statePath: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
   preserved: Schema.optionalKey(
-    Schema.Array(Schema.NonEmptyString).check(Schema.isMinLength(1), Schema.isMaxLength(63)),
+    Schema.Array(Schema.NonEmptyString).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(HOLLANDER_YARDS.length),
+    ),
   ),
 });
 

@@ -1,0 +1,344 @@
+[
+  {
+    "key": "autorecycling-opening",
+    "url": "https://autorecycling.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 26124487,
+    "sha256": "fdaece84d977497e33d2f2fe41b6c971bc99ca607e1d5419eb39e42245fc0abb",
+    "file": "autorecycling.html.gz"
+  },
+  {
+    "key": "autorecycling-closing",
+    "url": "https://autorecycling.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 26124487,
+    "sha256": "fdaece84d977497e33d2f2fe41b6c971bc99ca607e1d5419eb39e42245fc0abb",
+    "file": "autorecycling-closing.html.gz"
+  },
+  {
+    "key": "autorecycling-about",
+    "url": "https://autorecycling.hollanderstores.com/AboutUs",
+    "method": "GET",
+    "status": 200,
+    "bytes": 26633,
+    "sha256": "c7aa5bef6c95b25f4a2425488150d1821fa7dabf632478063558bd4d72aabae0",
+    "file": "autorecycling-about.html.gz"
+  },
+  {
+    "key": "autorecycling-newest-part",
+    "url": "https://autorecycling.hollanderstores.com/VehiclePartDetail/888/8313977/1/139",
+    "method": "GET",
+    "status": 200,
+    "bytes": 89699,
+    "sha256": "f1e3f592267d1b452a3e3b43a2d507795bc2c7da64b8f3f7b6cb4c63748fd8a5",
+    "file": "autorecycling-newest-part.html.gz"
+  },
+  {
+    "key": "autorecycling-geocode",
+    "url": "https://geocoder.api.gov.bc.ca/addresses.json?addressString=1676%20Shuswap%20Ave%2C%20Lumby%2C%20BC",
+    "method": "GET",
+    "status": 200,
+    "bytes": 1664,
+    "sha256": "5861961563616f3558fe983b12826893448a52fc091dba491d4da3129ea4f899",
+    "file": "autorecycling-geocode.json.gz"
+  },
+  {
+    "key": "autoworld-opening",
+    "url": "https://autoworld.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 5113208,
+    "sha256": "98a45c12b94baf7bd6912dcdbd95c426a2d7ff210d788eb9f12bbe38556e8e3f",
+    "file": "autoworld.html.gz"
+  },
+  {
+    "key": "autoworld-closing",
+    "url": "https://autoworld.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 5113208,
+    "sha256": "98a45c12b94baf7bd6912dcdbd95c426a2d7ff210d788eb9f12bbe38556e8e3f",
+    "file": "autoworld-closing.html.gz"
+  },
+  {
+    "key": "autoworld-about",
+    "url": "https://autoworld.hollanderstores.com/AboutUs",
+    "method": "GET",
+    "status": 200,
+    "bytes": 23361,
+    "sha256": "cee6ad03421d89df44ff0fd08a059f6dd9c2b3dbae9a24316f495717013b9772",
+    "file": "autoworld-about.html.gz"
+  },
+  {
+    "key": "autoworld-newest-part",
+    "url": "https://autoworld.hollanderstores.com/VehiclePartDetail/3533/1385651/1/682",
+    "method": "GET",
+    "status": 200,
+    "bytes": 89362,
+    "sha256": "8915558c888b80f5b7174c94104ee958af4b9334f66b7729c79e6c14ee08c7c6",
+    "file": "autoworld-newest-part.html.gz"
+  },
+  {
+    "key": "autoworld-geocode",
+    "url": "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?address=7980%20Tanner%20Williams%20Rd%2C%20Mobile%2C%20AL%2036608&benchmark=Public_AR_Current&format=json",
+    "method": "GET",
+    "status": 200,
+    "bytes": 666,
+    "sha256": "5ec16aaa6d440b2ebd2c691d5e359ccb5fd8c7114298a3aeb53c413e63e29552",
+    "file": "autoworld-geocode.json.gz"
+  },
+  {
+    "key": "aceautoparts-opening",
+    "url": "https://aceautoparts.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 1097744,
+    "sha256": "cc75a31a5005d32df18ea009ad4a2ab407e86cdb6acd13a79d7978f64d58f9d3",
+    "file": "aceautoparts.html.gz"
+  },
+  {
+    "key": "aceautoparts-closing",
+    "url": "https://aceautoparts.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 1097744,
+    "sha256": "cc75a31a5005d32df18ea009ad4a2ab407e86cdb6acd13a79d7978f64d58f9d3",
+    "file": "aceautoparts-closing.html.gz"
+  },
+  {
+    "key": "aceautoparts-about",
+    "url": "https://aceautoparts.hollanderstores.com/AboutUs",
+    "method": "GET",
+    "status": 200,
+    "bytes": 23347,
+    "sha256": "0f5f2bba64120ca87f7d90035bbdd91a0558101d8941c714934940b22f01b669",
+    "file": "aceautoparts-about.html.gz"
+  },
+  {
+    "key": "aceautoparts-newest-part",
+    "url": "https://aceautoparts.hollanderstores.com/VehiclePartDetail/3144/698805/1/682",
+    "method": "GET",
+    "status": 200,
+    "bytes": 97582,
+    "sha256": "3daf5980c094617bcb0ce8c2b970293b3da6b69814916cfeef838392ee4a6737",
+    "file": "aceautoparts-newest-part.html.gz"
+  },
+  {
+    "key": "aceautoparts-geocode",
+    "url": "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?address=1028%20Long%20Island%20Ave%2C%20Deer%20Park%2C%20NY%2011729&benchmark=Public_AR_Current&format=json",
+    "method": "GET",
+    "status": 200,
+    "bytes": 666,
+    "sha256": "250c08e9744e4d647aa14a8b64fc7ed334ef58dfc9ac4d410f546a47e762c4cf",
+    "file": "aceautoparts-geocode.json.gz"
+  },
+  {
+    "key": "bluelicktruck-opening",
+    "url": "https://bluelicktruck.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 843470,
+    "sha256": "5deb911fa7ec3ddd11b0003aae705dfcd64f4c885ee78180e36cc9f6f78feb15",
+    "file": "bluelicktruck.html.gz"
+  },
+  {
+    "key": "bluelicktruck-closing",
+    "url": "https://bluelicktruck.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 843470,
+    "sha256": "5deb911fa7ec3ddd11b0003aae705dfcd64f4c885ee78180e36cc9f6f78feb15",
+    "file": "bluelicktruck-closing.html.gz"
+  },
+  {
+    "key": "bluelicktruck-about",
+    "url": "https://bluelicktruck.hollanderstores.com/AboutUs",
+    "method": "GET",
+    "status": 200,
+    "bytes": 23108,
+    "sha256": "fea867b508ccc08dfcc0cdd005c40ab7d3fcf4ac349bad2f630e172b99a60807",
+    "file": "bluelicktruck-about.html.gz"
+  },
+  {
+    "key": "bluelicktruck-newest-part",
+    "url": "https://bluelicktruck.hollanderstores.com/VehiclePartDetail/4037/422406/1/682",
+    "method": "GET",
+    "status": 200,
+    "bytes": 96640,
+    "sha256": "978d15e6206daf96d67f8541d18273986b2011c7f9497ee7af5b2c02255f6633",
+    "file": "bluelicktruck-newest-part.html.gz"
+  },
+  {
+    "key": "bluelicktruck-geocode",
+    "url": "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?address=4222%20E%20Blue%20Lick%20Rd%2C%20Louisville%2C%20KY%2040229&benchmark=Public_AR_Current&format=json",
+    "method": "GET",
+    "status": 200,
+    "bytes": 666,
+    "sha256": "b22de06efbc1bdbe2ed0799268e77d9ba1f26105305277cbc5926ef80ab1a4c3",
+    "file": "bluelicktruck-geocode.json.gz"
+  },
+  {
+    "key": "aadco-opening",
+    "url": "https://aadco.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 485571,
+    "sha256": "c9e0de4a453455244824e35915fd6c28c8fc377aa8992d17be63896f936da99d",
+    "file": "aadco.html.gz"
+  },
+  {
+    "key": "aadco-closing",
+    "url": "https://aadco.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 485571,
+    "sha256": "c9e0de4a453455244824e35915fd6c28c8fc377aa8992d17be63896f936da99d",
+    "file": "aadco-closing.html.gz"
+  },
+  {
+    "key": "aadco-about",
+    "url": "https://aadco.hollanderstores.com/AboutUs",
+    "method": "GET",
+    "status": 200,
+    "bytes": 23586,
+    "sha256": "7d9ddef948773b253ebad3cdf357502715721413afd081e1c6dbe5e16eb293dd",
+    "file": "aadco-about.html.gz"
+  },
+  {
+    "key": "aadco-newest-part",
+    "url": "https://aadco.hollanderstores.com/VehiclePartDetail/2735/928650/1/682",
+    "method": "GET",
+    "status": 200,
+    "bytes": 97205,
+    "sha256": "fdb5e2376947eba822ed5b2662654d3366bb263dc55f3a78a34a6b352a84f8fa",
+    "file": "aadco-newest-part.html.gz"
+  },
+  {
+    "key": "aadco-geocode",
+    "url": "https://nominatim.openstreetmap.org/search?q=38%20Hansen%20Rd%20S%2C%20Brampton%2C%20ON%20L6W%203H4%2C%20Canada&format=jsonv2&addressdetails=1&limit=5",
+    "method": "GET",
+    "status": 200,
+    "bytes": 726,
+    "sha256": "0eabaf085de2e3fb244e6bcab5990d3af5fb58d41f265c039f6aaeb535f21851",
+    "file": "aadco-geocode.json.gz"
+  },
+  {
+    "key": "allstarautopart-opening",
+    "url": "https://allstarautopart.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 331432,
+    "sha256": "d6c29ea5ab1af12d89d588cafd30667dabf40a3267f38077d960bbb260670013",
+    "file": "allstarautopart.html.gz"
+  },
+  {
+    "key": "allstarautopart-closing",
+    "url": "https://allstarautopart.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 331432,
+    "sha256": "ad660d610b8a545a49a3ae242dca2876a3ece7a30856c33003e78710757bd10a",
+    "file": "allstarautopart-closing.html.gz"
+  },
+  {
+    "key": "allstarautopart-about",
+    "url": "https://allstarautopart.hollanderstores.com/AboutUs",
+    "method": "GET",
+    "status": 200,
+    "bytes": 25787,
+    "sha256": "7976e63801424e863dbcbd2f956d00ae7112b9cc9c4d7f40b2a5fa2ab8691556",
+    "file": "allstarautopart-about.html.gz"
+  },
+  {
+    "key": "allstarautopart-newest-part",
+    "url": "https://allstarautopart.hollanderstores.com/VehiclePartDetail/2993/1534772/1/682",
+    "method": "GET",
+    "status": 200,
+    "bytes": 97029,
+    "sha256": "61e3aadeaf3203aeeb5c1064400cfb20a055fc2455132a9afaf5a1b95332d3ea",
+    "file": "allstarautopart-newest-part.html.gz"
+  },
+  {
+    "key": "allstarautopart-geocode",
+    "url": "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?address=6101%20E%2032nd%20St%2C%20Kansas%20City%2C%20MO%2064129&benchmark=Public_AR_Current&format=json",
+    "method": "GET",
+    "status": 200,
+    "bytes": 654,
+    "sha256": "81029c0ad05705d86291bc328f480379a0bc6d13f87825433fd5c11aa1500d7a",
+    "file": "allstarautopart-geocode.json.gz"
+  },
+  {
+    "key": "canddautopart-opening",
+    "url": "https://canddautopart.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 238311,
+    "sha256": "2b2e85c5e44f2b7e8bd5986409febaf2a008dccc6c97760a0eb6a0ef36205d26",
+    "file": "canddautopart.html.gz"
+  },
+  {
+    "key": "canddautopart-closing",
+    "url": "https://canddautopart.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 238311,
+    "sha256": "2b2e85c5e44f2b7e8bd5986409febaf2a008dccc6c97760a0eb6a0ef36205d26",
+    "file": "canddautopart-closing.html.gz"
+  },
+  {
+    "key": "canddautopart-about",
+    "url": "https://canddautopart.hollanderstores.com/AboutUs",
+    "method": "GET",
+    "status": 200,
+    "bytes": 23703,
+    "sha256": "fe327a130a3bd13850df12f074985501d6039e1b979e9654185c36bda1d98094",
+    "file": "canddautopart-about.html.gz"
+  },
+  {
+    "key": "canddautopart-newest-part",
+    "url": "https://canddautopart.hollanderstores.com/VehiclePartDetail/687/1279663/1/590",
+    "method": "GET",
+    "status": 200,
+    "bytes": 80098,
+    "sha256": "91275a859725b18c1f4d8035da513df239ae0f890ed2194239abfd68b81e9ab7",
+    "file": "canddautopart-newest-part.html.gz"
+  },
+  {
+    "key": "canddautopart-geocode",
+    "url": "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?address=205%20W%20Mockingbird%20Ln%2C%20Victoria%2C%20TX%2077904&benchmark=Public_AR_Current&format=json",
+    "method": "GET",
+    "status": 200,
+    "bytes": 661,
+    "sha256": "4771494249360cfb8640453410ea0a7fb459c72c52357c885f8af5711f8ccf87",
+    "file": "canddautopart-geocode.json.gz"
+  },
+  {
+    "key": "bluelicktruck-site",
+    "url": "http://bluelicktruck.com/",
+    "method": "GET",
+    "status": 200,
+    "bytes": 26842,
+    "sha256": "ee73f6d9f0dacec88e81c316e421c56fcc83f7dd404a4c1e8f81f002471cbf19",
+    "file": "bluelicktruck-site.html.gz"
+  },
+  {
+    "key": "domsauto-excluded-opening",
+    "url": "https://domsauto.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 8395388,
+    "sha256": "4cd2772d8140175f0c0d8fba0852ce4c1ac31fcddeb2b1372eb23e2229304337",
+    "file": "domsauto-excluded.html.gz"
+  },
+  {
+    "key": "domsauto-excluded-closing",
+    "url": "https://domsauto.hollanderstores.com/VehicleDealerSearch",
+    "method": "POST",
+    "status": 200,
+    "bytes": 8395388,
+    "sha256": "4ef25355a170159bb0ea9bd94b930731d97c6d453be281199e483eae9d0764dd",
+    "file": "domsauto-excluded-closing.html.gz"
+  }
+]

@@ -14,7 +14,7 @@ const schema = Schema.Struct({
       vehicles: digest,
       count: Schema.Natural,
     }),
-  ).check(Schema.isMinLength(63), Schema.isMaxLength(63)),
+  ).check(Schema.isMinLength(HOLLANDER_YARDS.length), Schema.isMaxLength(HOLLANDER_YARDS.length)),
   observedVins: digest,
 });
 

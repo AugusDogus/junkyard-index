@@ -19,6 +19,7 @@ export function hollanderstoresFixtureBytes(file: string): Buffer {
     `${import.meta.dir}/sweep/${file}`,
     `${import.meta.dir}/paradise/${file}`,
     `${import.meta.dir}/near-misses/${file}`,
+    `${import.meta.dir}/discovery-sweep/${file}`,
   ].find((path) => existsSync(path));
   if (!path) throw new Error("Saved Hollander response missing: " + file);
   return gunzipSync(readFileSync(path));
@@ -64,6 +65,7 @@ const qualifications = [
   "mid-states",
   "sweep",
   "paradise",
+  "discovery-sweep",
 ].map((directory) =>
   qualificationSchema.parse(
     JSON.parse(
