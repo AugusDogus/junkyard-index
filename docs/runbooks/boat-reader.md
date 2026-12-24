@@ -60,3 +60,16 @@ the new version. Boat may delete a machine that stays stopped for 14 days.
   seconds on the 2 vCPU machine.
 - No full crawl has been run, and three yards at once have not been tried on the
   machine. One open yard used about 1.5 GB of its 4 GB, browser included.
+
+## Three yards at once, checked on December 24, 2026
+
+`server.py` read Ace Iowa, Revolution and United together in a local container
+limited to the Boat machine's 2 vCPU and about 4 GB, through the residential
+proxy: 30 of 30 pages, about 1.1 seconds each once open, with memory at 1.2 to
+1.9 GB. All three opened in about 27 seconds. Not yet run on the Boat machine.
+
+- Cloudflare grants its cookie long before the challenge page moves on, and that
+  late move ends a read. A yard is therefore loaded again as soon as the cookie
+  arrives, and read only from a page that was not challenged.
+- Ace Iowa reloads itself just after opening. A read ended that way is repeated
+  on the same page, so it does not restart the browser the other yards share.

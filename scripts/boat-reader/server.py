@@ -36,8 +36,11 @@ from camoucat.async_api import AsyncCamoucat
 
 TOKEN = os.environ["READER_TOKEN"]
 MAX_BODY_CHARS = 4 * 1024 * 1024
-# The first navigation in a new browser often sticks and the next one clears.
-OPEN_TRIES = 3
+OPEN_TRIES = 4
+RELOADS = 3
+# How a read ends when its page reloads.
+RELOADED = ("context was destroyed", "NetworkError")
+RELOAD_REST_SECONDS = 2
 OPEN_TRY_SECONDS = 18
 # One open yard used about 1.5 GB of the machine's 4 GB, browser included. Keep
 # in step with URGIIS_ACTIVE_TENANTS in src/server/ingestion/urgiis-tenant.ts.
@@ -48,9 +51,6 @@ KEPT_HEADERS = (
     "content-type", "content-range", "cf-mitigated", "cf-cache-status", "cf-ray",
     "age", "date", "etag", "last-modified", "retry-after", "x-urg-check",
 )
-
-CHALLENGED = """() => document.readyState === 'loading' ||
-  [...document.scripts].some((s) => s.textContent.includes('_cf_chl_opt'))"""
 
 FETCH = """async ([url, timeoutMs, maxChars]) => {
   const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
@@ -69,6 +69,7 @@ class Reader:
         self.launcher = self.browser = self.proxy = None
         self.pages = {}  # Open yards by origin, least recently used first.
         self.locks = {}  # One per origin.
+        self.granted = {}  # Each origin's last cf_clearance cookie.
         self.ended = {}  # When each origin's last read ended.
         self.slots = asyncio.Semaphore(MAX_YARDS)
         self.busy = set()  # Origins being read, at most MAX_YARDS.
@@ -150,14 +151,19 @@ class Reader:
         self.pages[origin] = page
         for _ in range(OPEN_TRIES):
             tried = time.monotonic()
-            await page.goto(landing, wait_until="domcontentloaded", timeout=30_000)
+            response = await page.goto(landing, wait_until="domcontentloaded", timeout=30_000)
+            if response and "cf-mitigated" not in response.headers:
+                print(f"opened {origin} in {time.monotonic() - started:.1f}s", flush=True)
+                return
+            # Cloudflare grants its cookie well before the challenge page moves on,
+            # and that late move would end a read. So load the page again once the
+            # cookie arrives, and read only from a page that was not challenged.
             while time.monotonic() - tried < OPEN_TRY_SECONDS:
-                try:
-                    if not await page.evaluate(CHALLENGED):
-                        print(f"opened {origin} in {time.monotonic() - started:.1f}s", flush=True)
-                        return
-                except Exception:
-                    pass  # The page is navigating out of the challenge.
+                cookies = await page.context.cookies(landing)
+                granted = next((c["value"] for c in cookies if c["name"] == "cf_clearance"), None)
+                if granted and granted != self.granted.get(origin):
+                    self.granted[origin] = granted
+                    break
                 await asyncio.sleep(0.5)
         raise Blocked(origin)
 
@@ -183,6 +189,18 @@ class Reader:
                 self.ended[origin] = time.monotonic()
                 self.busy.discard(origin)
 
+    async def fetch(self, page, url, timeout_ms):
+        """Some sites reload themselves just after opening (Ace Iowa, twice),
+        which ends a read. Those reads are repeated on the same page."""
+        for reload in range(RELOADS + 1):
+            try:
+                return await page.evaluate(FETCH, [url, timeout_ms, MAX_BODY_CHARS])
+            except Exception as error:
+                if reload == RELOADS or not any(m in str(error) for m in RELOADED):
+                    raise
+                await page.wait_for_load_state("domcontentloaded", timeout=30_000)
+                await asyncio.sleep(RELOAD_REST_SECONDS)
+
     async def attempt(self, origin, url, landing, proxy, timeout_ms):
         result = used = None
         for attempt in range(3):
@@ -193,7 +211,7 @@ class Reader:
                     if self.pages.get(origin) is None or attempt > 0:
                         await self.open(used, origin, landing)
                     self.pages[origin] = page = self.pages.pop(origin)
-                    result = await page.evaluate(FETCH, [url, timeout_ms, MAX_BODY_CHARS])
+                    result = await self.fetch(page, url, timeout_ms)
                 if result["headers"].get("cf-mitigated") is None:
                     return result
             except Blocked:
