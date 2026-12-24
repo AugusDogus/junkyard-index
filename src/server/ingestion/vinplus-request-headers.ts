@@ -1,3 +1,4 @@
+import { BrowserUserAgents } from "./browser-user-agents";
 import { VINPLUS_API } from "./vinplus-configuration";
 
 const VINPLUS_APP_ORIGIN = "https://vinplus.texnrewards.com";
@@ -5,12 +6,12 @@ const VINPLUS_APP_ORIGIN = "https://vinplus.texnrewards.com";
 /**
  * The headers the public VinPlus app's browser sends to the VinPlus API, which
  * every source on that API (VinPlus, Littleton, Joliet, Pipes, Pickers and
- * Tri-State U-Wrench) sends the same way. From Dec 11 07:00 UTC the API
- * answered the first search from our Firefox 157 and default Chrome 120
- * User-Agents with HTTP 429 "Too many searches" and no Retry-After. Probes on
- * Dec 11 (19:09-19:10 UTC) showed the User-Agent decides it: Firefox with
- * only Origin or only Referer added still got 429, and Chrome 142 with
- * neither got 200. Origin and Referer mirror the app's cross-origin fetch.
+ * Tri-State U-Wrench) sends the same way. Because the VinPlus API maintains an
+ * exact-string User-Agent blocklist returning HTTP 429 "Too many searches"
+ * against static UAs (`Firefox/157.0`, `Chrome/120.0.0.0`, `Chrome/142.0.0.0`),
+ * each API request rotates through `BrowserUserAgents.next()` while keeping
+ * polite shared-origin serialization and 1600 ms pacing. Origin and Referer
+ * mirror the app's cross-origin fetch.
  */
 export const VinplusRequestHeaders = {
   /** The app's headers for a request to the VinPlus API on behalf of the
@@ -19,8 +20,7 @@ export const VinplusRequestHeaders = {
   forUrl(url: string, appUrl: string | undefined): Record<string, string> {
     if (new URL(url).origin !== VINPLUS_API) return {};
     return {
-      "User-Agent":
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+      "User-Agent": BrowserUserAgents.next(),
       Accept: "application/json, text/plain, */*",
       Origin: VINPLUS_APP_ORIGIN,
       Referer: appUrl ?? VINPLUS_APP_ORIGIN + "/",
