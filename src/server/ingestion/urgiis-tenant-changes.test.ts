@@ -48,6 +48,91 @@ async function crawl(
   };
 }
 
+/** A census captured outside production for a yard before it is added. */
+async function captured(tenant: UrgiisTenant, now: number) {
+  const store = IngestionSnapshotStore.memory();
+  const { cursor } = await crawlFixtures({ tenants: [tenant], store, now });
+  if (!cursor.statePath || !cursor.stateHash)
+    throw new Error("The capture has no accepted census");
+  const state = (await store.load(cursor.statePath)).checkpointState;
+  return { state, stateHash: cursor.stateHash };
+}
+
+describe("a captured census for a new tenant", () => {
+  const seeded = async (
+    capture: { state: unknown; stateHash: string },
+    tenant = gamma,
+    now = start + 3600_000,
+  ) => {
+    const store = IngestionSnapshotStore.memory();
+    const statePath = await store.putCheckpointState({
+      runId: "old",
+      source: "urgiis",
+      state: savedCensus.census,
+    });
+    const path = await store.putCheckpointState({
+      runId: "seed",
+      source: "urgiis",
+      state: capture.state,
+    });
+    const result = await crawlFixtures({
+      tenants: tenant === beta ? [alpha, beta] : [alpha, beta, tenant],
+      store,
+      now,
+      previous: { ...savedCensus.cursor, statePath },
+      seeds: new Map([[tenant.code, { path, stateHash: capture.stateHash }]]),
+    });
+    return { ...result, models: result.reads.filter(isModelRead) };
+  };
+
+  test("starts its first run incrementally and publishes through the usual closing checks", async () => {
+    const result = await seeded(await captured(gamma, start));
+    expect(result.cursor.runKind).toBe("incremental");
+    expect(result.models).toEqual([]);
+    // Owner, makes, arrivals and menu, then owner, makes and menu again.
+    expect(
+      result.reads.filter((url) => url.startsWith(gamma.origin)),
+    ).toHaveLength(FIXTURE_CENSUS_REQUESTS - 4);
+    expect(result.vehicles).toHaveLength(12);
+    expect(result.warnings.join(" ")).toContain(
+      "gamma starts from its captured census",
+    );
+  });
+
+  test("is refused when its checksum, qualification or date does not match", async () => {
+    const capture = await captured(gamma, start);
+    for (const [seed, tenant] of [
+      [{ ...capture, stateHash: "00000000" }, gamma],
+      [capture, { ...gamma, requestTimeoutMs: 90_000 }],
+      [await captured(gamma, start + DAY), gamma],
+      [await captured(beta, start), gamma],
+    ] as const) {
+      const result = await seeded(seed, tenant);
+      expect(result.cursor.runKind).toBe("recovery");
+      expect(result.models).toHaveLength(4);
+      expect(result.models.every((url) => url.startsWith(gamma.origin))).toBe(
+        true,
+      );
+      expect(result.warnings.join(" ")).toContain("gamma's captured census");
+    }
+  });
+
+  test("ages out like production evidence", async () => {
+    const result = await seeded(
+      await captured(gamma, start),
+      gamma,
+      start + 6 * DAY,
+    );
+    expect(result.cursor.runKind).toBe("recovery");
+    expect(result.models).toHaveLength(12);
+  });
+
+  test("is ignored once the tenant has an accepted census", async () => {
+    const result = await seeded({ state: null, stateHash: "unused" }, beta);
+    expect(result.warnings.join(" ")).not.toContain("captured census");
+  });
+});
+
 describe("a changed tenant list", () => {
   test("an old-format census seeds an unchanged tenant list", async () => {
     const result = await crawl([alpha, beta]);

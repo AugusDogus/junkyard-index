@@ -82,6 +82,27 @@ census of every tenant, as does a new census contract version. The census
 format did not change, so a census accepted before this rule seeds the same way.
 Snapshot cleanup keeps the published census Blob after the list changes.
 
+### Starting a new yard from a captured census
+
+A complete single-tenant cold census captured outside production can seed a new
+yard, so its first run is incremental. It is crawl evidence only: the seed passes
+the same qualification, checksum, graph and date checks as the accepted census,
+its pages age out the same way, and the yard publishes only after its own
+closing checks, floor, rejection and duplicate guards and normal reconciliation.
+A refused seed is reported, and that yard is read in full.
+
+1. Add the yard to `URGIIS_TENANTS`. Every field except `transport` must equal
+   the captured tenant, in the same order: the qualification is a fingerprint of
+   the tenant's JSON.
+2. Check the capture: `bun scripts/store-urgiis-census-seed.ts <state.json> <code>`.
+3. Run it again with `--store` and the production `BLOB_READ_WRITE_TOKEN`, and add
+   the printed entry to `URGIIS_CENSUS_SEEDS` in `urgiis-census-seeds.ts`.
+4. Deploy while no `urgiis` run is active. Start the run before the capture is
+   six days old. If any other tenant is read in full, the run is a recovery run
+   and carries only pages under four days old.
+5. Once the yard has published, remove the entry and delete the Blob by hand.
+   Snapshot cleanup does not know about it.
+
 ## Browser tenants
 
 From December 8, 2026 Cloudflare answered every native request to Ace St.
