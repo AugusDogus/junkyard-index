@@ -111,6 +111,7 @@ const sourceDefaults: Record<IngestionSource, YardService> = {
   jandj: fullService, // Evidence: yard-service-classification.md#jandj
   ewepullet: selfService, // Evidence: yard-service-classification.md#ewepullet
   luckyselfserve: selfService, // Evidence: yard-service-classification.md#luckyselfserve
+  lomoca: fullService, // Evidence: yard-service-classification.md#lomoca
   row52: {
     kind: "unknown",
     reason:

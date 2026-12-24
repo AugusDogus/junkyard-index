@@ -9,6 +9,7 @@ import { CfpickandpayCursor } from "./cfpickandpay-cursor";
 import { JandjCursor } from "./jandj-cursor";
 import { EwepulletCursor } from "./ewepullet-cursor";
 import { LuckyselfserveCursor } from "./luckyselfserve-cursor";
+import { LomocaCursor } from "./lomoca-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
 import { UrgiisCursor } from "./urgiis-cursor";
@@ -734,6 +735,11 @@ export const DURABLE_SOURCE_DEFINITIONS: DurableSourceRegistry = {
   luckyselfserve: {
     initialCursor: LuckyselfserveCursor.initial(),
     maxPagesPerChunk: 10,
+    terminal: COMPLETE_PHASE,
+  },
+  lomoca: {
+    initialCursor: LomocaCursor.initial(),
+    maxPagesPerChunk: 15,
     terminal: COMPLETE_PHASE,
   },
 };

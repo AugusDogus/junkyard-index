@@ -81,6 +81,7 @@ const SOURCE_LABELS: Record<DataSource, string> = {
   jandj: "J & J Auto Wrecking",
   ewepullet: "Nordstrom's Ewe Pullet",
   luckyselfserve: "Lucky's Self Serve",
+  lomoca: "Lomoca Heavy Truck Parts",
   byot: "BYOT Auto Parts",
   vinplus: "VinPlus app yards",
   army: "Army's Auto Wrecking",

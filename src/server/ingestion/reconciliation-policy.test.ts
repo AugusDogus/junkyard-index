@@ -166,6 +166,7 @@ describe("reconciliation policy", () => {
       "jandj",
       "ewepullet",
       "luckyselfserve",
+      "lomoca",
       "autorecycler",
     ]);
     expect(reconciliationSourcePrioritySql("candidate")).toContain(

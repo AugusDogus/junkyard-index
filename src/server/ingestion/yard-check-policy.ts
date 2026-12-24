@@ -135,6 +135,7 @@ export const YARD_CHECK_POLICIES: Readonly<
   jandj: live,
   ewepullet: live,
   luckyselfserve: live,
+  lomoca: live,
 };
 
 export const YardCheckPolicy = {

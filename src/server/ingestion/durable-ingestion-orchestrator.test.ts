@@ -111,6 +111,7 @@ const COMPLETED_INGESTION: DurableIngestionResult = {
     jandj: 0,
     ewepullet: 0,
     luckyselfserve: 0,
+    lomoca: 0,
     scotts: 0,
     oem: 0,
     dutchers: 0,

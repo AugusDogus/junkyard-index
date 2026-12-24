@@ -279,6 +279,11 @@ export const TERMINAL_CURSOR_FIXTURES: {
     terminal:
       '{"source":"luckyselfserve","version":1,"scope":"ee214ee4","phase":"complete","checksum":"189b2a17"}',
   },
+  lomoca: {
+    kind: "wire",
+    terminal:
+      '{"source":"lomoca","version":1,"scope":"cbb093a4","phase":"complete","checksum":"6a2ff6b2"}',
+  },
 };
 
 /** Mid-crawl cursors for sources whose initial cursor is not representative. */

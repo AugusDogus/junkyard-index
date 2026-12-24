@@ -23,6 +23,7 @@ const DIRECT_BROWSER_ORIGINS = new Set([
   "https://pix.vanderhaags.com",
   "https://static.u-pullandsave.com",
   "https://www.nordstromsauto.com",
+  "https://www.lomoca.com",
 ]);
 
 export const YardPhotoRelay = {
