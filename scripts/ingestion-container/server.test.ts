@@ -20,12 +20,12 @@ import {
   parseIdleShutdownMs,
 } from "./server";
 
-test("health endpoint advertises all 102 production ingestion sources", async () => {
+test("health endpoint advertises all 103 production ingestion sources", async () => {
   const handler = createIngestionContainerHandler({ secret: "test-secret" });
   const res = await handler(new Request("http://container/health"));
   expect(res.status).toBe(200);
-  expect(await res.json()).toEqual({ ready: true, sources: 102 });
-  expect(INGESTION_SOURCES.length).toBe(102);
+  expect(await res.json()).toEqual({ ready: true, sources: 103 });
+  expect(INGESTION_SOURCES.length).toBe(103);
 });
 
 test("chunk endpoint enforces bearer auth and dispatches cleanly with terminal verification", async () => {

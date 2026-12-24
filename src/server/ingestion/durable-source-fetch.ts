@@ -13,6 +13,7 @@ import { streamRoute34Inventory } from "./route34-connector";
 import { streamCfpickandpayInventory } from "./cfpickandpay-connector";
 import { streamJandjInventory } from "./jandj-connector";
 import { streamEwepulletInventory } from "./ewepullet-connector";
+import { streamLuckyselfserveInventory } from "./luckyselfserve-connector";
 import { streamHeavytruckpartsInventory } from "./heavytruckparts-connector";
 import { streamVinplusInventory } from "./vinplus-connector";
 import type { UrgiisRun } from "./urgiis-ordinary";
@@ -737,6 +738,20 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     toFetchedChunk(
       await runIngestionEffect(
         streamEwepulletInventory({
+          startCursor: cursor,
+          maxPages: context.maxPages,
+          onBatch: context.onBatch,
+          onYards: context.onYards,
+        }),
+      ),
+      (next) => next,
+      context.vehiclesByVin,
+      context.yardsByCode,
+    ),
+  luckyselfserve: async (cursor, context) =>
+    toFetchedChunk(
+      await runIngestionEffect(
+        streamLuckyselfserveInventory({
           startCursor: cursor,
           maxPages: context.maxPages,
           onBatch: context.onBatch,

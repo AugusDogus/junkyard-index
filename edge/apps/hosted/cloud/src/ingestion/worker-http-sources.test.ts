@@ -17,6 +17,7 @@ describe("worker-http-sources", () => {
       "cfpickandpay",
       "jandj",
       "ewepullet",
+      "luckyselfserve",
       "wrenchapart",
       "fenix",
     ] as const) {

@@ -274,6 +274,11 @@ export const TERMINAL_CURSOR_FIXTURES: {
     terminal:
       '{"source":"ewepullet","version":1,"scope":"f6cb771b","phase":"complete","checksum":"6a3d0e52"}',
   },
+  luckyselfserve: {
+    kind: "wire",
+    terminal:
+      '{"source":"luckyselfserve","version":1,"scope":"ee214ee4","phase":"complete","checksum":"189b2a17"}',
+  },
 };
 
 /** Mid-crawl cursors for sources whose initial cursor is not representative. */

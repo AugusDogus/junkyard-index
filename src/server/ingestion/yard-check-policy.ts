@@ -134,6 +134,7 @@ export const YARD_CHECK_POLICIES: Readonly<
   cfpickandpay: live,
   jandj: live,
   ewepullet: live,
+  luckyselfserve: live,
 };
 
 export const YardCheckPolicy = {

@@ -110,6 +110,7 @@ const sourceDefaults: Record<IngestionSource, YardService> = {
   cfpickandpay: selfService, // Evidence: yard-service-classification.md#cfpickandpay
   jandj: fullService, // Evidence: yard-service-classification.md#jandj
   ewepullet: selfService, // Evidence: yard-service-classification.md#ewepullet
+  luckyselfserve: selfService, // Evidence: yard-service-classification.md#luckyselfserve
   yard_os: selfService, // First-party Yard OS self-serve intake feed
   row52: {
     kind: "unknown",
