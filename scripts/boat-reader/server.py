@@ -8,10 +8,13 @@ URL and a proxy with each request; neither the proxy nor a page is stored.
        -> {status, url, redirected, headers, body}
 
 A yard is opened once by navigating to `landing`, which runs Cloudflare's
-check. Its pages are then same-origin fetches from inside that page. A page
-that is challenged again reopens the yard, then retries from a new proxy
-address. The answer is returned as received, so a challenge that persists
-reaches the caller as its HTTP 403.
+check. Its pages are then same-origin fetches from inside that page. Up to
+MAX_YARDS yards stay open, one browser page each, and are read side by side;
+requests to one yard run one at a time. A page that is challenged again reopens
+its yard, then retries from a new proxy address, which restarts the browser once
+the other yards' current reads end; they reopen on their next read. The answer
+is returned as received, so a challenge that persists reaches the caller as its
+HTTP 403.
 """
 
 import asyncio
@@ -20,6 +23,7 @@ import os
 import re
 import secrets
 import time
+from contextlib import asynccontextmanager
 from urllib.parse import unquote, urlsplit
 
 from aiohttp import web
@@ -30,6 +34,9 @@ MAX_BODY_CHARS = 4 * 1024 * 1024
 # The first navigation in a new browser often sticks and the next one clears.
 OPEN_TRIES = 3
 OPEN_TRY_SECONDS = 18
+# One open yard used about 1.5 GB of the machine's 4 GB, browser included. Keep
+# in step with URGIIS_ACTIVE_TENANTS in src/server/ingestion/urgiis-tenant.ts.
+MAX_YARDS = 3
 KEPT_HEADERS = (
     "content-type", "content-range", "cf-mitigated", "cf-cache-status", "cf-ray",
     "age", "date", "etag", "last-modified", "retry-after", "x-urg-check",
@@ -52,43 +59,92 @@ class Blocked(Exception):
 
 class Reader:
     def __init__(self):
-        self.lock = asyncio.Lock()
-        self.launcher = self.page = self.origin = self.proxy = None
+        self.launcher = self.browser = self.proxy = None
+        self.pages = {}  # Open yards by origin, least recently used first.
+        self.locks = {}  # One per origin.
+        self.slots = asyncio.Semaphore(MAX_YARDS)
+        self.busy = set()  # Origins being read, at most MAX_YARDS.
+        # Yards share the browser; a relaunch waits for it alone.
+        self.browser_use = asyncio.Condition()
+        self.users = 0
+        self.launching = False
+
+    @asynccontextmanager
+    async def using_browser(self):
+        async with self.browser_use:
+            await self.browser_use.wait_for(lambda: not self.launching)
+            self.users += 1
+        try:
+            yield self.browser
+        finally:
+            async with self.browser_use:
+                self.users -= 1
+                self.browser_use.notify_all()
 
     async def close(self):
-        launcher, self.launcher, self.page, self.origin = self.launcher, None, None, None
+        launcher, self.launcher, self.browser = self.launcher, None, None
+        self.pages.clear()
         if launcher:
             try:
                 await launcher.__aexit__(None, None, None)
             except Exception as error:
                 print("browser close failed:", type(error).__name__, flush=True)
 
-    async def launch(self, proxy):
-        await self.close()
-        parts = urlsplit(proxy)
-        password = re.sub(r"_session-[A-Za-z0-9]+", "", unquote(parts.password or ""))
-        launcher = AsyncCamoucat(
-            headless=True, os="windows", geoip=True, i_know_what_im_doing=True,
-            proxy={
-                "server": f"{parts.scheme}://{parts.hostname}:{parts.port}",
-                "username": unquote(parts.username or ""),
-                "password": f"{password}_session-{secrets.token_hex(4)}",
-            },
-        )
-        browser = await launcher.__aenter__()
-        self.launcher, self.proxy = launcher, proxy
-        self.page = await browser.new_page()
+    async def launch(self, proxy, stale):
+        """Replaces the browser, unless another yard already replaced `stale`."""
+        async with self.browser_use:
+            await self.browser_use.wait_for(lambda: not self.launching)
+            if self.browser is not None and self.browser is not stale and self.proxy == proxy:
+                return
+            self.launching = True
+            try:
+                await self.browser_use.wait_for(lambda: self.users == 0)
+            except BaseException:
+                self.launching = False
+                self.browser_use.notify_all()
+                raise
+        try:
+            await self.close()
+            parts = urlsplit(proxy)
+            password = re.sub(r"_session-[A-Za-z0-9]+", "", unquote(parts.password or ""))
+            launcher = AsyncCamoucat(
+                headless=True, os="windows", geoip=True, i_know_what_im_doing=True,
+                proxy={
+                    "server": f"{parts.scheme}://{parts.hostname}:{parts.port}",
+                    "username": unquote(parts.username or ""),
+                    "password": f"{password}_session-{secrets.token_hex(4)}",
+                },
+            )
+            self.browser = await launcher.__aenter__()
+            self.launcher, self.proxy = launcher, proxy
+        finally:
+            async with self.browser_use:
+                self.launching = False
+                self.browser_use.notify_all()
 
-    async def open(self, origin, landing):
+    async def drop(self, origin):
+        page = self.pages.pop(origin, None)
+        if page:
+            try:
+                await page.close()
+            except Exception as error:
+                print(f"page close failed on {origin}: {type(error).__name__}", flush=True)
+
+    async def open(self, browser, origin, landing):
         started = time.monotonic()
-        self.origin = None
+        await self.drop(origin)
+        # At most MAX_YARDS - 1 other yards are busy, so an idle one can close.
+        while len(self.pages) >= MAX_YARDS:
+            await self.drop(next(o for o in self.pages if o not in self.busy))
+        self.pages[origin] = None  # Holds the place while the page opens.
+        page = await browser.new_page()
+        self.pages[origin] = page
         for _ in range(OPEN_TRIES):
             tried = time.monotonic()
-            await self.page.goto(landing, wait_until="domcontentloaded", timeout=30_000)
+            await page.goto(landing, wait_until="domcontentloaded", timeout=30_000)
             while time.monotonic() - tried < OPEN_TRY_SECONDS:
                 try:
-                    if not await self.page.evaluate(CHALLENGED):
-                        self.origin = origin
+                    if not await page.evaluate(CHALLENGED):
                         print(f"opened {origin} in {time.monotonic() - started:.1f}s", flush=True)
                         return
                 except Exception:
@@ -98,14 +154,27 @@ class Reader:
 
     async def read(self, url, landing, proxy, timeout_ms):
         origin = "{0.scheme}://{0.netloc}".format(urlsplit(url))
-        result = None
+        async with self.locks.setdefault(origin, asyncio.Lock()), self.slots:
+            self.busy.add(origin)
+            try:
+                return await self.attempt(origin, url, landing, proxy, timeout_ms)
+            except BaseException:
+                await self.drop(origin)
+                raise
+            finally:
+                self.busy.discard(origin)
+
+    async def attempt(self, origin, url, landing, proxy, timeout_ms):
+        result = used = None
         for attempt in range(3):
             try:
-                if self.page is None or self.proxy != proxy or attempt == 2:
-                    await self.launch(proxy)
-                if self.origin != origin or attempt > 0:
-                    await self.open(origin, landing)
-                result = await self.page.evaluate(FETCH, [url, timeout_ms, MAX_BODY_CHARS])
+                if self.browser is None or self.proxy != proxy or attempt == 2:
+                    await self.launch(proxy, used)
+                async with self.using_browser() as used:
+                    if self.pages.get(origin) is None or attempt > 0:
+                        await self.open(used, origin, landing)
+                    self.pages[origin] = page = self.pages.pop(origin)
+                    result = await page.evaluate(FETCH, [url, timeout_ms, MAX_BODY_CHARS])
                 if result["headers"].get("cf-mitigated") is None:
                     return result
             except Blocked:
@@ -114,7 +183,6 @@ class Reader:
             except Exception as error:
                 # Playwright messages can name the proxy, so only the type is kept.
                 print(f"read failed on {origin}: {type(error).__name__}", flush=True)
-                self.origin = None
                 if attempt == 2:
                     raise
         return result
@@ -139,12 +207,10 @@ async def read(request):
     url, landing, proxy = body["url"], body["landing"], body["proxy"]
     if urlsplit(url).scheme != "https" or urlsplit(url).netloc != urlsplit(landing).netloc:
         return web.json_response({"error": "url and landing must share an https origin"}, status=400)
-    async with reader.lock:
-        try:
-            result = await reader.read(url, landing, proxy, int(body.get("timeoutMs", 40_000)))
-        except Exception as error:
-            await reader.close()
-            return web.json_response({"error": type(error).__name__}, status=502)
+    try:
+        result = await reader.read(url, landing, proxy, int(body.get("timeoutMs", 40_000)))
+    except Exception as error:
+        return web.json_response({"error": type(error).__name__}, status=502)
     result["headers"] = {k: v for k, v in result["headers"].items() if k in KEPT_HEADERS}
     return web.json_response(result)
 
