@@ -4,12 +4,18 @@ import { UrgiisCursor } from "./urgiis-cursor";
 import { urgiisError } from "./urgiis-client";
 import { urgiisFingerprint } from "./urgiis-traversal";
 import type { UrgiisTenant } from "./urgiis-tenant";
+import {
+  URGIIS_CENSUS_SEEDS,
+  type UrgiisCensusSeed,
+} from "./urgiis-census-seeds";
 
 export interface UrgiisCensusHistory {
   previousCursor?: unknown;
   /** In-memory equivalent of private Blob state for offline runners. */
   censusState?: unknown;
   loadCensus?: (path: string) => Promise<unknown>;
+  /** Captured censuses for tenants without an accepted one. */
+  censusSeeds?: ReadonlyMap<string, UrgiisCensusSeed>;
 }
 
 /** Previous published state may cold-fallback. Active state must remain intact:
@@ -25,9 +31,9 @@ export function resumeUrgiisCensus(
     let census = UrgiisCensus.empty();
     // The accepted census this run starts from, or null for a cold start.
     let seed: { path: string; stateHash: string } | null = null;
-    // Set when the seed was narrowed to the current tenants: its Blob holds
-    // more, so the caller must store this state with the first checkpoint.
-    let narrowed = false;
+    // Set when the starting census differs from the Blob at `seed`, so the
+    // caller must store it with the first checkpoint.
+    let changed = false;
     const warnings: string[] = [];
     const load = <T>(path: string, read: (input: unknown) => T) =>
       Effect.tryPromise({
@@ -64,18 +70,52 @@ export function resumeUrgiisCensus(
           census = loaded.right.census;
           seed = previous.right;
           const { dropped } = loaded.right;
-          narrowed = dropped.length > 0;
+          changed = dropped.length > 0;
           const kept = new Set(census.tenants.map((t) => t.code));
           const added = tenants.filter((t) => !kept.has(t.code));
-          if (narrowed || added.length)
+          if (changed || added.length)
             warnings.push(
-              `Kept the accepted census of ${[...kept].join(", ")}; reading ${added.map((t) => t.code).join(", ") || "no tenant"} in full (new, changed or not yet accepted) and dropped ${dropped.join(", ") || "none"}.`,
+              `Kept the accepted census of ${[...kept].join(", ")}; reading ${added.map((t) => t.code).join(", ") || "no tenant"} in full (new, changed or not yet accepted) unless a captured census is reported below, and dropped ${dropped.join(", ") || "none"}.`,
             );
         }
       } else if (history.previousCursor) {
         warnings.push(
           "Previous IIS census is incompatible or incomplete; starting a full census.",
         );
+      }
+      for (const tenant of tenants) {
+        const captured = (history.censusSeeds ?? URGIIS_CENSUS_SEEDS).get(
+          tenant.code,
+        );
+        if (!captured || census.tenants.some((t) => t.code === tenant.code))
+          continue;
+        const loaded = yield* Effect.tryPromise({
+          try: async () => {
+            const { census: one } = UrgiisCensus.seed(
+              await history.loadCensus?.(captured.path),
+              captured.stateHash,
+              [tenant],
+              now,
+            );
+            if (!one.tenants.length)
+              throw new Error("it does not match the tenant's qualification");
+            return one.tenants;
+          },
+          catch: (cause) =>
+            cause instanceof Error ? cause.message : String(cause),
+        }).pipe(Effect.either);
+        if (loaded._tag === "Left") {
+          warnings.push(
+            `${tenant.code}'s captured census was refused (${loaded.left}); reading this tenant in full.`,
+          );
+          continue;
+        }
+        census = {
+          ...census,
+          tenants: [...census.tenants, ...loaded.right],
+        };
+        changed = true;
+        warnings.push(`${tenant.code} starts from its captured census.`);
       }
       cursor = yield* Effect.try({
         try: () =>
@@ -109,6 +149,6 @@ export function resumeUrgiisCensus(
           "Run time moved backwards; restart this run",
         ),
       );
-    return { cursor, census, seed, narrowed, warnings };
+    return { cursor, census, seed, changed, warnings };
   });
 }

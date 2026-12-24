@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import { streamUrgiisInventory } from "./urgiis-connector";
+import type { UrgiisCensusSeed } from "./urgiis-census-seeds";
 import { UrgiisCursor } from "./urgiis-cursor";
 import type { UrgiisTenant } from "./urgiis-tenant";
 import type { CanonicalVehicle } from "./types";
@@ -98,6 +99,7 @@ export async function crawlFixtures(options: {
   store: IngestionSnapshotStore;
   now: number;
   previous?: unknown;
+  seeds?: ReadonlyMap<string, UrgiisCensusSeed>;
 }) {
   const { tenants, store, now } = options;
   const reads: string[] = [];
@@ -111,6 +113,7 @@ export async function crawlFixtures(options: {
         tenants,
         startCursor: cursor,
         previousCursor: options.previous,
+        censusSeeds: options.seeds,
         now,
         loadCensus: async (path) => (await store.load(path)).checkpointState,
         maxPages: 3,
