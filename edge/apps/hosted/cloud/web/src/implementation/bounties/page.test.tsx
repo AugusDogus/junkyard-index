@@ -1,7 +1,7 @@
 import type { BountyBoardState } from "@junkyard-index/hosted-cloud-web/bounties";
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { BountyBoardPage } from "./page.tsx";
+import { BountyBoardPage, buildPullerReturnTo, resolvePullerInitialFields } from "./page.tsx";
 
 const EMPTY_PREFILL = {
   openNew: false,
@@ -16,6 +16,8 @@ const EMPTY_PREFILL = {
   trim: "",
   vin: "",
   yard: "",
+  city: "",
+  state: "",
 } as const;
 
 const SAMPLE_STATE: BountyBoardState = {
@@ -108,4 +110,66 @@ test("renders flat bounty card pricing, clear payout math, and reactive toolbar 
   expect(html).not.toContain("bounty-price-box");
   expect(html).not.toContain("bounty-donor-item");
   expect(html).not.toContain('type="submit"');
+});
+
+test("buildPullerReturnTo preserves yard, city, and state query parameters across auth round-trip", () => {
+  expect(
+    buildPullerReturnTo({
+      yard: "LKQ Pick Your Part Austin",
+      city: "Austin",
+      state: "TX",
+    }),
+  ).toBe("/bounties?action=become-puller&yard=LKQ+Pick+Your+Part+Austin&city=Austin&state=TX");
+
+  expect(buildPullerReturnTo({ yard: "", city: "", state: "" })).toBe(
+    "/bounties?action=become-puller",
+  );
+});
+
+test("resolvePullerInitialFields prefills frequentYards and metroArea without faking Home ZIP or overwriting existing profiles", () => {
+  const newPuller = resolvePullerInitialFields(null, "Casey", {
+    yard: "Wrench-A-Part Austin",
+    city: "Austin",
+    state: "TX",
+  });
+
+  expect(newPuller).toEqual({
+    displayName: "Casey",
+    homeZip: "",
+    metroArea: "Austin, TX",
+    frequentYards: "Wrench-A-Part Austin",
+    specialties: "",
+    canShip: true,
+    emailAlertsEnabled: true,
+  });
+
+  const existingPuller = resolvePullerInitialFields(
+    {
+      displayName: "Saved Puller",
+      homeZip: "78704",
+      metroArea: "San Antonio, TX",
+      stateAbbr: "TX",
+      frequentYards: "Pick-n-Pull San Antonio",
+      specialties: "Honda ECUs",
+      canShip: false,
+      emailAlertsEnabled: false,
+      payoutStatus: "enabled",
+    },
+    "Casey",
+    {
+      yard: "Wrench-A-Part Austin",
+      city: "Austin",
+      state: "TX",
+    },
+  );
+
+  expect(existingPuller).toEqual({
+    displayName: "Saved Puller",
+    homeZip: "78704",
+    metroArea: "San Antonio, TX",
+    frequentYards: "Pick-n-Pull San Antonio",
+    specialties: "Honda ECUs",
+    canShip: false,
+    emailAlertsEnabled: false,
+  });
 });

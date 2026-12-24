@@ -2,7 +2,7 @@ import { Option, Schema } from "effect";
 import { holdLandingSubmission, takeLandingSubmission } from "./landing-submission.ts";
 import { BuyerEvent } from "./buyer-events.ts";
 import { permitsAnalytics } from "./analytics-consent.ts";
-import { Experiments } from "./experiments.ts";
+import { Experiments, type ExperimentId } from "./experiments.ts";
 
 const decode = Schema.decodeUnknownOption(BuyerEvent, { onExcessProperty: "error" });
 const UuidV4 = Schema.String.check(Schema.isUUID(4));
@@ -105,7 +105,15 @@ function isSensitiveRoute(pathname: string): boolean {
   );
 }
 
-function experimentForEvent(event: BuyerEvent): "inline_alert_cta_v1" | "trial_proof_geo_v1" {
+function experimentForEvent(event: BuyerEvent): ExperimentId {
+  if (
+    event.event === "yard_puller_cta_exposed" ||
+    event.event === "yard_puller_cta_clicked" ||
+    event.event === "puller_profile_saved"
+  ) {
+    return "yard_puller_cta_v1";
+  }
+
   if (
     event.event === "pricing_viewed" ||
     event.event === "upgrade_modal_opened" ||
@@ -189,8 +197,36 @@ function attachDomFunnelObservers(send: (event: BuyerEvent) => void) {
     }
   }
 
+  const pullerMarker = document.querySelector<HTMLElement>(
+    '[data-exp-yard-puller="yard_puller_cta_v1"], [data-puller-cta="yard_puller_cta_v1"]',
+  );
+
+  if (pullerMarker) {
+    send({
+      event: "yard_puller_cta_exposed",
+      properties: {
+        has_chain:
+          pullerMarker.dataset.expHasChain === "true" ||
+          pullerMarker.dataset.pullerHasChain === "true",
+      },
+    });
+  }
+
   document.addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;
+
+    const pullerLink = event.target.closest<HTMLElement>(
+      '[data-puller-click="yard_puller_cta_v1"]',
+    );
+
+    if (pullerLink) {
+      send({
+        event: "yard_puller_cta_clicked",
+        properties: {
+          has_chain: pullerLink.dataset.pullerHasChain === "true",
+        },
+      });
+    }
 
     const actionLink = event.target.closest<HTMLElement>("[data-cro-action][data-cro-surface]");
 
@@ -292,6 +328,7 @@ function startDeferredPostHogSession(token: string, host: string | undefined, se
           variant: assignments.inline_alert_cta_v1,
           exp_inline_alert_cta_v1: assignments.inline_alert_cta_v1,
           exp_trial_proof_geo_v1: assignments.trial_proof_geo_v1,
+          exp_yard_puller_cta_v1: assignments.yard_puller_cta_v1,
         });
       })
       .catch(() => undefined);

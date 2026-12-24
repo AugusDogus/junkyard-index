@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { YardPage } from "@junkyard-index/inventory/yard-page";
+import { Experiments } from "../../telemetry/experiments.ts";
 import { VehicleRow } from "./VehicleRow.tsx";
 import { yardPhoneHref } from "./phone.ts";
 
@@ -118,7 +119,13 @@ function ChevronDownIcon({ className }: { readonly className?: string }) {
   );
 }
 
-function LocalBountiesStrip({ bounties }: { readonly bounties: readonly LocalYardBounty[] }) {
+function LocalBountiesStrip({
+  bounties,
+  pullerSignupHref,
+}: {
+  readonly bounties: readonly LocalYardBounty[];
+  readonly pullerSignupHref: string;
+}) {
   if (bounties.length === 0) return null;
 
   return (
@@ -134,7 +141,7 @@ function LocalBountiesStrip({ bounties }: { readonly bounties: readonly LocalYar
           Parts requests near this yard
         </h2>
         <a
-          href="/bounties?action=become-puller"
+          href={pullerSignupHref}
           className="text-muted-foreground hover:text-foreground text-sm font-medium underline underline-offset-4 transition-colors"
         >
           Become a puller
@@ -190,7 +197,7 @@ function LocalBountiesStrip({ bounties }: { readonly bounties: readonly LocalYar
   );
 }
 
-function Contact({ model: p }: { model: Page }) {
+function Contact({ model: p, pullerCtaEligible }: { model: Page; pullerCtaEligible: boolean }) {
   const y = p.yard;
   const phone = yardPhoneHref(y.phone);
 
@@ -247,6 +254,15 @@ function Contact({ model: p }: { model: Page }) {
           </a>
         </p>
       )}
+      {pullerCtaEligible && (
+        <span
+          data-exp-yard-puller="yard_puller_cta_v1"
+          data-exp-yard-name={y.headline}
+          data-exp-yard-city={y.city}
+          data-exp-yard-state={y.state}
+          data-exp-has-chain={p.context.chain ? "true" : "false"}
+        />
+      )}
     </div>
   );
 }
@@ -291,12 +307,27 @@ function MakePill({
 function YardView({
   model: p,
   localBounties,
+  bountiesVerified,
 }: {
   model: Page;
   localBounties: readonly LocalYardBounty[];
+  bountiesVerified: boolean;
 }) {
   const y = p.yard;
   const v = p.page;
+
+  const pullerSignupHref = Experiments.pullerSignupHref({
+    yard: y.headline,
+    city: y.city,
+    state: y.state,
+  });
+
+  const pullerCtaEligible =
+    y.service === "Self-service" &&
+    !y.dormant &&
+    v.page === 1 &&
+    bountiesVerified &&
+    localBounties.length === 0;
 
   const heading = p.name ? p.name + " at " + y.headline : y.headline;
 
@@ -400,9 +431,11 @@ function YardView({
             <span data-exp-yard-header="inline_alert_cta_v1" data-exp-subject={p.name ?? ""} />
           )}
         </div>
-        <Contact model={p} />
+        <Contact model={p} pullerCtaEligible={pullerCtaEligible} />
       </header>
-      {v.page === 1 && !dormant && <LocalBountiesStrip bounties={localBounties} />}
+      {v.page === 1 && !dormant && (
+        <LocalBountiesStrip bounties={localBounties} pullerSignupHref={pullerSignupHref} />
+      )}
       <section aria-labelledby="vehicles-title" className="mt-10 sm:mt-12">
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5">
           <h2
@@ -636,6 +669,20 @@ function YardView({
   );
 }
 
-export function renderYardView(model: Page, localBounties: readonly LocalYardBounty[] = []) {
-  return renderToStaticMarkup(<YardView model={model} localBounties={localBounties} />);
+export interface YardViewOptions {
+  readonly bountiesVerified?: boolean;
+}
+
+export function renderYardView(
+  model: Page,
+  localBounties: readonly LocalYardBounty[] = [],
+  options?: YardViewOptions,
+) {
+  return renderToStaticMarkup(
+    <YardView
+      model={model}
+      localBounties={localBounties}
+      bountiesVerified={options?.bountiesVerified ?? true}
+    />,
+  );
 }

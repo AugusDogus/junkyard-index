@@ -1820,6 +1820,9 @@ export default Marketing.make(
           const rewriteContextualAlert =
             resolvedExperiments.assignments.inline_alert_cta_v1 === "contextual_trial";
 
+          const rewriteYardPullerCta =
+            resolvedExperiments.assignments.yard_puller_cta_v1 === "contact_row";
+
           const rewritePricingGeoProof =
             requestPath === "/pricing" &&
             resolvedExperiments.assignments.trial_proof_geo_v1 === "geo_proof_trial";
@@ -1863,13 +1866,14 @@ export default Marketing.make(
           const ebayCampaignId = affiliateConfig.ebayCampaignId;
 
           const injectExperimentsScript =
-            !crawler || rewriteContextualAlert || rewritePricingGeoProof;
+            !crawler || rewriteContextualAlert || rewritePricingGeoProof || rewriteYardPullerCta;
 
           if (
             slotHtml ||
             edgePricingViewer ||
             injectExperimentsScript ||
             rewriteContextualAlert ||
+            rewriteYardPullerCta ||
             pricingGeoProofHtml ||
             rewritePricingFilterContext ||
             ebayCampaignId
@@ -1967,6 +1971,21 @@ export default Marketing.make(
                   const html = Experiments.renderYardHeaderAlertHtml({
                     subject: element.getAttribute("data-exp-subject") ?? "",
                     hasSession,
+                  });
+
+                  element.replace(html, { html: true });
+                },
+              });
+            }
+
+            if (rewriteYardPullerCta) {
+              rewriter.on('span[data-exp-yard-puller="yard_puller_cta_v1"]', {
+                element(element) {
+                  const html = Experiments.renderYardPullerContactRowHtml({
+                    yardName: element.getAttribute("data-exp-yard-name") ?? "",
+                    city: element.getAttribute("data-exp-yard-city") ?? "",
+                    state: element.getAttribute("data-exp-yard-state") ?? "",
+                    hasChain: element.getAttribute("data-exp-has-chain") === "true",
                   });
 
                   element.replace(html, { html: true });
