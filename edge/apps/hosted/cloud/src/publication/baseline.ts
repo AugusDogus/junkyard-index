@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { CensusIdentity, CensusPlan, type CensusSource } from "./contracts.ts";
-import { conflict } from "./source-policy.ts";
+import { conflict, hasIndependentYards } from "./source-policy.ts";
 
 const count = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
 const rows = Schema.Array(Schema.Struct({ code: Schema.NonEmptyString, accepted: count }));
@@ -103,7 +103,7 @@ export const scopedSourcePrior = Effect.fnUntraced(function* (
 ) {
   const previous = yield* previousSourceCensus(source);
 
-  if (source !== "hollanderstores") return previous.accepted;
+  if (!hasIndependentYards(source)) return previous.accepted;
   const sql = yield* SqlClient.SqlClient;
   const codes = yards.filter((y) => y.disposition === "accepted").map((y) => y.code);
 

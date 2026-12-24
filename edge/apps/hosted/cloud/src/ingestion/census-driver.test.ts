@@ -2570,3 +2570,97 @@ test("a multi-day source keeps its progress when midnight passes during a run", 
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+/** Publishes URG yards with the given car counts, as one run started at `now`. */
+const publishUrg = Effect.fnUntraced(function* (now: number, counts: Record<string, number>) {
+  const readAt = new Date(now - 3_600_000).toISOString();
+
+  const vehicles = Object.entries(counts).flatMap(([code, count]) =>
+    Array.from({ length: count }, (_, i) =>
+      makeVehicle("urgiis", code, (code === "chucks" ? 10_000 : 0) + i, readAt),
+    ),
+  );
+
+  const clock = spyOn(Date, "now").mockReturnValue(now);
+
+  try {
+    return yield* runSourceDailyIngestion({
+      source: "urgiis",
+      day: utcDay(now),
+      runId: `urg-${now}`,
+      runner: {
+        runChunk: () =>
+          Effect.succeed({
+            source: "urgiis",
+            status: "complete",
+            terminal: true,
+            cursor: { done: true },
+            pagesProcessed: 1,
+            raw: vehicles.length,
+            processed: vehicles.length,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles,
+            yards: Object.keys(counts).map((code) => makeYard("urgiis", code, code)),
+            observedVins: vehicles.map((v) => ({ vin: v.vin, locationCode: v.locationCode })),
+            errors: [],
+          }),
+      },
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+const liveUrgCounts = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  const rows = yield* sql<{ code: string; n: number }>`SELECT location_code AS code,
+    count(*)::integer AS n FROM inventory.vehicle
+    WHERE source='urgiis' AND missing_since_at IS NULL GROUP BY 1`;
+
+  return Object.fromEntries(rows.map((row) => [row.code, row.n]));
+});
+
+const seedUrg = seedSourceCensusBaseline({
+  source: "urgiis",
+  runId: "previous-urgiis",
+  publishedAt: Date.now() - 3 * 86_400_000,
+  accepted: 2_000,
+  sha256: "b".repeat(64),
+  yards: [
+    { code: "higgins", accepted: 1_100 },
+    { code: "chucks", accepted: 900 },
+  ],
+});
+
+test("a URG yard publishes while a blocked yard keeps its cars", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      yield* seedUrg;
+      const yesterday = yield* publishUrg(Date.now() - 86_400_000, { higgins: 1_100, chucks: 900 });
+      expect(yesterday.status).toBe("published");
+
+      const today = yield* publishUrg(Date.now(), { higgins: 600 });
+      expect(today).toMatchObject({ status: "published", accepted: 600 });
+      expect((yield* liveUrgCounts)["chucks"]).toBe(900);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 60_000);
+
+test("a URG yard that lost over half its cars is refused even when the others are healthy", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      yield* seedUrg;
+      yield* publishUrg(Date.now() - 86_400_000, { higgins: 1_100, chucks: 900 });
+
+      // 540 cars meet the yard's floor of 492, but not half of 1,100.
+      const today = yield* publishUrg(Date.now(), { higgins: 540, chucks: 900 });
+      expect(today).toMatchObject({ status: "rejected" });
+      expect("error" in today ? today.error : "").toContain("URG yard higgins");
+      expect(yield* liveUrgCounts).toEqual({ higgins: 1_100, chucks: 900 });
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 60_000);

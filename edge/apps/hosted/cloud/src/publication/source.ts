@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { previousSourceCensus, scopedSourcePrior } from "./baseline.ts";
 import { CensusIdentity } from "./contracts.ts";
-import { conflict, sourceQuality } from "./source-policy.ts";
+import { conflict, sourceQuality, urgiisYardQuality } from "./source-policy.ts";
 import { lockSourceCensus } from "./stage.ts";
 import { publishYardDirectory } from "./directory.ts";
 import { reconcileCensusYards } from "./yard-pages.ts";
@@ -107,6 +107,21 @@ export const publishSourceCensus = Effect.fnUntraced(function* (identity: Census
       const quality = sourceQuality(plan, actual.latest);
 
       if (quality) return yield* conflict(quality);
+
+      if (source === "urgiis") {
+        const yards = yield* sql<{ code: string; accepted: number; prior: number }>`SELECT y.code,
+        (SELECT count(*)::integer FROM inventory.source_census_vehicle s
+          WHERE (s.source,s.day,s.run_id)=(${source},${day}::date,${runId}) AND s.code=y.code) AS accepted,
+        (SELECT count(*)::integer FROM inventory.vehicle v
+          WHERE v.source=${source} AND v.location_code=y.code AND v.missing_since_at IS NULL) AS prior
+        FROM jsonb_to_recordset(${JSON.stringify(plan.yards)}::jsonb) AS y(code text,disposition text)
+        WHERE y.disposition='accepted'`;
+
+        const yardQuality = urgiisYardQuality(yards);
+
+        if (yardQuality) return yield* conflict(yardQuality);
+      }
+
       const roster = sql`jsonb_to_recordset(${JSON.stringify(plan.yards)}::jsonb) AS y(code text,disposition text)`;
 
       if (new Set(plan.yards.map((y) => y.code)).size !== plan.yards.length)
