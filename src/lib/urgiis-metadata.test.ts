@@ -27,10 +27,10 @@ for (const tenant of URGIIS_TENANTS) {
     });
   }
 }
-test("the 11 Cloudflare-blocked tenants the owner cut stay out of URG IIS with their 12 yards", () => {
-  expect(URGIIS_CUT_TENANTS.size).toBe(11);
+test("the four tenants still cut stay out of URG IIS with their yards", () => {
+  expect(URGIIS_CUT_TENANTS.size).toBe(4);
   const cutYards = [...URGIIS_CUT_TENANTS.values()].flat();
-  expect(cutYards).toHaveLength(12);
+  expect(cutYards).toHaveLength(4);
   const yards = URGIIS_TENANTS.flatMap(UrgiisTenant.yards);
   for (const [code, yardCodes] of URGIIS_CUT_TENANTS) {
     expect(URGIIS_TENANTS.some((tenant) => tenant.code === code)).toBe(false);
@@ -53,6 +53,13 @@ test("the 11 Cloudflare-blocked tenants the owner cut stay out of URG IIS with t
     "stroud",
     "tilghmans",
     "fitz",
+    "united",
+    "ace-iowa",
+    "lentini",
+    "dings",
+    "premier",
+    "junior-sinn",
+    "az",
   ]);
 });
 
