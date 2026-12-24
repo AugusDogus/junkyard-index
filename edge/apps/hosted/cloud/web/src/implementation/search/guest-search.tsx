@@ -32,7 +32,11 @@ import {
   type Preference,
 } from "./location.tsx";
 import { GuestResults } from "./results.tsx";
-import { UpgradeModal, type UpgradeTrigger } from "./upgrade-modal.tsx";
+import {
+  UpgradeModal,
+  resolveActiveUpgradeTrigger,
+  type UpgradeTrigger,
+} from "./upgrade-modal.tsx";
 import "./search.css";
 
 const sortItems = sorts.map(([value, label]) => ({ value, label }));
@@ -354,20 +358,23 @@ export function GuestSearch({
       .filter(Boolean)
       .join(", ") || "All vehicles";
 
-  const saveSearchLocked = Boolean(model && !paid && params.get("saveSearch") === "1");
+  const saveSearchLocked = Boolean(
+    model && !paid && !confirmingPlan && params.get("saveSearch") === "1",
+  );
 
-  const activeUpgrade: UpgradeTrigger | null =
-    upgradeTrigger ??
-    (advancedOpen && !paid
-      ? { kind: "advanced_search" }
-      : saveSearchLocked
-        ? { kind: "save_search", criteriaSummary }
-        : null);
+  const activeUpgrade = resolveActiveUpgradeTrigger({
+    upgradeTrigger,
+    advancedOpen,
+    saveSearchLocked,
+    paid,
+    confirmingPlan,
+    criteriaSummary,
+  });
 
   function closeUpgrade() {
     setUpgradeTrigger(null);
 
-    if (advancedOpen && !paid) setAdvancedOpen(false);
+    if (advancedOpen && !paid && !confirmingPlan) setAdvancedOpen(false);
 
     if (saveSearchLocked) closeSave();
   }

@@ -66,6 +66,27 @@ function parseTrialEligibleHeader(raw: string | null): boolean | null {
   return null;
 }
 
+export function resolveActiveUpgradeTrigger(input: {
+  readonly upgradeTrigger: UpgradeTrigger | null;
+  readonly advancedOpen: boolean;
+  readonly saveSearchLocked: boolean;
+  readonly paid: boolean;
+  readonly confirmingPlan: boolean;
+  readonly criteriaSummary: string;
+}): UpgradeTrigger | null {
+  if (input.upgradeTrigger) return input.upgradeTrigger;
+
+  if (input.confirmingPlan || input.paid) return null;
+
+  if (input.advancedOpen) return { kind: "advanced_search" };
+
+  if (input.saveSearchLocked) {
+    return { kind: "save_search", criteriaSummary: input.criteriaSummary };
+  }
+
+  return null;
+}
+
 export function upgradeModalHeading(trigger: UpgradeTrigger): string {
   switch (trigger.kind) {
     case "locked_filter":

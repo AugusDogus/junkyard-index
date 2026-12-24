@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { upgradeModalCopy, upgradeModalHeading } from "./upgrade-modal.tsx";
+import {
+  resolveActiveUpgradeTrigger,
+  upgradeModalCopy,
+  upgradeModalHeading,
+} from "./upgrade-modal.tsx";
 
 describe("UpgradeModal helpers", () => {
   test("produces contextual headings without em dashes for every search paywall trigger", () => {
@@ -103,5 +107,62 @@ describe("UpgradeModal helpers", () => {
     });
 
     expect(retryCopy.ctaLabel).toBe("Retry Stripe checkout");
+  });
+
+  test("suppresses URL-driven paywall modals while plan entitlement is still confirming", () => {
+    expect(
+      resolveActiveUpgradeTrigger({
+        upgradeTrigger: null,
+        advancedOpen: true,
+        saveSearchLocked: false,
+        paid: false,
+        confirmingPlan: true,
+        criteriaSummary: "Honda Civic",
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveActiveUpgradeTrigger({
+        upgradeTrigger: null,
+        advancedOpen: false,
+        saveSearchLocked: true,
+        paid: false,
+        confirmingPlan: true,
+        criteriaSummary: "Honda Civic",
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveActiveUpgradeTrigger({
+        upgradeTrigger: null,
+        advancedOpen: true,
+        saveSearchLocked: false,
+        paid: true,
+        confirmingPlan: false,
+        criteriaSummary: "Honda Civic",
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveActiveUpgradeTrigger({
+        upgradeTrigger: null,
+        advancedOpen: true,
+        saveSearchLocked: false,
+        paid: false,
+        confirmingPlan: false,
+        criteriaSummary: "Honda Civic",
+      }),
+    ).toEqual({ kind: "advanced_search" });
+
+    expect(
+      resolveActiveUpgradeTrigger({
+        upgradeTrigger: null,
+        advancedOpen: false,
+        saveSearchLocked: true,
+        paid: false,
+        confirmingPlan: false,
+        criteriaSummary: "Honda Civic",
+      }),
+    ).toEqual({ kind: "save_search", criteriaSummary: "Honda Civic" });
   });
 });
