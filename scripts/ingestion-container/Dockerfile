@@ -10,7 +10,7 @@ COPY scripts/ingestion-container ./scripts/ingestion-container
 
 # Bundle server + lazy connector chunks (~14 MB) and install only the 4 native
 # / runtime externals (~40 MB) so the unpacked image fits comfortably inside
-# Cloudflare Containers' lite tier (2 GB disk limit).
+# Cloudflare Containers' basic tier (4 GB disk limit).
 RUN bun run scripts/ingestion-container/build.ts /out \
   && cd /out \
   && bun install --production

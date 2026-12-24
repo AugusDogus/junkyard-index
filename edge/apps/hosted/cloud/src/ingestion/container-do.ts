@@ -7,7 +7,9 @@ import {
   createContainerSlotLifecycle,
 } from "./container-slot-lifecycle.ts";
 
-const INSTANCE_TYPE = "lite" as const;
+// 1 GiB: a URG chunk with its three largest yards peaks near 600 MiB, and was
+// killed at the 256 MiB of "lite".
+const INSTANCE_TYPE = "basic" as const;
 
 // Keep headroom above the 5 registered Durable Object container slots
 // (pool-0..pool-3 plus pool-large) so Cloudflare Containers never rejects
