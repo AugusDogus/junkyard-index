@@ -1,3 +1,4 @@
+import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { expect, test } from "bun:test";
 import { protectedRoute, sessionCookie } from "./guest-route.ts";
 
@@ -9,6 +10,9 @@ test("preserves the protected destination the buyer selected and routes legacy L
   );
   expect(route("/subscribe?plan=lite")?.returnTo).toBe(
     "/subscribe?tier=full&interval=monthly&from=lite",
+  );
+  expect(route("/subscribe?tier=full&interval=annual&from=lite")?.returnTo).toBe(
+    "/subscribe?tier=full&interval=annual&from=lite",
   );
   expect(route("/subscribe?tier=lite&tier=lite&interval=weekly")?.returnTo).toBe(
     "/subscribe?tier=full&interval=monthly",
@@ -22,6 +26,30 @@ test("preserves the protected destination the buyer selected and routes legacy L
   );
   expect(route("/saved-searches/%zz/edit")).toBeNull();
   expect(route("/settings/unknown")).toBeNull();
+});
+
+test("preserves validated checkout returnTo through guest /subscribe redirects and discards unsafe values", () => {
+  const withSearch = route(
+    "/subscribe?tier=full&interval=annual&returnTo=%2Fsearch%3Fq%3DF-150",
+  )?.returnTo;
+
+  expect(withSearch).toBe("/subscribe?tier=full&interval=annual&returnTo=%2Fsearch%3Fq%3DF-150");
+  expect(AuthPage.returnTo("?returnTo=" + encodeURIComponent(withSearch ?? ""))).toBe(
+    "/subscribe?tier=full&interval=annual&returnTo=%2Fsearch%3Fq%3DF-150",
+  );
+
+  expect(
+    route("/subscribe?tier=lite&interval=annual&returnTo=%2Fbounties%3Faction%3Dpost")?.returnTo,
+  ).toBe("/subscribe?tier=full&interval=annual&from=lite&returnTo=%2Fbounties%3Faction%3Dpost");
+
+  for (const unsafe of [
+    "/subscribe?tier=full&interval=annual&returnTo=https%3A%2F%2Fevil.example%2Fsearch",
+    "/subscribe?tier=full&interval=annual&returnTo=%2F%2Fevil.example%2Fsearch",
+    "/subscribe?tier=full&interval=annual&returnTo=%2Fauth%2Fsign-in",
+    "/subscribe?tier=full&interval=annual&returnTo=%2Fsearch&returnTo=%2Fbounties",
+  ]) {
+    expect(route(unsafe)?.returnTo).toBe("/subscribe?tier=full&interval=annual");
+  }
 });
 
 test("only forwards one secure legacy session cookie", () => {
