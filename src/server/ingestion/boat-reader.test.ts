@@ -60,6 +60,7 @@ const read = (reader: ReturnType<typeof boatReader>) =>
     {
       signal: AbortSignal.timeout(1_000),
       timeoutMs: 40_000,
+      pacingMs: 3_500,
     },
   );
 
@@ -90,6 +91,7 @@ test("a sleeping machine is resumed with an auto-stop, the service started once,
   expect(await new Response(page.body).text()).toBe("<html>é</html>");
   const sent = server.calls.at(-1);
   expect(sent?.url.href).toBe("https://reader-8377.on.boat.dev/read");
+  expect(sent?.body).toMatchObject({ timeoutMs: 40_000, pacingMs: 3_500 });
   expect(sent?.headers.get("cookie")).toBe("_port_auth=access");
   expect(sent?.headers.get("x-reader-token")).toBe("service-token");
   expect(sent?.headers.get("authorization")).toBeNull();

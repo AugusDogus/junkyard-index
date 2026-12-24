@@ -212,6 +212,7 @@ export function readUrgiisPage(
                   service.read(target, tenant.origin + tenant.makesPath, {
                     signal,
                     timeoutMs: tenant.requestTimeoutMs,
+                    pacingMs: tenant.pacingMs,
                   }),
             ),
           )
