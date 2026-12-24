@@ -14,7 +14,7 @@ export interface UrgiisCensusHistory {
   /** In-memory equivalent of private Blob state for offline runners. */
   censusState?: unknown;
   loadCensus?: (path: string) => Promise<unknown>;
-  /** Captured censuses for tenants without an accepted one. */
+  /** Captured censuses, used over a missing or older accepted entry. */
   censusSeeds?: ReadonlyMap<string, UrgiisCensusSeed>;
 }
 
@@ -87,8 +87,8 @@ export function resumeUrgiisCensus(
         const captured = (history.censusSeeds ?? URGIIS_CENSUS_SEEDS).get(
           tenant.code,
         );
-        if (!captured || census.tenants.some((t) => t.code === tenant.code))
-          continue;
+        if (!captured) continue;
+        const existing = census.tenants.find((t) => t.code === tenant.code);
         const loaded = yield* Effect.tryPromise({
           try: async () => {
             const { census: one } = UrgiisCensus.seed(
@@ -106,13 +106,18 @@ export function resumeUrgiisCensus(
         }).pipe(Effect.either);
         if (loaded._tag === "Left") {
           warnings.push(
-            `${tenant.code}'s captured census was refused (${loaded.left}); reading this tenant in full.`,
+            `${tenant.code}'s captured census was refused (${loaded.left}); ${existing ? "keeping its accepted census" : "reading this tenant in full"}.`,
           );
           continue;
         }
+        // A run that blocks this tenant saves the seed as its entry, so a newer
+        // capture must still replace it.
+        const [entry] = loaded.right;
+        if (!entry || (existing && existing.acceptedAt >= entry.acceptedAt))
+          continue;
         census = {
           ...census,
-          tenants: [...census.tenants, ...loaded.right],
+          tenants: [...census.tenants.filter((t) => t !== existing), entry],
         };
         changed = true;
         warnings.push(`${tenant.code} starts from its captured census.`);

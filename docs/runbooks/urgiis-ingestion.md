@@ -94,7 +94,9 @@ yard, so its first run is incremental. It is crawl evidence only: the seed passe
 the same qualification, checksum, graph and date checks as the accepted census,
 its pages age out the same way, and the yard publishes only after its own
 closing checks, floor, rejection and duplicate guards and normal reconciliation.
-A refused seed is reported, and that yard is read in full.
+A refused seed is reported, and that yard is read in full. A capture newer than
+the yard's accepted entry replaces it, so a second capture works after a first
+seeded run was blocked.
 
 1. Add the yard to `URGIIS_TENANTS`. Every field except `transport` must equal
    the captured tenant, in the same order: the qualification is a fingerprint of
