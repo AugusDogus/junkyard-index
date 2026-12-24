@@ -49,6 +49,7 @@ const DECLARED: readonly (readonly [string, BodyExpectation])[] = [
   ["cars4parts-test-fixtures/results-page1.html", "fragment"],
   ["cfpickandpay-test-fixtures/", "document"],
   ["chasencars-test-fixtures/", "document"],
+  ["ewepullet-test-fixtures/", "document"],
   ["fenix-test-fixtures/", "document"],
   ["fixtures/", "document"],
   ["fixtures/partsgalore-catalog.html", "fragment"],
