@@ -1,3 +1,4 @@
+import { HUMAN_PACING_MIN_MS } from "./request-pacing";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { Effect } from "effect";
 import { readFileSync } from "node:fs";
@@ -301,5 +302,7 @@ test("the production Pickers gate retains its completed gap after failure", asyn
     pickersRequestGate(Effect.fail("parse failure")).pipe(Effect.either),
   );
   expect(result).toMatchObject({ _tag: "Left", left: "parse failure" });
-  expect(performance.now() - started).toBeGreaterThanOrEqual(1_550);
+  expect(performance.now() - started).toBeGreaterThanOrEqual(
+    HUMAN_PACING_MIN_MS - 50,
+  );
 });
