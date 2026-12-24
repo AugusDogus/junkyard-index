@@ -8,6 +8,7 @@ import { Route34Cursor } from "./route34-cursor";
 import { CfpickandpayCursor } from "./cfpickandpay-cursor";
 import { JandjCursor } from "./jandj-cursor";
 import { EwepulletCursor } from "./ewepullet-cursor";
+import { LuckyselfserveCursor } from "./luckyselfserve-cursor";
 import { HeavytruckpartsCursor } from "./heavytruckparts-cursor";
 import { VinplusCursor } from "./vinplus-cursor";
 import { UrgiisCursor } from "./urgiis-cursor";
@@ -495,6 +496,10 @@ const DURABLE_CURSOR_DEFINITIONS = {
   ewepullet: {
     parse: EwepulletCursor.fromWire,
     serialize: EwepulletCursor.serialize,
+  },
+  luckyselfserve: {
+    parse: LuckyselfserveCursor.fromWire,
+    serialize: LuckyselfserveCursor.serialize,
   },
   indianriver: {
     parse: (value: string) => {

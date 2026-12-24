@@ -570,6 +570,11 @@ The tests compare this census with exported configured yards, including every Ho
 | Source      | Yard (canonical location code)                     | Type           | Evidence                                                                                                                                                                             | Confidence |
 | ----------- | -------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------- |
 | `ewepullet` | `garretson` Nordstrom's Ewe Pullet (Garretson, SD) | `self_service` | Self-service U-Pull auto parts facility operated separately from Nordstrom's Full Service at 47989 255th St, Garretson, SD ("Your Tools, Your Labor, Your Savings") ([yard](https://ewepullet.com/)) | high       |
+### luckyselfserve
+
+| Source           | Yard (canonical location code)                            | Type           | Evidence                                                                                                                               | Confidence |
+| ---------------- | --------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `luckyselfserve` | `grand-rapids` Lucky's Self Serve (Grand Rapids, MI)      | `self_service` | Self-service U-Pull auto parts yard at 1981 Alpine Ave NW, Grand Rapids, MI 49504 ([yard](https://luckyselfserve.com/contact-us/))     | high       |
 
 ### pontiac
 

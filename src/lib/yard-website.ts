@@ -53,6 +53,7 @@ const providerWebsites = new Map<string, string>([
   ["cfpickandpay", "https://centralfloridapickandpay.com/"],
   ["jandj", "https://jandjautowrecking.com/"],
   ["ewepullet", "https://ewepullet.com/"],
+  ["luckyselfserve", "https://luckyselfserve.com/"],
   ["indianriver", "https://indianriverautosalvage.com/"],
   ["scotts", "https://hondapartsused.com/"],
   ["oem", "https://oemautorecyclers.com/"],

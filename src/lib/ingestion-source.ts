@@ -101,6 +101,7 @@ export const INGESTION_SOURCES = [
   "cfpickandpay",
   "jandj",
   "ewepullet",
+  "luckyselfserve",
 ] as const;
 
 export type IngestionSource = (typeof INGESTION_SOURCES)[number];
@@ -208,6 +209,7 @@ export const INGESTION_SOURCE_DISPLAY_NAMES = {
   cfpickandpay: "Central Florida Pick & Pay",
   jandj: "J & J Auto Wrecking",
   ewepullet: "Nordstrom's Ewe Pullet",
+  luckyselfserve: "Lucky's Self Serve",
 } as const satisfies Record<IngestionSource, string>;
 
 export function mapIngestionSources<Value>(
@@ -316,6 +318,7 @@ export function mapIngestionSources<Value>(
     cfpickandpay: transform("cfpickandpay"),
     jandj: transform("jandj"),
     ewepullet: transform("ewepullet"),
+    luckyselfserve: transform("luckyselfserve"),
   };
 }
 
