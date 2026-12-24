@@ -360,7 +360,7 @@ test.each([404, 500])(
   },
 );
 
-test("Chaz's own 1.6 s gate runs after its shared host lease", async () => {
+test("Chaz's own jittered gate runs after its shared host lease", async () => {
   // Several sources share a URG lane. A gate inside the lease idled the lane
   // after every request on top of its 3.5 s host gap.
   transport();
@@ -377,8 +377,9 @@ test("Chaz's own 1.6 s gate runs after its shared host lease", async () => {
   const pacing = queuedHostPacing(chunk);
   // The request (instant here) and the 3.5 s gap, in whole test seconds.
   expect(pacing.longestLeaseMs).toBeLessThanOrEqual(4_000);
-  // The gap and the gate still both pass before the source's next request.
-  expect(pacing.shortestGapMs).toBeGreaterThanOrEqual(5_000);
+  // The gap and the gate (1.2 s or more) still both pass before the source's
+  // next request. In whole test seconds that reads 4 s; the gap alone, 3 s.
+  expect(pacing.shortestGapMs).toBeGreaterThanOrEqual(4_000);
 }, 60_000);
 
 test("Chaz completes a full crawl when every request waits two minutes for a shared host turn", async () => {
