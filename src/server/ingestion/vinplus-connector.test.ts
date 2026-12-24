@@ -263,7 +263,7 @@ test("callback failure returns no advanced terminal checkpoint", async () => {
   expect(VinplusCursor.serialize(start)).toBe(wire);
 }, 30_000);
 
-test("production gate serializes complete bodies and waits 1.6 seconds before the next request", async () => {
+test("production gate serializes complete bodies and waits the jittered pacing gap before the next request", async () => {
   const tenant = VINPLUS_TENANTS[0];
   if (!tenant) throw new Error("Missing tenant");
   const progress = inspectVinplusEvidence(tenant, []);
@@ -299,7 +299,7 @@ test("production gate serializes complete bodies and waits 1.6 seconds before th
     firstEnd = ends[0];
   if (second === undefined || firstEnd === undefined)
     throw new Error("Missing request timing");
-  expect(second - firstEnd).toBeGreaterThanOrEqual(1550);
+  expect(second - firstEnd).toBeGreaterThanOrEqual(1150);
 }, 10_000);
 
 test("VinPlus keeps advancing when every API request waits minutes for a shared host turn", async () => {
