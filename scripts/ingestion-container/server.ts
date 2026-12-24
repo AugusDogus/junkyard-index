@@ -1,4 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { Cause, Runtime } from "effect";
 import { INGESTION_SOURCES, type IngestionSource } from "../../src/lib/ingestion-source";
 import {
@@ -136,6 +137,30 @@ export function isTerminalChunk<Source extends IngestionSource>(
   return (terminal.isTerminal as (cursor: DurableSourceCursor) => boolean)(chunk.cursor);
 }
 
+const PACKED_CURSOR = "gzip:";
+const PACK_CURSOR_BYTES = 1024 * 1024;
+const MAX_CURSOR_BYTES = 32 * 1024 * 1024;
+
+/** URG's cursor holds the evidence of every yard under way, up to about
+ * 10 MiB, and the Worker keeps it in a 128 MiB isolate beside the run's
+ * vehicles. The Worker only stores it and sends it back, so a large one
+ * travels compressed. Terminal cursors are small and stay readable. */
+export function packCursor(source: IngestionSource, cursor: DurableSourceCursor): unknown {
+  if (source !== "urgiis") return cursor;
+  const wire = JSON.stringify(cursor);
+  return wire.length > PACK_CURSOR_BYTES
+    ? PACKED_CURSOR + gzipSync(wire).toString("base64")
+    : cursor;
+}
+
+export function unpackCursor(value: string): string {
+  return value.startsWith(PACKED_CURSOR)
+    ? gunzipSync(Buffer.from(value.slice(PACKED_CURSOR.length), "base64"), {
+        maxOutputLength: MAX_CURSOR_BYTES,
+      }).toString("utf8")
+    : value;
+}
+
 export interface ChunkRequestPayload {
   source: IngestionSource;
   day: string;
@@ -156,7 +181,7 @@ export async function handleChunkRequest(
     payload.cursor === undefined
       ? definition.initialCursor
       : typeof payload.cursor === "string"
-        ? parseDurableSourceCursor(source, payload.cursor)
+        ? parseDurableSourceCursor(source, unpackCursor(payload.cursor))
         : parseDurableSourceCursor(
             source,
             serializeDurableSourceCursor(payload.cursor as DurableSourceCursor),
@@ -197,7 +222,7 @@ export async function handleChunkRequest(
       source,
       status: "paused" as const,
       terminal: false,
-      cursor,
+      cursor: packCursor(source, cursor),
       pagesProcessed: 0,
       raw: 0,
       processed: 0,
@@ -271,7 +296,7 @@ export async function handleChunkRequest(
     source,
     status: chunk.status,
     terminal,
-    cursor: nextCursor,
+    cursor: packCursor(source, nextCursor),
     pagesProcessed: chunk.pagesProcessed,
     raw: Math.max(chunk.vehiclesProcessed, chunk.uniqueVehicles + chunk.rejectedVehicles),
     processed: chunk.vehiclesProcessed,
