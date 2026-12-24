@@ -4,10 +4,49 @@ import { VehicleCardDetails } from "@junkyard-index/inventory/vehicle-card-detai
 import { VehicleDestination } from "@junkyard-index/inventory/vehicle-destination";
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 import { YardService } from "@junkyard-index/inventory/yard-service";
-import { ArrowUpRight, Check, ImageOff, Info, MapPin, Wrench } from "lucide-react";
+import { buttonVariants } from "@junkyard-index/marketing/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@junkyard-index/marketing/ui/dialog";
+import { ArrowUpRight, Check, ImageOff, Info, MapPin, Maximize2, Wrench } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 export type PhotoStage = "proxy" | "direct" | "missing";
+
+export function photoPreviewUrl(source: string, width: number, quality: number): string | null {
+  const target = YardPhotoRelay.wsrvSource(source, "https://junkyardindex.com");
+
+  if (!target) return null;
+
+  return (
+    "https://wsrv.nl/?" +
+    new URLSearchParams({
+      url: target,
+      w: String(width),
+      q: String(quality),
+      output: "webp",
+    })
+  );
+}
+
+function bountyHref(card: SearchCard): string {
+  return (
+    "/bounties?" +
+    new URLSearchParams({
+      new: "1",
+      year: String(card.year),
+      make: card.make,
+      model: VehicleName.display(card.model),
+      ...(card.trim ? { trim: card.trim } : undefined),
+      ...(card.vin.trim() ? { vin: card.vin.trim() } : undefined),
+      ...(card.locationName ? { yard: card.locationName } : undefined),
+    }).toString()
+  );
+}
 
 export function nextPhotoStageOnError(stage: PhotoStage, hasProxy: boolean): PhotoStage {
   return stage === "proxy" && hasProxy ? "direct" : "missing";
@@ -25,18 +64,119 @@ export function resolveCompletedPhotoState(
   return { loaded: false, stage: nextPhotoStageOnError(stage, hasProxy) };
 }
 
+function PhotoLightbox({
+  card,
+  title,
+  source,
+  initialStage,
+  hasProxy,
+  onClose,
+}: {
+  readonly card: SearchCard;
+  readonly title: string;
+  readonly source: string;
+  readonly initialStage: PhotoStage;
+  readonly hasProxy: boolean;
+  readonly onClose: () => void;
+}) {
+  const highResProxy = hasProxy ? photoPreviewUrl(source, 1400, 85) : null;
+
+  const [stage, setStage] = useState<PhotoStage>(
+    initialStage === "proxy" && highResProxy ? "proxy" : "direct",
+  );
+
+  const destination = VehicleDestination.resolve(card);
+  const stock = VehicleCardDetails.text(card.stockNumber);
+  const position = VehicleCardDetails.position(card);
+
+  const location = [
+    card.locationCity && card.locationCity !== "Unknown" ? card.locationCity : null,
+    card.stateAbbr || null,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+  const subtitle = [
+    card.locationName || null,
+    location || null,
+    position,
+    stock ? `Stock #${stock}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const src = stage === "proxy" && highResProxy ? highResProxy : source;
+  const vin = card.vin.trim();
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <DialogContent className="gap-3 p-4 sm:max-w-3xl sm:p-5">
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          {subtitle && <DialogDescription>{subtitle}</DialogDescription>}
+        </DialogHeader>
+        <div className="bg-muted/60 border-border relative flex min-h-48 max-h-[66dvh] items-center justify-center overflow-hidden rounded-lg border">
+          {stage === "missing" ? (
+            <div className="text-muted-foreground flex flex-col items-center gap-2 py-12 text-sm">
+              <ImageOff className="size-6 opacity-70" aria-hidden="true" />
+              <span>Photo could not be loaded.</span>
+            </div>
+          ) : (
+            <img
+              src={src}
+              alt={title}
+              className="max-h-[66dvh] w-full object-contain"
+              referrerPolicy={stage === "direct" && hasProxy ? "no-referrer" : undefined}
+              onError={() =>
+                setStage((current) => nextPhotoStageOnError(current, Boolean(highResProxy)))
+              }
+            />
+          )}
+        </div>
+        <div className="border-border flex flex-col gap-3 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+            {vin && <span className="font-mono text-foreground">{`VIN ${vin}`}</span>}
+            <span>{`Available ${arrivalLabel(card.arrivalDate)}`}</span>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <a
+              href={bountyHref(card)}
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+            >
+              <Wrench className="size-3.5" aria-hidden="true" />
+              Request pull bounty
+            </a>
+            {destination.kind !== "unavailable" && (
+              <a
+                href={destination.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={buttonVariants({ variant: "default", size: "sm" })}
+              >
+                {destination.label}
+                <ArrowUpRight className="size-3.5" aria-hidden="true" />
+              </a>
+            )}
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function Photo({ card, title, priority }: { card: SearchCard; title: string; priority: boolean }) {
   const source = card.imageUrl?.trim();
   const stock = VehicleCardDetails.text(card.stockNumber);
-  const target = source && YardPhotoRelay.wsrvSource(source, "https://junkyardindex.com");
-
-  const proxy =
-    target &&
-    "https://wsrv.nl/?" + new URLSearchParams({ url: target, w: "640", q: "75", output: "webp" });
-
+  const proxy = source ? photoPreviewUrl(source, 640, 75) : null;
   const hasProxy = Boolean(proxy);
   const [stage, setStage] = useState<PhotoStage>(hasProxy ? "proxy" : "direct");
   const [loaded, setLoaded] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
   const imgRef = useRef<HTMLImageElement>(null);
 
   useEffect(() => {
@@ -62,22 +202,42 @@ function Photo({ card, title, priority }: { card: SearchCard; title: string; pri
 
   return (
     <div className="guest-photo">
-      {!loaded && <span aria-hidden="true" className="guest-photo-shimmer" />}
-      <img
-        ref={imgRef}
-        src={fromProxy && proxy ? proxy : source}
-        alt={title}
-        loading={priority ? "eager" : "lazy"}
-        fetchPriority={priority ? "high" : "auto"}
-        decoding="async"
-        referrerPolicy={stage === "direct" && hasProxy ? "no-referrer" : undefined}
-        onLoad={() => setLoaded(true)}
-        onError={() => {
-          setLoaded(false);
-          setStage((current) => nextPhotoStageOnError(current, hasProxy));
-        }}
-      />
+      <button
+        type="button"
+        className="guest-photo-trigger"
+        aria-label={`Inspect photo of ${title}`}
+        onClick={() => setLightboxOpen(true)}
+      >
+        {!loaded && <span aria-hidden="true" className="guest-photo-shimmer" />}
+        <img
+          ref={imgRef}
+          src={fromProxy && proxy ? proxy : source}
+          alt={title}
+          loading={priority ? "eager" : "lazy"}
+          fetchPriority={priority ? "high" : "auto"}
+          decoding="async"
+          referrerPolicy={stage === "direct" && hasProxy ? "no-referrer" : undefined}
+          onLoad={() => setLoaded(true)}
+          onError={() => {
+            setLoaded(false);
+            setStage((current) => nextPhotoStageOnError(current, hasProxy));
+          }}
+        />
+        <span aria-hidden="true" className="guest-photo-expand">
+          <Maximize2 />
+        </span>
+      </button>
       {stock && <span className="guest-photo-stock">Stock #{stock}</span>}
+      {lightboxOpen && (
+        <PhotoLightbox
+          card={card}
+          title={title}
+          source={source}
+          initialStage={stage}
+          hasProxy={hasProxy}
+          onClose={() => setLightboxOpen(false)}
+        />
+      )}
     </div>
   );
 }
@@ -287,21 +447,7 @@ function Destination({ card, title }: { card: SearchCard; title: string }) {
           )}
         </div>
       )}
-      <a
-        href={
-          "/bounties?" +
-          new URLSearchParams({
-            new: "1",
-            year: String(card.year),
-            make: card.make,
-            model: VehicleName.display(card.model),
-            ...(card.trim ? { trim: card.trim } : undefined),
-            ...(card.vin.trim() ? { vin: card.vin.trim() } : undefined),
-            ...(card.locationName ? { yard: card.locationName } : undefined),
-          }).toString()
-        }
-        aria-label={`Post a pull bounty for the ${title}`}
-      >
+      <a href={bountyHref(card)} aria-label={`Post a pull bounty for the ${title}`}>
         <Wrench aria-hidden="true" />
         Request pull bounty
       </a>
