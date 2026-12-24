@@ -106,7 +106,16 @@ async function blockedResponseEvidence(
   );
   return `${headers}; body prefix: ${body}${cancelled}`;
 }
-const serial = Effect.runSync(Effect.makeSemaphore(1));
+/** One gate per yard, so yards are read side by side while each yard's own
+ * requests stay serial and paced. Browser reads share one session, and so one
+ * gate. */
+const gates = new Map<string, Effect.Semaphore>();
+const serialGate = (tenant: UrgiisTenant, reader: UrgiisReader) => {
+  const key = reader.kind === "browser" ? "browser" : tenant.origin;
+  const gate = gates.get(key) ?? Effect.unsafeMakeSemaphore(1);
+  gates.set(key, gate);
+  return gate;
+};
 /** Cloudflare statuses that serve a stored copy instead of the origin. */
 const CLOUDFLARE_CACHED = /^(hit|stale|updating|revalidated)$/i;
 /** The stored copy's Cloudflare status, or null for an origin response. */
@@ -360,7 +369,7 @@ export function readUrgiisPage(
     // Each attempt takes its own shared host turn, so client pacing and retry
     // backoff run after the lease is released. A deferred turn or browser
     // session sent no request: it is neither a provider failure nor retried.
-    return serial.withPermits(1)(
+    return serialGate(tenant, reader).withPermits(1)(
       request.pipe(
         sharedProviderHostRequest(url),
         Effect.mapError((cause) =>

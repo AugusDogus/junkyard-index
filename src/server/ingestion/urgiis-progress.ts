@@ -2,6 +2,7 @@ import { and, eq, ne, sql } from "drizzle-orm";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import { ingestionSourceRun } from "~/schema";
 import type { DurableSourceCursor } from "./durable-source";
+import { UrgiisRunCursor } from "./urgiis-run-cursor";
 import type { DurableSourceChunkResult } from "./durable-ingestion-types";
 
 /** Only a newly validated tenant is progress. Pages, blocked tenants, cooldowns,
@@ -19,12 +20,14 @@ export async function reportUrgiisCensusProgress(params: {
     before.source !== "urgiis" ||
     after.source !== "urgiis" ||
     (after.runKind !== "cold" && after.runKind !== "recovery") ||
-    params.result.status === "failed" ||
-    after.completed.length !== before.completed.length + 1
+    params.result.status === "failed"
   )
     return;
-  const done = after.completed.at(-1);
-  if (!done || !("accepted" in done)) return;
+  // A chunk accepts at most one tenant, wherever it stands in tenant order.
+  const done = UrgiisRunCursor.finished(before, after).find(
+    (c) => "accepted" in c,
+  );
+  if (!done) return;
 
   // A cold run can fail after completing healthy tenants. Repeating those
   // same tenants on each retry must not mask the later failure indefinitely.

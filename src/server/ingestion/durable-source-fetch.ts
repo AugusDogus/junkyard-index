@@ -1008,12 +1008,12 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     const [
       { captureUrgiisChunk },
       { urgiisBoatReader, urgiisPageReader, urgiisSessions },
-      { streamUrgiisInventory },
+      { streamUrgiisRun },
       { loadUrgiisPublishedCursor },
     ] = await Promise.all([
       import("./urgiis-ordinary"),
       import("./urgiis-client"),
-      import("./urgiis-connector"),
+      import("./urgiis-run"),
       import("./urgiis-history"),
     ]);
     const run = context.urgiisRun;
@@ -1041,7 +1041,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
             ),
             yield* urgiisBoatReader,
           );
-          return yield* streamUrgiisInventory({
+          return yield* streamUrgiisRun({
             readPage,
             startCursor: cursor,
             previousCursor,
@@ -1084,7 +1084,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
         beforeState: cursor.stateHash,
         afterState: fetched.cursor.stateHash,
         runKind: fetched.cursor.runKind ?? "incremental",
-        phase: fetched.cursor.phase,
+        // The receipt has no name for several tenants under way at once.
+        phase: fetched.cursor.phase === "complete" ? "complete" : "opening",
         completed: fetched.cursor.completed,
         attempts: capture.attempts,
       },

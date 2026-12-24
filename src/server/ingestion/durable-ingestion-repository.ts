@@ -54,6 +54,7 @@ const SNAPSHOT_WRITE_BATCH_SIZE = 500;
 const CLEANUP_BATCH_SIZE = 5_000;
 const MAX_EXECUTION_FAILURES = 5;
 const CONCURRENT_WAKEUP_RECHECK_MS = 5 * 60 * 1000;
+const TenantCodes = z.array(z.string());
 const StoppedRunRows = z.array(
   z.object({
     source: z.string(),
@@ -331,9 +332,9 @@ export function createDurableIngestionRepository(
         })
         .from(ingestionRun)
         .where(eq(ingestionRun.activeSlot, 1));
-      // URG IIS crawls its tenants in order, so the lanes it fetches from
-      // next follow from how many it finished. Only its cursor is read: other
-      // sources' cursors reach megabytes.
+      // URG IIS starts its tenants in order, so the lanes it fetches from next
+      // follow from which ones it finished. Only its cursor is read, and only
+      // those codes returned: other sources' cursors reach megabytes.
       const urgiisRunIds = activeRuns
         .filter((run) => run.source === "urgiis" && run.stage === "sources")
         .map((run) => run.id);
@@ -344,7 +345,7 @@ export function createDurableIngestionRepository(
               await database
                 .select({
                   runId: ingestionSourceRun.runId,
-                  done: sql<number>`coalesce(case when json_valid(${ingestionSourceRun.nextCursor}) then json_array_length(${ingestionSourceRun.nextCursor}, '$.completed') end, 0)`,
+                  done: sql<string>`(select json_group_array(json_extract(value, '$.code')) from json_each(case when json_valid(${ingestionSourceRun.nextCursor}) then ${ingestionSourceRun.nextCursor} else '{}' end, '$.completed'))`,
                 })
                 .from(ingestionSourceRun)
                 // By primary key: SQLite picks the source index otherwise,
@@ -355,7 +356,10 @@ export function createDurableIngestionRepository(
                     urgiisRunIds.map((runId) => sourceRunId(runId, "urgiis")),
                   ),
                 )
-            ).map((row) => [row.runId, Number(row.done)]),
+            ).map((row) => [
+              row.runId,
+              TenantCodes.parse(JSON.parse(row.done)),
+            ]),
       );
       const runs: DurableIngestionWakeupRun[] = activeRuns.map((run) => ({
         action: "resume",
@@ -363,7 +367,7 @@ export function createDurableIngestionRepository(
         source: run.source,
         fetching: run.stage === "sources",
         attached: run.workflowRunId !== null,
-        tenantsDone: tenantsDone.get(run.id) ?? 0,
+        tenantsDone: tenantsDone.get(run.id) ?? [],
       }));
       // Read through the retention index, which holds only runs that ended,
       // so this reads just the runs that ended within the window. Left to
@@ -445,7 +449,7 @@ export function createDurableIngestionRepository(
             source,
             fetching: true,
             attached: false,
-            tenantsDone: 0,
+            tenantsDone: [],
           });
       }
       if (runs.length > 0) {

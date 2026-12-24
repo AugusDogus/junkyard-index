@@ -23,6 +23,7 @@ import { PICKAPARTVA_ORIGIN } from "./pickapartva-yard-metadata";
 import { PRATT_ORIGIN } from "./pratt-html";
 import { SCOTTS_ORIGIN } from "./scotts-yard-metadata";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
+import { URGIIS_ACTIVE_TENANTS, UrgiisTenant } from "./urgiis-tenant";
 
 /** Every URG origin a source sends shared host turns to, in crawl order. */
 const URG_ORIGINS: Partial<Record<DurableIngestionSource, readonly string[]>> =
@@ -61,53 +62,73 @@ const HOST_POLICIES: Partial<
   dutchers: [heavyTruckPartsHostPolicy],
 };
 
-/** Claims for the lanes of `policies`, with one place in each group. */
-function claimsOf(policies: readonly ProviderLeasePolicy[]): HostClaims {
+/** Claims for the lanes of `policies`, with a place in each group for each of
+ * its lanes that `atOnce` requests can use together. */
+function claimsOf(
+  policies: readonly ProviderLeasePolicy[],
+  atOnce: number,
+): HostClaims {
   const lanes = [...new Set(policies.map((policy) => policy.key))];
   const places = new Map<string, HostPlace>();
   for (const { group } of policies)
-    if (group)
-      places.set(group.key, { group: group.key, capacity: group.activeLanes });
+    if (group) {
+      const count = Math.min(
+        atOnce,
+        new Set(
+          policies.filter((p) => p.group?.key === group.key).map((p) => p.key),
+        ).size,
+      );
+      places.set(group.key, {
+        group: group.key,
+        capacity: group.activeLanes,
+        ...(count > 1 ? { count } : {}),
+      });
+    }
   return { lanes, places: [...places.values()] };
 }
-
-/** The URG IIS tenant origins from the `tenantsDone`th on: one per chunk, in
- * order, so a cursor's `completed` count names the tenant it reads next. */
-const urgiisOrigins = (from: number, count = URGIIS_TENANTS.length) =>
-  URGIIS_TENANTS.slice(from, from + count).map((tenant) => tenant.origin);
 
 function claimsOfOrigins(
   source: DurableIngestionSource,
   origins: readonly string[],
 ): HostClaims {
-  return claimsOf([
-    ...origins.flatMap((origin) => sharedProviderHostPolicy(origin) ?? []),
-    ...(HOST_POLICIES[source] ?? []),
-  ]);
+  return claimsOf(
+    [
+      ...origins.flatMap((origin) => sharedProviderHostPolicy(origin) ?? []),
+      ...(HOST_POLICIES[source] ?? []),
+    ],
+    source === "urgiis" ? URGIIS_ACTIVE_TENANTS : 1,
+  );
 }
 
 export const SourceHostClaims = {
   /**
    * Every shared host `source` may fetch from over a run (see `HostClaims`).
    * A source crawls its lanes one request at a time, so it takes one place
-   * in a group however many of the group's lanes it crawls. Browser sources
-   * claim no place: they sleep through most of a run with no browser open,
-   * and the provider's refusal past its concurrent limit defers a chunk
-   * (`KernelSessions.capacityDeferral`).
+   * in a group however many of the group's lanes it crawls. URG IIS crawls
+   * `URGIIS_ACTIVE_TENANTS` tenants at once and takes a place for each lane.
+   * Browser sources claim no place: they sleep through most of a run with no
+   * browser open, and the provider's refusal past its concurrent limit defers
+   * a chunk (`KernelSessions.capacityDeferral`).
    */
   of(source: DurableIngestionSource): HostClaims {
     return claimsOfOrigins(source, URG_ORIGINS[source] ?? []);
   },
 
   /**
-   * What a run of `source` needs for its next chunk. URG IIS reads one
-   * tenant at a time, so it claims only the tenant after its `tenantsDone`
-   * finished ones, and hands its claims back to the pass before a tenant on
-   * another lane. Other sources ignore `tenantsDone`.
+   * What a run of `source` needs for its next chunk. URG IIS claims only its
+   * active tenants, given the codes in `tenantsDone`, and hands its claims back
+   * to the pass before a tenant on another lane. Other sources ignore
+   * `tenantsDone`.
    */
-  next(source: DurableIngestionSource, tenantsDone: number): HostClaims {
+  next(
+    source: DurableIngestionSource,
+    tenantsDone: readonly string[],
+  ): HostClaims {
     return source === "urgiis"
-      ? claimsOfOrigins(source, urgiisOrigins(tenantsDone, 1))
+      ? claimsOfOrigins(
+          source,
+          UrgiisTenant.active(URGIIS_TENANTS, tenantsDone).map((t) => t.origin),
+        )
       : SourceHostClaims.of(source);
   },
 
@@ -116,9 +137,17 @@ export const SourceHostClaims = {
    * workflow may be on a deployment that crawls every unfinished URG IIS
    * tenant without handing claims back, so it holds them all.
    */
-  held(source: DurableIngestionSource, tenantsDone: number): HostClaims {
+  held(
+    source: DurableIngestionSource,
+    tenantsDone: readonly string[],
+  ): HostClaims {
     return source === "urgiis"
-      ? claimsOfOrigins(source, urgiisOrigins(tenantsDone))
+      ? claimsOfOrigins(
+          source,
+          URGIIS_TENANTS.filter((t) => !tenantsDone.includes(t.code)).map(
+            (t) => t.origin,
+          ),
+        )
       : SourceHostClaims.of(source);
   },
 
@@ -130,9 +159,12 @@ export const SourceHostClaims = {
     );
   },
 
-  /** URG IIS tenants `cursor` has finished; 0 for every other source. */
-  tenantsDone(cursor: DurableSourceCursor): number {
-    return cursor.source === "urgiis" ? cursor.completed.length : 0;
+  /** Codes of the URG IIS tenants `cursor` has finished; none for every other
+   * source. */
+  tenantsDone(cursor: DurableSourceCursor): string[] {
+    return cursor.source === "urgiis"
+      ? cursor.completed.map((done) => done.code)
+      : [];
   },
 
   /**
@@ -145,7 +177,7 @@ export const SourceHostClaims = {
   handBack(
     source: DurableIngestionSource,
     admitted: HostClaims,
-    tenantsDone: number,
+    tenantsDone: readonly string[],
   ): HostClaims | null {
     const next = SourceHostClaims.next(source, tenantsDone);
     return HostClaims.covers(admitted, next) ? null : next;

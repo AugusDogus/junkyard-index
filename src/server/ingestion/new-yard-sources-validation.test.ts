@@ -5,6 +5,7 @@ import { BigdCursor } from "./bigd-cursor";
 import { HarrysCursor } from "./harrys-cursor";
 import { BudgetCursor } from "./budget-cursor";
 import { UrgiisCursor } from "./urgiis-cursor";
+import { UrgiisRunCursor } from "./urgiis-run-cursor";
 import {
   URGIIS_TENANTS,
   URGIIS_MINIMUM_INVENTORY,
@@ -165,23 +166,25 @@ const sources = [
   {
     source: "urgiis",
     minimum: URGIIS_MINIMUM_INVENTORY,
-    initial: UrgiisCursor.initial(),
-    complete: UrgiisCursor.checkpoint({
-      source: "urgiis",
-      version: 2,
-      phase: "complete",
-      scope: UrgiisCursor.initial().scope,
-      startedAt: null,
-      asOf: null,
-      statePath: null,
-      stateHash: null,
-      requests: 1000,
-      bytes: 1000000,
-      completed: URGIIS_TENANTS.map((tenant) => ({
-        code: tenant.code,
-        accepted: tenant.minimumInventory,
-      })),
-    }),
+    initial: UrgiisRunCursor.initial(),
+    complete: UrgiisRunCursor.parse(
+      UrgiisCursor.checkpoint({
+        source: "urgiis",
+        version: 2,
+        phase: "complete",
+        scope: UrgiisCursor.initial().scope,
+        startedAt: null,
+        asOf: null,
+        statePath: null,
+        stateHash: null,
+        requests: 1000,
+        bytes: 1000000,
+        completed: URGIIS_TENANTS.map((tenant) => ({
+          code: tenant.code,
+          accepted: tenant.minimumInventory,
+        })),
+      }),
+    ),
   },
   {
     source: "weberbrothers",

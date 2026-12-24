@@ -21,13 +21,12 @@ export interface UrgiisCensusHistory {
 /** Previous published state may cold-fallback. Active state must remain intact:
  * it can already have contributed carried donors to this run's checkpoint. */
 export function resumeUrgiisCensus(
-  initial: UrgiisCursor,
+  cursor: Pick<UrgiisCursor, "startedAt" | "asOf" | "statePath" | "stateHash">,
   tenants: readonly UrgiisTenant[],
   now: number,
   history: UrgiisCensusHistory,
 ) {
   return Effect.gen(function* () {
-    let cursor = initial;
     let census = UrgiisCensus.empty();
     // The accepted census this run starts from, or null for a cold start.
     let seed: { path: string; stateHash: string } | null = null;
@@ -35,6 +34,11 @@ export function resumeUrgiisCensus(
     // caller must store it with the first checkpoint.
     let changed = false;
     const warnings: string[] = [];
+    // The fields a first chunk adds to its cursor; null once it has started.
+    let begun: Pick<
+      UrgiisCursor,
+      "startedAt" | "runKind" | "asOf" | "statePath" | "stateHash"
+    > | null = null;
     const load = <T>(path: string, read: (input: unknown) => T) =>
       Effect.tryPromise({
         try: async () => {
@@ -122,23 +126,13 @@ export function resumeUrgiisCensus(
         changed = true;
         warnings.push(`${tenant.code} starts from its captured census.`);
       }
-      cursor = yield* Effect.try({
-        try: () =>
-          UrgiisCursor.checkpoint(
-            {
-              ...cursor,
-              startedAt: now,
-              runKind: urgiisRunKind(census, tenants, now),
-              asOf: now,
-              statePath: seed?.path ?? null,
-              stateHash: census.tenants.length
-                ? urgiisFingerprint(census)
-                : null,
-            },
-            tenants,
-          ),
-        catch: (cause) => urgiisError("begin census", cause),
-      });
+      begun = {
+        startedAt: now,
+        runKind: urgiisRunKind(census, tenants, now),
+        asOf: now,
+        statePath: seed?.path ?? null,
+        stateHash: census.tenants.length ? urgiisFingerprint(census) : null,
+      };
     } else if (cursor.stateHash) {
       census = yield* load(cursor.statePath ?? "", (input) => {
         const state = UrgiisCensus.parse(input, tenants, now);
@@ -154,6 +148,6 @@ export function resumeUrgiisCensus(
           "Run time moved backwards; restart this run",
         ),
       );
-    return { cursor, census, seed, changed, warnings };
+    return { begun, census, seed, changed, warnings };
   });
 }

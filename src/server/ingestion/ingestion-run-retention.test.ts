@@ -6,6 +6,7 @@ import { ingestionRun, ingestionSourceRun, vehicleSnapshot } from "~/schema";
 import { InventoryAnnouncement } from "../inventory-announcement";
 import { DURABLE_INGESTION_SOURCES } from "./durable-source";
 import { UrgiisCursor } from "./urgiis-cursor";
+import { UrgiisRunCursor } from "./urgiis-run-cursor";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 import { reportUrgiisCensusProgress } from "./urgiis-progress";
 import { loadVanderHaagsPublishedCursor } from "./vanderhaags-history";
@@ -401,9 +402,9 @@ describe("ingestion run retention", () => {
     await reportUrgiisCensusProgress({
       database,
       runId: "current",
-      before,
+      before: UrgiisRunCursor.parse(before),
       result: {
-        cursor: after,
+        cursor: UrgiisRunCursor.parse(after),
         status: "paused",
         count: tenant.minimumInventory,
         errors: [],

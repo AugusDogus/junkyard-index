@@ -1,8 +1,9 @@
 import { Effect } from "effect";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
-import { streamUrgiisInventory } from "./urgiis-connector";
+import type { UrgiisOptions } from "./urgiis-connector";
+import { streamUrgiisRun, type UrgiisRunResult } from "./urgiis-run";
+import { UrgiisRunCursor } from "./urgiis-run-cursor";
 import type { UrgiisCensusSeed } from "./urgiis-census-seeds";
-import { UrgiisCursor } from "./urgiis-cursor";
 import type { UrgiisTenant } from "./urgiis-tenant";
 import type { CanonicalVehicle } from "./types";
 
@@ -102,19 +103,22 @@ export async function crawlFixtures(options: {
   seeds?: ReadonlyMap<string, UrgiisCensusSeed>;
   /** A saved checkpoint to continue instead of starting a run. */
   resume?: unknown;
+  readPage?: UrgiisOptions<never, never>["readPage"];
+  /** Sees each chunk, with the cursor it started from. */
+  onChunk?: (result: UrgiisRunResult, before: UrgiisRunCursor) => void;
 }) {
   const { tenants, store, now } = options;
   const reads: string[] = [];
   const warnings: string[] = [];
   const vehicles: CanonicalVehicle[] = [];
-  let cursor = UrgiisCursor.parse(
-    options.resume ?? UrgiisCursor.initial(tenants),
+  let cursor = UrgiisRunCursor.parse(
+    options.resume ?? UrgiisRunCursor.initial(tenants),
     tenants,
   );
   for (let chunk = 0; cursor.phase !== "complete"; chunk++) {
     if (chunk > 500) throw new Error("Fixture census did not finish");
     const result = await Effect.runPromise(
-      streamUrgiisInventory({
+      streamUrgiisRun({
         tenants,
         startCursor: cursor,
         previousCursor: options.previous,
@@ -124,13 +128,17 @@ export async function crawlFixtures(options: {
         maxPages: 3,
         readPage: (url, tenant) => {
           reads.push(url);
-          return Effect.sync(() => fixturePage(url, tenant));
+          return (
+            options.readPage?.(url, tenant) ??
+            Effect.sync(() => fixturePage(url, tenant))
+          );
         },
         onBatch: (batch) => Effect.sync(() => void vehicles.push(...batch)),
       }),
     );
     if (result.status === "failed") throw new Error(result.errors.join("; "));
     warnings.push(...result.warnings);
+    options.onChunk?.(result, cursor);
     const statePath = result.checkpointState
       ? await store.putCheckpointState({
           runId: "fixture",
@@ -138,9 +146,9 @@ export async function crawlFixtures(options: {
           state: result.checkpointState,
         })
       : result.cursor.statePath;
-    cursor = UrgiisCursor.fromWire(
-      UrgiisCursor.serialize(
-        UrgiisCursor.checkpoint({ ...result.cursor, statePath }, tenants),
+    cursor = UrgiisRunCursor.fromWire(
+      UrgiisRunCursor.serialize(
+        UrgiisRunCursor.parse({ ...result.cursor, statePath }, tenants),
         tenants,
       ),
       tenants,

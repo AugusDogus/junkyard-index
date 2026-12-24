@@ -6,6 +6,7 @@ import {
   recordUrgiisBlockedTenant,
 } from "./vehicle-observability";
 import { UrgiisCursor } from "~/server/ingestion/urgiis-cursor";
+import { UrgiisRunCursor } from "~/server/ingestion/urgiis-run-cursor";
 import { URGIIS_TENANTS } from "~/server/ingestion/urgiis-configuration";
 
 describe("vehicle ingestion observability", () => {
@@ -164,6 +165,8 @@ describe("vehicle ingestion observability", () => {
       tenants,
       "state",
     );
+    const run = (cursor: UrgiisCursor) =>
+      UrgiisRunCursor.parse(cursor, tenants);
     const captured: Parameters<typeof Sentry.captureMessage>[] = [];
     const capture = (...args: Parameters<typeof Sentry.captureMessage>) => {
       captured.push(args);
@@ -171,21 +174,21 @@ describe("vehicle ingestion observability", () => {
     };
     recordUrgiisBlockedTenant({
       runId: "run",
-      before: UrgiisCursor.initial(tenants),
-      after: before,
+      before: run(UrgiisCursor.initial(tenants)),
+      after: run(before),
       captureMessage: capture,
     });
     recordUrgiisBlockedTenant({
       runId: "run",
-      before: blocked,
-      after: blocked,
+      before: run(blocked),
+      after: run(blocked),
       captureMessage: capture,
     });
     expect(captured).toHaveLength(0);
     recordUrgiisBlockedTenant({
       runId: "run",
-      before,
-      after: blocked,
+      before: run(before),
+      after: run(blocked),
       captureMessage: capture,
     });
     expect(captured).toEqual([

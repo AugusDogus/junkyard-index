@@ -52,7 +52,21 @@ export interface UrgiisTenant extends UrgiisSite {
         minimumByYard: Readonly<Record<string, number>>;
       };
 }
+/** Tenants one run crawls at once, each on its own origin and pacing. The Boat
+ * reader keeps this many yards open (`MAX_YARDS` in its server). */
+export const URGIIS_ACTIVE_TENANTS = 3;
 export const UrgiisTenant = {
+  /** The tenants a run reads next: the first unfinished ones in list order.
+   * One that finishes is replaced by the next, so a started tenant stays
+   * active until it finishes. */
+  active<Tenant extends { readonly code: string }>(
+    tenants: readonly Tenant[],
+    done: readonly string[],
+  ): Tenant[] {
+    return tenants
+      .filter((tenant) => !done.includes(tenant.code))
+      .slice(0, URGIIS_ACTIVE_TENANTS);
+  },
   /** The tenant's qualification, which checkpoints and the accepted census
    * are bound to: everything but `transport`, so moving a tenant to browser
    * reads keeps its census instead of forcing a cold census of every tenant

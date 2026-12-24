@@ -480,7 +480,7 @@ describe("durable ingestion repository", () => {
             source: "pyp",
             fetching: true,
             attached: false,
-            tenantsDone: 0,
+            tenantsDone: [],
           },
         ],
         retryAt: null,
@@ -627,7 +627,7 @@ describe("durable ingestion repository", () => {
             source: "all",
             fetching: true,
             attached: false,
-            tenantsDone: 0,
+            tenantsDone: [],
           },
         ],
         retryAt: null,
@@ -1034,7 +1034,7 @@ describe("durable ingestion repository", () => {
     }
   });
 
-  test("reports which URG IIS tenant a run reads next", async () => {
+  test("reports which URG IIS tenants a run finished", async () => {
     const testDatabase = createTestClient();
     const { client } = testDatabase;
     try {
@@ -1047,7 +1047,7 @@ describe("durable ingestion repository", () => {
       const now = new Date("2026-08-22T07:00:00.000Z");
       const runId = startedRun(await repository.prepareWakeup(now, ["urgiis"]));
       expect(await repository.prepareWakeup(now, ["urgiis"])).toMatchObject({
-        runs: [{ runId, source: "urgiis", tenantsDone: 0 }],
+        runs: [{ runId, source: "urgiis", tenantsDone: [] }],
       });
       await client.execute({
         sql: `update ingestion_source_run set next_cursor = ? where run_id = ?`,
@@ -1063,7 +1063,7 @@ describe("durable ingestion repository", () => {
         ],
       });
       expect(await repository.prepareWakeup(now, ["urgiis"])).toMatchObject({
-        runs: [{ runId, tenantsDone: 2 }],
+        runs: [{ runId, tenantsDone: ["eagle", "linders"] }],
       });
     } finally {
       testDatabase.cleanup();

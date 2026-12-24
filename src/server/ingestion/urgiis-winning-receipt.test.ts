@@ -9,6 +9,7 @@ import {
 import type { FetchedDurableSourceChunk } from "./durable-ingestion-types";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import { UrgiisCursor } from "./urgiis-cursor";
+import { UrgiisRunCursor } from "./urgiis-run-cursor";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
 import { urgiisWinningRefs } from "./urgiis-receipt";
 import { parseSnapshotChunks } from "./ingestion-snapshot-cleanup";
@@ -27,12 +28,14 @@ test("terminal URG census selects only the receipt pointers committed by the cur
     await db.client.executeMultiple(TEST_SCHEMA);
     await repo.initialize(runId, async () => ["urgiis"]);
     const initial = UrgiisCursor.initial();
-    const working = UrgiisCursor.checkpoint({
-      ...initial,
-      startedAt: 100,
-      asOf: 100,
-      runKind: "cold",
-    });
+    const working = UrgiisRunCursor.parse(
+      UrgiisCursor.checkpoint({
+        ...initial,
+        startedAt: 100,
+        asOf: 100,
+        runKind: "cold",
+      }),
+    );
     const chunk: FetchedDurableSourceChunk<"urgiis"> = {
       cursor: working,
       status: "paused",
@@ -49,7 +52,7 @@ test("terminal URG census selects only the receipt pointers committed by the cur
       ["a", "b"].map((k) =>
         repo.checkpointChunk({
           runId,
-          requestedCursor: initial,
+          requestedCursor: UrgiisRunCursor.parse(initial),
           fetched: { ...chunk, urgiisReceipt: ref(k) },
         }),
       ),
@@ -62,23 +65,25 @@ test("terminal URG census selects only the receipt pointers committed by the cur
     );
     expect(winners).toHaveLength(1);
     expect(store.pathnames()).toEqual([]);
-    const terminal = UrgiisCursor.checkpoint({
-      source: "urgiis",
-      scope: initial.scope,
-      version: 2,
-      startedAt: 100,
-      runKind: "cold",
-      asOf: 100,
-      statePath: null,
-      stateHash: "ab",
-      requests: 0,
-      bytes: 0,
-      completed: URGIIS_TENANTS.map((t) => ({
-        code: t.code,
-        blocked: "fixture",
-      })),
-      phase: "complete",
-    });
+    const terminal = UrgiisRunCursor.parse(
+      UrgiisCursor.checkpoint({
+        source: "urgiis",
+        scope: initial.scope,
+        version: 2,
+        startedAt: 100,
+        runKind: "cold",
+        asOf: 100,
+        statePath: null,
+        stateHash: "ab",
+        requests: 0,
+        bytes: 0,
+        completed: URGIIS_TENANTS.map((t) => ({
+          code: t.code,
+          blocked: "fixture",
+        })),
+        phase: "complete",
+      }),
+    );
     const saved = await repo.checkpointChunk({
       runId,
       requestedCursor: working,
