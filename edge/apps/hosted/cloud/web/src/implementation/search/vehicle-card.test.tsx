@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 import type { SearchCard } from "@junkyard-index/inventory/search-card";
 import { renderToStaticMarkup } from "react-dom/server";
-import { nextPhotoStageOnError, resolveCompletedPhotoState, VehicleCard } from "./vehicle-card.tsx";
+import {
+  nextPhotoStageOnError,
+  photoPreviewUrl,
+  resolveCompletedPhotoState,
+  VehicleCard,
+} from "./vehicle-card.tsx";
 
 function makeCard(overrides: Partial<SearchCard> = {}): SearchCard {
   return {
@@ -148,4 +153,34 @@ test("reconciles already-completed photos after SSR hydration, including pre-hyd
   expect(nextPhotoStageOnError("proxy", true)).toBe("direct");
   expect(nextPhotoStageOnError("direct", true)).toBe("missing");
   expect(nextPhotoStageOnError("direct", false)).toBe("missing");
+});
+
+test("vehicle photos render an accessible lightbox trigger button and build high-res preview URLs", () => {
+  const imageUrl = "https://cdn.pypapps.com/carbuy/CAR-FRONT-LEFT_26965068.jpg";
+
+  const html = renderToStaticMarkup(
+    <VehicleCard card={makeCard({ imageUrl })} priority={false} origin={null} />,
+  );
+
+  expect(html).toContain(
+    '<button type="button" class="guest-photo-trigger" aria-label="Inspect photo of 2011 GMC Yukon">',
+  );
+  expect(html).toContain("w=640&amp;q=75&amp;output=webp");
+
+  const noPhotoHtml = renderToStaticMarkup(
+    <VehicleCard card={makeCard({ imageUrl: null })} priority={false} origin={null} />,
+  );
+
+  expect(noPhotoHtml).not.toContain("guest-photo-trigger");
+
+  expect(photoPreviewUrl(imageUrl, 1400, 85)).toBe(
+    "https://wsrv.nl/?url=https%3A%2F%2Fcdn.pypapps.com%2Fcarbuy%2FCAR-FRONT-LEFT_26965068.jpg&w=1400&q=85&output=webp",
+  );
+  expect(
+    photoPreviewUrl(
+      "https://static.u-pullandsave.com/medium/e4af84da-bc26-4805-a2c6-11149a321d16.jpg",
+      1400,
+      85,
+    ),
+  ).toBeNull();
 });

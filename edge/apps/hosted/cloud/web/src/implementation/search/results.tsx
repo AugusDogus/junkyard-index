@@ -55,7 +55,7 @@ function vehicleSubjectPhrase(terms: string, makeHint: string | null): string {
   return "a matching vehicle";
 }
 
-function InlineAlertBanner({
+export function InlineAlertBanner({
   surface,
   vehiclePhrase,
   zipCode,
@@ -110,41 +110,28 @@ function InlineAlertBanner({
           </a>
         ) : (
           <>
+            <a href={save} onClick={() => onAction("save_search")}>
+              Save this search
+            </a>
             {onUpgrade ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onAction("save_search");
-                    onUpgrade({ kind: "save_search" });
-                  }}
-                >
-                  Save this search
-                </button>
-                <button
-                  type="button"
-                  className="guest-btn-primary"
-                  onClick={() => {
-                    onAction("start_trial");
-                    onUpgrade({ kind: "alert_cta", surface });
-                  }}
-                >
-                  Get arrival alerts
-                </button>
-              </>
+              <button
+                type="button"
+                className="guest-btn-primary"
+                onClick={() => {
+                  onAction("start_trial");
+                  onUpgrade({ kind: "alert_cta", surface });
+                }}
+              >
+                Get arrival alerts
+              </button>
             ) : (
-              <>
-                <a href={save} onClick={() => onAction("save_search")}>
-                  Save this search
-                </a>
-                <a
-                  className="guest-btn-primary"
-                  href={trialHref}
-                  onClick={() => onAction("start_trial")}
-                >
-                  Get arrival alerts
-                </a>
-              </>
+              <a
+                className="guest-btn-primary"
+                href={trialHref}
+                onClick={() => onAction("start_trial")}
+              >
+                Get arrival alerts
+              </a>
             )}
           </>
         )}
@@ -524,40 +511,31 @@ export function GuestResults({
                 >
                   Save search for alerts
                 </a>
-              ) : onUpgrade ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      trackAlertClick("search_zero", "save_search");
-                      onUpgrade({ kind: "save_search" });
-                    }}
-                  >
-                    Save this search
-                  </button>
-                  <button
-                    type="button"
-                    className="guest-btn-primary"
-                    onClick={() => {
-                      trackAlertClick("search_zero", "start_trial");
-                      onUpgrade({ kind: "alert_cta", surface: "search_zero" });
-                    }}
-                  >
-                    Get arrival alerts
-                  </button>
-                </>
               ) : (
                 <>
                   <a href={save} onClick={() => trackAlertClick("search_zero", "save_search")}>
                     Save this search
                   </a>
-                  <a
-                    className="guest-btn-primary"
-                    href={trialHref}
-                    onClick={() => trackAlertClick("search_zero", "start_trial")}
-                  >
-                    Get arrival alerts
-                  </a>
+                  {onUpgrade ? (
+                    <button
+                      type="button"
+                      className="guest-btn-primary"
+                      onClick={() => {
+                        trackAlertClick("search_zero", "start_trial");
+                        onUpgrade({ kind: "alert_cta", surface: "search_zero" });
+                      }}
+                    >
+                      Get arrival alerts
+                    </button>
+                  ) : (
+                    <a
+                      className="guest-btn-primary"
+                      href={trialHref}
+                      onClick={() => trackAlertClick("search_zero", "start_trial")}
+                    >
+                      Get arrival alerts
+                    </a>
+                  )}
                 </>
               )}
             </div>
@@ -603,38 +581,24 @@ export function GuestResults({
             )}
           </div>
           <p className="guest-empty-links">
+            <a href={save} onClick={() => trackAlertClick("search_zero", "save_search")}>
+              Save this search
+            </a>
             {onUpgrade && !isFull ? (
-              <>
-                <button
-                  type="button"
-                  className="guest-empty-inline-btn"
-                  onClick={() => {
-                    trackAlertClick("search_zero", "save_search");
-                    onUpgrade({ kind: "save_search" });
-                  }}
-                >
-                  Save this search
-                </button>
-                <button
-                  type="button"
-                  className="guest-empty-inline-btn"
-                  onClick={() => {
-                    trackAlertClick("search_zero", "see_plans");
-                    onUpgrade({ kind: "alert_cta", surface: "search_zero" });
-                  }}
-                >
-                  Get alerts
-                </button>
-              </>
+              <button
+                type="button"
+                className="guest-empty-inline-btn"
+                onClick={() => {
+                  trackAlertClick("search_zero", "see_plans");
+                  onUpgrade({ kind: "alert_cta", surface: "search_zero" });
+                }}
+              >
+                Get alerts
+              </button>
             ) : (
-              <>
-                <a href={save} onClick={() => trackAlertClick("search_zero", "save_search")}>
-                  Save this search
-                </a>
-                <a href="/pricing" onClick={() => trackAlertClick("search_zero", "see_plans")}>
-                  Get alerts
-                </a>
-              </>
+              <a href="/pricing" onClick={() => trackAlertClick("search_zero", "see_plans")}>
+                Get alerts
+              </a>
             )}
             <span>
               Missing a salvage yard? <a href="/request-yard">Request it</a>
