@@ -9,6 +9,7 @@ import {
   formatCheckpointCooldownError,
   formatContainerUnavailableCooldownError,
   hasActiveLargeSource,
+  hasSavedCheckpointError,
   IN_FLIGHT_CONFLICT_WINDOW_MS,
   LARGE_IN_FLIGHT_WINDOW_MS,
   MARATHON_CHECKPOINT_ATTEMPTS,
@@ -16,6 +17,7 @@ import {
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_COOLDOWN_MS,
   nextRetryAt,
+  NON_LARGE_RESERVE_INTERVAL_MS,
   parseContainerUnavailableDeferrals,
   parseEnabledSources,
   partitionPassExecutions,
@@ -24,6 +26,7 @@ import {
   RETRY_DELAY_MS,
   selectPassBatch,
   selectPassSources,
+  STALE_AFTER_MS,
 } from "./schedule.ts";
 
 const T0 = Date.parse("2026-12-11T07:00:00Z");
@@ -1185,4 +1188,251 @@ test("partitionPassExecutions separates pure-HTTP Worker lanes from bounded cont
   });
 
   expect(soloLarge).toEqual([{ kind: "container", slotName: "pool-large", sources: ["urgiis"] }]);
+});
+
+test("freshness-first ordering puts >36h stale and never-published sources before fresh sources, oldest first", () => {
+  const paused = new Set<string>();
+  const nowMs = Date.parse("2026-12-23T04:00:00Z");
+  const hoursAgo = (hours: number) => nowMs - hours * 3_600_000;
+
+  const lastPublishedAt = new Map<IngestionSourceDay["source"], number>([
+    ["row52", hoursAgo(20)], // fresh (<=36h)
+    ["pyp", hoursAgo(36)], // boundary: exactly 36h is still fresh
+    ["hollanderstores", hoursAgo(40)], // stale (>36h)
+    ["byot", hoursAgo(90)], // stale, older than hollanderstores
+    ["urgiis", hoursAgo(120)], // stale, oldest published
+    // "calton" omitted => never published => counts as oldest stale
+  ]);
+
+  const due = dueSources({
+    days: [],
+    enabledSources: ["row52", "pyp", "hollanderstores", "byot", "urgiis", "calton"],
+    pausedSources: paused,
+    nowMs,
+    lastPublishedAt,
+  });
+
+  expect(due).toEqual(["calton", "urgiis", "byot", "hollanderstores", "pyp", "row52"]);
+});
+
+test("among >36h stale sources, active checkpoints and resumeDays carryover progress run ahead of cold starts even past MARATHON_CHECKPOINT_ATTEMPTS", () => {
+  const paused = new Set<string>();
+  const nowMs = Date.parse("2026-12-23T06:00:00Z");
+  const hoursAgo = (hours: number) => nowMs - hours * 3_600_000;
+
+  const lastPublishedAt = new Map<IngestionSourceDay["source"], number>([
+    ["row52", hoursAgo(18)], // fresh
+    ["hollanderstores", hoursAgo(65)], // stale with marathon checkpoint today (>=10 att)
+    ["urgiis", hoursAgo(126)], // stale with prior-day RESUME_DAYS carryover (no row yet today)
+    ["byot", hoursAgo(150)], // stale cold start (older than urgiis & hollanderstores)
+    // "calton" omitted => never published cold start
+  ]);
+
+  const hollanderMarathon = dayRow({
+    source: "hollanderstores",
+    attempts: MARATHON_CHECKPOINT_ATTEMPTS + 8,
+    lastStartedAt: nowMs - 8 * 60_000,
+    lastCompletedAt: nowMs - 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  const due = dueSources({
+    days: [hollanderMarathon],
+    enabledSources: ["row52", "calton", "byot", "hollanderstores", "urgiis"],
+    pausedSources: paused,
+    nowMs,
+    lastPublishedAt,
+    resumableSources: new Set(["urgiis"]),
+  });
+
+  // Stale saved-progress (urgiis carryover 126h, hollanderstores active marathon 65h)
+  // beat stale cold starts (calton never, byot 150h), which beat fresh (row52 18h).
+  expect(due).toEqual(["urgiis", "hollanderstores", "calton", "byot", "row52"]);
+
+  // Once urgiis has started today and cleared its checkpoint with a failure,
+  // resumableSources no longer grants saved-progress priority.
+  const urgiisFailed = dayRow({
+    source: "urgiis",
+    attempts: 1,
+    failedAttempts: 1,
+    lastStartedAt: nowMs - RETRY_DELAY_MS - 60_000,
+    lastCompletedAt: nowMs - RETRY_DELAY_MS,
+    lastError: "HTTP 500 transient error",
+  });
+
+  const afterFailure = dueSources({
+    days: [hollanderMarathon, urgiisFailed],
+    enabledSources: ["row52", "calton", "byot", "hollanderstores", "urgiis"],
+    pausedSources: paused,
+    nowMs,
+    lastPublishedAt,
+    resumableSources: new Set(["urgiis"]),
+  });
+
+  expect(afterFailure).toEqual(["hollanderstores", "calton", "byot", "urgiis", "row52"]);
+});
+
+test("failing stale sources keep RETRY_DELAY_MS backoff and MAX_ATTEMPTS_PER_DAY cap and cannot hog the lane behind rate-limited cooldowns", () => {
+  const paused = new Set<string>();
+  const nowMs = Date.parse("2026-12-23T10:00:00Z");
+  const hoursAgo = (hours: number) => nowMs - hours * 3_600_000;
+
+  const lastPublishedAt = new Map<IngestionSourceDay["source"], number>([
+    ["aero", hoursAgo(20)], // fresh cold
+    ["byot", hoursAgo(90)], // stale cold
+    ["ddauto", hoursAgo(200)], // very stale failing source
+    ["pratt", hoursAgo(180)], // very stale failing source (exhausted)
+    ["chaz", hoursAgo(160)], // very stale 429 cooldown loop
+  ]);
+
+  const ddautoInBackoff = dayRow({
+    source: "ddauto",
+    attempts: 1,
+    failedAttempts: 1,
+    lastStartedAt: nowMs - 60 * 60_000,
+    lastCompletedAt: nowMs - 59 * 60_000,
+    lastError: "HTTP 500",
+  });
+
+  const prattExhausted = dayRow({
+    source: "pratt",
+    attempts: MAX_ATTEMPTS_PER_DAY,
+    failedAttempts: MAX_ATTEMPTS_PER_DAY,
+    lastStartedAt: nowMs - RETRY_DELAY_MS - 60_000,
+    lastCompletedAt: nowMs - RETRY_DELAY_MS,
+    lastError: "HTTP 500",
+  });
+
+  const chazCooldown = dayRow({
+    source: "chaz",
+    attempts: MARATHON_CHECKPOINT_ATTEMPTS + 5,
+    lastStartedAt: nowMs - 20 * 60_000,
+    lastCompletedAt: nowMs - 19 * 60_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  // While ddauto is still inside its 2h backoff, it is excluded; pratt is exhausted;
+  // chaz (429 cooldown loop) stays behind fresh untouched aero.
+  expect(
+    dueSources({
+      days: [ddautoInBackoff, prattExhausted, chazCooldown],
+      enabledSources: ["ddauto", "pratt", "chaz", "aero", "byot"],
+      pausedSources: paused,
+      nowMs,
+      lastPublishedAt,
+    }),
+  ).toEqual(["byot", "aero", "chaz"]);
+
+  // Once ddauto's 2h backoff elapses, it retries behind healthy stale cold starts (byot)
+  // and ahead of fresh sources (aero) and cooldown loops (chaz).
+  const ddautoRetryReady = {
+    ...ddautoInBackoff,
+    lastStartedAt: nowMs - RETRY_DELAY_MS - 60_000,
+    lastCompletedAt: nowMs - RETRY_DELAY_MS,
+  };
+
+  expect(
+    dueSources({
+      days: [ddautoRetryReady, prattExhausted, chazCooldown],
+      enabledSources: ["ddauto", "pratt", "chaz", "aero", "byot"],
+      pausedSources: paused,
+      nowMs,
+      lastPublishedAt,
+    }),
+  ).toEqual(["byot", "ddauto", "aero", "chaz"]);
+});
+
+test("selectPassBatch reserves periodic non-large batch turns so a giant stale large source cannot starve daily small sources", () => {
+  const large = new Set(["urgiis", "byot"] as const);
+  const startMs = Date.parse("2026-12-23T04:00:00Z");
+
+  // Tick 0 (empty days): leading stale large source runs immediately.
+  expect(
+    selectPassBatch({
+      due: ["urgiis", "aero", "budget", "chesterfield"],
+      maxSources: 12,
+      largeSources: large,
+      days: [],
+      nowMs: startMs,
+    }),
+  ).toEqual(["urgiis"]);
+
+  // After 10m of large source running (< NON_LARGE_RESERVE_INTERVAL_MS): large keeps running solo.
+  const urgiisAfterPass1 = dayRow({
+    source: "urgiis",
+    attempts: 1,
+    lastStartedAt: startMs,
+    lastCompletedAt: startMs + 7 * 60_000,
+    lastError: CHECKPOINT_RESUME_ERROR,
+  });
+
+  expect(
+    selectPassBatch({
+      due: ["urgiis", "aero", "budget", "chesterfield"],
+      maxSources: 12,
+      largeSources: large,
+      days: [urgiisAfterPass1],
+      nowMs: startMs + NON_LARGE_RESERVE_INTERVAL_MS - 1,
+    }),
+  ).toEqual(["urgiis"]);
+
+  // Once NON_LARGE_RESERVE_INTERVAL_MS elapses without a non-large turn,
+  // selectPassBatch yields one tick to a full non-large batch (excluding large sources).
+  expect(
+    selectPassBatch({
+      due: ["urgiis", "byot", "aero", "budget", "chesterfield"],
+      maxSources: 12,
+      largeSources: large,
+      days: [urgiisAfterPass1],
+      nowMs: startMs + NON_LARGE_RESERVE_INTERVAL_MS,
+    }),
+  ).toEqual(["aero", "budget", "chesterfield"]);
+
+  // Chronic 429 cooldown loops in non-large do NOT interrupt a leading large source.
+  const jolietCooldown = dayRow({
+    source: "joliet",
+    attempts: 3,
+    lastStartedAt: startMs - 30 * 60_000,
+    lastCompletedAt: startMs - 29 * 60_000,
+    lastError: formatCheckpointCooldownError(300_000),
+  });
+
+  expect(
+    selectPassBatch({
+      due: ["urgiis", "joliet"],
+      maxSources: 12,
+      largeSources: large,
+      days: [urgiisAfterPass1, jolietCooldown],
+      nowMs: startMs + NON_LARGE_RESERVE_INTERVAL_MS + 60_000,
+    }),
+  ).toEqual(["urgiis"]);
+
+  // Once a non-large batch starts, large source resumes immediately on the next tick.
+  const aeroRecent = dayRow({
+    source: "aero",
+    attempts: 1,
+    published: true,
+    lastStartedAt: startMs + NON_LARGE_RESERVE_INTERVAL_MS,
+    lastCompletedAt: startMs + NON_LARGE_RESERVE_INTERVAL_MS + 20_000,
+    lastError: null,
+  });
+
+  expect(
+    selectPassBatch({
+      due: ["urgiis", "budget", "chesterfield"],
+      maxSources: 12,
+      largeSources: large,
+      days: [urgiisAfterPass1, aeroRecent],
+      nowMs: startMs + NON_LARGE_RESERVE_INTERVAL_MS + 5 * 60_000,
+    }),
+  ).toEqual(["urgiis"]);
+});
+
+test("hasSavedCheckpointError distinguishes saved checkpoints from chunk-1 container deferrals and clearing failures", () => {
+  expect(hasSavedCheckpointError(CHECKPOINT_RESUME_ERROR)).toBe(true);
+  expect(hasSavedCheckpointError(formatCheckpointCooldownError(300_000))).toBe(true);
+  expect(hasSavedCheckpointError(formatContainerUnavailableCooldownError(1))).toBe(false);
+  expect(hasSavedCheckpointError("HTTP 500")).toBe(false);
+  expect(hasSavedCheckpointError(null)).toBe(false);
+  expect(STALE_AFTER_MS).toBe(36 * 60 * 60 * 1000);
 });

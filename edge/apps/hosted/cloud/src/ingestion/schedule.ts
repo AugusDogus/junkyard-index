@@ -3,12 +3,22 @@ import type { IngestionSourceDay } from "./contracts.ts";
 
 export const MAX_ATTEMPTS_PER_DAY = 3;
 export const MAX_CHECKPOINT_ATTEMPTS_PER_DAY = 96;
+export const STALE_AFTER_MS = 36 * 60 * 60 * 1000;
 
 /**
- * Active soft-deadline checkpoints drain ahead of untouched sources up to this
- * attempt count (~2.5h of 15m ticks, covering 1h-3h census lifetimes) before
- * yielding to untouched sources so a marathon multi-hour crawl cannot starve
- * untouched solo large sources all day.
+ * Maximum interval a non-large batch may wait behind consecutive solo large
+ * passes when healthy (non-cooldown) non-large sources are due, ensuring fast
+ * daily small sources and multi-pass non-large crawls still finish daily even
+ * when a giant stale large source leads the queue.
+ */
+export const NON_LARGE_RESERVE_INTERVAL_MS = 20 * 60 * 1000;
+
+/**
+ * Fresh (<=36h) active soft-deadline checkpoints drain ahead of untouched
+ * fresh sources up to this attempt count (~2.5h of 15m ticks, covering 1h-3h
+ * census lifetimes) before yielding to untouched fresh sources. Stale (>36h)
+ * checkpoints never demote at this threshold so overdue crawls finish instead
+ * of missing UTC midnight repeatedly.
  */
 export const MARATHON_CHECKPOINT_ATTEMPTS = 10;
 export const RETRY_DELAY_MS = 2 * 60 * 60 * 1000;
@@ -88,6 +98,14 @@ function parseCheckpointCooldownMs(error: string | null): number | null {
   const parsed = Number(match[1]);
 
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function isRateLimitCooldownError(error: string | null): boolean {
+  return parseCheckpointCooldownMs(error) !== null && !isContainerUnavailableCooldownError(error);
+}
+
+export function hasSavedCheckpointError(error: string | null): boolean {
+  return error === CHECKPOINT_RESUME_ERROR || isRateLimitCooldownError(error);
 }
 
 export function isCheckpointResumeError(error: string | null): boolean {
@@ -201,6 +219,8 @@ export function dueSources(params: {
   readonly enabledSources: readonly IngestionSource[];
   readonly pausedSources: ReadonlySet<string>;
   readonly nowMs: number;
+  readonly lastPublishedAt?: ReadonlyMap<IngestionSource, number> | undefined;
+  readonly resumableSources?: ReadonlySet<IngestionSource> | undefined;
 }): readonly IngestionSource[] {
   const bySource = new Map(params.days.map((day) => [day.source, day]));
   const cooldownCounts = sharedGroupCooldownCounts(params.days);
@@ -220,15 +240,37 @@ export function dueSources(params: {
     const inCooldown =
       day.lastCompletedAt !== null &&
       !isExhausted(day) &&
-      parseCheckpointCooldownMs(day.lastError) !== null &&
-      !isContainerUnavailableCooldownError(day.lastError) &&
+      isRateLimitCooldownError(day.lastError) &&
       params.nowMs < retryAt(day, cooldownCounts.get(group) ?? 1);
 
     if (inFlight || inCooldown) activeSharedGroups.add(group);
   }
 
+  const stalenessMsOf = (source: IngestionSource): number => {
+    if (params.lastPublishedAt === undefined) return 0;
+    const publishedAt = params.lastPublishedAt.get(source);
+
+    return publishedAt === undefined ? Number.NEGATIVE_INFINITY : publishedAt;
+  };
+
+  const isStale = (source: IngestionSource): boolean => {
+    if (params.lastPublishedAt === undefined) return false;
+    const publishedAt = params.lastPublishedAt.get(source);
+
+    return publishedAt === undefined || params.nowMs - publishedAt > STALE_AFTER_MS;
+  };
+
+  const hasSavedProgress = (
+    source: IngestionSource,
+    day: IngestionSourceDay | undefined,
+  ): boolean => {
+    if (day?.lastError === CHECKPOINT_RESUME_ERROR) return true;
+
+    return day === undefined && (params.resumableSources?.has(source) ?? false);
+  };
+
   const isStarvedEarlyCooldown = (day: IngestionSourceDay | undefined): boolean => {
-    if (!day || parseCheckpointCooldownMs(day.lastError) === null) return false;
+    if (!day || !isRateLimitCooldownError(day.lastError)) return false;
 
     if (day.attempts >= MARATHON_CHECKPOINT_ATTEMPTS) return false;
 
@@ -240,16 +282,38 @@ export function dueSources(params: {
     return params.nowMs - retryAt(day, groupCount) >= RETRY_DELAY_MS;
   };
 
-  const priorityOf = (day: IngestionSourceDay | undefined): number => {
-    if (day?.lastError === CHECKPOINT_RESUME_ERROR) {
-      return day.attempts < MARATHON_CHECKPOINT_ATTEMPTS ? 0 : 4;
+  // Freshness-first priority tiers:
+  // 0: Stale (>36h / never published) with active saved progress (never marathon-demoted)
+  // 1: Stale cold untouched (or chunk-1 container-unavailable deferral)
+  // 2: Stale bounded failure retry (after RETRY_DELAY_MS backoff, < MAX_ATTEMPTS_PER_DAY)
+  // 3: Fresh (<=36h) active saved progress (< MARATHON_CHECKPOINT_ATTEMPTS)
+  // 4: Fresh cold untouched (or chunk-1 container-unavailable deferral)
+  // 5: Fresh bounded failure retry
+  // 6: Starved early non-storm cooldown (single-peer, waited >= RETRY_DELAY_MS past retryAt)
+  // 7: Fresh marathon soft-deadline checkpoint (>= MARATHON_CHECKPOINT_ATTEMPTS)
+  // 8: Rate-limited cooldown loops
+  const priorityOf = (source: IngestionSource, day: IngestionSourceDay | undefined): number => {
+    if (day && isRateLimitCooldownError(day.lastError)) {
+      return isStarvedEarlyCooldown(day) ? 6 : 8;
     }
 
-    if (day && parseCheckpointCooldownMs(day.lastError) !== null) {
-      return isStarvedEarlyCooldown(day) ? 3 : 5;
+    if (isStale(source)) {
+      if (hasSavedProgress(source, day)) return 0;
+
+      if (!day || isContainerUnavailableCooldownError(day.lastError)) return 1;
+
+      return 2;
     }
 
-    return day ? 2 : 1;
+    if (hasSavedProgress(source, day)) {
+      if (day !== undefined && day.attempts >= MARATHON_CHECKPOINT_ATTEMPTS) return 7;
+
+      return 3;
+    }
+
+    if (!day || isContainerUnavailableCooldownError(day.lastError)) return 4;
+
+    return 5;
   };
 
   return params.enabledSources
@@ -271,48 +335,72 @@ export function dueSources(params: {
     .sort((left, right) => {
       const leftDay = bySource.get(left);
       const rightDay = bySource.get(right);
-      const leftPrio = priorityOf(leftDay);
-      const prioDiff = leftPrio - priorityOf(rightDay);
+      const leftPrio = priorityOf(left, leftDay);
+      const prioDiff = leftPrio - priorityOf(right, rightDay);
 
       if (prioDiff !== 0) return prioDiff;
 
-      if (
-        leftDay?.lastError === CHECKPOINT_RESUME_ERROR &&
-        rightDay?.lastError === CHECKPOINT_RESUME_ERROR
-      ) {
-        if (leftPrio === 4) {
-          const completedDiff = (leftDay.lastCompletedAt ?? 0) - (rightDay.lastCompletedAt ?? 0);
+      if (leftPrio === 6 || leftPrio === 8) {
+        const staleBucketDiff = (isStale(left) ? 0 : 1) - (isStale(right) ? 0 : 1);
 
-          if (completedDiff !== 0) return completedDiff;
+        if (staleBucketDiff !== 0) return staleBucketDiff;
 
-          return leftDay.attempts - rightDay.attempts;
-        }
-
-        const attemptDiff = rightDay.attempts - leftDay.attempts;
-
-        if (attemptDiff !== 0) return attemptDiff;
-
-        return (rightDay.lastStartedAt ?? 0) - (leftDay.lastStartedAt ?? 0);
-      }
-
-      if (
-        leftDay &&
-        rightDay &&
-        parseCheckpointCooldownMs(leftDay.lastError) !== null &&
-        parseCheckpointCooldownMs(rightDay.lastError) !== null
-      ) {
-        const completedDiff = (leftDay.lastCompletedAt ?? 0) - (rightDay.lastCompletedAt ?? 0);
+        const completedDiff = (leftDay?.lastCompletedAt ?? 0) - (rightDay?.lastCompletedAt ?? 0);
 
         if (completedDiff !== 0) return completedDiff;
 
-        return leftDay.attempts - rightDay.attempts;
+        return (leftDay?.attempts ?? 0) - (rightDay?.attempts ?? 0);
       }
 
-      if (leftDay && rightDay && !isCheckpointResume(leftDay) && !isCheckpointResume(rightDay)) {
-        const failedDiff = failedAttemptsOf(leftDay) - failedAttemptsOf(rightDay);
+      if (leftPrio === 7) {
+        const completedDiff = (leftDay?.lastCompletedAt ?? 0) - (rightDay?.lastCompletedAt ?? 0);
 
-        if (failedDiff !== 0) return failedDiff;
+        if (completedDiff !== 0) return completedDiff;
+
+        return (leftDay?.attempts ?? 0) - (rightDay?.attempts ?? 0);
       }
+
+      if (leftPrio === 2 || leftPrio === 5) {
+        if (leftDay && rightDay) {
+          const failedDiff = failedAttemptsOf(leftDay) - failedAttemptsOf(rightDay);
+
+          if (failedDiff !== 0) return failedDiff;
+        }
+
+        const staleDiff = stalenessMsOf(left) - stalenessMsOf(right);
+
+        if (staleDiff !== 0) return staleDiff;
+
+        return (leftDay?.attempts ?? 0) - (rightDay?.attempts ?? 0);
+      }
+
+      if (leftPrio === 0) {
+        const staleDiff = stalenessMsOf(left) - stalenessMsOf(right);
+
+        if (staleDiff !== 0) return staleDiff;
+
+        const attemptDiff = (rightDay?.attempts ?? 0) - (leftDay?.attempts ?? 0);
+
+        if (attemptDiff !== 0) return attemptDiff;
+
+        return (rightDay?.lastStartedAt ?? 0) - (leftDay?.lastStartedAt ?? 0);
+      }
+
+      if (leftPrio === 3) {
+        const attemptDiff = (rightDay?.attempts ?? 0) - (leftDay?.attempts ?? 0);
+
+        if (attemptDiff !== 0) return attemptDiff;
+
+        const staleDiff = stalenessMsOf(left) - stalenessMsOf(right);
+
+        if (staleDiff !== 0) return staleDiff;
+
+        return (rightDay?.lastStartedAt ?? 0) - (leftDay?.lastStartedAt ?? 0);
+      }
+
+      const staleDiff = stalenessMsOf(left) - stalenessMsOf(right);
+
+      if (staleDiff !== 0) return staleDiff;
 
       return (leftDay?.attempts ?? 0) - (rightDay?.attempts ?? 0);
     });
@@ -346,6 +434,8 @@ export function selectPassBatch(params: {
   readonly largeSources: ReadonlySet<IngestionSource>;
   readonly explicitRequest?: boolean | undefined;
   readonly activeLargeInFlight?: boolean | undefined;
+  readonly days?: readonly IngestionSourceDay[] | undefined;
+  readonly nowMs?: number | undefined;
 }): readonly IngestionSource[] {
   const limited =
     params.maxSources === undefined ? params.due : params.due.slice(0, params.maxSources);
@@ -355,14 +445,52 @@ export function selectPassBatch(params: {
   if (params.activeLargeInFlight) return [];
 
   const first = limited[0];
+  const nonLarge = params.due.filter((source) => !params.largeSources.has(source));
 
   // Isolate >=10k-vehicle sources in their own Worker invocation so concurrent
-  // large censuses cannot exceed the 128 MiB Cloudflare Worker memory limit,
-  // while never letting a lower-priority large source jump ahead of an active
-  // checkpoint at the head of the queue.
-  if (first !== undefined && params.largeSources.has(first)) return [first];
+  // large censuses cannot exceed the 128 MiB Cloudflare Worker memory limit.
+  // Periodically reserve a non-large batch tick when healthy (non-cooldown)
+  // non-large sources have waited >= NON_LARGE_RESERVE_INTERVAL_MS so a giant
+  // stale large crawl cannot starve daily small sources.
+  if (first !== undefined && params.largeSources.has(first)) {
+    let yieldToNonLarge = false;
 
-  const nonLarge = params.due.filter((source) => !params.largeSources.has(source));
+    if (nonLarge.length > 0 && params.days !== undefined && params.nowMs !== undefined) {
+      const bySource = new Map(params.days.map((day) => [day.source, day]));
+
+      const hasHealthyNonLarge = nonLarge.some((source) => {
+        const day = bySource.get(source);
+
+        return !day || !isRateLimitCooldownError(day.lastError);
+      });
+
+      if (hasHealthyNonLarge) {
+        let lastNonLargeStartMs: number | null = null;
+        let firstLargeStartMs: number | null = null;
+
+        for (const day of params.days) {
+          if (day.lastStartedAt === null) continue;
+
+          if (params.largeSources.has(day.source)) {
+            if (firstLargeStartMs === null || day.lastStartedAt < firstLargeStartMs) {
+              firstLargeStartMs = day.lastStartedAt;
+            }
+          } else if (lastNonLargeStartMs === null || day.lastStartedAt > lastNonLargeStartMs) {
+            lastNonLargeStartMs = day.lastStartedAt;
+          }
+        }
+
+        const referenceMs = lastNonLargeStartMs ?? firstLargeStartMs;
+
+        if (referenceMs !== null && params.nowMs - referenceMs >= NON_LARGE_RESERVE_INTERVAL_MS) {
+          yieldToNonLarge = true;
+        }
+      }
+    }
+
+    if (!yieldToNonLarge) return [first];
+  }
+
   const seenGroups = new Set<string>();
   const batch: IngestionSource[] = [];
 

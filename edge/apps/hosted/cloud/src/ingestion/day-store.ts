@@ -1,11 +1,12 @@
-import type { IngestionSource } from "@junkyard-index/inventory/source";
-import { Effect, Schema } from "effect";
+import { IngestionSource } from "@junkyard-index/inventory/source";
+import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { IngestionDay, IngestionSourceDay } from "./contracts.ts";
 import {
   CHECKPOINT_COOLDOWN_SQL_RE,
   CHECKPOINT_RESUME_DELAY_MS,
   CHECKPOINT_RESUME_ERROR,
+  hasSavedCheckpointError,
   isCheckpointResumeError,
   MAX_ATTEMPTS_PER_DAY,
   MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
@@ -31,6 +32,101 @@ export const listSourceDays = Effect.fnUntraced(function* (day: typeof Ingestion
     ORDER BY source`;
 
   return yield* Schema.decodeUnknownEffect(Schema.Array(IngestionSourceDay))(rows);
+});
+
+const decodeIngestionSource = Schema.decodeUnknownOption(IngestionSource);
+
+const SourceLastPublishedRow = Schema.Struct({
+  source: Schema.String,
+  lastPublishedAt: Schema.Number,
+});
+
+export const listSourceLastPublishedAt = Effect.fnUntraced(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  const rows = yield* sql`SELECT
+    source,
+    MAX(committed_at)::float8 AS "lastPublishedAt"
+    FROM inventory.crawl_publication
+    WHERE committed_at IS NOT NULL
+    GROUP BY source`;
+
+  const decoded = yield* Schema.decodeUnknownEffect(Schema.Array(SourceLastPublishedRow))(rows);
+  const bySource = new Map<IngestionSource, number>();
+
+  for (const row of decoded) {
+    const parsed = decodeIngestionSource(row.source);
+
+    if (Option.isSome(parsed)) bySource.set(parsed.value, row.lastPublishedAt);
+  }
+
+  return bySource;
+});
+
+const PriorSourceDayRow = Schema.Struct({
+  source: Schema.String,
+  dayText: IngestionDay,
+  published: Schema.Boolean,
+  validationRejected: Schema.Boolean,
+  lastError: Schema.NullOr(Schema.String),
+});
+
+export const listResumableSources = Effect.fnUntraced(function* (
+  day: typeof IngestionDay.Type,
+  resumeDaysBySource: Readonly<Partial<Record<IngestionSource, number>>>,
+) {
+  const resumeWindowBySource = new Map<IngestionSource, number>();
+
+  for (const [rawSource, rawDays] of Object.entries(resumeDaysBySource)) {
+    const parsed = decodeIngestionSource(rawSource);
+
+    if (Option.isSome(parsed) && rawDays !== undefined && rawDays > 0) {
+      resumeWindowBySource.set(parsed.value, Math.floor(rawDays));
+    }
+  }
+
+  const resumable = new Set<IngestionSource>();
+
+  if (resumeWindowBySource.size === 0) return resumable;
+
+  const sources = [...resumeWindowBySource.keys()];
+  const maxResumeDays = Math.max(...resumeWindowBySource.values());
+  const sql = yield* SqlClient.SqlClient;
+
+  const rows = yield* sql`SELECT DISTINCT ON (source)
+    source,
+    to_char(day, 'YYYY-MM-DD') AS "dayText",
+    published,
+    validation_rejected AS "validationRejected",
+    last_error AS "lastError"
+    FROM inventory.ingestion_source_day
+    WHERE source IN ${sql.in(sources)}
+      AND day < ${day}::date
+      AND day >= (${day}::date - ${maxResumeDays}::integer)
+    ORDER BY source, day DESC`;
+
+  const decoded = yield* Schema.decodeUnknownEffect(Schema.Array(PriorSourceDayRow))(rows);
+  const dayMs = Date.parse(day);
+
+  for (const row of decoded) {
+    const parsed = decodeIngestionSource(row.source);
+
+    if (Option.isNone(parsed)) continue;
+
+    const maxDays = resumeWindowBySource.get(parsed.value);
+
+    if (maxDays === undefined) continue;
+
+    const ageDays = Math.round((dayMs - Date.parse(row.dayText)) / 86_400_000);
+
+    if (ageDays < 1 || ageDays > maxDays) continue;
+
+    if (!row.published && !row.validationRejected && hasSavedCheckpointError(row.lastError)) {
+      resumable.add(parsed.value);
+    }
+  }
+
+  return resumable;
 });
 
 export const isSourcePublishedForDay = Effect.fnUntraced(function* (
