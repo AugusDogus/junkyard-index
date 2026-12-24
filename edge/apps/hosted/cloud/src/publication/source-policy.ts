@@ -12,7 +12,7 @@ import {
   VINPLUS_TENANTS,
 } from "@junkyard-index/crawlers/vinplus-roster";
 import { singleCatalogSources } from "@junkyard-index/crawlers/single-catalog-source";
-import { URGIIS_TENANTS } from "@junkyard-index/crawlers/urgiis-tenant";
+import { URGIIS_YARD_FLOORS } from "@junkyard-index/crawlers/urgiis-tenant";
 import { Schema } from "effect";
 import type { CensusSource, CensusPlan } from "./contracts.ts";
 
@@ -27,9 +27,7 @@ export const conflict = (message: string) => new SourceCensusConflict({ message 
  * and neither its floor nor its last count is held against the others. */
 const yardFloors: Partial<Record<typeof CensusSource.Type, ReadonlyMap<string, number>>> = {
   hollanderstores: new Map(HOLLANDER_YARDS.map((yard) => [yard.code, yard.minimum])),
-  urgiis: new Map(
-    Object.values(URGIIS_TENANTS).map((tenant) => [tenant.yard.code, tenant.minimumInventory]),
-  ),
+  urgiis: URGIIS_YARD_FLOORS,
 };
 
 export const hasIndependentYards = (source: typeof CensusSource.Type) =>

@@ -374,6 +374,14 @@ const yardOverrides: Partial<
     ["chuckran", fullService], // Chuckran Auto Parts
     ["chucks", fullService], // Chuck's Auto Salvage
     ["eagle-martinsburg", fullService], // Eagle Auto Parts
+    ["united", fullService], // United Auto Recyclers
+    ["ace-iowa", fullService], // Ace Auto Recyclers
+    ["lentini-ringoes", fullService], // Lentini Auto Salvage - Ringoes
+    ["lentini-port-murray", fullService], // Lentini Auto Salvage - Port Murray
+    ["dings", fullService], // Ding's Auto Parts
+    ["premier", fullService], // Premier Auto & Truck Parts
+    ["junior-sinn", fullService], // Junior Sinn Auto Parts
+    ["az", fullService], // A-Z Auto Parts & Auto Sales
     ["fitz", fullService], // Fitz Auto Parts
     ["higgins", fullService], // Higgins Auto Parts
     ["lambert", fullService], // Lambert Auto Salvage

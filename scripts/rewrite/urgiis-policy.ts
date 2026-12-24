@@ -55,6 +55,13 @@ const observed = new Map([
   ["stroud", 172],
   ["tilghmans", 170],
   ["fitz", 120],
+  ["united", 240],
+  ["ace-iowa", 200],
+  ["lentini", 220],
+  ["dings", 160],
+  ["premier", 160],
+  ["junior-sinn", 190],
+  ["az", 120],
 ]);
 const dailyLimit = observed.get(site.code);
 if (!dailyLimit) throw new Error("No observed ordinary budget for this yard.");

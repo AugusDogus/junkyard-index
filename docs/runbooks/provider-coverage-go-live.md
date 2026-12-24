@@ -112,6 +112,13 @@ The [five-state sweep](provider-coverage-sweep-md-ny-ct-ma-va.md) adds Paradise 
 | `urgiis/stroud`                   |                     3,280 |            n/a |     1,093 |
 | `urgiis/tilghmans`                |                     3,422 |            new |     1,140 |
 | `urgiis/fitz`                     |                       545 |            new |       181 |
+| `urgiis/united`                   |                    12,465 |            new |     4,118 |
+| `urgiis/ace-iowa`                 |                     1,540 |            new |       508 |
+| `urgiis/lentini`                  |                     3,381 |            new |     1,117 |
+| `urgiis/dings`                    |                     1,133 |            new |       370 |
+| `urgiis/premier`                  |                     2,822 |            new |       856 |
+| `urgiis/junior-sinn`              |                     3,336 |            new |     1,104 |
+| `urgiis/az`                       |                     1,745 |            new |       579 |
 | `chesterfield`                    |                     2,111 |          1,800 |       703 |
 | `utpap`                           |                     1,727 |          1,500 |       575 |
 | `tritown`                         |                       470 |            400 |       156 |
@@ -184,7 +191,7 @@ The [five-state sweep](provider-coverage-sweep-md-ny-ct-ma-va.md) adds Paradise 
 | `vinplus`                         |                     7,621 |          5,650 |     2,498 |
 | `northwest`                       |                     6,688 |          5,500 |     2,229 |
 | `calton`                          |                    12,549 |         11,000 |     4,183 |
-| `urgiis`                          |                    40,747 |         12,202 |    13,523 |
+| `urgiis`                          |                    67,169 |         12,202 |    22,175 |
 | `cars4parts/heyworth`             |                        69 |             55 |        23 |
 
 On November 23, 2026 the owner cut the eleven Cloudflare-blocked URG IIS full-service tenants (United, Ace Iowa, Lentini, Ding's, Bishop's, Central NH, Premier, Junior Sinn, Revolution, A-Z and MARS; none ever published), so their yard rows are gone and the `urgiis` source floor is the sum of the nine remaining tenants' unchanged floors. Its census column is the nine tenants' saved-evidence total.
