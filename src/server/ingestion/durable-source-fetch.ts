@@ -1007,7 +1007,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
   urgiis: async (cursor, context) => {
     const [
       { captureUrgiisChunk },
-      { urgiisPageReader, urgiisSessions },
+      { urgiisBoatReader, urgiisPageReader, urgiisSessions },
       { streamUrgiisInventory },
       { loadUrgiisPublishedCursor },
     ] = await Promise.all([
@@ -1026,7 +1026,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
         : null;
     // Tenants whose `transport` is "proxy" route through the opt-in
     // residential proxy (zero browser sessions); "browser" tenants share one
-    // metered browser session; every other tenant is read directly.
+    // metered browser session; "boat" tenants use the Boat reader; every other
+    // tenant is read directly.
     const result = await runIngestionEffect(
       Effect.scoped(
         Effect.gen(function* () {
@@ -1038,6 +1039,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
               config.ingestionProxyUrl,
               BrowserProfiles.currentSessionId(),
             ),
+            yield* urgiisBoatReader,
           );
           return yield* streamUrgiisInventory({
             readPage,

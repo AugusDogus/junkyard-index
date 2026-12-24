@@ -103,6 +103,12 @@ export const env = createEnv({
     // connectors that explicitly pass it to fetch(url, { proxy }). Never set
     // as a global HTTPS_PROXY/HTTP_PROXY environment variable.
     INGESTION_PROXY_URL: z.string().url().optional(),
+    // The Boat machine that reads Cloudflare-challenged URG yards
+    // (src/server/ingestion/boat-reader.ts). Optional: those yards fail their
+    // reads, keeping prior inventory, while any of the three is unset.
+    BOAT_API_KEY: z.string().optional(),
+    BOAT_READER_SANDBOX_ID: z.string().startsWith("bx_").optional(),
+    BOAT_READER_TOKEN: z.string().min(32).optional(),
     // The Kernel plan's concurrent browser limit (5 on Developer); unset means
     // 5. Read by src/server/ingestion/kernel-sessions.ts, validated here too
     // so a bad value fails the build.
@@ -222,6 +228,9 @@ export const env = createEnv({
     HYPERBROWSER_API_KEY: process.env.HYPERBROWSER_API_KEY,
     KERNEL_API_KEY: process.env.KERNEL_API_KEY,
     INGESTION_PROXY_URL: process.env.INGESTION_PROXY_URL,
+    BOAT_API_KEY: process.env.BOAT_API_KEY,
+    BOAT_READER_SANDBOX_ID: process.env.BOAT_READER_SANDBOX_ID,
+    BOAT_READER_TOKEN: process.env.BOAT_READER_TOKEN,
     KERNEL_CONCURRENT_SESSIONS: process.env.KERNEL_CONCURRENT_SESSIONS,
     BLOB_READ_WRITE_TOKEN: process.env.BLOB_READ_WRITE_TOKEN,
     PORTLESS_URL: process.env.PORTLESS_URL,

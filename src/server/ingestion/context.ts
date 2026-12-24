@@ -1,4 +1,5 @@
 import { Context } from "effect";
+import type { BoatReaderConfig } from "./boat-reader";
 
 export class Database extends Context.Tag("ingestion/Database")<
   Database,
@@ -12,6 +13,8 @@ export interface IngestionConfig {
   kernelApiKey: string | undefined;
   /** Strictly opt-in per-request HTTP proxy URL for IP-blocked connectors. */
   ingestionProxyUrl?: string;
+  /** Reads Cloudflare-challenged pages; null fails those reads. */
+  boatReader?: BoatReaderConfig | null;
 }
 
 export class Config extends Context.Tag("ingestion/Config")<

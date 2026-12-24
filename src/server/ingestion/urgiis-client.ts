@@ -23,6 +23,7 @@ import {
   type DocumentResponse,
   type LazyDocumentTransport,
 } from "./document-transport";
+import { boatReader, type BoatReader } from "./boat-reader";
 import { Config, Database } from "./context";
 import { BrowserProfiles } from "./browser-profiles";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
@@ -140,7 +141,8 @@ export type UrgiisDocument = (
  * opened inside it on first use. */
 export type UrgiisReader =
   | { readonly kind: "native"; readonly document: UrgiisDocument }
-  | { readonly kind: "browser"; readonly transport: LazyDocumentTransport };
+  | { readonly kind: "browser"; readonly transport: LazyDocumentTransport }
+  | { readonly kind: "boat"; readonly reader: BoatReader | null };
 
 type UrgiisSend = (
   target: string,
@@ -177,21 +179,43 @@ export function readUrgiisPage(
   // tenant's failed read.
   const yard =
     tenant.attribution.kind === "seller" ? undefined : tenant.yard.code;
+  const boat = (source: {
+    readonly reader: BoatReader | null;
+  }): Effect.Effect<BoatReader, UrgiisError> =>
+    source.reader === null
+      ? Effect.fail(
+          urgiisError(
+            "boat reader " + url,
+            "BOAT_API_KEY, BOAT_READER_SANDBOX_ID, BOAT_READER_TOKEN and INGESTION_PROXY_URL must all be set to read this yard",
+          ),
+        )
+      : Effect.succeed(source.reader);
   const open: Effect.Effect<UrgiisSend, UrgiisError | ProviderChunkDeferral> =
     reader.kind === "native"
       ? Effect.succeed((target, init) =>
           reader.document(target, { ...init, redirect: "manual" }, yard),
         )
-      : reader.transport.open.pipe(
-          Effect.map(
-            (transport): UrgiisSend =>
-              (target, init) =>
-                transport(target, init),
-          ),
-          ProviderChunkClock.wrapFailure((cause) =>
-            urgiisError("browser session " + url, cause),
-          ),
-        );
+      : reader.kind === "boat"
+        ? boat(reader).pipe(
+            Effect.map(
+              (service): UrgiisSend =>
+                (target, { signal }) =>
+                  service.read(target, tenant.origin + tenant.makesPath, {
+                    signal,
+                    timeoutMs: tenant.requestTimeoutMs,
+                  }),
+            ),
+          )
+        : reader.transport.open.pipe(
+            Effect.map(
+              (transport): UrgiisSend =>
+                (target, init) =>
+                  transport(target, init),
+            ),
+            ProviderChunkClock.wrapFailure((cause) =>
+              urgiisError("browser session " + url, cause),
+            ),
+          );
   /** One read of `target`. A cache-busted read must reach the origin. */
   const read = (target: string, busted: boolean) => {
     const request = Effect.flatMap(open, (send) =>
@@ -393,11 +417,22 @@ export function readUrgiisPage(
   const lease =
     reader.kind === "native"
       ? Effect.void
-      : reader.transport.lease.pipe(
-          ProviderChunkClock.wrapFailure((cause) =>
-            urgiisError("browser session lease " + url, cause),
-          ),
-        );
+      : reader.kind === "boat"
+        ? // Waking the machine takes longer than a page, so it happens before
+          // the first shared host turn and outside the page's deadline.
+          boat(reader).pipe(
+            Effect.flatMap((service) =>
+              Effect.tryPromise({
+                try: () => service.ready(),
+                catch: (cause) => urgiisError("boat reader " + url, cause),
+              }),
+            ),
+          )
+        : reader.transport.lease.pipe(
+            ProviderChunkClock.wrapFailure((cause) =>
+              urgiisError("browser session lease " + url, cause),
+            ),
+          );
   // A retry that cannot get its turn in this chunk ends the read with the
   // failure it is retrying, marked with that deferral, so the connector can
   // still apply its failed-model handling instead of deferring onto the same
@@ -459,12 +494,14 @@ export const urgiisBrowserLanding = (origin: string) =>
  *   its lease is taken before such a read's shared host turn and the session
  *   opens inside it, so a chunk that reads no such tenant holds neither, and
  *   the scope stops the session, then releases the lease.
+ * - Tenants whose `transport` is "boat" are read through `boat`.
  * - Every other tenant is read directly through `document` with no proxy.
  */
 export function urgiisPageReader(
   sessions: BrowserSessions,
   document: UrgiisDocument = fetchCrawlDocument,
   proxyUrl?: string,
+  boat: BoatReader | null = null,
 ) {
   const trimmedProxy = proxyUrl?.trim() || undefined;
   const proxiedDocument: UrgiisDocument = (target, init, yard) =>
@@ -475,6 +512,8 @@ export function urgiisPageReader(
     URGIIS_BROWSER_TIMEOUT_MS,
   ).pipe(
     Effect.map((transport) => (url: string, tenant: UrgiisTenant) => {
+      if (tenant.transport === "boat")
+        return readUrgiisPage(url, tenant, { kind: "boat", reader: boat });
       if (tenant.transport === "proxy") {
         return readUrgiisPage(
           url,
@@ -506,3 +545,8 @@ export const urgiisSessions = Effect.gen(function* () {
     "none",
   );
 });
+
+/** The Boat page reader from `Config`, or null when it is not configured. */
+export const urgiisBoatReader = Effect.map(Config, ({ boatReader: config }) =>
+  config ? boatReader(config) : null,
+);

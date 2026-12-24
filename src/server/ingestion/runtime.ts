@@ -1,6 +1,7 @@
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { db } from "~/lib/db";
 import { env } from "~/env";
+import { BoatReaderConfig } from "./boat-reader";
 import { Config, Database } from "./context";
 import { IngestionProxy } from "./ingestion-proxy";
 import { PausedChunkWait } from "./paused-chunk-wait";
@@ -13,6 +14,7 @@ const ConfigLive = Layer.succeed(Config, {
   hyperbrowserApiKey: env.HYPERBROWSER_API_KEY,
   kernelApiKey: env.KERNEL_API_KEY,
   ingestionProxyUrl: IngestionProxy.fromEnv(env),
+  boatReader: BoatReaderConfig.fromEnv(env),
 });
 
 export const IngestionLayer = Layer.mergeAll(DatabaseLive, ConfigLive);
