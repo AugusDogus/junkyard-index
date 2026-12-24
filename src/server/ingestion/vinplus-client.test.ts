@@ -27,7 +27,9 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-const hiddenTenant = VINPLUS_TENANTS.find((candidate) => candidate.hiddenSearch);
+const hiddenTenant = VINPLUS_TENANTS.find(
+  (candidate) => candidate.hiddenSearch,
+);
 const tenant = VINPLUS_TENANTS.find((candidate) => !candidate.hiddenSearch);
 if (!tenant || !hiddenTenant) throw new Error("Missing VinPlus tenants");
 const search: VinplusControl = {
@@ -206,7 +208,9 @@ test("VinPlus hiddenSearch tenants omit Origin and Referer to avoid embed domain
     ),
   );
   const headers = new Headers(seen[0]?.init?.headers);
-  expect(BrowserProfiles.isValidUserAgent(headers.get("user-agent"))).toBe(true);
+  expect(BrowserProfiles.isValidUserAgent(headers.get("user-agent"))).toBe(
+    true,
+  );
   expect(headers.get("origin")).toBeNull();
   expect(headers.get("referer")).toBeNull();
 });

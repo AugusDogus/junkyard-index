@@ -34,7 +34,8 @@ function mockSource(bodies: string[]) {
       async (input: RequestInfo | URL) => {
         urls.push(String(input));
         const body = bodies.shift();
-        if (body === undefined) throw new Error("Unexpected test request: " + String(input));
+        if (body === undefined)
+          throw new Error("Unexpected test request: " + String(input));
         return new Response(body, {
           status: 200,
           headers: { "content-type": "text/html" },
@@ -153,7 +154,9 @@ test("changed listing title/stock or corrupt cache entry forces live re-fetch an
     [posts[2]!.nativePostId]: "{corrupt json",
   });
 
-  expect(matchCachedWeberbrothersRecord(staleTitleRecord, posts[1]!)).toBeNull();
+  expect(
+    matchCachedWeberbrothersRecord(staleTitleRecord, posts[1]!),
+  ).toBeNull();
   expect(matchCachedWeberbrothersRecord("{corrupt json", posts[2]!)).toBeNull();
 
   const freshDetail1 = detail(posts[1]!, { vin: "5N1AZ3BS4SC111411" });
@@ -217,7 +220,9 @@ test("transient detailCache deferral preserves prior cache-advanced checkpoint",
   expect(openingUrls).toEqual([root]);
 
   // Second chunk: first post hits cache, second post misses and Redis write defers.
-  const detailUrls = mockSource([detail(posts[1]!, { vin: "5N1AZ3BS4SC111501" })]);
+  const detailUrls = mockSource([
+    detail(posts[1]!, { vin: "5N1AZ3BS4SC111501" }),
+  ]);
   const cache: WeberbrothersDetailCache = {
     read: (ids) =>
       Effect.succeed(
@@ -262,9 +267,7 @@ test("loadCachedWeberbrothersDetails batches 200 posts per read and fails closed
   );
   expect(Object.keys(loaded)).toHaveLength(0);
   expect(reads.map((batch) => batch.length).sort((a, b) => b - a)).toEqual([
-    200,
-    200,
-    50,
+    200, 200, 50,
   ]);
 
   const brokenCache: WeberbrothersDetailCache = {
@@ -272,6 +275,8 @@ test("loadCachedWeberbrothersDetails batches 200 posts per read and fails closed
     write: () => Effect.void,
   };
   await expect(
-    Effect.runPromise(loadCachedWeberbrothersDetails(posts.slice(0, 2), brokenCache)),
+    Effect.runPromise(
+      loadCachedWeberbrothersDetails(posts.slice(0, 2), brokenCache),
+    ),
   ).rejects.toThrow("response length changed");
 });

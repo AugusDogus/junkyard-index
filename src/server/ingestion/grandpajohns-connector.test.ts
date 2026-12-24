@@ -270,7 +270,9 @@ test("Grandpa John's sends Accept: text/html on every HTML request", async () =>
   const result = await Effect.runPromise(
     streamGrandpajohnsInventoryWithRequestGate(
       {
-        startCursor: GrandpajohnsCursor.schema.parse(GrandpajohnsCursor.initial),
+        startCursor: GrandpajohnsCursor.schema.parse(
+          GrandpajohnsCursor.initial,
+        ),
         maxPages: 3,
         onBatch: () => Effect.void,
       },

@@ -448,9 +448,13 @@ test("single missing non-expired donor photo warns and completes the catalog wit
   );
   expect(result.status).toBe("complete");
   expect(vehicles).toHaveLength(3);
-  expect(vehicles[0]?.imageUrl).toMatch(/^https:\/\/index\.example\/api\/inventory-photos\//);
+  expect(vehicles[0]?.imageUrl).toMatch(
+    /^https:\/\/index\.example\/api\/inventory-photos\//,
+  );
   expect(vehicles[1]?.imageUrl).toBeNull();
-  expect(vehicles[2]?.imageUrl).toMatch(/^https:\/\/index\.example\/api\/inventory-photos\//);
+  expect(vehicles[2]?.imageUrl).toMatch(
+    /^https:\/\/index\.example\/api\/inventory-photos\//,
+  );
   expect(result.warnings.join(" ")).toContain(futureDonors[1]!.stock);
 });
 
@@ -501,7 +505,8 @@ test("expired signed photo URL returning 404 defers mid-chunk and resumes cleanl
   );
   expect(paused.status).toBe("paused");
   expect(paused.cursor.phase).toBe("inventory");
-  if (paused.cursor.phase !== "inventory") throw new Error("Expected inventory");
+  if (paused.cursor.phase !== "inventory")
+    throw new Error("Expected inventory");
   expect(paused.cursor.rowIndex).toBe(1);
   expect(vehicles).toHaveLength(1);
   expect(wait?.cooldown.delayMs).toBe(CHESTERFIELD_EXPIRED_PHOTO_COOLDOWN_MS);

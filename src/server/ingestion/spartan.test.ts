@@ -284,7 +284,9 @@ test("mid-crawl HTTP 403 defers with a retryAt cooldown and preserves in-chunk p
             new ShopifyYardProviderError(
               "spartan",
               "request/body " + SPARTAN_OWNER,
-              new Error("Expected complete owned HTTP200 text/html; received HTTP403"),
+              new Error(
+                "Expected complete owned HTTP200 text/html; received HTTP403",
+              ),
               null,
               403,
             ),
@@ -317,7 +319,9 @@ test("mid-crawl HTTP 403 defers with a retryAt cooldown and preserves in-chunk p
             new ShopifyYardProviderError(
               "spartan",
               "request/body " + url,
-              new Error("Expected complete owned HTTP200 application/json; received HTTP403"),
+              new Error(
+                "Expected complete owned HTTP200 application/json; received HTTP403",
+              ),
               null,
               403,
             ),
@@ -350,7 +354,9 @@ test("mid-crawl HTTP 403 defers with a retryAt cooldown and preserves in-chunk p
               new ShopifyYardProviderError(
                 "spartan",
                 "request/body " + url,
-                new Error("Expected complete owned HTTP200 application/json; received HTTP403"),
+                new Error(
+                  "Expected complete owned HTTP200 application/json; received HTTP403",
+                ),
                 null,
                 403,
               ),

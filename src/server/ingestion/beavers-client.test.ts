@@ -191,9 +191,7 @@ test("transient socket, timeout and 502/503/504 errors retry with bounded backof
   const transientCauses: (() => Promise<Response>)[] = [
     async () => {
       throw Object.assign(
-        new Error(
-          "ECONNRESET: The socket connection was closed unexpectedly.",
-        ),
+        new Error("ECONNRESET: The socket connection was closed unexpectedly."),
         { code: "ECONNRESET" },
       );
     },

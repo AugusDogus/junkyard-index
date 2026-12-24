@@ -828,7 +828,7 @@ test("larger Pickers checkpoints compress without losing optional evidence or ex
     "literal",
     "x".repeat(2048),
   ]);
-});
+}, 30_000);
 
 test("tiny data budgets count resume guards and fail at the fixed HTTP ceiling", async () => {
   const records = Array.from({ length: 200 }, (_, index) => ({

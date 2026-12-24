@@ -288,6 +288,171 @@
       "warnings": [],
       "reasons": [],
       "retryRequests": 0
+    },
+    {
+      "tenant": "united",
+      "status": "published",
+      "accepted": 12356,
+      "candidates": 12356,
+      "advertised": 12491,
+      "unreachable": 29,
+      "unreachableModels": [
+        {
+          "path": "/parts/CHRYSLER/TOWN_-and_COUNTRY/",
+          "label": "TOWN & COUNTRY",
+          "count": 29
+        }
+      ],
+      "warnings": [
+        "29/12491 advertised donors are platform-unreachable (TOWN & COUNTRY: 29 [/parts/CHRYSLER/TOWN_-and_COUNTRY/]); maximum is 1%"
+      ],
+      "reasons": [],
+      "retryRequests": 0
+    },
+    {
+      "tenant": "ace-iowa",
+      "status": "published",
+      "accepted": 1524,
+      "candidates": 1524,
+      "advertised": 1812,
+      "unreachable": 8,
+      "unreachableModels": [
+        {
+          "path": "/parts/CHRYSLER/TOWN_-and_COUNTRY/",
+          "label": "TOWN & COUNTRY",
+          "count": 5
+        },
+        {
+          "path": "/parts/LINCOLN/LINCOLN_-and_TOWN_CAR/",
+          "label": "LINCOLN & TOWN CAR",
+          "count": 1
+        },
+        {
+          "path": "/parts/SUBARU/SUBARU_PASS./",
+          "label": "SUBARU PASS/",
+          "count": 2
+        }
+      ],
+      "warnings": [
+        "8/1812 advertised donors are platform-unreachable (TOWN & COUNTRY: 5 [/parts/CHRYSLER/TOWN_-and_COUNTRY/], LINCOLN & TOWN CAR: 1 [/parts/LINCOLN/LINCOLN_-and_TOWN_CAR/], SUBARU PASS/: 2 [/parts/SUBARU/SUBARU_PASS./]); maximum is 1%"
+      ],
+      "reasons": [],
+      "retryRequests": 0
+    },
+    {
+      "tenant": "lentini",
+      "status": "published",
+      "accepted": 3353,
+      "candidates": 3353,
+      "advertised": 3556,
+      "unreachable": 6,
+      "unreachableModels": [
+        {
+          "path": "/parts/CHRYSLER/TOWN_-and_COUNTRY/",
+          "label": "TOWN & COUNTRY",
+          "count": 6
+        }
+      ],
+      "warnings": [
+        "6/3556 advertised donors are platform-unreachable (TOWN & COUNTRY: 6 [/parts/CHRYSLER/TOWN_-and_COUNTRY/]); maximum is 1%"
+      ],
+      "reasons": [],
+      "retryRequests": 0
+    },
+    {
+      "tenant": "dings",
+      "status": "published",
+      "accepted": 1110,
+      "candidates": 1110,
+      "advertised": 1254,
+      "unreachable": 2,
+      "unreachableModels": [
+        {
+          "path": "/parts/CHRYSLER/TOWN_-and_COUNTRY/",
+          "label": "TOWN & COUNTRY",
+          "count": 2
+        }
+      ],
+      "warnings": [
+        "2/1254 advertised donors are platform-unreachable (TOWN & COUNTRY: 2 [/parts/CHRYSLER/TOWN_-and_COUNTRY/]); maximum is 1%"
+      ],
+      "reasons": [],
+      "retryRequests": 0
+    },
+    {
+      "tenant": "premier",
+      "status": "published",
+      "accepted": 2568,
+      "candidates": 2568,
+      "advertised": 2689,
+      "unreachable": 9,
+      "unreachableModels": [
+        {
+          "path": "/parts/CHRYSLER/TOWN_-and_COUNTRY/",
+          "label": "TOWN & COUNTRY",
+          "count": 9
+        }
+      ],
+      "warnings": [
+        "9/2689 advertised donors are platform-unreachable (TOWN & COUNTRY: 9 [/parts/CHRYSLER/TOWN_-and_COUNTRY/]); maximum is 1%"
+      ],
+      "reasons": [],
+      "retryRequests": 0
+    },
+    {
+      "tenant": "junior-sinn",
+      "status": "published",
+      "accepted": 3313,
+      "candidates": 3313,
+      "advertised": 3602,
+      "unreachable": 26,
+      "unreachableModels": [
+        {
+          "path": "/parts/CHEVROLET/BLAZER.JIMMY_(FULL_SIZE)/",
+          "label": "BLAZER/JIMMY (FULL SIZE)",
+          "count": 2
+        },
+        {
+          "path": "/parts/CHRYSLER/TOWN_-and_COUNTRY/",
+          "label": "TOWN & COUNTRY",
+          "count": 18
+        },
+        {
+          "path": "/parts/LINCOLN/LINCOLN_-and_TOWN_CAR/",
+          "label": "LINCOLN & TOWN CAR",
+          "count": 6
+        }
+      ],
+      "warnings": [
+        "26/3602 advertised donors are platform-unreachable (BLAZER/JIMMY (FULL SIZE): 2 [/parts/CHEVROLET/BLAZER.JIMMY_(FULL_SIZE)/], TOWN & COUNTRY: 18 [/parts/CHRYSLER/TOWN_-and_COUNTRY/], LINCOLN & TOWN CAR: 6 [/parts/LINCOLN/LINCOLN_-and_TOWN_CAR/]); maximum is 1%"
+      ],
+      "reasons": [],
+      "retryRequests": 0
+    },
+    {
+      "tenant": "az",
+      "status": "published",
+      "accepted": 1739,
+      "candidates": 1739,
+      "advertised": 1783,
+      "unreachable": 3,
+      "unreachableModels": [
+        {
+          "path": "/parts/CHRYSLER/TOWN_-and_COUNTRY/",
+          "label": "TOWN & COUNTRY",
+          "count": 2
+        },
+        {
+          "path": "/parts/LINCOLN/LINCOLN_-and_TOWN_CAR/",
+          "label": "LINCOLN & TOWN CAR",
+          "count": 1
+        }
+      ],
+      "warnings": [
+        "3/1783 advertised donors are platform-unreachable (TOWN & COUNTRY: 2 [/parts/CHRYSLER/TOWN_-and_COUNTRY/], LINCOLN & TOWN CAR: 1 [/parts/LINCOLN/LINCOLN_-and_TOWN_CAR/]); maximum is 1%"
+      ],
+      "reasons": [],
+      "retryRequests": 0
     }
   ],
   "rows": [
@@ -297,15 +462,7 @@
       "models": 284,
       "fullRequests": 364,
       "unchangedNoSweep": 79,
-      "weeklyRequests": [
-        126,
-        126,
-        126,
-        126,
-        127,
-        127,
-        126
-      ],
+      "weeklyRequests": [126, 126, 126, 126, 127, 127, 126],
       "dailyAverage": 126.3,
       "beforeMinutes": 49.7,
       "afterMinutes": 17.3,
@@ -329,15 +486,7 @@
       "models": 426,
       "fullRequests": 513,
       "unchangedNoSweep": 87,
-      "weeklyRequests": [
-        158,
-        158,
-        158,
-        158,
-        158,
-        158,
-        158
-      ],
+      "weeklyRequests": [158, 158, 158, 158, 158, 158, 158],
       "dailyAverage": 158,
       "beforeMinutes": 70.1,
       "afterMinutes": 21.6,
@@ -361,15 +510,7 @@
       "models": 407,
       "fullRequests": 498,
       "unchangedNoSweep": 91,
-      "weeklyRequests": [
-        159,
-        159,
-        159,
-        158,
-        159,
-        159,
-        159
-      ],
+      "weeklyRequests": [159, 159, 159, 158, 159, 159, 159],
       "dailyAverage": 158.9,
       "beforeMinutes": 78.8,
       "afterMinutes": 25.2,
@@ -393,15 +534,7 @@
       "models": 342,
       "fullRequests": 423,
       "unchangedNoSweep": 81,
-      "weeklyRequests": [
-        138,
-        138,
-        138,
-        138,
-        138,
-        138,
-        138
-      ],
+      "weeklyRequests": [138, 138, 138, 138, 138, 138, 138],
       "dailyAverage": 138,
       "beforeMinutes": 67,
       "afterMinutes": 21.9,
@@ -425,15 +558,7 @@
       "models": 415,
       "fullRequests": 502,
       "unchangedNoSweep": 87,
-      "weeklyRequests": [
-        156,
-        156,
-        156,
-        156,
-        157,
-        156,
-        156
-      ],
+      "weeklyRequests": [156, 156, 156, 156, 157, 156, 156],
       "dailyAverage": 156.1,
       "beforeMinutes": 79.5,
       "afterMinutes": 24.7,
@@ -457,15 +582,7 @@
       "models": 240,
       "fullRequests": 317,
       "unchangedNoSweep": 77,
-      "weeklyRequests": [
-        117,
-        117,
-        117,
-        117,
-        117,
-        117,
-        117
-      ],
+      "weeklyRequests": [117, 117, 117, 117, 117, 117, 117],
       "dailyAverage": 117,
       "beforeMinutes": 50.2,
       "afterMinutes": 18.5,
@@ -489,15 +606,7 @@
       "models": 512,
       "fullRequests": 611,
       "unchangedNoSweep": 99,
-      "weeklyRequests": [
-        184,
-        184,
-        184,
-        184,
-        185,
-        185,
-        184
-      ],
+      "weeklyRequests": [184, 184, 184, 184, 185, 185, 184],
       "dailyAverage": 184.3,
       "beforeMinutes": 96.7,
       "afterMinutes": 29.2,
@@ -521,15 +630,7 @@
       "models": 667,
       "fullRequests": 774,
       "unchangedNoSweep": 107,
-      "weeklyRequests": [
-        218,
-        218,
-        218,
-        218,
-        219,
-        218,
-        218
-      ],
+      "weeklyRequests": [218, 218, 218, 218, 219, 218, 218],
       "dailyAverage": 218.1,
       "beforeMinutes": 122.5,
       "afterMinutes": 34.5,
@@ -553,15 +654,7 @@
       "models": 438,
       "fullRequests": 529,
       "unchangedNoSweep": 91,
-      "weeklyRequests": [
-        164,
-        164,
-        164,
-        164,
-        164,
-        164,
-        164
-      ],
+      "weeklyRequests": [164, 164, 164, 164, 164, 164, 164],
       "dailyAverage": 164,
       "beforeMinutes": 123.4,
       "afterMinutes": 38.3,
@@ -585,15 +678,7 @@
       "models": 462,
       "fullRequests": 548,
       "unchangedNoSweep": 86,
-      "weeklyRequests": [
-        163,
-        163,
-        163,
-        163,
-        163,
-        163,
-        163
-      ],
+      "weeklyRequests": [163, 163, 163, 163, 163, 163, 163],
       "dailyAverage": 163,
       "beforeMinutes": 86.8,
       "afterMinutes": 25.8,
@@ -617,15 +702,7 @@
       "models": 251,
       "fullRequests": 325,
       "unchangedNoSweep": 74,
-      "weeklyRequests": [
-        116,
-        116,
-        116,
-        115,
-        116,
-        116,
-        116
-      ],
+      "weeklyRequests": [116, 116, 116, 115, 116, 116, 116],
       "dailyAverage": 115.9,
       "beforeMinutes": 75.8,
       "afterMinutes": 27,
@@ -642,22 +719,190 @@
       "arrivalModelOverlap": 0,
       "arrivalsOnly": 0,
       "censusBytes": 292649
+    },
+    {
+      "tenant": "united",
+      "makes": 46,
+      "models": 526,
+      "fullRequests": 623,
+      "unchangedNoSweep": 97,
+      "weeklyRequests": [185, 185, 184, 184, 185, 185, 185],
+      "dailyAverage": 184.7,
+      "beforeMinutes": 85.1,
+      "afterMinutes": 25.2,
+      "recoveryRequests": 359,
+      "recoveryMinutes": 49.1,
+      "modelStocks": 12409,
+      "arrivalStocks": 6,
+      "purchaseDatedArrivals": 0,
+      "datedArrivals": 6,
+      "comparableDatePairs": 5,
+      "outOfOrderDatePairs": 0,
+      "comparablePurchasePairs": 0,
+      "outOfOrderPurchasePairs": 0,
+      "arrivalModelOverlap": 6,
+      "arrivalsOnly": 0,
+      "censusBytes": 4304968
+    },
+    {
+      "tenant": "ace-iowa",
+      "makes": 42,
+      "models": 376,
+      "fullRequests": 465,
+      "unchangedNoSweep": 89,
+      "weeklyRequests": [152, 152, 151, 151, 152, 152, 152],
+      "dailyAverage": 151.7,
+      "beforeMinutes": 63.5,
+      "afterMinutes": 20.7,
+      "recoveryRequests": 276,
+      "recoveryMinutes": 37.7,
+      "modelStocks": 1586,
+      "arrivalStocks": 60,
+      "purchaseDatedArrivals": 0,
+      "datedArrivals": 60,
+      "comparableDatePairs": 59,
+      "outOfOrderDatePairs": 0,
+      "comparablePurchasePairs": 0,
+      "outOfOrderPurchasePairs": 0,
+      "arrivalModelOverlap": 60,
+      "arrivalsOnly": 0,
+      "censusBytes": 668294
+    },
+    {
+      "tenant": "lentini",
+      "makes": 39,
+      "models": 336,
+      "fullRequests": 3969,
+      "unchangedNoSweep": 83,
+      "weeklyRequests": [162, 174, 173, 164, 170, 163, 162],
+      "dailyAverage": 166.9,
+      "beforeMinutes": 542.4,
+      "afterMinutes": 22.8,
+      "recoveryRequests": 345,
+      "recoveryMinutes": 47.1,
+      "modelStocks": 3548,
+      "arrivalStocks": 60,
+      "purchaseDatedArrivals": 0,
+      "datedArrivals": 60,
+      "comparableDatePairs": 59,
+      "outOfOrderDatePairs": 0,
+      "comparablePurchasePairs": 0,
+      "outOfOrderPurchasePairs": 0,
+      "arrivalModelOverlap": 60,
+      "arrivalsOnly": 0,
+      "censusBytes": 1824441
+    },
+    {
+      "tenant": "dings",
+      "makes": 36,
+      "models": 246,
+      "fullRequests": 323,
+      "unchangedNoSweep": 77,
+      "weeklyRequests": [118, 118, 118, 118, 118, 118, 118],
+      "dailyAverage": 118,
+      "beforeMinutes": 44.1,
+      "afterMinutes": 16.1,
+      "recoveryRequests": 200,
+      "recoveryMinutes": 27.3,
+      "modelStocks": 1090,
+      "arrivalStocks": 60,
+      "purchaseDatedArrivals": 60,
+      "datedArrivals": 60,
+      "comparableDatePairs": 59,
+      "outOfOrderDatePairs": 0,
+      "comparablePurchasePairs": 59,
+      "outOfOrderPurchasePairs": 0,
+      "arrivalModelOverlap": 27,
+      "arrivalsOnly": 33,
+      "censusBytes": 456342
+    },
+    {
+      "tenant": "premier",
+      "makes": 35,
+      "models": 264,
+      "fullRequests": 339,
+      "unchangedNoSweep": 75,
+      "weeklyRequests": [119, 119, 119, 119, 119, 119, 119],
+      "dailyAverage": 119,
+      "beforeMinutes": 53.7,
+      "afterMinutes": 18.8,
+      "recoveryRequests": 207,
+      "recoveryMinutes": 32.8,
+      "modelStocks": 2621,
+      "arrivalStocks": 60,
+      "purchaseDatedArrivals": 0,
+      "datedArrivals": 60,
+      "comparableDatePairs": 59,
+      "outOfOrderDatePairs": 0,
+      "comparablePurchasePairs": 0,
+      "outOfOrderPurchasePairs": 0,
+      "arrivalModelOverlap": 48,
+      "arrivalsOnly": 12,
+      "censusBytes": 972994
+    },
+    {
+      "tenant": "junior-sinn",
+      "makes": 40,
+      "models": 355,
+      "fullRequests": 440,
+      "unchangedNoSweep": 85,
+      "weeklyRequests": [144, 144, 144, 144, 145, 144, 144],
+      "dailyAverage": 144.1,
+      "beforeMinutes": 69.7,
+      "afterMinutes": 22.8,
+      "recoveryRequests": 262,
+      "recoveryMinutes": 41.5,
+      "modelStocks": 3360,
+      "arrivalStocks": 26,
+      "purchaseDatedArrivals": 0,
+      "datedArrivals": 26,
+      "comparableDatePairs": 25,
+      "outOfOrderDatePairs": 0,
+      "comparablePurchasePairs": 0,
+      "outOfOrderPurchasePairs": 0,
+      "arrivalModelOverlap": 26,
+      "arrivalsOnly": 0,
+      "censusBytes": 1279349
+    },
+    {
+      "tenant": "az",
+      "makes": 27,
+      "models": 183,
+      "fullRequests": 242,
+      "unchangedNoSweep": 59,
+      "weeklyRequests": [90, 89, 89, 89, 90, 90, 90],
+      "dailyAverage": 89.6,
+      "beforeMinutes": 38.3,
+      "afterMinutes": 14.2,
+      "recoveryRequests": 149,
+      "recoveryMinutes": 23.6,
+      "modelStocks": 1752,
+      "arrivalStocks": 60,
+      "purchaseDatedArrivals": 0,
+      "datedArrivals": 0,
+      "comparableDatePairs": 0,
+      "outOfOrderDatePairs": 0,
+      "comparablePurchasePairs": 0,
+      "outOfOrderPurchasePairs": 0,
+      "arrivalModelOverlap": 40,
+      "arrivalsOnly": 20,
+      "censusBytes": 630857
     }
   ],
   "totals": {
-    "publishedTenants": 11,
+    "publishedTenants": 18,
     "blockedTenants": 0,
-    "accepted": 40747,
-    "unreachableAdvertised": 87,
-    "beforeRequests": 5404,
-    "afterRequests": 1699.6,
-    "beforeMinutes": 900.5,
-    "afterMinutes": 284,
-    "censusBytes": 15641817,
+    "accepted": 66710,
+    "unreachableAdvertised": 170,
+    "beforeRequests": 11805,
+    "afterRequests": 2673.6,
+    "beforeMinutes": 1797.3,
+    "afterMinutes": 424.6,
+    "censusBytes": 25779062,
     "worstRecovery": {
-      "tenant": "norbs",
-      "requests": 3511,
-      "minutes": 582.6
+      "tenant": "lentini",
+      "requests": 8599,
+      "minutes": 1284.2
     }
   }
 }

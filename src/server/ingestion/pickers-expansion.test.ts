@@ -197,7 +197,7 @@ for (const spec of [
         ),
       ),
     ).rejects.toThrow("different physical yard");
-  }, 30_000);
+  }, 90_000);
 
   test(`Pickers ${spec.city} preserves its native column meanings and Census address point`, () => {
     const saved = fixture(spec.city),

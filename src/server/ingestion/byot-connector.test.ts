@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Effect, Logger, TestClock, TestContext } from "effect";
-import {
-  BYOT_CHUNK_CONCURRENCY,
-  streamByotInventory,
-} from "./byot-connector";
+import { BYOT_CHUNK_CONCURRENCY, streamByotInventory } from "./byot-connector";
 import {
   BYOT_CHUNK_REQUESTS,
   BYOT_MAX_RUN_MS,

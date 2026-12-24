@@ -875,9 +875,9 @@ test("Pick-A-Part VA accepts a terminal undated PROCESSING tail without pollutin
     },
   ];
   expect(pickapartvaTies(withTieCollisionTail)).toEqual(baseTies);
-  expect(buildPickapartvaSnapshot(withTieCollisionTail, recoveries).hash).toMatch(
-    /^[a-f0-9]{64}$/,
-  );
+  expect(
+    buildPickapartvaSnapshot(withTieCollisionTail, recoveries).hash,
+  ).toMatch(/^[a-f0-9]{64}$/);
 
   // Fail closed when a trailing out-of-order card is not in PROCESSING.
   const withNonProcessingTail = [
@@ -886,10 +886,7 @@ test("Pick-A-Part VA accepts a terminal undated PROCESSING tail without pollutin
       ...lastEntry,
       page: {
         ...lastEntry.page,
-        records: [
-          ...lastEntry.page.records,
-          { ...tailDonors[0]!, row: "999" },
-        ],
+        records: [...lastEntry.page.records, { ...tailDonors[0]!, row: "999" }],
       },
     },
   ];

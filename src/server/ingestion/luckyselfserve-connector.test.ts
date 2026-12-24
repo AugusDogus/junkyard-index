@@ -336,7 +336,9 @@ describe("luckyselfserve cursor, client, and streaming connector", () => {
       const headers = new Headers(seenHeaders);
       expect(headers.get("user-agent")).toContain("Chrome/");
       expect(headers.get("x-requested-with")).toBe("XMLHttpRequest");
-      expect(headers.get("referer")).toBe("https://luckyselfserve.com/inventory/");
+      expect(headers.get("referer")).toBe(
+        "https://luckyselfserve.com/inventory/",
+      );
 
       for (const status of [429, 503]) {
         globalThis.fetch = (async () =>

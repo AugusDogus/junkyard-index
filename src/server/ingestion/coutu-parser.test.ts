@@ -106,5 +106,7 @@ test("Coutu includes HTML diagnostic summary when footer is missing", () => {
     parseCoutuHome(
       "<html><head><title>Verify Human</title></head><body>Please wait</body></html>",
     ),
-  ).toThrow(/Expected one Coutu footer region.*title="Verify Human".*snippet="Please wait"/);
+  ).toThrow(
+    /Expected one Coutu footer region.*title="Verify Human".*snippet="Please wait"/,
+  );
 });

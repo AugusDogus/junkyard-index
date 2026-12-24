@@ -503,9 +503,9 @@ test("fetchInventoryPages batches pages via curl --parallel, retries transient 5
       }
     }
     expect(transientPage3Attempts).toBe(2);
-    expect(cookiesSeen.every((cookie) => cookie === "batch-session=ready")).toBe(
-      true,
-    );
+    expect(
+      cookiesSeen.every((cookie) => cookie === "batch-session=ready"),
+    ).toBe(true);
     expect(await readdir(temporaryRoot)).toEqual([]);
   } finally {
     retryLogs.mockRestore();

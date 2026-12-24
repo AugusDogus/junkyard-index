@@ -410,7 +410,10 @@ test("RTP defers cleanly on temporarily empty YardSmart offset-0 response withou
   });
   const outcome = await Effect.runPromise(
     Effect.either(
-      streamRtpInventoryWithRequestGate({ maxPages: 1, onBatch: noBatch }, gate),
+      streamRtpInventoryWithRequestGate(
+        { maxPages: 1, onBatch: noBatch },
+        gate,
+      ),
     ),
   );
   expect(outcome._tag).toBe("Left");
