@@ -1,3 +1,4 @@
+import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
 import { Schema } from "effect";
 import { useEffect, useState } from "react";
 import { AuthPage } from "../../contracts/auth-page.ts";
@@ -8,6 +9,24 @@ import "./auth.css";
 
 const viewer = Schema.Struct({ kind: Schema.Literals(["account", "guest"]) });
 
+function extractPersistableReturn(destination: string): string | null {
+  const direct = AuthPage.safeCheckoutReturn(destination);
+
+  if (direct) return direct;
+
+  try {
+    const parsed = new URL(destination, AuthPage.site);
+
+    if (parsed.pathname === "/subscribe") {
+      return AuthPage.safeCheckoutReturn(parsed.searchParams.get("returnTo"));
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
 export function AuthScreen({ page, search }: { readonly page: AuthPage; readonly search: string }) {
   const [authority, setAuthority] = useState<"pending" | "active" | "handoff" | "unavailable">(
     "pending",
@@ -17,9 +36,28 @@ export function AuthScreen({ page, search }: { readonly page: AuthPage; readonly
     page === "reset-password" ? new URLSearchParams(search).get("token") : null,
   );
 
-  const destination = AuthPage.returnTo(search);
+  const urlDestination = AuthPage.returnTo(search);
+  const [destination, setDestination] = useState(urlDestination);
   const identity = page === "sign-in" || page === "sign-up";
   const config = AuthPage.pages[page];
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const hasExplicitReturn = params.has("returnTo");
+
+    if (hasExplicitReturn) {
+      const explicit = AuthPage.returnTo(window.location.search);
+      setDestination(explicit);
+      const persistable = extractPersistableReturn(explicit);
+
+      if (persistable) IntentDrafts.savePendingReturn({ path: persistable });
+    } else {
+      const pending = IntentDrafts.readPendingReturn();
+
+      if (pending) setDestination(pending.path);
+      else setDestination(urlDestination);
+    }
+  }, [urlDestination]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -53,8 +91,12 @@ export function AuthScreen({ page, search }: { readonly page: AuthPage; readonly
             Schema.decodeUnknownSync(viewer)(await response.json()).kind === "account",
         )
         .then((signedIn) => {
-          if (signedIn && !signal.aborted)
-            window.location.replace(destination.startsWith("/auth/") ? "/search" : destination);
+          if (signedIn && !signal.aborted) {
+            const target = destination.startsWith("/auth/") ? "/search" : destination;
+
+            if (!target.startsWith("/subscribe")) IntentDrafts.clearPendingReturn();
+            window.location.replace(target);
+          }
         })
         .catch(() => {
           /* Session lookup never grants access on failure. */

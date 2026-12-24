@@ -1,7 +1,13 @@
 import type { BountyBoardState } from "@junkyard-index/hosted-cloud-web/bounties";
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { BountyBoardPage, buildPullerReturnTo, resolvePullerInitialFields } from "./page.tsx";
+import {
+  BountyBoardPage,
+  buildPostBountyReturnTo,
+  buildPullerReturnTo,
+  resolveBountyInitialFields,
+  resolvePullerInitialFields,
+} from "./page.tsx";
 
 const EMPTY_PREFILL = {
   openNew: false,
@@ -172,4 +178,86 @@ test("resolvePullerInitialFields prefills frequentYards and metroArea without fa
     canShip: false,
     emailAlertsEnabled: false,
   });
+
+  const existingWithStaleDraft = resolvePullerInitialFields(
+    {
+      displayName: "Saved Puller",
+      homeZip: "78704",
+      metroArea: "San Antonio, TX",
+      stateAbbr: "TX",
+      frequentYards: "Pick-n-Pull San Antonio",
+      specialties: "Honda ECUs",
+      canShip: false,
+      emailAlertsEnabled: false,
+      payoutStatus: "enabled",
+    },
+    "Casey",
+    { yard: "", city: "", state: "" },
+    {
+      displayName: "Guest Draft Name",
+      homeZip: "99999",
+      metroArea: "Other Metro",
+      frequentYards: "Other Yard",
+      specialties: "Other",
+      canShip: true,
+      emailAlertsEnabled: true,
+    },
+  );
+
+  expect(existingWithStaleDraft).toEqual(existingPuller);
+
+  const newPullerFromDraft = resolvePullerInitialFields(
+    null,
+    "Casey",
+    { yard: "Wrench-A-Part Austin", city: "Austin", state: "TX" },
+    {
+      displayName: "Casey P.",
+      homeZip: "78704",
+      metroArea: "Austin, TX",
+      frequentYards: "Wrench-A-Part Austin, LKQ",
+      specialties: "Toyota 4WD",
+      canShip: true,
+      emailAlertsEnabled: false,
+    },
+  );
+
+  expect(newPullerFromDraft.homeZip).toBe("78704");
+  expect(newPullerFromDraft.frequentYards).toBe("Wrench-A-Part Austin, LKQ");
+  expect(newPullerFromDraft.emailAlertsEnabled).toBe(false);
+});
+
+test("buildPostBountyReturnTo and resolveBountyInitialFields keep prefill and half-typed drafts intact", () => {
+  const prefill = {
+    ...EMPTY_PREFILL,
+    openNew: true,
+    year: "2016",
+    make: "BMW",
+    model: "330i",
+    yard: "Pick-n-Pull Austin",
+  };
+
+  expect(buildPostBountyReturnTo(prefill)).toBe(
+    "/bounties?action=post&year=2016&make=BMW&model=330i&yard=Pick-n-Pull+Austin",
+  );
+
+  const restored = resolveBountyInitialFields(prefill, {
+    partName: "Adaptive LED headlight",
+    partNumber: "63117419633",
+    yearMin: "2016",
+    yearMax: "2018",
+    make: "BMW",
+    model: "330i",
+    trim: "M Sport",
+    referenceVin: "",
+    preferredYard: "Pick-n-Pull Austin",
+    destinationZip: "78701",
+    deliveryPreference: "ship_to_me",
+    bountyDollars: "225",
+    shippingDollars: "45",
+    notes: "No broken tabs",
+  });
+
+  expect(restored.partName).toBe("Adaptive LED headlight");
+  expect(restored.destinationZip).toBe("78701");
+  expect(restored.bountyDollars).toBe("225");
 });

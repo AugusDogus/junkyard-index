@@ -62,3 +62,58 @@ test("only accepts the Discord authorization destination from the credential ser
     expect(AuthPage.discordAuthorization(input)).toBeNull();
   }
 });
+
+test("safeCheckoutReturn and postCheckoutDestination preserve same-site search, yard, car, bounty, and edit paths and fall back safely", () => {
+  expect(
+    AuthPage.postCheckoutDestination(
+      "/search?q=2006+Toyota+Tundra&radius=50&sort=distance&advanced=1",
+    ),
+  ).toBe("/search?q=2006+Toyota+Tundra&radius=50&sort=distance&saveSearch=1&subscription=success");
+
+  expect(AuthPage.postCheckoutDestination("/cars/honda/civic")).toBe(
+    "/search?q=Honda+Civic&saveSearch=1&subscription=success",
+  );
+
+  expect(AuthPage.postCheckoutDestination("/junkyards/texas/lkq-austin")).toBe(
+    "/search?q=Lkq+Austin&saveSearch=1&subscription=success",
+  );
+
+  expect(AuthPage.postCheckoutDestination("/saved-searches/ss_9/edit")).toBe(
+    "/saved-searches/ss_9/edit?focus=alerts&subscription=success",
+  );
+
+  expect(AuthPage.postCheckoutDestination("/bounties?action=post&make=BMW")).toBe(
+    "/bounties?action=post&make=BMW&subscription=success",
+  );
+
+  for (const bad of [
+    null,
+    undefined,
+    "",
+    "https://evil.example/search",
+    "//evil.example/search",
+    "/\\evil.example",
+    "/auth/sign-in",
+    "/api/dashboard/billing-return",
+    "/search?" + "x".repeat(600),
+  ]) {
+    expect(AuthPage.safeCheckoutReturn(bad)).toBeNull();
+    expect(AuthPage.postCheckoutDestination(bad)).toBe("/settings/searches?checkout=success");
+  }
+
+  expect(
+    AuthPage.subscribeHref({
+      tier: "full",
+      interval: "annual",
+      returnTo: "/search?q=Honda+Civic",
+    }),
+  ).toBe("/subscribe?tier=full&interval=annual&returnTo=%2Fsearch%3Fq%3DHonda%2BCivic");
+
+  expect(
+    AuthPage.subscribeHref({
+      tier: "full",
+      interval: "annual",
+      returnTo: "https://evil.example/search",
+    }),
+  ).toBe("/subscribe?tier=full&interval=annual");
+});

@@ -1,4 +1,5 @@
 import { formatUsd } from "@junkyard-index/hosted-cloud-web/bounties";
+import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
 import { buttonVariants } from "@junkyard-index/marketing/ui/button";
 import {
   Card,
@@ -11,6 +12,7 @@ import {
 import type { NearbySavedSearchBounty } from "@junkyard-index/search/saved-search";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import { ArrowUpRight } from "lucide-react";
+import { useEffect } from "react";
 import {
   LocationSettingsCard,
   SettingsShell,
@@ -107,6 +109,11 @@ export function AccountSavedSearches({
   const params = new URLSearchParams(location.searchStr);
   const path = location.pathname + location.searchStr;
   const client = useSavedSearches(true, initialSaved);
+  const checkoutSuccess = params.get("checkout") === "success";
+
+  useEffect(() => {
+    if (checkoutSuccess) IntentDrafts.clearPendingReturn();
+  }, [checkoutSuccess]);
 
   const close = () => {
     void router.navigate({
@@ -175,8 +182,6 @@ export function AccountSavedSearches({
     );
   }
 
-  const checkoutSuccess = params.get("checkout") === "success";
-
   return (
     <SettingsShell
       active="/settings/searches"
@@ -198,7 +203,7 @@ export function AccountSavedSearches({
                 : "Create your first saved search below to keep your filters between visits."}
             </p>
           </div>
-          <a href="/search?advanced=1" className={buttonVariants({ size: "sm" })}>
+          <a href="/search?saveSearch=1" className={buttonVariants({ size: "sm" })}>
             Create first search
           </a>
         </div>

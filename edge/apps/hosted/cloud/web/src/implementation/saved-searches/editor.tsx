@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { IntentDrafts } from "@junkyard-index/marketing/intent-drafts";
 import { recordBuyerEvent } from "@junkyard-index/marketing/record-buyer-event";
 import { Checkbox } from "@junkyard-index/marketing/ui/checkbox";
 import {
@@ -54,6 +55,47 @@ type AlertChanges = {
 
 type Mode = { kind: "create"; initial: SearchUrl } | { kind: "edit"; row: SavedSearchRow };
 
+const MAX_SUGGESTED_NAME_LENGTH = 80;
+
+export function suggestSavedSearchName(search: SearchUrl): string {
+  const years =
+    search.minYear && search.maxYear
+      ? search.minYear === search.maxYear
+        ? String(search.minYear)
+        : `${search.minYear}-${search.maxYear}`
+      : search.minYear
+        ? `${search.minYear}+`
+        : search.maxYear
+          ? `Up to ${search.maxYear}`
+          : "";
+
+  const subject =
+    search.query?.trim() ||
+    [
+      ...(search.facets?.makes ?? []).slice(0, 2),
+      ...(search.facets?.yards ?? []).slice(0, 1),
+      ...(search.facets?.states ?? []).slice(0, 2),
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+  const extras = [
+    !subject && (search.facets?.colors?.length ?? 0) > 0
+      ? (search.facets?.colors ?? []).slice(0, 2).join("/")
+      : "",
+    search.radius ? `within ${search.radius} mi` : "",
+  ].filter(Boolean);
+
+  const primary = [years, subject].filter(Boolean).join(" ").trim();
+  const combined = [primary, ...extras].filter(Boolean).join(" ").replace(/\s+/gu, " ").trim();
+
+  if (!combined) return "";
+
+  return combined.length <= MAX_SUGGESTED_NAME_LENGTH
+    ? combined
+    : combined.slice(0, MAX_SUGGESTED_NAME_LENGTH).trim();
+}
+
 export function SavedEditor({
   mode,
   model,
@@ -70,8 +112,13 @@ export function SavedEditor({
   source?: "search_toolbar" | "checkout_return" | "inline_prompt" | "direct_url";
 }) {
   const row = mode.kind === "edit" ? mode.row : null;
+  const locked = model.tier !== "lite" && model.tier !== "full";
+  const full = model.tier === "full";
   const [criteriaError, setCriteriaError] = useState("");
-  const [name, setName] = useState(row?.name ?? "");
+
+  const [name, setName] = useState(() =>
+    mode.kind === "edit" ? mode.row.name : suggestSavedSearchName(mode.initial),
+  );
 
   const [search, setSearch] = useState(() =>
     mode.kind === "create" ? mode.initial : savedSearchUrl(mode.row.query, mode.row.filters),
@@ -81,17 +128,57 @@ export function SavedEditor({
   const [criteriaOpen, setCriteriaOpen] = useState(false);
   const [confirm, setConfirm] = useState<"delete" | "copy" | null>(null);
   const [copyName, setCopyName] = useState("");
-  const [email, setEmail] = useState(row?.emailAlertsEnabled ?? false);
-  const [discord, setDiscord] = useState(row?.discordAlertsEnabled ?? false);
-  const [alerts, setAlerts] = useState(false);
-  const locked = model.tier !== "lite" && model.tier !== "full";
-  const full = model.tier === "full";
+  const [alerts, setAlerts] = useState(() => (row ? false : full));
+  const [email, setEmail] = useState(() => (row ? row.emailAlertsEnabled : full));
+
+  const [discord, setDiscord] = useState(() =>
+    row ? row.discordAlertsEnabled : full && model.discordReady,
+  );
+
   const alertPanel = useRef<HTMLFieldSetElement>(null);
   const openedTrackedRef = useRef(false);
+  const draftHydratedRef = useRef(false);
 
   useEffect(() => {
     if (focusAlerts) alertPanel.current?.focus();
   }, [focusAlerts]);
+
+  useEffect(() => {
+    if (mode.kind !== "create") return;
+
+    const draft = IntentDrafts.readSavedSearch();
+
+    if (draft) {
+      if (draft.name.trim()) setName(draft.name);
+
+      if (full) {
+        if (draft.alerts !== undefined) setAlerts(draft.alerts);
+
+        if (draft.email !== undefined) setEmail(draft.email);
+
+        if (draft.discord !== undefined && model.discordReady) setDiscord(draft.discord);
+      }
+    }
+
+    draftHydratedRef.current = true;
+  }, [full, mode.kind, model.discordReady]);
+
+  useEffect(() => {
+    if (mode.kind !== "create" || !draftHydratedRef.current) return;
+
+    const trimmed = name.trim();
+
+    if (!trimmed) {
+      IntentDrafts.clearSavedSearch();
+
+      return;
+    }
+
+    IntentDrafts.saveSavedSearch({
+      name,
+      ...(full ? { alerts, email, discord } : undefined),
+    });
+  }, [alerts, discord, email, full, mode.kind, name]);
 
   useEffect(() => {
     if (mode.kind !== "create" || openedTrackedRef.current) return;
@@ -152,17 +239,22 @@ export function SavedEditor({
     const savedId = await client.change(command);
 
     if (savedId) {
-      if (command.action === "create" && (model.tier === "lite" || model.tier === "full")) {
-        recordBuyerEvent({
-          event: "saved_search_created",
-          properties: {
-            tier: model.tier,
-            has_query: criteria.query.trim().length > 0,
-            has_filters: Object.keys(criteria.filters).length > 0,
-            email_alerts_enabled: Boolean(command.emailAlertsEnabled),
-            discord_alerts_enabled: Boolean(command.discordAlertsEnabled),
-          },
-        });
+      if (command.action === "create") {
+        IntentDrafts.clearSavedSearch();
+        IntentDrafts.clearPendingReturn();
+
+        if (model.tier === "lite" || model.tier === "full") {
+          recordBuyerEvent({
+            event: "saved_search_created",
+            properties: {
+              tier: model.tier,
+              has_query: criteria.query.trim().length > 0,
+              has_filters: Object.keys(criteria.filters).length > 0,
+              email_alerts_enabled: Boolean(command.emailAlertsEnabled),
+              discord_alerts_enabled: Boolean(command.discordAlertsEnabled),
+            },
+          });
+        }
       }
 
       close();
@@ -312,7 +404,18 @@ export function SavedEditor({
                   )}
                 </>
               )}
-              {!full && <a href="/pricing">Get alerts with Full</a>}
+              {!full && (
+                <a
+                  href={
+                    row
+                      ? "/pricing?returnTo=" +
+                        encodeURIComponent(`/saved-searches/${row.id}/edit?focus=alerts`)
+                      : "/pricing"
+                  }
+                >
+                  Get alerts with Full
+                </a>
+              )}
             </fieldset>
           </fieldset>
           {(criteriaError || client.error) && <p role="alert">{criteriaError || client.error}</p>}

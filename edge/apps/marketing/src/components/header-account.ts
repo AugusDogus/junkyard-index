@@ -1,4 +1,5 @@
 import { Option, Schema } from "effect";
+import { IntentDrafts } from "../drafts/intent-drafts.ts";
 
 export const ACCOUNT_HINT_COOKIE = "jyi_account_hint";
 
@@ -304,6 +305,7 @@ export async function refreshAccountAvatar(): Promise<string | null> {
 
 export async function signOutAccount(): Promise<void> {
   clearAccountHintCookie();
+  IntentDrafts.clearAll();
 
   try {
     await fetch("/api/auth/sign-out", {
@@ -314,6 +316,7 @@ export async function signOutAccount(): Promise<void> {
     });
   } finally {
     clearAccountHintCookie();
+    IntentDrafts.clearAll();
     window.location.assign("/");
   }
 }

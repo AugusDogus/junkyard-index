@@ -54,7 +54,7 @@ export function SavedRows({
             Manage
           </Link>
         ) : (
-          paid(model) && <a href="/search?advanced=1">New search</a>
+          paid(model) && <a href="/search?saveSearch=1">New search</a>
         )}
       </div>
       {!model.searches.length &&
@@ -67,7 +67,7 @@ export function SavedRows({
                 : "Save a search when you want to revisit the same vehicle and filters later."}
             </p>
             <div className="saved-empty-actions">
-              <a href="/search?advanced=1" className="saved-btn-primary">
+              <a href="/search?saveSearch=1" className="saved-btn-primary">
                 Create a search
               </a>
             </div>
@@ -178,7 +178,16 @@ export function SavedRows({
                       </label>
                     );
                   })}
-                  {model.tier !== "full" && <a href="/pricing">Get alerts with Full</a>}
+                  {model.tier !== "full" && (
+                    <a
+                      href={
+                        "/pricing?returnTo=" +
+                        encodeURIComponent(`/saved-searches/${row.id}/edit?focus=alerts`)
+                      }
+                    >
+                      Get alerts with Full
+                    </a>
+                  )}
                   {fromSearch && (
                     <Link to="/settings/searches" preload="intent">
                       Manage alert settings

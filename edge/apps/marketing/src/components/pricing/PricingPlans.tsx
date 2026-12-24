@@ -15,6 +15,7 @@ import {
   type Tier,
 } from "./plans.ts";
 import { configurePricingAnalytics } from "./pricing-telemetry.ts";
+import { IntentDrafts } from "../../drafts/intent-drafts.ts";
 import { recordBuyerEvent } from "../../telemetry/record-buyer-event.ts";
 import { Badge } from "../ui/badge.tsx";
 import { Button, buttonVariants } from "../ui/button.tsx";
@@ -144,17 +145,28 @@ function PlanCard({
   interval,
   viewer,
   sourcePage,
+  returnTo,
 }: {
   tier: Tier;
   interval: Interval;
   viewer: PricingViewer;
   sourcePage: SourcePage;
+  returnTo: string | null;
 }) {
   const featured = tier === "full";
   const plan = plans[tier];
   const amount = price(tier, interval);
   const savings = interval === "annual" ? annualSavingsPercent(tier) : 0;
-  const action = planAction(viewer, tier, interval);
+  const rawAction = planAction(viewer, tier, interval);
+
+  const action =
+    rawAction.kind === "link" && returnTo
+      ? {
+          ...rawAction,
+          href: IntentDrafts.mergeReturnToIntoHref(rawAction.href, returnTo),
+        }
+      : rawAction;
+
   const Heading = sourcePage === "home" ? "h3" : "h2";
 
   const card = (
@@ -226,6 +238,41 @@ export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage })
   const [interval, setInterval] = useState<Interval>("annual");
   const initialRef = useRef(readInitialPricingViewer());
   const [viewer, setViewer] = useState<PricingViewer>(() => initialRef.current.viewer);
+  const [returnTo, setReturnTo] = useState<string | null>(null);
+
+  useEffect(() => {
+    const queryReturn = IntentDrafts.safeReturnPath(
+      new URLSearchParams(window.location.search).get("returnTo"),
+    );
+
+    const resolved = queryReturn ?? IntentDrafts.readPendingReturn()?.path ?? null;
+
+    if (!resolved) return;
+
+    if (queryReturn) IntentDrafts.savePendingReturn({ path: queryReturn, action: "enable_alerts" });
+    setReturnTo(resolved);
+
+    if (sourcePage === "pricing") {
+      const startFreeLink = document.querySelector<HTMLAnchorElement>(
+        'a[data-pricing-location="bottom_start_free"]',
+      );
+
+      if (startFreeLink) {
+        startFreeLink.setAttribute(
+          "href",
+          IntentDrafts.mergeReturnToIntoHref("/auth/sign-up", resolved),
+        );
+      }
+
+      if (resolved.startsWith("/search")) {
+        const searchLink = document.querySelector<HTMLAnchorElement>(
+          'a[data-pricing-location="bottom_search"]',
+        );
+
+        if (searchLink) searchLink.setAttribute("href", resolved);
+      }
+    }
+  }, [sourcePage]);
 
   useEffect(() => {
     if (initialRef.current.fromEdge && initialRef.current.viewer.kind === "account") return;
@@ -289,6 +336,7 @@ export default function PricingPlans({ sourcePage }: { sourcePage: SourcePage })
             interval={interval}
             viewer={viewer}
             sourcePage={sourcePage}
+            returnTo={returnTo}
           />
         ))}
       </div>
