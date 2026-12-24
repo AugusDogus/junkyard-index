@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { SearchCard } from "@junkyard-index/inventory/search-card";
 import { renderToStaticMarkup } from "react-dom/server";
-import { VehicleCard } from "./vehicle-card.tsx";
+import { nextPhotoStageOnError, resolveCompletedPhotoState, VehicleCard } from "./vehicle-card.tsx";
 
 function makeCard(overrides: Partial<SearchCard> = {}): SearchCard {
   return {
@@ -110,4 +110,42 @@ test("cards without a VIN render plain N/A without a copy button", () => {
 
   expect(html).toContain('<dd class="guest-vin">N/A</dd>');
   expect(html).not.toContain("guest-vin-copy");
+});
+
+test("U-Pull And Save photos bypass wsrv on SSR instead of proxying through a 403-blocked relay", () => {
+  const imageUrl =
+    "https://static.u-pullandsave.com/medium/e4af84da-bc26-4805-a2c6-11149a321d16.jpg";
+
+  const html = renderToStaticMarkup(
+    <VehicleCard card={makeCard({ imageUrl })} priority origin={null} />,
+  );
+
+  expect(html).toContain(`src="${imageUrl}"`);
+  expect(html).not.toContain("https://wsrv.nl/");
+});
+
+test("reconciles already-completed photos after SSR hydration, including pre-hydration load failures", () => {
+  expect(resolveCompletedPhotoState(null, "proxy", true)).toBeNull();
+  expect(
+    resolveCompletedPhotoState({ complete: false, naturalWidth: 0 }, "proxy", true),
+  ).toBeNull();
+  expect(resolveCompletedPhotoState({ complete: true, naturalWidth: 640 }, "proxy", true)).toEqual({
+    loaded: true,
+    stage: "proxy",
+  });
+  expect(resolveCompletedPhotoState({ complete: true, naturalWidth: 0 }, "proxy", true)).toEqual({
+    loaded: false,
+    stage: "direct",
+  });
+  expect(resolveCompletedPhotoState({ complete: true, naturalWidth: 0 }, "direct", true)).toEqual({
+    loaded: false,
+    stage: "missing",
+  });
+  expect(resolveCompletedPhotoState({ complete: true, naturalWidth: 0 }, "proxy", false)).toEqual({
+    loaded: false,
+    stage: "missing",
+  });
+  expect(nextPhotoStageOnError("proxy", true)).toBe("direct");
+  expect(nextPhotoStageOnError("direct", true)).toBe("missing");
+  expect(nextPhotoStageOnError("direct", false)).toBe("missing");
 });

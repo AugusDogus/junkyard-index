@@ -13,12 +13,15 @@ const PHOTO_PATH = /^\/[a-z]{2}\d{2}\/images\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\.jp
 const RELAY_PATH = "/api/yard-photos";
 
 /**
- * Photo CDNs whose WAF answers 403 to wsrv's empty User-Agent while already
- * serving right-sized thumbnails directly to browsers (e.g. Vander Haag's
- * `/640/*.JPG` on CloudFront). Skip wsrv so browsers don't eat a 404 + ORB
- * failure before hydration can fall back.
+ * Photo CDNs whose WAF answers 403 to wsrv's requests while already serving
+ * right-sized thumbnails directly to browsers (e.g. Vander Haag's `/640/*.JPG`
+ * and U-Pull And Save's `/medium/*.jpg` on CloudFront). Skip wsrv so browsers
+ * don't eat a 404 + ORB failure before hydration can fall back.
  */
-const DIRECT_BROWSER_ORIGINS = new Set(["https://pix.vanderhaags.com"]);
+const DIRECT_BROWSER_ORIGINS = new Set([
+  "https://pix.vanderhaags.com",
+  "https://static.u-pullandsave.com",
+]);
 
 export const YardPhotoRelay = {
   /** Resolve the encoded catch-all pathname against the shared photo CDN. */
