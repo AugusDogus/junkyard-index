@@ -214,13 +214,15 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     return { source, day, runId, status: "paused_source" } satisfies SourceRunOutcome;
 
   const publishedRunId = yield* publishedRunForDay(source, day);
+  // The attempt reuses this copy: a second read that failed would crawl the day again.
+  let publishedCheckpoint: ProgressCheckpoint | null = null;
 
   if (publishedRunId !== null) {
-    const saved = progressStore ? yield* progressStore.load(day, source) : null;
+    if (progressStore) publishedCheckpoint = yield* progressStore.load(day, source);
 
     // A publish whose reply was lost still has its checkpoint. That run goes on
     // to read its receipt and finish what follows a publish.
-    if (saved?.pendingPublish?.runId !== publishedRunId) {
+    if (publishedCheckpoint?.pendingPublish?.runId !== publishedRunId) {
       yield* syncDayPublished({ source, day, completedAt: startedAt });
 
       if (progressStore) yield* progressStore.clear(day, source);
@@ -425,7 +427,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     let resumedPublish: CensusIdentity | null = null;
     let publishFailures = 0;
 
-    let resumed = progressStore ? yield* progressStore.load(day, source) : null;
+    let resumed = publishedCheckpoint;
+    publishedCheckpoint = null;
+
+    if (progressStore && !resumed) resumed = yield* progressStore.load(day, source);
 
     if (progressStore && !resumed && resumeDays > 0)
       resumed = yield* adoptEarlierProgress(progressStore, day, source, resumeDays);
