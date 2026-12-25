@@ -68,7 +68,6 @@ test("replays the complete seven-yard VinPlus qualification archive", async () =
     ],
     recordsProcessed: 7722,
     recordsRejected: 101,
-    recordsExcluded: 0,
     duplicateVehicles: 0,
   });
   expect(

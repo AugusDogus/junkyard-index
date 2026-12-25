@@ -1,5 +1,4 @@
 import { Schema } from "effect";
-import { createHash } from "node:crypto";
 import { inventoryHtmlAttribute } from "../inventory-html.ts";
 import {
   PRATT_ORIGIN,
@@ -24,11 +23,8 @@ import { PrattResult } from "./result.ts";
 export interface PrattPage {
   context: PrattContext;
   records: PrattRecord[];
-  hash: string;
   nativeEmpty: boolean;
 }
-
-const prattHash = <A>(value: A) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 const region = (html: string) =>
   prattRegion(html, (tag) => prattAttribute(tag, "id") === "iiscont");
@@ -198,7 +194,7 @@ function cards(html: string, context: PrattContext): PrattPage {
     });
   });
 
-  return { context, records, nativeEmpty, hash: prattHash(records) };
+  return { context, records, nativeEmpty };
 }
 
 export function parsePrattModel(raw: string, context: { make: PrattControl; model: PrattControl }) {
@@ -240,7 +236,5 @@ export function parsePrattOwner(
       throw new Error(
         "Official Hoxie yard identity or address changed; inspect the saved native homepage",
       );
-
-    return prattHash(expected);
   });
 }
