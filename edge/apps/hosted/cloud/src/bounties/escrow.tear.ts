@@ -191,7 +191,15 @@ async function handleStripeRequest(url: URL, init?: RequestInit): Promise<Respon
 
     return Response.json({
       id: pi,
-      latest_charge: { id: `ch_for_${pi}`, amount: 23_500, amount_refunded: 0, disputed: false },
+      latest_charge: {
+        id: `ch_for_${pi}`,
+        amount: 23_500,
+        amount_refunded: 0,
+        disputed: false,
+        refunds: {
+          data: h.refundCalls.map((id) => ({ id, amount: 23_500, status: "succeeded" })),
+        },
+      },
     });
   }
 

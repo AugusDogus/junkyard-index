@@ -39,6 +39,12 @@ export class PayoutBlocked extends Schema.TaggedError<PayoutBlocked>()("PayoutBl
   }
 }
 
+// Stripe took the refund and the bank sent it back. The money is in our Stripe balance, and Stripe says
+// to pay the buyer another way, so nothing may send the refund again by itself.
+class RefundReturned extends Schema.TaggedError<RefundReturned>()("RefundReturned", {
+  message: Schema.String,
+}) {}
+
 export interface BountyStripeConnect {
   readonly token: Redacted.Redacted<string>;
   readonly webhookSecret: Redacted.Redacted<string>;
@@ -560,18 +566,70 @@ export const releasePullerTransfer = Effect.fnUntraced(function* (
   return transfer.id;
 });
 
-const RefundResponse = Schema.Struct({
-  id: Schema.String.check(Schema.isPattern(/^re_[a-zA-Z0-9_]+$/u)),
+const Refund = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(/^[a-z]+_[a-zA-Z0-9_]+$/u)),
   status: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  failure_reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+const refundFailed = ({ status }: typeof Refund.Type) =>
+  status === "failed" || status === "canceled";
+
+const PaymentRefunds = Schema.Struct({
+  latest_charge: Schema.Struct({
+    amount: Schema.Int,
+    amount_refunded: Schema.Int,
+    refunds: Schema.Struct({
+      data: Schema.Array(Schema.Struct({ ...Refund.fields, amount: Schema.Int })),
+    }),
+  }),
+});
+
+/**
+ * Asks Stripe whether the buyer has the whole payment back. `returned` means a refund failed and nothing
+ * has replaced it. The charge's own total is not enough: Stripe does not say it goes down when a refund
+ * fails.
+ */
+export const readPaymentRefund = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  paymentIntentId: string,
+) {
+  const wire = yield* connectStripeRequest(
+    connect,
+    `payment_intents/${encodeURIComponent(paymentIntentId)}?expand[]=latest_charge.refunds`,
+  );
+
+  const { latest_charge: charge } = yield* Schema.decodeUnknownEffect(PaymentRefunds)(wire).pipe(
+    Effect.mapError(() => new BountyStripeError({ operation: "decode payment refunds" })),
+  );
+
+  const returned = charge.refunds.data.find(refundFailed);
+
+  const sent = charge.refunds.data
+    .filter((refund) => !refundFailed(refund))
+    .reduce((total, refund) => total + refund.amount, 0);
+
+  if (sent >= charge.amount || (charge.amount_refunded >= charge.amount && !returned))
+    return { kind: "refunded" as const };
+
+  if (returned)
+    return {
+      kind: "returned" as const,
+      refundId: returned.id,
+      reason: returned.failure_reason ?? "unknown",
+    };
+
+  return { kind: "owed" as const };
 });
 
 const HOUR_MS = 3_600_000;
 
 /**
- * Refunds the whole payment and succeeds only when Stripe took the refund, or with null when it says
- * the charge is already refunded. Stripe replays a stored failure for as long as it keeps a key, so the key changes
- * each hour to let a later retry really run. That cannot refund twice: with no amount, Stripe refunds
- * what is left of the charge and refuses once nothing is.
+ * Refunds the whole payment and succeeds only when Stripe took the refund, or with null when the buyer
+ * already has it. Stripe replays a stored failure for as long as it keeps a key, so the key changes each
+ * hour to let a later retry really run. That cannot refund twice: with no amount, Stripe refunds what is
+ * left of the charge and refuses once nothing is. After a refund came back it fails with `RefundReturned`
+ * and sends nothing, until Stripe shows a refund that replaced it.
  */
 export const refundEscrowPayment = Effect.fnUntraced(function* (
   connect: BountyStripeConnect,
@@ -586,6 +644,15 @@ export const refundEscrowPayment = Effect.fnUntraced(function* (
     "metadata[jyi_bounty_id]": input.bountyId,
   });
 
+  const before = yield* readPaymentRefund(connect, input.paymentIntentId);
+
+  if (before.kind === "refunded") return null;
+
+  if (before.kind === "returned")
+    return yield* new RefundReturned({
+      message: `refund ${before.refundId} came back (${before.reason})`,
+    });
+
   const hour = Math.floor((yield* Clock.currentTimeMillis) / HOUR_MS);
 
   return yield* connectStripeRequest(
@@ -595,12 +662,12 @@ export const refundEscrowPayment = Effect.fnUntraced(function* (
     `jyi-bounty-refund:${input.bountyId}:${input.paymentIntentId}:${hour}`,
   ).pipe(
     Effect.flatMap((wire) =>
-      Schema.decodeUnknownEffect(RefundResponse)(wire).pipe(
+      Schema.decodeUnknownEffect(Refund)(wire).pipe(
         Effect.mapError(() => new BountyStripeError({ operation: "decode refund" })),
       ),
     ),
     Effect.filterOrFail(
-      (refund) => refund.status !== "failed" && refund.status !== "canceled",
+      (refund) => !refundFailed(refund),
       (refund) => new BountyStripeError({ operation: "refunds", detail: `${refund.id} failed` }),
     ),
     Effect.map((refund) => refund.id),
@@ -633,6 +700,14 @@ const ChargeRefundedObject = Schema.Struct({
   refunded: Schema.Boolean,
 });
 
+const RefundUpdatedObject = Schema.Struct({
+  ...Refund.fields,
+  payment_intent: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  metadata: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ jyi_bounty_id: Schema.optionalKey(Schema.String) })),
+  ),
+});
+
 type BountyStripeWebhookEvent =
   | {
       readonly kind: "checkout_funded";
@@ -650,6 +725,11 @@ type BountyStripeWebhookEvent =
     }
   | {
       readonly kind: "charge_refunded" | "charge_partly_refunded";
+      readonly paymentIntentId: string;
+    }
+  | {
+      readonly kind: "refund_failed";
+      readonly bountyId: string | null;
       readonly paymentIntentId: string;
     }
   | { readonly kind: "ignored" };
@@ -753,6 +833,27 @@ export const verifyBountyConnectWebhook = Effect.fnUntraced(function* (
     ) {
       return {
         kind: parsed.value.refunded ? "charge_refunded" : "charge_partly_refunded",
+        paymentIntentId: parsed.value.payment_intent,
+      } satisfies BountyStripeWebhookEvent;
+    }
+
+    return { kind: "ignored" } satisfies BountyStripeWebhookEvent;
+  }
+
+  if (envelope.type === "refund.failed" || envelope.type === "refund.updated") {
+    const parsed = Schema.decodeUnknownOption(RefundUpdatedObject)(envelope.data.object);
+
+    if (
+      Option.isSome(parsed) &&
+      refundFailed(parsed.value) &&
+      parsed.value.payment_intent &&
+      /^pi_[a-zA-Z0-9_]+$/u.test(parsed.value.payment_intent)
+    ) {
+      const bountyId = parsed.value.metadata?.jyi_bounty_id;
+
+      return {
+        kind: "refund_failed",
+        bountyId: bountyId && Schema.is(Uuid)(bountyId) ? bountyId : null,
         paymentIntentId: parsed.value.payment_intent,
       } satisfies BountyStripeWebhookEvent;
     }

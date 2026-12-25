@@ -445,6 +445,37 @@ export const readRefundCandidate = Effect.fnUntraced(function* (bountyId: string
   return row ? { bountyId: row.id, paymentIntentId: row.stripe_payment_intent_id } : null;
 });
 
+const PaidBountyRow = Schema.Struct({ id: Schema.String, status: Schema.String });
+
+export const readBountyByPayment = Effect.fnUntraced(function* (paymentIntentId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(PaidBountyRow))(
+    yield* sql`SELECT id::text AS id, status
+      FROM bounties.bounty
+      WHERE stripe_payment_intent_id = ${paymentIntentId}`,
+  );
+
+  return row ? { bountyId: row.id, status: row.status } : null;
+});
+
+/**
+ * Records that a refund came back, so a cancelled bounty owes the buyer again. On any other bounty a
+ * person decided the refund, so its escrow stays closed.
+ */
+export const reopenReturnedRefund = Effect.fnUntraced(function* (bountyId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`UPDATE bounties.bounty
+    SET escrow_status = 'funded_held',
+        updated_at = now()
+    WHERE id = ${bountyId}::uuid
+      AND status = 'cancelled'
+      AND escrow_status = 'refunded'
+      AND stripe_payment_intent_id IS NOT NULL
+      AND stripe_transfer_id IS NULL`;
+});
+
 /** A random batch, so refunds Stripe keeps refusing cannot hold back the rest. */
 export const listOwedRefunds = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;

@@ -41,6 +41,13 @@ interface Session {
   payment_intent: string | null;
 }
 
+interface Refund {
+  readonly id: string;
+  readonly amount: number;
+  status: "succeeded" | "failed" | "canceled";
+  failure_reason?: string;
+}
+
 interface StoredReply {
   readonly status: number;
   readonly body: unknown;
@@ -63,7 +70,7 @@ const faultReplies = new Map<Fault, StoredReply>([
 class FakeStripe {
   readonly charge = { id: "ch_money_1", amount: AMOUNT, refunded: 0, disputed: false };
   readonly alerts: unknown[] = [];
-  readonly refunds: string[] = [];
+  readonly refunds: Refund[] = [];
   readonly transfers: {
     readonly id: string;
     readonly amount: number;
@@ -143,6 +150,7 @@ class FakeStripe {
             amount,
             amount_refunded: refunded,
             disputed,
+            refunds: { data: this.refunds.toReversed() },
           },
         },
       };
@@ -177,10 +185,9 @@ class FakeStripe {
         return stripeError(400, "charge_already_refunded", "Charge has already been refunded.");
 
       this.charge.refunded = this.charge.amount;
-      const id = `re_money_${this.refunds.length + 1}`;
-      this.refunds.push(id);
+      const refund = this.refund(this.charge.amount);
 
-      return { status: 200, body: { id, status: "succeeded" } };
+      return { status: 200, body: { ...refund } };
     }
 
     if (path === "checkout/sessions" && fields)
@@ -200,6 +207,18 @@ class FakeStripe {
     }
 
     return stripeError(404, "resource_missing", `Unhandled path ${path}`);
+  }
+
+  refund(amount: number) {
+    const refund: Refund = {
+      id: `re_money_${this.refunds.length + 1}`,
+      amount,
+      status: "succeeded",
+    };
+
+    this.refunds.push(refund);
+
+    return refund;
   }
 
   openSession(bountyId: string | null) {
@@ -309,11 +328,14 @@ const seedBounty = Effect.fnUntraced(function* (
 });
 
 interface WebhookObject {
+  readonly id?: string;
+  readonly status?: string;
+  readonly failure_reason?: string;
   readonly payment_intent?: string;
   readonly payment_status?: "paid";
   readonly refunded?: boolean;
   readonly amount_refunded?: number;
-  readonly metadata?: { readonly jyi_flow: "bounty_escrow"; readonly jyi_bounty_id: string };
+  readonly metadata?: { readonly jyi_flow?: "bounty_escrow"; readonly jyi_bounty_id: string };
 }
 
 const webhook = Effect.fnUntraced(function* (type: string, object: WebhookObject) {
@@ -356,6 +378,30 @@ const refundPartOfCharge = (cents: number) =>
       amount_refunded: cents,
     });
   });
+
+// The bank can send a refund back days after Stripe accepted it. Stripe does not say whether the charge
+// still counts as refunded then, so the tests cover both.
+const returnRefund = Effect.fnUntraced(function* (
+  type: "refund.failed" | "refund.updated",
+  status: "failed" | "canceled",
+  chargeStillRefunded: boolean,
+) {
+  const refund = stripe.refunds.at(-1);
+
+  if (!refund) return yield* Effect.die("There is no refund to send back");
+
+  Object.assign(refund, { status, failure_reason: "expired_or_canceled_card" });
+
+  if (!chargeStillRefunded) stripe.charge.refunded = 0;
+
+  return yield* webhook(type, {
+    id: refund.id,
+    payment_intent: PAYMENT,
+    status,
+    failure_reason: "expired_or_canceled_card",
+    metadata: { jyi_bounty_id: BOUNTY },
+  });
+});
 
 const cancel = executeBountyCommand(BUYER, { action: "cancel_bounty", bountyId: BOUNTY });
 
@@ -1007,5 +1053,146 @@ test("a checkout check that stalls cannot undo a newer attempt", () =>
       expect(yield* settleStaleCheckouts).toMatchObject({ stale: 1 });
       expect((yield* readEscrow).escrow_status).toBe("checkout_pending");
       expect(openSessions()).toHaveLength(1);
+    }),
+  ));
+
+for (const [type, status, chargeStillRefunded] of [
+  ["refund.failed", "failed", true],
+  ["refund.failed", "failed", false],
+  ["refund.updated", "failed", false],
+  ["refund.updated", "canceled", false],
+] as const) {
+  const flag = chargeStillRefunded ? "still marked" : "no longer marked";
+
+  test(`${type} with status ${status} (charge ${flag} refunded) is owed again and never resent`, () =>
+    run((clock) =>
+      Effect.gen(function* () {
+        yield* seedBounty("claimed", "funded_held", PAYMENT);
+        expect(yield* cancel).toMatchObject({ ok: true, refund: "refunded" });
+
+        expect(yield* returnRefund(type, status, chargeStillRefunded)).toBe(200);
+        expect(yield* readEscrow).toMatchObject({
+          status: "cancelled",
+          escrow_status: "funded_held",
+        });
+        expect(stripe.alerts).toContainEqual(
+          expect.objectContaining({
+            data: { action: "refund_returned", bountyId: BOUNTY, status: "cancelled" },
+          }),
+        );
+
+        yield* clock.setTime(START + HOUR);
+        expect(yield* retryOwedBountyRefunds).toEqual({ owed: 1, refunded: 0 });
+        yield* clock.setTime(START + 2 * HOUR);
+        expect(yield* retryOwedBountyRefunds).toEqual({ owed: 1, refunded: 0 });
+        expect(stripe.posts).toEqual(["refunds"]);
+        expect((yield* readEscrow).escrow_status).toBe("funded_held");
+      }),
+    ));
+}
+
+test("a new refund made by a person after one came back settles the bounty", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "funded_held", PAYMENT);
+      yield* cancel;
+      yield* returnRefund("refund.failed", "failed", false);
+      stripe.refund(AMOUNT);
+
+      expect(yield* retryOwedBountyRefunds).toEqual({ owed: 1, refunded: 1 });
+      expect((yield* readEscrow).escrow_status).toBe("refunded");
+      expect(stripe.posts).toEqual(["refunds"]);
+    }),
+  ));
+
+test("a failed refund event repeated after the buyer got the money changes nothing", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("cancelled", "funded_held", PAYMENT);
+      stripe.refund(AMOUNT);
+      yield* returnRefund("refund.failed", "failed", false);
+      stripe.refund(AMOUNT);
+      expect(yield* chargeRefunded).toBe(200);
+      expect((yield* readEscrow).escrow_status).toBe("refunded");
+
+      const old = stripe.refunds[0];
+      expect(
+        yield* webhook("refund.failed", {
+          id: String(old?.id),
+          payment_intent: PAYMENT,
+          status: "failed",
+        }),
+      ).toBe(200);
+      expect((yield* readEscrow).escrow_status).toBe("refunded");
+    }),
+  ));
+
+test("a refunded event delivered after the refund came back does not hide that it is owed", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "funded_held", PAYMENT);
+      yield* cancel;
+      yield* returnRefund("refund.failed", "failed", true);
+
+      expect(yield* chargeRefunded).toBe(200);
+      expect((yield* readEscrow).escrow_status).toBe("funded_held");
+    }),
+  ));
+
+test("a refund that comes back on a bounty nobody cancelled is left for a person", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+      stripe.refund(AMOUNT);
+      stripe.charge.refunded = AMOUNT;
+      expect(yield* chargeRefunded).toBe(200);
+
+      expect(yield* returnRefund("refund.failed", "failed", false)).toBe(200);
+      expect((yield* readEscrow).escrow_status).toBe("refunded");
+      expect(yield* release).toMatchObject({ ok: false });
+      expect(stripe.transfers).toEqual([]);
+    }),
+  ));
+
+test("a refund update that is not a failure changes nothing", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("claimed", "funded_held", PAYMENT);
+      yield* cancel;
+
+      expect(
+        yield* webhook("refund.updated", {
+          id: "re_money_1",
+          payment_intent: PAYMENT,
+          status: "succeeded",
+        }),
+      ).toBe(200);
+      expect((yield* readEscrow).escrow_status).toBe("refunded");
+    }),
+  ));
+
+test("a returned refund is still handled after the buyer's account is gone, and others are ignored", () =>
+  run(() =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedBounty("claimed", "funded_held", PAYMENT);
+      yield* cancel;
+      yield* sql`DELETE FROM bounties.bounty`;
+      expect(yield* returnRefund("refund.failed", "failed", false)).toBe(200);
+
+      expect(stripe.alerts).toContainEqual(
+        expect.objectContaining({
+          data: { action: "refund_returned", bountyId: BOUNTY, status: "deleted" },
+        }),
+      );
+
+      // Stripe does not know this payment here, so asking about it would fail.
+      expect(
+        yield* webhook("refund.failed", {
+          id: "re_other",
+          payment_intent: "pi_other",
+          status: "failed",
+        }),
+      ).toBe(200);
     }),
   ));
