@@ -57,6 +57,8 @@ export function credentialOptions(services: CredentialServices) {
         createdAt: "created_at",
         updatedAt: "updated_at",
       },
+      // Only the signed-in link flow reads this. Sign-in still links by its own verified-email rules.
+      accountLinking: { allowDifferentEmails: true },
     },
     verification: {
       fields: { expiresAt: "expires_at", createdAt: "created_at", updatedAt: "updated_at" },
