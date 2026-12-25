@@ -500,7 +500,6 @@ async function expectPopoverBelowFilters(page: Page) {
 }
 
 const CASES: readonly StateCase[] = [
-  // --- Search permutations ---
   {
     name: "search-full-dark-desktop",
     path: "/search",
@@ -1233,7 +1232,6 @@ const CASES: readonly StateCase[] = [
     expectText: "Search is temporarily unavailable",
   },
 
-  // --- Settings & Saved Searches permutations ---
   {
     name: "settings-searches-dark-desktop",
     path: "/settings/searches",
@@ -1372,7 +1370,6 @@ const CASES: readonly StateCase[] = [
     forbidText: ["Loading saved searches"],
   },
 
-  // --- Admin permutations ---
   {
     name: "admin-overview-dark-desktop",
     path: "/admin",
@@ -1429,7 +1426,6 @@ const CASES: readonly StateCase[] = [
     forbidText: ["512,345", "Loading admin data", "Alerts & search", "Refresh"],
   },
 
-  // --- Subscribe & Auth permutations ---
   {
     name: "subscribe-free-dark",
     path: "/subscribe?tier=full&interval=monthly",
