@@ -775,6 +775,10 @@ export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
       yield* revertExpiredCheckout(event.bountyId);
     } else if (event.kind === "account_updated") {
       yield* updatePullerPayoutStatusByAccount(event.accountId, event.payoutStatus);
+    } else if (event.kind === "charge_partly_refunded") {
+      yield* Effect.logWarning("Partial refund in Stripe; bounty escrow left unchanged", {
+        paymentIntentId: event.paymentIntentId,
+      });
     } else if (event.kind === "charge_refunded") {
       const settled = yield* markEscrowRefundedByPaymentIntent(event.paymentIntentId);
 
