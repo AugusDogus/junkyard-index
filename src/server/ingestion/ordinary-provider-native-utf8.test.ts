@@ -16,8 +16,8 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
     import { gunzipSync, gzipSync } from "node:zlib";
     import { Agent } from "undici";
     import { Effect } from "effect";
-    import {fetchGopullitPage, GOPULLIT_ORIGIN} from "./src/server/ingestion/gopullit-client.ts";
-    import {gopullitPageUrl} from "./src/server/ingestion/gopullit-pages.ts";
+    import {fetchGopullitPage} from "./src/server/ingestion/gopullit-client.ts";
+    import {gopullitPageUrl, GOPULLIT_ORIGIN} from "./src/server/ingestion/gopullit-pages.ts";
     import { readSandwPage } from "./src/server/ingestion/sandw-client.ts";
     import { streamSandwInventory } from "./src/server/ingestion/sandw-connector.ts";
     import { SANDW_ORIGIN, SANDW_OWNER, SANDW_API, SANDW_CATALOG, SANDW_YARD } from "./src/server/ingestion/sandw-yard-metadata.ts";
