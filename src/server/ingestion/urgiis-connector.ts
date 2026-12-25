@@ -196,7 +196,6 @@ export function urgiisTenantSnapshot(
         make: task.make,
         model: task.model,
         records: entry.records,
-        hash: urgiisFingerprint(entry.records),
       });
   });
   const sellers = new Map(

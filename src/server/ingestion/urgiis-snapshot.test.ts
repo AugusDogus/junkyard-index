@@ -33,7 +33,7 @@ const page = (
   make: UrgiisControl,
   model: UrgiisControl,
   records: UrgiisRecord[],
-): UrgiisModelPage => ({ make, model, records, hash: "" });
+): UrgiisModelPage => ({ make, model, records });
 
 const lambert = "https://www.lambertsalvage.com";
 const linders = "https://lindersparts.com";
