@@ -347,16 +347,8 @@ cursor formats and canonical database checkpoints stay intact; this change
 reduces Workflow event payloads rather than database cursor writes. Lone Star is
 below 1 MB in this replay but also uses a reference for headroom.
 
-Reproduce Brandywine, Lone Star and URG from repository fixtures:
-
-```sh
-bun scripts/report-provider-cursor-payloads.ts
-```
-
-Pass the November 14 qualification evidence directory as the first argument to
-include the three archived cursors. No network is used. This is a targeted audit
-of the named sources and other known large-state providers, not a measured census
-of every possible cursor from all 90 sources.
+This is a targeted audit of the named sources and other known large-state
+providers, not a measured census of every possible cursor from all 90 sources.
 
 ## Chesterfield photographs and unchanged scope
 
