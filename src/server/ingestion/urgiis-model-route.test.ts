@@ -43,10 +43,7 @@ for (const [code, count] of [
         label: "CHRYSLER",
         count: model.count,
       };
-      const snapshot = urgiisSnapshot(
-        [{ make, model, records, hash: "" }],
-        tenant,
-      );
+      const snapshot = urgiisSnapshot([{ make, model, records }], tenant);
       expect(snapshot.vehicles.length).toBeGreaterThan(0);
       expect(
         snapshot.vehicles.every((v) =>
@@ -62,13 +59,11 @@ for (const [code, count] of [
         ),
       }));
       expect(
-        urgiisSnapshot(
-          [{ make, model, records: conflicting, hash: "" }],
-          tenant,
-        ).vehicles,
+        urgiisSnapshot([{ make, model, records: conflicting }], tenant)
+          .vehicles,
       ).toHaveLength(0);
       expect(
-        urgiisSnapshot([{ make, model, records, hash: "" }], {
+        urgiisSnapshot([{ make, model, records }], {
           ...tenant,
           modelEncoding: undefined,
         }).vehicles,

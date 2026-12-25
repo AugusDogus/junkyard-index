@@ -1,6 +1,5 @@
 import { IisSupplierIdentityError } from "./iis-supplier-identity";
 import { UrgiisTenant } from "./urgiis-tenant";
-export type { UrgiisTenant } from "./urgiis-tenant";
 import type { CanonicalVehicle } from "./types";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
 import type { UrgiisControl, UrgiisRecord } from "./urgiis-schema";
@@ -15,7 +14,6 @@ export interface UrgiisModelPage {
   make: UrgiisControl;
   model: UrgiisControl;
   records: UrgiisRecord[];
-  hash: string;
 }
 /** URG lists some arrivals under another spelling of the parts-catalog make.
  * The December 3, 2026 census had 26 such cards across seven tenants:

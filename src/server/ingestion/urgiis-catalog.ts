@@ -1,5 +1,4 @@
 import { IisSupplierIdentityError } from "./iis-supplier-identity";
-import { createHash } from "node:crypto";
 import { stripInventoryRawText } from "./inventory-html";
 import { BodyCheck } from "./provider-body";
 import {
@@ -18,9 +17,6 @@ import {
   type UrgiisRecord,
   type UrgiisSite,
 } from "./urgiis-schema";
-export type { UrgiisControl, UrgiisRecord, UrgiisSite } from "./urgiis-schema";
-export const iisHash = (value: unknown) =>
-  createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export function iisOwnedUrl(raw: string, site: UrgiisSite) {
   const url = URL.parse(raw, site.origin);
   return url &&
@@ -85,12 +81,12 @@ export function iisDeclaresSupplier(raw: string, site: UrgiisSite) {
   const { ids, knownSupplierBundle } = supplierDeclaration(raw, site);
   return ids.length > 0 || knownSupplierBundle;
 }
-/** False unless `raw` is one complete HTML document: the shared document
- * grammar every enforced source's bounded reader applies. */
-export const iisDocumentComplete = BodyCheck.documentComplete;
 export function iisDocument(raw: string, site: UrgiisSite) {
   const html = stripInventoryRawText(raw);
-  if (Buffer.byteLength(raw) > 4 * 1024 * 1024 || !iisDocumentComplete(raw))
+  if (
+    Buffer.byteLength(raw) > 4 * 1024 * 1024 ||
+    !BodyCheck.documentComplete(raw)
+  )
     throw new Error("IIS document is oversized or truncated");
   const { ids, knownSupplierBundle } = supplierDeclaration(raw, site);
   if (
@@ -344,7 +340,6 @@ export function iisCards(
   return {
     records,
     nativeEmpty: empty,
-    hash: iisHash(records),
     capped: blocks.length >= 500,
   };
 }

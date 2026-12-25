@@ -9,11 +9,8 @@ import {
 } from "./urgiis-connector";
 import { runWithQueuedHost } from "./provider-host-test-support";
 import { urgiisError } from "./urgiis-client";
-import {
-  urgiisSnapshot,
-  validateUrgiisSnapshot,
-  type UrgiisTenant,
-} from "./urgiis-snapshot";
+import { urgiisSnapshot, validateUrgiisSnapshot } from "./urgiis-snapshot";
+import type { UrgiisTenant } from "./urgiis-tenant";
 import { iisCards, iisDirectory } from "./urgiis-catalog";
 import {
   ProviderCapacityDeferred,
@@ -389,7 +386,6 @@ test("URG IIS quarantines VIN/destination contradictions and enforces the ten-pe
       make,
       model,
       records: [original, { ...original, years: ["2015"] }],
-      hash: "",
     },
   ];
   const snapshot = urgiisSnapshot(pages, tenant);
@@ -411,7 +407,7 @@ test("URG IIS excludes only configured blank-VIN placeholders and foreign or una
     },
     { ...original, image: null },
   ];
-  const snapshot = urgiisSnapshot([{ make, model, records: rows, hash: "" }], {
+  const snapshot = urgiisSnapshot([{ make, model, records: rows }], {
     ...tenant,
     skipBlankVin: true,
     photoCodes: ["aa01"],
@@ -426,7 +422,6 @@ test("URG IIS excludes only configured blank-VIN placeholders and foreign or una
         make,
         model,
         records: [{ ...original, stock: "12345", vins: [""], inquiries: [] }],
-        hash: "",
       },
     ],
     tenant,
@@ -440,9 +435,9 @@ test("URG IIS refuses shared supplier photos on a qualified single-yard catalog"
     ...record,
     image: "https://da8h1v3w8q6n5.cloudfront.net/foreign/images/a.jpg",
   }));
-  expect(() =>
-    urgiisSnapshot([{ make, model, records, hash: "" }], tenant),
-  ).toThrow("unexpected supplier");
+  expect(() => urgiisSnapshot([{ make, model, records }], tenant)).toThrow(
+    "unexpected supplier",
+  );
 });
 
 test("URG IIS excludes qualified part bins without hiding identifiable or numeric-stock donors", () => {
@@ -453,7 +448,6 @@ test("URG IIS excludes qualified part bins without hiding identifiable or numeri
       {
         make,
         model,
-        hash: "",
         records: [
           { ...original, stock: "166C", vins: [""], inquiries: [], image: "" },
           {
@@ -575,7 +569,7 @@ test("URG IIS enforces rejection and duplicate limits independently of floors an
     destinations: ["https://example.com/parts/FORD/MUSTANG/bad/1965"],
   };
   const snapshot = (records: typeof donors) =>
-    urgiisSnapshot([{ make, model, records, hash: "" }], {
+    urgiisSnapshot([{ make, model, records }], {
       ...tenant,
       placeholderStocks: ["166C"],
     });
@@ -604,7 +598,7 @@ test("URG IIS enforces rejection and duplicate limits independently of floors an
 test("URG IIS cannot qualify an arrivals window without admitted own-yard model donors", () => {
   const arrivals = iisCards(page, tenant).records;
   const snapshot = urgiisSnapshot(
-    [{ make, model, records: [], hash: "" }],
+    [{ make, model, records: [] }],
     tenant,
     new Map(),
     arrivals,
@@ -673,7 +667,7 @@ test("arrivals-only donors link to the page that displays them; modeled donors k
     "arrivals",
   ).records;
   const snapshot = urgiisSnapshot(
-    [{ make, model, records: modeled, hash: "" }],
+    [{ make, model, records: modeled }],
     tenant,
     new Map(),
     arrivals,
@@ -685,7 +679,7 @@ test("arrivals-only donors link to the page that displays them; modeled donors k
     tenant.origin + tenant.arrivalsPath,
   );
   const both = urgiisSnapshot(
-    [{ make, model, records: modeled, hash: "" }],
+    [{ make, model, records: modeled }],
     tenant,
     new Map(),
     modeled,

@@ -46,7 +46,7 @@ test("Smith remains excluded because its 30-card model page omits a separately v
   const opening = iisCards(proof.model.html, site);
   const revalidated = iisCards(proof.revalidated.html, site);
   expect(opening.records).toHaveLength(30);
-  expect(revalidated.hash).toBe(opening.hash);
+  expect(revalidated.records).toEqual(opening.records);
   const arrival = iisCards(proof.arrivals.html, site, "arrivals").records.find(
     (record) => record.stock === "261352",
   );
