@@ -1,5 +1,5 @@
 import { IngestionSource } from "@junkyard-index/inventory/source";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Schedule, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { IngestionDay, IngestionSourceDay } from "./contracts.ts";
 import {
@@ -205,6 +205,11 @@ export const recordAttemptStart = Effect.fnUntraced(function* (params: {
   return decoded[0] ?? null;
 });
 
+/** The scheduler never picks up an attempt whose end was not written, so both
+ * writes outlast a short database outage. Each applies once however often it is
+ * sent, because it requires an attempt that has not ended. */
+const attemptEndRetry = { schedule: Schedule.exponential("1 second"), times: 4 };
+
 export const recordAttemptPublished = Effect.fnUntraced(function* (params: {
   readonly source: IngestionSource;
   readonly day: typeof IngestionDay.Type;
@@ -215,7 +220,9 @@ export const recordAttemptPublished = Effect.fnUntraced(function* (params: {
 
   yield* sql`UPDATE inventory.ingestion_source_day
     SET published = true, validation_rejected = false, last_completed_at = ${params.completedAt}, last_error = NULL
-    WHERE source = ${params.source} AND day = ${params.day}::date AND last_run_id = ${params.runId} AND last_completed_at IS NULL`;
+    WHERE source = ${params.source} AND day = ${params.day}::date AND last_run_id = ${params.runId} AND last_completed_at IS NULL`.pipe(
+    Effect.retry(attemptEndRetry),
+  );
 });
 
 export const syncDayPublished = Effect.fnUntraced(function* (params: {
@@ -253,7 +260,7 @@ export const recordAttemptStop = Effect.fnUntraced(function* (params: {
       last_completed_at = ${params.completedAt},
       last_error = ${params.error.slice(0, 1000)}
     WHERE source = ${params.source} AND day = ${params.day}::date AND last_run_id = ${params.runId} AND last_completed_at IS NULL
-    RETURNING failed_attempts AS "failedAttempts", attempts`;
+    RETURNING failed_attempts AS "failedAttempts", attempts`.pipe(Effect.retry(attemptEndRetry));
 
   const decoded = yield* Schema.decodeUnknownEffect(
     Schema.Array(Schema.Struct({ failedAttempts: Schema.Number, attempts: Schema.Number })),
