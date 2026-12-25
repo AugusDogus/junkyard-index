@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
 import { createHmac } from "node:crypto";
-import { Clock, ConfigProvider, Effect, Schema } from "effect";
+import { Clock, ConfigProvider, Effect, Result, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { createAuth } from "../migrations/auth.ts";
@@ -27,7 +27,7 @@ const PULLER_ACCOUNT = "acct_1MoneyPuller";
 const START = Date.parse("2026-12-01T10:05:00Z");
 const HOUR = 3_600_000;
 
-type Fault = "refused" | "server_error" | "lost_request" | "lost_reply";
+type Fault = "refused" | "forbidden" | "server_error" | "lost_request" | "lost_reply";
 
 interface StoredReply {
   readonly status: number;
@@ -41,6 +41,7 @@ const stripeError = (status: number, code: string, message: string): StoredReply
 
 const faultReplies = new Map<Fault, StoredReply>([
   ["refused", stripeError(400, "balance_insufficient", "Insufficient funds")],
+  ["forbidden", stripeError(403, "more_permissions_required", "The key lacks a permission")],
   ["server_error", stripeError(500, "api_error", "Stripe had a problem")],
 ]);
 
@@ -551,6 +552,28 @@ test("a disputed payment is not paid out, and support is told", () =>
       ]);
     }),
   ));
+
+for (const path of ["GET transfers", "GET payment_intents", "POST transfers"]) {
+  test(`a payout Stripe refuses our key for (${path}) alerts a person`, () =>
+    run(() =>
+      Effect.gen(function* () {
+        yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+        stripe.failNext(path, "forbidden");
+
+        const refused = yield* Effect.result(release);
+
+        expect(Result.isSuccess(refused) && refused.success.ok).toBe(false);
+        expect(stripe.transfers).toEqual([]);
+        expect(yield* readEscrow).toMatchObject({
+          escrow_status: "ready_for_payout",
+          stripe_transfer_id: null,
+        });
+        expect(stripe.alerts).toMatchObject([
+          { event: "bounty.event", data: { action: "payout_blocked_stripe_key" } },
+        ]);
+      }),
+    ));
+}
 
 test("a reversed or unrelated transfer in the bounty's group stops the payout", () =>
   run(() =>
