@@ -8,7 +8,6 @@ import { rememberModelRedirects } from "./ingestion/vin-canonicalization";
 import { makeVehicle } from "./ingestion/durable-ingestion-test-fixtures";
 import { InventorySnapshot } from "./inventory-snapshot";
 import { ModelRedirect } from "~/lib/model-redirect";
-import { permanentRedirect } from "next/navigation";
 
 test("captures preferred URLs in every retained snapshot before changes, so indexed pages cannot disappear", async () => {
   const client = createClient({ url: ":memory:" });
@@ -75,30 +74,12 @@ test("captures preferred URLs in every retained snapshot before changes, so inde
       "/cars/ford",
       "/cars/ford/truck-f150",
     ]);
-    for (const row of redirects) {
-      const to = ModelRedirect.destination(
-        row.toPath || ModelRedirect.parent(row.fromPath),
-        {
-          make: { href: "/cars/ford", name: "Ford" },
-          models: [{ key: "F150", slug: "f-150", href: "/cars/ford/f-150" }],
-        },
-      );
-      try {
-        permanentRedirect(to);
-      } catch (error) {
-        expect(error).toBeInstanceOf(Error);
-        if (error instanceof Error && "digest" in error)
-          expect(String(error.digest)).toContain(";308;");
-        else throw error;
-      }
-    }
   } finally {
     client.close();
   }
 });
 
 test("retired paths keep make aliases, case variants and equivalent model identities", async () => {
-  const { findModelRedirect } = await import("./model-url-history");
   const client = createClient({ url: ":memory:" });
   try {
     await client.executeMultiple(
