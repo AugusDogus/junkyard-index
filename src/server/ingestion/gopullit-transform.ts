@@ -1,8 +1,6 @@
 import { vehiclePhoto } from "./vehicle-photo";
-import {
-  GOPULLIT_ORIGIN,
-  type GopullitInventoryRecord,
-} from "./gopullit-client";
+import type { GopullitInventoryRecord } from "./gopullit-client";
+import { GOPULLIT_ORIGIN } from "./gopullit-pages";
 import { normalizeCanonicalMake } from "./normalization";
 import type { CanonicalVehicle } from "./types";
 
