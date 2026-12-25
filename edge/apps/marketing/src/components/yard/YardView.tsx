@@ -160,7 +160,7 @@ function LocalBountiesStrip({
             bounty.matchKind === "on_lot"
               ? `${bounty.matchingVehiclesCount} matching ${bounty.matchingVehiclesCount === 1 ? "car" : "cars"} on this lot`
               : bounty.distanceMiles !== null
-                ? `${bounty.distanceMiles} mi from buyer`
+                ? `About ${bounty.distanceMiles} mi from buyer`
                 : "Local buyer request";
 
           return (

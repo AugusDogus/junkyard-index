@@ -149,7 +149,7 @@ describe("YardView local bounties strip", () => {
 
     expect(html).toContain("Parts requests near this yard");
     expect(html).toContain("Puller gets $100");
-    expect(html).toContain("18 mi from buyer");
+    expect(html).toContain("About 18 mi from buyer");
     expect(html).not.toContain("shipping");
   });
 });

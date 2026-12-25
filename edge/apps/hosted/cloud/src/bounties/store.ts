@@ -17,6 +17,7 @@ import {
 import { milesBetween } from "@junkyard-index/inventory/distance";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { roughDegrees, roughDestination } from "./destination.ts";
 
 export class BountyProblem extends Schema.TaggedError<BountyProblem>()("BountyProblem", {
   status: Schema.Literals([400, 401, 403, 404, 409, 503]),
@@ -215,18 +216,12 @@ function modelWords(token: string): string | null {
 
 const findMatchingDonors = Effect.fnUntraced(function* (
   bounty: typeof BountyRow.Type,
-  origin: { readonly lat: number; readonly lng: number } | null,
+  ref: { readonly lat: number; readonly lng: number } | null,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const makeLower = bounty.make.trim().toLocaleLowerCase("en-US");
   const modelToken = bounty.model.trim().toLocaleLowerCase("en-US").split(/\s+/u)[0] ?? "";
   const modelPattern = modelToken ? `%${modelToken}%` : "%";
-
-  const ref =
-    origin ??
-    (bounty.destination_lat !== null && bounty.destination_lng !== null
-      ? { lat: bounty.destination_lat, lng: bounty.destination_lng }
-      : null);
 
   const order = ref
     ? sql`((card #>> '{_geoloc,lat}')::float8 - ${ref.lat}) * ((card #>> '{_geoloc,lat}')::float8 - ${ref.lat})
@@ -468,13 +463,17 @@ export const listBountyBoard = Effect.fnUntraced(function* (
   const bounties: BountySummary[] = [];
 
   for (const row of rawRows) {
-    const match = yield* findMatchingDonors(row, origin);
+    const isBuyer = viewer?.id === row.buyer_user_id;
+    const isClaimedPuller = viewer !== null && viewer.id === row.claimed_by_user_id;
+    const isParty = isBuyer || isClaimedPuller;
+    const lat = isParty ? row.destination_lat : roughDegrees(row.destination_lat);
+    const lng = isParty ? row.destination_lng : roughDegrees(row.destination_lng);
+    const destination = lat !== null && lng !== null ? { lat, lng } : null;
+    // Sorting cars by distance to the destination would give it away.
+    const match = yield* findMatchingDonors(row, origin ?? (isParty ? destination : null));
     const fees = calculateBountyFees(row.bounty_cents, row.shipping_cents, row.platform_fee_bps);
 
-    const destMiles =
-      origin && row.destination_lat !== null && row.destination_lng !== null
-        ? Math.round(milesBetween(origin, { lat: row.destination_lat, lng: row.destination_lng }))
-        : null;
+    const destMiles = origin && destination ? Math.round(milesBetween(origin, destination)) : null;
 
     const closestDonorMiles = match.donors[0]?.distanceMiles ?? null;
 
@@ -494,8 +493,8 @@ export const listBountyBoard = Effect.fnUntraced(function* (
       id: row.id,
       status: row.status satisfies BountyStatus,
       escrowStatus: row.escrow_status satisfies EscrowStatus,
-      isBuyer: viewer?.id === row.buyer_user_id,
-      isClaimedPuller: viewer?.id === row.claimed_by_user_id,
+      isBuyer,
+      isClaimedPuller,
       buyerDisplayName: row.buyer_display_name,
       partName: row.part_name,
       partNumber: row.part_number,
@@ -508,8 +507,12 @@ export const listBountyBoard = Effect.fnUntraced(function* (
       referenceVin: row.reference_vin,
       preferredYard: row.preferred_yard,
       notes: row.notes,
-      destinationZip: row.destination_zip,
-      destinationCity: row.destination_city,
+      destinationZip: isParty
+        ? row.destination_zip
+        : row.destination_state === null
+          ? roughDestination(null, row.destination_zip)
+          : "",
+      destinationCity: isParty ? row.destination_city : null,
       destinationState: row.destination_state,
       distanceMiles: miles,
       deliveryPreference: row.delivery_preference satisfies DeliveryPreference,
@@ -519,10 +522,10 @@ export const listBountyBoard = Effect.fnUntraced(function* (
       platformFeeCents: row.platform_fee_cents,
       pullerPayoutCents: fees.pullerPayoutCents,
       claimedByName: row.claimed_by_name,
-      proofPhotoUrl: row.proof_photo_url,
-      proofNotes: row.proof_notes,
-      shippingCarrier: row.shipping_carrier,
-      trackingNumber: row.tracking_number,
+      proofPhotoUrl: isParty ? row.proof_photo_url : null,
+      proofNotes: isParty ? row.proof_notes : null,
+      shippingCarrier: isParty ? row.shipping_carrier : null,
+      trackingNumber: isParty ? row.tracking_number : null,
       createdAt: row.created_at,
       claimedAt: row.claimed_at,
       pulledAt: row.pulled_at,
@@ -530,7 +533,9 @@ export const listBountyBoard = Effect.fnUntraced(function* (
       completedAt: row.completed_at,
       matchingDonorCount: match.count,
       matchingDonors: match.donors,
-      offers: offersByBounty.get(row.id) ?? [],
+      offers: (offersByBounty.get(row.id) ?? []).map((offer) =>
+        isBuyer || offer.isMine ? offer : { ...offer, message: null },
+      ),
     });
   }
 

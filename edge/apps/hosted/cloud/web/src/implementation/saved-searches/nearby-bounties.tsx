@@ -83,7 +83,9 @@ export function NearbyBountiesCard({
                   </a>
                   <p className="text-muted-foreground mt-0.5 truncate text-xs">
                     {years} {bounty.make} {bounty.model}
-                    {bounty.distanceMiles !== null ? ` · ${bounty.distanceMiles} mi away` : ""}
+                    {bounty.distanceMiles !== null
+                      ? ` · about ${bounty.distanceMiles} mi away`
+                      : ""}
                   </p>
                 </div>
                 <div className="shrink-0 text-right tabular-nums">
