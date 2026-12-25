@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { projectYardLocation, type YardMapView } from "./yard-map-projection.ts";
 import { YardMapWheel } from "./yard-map-wheel.ts";
 
 const frame = 1000 / 60;
@@ -31,4 +32,26 @@ test("a hard flick is limited, and turning back takes effect at once", () => {
 
   const queued = YardMapWheel.add(0, -1000);
   expect(YardMapWheel.add(queued, 300)).toBeLessThan(0);
+});
+
+test("the place under the pointer stays there, also when CSS had scaled the map", () => {
+  const view: YardMapView = { center: [30.2672, -97.7431], zoom: 9.5 };
+  const pointer = { x: 210, y: -95 };
+
+  const placeAt = (shown: YardMapView, at: typeof pointer) => {
+    const [lat, lng] = shown.center;
+    const center = projectYardLocation({ lat, lng });
+    const scale = 2 ** (shown.zoom - 2);
+
+    return { x: center.x + at.x / scale, y: center.y + at.y / scale };
+  };
+
+  for (const scale of [1, 0.26]) {
+    const from = { x: pointer.x / scale, y: pointer.y / scale };
+    const place = placeAt(view, from);
+    const zoomed = placeAt(YardMapWheel.around(view, 10.1, from, pointer), pointer);
+
+    expect(zoomed.x).toBeCloseTo(place.x, 6);
+    expect(zoomed.y).toBeCloseTo(place.y, 6);
+  }
 });

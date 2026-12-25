@@ -212,6 +212,68 @@ async function assertOneTileZoom(page: Page): Promise<string[]> {
   return zooms.length === 1 ? [] : [`map fetched tiles at zooms [${zooms.join(", ")}], not one`];
 }
 
+/** A trackpad pinch over a yard zooms by all of its distance, and the yard stays under it. */
+async function assertWholePinch(page: Page): Promise<string[]> {
+  await showMap(page);
+  const pin = page.locator(".yard-map-pin").first();
+
+  const middle = async () => {
+    const box = await pin.boundingBox();
+
+    return box ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : null;
+  };
+
+  const start = await middle();
+
+  if (!start) return ["the map has no yard to zoom on"];
+
+  // The browser scales wheel distances by pixel density, so read what arrives.
+  await page.evaluate(() => {
+    document.documentElement.dataset["pinched"] = "0";
+    window.addEventListener(
+      "wheel",
+      ({ deltaY }) => {
+        const { dataset } = document.documentElement;
+        dataset["pinched"] = String(Number(dataset["pinched"]) - deltaY);
+      },
+      { capture: true, passive: true },
+    );
+  });
+
+  const pinch = async () => {
+    for (let event = 0; event < 60; event++) {
+      await page.mouse.wheel(0, -4);
+      await page.waitForTimeout(8);
+    }
+
+    await page.waitForTimeout(500);
+
+    return page.evaluate(() => ({
+      asked: Number(document.documentElement.dataset["pinched"]) / 150,
+      zoom: Number(new URLSearchParams(location.search).get("at")?.split(",")[2]),
+    }));
+  };
+
+  await page.mouse.move(start.x, start.y);
+  await page.keyboard.down("Control");
+  const first = await pinch();
+  const second = await pinch();
+  await page.keyboard.up("Control");
+
+  const asked = second.asked - first.asked;
+  const zoomed = second.zoom - first.zoom;
+  const end = await middle();
+  const drift = end ? Math.hypot(end.x - start.x, end.y - start.y) : Infinity;
+
+  return [
+    ...(asked > 0.5 && Math.abs(zoomed - asked) < asked * 0.1
+      ? []
+      : [`a trackpad pinch zoomed ${zoomed.toFixed(2)} of ${asked.toFixed(2)} levels`]),
+    // Pins sit on whole pixels, and zooming magnifies that rounding.
+    ...(drift < 5 ? [] : [`the yard under the pointer moved ${drift.toFixed(0)}px`]),
+  ];
+}
+
 function tileZooms(page: Page): Promise<string[]> {
   return page.evaluate(() => [
     ...new Set(
@@ -439,54 +501,20 @@ const CASES: readonly MarketingStateCase[] = [
     path: "/map",
     theme: "light",
     viewport: { width: 1280, height: 900 },
-    check: async (page) => {
+    check: assertWholePinch,
+  },
+  {
+    id: "mkt-map-page-trackpad-zoom-one-yard",
+    label: "/map Trackpad Zoom From One Yard · 1280px Light",
+    path: "/map",
+    theme: "light",
+    viewport: { width: 1280, height: 900 },
+    prepare: async (page) => {
       await showMap(page);
-      const box = await page.locator(".yard-map").boundingBox();
-
-      if (!box) return ["the map has no box to zoom"];
-
-      const settledZoom = async () => {
-        await page.waitForTimeout(500);
-
-        return page.evaluate(() =>
-          Number(new URLSearchParams(location.search).get("at")?.split(",")[2]),
-        );
-      };
-
-      await page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2);
-      await page.keyboard.down("Control");
-      await page.mouse.wheel(0, -100);
-      const before = await settledZoom();
-
-      // The browser scales wheel distances by pixel density, so read what arrives.
-      await page.evaluate(() => {
-        document.documentElement.dataset["pinched"] = "0";
-        window.addEventListener(
-          "wheel",
-          ({ deltaY }) => {
-            const { dataset } = document.documentElement;
-            dataset["pinched"] = String(Number(dataset["pinched"]) - deltaY);
-          },
-          { capture: true, passive: true },
-        );
-      });
-
-      for (let event = 0; event < 60; event++) {
-        await page.mouse.wheel(0, -4);
-        await page.waitForTimeout(8);
-      }
-
-      const zoomed = (await settledZoom()) - before;
-      await page.keyboard.up("Control");
-
-      const asked = await page.evaluate(
-        () => Number(document.documentElement.dataset["pinched"]) / 150,
-      );
-
-      return asked > 0.5 && Math.abs(zoomed - asked) < asked * 0.1
-        ? []
-        : [`a trackpad pinch zoomed ${zoomed.toFixed(2)} of ${asked.toFixed(2)} levels`];
+      await page.locator("#yard-filter").fill("Austin");
+      await page.waitForTimeout(500);
     },
+    check: assertWholePinch,
   },
   {
     id: "mkt-map-directory-mobile",
