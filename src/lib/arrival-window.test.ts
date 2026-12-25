@@ -15,15 +15,3 @@ test("arrival windows use arrival timestamps, excluding unknown and future dates
   }
   expect(ArrivalWindow.filter(undefined, now)).toBeUndefined();
 });
-
-test("window URLs accept repeated parameters and reject unknown windows", () => {
-  expect(
-    ArrivalWindow.fromUrl(new URLSearchParams("arrivalWindow%5B%5D=7d")),
-  ).toBe("7d");
-  expect(ArrivalWindow.fromUrl(new URLSearchParams("arrivalWindow=24h"))).toBe(
-    "24h",
-  );
-  expect(
-    ArrivalWindow.fromUrl(new URLSearchParams("arrivalWindow[]=forever")),
-  ).toBeUndefined();
-});

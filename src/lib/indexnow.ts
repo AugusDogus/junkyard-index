@@ -20,8 +20,6 @@ export type IndexNowSubmission =
   | { status: "failed"; urls: number; httpStatus: number; detail: string };
 
 export const IndexNow = {
-  endpoint: ENDPOINT,
-
   /** Request bodies for these paths, at most 10,000 absolute URLs each. */
   payloads(origin: string, paths: readonly string[]) {
     const host = new URL(origin).host;

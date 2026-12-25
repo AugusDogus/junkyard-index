@@ -5,7 +5,7 @@ import type { EndRequest, Requester } from "@algolia/client-common";
  * HTTP calls that reached Algolia, retries included; `queries` is the
  * searches inside them (a multi-query call carries several).
  */
-export type SearchQueryUsage = {
+type SearchQueryUsage = {
   path: string;
   requests: number;
   queries: number;

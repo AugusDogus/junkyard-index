@@ -18,18 +18,18 @@ test.each([
 
 test("preserves unmatched locality information and street names containing the city", () => {
   expect(
-    YardAddress.street({
+    YardAddress.normalize({
       address: "100 Paso Robles Rd, Unit 2",
       city: "Paso Robles",
       state: "CA",
-    }),
+    }).address,
   ).toBe("100 Paso Robles Rd, Unit 2");
   expect(
-    YardAddress.street({
+    YardAddress.normalize({
       address: "100 Main St, Other City, CA",
       city: "Paso Robles",
       state: "CA",
-    }),
+    }).address,
   ).toBe("100 Main St, Other City, CA");
   expect(
     YardAddress.format({ address: null, city: "Paso Robles", state: "CA" }),

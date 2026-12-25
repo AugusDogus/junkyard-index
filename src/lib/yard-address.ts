@@ -41,9 +41,6 @@ function normalize({
 
 export const YardAddress = {
   normalize,
-  street(input: YardAddressInput): string | null {
-    return normalize(input).address;
-  },
   format(input: YardAddressInput): string {
     const normalized = normalize(input);
     return [

@@ -94,5 +94,4 @@ export const SearchYardSelection = {
   effectiveTypes,
   isImplied,
   suggestion,
-  fallbackThreshold,
 } as const;

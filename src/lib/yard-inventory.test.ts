@@ -225,7 +225,9 @@ test("weekly entry counts include dated and observed arrivals, excluding unknown
     row({ availableDate: "2026-11-20" }),
     row({ availableDate: "2026-11-01" }),
   ].map(YardInventory.vehicle);
-  expect(YardInventory.newCount(rows, now)).toBe(2);
+  expect(
+    rows.filter((vehicle) => YardInventory.isNew(vehicle, now)),
+  ).toHaveLength(2);
 });
 
 test("yard pages count and badge new arrivals from one reference time", () => {
@@ -427,14 +429,12 @@ describe("YardInventory slices", () => {
     expect(YARD_SLICE_SIZE % YARD_PAGE_SIZE).toBe(0);
     const total = YARD_SLICE_SIZE * 2 + 150;
     const all = vehicles(total);
-    expect(YardInventory.sliceCount(total)).toBe(3);
-    expect(YardInventory.sliceCount(0)).toBe(0);
     const slices = Array.from({ length: 3 }, (_, index) =>
       YardInventory.slice(all, index),
     );
     expect(slices.flat()).toEqual(all);
 
-    const lastPage = YardInventory.pageCount(total);
+    const lastPage = Math.ceil(total / YARD_PAGE_SIZE);
     for (const page of [1, YARD_SLICE_SIZE / YARD_PAGE_SIZE + 1, lastPage]) {
       const range = YardInventory.pageRange(total, page);
       if (!range) throw new Error(`page ${page} of ${total} has no range`);

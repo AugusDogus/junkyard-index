@@ -15,7 +15,7 @@ import { SearchUrl } from "./search-url";
 export type SearchServerRender = "search" | "skip" | "crawler";
 
 /** Whether the request carries a signed-in account's session. */
-export type SearchVisitor = "signed-in" | "guest";
+type SearchVisitor = "signed-in" | "guest";
 
 type SearchParams = Readonly<
   Record<string, string | readonly string[] | undefined>
