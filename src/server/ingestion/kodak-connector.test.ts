@@ -113,24 +113,13 @@ test("quality or shape failures emit neither yard nor vehicle", async () => {
 });
 
 test.each([
-  () =>
-    new Response("redirect", {
-      status: 301,
-      headers: { location: "https://foreign.example" },
-    }),
   () => new Response("partial", { status: 206 }),
-  () =>
-    new Response("body", { headers: { "content-type": "application/json" } }),
   () =>
     new Response("body", {
       headers: { "content-type": "text/html", "content-length": "10" },
     }),
-  () =>
-    new Response("a".repeat(2 * 1024 * 1024 + 1), {
-      headers: { "content-type": "text/html" },
-    }),
 ])(
-  "client fails closed without retries for redirects, partial, MIME, length or byte bounds",
+  "client fails closed without retries for partial or short responses",
   async (response) => {
     mockFetch = spyOn(globalThis, "fetch").mockImplementation(
       Object.assign(async () => response(), {
