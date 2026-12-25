@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
-import { closePage } from "./browser-page";
-import { requestLog, open, useSearchShell } from "./search-shell-page";
+import { closePage, createPage } from "./browser-page";
+import { renderSharedSearchFixture } from "./fixtures/build-shared-search";
+import {
+  browser,
+  script,
+  requestLog,
+  open,
+  useSearchShell,
+} from "./search-shell-page";
 
 useSearchShell();
 
