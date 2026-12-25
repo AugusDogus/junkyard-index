@@ -195,6 +195,13 @@ const payoutBlockedMessage: Readonly<Record<PayoutBlocked["reason"], string>> = 
     "The payment for this bounty is in a dispute, so the payout is on hold and no money was sent. Contact support@junkyardindex.com to settle it.",
 };
 
+const alertPayoutBlocked = (bountyId: string, reason: PayoutBlocked["reason"] | "stripe_key") =>
+  emitOpsWebhook({
+    event: "bounty.event",
+    key: `payout_blocked:${bountyId}`,
+    data: { action: `payout_blocked_${reason}`, bountyId, status: "ready_for_payout" },
+  }).pipe(Effect.ignore);
+
 export const executePayoutTransfer = Effect.fnUntraced(function* (
   connect: BountyStripeConnect,
   bountyId: string,
@@ -270,19 +277,15 @@ export const executePayoutTransfer = Effect.fnUntraced(function* (
     Effect.tapError((error) =>
       Effect.logError("Bounty payout was not released", { bountyId, error: String(error) }),
     ),
+    // A revoked key, or a restricted one without the permission, fails every payout until it changes.
+    Effect.tapErrorTag("BountyStripeError", ({ status }) =>
+      status === 401 || status === 403 ? alertPayoutBlocked(bountyId, "stripe_key") : Effect.void,
+    ),
     Effect.catchTag("PayoutBlocked", (blocked) => Effect.succeed(blocked)),
   );
 
   if (transfer instanceof PayoutBlocked) {
-    yield* emitOpsWebhook({
-      event: "bounty.event",
-      key: `payout_blocked:${bountyId}`,
-      data: {
-        action: `payout_blocked_${transfer.reason}`,
-        bountyId,
-        status: "ready_for_payout",
-      },
-    }).pipe(Effect.ignore);
+    yield* alertPayoutBlocked(bountyId, transfer.reason);
 
     return {
       ok: false as const,
