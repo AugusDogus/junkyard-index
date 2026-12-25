@@ -5,6 +5,7 @@ import { ChunkRequest, ChunkResponse } from "./contracts.ts";
 class ChunkRunnerError extends Schema.TaggedError<ChunkRunnerError>()("ChunkRunnerError", {
   message: Schema.String,
   transient: Schema.Boolean,
+  status: Schema.optionalKey(Schema.Number),
 }) {}
 
 export interface ChunkRunner {
@@ -121,6 +122,7 @@ function decodeChunkResponse(
       new ChunkRunnerError({
         message: `${prefix} returned HTTP ${status}: ${text.slice(0, 750)}`,
         transient: status >= 500 || status === 429,
+        status,
       }),
     );
   }
@@ -195,6 +197,7 @@ export function httpChunkRunner(baseUrl: string, secret: Redacted.Redacted<strin
             new ChunkRunnerError({
               message: `Container returned HTTP ${response.status}.`,
               transient: response.status >= 500 || response.status === 429,
+              status: response.status,
             }),
         });
 

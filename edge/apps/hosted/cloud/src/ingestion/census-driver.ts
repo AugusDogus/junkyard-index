@@ -617,11 +617,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       if (Result.isFailure(chunkResult)) {
         if (
           chunkResult.failure.transient &&
-          chunkResult.failure.message.startsWith("Container returned HTTP 503:") &&
+          chunkResult.failure.status === 503 &&
           progressStore &&
           cursor !== undefined
         ) {
-          yield* Effect.logWarning("Preserving ingestion checkpoint after container HTTP 503", {
+          yield* Effect.logWarning("Preserving ingestion checkpoint after runner HTTP 503", {
             source,
             day,
             runId,
@@ -636,11 +636,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
         const isNoContainerInstance =
           chunkResult.failure.transient &&
-          chunkResult.failure.message.startsWith("Container returned HTTP 503:") &&
+          chunkResult.failure.status === 503 &&
           chunkResult.failure.message.includes("NoContainerInstanceError");
 
         const isRolloutUnknownSource =
-          chunkResult.failure.message.startsWith("Container returned HTTP 400:") &&
+          chunkResult.failure.status === 400 &&
           chunkResult.failure.message.includes("Unknown ingestion source.");
 
         if (
