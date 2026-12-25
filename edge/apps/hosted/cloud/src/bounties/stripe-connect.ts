@@ -230,6 +230,8 @@ export const createEscrowCheckoutSession = Effect.fnUntraced(function* (
 
   const fields = new URLSearchParams({
     mode: "payment",
+    // The bounty flow records only payments that complete at checkout.
+    "allowed_payment_method_types[0]": "card",
     customer_email: input.buyerEmail,
     success_url: `${input.origin}/bounties?escrow=funded&bounty=${encodeURIComponent(input.bountyId)}`,
     cancel_url: `${input.origin}/bounties?escrow=cancelled&bounty=${encodeURIComponent(input.bountyId)}`,
