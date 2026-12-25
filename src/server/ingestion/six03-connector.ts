@@ -7,6 +7,8 @@ import {
   SIX03_REQUEST_TIMEOUT_MS,
   Six03ProviderError,
   Six03TransientFailure,
+  six03ProxyTransport,
+  type Six03LazyDocumentTransport,
 } from "./six03-client";
 import {
   Six03Cursor,
@@ -37,14 +39,8 @@ import {
   type Six03Yard,
 } from "./six03-yard-metadata";
 import type { ProviderRequestGate } from "./provider-http-client";
-import {
-  DocumentTransport,
-  type BrowserSessions,
-  type LazyDocumentTransport,
-} from "./document-transport";
+import { DocumentTransport, type BrowserSessions } from "./document-transport";
 import { Config, Database } from "./context";
-import { BrowserProfiles } from "./browser-profiles";
-import { IngestionProxy } from "./ingestion-proxy";
 import {
   ProviderChunkClock,
   ProviderNotReadyDeferred,
@@ -98,16 +94,13 @@ const nativeDetailProjection = (record: ReturnType<typeof parseSix03Detail>) =>
 export function streamSix03InventoryWithRequestGate<E, R>(
   options: Six03Options<E, R>,
   gate: ProviderRequestGate,
-  transport: LazyDocumentTransport = DocumentTransport.nativeLazy,
+  transport: Six03LazyDocumentTransport = DocumentTransport.nativeLazy,
 ) {
   const requestTimeoutMs = options.requestTimeoutMs ?? SIX03_REQUEST_TIMEOUT_MS;
-  const baseRetryDelayMs = options.retryDelayMs ?? SIX03_TRANSIENT_RETRY_DELAY_MS;
+  const baseRetryDelayMs =
+    options.retryDelayMs ?? SIX03_TRANSIENT_RETRY_DELAY_MS;
   const loadOnce = (url: string) =>
-    transport.open.pipe(
-      Effect.flatMap((documents) =>
-        fetchSix03Page(url, gate, documents, requestTimeoutMs),
-      ),
-    );
+    fetchSix03Page(url, gate, transport, requestTimeoutMs);
   return Effect.gen(function* () {
     const validated = Six03CursorSchema.safeParse(
       options.startCursor ?? Six03Cursor.initial,
@@ -477,12 +470,7 @@ export function streamSix03Inventory<E, R>(
       const config = yield* Config;
       const transport =
         sessions === undefined && config.ingestionProxyUrl
-          ? DocumentTransport.proxiedLazy(
-              IngestionProxy.withStickySession(
-                config.ingestionProxyUrl,
-                BrowserProfiles.currentSessionId(),
-              ),
-            )
+          ? six03ProxyTransport(config.ingestionProxyUrl)
           : yield* acquireSix03Browser(
               sessions ??
                 DocumentTransport.meteredSourceSessions(

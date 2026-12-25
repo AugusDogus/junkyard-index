@@ -1,11 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect, Fiber } from "effect";
+import { BrowserProfiles, type CrawlSessionState } from "./browser-profiles";
+import { DocumentTransport } from "./document-transport";
+import { IngestionProxy } from "./ingestion-proxy";
 import {
+  SIX03_PROXY_403_MAX_RETRIES,
   fetchSix03Page,
   Six03ProviderError,
   Six03TransientFailure,
+  six03ProxyTransport,
 } from "./six03-client";
-import { SIX03_CATALOG } from "./six03-yard-metadata";
+import { SIX03_CATALOG, SIX03_CONTACT } from "./six03-yard-metadata";
 
 const original = globalThis.fetch;
 afterEach(() => {
@@ -280,7 +285,12 @@ test("Six03 classifies timeouts, HTTP 5xx and HTTP 429 as Six03TransientFailure 
     async () =>
       new Response("forbidden", {
         status: 403,
-        headers: { "content-type": "text/html" },
+        headers: {
+          "content-type": "text/html",
+          server: "cloudflare",
+          "cf-ray": "a6f78c683d435008-IAD",
+          "cf-mitigated": "challenge",
+        },
       }),
     { preconnect: original.preconnect },
   );
@@ -290,5 +300,267 @@ test("Six03 classifies timeouts, HTTP 5xx and HTTP 429 as Six03TransientFailure 
   expect(res403._tag).toBe("Left");
   if (res403._tag === "Left") {
     expect(res403.left).toBeInstanceOf(Six03ProviderError);
+    expect(res403.left.message).toContain("server=cloudflare");
+    expect(res403.left.message).toContain("cf-ray=a6f78c683d435008-IAD");
+    expect(res403.left.message).toContain("cf-mitigated=challenge");
+  }
+});
+
+const EVOMI_PROXY =
+  "http://evomiuser:secretPass_country-US@core-residential.evomi.com:1000";
+const OTHER_PROXY = "http://otheruser:otherPass@proxy.other-provider.net:8080";
+
+function proxyOf(init?: RequestInit): string | undefined {
+  if (!init || !("proxy" in init)) return undefined;
+  return typeof init.proxy === "string" ? init.proxy : undefined;
+}
+
+function headerOf(init: RequestInit | undefined, name: string): string | null {
+  return new Headers(init?.headers).get(name);
+}
+
+function makeTestSession(seed: number, sessionId: string): CrawlSessionState {
+  return {
+    profile: BrowserProfiles.generate(() => seed),
+    sessionId,
+  };
+}
+
+function sessionQueue(sessions: readonly CrawlSessionState[]) {
+  let index = 0;
+  return (): CrawlSessionState => {
+    const next = sessions[index];
+    if (!next) {
+      throw new Error(`Unexpected extra session rotation #${index + 1}`);
+    }
+    index += 1;
+    return next;
+  };
+}
+
+test("Six03 rotates Evomi sticky session and browser profile on HTTP 403 without Retry-After and keeps the rotated session", async () => {
+  const s0 = makeTestSession(0.05, "init0001");
+  const s1 = makeTestSession(0.85, "rot00001");
+  const seen: { url: string; proxy: string | undefined; ua: string | null }[] =
+    [];
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      const proxy = proxyOf(init);
+      seen.push({ url, proxy, ua: headerOf(init, "user-agent") });
+      if (
+        proxy === IngestionProxy.withStickySession(EVOMI_PROXY, s0.sessionId)
+      ) {
+        return new Response("<title>Just a moment...</title>", {
+          status: 403,
+          headers: {
+            "content-type": "text/html",
+            server: "cloudflare",
+            "cf-ray": "ray-403-1-IAD",
+            "cf-mitigated": "challenge",
+          },
+        });
+      }
+      return new Response("<html><body>ok</body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html; charset=UTF-8" },
+      });
+    },
+    { preconnect: original.preconnect },
+  );
+
+  const [first, second] = await BrowserProfiles.withSession(async () => {
+    const transport = six03ProxyTransport(EVOMI_PROXY, {
+      createSession: sessionQueue([s1]),
+    });
+    const page1 = await Effect.runPromise(
+      fetchSix03Page(SIX03_CONTACT, gate, transport),
+    );
+    const page2 = await Effect.runPromise(
+      fetchSix03Page(SIX03_CATALOG, gate, transport),
+    );
+    return [page1, page2] as const;
+  }, s0);
+
+  expect(first).toContain("ok");
+  expect(second).toContain("ok");
+  expect(seen).toEqual([
+    {
+      url: SIX03_CONTACT,
+      proxy: IngestionProxy.withStickySession(EVOMI_PROXY, s0.sessionId),
+      ua: s0.profile.userAgent,
+    },
+    {
+      url: SIX03_CONTACT,
+      proxy: IngestionProxy.withStickySession(EVOMI_PROXY, s1.sessionId),
+      ua: s1.profile.userAgent,
+    },
+    {
+      url: SIX03_CATALOG,
+      proxy: IngestionProxy.withStickySession(EVOMI_PROXY, s1.sessionId),
+      ua: s1.profile.userAgent,
+    },
+  ]);
+});
+
+test("Six03 bounds per-page Evomi 403 rotations and surfaces Cloudflare diagnostics when every peer refuses", async () => {
+  const s0 = makeTestSession(0.05, "bnd00000");
+  const s1 = makeTestSession(0.45, "bnd00001");
+  const s2 = makeTestSession(0.85, "bnd00002");
+  const seenProxies: (string | undefined)[] = [];
+
+  globalThis.fetch = Object.assign(
+    async (_input: string | URL | Request, init?: RequestInit) => {
+      seenProxies.push(proxyOf(init));
+      return new Response("<title>Just a moment...</title>", {
+        status: 403,
+        headers: {
+          "content-type": "text/html",
+          server: "cloudflare",
+          "cf-ray": `ray-${seenProxies.length}-IAD`,
+          "cf-mitigated": "challenge",
+        },
+      });
+    },
+    { preconnect: original.preconnect },
+  );
+
+  const outcome = await BrowserProfiles.withSession(async () => {
+    const transport = six03ProxyTransport(EVOMI_PROXY, {
+      createSession: sessionQueue([s1, s2]),
+    });
+    return Effect.runPromise(
+      Effect.either(fetchSix03Page(SIX03_CATALOG, gate, transport)),
+    );
+  }, s0);
+
+  expect(seenProxies).toEqual([
+    IngestionProxy.withStickySession(EVOMI_PROXY, s0.sessionId),
+    IngestionProxy.withStickySession(EVOMI_PROXY, s1.sessionId),
+    IngestionProxy.withStickySession(EVOMI_PROXY, s2.sessionId),
+  ]);
+  expect(seenProxies).toHaveLength(SIX03_PROXY_403_MAX_RETRIES + 1);
+  expect(outcome._tag).toBe("Left");
+  if (outcome._tag === "Left") {
+    expect(outcome.left).toBeInstanceOf(Six03ProviderError);
+    expect(outcome.left.message).toContain("received 403");
+    expect(outcome.left.message).toContain("server=cloudflare");
+    expect(outcome.left.message).toContain("cf-ray=ray-3-IAD");
+    expect(outcome.left.message).toContain("cf-mitigated=challenge");
+  }
+});
+
+test("Six03 does not rotate Evomi session on HTTP 403 with Retry-After, non-403 statuses, or non-Evomi/direct transports", async () => {
+  const s0 = makeTestSession(0.1, "norot001");
+
+  let calls = 0;
+  globalThis.fetch = Object.assign(
+    async () => {
+      calls += 1;
+      return new Response("blocked", {
+        status: 403,
+        headers: {
+          "content-type": "text/html",
+          "retry-after": "60",
+          server: "cloudflare",
+          "cf-ray": "ray-ra-IAD",
+        },
+      });
+    },
+    { preconnect: original.preconnect },
+  );
+  const retryAfterOutcome = await BrowserProfiles.withSession(async () => {
+    const transport = six03ProxyTransport(EVOMI_PROXY, {
+      createSession: sessionQueue([]),
+    });
+    return Effect.runPromise(
+      Effect.either(fetchSix03Page(SIX03_CATALOG, gate, transport)),
+    );
+  }, s0);
+  expect(calls).toBe(1);
+  expect(retryAfterOutcome._tag).toBe("Left");
+  if (retryAfterOutcome._tag === "Left") {
+    expect(retryAfterOutcome.left).toBeInstanceOf(Six03ProviderError);
+    expect(retryAfterOutcome.left.message).toContain('Retry-After "60"');
+    expect(retryAfterOutcome.left.message).toContain("cf-ray=ray-ra-IAD");
+  }
+
+  for (const status of [404, 429, 500, 503]) {
+    calls = 0;
+    globalThis.fetch = Object.assign(
+      async () => {
+        calls += 1;
+        return new Response("err", {
+          status,
+          headers: { "content-type": "text/html", server: "cloudflare" },
+        });
+      },
+      { preconnect: original.preconnect },
+    );
+    const outcome = await BrowserProfiles.withSession(async () => {
+      const transport = six03ProxyTransport(EVOMI_PROXY, {
+        createSession: sessionQueue([]),
+      });
+      return Effect.runPromise(
+        Effect.either(fetchSix03Page(SIX03_CATALOG, gate, transport)),
+      );
+    }, s0);
+    expect(calls).toBe(1);
+    expect(outcome._tag).toBe("Left");
+  }
+
+  for (const transportUnderTest of [
+    DocumentTransport.nativeLazy,
+    six03ProxyTransport(undefined),
+    six03ProxyTransport(OTHER_PROXY),
+  ]) {
+    calls = 0;
+    globalThis.fetch = Object.assign(
+      async () => {
+        calls += 1;
+        return new Response("forbidden", {
+          status: 403,
+          headers: { "content-type": "text/html" },
+        });
+      },
+      { preconnect: original.preconnect },
+    );
+    const outcome = await BrowserProfiles.withSession(
+      () =>
+        Effect.runPromise(
+          Effect.either(
+            fetchSix03Page(SIX03_CATALOG, gate, transportUnderTest),
+          ),
+        ),
+      s0,
+    );
+    expect(calls).toBe(1);
+    expect(outcome._tag).toBe("Left");
+  }
+});
+
+test("Six03 redacts proxy credentials from surfaced errors", async () => {
+  const s0 = makeTestSession(0.1, "red00001");
+  const leakyTransport = {
+    lease: Effect.void,
+    open: Effect.succeed(async () => {
+      throw new Error(
+        `Proxy tunnel failed via ${IngestionProxy.withStickySession(EVOMI_PROXY, s0.sessionId)}`,
+      );
+    }),
+  };
+  const outcome = await Effect.runPromise(
+    Effect.either(fetchSix03Page(SIX03_CATALOG, gate, leakyTransport)),
+  );
+  expect(outcome._tag).toBe("Left");
+  if (outcome._tag === "Left") {
+    expect(outcome.left.message).not.toContain("secretPass");
+    expect(outcome.left.message).not.toContain("evomiuser");
+    expect(outcome.left.message).toContain("***:***@");
   }
 });

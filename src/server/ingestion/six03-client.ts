@@ -1,11 +1,23 @@
-import { Data, Effect } from "effect";
-import { BrowserProfiles } from "./browser-profiles";
+import { Data, Effect, Either } from "effect";
+import {
+  BrowserProfiles,
+  type BrowserProfile,
+  type CrawlSessionState,
+} from "./browser-profiles";
+import { IngestionProxy } from "./ingestion-proxy";
+import { ProviderChunkClock } from "./provider-chunk-clock";
 import {
   parseRetryAfterMs,
   type ProviderRequestGate,
 } from "./provider-http-client";
+import { readProviderRefusalDiagnostics } from "./provider-refusal-diagnostics";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
-import { DocumentTransport, type BrowserSessions } from "./document-transport";
+import {
+  DocumentTransport,
+  type BrowserOpenError,
+  type BrowserSessions,
+  type LazyDocumentTransport,
+} from "./document-transport";
 import {
   SIX03_CATALOG,
   SIX03_CONTACT,
@@ -24,6 +36,38 @@ export const SIX03_REQUEST_TIMEOUT_MS = 35_000;
  * cleanly as `Six03TransientFailure` instead of opaque browser errors. */
 export const SIX03_BROWSER_REQUEST_TIMEOUT_MS =
   SIX03_REQUEST_TIMEOUT_MS + 5_000;
+
+/** Bounded per-request retries when a proxied Evomi peer returns HTTP 403
+ * without a Retry-After header. */
+export const SIX03_PROXY_403_MAX_RETRIES = 2;
+
+/** Bounded per-chunk Evomi sticky session rotations across all pages. */
+export const SIX03_PROXY_403_MAX_ROTATIONS_PER_CHUNK = 4;
+
+/** Chunk work headroom kept in reserve before issuing a rotated 403 retry. */
+const SIX03_ROTATION_RESERVE_MS = 10_000;
+
+export interface Six03ProxySessionControl {
+  /** Browser profile paired with the active sticky proxy session. */
+  readonly currentProfile: () => BrowserProfile;
+  /** Whether the chunk still has remaining Evomi rotation budget. */
+  readonly canRotate: () => boolean;
+  /** Rotates to a fresh Evomi sticky session and matching browser profile for
+   * the retry and all subsequent requests in the chunk. Returns false once the
+   * chunk rotation cap is spent or if no distinct sticky session can be formed. */
+  readonly rotate: () => boolean;
+  /** Redacts active proxy URL credentials from an error before surfacing it. */
+  readonly redactError: (cause: unknown) => unknown;
+}
+
+export interface Six03LazyDocumentTransport extends LazyDocumentTransport {
+  readonly proxySession?: Six03ProxySessionControl;
+}
+
+export interface Six03ProxyTransportOptions {
+  readonly maxChunkRotations?: number;
+  readonly createSession?: () => CrawlSessionState;
+}
 
 export class Six03ProviderError extends Data.TaggedError("Six03ProviderError")<{
   operation: string;
@@ -57,13 +101,43 @@ class Six03ServerStatus extends Error {}
 
 class Six03RateLimited extends Error {
   readonly retryAfterMs: number;
-  constructor(retryAfter: string | null) {
+  constructor(retryAfter: string | null, diagnostics: string) {
     const retryAfterMs = parseRetryAfterMs(retryAfter, Date.now());
     super(
       "Expected complete unredirected Six03 HTTP200 text/html, received 429" +
-        (retryAfter === null ? "" : ` (Retry-After ${JSON.stringify(retryAfter)})`),
+        (retryAfter === null
+          ? ""
+          : ` (Retry-After ${JSON.stringify(retryAfter)})`) +
+        diagnostics,
     );
     this.retryAfterMs = retryAfterMs;
+  }
+}
+
+class Six03HttpStatusError extends Error {
+  readonly status: number;
+  readonly redirected: boolean;
+  readonly hasRetryAfter: boolean;
+
+  constructor(
+    status: number,
+    redirected: boolean,
+    retryAfter: string | null,
+    diagnostics: string,
+  ) {
+    const trimmedRetryAfter = retryAfter?.trim() ?? "";
+    super(
+      "Expected complete unredirected Six03 HTTP200 text/html, received " +
+        status +
+        (trimmedRetryAfter.length === 0
+          ? ""
+          : ` (Retry-After ${JSON.stringify(trimmedRetryAfter)})`) +
+        diagnostics,
+    );
+    this.name = "Six03HttpStatusError";
+    this.status = status;
+    this.redirected = redirected;
+    this.hasRetryAfter = trimmedRetryAfter.length > 0;
   }
 }
 
@@ -78,14 +152,31 @@ function isTransientCause(cause: unknown): boolean {
   );
 }
 
+function isSix03Rotatable403(error: unknown): error is Six03ProviderError {
+  return (
+    error instanceof Six03ProviderError &&
+    error.cause instanceof Six03HttpStatusError &&
+    error.cause.status === 403 &&
+    !error.cause.redirected &&
+    !error.cause.hasRetryAfter
+  );
+}
+
+function isLazyTransport(
+  transport: DocumentTransport | Six03LazyDocumentTransport,
+): transport is Six03LazyDocumentTransport {
+  return typeof transport !== "function";
+}
+
 async function readSix03Document(
   url: string,
   signal: AbortSignal,
   transport: DocumentTransport,
+  profile: BrowserProfile,
 ): Promise<string> {
   const response = await transport(url, {
     signal,
-    headers: BrowserProfiles.documentHeaders(BrowserProfiles.current(), {
+    headers: BrowserProfiles.documentHeaders(profile, {
       referer: SIX03_CATALOG,
       fetchSite: "same-origin",
     }),
@@ -101,23 +192,30 @@ async function readSix03Document(
       ?.trim()
       .toLowerCase() !== "text/html"
   ) {
+    const { diagnostics, cancelError } = await readProviderRefusalDiagnostics(
+      response,
+      signal,
+    );
+    const safeDiagnostics = IngestionProxy.redact(diagnostics);
+    const retryAfter = response.headers.get("retry-after");
     const refusal =
       response.status >= 500
         ? new Six03ServerStatus(
             "Expected complete unredirected Six03 HTTP200 text/html, received " +
-              response.status,
+              response.status +
+              safeDiagnostics,
           )
         : response.status === 429
-          ? new Six03RateLimited(response.headers.get("retry-after"))
-          : new Error(
-              "Expected complete unredirected Six03 HTTP200 text/html, received " +
-                response.status,
+          ? new Six03RateLimited(retryAfter, safeDiagnostics)
+          : new Six03HttpStatusError(
+              response.status,
+              response.redirected,
+              retryAfter,
+              safeDiagnostics,
             );
-    try {
-      if (response.body) await response.body.cancel();
-    } catch (cleanup) {
+    if (cancelError !== null) {
       throw new AggregateError(
-        [refusal, cleanup],
+        [refusal, cancelError],
         refusal.message +
           "; cancelling its unread response body also failed. Inspect both failures before resuming.",
       );
@@ -135,65 +233,201 @@ async function readSix03Document(
 export function fetchSix03Page(
   url: string,
   gate: ProviderRequestGate,
-  transport: DocumentTransport = DocumentTransport.native,
+  transport?: DocumentTransport,
+  timeoutMs?: number,
+): Effect.Effect<string, Six03ProviderError | Six03TransientFailure>;
+export function fetchSix03Page(
+  url: string,
+  gate: ProviderRequestGate,
+  transport: Six03LazyDocumentTransport,
+  timeoutMs?: number,
+): Effect.Effect<
+  string,
+  Six03ProviderError | Six03TransientFailure | BrowserOpenError
+>;
+export function fetchSix03Page(
+  url: string,
+  gate: ProviderRequestGate,
+  transport:
+    | DocumentTransport
+    | Six03LazyDocumentTransport = DocumentTransport.native,
   timeoutMs = SIX03_REQUEST_TIMEOUT_MS,
-) {
-  return gate(
-    Effect.suspend(() => {
-      if (![SIX03_CATALOG, SIX03_CONTACT].includes(url) && !six03DonorPath(url))
-        return Effect.fail(
-          new Error("Destination is outside the finite Six03 browse graph"),
-        );
-      const lifetime = new AbortController();
-      const deadline = AbortSignal.timeout(timeoutMs);
-      let pending: Promise<string> | null = null;
-      return Effect.tryPromise({
-        try: (interruption) => {
-          pending = readSix03Document(
-            url,
-            AbortSignal.any([lifetime.signal, interruption, deadline]),
-            transport,
-          );
-          return pending;
-        },
-        catch: (cause) => cause,
-      }).pipe(
-        Effect.ensuring(
-          Effect.promise(async () => {
-            lifetime.abort();
-            // The request effect owns its failure. Cleanup awaits transport/body
-            // release on interruption without replacing that original failure.
-            if (pending)
-              await pending.then(
-                () => undefined,
-                () => undefined,
+): Effect.Effect<
+  string,
+  Six03ProviderError | Six03TransientFailure | BrowserOpenError
+> {
+  const openTransport: Effect.Effect<DocumentTransport, BrowserOpenError> =
+    isLazyTransport(transport) ? transport.open : Effect.succeed(transport);
+  const proxySession = isLazyTransport(transport)
+    ? transport.proxySession
+    : undefined;
+
+  const singleAttempt = openTransport.pipe(
+    Effect.flatMap((documents) =>
+      gate(
+        Effect.suspend(() => {
+          if (
+            ![SIX03_CATALOG, SIX03_CONTACT].includes(url) &&
+            !six03DonorPath(url)
+          )
+            return Effect.fail(
+              new Error("Destination is outside the finite Six03 browse graph"),
+            );
+          const profile =
+            proxySession?.currentProfile() ?? BrowserProfiles.current();
+          const lifetime = new AbortController();
+          const deadline = AbortSignal.timeout(timeoutMs);
+          let pending: Promise<string> | null = null;
+          return Effect.tryPromise({
+            try: (interruption) => {
+              pending = readSix03Document(
+                url,
+                AbortSignal.any([lifetime.signal, interruption, deadline]),
+                documents,
+                profile,
               );
-          }),
-        ),
-        Effect.timeoutFail({
-          duration: timeoutMs,
-          onTimeout: () =>
-            new Six03TimeoutError(
-              `Combined request/body deadline exceeded ${Math.round(timeoutMs / 1000)} seconds`,
+              return pending;
+            },
+            catch: (cause) => cause,
+          }).pipe(
+            Effect.ensuring(
+              Effect.promise(async () => {
+                lifetime.abort();
+                // The request effect owns its failure. Cleanup awaits transport/body
+                // release on interruption without replacing that original failure.
+                if (pending)
+                  await pending.then(
+                    () => undefined,
+                    () => undefined,
+                  );
+              }),
             ),
+            Effect.timeoutFail({
+              duration: timeoutMs,
+              onTimeout: () =>
+                new Six03TimeoutError(
+                  `Combined request/body deadline exceeded ${Math.round(timeoutMs / 1000)} seconds`,
+                ),
+            }),
+          );
         }),
-      );
-    }),
-  ).pipe(
-    Effect.mapError((cause) =>
-      isTransientCause(cause)
-        ? new Six03TransientFailure({
-            url,
-            cause,
-            rateLimited:
-              cause instanceof Six03RateLimited
-                ? { retryAfterMs: cause.retryAfterMs }
-                : null,
-          })
-        : new Six03ProviderError({ operation: url, cause }),
+      ).pipe(
+        Effect.mapError((cause) => {
+          const redacted = proxySession
+            ? proxySession.redactError(cause)
+            : IngestionProxy.redactError(cause);
+          return isTransientCause(cause)
+            ? new Six03TransientFailure({
+                url,
+                cause: redacted,
+                rateLimited:
+                  cause instanceof Six03RateLimited
+                    ? { retryAfterMs: cause.retryAfterMs }
+                    : null,
+              })
+            : new Six03ProviderError({ operation: url, cause: redacted });
+        }),
+      ),
     ),
   );
+
+  if (!proxySession) return singleAttempt;
+
+  return Effect.gen(function* () {
+    for (let retry = 0; ; retry++) {
+      const outcome = yield* Effect.either(singleAttempt);
+      if (Either.isRight(outcome)) return outcome.right;
+      const error = outcome.left;
+      if (
+        !isSix03Rotatable403(error) ||
+        retry >= SIX03_PROXY_403_MAX_RETRIES ||
+        !proxySession.canRotate()
+      ) {
+        return yield* Effect.fail(error);
+      }
+      if (
+        !(yield* ProviderChunkClock.workFits(
+          timeoutMs + SIX03_ROTATION_RESERVE_MS,
+        ))
+      ) {
+        return yield* Effect.fail(
+          new Six03TransientFailure({
+            url,
+            cause: error.cause,
+            rateLimited: null,
+          }),
+        );
+      }
+      if (!proxySession.rotate()) {
+        return yield* Effect.fail(error);
+      }
+      yield* Effect.logWarning(
+        `Six03 ${url} returned HTTP 403 via sticky proxy; rotated Evomi session (retry ${retry + 1}/${SIX03_PROXY_403_MAX_RETRIES}).`,
+      );
+    }
+  });
 }
+
+/** Opt-in residential HTTP proxy transport for Six03 pinned to the chunk's
+ * sticky session. For Evomi residential proxies, exposes bounded sticky-session
+ * and browser profile rotation on HTTP 403 without Retry-After while keeping
+ * subsequent requests in the chunk on the rotated session. Non-Evomi and direct
+ * transports stay fail-closed. */
+export const six03ProxyTransport = (
+  proxyUrl?: string,
+  options: Six03ProxyTransportOptions = {},
+): Six03LazyDocumentTransport => {
+  const trimmedBase = proxyUrl?.trim() || undefined;
+  if (!trimmedBase || !IngestionProxy.isEvomiProxy(trimmedBase)) {
+    return DocumentTransport.proxiedLazy(trimmedBase);
+  }
+  const maxChunkRotations = Math.max(
+    0,
+    options.maxChunkRotations ?? SIX03_PROXY_403_MAX_ROTATIONS_PER_CHUNK,
+  );
+  const createSession = options.createSession ?? BrowserProfiles.createSession;
+  let sessionId = BrowserProfiles.currentSessionId();
+  let profile = BrowserProfiles.current();
+  let activeProxyUrl = IngestionProxy.withStickySession(trimmedBase, sessionId);
+  let activeTransport = DocumentTransport.proxied(activeProxyUrl);
+  let rotationsUsed = 0;
+
+  const proxySession: Six03ProxySessionControl = {
+    currentProfile: () => profile,
+    canRotate: () => rotationsUsed < maxChunkRotations,
+    rotate: () => {
+      if (rotationsUsed >= maxChunkRotations) return false;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const candidate = createSession();
+        const candidateUrl = IngestionProxy.withStickySession(
+          trimmedBase,
+          candidate.sessionId,
+        );
+        if (
+          candidate.sessionId !== sessionId &&
+          candidateUrl !== undefined &&
+          candidateUrl !== activeProxyUrl
+        ) {
+          rotationsUsed += 1;
+          sessionId = candidate.sessionId;
+          profile = candidate.profile;
+          activeProxyUrl = candidateUrl;
+          activeTransport = DocumentTransport.proxied(activeProxyUrl);
+          return true;
+        }
+      }
+      return false;
+    },
+    redactError: (cause) =>
+      IngestionProxy.redactError(cause, activeProxyUrl ?? trimmedBase),
+  };
+
+  return {
+    lease: Effect.void,
+    open: Effect.sync(() => activeTransport),
+    proxySession,
+  };
+};
 
 /** Cloudflare refuses native requests from Vercel, so a browser session
  * navigates once and reads later documents by same-origin fetch. */
