@@ -106,10 +106,6 @@ export function alliedSnapshot(
     observedVins: [...observedVins].sort(),
     accounting,
     conflicts,
-    quarantinedRecordIndices: [...quarantine].sort(
-      (left, right) => left - right,
-    ),
-    assessments,
   };
 }
 export type AlliedSnapshot = ReturnType<typeof alliedSnapshot>;

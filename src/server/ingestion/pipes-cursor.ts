@@ -41,7 +41,7 @@ export const PIPES_MAX_RUN_BYTES = 32 * 1024 * 1024;
  * many times per run, so a source that keeps changing still fails. */
 export const PIPES_MAX_RESTARTS = 2;
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
-export const PipesRawReceiptSchema = z
+const PipesRawReceiptSchema = z
   .object({
     raw: z.string().max(PIPES_MAX_RESPONSE_BYTES),
     bodyHash: hash,
@@ -58,7 +58,6 @@ const nativePage = z
     bytes: z.number().int().positive().max(PIPES_MAX_RESPONSE_BYTES),
   })
   .strict();
-export type PipesNativePage = z.infer<typeof nativePage>;
 const closingPage = z
   .object({
     hash,
@@ -66,7 +65,7 @@ const closingPage = z
     bytes: z.number().int().positive().max(PIPES_MAX_RESPONSE_BYTES),
   })
   .strict();
-export const PIPES_CURSOR_SCOPE = pipesHash({
+const PIPES_CURSOR_SCOPE = pipesHash({
   version: 1,
   yard: PIPES_YARD,
   inventory: PIPES_INVENTORY_URL,
@@ -142,7 +141,7 @@ function verifyRaw(receipt: PipesRawReceipt) {
       "Pipes checkpoint raw response bytes or fingerprint changed",
     );
 }
-export function pipesContextValue(index: number, raw: string): unknown {
+function pipesContextValue(index: number, raw: string): unknown {
   switch (index) {
     case 0:
       return parsePipesOwner(raw);
@@ -257,8 +256,6 @@ export function inspectPipesCursor(state: Omit<State, "checksum">) {
   const nativeByStock = new Map(
     rows.flatMap((row) => (row.stock ? [[row.stock, row] as const] : [])),
   );
-  let rawApiRows = 0,
-    repeats = 0;
   for (const [index, receipt] of state.queries.entries()) {
     verifyRaw(receipt);
     const pair = pairs[index];
@@ -267,7 +264,6 @@ export function inspectPipesCursor(state: Omit<State, "checksum">) {
         "Pipes checkpoint query receipt is outside its complete literal directory",
       );
     for (const record of parsePipesSearch(receipt.raw, pair)) {
-      rawApiRows++;
       const native = nativeByStock.get(record.stock);
       if (
         native?.year !== undefined &&
@@ -285,7 +281,6 @@ export function inspectPipesCursor(state: Omit<State, "checksum">) {
             "Pipes repeated identity stock changed its stable whole record " +
               record.stock,
           );
-        repeats++;
         continue;
       }
       const vin =
@@ -416,15 +411,10 @@ export function inspectPipesCursor(state: Omit<State, "checksum">) {
   }
   return {
     makes,
-    rows,
     pairs,
-    records,
-    rawApiRows,
-    repeats,
     requests,
     bytes,
     classified,
-    contextHash: pipesHash(opening.values),
   };
 }
 export const PipesCursorSchema = rawCursor.superRefine((state, context) => {

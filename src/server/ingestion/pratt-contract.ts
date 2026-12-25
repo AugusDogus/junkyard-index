@@ -30,7 +30,6 @@ export const PrattContractSchema = z
 export type PrattContract = z.infer<typeof PrattContractSchema>;
 export type PrattYard = Omit<Yard, "source"> & { source: "pratt" };
 export const PrattContract = {
-  schema: PrattContractSchema,
   parse(input: unknown) {
     return PrattResult.boundary("qualification contract", () =>
       PrattContractSchema.parse(input),
