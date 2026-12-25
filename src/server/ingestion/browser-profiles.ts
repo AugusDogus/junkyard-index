@@ -363,13 +363,11 @@ function withSession<T>(
 
 export const BrowserProfiles = {
   generate,
-  generateSessionId,
   createSession,
   documentHeaders,
   apiHeaders,
   isValidUserAgent,
   withSession,
-  currentSession,
   current,
   currentSessionId,
 } as const;

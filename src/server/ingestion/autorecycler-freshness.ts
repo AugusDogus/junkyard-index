@@ -10,7 +10,6 @@ import { inventoryVin } from "./inventory-vin";
 import { parseAutorecyclerNameText } from "./autorecycler-transform";
 
 export const AUTORECYCLER_FRESHNESS_MS = 60 * 24 * 60 * 60 * 1_000;
-export type { AutorecyclerFreshness } from "./autorecycler-freshness-state";
 import type { AutorecyclerFreshness } from "./autorecycler-freshness-state";
 
 export function isFreshAutorecyclerDate(date: number, asOf: number): boolean {

@@ -189,7 +189,6 @@ export function parseChesterfieldForm(
     makes: makes.entries,
     models: models.entries,
     selectedMake: makes.selected,
-    selectedModel: models.selected,
     lower,
     upper,
     token,
@@ -278,7 +277,7 @@ export function parseChesterfieldInventory(
       )
         throw new Error("Unexpected Chesterfield donor cells");
       const [
-        photoCell,
+        ,
         yard,
         make,
         model,
@@ -289,7 +288,6 @@ export function parseChesterfieldInventory(
         position,
         arrivalDate,
       ] = cells.map(text);
-      void photoCell;
       const buttons = [...(cells[0] ?? "").matchAll(/<button\b[^>]*>/gi)];
       if (buttons.length > 1)
         throw new Error("Ambiguous Chesterfield photo identity");
