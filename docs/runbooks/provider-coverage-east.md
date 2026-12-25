@@ -83,7 +83,7 @@ the expanded registry. No database or publication workflow is used.
 
 Ario's public directory and 13 unfiltered rank windows were examined for the
 following six leads. Every nonempty feed was fully enumerated to its advertised
-bound. `east/discovery.json.gz` retains the directory records and response data.
+bound.
 This screen costs 18 requests: two discovery reads, one directory read, the
 initial grouped window, two repeated discovery reads for the follow-up session,
 and twelve remaining grouped windows. It does not change the allowlist.
