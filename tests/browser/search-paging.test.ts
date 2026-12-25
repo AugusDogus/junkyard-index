@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
-import { closePage } from "./browser-page";
-import { requestLog, open, useSearchShell } from "./search-shell-page";
+import { closePage, createPage } from "./browser-page";
+import {
+  browser,
+  stylesheet,
+  requestLog,
+  open,
+  useSearchShell,
+} from "./search-shell-page";
 
 useSearchShell();
 

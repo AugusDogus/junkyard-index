@@ -49,7 +49,10 @@ export async function analyticsEvents(page: Page, event: string) {
     )
     .filter((entry) => entry.event === event);
 }
-let browser: Browser;
+// Set by useSearchShell before each file's tests run.
+export let browser: Browser;
+export let script: string;
+export let stylesheet: string;
 // Workers that run several of these files share one bundle and stylesheet.
 let assets: Promise<[script: string, stylesheet: string]> | undefined;
 const loadAssets = () =>
@@ -70,7 +73,7 @@ const loadAssets = () =>
 /** Launches the browser for the calling test file and closes it afterwards. */
 export function useSearchShell() {
   beforeAll(async () => {
-    await loadAssets();
+    [script, stylesheet] = await loadAssets();
     browser = await launchBrowser();
   }, 60_000);
 
@@ -90,7 +93,6 @@ export async function open(
     touch?: boolean;
   } = {},
 ) {
-  const [script, stylesheet] = await loadAssets();
   const page = await createPage(browser, {
     viewport: { width, height },
     hasTouch: options.touch,

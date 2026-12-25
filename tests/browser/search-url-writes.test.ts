@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { closePage } from "./browser-page";
 import {
+  requestLog,
   open,
   searchCallsDuring,
   phoenixZip,
