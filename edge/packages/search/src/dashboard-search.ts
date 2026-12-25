@@ -21,6 +21,45 @@ export function searchGuest(
   return searchDashboard(params, now, { tier: "free", hiddenSources });
 }
 
+/** The quoted, excluded, alternative and field terms that vehicleSelection does not cover. */
+export function keywordClauses(
+  sql: SqlClient.SqlClient,
+  keywords: Effect.Success<ReturnType<typeof dashboardQuery>>["keywords"],
+) {
+  const clauses = keywords.fields.map((clause) =>
+    sql.or(clause.map((condition) => expressionFilter(sql, condition))),
+  );
+
+  for (const term of keywords.exact) {
+    const fields = phraseFields(sql);
+
+    const phrase = sql`EXISTS (SELECT FROM unnest(${fields}) field
+        WHERE to_tsvector('simple',field) @@ phraseto_tsquery('simple',${term.value}))`;
+
+    // The index narrows positive phrases. Field boundaries and word positions
+    // stay authoritative in the exact check. An excluded phrase can match
+    // most of the inventory, so it retains the direct field test.
+    clauses.push(
+      term.excluded
+        ? sql`NOT ${phrase}`
+        : sql`(search.phrase_document(${fields}) @@ plainto_tsquery('simple',${term.value}) AND ${phrase})`,
+    );
+  }
+
+  for (const alternatives of keywords.alternatives)
+    clauses.push(
+      sql.or(
+        alternatives.map((term) => {
+          const exact = sql`search_tokens @> ARRAY[${term.value.toLowerCase()}]::text[]`;
+
+          return term.excluded ? sql`NOT (${exact})` : exact;
+        }),
+      ),
+    );
+
+  return clauses;
+}
+
 export function searchDashboard(params: URLSearchParams, now: number, access: BuyerAccess) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -49,10 +88,7 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
       access.hiddenSources,
     );
 
-    const clauses = [];
-
-    for (const clause of query.keywords.fields)
-      clauses.push(sql.or(clause.map((condition) => expressionFilter(sql, condition))));
+    const clauses = keywordClauses(sql, query.keywords);
 
     if (query.makes.length)
       clauses.push(
@@ -60,33 +96,6 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
       );
 
     if (query.colors.length) clauses.push(sql`lower(color) IN ${sql.in(query.colors)}`);
-
-    for (const term of query.keywords.exact) {
-      const fields = phraseFields(sql);
-
-      const phrase = sql`EXISTS (SELECT FROM unnest(${fields}) field
-        WHERE to_tsvector('simple',field) @@ phraseto_tsquery('simple',${term.value}))`;
-
-      // The index narrows positive phrases. Field boundaries and word positions
-      // stay authoritative in the exact check. An excluded phrase can match
-      // most of the inventory, so it retains the direct field test.
-      clauses.push(
-        term.excluded
-          ? sql`NOT ${phrase}`
-          : sql`(search.phrase_document(${fields}) @@ plainto_tsquery('simple',${term.value}) AND ${phrase})`,
-      );
-    }
-
-    for (const alternatives of query.keywords.alternatives)
-      clauses.push(
-        sql.or(
-          alternatives.map((term) => {
-            const exact = sql`search_tokens @> ARRAY[${term.value.toLowerCase()}]::text[]`;
-
-            return term.excluded ? sql`NOT (${exact})` : exact;
-          }),
-        ),
-      );
 
     if (query.upperArrival !== null) clauses.push(sql`arrival_ts <= ${query.upperArrival}`);
 
