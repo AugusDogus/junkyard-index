@@ -3171,25 +3171,47 @@ const databaseFailures = {
 
 type DatabaseFailure = keyof typeof databaseFailures;
 
-/** One Aero day whose crawl is a single finished chunk of `count` cars, over a
- * database that drops its connection where a test asks. */
-const setupPublishFailures = Effect.fnUntraced(function* (count = 1000) {
+/** One day whose crawl is a single finished chunk of `count` cars, over a database
+ * and a checkpoint store that fail where a test asks. With `firstChunk`, that many
+ * cars are saved by an earlier pass, in a crawl order that is not VIN order. */
+const setupPublishFailures = Effect.fnUntraced(function* (
+  count = 1000,
+  options: {
+    readonly source?: "aero" | "urgiis";
+    readonly firstChunk?: number;
+    readonly partSize?: number;
+  } = {},
+) {
+  const { source = "aero", firstChunk, partSize } = options;
   yield* setupSchema;
   const sql = yield* SqlClient.SqlClient;
   const { pglite } = yield* PgliteClient.PgliteClient;
   const day = new Date().toISOString().slice(0, 10);
-  const yard = makeYard("aero", "chicago", "Aero Auto Parts");
+  const yard = makeYard(source, source === "aero" ? "chicago" : "higgins", "Yard");
   const listedAt = new Date().toISOString();
+  const firstIndex = firstChunk === undefined ? 0 : 300;
 
   const vehicles = Array.from({ length: count }, (_, i) =>
-    makeVehicle("aero", yard.code, i, listedAt),
+    makeVehicle(source, yard.code, (i + firstIndex) % count, listedAt),
   );
 
   const objects = new Map<string, string>();
+  let failedPut: string | null = null;
+  let loads = 0;
+  let failedLoad: number | null = null;
 
   // The real R2 format, so a resumed census has the digests its plan was sealed with.
   const bucket: HandoffBucket = {
-    put: (key, value) => Effect.sync(() => objects.set(key, value)),
+    put: (key, value) =>
+      Effect.suspend(() => {
+        if (failedPut !== null && key.endsWith(failedPut)) {
+          failedPut = null;
+
+          return Effect.fail(new Error("R2 put failed"));
+        }
+
+        return Effect.sync(() => objects.set(key, value));
+      }),
     get: (key) =>
       Effect.sync(() => {
         const text = objects.get(key);
@@ -3198,7 +3220,7 @@ const setupPublishFailures = Effect.fnUntraced(function* (count = 1000) {
       }),
   };
 
-  const readCheckpoint = readProgressCheckpoint(bucket, day, "aero").pipe(Effect.orDie);
+  const readCheckpoint = readProgressCheckpoint(bucket, day, source).pipe(Effect.orDie);
   const cursors: TerminalCursorRecord[] = [];
   const handoffs: HandoffSnapshot[] = [];
   const terminalFailures: TerminalSourceFailure[] = [];
@@ -3233,38 +3255,59 @@ const setupPublishFailures = Effect.fnUntraced(function* (count = 1000) {
     handoffs,
     terminalFailures,
     crawls: () => crawls,
+    objects,
+    /** Fails the next put of the checkpoint object whose key ends this way. */
+    failPut: (suffix: string) => {
+      failedPut = suffix;
+    },
+    /** Fails the nth checkpoint read from now, which the Worker reports as no checkpoint. */
+    failLoad: (nth: number) => {
+      failedLoad = loads + nth;
+    },
     failAt: (at: DatabaseFailure, times = 1) => {
       failure = { at, left: times };
     },
     run: (runId: string, deadlineMs?: number) => {
       const params: Parameters<typeof runSourceDailyIngestion>[0] = {
-        source: "aero",
+        source,
         day,
         runId,
         runner: {
-          runChunk: () => {
+          runChunk: (request) => {
             crawls += 1;
+            const first = firstChunk !== undefined && request.cursor === undefined;
+            const cars = first ? vehicles.slice(0, firstChunk) : vehicles.slice(firstChunk ?? 0);
 
-            return Effect.succeed({
-              source: "aero",
-              status: "complete",
-              terminal: true,
-              cursor: { page: 1 },
+            const chunk = {
+              source,
+              cursor: { page: first ? 0 : 1 },
               pagesProcessed: 1,
-              raw: count,
-              processed: count,
+              raw: cars.length,
+              processed: cars.length,
               rejected: 0,
               duplicateVehicles: 0,
-              vehicles,
+              vehicles: cars,
               yards: [yard],
-              observedVins: vehicles.map((v) => ({ vin: v.vin, locationCode: yard.code })),
+              observedVins: cars.map((v) => ({ vin: v.vin, locationCode: yard.code })),
               errors: [],
-            });
+            };
+
+            return Effect.succeed(
+              first
+                ? { ...chunk, status: "paused" as const, terminal: false, retryAfterMs: 1000 }
+                : { ...chunk, status: "complete" as const, terminal: true },
+            );
           },
         },
         progressStore: {
-          load: () => readCheckpoint,
-          save: (cp) => storeProgressCheckpoint(bucket, cp).pipe(Effect.orDie),
+          load: () =>
+            Effect.suspend(() => {
+              loads += 1;
+
+              return loads === failedLoad ? Effect.succeed(null) : readCheckpoint;
+            }),
+          // The Worker carries on after a failed save.
+          save: (cp) => storeProgressCheckpoint(bucket, cp, partSize).pipe(Effect.ignore),
           clear: (d, s) => clearProgressCheckpoint(bucket, d, s).pipe(Effect.orDie),
         },
         onTerminalCursor: (record) => Effect.sync(() => void cursors.push(record)),
@@ -3278,18 +3321,18 @@ const setupPublishFailures = Effect.fnUntraced(function* (count = 1000) {
     dueAfter: Effect.fnUntraced(function* (ms: number) {
       yield* sql`UPDATE inventory.ingestion_source_day
         SET last_started_at = last_started_at - ${ms}, last_completed_at = last_completed_at - ${ms}
-        WHERE source = 'aero' AND day = ${day}::date`;
+        WHERE source = ${source} AND day = ${day}::date`;
 
       return (
         dueSources({
           days: yield* listSourceDays(day),
-          enabledSources: ["aero"],
+          enabledSources: [source],
           pausedSources: new Set(),
           nowMs: Date.now(),
         }).length === 1
       );
     }),
-    row: Effect.map(listSourceDays(day), (days) => days.find((row) => row.source === "aero")),
+    row: Effect.map(listSourceDays(day), (days) => days.find((row) => row.source === source)),
     published: Effect.gen(function* () {
       const [counts] = yield* sql<{ receipts: number; publications: number; vehicles: number }>`
         SELECT (SELECT count(*)::integer FROM inventory.source_census WHERE receipt IS NOT NULL) AS receipts,
@@ -3435,3 +3478,26 @@ test("a census conflict found while retrying a failed publish is still rejected"
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
+
+for (const put of ["part-0.json", "part-1.json", "aero.json"]) {
+  test(`a finished crawl whose checkpoint save fails at ${put} still publishes every car`, async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const aero = yield* setupPublishFailures(1500, { firstChunk: 1400, partSize: 1000 });
+
+        expect((yield* aero.run("first")).status).toBe("held");
+        expect((yield* aero.checkpoint)?.vehicles).toHaveLength(1400);
+        expect(yield* aero.dueAfter(60_000)).toBe(true);
+
+        aero.failAt("open");
+        aero.failPut(put);
+        expect((yield* aero.run("second")).status).toBe("held");
+        expect(yield* aero.dueAfter(60_000)).toBe(true);
+
+        const third = yield* aero.run("third");
+        expect(third).toMatchObject({ status: "published", accepted: 1500 });
+        expect(yield* aero.published).toEqual({ receipts: 1, publications: 1, vehicles: 1500 });
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+  }, 30_000);
+}
