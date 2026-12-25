@@ -265,16 +265,6 @@ export const YardInventory = {
     return `No new vehicles on the yard's list since ${InventoryFormat.date(lastArrivalAt)}`;
   },
 
-  /** How many of `vehicles` are new, as `isNew` counts them. */
-  newCount(
-    vehicles: readonly Pick<YardVehicle, "addedAt" | "addedBy">[],
-    referenceTime: string | null,
-  ): number {
-    return vehicles.filter((vehicle) =>
-      YardInventory.isNew(vehicle, referenceTime),
-    ).length;
-  },
-
   /**
    * Whether "new this week" means anything for a yard. A yard we just
    * started tracking, with no set dates of its own, has every vehicle first
@@ -467,8 +457,6 @@ export const YardInventory = {
     );
   },
 
-  pageCount,
-
   /** Where page `page` of `total` vehicles starts, or null past the last. */
   pageRange(total: number, page: number): YardPageRange | null {
     const count = pageCount(total);
@@ -491,11 +479,6 @@ export const YardInventory = {
         ),
       }
     );
-  },
-
-  /** How many slices hold `total` vehicles. */
-  sliceCount(total: number): number {
-    return Math.ceil(total / YARD_SLICE_SIZE);
   },
 
   /** Slice `index` of a list of vehicles. */

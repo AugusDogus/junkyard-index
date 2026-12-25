@@ -1,6 +1,5 @@
 import { AlgoliaDeployment } from "~/lib/algolia-deployment";
 
-// Algolia
 // next.config.js inlines NEXT_PUBLIC_VERCEL_ENV for the browser; the server
 // also reads VERCEL_ENV, so both name the same indices.
 const ALGOLIA_DEPLOYMENT = AlgoliaDeployment.parse(
@@ -28,7 +27,6 @@ export type AlgoliaSearchIndexName =
 
 export const ALGOLIA_NEWEST_INDEX_NAME = ALGOLIA_REPLICA_INDEX_NAMES[3];
 
-// Search configuration
 export const SEARCH_CONFIG = {
   // Typing searches once the person pauses this long (Enter searches at
   // once). Each committed keystroke burst costs Algolia quota.
@@ -37,7 +35,6 @@ export const SEARCH_CONFIG = {
   FREE_VISIBLE_RESULTS_LIMIT: 24,
 } as const;
 
-// API endpoints
 export const API_ENDPOINTS = {
   PYP_BASE: "https://www.pyp.com",
   PYP_LOCATIONS_API: "/api/locations",
@@ -45,21 +42,13 @@ export const API_ENDPOINTS = {
   PULLAPART_WEB: "https://www.pullapart.com",
   UPULLANDPAY_WEB: "https://www.upullandpay.com",
   PULLAPART_INVENTORY_BASE: "https://inventoryservice.pullapart.com",
-  PULLAPART_ENTERPRISE_BASE: "https://enterpriseservice.pullapart.com",
   PULLAPART_EXTERNAL_INTERCHANGE_BASE:
     "https://externalinterchangeservice.pullapart.com",
   ROW52_BASE: "https://api.row52.com",
   ROW52_WEB: "https://row52.com",
   ROW52_VEHICLES: "/odata/Vehicles",
-  ROW52_MAKES: "/odata/Makes",
-  ROW52_MODELS: "/odata/Models",
   ROW52_LOCATIONS: "/odata/Locations",
   ROW52_LOCATION_SEARCH:
     "/odata/Locations/Row52.Search(postalCode='null', distance=0)",
   ROW52_CDN: "https://cdn.row52.com",
-} as const;
-
-// Error messages
-export const ERROR_MESSAGES = {
-  SEARCH_FAILED: "Search failed. Please try again.",
 } as const;
