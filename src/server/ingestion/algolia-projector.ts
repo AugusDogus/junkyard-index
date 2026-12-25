@@ -9,10 +9,7 @@ import {
   type InPlaceRebuildContext,
   type InPlaceStage,
 } from "./algolia-inplace-rebuild";
-import {
-  mapDbVehicleToCanonical,
-  partitionVehicleChanges,
-} from "./algolia-projector-helpers";
+import { partitionVehicleChanges } from "./algolia-projector-helpers";
 import {
   RecordCapacity,
   type RecordCapacityListing,
@@ -38,8 +35,6 @@ import {
 } from "./algolia-rebuild-index";
 import { runIngestionEffect } from "./runtime";
 import { syncToAlgoliaEffect } from "./sync-algolia";
-
-export { mapDbVehicleToCanonical, partitionVehicleChanges };
 
 const DURABLE_PROJECTOR_BATCH_SIZE = 500;
 
