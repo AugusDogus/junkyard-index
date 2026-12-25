@@ -4,7 +4,6 @@ import { kodakSnapshot, validateKodakSnapshot } from "./kodak-snapshot";
 import { transformKodakRecord } from "./kodak-transform";
 
 const donor = (index = 0): KodakRecord => ({
-  item: `MENU_SECTION0_ITEM${index}`,
   title: "2023 NISSAN ALTIMA",
   fields: {
     VIN: "1N4BL4DV0PN" + String(index).padStart(6, "0"),
@@ -12,17 +11,15 @@ const donor = (index = 0): KodakRecord => ({
     Engine: "2.5L",
   },
   photo: null,
-  printedIdentifier: null,
 });
 const donors = (count = 30) =>
   Array.from({ length: count }, (_, index) => donor(index));
 
-test("native title drives YMM, without decoding VIN or interpreting printed numbers", () => {
+test("native title drives YMM, without decoding VIN", () => {
   const record = {
     ...donor(),
     title: "2016 DODGE Dart",
     fields: { VIN: "2C3CDXBGXCH111888", Color: "Black/Silver", Engine: "3.6L" },
-    printedIdentifier: "#250020",
   };
   expect(transformKodakRecord(record)).toMatchObject({
     status: "available",
