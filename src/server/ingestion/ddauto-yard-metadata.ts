@@ -5,7 +5,7 @@ import {
   stripInventoryRawText,
 } from "./inventory-html";
 
-export const DDAUTO_ORIGIN = "https://www.ddautoandsalvage.com";
+const DDAUTO_ORIGIN = "https://www.ddautoandsalvage.com";
 export const DDAUTO_OWNER_URL = DDAUTO_ORIGIN + "/self-service-parts-yard";
 export const DDAUTO_APP_ORIGIN = "https://dd-auto-parts-cars.glide.page";
 export const DDAUTO_INVENTORY_URL = DDAUTO_APP_ORIGIN + "/dl/17171d";
