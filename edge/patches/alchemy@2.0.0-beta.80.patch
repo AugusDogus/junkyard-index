@@ -3539,3 +3539,37 @@ diff --git a/src/Cloudflare/Workers/WorkerProvider.ts b/src/Cloudflare/Workers/W
            versionId = created.id ?? undefined;
            if (versionId === undefined) {
              return yield* Effect.fail(
+diff --git a/lib/Cloudflare/Containers/ContainerApplication.d.ts b/lib/Cloudflare/Containers/ContainerApplication.d.ts
+--- a/lib/Cloudflare/Containers/ContainerApplication.d.ts
++++ b/lib/Cloudflare/Containers/ContainerApplication.d.ts
+@@ -20,8 +20,13 @@ export declare namespace ContainerApplication {
+     type Dns = NonNullable<Containers.CreateContainerApplicationRequest["configuration"]["dns"]>;
+     type Port = NonNullable<Containers.CreateContainerApplicationRequest["configuration"]["ports"]>[number];
+     type Check = NonNullable<Containers.CreateContainerApplicationRequest["configuration"]["checks"]>[number];
++    type Region = "ENAM" | "WNAM" | "EEUR" | "WEUR" | "APAC" | "SAM" | "ME" | "OC" | "AFR";
++    type Jurisdiction = "eu" | "us" | "fedramp";
+     type Constraints = {
+         tier?: number;
++        tiers?: number[];
++        regions?: Region[];
++        jurisdiction?: Jurisdiction;
+     };
+     type Affinities = {
+         colocation?: "datacenter";
+diff --git a/src/Cloudflare/Containers/ContainerApplication.ts b/src/Cloudflare/Containers/ContainerApplication.ts
+--- a/src/Cloudflare/Containers/ContainerApplication.ts
++++ b/src/Cloudflare/Containers/ContainerApplication.ts
+@@ -51,8 +51,13 @@ export namespace ContainerApplication {
+   export type Check = NonNullable<
+     Containers.CreateContainerApplicationRequest["configuration"]["checks"]
+   >[number];
++  export type Region = "ENAM" | "WNAM" | "EEUR" | "WEUR" | "APAC" | "SAM" | "ME" | "OC" | "AFR";
++  export type Jurisdiction = "eu" | "us" | "fedramp";
+   export type Constraints = {
+     tier?: number;
++    tiers?: number[];
++    regions?: Region[];
++    jurisdiction?: Jurisdiction;
+   };
+   export type Affinities = {
+     colocation?: "datacenter";
