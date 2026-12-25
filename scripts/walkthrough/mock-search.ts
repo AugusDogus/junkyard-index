@@ -12,12 +12,8 @@ import type { FixtureVehicle } from "./fixture";
 export type MockQuery = {
   indexName: string;
   query: string;
-  page: number;
   hitsPerPage: number;
   nbHits: number;
-  facetFilters: unknown;
-  numericFilters: unknown;
-  filters: string;
 };
 
 type Params = Readonly<Record<string, unknown>>;
@@ -475,12 +471,8 @@ export function answerSearch(
     logged: {
       indexName,
       query,
-      page,
       hitsPerPage,
       nbHits,
-      facetFilters: params.facetFilters ?? null,
-      numericFilters: params.numericFilters ?? null,
-      filters,
     },
   };
 }
