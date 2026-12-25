@@ -138,13 +138,17 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
     const receiptEligible = base.receiptEligible && clauses.length === 0 && !query.states.length;
 
     // The counts per yard answer these without reading every vehicle.
-    const counted =
+    const countable =
       receiptEligible && (!near || (spec.minimumYear === null && spec.maximumYear === null));
+
+    const yearSort = sort === "year-asc" || sort === "year-desc";
 
     // search.vehicle_match lacks the card, token and VIN columns that these need,
     // and phrase ranking reads the model from the card.
+    // No index orders a yard's vehicles by year, so paging yard by yard would read the wide row of
+    // every vehicle in the radius. One scan of the narrow copy already has the years.
     const narrow =
-      !counted &&
+      (!countable || (near !== null && yearSort)) &&
       !spec.yardNames.length &&
       !query.vinGroups &&
       !query.keywords.fields.length &&
@@ -154,6 +158,7 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
       (spec.terms.length < 2 || sort === "newest" || sort === "oldest") &&
       (yield* vehicleMatchReady);
 
+    const counted = countable && !narrow;
     const vehicles = narrow ? sql`search.vehicle_match` : sql`search.vehicle`;
 
     if (query.states.length)
@@ -181,8 +186,6 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
       ? sql`count(*) FILTER (WHERE service IN ('self_service','both'))::int AS "nbHits",
         count(*) FILTER (WHERE service='full_service')::int AS "extraFullServiceCount"`
       : sql`count(*)::int AS "nbHits",0::int AS "extraFullServiceCount"`;
-
-    const yearSort = sort === "year-asc" || sort === "year-desc";
 
     const order = {
       newest: spec.sort === "newest" ? base.order : sql`known DESC,arrival_ts DESC,vin`,
