@@ -9,7 +9,8 @@ export function settlePhoto(image: HTMLImageElement, missing: HTMLTemplateElemen
 
   const observer = new IntersectionObserver(
     (entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) return;
+      // A callback can still be queued after the photo loaded or fell back.
+      if (!original || !entries.some((entry) => entry.isIntersecting)) return;
       observer.disconnect();
       timer = window.setTimeout(fail, 4000);
     },
@@ -39,6 +40,7 @@ export function settlePhoto(image: HTMLImageElement, missing: HTMLTemplateElemen
 
   const load = () => {
     stopWaiting();
+    original = undefined;
     image.parentElement?.querySelector("[data-photo-loading]")?.remove();
   };
 
