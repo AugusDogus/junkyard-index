@@ -3,6 +3,7 @@ import type { LocalYardBounty } from "@junkyard-index/marketing/yard-view";
 import { Effect, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
+import { roughDegrees } from "./destination.ts";
 
 export interface OpenBountyCandidate {
   readonly id: string;
@@ -12,6 +13,7 @@ export interface OpenBountyCandidate {
   readonly yearMax: number;
   readonly make: string;
   readonly model: string;
+  /** Rough, because every reader of these candidates shows them to people outside the bounty. */
   readonly destinationLat: number | null;
   readonly destinationLng: number | null;
   readonly bountyCents: number;
@@ -182,8 +184,8 @@ export const readOpenBountyCandidatesOption = Effect.gen(function* () {
       yearMax: row.year_max,
       make: row.make,
       model: row.model,
-      destinationLat: row.destination_lat,
-      destinationLng: row.destination_lng,
+      destinationLat: roughDegrees(row.destination_lat),
+      destinationLng: roughDegrees(row.destination_lng),
       bountyCents: row.bounty_cents,
       platformFeeCents: row.platform_fee_cents,
       pullerPayoutCents: Math.max(0, row.bounty_cents - row.platform_fee_cents),

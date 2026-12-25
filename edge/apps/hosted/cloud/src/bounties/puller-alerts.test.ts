@@ -28,7 +28,6 @@ const sampleBounty: NewBountyAlertTarget = {
   model: "B9 Tribeca",
   preferredYard: null,
   destinationZip: "07059",
-  destinationCity: "Warren",
   destinationState: "NJ",
   destinationLat: 40.634,
   destinationLng: -74.501,
@@ -164,6 +163,34 @@ describe("matchPullersForBounty", () => {
 });
 
 describe("formatNewBountyPullerAlertEmail", () => {
+  test("names the destination by state, or by three ZIP digits when the state is unknown", () => {
+    const text = (destinationState: string | null) =>
+      formatNewBountyPullerAlertEmail(
+        { ...sampleBounty, destinationState },
+        {
+          puller: {
+            userId: "puller-1",
+            email: "puller@example.invalid",
+            displayName: "Pat",
+            stateAbbr: "NJ",
+            lat: null,
+            lng: null,
+            frequentYards: "",
+            canShip: true,
+            emailAlertsEnabled: true,
+          },
+          matchedYards: [],
+          closestDistanceMiles: null,
+          matchedByFavoriteYard: false,
+        },
+        0,
+      ).text;
+
+    expect(text("NJ")).toContain("Destination: NJ.");
+    expect(text(null)).toContain("Destination: 070xx.");
+    expect(text("NJ") + text(null)).not.toContain("07059");
+  });
+
   test("formats net puller payout separately from shipping with zero em dashes and deep links", () => {
     const email = formatNewBountyPullerAlertEmail(
       sampleBounty,

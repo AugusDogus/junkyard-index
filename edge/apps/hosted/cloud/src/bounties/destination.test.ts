@@ -1,0 +1,155 @@
+import { expect, test } from "bun:test";
+import { PgliteClient } from "@effect/sql-pglite";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+import { createAuth } from "../migrations/auth.ts";
+import { createBountyBoard } from "../migrations/bounty-board.ts";
+import { createInventory } from "../migrations/inventory.ts";
+import { createSearch } from "../migrations/search.ts";
+import { photoPrefix } from "../photos/donor-photo.ts";
+import { listBountyBoard } from "./store.ts";
+import { readOpenBountyCandidates } from "./yard-match.ts";
+
+const PROOF = photoPrefix + "0123456789abcdef".repeat(4);
+
+const seed = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* createInventory;
+  yield* createSearch;
+  yield* createAuth;
+  yield* createBountyBoard;
+
+  for (const id of ["buyer", "puller", "other"])
+    yield* sql`INSERT INTO auth."user"(id, name, email) VALUES (${id}, ${id}, ${id + "@example.invalid"})`;
+
+  yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, lat, lng, updated_at)
+    VALUES ('wrenchapart', 'yard', 'Yard', 'Austin', 'Texas', 30.35, -97.7, 1)`;
+  yield* sql`INSERT INTO inventory.vehicle(
+      vin, source, year, make, model, location_code, location_name, state, state_abbr,
+      lat, lng, first_seen_at, last_seen_at
+    ) VALUES ('1', 'wrenchapart', 2018, 'BMW', '330i', 'yard', 'Yard', 'Texas', 'TX', 30.35, -97.7, 1, 1)`;
+  yield* sql`INSERT INTO search.vehicle(
+      vin, search_vin, source, location_code, service, make, make_aliases, year,
+      known, arrival_ts, first_seen, alert_eligible, vin_tokens, search_tokens, words, card
+    ) VALUES ('1', '1', 'wrenchapart', 'yard', 'self_service', 'BMW', ARRAY['bmw'], 2018,
+      1, 1, 1, true, ARRAY[]::text[], ARRAY[]::text[], to_tsvector('simple', 'BMW 330i'),
+      ${JSON.stringify({ objectID: "1", model: "330i", isMissing: false, locationName: "Yard", _geoloc: { lat: 30.35, lng: -97.7 } })}::jsonb)`;
+
+  yield* sql`INSERT INTO bounties.bounty(
+      buyer_user_id, buyer_display_name, part_name, year_min, year_max, make, model,
+      destination_zip, destination_city, destination_state, destination_lat, destination_lng,
+      bounty_cents, platform_fee_cents, status, claimed_by_user_id, claimed_by_name,
+      proof_photo_url, proof_notes, shipping_carrier, tracking_number
+    ) VALUES
+      ('buyer', 'Buyer', 'Shipped', 2016, 2018, 'BMW', '330i', '78701', 'Austin', 'TX', 30.2672, -97.7431,
+        10000, 1500, 'shipped', 'puller', 'Puller', ${PROOF}, 'Clean', 'UPS', '1Z999AA10123456784'),
+      ('buyer', 'Buyer', 'No state', 2016, 2018, 'BMW', '330i', '78701', NULL, NULL, NULL, NULL,
+        10000, 1500, 'open', NULL, NULL, NULL, NULL, NULL, NULL),
+      ('buyer', 'Buyer', 'Open', 2016, 2018, 'BMW', '330i', '78701', 'Austin', 'TX', 30.2672, -97.7431,
+        10000, 1500, 'open', NULL, NULL, NULL, NULL, NULL, NULL)`;
+
+  yield* sql`INSERT INTO bounties.offer(
+      bounty_id, puller_user_id, puller_display_name, offer_cents, shipping_cents, yard_name, eta_days, message
+    ) SELECT id, 'puller', 'Puller', 10000, 0, 'Yard', 2, 'Call me on 555 0100'
+      FROM bounties.bounty WHERE part_name = 'Open'`;
+});
+
+const readAs = (id: string | null, origin?: { readonly lat: number; readonly lng: number }) =>
+  listBountyBoard({ status: "all", ...origin }, id === null ? null : { id, displayName: id }).pipe(
+    Effect.map(
+      ({ bounties }) =>
+        (part: string) =>
+          bounties.find((b) => b.partName === part),
+    ),
+  );
+
+const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+  Effect.runPromise(seed.pipe(Effect.andThen(effect), Effect.provide(PgliteClient.layer({}))));
+
+test("only the buyer and the accepted puller read delivery details", async () => {
+  await run(
+    Effect.gen(function* () {
+      for (const id of ["buyer", "puller"])
+        expect((yield* readAs(id))("Shipped")).toMatchObject({
+          destinationZip: "78701",
+          destinationCity: "Austin",
+          proofPhotoUrl: PROOF,
+          proofNotes: "Clean",
+          shippingCarrier: "UPS",
+          trackingNumber: "1Z999AA10123456784",
+        });
+
+      for (const id of [null, "other"]) {
+        const read = yield* readAs(id);
+        expect(read("Shipped")).toMatchObject({
+          destinationZip: "",
+          destinationCity: null,
+          destinationState: "TX",
+          proofPhotoUrl: null,
+          proofNotes: null,
+          shippingCarrier: null,
+          trackingNumber: null,
+        });
+        expect(read("No state")).toMatchObject({ destinationZip: "787xx", destinationState: null });
+        expect(JSON.stringify([read("Shipped"), read("No state"), read("Open")])).not.toContain(
+          "78701",
+        );
+      }
+
+      // Having made an offer does not make a puller part of the bounty.
+      expect((yield* readAs("puller"))("Open")?.destinationZip).toBe("");
+    }),
+  );
+}, 30_000);
+
+test("an offer's note is read by the buyer and its author only", async () => {
+  await run(
+    Effect.gen(function* () {
+      const note = (read: Effect.Success<ReturnType<typeof readAs>>) =>
+        read("Open")?.offers[0]?.message;
+
+      expect(note(yield* readAs("buyer"))).toBe("Call me on 555 0100");
+      expect(note(yield* readAs("puller"))).toBe("Call me on 555 0100");
+      expect(note(yield* readAs("other"))).toBeNull();
+      expect(note(yield* readAs(null))).toBeNull();
+    }),
+  );
+}, 30_000);
+
+test("distances shown to others do not locate the destination", async () => {
+  await run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      const donorMiles = (read: Effect.Success<ReturnType<typeof readAs>>) =>
+        read("Shipped")?.matchingDonors[0]?.distanceMiles;
+
+      expect(donorMiles(yield* readAs("buyer"))).toBe(6);
+      expect(donorMiles(yield* readAs(null))).toBeNull();
+
+      // Two buyers in the same half-degree square look the same from anywhere.
+      const probes = [
+        { lat: 30, lng: -97 },
+        { lat: 31, lng: -99 },
+        { lat: 29.5, lng: -98.2 },
+      ];
+
+      const seen = Effect.gen(function* () {
+        const board = [];
+
+        for (const origin of probes)
+          board.push((yield* readAs(null, origin))("Shipped")?.distanceMiles);
+
+        return { board, open: (yield* readOpenBountyCandidates).map((b) => b.destinationLat) };
+      });
+
+      // Cars would otherwise be the closest thing to every probe.
+      yield* sql`DELETE FROM search.vehicle`;
+      const before = yield* seen;
+      yield* sql`UPDATE bounties.bounty SET destination_lat = 30.40, destination_lng = -97.60
+        WHERE destination_lat IS NOT NULL`;
+      expect(yield* seen).toEqual(before);
+      expect(before.board).not.toContain(null);
+    }),
+  );
+}, 30_000);

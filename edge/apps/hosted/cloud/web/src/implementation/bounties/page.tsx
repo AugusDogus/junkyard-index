@@ -1337,7 +1337,11 @@ function BountyCard({
   ];
 
   if (bounty.distanceMiles !== null) {
-    metaParts.push(`${bounty.distanceMiles} mi away`);
+    metaParts.push(
+      bounty.isBuyer || bounty.isClaimedPuller
+        ? `${bounty.distanceMiles} mi away`
+        : `about ${bounty.distanceMiles} mi away`,
+    );
   }
 
   if (bounty.escrowStatus !== "unfunded") {
@@ -1444,7 +1448,11 @@ function BountyCard({
             <summary className="bounty-donors-toggle">
               <ChevronDown aria-hidden="true" className="bounty-donors-chevron size-3.5" />
               <span>
-                Show {bounty.matchingDonors.length} closest yard
+                Show {bounty.matchingDonors.length}{" "}
+                {closestDonor === null || closestDonor.distanceMiles === null
+                  ? "matching"
+                  : "closest"}{" "}
+                yard
                 {bounty.matchingDonors.length === 1 ? "" : "s"}
               </span>
             </summary>

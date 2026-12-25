@@ -186,6 +186,10 @@ export const BountySummary = Schema.Struct({
   referenceVin: Schema.NullOr(Schema.String),
   preferredYard: Schema.NullOr(Schema.String),
   notes: Schema.NullOr(Schema.String),
+  /**
+   * The full ZIP and city go to the buyer and the accepted puller only. Everyone else gets the state,
+   * and "787xx" here when the state is unknown.
+   */
   destinationZip: Schema.String,
   destinationCity: Schema.NullOr(Schema.String),
   destinationState: Schema.NullOr(Schema.String),
