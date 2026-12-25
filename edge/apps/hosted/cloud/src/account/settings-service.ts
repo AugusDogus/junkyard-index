@@ -1,6 +1,6 @@
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { lockUnsettledBounty } from "../bounties/account-deletion.ts";
+import { lockUnsettledBounty, reopenUnpaidClaims } from "../bounties/account-deletion.ts";
 import {
   revokePolarSubscriptionsForDeletion,
   type BillingOverview,
@@ -414,6 +414,7 @@ export const mutateAccountSettings = Effect.fnUntraced(function* (
 
         // Billing cannot be restored, so everything that may fail in the database runs first.
         yield* detachYardRecords(userId);
+        yield* reopenUnpaidClaims(userId);
         yield* sql`DELETE FROM alerts.saved_search WHERE user_id = ${userId}`;
 
         const productionWrites = yield* Config.Boolean("JUNKYARD_PRODUCTION_WRITES").pipe(

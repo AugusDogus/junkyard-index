@@ -48,3 +48,16 @@ export const lockUnsettledBounty = Effect.fnUntraced(function* (userId: string) 
 
   return `The payment for your “${unsettled.part_name}” bounty is not settled. Confirm delivery once the part arrives, or contact support to cancel the bounty for a refund.`;
 });
+
+/** Puts the user's unpaid claims back on the board. A bounty left claimed by nobody could
+ * still be paid for. Call it after `lockUnsettledBounty`, which holds the row locks. */
+export const reopenUnpaidClaims = Effect.fnUntraced(function* (userId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`UPDATE bounties.bounty
+    SET status = 'open', claimed_by_user_id = NULL, claimed_by_name = NULL, claimed_at = NULL,
+        accepted_offer_id = NULL, proof_photo_url = NULL, proof_notes = NULL, pulled_at = NULL,
+        updated_at = now()
+    WHERE claimed_by_user_id = ${userId} AND status IN ('claimed', 'pulled')
+      AND escrow_status = 'unfunded'`;
+});

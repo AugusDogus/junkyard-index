@@ -340,6 +340,46 @@ for (const [status, escrow] of [
   });
 }
 
+for (const status of ["claimed", "pulled"] as const) {
+  test(`an unpaid ${status} bounty reopens for other pullers when its puller leaves`, async () => {
+    await seedBounty("stayer", "leaver", status, "unfunded");
+    await query(`UPDATE bounties.bounty SET claimed_by_name = 'Leaver', claimed_at = now(),
+      accepted_offer_id = gen_random_uuid(), proof_photo_url = '/photo', proof_notes = 'Clean',
+      pulled_at = now()`);
+
+    expect(await deleteAccount("leaver")).toEqual({ ok: true, deleted: true });
+    expect(
+      await query(`SELECT status, escrow_status, claimed_by_user_id, claimed_by_name, claimed_at,
+        accepted_offer_id, proof_photo_url, proof_notes, pulled_at FROM bounties.bounty`),
+    ).toEqual([
+      {
+        status: "open",
+        escrow_status: "unfunded",
+        claimed_by_user_id: null,
+        claimed_by_name: null,
+        claimed_at: null,
+        accepted_offer_id: null,
+        proof_photo_url: null,
+        proof_notes: null,
+        pulled_at: null,
+      },
+    ]);
+  });
+}
+
+test("a bounty the puller already shipped or finished keeps its history when they leave", async () => {
+  await seedBounty("stayer", "leaver", "shipped", "unfunded");
+  await seedBounty("stayer", "leaver", "completed", "payout_released");
+  await seedBounty("stayer", "leaver", "cancelled", "unfunded");
+
+  expect(await deleteAccount("leaver")).toEqual({ ok: true, deleted: true });
+  expect(await query(`SELECT status FROM bounties.bounty ORDER BY status`)).toEqual([
+    { status: "cancelled" },
+    { status: "completed" },
+    { status: "shipped" },
+  ]);
+});
+
 test("someone else's held bounty does not block deletion", async () => {
   await seedBounty("stayer", null, "claimed", "funded_held");
 
