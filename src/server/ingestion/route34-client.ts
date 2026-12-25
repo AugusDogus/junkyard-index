@@ -57,6 +57,7 @@ async function fetchInventoryHtml(signal: AbortSignal): Promise<string> {
     response.status >= 500
   ) {
     const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+    const cfRay = response.headers.get("cf-ray")?.trim();
     try {
       await response.body?.cancel();
     } catch {
@@ -64,7 +65,7 @@ async function fetchInventoryHtml(signal: AbortSignal): Promise<string> {
     }
     throw new ProviderNotReadyDeferred({
       provider: "Route 34 U-PULL-M",
-      detail: `${ROUTE34_CATALOG} returned HTTP ${response.status}.`,
+      detail: `${ROUTE34_CATALOG} returned HTTP ${response.status}${cfRay ? ` (cf-ray=${cfRay})` : ""}.`,
       cooldown: {
         ...TRANSIENT_COOLDOWN,
         delayMs: Math.max(TRANSIENT_COOLDOWN.delayMs, retryAfterMs),

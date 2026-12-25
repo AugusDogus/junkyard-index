@@ -19,9 +19,16 @@ import {
   type TerminalSourceFailure,
 } from "./ingestion/census-driver.ts";
 import { emitOpsWebhook } from "./telemetry/ops-webhook.ts";
-import { containerChunkRunner, httpChunkRunner } from "./ingestion/container-client.ts";
+import {
+  containerChunkRunner,
+  httpChunkRunner,
+  type ChunkRunnerSendResult,
+} from "./ingestion/container-client.ts";
 import { containerSecretHeader, IngestionContainerRunner } from "./ingestion/container-do.ts";
-import { IngestionHttpRunner } from "./ingestion/http-runner-worker.ts";
+import {
+  buildHttpRunnerChunkRequest,
+  IngestionHttpRunner,
+} from "./ingestion/http-runner-worker.ts";
 import { isWorkerHttpSource } from "./ingestion/worker-http-sources.ts";
 import { IngestionDay, type SourceRunOutcome } from "./ingestion/contracts.ts";
 import {
@@ -177,10 +184,7 @@ interface PassInput {
 const runDuePass = Effect.fnUntraced(function* <DbErr>(
   params: PassInput,
   database: Layer.Layer<SqlClient.SqlClient, DbErr>,
-  callHttpWorker: (
-    body: string,
-    authorization: string,
-  ) => Effect.Effect<{ readonly status: number; readonly text: string }>,
+  callHttpWorker: (body: string, authorization: string) => Effect.Effect<ChunkRunnerSendResult>,
   callContainer: (
     slotName: string,
     body: string,
@@ -425,7 +429,16 @@ export default DailyIngestion.make(
   }),
   Effect.gen(function* () {
     const database = yield* requestDatabase;
-    const httpRunner = yield* Cloudflare.Workers.bindWorker(IngestionHttpRunner);
+    // Cloudflare Workers placement (`placement.region`) only applies to default
+    // `fetch()` invocations, never to Service Binding RPC methods or `scheduled()`.
+    // Route chunk requests over an HTTP Service Binding so cron passes running on
+    // non-US colos execute pure-HTTP crawls in the US-placed HTTP runner.
+    const httpRunnerWorker = yield* IngestionHttpRunner;
+
+    const fetchHttpRunner = yield* Cloudflare.Workers.Fetch(httpRunnerWorker).pipe(
+      Effect.provide(Cloudflare.Workers.FetchBinding),
+    );
+
     const containerNamespace = yield* IngestionContainerRunner;
 
     const handoffBucket = yield* Cloudflare.R2.ReadWriteBucket(handoffSnapshots).pipe(
@@ -497,13 +510,32 @@ export default DailyIngestion.make(
     };
 
     const callHttpWorker = (body: string, authorization: string) =>
-      httpRunner.runChunk(body, authorization).pipe(
+      Effect.gen(function* () {
+        const response = yield* fetchHttpRunner(
+          buildHttpRunnerChunkRequest(body, authorization),
+        ).pipe(Effect.provide(RuntimeContext.phantom));
+
+        const text = yield* response.text;
+        const placement = response.headers["cf-placement"]?.trim() || undefined;
+        const cfRay = response.headers["cf-ray"]?.trim() || undefined;
+        const upstreamCfRay = response.headers["x-ingestion-upstream-cf-ray"]?.trim() || undefined;
+
+        return {
+          status: response.status,
+          text,
+          runnerLabel: "HTTP worker" as const,
+          placement,
+          cfRay,
+          upstreamCfRay,
+        } satisfies ChunkRunnerSendResult;
+      }).pipe(
         Effect.timeout(CONTAINER_CHUNK_TIMEOUT),
         Effect.catchCause((cause) =>
           Effect.succeed({
             status: 503,
             text: `Ingestion HTTP runner Worker failed: ${String(cause)}`,
-          }),
+            runnerLabel: "HTTP worker" as const,
+          } satisfies ChunkRunnerSendResult),
         ),
       );
 
