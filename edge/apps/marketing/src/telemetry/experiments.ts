@@ -134,12 +134,6 @@ const yardPullerDefinition: ExperimentDefinition<YardPullerVariant> = {
   weights: [5000, 5000],
 };
 
-const definitions: readonly ExperimentDefinition[] = [
-  inlineAlertDefinition,
-  trialProofDefinition,
-  yardPullerDefinition,
-];
-
 const decodeAssignmentsJson = Schema.decodeUnknownOption(
   Schema.fromJsonString(ExperimentAssignmentsWire),
 );
@@ -645,12 +639,8 @@ function renderYardPullerContactRowHtml(input: {
 }
 
 export const Experiments = {
-  cookieName: COOKIE_NAME,
   defaults: DEFAULT_ASSIGNMENTS,
-  definitions,
-  bucketFor,
   assignVariant,
-  hasPrivacyOptOut,
   decodeEdgeGeoEnvelope,
   decodeGeoProofJson,
   extractEdgeGeo,
