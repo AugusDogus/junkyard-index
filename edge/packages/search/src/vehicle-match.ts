@@ -16,7 +16,7 @@ export const createVehicleMatch = Effect.gen(function* () {
   const copy = sql`INSERT INTO search.vehicle_match
     SELECT arrival_ts, year, known, vin, source, location_code, service,
       (card #>> '{_geoloc,lat}')::float8, (card #>> '{_geoloc,lng}')::float8, color, drivetrain,
-      transmission_kind, trim_lower, make_aliases, engine_specs, strip(words)`;
+      transmission_kind, trim_lower, make_aliases, engine_specs, words`;
 
   yield* sql`CREATE FUNCTION search.copy_vehicle_match() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
