@@ -67,7 +67,12 @@ export async function sendBountyCommand(command: BountyCommand): Promise<
       readonly status: string;
       readonly refund: "none" | "refunded" | "pending";
     }
-  | { readonly ok: false; readonly error: string }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      /** False when the server may have acted without us hearing back. */
+      readonly answered: boolean;
+    }
 > {
   try {
     const response = await fetch("/api/bounties", {
@@ -96,9 +101,10 @@ export async function sendBountyCommand(command: BountyCommand): Promise<
     return {
       ok: false,
       error: Result.isSuccess(err) ? err.success.error : "Action failed. Please try again.",
+      answered: response.status < 500,
     };
   } catch {
-    return { ok: false, error: "Network error. Please try again." };
+    return { ok: false, error: "Network error. Please try again.", answered: false };
   }
 }
 

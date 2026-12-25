@@ -49,7 +49,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   loadBountyBoard,
   releaseEscrowPayout,
@@ -60,7 +60,11 @@ import {
   syncConnectStatus,
   uploadProofPhoto,
 } from "./client.ts";
+import { AuthDialog } from "../auth/auth-dialog.tsx";
 import "./bounties.css";
+import { OfferForm } from "./offer-form.tsx";
+import { formatPullerPayout } from "./puller-payout.ts";
+import { parseDollarsToCents, Submission } from "./submission.ts";
 
 interface Prefill {
   readonly openNew: boolean;
@@ -285,14 +289,6 @@ const DELIVERY_ITEMS = [
   { value: "either", label: "Shipping or local pickup" },
 ] as const;
 
-function parseDollarsToCents(raw: string): number {
-  const num = Number(raw);
-
-  if (!Number.isFinite(num) || num < 0) return 0;
-
-  return Math.round(num * 100);
-}
-
 function formatDeliveryPreference(preference: DeliveryPreference): string {
   if (preference === "ship_to_me") return "Ship to buyer";
 
@@ -313,20 +309,6 @@ function formatBountyStatus(status: BountySummary["status"]): string {
   if (status === "completed") return "Completed";
 
   return "Cancelled";
-}
-
-function formatPullerPayout(
-  bountyCents: number,
-  platformFeeCents: number,
-  shippingCents: number,
-): string {
-  const pullerPartCents = Math.max(0, bountyCents - platformFeeCents);
-
-  if (shippingCents > 0) {
-    return `Puller gets ${formatUsd(pullerPartCents)} + ${formatUsd(shippingCents)} shipping`;
-  }
-
-  return `Puller gets ${formatUsd(pullerPartCents)}`;
 }
 
 const PAYOUT_SETUP: Readonly<
@@ -357,15 +339,20 @@ function searchHrefFor(bounty: BountySummary): string {
 function PostBountyDialog({
   open,
   onOpenChange,
-  signedIn,
   prefill,
-  onCreated,
+  pending,
+  error,
+  signIn,
+  onSubmit,
 }: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly signedIn: boolean;
   readonly prefill: Prefill;
-  readonly onCreated: () => Promise<void>;
+  readonly pending: boolean;
+  readonly error: string | null;
+  /** The sign-in pop-up, while this form waits for it. */
+  readonly signIn: ReactNode;
+  readonly onSubmit: (values: BountyDraft) => void;
 }) {
   const initialFields = resolveBountyInitialFields(prefill);
   const [partName, setPartName] = useState(initialFields.partName);
@@ -386,8 +373,6 @@ function PostBountyDialog({
   const [bountyDollars, setBountyDollars] = useState(initialFields.bountyDollars);
   const [shippingDollars, setShippingDollars] = useState(initialFields.shippingDollars);
   const [notes, setNotes] = useState(initialFields.notes);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const hydratedRef = useRef(false);
 
   useEffect(() => {
@@ -466,62 +451,16 @@ function PostBountyDialog({
     yearMin,
   ]);
 
-  const postReturnTo = buildPostBountyReturnTo(prefill);
-  const encodedPostReturnTo = encodeURIComponent(postReturnTo);
-
-  const persistBeforeAuth = () => {
-    IntentDrafts.saveBounty(currentDraft);
-    IntentDrafts.savePendingReturn({ path: postReturnTo, action: "post_bounty" });
-  };
-
   const fees = calculateBountyFees(
     parseDollarsToCents(bountyDollars),
     parseDollarsToCents(shippingDollars),
     DEFAULT_PLATFORM_FEE_BPS,
   );
 
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-
-    if (!signedIn) {
-      persistBeforeAuth();
-      window.location.assign(`/auth/sign-up?returnTo=${encodedPostReturnTo}`);
-
-      return;
-    }
-
-    setPending(true);
-    setError(null);
-
-    const res = await sendBountyCommand({
-      action: "create_bounty",
-      partName,
-      partNumber: partNumber.trim() || undefined,
-      yearMin: Number(yearMin),
-      yearMax: Number(yearMax),
-      make,
-      model,
-      trim: trim.trim() || undefined,
-      referenceVin: referenceVin.trim() || undefined,
-      preferredYard: preferredYard.trim() || undefined,
-      notes: notes.trim() || undefined,
-      destinationZip,
-      deliveryPreference,
-      bountyCents: fees.bountyCents,
-      shippingCents: fees.shippingCents,
-    });
-
-    setPending(false);
-
-    if (!res.ok) {
-      setError(res.error);
-
-      return;
-    }
-
-    IntentDrafts.clearBounty();
-    IntentDrafts.clearPendingReturn();
-    await onCreated();
+    IntentDrafts.saveBounty(currentDraft);
+    onSubmit(currentDraft);
   };
 
   return (
@@ -536,13 +475,11 @@ function PostBountyDialog({
         </DialogHeader>
 
         <form onSubmit={submit} className="flex flex-col gap-4">
-          {!signedIn && (
-            <p className="rounded-lg border border-border bg-muted px-3 py-2 text-xs text-muted-foreground">
-              Fill out your part request now. Your draft stays saved while you sign in or create a
-              free account to publish.
-            </p>
+          {error && (
+            <div role="alert" className="bounty-alert bounty-alert-error">
+              {error}
+            </div>
           )}
-          {error && <div className="bounty-alert bounty-alert-error">{error}</div>}
 
           <div className="bounty-form-grid bounty-form-grid-2">
             <div className="bounty-field">
@@ -764,31 +701,13 @@ function PostBountyDialog({
             >
               Cancel
             </Button>
-            {signedIn ? (
-              <Button type="submit" disabled={pending}>
-                {pending && <Loader2 aria-hidden="true" className="animate-spin" />}
-                {pending ? "Publishing" : "Publish bounty"}
-              </Button>
-            ) : (
-              <>
-                <a
-                  href={`/auth/sign-in?returnTo=${encodedPostReturnTo}`}
-                  onClick={persistBeforeAuth}
-                  className="bounties-btn"
-                >
-                  Sign in to publish
-                </a>
-                <a
-                  href={`/auth/sign-up?returnTo=${encodedPostReturnTo}`}
-                  onClick={persistBeforeAuth}
-                  className="bounties-btn bounties-btn-primary"
-                >
-                  Create account to publish
-                </a>
-              </>
-            )}
+            <Button type="submit" disabled={pending} aria-busy={pending}>
+              {pending && <Loader2 aria-hidden="true" className="animate-spin" />}
+              Publish bounty
+            </Button>
           </DialogFooter>
         </form>
+        {signIn}
       </DialogContent>
     </Dialog>
   );
@@ -802,7 +721,11 @@ function PullerProfileDialog({
   defaultName,
   prefill,
   stripeConnectLive,
-  onSaved,
+  resumed,
+  pending,
+  refusal,
+  signIn,
+  onSubmit,
   onStatusChecked,
 }: {
   readonly open: boolean;
@@ -812,7 +735,13 @@ function PullerProfileDialog({
   readonly defaultName: string;
   readonly prefill: PullerPrefillInput;
   readonly stripeConnectLive: boolean;
-  readonly onSaved: () => Promise<void>;
+  /** A form submitted before signing in. It wins over the saved profile until it is sent. */
+  readonly resumed: PullerProfileDraft | null;
+  readonly pending: boolean;
+  readonly refusal: string | null;
+  /** The sign-in pop-up, while this form waits for it. */
+  readonly signIn: ReactNode;
+  readonly onSubmit: (values: PullerProfileDraft) => void;
   readonly onStatusChecked: () => Promise<void>;
 }) {
   const prefillYard = prefill.yard;
@@ -832,7 +761,6 @@ function PullerProfileDialog({
   const [specialties, setSpecialties] = useState(initialFields.specialties);
   const [canShip, setCanShip] = useState(initialFields.canShip);
   const [emailAlertsEnabled, setEmailAlertsEnabled] = useState(initialFields.emailAlertsEnabled);
-  const [pending, setPending] = useState(false);
   const zipInputRef = useRef<HTMLInputElement>(null);
   const hydratedRef = useRef(false);
 
@@ -843,18 +771,20 @@ function PullerProfileDialog({
       return;
     }
 
-    if (initial) IntentDrafts.clearPullerProfile();
+    if (initial && !resumed) IntentDrafts.clearPullerProfile();
 
-    const next = resolvePullerInitialFields(
-      initial,
-      defaultName,
-      {
-        yard: prefillYard,
-        city: prefillCity,
-        state: prefillState,
-      },
-      initial ? null : IntentDrafts.readPullerProfile(),
-    );
+    const next =
+      resumed ??
+      resolvePullerInitialFields(
+        initial,
+        defaultName,
+        {
+          yard: prefillYard,
+          city: prefillCity,
+          state: prefillState,
+        },
+        initial ? null : IntentDrafts.readPullerProfile(),
+      );
 
     setDisplayName(next.displayName);
     setHomeZip(next.homeZip);
@@ -874,7 +804,7 @@ function PullerProfileDialog({
     }
 
     return undefined;
-  }, [open, signedIn, initial, defaultName, prefillYard, prefillCity, prefillState]);
+  }, [open, signedIn, initial, defaultName, prefillYard, prefillCity, prefillState, resumed]);
 
   const currentDraft: PullerProfileDraft = {
     displayName,
@@ -944,64 +874,14 @@ function PullerProfileDialog({
     await onStatusChecked();
   };
 
-  const pullerReturnTo = buildPullerReturnTo({
-    yard: prefillYard,
-    city: prefillCity,
-    state: prefillState,
-  });
-
-  const encodedReturnTo = encodeURIComponent(pullerReturnTo);
-
-  const persistBeforeAuth = () => {
-    if (!initial) IntentDrafts.savePullerProfile(currentDraft);
-    IntentDrafts.savePendingReturn({ path: pullerReturnTo, action: "become_puller" });
-  };
-
-  const save = async (event: FormEvent<HTMLFormElement>) => {
+  const save = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
-    if (!signedIn) {
-      persistBeforeAuth();
-      window.location.assign(`/auth/sign-up?returnTo=${encodedReturnTo}`);
-
-      return;
-    }
-
-    setPending(true);
-    setError(null);
-
-    const res = await sendBountyCommand({
-      action: "save_puller_profile",
-      displayName,
-      homeZip,
-      metroArea,
-      frequentYards,
-      canShip,
-      emailAlertsEnabled,
-      specialties: specialties.trim() || undefined,
-    });
-
-    setPending(false);
-
-    if (!res.ok) {
-      setError(res.error);
-
-      return;
-    }
-
-    IntentDrafts.clearPullerProfile();
-    IntentDrafts.clearPendingReturn();
-
-    recordBuyerEvent({
-      event: "puller_profile_saved",
-      properties: {
-        has_yard_prefill: prefillYard.trim().length > 0,
-        is_new_profile: !initial,
-      },
-    });
-
-    await onSaved();
+    if (!initial) IntentDrafts.savePullerProfile(currentDraft);
+    onSubmit(currentDraft);
   };
+
+  const shownError = error ?? refusal;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1015,13 +895,11 @@ function PullerProfileDialog({
         </DialogHeader>
 
         <form onSubmit={save} className="flex flex-col gap-4">
-          {!signedIn && (
-            <p className="rounded-lg border border-border bg-muted px-3 py-2 text-xs text-muted-foreground">
-              Enter your yards and ZIP now. Your profile draft stays saved while you sign in or
-              create a free account.
-            </p>
+          {shownError && (
+            <div role="alert" className="bounty-alert bounty-alert-error">
+              {shownError}
+            </div>
           )}
-          {error && <div className="bounty-alert bounty-alert-error">{error}</div>}
 
           <div className="bounty-form-grid bounty-form-grid-3">
             <div className="bounty-field">
@@ -1162,31 +1040,13 @@ function PullerProfileDialog({
             >
               Cancel
             </Button>
-            {signedIn ? (
-              <Button type="submit" disabled={pending}>
-                {pending && <Loader2 aria-hidden="true" className="animate-spin" />}
-                {pending ? "Saving" : "Save puller profile"}
-              </Button>
-            ) : (
-              <>
-                <a
-                  href={`/auth/sign-in?returnTo=${encodedReturnTo}`}
-                  onClick={persistBeforeAuth}
-                  className="bounties-btn"
-                >
-                  Sign in to save
-                </a>
-                <a
-                  href={`/auth/sign-up?returnTo=${encodedReturnTo}`}
-                  onClick={persistBeforeAuth}
-                  className="bounties-btn bounties-btn-primary"
-                >
-                  Create account to save
-                </a>
-              </>
-            )}
+            <Button type="submit" disabled={pending} aria-busy={pending}>
+              {pending && <Loader2 aria-hidden="true" className="animate-spin" />}
+              Save puller profile
+            </Button>
           </DialogFooter>
         </form>
+        {signIn}
       </DialogContent>
     </Dialog>
   );
@@ -1196,6 +1056,9 @@ function BountyCard({
   bounty,
   highlighted,
   openOffer,
+  notice,
+  frequentYards,
+  onClaimAsGuest,
   confirming,
   signedIn,
   stripeConnectLive,
@@ -1205,7 +1068,12 @@ function BountyCard({
 }: {
   readonly bounty: BountySummary;
   readonly highlighted: boolean;
+  /** Someone came to make an offer here: from a link, or by signing in to claim. */
   readonly openOffer: boolean;
+  readonly notice: string | null;
+  readonly frequentYards: string;
+  /** Asks a guest to sign in before the offer form opens. */
+  readonly onClaimAsGuest: () => void;
   /** The buyer just paid, and Stripe has not told us yet. */
   readonly confirming: "checking" | "slow" | null;
   readonly signedIn: boolean;
@@ -1214,23 +1082,18 @@ function BountyCard({
   readonly onOpenPullerProfile: () => void;
   readonly onRefresh: () => Promise<void>;
 }) {
-  const [showOfferForm, setShowOfferForm] = useState(
-    () => highlighted && openOffer && signedIn && !bounty.isBuyer,
-  );
+  const myOffer = bounty.offers.find((offer) => offer.isMine);
+  const offerWanted = openOffer && signedIn && !bounty.isBuyer && !myOffer;
+  const [showOfferForm, setShowOfferForm] = useState(offerWanted);
+  // Only once: withdrawing an offer must not open the form again.
+  const offerOpenedRef = useRef(offerWanted);
 
   useEffect(() => {
-    if (highlighted && openOffer && signedIn && !bounty.isBuyer) setShowOfferForm(true);
-  }, [bounty.isBuyer, highlighted, openOffer, signedIn]);
-  const [offerDollars, setOfferDollars] = useState(String(Math.round(bounty.bountyCents / 100)));
-  const [shipDollars, setShipDollars] = useState(String(Math.round(bounty.shippingCents / 100)));
+    if (!offerWanted || offerOpenedRef.current) return;
 
-  const [yardName, setYardName] = useState(
-    bounty.matchingDonors[0]?.locationName ?? bounty.preferredYard ?? "",
-  );
-
-  const [etaDays, setEtaDays] = useState("3");
-  const [message, setMessage] = useState("");
-
+    offerOpenedRef.current = true;
+    setShowOfferForm(true);
+  }, [offerWanted]);
   const [proofNotes, setProofNotes] = useState("");
   const [uploadedProofUrl, setUploadedProofUrl] = useState(bounty.proofPhotoUrl ?? "");
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -1248,8 +1111,15 @@ function BountyCard({
   const [confirmCancel, setConfirmCancel] = useState(false);
   const total = formatUsd(bounty.bountyCents + bounty.shippingCents);
   const pullerName = bounty.claimedByName ?? "The puller";
-  const myOffer = bounty.offers.find((offer) => offer.isMine);
   const offerCount = bounty.offerCount ?? bounty.offers.length;
+  const offering = bounty.status === "open" && showOfferForm;
+
+  // The offer form shows its own errors.
+  const shownFeedback =
+    feedback === null
+      ? notice !== null && { kind: "ok" as const, text: notice }
+      : !(offering && feedback.kind === "error") && feedback;
+
   const unpaid = isUnpaid(bounty.escrowStatus);
 
   const run = async (action: Parameters<typeof sendBountyCommand>[0], okText: string) => {
@@ -1356,12 +1226,6 @@ function BountyCard({
     bounty.shippingCents,
   );
 
-  const offerFees = calculateBountyFees(
-    parseDollarsToCents(offerDollars),
-    parseDollarsToCents(shipDollars),
-    DEFAULT_PLATFORM_FEE_BPS,
-  );
-
   const metaParts = [
     locationLabel || bounty.destinationZip,
     formatDeliveryPreference(bounty.deliveryPreference),
@@ -1398,7 +1262,10 @@ function BountyCard({
   return (
     <article
       id={`bounty-${bounty.id}`}
-      className={highlighted ? "bounty-card bounty-card-highlighted" : "bounty-card"}
+      tabIndex={-1}
+      className={
+        "outline-none " + (highlighted ? "bounty-card bounty-card-highlighted" : "bounty-card")
+      }
     >
       <div className="bounty-card-top">
         <div className="bounty-meta-line">
@@ -1513,14 +1380,15 @@ function BountyCard({
         )}
       </div>
 
-      {feedback && (
+      {shownFeedback && (
         <div
           role="status"
           className={
-            "bounty-alert " + (feedback.kind === "error" ? "bounty-alert-error" : "bounty-alert-ok")
+            "bounty-alert " +
+            (shownFeedback.kind === "error" ? "bounty-alert-error" : "bounty-alert-ok")
           }
         >
-          {feedback.text}
+          {shownFeedback.text}
         </div>
       )}
 
@@ -1552,21 +1420,7 @@ function BountyCard({
       )}
 
       <div className="bounty-offers">
-        {bounty.status === "open" && !signedIn && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <span className="text-muted-foreground text-xs leading-relaxed tabular-nums">
-              {offerCount} offer{offerCount === 1 ? "" : "s"} · {payoutSummary}
-            </span>
-            <a
-              href={`/auth/sign-in?returnTo=${encodeURIComponent(`/bounties?bounty=${bounty.id}&action=offer`)}`}
-              className="bounties-btn bounties-btn-primary"
-            >
-              Sign in to claim
-            </a>
-          </div>
-        )}
-
-        {bounty.status === "open" && signedIn && !bounty.isBuyer && (
+        {bounty.status === "open" && !bounty.isBuyer && (
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <span className="text-muted-foreground text-xs leading-relaxed tabular-nums">
@@ -1590,121 +1444,29 @@ function BountyCard({
                 <button
                   type="button"
                   className="bounties-btn bounties-btn-primary"
-                  onClick={() => setShowOfferForm((open) => !open)}
+                  onClick={() => (signedIn ? setShowOfferForm((open) => !open) : onClaimAsGuest())}
                 >
                   <Wrench aria-hidden="true" className="size-4" />
-                  {myOffer ? "Update Offer" : "Make Puller Offer"}
+                  {myOffer ? "Update Offer" : "Claim"}
                 </button>
               </div>
             </div>
 
             {showOfferForm && (
-              <form
-                className="flex flex-col gap-3 rounded-lg border border-border bg-muted p-4"
-                onSubmit={(e) => {
-                  e.preventDefault();
+              <OfferForm
+                bounty={bounty}
+                myOffer={myOffer ?? null}
+                frequentYards={frequentYards}
+                busy={busy}
+                error={feedback?.kind === "error" ? feedback.text : null}
+                onCancel={() => setShowOfferForm(false)}
+                onSubmit={(offer) =>
                   void run(
-                    {
-                      action: "submit_offer",
-                      bountyId: bounty.id,
-                      offerCents: parseDollarsToCents(offerDollars),
-                      shippingCents: parseDollarsToCents(shipDollars),
-                      yardName,
-                      etaDays: Number(etaDays),
-                      message: message.trim() || undefined,
-                    },
+                    { action: "submit_offer", bountyId: bounty.id, ...offer },
                     "Offer submitted. The buyer has been notified.",
-                  );
-                }}
-              >
-                <div className="bounty-form-grid bounty-form-grid-3">
-                  <div className="bounty-field">
-                    <label>Pull bounty ($)</label>
-                    <input
-                      type="number"
-                      min={25}
-                      max={5000}
-                      required
-                      className="bounties-input"
-                      value={offerDollars}
-                      onChange={(e) => setOfferDollars(e.target.value)}
-                    />
-                  </div>
-                  <div className="bounty-field">
-                    <label>Shipping ($)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={2000}
-                      required
-                      className="bounties-input"
-                      value={shipDollars}
-                      onChange={(e) => setShipDollars(e.target.value)}
-                    />
-                  </div>
-                  <div className="bounty-field">
-                    <label>Turnaround (days)</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={30}
-                      required
-                      className="bounties-input"
-                      value={etaDays}
-                      onChange={(e) => setEtaDays(e.target.value)}
-                    />
-                  </div>
-                </div>
-                <div className="bounty-field">
-                  <label>Yard you will pull from</label>
-                  <input
-                    required
-                    minLength={2}
-                    maxLength={160}
-                    className="bounties-input"
-                    placeholder="e.g. Pick-n-Pull Austin"
-                    value={yardName}
-                    onChange={(e) => setYardName(e.target.value)}
-                  />
-                </div>
-                <div className="bounty-field">
-                  <label>Note to buyer (optional)</label>
-                  <input
-                    maxLength={1000}
-                    className="bounties-input"
-                    placeholder="Going to this yard tomorrow morning, can test before shipping"
-                    value={message}
-                    onChange={(e) => setMessage(e.target.value)}
-                  />
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-muted-foreground text-xs tabular-nums">
-                    {formatPullerPayout(
-                      offerFees.bountyCents,
-                      offerFees.platformFeeCents,
-                      offerFees.shippingCents,
-                    )}{" "}
-                    (after 15% JYI fee).
-                  </p>
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      className="bounties-btn"
-                      onClick={() => setShowOfferForm(false)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="bounties-btn bounties-btn-primary"
-                    >
-                      {busy && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
-                      {busy ? "Sending" : "Submit Offer"}
-                    </button>
-                  </div>
-                </div>
-              </form>
+                  )
+                }
+              />
             )}
           </div>
         )}
@@ -2074,6 +1836,41 @@ function BountyCard({
   );
 }
 
+/** Why someone is asked to sign in, and so what happens right after. */
+type SignInReason =
+  | { readonly next: "open_offer"; readonly bountyId: string }
+  | { readonly next: "send_form"; readonly submission: Submission };
+
+type SendingForm =
+  | { readonly state: "sending"; readonly submission: Submission }
+  | { readonly state: "refused"; readonly submission: Submission; readonly error: string };
+
+/** A form opened by its link was sent, so a reload must not open it again. */
+function forgetFormLink() {
+  const url = new URL(window.location.href);
+  const opensForm = url.searchParams.has("action") || url.searchParams.has("new");
+
+  if (opensForm) window.history.replaceState(window.history.state, "", url.pathname);
+}
+
+const SIGN_IN_COPY = {
+  offer: {
+    title: "Claim this bounty",
+    description: "Create a free account or sign in, then make your offer.",
+    finish: "continue",
+  },
+  post: {
+    title: "Publish your bounty",
+    description: "Create a free account or sign in. Your bounty is published right after.",
+    finish: "publish",
+  },
+  profile: {
+    title: "Save your puller profile",
+    description: "Create a free account or sign in. Your profile is saved right after.",
+    finish: "save",
+  },
+} as const;
+
 export function BountyBoardPage({
   initialState,
   prefill,
@@ -2131,6 +1928,16 @@ export function BountyBoardPage({
   const [paymentSlow, setPaymentSlow] = useState(false);
 
   const signedIn = board?.viewer.kind === "account";
+  const viewerProfile = board?.viewer.kind === "account" ? board.viewer.pullerProfile : null;
+  const [signInFor, setSignInFor] = useState<SignInReason | null>(null);
+  const [sending, setSending] = useState<SendingForm | null>(null);
+  const [claimingId, setClaimingId] = useState("");
+
+  const [notice, setNotice] = useState<{
+    readonly bountyId: string;
+    readonly text: string;
+  } | null>(null);
+
   const stripeConnectLive = board?.stripeConnectLive ?? false;
 
   const pullerPayoutStatus =
@@ -2147,6 +1954,8 @@ export function BountyBoardPage({
       readonly q?: string;
       readonly zip?: string;
       readonly radius?: string;
+      /** Keeps this bounty listed in the new view. */
+      readonly bounty?: string;
     }) => {
       const current = filtersRef.current;
       const nextStatus = overrides?.status ?? current.status;
@@ -2165,7 +1974,7 @@ export function BountyBoardPage({
       setLoading(true);
       const params = new URLSearchParams({ status: nextStatus });
 
-      if (overrides) linkedRef.current = "";
+      if (overrides) linkedRef.current = overrides.bounty ?? "";
 
       if (linkedRef.current) params.set("bounty", linkedRef.current);
 
@@ -2178,7 +1987,7 @@ export function BountyBoardPage({
       if (/^\d{5}$/u.test(nextZip)) {
         const place = await resolvePullerZip(nextZip);
 
-        if (requestId !== requestIdRef.current) return;
+        if (requestId !== requestIdRef.current) return null;
 
         if (place) {
           params.set("lat", String(place.lat));
@@ -2192,10 +2001,12 @@ export function BountyBoardPage({
 
       const updated = await loadBountyBoard("?" + params.toString());
 
-      if (requestId !== requestIdRef.current) return;
+      if (requestId !== requestIdRef.current) return null;
 
       if (updated) setBoard(updated);
       setLoading(false);
+
+      return updated;
     },
     [],
   );
@@ -2217,7 +2028,7 @@ export function BountyBoardPage({
       void (async () => {
         const query = new URLSearchParams({ status: "open" });
 
-        if (prefill.highlightBountyId) query.set("bounty", prefill.highlightBountyId);
+        if (linkedRef.current) query.set("bounty", linkedRef.current);
 
         if (prefill.initialQuery.trim()) query.set("q", prefill.initialQuery.trim());
 
@@ -2258,13 +2069,15 @@ export function BountyBoardPage({
     } else if (connectParam === "refresh") {
       setShowProfile(true);
       setBanner("Stripe onboarding link expired. Click Continue Stripe setup to resume.");
+    } else if (params.has("error") && prefill.openOffer && !signedIn) {
+      setBanner("Discord sign-in did not finish. Choose Claim to try again.");
     } else if (escrowParam === "cancelled") {
       setBanner("You have not been charged. You can pay anytime from your bounty below.");
     }
   }, [
     initialState,
-    prefill.highlightBountyId,
     prefill.initialQuery,
+    prefill.openOffer,
     reload,
     signedIn,
     validInitialRadius,
@@ -2285,6 +2098,190 @@ export function BountyBoardPage({
 
     return () => window.clearInterval(timer);
   }, [awaitingPayment, paymentSlow, reload]);
+
+  const profilePrefill = { yard: prefill.yard, city: prefill.city, state: prefill.state };
+
+  const refuse = (submission: Submission, error: string) =>
+    setSending({ state: "refused", submission, error });
+
+  /** Sends a form that was already taken from storage, so it can only be sent once. */
+  const send = async (submission: Submission, cameAsGuest: boolean) => {
+    setSending({ state: "sending", submission });
+
+    if (cameAsGuest) {
+      const fresh = await reload();
+
+      if (!fresh)
+        return refuse(
+          submission,
+          "The bounty board did not answer, so nothing was sent. Try again.",
+        );
+
+      if (fresh.viewer.kind === "guest")
+        return refuse(submission, "You are not signed in, so nothing was sent. Submit it again.");
+
+      if (submission.form.kind === "profile" && fresh.viewer.pullerProfile)
+        return refuse(
+          submission,
+          "This account already has a puller profile. Save again to replace it with these details.",
+        );
+    }
+
+    Submission.sending(submission);
+    const res = await sendBountyCommand(Submission.command(submission));
+
+    if (res.ok || res.answered) Submission.answered();
+
+    if (!res.ok) return refuse(submission, res.error);
+
+    IntentDrafts.clearPendingReturn();
+    forgetFormLink();
+
+    if (submission.form.kind === "post") {
+      IntentDrafts.clearBounty();
+      setShowPost(false);
+      setStatus("open");
+      setNotice({ bountyId: res.id, text: "Your bounty is live. Offers will show up here." });
+      await reload({ status: "open", bounty: res.id });
+    } else {
+      IntentDrafts.clearPullerProfile();
+      recordBuyerEvent({
+        event: "puller_profile_saved",
+        properties: {
+          has_yard_prefill: prefill.yard.trim().length > 0,
+          is_new_profile: !viewerProfile,
+        },
+      });
+      setShowProfile(false);
+      setBanner("Puller profile saved.");
+      await reload();
+    }
+
+    setSending(null);
+  };
+
+  const submitForm = (form: Submission["form"]) => {
+    if (sending?.state === "sending") return;
+
+    const submission = Submission.hold(form);
+    setSending(null);
+
+    if (signedIn) void takeAndSend(submission, false);
+    else setSignInFor({ next: "send_form", submission });
+  };
+
+  const takeAndSend = async (submission: Submission, cameAsGuest: boolean) => {
+    if (await Submission.take(submission)) return send(submission, cameAsGuest);
+
+    setBanner("This was already sent from another tab.");
+    await reload();
+  };
+
+  /** What signing in was for. Moving a step before or after signing in only changes this. */
+  const afterSignIn = async (reason: SignInReason) => {
+    if (reason.next === "send_form") {
+      setSignInFor(null);
+
+      return takeAndSend(reason.submission, true);
+    }
+
+    const { bountyId } = reason;
+    linkedRef.current = bountyId;
+    const updated = await reload();
+    const bounty = updated?.bounties.find(({ id }) => id === bountyId);
+
+    if (bounty) {
+      const text = bounty.isBuyer
+        ? "This is your own bounty."
+        : bounty.offers.some((offer) => offer.isMine)
+          ? "You already made an offer on this bounty."
+          : bounty.status === "open"
+            ? null
+            : "This bounty is no longer open for offers.";
+
+      if (text === null) setClaimingId(bountyId);
+      else {
+        setNotice({ bountyId, text });
+        // The button that opened the pop-up may be gone, so read on from the bounty itself.
+        window.requestAnimationFrame(() => document.getElementById(`bounty-${bountyId}`)?.focus());
+      }
+    }
+
+    setSignInFor(null);
+  };
+
+  const resumedRef = useRef(false);
+
+  // Back from Discord or the full sign-in page. Only a form this tab left with is ever sent.
+  useEffect(() => {
+    if (resumedRef.current) return;
+
+    resumedRef.current = true;
+    void Submission.takeReturning().then((returned) => {
+      if (!returned) return;
+
+      const { submission, expired } = returned;
+
+      if (submission.form.kind === "post") {
+        IntentDrafts.saveBounty(submission.form.values);
+        setShowPost(true);
+      } else setShowProfile(true);
+
+      if (expired)
+        refuse(
+          submission,
+          "This form is more than an hour old, so it was not sent. Check it and submit it again.",
+        );
+      else void send(submission, true);
+    });
+  }, []);
+
+  const signInCopy =
+    signInFor?.next === "send_form"
+      ? SIGN_IN_COPY[signInFor.submission.form.kind]
+      : SIGN_IN_COPY.offer;
+
+  const signInDialog = signInFor && (
+    <AuthDialog
+      {...signInCopy}
+      returnTo={
+        signInFor.next === "open_offer"
+          ? `/bounties?bounty=${signInFor.bountyId}&action=offer`
+          : signInFor.submission.form.kind === "post"
+            ? buildPostBountyReturnTo(prefill)
+            : buildPullerReturnTo(profilePrefill)
+      }
+      onSignedIn={() => afterSignIn(signInFor)}
+      onLeave={() => {
+        if (signInFor.next === "send_form") Submission.leave(signInFor.submission);
+      }}
+      onCancel={() => {
+        if (signInFor.next === "send_form") Submission.discard(signInFor.submission);
+        setSignInFor(null);
+      }}
+    />
+  );
+
+  const waitingForm = signInFor?.next === "send_form" ? signInFor.submission.form.kind : null;
+
+  const formState = (kind: "post" | "profile") => {
+    const mine = sending?.submission.form.kind === kind ? sending : null;
+
+    return {
+      pending: mine?.state === "sending",
+      error: mine?.state === "refused" ? mine.error : null,
+      signIn: waitingForm === kind ? signInDialog : null,
+    };
+  };
+
+  const closeForm = (show: (open: boolean) => void) => (open: boolean) => {
+    show(open);
+
+    if (!open && sending?.state === "refused") setSending(null);
+  };
+
+  const postState = formState("post");
+  const profileState = formState("profile");
 
   // The board puts a bounty someone acted on first. Only one opened from a link belongs there.
   const orderedBounties = (board?.bounties ?? []).toSorted(
@@ -2324,7 +2321,7 @@ export function BountyBoardPage({
             }}
           >
             <Plus aria-hidden="true" className="size-4" />
-            {signedIn ? "Post bounty" : "Sign in to post"}
+            Post bounty
           </button>
         </div>
       </div>
@@ -2337,30 +2334,31 @@ export function BountyBoardPage({
 
       <PostBountyDialog
         open={showPost}
-        onOpenChange={setShowPost}
-        signedIn={signedIn}
+        onOpenChange={closeForm(setShowPost)}
         prefill={prefill}
-        onCreated={async () => {
-          setShowPost(false);
-          setStatus("open");
-          await reload({ status: "open" });
-        }}
+        {...postState}
+        onSubmit={(values) => submitForm({ kind: "post", values })}
       />
 
       <PullerProfileDialog
         open={showProfile}
-        onOpenChange={setShowProfile}
+        onOpenChange={closeForm(setShowProfile)}
         signedIn={signedIn}
-        initial={board?.viewer.kind === "account" ? board.viewer.pullerProfile : null}
+        initial={viewerProfile}
         defaultName={board?.viewer.kind === "account" ? board.viewer.displayName : ""}
-        prefill={{ yard: prefill.yard, city: prefill.city, state: prefill.state }}
+        prefill={profilePrefill}
         stripeConnectLive={stripeConnectLive}
-        onSaved={async () => {
-          setShowProfile(false);
-          await reload();
-        }}
-        onStatusChecked={() => reload()}
+        resumed={
+          sending?.submission.form.kind === "profile" ? sending.submission.form.values : null
+        }
+        pending={profileState.pending}
+        refusal={profileState.error}
+        signIn={profileState.signIn}
+        onSubmit={(values) => submitForm({ kind: "profile", values })}
+        onStatusChecked={async () => void (await reload())}
       />
+
+      {signInFor?.next === "open_offer" && signInDialog}
 
       <form
         className="bounties-toolbar"
@@ -2594,7 +2592,7 @@ export function BountyBoardPage({
               onClick={() => setShowPost(true)}
             >
               <Plus aria-hidden="true" className="size-4" />
-              {signedIn ? "Post a bounty" : "Sign in to post"}
+              Post bounty
             </button>
           </div>
         </div>
@@ -2605,7 +2603,13 @@ export function BountyBoardPage({
               key={bounty.id}
               bounty={bounty}
               highlighted={bounty.id === prefill.highlightBountyId}
-              openOffer={Boolean(prefill.openOffer)}
+              openOffer={
+                bounty.id === claimingId ||
+                (prefill.openOffer === true && bounty.id === prefill.highlightBountyId)
+              }
+              notice={notice?.bountyId === bounty.id ? notice.text : null}
+              frequentYards={viewerProfile?.frequentYards ?? ""}
+              onClaimAsGuest={() => setSignInFor({ next: "open_offer", bountyId: bounty.id })}
               confirming={
                 awaitingPayment && bounty.id === linked?.id
                   ? paymentSlow
@@ -2620,10 +2624,10 @@ export function BountyBoardPage({
                 setShowProfile(true);
                 setShowPost(false);
               }}
-              onRefresh={() => {
+              onRefresh={async () => {
                 linkedRef.current = bounty.id;
-
-                return reload();
+                setNotice(null);
+                await reload();
               }}
             />
           ))}

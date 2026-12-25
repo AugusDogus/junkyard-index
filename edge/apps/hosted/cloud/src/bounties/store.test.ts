@@ -285,3 +285,45 @@ test("the board matches hyphenated, run-together and mid-word model names", asyn
 
   expect(counts).toEqual({ "F-150": 1, "Sierra 1500": 1, Runner: 1, Mustang: 0 });
 });
+
+test("a bounty posted twice with one request id is created once, for its own buyer", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* createInventory;
+      yield* createSearch;
+      yield* createAuth;
+      yield* createBountyBoard;
+
+      for (const id of ["buyer", "other"])
+        yield* sql`INSERT INTO auth."user"(id, name, email) VALUES (${id}, ${id}, ${id + "@example.invalid"})`;
+
+      const post = (userId: string, requestId?: string) =>
+        mutateBounty(
+          userId,
+          userId,
+          {
+            action: "create_bounty",
+            ...(requestId ? { requestId } : undefined),
+            partName: "Headlight",
+            yearMin: 2016,
+            yearMax: 2018,
+            make: "BMW",
+            model: "330i",
+            destinationZip: "78701",
+            deliveryPreference: "ship_to_me",
+            bountyCents: 25_000,
+            shippingCents: 0,
+          },
+          stubZip,
+        );
+
+      const requestId = "550e8400-e29b-41d4-a716-446655440000";
+      expect((yield* post("buyer", requestId)).id).toBe(requestId);
+      expect((yield* post("buyer", requestId)).id).toBe(requestId);
+      expect(yield* post("other", requestId).pipe(Effect.flip)).toMatchObject({ status: 409 });
+      yield* post("buyer");
+      expect(yield* sql`SELECT count(*)::int AS n FROM bounties.bounty`).toEqual([{ n: 2 }]);
+    }).pipe(Effect.provide(PgliteClient.layer())),
+  );
+}, 30_000);
