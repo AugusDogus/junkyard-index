@@ -19,7 +19,7 @@ class SessionUnavailable extends Schema.TaggedError<SessionUnavailable>()("Sessi
 }) {}
 
 // Kysely compiles Better Auth's model queries; each read uses the request's
-// Effect SQL transaction. The read-only transaction also covers the user join.
+// Effect SQL connection.
 function sessionDatabase(connection: DatabaseConnection) {
   class SessionDriver extends DummyDriver {
     override async acquireConnection() {
@@ -43,80 +43,77 @@ export const sessionIdentity = Effect.fnUntraced(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
 
-  return yield* sql.withTransaction(
-    Effect.gen(function* () {
-      yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
-      const context = yield* Effect.context<never>();
+  // Every signed-in request runs this. It is one session read and one user read, and
+  // executeQuery refuses anything but SELECT, so a transaction would only add round trips.
+  const context = yield* Effect.context<never>();
 
-      return yield* Effect.tryPromise({
-        try: async (signal) => {
-          const executeQuery = async <R>(query: CompiledQuery) => {
-            if (!SelectQueryNode.is(query.query))
-              throw new SessionUnavailable({
-                message: "Session lookup attempted a non-read query.",
-              });
-
-            const rows = await Effect.runPromiseWith(context)(
-              sql.unsafe<R & object>(query.sql, query.parameters),
-              { signal },
-            );
-
-            return { rows: [...rows] };
-          };
-
-          const db = sessionDatabase({
-            executeQuery,
-            async *streamQuery<R>(query: CompiledQuery) {
-              yield await executeQuery<R>(query);
-            },
+  return yield* Effect.tryPromise({
+    try: async (signal) => {
+      const executeQuery = async <R>(query: CompiledQuery) => {
+        if (!SelectQueryNode.is(query.query))
+          throw new SessionUnavailable({
+            message: "Session lookup attempted a non-read query.",
           });
 
-          const auth = betterAuth({
-            baseURL: "https://junkyardindex.com",
-            logger: { disabled: true },
-            secret: Redacted.value(secret),
-            advanced: { useSecureCookies: true, database: { validateSchema: false } },
-            database: kyselyAdapter(db, { type: "postgres" }),
-            user: {
-              fields: {
-                emailVerified: "email_verified",
-                createdAt: "created_at",
-                updatedAt: "updated_at",
-              },
-            },
-            session: {
-              deferSessionRefresh: true,
-              fields: {
-                expiresAt: "expires_at",
-                createdAt: "created_at",
-                updatedAt: "updated_at",
-                ipAddress: "ip_address",
-                userAgent: "user_agent",
-                userId: "user_id",
-              },
-            },
-          });
+        const rows = await Effect.runPromiseWith(context)(
+          sql.unsafe<R & object>(query.sql, query.parameters),
+          { signal },
+        );
 
-          try {
-            const session = await auth.api.getSession({
-              headers: new Headers({ cookie }),
-              query: { disableCookieCache: true, disableRefresh: true },
-            });
+        return { rows: [...rows] };
+      };
 
-            return session ? { id: session.user.id, email: session.user.email } : null;
-          } finally {
-            await db.destroy();
-          }
+      const db = sessionDatabase({
+        executeQuery,
+        async *streamQuery<R>(query: CompiledQuery) {
+          yield await executeQuery<R>(query);
         },
-        catch: (error) =>
-          isAPIErrorLike(error)
-            ? BetterAuthApiError.fromAPIError(error)
-            : new SessionUnavailable({
-                message: "Could not verify the account session. Check the parallel auth database.",
-              }),
       });
-    }),
-  );
+
+      const auth = betterAuth({
+        baseURL: "https://junkyardindex.com",
+        logger: { disabled: true },
+        secret: Redacted.value(secret),
+        advanced: { useSecureCookies: true, database: { validateSchema: false } },
+        database: kyselyAdapter(db, { type: "postgres" }),
+        user: {
+          fields: {
+            emailVerified: "email_verified",
+            createdAt: "created_at",
+            updatedAt: "updated_at",
+          },
+        },
+        session: {
+          deferSessionRefresh: true,
+          fields: {
+            expiresAt: "expires_at",
+            createdAt: "created_at",
+            updatedAt: "updated_at",
+            ipAddress: "ip_address",
+            userAgent: "user_agent",
+            userId: "user_id",
+          },
+        },
+      });
+
+      try {
+        const session = await auth.api.getSession({
+          headers: new Headers({ cookie }),
+          query: { disableCookieCache: true, disableRefresh: true },
+        });
+
+        return session ? { id: session.user.id, email: session.user.email } : null;
+      } finally {
+        await db.destroy();
+      }
+    },
+    catch: (error) =>
+      isAPIErrorLike(error)
+        ? BetterAuthApiError.fromAPIError(error)
+        : new SessionUnavailable({
+            message: "Could not verify the account session. Check the parallel auth database.",
+          }),
+  });
 });
 
 export const accountSession = (cookie: string, secret: Redacted.Redacted<string>) =>
