@@ -2,20 +2,20 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { FundEscrowPanel } from "./page.tsx";
 
-const panel = (paused?: boolean) =>
+const panel = (state: { readonly paused?: boolean } = {}) =>
   renderToStaticMarkup(
     <FundEscrowPanel
       amountCents={23_500}
       pullerName="Sam"
       busy={false}
-      paused={paused}
       onCancel={() => undefined}
       onFund={() => undefined}
+      {...state}
     />,
   );
 
 test("a funding pause hides the pay button, says why and still lets the buyer cancel", () => {
-  const paused = panel(true);
+  const paused = panel({ paused: true });
 
   expect(paused).toContain("Bounty payments are paused for now, and nothing was charged.");
   expect(paused).not.toContain("Fund Escrow");
