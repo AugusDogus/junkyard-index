@@ -13,11 +13,9 @@ import {
 export const KODAK_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 export const KODAK_MAX_DONORS = 200;
 export interface KodakRecord {
-  item: string;
   title: string;
   fields: Record<string, string>;
   photo: string | null;
-  printedIdentifier: string | null;
 }
 export const KodakOwnershipSchema = z
   .object({
@@ -65,10 +63,6 @@ function text(
 
 const containsEncodedText = (value: string) =>
   /&(?:#[^;\s]*|[a-z]+);/i.test(value);
-function optionalText(raw: string): string | null {
-  const value = text(raw, "preserve");
-  return value && !containsEncodedText(value) ? value : null;
-}
 
 function document(raw: string, expectedUrl: string): string {
   if (
@@ -263,14 +257,12 @@ export function parseKodakInventory(raw: string): KodakRecord[] {
     }
     const image = group.get("IMAGE");
     records.push({
-      item,
       title: text(group.get("TITLE") ?? ""),
       fields,
       photo:
         image === undefined
           ? null
           : inventoryHtmlAttribute(image, "data-srclazy"),
-      printedIdentifier: optionalText(group.get("PRICE") ?? ""),
     });
   }
   if ([...text(html, "preserve").matchAll(/\bVIN\s*:/gi)].length !== vinLabels)

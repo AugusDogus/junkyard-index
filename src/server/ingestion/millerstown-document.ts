@@ -34,12 +34,6 @@ type Budget = {
   decoded: number;
   declaredObjects: number;
   objectNumbers: Set<number>;
-  streamProof: {
-    type: string;
-    bytes: number;
-    decodedBytes: number;
-    objects: number;
-  }[];
 };
 function requireBound(condition: boolean, reason: string): asserts condition {
   if (!condition) throw new Error(`Millerstown bounded PDF gate: ${reason}`);
@@ -197,7 +191,6 @@ class BoundedDocumentParser extends Probe {
       "aggregate decoded streams exceed 16 MiB",
     );
     const type = directType(dict);
-    let objects = 0;
     if (type === "ObjStm") {
       // parseDictOrStream skips comments before looking for a following stream.
       // A comment at a declared interval boundary could consume the next object
@@ -207,7 +200,7 @@ class BoundedDocumentParser extends Probe {
         !decoded.includes(37),
         "ObjStm percent/comment syntax is unsupported",
       );
-      objects = directInteger(dict, "N", limits.objectStreamEntries);
+      const objects = directInteger(dict, "N", limits.objectStreamEntries);
       requireBound(objects > 0, "ObjStm N must be positive");
       const first = directInteger(dict, "First", 64 * 1024);
       requireBound(
@@ -287,12 +280,6 @@ class BoundedDocumentParser extends Probe {
         "XRef decoded length does not equal Size times native entry width",
       );
     }
-    this.state.streamProof.push({
-      type,
-      bytes: raw.length,
-      decodedBytes: decoded.length,
-      objects,
-    });
     // Inherited ObjStm/XRef materialization receives only these already bounded
     // bytes. No second library decompressor touches the compressed input.
     const unfiltered = dict.clone();
@@ -326,7 +313,6 @@ export async function parseMillerstownDocument(input: Uint8Array) {
     decoded: 0,
     declaredObjects: 0,
     objectNumbers: new Set(),
-    streamProof: [],
   };
   const context = await new BoundedDocumentParser(bytes, budget)
     .parseDocument()
@@ -348,7 +334,6 @@ export async function parseMillerstownDocument(input: Uint8Array) {
       decodedBytes: budget.decoded,
       declaredObjects: budget.declaredObjects,
       indirectObjects: context.enumerateIndirectObjects().length,
-      streams: budget.streamProof,
     },
   };
 }

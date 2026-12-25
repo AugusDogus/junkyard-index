@@ -111,7 +111,6 @@ export function meeksSnapshot(
     observedVins: [...observedVins].sort(),
     accounting,
     consistencyAccounting,
-    rawViewObservations: primary.length + consistency.length,
     qualityWithinExistingRatios:
       primary.length > 0 &&
       vehicles.length > 0 &&
