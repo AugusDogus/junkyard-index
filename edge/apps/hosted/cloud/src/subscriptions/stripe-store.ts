@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import {
@@ -165,7 +164,6 @@ export const startStripeCheckout = Effect.fnUntraced(function* (
   termsVersion: string,
   options?: {
     readonly priorSubscription?: boolean;
-    readonly returnTo?: string | null | undefined;
   },
 ) {
   const sql = yield* SqlClient.SqlClient;
@@ -224,17 +222,8 @@ export const startStripeCheckout = Effect.fnUntraced(function* (
     !options?.priorSubscription &&
     !(yield* hasPriorStripeSubscription(billing, id));
 
-  const validatedReturn = AuthPage.safeCheckoutReturn(options?.returnTo);
-
-  const successUrl = validatedReturn
-    ? "https://junkyardindex.com/api/dashboard/billing-return?returnTo=" +
-      encodeURIComponent(validatedReturn)
-    : "https://junkyardindex.com/api/dashboard/billing-return";
-
-  const cancelParams = new URLSearchParams(plan);
-
-  if (validatedReturn) cancelParams.set("returnTo", validatedReturn);
-
+  // Everything here must stay identical while the claim keeps its key, or Stripe
+  // rejects the retry. The return path is remembered in a cookie instead.
   const fields = new URLSearchParams({
     customer: id,
     mode: "subscription",
@@ -247,8 +236,8 @@ export const startStripeCheckout = Effect.fnUntraced(function* (
     "customer_update[address]": "auto",
     "metadata[terms_version]": termsVersion,
     "metadata[terms_accepted_at]": new Date((claim.expires - 3600) * 1000).toISOString(),
-    success_url: successUrl,
-    cancel_url: "https://junkyardindex.com/subscribe?" + cancelParams.toString(),
+    success_url: "https://junkyardindex.com/api/dashboard/billing-return",
+    cancel_url: "https://junkyardindex.com/subscribe?" + new URLSearchParams(plan),
   });
 
   if (grantTrial) fields.set("subscription_data[trial_period_days]", String(FULL_TRIAL_DAYS));

@@ -85,7 +85,6 @@ export type ViewerService = {
     tier: "lite" | "full",
     interval: "monthly" | "annual",
     provider: "stripe" | "polar",
-    returnTo?: string | null,
   ) => Effect.Effect<
     { readonly status: 200; readonly url: string } | { readonly status: 401 | 503 },
     RpcCallError

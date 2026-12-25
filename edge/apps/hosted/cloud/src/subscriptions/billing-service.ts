@@ -97,7 +97,6 @@ export const checkout = Effect.fnUntraced(function* (
   user: { readonly id: string; readonly email: string },
   provider: "stripe" | "polar",
   plan: { readonly tier: "lite" | "full"; readonly interval: "monthly" | "annual" },
-  returnTo?: string | null,
 ) {
   if (yield* isPreviewBillingOnly) return null;
 
@@ -129,7 +128,7 @@ export const checkout = Effect.fnUntraced(function* (
     plan,
     customer?.customer_id,
     AuthPage.termsVersion,
-    { priorSubscription, returnTo },
+    { priorSubscription },
   );
 });
 

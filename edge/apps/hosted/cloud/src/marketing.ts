@@ -35,7 +35,11 @@ import {
 } from "./infrastructure/marketing-ingress.ts";
 import { savedSearchResponse } from "./account/saved-searches/route.ts";
 import type { BillingOverview } from "./subscriptions/billing-overview.ts";
-import { resolveBillingReturnLocation } from "./subscriptions/billing-return.ts";
+import {
+  checkoutReturnTo,
+  rememberCheckoutReturn,
+  resolveBillingReturnLocation,
+} from "./subscriptions/billing-return.ts";
 import { unsubscribeResponse } from "./subscriptions/unsubscribe-route.ts";
 import { formResponse } from "./forms/route.ts";
 import {
@@ -297,9 +301,10 @@ const serve = Effect.fnUntraced(function* (
     if (request.method !== "GET")
       return HttpServerResponse.empty({ status: 405, headers: { allow: "GET" } });
 
+    const returnTo = checkoutReturnTo(url.searchParams, request.cookies);
     const cookie = sessionCookie(request.headers.cookie);
     const paid = cookie ? yield* account.checkoutReturn(cookie) : null;
-    const location = resolveBillingReturnLocation(paid, url.searchParams.get("returnTo"));
+    const location = resolveBillingReturnLocation(paid, returnTo);
 
     return HttpServerResponse.empty({ status: 303, headers: { location } });
   }
@@ -329,18 +334,18 @@ const serve = Effect.fnUntraced(function* (
 
     if (Option.isNone(plan)) return HttpServerResponse.empty({ status: 400 });
 
-    const safeReturn = AuthPage.safeCheckoutReturn(plan.value.returnTo);
-
     const checkout = yield* account.createCheckout(
       cookie,
       plan.value.tier,
       plan.value.interval,
       plan.value.provider,
-      safeReturn,
     );
 
     return checkout.status === 200
-      ? yield* HttpServerResponse.json({ url: checkout.url })
+      ? yield* rememberCheckoutReturn(
+          yield* HttpServerResponse.json({ url: checkout.url }),
+          plan.value.returnTo,
+        )
       : HttpServerResponse.empty({ status: checkout.status });
   }
 
