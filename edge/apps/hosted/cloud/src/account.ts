@@ -12,7 +12,11 @@ import {
 import { bountyStripeConnectKey, bountyStripeConnectSecret } from "./bounties/stripe-connect.ts";
 import { readPersonalInviteProfile } from "./account/personal-invite.ts";
 import { readMapPreference } from "./account/map-preference.ts";
-import { readSavedSearches, writeSavedSearch } from "./account/saved-searches/service.ts";
+import {
+  readNearbyBounties,
+  readSavedSearches,
+  writeSavedSearch,
+} from "./account/saved-searches/service.ts";
 import { mutateAccountSettings, readAccountSettings } from "./account/settings-service.ts";
 import { sandboxBilling, sandboxBillingKey } from "./subscriptions/billing-overview.ts";
 import {
@@ -165,6 +169,12 @@ export default Account.make(
           Effect.flatMap((secret) => readSavedSearches(cookie, secret)),
           Effect.provide(database),
           Effect.mapError(() => unavailable("readSavedSearches")),
+        ),
+      readNearbyBounties: (cookie) =>
+        signer.pipe(
+          Effect.flatMap((secret) => readNearbyBounties(cookie, secret)),
+          Effect.provide(database),
+          Effect.mapError(() => unavailable("readNearbyBounties")),
         ),
       writeSavedSearch: (cookie, command) =>
         signer.pipe(

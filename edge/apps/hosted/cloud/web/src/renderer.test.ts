@@ -782,44 +782,4 @@ test("free-tier /settings/searches empty state lets users create 1 free saved se
   expect(checkoutHtml).toContain("Subscription active.");
   expect(checkoutHtml).toContain("Create first search");
   expect(checkoutHtml).not.toContain("Open parts requests near your yards");
-
-  const withBountiesHeader = encodeURIComponent(
-    JSON.stringify({
-      owner: "candidate",
-      tier: "full",
-      discordReady: true,
-      searches: [],
-      nearbyBounties: [
-        {
-          id: "b-nearby-ssr",
-          partName: "Oil pump plate and gears",
-          yearMin: 2006,
-          yearMax: 2006,
-          make: "Subaru",
-          model: "B9 Tribeca",
-          pullerPayoutCents: 8500,
-          shippingCents: 3500,
-          distanceMiles: 14,
-        },
-      ],
-    }),
-  );
-
-  const nearbyRes = await server.fetch(
-    new Request("https://example.test/settings/searches", {
-      headers: {
-        "user-agent": "Mozilla/5.0",
-        "x-jyi-saved-searches": withBountiesHeader,
-      },
-    }),
-    { context: { apiFetch: noApiFetch } },
-  );
-
-  const nearbyHtml = await nearbyRes.text();
-  expect(nearbyRes.status).toBe(200);
-  expect(nearbyHtml).toContain("Open parts requests near your yards");
-  expect(nearbyHtml).toContain("Oil pump plate and gears");
-  expect(nearbyHtml).toContain("$85");
-  expect(nearbyHtml).toContain("+ $35 shipping");
-  expect(nearbyHtml).toContain('href="/bounties?bounty=b-nearby-ssr"');
 });
