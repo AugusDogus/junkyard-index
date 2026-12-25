@@ -76,6 +76,7 @@ const PayoutRow = Schema.Struct({
   platform_fee_bps: Schema.Int,
   stripe_payment_intent_id: Schema.NullOr(Schema.String),
   stripe_transfer_id: Schema.NullOr(Schema.String),
+  claim_expired: Schema.Boolean,
   puller_stripe_account_id: Schema.NullOr(Schema.String),
   puller_payout_status: Schema.NullOr(
     Schema.Literals(["not_started", "pending", "enabled", "restricted"]),
@@ -311,6 +312,7 @@ export const revertExpiredCheckout = Effect.fnUntraced(function* (bountyId: stri
       AND escrow_status = 'checkout_pending'`;
 });
 
+/** Returns false when a payout claim holds the bounty, so its transfer may already have been sent. */
 export const markEscrowRefundedByPaymentIntent = Effect.fnUntraced(function* (
   paymentIntentId: string,
 ) {
@@ -322,6 +324,13 @@ export const markEscrowRefundedByPaymentIntent = Effect.fnUntraced(function* (
     WHERE stripe_payment_intent_id = ${paymentIntentId}
       AND stripe_transfer_id IS NULL
       AND (escrow_status IN ('funded_held', 'ready_for_payout') OR ${refundOwed(sql)})`;
+
+  const claimed = yield* sql`SELECT id FROM bounties.bounty
+    WHERE stripe_payment_intent_id = ${paymentIntentId}
+      AND escrow_status = 'ready_for_payout'
+      AND stripe_transfer_id LIKE 'pending:%'`;
+
+  return claimed.length === 0;
 });
 
 export const markEscrowRefundedByBounty = Effect.fnUntraced(function* (bountyId: string) {
@@ -412,7 +421,7 @@ function classifyPayoutRow(
       transferId: row.stripe_transfer_id,
     };
 
-  if (row.stripe_transfer_id?.startsWith("pending:"))
+  if (row.stripe_transfer_id?.startsWith("pending:") && !row.claim_expired)
     return {
       kind: "in_progress",
     };
@@ -450,6 +459,13 @@ function classifyPayoutRow(
   };
 }
 
+// Claiming is the last write to the row until the payout is recorded or the claim is given up, so
+// updated_at is when it was claimed. A release makes a few Stripe calls of at most 8 seconds each, so
+// after 5 minutes nobody is still working on it. Whoever takes the claim over must look for an
+// existing transfer first.
+const claimExpired = (sql: SqlClient.SqlClient) =>
+  sql`(b.updated_at < now() - interval '5 minutes')`;
+
 export const readPayoutReleaseCandidate = Effect.fnUntraced(function* (
   bountyId: string,
   requesterUserId: string | null,
@@ -469,6 +485,7 @@ export const readPayoutReleaseCandidate = Effect.fnUntraced(function* (
         b.platform_fee_bps,
         b.stripe_payment_intent_id,
         b.stripe_transfer_id,
+        ${claimExpired(sql)} AS claim_expired,
         p.stripe_account_id AS puller_stripe_account_id,
         p.payout_status AS puller_payout_status
       FROM bounties.bounty b
@@ -502,6 +519,7 @@ export const claimPayoutRelease = Effect.fnUntraced(function* (
             b.platform_fee_bps,
             b.stripe_payment_intent_id,
             b.stripe_transfer_id,
+            ${claimExpired(sql)} AS claim_expired,
             p.stripe_account_id AS puller_stripe_account_id,
             p.payout_status AS puller_payout_status
           FROM bounties.bounty b
@@ -520,7 +538,7 @@ export const claimPayoutRelease = Effect.fnUntraced(function* (
         WHERE id = ${bountyId}::uuid
           AND status = 'completed'
           AND escrow_status = 'ready_for_payout'
-          AND stripe_transfer_id IS NULL
+          AND stripe_transfer_id IS NOT DISTINCT FROM ${row?.stripe_transfer_id ?? null}
         RETURNING id`;
 
       if (updated.length === 0) return { kind: "in_progress" } satisfies PayoutReleaseCandidate;

@@ -10,20 +10,24 @@ import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import {
   executeBountyCommand,
+  executePayoutTransfer,
   receiveBountyStripeWebhook,
   retryOwedBountyRefunds,
 } from "./service.ts";
-import { bountyStripeConnectKey } from "./stripe-connect.ts";
+import { savePullerStripeAccount } from "./escrow-store.ts";
+import { bountyStripeConnectKey, bountyStripeConnectSettings } from "./stripe-connect.ts";
 
 const WEBHOOK_SECRET = "whsec_money_test";
 const BUYER = { id: "buyer-1", email: "buyer@example.invalid" } as const;
 const BOUNTY = "11111111-1111-4111-8111-111111111111";
 const PAYMENT = "pi_money_1";
 const AMOUNT = 23_500;
+const NET = 20_500;
+const PULLER_ACCOUNT = "acct_1MoneyPuller";
 const START = Date.parse("2026-12-01T10:05:00Z");
 const HOUR = 3_600_000;
 
-type Fault = "server_error" | "lost_request" | "lost_reply";
+type Fault = "refused" | "server_error" | "lost_request" | "lost_reply";
 
 interface StoredReply {
   readonly status: number;
@@ -35,11 +39,25 @@ const stripeError = (status: number, code: string, message: string): StoredReply
   body: { error: { code, message } },
 });
 
+const faultReplies = new Map<Fault, StoredReply>([
+  ["refused", stripeError(400, "balance_insufficient", "Insufficient funds")],
+  ["server_error", stripeError(500, "api_error", "Stripe had a problem")],
+]);
+
 // Follows the parts of Stripe the escrow code depends on: a key replays its first answer (failures
 // included) and refuses a different body, and a charge can never be refunded past its amount.
 class FakeStripe {
   readonly charge = { id: "ch_money_1", amount: AMOUNT, refunded: 0 };
   readonly refunds: string[] = [];
+  readonly transfers: {
+    readonly id: string;
+    readonly amount: number;
+    readonly destination: string | null;
+    readonly transfer_group: string | null;
+    readonly source: string | null;
+    readonly reversed: boolean;
+  }[] = [];
+  readonly hooks = new Map<string, () => Promise<void>>();
   readonly posts: string[] = [];
   readonly faults: { readonly path: string; readonly fault: Fault }[] = [];
   readonly keys = new Map<string, { readonly body: string; readonly reply: StoredReply }>();
@@ -51,20 +69,26 @@ class FakeStripe {
   async handle(url: URL, init?: RequestInit): Promise<Response> {
     await Promise.resolve();
     const path = url.pathname.replace("/v1/", "");
-    const at = this.faults.findIndex((entry) => path.startsWith(entry.path));
+    const call = `${init?.method ?? "GET"} ${path}`;
+    const at = this.faults.findIndex((entry) => call.startsWith(entry.path));
     const fault = at === -1 ? undefined : this.faults.splice(at, 1)[0]?.fault;
+
+    const hook = this.hooks.get(call);
+    this.hooks.delete(call);
+    await hook?.();
 
     if (fault === "lost_request") throw new Error("connection reset before Stripe answered");
 
-    const reply = this.keyed(path, init, fault);
+    const reply = this.keyed(path, url, init, fault);
 
     if (fault === "lost_reply") throw new Error("connection reset after Stripe answered");
 
     return Response.json(reply.body, { status: reply.status });
   }
 
-  private keyed(path: string, init: RequestInit | undefined, fault: Fault | undefined) {
-    const body = init?.body instanceof URLSearchParams ? init.body.toString() : "";
+  private keyed(path: string, url: URL, init: RequestInit | undefined, fault: Fault | undefined) {
+    const fields = init?.body instanceof URLSearchParams ? init.body : null;
+    const body = fields?.toString() ?? "";
     const key = new Headers(init?.headers).get("idempotency-key");
     const known = key === null ? undefined : this.keys.get(key);
 
@@ -76,17 +100,47 @@ class FakeStripe {
 
     if (init?.method === "POST") this.posts.push(path);
 
-    const reply =
-      fault === "server_error"
-        ? stripeError(500, "api_error", "Stripe had a problem")
-        : this.answer(path);
+    const reply = (fault && faultReplies.get(fault)) ?? this.answer(path, url, fields);
 
     if (key !== null) this.keys.set(key, { body, reply });
 
     return reply;
   }
 
-  private answer(path: string): StoredReply {
+  private answer(path: string, url: URL, fields: URLSearchParams | null): StoredReply {
+    if (path === `payment_intents/${PAYMENT}`) {
+      const { id, amount, refunded } = this.charge;
+
+      return {
+        status: 200,
+        body: { id: PAYMENT, latest_charge: { id, refunded: refunded >= amount } },
+      };
+    }
+
+    if (path === "transfers" && fields) {
+      const transfer = {
+        id: `tr_money_${this.transfers.length + 1}`,
+        amount: Number(fields.get("amount")),
+        destination: fields.get("destination"),
+        transfer_group: fields.get("transfer_group"),
+        source: fields.get("source_transaction"),
+        reversed: false,
+      };
+
+      this.transfers.push(transfer);
+
+      return { status: 200, body: transfer };
+    }
+
+    if (path === "transfers") {
+      const group = url.searchParams.get("transfer_group");
+
+      return {
+        status: 200,
+        body: { data: this.transfers.filter((transfer) => transfer.transfer_group === group) },
+      };
+    }
+
     if (path === "refunds") {
       if (this.charge.refunded >= this.charge.amount)
         return stripeError(400, "charge_already_refunded", "Charge has already been refunded.");
@@ -191,7 +245,32 @@ const checkoutPaid = webhook("checkout.session.completed", {
   metadata: { jyi_flow: "bounty_escrow", jyi_bounty_id: BOUNTY },
 });
 
+const chargeRefunded = webhook("charge.refunded", { payment_intent: PAYMENT });
+
 const cancel = executeBountyCommand(BUYER, { action: "cancel_bounty", bountyId: BOUNTY });
+
+const release = Effect.gen(function* () {
+  const connect = yield* bountyStripeConnectSettings;
+
+  if (!connect) return yield* Effect.die("Stripe Connect settings are missing");
+
+  return yield* executePayoutTransfer(connect, BOUNTY, "puller-1");
+}).pipe(Effect.orElseSucceed(() => ({ ok: false as const, status: 503 as const })));
+
+const ageClaim = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`UPDATE bounties.bounty SET updated_at = now() - interval '6 minutes'`;
+});
+
+const paidOnce = Effect.gen(function* () {
+  expect(yield* readEscrow).toMatchObject({
+    escrow_status: "payout_released",
+    stripe_transfer_id: "tr_money_1",
+  });
+  expect(stripe.transfers).toMatchObject([
+    { amount: NET, destination: PULLER_ACCOUNT, source: stripe.charge.id },
+  ]);
+});
 
 type Scenario<E> = (clock: TestClock.TestClock) => Effect.Effect<void, E, SqlClient.SqlClient>;
 
@@ -208,6 +287,11 @@ const run = <E>(scenario: Scenario<E>) =>
         VALUES (${BUYER.id}, 'Rob Buyer', ${BUYER.email}, true, now(), now()),
           ('puller-1', 'Sam Puller', 'puller@example.invalid', true, now(), now())`;
 
+      yield* sql`INSERT INTO bounties.puller_profile
+        (user_id, display_name, home_zip, metro_area, frequent_yards)
+        VALUES ('puller-1', 'Sam P.', '78701', 'Austin, TX', 'Wrench-A-Part Austin')`;
+      yield* savePullerStripeAccount("puller-1", PULLER_ACCOUNT, "enabled");
+
       const clock = yield* TestClock.make();
       yield* clock.setTime(START);
       yield* scenario(clock).pipe(Effect.provideService(Clock.Clock, clock));
@@ -218,7 +302,7 @@ test("a cancel whose refund fails says so and refunds when repeated", () =>
   run(() =>
     Effect.gen(function* () {
       yield* seedBounty("claimed", "funded_held", PAYMENT);
-      stripe.failNext("refunds", "lost_request");
+      stripe.failNext("POST refunds", "lost_request");
 
       expect(yield* cancel).toMatchObject({ ok: true, status: "cancelled", refund: "pending" });
       expect(yield* readEscrow).toMatchObject({
@@ -236,7 +320,7 @@ test("a payment that lands after the cancel keeps failing the webhook until it i
   run(() =>
     Effect.gen(function* () {
       yield* seedBounty("cancelled", "checkout_pending", null);
-      stripe.failNext("refunds", "lost_request");
+      stripe.failNext("POST refunds", "lost_request");
 
       expect(yield* checkoutPaid).toBe(500);
       expect(yield* checkoutPaid).toBe(200);
@@ -249,7 +333,7 @@ test("the hourly retry gets past a failure Stripe stored under the first key", (
   run((clock) =>
     Effect.gen(function* () {
       yield* seedBounty("claimed", "funded_held", PAYMENT);
-      stripe.failNext("refunds", "server_error");
+      stripe.failNext("POST refunds", "server_error");
 
       expect(yield* cancel).toMatchObject({ ok: true, refund: "pending" });
       expect(yield* retryOwedBountyRefunds).toEqual({ owed: 1, refunded: 0 });
@@ -266,7 +350,7 @@ test("a refund whose reply was lost is recorded later without refunding twice", 
   run((clock) =>
     Effect.gen(function* () {
       yield* seedBounty("claimed", "funded_held", PAYMENT);
-      stripe.failNext("refunds", "lost_reply");
+      stripe.failNext("POST refunds", "lost_reply");
 
       expect(yield* cancel).toMatchObject({ ok: true, refund: "pending" });
       expect(stripe.refunds).toHaveLength(1);
@@ -303,5 +387,135 @@ test("cancelling an unpaid bounty owes nothing", () =>
       yield* seedBounty("claimed", "checkout_pending", null);
       expect(yield* cancel).toMatchObject({ ok: true, status: "cancelled", refund: "none" });
       expect(stripe.posts).toEqual([]);
+    }),
+  ));
+
+test("a payout Stripe accepted but the database missed is recorded, not sent again", () =>
+  run(() =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+      yield* sql`ALTER TABLE bounties.bounty
+        ADD CONSTRAINT no_payout CHECK (escrow_status <> 'payout_released')`;
+
+      expect(yield* release).toMatchObject({ ok: false });
+      expect((yield* readEscrow).stripe_transfer_id).toStartWith("pending:");
+      yield* sql`ALTER TABLE bounties.bounty DROP CONSTRAINT no_payout`;
+
+      expect(yield* release).toMatchObject({ ok: false, status: 409 });
+      yield* ageClaim;
+      // Stripe forgets keys after a day, so the key alone cannot stop a second transfer.
+      stripe.keys.clear();
+      expect(yield* release).toEqual({ ok: true, transferId: "tr_money_1" });
+      yield* paidOnce;
+    }),
+  ));
+
+test("no transfer is sent when the payment cannot be read, and the retry goes through", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+      stripe.failNext("GET payment_intents/", "lost_request");
+
+      expect(yield* release).toMatchObject({ ok: false });
+      expect(stripe.posts).toEqual([]);
+      expect(yield* release).toMatchObject({ ok: true });
+      yield* paidOnce;
+    }),
+  ));
+
+test("a transfer whose reply was lost holds its claim and is found on the next release", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+      stripe.failNext("POST transfers", "lost_reply");
+
+      expect(yield* release).toMatchObject({ ok: false });
+      expect(yield* release).toMatchObject({ ok: false, status: 409 });
+      yield* ageClaim;
+      stripe.keys.clear();
+      expect(yield* release).toMatchObject({ ok: true });
+      yield* paidOnce;
+    }),
+  ));
+
+test("two releases at once send one transfer", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+      const replies = yield* Effect.all([release, release], { concurrency: "unbounded" });
+
+      expect(replies.filter((reply) => reply.ok)).toHaveLength(1);
+      yield* paidOnce;
+    }),
+  ));
+
+test("a release that stalls until another takes over its claim does not pay twice", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+      const context = yield* Effect.context<SqlClient.SqlClient>();
+
+      // The first release has already looked for a transfer when the second one runs to the end.
+      stripe.hooks.set("GET payment_intents/" + PAYMENT, () =>
+        Effect.runPromiseWith(context)(ageClaim.pipe(Effect.andThen(release), Effect.asVoid)),
+      );
+
+      expect(yield* release).toMatchObject({ ok: true, transferId: "tr_money_1" });
+      yield* paidOnce;
+    }),
+  ));
+
+test("a transfer Stripe refuses gives the claim back", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+      stripe.failNext("POST transfers", "refused");
+
+      expect(yield* release).toMatchObject({ ok: false });
+      expect((yield* readEscrow).stripe_transfer_id).toBeNull();
+      // Same key and same body, so Stripe repeats the refusal rather than calling it a misuse.
+      expect(yield* release).toMatchObject({ ok: false });
+      stripe.keys.clear();
+      expect(yield* release).toMatchObject({ ok: true });
+      yield* paidOnce;
+    }),
+  ));
+
+test("a reversed or unrelated transfer in the bounty's group stops the payout", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+      stripe.transfers.push({
+        id: "tr_reversed",
+        amount: NET,
+        destination: PULLER_ACCOUNT,
+        transfer_group: `bounty_${BOUNTY}`,
+        source: stripe.charge.id,
+        reversed: true,
+      });
+
+      expect(yield* release).toMatchObject({ ok: false });
+      expect(stripe.posts).toEqual([]);
+      expect((yield* readEscrow).escrow_status).toBe("ready_for_payout");
+    }),
+  ));
+
+test("a refund that arrives during an unfinished payout is kept and never paid out as well", () =>
+  run(() =>
+    Effect.gen(function* () {
+      yield* seedBounty("completed", "ready_for_payout", PAYMENT);
+      stripe.failNext("POST transfers", "lost_request");
+      expect(yield* release).toMatchObject({ ok: false });
+
+      stripe.charge.refunded = AMOUNT;
+      expect(yield* chargeRefunded).toBe(500);
+
+      yield* ageClaim;
+      expect(yield* release).toMatchObject({ ok: false });
+      expect(stripe.transfers).toEqual([]);
+
+      expect(yield* chargeRefunded).toBe(200);
+      expect((yield* readEscrow).escrow_status).toBe("refunded");
     }),
   ));
