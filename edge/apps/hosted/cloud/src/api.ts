@@ -35,6 +35,7 @@ import { readSearchBrowse } from "./search-browse.ts";
 import { requestDatabase } from "./infrastructure/database.ts";
 
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
+import { marketingCallerHeader } from "./infrastructure/placed-api.ts";
 
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
@@ -530,7 +531,14 @@ export default Api.make(
       });
 
     return {
-      fetch: handle("http"),
+      fetch: Effect.gen(function* () {
+        const { headers } = yield* HttpServerRequest.HttpServerRequest;
+        const proof = headers[marketingCallerHeader];
+
+        return yield* handle(
+          proof !== undefined && (yield* hasOracleAccess(proof)) ? "marketing" : "http",
+        );
+      }),
       ...Api.of({
         readInventory: (request) =>
           handle("marketing").pipe(

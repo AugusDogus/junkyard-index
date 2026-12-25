@@ -92,6 +92,7 @@ import { legacyInventorySlug } from "./infrastructure/legacy-inventory-route.ts"
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
 import { marketingBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
+import { placedApi } from "./infrastructure/placed-api.ts";
 import { statusPath } from "./status/path.ts";
 import { statusUnavailable } from "./status/unavailable.ts";
 import { checkPublicFeedRateLimit } from "./public-yard-feed/rate-limit.ts";
@@ -1719,7 +1720,7 @@ export default Marketing.make(
         const response = yield* serve(
           dashboard,
           account,
-          api,
+          placedApi(api, { binding: workerEnv[Api.LogicalId], key: workerEnv[oracleKeyName] }),
           archive,
           photos,
           request,
