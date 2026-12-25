@@ -5,8 +5,6 @@ const standard = {
   cookie: "urg_hv=1",
   pacingMs: 2200,
   requestTimeoutMs: 40000,
-  placeholderStocks: [],
-  modelEncoding: "native",
 } as const;
 
 // Site-attributed catalogs in the pinned URG connector. The separately registered
@@ -14,69 +12,11 @@ const standard = {
 export const URGIIS_TENANTS = {
   eagle: {
     ...standard,
-    stateName: "West Virginia",
     code: "eagle",
     origin: "https://eagleautopart.com",
     urgid: "EE52",
     arrivalsPath: "/recent-arrivals/",
-    ownerClaims: ["Eagle Auto Parts", "2744 Eagle School Road", "Martinsburg, WV 25404"],
     minimumInventory: 482,
-    photoCodes: ["ee52"],
-    placeholderStocks: [
-      "104C",
-      "114C",
-      "114U",
-      "116C",
-      "120C",
-      "128C",
-      "129C",
-      "130C",
-      "135C",
-      "155N",
-      "155U",
-      "166C",
-      "170C",
-      "177C",
-      "202C",
-      "229C",
-      "241C",
-      "253C",
-      "257C",
-      "277C",
-      "278C",
-      "279C",
-      "300C",
-      "319C",
-      "323U",
-      "329C",
-      "351C",
-      "400C",
-      "400U",
-      "412C",
-      "440C",
-      "511S",
-      "560C",
-      "560U",
-      "560U1",
-      "560U2",
-      "560U3",
-      "564U",
-      "565C",
-      "590C",
-      "591C",
-      "594C",
-      "600U",
-      "601C",
-      "604C",
-      "627C",
-      "627N",
-      "627U",
-      "638C",
-      "641C",
-      "646C",
-      "655C",
-      "659C",
-    ],
     yard: {
       source: "urgiis",
       code: "eagle-martinsburg",
@@ -95,14 +35,11 @@ export const URGIIS_TENANTS = {
   },
   linders: {
     ...standard,
-    stateName: "Massachusetts",
     code: "linders",
     origin: "https://lindersparts.com",
     urgid: "MA09",
     arrivalsPath: "/recent-arrivals/",
-    ownerClaims: ["Linder's, Inc.", "211 Granite St", "Worcester, MA 01607"],
     minimumInventory: 1_091,
-    photoCodes: ["ma09"],
     yard: {
       source: "urgiis",
       code: "linders",
@@ -121,16 +58,13 @@ export const URGIIS_TENANTS = {
   },
   chuckran: {
     ...standard,
-    stateName: "Massachusetts",
     code: "chuckran",
     origin: "https://chuckransautoparts.com",
     urgid: "MA23",
     arrivalsPath: "/recent-arrivals/",
     pacingMs: 3500,
     requestTimeoutMs: 90000,
-    ownerClaims: ["Chuckran Auto Parts", "1775 Old Plymouth Street", "Bridgewater, MA 02324"],
     minimumInventory: 1_223,
-    photoCodes: ["ma23"],
     yard: {
       source: "urgiis",
       code: "chuckran",
@@ -149,18 +83,14 @@ export const URGIIS_TENANTS = {
   },
   "ace-st-paul": {
     ...standard,
-    stateName: "Minnesota",
     code: "ace-st-paul",
-    modelEncoding: "literal-ampersand",
     origin: "https://www.ace-autoparts.com",
     urgid: "MN25",
     ownerPath: "/contact/",
     arrivalsPath: "/latest-arrivals/",
     pacingMs: 3500,
     requestTimeoutMs: 90000,
-    ownerClaims: ["Ace Auto Parts", "754 Rice", "55117"],
     minimumInventory: 1_005,
-    photoCodes: ["mn25"],
     yard: {
       source: "urgiis",
       code: "ace-st-paul",
@@ -179,44 +109,13 @@ export const URGIIS_TENANTS = {
   },
   chucks: {
     ...standard,
-    stateName: "Minnesota",
     code: "chucks",
     origin: "https://chucksautosalvageinc.com",
     urgid: "PP42",
-    modelEncoding: "literal-ampersand",
     arrivalsPath: "/latest-arrivals/",
     pacingMs: 3500,
     requestTimeoutMs: 90000,
-    ownerClaims: ["Chuck's Auto Salvage", "30187 E. Bass Lake Road", "Grand Rapids, MN 55744"],
     minimumInventory: 867,
-    photoCodes: ["pp42"],
-    placeholderStocks: [
-      "11NOF",
-      "12NOF",
-      "13NOF",
-      "14NOF",
-      "15NOF",
-      "16NOF",
-      "17NOF",
-      "18NOF",
-      "19NOF",
-      "20NOF",
-      "210NOF",
-      "21NOF",
-      "23NOF",
-      "25NOF",
-      "2K1NOF",
-      "2K2NOF",
-      "2K3NOF",
-      "2K4NOF",
-      "2K5NOF",
-      "2K6NOF",
-      "2K7NOF",
-      "2K8NOF",
-      "2K9NOF",
-      "2KNOF",
-      "99NOF",
-    ],
     yard: {
       source: "urgiis",
       code: "chucks",
@@ -235,16 +134,13 @@ export const URGIIS_TENANTS = {
   },
   higgins: {
     ...standard,
-    stateName: "California",
     code: "higgins",
     origin: "https://higginsauto.com",
     urgid: "CA22",
     arrivalsPath: "/latest-arrivals/",
     pacingMs: 3500,
     requestTimeoutMs: 90000,
-    ownerClaims: ["Higgins Auto Parts", "12825 S. Union Ave.", "Bakersfield, CA 93307"],
     minimumInventory: 492,
-    photoCodes: ["ca22"],
     yard: {
       source: "urgiis",
       code: "higgins",
@@ -263,16 +159,13 @@ export const URGIIS_TENANTS = {
   },
   lambert: {
     ...standard,
-    stateName: "Mississippi",
     code: "lambert",
     origin: "https://www.lambertsalvage.com",
     urgid: "MS06",
     arrivalsPath: "/recent-arrivals/",
-    ownerClaims: ["Lambert Auto Salvage", "2412 South Second St.", "38829"],
     pacingMs: 3500,
     requestTimeoutMs: 90000,
     minimumInventory: 2_995,
-    photoCodes: ["ms06"],
     yard: {
       source: "urgiis",
       code: "lambert",
@@ -291,18 +184,13 @@ export const URGIIS_TENANTS = {
   },
   norbs: {
     ...standard,
-    stateName: "Wisconsin",
     code: "norbs",
-    modelEncoding: "literal-ampersand",
     origin: "https://norbsauto.com",
     urgid: "EE91",
     arrivalsPath: "/latest-arrivals/",
-    ownerClaims: ["Norb's Auto Salvage", "5924 Highway R", "54208"],
     pacingMs: 3500,
     requestTimeoutMs: 90000,
     minimumInventory: 2_954,
-    photoCodes: ["ee91"],
-    placeholderStocks: ["NOR6", "NOF"],
     yard: {
       source: "urgiis",
       code: "norbs",
@@ -321,7 +209,6 @@ export const URGIIS_TENANTS = {
   },
   stroud: {
     ...standard,
-    stateName: "North Carolina",
     code: "stroud",
     origin: "https://www.rstroud.com",
     urgid: "NC62",
@@ -331,9 +218,7 @@ export const URGIIS_TENANTS = {
     cookie: null,
     pacingMs: 8000,
     requestTimeoutMs: 120000,
-    ownerClaims: ["R. Stroud", "6118 NC 96 HWY W", "YOUNGSVILLE, NC 27596"],
     minimumInventory: 1_093,
-    photoCodes: ["nc62"],
     yard: {
       source: "urgiis",
       code: "stroud",
@@ -352,7 +237,6 @@ export const URGIIS_TENANTS = {
   },
   tilghmans: {
     ...standard,
-    stateName: "New Jersey",
     code: "tilghmans",
     origin: "https://tilghmansautoparts.com",
     urgid: "NJ11",
@@ -361,9 +245,7 @@ export const URGIIS_TENANTS = {
     arrivalsPath: null,
     pacingMs: 3500,
     requestTimeoutMs: 90000,
-    ownerClaims: ["Tilghmans Auto Parts II", "1623 Glassboro Rd.", "Williamstown NJ 08094"],
     minimumInventory: 1_140,
-    photoCodes: ["nj11"],
     yard: {
       source: "urgiis",
       code: "tilghmans",
@@ -382,18 +264,13 @@ export const URGIIS_TENANTS = {
   },
   fitz: {
     ...standard,
-    stateName: "New York",
     code: "fitz",
     origin: "https://www.fitzautoparts.com",
     urgid: "NY57",
-    modelEncoding: "literal-ampersand",
     arrivalsPath: null,
     pacingMs: 8000,
     requestTimeoutMs: 90000,
-    ownerClaims: ["Fitz Auto Parts", "2789 Lyons Road", "Geneva, NY"],
     minimumInventory: 181,
-    photoCodes: ["ny57"],
-    placeholderStocks: ["NOF", "GFS", "BP001"],
     yard: {
       source: "urgiis",
       code: "fitz",
@@ -412,15 +289,12 @@ export const URGIIS_TENANTS = {
   },
   united: {
     ...standard,
-    stateName: "Nebraska",
     requestTimeoutMs: 120000,
     code: "united",
     origin: "https://unitedautorecyclers.com",
     urgid: "NE02",
     arrivalsPath: "/latest-arrivals/",
-    ownerClaims: ["United Auto Recyclers", "5702 So. 60th ST", "Omaha, NE 68117"],
     minimumInventory: 4118,
-    photoCodes: ["ne02"],
     yard: {
       source: "urgiis",
       code: "united",
@@ -439,16 +313,12 @@ export const URGIIS_TENANTS = {
   },
   "ace-iowa": {
     ...standard,
-    stateName: "Iowa",
     requestTimeoutMs: 120000,
-    placeholderStocks: ["DORMAN", "BROCK", "NOF", "MONTE", "DORMN", "114AFT", "BERGER", "ORDER"],
     code: "ace-iowa",
     origin: "https://aceautorecyclers.com",
     urgid: "OO76",
     arrivalsPath: "/latest-arrivals/",
-    ownerClaims: ["Ace Auto Recyclers", "2752 S Riverside Dr", "Iowa City, IA 52246"],
     minimumInventory: 508,
-    photoCodes: ["oo76"],
     yard: {
       source: "urgiis",
       code: "ace-iowa",
@@ -467,15 +337,12 @@ export const URGIIS_TENANTS = {
   },
   lentini: {
     ...standard,
-    stateName: "New Jersey",
     requestTimeoutMs: 120000,
     code: "lentini",
     origin: "https://www.las-parts.com",
     urgid: "NJ29,II08,NJ12",
     arrivalsPath: "/recent-arrivals/",
-    ownerClaims: ["Lentini Auto Salvage", "130 US-202", "89 Brickyard Rd."],
     minimumInventory: 1117,
-    photoCodes: ["nj12"],
     yard: {
       source: "urgiis",
       code: "lentini-ringoes",
@@ -495,15 +362,12 @@ export const URGIIS_TENANTS = {
   },
   dings: {
     ...standard,
-    stateName: "Connecticut",
     requestTimeoutMs: 120000,
     code: "dings",
     origin: "https://dingsautoparts.com",
     urgid: "CT05",
     arrivalsPath: "/latest-arrivals/",
-    ownerClaims: ["Ding's Auto Parts", "99 Little Pitch Road", "Litchfield, CT 06759"],
     minimumInventory: 370,
-    photoCodes: ["ct05"],
     yard: {
       source: "urgiis",
       code: "dings",
@@ -522,20 +386,13 @@ export const URGIIS_TENANTS = {
   },
   premier: {
     ...standard,
-    stateName: "Michigan",
     pacingMs: 3500,
     requestTimeoutMs: 120000,
     code: "premier",
     origin: "https://premierauto-parts.com",
     urgid: "MI23",
     arrivalsPath: "/latest-arrivals/",
-    ownerClaims: [
-      "Premier Auto & Truck Parts, Inc",
-      "28 - 17 Mile Road",
-      "Cedar Springs, MI 49319",
-    ],
     minimumInventory: 856,
-    photoCodes: ["mi23"],
     yard: {
       source: "urgiis",
       code: "premier",
@@ -554,16 +411,13 @@ export const URGIIS_TENANTS = {
   },
   "junior-sinn": {
     ...standard,
-    stateName: "Missouri",
     pacingMs: 3500,
     requestTimeoutMs: 120000,
     code: "junior-sinn",
     origin: "https://www.juniorsinnautoparts.com",
     urgid: "MO24",
     arrivalsPath: "/latest-arrivals/",
-    ownerClaims: ["Junior Sinn Auto Parts", "588 County Road 649", "Cape Girardeau, MO 63701"],
     minimumInventory: 1104,
-    photoCodes: ["mo24"],
     yard: {
       source: "urgiis",
       code: "junior-sinn",
@@ -582,16 +436,13 @@ export const URGIIS_TENANTS = {
   },
   az: {
     ...standard,
-    stateName: "Oklahoma",
     pacingMs: 3500,
     requestTimeoutMs: 120000,
     code: "az",
     origin: "https://a-zautoparts.com",
     urgid: "OK09",
     arrivalsPath: "/latest-arrivals/",
-    ownerClaims: ["A-Z Auto Parts & Auto Sales", "10824 NE 23rd St", "73141"],
     minimumInventory: 579,
-    photoCodes: ["ok09"],
     yard: {
       source: "urgiis",
       code: "az",
@@ -620,34 +471,3 @@ export const URGIIS_YARD_FLOORS: ReadonlyMap<string, number> = new Map(
 );
 
 export type UrgiisTenant = (typeof URGIIS_TENANTS)[keyof typeof URGIIS_TENANTS];
-
-/** The qualified IIS backend does not URL-decode model text. Its menu's -and
- * token is broken, raw & enumerates donors, and donor links use and__. Keep
- * checkpoint/menu paths literal and translate only these verified spellings. */
-export function urgiisModelRoute(path: string, tenant: UrgiisTenant) {
-  if (tenant.modelEncoding !== "literal-ampersand") return { requestPath: path, donorPath: path };
-  const parts = path.split("/");
-  const model = parts[3];
-
-  if (!model) return { requestPath: path, donorPath: path };
-  const withModel = (value: string) => [...parts.slice(0, 3), value, ...parts.slice(4)].join("/");
-
-  return {
-    requestPath: withModel(model.replaceAll("_-and_", "_&_")),
-    donorPath: withModel(model.replaceAll("_-and_", "_and__")),
-  };
-}
-
-export function urgiisOwnedUrl(raw: string, tenant: UrgiisTenant) {
-  const url = URL.parse(raw, tenant.origin);
-
-  return url &&
-    url.origin === tenant.origin &&
-    !url.username &&
-    !url.password &&
-    !url.search &&
-    !url.hash &&
-    !raw.includes("\\")
-    ? url
-    : null;
-}
