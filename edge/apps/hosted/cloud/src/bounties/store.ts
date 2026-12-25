@@ -159,6 +159,7 @@ const PullerProfileRow = Schema.Struct({
 });
 
 const DonorRow = Schema.Struct({
+  matches: Schema.Int,
   vin: Schema.String,
   year: Schema.Int,
   make: Schema.String,
@@ -194,6 +195,24 @@ const normalizeVin = (value: string | undefined): string | null => {
   return trimmed ? trimmed : null;
 };
 
+/**
+ * Narrows a model match through the word index, so Postgres opens only cars that can match instead
+ * of every car of the make. "f-150" is indexed as "f" and "-150". Null when a term is too short or
+ * has characters the index splits differently.
+ */
+function modelWords(token: string): string | null {
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(token) || token.length < 2) return null;
+  const parts = token.split("-");
+
+  return parts
+    .map((part, index) => {
+      const word = index === parts.length - 1 ? `${part}:*` : part;
+
+      return index > 0 && /^\d+$/u.test(part) ? `(${word} | -${word})` : word;
+    })
+    .join(" & ");
+}
+
 const findMatchingDonors = Effect.fnUntraced(function* (
   bounty: typeof BountyRow.Type,
   origin: { readonly lat: number; readonly lng: number } | null,
@@ -202,23 +221,6 @@ const findMatchingDonors = Effect.fnUntraced(function* (
   const makeLower = bounty.make.trim().toLocaleLowerCase("en-US");
   const modelToken = bounty.model.trim().toLocaleLowerCase("en-US").split(/\s+/u)[0] ?? "";
   const modelPattern = modelToken ? `%${modelToken}%` : "%";
-
-  const [countRow] = yield* Schema.decodeUnknownEffect(
-    Schema.Array(Schema.Struct({ cnt: Schema.Int })),
-  )(
-    yield* sql`SELECT count(*)::int AS cnt
-      FROM search.vehicle
-      WHERE year BETWEEN ${bounty.year_min} AND ${bounty.year_max}
-        AND make_aliases @> ARRAY[${makeLower}]::text[]
-        AND lower(card->>'model') LIKE ${modelPattern}
-        AND (card->>'isMissing')::boolean IS NOT TRUE`,
-  );
-
-  const count = countRow?.cnt ?? 0;
-
-  const emptyDonors: readonly BountyDonorMatch[] = [];
-
-  if (count === 0) return { count: 0, donors: emptyDonors };
 
   const ref =
     origin ??
@@ -232,8 +234,9 @@ const findMatchingDonors = Effect.fnUntraced(function* (
         arrival_ts DESC`
     : sql`known DESC, arrival_ts DESC, vin`;
 
-  const rows = yield* Schema.decodeUnknownEffect(Schema.Array(DonorRow))(
-    yield* sql`SELECT
+  const read = (words: string | null) =>
+    sql`SELECT
+        count(*) OVER ()::int AS matches,
         vin,
         year,
         make,
@@ -251,11 +254,17 @@ const findMatchingDonors = Effect.fnUntraced(function* (
       FROM search.vehicle
       WHERE year BETWEEN ${bounty.year_min} AND ${bounty.year_max}
         AND make_aliases @> ARRAY[${makeLower}]::text[]
+        ${words === null ? sql`` : sql`AND words @@ to_tsquery('simple', ${words})`}
         AND lower(card->>'model') LIKE ${modelPattern}
         AND (card->>'isMissing')::boolean IS NOT TRUE
       ORDER BY ${order}
-      LIMIT 3`,
-  );
+      LIMIT 3`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(DonorRow))));
+
+  const words = modelWords(modelToken);
+  const narrowed = yield* read(words);
+  // The index finds words by their start, so "runner" needs the full read to find a 4Runner.
+  const rows = words !== null && narrowed.length === 0 ? yield* read(null) : narrowed;
+  const count = rows[0]?.matches ?? 0;
 
   const donors: BountyDonorMatch[] = rows.map((row) => ({
     vin: row.vin,
