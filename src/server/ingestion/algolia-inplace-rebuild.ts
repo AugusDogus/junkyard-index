@@ -399,7 +399,6 @@ export const InPlaceRebuild = {
     "full_reindex_inplace_load",
     "full_reindex_inplace_sweep",
   ] as const satisfies readonly InPlaceStage[],
-  maxSweepPasses: MAX_SWEEP_PASSES,
 
   /**
    * Moves a run from the copy path to the in-place load. Resolves false when

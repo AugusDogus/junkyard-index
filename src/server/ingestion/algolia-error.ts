@@ -182,6 +182,4 @@ export const AlgoliaError = {
       cause: error,
     });
   },
-
-  is: isAlgoliaError,
 } as const;
