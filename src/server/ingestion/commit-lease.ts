@@ -198,7 +198,6 @@ function waitStatement(runId: string, now: Date): InStatement {
 
 export const CommitLease = {
   livenessMs: LIVENESS_MS,
-  snapshotTtlMs: SNAPSHOT_TTL_MS,
   readySql,
   expireStatements,
   supersedeStatements,
