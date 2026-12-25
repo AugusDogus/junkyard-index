@@ -107,8 +107,6 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
 
     if (query.upperArrival !== null) clauses.push(sql`arrival_ts <= ${query.upperArrival}`);
 
-    if (query.states.length) clauses.push(sql`lower(card->>'state') IN ${sql.in(query.states)}`);
-
     if (query.sources.length) clauses.push(sql`source IN ${sql.in(query.sources)}`);
 
     if (query.drivetrains.length)
@@ -137,7 +135,7 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
         ? nearbyYards(sql, origin, meters, access.hiddenSources)
         : null;
 
-    const receiptEligible = base.receiptEligible && clauses.length === 0;
+    const receiptEligible = base.receiptEligible && clauses.length === 0 && !query.states.length;
 
     // The counts per yard answer these without reading every vehicle.
     const counted =
@@ -148,7 +146,6 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
     const narrow =
       !counted &&
       !spec.yardNames.length &&
-      !query.states.length &&
       !query.vinGroups &&
       !query.keywords.fields.length &&
       !query.keywords.exact.length &&
@@ -158,6 +155,11 @@ export function searchDashboard(params: URLSearchParams, now: number, access: Bu
       (yield* vehicleMatchReady);
 
     const vehicles = narrow ? sql`search.vehicle_match` : sql`search.vehicle`;
+
+    if (query.states.length)
+      clauses.push(
+        sql`${narrow ? sql`state` : sql`lower(card->>'state')`} IN ${sql.in(query.states)}`,
+      );
 
     // The point index combines with the other filters before the yard join.
     if (origin && meters !== null && !narrow)

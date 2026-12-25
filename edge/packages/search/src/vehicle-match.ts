@@ -10,13 +10,14 @@ export const createVehicleMatch = Effect.gen(function* () {
   yield* sql`CREATE TABLE search.vehicle_match (
     arrival_ts bigint, year integer, known smallint, vin text COLLATE "C",
     source text, location_code text, service text, lat double precision, lng double precision,
-    color text, drivetrain text, transmission_kind text, trim_lower text, make_aliases text[], engine_specs text[], words tsvector
+    color text, drivetrain text, transmission_kind text, trim_lower text, state text,
+    make_aliases text[], engine_specs text[], words tsvector
   )`;
 
   const copy = sql`INSERT INTO search.vehicle_match
     SELECT arrival_ts, year, known, vin, source, location_code, service,
       (card #>> '{_geoloc,lat}')::float8, (card #>> '{_geoloc,lng}')::float8, color, drivetrain,
-      transmission_kind, trim_lower, make_aliases, engine_specs, words`;
+      transmission_kind, trim_lower, lower(card->>'state'), make_aliases, engine_specs, words`;
 
   yield* sql`CREATE FUNCTION search.copy_vehicle_match() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
