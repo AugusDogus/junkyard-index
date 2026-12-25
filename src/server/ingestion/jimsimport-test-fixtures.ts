@@ -39,8 +39,8 @@ export function jimsimportFixture(name: string) {
     throw new Error("Missing actual native Jim's Import capture: " + name);
   return capture;
 }
-export function jimsimportOpeningFixture() {
-  return z
+const parseOpening = () =>
+  z
     .object({
       makes: z.array(JimsimportControlSchema),
       menus: z.array(JimsimportMenuSchema),
@@ -48,6 +48,10 @@ export function jimsimportOpeningFixture() {
     })
     .strict()
     .parse(read("opening"));
+let opening: ReturnType<typeof parseOpening> | undefined;
+/** The saved opening, decoded once; each caller gets its own copy. */
+export function jimsimportOpeningFixture() {
+  return structuredClone((opening ??= parseOpening()));
 }
 
 /** Renders a saved opening page as native model HTML, from the CL capture. */

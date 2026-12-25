@@ -15,6 +15,7 @@ import { dentonHash } from "./denton-traversal";
 import { DENTON_ARRIVALS, DENTON_MAKES } from "./denton-yard-metadata";
 import { z } from "zod";
 import { MODEL_CENSUS_DAY_MS } from "./model-census";
+import { sharedRun } from "./shared-run-test-support";
 
 const make = "https://dentonauto.com/used-parts/ACURA";
 const label = (model: number) => "M" + model;
@@ -61,8 +62,8 @@ const empty = "No Results Found. Try Browsing Our Parts Or Search Again";
 
 /** Twelve models with 70 donors each (above the 765 floor); `rows` and the
  * arrivals list can be edited between runs. `staged` holds every VIN any run
- * handed to `onBatch`. */
-function yard() {
+ * handed to `onBatch`, `calls` every request of the runs so far. */
+function yard(calls: string[] = [], staged: string[] = []) {
   const owner = dentonTestGraph({ accepted: 1 }).pages;
   const rows = new Map(models.map((i) => [i, donors(i)]));
   let arrivals: Donor[] = [];
@@ -75,8 +76,6 @@ function yard() {
   /** Models whose page lists only its first card while the menu badge still
    * counts every row. */
   const cut = new Set<number>();
-  const calls: string[] = [];
-  const staged: string[] = [];
   const body = (url: string) => {
     if (url === DENTON_ABOUT || url === DENTON_CONTACT) return owner.get(url);
     if (url === DENTON_MAKES) {
@@ -210,9 +209,21 @@ async function census(
   };
 }
 
-test("Denton cold start reads every model and publishes its census", async () => {
+const coldRun = sharedRun(async () => {
   const native = yard();
   const cold = await census(native, 600, null);
+  return { cold, calls: native.calls, staged: native.staged };
+});
+
+/** An unmodified yard after its cold run on day 600. The run is made once for
+ * every test that starts with it; the yard and the run are the caller's own. */
+async function coldStart() {
+  const { cold, calls, staged } = await coldRun();
+  return { native: yard(calls, staged), cold };
+}
+
+test("Denton cold start reads every model and publishes its census", async () => {
+  const { native, cold } = await coldStart();
   expect(cold.models).toEqual(models);
   // Census evidence lookups below derive from these exact keys.
   expect(terminalKeys(cold.terminal)).toEqual(models.map(censusKey));
@@ -227,8 +238,7 @@ test("Denton cold start reads every model and publishes its census", async () =>
 });
 
 test("Denton reads every model page on every incremental run and publishes every donor", async () => {
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { native, cold } = await coldStart();
   // Day 601: an unchanged badge proves nothing, so every model page is read
   // again (daily) and nothing is carried. The run costs what a cold one does.
   const next = await census(native, 601, cold.terminal);
@@ -294,8 +304,7 @@ test("Denton reads every model page on every incremental run and publishes every
 }, 120_000);
 
 test("Denton reads a model whose donor is swapped under an unchanged badge and publishes the new donor", async () => {
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { native, cold } = await coldStart();
   const healthy = await census(native, 601, cold.terminal, cold.vins.length);
   // Day 602: one donor of model 5 is crushed and another placed under the same
   // model. The badge stays at 70 and no arrival names the newcomer, so only a
@@ -331,8 +340,8 @@ test("Denton reads a model whose donor is swapped under an unchanged badge and p
 }, 120_000);
 
 test("Denton reads every model on every run, across missed runs", async () => {
-  const native = yard();
-  let previous = (await census(native, 600, null)).terminal;
+  const { native, cold } = await coldStart();
+  let previous = cold.terminal;
   const summaries: string[] = [];
   // Skip day 601 and 602 entirely, then run daily.
   for (const day of [603, 604, 605, 606, 607, 608, 609, 610, 611, 612]) {
@@ -685,8 +694,7 @@ test("Denton confirms a surplus page that falls to its badge at closing and re-r
 }, 120_000);
 
 test("Denton treats an unreadable or incompatible previous cursor as a warned cold census", async () => {
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { native, cold } = await coldStart();
   const terminal = cold.terminal;
   if (
     typeof terminal !== "object" ||
@@ -723,8 +731,7 @@ test("Denton treats an unreadable or incompatible previous cursor as a warned co
 }, 30_000);
 
 test("Denton checkpoints charge every model page read daily and reject an uncharged page, an extra charge and a lost run day", async () => {
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { native, cold } = await coldStart();
   // Day 601 opening up to the first model page: nothing is carried after the
   // arrivals page, so model 0 is a charged read.
   const part = await Effect.runPromise(

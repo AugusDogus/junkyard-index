@@ -10,13 +10,16 @@ function fixture(name: string): unknown {
     ).toString("utf8"),
   );
 }
+let census: string[][] | undefined;
 // Killeen closing reads reuse saved opening bodies for offline simulation.
 // See vinplus-test-fixtures/killeen-replay.json for capture provenance.
+// Decoded once; each caller gets its own arrays of the saved bodies.
 export function vinplusCensus(): string[][] {
-  return [
+  census ??= [
     ...z.array(z.array(z.string())).parse(fixture("census")),
     z.array(z.string()).parse(fixture("indy")),
   ];
+  return census.map((bodies) => [...bodies]);
 }
 export const vinplusQualification = (): unknown => fixture("qualification");
 /** Live US Auto Supply opening year distribution and its uncapped 1960-1999

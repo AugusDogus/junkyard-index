@@ -20,6 +20,7 @@ import {
   CENTRAL_ROOT,
 } from "./central-yard-metadata";
 import { MODEL_CENSUS_DAY_MS, MODEL_CENSUS_SWEEP_DAYS } from "./model-census";
+import { sharedRun } from "./shared-run-test-support";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -35,8 +36,9 @@ const donors = (model: number, label: string, n = 170): CentralRecord[] =>
 /** Twelve models with `size` donors each (170 by default, above the 1,985
  * floor); rows, labels and badges can be edited between runs, `once` serves a
  * model page a single time in place of its rows, and every page of a `broken`
- * model lists only its first card while the menus still count its rows. */
-function yard(size = 170) {
+ * model lists only its first card while the menus still count its rows. `urls`
+ * is the request log of the runs this yard already served. */
+function yard(size = 170, urls: string[] = []) {
   const labels = new Map(Array.from({ length: 12 }, (_, i) => [i, "M" + i]));
   const rows = new Map(
     Array.from({ length: 12 }, (_, i) => [i, donors(i, "M" + i, size)]),
@@ -44,7 +46,6 @@ function yard(size = 170) {
   const badges = new Map<number, number>();
   const once = new Map<number, CentralRecord[]>();
   const broken = new Set<number>();
-  const urls: string[] = [];
   const model = (i: number): CentralControl => ({
     path: path(i),
     label: labels.get(i) ?? "",
@@ -170,9 +171,20 @@ const allVins = (native: ReturnType<typeof yard>) =>
     .map((r) => r[0])
     .sort();
 
-test("Central cold start reads every model and publishes its census", async () => {
+const coldRun = sharedRun(async () => {
   const native = yard();
-  const cold = await census(native, 600, null);
+  return { cold: await census(native, 600, null), urls: native.urls };
+});
+
+/** An unmodified yard after its cold run on day 600. The run is made once for
+ * every test that starts with it; the yard and the run are the caller's own. */
+async function coldStart() {
+  const { cold, urls } = await coldRun();
+  return { native: yard(170, urls), cold };
+}
+
+test("Central cold start reads every model and publishes its census", async () => {
+  const { native, cold } = await coldStart();
   expect(cold.models).toEqual(Array.from({ length: 12 }, (_, i) => i));
   // root, makes, one menu, 12 models, closing root and makes.
   expect(cold.requests).toBe(17);
@@ -192,8 +204,7 @@ test("Central cold start reads every model and publishes its census", async () =
 }, 30_000);
 
 test("Central treats unreadable or incompatible previous cursors as a warned cold census", async () => {
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { native, cold } = await coldStart();
   const unreadable = await census(native, 601, { source: "central", junk: 1 });
   expect(unreadable.models).toHaveLength(12);
   expect(unreadable.warnings[0]).toBe(
@@ -228,8 +239,7 @@ test("Central treats unreadable or incompatible previous cursors as a warned col
 }, 30_000);
 
 test("Central reads every model daily and names count and label changes", async () => {
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { native, cold } = await coldStart();
   // An incremental run after an accepted census reads every model page.
   const next = await census(native, 601, cold.terminal);
   expect(next.models).toEqual(everyModel);
@@ -261,8 +271,7 @@ test("Central reads every model daily and names count and label changes", async 
 }, 30_000);
 
 test("Central publishes a donor swapped in under an unchanged badge and drops the one it replaced", async () => {
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { native, cold } = await coldStart();
   // One donor is crushed and another placed under the same model, so its
   // badge and key stay the same.
   const swapped = 5;
@@ -285,8 +294,7 @@ test("Central publishes a donor swapped in under an unchanged badge and drops th
 }, 30_000);
 
 test("Central checkpoints charge a read for every model page of a daily run", async () => {
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { cold } = await coldStart();
   const day = 601;
   let cursor: CentralCursor = CentralCursor.initial;
   // One GET per chunk until the closing root has been read.
@@ -326,8 +334,8 @@ test("Central checkpoints charge a read for every model page of a daily run", as
 }, 30_000);
 
 test("Central reads every model on every run, even across missed runs", async () => {
-  const native = yard();
-  let previous = (await census(native, 600, null)).terminal;
+  const { native, cold } = await coldStart();
+  let previous = cold.terminal;
   // Skip day 601 and 602 entirely, then run daily.
   for (const day of [603, 604, 605, 606, 607, 608, 609, 610, 611, 612]) {
     const run = await census(native, day, previous);
@@ -347,8 +355,7 @@ test("Central reads every model on every run, even across missed runs", async ()
 }, 60_000);
 
 test("Central confirms read models whose cards differ from their badge at closing, and skips the re-read while they repeat", async () => {
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { native, cold } = await coldStart();
   // A model now shows 171 on its badge but keeps 170 cards on every read.
   const badged = 6;
   native.badges.set(badged, 171);
@@ -386,8 +393,7 @@ function terminalCensus(terminal: unknown): CentralCensus {
 }
 
 test("Central reads a confirmed short page daily and keeps it confirmed while it repeats", async () => {
-  const native = yard();
-  const cold = await census(native, 600, null);
+  const { native, cold } = await coldStart();
   // A model lists 150 of its 170 badged donors on every read.
   const short = 8;
   native.badges.set(short, 170);
