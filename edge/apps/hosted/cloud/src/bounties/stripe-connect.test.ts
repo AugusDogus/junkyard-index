@@ -142,6 +142,7 @@ test("stripe Connect API helpers construct valid Express, Checkout, Transfer, Re
             amount: 23_500,
             amount_refunded: 0,
             disputed: false,
+            refunds: { data: [] },
           },
         });
       }

@@ -4,7 +4,7 @@ import {
   type BountyCommand,
   type PayoutStatus,
 } from "@junkyard-index/hosted-cloud-web/bounties";
-import { Cause, Config, Effect, Option, Redacted, Schema } from "effect";
+import { Cause, Config, Effect, Option, Predicate, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { sessionIdentity } from "../account/session.ts";
 import { liveFormMailConfig } from "../forms/inbox.ts";
@@ -20,11 +20,13 @@ import {
   markEscrowRefundedByBounty,
   markEscrowRefundedByPaymentIntent,
   prepareEscrowCheckout,
+  readBountyByPayment,
   readPendingCheckout,
   readPullerStripeAccount,
   readRefundCandidate,
   recordPayoutReleased,
   releasePayoutClaim,
+  reopenReturnedRefund,
   savePullerStripeAccount,
   updatePullerPayoutStatusByAccount,
 } from "./escrow-store.ts";
@@ -38,6 +40,7 @@ import {
   findEscrowCheckout,
   findPullerTransfer,
   PayoutBlocked,
+  readPaymentRefund,
   refundEscrowPayment,
   refusedOutright,
   releasePullerTransfer,
@@ -334,6 +337,9 @@ export const executePayoutTransfer = Effect.fnUntraced(function* (
   return { ok: true as const, transferId };
 });
 
+const returnedRefundNotice =
+  "A bounty refund came back to our Stripe balance and will not be resent; a person must pay the buyer another way";
+
 const settleRefund = Effect.fnUntraced(
   function* (
     connect: BountyStripeConnect,
@@ -345,10 +351,12 @@ const settleRefund = Effect.fnUntraced(
   (effect, _connect, refund) =>
     effect.pipe(
       Effect.tapCause((cause) =>
-        Effect.logError("Bounty refund is still owed; it will be retried", {
-          ...refund,
-          cause: Cause.pretty(cause),
-        }),
+        Effect.logError(
+          Option.exists(Cause.findErrorOption(cause), Predicate.isTagged("RefundReturned"))
+            ? returnedRefundNotice
+            : "Bounty refund is still owed; it will be retried",
+          { ...refund, cause: Cause.pretty(cause) },
+        ),
       ),
     ),
 );
@@ -881,6 +889,42 @@ export const releaseBountyPayout = Effect.fnUntraced(function* (
   );
 });
 
+/** Reopens and reports a bounty whose refund came back. Returns false when there is none to report. */
+const reportReturnedRefund = Effect.fnUntraced(function* (
+  connect: BountyStripeConnect,
+  paymentIntentId: string,
+  taggedBountyId: string | null,
+) {
+  // Deleting an account deletes its bounties, but the buyer is still owed, so the tag we put on the
+  // refund counts too. Anything else in the Stripe account is not ours to report.
+  const bounty = yield* readBountyByPayment(paymentIntentId);
+  const bountyId = bounty?.bountyId ?? taggedBountyId;
+
+  if (bountyId === null) return false;
+
+  const refund = yield* readPaymentRefund(connect, paymentIntentId);
+
+  if (refund.kind !== "returned") return false;
+
+  yield* reopenReturnedRefund(bountyId);
+
+  yield* Effect.logError(returnedRefundNotice, {
+    bountyId,
+    bountyStatus: bounty?.status ?? "deleted",
+    paymentIntentId,
+    refundId: refund.refundId,
+    reason: refund.reason,
+  });
+
+  yield* emitOpsWebhook({
+    event: "bounty.event",
+    key: `refund_returned:${refund.refundId}`,
+    data: { action: "refund_returned", bountyId, status: bounty?.status ?? "deleted" },
+  }).pipe(Effect.ignore);
+
+  return true;
+});
+
 export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
   body: ArrayBuffer,
   signature: string,
@@ -913,7 +957,12 @@ export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
       yield* Effect.logWarning("Partial refund in Stripe; bounty escrow left unchanged", {
         paymentIntentId: event.paymentIntentId,
       });
+    } else if (event.kind === "refund_failed") {
+      yield* reportReturnedRefund(connect, event.paymentIntentId, event.bountyId);
     } else if (event.kind === "charge_refunded") {
+      // This event can arrive after the refund it announces has already come back.
+      if (yield* reportReturnedRefund(connect, event.paymentIntentId, null)) return 200;
+
       const settled = yield* markEscrowRefundedByPaymentIntent(event.paymentIntentId);
 
       if (!settled) {
