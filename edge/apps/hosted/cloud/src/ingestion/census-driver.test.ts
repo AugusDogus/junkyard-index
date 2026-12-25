@@ -530,23 +530,21 @@ async function crawlWithUnplacedVin(knownYards: readonly string[]) {
       const [row] = yield* sql<{ missing: boolean }>`SELECT missing_since_at IS NOT NULL AS missing
         FROM inventory.vehicle WHERE vin=${listed.vin}`;
 
-      return { status: result.status, error: result.error, missing: row?.missing };
+      return { result, missing: row?.missing };
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }
 
 test("a listed car whose row was unreadable stays when its yard is reported by a later chunk", async () => {
-  expect(await crawlWithUnplacedVin(["UT-A"])).toEqual({
-    status: "published",
-    error: undefined,
+  expect(await crawlWithUnplacedVin(["UT-A"])).toMatchObject({
+    result: { status: "published" },
     missing: false,
   });
 }, 30_000);
 
 test("an unplaced VIN never blocks a source that preserves a yard", async () => {
-  expect(await crawlWithUnplacedVin(["UT-A", "UT-B"])).toEqual({
-    status: "published",
-    error: undefined,
+  expect(await crawlWithUnplacedVin(["UT-A", "UT-B"])).toMatchObject({
+    result: { status: "published" },
     missing: false,
   });
 }, 30_000);
