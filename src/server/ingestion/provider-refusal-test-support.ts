@@ -95,11 +95,34 @@ export async function deferralForRefusal(
   }
 }
 
-/** Runs `read` on real timers against a local server that sends 200 headers
- * and the first bytes of a `contentType` body, then stalls: the deferral it
- * failed with (null when it failed otherwise or succeeded) and the error it
- * failed with. The fetch is real, so the request's abort signal also bounds
- * the body, as in production. */
+const TIMER_SPEED = 20;
+
+/** Runs every real timer `TIMER_SPEED` times faster until the returned
+ * function is called. Timers keep their order, so a request timer that fires
+ * before the attempt's own deadline still wins, as it would in production. */
+function speedUpTimers(): () => void {
+  const { setTimeout: realSetTimeout } = globalThis;
+  const realAbortTimeout = AbortSignal.timeout;
+  Object.assign(globalThis, {
+    setTimeout: (
+      handler: (...args: unknown[]) => void,
+      ms = 0,
+      ...args: unknown[]
+    ) => realSetTimeout(handler, ms / TIMER_SPEED, ...args),
+  });
+  AbortSignal.timeout = (ms) =>
+    realAbortTimeout.call(AbortSignal, ms / TIMER_SPEED);
+  return () => {
+    globalThis.setTimeout = realSetTimeout;
+    AbortSignal.timeout = realAbortTimeout;
+  };
+}
+
+/** Runs `read` on real, sped-up timers against a local server that sends 200
+ * headers and the first bytes of a `contentType` body, then stalls: the
+ * deferral it failed with (null when it failed otherwise or succeeded) and the
+ * error it failed with. The fetch is real, so the request's abort signal also
+ * bounds the body, as in production. */
 export async function deferralForBodyStall(
   read: Effect.Effect<unknown, unknown>,
   contentType: string,
@@ -130,6 +153,7 @@ export async function deferralForBodyStall(
       headers: response.headers,
     });
   });
+  const restoreTimers = speedUpTimers();
   try {
     const result = await Effect.runPromise(Effect.either(read));
     const error = result._tag === "Left" ? result.left : null;
@@ -137,6 +161,7 @@ export async function deferralForBodyStall(
       error === null ? null : ProviderChunkClock.deferralOf(error);
     return { deferral, error };
   } finally {
+    restoreTimers();
     restore();
     await server.stop(true);
   }

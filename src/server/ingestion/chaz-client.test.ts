@@ -16,14 +16,14 @@ test("a Chaz page whose body stalls past 20 s defers with Chaz's cooldown", asyn
     "text/html",
   );
   expect(error).toBeInstanceOf(ProviderRefusedDeferred);
-  expect(deferral?.message).toContain("timed out");
+  expect(deferral?.message).toContain("within 20 s (timed out)");
   expect(deferral && ProviderChunkClock.cooldownOf(deferral)).toEqual({
     delayMs: 5 * 60_000,
     doubling: true,
     limitMs: 45 * 60_000,
     retryAfterMs: 0,
   });
-}, 30_000);
+});
 
 test("Chaz sends a same-origin Referer header for URG /parts/ pages and rejects foreign URLs", async () => {
   const original = globalThis.fetch;
