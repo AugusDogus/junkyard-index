@@ -165,7 +165,8 @@ test("vehicle photos render an accessible lightbox trigger button and build high
   expect(html).toContain(
     '<button type="button" class="guest-photo-trigger" aria-label="Inspect photo of 2011 GMC Yukon">',
   );
-  expect(html).toContain("w=640&amp;q=75&amp;output=webp");
+  expect(html).toContain("w=640&amp;h=320&amp;fit=cover&amp;we=&amp;q=75&amp;output=webp");
+  expect(html).toContain("w=400&amp;h=200&amp;fit=cover&amp;we=&amp;q=75&amp;output=webp 400w,");
 
   const noPhotoHtml = renderToStaticMarkup(
     <VehicleCard card={makeCard({ imageUrl: null })} priority={false} origin={null} />,
@@ -174,7 +175,7 @@ test("vehicle photos render an accessible lightbox trigger button and build high
   expect(noPhotoHtml).not.toContain("guest-photo-trigger");
 
   expect(photoPreviewUrl(imageUrl, 1400, 85)).toBe(
-    "https://wsrv.nl/?url=https%3A%2F%2Fcdn.pypapps.com%2Fcarbuy%2FCAR-FRONT-LEFT_26965068.jpg&w=1400&q=85&output=webp",
+    "https://wsrv.nl/?url=https%3A%2F%2Fcdn.pypapps.com%2Fcarbuy%2FCAR-FRONT-LEFT_26965068.jpg&w=1400&we=&q=85&output=webp",
   );
   expect(
     photoPreviewUrl(
