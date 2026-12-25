@@ -1,7 +1,7 @@
 import type { Locator, Page } from "playwright-core";
 import type { Walk } from "./harness";
 
-export type Rect = {
+type Rect = {
   top: number;
   bottom: number;
   left: number;
@@ -9,7 +9,7 @@ export type Rect = {
   height: number;
 };
 
-export type ChromeProbe = {
+type ChromeProbe = {
   header: Rect | null;
   headerVisible: boolean;
   toolbar: Rect | null;
@@ -109,7 +109,7 @@ export function checkHeaderPinned(
   }
 }
 
-export type HistoryEntry = {
+type HistoryEntry = {
   t: number;
   kind: string;
   url: string;
