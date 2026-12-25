@@ -1,18 +1,13 @@
 import { expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import type { InventoryReader } from "./api-worker.ts";
-import { marketingCallerHeader, placedApi } from "./placed-api.ts";
-import { serializedResponseText, serializeRequestInit } from "./rpc-http.ts";
+import { decodePlacedApi, marketingCallerHeader, placedApi } from "./placed-api.ts";
+import { serializeRequestInit } from "./rpc-http.ts";
 
 const rpc: InventoryReader = {
   readInventory: () => Effect.succeed(new Response("rpc")),
   readInventoryBuffered: () =>
-    Effect.succeed({
-      status: 200,
-      statusText: "",
-      headers: [],
-      body: new TextEncoder().encode("rpc"),
-    }),
+    Effect.succeed({ status: 200, statusText: "", headers: [], body: null }),
 };
 
 const read = (api: InventoryReader, wire: ReturnType<typeof serializeRequestInit>) =>
@@ -30,6 +25,7 @@ test("sends the same request through fetch with the caller key, and keeps redire
   };
 
   const url = "https://junkyardindex.com/internal/dashboard-search?q=civic";
+
   const response = await read(
     placedApi(rpc, { binding, key: "secret" }),
     // A visitor cannot supply the key: it is always replaced.
@@ -44,16 +40,15 @@ test("sends the same request through fetch with the caller key, and keeps redire
   expect(seen[0]?.headers.get(marketingCallerHeader)).toBe("Bearer secret");
 });
 
-test("uses RPC when the binding or key is missing, and reports a failed fetch", async () => {
-  const wire = serializeRequestInit("https://junkyardindex.com/api/status");
+test("needs both the binding and the key, and reports a failed fetch", async () => {
   const binding = { fetch: () => Promise.reject(new Error("unreachable")) };
 
-  for (const source of [
-    { binding: undefined, key: "secret" },
-    { binding, key: undefined },
-  ])
-    expect(serializedResponseText(await read(placedApi(rpc, source), wire))).toBe("rpc");
+  expect(Option.isNone(decodePlacedApi({ binding: undefined, key: "secret" }))).toBe(true);
+  expect(Option.isNone(decodePlacedApi({ binding, key: undefined }))).toBe(true);
 
-  const failed = placedApi(rpc, { binding, key: "secret" }).readInventoryBuffered(wire);
+  const failed = placedApi(rpc, { binding, key: "secret" }).readInventoryBuffered(
+    serializeRequestInit("https://junkyardindex.com/api/status"),
+  );
+
   expect(await Effect.runPromise(Effect.isFailure(failed))).toBe(true);
 });

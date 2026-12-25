@@ -13,6 +13,8 @@ const Fetcher = Schema.declare(
 
 const PlacedApi = Schema.Struct({ binding: Fetcher, key: Schema.NonEmptyString });
 
+export const decodePlacedApi = Schema.decodeUnknownOption(PlacedApi);
+
 /**
  * Reads the API through fetch() instead of RPC. Cloudflare runs RPC methods where the
  * caller runs, near the visitor. Only fetch() reaches the region `api.ts` asks for, next
@@ -20,11 +22,8 @@ const PlacedApi = Schema.Struct({ binding: Fetcher, key: Schema.NonEmptyString }
  */
 export function placedApi(
   api: InventoryReader,
-  source: { readonly [Key in keyof typeof PlacedApi.Encoded]: unknown },
+  { binding, key }: typeof PlacedApi.Type,
 ): InventoryReader {
-  if (!Schema.is(PlacedApi)(source)) return api;
-  const { binding, key } = source;
-
   return {
     ...api,
     readInventoryBuffered: (wire) =>

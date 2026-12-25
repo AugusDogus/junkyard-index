@@ -92,7 +92,7 @@ import { legacyInventorySlug } from "./infrastructure/legacy-inventory-route.ts"
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
 import { marketingBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
-import { placedApi } from "./infrastructure/placed-api.ts";
+import { decodePlacedApi, placedApi } from "./infrastructure/placed-api.ts";
 import { statusPath } from "./status/path.ts";
 import { statusUnavailable } from "./status/unavailable.ts";
 import { checkPublicFeedRateLimit } from "./public-yard-feed/rate-limit.ts";
@@ -1717,10 +1717,17 @@ export default Marketing.make(
           searchParams: url.searchParams,
         });
 
+        const placed = decodePlacedApi({
+          binding: workerEnv[Api.LogicalId],
+          key: workerEnv[oracleKeyName],
+        });
+
+        const inventory = Option.isSome(placed) ? placedApi(api, placed.value) : api;
+
         const response = yield* serve(
           dashboard,
           account,
-          placedApi(api, { binding: workerEnv[Api.LogicalId], key: workerEnv[oracleKeyName] }),
+          inventory,
           archive,
           photos,
           request,
