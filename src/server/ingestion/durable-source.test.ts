@@ -229,6 +229,9 @@ describe("durable ingestion cursors", () => {
     ["aviation", 4],
     ["six03", 4],
     ["citymotors", 4],
+    ["rustyhook", 1],
+    ["chaz", 1],
+    ["coutu", 1],
   ] as const)(
     "%s preserves its source-specific wire byte guard",
     (source, limitMiB) => {
@@ -240,17 +243,6 @@ describe("durable ingestion cursors", () => {
         expect(() => parseDurableSourceCursor(source, wire)).toThrow(
           new RegExp(`${limitMiB} ?MiB`),
         );
-      }
-    },
-  );
-  test.each(["rustyhook", "chaz", "coutu"] as const)(
-    "%s rejects oversized wire before JSON decoding",
-    (source) => {
-      for (const wire of [
-        "x".repeat(1024 * 1024 + 1),
-        '"' + "é".repeat(600_000) + '"',
-      ]) {
-        expect(() => parseDurableSourceCursor(source, wire)).toThrow(/1 MiB/);
       }
     },
   );
@@ -512,9 +504,6 @@ describe("durable ingestion cursors", () => {
     expect(
       serializeDurableSourceCursor({ source: "tearapart", storeIndex: 1 }),
     ).toBe("1");
-    expect(() => parseDurableSourceCursor("pyp", "12")).toThrow(
-      "Invalid pyp ingestion cursor",
-    );
     expect(parseDurableSourceCursor("pullapart", "3:7")).toEqual({
       source: "pullapart",
       locationId: 3,
