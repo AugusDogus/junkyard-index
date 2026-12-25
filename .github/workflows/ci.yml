@@ -83,9 +83,13 @@ jobs:
       - name: Install edge dependencies
         working-directory: edge
         run: bun install --frozen-lockfile
+      # The renderer tests import the built dashboard. The timeout only guards
+      # against hangs: four workers slow tests that take seconds on their own.
       - name: Run unit tests
         working-directory: edge
-        run: bun run test --parallel=4 --no-isolate
+        run: |
+          bun run build:dashboard
+          bun run test --parallel=4 --no-isolate --timeout=30000
       - name: Run Tear state-machine models
         working-directory: edge
         run: bun run test:tear:models
@@ -115,10 +119,12 @@ jobs:
       # timeouts. --no-isolate keeps one global per worker, as serial bun test
       # does: replay files reuse parsed fixtures, and Bun 1.4.1 does not lose
       # spawnSync child exits as it can in isolated workers (oven-sh/bun#43697).
+      # The timeout only guards against hangs. Bun's default 5 s failed unrelated
+      # pull requests whenever a slow runner stretched a CPU-bound replay.
       - name: Run weighted shard
         run: |
           mkdir -p test-results
-          bun test ./src --shard=${{ matrix.shard }}/8 --parallel=2 --no-isolate --timings=test-results/timings.json --timings=.github/test-timings.json --update-timings --reporter=junit --reporter-outfile=test-results/junit.xml
+          bun test ./src --shard=${{ matrix.shard }}/8 --parallel=2 --no-isolate --timeout=30000 --timings=test-results/timings.json --timings=.github/test-timings.json --update-timings --reporter=junit --reporter-outfile=test-results/junit.xml
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:
