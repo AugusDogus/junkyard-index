@@ -41,7 +41,6 @@ The Census Public_AR_Current address match supplies 43.525879698073,
 -112.007922057112. It is street-range interpolation on TIGER 119187563, right
 side, 1220-1298 E Iona Rd. The contact page's map iframe queries **2396** rather
 than the published **1296** and is deliberately not used as a yard coordinate.
-The original geocoder response is saved.
 
 ## Transport and recovery
 
