@@ -60,28 +60,13 @@ fails the run. Because a chunk can defer mid-retry, one page can get two
 attempts in one chunk and three more in the next. An attempt that could not end, after its backoff, within the
 chunk's remaining work allowance is not sent and its backoff is skipped: a
 chunk that already advanced returns its last validated checkpoint and the next
-chunk retries the page. A shared serial gate preserves a 1.6-second completion gap
+chunk retries the page. A shared serial gate preserves a 3.5-second completion gap
 across chunks and attempts. Whole runs permit at most
 1,024 accepted pages (retried attempts are not counted) and 128 MiB, reserving one maximum-sized document before each
 request. Validated serialized cursors are capped at 8 MiB and bind the exact
 qualification contract, native control prefix and retained evidence.
 
-The independent saved replay used 518 responses and 65 serialized chunks.
-All 25 fields of 5,931 vehicles match the independent native reference in
-emitted batches, staged snapshots and reconciled in-memory database rows.
-The proof preserves prior metadata for 27 rejected VINs, retires an absent
-seed and replaces an AutoRecycler mirror while preserving its first-seen time.
-The saved documents were collected at different times. This does not establish
-an atomic provider snapshot or production storage capacity.
-
-Receipts are under `.scratchpad/coverage/parent-pratt-final01/`,
-`parallel-al-ms-la/pratt-implementation44/`,
-`parallel-il-mo-ks/pratt-independent-review01/`,
-`parallel-ut-co-ok/pratt-native-canonical25-oracle20/` and
-`parallel-ak-hi/pratt-physical267-review47/`.
-
-The source runs unless its pause flag serves false. Qualification was local only. No production
-write, deployment or source enablement is authorized. On a failed request or
+The source runs unless its pause flag serves false. On a failed request or
 invalid checkpoint, preserve prior inventory and inspect the named operation.
 Resume only the last validated checkpoint under the unchanged contract.
 Start a new run after a policy or metadata change. Never force reconciliation

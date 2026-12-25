@@ -80,28 +80,6 @@ valid identities continue to protect prior metadata.
 
 ## Local verification
 
-The complete native census has 287 required identity passes, zero rejects,
-zero duplicate extras and one intentional sold exclusion, leaving 286 active
-donors. Twelve later live closing pages preserve all ordered claims.
-
-The independent Python/lxml oracle derives all 286 vehicles and all 25
-canonical fields directly from native HTML and verified yard metadata.
-Its SHA256 is
-`9470ce7edc258f91090d65e49a64a9b6e995526f18e7d800fdd2fb431431837f`.
-The parent saved-only application proof exercises 311 exact native response
-units across 104 serialized durable chunks, including distinct actual
-closing bodies. All 7,150 values match in emitted batches, stored snapshots
-and persisted vehicles. Real shared source validation and reconciliation
-pass in an in-memory libSQL database. Seeded sold and absent vehicles retire.
-
-Evidence is under `.scratchpad/coverage/`:
-
-- `parallel-mn-ia-ne-sd/rohner-final-evidence20/` and
-  `rohner-closing21/`: complete native census and later closing observations.
-- `parallel-mt-wy-nd/rohner-canonical25-oracle01/`: independent expected values.
-- `parent-rohner-final01/replay-report.json`: real shared persistence proof.
-- `parallel-mi-oh-wi/rohner-shared-integration-review41/`: shared wiring review.
-
 Checked-in native fixtures support offline tests without ignored scratch
 files or network access. `scripts/soak-rohner.ts` is a count-only bounded
 runner and does not write inventory or admit a source.
@@ -111,6 +89,4 @@ bun test src/server/ingestion/rohner-*.test.ts
 bun run check
 ```
 
-The source runs unless its pause flag serves false. All work remains local and unpublished under
-the user's instruction. Saved replay and memory persistence do not verify
-remote snapshot capacity or authorize production source enablement.
+The source runs unless its pause flag serves false.

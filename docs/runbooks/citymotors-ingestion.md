@@ -163,23 +163,8 @@ never overlaps it at the origin.
 
 ## Saved verification
 
-Source contract and independent source review:
-
-- `.scratchpad/coverage/parallel-al-ms-la/citymotors-source-ready-01/source-contract.json`
-- `.scratchpad/coverage/parallel-ma-ct-ri/citymotors-terminal-review01/report.json`
-- `.scratchpad/coverage/parallel-ma-ct-ri/citymotors-terminal-review01/explicit-wording-and-field-rulings.json`
-
-Run focused tests and the actual connector's saved replay:
+Run focused tests:
 
 ```sh
 bun test src/server/ingestion/citymotors-*.test.ts
-bun .scratchpad/coverage/parallel-pa-md-wv/citymotors-application01/replay.ts
 ```
-
-The replay verifies all 203 body pins, independently checks every row's reviewed
-accept/reject decision, compares all 171 emitted required identities to the
-corrected native oracle and preserves the four rejected VINs. Request budgets
-one, eight and 32 exercise serialized resume, exact request counts, final-only
-emission and idle terminal replay. Unknown mocked requests throw before any
-network fallback. Reports are retained beside the replay. Shared registration,
-soak integration and final admission are owned by the parent task.

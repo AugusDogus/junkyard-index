@@ -38,6 +38,4 @@ Since the first production run on 2026-11-18, Cloudflare has refused most native
 bun test src/server/ingestion/michigantruck-parser.test.ts src/server/ingestion/michigantruck-record.test.ts src/server/ingestion/michigantruck-connector.test.ts src/server/ingestion/document-transport.test.ts
 ```
 
-`scripts/soak-michigantruck.ts` accepts a count/discard chunk callback and has no database or Blob access. The saved replay at `.scratchpad/coverage/parallel-ny-nj-de/michigantruck/connector-terminal-replay.json` exercises the actual connector, shared durable codec and soak driver with varied checkpoints. It verifies all 180 native rows: 176 Salvage, four retail exclusions, 173 accepted donors, three required rejects and zero duplicates. It preserves all 173 stock/photo references and 146 real engines. Valid rejected VIN `10T3R0FH8S1051546` supplies presence only. Native engine `Other` on donor 189835 becomes null. The accepted 1979 Ford serial `W80DVEC8987` follows the existing identity rule.
-
-Qualification and native receipt evidence are under `.scratchpad/coverage/parallel-wa-or-id/tpi-discovery/`. The independent raw proof is `.scratchpad/coverage/parallel-me-nh-vt/michigantruck-proof-audit/`; KY overlap evidence is `.scratchpad/coverage/parallel-ky-tn-ar/evidence/michigantruck-overlap-verification.json`. The implementation and replay made no live HTTP requests, database writes, Blob writes or source enablement.
+`scripts/soak-michigantruck.ts` accepts a count/discard chunk callback and has no database or Blob access.

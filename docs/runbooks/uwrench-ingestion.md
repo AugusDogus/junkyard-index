@@ -104,27 +104,11 @@ Complete cursor replay makes no requests or callbacks.
 
 Chunks permit 1 through 16 selectors, default 16, plus four opening contexts and
 four final closing controls, at most 24 actual requests. Use the shared provider
-gate at 1,600 ms, no retries, redirect `error`, 20-second HTTP/body limits, complete
+gate with a jittered 1,200 to 2,800 ms pause, no retries, redirect `error`, 20-second HTTP/body limits, complete
 HTTP 200 with exact MIME/no range, a 4 MiB body cap and three-minute chunk cap.
 The four contexts are root, native inventory, public yard info and API analytics.
 `scripts/soak-uwrench.ts` drives at most 4,000 scan/verification selectors without
 performing inventory writes itself.
 
-## Saved verification and admission
-
 The source runs unless its pause flag serves false; missing or failed evaluations
 keep it enabled.
-
-`.scratchpad/coverage/parallel-ma-ct-ri/uwrench-implementation-replay/` retains
-the source tracer, actual connector/soak replay, global/domain codec round trips,
-shared metric sums, peak cursor pair, terminal output and request manifest.
-Actual saved replay at budget 16 completes in 36 chunks and 714 mock requests.
-Independent AL replay also covers budget 1 (566 chunks/2,834 requests) and budget
-3 (190 chunks/1,330 requests). All outputs match the native-YMM oracle, including
-all 28,025 canonical fields and empty rejected presence.
-
-The oracle, native/identity authority and later parent clarification are separate
-artifacts; frozen earlier research is preserved. AL reviews source correctness,
-KY checks physical/canonical parity, and AZ owns actual repository/workflow
-payload capacity evidence. Parent owns shared registration, integration and
-admission. Saved replay is not a production ingestion, deployment or admission.

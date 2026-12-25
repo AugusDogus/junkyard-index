@@ -134,49 +134,7 @@ Callback failure supplies no completed checkpoint. The source floor is 407
 accepted donors. Existing 10% rejection, 25% duplicate and downstream 50% drift
 guards apply.
 
-## Evidence and verification
-
-Native graph and census are in
-`.scratchpad/coverage/parallel-ky-tn-ar/aplus-remaining-make-graph03/` and
-`aplus-unread-model-census04/`. Historical source closure and its frozen oracle are in
-`aplus-native-closure05/`. That historical oracle SHA-256 is
-`805f33e913cc5b7b8bce14170be8dfd3acff33049616c399e4499519764e7ddc`.
-Physical identity is sealed in
-`parallel-az-nm-nv/aplus-physical261-qualification01/qualified-yard-identity.json`.
-
-The frozen oracle has an acknowledged optional-image extraction defect: some
-model card enclosing donor anchors were recorded as images. That artifact stays
-unchanged. Application images are parsed from primary `img[data-src]` metadata
-and verified separately against saved native markup.
-
-Current qualification uses the independently corrected native oracle in
-`parallel-ky-tn-ar/aplus-corrected-independent-oracle08/strict-native-candidate-oracle.json`,
-SHA-256 `19aba851d203705a4c5118201bd9f94e3a1f1a0554ca45d2bab2cd7c40bafa1f`.
-It corrects optional images while preserving all 1,222 accepted identities and
-the five quarantined VINs. The final local application proof is
-`.scratchpad/coverage/parent-aplus-final11/replay-report.json`. It compares all
-25 canonical fields in emitted output, stored snapshots and persisted rows,
-preserves prior metadata for five rejected VINs, retires one absent seed and
-verifies the single yard. Its 1,227 live proof rows include those five preserved
-seeds; only 1,222 count as newly accepted donors. No production storage is used.
-
-Historical source replay evidence is
-`parallel-mt-wy-nd/aplus-application01/offline-replay-report.json`. It predates
-the incremental census and used the earlier full-read closing controls, so its
-request and checkpoint numbers are historical. Real parser,
-cursor, connector and soak code read 270 pinned opening bodies, with four
-fresh captured closing overrides. Other mocked closing controls reuse their
-opening captures. Replay performs 312 mocked GETs across 39 serialized chunks,
-peaks at a 179,828-byte checkpoint, and emits only at terminal completion:
-1,222 donors and one yard. Required VIN/YMM/destination and stock agree with
-all 1,222 frozen accepted identities. Five quarantined VINs remain independent
-presence evidence. This proves local behavior, not a new live closure.
-
-`independent-optional-audit.json` uses Python BeautifulSoup to inspect native
-labelled fields and primary image attributes independently of application code.
-All 1,222 stocks, 1,221 valid primary images and 38 genuine supplied dates match
-canonical output, with zero differences. The audit preserves the frozen oracle
-image defect and performs no network effects.
+## Verification
 
 ```sh
 bun test src/server/ingestion/aplus-*.test.ts

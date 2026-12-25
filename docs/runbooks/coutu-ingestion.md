@@ -68,12 +68,3 @@ bun run typecheck
 bunx oxlint src/server/ingestion/coutu-*.ts scripts/soak-coutu.ts
 bunx oxfmt --check src/server/ingestion/coutu-*.ts scripts/soak-coutu.ts docs/runbooks/coutu-ingestion.md
 ```
-
-Saved-only evidence is under
-`.scratchpad/coverage/parallel-ak-hi/coutu-finite-model-census28`, the independent
-terminal review under
-`.scratchpad/coverage/parallel-ma-ct-ri/coutu-terminal-independent-review01`, and
-the independently corrected canonical/destination oracle under
-`.scratchpad/coverage/parallel-mt-wy-nd/coutu-destination-conflict-review01`.
-Do not dispatch live requests from the replay. Live source checks require the
-shared provider claim and current source-coordinator authorization.

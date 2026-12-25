@@ -190,32 +190,3 @@ the full mapping traversal. Failed requests return no advanced checkpoint.
 If a recent-arrival control disappeared during traversal, first verify its
 current official status. An unavailable control requires a new source traversal
 with fresh controls, not removing it from the saved checkpoint.
-
-The completed fresh crawl's cursor and counters are saved in
-`.scratchpad/coverage/pontiac-live-connector-state.json`; its log is
-`pontiac-live-connector.log` in the same directory. The terminal receipt is
-`pontiac-live-connector-result.json`. Do not report a later partial or failed
-refresh as qualified. The cached replay receipt is
-`.scratchpad/coverage/pontiac-connector-replay-result.json`. The optional-field
-replay receipt is
-`.scratchpad/coverage/parallel-mn-ia-ne-sd/pontiac-optional-fields-replay-result.json`.
-
-## Remaining admission work
-
-Fresh public crawl qualification is complete. The connector requires native VIN
-and year/make/model, preserves nullable optional metadata, verifies
-donor/stock/store identity and provided photo
-references, handles missing details explicitly and retains the unchanged
-rejection limits. A request bound pauses honestly; an unsafe result boundary
-fails instead of accepting a partial
-catalog. Optional unpublished specifications remain null.
-The user's local-only hold remains in effect. A separately authorized production
-rollout and confirmation in the live directory are still required before adding
-Pontiac to Michigan's published count. Serve false from its source flag to pause ingestion when needed.
-
-Scratch receipts are under `.scratchpad/coverage/`: `pontiac-overlap-report.json`,
-`pontiac-field-union-report.json`, `pontiac-mapping-coverage-report.json` and
-`new-leads/pontiac-details-manifest.json`. The directory, search, variant and
-year-control manifests are in `new-leads/pontiac-controls/`. Cached requests
-record their exact public request paths and JSON responses so interrupted audits
-can resume without refetching completed work.

@@ -75,62 +75,7 @@ chunk timeout. The production request gate permits one request per 1.6
 seconds. Native traversal is bounded to 400 pages and 10,000 donors. Callback
 failures return no advanced checkpoint.
 
-## Saved qualification and connector replay
-
-The saved public crawl completed all 65 Salvage pages and observed exactly
-1,604 distinct native IDs. Applying the app's VIN and make normalization
-accepted 1,553 donors, rejected 49 (3.05%) and found two canonical duplicates
-(0.12%). Twenty-eight required-metadata rejects retained valid VINs as
-presence evidence. The 65 listing bodies and one linked Now Wrecking detail
-have verified byte counts and SHA256 hashes.
-
-The actual connector replay used those 66 saved bodies through 18 serialized
-eight-request chunks. Its 140 simulated requests include nine prior-page
-boundary rechecks and 65 terminal verification reads. It emitted 1,553 donors, rejected 49, counted two duplicates
-and preserved the same 28 presence-only VINs. Every emitted native ID/VIN pair
-and the entire presence set match the independent audit. Shared source
-validation accepted the terminal result without errors. The largest serialized
-checkpoint was 227,272 bytes.
-
-All emitted donors have null color, inventory date and yard position. There
-are 511 null photos and no null stocks in this saved accepted inventory. These
-counts describe the saved responses, not a guarantee about future inventory.
-The replay made no public requests and wrote no database, index or alerts.
-Only the source-linked map pin was resolved separately for physical metadata.
-
-Source evidence is under
-`.scratchpad/coverage/parallel-me-nh-vt/rivervalley-requalification/`:
-
-- `checkpoint.json`, `identity-audit.json` and `integrity-replay.json` record
-  complete enumeration, required-field decisions and receipt integrity.
-- `page-001` through `page-065` retain raw HTML bodies and JSON receipts.
-- `native-active-scope-control.html` and its receipt retain the Now Wrecking proof.
-- `shared-parser-field-parity.json` checks all native ID/year/make/model/VIN/lot
-  and engine fields after the nested price-heading regression was fixed.
-
-Connector artifacts are under
-`.scratchpad/coverage/parallel-mn-ia-ne-sd/rivervalley/`:
-
-- `connector-replay-result.json` records terminal counts, validation and artifact hashes.
-- `canonical-inventory.json` contains the 1,553 actual emitted canonical donors.
-- `presence-vins.json` contains the 28 actual presence-only VINs.
-- `replay-connector.ts` reruns the saved responses without network fallback.
-- `native-yard-map.json` and `.body` preserve physical pin evidence.
-
-## Local verification and publication hold
-
-Focused tests cover native traversal, nested listing fields, active ownership,
-required identities, genuine older serials, nullable optional fields, duplicate
-VINs, conflicting YMM, serialized cumulative quality, changed page boundaries,
-native totals and scope, HTTP/body guards, callback failure and partial soaks.
-The stale-prefix and resumed-verification quality regressions each failed
-before their fixes. Focused verification passes 62 tests, including 15 shared
-parser tests. Changed-file lint and formatting pass. Full-project typecheck
-remains part of the parent coverage qualification; its latest errors are in
-concurrent source work, with no River Valley errors.
-
 The count/discard soak driver is `scripts/soak-rivervalley.ts`. A bounded run
 that returns `paused` is incomplete and cannot qualify the source. Preserve its
-last validated cursor and counters for recovery. No production rollout or
-published Illinois yard-count change follows automatically from this work.
-The source runs unless its pause flag serves false. Qualification did not publish inventory.
+last validated cursor and counters for recovery.
+The source runs unless its pause flag serves false.

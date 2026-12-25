@@ -154,27 +154,3 @@ checkpoint every few minutes instead. Any other 202 still fails closed.
 `scripts/soak-littleton.ts` is the count-and-discard driver. Its caller supplies
 the connector and callbacks; it does not write inventory. Its total query
 budget is 1 through 2,000. Production enablement remains a separate decision.
-
-## Saved verification
-
-Native query receipts and bodies are under
-`.scratchpad/coverage/parallel-ut-co-ok/refill-20261112/evidence/`:
-`littleton-native-all-receipts.json`, `littleton-year-distribution.body` and
-`littleton-table-driven-contract-proof.json`. The receipt manifest records
-every request body, saved body path, bytes and SHA-256.
-
-Independent native stock/year/identity proof is under
-`.scratchpad/coverage/parallel-pa-md-wv/littleton-review/`, including all
-native model differences and exact own-query coverage. It verifies all 301
-inputs and 292 declared response hashes without HTTP.
-
-The implementation replay driver is
-`.scratchpad/coverage/parallel-az-nm-nv/littleton/replay-littleton.ts`.
-It rejects unsaved requests and round-trips each chunk through the actual
-shared durable serializer/parser. Its evidence directory holds per-budget
-replay reports, canonical vehicles, serialized cursor samples and input hashes.
-The 1, 16 and 32 query budgets use 289, 19 and 10 chunks respectively, with
-1,449, 369 and 333 cached calls and zero live calls. Their canonical SHA-256
-is `c0a55b7d07bf7e1ccae385681ae630ad7dfd0813425982aa5215cb9d8e454614`.
-Opening and closing contexts reuse saved bodies; focused tests independently
-exercise scope drift and callback failure.

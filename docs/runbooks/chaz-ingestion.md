@@ -160,53 +160,7 @@ presence. Callback failure supplies no completed checkpoint. The 354-donor
 floor, existing 10% rejection, 25% duplicate and 50% downstream drift guards
 apply. The source runs by default; serving false from its source flag pauses it.
 
-## Evidence and verification
-
-Source packet: `.scratchpad/coverage/parallel-pa-md-wv/chaz-stage-a01/` and
-`chaz-stage-b01/`. `frozen-union-report.json` pins the disjoint audit. Independent
-reviews are `parallel-ny-nj-de/chaz-union-review01/report.json` and
-`parallel-wa-or-id/chaz-source-semantics-review01/report.json`.
-
-The application replay receipt is
-`parallel-pa-md-wv/chaz-application01/offline-replay-report.json`. The real
-parser, snapshot and connector read all 287 saved native bodies and reproduce
-1,166 processed, 1,063 accepted, 49 rejected and 54 duplicate observations,
-with three independently preserved rejected VINs. It performs 376 mocked
-requests over 47 serialized eight-request chunks (historical: a full
-traversal under the pre-incremental contract, not a current daily cost), with a peak 180,001-byte
-checkpoint and only terminal callbacks for 1,063 donors and one yard.
-All 1,063 VIN/YMM/destination identities and optional stock, image and date
-values match the independently frozen candidate oracle after existing make
-normalization.
-
-Parent validation at `parent-chaz/replay-report.json` repeats the actual soak,
-shared cursor codec, repository checkpoints, durable source validation and
-reconciliation using saved bodies, in-memory libSQL and memory snapshot storage.
-All 1,063 persisted donors match required and optional canonical fields. Three
-seeded prior records whose valid VINs are independently observed remain intact;
-one seeded absent record retires under the existing missing-inventory policy.
-The resulting 1,066 live test rows include those three prior records, not three
-additional accepted donors. Yard metadata and inventory counts persist together.
-This proves local behavior, not remote database or checkpoint capacity.
-
-The parent full suite passed 2,711 tests across 249 files. A subsequent tuple
-annotation fixes a test-only TypeScript error; its four parser tests and the
-workspace lint/typecheck pass. Source and shared-file formatting and diff checks
-pass. The local admission is `chaz-local-admission.json`, with code and receipt
-pins in `parent-chaz-application-validation.json`. Enablement was off at
-qualification; the source now runs by default.
-
-The independent application review at
-`parallel-wa-or-id/chaz-application-review01/report.json` passed with no open
-findings. Its shared-cursor replay matches these totals. Actual final
-`onYards` and `onBatch` failures preserve the original error and return no
-successful result or completed checkpoint for `Effect.fail`, `Effect.die`
-and synchronous throws.
-
-Replay closing requests reuse their captured opening bodies. They are mocked
-closing controls, not fresh live closure evidence. A future authorized live run
-must execute the runtime controls. No additional HTTP is required for this
-offline qualification.
+## Verification
 
 ```sh
 bun test src/server/ingestion/chaz-*.test.ts

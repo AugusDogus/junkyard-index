@@ -158,34 +158,7 @@ no dates, color or yard positions, so these remain null. Optional absence never
 rejects required identity. The existing 25% duplicate and downstream 50% drift
 guards remain in force.
 
-## Saved evidence and checks
-
-The original census and immutable history are under
-`.scratchpad/coverage/parallel-mn-ia-ne-sd/central-nj-native-discovery01/recovery01/`.
-`phase-b-successor02/report.json` preserves the earlier benign-duplicate
-classification. It is not rewritten. The later destination-conflict correction
-is recorded independently in
-`parallel-mt-wy-nd/central-nj-terminal-review01/`, including the corrected native
-candidate oracle SHA-256
-`70aa1e595cb955481cd413c21d5dba4fd6ebc3509e36dc0c8be1da9494fa874f`.
-Source and physical qualification are in
-`parallel-az-nm-nv/central-nj-source-physical261-review01/`.
-
-Application replay evidence is in
-`parallel-mn-ia-ne-sd/central-implementation01/`. The real parser, connector,
-client body reader, cursor serialization and soak helper replay all 583 pinned
-opening bodies. Closing responses reuse saved opening captures. This verifies
-local behavior and does not claim a new live closing census. All candidate
-VIN/year/make/model/destination, stock, primary image and nullable optional
-fields are compared against the independent native oracle. No provider HTTP
-is issued by the replay.
-
-This replay predates the incremental census. Its request and checkpoint
-figures are historical: it performed 677 mocked GETs across 85 serialized
-chunks, peaked at an 821,323-byte checkpoint and emitted one yard and one
-terminal batch. Current cursors also hold the last accepted census. All 71,484
-oracle field comparisons match, including all 5,957 stocks and 4,588 valid
-primary images. The 21 quarantined VINs remain disjoint presence evidence.
+## Verification
 
 ```sh
 bun test src/server/ingestion/central-*.test.ts

@@ -62,11 +62,3 @@ Run focused checks:
 ```sh
 bun test src/server/ingestion/kodak-*.test.ts
 ```
-
-Grounded evidence is retained under
-`.scratchpad/coverage/parallel-wa-or-id/kodak-saved-donor-review01/` and
-`.scratchpad/coverage/parallel-ma-ct-ri/kodak-saved-preflight01/`. Saved replay and
-the independent full 25-field oracle are recorded under
-`.scratchpad/coverage/parallel-wa-or-id/kodak-source-implementation01/`.
-Do not infer missing inventory from a physical-yard census requirement or fetch
-new provider pages merely to repeat this saved verification.
