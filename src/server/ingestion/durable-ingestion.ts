@@ -64,7 +64,6 @@ import {
 } from "./durable-ingestion-repository";
 import { parseAcceptedSources } from "./durable-run-state";
 import type {
-  DurableIngestionResult,
   DurableIngestionWakeupResult,
   DurableReconciliationBatchResult,
   DurableIngestionStart,
@@ -106,15 +105,6 @@ import { StartingMark } from "./run-workflow-starts";
 import { BetterStackProviders } from "./better-stack-providers";
 import { reportUrgiisCensusProgress } from "./urgiis-progress";
 
-export type {
-  DurableIngestionResult,
-  DurableIngestionWakeupResult,
-  DurableReconciliationBatchResult,
-  DurableSourceChunkDeferral,
-  DurableSourceChunkResult,
-  InitializeDurableIngestionResult,
-} from "./durable-ingestion-types";
-
 const BETTER_STACK_STATUS_PAGE_ID = 239393;
 const betterStackProviders = BetterStackProviders.parse(
   env.BETTERSTACK_PROVIDERS,
@@ -145,7 +135,7 @@ export async function initializeDurableIngestion(
   };
 }
 
-export async function prepareDurableIngestionWakeup(
+async function prepareDurableIngestionWakeup(
   now = new Date(),
 ): Promise<DurableIngestionWakeupResult> {
   const sources = await IngestionPause.enabledSources();
@@ -640,15 +630,8 @@ export function validateDurableIngestionSources(runId: string) {
   });
 }
 
-export async function markDurableIngestionFailed(
-  runId: string,
-  message: string,
-): Promise<void> {
-  await persistDurableIngestionFailure(runId, message);
-}
-
 /** Whether an inactive run's temporary rebuild index is gone yet. */
-export type RebuildCleanup = "done" | "deferred";
+type RebuildCleanup = "done" | "deferred";
 
 /**
  * Deletes an inactive run's temporary rebuild index without ever failing the
@@ -762,7 +745,7 @@ export async function cleanupStaleDurableAlgoliaRebuilds(): Promise<void> {
  * already completed, failed or been cancelled, so Workflow answered the
  * cancel with a conflict and there was nothing left to stop.
  */
-export type WorkflowCancellation =
+type WorkflowCancellation =
   | "cancelled"
   | "already_finished"
   | "not_attached"
