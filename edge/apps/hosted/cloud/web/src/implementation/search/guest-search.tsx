@@ -41,6 +41,7 @@ import {
 import "./search.css";
 
 const sortItems = sorts.map(([value, label]) => ({ value, label }));
+
 /** Longer than the gap between keys, so a search starts when the visitor stops typing. */
 const TYPING_PAUSE_MS = 400;
 
