@@ -137,6 +137,11 @@ export function isTerminalChunk<Source extends IngestionSource>(
   return (terminal.isTerminal as (cursor: DurableSourceCursor) => boolean)(chunk.cursor);
 }
 
+/** Marks an observed VIN whose chunk names no yard: many connectors report the
+ * yard only when it closes. Matches `UNPLACED_LOCATION` in
+ * edge/apps/hosted/cloud/src/ingestion/contracts.ts. */
+const UNPLACED_LOCATION = "*";
+
 const PACKED_CURSOR = "gzip:";
 const PACK_CURSOR_BYTES = 1024 * 1024;
 const MAX_CURSOR_BYTES = 32 * 1024 * 1024;
@@ -363,7 +368,7 @@ export async function handleChunkRequest(
   } as never);
 
   const locationByVin = new Map(chunk.vehicles.map((v) => [v.vin, v.locationCode]));
-  const fallbackLocation = chunk.yards[0]?.code ?? "";
+  const fallbackLocation = chunk.yards[0]?.code ?? UNPLACED_LOCATION;
   const observedVins = (chunk.observedVins ?? [])
     .map((vin) => ({
       vin,
